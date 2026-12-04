@@ -28,6 +28,17 @@
   line-height: var(--line-height-compact);
 }
 
+[data-slot="session-mobile-files"] [data-slot="artifact-toolbar"] {
+  height: auto;
+  min-height: 44px;
+  padding-block: 4px;
+}
+
+[data-slot="session-mobile-files"] [data-slot="artifact-filename"] {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 [data-slot="artifact-toolbar-trailing"],
 [data-slot="artifact-toolbar-actions"] {
   display: flex;

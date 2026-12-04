@@ -32,6 +32,8 @@
         "packages/app/e2e/user-story/loginom-gate-b.gate.ts": "LAB-2925: reconcile interrupted Save and a graph conflict through the package-state button, then retry only the confirmed unapplied graph step. LAB-3012: verify the Save, post-reopen run, and table receipts below the reply at desktop and narrow widths. LAB-2926: verify the last completed step and require a confirmed write check before admitting a new prompt. LAB-3081: assert the localized catalog and skill editor copy in the Russian browser scenario. LAB-2986: expect the accepted Russian wording for a stopped agent.",
         "packages/core/src/plugin/product.ts": "LAB-3125: Evaluate custom model server setup availability over the full model server ID family using the integration connection policy.",
         "packages/app/e2e/utils/loginom-gate.ts": "LAB-2926: request fixture restart and reopen the same conversation.",
+        "packages/app/src/composer/model.ts": "LAB-3365: preserve the draft when a typed slash command reports that it is disabled.",
+        "packages/app/src/composer/composer.tsx": "LAB-3365: show the disabled command's reason below the editor.",
         "packages/session-ui/src/message/current-message.tsx": "LAB-2985: expose the timeline's localized tool title through the existing message entry point.",
         "packages/ui/src/i18n/en.ts": "LAB-2985: explain the fork action in the message menu. LAB-3010 uses the shared fork description from PR #1674.",
         "packages/ui/src/i18n/ru.ts": "LAB-2985: use the prototype's fork label and explanation from decision В-125. LAB-3010 counts skills separately from instructions.",
@@ -76,9 +78,11 @@
         "packages/session-ui/src/tools/tool-renderer.tsx"
       ],
       "notes": {
+        "packages/plugin/src/gui/builtin.ts": "LAB-3365: let a built-in supply a reason to block a typed slash command and expose the existing desktop breakpoint.",
+        "packages/gui-plugins/README.md": "LAB-3365: document the disabled slash command reason.",
         "packages/session-ui/src/timeline-next/projection.ts": "LAB-3029 (#64565): compute current reasoning visibility when rows are built, keeping the Loginom projection rules.",
         "packages/app/component-tests/plugin-host.spec.ts": "LAB-3010 aligns the exact Russian expectations for editing a dashboard from a conversation.",
-        "packages/gui-plugins/src/loginom-gui/renderer.tsx": "LAB-3125: Register the custom model server form with the product setup ID. LAB-2985: register the Loginom Files and steps panel for active conversations.",
+        "packages/gui-plugins/src/loginom-gui/renderer.tsx": "LAB-3125: Register the custom model server form with the product setup ID. LAB-2985: register the Loginom Files and steps panel for active conversations. LAB-3282: keep in-flight package replacements in the window plugin's setup.",
         "packages/session-ui/src/tools/tool-renderer.tsx": "LAB-2985: share the existing localized tool titles with the Files and steps journal."
       }
     },
@@ -102,6 +106,7 @@
         ".github/workflows/loginom-e2e.yml": "LAB-3008: run both Loginom browser gates, tabs and package diagrams, and Desktop window tests on GitHub-hosted Linux for oc2-migration. The upstream browser matrix stays gated in check-test.yml. LAB-3233: cover the full Chromium project in two shards and run the Chromium touch scroll project separately.",
         ".github/workflows/test.yml": "LAB-3233: run the app client's package test script on oc2-migration. LAB-3302: typecheck app e2e tests on pushes and pull requests to oc2-migration. LAB-3283: run both client test variants for pushes and pull requests on oc2-migration.",
         "patches/app-builder-lib@26.15.7.patch": "LAB-2918: allow Windows packaging to name the update cache independently of the app package name.",
+        "patches/@kobalte%2Futils@0.9.2.patch": "LAB-3364: advance through scrollable ancestors when scrolling is locked so keyboard menu activation cannot loop on a scroll container.",
         "packages/dashboard/script/build.ts": "LAB-2918: compress the injected Studio script within the existing 17000-byte limit.",
         "patches/vite@8.2.4.patch": "LAB-2586: keep preserved JSX parseable when the dev dependency scan expands import.meta.glob.",
         "packages/loginom-host/script/build-cli-installer.ts": "LAB-3296: document rollback with SQLite sidecars and the proof required for recovery from stale 0.4.x writer latches.",
@@ -121,7 +126,10 @@
       "paths": ["packages/gui-plugins/README.md", "packages/gui-plugins/src/wsl/**",
         "packages/gui-plugins/src/loginom-gui/wsl-*.ts", "packages/gui-plugins/src/wsl-*.ts",
         "packages/gui-plugins/src/update-feed.ts", "packages/gui-plugins/src/update-proxy.ts", "packages/gui-plugins/src/update-request.ts", "packages/gui-plugins/src/shell-escape.ts",
-        "packages/app/e2e/regression/settings-wsl.spec.ts", "packages/app/e2e/utils/settings-wsl.*"]
+        "packages/app/e2e/regression/settings-wsl.spec.ts", "packages/app/e2e/utils/settings-wsl.*"],
+      "notes": {
+        "packages/app/e2e/regression/settings-wsl.spec.ts": "LAB-3372: Verify the error toast clears both header controls and has a full-size dismiss target."
+      }
     },
     {
       "id": "CAT-03",
@@ -137,13 +145,22 @@
     {
       "id": "CAT-04",
       "title": "Upstream endpoints: updates, installer, sharing",
+      "notes": {
+        "packages/gui-plugins/src/updater/section.tsx": "LAB-3371 shows the installed app version in Desktop update settings.",
+        "packages/gui-plugins/src/updater/actions.tsx": "LAB-3371 shows the installed version in the successful check notification. The number uses the wrapping description."
+      },
       "paths": [
         "packages/gui-plugins/src/updater/main.ts", "packages/gui-plugins/src/updater/platform.ts",
         "packages/gui-plugins/src/updater/signed-feed*.ts", "packages/desktop/src/main/plugin/storage.test.ts",
         "packages/gui-plugins/src/updater/whats-new.tsx", "packages/desktop/src/renderer/platform/notifications.ts",
         "packages/desktop/src/renderer/platform/notifications.test.ts", "packages/cli/src/services/updater.ts",
-        "packages/cli/test/updater-install.test.ts"
-      ]
+        "packages/cli/test/updater-install.test.ts",
+        "packages/gui-plugins/src/updater/{action.ts,actions.tsx,contract.ts,machine.ts,manual-download.ts,renderer.tsx,section.tsx,i18n/{en,ru}.ts}",
+        "packages/plugin/src/gui/updater.ts",
+        "packages/app/src/entry.tsx", "packages/app/e2e/regression/settings.spec.ts",
+        "packages/app/e2e/utils/settings-wsl.{fixture.tsx,html}"
+      ],
+      "note": "LAB-3264: Desktop resolves its update network and feed from the configured profile and machine policy. Report disabled reasons and update states over IPC, restrict managed downloads to the policy origin and directory, and verify manual installers before revealing the file. LAB-3265: validate the signed product channel and restrict automatic and manual download fallback to the same signed release."
     },
     {
       "id": "CAT-05",
@@ -261,7 +278,7 @@
         "packages/server/test/loginom-permissions.test.ts"
       ],
       "notes": {
-        "packages/app/e2e/regression/settings.spec.ts": "LAB-2456: verify the disabled terminal in a closed network and editable permissions while the product plugin activates. LAB-2613: verify wheel routing with the settings sidebar overflowing and after resizing so it fits. LAB-2676: Complete the settings integration, credential, MCP, skill, and plugin fixtures. LAB-2840: verify the provider recommendations in the model picker and its expanded list. LAB-2987: save a replacement Loginom account after a slow check and ignore a superseded check. LAB-3125: Verify custom server setup under connection policy and after cold plugin activation in settings and the provider picker. LAB-2985: open Appearance and check its theme selector and links at 1440 and 390 pixels. LAB-2986: verify model server terminology, toast placement, status size, and focus on the first field when opening Settings from a conversation.",
+        "packages/app/e2e/regression/settings.spec.ts": "LAB-2456: verify the disabled terminal in a closed network and editable permissions while the product plugin activates. LAB-2613: verify wheel routing with the settings sidebar overflowing and after resizing so it fits. LAB-2676: Complete the settings integration, credential, MCP, skill, and plugin fixtures. LAB-2840: verify the provider recommendations in the model picker and its expanded list. LAB-2987: save a replacement Loginom account after a slow check and ignore a superseded check. LAB-3125: Verify custom server setup under connection policy and after cold plugin activation in settings and the provider picker. LAB-2985: open Appearance and check its theme selector and links at 1440 and 390 pixels. LAB-2986: verify model server terminology, toast placement, status size, and focus on the first field when opening Settings from a conversation. LAB-3372: Check the narrow tab layout labels and the More providers target.",
         "packages/core/src/managed-policy.ts": "LAB-3125: Evaluate one representative of each equivalent fixed-length resource class with the existing ordered policy decision.",
         "packages/util/src/wildcard.ts": "LAB-3125: Share wildcard normalization and optional trailing wildcard syntax with policy resource enumeration.",
         "packages/app/src/settings/shell.tsx": "LAB-2986: focus the first visible enabled field when entering Settings from a conversation.",
@@ -285,7 +302,6 @@
         "packages/core/src/plugin/internal.ts", "packages/core/src/plugin/supervisor.ts", "packages/server/src/options.ts",
         "packages/server/src/routes.ts", "packages/server/test/loginom-window.test.ts",
         "packages/server/test/loginom-app-verified.test.ts",
-        "packages/server/test/loginom-package-state.test.ts", "packages/server/test/loginom-package-schema.test.ts",
         "packages/server/test/loginom-package-variables-scope.test.ts", "packages/server/test/loginom-step-scope.test.ts",
         "packages/server/test/fixture/loginom-step-rpc.ts",
         "packages/server/test/loginom-host-lease.test.ts",
@@ -309,6 +325,7 @@
         "packages/app/src/runtime/server/data.test.ts": "LAB-2926: assert that a restart event populates the live transcript interruption alongside the refreshed session.",
         "packages/core/src/tool.ts": "LAB-3029 (#65899): use the shared action-denial check in the snapshot and Code Mode while preserving Loginom tool hooks.",
         "packages/core/test/location-layer.test.ts": "C2.7 (CAT-27): assert the connection-required tool in both exact per-Location registries. LAB-2838: count the product plugin's own_skill_draft tool among the Location tools.",
+        "packages/server/test/loginom-package-schema.test.ts": "LAB-2249: check that the package schema RPC delivers a verified zero count and its launch time.",
         "packages/server/test/loginom-package-state.test.ts": "LAB-2856: validate and forward the approved conversation scope on prepareQuit. LAB-3214: verify that a location-bound package close can run once only after conversation deletion, with the original discard default and optional clean close.",
         "packages/server/test/loginom-package-variables-scope.test.ts": "LAB-2390: verifies the package variables RPC rejects a session from another workspace in the same directory.",
         "packages/server/test/loginom-step-scope.test.ts": "LAB-2388: verify Location isolation for step checks and diagnostics at the server RPC and Host boundaries, including diagnostics without a conversation.",
@@ -370,7 +387,7 @@
         "packages/app/e2e/utils/mock-server.ts"
       ],
       "notes": {
-        "packages/app/src/composer/editor/editor.tsx": "LAB-2621: read history mode on resize without creating an unowned Solid computation."
+        "packages/app/src/composer/editor/editor.tsx": "LAB-2621: read history mode on resize without creating an unowned Solid computation. LAB-3372: Identify the toolbar and sizing element so a narrow new conversation can wrap its controls."
       }
     },
     {
@@ -517,7 +534,7 @@
         "packages/app/e2e/fixtures/loginom-feed-receipts.json": "LAB-2985: replay the successful reopened REST checkpoint receipt produced by the Runtime executor fixture.",
         "packages/app/e2e/regression/session-request-docks.spec.ts": "LAB-2697: check the copy-only grant in the permission dock and saved timeline notice. LAB-3010: verify the receipt length limit at 1978 and 1979 instruction code points.",
         "packages/app/e2e/regression/multi-server.spec.ts": "LAB-3233: clear model search focus before closing Settings with Escape and verifying the original server scope.",
-        "packages/app/e2e/regression/tabs.spec.ts": "LAB-2961: control the browser clock in the transcript prefetch hover test so slow pointer actions cannot turn a pass into a dwell. LAB-3027: dwell over the close button and verify the child transcript is never requested.",
+        "packages/app/e2e/regression/tabs.spec.ts": "LAB-2961: control the browser clock in the transcript prefetch hover test so slow pointer actions cannot turn a pass into a dwell. LAB-3027: dwell over the close button and verify the child transcript is never requested. LAB-3372: Check the narrow Loginom sidebar project target.",
         "packages/app/src/shell/titlebar/tab-nav.tsx": "LAB-3027: start and cancel transcript prefetch on the tab link so hovering the close button does not read the transcript.",
         "packages/app/e2e/utils/settings-wsl.fixture.tsx": "C2.4: grouped settings exercises the built-in Diagnostics page without a synthetic contribution.",
         "packages/app/src/session/requests/auto-approve.ts": "C3.2 (В-31). Terminal requests always require an explicit one-time user decision, including under project auto-accept.",
@@ -531,18 +548,19 @@
         "packages/session-ui/src/timeline-next/rules.ts": "LAB-2394: pass the stopped flag for grouping and limit the cancellation message fallback to shell.",
         "packages/app/e2e/utils/loginom-windows.ts": "C3.7b: simulate first save and schema replacement for the active package window alongside the confirmed copy path fixtures. LAB-3165: explicitly return 501 in the scenario with no windows RPC. LAB-3384: allow a browser test to hold project data before the fixture navigates.",
         "packages/app/src/session/timeline/tool-renderers.tsx": "LAB-2394: pass the stopped flag to built-in renderer matching. C3.23: scope display edits to each message and tool call. LAB-2708: preserve the session key used by recovery alongside upload projection. LAB-2226: bind failure notices to the renderer's plugin context.",
-        "packages/app/e2e/regression/timeline-stream.spec.ts": "LAB-2394: verify stopped Loginom steps with a receipt or progress metadata and preserve failures with the shell cancellation message. LAB-2620: align compaction, animation, and Save fixtures with the current protocol, DOM, and JSON types. LAB-2622 waits for the subagent indicator animations to pause before taking their midpoint. LAB-3233: Start with an unfinished text part so deltas grow the streamed row. Keep adjacent patches in an open assistant step and advance the retry start timestamp. LAB-3283: verify that the live reply remains accessible alongside tool output. LAB-3010 aligns the Russian expectations for step details, Save verification, and node output, including sample timeouts. LAB-3010 scroll to each virtualized failure before checking its full text, and verify wrapping, horizontal overflow, and vertical clipping at 390 px.",
-        "packages/app/e2e/regression/session-timeline-tool-projection.spec.ts": "LAB-2594: verifies recovery for independent reads, equivalent output selections, competing rejections and timeouts without receipts. LAB-2708: verifies late Execute evidence in the timeline and the attention mark on the Desktop project conversation. LAB-2226: verifies manual edits, schema navigation, and Save rename notices. LAB-2942: stream read retry results in one browser test and seed nonmatching receipts in independent browser tests. LAB-2232: replays metadata from a confirmed Loginom Save over the existing timeline fixture and checks package changes, adaptive details, the empty-diff fallback, filter bounds, and the Union component label. LAB-2232: replays metadata from a confirmed Loginom Save over the existing timeline fixture and checks package changes, adaptive details, the empty-diff fallback, filter bounds, and the Union component label. LAB-2986: verify the consequences, cancellation and confirmation of restoring a package version, the full title on hover, and the wording for forking and the run result. Keep the card busy during confirmation in both timelines and restore focus on cancellation. Verify the visible, accessible fork explanation appears once. LAB-2844: checks the released step after node removal at desktop and narrow widths. LAB-3233: Verify that replayed text for a completed reply leaves the package confirmation open. Deliver retry and inspection receipts within an open assistant step. LAB-3241 verifies that interrupted Loginom Save and copy preparation expose explicit acceptance and continuation asks the model to reread the package. Verify the copy card at 1440 and 390 pixels. Verify that acceptance appears only after the user checks the write outcome, including after reload. LAB-3010 aligns the exact Russian expectations for package changes and manual edits.",
-        "packages/app/e2e/regression/session-header.spec.ts": "LAB-2559: check the header with a minimal session fixture and cover the location collapse order with the timeline detail switch from PR #1512 visible. LAB-2592 uses a short transcript and waits for actual scrolling in the desktop drag test. LAB-2685 opens the rename fixture directly, waits for the rename response, and uses the shared app-ready assertion after reload. C3.7b: show unread variables before first save, use the conversation Location, close with the package, and select root and nested nodes without rereading the schema at both viewport sizes. LAB-3233: Use pane widths that distinguish all stages of header collapse. LAB-3283: exercise worktree-name collapse at 920 px with the Files and steps button visible. LAB-2764 checks the worktree label in the wide Loginom Desktop header. LAB-3384: cover focus after late project loading at 1440 and 390 px and five saved-conversation reloads at 390 px. LAB-3434: archive the project over the event stream while the workspace submenu has focus and verify focus returns to the location button at 1440 and 390 px.",
-        "packages/app/src/session/session-identity-header.tsx": "LAB-2764 (В-54): give managed projects a direct header action while keeping location details on the avatar and preserving the worktree label when it fits. Expose the header width to the responsive identity layout. LAB-3384: mount a fresh location menu when the conversation gains a project page and restore focus from the previous trigger or menu. LAB-3434: follow the menu's trigger links to preserve focus from separately portaled submenus when the project is archived.",
-        "packages/app/src/session/screen.tsx": "LAB-2764: show the clickable ancestor trail in the existing mobile location bar.",
+        "packages/gui-plugins/package.json": "LAB-3377 runs the GUI plugin tests with Solid's browser runtime so the turn footer regression exercises reactive updates.",
+        "packages/app/e2e/regression/timeline-stream.spec.ts": "LAB-2394: verify stopped Loginom steps with a receipt or progress metadata and preserve failures with the shell cancellation message. LAB-2620: align compaction, animation, and Save fixtures with the current protocol, DOM, and JSON types. LAB-2622 waits for the subagent indicator animations to pause before taking their midpoint. LAB-3233: Start with an unfinished text part so deltas grow the streamed row. Keep adjacent patches in an open assistant step and advance the retry start timestamp. LAB-3283: verify that the live reply remains accessible alongside tool output. LAB-3010 aligns the Russian expectations for step details, Save verification, and node output, including sample timeouts. LAB-3010 scroll to each virtualized failure before checking its full text, and verify wrapping, horizontal overflow, and vertical clipping at 390 px. LAB-3377 verifies that a later stream keeps the files of completed turns visible without rereading their summaries. LAB-3377 also verifies one summary refresh per export receipt in a completed turn. LAB-3372: Check the narrow Loginom step details target.",
+        "packages/app/e2e/regression/session-timeline-tool-projection.spec.ts": "LAB-2594: verifies recovery for independent reads, equivalent output selections, competing rejections and timeouts without receipts. LAB-2708: verifies late Execute evidence in the timeline and the attention mark on the Desktop project conversation. LAB-2226: verifies manual edits, schema navigation, and Save rename notices. LAB-2942: stream read retry results in one browser test and seed nonmatching receipts in independent browser tests. LAB-2232: replays metadata from a confirmed Loginom Save over the existing timeline fixture and checks package changes, adaptive details, the empty-diff fallback, filter bounds, and the Union component label. LAB-2232: replays metadata from a confirmed Loginom Save over the existing timeline fixture and checks package changes, adaptive details, the empty-diff fallback, filter bounds, and the Union component label. LAB-2986: verify the consequences, cancellation and confirmation of restoring a package version, the full title on hover, and the wording for forking and the run result. Keep the card busy during confirmation in both timelines and restore focus on cancellation. Verify the visible, accessible fork explanation appears once. LAB-2844: checks the released step after node removal at desktop and narrow widths. LAB-3233: Verify that replayed text for a completed reply leaves the package confirmation open. Deliver retry and inspection receipts within an open assistant step. LAB-3241 verifies that interrupted Loginom Save and copy preparation expose explicit acceptance and continuation asks the model to reread the package. Verify the copy card at 1440 and 390 pixels. Verify that acceptance appears only after the user checks the write outcome, including after reload. LAB-3010 aligns the exact Russian expectations for package changes and manual edits. LAB-3282: verify late reply text closes the replaced card’s confirmation and the new card can confirm a replacement in both timelines. Verify journal refresh when returning to a reloaded tab, and keep the confirmed result when a late Replace failure is followed by HTTP 503 from status. Verify a restore recorded by another tab while Open is waiting for its reply.",
+        "packages/app/e2e/regression/session-header.spec.ts": "LAB-2559: check the header with a minimal session fixture and cover the location collapse order with the timeline detail switch from PR #1512 visible. LAB-2592 uses a short transcript and waits for actual scrolling in the desktop drag test. LAB-2685 opens the rename fixture directly, waits for the rename response, and uses the shared app-ready assertion after reload. C3.7b: show unread variables before first save, use the conversation Location, close with the package, and select root and nested nodes without rereading the schema at both viewport sizes. LAB-3233: Use pane widths that distinguish all stages of header collapse. LAB-3283: exercise worktree-name collapse at 920 px with the Files and steps button visible. LAB-2764 checks the worktree label in the wide Loginom Desktop header. LAB-3372: Verify that the copy notice clears both header and package controls at 360, 390, and 1440 px, and the changed package path remains copyable. LAB-3384: cover focus after late project loading at 1440 and 390 px and five saved-conversation reloads at 390 px. LAB-3434: archive the project over the event stream while the workspace submenu has focus and verify focus returns to the location button at 1440 and 390 px.",
+        "packages/app/src/session/session-identity-header.tsx": "LAB-2764 (В-54): give managed projects a direct header action while keeping location details on the avatar and preserving the worktree label when it fits. Expose the header width to the responsive identity layout. LAB-3372: Register the desktop conversation header, including the working-package row, for toast placement. LAB-3384: mount a fresh location menu when the conversation gains a project page and restore focus from the previous trigger or menu. LAB-3434: follow the menu's trigger links to preserve focus from separately portaled submenus when the project is archived.",
+        "packages/app/src/session/screen.tsx": "LAB-2764: show the clickable ancestor trail in the existing mobile location bar. LAB-3372: Register the narrow conversation header and its plugin row as one boundary for toast placement.",
         "packages/app/src/session/header/drag-area.tsx": "LAB-2764: size the native drag region to the measured title gap so it clears controls on a different track.",
         "packages/app/src/session/header/fit-machine.ts": "LAB-2764: compact the header actions when the expanded controls overflow their own track.",
         "packages/app/src/session/header/fit-machine.test.ts": "LAB-2764: verify that actions on a separate track expand again once they fit.",
         "packages/app/src/session/timeline/virtualizer.tsx": "LAB-2653: restore the boundaries and direction when reconciliation retargets either end of a live selection range, and keep selected rows between retained endpoints mounted.",
         "packages/app/src/session/timeline/machine.ts": "LAB-2764: stop following a native jump to the start at a stable scroll range so a row resize cannot pull the reader back to the end.",
         "packages/app/src/session/timeline/machine.test.ts": "LAB-2764: keep follow mode detached after a native jump to the start followed by a row resize.",
-        "packages/app/src/session/timeline/message-timeline.tsx": "LAB-2592 keeps the configuration read for model-stop controls outside the render path so mounting a timeline preserves composer focus after PR #1465. LAB-2708 keeps the step recovery block and the permission footer in the merged timeline.",
+        "packages/app/src/session/timeline/message-timeline.tsx": "LAB-2592 keeps the configuration read for model-stop controls outside the render path so mounting a timeline preserves composer focus after PR #1465. LAB-2708 keeps the step recovery block and the permission footer in the merged timeline. LAB-3364: keep session deletion available from the command palette with the timeline header hidden.",
         "packages/app/component-tests/plugin-graph.spec.ts": "C2.6, C3.18: mounts the built-ins as built-ins, since provider setup and the narrow session header slot are built-in only."
       }
     },
@@ -676,7 +694,7 @@
         "packages/app/src/composer/model.ts": "LAB-2220: name the server that runs the draft in the composer slot input, so an attached .lgp is read where it was uploaded.",
         "packages/plugin/src/gui/builtin.ts": "LAB-2220: `ComposerSlotInput.server` (file classified in CAT-28).",
         "packages/app/e2e/regression/tabs.spec.ts": "LAB-2592 uses the Search button introduced in PR #1461, stubs the optional header RPCs for the tab request test after PR #1533, and waits for the server to record the Recent session view. LAB-2695 verifies that leaving a conversation cancels an attached package read even when the conversation is reopened. LAB-2648: verify Ctrl+N on reload while the restored session route is still loading. LAB-2676: Check the generated session rows against the typed seed. LAB-2793: attach both fixtures in one file picker and observe cancellation of the stale package read before the new diagram opens.",
-        "packages/app/e2e/regression/composer.spec.ts": "LAB-2619: remove ignored legacy defaults from model-limit fixtures. Each scenario already sets its session model. LAB-2621: release a held model catalog after the Go limit appears and verify that the tray stays open until selection changes. LAB-2676: Check the queued prompt fixture against the inbox item type."
+        "packages/app/e2e/regression/composer.spec.ts": "LAB-2619: remove ignored legacy defaults from model-limit fixtures. Each scenario already sets its session model. LAB-2621: release a held model catalog after the Go limit appears and verify that the tray stays open until selection changes. LAB-2676: Check the queued prompt fixture against the inbox item type. LAB-3372: Verify that the draft model and Loginom connection are visible and reachable at both narrow widths."
       }
     },
     {
@@ -700,22 +718,26 @@
         "packages/app/component-tests/plugin-graph.spec.ts",
         "packages/app/src/session/session-identity-header.tsx", "packages/app/e2e/regression/session-header.spec.ts",
         "packages/app/component-tests/mobile-drawer.spec.ts", "packages/app/component-tests/mobile-drawer.fixture.tsx",
+        "packages/app/e2e/regression/mobile-session.spec.ts",
         "packages/app/e2e/utils/mock-api.ts", "packages/app/e2e/utils/mock-server.ts",
         "packages/app/e2e/utils/page-plugin-builtins.ts",
         "packages/gui-plugins/src/loginom-gui/**"
       ],
+      "note": "LAB-3393: mobile-drawer.tsx skips deferred focus restoration when another drawer or dialog has opened. The mobile-session browser test opens Tabs as More options closes and checks that Tabs retains focus.",
       "notes": {
+        "packages/app/src/shell/shell.tsx": "LAB-3372: Pass the active Settings state and measured conversation header clearance to the notification region.",
         "packages/plugin/src/gui/builtin.ts": "C1.4b: optional project-page opening, project settings, and guarded session removal on the navigation seam (file classified in CAT-28). LAB-3214: add optional per-tree removal phases without changing the existing close callback.",
         "packages/app/src/runtime/plugin/navigation.tsx": "C1.4b: route sidebar deletion through the shell's session removal checks. LAB-3214: prepare all roots before committing sidebar deletion and withdraw confirmed project removals from the shell inventory.",
         "packages/app/src/runtime/plugin/session-close.ts": "LAB-3214: dispatch optional per-tree removal phases while preserving the original close guard (file classified in CAT-36).",
         "packages/app/src/runtime/server/runtime.tsx": "LAB-3214: gather close decisions for all requested session trees and distinguish a successful checked DELETE from an idempotent 404 before running post-removal decisions (file classified in CAT-22).",
         "packages/app/src/runtime/server/sync.tsx": "LAB-3214: evict a forgotten project from the visible project inventory and its query cache.",
         "packages/app/e2e/regression/session-header.spec.ts": "C1.4b and LAB-2986: exercise sidebar menus, pinning and the full title on both window widths.",
-        "packages/app/e2e/regression/loginom-close-conversation.spec.ts": "C1.4b and S10-11: verify that cancelling the unsaved package decision from the sidebar keeps the session (file classified in CAT-36). LAB-3214: verify that a failed DELETE keeps clean and unsaved packages open, that partial progress is shown, and that package cleanup failures after DELETE can be dismissed before the project dialog returns. LAB-3319: wait for the mobile drawer to finish closing before reopening it after cancellation.",
+        "packages/app/e2e/regression/loginom-close-conversation.spec.ts": "C1.4b and S10-11: verify that cancelling the unsaved package decision from the sidebar keeps the session (file classified in CAT-36). LAB-3214: verify that a failed DELETE keeps clean and unsaved packages open, that partial progress is shown, and that package cleanup failures after DELETE can be dismissed before the project dialog returns. LAB-3319: wait for the mobile drawer to finish closing before reopening it after cancellation. LAB-3364: verify keyboard and pointer access to sidebar actions, focus after Escape, and the narrow command palette delete action.",
         "packages/app/e2e/utils/settings-wsl.fixture.tsx": "C1.4b: simulate the sidebar change lock for desktop browser tests (file classified in CAT-14). LAB-3214: simulate project folder checks and removal.",
         "packages/app/e2e/utils/mock-api.ts": "LAB-3214: model checked session removal returning 503 and successful project forgetting.",
         "packages/app/e2e/utils/mock-server.ts": "LAB-3214: apply successful deletes to fixture inventories and simulate a checked deletion outage.",
         "packages/gui-plugins/src/loginom-gui/sidebar-actions.tsx": "LAB-3214: keep an open action dialog interactive when the mobile drawer closes.",
+        "packages/app/src/shell/mobile-drawer.tsx": "LAB-3364: preserve focus already restored inside the drawer when a queued drawer autofocus runs.",
         "packages/app/src/shell/mobile-drawer.css": "LAB-2984: the navigation list fills the left drawer so Settings stays at the bottom.",
         "packages/gui-plugins/src/loginom-gui/files-and-steps.tsx": "LAB-2985: open Files and steps over the conversation through 1000 pixels and use the side panel on wider screens.",
         "packages/gui-plugins/src/loginom-gui/turn-review.ts": "LAB-2985: project the current answer's verified file creations, journal and applied instruction sources. Include new packages confirmed present and reopened by either Save As or a REST checkpoint. В-128: omit the separate transfer entry from the journal.",
@@ -765,7 +787,7 @@
       "title": "Built-in plugin page navigation for dashboard links",
       "paths": ["packages/app/src/runtime/plugin/host-apis.tsx"],
       "notes": {
-        "packages/app/src/runtime/plugin/host-apis.tsx": "C3.18 (CAT-14): attach the built-in timeline preset to the window host. LAB-2220: forward optional page search parameters so browser history can distinguish visits. LAB-2837: preserve a built-in skill trial when a draft opens through the project picker.",
+        "packages/app/src/runtime/plugin/host-apis.tsx": "C3.18 (CAT-14): attach the built-in timeline preset to the window host. LAB-2220: forward optional page search parameters so browser history can distinguish visits. LAB-2837: preserve a built-in skill trial when a draft opens through the project picker. LAB-3365: share the existing desktop breakpoint with built-ins.",
         "packages/plugin/src/gui/builtin.ts": "LAB-2220: optional search parameters on the existing built-in page navigation seam (file classified in CAT-28)."
       }
     },
@@ -835,6 +857,7 @@
         "packages/session-ui/src/timeline/session-timeline-row.tsx"
       ],
       "notes": {
+        "packages/app/src/composer/submit.ts": "LAB-3365: share the submission text extraction with the composer validation.",
         "packages/app/src/runtime/server/runtime.tsx": "LAB-2386: give each lookup its own deadline when checking whether a missing message belongs to a deleted conversation.",
         "packages/app/src/session/composer/region.tsx": "LAB-2985: use the same todo reader as the Files and steps panel.",
         "packages/session-ui/src/message/message-content.tsx": "LAB-2985: show the localized fork explanation in the menu so it is available on touch screens and to screen readers. LAB-3010 uses the visible and accessible fork explanation from PR #1674.",
@@ -932,7 +955,6 @@
         "packages/app/src/session/route.tsx", "packages/app/src/session/timeline/cursor.ts",
         "packages/core/src/plugin/product.ts", "packages/core/src/session/inbox.ts",
         "packages/core/src/session/runner/llm.ts", "packages/core/test/session-runner.test.ts",
-        "packages/server/test/loginom-package-state.test.ts", "packages/server/src/handlers/rpc.ts",
         "packages/server/src/handlers/persistent-pty.ts", "packages/protocol/src/groups/experimental.ts",
         "packages/schema/src/session-event.ts", "packages/protocol/openapi.json",
         "packages/client/src/effect/api/api.ts", "packages/client/src/promise/generated/types.ts",
@@ -962,6 +984,12 @@
         "packages/gui-plugins/src/main.ts", "packages/gui-plugins/src/renderer.ts", "packages/gui-plugins/src/loginom-gui/**"
       ],
       "notes": {
+        "packages/app/src/composer/editor/editor.css": "LAB-3372: Wrap the toolbar in narrow new conversations so the model and Loginom connection stay visible.",
+        "packages/app/src/settings/general/interface-mode.css": "LAB-3372: Wrap option labels inside narrow Settings cards so both tab layouts are distinguishable.",
+        "packages/app/src/shell/commands/dialog.css": "LAB-3372: Wrap narrow conversation result titles to preserve distinguishing endings.",
+        "packages/app/src/shell/commands/dialog.tsx": "LAB-3372: Expose the entry type for narrow conversation result layout.",
+        "packages/app/e2e/regression/command-palette.spec.ts": "LAB-3372: Verify that distinguishing conversation title endings fit at 360 and 390 px. LAB-3372: Exercise the complete 24-result audit and selecting the longer title after scrolling.",
+        "packages/app/e2e/utils/narrow-layout.ts": "LAB-3372: Share viewport and geometry assertions for the narrow layout browser regressions.",
         "packages/app/e2e/regression/timeline-cache.spec.ts": "LAB-3233: Exercise cached and verified paths from valid live replies and keep the inactive timeline responsive to a new fragment.",
         "packages/app/src/settings/providers/providers.tsx": "LAB-3125: List only available built-in setup actions in provider settings.",
         "packages/app/src/providers/connect/setups.ts": "LAB-3125: Observe policy-backed setup placement in Settings and in the connection dialog, with the original preferFirst hook for other built-in forms.",
@@ -969,7 +997,7 @@
         "packages/app/component-tests/timeline-virtualizer.spec.ts": "LAB-3029 (#64565): verify rows keep their identities through removals and repeated keys.",
         "packages/app/test-browser/timeline-projection.test.ts": "LAB-3029 (#64565): verify empty completed reasoning disappears in one publication.",
         "packages/app/e2e/regression/tabs.spec.ts": "C4.1b package picker and C3.7b read-only variables at desktop and narrow widths, with cancellation, retry, and root and nested schema navigation including a braced uppercase GUID. LAB-3008: keep the connection outage active until the variables alert appears so background polling cannot consume it.",
-        "packages/app/e2e/utils/loginom-schema.ts": "C3.7b: share saved node GUIDs between the schema and variables fixtures. LAB-2217: expand the completed turn summary before using step actions.",
+        "packages/app/e2e/utils/loginom-schema.ts": "C3.7b: share saved node GUIDs between the schema and variables fixtures. LAB-2217: expand the completed turn summary before using step actions. LAB-2249: supply live graphs with timed, untimed and inapplicable row counts, including single digits, tight and crossing links.",
         "packages/app/src/settings/appearance/appearance.tsx": "LAB-2985: remove the upstream theme documentation link.",
         "packages/app/src/settings/providers/extensions.tsx": "LAB-2985: remove the upstream skill documentation link.",
         "packages/app/src/settings/workspaces/project-extensions.tsx": "LAB-2985: remove the upstream skill documentation link in project settings.",
@@ -980,13 +1008,17 @@
         "packages/session-ui/src/todos.ts": "LAB-2985: decode the recorded plan for the composer and the Files and steps panel.",
         "packages/session-ui/component-tests/session-message-projection.spec.ts": "LAB-2985: verify the fork explanation is visible and accessible. LAB-3010 preserves that check.",
         "packages/ui/src/feedback/toast/toast.tsx": "LAB-2986: respect the configured swipe direction.",
-        "packages/ui/src/feedback/toast/toast.css": "LAB-2986: stack collapsed toasts toward the page for top and bottom positions.",
+        "packages/ui/src/feedback/toast/toast.css": "LAB-2986: stack collapsed toasts toward the page for top and bottom positions. LAB-3372: Set the narrow toast dismiss target to 24 by 24 px.",
         "packages/gui-plugins/src/loginom-gui/package-schema/schema.css": "LAB-2986: show graph status marks at 12 pixels.",
-        "packages/gui-plugins/src/loginom-gui/package-changes.tsx": "LAB-2986: explain the consequence before restoration and preserve dialog opener focus while confirmation is pending.",
+        "packages/gui-plugins/src/loginom-gui/package-schema/renderer.tsx": "LAB-3282: pass the shared replacement requests to the schema page.",
+        "packages/gui-plugins/src/loginom-gui/package-schema/page.tsx": "LAB-3282: read the journal through the same package actions on the schema page.",
+        "packages/gui-plugins/src/loginom-gui/package-changes.tsx": "LAB-2986: explain the consequence before restoration and preserve dialog opener focus while confirmation is pending. LAB-3282: scope confirmation dialogs to their card. Read the journal on mount, focus, visibility, and after Replace or Restore. Require a fresh status for recovery and retain journal-confirmed outcomes when checking fails. Apply status reads while Open is pending without unlocking the card early.",
+        "packages/gui-plugins/src/loginom-gui/package-changes-renderer.tsx": "LAB-3282: pass the plugin's replacement requests to the timeline cards.",
+        "packages/gui-plugins/src/loginom-gui/package-changes-replacements.ts": "LAB-3282: coordinate in-flight Replace and Restore for the same package publication across views and read the journal after the RPC settles.",
         "packages/gui-plugins/src/loginom-gui/package-changes-machine.ts": "LAB-2986: keep confirmation as a busy state and start the write only after acceptance.",
         "packages/gui-plugins/src/loginom-gui/model-server.tsx": "LAB-2986: explain the custom server API key at the input.",
         "packages/gui-plugins/src/loginom-gui/catalog-page.tsx": "LAB-2986: mark bundled entries as available.",
-        "packages/app/src/shell/notifications/toast.tsx": "LAB-2986: place application toasts below the titlebar, away from composer controls.",
+        "packages/app/src/shell/notifications/toast.tsx": "LAB-2986: place application toasts below the titlebar, away from composer controls. LAB-3372: Move narrow toasts below the header while Settings is active. LAB-3372: Place conversation notifications below the measured header, including the working-package row.",
         "packages/app/e2e/user-story/model-stop.spec.ts": "LAB-2986: expect the accepted Russian wording for a stopped agent. LAB-2386: verify that three conversation deletion confirmations release the composer when message lookups are slow.",
         "packages/server/test/loginom-package-variables.test.ts": "C3.7b HTTP coverage for schema and variables RPCs in one Location, including generation checks on stored projections.",
         "packages/client/src/promise/api.ts": "LAB-2987: define a local fetch hint for callers that need the app's longer response-header budget.",
@@ -1013,10 +1045,10 @@
         "packages/app/e2e/utils/mock-api.ts": "LAB-3165: expose the protocol's internal RPC error and session-not-found error for conversation RPCs.",
         "packages/app/e2e/utils/mock-server.ts": "LAB-3165: answer background product reads without a package or Host, apply the server's directory and workspace routing rules to scoped RPCs, and honor explicit scenario overrides.",
         "packages/app/e2e/utils/timeline.ts": "LAB-2697: emit the typed execution interruption in the stop-continuation fixture.",
-        "packages/app/e2e/utils/loginom-package-changes.ts": "LAB-2697: return distinct publication receipts across isolated tabs and represent a running continuation and its stop, with assistant errors or idle markers.",
-        "packages/app/e2e/regression/loginom-schema.spec.ts": "C3.21b: open both comparison modes from the confirmed Loginom Save fixture, verify revision ownership, mark encoding-only edits and return to the changes after saving. LAB-2986: verify the minimum text size of graph status marks.",
-        "packages/app/e2e/regression/session-timeline-tool-projection.spec.ts": "LAB-2697: exercise publication-bound mutations, recovery from two tabs, and hide the previous card’s actions during a continuation and restore them after a stop in both timelines.",
-        "packages/app/src/settings/settings.css": "LAB-2613: keep the scroll timeline valid in the build and clear the sidebar's wheel containment and fades when the list fits after resizing. LAB-2985: remove the unused skill documentation link styles.",
+        "packages/app/e2e/utils/loginom-package-changes.ts": "LAB-2697: return distinct publication receipts across isolated tabs and represent a running continuation and its stop, with assistant errors or idle markers. LAB-2249: seed timed current and historical link counts in the rendering fixture and expose the archived Save pair with a zero in its summary. LAB-3282: seed an open assistant reply after the session reports idle and allow the replacement response to wait for late reply text, then disconnect or fail with or without a journal entry. Simulate a failed status request and allow a successful reply to wait after the replacement is recorded. Delay a successful Open response while another tab restores the package.",
+        "packages/app/e2e/regression/loginom-schema.spec.ts": "C3.21b: open both comparison modes from the confirmed Loginom Save fixture, verify revision ownership, mark encoding-only edits and return to the changes after saving. LAB-2986: verify the minimum text size of graph status marks. LAB-2249: verify mandatory run times, single-digit counts, touch access, crossing links, the historical view and the confirmed zero in the Save summary.",
+        "packages/app/e2e/regression/session-timeline-tool-projection.spec.ts": "LAB-2697: exercise publication-bound mutations, recovery from two tabs, and hide the previous card’s actions during a continuation and restore them after a stop in both timelines. LAB-3282: check that both timelines show the result of one replacement when late reply text recreates its card during the request. Check that status failures offer a read-only retry and that recovery actions require a fresh journal entry. Verify that a delayed Replace response and a reloaded tab both respect a restore recorded in another tab.",
+        "packages/app/src/settings/settings.css": "LAB-2613: keep the scroll timeline valid in the build and clear the sidebar's wheel containment and fades when the list fits after resizing. LAB-2985: remove the unused skill documentation link styles. LAB-3372: Give the narrow More providers button a 24 px minimum height.",
         "packages/app/e2e/regression/new-session.spec.ts": "LAB-2620: remove an unused branch option locator.",
         "packages/app/e2e/regression/review.spec.ts": "LAB-2620: align the completed compaction fixture with the current protocol. LAB-2985: verify the Russian Files and steps panel at 1440, 900 and 390 pixels, including confirmed creations, a reopened REST checkpoint, journal labels and applied instructions. Verify that a confirmed upload to the public stand appears in the timeline and is omitted from the journal.",
         "packages/app/e2e/regression/session-panel-scrollbar.spec.ts": "LAB-2620: remove an unused chat panel locator.",
@@ -1045,7 +1077,7 @@
         "packages/app/test-browser/builtin-plugins.test.ts": "C2.1: covers registration of the Loginom built-in in gui-plugins/src/main.ts and gui-plugins/src/renderer.ts. LAB-2394: these three paths stay with CAT-10.",
         "packages/gui-plugins/src/loginom-gui/documentation-run.ts": "LAB-2924: confirm documentation from completed local emit receipts with the expected output paths.",
         "packages/app/e2e/regression/menu-scrollbars.spec.ts": "LAB-2621: exercise the overflowing list through the Search action moved in PR #1461.",
-        "packages/app/e2e/regression/mobile-plugins.spec.ts": "LAB-2621: account for the read-only Loginom RPCs from PR #1533 while still checking that staging a comment sends no write. LAB-2838: count the conversation-skill availability check as a background read.",
+        "packages/app/e2e/regression/mobile-plugins.spec.ts": "LAB-2621: account for the read-only Loginom RPCs from PR #1533 while still checking that staging a comment sends no write. LAB-2838: count the conversation-skill availability check as a background read. LAB-3372: Verify the All files target has 28 px of height at both narrow widths. LAB-3372: Verify the full CSV filename fits in the tab and file heading at both narrow widths.",
         "packages/app/e2e/regression/mobile-timeline-scroll.spec.ts": "LAB-2621: wait for the timeline to reveal its rows, hit-test below the package-state strip from PR #1533, and release a resting touch. LAB-3233: Seed unfinished text in gesture fixtures and stream the text that changes the active timeline.",
         "packages/app/e2e/regression/multi-server.spec.ts": "LAB-2621: wait for the routed transcript request before advancing the resolution timeout.",
         "packages/app/e2e/utils/command-palette.ts": "LAB-2621: serve idle Loginom package, busy and window reads introduced by PR #1533.",
@@ -1074,6 +1106,20 @@
         "packages/app/e2e/regression/home.spec.ts": "Covers title and project matches during a prompt search failure and clears the status after recovery."
       }
     },
+    {
+      "id": "CAT-38",
+      "title": "Block typed side questions in narrow windows (LAB-3365)",
+      "paths": [
+        "packages/app/src/runtime/plugin/commands.tsx",
+        "packages/app/src/shell/commands/command.tsx",
+        "packages/gui-plugins/src/btw/renderer.tsx",
+        "packages/gui-plugins/src/btw/index.ts",
+        "packages/gui-plugins/src/btw/i18n/en.ts",
+        "packages/gui-plugins/src/btw/i18n/ru.ts",
+        "packages/app/e2e/regression/btw-sidebar.spec.ts"
+      ],
+      "note": "The built-in slash command supplies a localized reason when the side panel is unavailable. The composer preserves the draft and can submit it as a side question after resizing."
+    },
     { "id": "CAT-11", "title": "Terminal UI", "paths": ["packages/tui/**"] },
     {
       "id": "CAT-12",
@@ -1085,6 +1131,8 @@
         "packages/client/src/solid/data.ts", "packages/**"
       ],
       "notes": {
+        "packages/gui-plugins/src/file/artifact-view.css": "LAB-3372: Wrap filenames in the mobile file toolbar and give its text room to grow.",
+        "packages/gui-plugins/src/file/mobile.tsx": "LAB-3372: Wrap full filenames in mobile file tabs while retaining the larger All files target.",
         "packages/cli/src/index.ts": "LAB-3292: write a typed migration failure as the final stderr line while retaining the original error.",
         "packages/client/src/service-contender.ts": "LAB-3292: allow callers to start one contender at a time.",
         "packages/client/test/service-contender-pool.test.ts": "LAB-3292: cover a single slow contender and retention of its failure.",

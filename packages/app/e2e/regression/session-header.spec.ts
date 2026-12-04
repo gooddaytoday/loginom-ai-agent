@@ -964,10 +964,11 @@ test.describe("revert", () => {
   })
 })
 
-for (const width of [1280, 390]) {
+for (const width of [360, 390, 1440]) {
   test(`Loginom copies the confirmed path from the working package row at ${width}px`, async ({ page, context }, testInfo) => {
     await context.grantPermissions(["clipboard-read", "clipboard-write"])
-    await page.setViewportSize({ width, height: width === 390 ? 844 : 900 })
+    await page.setViewportSize({ width, height: width === 360 ? 740 : width === 390 ? 844 : 900 })
+    await page.emulateMedia({ reducedMotion: "reduce" })
     const loginom = await openLoginomWindowFixture(page, 1, { canCopy: true })
     const row = page.getByRole("status", { name: "Рабочий пакет", exact: true })
     const copy = row.getByRole("button", { name: "Скопировать путь", exact: true })
@@ -979,6 +980,21 @@ for (const width of [1280, 390]) {
     await expect(row.getByText("Путь последнего сохранения", { exact: true })).toBeVisible()
     await copy.click()
     await expect.poll(clipboard).toBe("/demo/Продажи.lgp")
+
+    const toast = page.locator("[data-sonner-toast]").filter({ hasText: "Скопировано" })
+    await toast.getByRole("button", { name: "Закрыть", exact: true }).click({ trial: true })
+    const header = width < 768
+      ? page.getByRole("tablist", { name: "Вид разговора", exact: true })
+      : page.getByRole("button", { name: "Файлы и шаги", exact: true })
+    const [notice, navigation, workingPackage] = await Promise.all([
+      toast.boundingBox(), header.boundingBox(), row.boundingBox(),
+    ])
+
+    if (!notice || !navigation || !workingPackage) throw new Error("Missing session control or notification bounds")
+
+    expect.soft(notice.y).toBeGreaterThanOrEqual(navigation.y + navigation.height)
+    expect.soft(notice.y).toBeGreaterThanOrEqual(workingPackage.y + workingPackage.height)
+    await page.screenshot({ path: testInfo.outputPath(`working-package-toast-${width}.png`), animations: "disabled" })
 
     await loginom.save(newPath)
     await copy.click()
@@ -999,7 +1015,9 @@ for (const width of [1280, 390]) {
     expect(await clipboard()).toBe(newPath)
     await expect(copy).toHaveCount(0)
   })
+}
 
+for (const width of [1280, 390]) {
   test(`Loginom package state and window menu at ${width}px`, async ({ page }, testInfo) => {
     await page.setViewportSize({ width, height: width === 390 ? 844 : 900 })
     await page.clock.install()

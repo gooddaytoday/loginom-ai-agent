@@ -38,7 +38,7 @@ import { useSettingsSurface } from "@/settings/surface"
 import { pathKey } from "@/workspaces/path-key"
 import { isProjectDirectory, workspaceDirectories } from "@/workspaces/paths"
 import { sessionHref } from "@/shell/routes/session"
-import { showToast } from "@/shell/notifications/toast"
+import { showToast, ToastHeaderContext } from "@/shell/notifications/toast"
 import { sessionTitle } from "./title"
 import { SessionHeaderSeparator } from "./header/separator"
 import { createSessionHeaderFit } from "./header/fit"
@@ -49,10 +49,16 @@ import "./session-identity-header.css"
 const SessionHeaderCollapse = createContext<() => number>(() => 0)
 
 export function SessionTitleHeader(props: ParentProps<{ extra?: JSX.Element; extraHeight?: number }>) {
+  const toastHeader = useContext(ToastHeaderContext)
+
   return (
     <>
       {/* The bottom inset reserves room for the fade without covering rows stuck below the bar. */}
-      <div data-session-title class="@container/session-header pointer-events-none sticky top-0 z-30 w-full pb-4">
+      <div
+        ref={toastHeader}
+        data-session-title
+        class="@container/session-header pointer-events-none sticky top-0 z-30 w-full pb-4"
+      >
         <div class="pointer-events-auto flex items-center bg-v2-background-bg-base pe-[var(--session-header-inset-end,12px)] ps-2.5">
           <CollapsedSidebarToggleSpace />
           <div class="min-w-0 flex-1">{props.children}</div>

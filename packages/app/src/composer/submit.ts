@@ -575,7 +575,7 @@ function selectionModel(selection: ComposerSelection) {
   return model
 }
 
-function submissionText(prompt: Prompt) {
+export function submissionText(prompt: Prompt) {
   return prompt.map((part) => ("content" in part ? part.content : "")).join("")
 }
 
