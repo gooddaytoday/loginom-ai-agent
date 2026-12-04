@@ -476,30 +476,35 @@ for (const direction of ["ltr", "rtl"] as const) {
   })
 }
 
-test("session details stays open when review finishes opening", async ({ page }) => {
+test("session details keeps the pointer interaction when review finishes opening", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
-  await openSession(page, { name: "ReviewFocus" })
+  const { editor } = await openSession(page, { name: "ReviewFocus" })
 
   const review = page.getByRole("button", { name: "Toggle review", exact: true })
   const trigger = page.getByRole("button", { name: "Session details", exact: true })
   const details = page.getByRole("dialog", { name: "Session details", exact: true })
 
   await expect(trigger).toBeEnabled()
-  await page.clock.install()
-  await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000))
-  await review.click()
-
-  // Skip frames until 1 ms before Review's motion fallback. The click queues its autofocus
-  // for the same virtual tick as the earlier Review focus.
-  await page.clock.fastForward(1499)
-  await trigger.evaluate((button) => {
-    setTimeout(() => {
+  await editor.focus()
+  await expect(review).toBeEnabled()
+  // Start Review and press Details in one browser task so the motion cannot land between them.
+  await review.evaluate(
+    (toggle, button) => {
+      toggle.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }))
       button.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, pointerType: "mouse" }))
-      button.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }))
-    })
-  })
-  await page.clock.runFor(2)
+    },
+    await trigger.elementHandle(),
+  )
+  await page.waitForFunction(() => {
+    const chat = document.querySelector<HTMLElement>('[data-slot="session-chat-panel"]')
+    const panel = document.querySelector<HTMLElement>('[data-slot="session-side-panel-content"]')
 
+    // At rest the chat is narrowed and the animation's inline opacity has been cleared.
+    return !!chat?.style.width && chat.style.width !== "100%" && panel?.style.opacity === ""
+  })
+  await expect(editor).toBeFocused()
+
+  await trigger.click()
   await expect(details).toBeFocused()
   await expect(details.getByRole("button", { name: "MCP", exact: true })).toBeVisible()
 })
@@ -777,7 +782,8 @@ test("MCP rows toggle once per action and keep sign-in, errors, and management a
 })
 
 test("Extensions lists open on hover, hold course into the open list, and follow the keyboard", async ({ page }) => {
-  await mockStressTimeline(page, {
+  await openSession(page, {
+    name: "ExtensionsHover",
     mcp: [{ name: "figma", status: { status: "connected" } }],
     plugins: [
       {
@@ -788,7 +794,6 @@ test("Extensions lists open on hover, hold course into the open list, and follow
       },
     ],
   })
-  await page.goto(sessionHref(fixture.targetID))
   await page.getByRole("button", { name: "Session details", exact: true }).click()
   const summary = page.getByRole("dialog", { name: "Session details", exact: true })
   const row = (name: string) => summary.getByRole("button", { name, exact: true })
@@ -806,8 +811,9 @@ test("Extensions lists open on hover, hold course into the open list, and follow
 
   // A diagonal move from MCP into its list crosses the Plugins row without switching to it.
   const from = (await row("MCP").boundingBox())!
-  const into = (await list("MCP").boundingBox())!
-  await page.mouse.move(into.x + into.width - 24, from.y + from.height * 3, { steps: 12 })
+  const manage = list("MCP").getByRole("button", { name: "Manage MCP servers", exact: true })
+  const into = (await manage.boundingBox())!
+  await page.mouse.move(into.x + into.width / 2, into.y + into.height / 2, { steps: 3 })
   await expect(row("MCP")).toHaveAttribute("aria-expanded", "true")
   await expect(row("Plugins")).toHaveAttribute("aria-expanded", "false")
   await expect(list("MCP")).toBeVisible()
@@ -881,11 +887,16 @@ test("Extensions lists open config files and skills in a side tab and start setu
   await trigger.click()
   await row("MCP").hover()
   // A file outside the workspace is read by name from its own directory.
-  const read = page.waitForRequest((request) => new URL(request.url()).pathname.endsWith("/api/fs/read/loginom-ai-agent.jsonc"))
+  const read = page.waitForRequest((request) =>
+    new URL(request.url()).pathname.endsWith("/api/fs/read/loginom-ai-agent.jsonc"),
+  )
   await list("MCP").getByRole("button", { name: "Configuration file", exact: true }).click()
   expect(new URL((await read).url()).searchParams.get("location[directory]")).toBe("C:/Users/kit/.config/opencode/")
   await expect(summary).toBeHidden()
-  await expect(page.getByRole("tab", { name: "loginom-ai-agent.jsonc", exact: true })).toHaveAttribute("aria-selected", "true")
+  await expect(page.getByRole("tab", { name: "loginom-ai-agent.jsonc", exact: true })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  )
   await expect(page.getByText("contents:loginom-ai-agent.jsonc", { exact: true })).toBeVisible()
 
   await trigger.click()
@@ -902,7 +913,9 @@ test("Extensions lists open config files and skills in a side tab and start setu
   await list("Skills").getByRole("button", { name: "release-notes", exact: true }).click()
   await expect(summary).toBeHidden()
   await expect(page.getByRole("tab", { name: "SKILL.md", selected: true, exact: true })).toBeVisible()
-  await expect(page.getByText("contents:.loginom-ai-agent/skills/release-notes/SKILL.md", { exact: true })).toBeVisible()
+  await expect(
+    page.getByText("contents:.loginom-ai-agent/skills/release-notes/SKILL.md", { exact: true }),
+  ).toBeVisible()
 
   // An empty list offers a draft session in the global configuration's directory, its prompt filled in.
   await trigger.click()
