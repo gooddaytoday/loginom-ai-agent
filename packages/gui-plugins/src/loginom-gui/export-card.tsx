@@ -1,5 +1,6 @@
 import { createLatest, usePlugin } from "@opencode/plugin/gui"
 import { Button } from "@opencode/ui/button"
+import { actionCardFocusClass, holdActionFocus } from "@opencode/ui/focus"
 import { Icon } from "@opencode/ui/icon"
 import { isRpcError } from "@opencode/client/promise"
 import { Effect, Option, Schedule, Schema } from "effect"
@@ -110,14 +111,17 @@ export function ExportCard(props: { receipt: ExportReceipt; nodeLabel?: string; 
     lifetime.abort()
   })
 
+  let card: HTMLDivElement | undefined
+
   const reveal = async () => {
     const file = localFile()
 
-    if (!desktop || !file?.exists || signal.aborted) return
+    if (!desktop || !file?.exists || signal.aborted || !canReveal(revealState())) return
 
     const request = { path: file.path }
 
-    if (!dispatch({ type: "open", request })) return
+    const finishFocus = holdActionFocus(card)
+    dispatch({ type: "open", request })
 
     const opened = await Effect.runPromise(
       Effect.tryPromise(() => desktop.reveal(request.path)).pipe(
@@ -127,7 +131,9 @@ export function ExportCard(props: { receipt: ExportReceipt; nodeLabel?: string; 
       { signal },
     ).catch(() => false)
 
-    if (!dispatch({ type: "settled", request }) || opened || signal.aborted || localFile()?.path !== request.path) return
+    if (!dispatch({ type: "settled", request })) return
+    finishFocus()
+    if (opened || signal.aborted || localFile()?.path !== request.path) return
 
     refresh()
     ctx.toast.show({ title: ctx.t("export.unavailable"), variant: "error" })
@@ -135,9 +141,11 @@ export function ExportCard(props: { receipt: ExportReceipt; nodeLabel?: string; 
 
   return (
     <div
+      ref={card}
+      tabIndex={-1}
       role="group"
       aria-label={props.receipt.name}
-      class="ms-7 mt-1 flex min-w-0 max-w-full items-start gap-2 rounded-md border border-v2-border-border-base p-2"
+      class={`ms-7 mt-1 flex min-w-0 max-w-full items-start gap-2 rounded-md border border-v2-border-border-base p-2 ${actionCardFocusClass}`}
     >
       <Icon name="file-document" class="shrink-0 text-v2-icon-icon-muted" />
       <div class="min-w-0 break-words">
@@ -148,6 +156,7 @@ export function ExportCard(props: { receipt: ExportReceipt; nodeLabel?: string; 
         <Show when={localFile()}>
           {(file) => (
             <Button
+              data-primary-action
               variant="ghost"
               size="small"
               class="mt-1"

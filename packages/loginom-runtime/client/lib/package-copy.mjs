@@ -38,6 +38,8 @@ const revisionOf = (copy, originalHash, copyHash) =>
 const sidecar = path => path.slice(0,-4) + '.~lgp';
 const snapshot = (...entries) => Object.fromEntries(entries);
 const sameRecord = (path, record, recordID) => record && recordID === copyRecordID(path, record);
+const sameFileVersion = (expected, observed) => observed?.hash === expected.hash
+  && observed.size === expected.size && observed.mtime === expected.mtime;
 const sameBackup = (path, record, recordID) =>
   recordID === undefined ? record && !record.recordID : sameRecord(path, record, recordID);
 
@@ -504,6 +506,10 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
     return output;
 
     async function replace({path, source, sourceHash, previous, backupPath, next, review, replacement, restore = false, reuseBackup = false, result}) {
+      if (next.createdPackages?.[path]) {
+        next.createdPackages = {...next.createdPackages};
+        delete next.createdPackages[path];
+      }
       await exact(path, previous);
       await exact(source, sourceHash);
       abortBeforeDispatch(signal);
@@ -581,6 +587,29 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
     async draftFor(path) {
       const {copy} = await read();
       return copy && copy.path === path && !copy.discarded ? draft(copy) : undefined;
+    },
+    rememberCreatedPackage(path, version) {
+      return enqueue(async () => {
+        const state = await read();
+        if (state.pending) return;
+        const createdPackages = {...state.createdPackages};
+        if (version && sameFileVersion(version, await storage.verifiedVersion(path).catch(() => null)))
+          createdPackages[path] = version;
+        else delete createdPackages[path];
+        if (createdPackages[path] !== state.createdPackages?.[path])
+          await persist({...state, createdPackages});
+        return !!createdPackages[path];
+      });
+    },
+    matchesCreatedPackage(path) {
+      return enqueue(async () => {
+        const {createdPackages, pending} = await read();
+        const expected = createdPackages?.[path];
+        // Earlier development builds stored a bare hash without a verified Save.
+        if (pending || typeof expected?.hash !== 'string' || typeof expected.mtime !== 'string'
+            || !Number.isSafeInteger(expected.size) || expected.size < 1) return false;
+        return sameFileVersion(expected, await storage.verifiedVersion(path));
+      });
     },
     editAccess(path) {
       return enqueue(async () => {

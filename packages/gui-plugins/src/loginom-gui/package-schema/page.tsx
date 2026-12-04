@@ -172,7 +172,10 @@ function LinkCount(props: {
           onClick={() => setTapped(!tapped())}
           onBlur={() => setTapped(false)}
           onKeyDown={(event) => {
-            if (event.key === "Escape") setTapped(false)
+            if (event.key !== "Escape" || !tapped()) return
+
+            event.preventDefault()
+            setTapped(false)
           }}
         >
           {props.anchor ? (compact() ? "…" : props.number) : `${props.endpoints} · …`}
@@ -747,17 +750,15 @@ export default function SchemaPage(props: DiagramProps) {
   }
 
   return (
-    <main class="loginom-schema-page">
-      <div class="loginom-schema-content">
-        <p class="loginom-schema-muted">{props.t("loginom")}</p>
-        <h1>
-          <Show when={changes()} fallback={props.t("packages")}>
-            {(changes) => props.t("schema.changesTitle", { name: changes().packageName })}
-          </Show>
-        </h1>
-        <SchemaDiagram {...props} />
-      </div>
-    </main>
+    <div class="loginom-schema-content">
+      <p class="loginom-schema-muted">{props.t("loginom")}</p>
+      <h1>
+        <Show when={changes()} fallback={props.t("packages")}>
+          {(changes) => props.t("schema.changesTitle", { name: changes().packageName })}
+        </Show>
+      </h1>
+      <SchemaDiagram {...props} />
+    </div>
   )
 }
 
