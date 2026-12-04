@@ -683,23 +683,26 @@ for(const fault of ['cancelled','unknown','wrong-bytes','changed-mtime','late-ha
   let downloads=0,uploads=0,cancelledReceipt,shutdownDeadline,clock=Date.now();
   const initialVersion={bytes:artifact.bytes,mtime:'2026-11-28T00:00:00.000Z'};
   const ack=Promise.withResolvers();
+  const closeAuditReached=Promise.withResolvers();
   let reachedAck=false;
   let eventsAtCloseAudit;
   const stalledReceipt=fault==='stalled-close-audit-and-receipt';
   const stalledCloseAudit=fault==='stalled-close-audit'||stalledReceipt;
   const stalled=stalledCloseAudit||['stalled-ack','stalled-terminal'].includes(fault);
   const receiptRelease=Promise.withResolvers();
+  const blockedReceiptReached=Promise.withResolvers();
   let attemptedBlockedReceipt=false;
   const receiptPath=join(directory,'saved-package-cleanup.json');
   if(stalledReceipt)f.writeCleanupReceipt=(file,data)=>{
     if(!isCleanupReceipt(file,receiptPath)||JSON.parse(data).audit_error?.code!=='CLEANUP_AUDIT_DEADLINE')return;
     attemptedBlockedReceipt=true;
+    blockedReceiptReached.resolve();
     return receiptRelease.promise;
   };
   const auditError=fault==='stalled-terminal'?{code:'ARTIFACT_DELIVERY_AUDIT_DEADLINE'}:
     fault==='terminal-error'?{code:'ARTIFACT_DELIVERY_AUDIT_WRITE_FAILED',phase:'verification_completed'}:
     stalledCloseAudit?{code:'CLEANUP_AUDIT_DEADLINE'}:null;
-  f.artifactNow=stalled?Date.now:()=>clock;
+  f.artifactNow=stalled?()=>Date.now():()=>clock;
   f.beforeArtifactRecord=event=>{
     if(fault==='terminal-error'&&event.phase==='verification_completed')throw Object.assign(Error('Private journal write failed'),{code:'EIO'});
   };
@@ -708,7 +711,10 @@ for(const fault of ['cancelled','unknown','wrong-bytes','changed-mtime','late-ha
     if(stalledCloseAudit?event.event!=='managed_saved_package_cleanup':
       event.phase!==heldPhase&&!(fault==='late-ack'&&event.phase==='artifact_delivery_completed'))return;
     reachedAck=true;
-    if(stalledCloseAudit)eventsAtCloseAudit=[...f.events];
+    if(stalledCloseAudit){
+      eventsAtCloseAudit=[...f.events];
+      closeAuditReached.resolve();
+    }
     if(fault==='late-ack')clock=shutdownDeadline+1;
     if(stalled)await ack.promise;
   };
@@ -783,15 +789,33 @@ for(const fault of ['cancelled','unknown','wrong-bytes','changed-mtime','late-ha
   };
   if(fault==='cancelled')await closeManagedResources(managed,[]);
   else if(stalled){
+    const wallClock={setTimeout,clearTimeout};
+    if(stalledCloseAudit){
+      t.mock.timers.enable({apis:['Date','setTimeout'],now:Date.now()});
+      t.mock.method(performance,'now',()=>Date.now());
+    }
     const started=performance.now();
     const closing=closeManagedResources(managed,[],stalledCloseAudit?{deadline:Date.now()+2000}:undefined);
+    const rejected=assert.rejects(closing,auditError?expectAuditFailure:/LOGINOM_RUNTIME_CLEANUP_FAILED/);
     let timer;
     try{
-      await assert.rejects(Promise.race([closing,new Promise((_,reject)=>{
-        timer=setTimeout(()=>reject(Error('Close still waits for the journal after its budget')),stalledCloseAudit?3000:9000);
-      })]),auditError?expectAuditFailure:/LOGINOM_RUNTIME_CLEANUP_FAILED/);
+      const settle=async()=>{
+        if(stalledCloseAudit){
+          // Upload verification and filesystem I/O must finish before the test expires the close audit.
+          await Promise.race([closeAuditReached.promise,rejected.then(()=>assert.fail('Close skipped the terminal audit'))]);
+          t.mock.timers.tick(1600);
+          if(stalledReceipt){
+            await Promise.race([blockedReceiptReached.promise,rejected.then(()=>assert.fail('Close skipped the failure receipt'))]);
+            t.mock.timers.tick(400);
+          }
+        }
+        await rejected;
+      };
+      await Promise.race([settle(),new Promise((_,reject)=>{
+        timer=wallClock.setTimeout(()=>reject(Error('Close still waits for the journal after its budget')),stalledCloseAudit?30000:9000);
+      })]);
       assert.equal(reachedAck,true);
-      t.diagnostic(`Close refused after ${Math.round(performance.now()-started)} ms with journal acknowledgement still blocked`);
+      t.diagnostic(`Close refused after ${Math.round(performance.now()-started)} ${stalledCloseAudit?'virtual ':''}ms with journal acknowledgement still blocked`);
       if(stalledReceipt){
         assert.equal(attemptedBlockedReceipt,true);
         assert.deepEqual(eventsAtCloseAudit.filter(event=>['package-cleanup','browser-close','window-close'].includes(event)),
@@ -803,9 +827,10 @@ for(const fault of ['cancelled','unknown','wrong-bytes','changed-mtime','late-ha
       }
       if(!stalledCloseAudit)assert.equal(bridge.hasUnsettledWork(),true);
     }finally{
-      clearTimeout(timer);
+      wallClock.clearTimeout(timer);
       receiptRelease.resolve();
       ack.resolve();
+      if(stalledCloseAudit)t.mock.timers.tick(2000);
       await closing.catch(()=>{});
       await f.artifactRuntime.closeArtifactDeliveries();
     }

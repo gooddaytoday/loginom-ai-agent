@@ -1,0 +1,18 @@
+{
+  "compilerOptions": {
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "target": "ESNext",
+    "lib": ["ESNext", "DOM", "DOM.Iterable"],
+    "module": "preserve",
+    "moduleResolution": "bundler",
+    "types": ["bun"],
+    "allowJs": true,
+    "resolveJsonModule": true,
+    "paths": {
+      "@playwright/test": ["../../../../node_modules/.bun/node_modules/@playwright/test"]
+    }
+  },
+  "include": ["*.ts"]
+}

@@ -1,7 +1,9 @@
-/** How long a pointer may rest inside the safe triangle before the row under it takes over. */
-export const AIM_TIMEOUT_MS = 100
+/** How long the trigger's departure gives the pointer to reach the open flyout. */
+const AIM_TIMEOUT_MS = 300
 
 export type Service = "mcp" | "plugins" | "skills"
+export type Point = { x: number; y: number }
+type FlyoutAim = readonly [departure: Point, top: Point, bottom: Point]
 
 /** Where the trigger row sits in the flyout's containing block, and the room around it in the viewport. */
 export type FlyoutAnchor = { readonly row: number; readonly above: number; readonly below: number }
@@ -26,11 +28,12 @@ export type FlyoutState =
       readonly refreshed: readonly Service[]
       readonly issued: number
     }
-  /** The pointer heads for the open list across another row; `target` takes over once the pointer rests. */
+  /** The pointer left the open row; `target` is the row under it if the grace period expires. */
   | {
       readonly status: "aiming"
       readonly service: Service
-      readonly target: Service
+      readonly area: FlyoutAim
+      readonly target: Service | undefined
       readonly attempt: number
       readonly anchor: FlyoutAnchor
       readonly refreshed: readonly Service[]
@@ -45,6 +48,8 @@ export type FlyoutEvent =
       readonly shown: boolean
       readonly anchor: FlyoutAnchor | undefined
     }
+  /** The pointer left the open row towards its flyout. */
+  | { readonly type: "row.left"; readonly service: Service; readonly area: FlyoutAim }
   /** A click or the inline-end arrow key on a row opens its list; `focus` moves focus into it. */
   | {
       readonly type: "row.activated"
@@ -75,8 +80,8 @@ export type FlyoutEvent =
   | { readonly type: "disposed" }
 
 export type FlyoutEffect =
-  /** Starts the aim timer again; it reports `aim.due` with the target row measured. */
-  | { readonly type: "schedule-aim"; readonly attempt: number; readonly target: Service; readonly delayMs: number }
+  /** Starts the grace period; at expiry the driver measures the row currently under the pointer. */
+  | { readonly type: "schedule-aim"; readonly attempt: number; readonly delayMs: number }
   | { readonly type: "cancel-aim" }
   /** The first open lands beside its row at its list's height without a transition; later switches glide. */
   | { readonly type: "snap-open" }
@@ -121,10 +126,13 @@ export function transitionFlyout(state: FlyoutState, event: FlyoutEvent): Flyout
   if (event.type === "aim.due") {
     if (state.status !== "aiming" || event.attempt !== state.attempt) return { state, effects: NONE }
 
-    return event.anchor ? show(state, state.target, event.anchor, false) : settle(state)
+    return state.target && event.anchor ? show(state, state.target, event.anchor, false) : settle(state)
   }
 
   if (event.type === "row.entered") return { state, effects: NONE }
+
+  if (event.type === "row.left")
+    return event.service === state.service ? aim(state, event.area) : { state, effects: NONE }
 
   if (event.type === "row.activated") {
     if (!event.shown || !event.anchor) return settle(state)
@@ -132,9 +140,12 @@ export function transitionFlyout(state: FlyoutState, event: FlyoutEvent): Flyout
     return show(state, event.service, event.anchor, event.focus)
   }
 
-  if (!event.service || event.service === state.service) return settle(state)
+  if (state.status === "aiming" && event.aiming && event.service !== state.service)
+    return event.service === state.target
+      ? { state, effects: NONE }
+      : { state: { ...state, target: event.service }, effects: NONE }
 
-  if (event.aiming) return aim(state, event.service)
+  if (!event.service || event.service === state.service) return settle(state)
 
   return event.anchor ? show(state, event.service, event.anchor, false) : settle(state)
 }
@@ -205,22 +216,20 @@ function show(state: Opened, service: Service, anchor: FlyoutAnchor, focus: bool
   }
 }
 
-// Each move keeps the pointer's aim alive for another timeout; a new target takes a new attempt.
-function aim(state: Opened, target: Service): FlyoutTransition {
-  if (state.status === "aiming" && state.target === target)
-    return { state, effects: [{ type: "schedule-aim", attempt: state.attempt, target, delayMs: AIM_TIMEOUT_MS }] }
+function aim(state: Opened, area: FlyoutAim): FlyoutTransition {
   const attempt = issued(state) + 1
 
   return {
     state: {
       status: "aiming",
       service: state.service,
-      target,
+      area,
+      target: undefined,
       attempt,
       anchor: state.anchor,
       refreshed: state.refreshed,
     },
-    effects: [{ type: "schedule-aim", attempt, target, delayMs: AIM_TIMEOUT_MS }],
+    effects: [{ type: "schedule-aim", attempt, delayMs: AIM_TIMEOUT_MS }],
   }
 }
 
