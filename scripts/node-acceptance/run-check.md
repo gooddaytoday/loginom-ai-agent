@@ -623,6 +623,9 @@ p25 retains `names`). The s8 continuation binds Export by `export_destination` a
 matches «Регион/Категория/Выручка» against saved native labels while keeping
 technical names such as Region/Category/Revenue independent.
 Save, main close/logout and runtime-close ACK must all be confirmed.
+Keep the invocation's `model-close-*` directory as evidence. The Host registers each
+runtime attempt there before launch. The runner requires one ACK per registered
+`attempt_id` and matches the package cleanup receipt to that ACK by `session_id`.
 The table reports `port-read` and the observed path (`port`, `native`, or both).
 Every delivered port must satisfy its path:
 
