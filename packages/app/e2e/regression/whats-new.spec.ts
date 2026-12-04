@@ -1,11 +1,11 @@
 import { expect, test, type Page } from "@playwright/test"
-import pkg from "../../package.json" with { type: "json" }
+import pkg from "../../../../package.json" with { type: "json" }
 import { SERVER, type SeedInput } from "../utils/app"
 import { openHeldStart } from "../utils/direction"
 import { expectAppVisible } from "../utils/waits"
 import { mockWorkspace } from "../utils/workspace"
 
-const current = pkg.version
+const current = process.env.VITE_OPENCODE_VERSION ?? pkg.version
 const SEEN = "opencode.global.dat:plugin.updater.seen"
 const upgraded = { storage: { "highlights.v1": { version: "1.9.1" } } }
 
@@ -70,7 +70,7 @@ async function blockUpstreamChangelog(page: Page) {
 async function start(page: Page, seed: SeedInput) {
   await mockWorkspace(page, { name: "Whats New", sessions: [], seed })
   await page.goto("/")
-  await expectAppVisible(page.getByRole("button", { name: "Settings", exact: true }))
+  await expectAppVisible(page.getByRole("main").getByRole("region", { name: "Recent sessions", exact: true }))
 }
 
 function stored(page: Page, key: string) {
