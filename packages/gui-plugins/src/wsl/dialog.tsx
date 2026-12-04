@@ -49,7 +49,7 @@ export function DialogAddWslServer(props: DialogWslServerProps) {
 
     if (!minWidth) return undefined
 
-    return { "min-width": minWidth, height: "auto" }
+    return { "min-width": minWidth }
   }
 
   return (
