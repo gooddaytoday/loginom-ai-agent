@@ -14,6 +14,8 @@ services/site/** text=auto eol=lf
 # Loginom AI Agent (0.4, B4.14d): files whose exact bytes are committed as SHA256 keep them on every checkout.
 # packages/desktop/test/loginom/committed-hash-attributes.test.mjs checks these rules.
 packages/desktop/test/loginom/fixtures/standalone-cli/**/*.csv text eol=lf
+# DEB maintainer scripts keep their template line endings when rendered.
+packages/desktop/scripts/deb-*.tpl text eol=lf
 # Pinned action catalogs are verified byte-for-byte at runtime.
 packages/loginom-runtime/executor/catalog-releases/** -text
 # Offline Help has a committed manifest of exact page bytes.
