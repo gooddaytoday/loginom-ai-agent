@@ -4,6 +4,7 @@ import { createLatest, type Plugin } from "@opencode/plugin/gui"
 import { BuiltinSlot } from "@opencode/plugin/gui/builtin"
 import { SessionMessage } from "@opencode/schema/session-message"
 import { Button } from "@opencode/ui/button"
+import { actionCardFocusClass, holdActionFocus } from "@opencode/ui/focus"
 import { Icon } from "@opencode/ui/icon"
 import { createMemo, onCleanup, Show } from "solid-js"
 import { createStore, produce } from "solid-js/store"
@@ -140,8 +141,12 @@ export function registerTurnInterruption(
               return next
             }
 
+            let card: HTMLElement | undefined
             const lifetime = new AbortController()
             onCleanup(() => {
+              // Delivery removes the interruption card from the conversation.
+              if (card && card.ownerDocument.activeElement === card && ctx.sessions.current()?.visit === input.session.visit)
+                ctx.screen.current()?.composer.focus()
               dispatch({ type: "disposed" })
               lifetime.abort()
             })
@@ -157,6 +162,7 @@ export function registerTurnInterruption(
             const resume = async () => {
               if (!available() || !view().enabled) return
 
+              const finishFocus = holdActionFocus(card)
               const attempt = crypto.randomUUID()
               const started = dispatch({ type: "start", attempt, requestID: SessionMessage.ID.create() })
 
@@ -186,7 +192,10 @@ export function registerTurnInterruption(
                 blockingFile: checked?.blockingFile,
               })
 
-              if (next.kind !== "sending" || next.attempt !== attempt) return
+              if (next.kind !== "sending" || next.attempt !== attempt) {
+                finishFocus()
+                return
+              }
 
               const accepted = await client.session
                 .prompt(
@@ -212,10 +221,16 @@ export function registerTurnInterruption(
                 )
 
               dispatch({ type: "sent", attempt, ok: accepted })
+              finishFocus()
             }
 
             return (
-              <section class="flex flex-col gap-2 rounded-lg border border-v2-border-border-muted bg-v2-state-bg-danger p-4 text-13-regular text-v2-text-text-base">
+              <section
+                ref={card}
+                tabIndex={-1}
+                aria-label={ctx.t("interruption.title")}
+                class={`flex flex-col gap-2 rounded-lg border border-v2-border-border-muted bg-v2-state-bg-danger p-4 text-13-regular text-v2-text-text-base ${actionCardFocusClass}`}
+              >
                 <div role="status" class="flex flex-col gap-2">
                   <h2 class="flex items-center gap-2 text-14-medium text-v2-state-fg-danger">
                     <Icon name="outline-hexagonal-warning" size="small" />
@@ -251,6 +266,7 @@ export function registerTurnInterruption(
                     <Button
                       type="button"
                       variant="submit"
+                      data-primary-action
                       disabled={!available() || !view().enabled}
                       onClick={() => void resume()}
                     >
