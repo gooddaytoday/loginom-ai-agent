@@ -99,7 +99,7 @@ export async function packageConnection(server: ServerRef, signal: AbortSignal) 
         .rpc(UploadRpc)
         .upload({ name: file.name, content, generation }, { location, signal })
 
-      return toPackage(entry, "/user")
+      return toPackage(entry, entry.path.slice(0, entry.path.lastIndexOf("/")))
     },
   }
 }

@@ -11,7 +11,7 @@ import { stageKnowledgeFixture, waitForKnowledge } from "./fixtures/knowledge"
 
 for (const failure of ["unsized", "none", "starting", "ready", "logout", "scan", "scan-logout"]) test(
   failure === "unsized"
-    ? "only the wizard downloads stored packages from a stream without Size"
+    ? "opens the stored package diagram and downloads the bytes from a stream without Size"
     : failure === "none"
     ? "package listing, upload and schema share one worker slot, leaving the conversation running"
     : failure === "scan-logout"
@@ -57,7 +57,7 @@ for (const failure of ["unsized", "none", "starting", "ready", "logout", "scan",
       process.on("message", async message => {
         const reply = result => process.send({ id: message.id, result });
         if (message.operation === "start") {
-          const { stateDir, generation, chat, packageFolder, packageScan, packageUpload, packagePath, headless } = message.input;
+          const { stateDir, generation, chat, connection, packageFolder, packageScan, packageUpload, packagePath, headless } = message.input;
           const profile = join(stateDir, "generations", String(generation), "chats", chat);
           mkdirSync(profile, { recursive: true });
           writeFileSync(join(profile, "browser-profile"), "fixture");
@@ -76,11 +76,11 @@ for (const failure of ["unsized", "none", "starting", "ready", "logout", "scan",
             if (name === "Uncertain.lgp")
               return process.send({ id: message.id, error: "LOGINOM_PACKAGE_UPLOAD_UNCERTAIN" });
             return reply({ ...started, uploaded: {
-              kind: "package", name, path: folder + "/" + name,
+              kind: "package", name, path: "/" + connection.username + "/" + name,
               sizeBytes: Buffer.from(content, "base64").length, modifiedAt: "2026-02-03T14:30:00.000Z"
             } });
           }
-          if (packagePath === "/common/Unsized.lgp") {
+          if (packagePath === "/fixture/Unsized.lgp") {
             const bytes = readFileSync(${JSON.stringify(savedFixture)});
             const storage = {
               GetFileInfo: () => ({ Size: bytes.length }),
@@ -99,7 +99,7 @@ for (const failure of ["unsized", "none", "starting", "ready", "logout", "scan",
             });
             return reply({ ...started, packageBytes });
           }
-          if (packagePath === "/common/Archive.lgp")
+          if (packagePath === "/fixture/Copy.lgp" || packagePath === "/common/Archive.lgp")
             return reply({ ...started, packageBytes: readFileSync(${JSON.stringify(savedFixture)}, "base64") });
           if (folder === "/user" && failure !== "ready") { startMessage = message; return }
           return reply({ ...started, listings: [{ folder, entries: [], slow: false }], skippedFolders: [], truncated: false });
@@ -139,8 +139,11 @@ for (const failure of ["unsized", "none", "starting", "ready", "logout", "scan",
     try {
       await waitForKnowledge(host)
       if (failure === "unsized") {
-        const unsized = { path: "/common/Unsized.lgp", generation: 1 }
-        expect(await host.storedPackageSchema(unsized)).toBeNull()
+        const unsized = { path: "/fixture/Unsized.lgp", generation: 1 }
+        expect(await host.storedPackageSchema(unsized)).toMatchObject({
+          source: "saved",
+          workflows: [{ nodes: expect.arrayContaining([expect.objectContaining({ label: "Filter" })]) }],
+        })
         expect(await host.storedPackageVariables(unsized)).toBeNull()
         expect(await host.downloadStoredPackage(unsized)).toEqual(await readFile(savedFixture))
         return
@@ -219,11 +222,11 @@ for (const failure of ["unsized", "none", "starting", "ready", "logout", "scan",
         const input = { generation: 1, name: "Copy.lgp", content: "ZGVtbw==" }
         const read = host.readPackageFolders({ folder: "/common/before", generation: 1 })
         const saved = host.uploadPackage(input)
-        const schema = host.storedPackageSchema({ path: "/common/Archive.lgp", generation: 1 })
+        const schema = host.storedPackageSchema({ path: "/fixture/Copy.lgp", generation: 1 })
         const variables = host.storedPackageVariables({ path: "/common/Archive.lgp", generation: 1 })
         expect(await read).toMatchObject({ listings: [{ folder: "/common/before" }] })
         expect(await saved).toEqual({
-          kind: "package", name: "Copy.lgp", path: "/user/Copy.lgp", sizeBytes: 4, modifiedAt: "2026-02-03T14:30:00.000Z",
+          kind: "package", name: "Copy.lgp", path: "/fixture/Copy.lgp", sizeBytes: 4, modifiedAt: "2026-02-03T14:30:00.000Z",
         })
         expect(await schema).toMatchObject({
           source: "saved",
@@ -245,7 +248,7 @@ for (const failure of ["unsized", "none", "starting", "ready", "logout", "scan",
         expect((await readFile(trace, "utf8")).trimEnd().split("\n").slice(-12)).toEqual([
           "start /common/before", "close /common/before",
           "start upload Copy.lgp", "close upload Copy.lgp",
-          "start /common/Archive.lgp", "close /common/Archive.lgp",
+          "start /fixture/Copy.lgp", "close /fixture/Copy.lgp",
           "start /common/Archive.lgp", "close /common/Archive.lgp",
           "start upload Pending.lgp", "close upload Pending.lgp",
           "start /common/after", "close /common/after",

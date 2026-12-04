@@ -1245,15 +1245,16 @@ export async function createLoginomHost(options: {
     },
     async uploadPackage(input: UploadInput, signal?: AbortSignal) {
       if (!Schema.is(UploadInput)(input) || !validUpload(input)) throw Error("LOGINOM_PACKAGE_FOLDER_INVALID")
+      const username = generations.get(input.generation)?.connection.username
       const ready = await packageStorage(input, signal)
       const uploaded = "uploaded" in ready ? ready.uploaded : undefined
-      if (!Schema.is(Package)(uploaded) || uploaded.path !== "/user/" + input.name || uploaded.name !== input.name)
+      if (!username || !Schema.is(Package)(uploaded) || uploaded.path !== `/${username}/${input.name}` || uploaded.name !== input.name)
         throw Error("LOGINOM_PACKAGE_UPLOAD_UNCERTAIN")
       return uploaded
     },
     downloadStoredPackage: (input: StoredPackage, signal?: AbortSignal) => storedPackageBytes(input, signal, true),
     async storedPackageSchema(input: StoredPackage, signal?: AbortSignal) {
-      const bytes = await storedPackageBytes(input, signal)
+      const bytes = await storedPackageBytes(input, signal, true)
       return bytes ? savedPackageSchema(basename(input.path), bytes) : null
     },
     async storedPackageVariables(input: StoredPackage, signal?: AbortSignal) {
