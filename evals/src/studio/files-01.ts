@@ -24,7 +24,7 @@ export function verifyCopy(
 
   const expectedPath = `${folder}/${copyName}`
   // Use one pass so nested formatting cannot turn a longer literal into just the expected path.
-  const literals = /(?<fence>`{3,}|~{3,})[^\r\n]*(?:\r?\n|(?![\s\S]))(?<block>[\s\S]*?)(?<closing>^[\t ]*\k<fence>[\t ]*(?=\r?$)|(?![\s\S]))|(?<ticks>`+)(?<inline>[^`]+)\k<ticks>(?!`)|"(?<double>[^"]+)"|(?<![\p{L}\p{N}])'(?<single>[^']+)'(?![\p{L}\p{N}])|«(?<guillemets>[^»]+)»|“(?<curly>[^”]+)”|„(?<low>[^“]+)“/gmu
+  const literals = /(?<fence>(?<marker>[`~])\k<marker>{2,})[^\r\n]*(?:\r?\n|(?![\s\S]))(?<block>[\s\S]*?)(?<closing>^ {0,3}\k<fence>\k<marker>*[\t ]*(?=\r?$)|(?![\s\S]))|(?<ticks>`+)(?<inline>[^`]+)\k<ticks>(?!`)|"(?<double>[^"]+)"|(?<![\p{L}\p{N}])'(?<single>[^']+)'(?![\p{L}\p{N}])|«(?<guillemets>[^»]+)»|“(?<curly>[^”]+)”|„(?<low>[^“]+)“/gmu
   let formattedPathMatches = false
   const prose = reply.replace(literals, (_segment, ...captures: unknown[]) => {
     const groups = captures.at(-1) as Record<string, string | undefined>

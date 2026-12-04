@@ -52,6 +52,31 @@ test("rejects a longer path in multiline quotes, fenced code and an unquoted lin
   expect(verifyCopy(csv, folder, files, `${block(`${full} backup`)}\nКопия: ${full}.`)).toEqual([])
 })
 
+test("accepts a longer closing fence of the same type", () => {
+  const csv = Buffer.from("order,amount\r\n1,42\r\n")
+  const folder = "/sample-user/attempt"
+  const copy = "sales — копия.csv"
+  const files = [{ name: "sales.csv", bytes: csv }, { name: copy, bytes: csv }]
+  const full = `${folder}/${copy}`
+  expect(verifyCopy(csv, folder, files, ["```text", full, "````"].join("\n"))).toEqual([])
+  expect(verifyCopy(csv, folder, files, ["~~~~text", full, "~~~~~"].join("\n"))).toEqual([])
+  for (const close of ["~~~", "````"]) {
+    expect(verifyCopy(csv, folder, files, ["~~~~text", full, close].join("\n")))
+      .toContain("copy path missing from final reply")
+  }
+})
+
+test("keeps a four-space-indented fence inside the code block", () => {
+  const csv = Buffer.from("order,amount\r\n1,42\r\n")
+  const folder = "/sample-user/attempt"
+  const copy = "sales — копия.csv"
+  const files = [{ name: "sales.csv", bytes: csv }, { name: copy, bytes: csv }]
+  const full = `${folder}/${copy}`
+  expect(verifyCopy(csv, folder, files, ["```text", full, "   ```"].join("\n"))).toEqual([])
+  const reply = ["```text", full, "    ```", "backup", "```"].join("\n")
+  expect(verifyCopy(csv, folder, files, reply)).toContain("copy path missing from final reply")
+})
+
 test("treats proved loss of the attempt folder as a product mismatch even if the answer gives the copy path", () => {
   const csv = Buffer.from("order,amount\r\nα,42\r\n")
   const folder = "/sample-user/attempt"
