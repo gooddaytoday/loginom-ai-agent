@@ -133,6 +133,11 @@ export function Dialog(props: DialogProps) {
         <Content
           data-slot="dialog-content"
           onCloseAutoFocus={local.onCloseAutoFocus}
+          onEscapeKeyDown={(event) => {
+            if (layer) return layer.onEscapeKeyDown(event)
+
+            if (event.isComposing) event.preventDefault()
+          }}
           onPointerDownOutside={(event) => {
             if (local.preventBackdropDismiss) event.preventDefault()
           }}
