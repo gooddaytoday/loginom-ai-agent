@@ -107,6 +107,7 @@ export function PackageChangesCard(props: {
   const controller = new AbortController()
   let closeConfirmation: (() => void) | undefined
   let readGeneration = 0
+  let successfulReadGeneration = 0
   const [journal, setJournal] = createSignal<"checking" | "fresh" | "failed">("checking")
   const replacementRequest = createMemo(() => props.replacements.request(props.session, card()))
   const pendingReplacement = () => replacementRequest() !== undefined
@@ -142,16 +143,26 @@ export function PackageChangesCard(props: {
       (): JournalCheck => ({ outcome: { kind: "unavailable" } }),
     ))
 
-    if (controller.signal.aborted || generation !== readGeneration) return
+    if (controller.signal.aborted) return
+
+    const latest = generation === readGeneration
+    const failed = outcome.kind === "unavailable"
+
+    // A post-write check still supplies the outcome if the newer refresh only failed.
+    if (!latest && (!check || failed || generation < successfulReadGeneration)) return
+
+    if (!failed) successfulReadGeneration = generation
 
     const current = state()
-    const confirmed = current.outcome.kind === "replaced" || current.outcome.kind === "restored"
-    const failed = outcome.kind === "unavailable"
+
+    const confirmed = current.outcome.kind === "replaced" || current.outcome.kind === "restored" ||
+      (!check && current.outcome.kind === "saved")
+
     const next = failed && confirmed ? current.outcome : outcome
     const unchanged = JSON.stringify(next) === JSON.stringify(current.outcome)
 
     batch(() => {
-      setJournal(failed ? "failed" : "fresh")
+      if (latest) setJournal(failed ? "failed" : "fresh")
 
       if (current.kind === "working" &&
           (current.action !== "replace" && current.action !== "restore" || unchanged && !failed)) return

@@ -860,6 +860,53 @@ for (const newTimeline of [false, true]) {
 }
 
 for (const newTimeline of [false, true]) {
+  for (const width of [1440, 390]) {
+    test(`keeps the replacement receipt after a failed focus refresh (${newTimeline ? "new timeline" : "original timeline"}, ${width}px)`, async ({ page }, testInfo) => {
+      const journalStarted = Promise.withResolvers<void>()
+      const journalReply = Promise.withResolvers<void>()
+
+      const { card, calls, backup, copy, revision, sessionID, failNextStatus } = await setupPackageChanges(page, {
+        newTimeline,
+        width,
+        async beforeStatusResponse(outcome) {
+          if (outcome.kind !== "replaced") return
+
+          journalStarted.resolve()
+          await journalReply.promise
+        },
+      })
+
+      const retry = card.getByRole("button", { name: "Повторить проверку" })
+      const receipt = `Исходный пакет заменён. Резервная копия: ${backup}`
+
+      try {
+        await card.getByRole("button", { name: "Заменить исходный…" }).click()
+        await page.getByRole("dialog", { name: "Заменить исходный пакет?" })
+          .getByRole("button", { name: "Заменить", exact: true }).click()
+        await journalStarted.promise
+
+        await failNextStatus()
+        await page.evaluate(() => window.dispatchEvent(new FocusEvent("focus")))
+        await expect(retry).toBeVisible()
+      } finally {
+        journalReply.resolve()
+      }
+
+      await expect(card.getByRole("status")).toHaveText(receipt)
+      await card.scrollIntoViewIfNeeded()
+      await page.screenshot({ path: testInfo.outputPath("replacement-receipt-after-focus.png"), animations: "disabled" })
+      await retry.click()
+      await expect(retry).toHaveCount(0)
+      await expect(card.getByRole("button", { name: "Вернуть прежнюю версию" })).toBeEnabled()
+      await expect(card.getByRole("status")).toHaveText(receipt)
+      expect(calls).toEqual([
+        { method: "replace-original", input: { sessionID, sourcePath: copy, fingerprint: revision, confirmed: true } },
+      ])
+    })
+  }
+}
+
+for (const newTimeline of [false, true]) {
   for (const failedReplaceResponse of ["disconnect", "unavailable"] as const) {
     for (const width of [1440, 390]) {
       for (const status503 of [false, true]) {
