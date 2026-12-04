@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test"
 import type { OpenCodeEvent, SessionInboxInfo, SessionMessageInfo, ShellInfo } from "@opencode/client/promise"
+import { SESSION_DESKTOP_MIN_WIDTH } from "@opencode/plugin/gui/builtin"
 import { PromptInput } from "@opencode/schema/prompt-input"
 import { SessionInbox } from "@opencode/schema/session-inbox"
 import { SessionMessage } from "@opencode/schema/session-message"
@@ -13,6 +14,7 @@ import { openSession, type WorkspaceInput } from "../utils/workspace"
 import { nodeFixture } from "../utils/loginom-node-fixture"
 
 const sessionID = nodeFixture.source.sessionID
+const isNarrow = (page: Page) => (page.viewportSize()?.width ?? 1280) < SESSION_DESKTOP_MIN_WIDTH
 
 // The session.prompt payload, as the server's endpoint validates it.
 const PromptBody = Schema.Struct({
@@ -1193,8 +1195,14 @@ for (const { submission, recovery, extra } of [
     const warning = page.getByText("The Loginom package changed, closed, or could not be verified before delivery.")
     const rows = view.rows.locator('[data-action="session-queue-edit"]')
 
-    const openPackage = () =>
-      page.locator('[data-slot="titlebar-v2"]').getByRole("button", { name: "Тестовый пакет", exact: true }).click()
+    const openPackage = async () => {
+      const titlebar = page.locator('[data-slot="titlebar-v2"]')
+      const narrow = isNarrow(page)
+      if (narrow) await titlebar.getByRole("button", { name: "Tabs", exact: true }).click()
+
+      const tabs = narrow ? page.getByRole("dialog", { name: "Tabs", exact: true }) : titlebar
+      await tabs.getByRole("button", { name: "Тестовый пакет", exact: true }).click()
+    }
 
     const quote = { type: "quote", text: "Check sales", comment: "Use the quarter totals" }
 
@@ -1256,6 +1264,13 @@ for (const { submission, recovery, extra } of [
 
     if (extra === "file") expect(mock.edits[0].files).toEqual([file])
 
+    // Put the independent chip in the draft before the warning can cover the package controls on a narrow screen.
+    if (extra === "chip") {
+      await openPackage()
+      await page.getByRole("button", { name: "Изменить узел с агентом", exact: true }).click()
+      await expect(chip).toHaveCount(1)
+    }
+
     const [rejected] = mock.rows.splice(0, 1)
 
     mock.emit("session.inbox.cancelled", { sessionID, inboxID: rejected.id, reason: "loginom.package-changed" })
@@ -1263,13 +1278,7 @@ for (const { submission, recovery, extra } of [
     await expect(rows).toHaveText([next])
     await expect(userRow(page, rejected.id)).toHaveCount(0)
     await expect(view.input).toHaveText(independent)
-    await expect(chip).toHaveCount(0)
-
-    if (extra === "chip") {
-      await openPackage()
-      await page.getByRole("button", { name: "Изменить узел с агентом", exact: true }).click()
-      await expect(chip).toHaveCount(1)
-    }
+    await expect(chip).toHaveCount(extra === "chip" ? 1 : 0)
 
     if (recovery === "the warning") {
       const restore = page.getByRole("button", { name: "Restore rejected prompt", exact: true })
@@ -1715,6 +1724,12 @@ test("reverting to another prompt replaces the file chips of an earlier restore"
     await chooseUserMessageAction(page, userRow(page, id), action)
     await expect(view.input).toHaveText(text)
     await expect(chip).toHaveCount(chips)
+
+    if (action === "Undo") {
+      const toast = page.locator("[data-sonner-toast]").filter({ has: page.getByText("Reverted", { exact: true }) })
+      await toast.getByRole("button", { name: "Dismiss", exact: true }).click()
+      await expect(toast).toBeHidden()
+    }
   }
 })
 
@@ -1998,19 +2013,19 @@ for (const delivery of ["steer", "queue"] as const) {
           }
         : undefined
 
+    const meta = pending.locator('[data-slot="user-message-meta"]')
+    const narrow = isNarrow(page)
+
     if (colors) {
       // A pending steer is grey, switches to it without a transition, and keeps its Pending row in view without hover.
       await expect(bubble).toHaveCSS("background-color", colors.pending.background)
       await expect(bubble).toHaveCSS("color", colors.pending.text)
       await expect(bubble).toHaveCSS("transition-duration", "0s")
       await expect(pending.locator('[data-slot="user-message-copy-wrapper"]')).toHaveCSS("opacity", "1")
-      // Pending closes the meta line, after the agent and model that show on hover.
-      await expect(pending.locator('[data-slot="user-message-meta"]')).toHaveText(
-        /^Build\s*·\s*Queue Model\s*·\s*Pending$/,
-        {
-          useInnerText: true,
-        },
-      )
+      await expect(meta.getByText("Pending", { exact: true })).toBeVisible()
+      await expect(meta).toHaveText(narrow ? "Pending" : /^Build\s*·\s*Queue Model\s*·\s*Pending$/, {
+        useInnerText: true,
+      })
       await bubble.evaluate((element) => (element.dataset.deliveryMarker = "pending"))
     }
 
@@ -2092,7 +2107,7 @@ for (const delivery of ["steer", "queue"] as const) {
 
     if (colors) {
       await expect(bubble).toHaveAttribute("data-delivery-marker", "pending")
-      await expect(pending.locator('[data-slot="user-message-meta"]')).toHaveText(/^Build\s*·\s*Queue Model$/, {
+      await expect(meta).toHaveText(narrow ? "" : /^Build\s*·\s*Queue Model$/, {
         useInnerText: true,
       })
       await expect(bubble).toHaveCSS("background-color", colors.delivered.background)

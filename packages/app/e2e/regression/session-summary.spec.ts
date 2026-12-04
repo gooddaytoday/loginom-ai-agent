@@ -1,4 +1,5 @@
 import type { ConfigEntry, PluginInfo } from "@opencode/client/promise"
+import { SESSION_DESKTOP_MIN_WIDTH } from "@opencode/plugin/gui/builtin"
 import { expect, test, type Locator, type Page } from "@playwright/test"
 import { SERVER, holdRoute, seed, sessionHref } from "../utils/app"
 import { openWithDirection } from "../utils/direction"
@@ -8,8 +9,33 @@ import { fileDiff, openSession } from "../utils/workspace"
 
 const cors = { "access-control-allow-origin": "*" }
 
+const isNarrow = (page: Page) => (page.viewportSize()?.width ?? 1280) < SESSION_DESKTOP_MIN_WIDTH
+const detailsTrigger = (page: Page) => page.getByRole("button", { name: "Session details", exact: true })
+
+async function openDetails(page: Page) {
+  if (isNarrow(page)) {
+    await page
+      .getByRole("tablist", { name: "Session view", exact: true })
+      .getByRole("tab", { name: "More...", exact: true })
+      .click()
+    await page
+      .getByRole("dialog", { name: "More options", exact: true })
+      .getByRole("button", { name: "Session details", exact: true })
+      .click()
+  } else {
+    await detailsTrigger(page).click()
+  }
+
+  return page.getByRole("dialog", { name: "Session details", exact: true })
+}
+
+function serviceList(page: Page, name: string) {
+  return page.getByRole(isNarrow(page) ? "dialog" : "group", { name, exact: true })
+}
+
 for (const custom of [false, true]) {
   test(`summary toggle ${custom ? "custom" : "default"} shortcut follows the active session`, async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 })
     await mockStressTimeline(page)
     await installStressSessionTabs(page)
 
@@ -70,9 +96,7 @@ test("the summary always shows services under a static, icon-free heading", asyn
     name: "SummaryDisclosure",
     seed: { settings: { sessionSummary: { projectExpanded: true, serverExpanded: false } } },
   })
-  const trigger = page.getByRole("button", { name: "Session details", exact: true })
-  const summary = page.getByRole("dialog", { name: "Session details", exact: true })
-  await trigger.click()
+  const summary = await openDetails(page)
   const server = summary.getByRole("heading", { name: "Extensions", exact: true })
   await expect(server).toBeVisible()
   await expect(server.locator("svg")).toHaveCount(0)
@@ -82,7 +106,7 @@ test("the summary always shows services under a static, icon-free heading", asyn
   await page.keyboard.press("Escape")
   await expect(summary).toBeHidden()
   await page.reload()
-  await trigger.click()
+  await openDetails(page)
   await expect(server).toBeVisible()
   await expect(summary.getByRole("button", { name: "MCP", exact: true })).toBeVisible()
   await page.screenshot({ path: test.info().outputPath("summary-static-heading.png"), animations: "disabled" })
@@ -97,11 +121,11 @@ test("the project menu loads changes on demand and opens review", async ({ page 
     name: "ProjectChanges",
     vcsDiff: [fileDiff("README.md", { additions: 7, deletions: 3 })],
   })
-  await page.getByRole("button", { name: "Session details", exact: true }).click()
-  const summary = page.getByRole("dialog", { name: "Session details", exact: true })
+  const summary = await openDetails(page)
   await expect(summary.getByRole("button", { name: "MCP", exact: true })).toBeVisible()
   expect(requests).toEqual([])
   await page.keyboard.press("Escape")
+  await expect(summary).toBeHidden()
   const changes = await holdRoute(page, (url) => url.pathname === "/api/vcs/diff", { method: "GET" })
   await page.locator('[data-slot="session-location-trigger"]').click()
   const menu = page.locator('[data-slot="session-location-card"]')
@@ -149,7 +173,15 @@ test("the project menu loads changes on demand and opens review", async ({ page 
   await page.screenshot({ path: test.info().outputPath("project-menu-muted-icons.png"), animations: "disabled" })
   await row.click()
   await expect(menu).toBeHidden()
-  await expect(page.locator("#review-panel")).toBeVisible()
+  if (isNarrow(page)) {
+    const views = page.getByRole("tablist", { name: "Session view", exact: true })
+    await expect(views.getByRole("tab", { name: "Changes", exact: true })).toHaveAttribute("aria-selected", "true")
+    await expect(
+      page.locator('[data-component="session-review"]').getByRole("button", { name: "README.md", exact: true }),
+    ).toBeVisible()
+  } else {
+    await expect(page.locator("#review-panel")).toBeVisible()
+  }
 })
 
 // A failed load used to read "No changes", a clean working tree the server never reported.
@@ -230,12 +262,11 @@ test("a subagent shows its details but cannot move to another worktree", async (
   })
   await page.goto(sessionHref(fixture.targetID))
 
-  const summary = page.getByRole("dialog", { name: "Session details", exact: true })
-
-  await page.getByRole("button", { name: "Session details", exact: true }).click()
+  const summary = await openDetails(page)
   await expect(summary.getByRole("button", { name: "MCP", exact: true })).toBeVisible()
   await expect(summary).not.toContainText("feature")
   await page.keyboard.press("Escape")
+  await expect(summary).toBeHidden()
   await expect(page.getByRole("button", { name: "More options", exact: true })).toHaveCount(0)
   await page.locator('[data-slot="session-location-trigger"]').click()
   const location = page.locator('[data-slot="session-location-card"]')
@@ -599,14 +630,41 @@ test("summary catalogs load, refresh while cached, and tell errors from empty", 
   const prefetch = await holdRoute(page, (url) => url.pathname === "/api/plugin")
   const warnings = ownerWarnings(page)
   await page.goto(sessionHref(fixture.targetID))
-  await page.getByRole("button", { name: "Session details", exact: true }).click()
-  const summary = page.getByRole("dialog", { name: "Session details", exact: true })
-  const menu = (name: string) => page.getByRole("group", { name, exact: true })
+  const narrow = isNarrow(page)
+  const summary = await openDetails(page)
+  const menu = (name: string) => serviceList(page, name)
+  const serviceBody = (name: string) => (narrow ? menu(name).locator(".session-service-drawer") : menu(name))
 
   const open = async (name: string) => {
-    const item = summary.getByRole("button", { name, exact: true })
-    await item.click()
+    await summary.getByRole("button", { name, exact: true }).click()
     await expect(menu(name)).toBeVisible()
+  }
+
+  const close = async (name: string) => {
+    if (narrow) {
+      await menu(name).getByRole("button", { name: "Navigate back", exact: true }).click()
+    } else {
+      await menu(name).press("Escape")
+    }
+    await expect(menu(name)).toBeHidden()
+    if (narrow) await expect(summary).toBeVisible()
+    else if (!(await summary.isVisible())) await openDetails(page)
+  }
+
+  const refreshKeeps = async (name: string, path: string, content: string) => {
+    const list = menu(name)
+    const label = list.getByText(content, { exact: true }).and(list.locator(":not(.sr-only)")).filter({ visible: true })
+    await close(name)
+    const refresh = await holdRoute(page, (url) => url.pathname === path, { method: "GET" })
+    await open(name)
+    await refresh.arrived
+    await expect(serviceBody(name)).toHaveAttribute("aria-busy", "true")
+    await expect(label).toBeVisible()
+    await expect(list.getByRole("status")).toHaveCount(0)
+    if (!narrow) await expect(summary).toBeVisible()
+    refresh.release()
+    await expect(serviceBody(name)).toHaveAttribute("aria-busy", "false")
+    await expect(label).toBeVisible()
   }
 
   await prefetch.arrived
@@ -623,56 +681,57 @@ test("summary catalogs load, refresh while cached, and tell errors from empty", 
   await menu("Plugins").getByRole("button", { name: "Retry", exact: true }).click()
   await expect(menu("Plugins").getByText("supermemory", { exact: true })).toBeVisible()
   await expect(menu("Plugins").getByText("builtin", { exact: true })).toHaveCount(0)
-  // The dot is the status: a failed plugin's dot shows its error on hover.
-  await menu("Plugins")
-    .locator(".session-service-row")
-    .filter({ hasText: "broken-plugin" })
-    .locator(".session-service-dot")
-    .hover()
-  await expect(page.getByRole("tooltip")).toHaveText("Plugin failed to activate")
   expect(pluginDirectories.length).toBeGreaterThan(1)
   expect(pluginDirectories.every((directory) => directory === fixture.directory)).toBe(true)
 
+  await refreshKeeps("Plugins", "/api/plugin", "supermemory")
+  if (!narrow) {
+    // The dot is the status: a failed plugin's dot shows its error on hover.
+    await menu("Plugins")
+      .locator(".session-service-row")
+      .filter({ hasText: "broken-plugin" })
+      .locator(".session-service-dot")
+      .hover()
+    await expect(page.getByRole("tooltip")).toHaveText("Plugin failed to activate")
+  }
+  if (narrow) await close("Plugins")
   await open("Skills")
   await expect(menu("Skills").getByText("find-skills", { exact: true })).toBeVisible()
   await expect(menu("Skills").getByText("review-animations", { exact: true })).toBeVisible()
   await expect(menu("Plugins")).toBeHidden()
+  await refreshKeeps("Skills", "/api/skill", "find-skills")
+
+  if (narrow) await close("Skills")
   await open("MCP")
   await expect(
     menu("MCP").locator('[data-slot="truncated-text-label"]').filter({ hasText: "summary-mcp" }),
   ).toBeVisible()
+  await refreshKeeps("MCP", "/api/mcp", "summary-mcp")
+  await close("MCP")
 
-  for (const service of [
-    { name: "MCP", path: "/api/mcp", item: "summary-mcp" },
-    { name: "Plugins", path: "/api/plugin", item: "supermemory" },
-    { name: "Skills", path: "/api/skill", item: "find-skills" },
-  ]) {
-    await expectRefreshKeeps(page, service.name, service.path, service.item)
-  }
-
-  // A refresh that fails keeps the list it had, with its footer and its row's count.
+  // A refresh that fails keeps the list it had and its configuration action.
   state.fail = true
-
   const failed = page.waitForResponse(
     (response) => new URL(response.url()).pathname === "/api/plugin" && response.status() === 500,
   )
 
-  await page.keyboard.press("Escape")
-  await expect(menu("Skills")).toBeHidden()
   await open("Plugins")
   await failed
-  await expect(menu("Plugins")).toHaveAttribute("aria-busy", "false")
+  await expect(serviceBody("Plugins")).toHaveAttribute("aria-busy", "false")
   await expect(menu("Plugins").getByText("supermemory", { exact: true })).toBeVisible()
   await expect(menu("Plugins").getByText("Configuration file")).toBeVisible()
   await expect(menu("Plugins").getByRole("alert")).toHaveCount(0)
-  await expect(
-    summary.getByRole("button", { name: "Plugins", exact: true }).locator(".session-service-count"),
-  ).toHaveText("2")
+  if (!narrow) {
+    await expect(
+      summary.getByRole("button", { name: "Plugins", exact: true }).locator(".session-service-count"),
+    ).toHaveText("2")
+  }
   state.fail = false
 
   state.extra = true
-  await expectRefreshKeeps(page, "Plugins", "/api/plugin", "supermemory")
+  await refreshKeeps("Plugins", "/api/plugin", "supermemory")
   await expect(menu("Plugins").getByText("daytona", { exact: true })).toBeVisible()
+  await close("Plugins")
 
   state.empty = true
 
@@ -682,7 +741,9 @@ test("summary catalogs load, refresh while cached, and tell errors from empty", 
     { name: "Skills", path: "/api/skill", empty: "No skills configured" },
   ]) {
     await open(service.name)
-    await expectRefreshKeeps(page, service.name, service.path, service.empty)
+    await expect(menu(service.name).getByText(service.empty, { exact: true })).toBeVisible()
+    await refreshKeeps(service.name, service.path, service.empty)
+    await close(service.name)
   }
 
   expect(warnings).toEqual([])
@@ -705,10 +766,9 @@ test("MCP rows toggle once per action and keep sign-in, errors, and management a
     if (request.method() === "POST" && url.pathname.startsWith("/api/experimental/mcp/")) writes.push(url.pathname)
   })
   await page.goto(sessionHref(fixture.targetID))
-  await page.getByRole("button", { name: "Session details", exact: true }).click()
-  const item = page.getByRole("button", { name: "MCP", exact: true })
-  await item.click()
-  const submenu = page.getByRole("group", { name: "MCP", exact: true })
+  const summary = await openDetails(page)
+  await summary.getByRole("button", { name: "MCP", exact: true }).click()
+  const submenu = serviceList(page, "MCP")
   await expect(submenu).toBeVisible()
 
   const row = (name: string) =>
@@ -918,6 +978,7 @@ test("Extensions lists open on hover, hold course into the open list, and follow
 })
 
 test("Extensions lists open config files and skills in a side tab and start setup sessions", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
   const global = "C:/Users/kit/.config/opencode/loginom-ai-agent.jsonc"
   const skill = `${fixture.directory}/.loginom-ai-agent/skills/release-notes/SKILL.md`
   let builtinReads = 0
@@ -1006,9 +1067,8 @@ test("multiple desktop connections show the session's server name", async ({ pag
     ],
   })
   await page.goto(sessionHref(fixture.targetID))
-  await page.getByRole("button", { name: "Session details", exact: true }).click()
-  const summary = page.getByRole("dialog", { name: "Session details", exact: true })
-  await expect(summary.getByText("Design server", { exact: true })).toBeVisible()
+  const summary = await openDetails(page)
+  await expect(summary.getByRole("heading", { name: "Design server", exact: true })).toBeVisible()
   await expect(summary.getByRole("button", { name: "MCP", exact: true })).toBeVisible()
 })
 
@@ -1038,8 +1098,7 @@ test.describe("remote configuration", () => {
     })
     await seed(page, { servers: [{ url: remote, name: "Remote server" }] })
     await page.goto(sessionHref(fixture.targetID, remote))
-    const trigger = page.getByRole("button", { name: "Session details", exact: true })
-    const summary = page.getByRole("dialog", { name: "Session details", exact: true })
+    const narrow = isNarrow(page)
     const tooltip = page.getByRole("tooltip")
 
     // Each service opens from a fresh summary: after a copy, the next submenu closes itself (reported defect).
@@ -1048,45 +1107,47 @@ test.describe("remote configuration", () => {
       { name: "Plugins", path: `${home}/plugins.json` },
       { name: "Skills", path: `${home}/skills.jsonc` },
     ].entries()) {
-      await trigger.click()
-      const item = summary.getByRole("button", { name: service.name, exact: true })
-      await item.click()
-      const menu = page.getByRole("group", { name: service.name, exact: true })
+      const summary = await openDetails(page)
+      await summary.getByRole("button", { name: service.name, exact: true }).click()
+      const menu = serviceList(page, service.name)
       await expect(menu).toBeVisible()
       const copy = menu.getByRole("button", { name: "Copy configuration file path", exact: true })
-      await expect(tooltip).toHaveCount(0)
-      await copy.hover()
-      await expect(tooltip).toHaveText("Copy")
 
-      if (index === 0) {
-        await expect
-          .poll(async () => {
-            const icon = (await copy.locator("svg").boundingBox())!
-            const tip = (await tooltip.boundingBox())!
+      if (!narrow) {
+        await expect(tooltip).toHaveCount(0)
+        await copy.hover()
+        await expect(tooltip).toHaveText("Copy")
 
-            return Math.abs(tip.x + tip.width / 2 - icon.x - icon.width / 2)
-          })
-          .toBeLessThanOrEqual(1)
+        if (index === 0) {
+          await expect
+            .poll(async () => {
+              const icon = (await copy.locator("svg").boundingBox())!
+              const tip = (await tooltip.boundingBox())!
+
+              return Math.abs(tip.x + tip.width / 2 - icon.x - icon.width / 2)
+            })
+            .toBeLessThanOrEqual(1)
+        }
       }
 
       await copy.click()
       await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(service.path)
-      await expect(tooltip).toHaveText("Copied")
+      if (!narrow) await expect(tooltip).toHaveText("Copied")
       await expect(menu).toBeVisible()
-      await trigger.click()
+
+      if (narrow) await page.keyboard.press("Escape")
+      else await detailsTrigger(page).click()
+      await expect(menu).toBeHidden()
       await expect(summary).toBeHidden()
     }
 
     entries.length = 0
     await page.evaluate(() => navigator.clipboard.writeText("original clipboard"))
-    await trigger.click()
-    const skills = summary.getByRole("button", { name: "Skills", exact: true })
-    await skills.click()
-    await expect(page.getByRole("group", { name: "Skills", exact: true })).toBeVisible()
-
-    const copy = page
-      .getByRole("group", { name: "Skills", exact: true })
-      .getByRole("button", { name: "Copy configuration file path", exact: true })
+    const summary = await openDetails(page)
+    await summary.getByRole("button", { name: "Skills", exact: true }).click()
+    const menu = serviceList(page, "Skills")
+    await expect(menu).toBeVisible()
+    const copy = menu.getByRole("button", { name: "Copy configuration file path", exact: true })
 
     await copy.click()
     await expect(page.getByText("No configuration file found", { exact: true })).toBeVisible()
@@ -1176,25 +1237,4 @@ async function expectAlignedWithHeader(page: Page, direction: "ltr" | "rtl") {
         : Math.abs(menu.x - header.x - 12)
     })
     .toBeLessThanOrEqual(1)
-}
-
-// Reopens a service submenu while its next catalog request is held: the cached content stays, marked busy.
-async function expectRefreshKeeps(page: Page, name: string, path: string, content: string) {
-  const menu = page.getByRole("group", { name, exact: true })
-  const summary = page.getByRole("dialog", { name: "Session details", exact: true })
-  const label = menu.getByText(content, { exact: true }).and(menu.locator(":not(.sr-only)")).filter({ visible: true })
-  await page.keyboard.press("Escape")
-  await expect(menu).toBeHidden()
-
-  if (!(await summary.isVisible())) await page.getByRole("button", { name: "Session details", exact: true }).click()
-  const refresh = await holdRoute(page, (url) => url.pathname === path, { method: "GET" })
-  await summary.getByRole("button", { name, exact: true }).click()
-  await refresh.arrived
-  await expect(menu).toHaveAttribute("aria-busy", "true")
-  await expect(label).toBeVisible()
-  await expect(menu.getByRole("status")).toHaveCount(0)
-  await expect(summary).toBeVisible()
-  refresh.release()
-  await expect(menu).toHaveAttribute("aria-busy", "false")
-  await expect(label).toBeVisible()
 }
