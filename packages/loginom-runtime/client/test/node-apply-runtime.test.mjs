@@ -25,6 +25,8 @@ import {createExecutionJournal} from '../lib/execution-journal.mjs';
 import {createProtectedOperation} from '../../src/protected-operation.mjs';
 import {createStorageBinding,withStorageIdentity} from '../lib/storage-policy.mjs';
 import {createRedactor} from '../lib/redact.mjs';
+import {makePreparedOutputPortOpenCode} from '../lib/node-port-open.mjs';
+import {configureSeparateOutputPort} from '../lib/port-mapping-procedure.mjs';
 const validateJob=new AjvJsonSchemaValidator().getValidator(nodeJobResultSchema);
 const assertJob=job=>{const result=validateJob(job);assert.equal(result.valid,true,result.errorMessage);};
 const workflow={workflow_id:'wf',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',prefix:'MF;TF-1',navigation_path:[{tid:'path',label:'Scenario'}]};
@@ -386,6 +388,141 @@ for(const phase of Object.keys(guardedSteps))for(const path of ['cli','rpc'])tes
  assert.ok(guard.admit('dock_node_apply',{...r,operation_id:'next'})?.step);
 });
 
+test('inspect checks the actual native output opening before offering recovery', {
+ skip:!process.env.LOGINOM_DOCK_TEST_BROWSER,
+},async t=>{
+ const browser=await chromium.launch({executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER,chromiumSandbox});
+ t.after(()=>browser.close());
+ const page=await browser.newPage();
+ const origin='http://loginom.test',build='7.4.2',sessionId='session';
+ const r=request(),prefix=r.workflow_ref.prefix;
+ r.workflow_ref={...r.workflow_ref,navigation_path:['Server','Package','Workflow'].map((label,i)=>({label,tid:prefix+';cnrNaviMode;b.s_'+i}))};
+ const scope={document_id:r.document_id,workflow_ref:r.workflow_ref};
+ const node={document_id:r.document_id,workflow_id:r.workflow_ref.workflow_id,node_id:'new'};
+ const binding={...scope,node},wizardTid=prefix+';WizrdMCF';
+ await page.route(origin+'/app',route=>route.fulfill({contentType:'text/html',body:
+  '<div class="x-tab-active" data-tid="'+r.workflow_ref.tab_tid+'">tab</div>'
+  +r.workflow_ref.navigation_path.map(({tid,label})=>'<span data-tid="'+tid+'">'+label+'</span>').join('')
+  +'<div id="graph" data-tid="'+prefix+';ModelForm;cmpDiagram"><div id="node" data-tid="node">'
+  +'<button id="port" data-tid="node;Output_Data-0">Output</button></div></div>'
+  +'<div id="menu" class="x-menu" data-tid="mn" hidden><button data-tid="mn;mniConfigurePort">Configure</button></div>'
+  +'<div id="wizard" data-tid="'+wizardTid+'" hidden><label>Cluster <input id="cluster" value="Cluster"></label>'
+  +'<button id="done">Done</button></div>',
+ }));
+ await page.goto(origin+'/app');
+ await page.evaluate(({binding,build,sessionId})=>{
+  class PackageTreeNode {}
+  class WorkFlowTreeNode {}
+  class ModelNodeTreeNode {}
+  class ModelOutputPortsTreeNode {}
+  class ModelPortTreeNode {}
+  class WizardTreeNode {}
+  class ModelForm {}
+  class WizardModelComponentForm {}
+  const tab=document.querySelector('.x-tab-active'),graph=document.querySelector('#graph');
+  const body=document.querySelector('#node'),portButton=document.querySelector('#port');
+  const menu=document.querySelector('#menu'),root=document.querySelector('#wizard');
+  const pkg=Object.assign(new PackageTreeNode(),{Package:{},HasRunningNodes:()=>false});
+  const workflow=Object.assign(new WorkFlowTreeNode(),{ParentNode:pkg});
+  const node={FGuid:binding.node.node_id,data:{},FLocked:false,FCell:{}};
+  const port={FGuid:'port-guid',FCell:{},FPortIndex:0,data:{},parent:node};
+  node.FPorts=[{FCollection:[port]}];
+  const nodeTree=Object.assign(new ModelNodeTreeNode(),{ParentNode:workflow,FGuid:node.FGuid,FModelNode:node.data});
+  const group=Object.assign(new ModelOutputPortsTreeNode(),{ParentNode:nodeTree});
+  const portTree=Object.assign(new ModelPortTreeNode(),{ParentNode:group,FIndex:0,FModelNodePort:port.data});
+  const wizardTree=Object.assign(new WizardTreeNode(),{ParentNode:portTree});
+  const nativeMenu={el:{dom:menu}};
+  const nativeGraph=Object.assign(new ModelForm(),{FPortContextMenu:nativeMenu,FDiagram:{
+   FNodes:{FCollection:[node]},FmxGraph:{container:graph,getCellAt:()=>port.FCell,
+    view:{getState:cell=>({shape:{node:cell===node.FCell?body:portButton}})}},
+  }});
+  const wizard=Object.assign(new WizardModelComponentForm(),{FModelEnginePort:{},FView:{el:{dom:root}}});
+  const card={Controller:{FController:nativeGraph,Node:{data:{node:workflow}}}};
+  portButton.oncontextmenu=event=>{event.preventDefault();nativeGraph.FCurrentPortMenu=port;menu.hidden=false;};
+  menu.firstElementChild.onclick=()=>{
+   menu.hidden=true;graph.hidden=true;root.hidden=false;
+   card.Controller.FController=wizard;card.Controller.Node.data.node=wizardTree;
+  };
+  document.querySelector('#done').onclick=()=>{
+   graph.dataset.savedCluster=document.querySelector('#cluster').value;
+   root.hidden=true;graph.hidden=false;
+   card.Controller.FController=nativeGraph;card.Controller.Node.data.node=workflow;
+  };
+  const connection={Connected:true,UserName:'test',Session:{}};
+  globalThis.Ext={getCmp:id=>id===menu.id?nativeMenu:undefined};
+  globalThis.bg={app:{Version:build,PackageTreeNode,WorkFlowTreeNode,ModelNodeTreeNode,ModelOutputPortsTreeNode,ModelPortTreeNode,WizardTreeNode,ModelForm,
+   Application:{FInstance:{FMainForm:{FMapTree:{FServerConnection:connection},Items:{Workspace:{getActiveTab:()=>card}}}}}}};
+  globalThis.__loginomDockPreparationV1={document,id:binding.document_id,receipts:new Map([['prepare',{
+   phase:'verified',workflowId:binding.workflow_ref.workflow_id,tab,packageNode:pkg,nodeTargetWorkflowNode:workflow,
+   request:JSON.stringify({session:sessionId}),crumbs:binding.workflow_ref.navigation_path,
+   stepSession:{connection,nativeSession:connection.Session,account:connection.UserName},
+  }]])};
+  const ui={document,epoch:'ui-doc',revision:0,captureMutations(records){this.revision+=records.length;}};
+  ui.observer=new MutationObserver(records=>ui.captureMutations(records));
+  ui.observer.observe(document.documentElement,{subtree:true,childList:true,attributes:true,characterData:true});
+  globalThis[Symbol.for('loginom-dock.workspace-ui.identity.v1')]=ui;
+ },{binding,build,sessionId});
+ const runCode=code=>vm.runInNewContext('('+code+')')(page);
+ const actionKey='node.output_port.open.internal',operationId='apply:n1';
+ const f=fixture({execute:runCode,retainedWorkspace:{origin,pathname:'/app',sessionId,expectedBuild:build},wrapDrivers:(ctx,drivers)=>{
+  const source={name:'Cluster',label:'Cluster',record_id:'source',field_id:'field',required:true};
+  return {...drivers,
+   mapPorts:(_mapping,{receipt_id})=>receipt_id==='apply:output_mapping'?configureSeparateOutputPort({
+    async openOutputPort(port){
+     const code=makePreparedOutputPortOpenCode(binding,{port,operation_id:operationId,origin,build,deadline:Date.now()+5000});
+     const envelope=`async page=>{
+      const r=await (${code})(page);
+      return {...r,operation_id:${JSON.stringify(operationId)},action_key:${JSON.stringify(actionKey)},action_revision:'1',phase:'port_open',output:r,error:r.error??null};
+     }`;
+     const opened=await runCode(withBrowserReceipt('('+envelope+')(page)',ctx.receiptOptions(operationId,actionKey,'sig')));
+     assert.equal(opened.status,'SUCCEEDED',JSON.stringify(opened));
+    },
+    async observe(){
+     return {prepared_node_context:await readPreparedNodeContext(page,binding),node_mapping:{
+      verified:true,inventory_complete:true,source_identity_verified:true,mapping_wizard:'DerivedDataSourceOutputSocketWizard',
+      source_fields:[source],target_fields:[{source,required:true}],autosync:false,
+     }};
+    },
+   },{direction:'output',port:0,fields:[{source:{kind:'configured_field',name:'Cluster'},excluded:true}]},[{...source,used:true}]):drivers.mapPorts(),
+   releasePending:async()=>{assert.fail('Release must leave the edited wizard open');},
+  };
+ }});
+ f.graph.workflow_ref=r.workflow_ref;
+ const signal=AbortSignal.timeout(10000),args={operation_id:r.operation_id};
+ const guard=createStepRetry({workspace:()=>scope,observe:async()=>{
+  if(!await page.locator('#graph').isVisible())return {status:'UNAVAILABLE'};
+  const graph=structuredClone(f.graph);graph.nodes[0].locked=false;
+  return {...scope,status:'READY',graph,modified:true,package_ref:{path:'/Draft.lgp'}};
+ },busy:()=>f.runtime.stepCheckBusy(),unsettled:()=>f.runtime.hasUnsettledWork(),
+  receipt:f.runtime.stepReceipt,rebound:f.runtime.stepReboundScope,checkContinuation:f.runtime.checkStepContinuation,
+  markEditedDraft:f.runtime.markEditedDraft,isEditedDraft:f.runtime.isEditedDraft,settleEditedDraft:f.runtime.settleEditedDraft,
+  inspectReleasedDraft:async(id,signal)=>({structuredContent:await f.runtime.inspect({operationId:id,signal,observeOnly:true})}),
+  settleUnapplied:async()=>false,confirmedSave:()=>null,label:()=>r.target.label});
+ const admitted=guard.admit('dock_node_apply',r);
+ f.runtime.startNodeApply(r);
+ const {outcome:stopped}=await f.runtime.waitNodeApply(r.operation_id,{timeoutMs:5000});
+ assert.equal(stopped.error.code,'NODE_APPLY_STOPPED');
+ assert.equal(stopped.output.pending_phase,'output_mapping',JSON.stringify(stopped));
+ assert.match(stopped.error.message,/source.required=true/);
+ await guard.finish('dock_node_apply',r,{structuredContent:stopped},admitted.step,signal);
+ const inspect=observeOnly=>f.runtime.inspect({operationId:r.operation_id,signal,observeOnly});
+ assert.deepEqual((await inspect(false)).output.recovery_options,['abandon_operation']);
+ await page.locator('#cluster').fill('Edited Cluster');
+ for(const observeOnly of [true,false]){
+  const {output}=await inspect(observeOnly);
+  assert.deepEqual(output.recovery_options,[]);
+  assert.deepEqual(output.retained_draft_check,{status:'changed',check:'wizard_input_event'});
+ }
+ await assert.rejects(f.runtime.recover(r.operation_id,{strategy:'abandon_operation',recoveryOperationId:'release',signal}),/save or discard.*Loginom wizard/);
+ assert.equal(await page.locator('#cluster').inputValue(),'Edited Cluster');
+ await page.locator('#done').click();
+ const resolved=await guard.finish('dock_operation_inspect',args,{structuredContent:await inspect(false)},undefined,signal);
+ assert.equal(resolved.structuredContent.output.state,'resolved',JSON.stringify(resolved));
+ assert.equal(resolved.structuredContent.output.cleanup_confirmed,true);
+ assert.equal(resolved._meta.loginomFields.step.outcome,'released');
+ assert.equal(await page.locator('#graph').getAttribute('data-saved-cluster'),'Edited Cluster');
+});
+
 test('step guard reads the original retained node window through CLI and RPC', {
  skip:!process.env.LOGINOM_DOCK_TEST_BROWSER,
 },async t=>{
@@ -665,7 +802,7 @@ test('step guard reads the original retained node window through CLI and RPC', {
   const recoveryArgs={...args,strategy:'abandon_operation',recovery_operation_id:'recover'};
   const recover=()=>f.runtime.recover(r.operation_id,{strategy:recoveryArgs.strategy,recoveryOperationId:recoveryArgs.recovery_operation_id,signal});
   if(beforeRecovery||duringRecovery){
-   await assert.rejects(recover,/Keep the manual changes/);
+   await assert.rejects(recover,/save or discard.*Loginom wizard/);
    assert.equal(await page.locator('#confirm-close').count(),duringRecovery?1:0);
    assert.equal(await page.locator('#condition').inputValue(),gridCheck||reorder||roundTrip?'17':'42');
    if(roundTrip)assert.equal(await page.locator('#second-condition').inputValue(),'42');
@@ -773,8 +910,8 @@ test('step guard reads the original retained node window through CLI and RPC', {
    const inspected=await guard.finish('dock_operation_inspect',args,reply(await f.runtime.inspect({operationId:r.operation_id})),undefined,signal);
    assert.deepEqual(inspected.structuredContent.output.recovery_options,[]);
    assert.deepEqual(inspected.structuredContent.output.next_steps,[]);
-   assert.match(inspected.structuredContent.output.next_step.instruction,/new operation_id/);
-   await assert.rejects(recover,/Keep the manual changes/);
+   assert.match(inspected.structuredContent.output.next_step.instruction,/dock_operation_inspect.*same operation_id/);
+   await assert.rejects(recover,/save or discard.*Loginom wizard/);
    assert.equal(await page.locator('#confirm-close').count(),0);
    assert.equal(await page.locator('#condition').inputValue(),earlyCheckbox?'17':'42');
   }
