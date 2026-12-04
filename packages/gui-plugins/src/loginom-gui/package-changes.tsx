@@ -1,7 +1,7 @@
 import { createKeyed, usePlugin, type MountedSession } from "@opencode/plugin/gui"
 import { nodeCounts } from "@loginom-ai-agent/loginom-host/package-review"
 import { Button } from "@opencode/ui/button"
-import { actionCardFocusClass, holdActionFocus } from "@opencode/ui/focus"
+import { actionCardFocusClass, holdActionFocus, preserveFocusOnUnmount } from "@opencode/ui/focus"
 import { Collapsible } from "@opencode/ui/collapsible"
 import { Option } from "effect"
 import { For, Match, Show, Switch, batch, createMemo, createRoot, createSignal, getOwner, onCleanup, onMount, runWithOwner } from "solid-js"
@@ -450,8 +450,12 @@ export function PackageChangesCard(props: {
 
   return (
     <section
-      ref={cardElement}
+      ref={(element) => {
+        cardElement = element
+        preserveFocusOnUnmount(element)
+      }}
       tabIndex={-1}
+      data-focus-fallback
       aria-label={ctx.t("changes.title")}
       aria-busy={!ready()}
       class={`grid min-w-0 gap-3 rounded-lg border border-border-weak-base bg-surface-base p-4 text-13-regular ${actionCardFocusClass}`}
@@ -523,7 +527,13 @@ export function PackageChangesCard(props: {
         <p role="alert" class="text-text-danger-base">{ctx.t("changes.openFailed")}</p>
       </Show>
       <Show when={!editing() && showsActions(outcome())}>
-        <div ref={actionButtons} class="flex flex-wrap items-center gap-2">
+        <div
+          ref={(element) => {
+            actionButtons = element
+            preserveFocusOnUnmount(element)
+          }}
+          class="flex flex-wrap items-center gap-2"
+        >
           <Switch>
             <Match when={outcome().kind === "draft"}>
               <Button size="small" variant="contrast" data-primary-action data-journal-action disabled={disabled()} onClick={() => void act("save")}>
@@ -629,7 +639,7 @@ export function PackageChangesCard(props: {
         </div>
       </Show>
       <Show when={!props.actionsOnly && outcome().kind !== "discarded"}>
-        <Collapsible variant="ghost">
+        <Collapsible ref={preserveFocusOnUnmount} variant="ghost">
           <Collapsible.Trigger class="gap-1">
             <Collapsible.Arrow class="!opacity-100" />
             {ctx.t("changes.nodeList", { count: String(counts().added + counts().changed + counts().removed) })}

@@ -495,6 +495,122 @@ for (const newTimeline of [false, true]) {
   }
 }
 
+for (const newTimeline of [false, true]) {
+  for (const width of [1440, 390]) {
+    const viewport = `${newTimeline ? "new" : "original"} timeline at ${width}px`
+
+    test(`focus after actions: stays on the card when discard removes the focused schema in the ${viewport}`, async ({ page }) => {
+      const { card } = await setupPackageChanges(page, { width, newTimeline, review: "changes" })
+      const discard = card.getByRole("button", { name: "Отменить изменения", exact: true })
+      const schema = card.getByRole("button", { name: "Посмотреть на схеме", exact: true })
+      await expect(discard).toBeEnabled()
+      const reply = await holdRoute(page, /\/loginom\.package-copy\/discard(?:\?|$)/)
+
+      try {
+        await discard.press("Enter")
+        await reply.arrived
+        await page.keyboard.press("Tab")
+        await expect(schema).toBeFocused()
+
+        reply.release()
+        await expect(card.getByRole("status")).toHaveText("Изменения отменены.")
+        await expect(schema).toHaveCount(0)
+        await expect(card).toBeFocused()
+        expect(await focusedAXNode(page)).toEqual({ role: "region", name: "Изменения пакета" })
+      } finally {
+        reply.release()
+      }
+    })
+
+    test(`focus after actions: stays on the card when another tab discards focused details in the ${viewport}`, async ({ page }) => {
+      const state = packageChangesState()
+      const options = { width, newTimeline, review: "changes", state } as const
+      const { card } = await setupPackageChanges(page, options)
+      const details = card.getByRole("button", { name: /^Изменённые узлы/ })
+      const otherTab = await page.context().newPage()
+
+      try {
+        const other = await setupPackageChanges(otherTab, options)
+        await details.focus()
+        await expect(details).toBeFocused()
+        await other.card.getByRole("button", { name: "Отменить изменения", exact: true }).press("Enter")
+        await expect(other.card.getByRole("status")).toHaveText("Изменения отменены.")
+
+        await page.evaluate(() => window.dispatchEvent(new Event("focus")))
+        await expect(card.getByRole("status")).toHaveText("Изменения отменены.")
+        await expect(details).toHaveCount(0)
+        await expect(card).toBeFocused()
+        expect(await focusedAXNode(page)).toEqual({ role: "region", name: "Изменения пакета" })
+      } finally {
+        await otherTab.close()
+      }
+    })
+
+    test(`focus after actions: stays on the comparison card when execution hides Open in the ${viewport}`, async ({ page }) => {
+      const { card, timeline } = await setupPackageChanges(page, { width, newTimeline, review: "changes" })
+      await expect(card).toHaveAttribute("aria-busy", "false")
+      await card.getByRole("button", { name: "Посмотреть на схеме", exact: true }).press("Enter")
+      const comparison = page.getByRole("main", { name: "Изменения в «Продажи.lgp»" })
+      const controls = comparison.getByRole("region", { name: "Изменения пакета", exact: true })
+      const open = controls.getByRole("button", { name: "Посмотреть в Loginom", exact: true })
+      await expect(open).toBeEnabled()
+      await open.focus()
+      await expect(open).toBeFocused()
+
+      await timeline.send(status("busy"))
+      await expect(open).toHaveCount(0)
+      await expect(controls).toBeFocused()
+      expect(await focusedAXNode(page)).toEqual({ role: "region", name: "Изменения пакета" })
+
+      await timeline.send(status("idle"))
+      await expect(open).toBeEnabled()
+      await expect(controls).toBeFocused()
+    })
+
+    test(`focus after actions: moves to the timeline when execution removes the focused card in the ${viewport}`, async ({ page }) => {
+      const { card, timeline } = await setupPackageChanges(page, { width, newTimeline, review: "changes" })
+      const transcript = page.getByRole("region", { name: "Прокручиваемое содержимое", exact: true })
+      const schema = card.getByRole("button", { name: "Посмотреть на схеме", exact: true })
+      await expect(card).toHaveAttribute("aria-busy", "false")
+      await schema.focus()
+      await expect(schema).toBeFocused()
+
+      await timeline.send(status("busy"))
+      await expect(card).toHaveCount(0)
+      await expect(transcript).toBeFocused()
+      expect(await focusedAXNode(page)).toEqual({ role: "region", name: "Прокручиваемое содержимое" })
+
+      const prompt = page.getByRole("textbox", { name: "Промпт" })
+      await prompt.focus()
+      await page.keyboard.type("Сохранить фокус")
+      await timeline.send(status("idle"))
+      await expect(schema).toBeVisible()
+      await expect(prompt).toBeFocused()
+      await expect(prompt).toHaveText("Сохранить фокус")
+    })
+
+    test(`focus after actions: moves to the timeline when late text invalidates confirmation in the ${viewport}`, async ({
+      page,
+    }, testInfo) => {
+      const { card, calls, timeline } = await setupPackageChanges(page, { width, newTimeline, openReply: "new-text" })
+      const replace = card.getByRole("button", { name: "Заменить исходный…" })
+      const transcript = page.getByRole("region", { name: "Прокручиваемое содержимое" })
+      await expect(replace).toBeEnabled()
+      await replace.press("Enter")
+      const dialog = page.getByRole("dialog", { name: "Заменить исходный пакет?" })
+      await expect(dialog).toBeVisible()
+
+      await timeline.send(partUpdated(textPart(finalPartID, "Сценарий продаж обновлён.", finalMessageID)))
+      await expect(dialog).toHaveCount(0)
+      await expect(replace).toBeEnabled()
+      await expect(transcript).toBeFocused()
+      expect(await focusedAXNode(page)).toEqual({ role: "region", name: "Прокручиваемое содержимое" })
+      expect(calls).toEqual([])
+      await page.screenshot({ path: testInfo.outputPath("late-reply-timeline-focus.png"), animations: "disabled" })
+    })
+  }
+}
+
 test("shows settings and connections published by a confirmed package save", async ({ page }, testInfo) => {
   const { card } = await setupPackageChanges(page, { review: "changes" })
   await page.setViewportSize({ width: 1280, height: 1080 })
