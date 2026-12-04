@@ -2804,6 +2804,9 @@ class Runner:
                         end = min(self.deadline, finished + MODEL_CLOSE_TIMEOUT)
                         closing = True
                     if now >= end:
+                        # Polling can resume after the close deadline even if the CLI has exited.
+                        if closing and child.poll() is not None:
+                            break
                         # The CLI owns runtime close/ACK. Let it close children
                         # before interrupting the whole process group.
                         if not exited:

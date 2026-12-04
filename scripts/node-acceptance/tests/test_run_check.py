@@ -2129,8 +2129,7 @@ ok = status == 'SUCCEEDED'
 
     def test_completed_cli_turn_can_close_after_model_deadline_and_continue(self):
         for mode, failure in [
-                ('completed', None), ('background', None), ('unfinished', 'model deadline'), ('late', 'model deadline'),
-                ('stuck-closing', 'model close deadline')]:
+                ('completed', None), ('background', None), ('unfinished', 'model deadline'), ('late', 'model deadline')]:
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 instance = self.make_runner(root, ('second',))
@@ -2204,7 +2203,7 @@ if mode != 'unfinished':
     emit('session.status', timestamp=int((start + (181 if mode == 'late' else 170)) * 1000),
          status=dict(type='idle'))
 if turn == 'first':
-    advance(231 if mode == 'stuck-closing' else 182)
+    advance(182)
     time.sleep(2.2)
 graph = dict(complete=True, nodes=[dict(ref=dict(node_id='sales'), type='imports.text')], links=[])
 with (profile / 'execution-events.jsonl').open('a') as log:
@@ -2297,6 +2296,66 @@ close()
                             instance.phase('model', command, root, **options)
                 self.assertEqual(signals, [])
                 self.assertEqual(child.returncode, 0)
+
+    def test_close_deadline_only_interrupts_a_running_cli(self):
+        for batch_limit in (185, 600):
+            for cli_state in ('exited', 'exits_during_poll', 'exited_before_idle_read', 'running'):
+                with self.subTest(batch_limit=batch_limit, cli_state=cli_state), tempfile.TemporaryDirectory() as directory:
+                    root = Path(directory)
+                    instance = self.make_runner(root)
+                    instance.options.update(spacing=0, host_load_max=1000000)
+                    started = 1000.0
+                    instance.deadline = started + batch_limit
+                    close_end = started + min(batch_limit, 230)
+                    log = root / 'model.stdout'
+                    signals = []
+
+                    class CLI:
+                        pid = 12345
+                        now = started
+                        returncode = None
+
+                        def clock(self):
+                            if self.now == close_end - 0.002:
+                                self.now = close_end + 0.001
+                            return self.now
+
+                        def poll(self):
+                            if cli_state != 'running' and self.now >= close_end - 0.001 and self.returncode is None:
+                                self.returncode = 0
+                            return self.returncode
+
+                        def wait(self, timeout=None):
+                            if self.returncode is not None:
+                                return self.returncode
+                            if self.now == started:
+                                with log.open('a') as out:
+                                    print(json.dumps(dict(type='session.status', sessionID='chat',
+                                        timestamp=round((started + 170) * 1000), status=dict(type='idle'))), file=out)
+                                self.now = close_end + 0.001 if cli_state == 'exited_before_idle_read' else started + 170
+                            else:
+                                self.now = close_end - 0.002 if cli_state == 'exits_during_poll' else close_end + 0.001
+                            if (code := self.poll()) is not None:
+                                return code
+                            raise subprocess.TimeoutExpired('fake-cli', timeout)
+
+                        def send_signal(self, sig):
+                            signals.append(sig)
+                            self.returncode = 130
+
+                    child = CLI()
+                    fake_time = types.SimpleNamespace(time=child.clock, sleep=time.sleep)
+                    with patch.object(runner, 'time', fake_time), patch.object(runner, 'daemon_pid', return_value=1), \
+                            patch.object(runner.subprocess, 'Popen', return_value=child), \
+                            patch.object(instance, 'memory', return_value={}):
+                        command = ['fake-cli', '--model', 'test/fake']
+                        options = dict(timeout=180, model_finishes=runner.model_finish_times(log))
+                        if cli_state == 'running':
+                            with self.assertRaisesRegex(TimeoutError, '^model close deadline$'):
+                                instance.phase('model', command, root, **options)
+                        else:
+                            self.assertEqual(instance.phase('model', command, root, **options), 0)
+                    self.assertEqual(signals, [signal.SIGINT] if cli_state == 'running' else [])
 
     def test_deadline_interrupts_cli_before_emergency_group_signals(self):
         for exits_on in ['owner', 'group', 'kill']:
