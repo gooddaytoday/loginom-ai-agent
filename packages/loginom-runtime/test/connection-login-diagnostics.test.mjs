@@ -206,7 +206,7 @@ function fixture(failure, error, authenticated = false, rejected = false) {
       if (!rejected) await run("submit", "wait")
       return { jsonValue: async () => rejected ? "rejected" : "authenticated", dispose: async () => {} }
     },
-    goto: async (url, options) => { assert.equal(url, "https://example.test/app/?opaque=private-query&testable=true#private-fragment")
+    goto: async (url, options) => { assert.equal(url, "https://example.test/app/?opaque=private-query&agent=true#private-fragment")
       assert.deepEqual(options, {waitUntil:"domcontentloaded",timeout:60000}); await run("goto", "navigate") },
     locator: selector => selector.includes("btnAvatar") ? avatar : field(selector),
     evaluate: async fn => {

@@ -97,12 +97,13 @@ test("safe views expose defaults and presence flags only; a successful save surv
 test("automation query stays out of saved settings and restored public views", async () => {
   const f = await fixture()
   try {
-    await save(f.service, { ...candidate, url: "https://example.test/app/?testable=false&a=b" })
+    await save(f.service, { ...candidate, url: "https://example.test/app/?agent=false&TeStAbLe=true&a=b" })
     expect((await f.store.read())?.url).toBe("https://example.test/app/?a=b")
     expect((await f.service.api.read()).url).toBe("https://example.test/app/?a=b")
     await f.service.close()
     const record = (await f.store.read())!
-    await f.store.stage({ ...record, generation: 2, revision: 2, url: "https://example.test/app/?a=b&testable=true" })
+    const legacy = { ...record, generation: 2, revision: 3, url: "https://example.test/app/?a=b&TeStAbLe=true&AGENT=false" }
+    await f.store.stage(legacy)
     await f.store.activate(2)
     const restored = await connectionService(f.store, {
       async check() {},
@@ -112,9 +113,10 @@ test("automation query stays out of saved settings and restored public views", a
     })
     try {
       await restored.settled()
-      expect((await restored.api.read()).url).toBe("https://example.test/app/?a=b")
-      expect((await restored.api.status()).url).toBe("https://example.test/app/?a=b")
-      expect((await f.store.read())?.url).toContain("testable=true")
+      const expected = { url: "https://example.test/app/?a=b", generation: 2, revision: 3 }
+      expect(await restored.api.read()).toMatchObject(expected)
+      expect(await restored.api.status()).toMatchObject(expected)
+      expect(await f.store.read()).toMatchObject(legacy)
     } finally {
       await restored.close()
     }
