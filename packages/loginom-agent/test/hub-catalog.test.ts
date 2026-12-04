@@ -4,14 +4,14 @@ import { createServer } from "node:http"
 import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { readOnlineCatalog, readOnlineSkill } from "../src/hub-catalog"
-import { testCatalog } from "./fixture/hub"
+import { readOnlineCatalog, readOnlineScenario, readOnlineSkill } from "../src/hub-catalog"
+import { scenario, testCatalog } from "./fixture/hub"
 
-async function fixture() {
+async function fixture(scenarioBytes?: Uint8Array) {
   const directory = await mkdtemp(join(tmpdir(), "loginom-hub-"))
   const trustedRoot = join(directory, "root.json")
   const profile = join(directory, "profile")
-  const build = testCatalog(join(directory, "versions.sqlite"))
+  const build = testCatalog(join(directory, "versions.sqlite"), scenarioBytes)
   const first = await build(1)
   await writeFile(trustedRoot, first.root)
   let files = first.files
@@ -43,6 +43,7 @@ async function fixture() {
     baseURL,
     independentRelease: () => testCatalog(join(directory, "independent.sqlite"))(1),
     profile,
+    trustedRoot,
     installRoot: (root: Uint8Array) => writeFile(trustedRoot, root),
     interruptAt(path?: string) {
       unavailable = path
@@ -79,6 +80,24 @@ async function fixture() {
     },
   }
 }
+
+test("a Loginom-signed scenario supplies its README and preserves the exact binary package", async () => {
+  const bytes = Uint8Array.of(0x50, 0x4b, 0, 0xff)
+  await using hub = await fixture(bytes)
+  const preview = () => readOnlineScenario(
+    { baseURL: hub.baseURL, profile: hub.profile, online: true, trustedRoot: hub.trustedRoot,
+      signal: AbortSignal.timeout(10_000) },
+    { id: scenario.id, version: scenario.version },
+    (value) => value,
+  )
+  expect(await preview()).toMatchObject({ readme: scenario.readme, name: scenario.name, bytes })
+  const next = await hub.build(2)
+  const archive = [...next.files.keys()].find((path) => path.startsWith(`targets/loginom/${scenario.id}/`))
+  if (!archive) throw new Error("Missing test scenario archive")
+  hub.publish(next)
+  hub.file(archive, Buffer.from("damaged"))
+  expect(await preview()).toBeUndefined()
+})
 
 test("signed metadata supplies the original cards and the reviewing role", async () => {
   await using hub = await fixture()

@@ -63,6 +63,11 @@ const PendingCopyJournal = Schema.Struct({
   }),
 })
 
+function verifiedBrowser(ready: object): Loginom.BrowserStatus {
+  const version = "loginomVersion" in ready ? ready.loginomVersion : undefined
+  return { state: "verified", ...(typeof version === "string" && version.length <= 110 && { version }) }
+}
+
 function resourceStartupError(error: unknown) {
   // JSON parser errors can quote the contents of the damaged manifest.
   return error instanceof SyntaxError
@@ -713,7 +718,7 @@ export async function createLoginomHost(options: {
             throw error
           })
           signal?.throwIfAborted()
-          return { state: "verified" as const }
+          return verifiedBrowser(child.ready)
         } finally {
           if (httpCache) validationCache.inUse = false
           await Promise.all([
@@ -1807,7 +1812,7 @@ export async function createLoginomHost(options: {
         chat,
         launch(current.connection, chat, "chat", startup?.signal, startup?.deadline, false, false, onWindow).then(
           (child) => {
-            service.browserStatus(generation, { state: "verified" })
+            service.browserStatus(generation, verifiedBrowser(child.ready))
             return child
           },
           (error: unknown) => {

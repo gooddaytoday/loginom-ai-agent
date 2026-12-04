@@ -36,3 +36,11 @@ test("the declared inventory rejects path traversal, case collisions, and execut
   expect(() => readItem("community", withFile("RULES/Reference.TXT"))).toThrow()
   expect(() => readItem("community", withFile("execute.sh"))).toThrow()
 })
+
+test("only Loginom can publish a scenario with exactly one README and one package", () => {
+  const files = [["README.md", sha256("Read me"), 7], ["Demo.lgp", sha256("Package"), 7]] as const
+  const scenario = { ...item, kind: "scenario", publisher: "Loginom", files, tree: treeDigest(files) }
+  expect(readItem("loginom", scenario).kind).toBe("scenario")
+  expect(() => readItem("community", { ...scenario, publisher: "Report team" })).toThrow()
+  expect(() => readItem("loginom", { ...scenario, files: [...files, ["Extra.lgp", sha256("Extra"), 5]] })).toThrow()
+})

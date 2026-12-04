@@ -283,6 +283,15 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   const [selected, setSelected] = createSignal<PackageSelection>()
   const [actions, setActions] = createSignal<readonly PackageAction[]>([])
 
+  function rememberPackage(input: RemotePackageSelection, action?: string) {
+    history.update((draft) => {
+      const usage = { package: input.package, usedAt: Date.now() }
+      const recent = action ? { ...usage, action } : usage
+      const account = input.connection.key
+      draft.accounts[account] = remember(draft.accounts[account] ?? [], recent)
+    })
+  }
+
   function open(options: {
     action?: PackageAction
     showPage?: () => void
@@ -313,18 +322,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
           close={dialog.close}
           showPage={options.showPage}
           select={(input) => {
-            if (input.kind === "loginom") {
-              history.update((draft) => {
-                const usage = {
-                  package: input.package,
-                  usedAt: Date.now(),
-                }
-
-                const recent = options.action ? { ...usage, action: options.action.title } : usage
-                const account = input.connection.key
-                draft.accounts[account] = remember(draft.accounts[account] ?? [], recent)
-              })
-            }
+            if (input.kind === "loginom") rememberPackage(input, options.action?.title)
 
             dialog.close()
             options.action?.run(input)
@@ -406,7 +404,13 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     },
     render: () => (
       <Suspense>
-        <Catalog />
+        <Catalog
+          openPackage={(selection) => {
+            rememberPackage(selection)
+            setSelected(selection)
+            builtinContext(ctx).router.openPage("packages")
+          }}
+        />
       </Suspense>
     ),
   })

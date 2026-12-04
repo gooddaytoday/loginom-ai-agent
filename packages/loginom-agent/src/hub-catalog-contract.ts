@@ -1,3 +1,5 @@
+import { Package, ReadFolder } from "@loginom-ai-agent/loginom-host/package-folder"
+import { PackageName, UploadRpc } from "@loginom-ai-agent/loginom-host/package-upload"
 import { Card, hubBundleUploadLimit, itemID, itemRole, itemVersion } from "@loginom-ai-agent/loginom-hub-schema"
 import { Rpc } from "@opencode/plugin/rpc"
 import { Schema } from "effect"
@@ -22,6 +24,15 @@ const Preview = Schema.Struct({
   files: Schema.Array(Schema.Struct({ path: Schema.String, text: Schema.String })),
 })
 export type HubPreview = typeof Preview.Type
+const ScenarioPreview = Schema.Struct({
+  ticket: Ticket,
+  card: Card,
+  name: PackageName,
+  readme: Schema.String,
+  compatibility: Schema.optionalKey(Schema.Struct({ version: Schema.String, supported: Schema.Boolean })),
+})
+export type HubScenarioPreview = typeof ScenarioPreview.Type
+const previewErrors = { blocked: noData, preview: noData, invalid: noData, revoked: noData }
 
 const Installed = Schema.Struct({
   card: Card,
@@ -71,6 +82,20 @@ export const HubCatalogBaseRpc = Rpc.define({
       input: Schema.toStandardSchemaV1(confirmation),
       output: Schema.toStandardSchemaV1(Installed),
       errors: installErrors,
+    },
+    previewScenario: {
+      input: Schema.toStandardSchemaV1(Schema.Struct({
+        id: itemID,
+        version: itemVersion,
+        generation: ReadFolder.fields.generation,
+      })),
+      output: Schema.toStandardSchemaV1(ScenarioPreview),
+      errors: { invalid: noData },
+    },
+    openScenario: {
+      input: Schema.toStandardSchemaV1(Schema.Struct({ ticket: Ticket, folder: Schema.Literal("/user") })),
+      output: Schema.toStandardSchemaV1(Package),
+      errors: { ...previewErrors, ...UploadRpc.methods.upload.errors, incompatible: noData },
     },
   },
   events: {},

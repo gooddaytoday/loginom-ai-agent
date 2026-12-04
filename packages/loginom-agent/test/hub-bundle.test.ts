@@ -76,7 +76,9 @@ test("an installed skill loads into a new service profile after the bundle expir
     await writeFile(offlineRoot, signed.root)
     const archive = (await makeHubBundle(signed.files, ["clean-data"])).toString("base64")
     const source = { profile, offlineRoot, trustedRoot: undefined, baseURL: new URL("https://offline.invalid/"), agentVersion: "0.5.0" }
-    const start = () => hubSkillsProfile()(source, async () => false, () => true)
+    const start = () => hubSkillsProfile()(source, async () => false, () => true, () => {
+      throw new Error("Offline skill installation must not upload a scenario")
+    })
     const call = {
       signal: AbortSignal.timeout(10_000),
       error(...[type, message]: [string, string, ...unknown[]]): never {
