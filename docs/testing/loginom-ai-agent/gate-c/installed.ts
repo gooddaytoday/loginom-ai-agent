@@ -8,7 +8,7 @@ import { chromium, expect } from "@playwright/test"
 import { serveLoginomConnection } from "../../../../packages/loginom-host/test/fixtures/loginom-connection"
 import { gateMessageContents } from "../../../../packages/app/e2e/utils/gate-scenarios"
 import { skillDraftPrompt, skillDraftTool } from "../../../../packages/loginom-agent/src/conversation-skill"
-import { scenarios, type PolicyEvidence } from "./scenarios"
+import { scenarios, skillReferenceURI, type PolicyEvidence } from "./scenarios"
 import { fixtureCredentials } from "./fixture-credentials"
 
 const modelName = "Модель фикстуры"
@@ -80,6 +80,7 @@ const discoveries: string[] = []
 const policyProbes: { address: string; outcome: "denied" | "allowed"; requests: number }[] = []
 const policyEvidence: PolicyEvidence = { wizard: [], credentials: [], allowedTurns: [] }
 const modelTools = new Map<string, { name: string; input: object }[]>()
+const referenceReads = new Set<string>()
 if (scenario === "7") modelTools.set(skillDraftPrompt, [{
   name: skillDraftTool,
   input: {
@@ -92,6 +93,10 @@ const packageReceipts: { operation: string; status: "READY"; path: string }[] = 
 const modelFaults: { prompt: string; kind: "rejected" | "http-503" | "sse-cut"; delivered: number }[] = []
 function isChatRequest(body: unknown) {
   return !!body && typeof body === "object" && "tools" in body && Array.isArray(body.tools) && body.tools.length > 0
+}
+function modelPrompt(body: unknown) {
+  // OpenAI Chat joins the attached skill block and the message text when both are plain text.
+  return gateMessageContents(body, "user").at(-1)?.replace(/^<skill_content [\s\S]*?<\/skill_content>\s*/u, "")
 }
 const model = Bun.serve({
   hostname: loopback,
@@ -108,7 +113,7 @@ const model = Bun.serve({
       return Response.json({ error: "Expected fixture model" }, { status: 400 })
     }
     modelBodies.push(body)
-    const prompt = gateMessageContents(body, "user").at(-1)
+    const prompt = modelPrompt(body)
     const chat = isChatRequest(body)
     const fault = chat ? modelFaults.find((entry) => entry.prompt === prompt && entry.delivered === 0) : undefined
     if (fault) fault.delivered++
@@ -116,7 +121,10 @@ const model = Bun.serve({
       return Response.json({ error: { message: "Gate C fixture unavailable", type: "invalid_request_error" } }, { status: 400 })
     }
     if (fault?.kind === "http-503") {
-      return Response.json({ error: { message: "Gate C fixture unavailable", type: "server_error" } }, { status: 503 })
+      return Response.json({ error: { message: "Gate C fixture unavailable", type: "server_error" } }, {
+        status: 503,
+        headers: { "Retry-After": "4" },
+      })
     }
     const delta = { id: "gate-c", object: "chat.completion.chunk", created: 1, model: fixtureModel }
     if (fault?.kind === "sse-cut") {
@@ -129,7 +137,12 @@ const model = Bun.serve({
         },
       }), { headers: { "content-type": "text/event-stream" } })
     }
-    const step = prompt && chat ? modelTools.get(prompt)?.shift() : undefined
+    const reference = prompt && chat && referenceReads.delete(prompt)
+      ? gateMessageContents(body, "user").map(skillReferenceURI).find((uri) => uri !== undefined)
+      : undefined
+    const step = reference
+      ? { name: "read", input: { path: reference } }
+      : prompt && chat ? modelTools.get(prompt)?.shift() : undefined
     const events = [
       { ...delta, choices: [{ index: 0, delta: step ? {
         role: "assistant", tool_calls: [{ index: 0, id: "call_" + modelBodies.length, type: "function",
@@ -321,13 +334,14 @@ try {
     get page() { return desktop.page },
     resize: resizeTo, restart, screenshot, check, api, rpc, loginom, credentials, packagePath, modelName, modelServers, mode, discoveries, policyProbes, policyEvidence,
     phase: (name) => { stage = name },
-    modelRequests: (prompt: string) => modelBodies.filter((body) => isChatRequest(body) && gateMessageContents(body, "user").at(-1) === prompt),
+    modelRequests: (prompt: string) => modelBodies.filter((body) => isChatRequest(body) && modelPrompt(body) === prompt),
     readPackage: (prompt, operation) => {
       modelTools.set(prompt, [
         { name: "skill", input: { id: "loginom-automation" } },
         { name: "loginom_dock_prepare", input: { intent: "open_package", package_path: packagePath, operation_id: operation } },
       ])
     },
+    readSkillReference: (prompt) => { referenceReads.add(prompt) },
     packageReceipts, root,
     setModelFault: (prompt, kind) => { modelFaults.push({ prompt, kind, delivered: 0 }) },
   })

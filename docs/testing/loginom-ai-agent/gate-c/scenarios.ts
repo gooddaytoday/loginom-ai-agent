@@ -33,6 +33,7 @@ interface Run {
   policyEvidence: PolicyEvidence
   modelRequests: (prompt: string) => unknown[]
   readPackage: (prompt: string, operation: string) => void
+  readSkillReference: (prompt: string) => void
   packageReceipts: { operation: string; status: "READY"; path: string }[]
   setModelFault: (prompt: string, kind: "rejected" | "http-503" | "sse-cut") => void
 }
@@ -41,9 +42,17 @@ const editor = (page: Page) => page.locator('[data-component="composer-editor"]:
 const model = (page: Page) => page.locator('[data-action="composer-model"]:visible')
 const button = (page: Page, name: string | RegExp) => page.getByRole("button", { name, exact: true })
 const timeline = (page: Page) => page.locator('[data-slot="session-timeline-scroll"]')
-const answer = (page: Page) => timeline(page).locator("[data-message-id]").getByText("Ответ фикстуры.", { exact: true })
+const fixtureAnswer = "Ответ фикстуры."
+const answer = (page: Page) => timeline(page).locator("[data-message-id]").getByText(fixtureAnswer, { exact: true })
 const exact = (page: Page, text: string) => page.getByText(text, { exact: true })
 const timeout = { timeout: 90_000 }
+
+async function timelineTurn(page: Page, prompt: string) {
+  const user = timeline(page).locator('[data-timeline-row="UserMessage"][data-message-id]').filter({ has: exact(page, prompt) })
+  const id = await user.last().getAttribute("data-message-id", timeout)
+  assert(id, "Expected the user message ID")
+  return timeline(page).locator("[data-message-id=" + JSON.stringify(id) + "]")
+}
 
 async function send(page: Page, prompt: string) {
   await expect(editor(page)).toBeEditable(timeout)
@@ -54,18 +63,19 @@ async function send(page: Page, prompt: string) {
 
 async function turn(run: Run, prompt: string, approveLoginom = false) {
   await send(run.page, prompt)
-  const userMessage = timeline(run.page).locator("[data-message-id]").filter({ has: exact(run.page, prompt) }).last()
-  const reply = userMessage.locator("xpath=following::*[@data-message-id]").getByText("Ответ фикстуры.", { exact: true })
+  const rows = await timelineTurn(run.page, prompt)
+  const reply = rows.getByText(fixtureAnswer, { exact: true }).first()
   if (approveLoginom) {
     const approve = button(run.page, "Разрешить один раз").last()
     await expect.poll(async () => {
       if (await approve.isVisible()) await approve.click()
-      return reply.first().isVisible()
+      return reply.isVisible()
     }, timeout).toBe(true)
   } else {
-    await expect(reply.first()).toBeVisible(timeout)
+    await expect(reply).toBeVisible(timeout)
   }
   assert(run.modelRequests(prompt).length > 0, "The user turn was not observed by test/test-model")
+  return rows
 }
 
 async function sidebar(page: Page) {
@@ -203,7 +213,7 @@ async function scenario4(run: Run) {
         const operation = "gate-rules-" + kind
         const prompt = readsPackage ? "Открой Продажи.lgp для проверки · " + kind : "Продолжи разговор · " + kind + " · " + index
         if (readsPackage) run.readPackage(prompt, operation)
-        await turn(run, prompt, readsPackage)
+        const rows = await turn(run, prompt, readsPackage)
         const requests = run.modelRequests(prompt)
         for (const request of requests) expect(gateMessageContents(request, "system").join("\n")).toContain(rules)
         if (!readsPackage) return
@@ -215,12 +225,12 @@ async function scenario4(run: Run) {
           }),
         }))
         run.packageReceipts.push({ operation, status: "READY", path: run.packagePath })
-        const summary = button(page, /^Работал .+ · учёл ваши инструкции$/).last()
+        const summary = rows.getByRole("button", { name: /^Работал .+ · учёл ваши инструкции$/ })
         await expect(summary).toBeVisible(timeout)
         await summary.click()
         for (const width of [1280, 390]) {
           await run.resize(width)
-          const label = exact(page, "Учёл ваши инструкции").last()
+          const label = rows.getByText("Учёл ваши инструкции", { exact: true })
           await expect(label).toBeVisible(timeout)
           await label.scrollIntoViewIfNeeded()
           await screenshot("rules-" + kind, [width])
@@ -239,6 +249,10 @@ async function scenario7(run: Run) {
   const imported = "Проверка входного порта"
   const folderSkill = "Проверка по справке"
   const conversationSkill = "Проверка из разговора"
+  const importedInstructions = "Сверь имена полей."
+  const folderInstructions = "Сверь поля по references/rules.md."
+  const folderReference = "Для каждого узла сверь имена полей."
+  const redactedAddress = "ann@example.test"
   const card = (title: string) => run.page.getByRole("article").filter({
     has: run.page.getByRole("heading", { name: title, exact: true }),
   })
@@ -335,16 +349,16 @@ async function scenario7(run: Run) {
     await button(page, "Из файла").click(timeout)
     await page.getByLabel("Выбрать SKILL.md", { exact: true }).setInputFiles({
       name: "SKILL.md", mimeType: "text/markdown",
-      buffer: Buffer.from("---\nname: " + imported + "\ndescription: При проверке входного порта\n---\nСверь имена полей."),
+      buffer: Buffer.from("---\nname: " + imported + "\ndescription: При проверке входного порта\n---\n" + importedInstructions),
     })
-    await expect(page.getByLabel("Что делать", { exact: true })).toHaveValue("Сверь имена полей.")
+    await expect(page.getByLabel("Что делать", { exact: true })).toHaveValue(importedInstructions)
     await button(page, "Сохранить черновик").click(timeout)
     await expect(card(imported).getByText("Не проверен Loginom", { exact: true })).toBeVisible(timeout)
 
     const folder = path.join(run.root, "skill-fixture")
     await mkdir(path.join(folder, "references"), { recursive: true })
-    await writeFile(path.join(folder, "SKILL.md"), "---\nname: " + folderSkill + "\ndescription: При проверке справки\n---\nСверь поля по references/rules.md.")
-    await writeFile(path.join(folder, "references", "rules.md"), "Для каждого узла сверь имена полей.")
+    await writeFile(path.join(folder, "SKILL.md"), "---\nname: " + folderSkill + "\ndescription: При проверке справки\n---\n" + folderInstructions)
+    await writeFile(path.join(folder, "references", "rules.md"), folderReference)
     await writeFile(path.join(folder, "run.sh"), "exit 0\n")
     await button(page, "Создать своё").click(timeout)
     await button(page, "Из файла").click(timeout)
@@ -375,9 +389,11 @@ async function scenario7(run: Run) {
     const { page } = run
     await button(page, "Сохранить как навык").click(timeout)
     await expect(page.getByRole("heading", { name: "Новый навык", exact: true })).toBeVisible(timeout)
-    const personal = page.getByRole("listitem").filter({ has: exact(page, "ann@example.test") })
+    const personal = page.getByRole("listitem").filter({ has: exact(page, redactedAddress) })
     await personal.getByRole("button", { name: "Убрать", exact: true }).click(timeout)
-    await expect(page.getByLabel("Что делать", { exact: true })).not.toHaveValue(/ann@example\.test/)
+    const draftInstructions = await page.getByLabel("Что делать", { exact: true }).inputValue()
+    expect(draftInstructions).toContain("Сверь число строк")
+    expect(draftInstructions).not.toContain(redactedAddress)
     await screenshot("07b-redacted")
     await button(page, "Сохранить черновик").click(timeout)
     await expect(card(conversationSkill).getByText("Из разговора", { exact: true })).toBeVisible(timeout)
@@ -388,7 +404,46 @@ async function scenario7(run: Run) {
     }
     await expect(card(name).getByText("Выключен", { exact: true })).toBeVisible(timeout)
     await screenshot("07b-own-catalog")
+    for (const [title, expected] of [
+      [name, instructions],
+      [imported, importedInstructions],
+      [folderSkill, folderInstructions],
+      [conversationSkill, draftInstructions],
+    ]) {
+      run.phase("Проба после холодного рестарта · " + title)
+      await mySkills()
+      await card(title).getByRole("button", { name: "Попробовать", exact: true }).click(timeout)
+      if (title === imported) {
+        await run.page.getByRole("dialog", { name: title })
+          .getByRole("button", { name: "Понимаю, продолжить", exact: true }).click(timeout)
+      }
+      await openTrial(title)
+      const current = run.page
+      const prompt = "@" + title + " Покажи на примере, как работает навык «" + title + "»."
+      const previous = run.modelRequests(prompt).length
+      if (title === folderSkill) run.readSkillReference(prompt)
+      await current.locator('[data-action="composer-submit"]:visible').click(timeout)
+      await expect(answer(current)).toBeVisible(timeout)
+      const requests = run.modelRequests(prompt).slice(previous)
+      const header = '<skill_content name="' + title + '">\n# Skill: ' + title + "\n\n"
+      const skill = gateMessageContents(requests[0], "user").find((content) => content.startsWith(header))
+      assert(skill, "Missing saved skill in the new request: " + title)
+      expect(skill).toContain(header + expected.trim() + "\n\nBase directory for this skill: ")
+      expect(skill).not.toContain(redactedAddress)
+      if (title === folderSkill) {
+        run.phase("Чтение справки после холодного рестарта")
+        const reference = skillReferenceURI(skill)
+        assert(reference, "Missing saved skill reference")
+        expect(requests.flatMap((request) => gateMessageContents(request, "tool"))).toContainEqual(
+          expect.stringContaining("Read file " + reference + ", lines 1-1\n1: " + folderReference),
+        )
+      }
+    }
   })
+}
+
+export function skillReferenceURI(text: string) {
+  return /<file>(skill:\/\/file\.[a-f0-9]{32}\/references\/rules\.md)<\/file>/u.exec(text)?.[1]
 }
 
 async function scenario8(run: Run) {
@@ -410,7 +465,16 @@ async function scenario8(run: Run) {
     await check("Сбой потока модели · " + kind, async () => {
       const prompt = "Подготовь ответ во время сбоя · " + kind
       run.setModelFault(prompt, kind)
-      await turn(run, prompt)
+      await send(page, prompt)
+      const rows = await timelineTurn(page, prompt)
+      const reply = rows.getByText(fixtureAnswer, { exact: true }).first()
+      const retry = rows.locator('[data-slot="session-turn-retry-info"]')
+        .filter({ hasText: /Модель занята — повторю через [1-9]\d* с · попытка \d+/ })
+      run.phase("Строка повтора · " + kind)
+      await expect(retry).toBeVisible(timeout)
+      await expect(reply).not.toBeVisible()
+      await screenshot("model-" + kind + "-waiting", [1280])
+      await expect(reply).toBeVisible(timeout)
       expect(run.modelRequests(prompt).length).toBeGreaterThanOrEqual(2)
       await turn(run, "Ответь в том же разговоре после сбоя · " + kind)
       await screenshot("model-" + kind + "-recovered")
