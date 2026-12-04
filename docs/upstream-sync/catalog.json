@@ -109,7 +109,8 @@
       "note": "LAB-2354: Turbo passes the pinned Node path to the Desktop credential migration test. Keep the CON-08 production Host bundle check in packages/desktop/scripts/release/candidate.ts (CLI release candidate) and packages/desktop/scripts/release/manifest.ts (Desktop resources). Both reject a packaged node-host.mjs containing con08-fault with RELEASE_CON08_FIXTURE_PRESENT. LAB-3296: rerun loginom-release.yml after changes to CLI migration, installation or the G12 verifier.",
       "notes": {
         ".github/actions/setup-bun/action.yml": "LAB-3592: provision verified Bun and Node on tag pushes and bypass the shared Bun dependency cache. LAB-3719: make the Node-only default specific to tag pushes.",
-        ".github/workflows/loginom-e2e.yml": "LAB-3008: run both Loginom browser gates, tabs and package diagrams, and Desktop window tests on GitHub-hosted Linux for oc2-migration. The upstream browser matrix stays gated in check-test.yml. LAB-3233: run the Chromium touch scroll project separately. LAB-3518: restore the shared Bun dependency cache on the runner and run the full Chromium project in three shards using a pinned Playwright image with browser and system dependencies preinstalled.",
+        ".github/workflows/loginom-e2e.yml": "LAB-3008: run both Loginom browser gates, tabs and package diagrams, and Desktop window tests on GitHub-hosted Linux for oc2-migration. The upstream browser matrix stays gated in check-test.yml. LAB-3233: run the Chromium touch scroll project separately. LAB-3518: restore the shared Bun dependency cache on the runner and run the full Chromium project in three shards using a pinned Playwright image with browser and system dependencies preinstalled. LAB-3593: cache Chromium and apt archives by version for the remaining browser jobs.",
+        ".gitattributes": "LAB-3659: keep Desktop DEB maintainer script templates on LF on every checkout.",
         ".github/workflows/test.yml": "LAB-3233: run the app client's package test script on oc2-migration. LAB-3302: typecheck app e2e tests on pushes and pull requests to oc2-migration. LAB-3283: run both client test variants for pushes and pull requests on oc2-migration.",
         "patches/app-builder-lib@26.15.7.patch": "LAB-2918: allow Windows packaging to name the update cache independently of the app package name.",
         "patches/@kobalte%2Futils@0.9.2.patch": "LAB-3364: advance through scrollable ancestors when scrolling is locked so keyboard menu activation cannot loop on a scroll container.",
@@ -118,6 +119,7 @@
         "packages/loginom-host/script/build-cli-installer.ts": "LAB-3296: document rollback with SQLite sidecars and the proof required for recovery from stale 0.4.x writer latches.",
         "packages/loginom-host/script/verify-cli-installed.ts": "LAB-3296: install and uninstall the 0.4.5 payload before upgrading its default profile, and verify that removal preserves the fresh default profile.",
         "packages/desktop/electron-builder.config.ts": "LAB-2814: let AppRun select the Chromium sandbox when launching from the AppImage desktop entry. LAB-2918: set the Windows URI and updater cache per channel, preserving the 0.4 production identity. LAB-3353: select the DEB post-install script that always sets the Electron sandbox helper to root:root and 4755.",
+        "packages/desktop/electron-builder.config.test.ts": "LAB-3659: check the DEB sandbox commands with either checkout line ending and verify LF in the post-install script rendered by electron-builder.",
         "packages/desktop/scripts/deb-after-install.tpl": "LAB-3353: keep the electron-builder 26.15.7 Linux post-install flow and replace its root user namespace probe with unconditional ownership and mode for the Electron sandbox helper.",
         "packages/desktop/script/windows-installer.test.ts": "LAB-2918: execute URI cleanup with handlers owned by this executable and by a sibling executable.",
         "packages/cli/script/build.ts": "LAB-2826: exclude the Windows ia32 ffi-rs optional binding from the x64 and arm64 Bun executables. LAB-3107: bake the standalone browser recovery build flag into the CLI.",
@@ -624,6 +626,9 @@
       ],
       "notes": {
         "packages/ui/src/overlays/dialog/dialog.tsx": "LAB-3325: use the stack's Escape handler after nested dismissable layers and keep standalone dialogs open during IME composition.",
+        "packages/app/src/session/timeline/controller.tsx": "LAB-3643: close the session confirmation by its layer ID while the nested decision exits.",
+        "packages/app/src/home/sessions/controller.tsx": "LAB-3643: close the Home session confirmation by its layer ID while the nested decision exits.",
+        "packages/app/e2e/regression/loginom-close-conversation.spec.ts": "LAB-3643: verify prompt closure and keyboard focus after an immediate DELETE at desktop and narrow widths.",
         "packages/app/e2e/regression/tabs.spec.ts": "LAB-3385: exercise package replacement with the same size and mtime and distinguish same-name packages over the live file route."
       }
     },
@@ -906,7 +911,7 @@
         "packages/app/src/providers/models/select-dialog.tsx": "LAB-3414 provides the narrow model picker as the focus origin for dialogs opened from its drawer.",
         "packages/app/src/composer/submit.ts": "LAB-3365: share the submission text extraction with the composer validation.",
         "packages/app/src/runtime/server/runtime.tsx": "LAB-2386: give each lookup its own deadline when checking whether a missing message belongs to a deleted conversation.",
-        "packages/app/src/session/composer/region.tsx": "LAB-2985: use the same todo reader as the Files and steps panel.",
+        "packages/app/src/session/composer/region.tsx": "LAB-2985: use the same todo reader as the Files and steps panel. LAB-3660: give the open mobile drawer priority over Escape navigation to the parent session. The session summary e2e test covers the child route at 390 px.",
         "packages/session-ui/src/message/message-content.tsx": "LAB-2985: show the localized fork explanation in the menu so it is available on touch screens and to screen readers. LAB-3010 uses the visible and accessible fork explanation from PR #1674.",
         "packages/app/e2e/regression/timeline-geometry.spec.ts": "LAB-3233: Keep the grouped calls in an open step and check the same summary label measured by the visual probe. LAB-3283: check the accessible tool group and verify that both grouped and separate live commentary links open by mouse and can be reached by Tab at desktop and narrow widths.",
         "packages/session-ui/src/timeline-next/row.tsx": "Г1: expose controls on standalone tool rows during an active turn. LAB-3283: keep visible tools, groups, and assistant text interactive and accessible during the live turn.",

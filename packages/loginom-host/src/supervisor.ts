@@ -257,14 +257,19 @@ async function superviseProcess(
   const startupFailures = join(input.startupLogDir ?? input.stateDir, "startup-failures.jsonl")
   const diagnosticsDir = input.closeDiagnosticsDir && isAbsolute(input.closeDiagnosticsDir) ? input.closeDiagnosticsDir : undefined
   const attemptId = randomUUID()
-  if (diagnosticsDir) {
+  const attemptPath = diagnosticsDir && join(diagnosticsDir, `runtime-attempt-${attemptId}`)
+  if (attemptPath) {
     // Register the attempt before spawning so a failed ACK write cannot erase it from acceptance.
-    await writeFile(join(diagnosticsDir, `runtime-attempt-${attemptId}.expected`), "", { mode: 0o600, flag: "wx" })
+    await writeFile(attemptPath + ".expected", "", { mode: 0o600, flag: "wx" })
       .catch((cause: unknown) => {
         throw new RuntimeStartupError(new Error("LOGINOM_RUNTIME_FAILED", { cause }), true)
       })
   }
-  if (signal?.aborted) throw RuntimeStartupError.cancelledBeforeSpawn(signal)
+  if (signal?.aborted) {
+    // Leave the attempt pending if the cancellation marker could not be recorded.
+    if (attemptPath) await rename(attemptPath + ".expected", attemptPath + ".cancelled-before-spawn").catch(() => undefined)
+    throw RuntimeStartupError.cancelledBeforeSpawn(signal)
+  }
   const child = fork(input.entry, [], {
     execPath: input.node,
     execArgv: ["--use-system-ca"],

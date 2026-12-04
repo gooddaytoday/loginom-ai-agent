@@ -16,8 +16,7 @@ if [[ -n ${GATE_C_DESKTOP:-} ]]; then
     printf 'Candidate AppImage does not match the pinned SHA-256\n' >&2
     exit 2
   fi
-  export APPIMAGE_EXTRACT_AND_RUN=1
-  printf 'AppImage extract-and-run: %s\n' "$GATE_C_DESKTOP"
+  printf 'AppImage staging: %s\n' "$GATE_C_DESKTOP"
 else
   package=$(cat /var/lib/gate-c-stand/package)
   dpkg-query -W -f='${Package}\t${Version}\t${db:Status-Abbrev}\n' "$package"
@@ -35,7 +34,12 @@ run_profile() {
     set -euo pipefail
     umask 077
     export GATE_C_ROOT
-    GATE_C_ROOT=$(mktemp -d)
+    if [[ -n ${GATE_C_GUEST_TMPDIR:-} ]]; then
+      [[ $GATE_C_GUEST_TMPDIR == /* && -d $GATE_C_GUEST_TMPDIR && -w $GATE_C_GUEST_TMPDIR ]]
+      GATE_C_ROOT=$(mktemp -d --tmpdir="$GATE_C_GUEST_TMPDIR")
+    else
+      GATE_C_ROOT=$(mktemp -d)
+    fi
     cd "$GATE_C_ROOT"
     trap '\''rm -rf "$GATE_C_ROOT"'\'' EXIT
     export HOME="$GATE_C_ROOT/home" TMPDIR="$GATE_C_ROOT/tmp"
@@ -43,7 +47,12 @@ run_profile() {
     export XDG_DATA_HOME="$GATE_C_ROOT/data" XDG_STATE_HOME="$GATE_C_ROOT/state" XDG_RUNTIME_DIR="$GATE_C_ROOT/runtime"
     export XDG_CURRENT_DESKTOP=GNOME
     mkdir -p "$HOME" "$TMPDIR" "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME"
-    dbus-run-session -- xvfb-run -a -s "-screen 0 1600x1000x24 -nolisten tcp" bash -ce '\''
+    if [[ $GATE_C_DESKTOP == *.AppImage ]]; then
+      "$GATE_C_DESKTOP" --appimage-extract > /dev/null
+      export GATE_C_DESKTOP="$GATE_C_ROOT/squashfs-root/AppRun"
+      test -x "$GATE_C_DESKTOP"
+    fi
+    dbus-run-session -- xvfb-run -a -s "-screen 0 1600x1000x24 -nolisten tcp -noreset" bash -ce '\''
       dbus-update-activation-environment DISPLAY XDG_RUNTIME_DIR
       control="$XDG_RUNTIME_DIR/keyring"
       printf "%s" "gate-c-keyring" | gnome-keyring-daemon --login --control-directory "$control"
