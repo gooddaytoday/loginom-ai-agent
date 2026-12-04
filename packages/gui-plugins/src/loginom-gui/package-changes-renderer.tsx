@@ -52,7 +52,7 @@ function setup(
                     connection={connection}
                     openStoredSchema={schema.openPackage}
                     actions={schema.changeActions(props.session, key)}
-                    openSchema={(session, changes, actions) => schema.openChanges(session, { key, changes, actions })}
+                    openSchema={(session, changes, actions, button) => schema.openChanges(session, { key, changes, actions }, button)}
                   />
                 </Suspense>
               )}

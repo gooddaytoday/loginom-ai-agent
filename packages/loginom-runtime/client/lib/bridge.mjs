@@ -182,7 +182,7 @@ export async function createBridge(config, session, { browserTransport: managedB
   // The conversation retains Save evidence after the old document loses ownership.
   let lastConfirmedSave = null;
   let ownedUnsavedDraft = null;
-  const ownedPreparedPackages = new Set();
+  const uploadedPackages = new Set();
   // Save As closes the package and reopens it in a new tab. Until a new
   // preparation, the original receipt no longer owns that tab for cleanup.
   let reopenedSave = null;
@@ -582,11 +582,21 @@ export async function createBridge(config, session, { browserTransport: managedB
         && prepared.workflow_ref?.tab_tid === ownedUnsavedDraft.tab_tid
         && prepared.loginom_account === ownedUnsavedDraft.account;
     }
-    async function mayEditPackage(prepared) {
-      const active = prepared?.package_ref?.path;
-      const access = await copies.editAccess(active);
-      return access === 'draft'
-        || access === 'unowned' && (ownedPreparedPackages.has(active) || ownsUnsavedWorkspace(prepared));
+    async function ownsCreatedPackage(prepared) {
+      const pkg = prepared?.package_ref;
+      return pkg?.persisted === true && pkg.read_only !== true && packageCopyPath(pkg.path)
+        && copies.matchesCreatedPackage(pkg.path).catch(() => false);
+    }
+    async function packageEditAccess(prepared, finishingCheckpoint = false) {
+      const path = prepared?.package_ref?.path;
+      const access = await copies.editAccess(path);
+      if (access === 'draft') return access;
+      if (access !== 'unowned') return;
+      if (ownsUnsavedWorkspace(prepared)) return 'new';
+      if (uploadedPackages.has(path)) return 'upload';
+      if (finishingCheckpoint && prepared
+        && saveAdmissions.get(lastConfirmedSave?.operation_id)?.followupPreparation === prepared) return 'created';
+      if (await ownsCreatedPackage(prepared)) return 'created';
     }
     async function copyForComparison() {
       const path = session.metadata.workspacePreparation?.state?.package_ref?.path;
@@ -827,7 +837,7 @@ export async function createBridge(config, session, { browserTransport: managedB
                   preparedCopy = undefined;
               }
               if (localPackageUpload && state.status === 'READY' && state.package_ref?.path === localPackageUpload.destination)
-                ownedPreparedPackages.add(localPackageUpload.destination);
+                uploadedPackages.add(localPackageUpload.destination);
               if (userProfile && session.metadata.workspaceReady === true) userWorkflows.remember(state);
               return {workspace:state};
             });
@@ -925,7 +935,7 @@ export async function createBridge(config, session, { browserTransport: managedB
               requirePreparedWorkspace(session.metadata);
               let args=request.params.arguments??{};
               if (copies && ['dock_node_apply','dock_node_resume','dock_node_delete'].includes(request.params.name)) {
-                if (!await mayEditPackage(session.metadata.workspacePreparation?.state))
+                if (!await packageEditAccess(session.metadata.workspacePreparation?.state))
                   throw Error('Prepare an agent copy with dock_prepare(copy_for_edit:true) before editing a server package');
               }
               if(userProfile && ['dock_node_apply','dock_node_resume','dock_node_read','dock_node_delete'].includes(request.params.name)) {
@@ -1088,22 +1098,26 @@ export async function createBridge(config, session, { browserTransport: managedB
             if (!(request.params.name === 'dock_workspace_observe' && args.scope === 'bootstrap')) requirePreparedWorkspace(session.metadata);
             const saveRequest=request.params.name==='dock_action_run'
               &&['package.save_as','package.save_checkpoint'].includes(args.action_key);
-            let createsOwnedPackage = false;
+            let tracksCreatedPackage = false;
             // A user-confirmed quit Save checkpoints only the pinned native package.
             // Agent tool Saves still require an owned copy.
-            if (copies && !copyAction && !quitSave && saveRequest) {
+            if (copies && !copyAction && saveRequest) {
               const prepared = session.metadata.workspacePreparation?.state;
               const active = prepared?.package_ref?.path;
               const destination = args.parameters?.path;
-              if (!await mayEditPackage(prepared) || (active && destination !== active))
-                throw Error('Save requires the owned agent copy. Use the package card to replace an original.');
-              if (ownsUnsavedWorkspace(prepared)) {
-                if (!packageCopyPath(destination) || !destination.startsWith(packageCopy.root + '/'))
-                  throw Error('A new package must be saved within your own Loginom folder');
-                // Even if the caller asks to replace, a new draft can only
-                // create a previously unused destination.
-                args = {...args, parameters:{...args.parameters, conflict_policy:'fail'}};
-                createsOwnedPackage = true;
+              if (quitSave) {
+                tracksCreatedPackage = active === destination && await ownsCreatedPackage(prepared);
+              } else {
+                const access = await packageEditAccess(prepared,args.action_key==='package.save_checkpoint');
+                if (!access || (active && destination !== active))
+                  throw Error('Save requires the owned agent copy. Use the package card to replace an original.');
+                if (access === 'new') {
+                  if (!packageCopyPath(destination) || !destination.startsWith(packageCopy.root + '/'))
+                    throw Error('A new package must be saved within your own Loginom folder');
+                  // A new draft can only create a previously unused destination.
+                  args = {...args, parameters:{...args.parameters, conflict_policy:'fail'}};
+                }
+                tracksCreatedPackage = access === 'new' || access === 'created';
               }
             }
             if(saveRequest&&savedFileRead&&args.operation_id!==savedFileRead.operationId&&!(await savedFileReleased()))
@@ -1119,7 +1133,7 @@ export async function createBridge(config, session, { browserTransport: managedB
             const operationId=saveRequest&&args.operation_id===undefined?randomUUID():args.operation_id;
             const newSave=saveRequest&&!saveAdmissions.has(operationId);
             const saveAdmission=newSave?{
-              sequence:receiptSequence.next(),action_key:args.action_key,path:args.parameters?.path,createsOwnedPackage,quit:quitSave!==undefined,
+              sequence:receiptSequence.next(),action_key:args.action_key,path:args.parameters?.path,tracksCreatedPackage,quit:quitSave!==undefined,
               document_id:session.metadata.workspacePreparation?.state?.document_id,
               workflow_id:session.metadata.workspacePreparation?.state?.workflow_ref?.workflow_id}:null;
             if(quitSave)quitSave.dispatched=true;
@@ -1167,11 +1181,12 @@ export async function createBridge(config, session, { browserTransport: managedB
               &&(!lastConfirmedSave||admission.sequence>lastConfirmedSave.sequence)
               &&(!admission.quit || confirmedSave.cleanup_complete === true && confirmedSave.output.package_ref.active_identity === admission.path);
             if(newlyConfirmed) {
+              if(admission.tracksCreatedPackage && ownsUnsavedWorkspace(session.metadata.workspacePreparation?.state))
+                ownedUnsavedDraft=null;
               savedPackages.set(admission.path,confirmedSave.operation_id);
               lastSavedPackage={path:admission.path,operation_id:confirmedSave.operation_id,
                 document_id:admission.document_id,workflow_id:admission.workflow_id,sequence:admission.sequence,confirmedAt:Date.now()};
               lastConfirmedSave=lastSavedPackage;
-              if(admission.createsOwnedPackage)ownedPreparedPackages.add(admission.path);
               if(confirmedSave.output?.reopened===true||confirmedSave.trace?.some(e=>e.event==='save_continuations_observed'
                 &&e.recovered_reopen===true&&e.native_identity_verified===true))
                 reopenedSave={path:admission.path,preparation:session.metadata.workspacePreparation};
@@ -1282,7 +1297,7 @@ export async function createBridge(config, session, { browserTransport: managedB
                     admission.savedFile={fileExists:null};
                     const file=await readSavedFile({origin:new URL(config.loginomUrl).origin,build:session.metadata.targetIdentity.loginom_build,
                       path:admission.path,tabTid:workflow.tab_tid,documentId:prepared.document_id,sessionId:session.metadata.sessionId,
-                      account:savedState.account},savedOutcome.operation_id);
+                      account:savedState.account,afterSave:true},savedOutcome.operation_id);
                     const {graphs,evidence,fileExists,packageGraphMatch}=await readSavedPackageFacts({file,before});
                     admission.savedFile={fileExists,evidence,packageGraphMatch};
                     if(!graphs||!before) throw Error('Saved graph comparison unavailable');
@@ -1297,6 +1312,19 @@ export async function createBridge(config, session, { browserTransport: managedB
                   }
                 } else if (savedFileRead) {
                   await savedFileReleased();
+                }
+                if (newlyConfirmed && admission.tracksCreatedPackage) {
+                  // A dirty reopen can finish saving on its verified binding in this runtime.
+                  if (savedOutcome.action_key === 'package.save_as' && savedOutcome.cleanup_complete === true
+                    && normalizedWorkspace?.package_ref?.persisted === true && normalizedWorkspace.package_ref.read_only !== true
+                    && savedState?.modified === true)
+                    admission.followupPreparation = normalizedWorkspace;
+                  const version = savedState?.modified === false && admission.savedFile?.packageGraphMatch === true
+                    ? admission.savedFile.evidence?.file : undefined;
+                  const recorded = await copies.rememberCreatedPackage(admission.path,version).catch(() => 'write_failed');
+                  if (recorded !== true) await recordExecution({phase:'created_package_ownership_not_recorded',
+                    operation_id:savedOutcome.operation_id,reason:recorded === 'write_failed' ? 'journal_write_failed'
+                      : version ? 'file_version_unverified' : 'save_unverified'}).catch(()=>{});
                 }
                 reply.content.push({type:'text',text:admission.savedFile?.fileExists===false
                   ?'Перечитывание: в доступном каталоге файл по указанному пути не найден. Квитанция Save остаётся; не повторяйте Save без проверки.'

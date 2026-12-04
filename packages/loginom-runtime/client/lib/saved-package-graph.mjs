@@ -246,7 +246,13 @@ async function inSavedFileTab(page, options) {
         if (added.length > 1) throw Error('Ambiguous new Files tabs');
         return added[0];
       };
-      return {verify, readModified, workspace, card, isFiles, inventory, openedFiles, path: options.path, limit: options.limit, release};
+      const getStorage = async () => {
+        verify();
+        const storage = await session.get_FileStorage();
+        verify();
+        return storage;
+      };
+      return {verify, readModified, getStorage, workspace, card, isFiles, inventory, openedFiles, path: options.path, limit: options.limit, release};
     } catch (error) {
       release.released = true;
       throw error;
@@ -268,18 +274,21 @@ async function inSavedFileTab(page, options) {
       owner.workspace.getActiveTab() === owner.card && owner.card.tab?.el?.dom === element
       && element.classList.contains('x-tab-active'), owner))
       throw Error('Save workflow tab is not active');
-    attempted = true;
-    await page.locator('[data-tid="MF;cntMain;tlbMainToolbar;btnFilestorage"]').click({timeout: 1500});
-    files = await page.waitForFunction(owner => {
-      owner.verify();
-      const card = owner.workspace.getActiveTab(), controller = card?.Controller?.FController;
-      return controller?.constructor?.name === 'FileStorageForm' && controller.FFileStorage ? card : null;
-    }, owner, {timeout: 2500});
+    // The completed Save already owns this workspace and its native session.
+    if (!options.afterSave) {
+      attempted = true;
+      await page.locator('[data-tid="MF;cntMain;tlbMainToolbar;btnFilestorage"]').click({timeout: 1500});
+      files = await page.waitForFunction(owner => {
+        owner.verify();
+        const card = owner.workspace.getActiveTab(), controller = card?.Controller?.FController;
+        return controller?.constructor?.name === 'FileStorageForm' && controller.FFileStorage ? card : null;
+      }, owner, {timeout: 2500});
+    }
     readerStarted = true;
     return await page.evaluate(async ({owner, files, requireClean}) => {
       const verify = () => {
         owner.verify();
-        if (owner.workspace.getActiveTab() !== files) throw Error('Saved package Files tab changed');
+        if (owner.workspace.getActiveTab() !== (files ?? owner.card)) throw Error('Saved package read tab changed');
       };
       let downloader, readTimer, cleanupTimer, opening;
       const deadline = new Promise((_, reject) => {
@@ -299,7 +308,7 @@ async function inSavedFileTab(page, options) {
         verify();
         const name = owner.path.split('/').at(-1), dir = owner.path.slice(0, -name.length);
         if (bg.TBGFileOpenMode.fomRead !== 0) throw Error('Native read-only mode changed');
-        const storage = files.Controller.FController.FFileStorage;
+        const storage = files ? files.Controller.FController.FFileStorage : await Promise.race([owner.getStorage(), deadline]);
         const fileExists = await Promise.race([(async () => {
           const info = await storage.GetFileInfo(owner.path);
           if (info) {
@@ -366,7 +375,7 @@ async function inSavedFileTab(page, options) {
         try { await Promise.race([dispose(), cleanupDeadline]); }
         finally { clearTimeout(cleanupTimer); }
       }
-    }, {owner, files, requireClean: !!options.target});
+    }, {owner, files, requireClean: !!options.target || options.afterSave === true});
   } finally {
     try {
       if (!readerStarted) await owner.evaluate(owner => { owner.release.released = true; });

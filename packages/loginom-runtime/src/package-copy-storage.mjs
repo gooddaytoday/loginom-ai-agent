@@ -23,9 +23,9 @@ export function packageCopyStorage(page, {url, account}) {
     }
     return result;
   }
-  async function read(path, captureLimit = 0, allowEmpty = false) {
+  async function read(path, captureLimit = 0, {allowEmpty = false, verifyVersion = false} = {}) {
     if (!await evaluate('exists', path)) return null;
-    const handle = await page.evaluateHandle(native, {...input, mode:'stream', path, maxSize:maxCopyPackageBytes});
+    const handle = await page.evaluateHandle(native, {...input, mode:'stream', path, maxSize:maxCopyPackageBytes, verifyVersion});
     try {
       const size = await handle.evaluate(value => value?.size);
       if (!Number.isSafeInteger(size) || size < 0 || (size === 0 && !allowEmpty)) throw uncertain();
@@ -49,7 +49,8 @@ export function packageCopyStorage(page, {url, account}) {
         chunks?.push(chunk);
         remaining -= count;
       }
-      return {size, hash:hash.digest('hex'), ...(chunks && {data:Buffer.concat(chunks).toString('base64')})};
+      const mtime = verifyVersion ? await handle.evaluate(value => value.verify()) : undefined;
+      return {size, hash:hash.digest('hex'), ...(mtime && {mtime}), ...(chunks && {data:Buffer.concat(chunks).toString('base64')})};
     } finally {
       try { await handle.evaluate(value => value?.stream && ReleaseObject(value.stream, true)); }
       finally { await handle.dispose(); }
@@ -121,6 +122,7 @@ export function packageCopyStorage(page, {url, account}) {
   return {
     read,
     digest,
+    verifiedVersion: path => read(path, 0, {verifyVersion:true}),
     names: path => evaluate('names', path),
     exists: path => evaluate('exists', path),
     busy: path => evaluate('busy', path),
@@ -162,7 +164,7 @@ export function packageCopyStorage(page, {url, account}) {
       }};
     },
     async matchesPublicationPrefix({part, partHash, source, sourceHash, recordID, hash}) {
-      const staged = await read(part, 0, true);
+      const staged = await read(part, 0, {allowEmpty:true});
       if (staged?.hash !== partHash) return false;
       const publication = await publicationBytes(source, sourceHash, recordID);
       return publication.hash === hash && staged.size < publication.bytes.length &&
@@ -213,10 +215,10 @@ export function packageCopyStorage(page, {url, account}) {
       } finally { await handle.dispose(); }
     },
   };
-  async function digest(path) { return (await read(path, 0, path.endsWith('.part')))?.hash ?? null; }
+  async function digest(path) { return (await read(path, 0, {allowEmpty:path.endsWith('.part')}))?.hash ?? null; }
 }
 
-async function native({origin, pathname, account, mode, path, target, discard, guard, maxSize}) {
+async function native({origin, pathname, account, mode, path, target, discard, guard, maxSize, verifyVersion}) {
   const app = globalThis.bg?.app;
   const form = app?.Application?.FInstance?.FMainForm;
   const map = form?.FMapTree;
@@ -286,13 +288,40 @@ async function native({origin, pathname, account, mode, path, target, discard, g
       } finally { await ReleaseObject(items, true); }
     }
     if (mode === 'stream') {
-      const info = await call('GetFileInfo', path);
-      if (!info) throw Error('File info unavailable');
-      let size;
-      try { size = await info.Size; } finally { await ReleaseObject(info, true); }
+      const snapshot = async () => {
+        const info = await call('GetFileInfo', path);
+        if (!info) throw Error('File info unavailable');
+        try {
+          const size = await info.Size;
+          if (!verifyVersion) return {size};
+          const attributes = await info.Attributes, time = await info.Time;
+          const {fiaReadOnly, fiaHidden} = bg.TBGFileInfoAttributes ?? {};
+          if (!Number.isInteger(fiaReadOnly) || !Number.isInteger(fiaHidden)
+              || !Number.isInteger(attributes) || (attributes & ~(fiaReadOnly | fiaHidden)) !== 0
+              || !(time instanceof Date)) throw Error('File version unavailable');
+          return {size, mtime:time.toISOString(), attributes};
+        } finally { await ReleaseObject(info, true); }
+      };
+      const before = await snapshot();
+      const {size} = before;
       if (!Number.isSafeInteger(size) || size <= 0 || size > maxSize) return {size};
-      const stream = await call('OpenFile', path, bg.TBGFileOpenMode.fomRead);
-      return {size, stream, bound};
+      if (!verifyVersion) return {size, stream:await call('OpenFile', path, bg.TBGFileOpenMode.fomRead), bound};
+      const share = bg.TBGShareFileMode?.sfmShareDenyWrite;
+      if (!Number.isInteger(share)) throw Error('File share mode unavailable');
+      const stream = await storage.OpenFile(path, bg.TBGFileOpenMode.fomRead, share);
+      const verify = async () => {
+        const after = await snapshot();
+        if (!bound() || before.size !== after.size || before.mtime !== after.mtime || before.attributes !== after.attributes)
+          throw Error('File version changed while reading');
+        return after.mtime;
+      };
+      try {
+        await verify();
+        return {size, stream, bound, verify};
+      } catch (error) {
+        await ReleaseObject(stream, true);
+        throw error;
+      }
     }
     if (mode === 'create') {
       if (await bool('FileExists', path)) throw Error('Publication staging path occupied');

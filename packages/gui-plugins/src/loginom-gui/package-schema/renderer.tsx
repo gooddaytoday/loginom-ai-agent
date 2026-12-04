@@ -1,9 +1,10 @@
 import { CodeBlock, Slot, Style, createKeyed, createLatest, type MountedSession, type Plugin, type ServerRef } from "@opencode/plugin/gui"
 import { Page, builtinContext } from "@opencode/plugin/gui/builtin"
 import { Button } from "@opencode/ui/button"
+import { focusElement } from "@opencode/ui/focus"
 import { uuid } from "@opencode/util/uuid"
-import { Option, Schema } from "effect"
-import { createMemo, createResource, lazy, Suspense, untrack } from "solid-js"
+import { Option, Predicate } from "effect"
+import { createMemo, createResource, lazy, onCleanup, onMount, Suspense } from "solid-js"
 import { copyText, isInvalidSession, readPackageCopy, reportUnavailableCopy, samePackage } from "../copy"
 import type { ChangesWithSchema } from "../package-changes-data"
 import type { PackageChangeActions } from "../package-changes-model"
@@ -25,6 +26,12 @@ type SchemaPreview = { client: ServerRef["client"]; snapshot: Extract<Snapshot, 
 type Comparison = { key: string; changes: ChangesWithSchema; actions: PackageChangeActions }
 
 type ComparisonVisit = Comparison & { session: MountedSession; client: ServerRef["client"] }
+
+type VisitOptions = {
+  preview?: SchemaPreview
+  comparison?: ComparisonVisit
+  button?: HTMLButtonElement
+}
 
 function packageWorkflow(state: State) {
   if (state.status !== "ready") return
@@ -48,6 +55,23 @@ function workflowKey(node: StepNode) {
   return JSON.stringify([node.document_id, node.workflow_id])
 }
 
+const openerSelector = "[data-loginom-schema-opener]"
+
+function schemaOpener(button: HTMLButtonElement) {
+  const id = button.id
+
+  if (id) return () => button.isConnected ? button : button.ownerDocument.getElementById(id)
+
+  const part = button.closest("[data-timeline-part-id]")
+  const partID = part?.getAttribute("data-timeline-part-id")
+
+  if (!part || !partID) return () => button
+  const index = Array.from(part.querySelectorAll(openerSelector)).indexOf(button)
+  const selector = `[data-timeline-part-id="${CSS.escape(partID)}"] ${openerSelector}`
+
+  return () => button.isConnected ? button : button.ownerDocument.querySelectorAll<HTMLButtonElement>(selector)[index]
+}
+
 function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], replacements: ReplacementRequests, connected: PackageViewConnection, watchConnection: () => void) {
   ctx.add(Style, styles)
   const { router, timeline } = builtinContext(ctx)
@@ -56,11 +80,77 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], replacements
     client?: ServerRef["client"]
     preview?: SchemaPreview
     comparison?: ComparisonVisit
+    opener?: { path: string; find: ReturnType<typeof schemaOpener>; journalSelector?: string }
   }>()
 
-  const openVisit = (request: SessionRequest | StoredRequest, preview?: SchemaPreview, comparison?: ComparisonVisit) => {
+  const visitAt = (path: string) => visits.get(new URLSearchParams(path.split("?", 2)[1]).get("visit") ?? "")
+  let previousPath: string | undefined
+
+  createKeyed(router.path, (path) => {
+    const opener = previousPath && visitAt(previousPath)?.opener
+    previousPath = path
+
+    if (!opener || opener.path !== path) return
+
+    let stopped = false
+
+    // The composer can take its default focus while the timeline reloads the card.
+    const restore = () => {
+      if (stopped) return
+
+      const active = document.activeElement
+      const claimed = active && active !== document.body && !active.matches('[data-component="composer-editor"]')
+
+      if (router.path() !== path || claimed) return stop()
+
+      if (opener.journalSelector) {
+        const card = document.querySelector(opener.journalSelector)
+        const initialJournal = card?.getAttribute("data-loginom-initial-journal")
+
+        if (initialJournal === "failed") return stop()
+
+        // An earlier receipt can render the opener while the newer check is still pending.
+        if (initialJournal !== "fresh" || card?.getAttribute("aria-busy") === "true") return
+      }
+
+      if (focusElement(opener.find())) stop()
+    }
+
+    const interaction = ["keydown", "pointerdown", "beforeinput"]
+
+    const stop = () => {
+      stopped = true
+      observer.disconnect()
+      document.removeEventListener("focusin", restore)
+
+      for (const event of interaction) document.removeEventListener(event, stop, true)
+    }
+
+    const observer = new MutationObserver(restore)
+    observer.observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["data-loginom-initial-journal", "aria-busy", "disabled"],
+    })
+    document.addEventListener("focusin", restore)
+
+    for (const event of interaction) document.addEventListener(event, stop, true)
+    queueMicrotask(restore)
+    onCleanup(stop)
+  })
+
+  const openVisit = (request: SessionRequest | StoredRequest, options: VisitOptions = {}) => {
     const visit = uuid()
-    visits.set(visit, { request, client: ctx.servers.get(request.serverID)?.client, preview, comparison })
+    const { button, preview, comparison } = options
+
+    const opener = button && {
+      path: router.path(),
+      find: schemaOpener(button),
+      journalSelector: comparison && button.id ? `[data-loginom-schema-journal="${CSS.escape(button.id)}"]` : undefined,
+    }
+
+    visits.set(visit, { request, client: ctx.servers.get(request.serverID)?.client, preview, comparison, opener })
     const oldest = visits.keys().next()
 
     if (visits.size > 32 && !oldest.done) visits.delete(oldest.value)
@@ -70,9 +160,8 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], replacements
   const open = (
     session: Pick<MountedSession, "id" | "server" | "directory">,
     target: SessionTarget = {},
-    preview?: SchemaPreview,
-    comparison?: ComparisonVisit,
-  ) => openVisit({ ...sessionRequest(session), ...target, generation: connected(session.server.id)?.generation }, preview, comparison)
+    options?: VisitOptions,
+  ) => openVisit({ ...sessionRequest(session), ...target, generation: connected(session.server.id)?.generation }, options)
 
   const pending = new Map<string, Promise<LoadResult>>()
 
@@ -247,7 +336,13 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], replacements
       return ctx.t("schema")
     },
     render() {
-      const visit = () => visits.get(new URLSearchParams(router.path().split("?", 2)[1]).get("visit") ?? "")
+      const visit = () => visitAt(router.path())
+
+      const comparisonTitle = () => {
+        const changes = visit()?.comparison?.changes
+
+        if (changes) return ctx.t("schema.changesTitle", { name: changes.packageName })
+      }
 
       const comparisonActions = () => {
         const comparison = visit()?.comparison
@@ -361,28 +456,55 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], replacements
         if (copy && copy !== "workspaceUnavailable") return { path: copy.path, server, generation }
       })
 
+      const back = () => {
+        const request = visit()?.request
+
+        if (!request) return
+        const id = "sessionID" in request ? request.sessionID : request.returnSessionID
+
+        if (id) ctx.tabs.open({ server: request.serverID, id }, { focus: true })
+      }
+
       return (
-        <Suspense fallback={<p role="status">{ctx.t("schemaLoading")}</p>}>
-          <SchemaPage
-            {...model}
-            t={ctx.t}
-            comparison={comparisonActions()}
-            viewConnection={connected}
-            packageCopy={verifiedCopy}
-            copyPackage={() => void copyPackage()}
-            copyText={(text) => void copyText(ctx, text)}
-            packageView={<PackageViewButton {...packageView()} />}
-            back={() => {
-              const current = untrack(model.state)
+        <main
+          class="loginom-schema-page"
+          aria-label={comparisonTitle()}
+          tabIndex={-1}
+          ref={(element) => {
+            onMount(() => {
+              if (element.ownerDocument.activeElement === element.ownerDocument.body) focusElement(element)
 
-              if (current.status === "closed" || !("serverID" in current.request)) return
-              const { request } = current
-              const id = "sessionID" in request ? request.sessionID : request.returnSessionID
+              // Controls and portaled overlays handle Escape at the document before the schema page.
+              const view = element.ownerDocument.defaultView
 
-              if (id) ctx.tabs.open({ server: request.serverID, id }, { focus: true })
-            }}
-          />
-        </Suspense>
+              const handleEscape = (event: KeyboardEvent) => {
+                if (event.key !== "Escape" || event.defaultPrevented) return
+
+                if (!(event.target instanceof Node) || !element.contains(event.target)) return
+
+                event.preventDefault()
+                back()
+              }
+
+              view?.addEventListener("keydown", handleEscape)
+              onCleanup(() => view?.removeEventListener("keydown", handleEscape))
+            })
+          }}
+        >
+          <Suspense fallback={<p role="status">{ctx.t("schemaLoading")}</p>}>
+            <SchemaPage
+              {...model}
+              t={ctx.t}
+              comparison={comparisonActions()}
+              viewConnection={connected}
+              packageCopy={verifiedCopy}
+              copyPackage={() => void copyPackage()}
+              copyText={(text) => void copyText(ctx, text)}
+              packageView={<PackageViewButton {...packageView()} />}
+              back={back}
+            />
+          </Suspense>
+        </main>
       )
     },
   })
@@ -408,10 +530,11 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], replacements
             type="button"
             size="small"
             variant="neutral"
-            onClick={() => {
+            data-loginom-schema-opener
+            onClick={(event: MouseEvent & { currentTarget: HTMLButtonElement }) => {
               const session = block.session
 
-              if (session) open(session, { finding })
+              if (session) open(session, { finding }, { button: event.currentTarget })
             }}
           >
             {ctx.t("showOnSchema")}
@@ -425,8 +548,8 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], replacements
     preview,
     openChecked: (session: Pick<MountedSession, "id" | "server" | "directory">, finding: CheckedFinding) =>
       open(session, { finding }),
-    openChanges: (session: MountedSession, comparison: Comparison) =>
-      open(session, {}, undefined, { ...comparison, session, client: session.server.client }),
+    openChanges: (session: MountedSession, comparison: Comparison, button: HTMLButtonElement) =>
+      open(session, {}, { comparison: { ...comparison, session, client: session.server.client }, button }),
     changeActions(session: MountedSession, key: string) {
       // Keep the action state while the conversation is unmounted for its diagram.
       for (const { comparison } of [...visits.values()].reverse()) {
@@ -435,8 +558,8 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], replacements
     },
     openPackage: (session: MountedSession, path: string, connection: { generation: number }) =>
       openVisit({ serverID: session.server.id, path, generation: connection.generation, returnSessionID: session.id }),
-    openNode: (session: MountedSession, node: StepNode | string, preview?: SchemaPreview) =>
-      open(session, Schema.is(Schema.String)(node) ? { targetGuid: node } : { node }, preview),
+    openNode: (session: MountedSession, node: StepNode | string, preview?: SchemaPreview, button?: HTMLButtonElement) =>
+      open(session, Predicate.isString(node) ? { targetGuid: node } : { node }, { preview, button }),
     canOpen(sessionKey: string | undefined, node: StepNode) {
       const target = availabilityTarget()
       const value = availability.latest
