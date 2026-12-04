@@ -539,7 +539,7 @@ test.describe("application verification", () => {
         },
         {
           link: failedRun,
-          title: /EXECUTION_REFUSED/,
+          title: "Не удалось выполнить узел в Loginom · Нет доступа к выполнению · попытка 1",
           step: nodeStep({ kind: "execute", failed: true }),
         },
       ]

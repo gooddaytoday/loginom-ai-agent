@@ -469,7 +469,7 @@
     {
       "id": "CAT-14",
       "title": "Built-in GUI renderers and timeline controls (C3.0, C3.18, C3.18b, S10-9), provider setup (C2.6), and session header slots (S10-6/S10-10)",
-      "note": "LAB-3579: assert the reviewed package action and recovery labels in tabs and the timeline. Check the exact file picker label and the Agent copy badge. Feed a native failure with a code prefix to the timeline and check that its explanation is visible without the code.",
+      "note": "LAB-3579: assert the reviewed package action and recovery labels in tabs and the timeline. Check the exact file picker label and the Agent copy badge. Feed a native failure with a code prefix to the timeline and check that its explanation is visible without the code. Check the localized permission answer length warning and the exact failure title when following a link with a repeated call ID.",
       "paths": [
         "packages/app/e2e/regression/session-timeline-tool-projection.spec.ts",
         "packages/app/e2e/utils/loginom-write-recovery-backend.ts",
