@@ -70,7 +70,7 @@ export async function withHubCatalog(
         }),
       })
 
-      const closed = once(child, "close")
+      const closed = once(child, "exit")
       const started = once(child, "message", { signal: AbortSignal.timeout(APP_READY_TIMEOUT) })
 
       const stop = async () => {

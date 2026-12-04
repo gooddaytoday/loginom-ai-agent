@@ -888,7 +888,7 @@ for (const width of [1440, 390]) {
       const history = () => tab("History").click()
 
       await page.goto("/page/loginom-gui/catalog")
-      await card.getByRole("button", { name: "Add to favorites", exact: true }).click()
+      await card.getByRole("button", { name: "В избранное", exact: true }).click()
       await updates()
       await expect(page.getByText("No updates")).toBeVisible()
       await hub.publish("update")
@@ -919,7 +919,7 @@ for (const width of [1440, 390]) {
       await submit.click()
       await expect(page.getByText("The skill was updated.", { exact: false })).toBeVisible()
       await page.keyboard.press("Escape")
-      await expect(page.getByRole("dialog", { name: "Done" })).toBeHidden()
+      await expect(page.getByRole("dialog", { name: "Готово" })).toBeHidden()
       await expect(page.getByText("No updates")).toBeVisible()
 
       await installed()
@@ -951,16 +951,16 @@ for (const width of [1440, 390]) {
       if (width === 1440) {
         await hub.publish("promotion")
         await updates()
-        await expect(card.getByRole("button", { name: "Remove from favorites", exact: true })).toBeVisible()
+        await expect(card.getByRole("button", { name: "Убрать из избранного", exact: true })).toBeVisible()
         await card.getByRole("button", { name: "Update", exact: true }).click()
         await expect(dialog.getByText("Сообщество → Проверено Loginom", { exact: true })).toBeVisible()
         await expect(dialog.getByRole("checkbox")).toHaveCount(0)
         await dialog.getByRole("button", { name: "Update to 1.3.0", exact: true }).click()
         await expect(page.getByText("The skill was updated.", { exact: false })).toBeVisible()
         await page.keyboard.press("Escape")
-        await expect(page.getByRole("dialog", { name: "Done" })).toBeHidden()
+        await expect(page.getByRole("dialog", { name: "Готово" })).toBeHidden()
         await installed()
-        await expect(card.getByRole("button", { name: "Remove from favorites", exact: true })).toBeVisible()
+        await expect(card.getByRole("button", { name: "Убрать из избранного", exact: true })).toBeVisible()
       }
     })
   })
