@@ -30,7 +30,8 @@ def port(complete):
 
 
 class CasePortSaveTests(unittest.TestCase):
-    def run_chain(self, root, *, complete, calculator_saved, final_changed, original_version_changed=False):
+    def run_chain(self, root, *, complete, calculator_saved, final_changed, original_version_changed=False,
+                  last_sample_rows=None):
         cases, out, pair, build = (root / name for name in ('cases', 'out', 'pair', 'build'))
         resources = build / 'resources/loginom'
         (resources / 'bin').mkdir(parents=True)
@@ -76,6 +77,23 @@ class CasePortSaveTests(unittest.TestCase):
             ]
             events = [dict(type='tool_use', sessionID='chat',
                            part=dict(state=dict(status='completed', output=json.dumps(receipt)))) for receipt in receipts]
+            if name == 'last' and last_sample_rows is not None:
+                operation = dict(operation_id='read-last')
+                result = dict(receipts[-1], **operation, state='settled',
+                              output=dict(ports=[dict(port(False), sample=[], sample_rows=0)]))
+                def tool_event(tool, arguments, reply):
+                    return dict(type='tool_use', sessionID='chat', part=dict(tool=tool,
+                        state=dict(status='completed', input=arguments, output=json.dumps(reply))))
+
+                events[-1:] = [
+                    tool_event('loginom_dock_node_read',
+                        dict(operation_id='read-other', source_operation_id='apply-last', read=dict(ports=[0], sample_rows=0)),
+                        dict(result, operation_id='read-other')),
+                    tool_event('loginom_dock_node_read',
+                        dict(operation, source_operation_id='apply-last', read=dict(ports=[0], sample_rows=last_sample_rows)),
+                        dict(operation, state='running')),
+                    tool_event('loginom_dock_node_wait', operation, result),
+                ]
             (folder / 'model.stdout').write_text('\n'.join(map(json.dumps, events)) + '\n')
             nodes = [dict(ref=dict(node_id=node['id']), type=node['type']) for node in graphs[name]]
             evidence = dict(recorded_at='2099-01-01T00:00:00.000Z', phase='node_target_checkpoint',
@@ -154,6 +172,21 @@ class CasePortSaveTests(unittest.TestCase):
 
     def test_partial_port_passes_when_required_type_is_removed_later(self):
         self.assert_original_save(complete=False, calculator_saved=True)
+
+    def test_metadata_only_port_is_verified_by_cold_readback(self):
+        with TemporaryDirectory() as directory:
+            result, turns, cold_reads = self.run_chain(Path(directory), complete=True, calculator_saved=True,
+                final_changed=False, last_sample_rows=0)
+            self.assertEqual(result['status'], 'PASS', result.get('detail'))
+            self.assertEqual(turns, ['first', 'last'])
+            self.assertIn(('case-port-readback', 1), cold_reads)
+
+    def test_empty_port_sample_fails_if_its_own_request_asked_for_rows(self):
+        with TemporaryDirectory() as directory:
+            result, _, _ = self.run_chain(Path(directory), complete=True, calculator_saved=True,
+                final_changed=False, last_sample_rows=1)
+            self.assertEqual(result['status'], 'FAIL')
+            self.assertIn('case-port-sample-oracle exit=1', result['detail'])
 
     def test_final_port_match_cannot_replace_unverified_required_types(self):
         for complete in (False, True):
