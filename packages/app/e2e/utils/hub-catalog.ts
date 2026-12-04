@@ -5,6 +5,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import { fileURLToPath } from "node:url"
+import { NetworkMode } from "@loginom-ai-agent/product/network-mode"
 import { Schema } from "effect"
 import { isolatedEnv } from "../../../cli/test/fixture/environment"
 import { MockRpcError } from "./mock-api"
@@ -29,6 +30,7 @@ export async function withHubCatalog(
     onRpc: NonNullable<MockServerConfig["onRpc"]>
     request: (method: string, input: Schema.JsonObject, location?: "other") => Promise<Response>
     scenarioCopy: () => Promise<Response>
+    setNetworkMode: (mode: NetworkMode.Mode) => Promise<void>
     loseUploadReply: () => Promise<void>
     bundle: (name: "one" | "older" | "many" | "tampered" | "expired" | "foreign" | "incompatible" | "withdrawn-scenario") => Promise<Buffer>
     installedFiles: (id: string) => Promise<readonly { path: string; text: string }[]>
@@ -89,6 +91,9 @@ export async function withHubCatalog(
         request: (method, input, location) =>
           rpc(method, { input }, location === "other" ? fixture.otherDirectory : fixture.directory),
         scenarioCopy: () => fetch(new URL("fixture/scenario-copy", fixture.hub)),
+        async setNetworkMode(mode) {
+          await NetworkMode.save(join(root, "config"), mode)
+        },
         async loseUploadReply() {
           const response = await fetch(new URL("fixture/lose-upload-reply", fixture.hub), { method: "POST" })
           if (!response.ok) throw new Error("Unable to drop the fixture upload reply")

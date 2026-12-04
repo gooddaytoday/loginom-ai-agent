@@ -270,7 +270,8 @@ export default (
     // Skill sources (G6): the bundled catalog owns the product's skill IDs and names, so only it grants access.
     const resources = process.env.LOGINOM_AI_AGENT_RESOURCES
     const { catalog, packageDocsReferences } = await bundled(resources)
-    const hubSkills = options.bindHubSkills(
+    const embeddedOnline = new AbortController().signal
+    const hubSkills = await options.bindHubSkills(
       {
         baseURL: new URL(Product.hub.url),
         trustedRoot: resources && isAbsolute(resources) ? join(resources, "hub", "root.json") : undefined,
@@ -279,12 +280,16 @@ export default (
         adminDenied: (card) => options.skillPolicy(hubSkillID(card), true) === "deny",
         profile: join(Global.Path.data, "hub"),
       },
-      async () => !options.terminalDisabled &&
-        await ServiceHost.networkMode(process.env.LOGINOM_AI_AGENT_CONFIG_DIR ?? Global.Path.config) === "online",
-      (card) => {
+      async () => {
+        const signal = await ServiceHost.onlineSignal()
+        if (signal) return signal
+        const mode = await ServiceHost.networkMode(process.env.LOGINOM_AI_AGENT_CONFIG_DIR ?? Global.Path.config)
+        return mode === "online" ? embeddedOnline : AbortSignal.abort()
+      },
+      (card, online) => {
         const id = hubSkillID(card)
         if (options.skillPolicy(id, false) === "deny") return false
-        if (!options.terminalDisabled) return true
+        if (online) return true
         return !card.needs.internet && (card.tier !== "community" || options.skillPolicy(id, true) === "allow")
       },
       uploadPackage,
@@ -537,7 +542,7 @@ export default (
           (error: unknown) => error,
         )
     await ctx.permission.hook("evaluate", async (event) => {
-      if (event.action === "skill" && event.effect !== "deny" && event.resources.some((id) => !hubSkills.canInvoke(id))) {
+      if (event.action === "skill" && event.effect !== "deny" && !(await hubSkills.canInvoke(event.resources))) {
         event.effect = "deny"
         return
       }
@@ -890,7 +895,8 @@ export default (
     await ctx.session.hook("prompt", async (event) => {
       await bound(event.sessionID)
       // Attachments read the skill catalog directly, before any model tool or permission hook runs.
-      if (event.prompt.skills?.some(({ id }) => !hubSkills.canInvoke(id))) await ctx.skill.reload()
+      if (event.prompt.skills && !(await hubSkills.canInvoke(event.prompt.skills.map(({ id }) => id))))
+        await ctx.skill.reload()
       if (event.metadata?.[skillDraftMarker] === true && !skillDraftAvailable())
         throw new Error("LOGINOM_SCOPE_DENIED: a dashboard session cannot prepare a skill draft")
       // An attached agent asks for a subagent, which a dashboard session does not run (0.4 refused its subtask).
