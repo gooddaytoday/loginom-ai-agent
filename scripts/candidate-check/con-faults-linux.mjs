@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { createServer } from "node:net"
 import { once } from "node:events"
-import { mkdir, readdir, readFile, readlink, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, readdir, readFile, readlink, rm, writeFile } from "node:fs/promises"
 import { dirname, isAbsolute, join } from "node:path"
 import { _electron, expect } from "../../packages/app/node_modules/@playwright/test/index.mjs"
 import { oracleProvider } from "../../packages/loginom-host/script/oracle-provider.ts"
@@ -20,17 +20,17 @@ const modelURL = new URL(provider.config.provider.test.options.baseURL)
 assert.equal(modelURL.hostname, "127.0.0.1")
 
 let application, page, form
-let profile, workspace, root, backend, statusPath
+let profile, workspace, temporary, root, backend, statusPath
 let currentCase, currentStep, fixture, expectedPassword
 const registrations = new Bun.Glob("*/service-desktop.json")
 
 async function launch() {
-  const dirs = Object.fromEntries(["HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "TMPDIR"]
+  const dirs = Object.fromEntries(["HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"]
     .map((key) => [key, join(profile, key)]))
   await Promise.all(Object.values(dirs).map((path) => mkdir(path, { recursive: true })))
   application = await _electron.launch({ executablePath, cwd: workspace, timeout: 60_000, chromiumSandbox: true,
     args: ["--lang=en-US", "--disable-background-networking"],
-    env: { ...process.env, ...dirs,
+    env: { ...process.env, ...dirs, TMPDIR: temporary,
       LOGINOM_AI_AGENT_DISABLE_MODELS_FETCH: "1",
       LOGINOM_AI_AGENT_DISABLE_FREE_MODELS: "1",
       LOGINOM_AI_AGENT_DESKTOP_DISABLE_PROTOCOL_REGISTRATION: "1",
@@ -446,6 +446,8 @@ try {
       currentStep = "create isolated profile"
       await mkdir(profile)
       await mkdir(workspace)
+      // Chromium's SingletonSocket must fit a Unix socket path even under a long evidence path.
+      temporary = await mkdtemp("/tmp/gatec-")
       expectedPassword = "fixture-password"
       fixture = await serveLoginomConnection({
         ...(name === "con04" && {
@@ -494,6 +496,10 @@ try {
       })
       await fixture?.close()
       fixture = undefined
+      if (temporary) {
+        await rm(temporary, { recursive: true, force: true })
+        temporary = undefined
+      }
     }
   }
 } finally {
