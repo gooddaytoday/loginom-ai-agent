@@ -10,6 +10,8 @@ import { Product, desktopScheme, productName, productSlug } from "@loginom-ai-ag
 import { NativeArch } from "../../script/native-arch"
 import { DESKTOP_NATIVE_ENGLISH } from "@opencode/app/i18n/desktop-native"
 import release from "../product/loginom-release.json"
+import { builderIdentity, macSigning } from "./scripts/release/mac-signing"
+import { signMac } from "./script/sign-macos"
 import { linuxPermissions } from "./scripts/linux-permissions"
 import { windowsSigner, windowsSigning } from "./scripts/release/windows-signing"
 import { CLI_BINARIES, getCurrentCli, nodePtyPackage, versionFile } from "./script/utils"
@@ -72,6 +74,8 @@ const getBase = (channel: keyof typeof Product.channels): Configuration => {
   const signing = target.os === "win32" ? windowsSigning() : undefined
   const appId = Product.channels[channel]
   const desktopName = `${appId}.desktop`
+  const signing = target.os === "darwin" ? macSigning() : undefined
+  const developerId = signing?.status === "developer-id" ? signing : undefined
 
   return {
     appId,
@@ -93,7 +97,8 @@ const getBase = (channel: keyof typeof Product.channels): Configuration => {
       name: `${Product.namespace}/desktop`,
       ...(target.os === "win32" && {
         // Prod still uses the cache that 0.4 installed. The preview installers share the name only for migration.
-        updaterCacheDirName: channel === "prod" ? "@loginom-ai-agentdesktop-updater" : `${productSlug(channel)}-updater`,
+        updaterCacheDirName:
+          channel === "prod" ? "@loginom-ai-agentdesktop-updater" : `${productSlug(channel)}-updater`,
       }),
       productName: productName(channel),
       desktopName,
@@ -232,24 +237,30 @@ const getBase = (channel: keyof typeof Product.channels): Configuration => {
       },
       // Loginom AI Agent (B4.5b): macOS 14 and later, as in 0.4.
       minimumSystemVersion: "14.0",
-      // Loginom AI Agent (B4.5b): the 0.4 signing settings. They apply when electron-builder signs the app itself.
+      identity: developerId ? builderIdentity(developerId.identity) : "-",
+      notarize: !!developerId,
+      ...(developerId && { sign: signMac, type: "distribution" }),
       hardenedRuntime: true,
       entitlements: "resources/entitlements.plist",
       entitlementsInherit: "resources/entitlements.plist",
-      // Preserve upstream signatures and the staged resource-manifest hashes.
-      signIgnore: [
-        "/Contents/Resources/loginom/bin/",
-        "/Contents/Resources/loginom/browsers/",
-        "/Contents/Resources/loginom/ripgrep/",
-        // The dashboard kit's npm packages ship signed esbuild and rollup binaries.
-        "/Contents/Resources/loginom/dashboard/",
-      ],
+      // The 0.4.5 ad-hoc path preserves upstream signatures and staged resource hashes.
+      signIgnore: developerId
+        ? []
+        : [
+            "/Contents/Resources/loginom/bin/",
+            "/Contents/Resources/loginom/browsers/",
+            "/Contents/Resources/loginom/ripgrep/",
+            // The dashboard kit's npm packages ship signed esbuild and rollup binaries.
+            "/Contents/Resources/loginom/dashboard/",
+          ],
       // macOS packages are arm64, as in 0.4. pack.ts's --dir builds take their architecture from the CLI target.
       target: [
         { target: "dmg", arch: ["arm64"] },
         { target: "zip", arch: ["arm64"] },
       ],
     },
+    // A stapled DMG has different bytes. The ZIP still supplies the update metadata.
+    dmg: developerId ? { sign: true, writeUpdateInfo: false } : { sign: false },
     protocols: { name: Product.name, schemes: [desktopScheme(channel, target.os)] },
     win: {
       icon: `resources/icons/icon.ico`,
