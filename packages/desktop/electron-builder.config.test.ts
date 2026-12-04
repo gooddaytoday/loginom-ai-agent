@@ -156,6 +156,8 @@ test.skipIf(process.platform !== "linux")(
           const index = args.indexOf("--after-install")
           expect(index).toBeGreaterThanOrEqual(0)
           postinst = await readFile(args[index + 1], "utf8")
+
+          // Returning true stops the build before FPM creates the archive.
           return true
         },
       })
