@@ -4058,6 +4058,7 @@ test("reaches the quote action from the keyboard and blocks a selection over the
 function sampleIndicatorExit(locator: Locator) {
   return locator.evaluateHandle((element) => {
     const sample = { titleX: NaN }
+
     const observer = new MutationObserver(() => {
       if (element.getAttribute("data-visible") !== "false") return
       observer.disconnect()
@@ -4066,8 +4067,9 @@ function sampleIndicatorExit(locator: Locator) {
       const fade = animations.some((animation) => animation instanceof CSSAnimation && animation.animationName === "exit")
       const transitions = animations.filter((animation) => animation instanceof CSSTransition)
       const width = transitions.find((transition) => transition.transitionProperty === "width")
-      const duration = width?.effect?.getComputedTiming().activeDuration
-      if (!fade || typeof duration !== "number") return
+      const duration = Number(width?.effect?.getComputedTiming().activeDuration)
+
+      if (!fade || !Number.isFinite(duration)) return
 
       // Sample the layout in the same browser task as the seek, before the presence timer can unmount the indicator.
       for (const transition of transitions) transition.currentTime = duration / 2
