@@ -589,6 +589,7 @@ export async function createBridge(config, session, { browserTransport: managedB
       if (await ownsCreatedPackage(prepared)) return 'created';
     }
     const callTool = async (request, extra, privatePackage=null, scanReceipt=undefined, projectSave, copyAction=false, quitSave) => {
+      const requestStartedAt=Date.now();
       if (shutdownStarted) throw new McpError(ErrorCode.InvalidRequest, 'Dock shutdown has started');
       if (recovery.owns(request.params.name)) {
         requirePreparedWorkspace(session.metadata);
@@ -970,7 +971,7 @@ export async function createBridge(config, session, { browserTransport: managedB
                 },
               }:actionRuntime;
               await comparisons?.start(request.params.name,args);
-              const result=await dispatchNodeApi(runtime,request.params.name,args,{signal:extra.signal,scanReceipt,
+              const result=await dispatchNodeApi(runtime,request.params.name,args,{signal:extra.signal,scanReceipt,requestStartedAt,
                 continuation:extra.checkedNodeContinuation});
               await comparisons?.finish(result);
               if(userProfile)userWorkflows.rememberDelivery(result,args);
