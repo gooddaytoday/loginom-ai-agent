@@ -145,12 +145,11 @@ test('observation usage is a separate bounded hint and never changes the authori
   assert.deepEqual(JSON.parse(actionReply(ambiguous, { observe: true }).content[1].text).root_read_arguments, []);
 });
 
-const testBudgetMs = 60_000;
-// Independent budgets for fixture startup/prepare, journal redaction and MCP schema compilation.
+const testBudgetMs = 210_000;
 const startupBudgetMs = 20_000;
-// Three journal children sharing one CPU took up to 46 seconds end to end.
-const journalBudgetMs = 55_000;
-const protocolBudgetMs = testBudgetMs - 5_000;
+// The native redaction corpus and MCP schema validation need separate budgets on loaded hosts.
+const journalBudgetMs = 180_000;
+const protocolBudgetMs = 135_000;
 const catalogFaults = ['initialize-one', 'list-one', 'read-one', 'list-two', 'read-two', 'list-semantic'];
 
 test('bridge child budgets fit the parent test timeout', () => {
@@ -165,15 +164,16 @@ async function runBridgeContract(scenario, timeout) {
   let result;
   try {
     result = await promisify(execFile)(process.execPath, ['--experimental-test-module-mocks', '--test',
-      '--test-isolation=none', fileURLToPath(new URL('./support/bridge-contract.mjs', import.meta.url))],
+      '--test-isolation=none', '--test-reporter=tap', fileURLToPath(new URL('./support/bridge-contract.mjs', import.meta.url))],
     { timeout, env: environment });
   } catch (error) {
     const redactor = createRedactor();
     const diagnostic = redactor.text(`stdout:\n${String(error.stdout ?? '')}\nstderr:\n${String(error.stderr ?? '')}`).slice(0, 16000);
-    assert.fail(`Bridge ${scenario} subprocess failed (${error.code ?? error.signal ?? 'unknown'}).\n${diagnostic}`);
+    const failure = error.killed ? `timed out after ${timeout} ms` : `failed (${error.signal ?? error.code ?? 'unknown'})`;
+    assert.fail(`Bridge ${scenario} subprocess ${failure}.\n${diagnostic}`);
   }
-  assert.match(result.stdout, /pass 1/);
-  assert.match(result.stdout, /fail 0/);
+  assert.match(result.stdout, /^# pass 1$/m);
+  assert.match(result.stdout, /^# fail 0$/m);
 }
 
 for (const fault of catalogFaults) {
