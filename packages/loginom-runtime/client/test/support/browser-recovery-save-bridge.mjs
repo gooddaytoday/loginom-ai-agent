@@ -881,15 +881,28 @@ test('the bridge restores the backup of a conversation-owned package after confi
     assert.deepEqual(agentCopy,{revision:agentCopy.revision,
       originalPath:shared,path:'/test-2/packages/Копии агента/Shared — правка агента.lgp',
     });
-    const ownPath=prepared._meta.loginomFields.agentCopy.path;
+    const ownPath=agentCopy.path;
+    const trackedSave=(path,operation_id)=>{
+      const name='dock_action_run';
+      const args={action_key:'package.save_checkpoint',operation_id,parameters:{path,conflict_policy:'replace'}};
+      return bridge.trackedStep(name,args,()=>client.callTool({name,arguments:args}),signal);
+    };
+    const previousSave=f.saved;
+    const refused=await trackedSave(shared,'shared-original-save');
+    assert.equal(f.saved,previousSave);
+    assert.equal(refused._meta.loginomFields.step.outcome,'not_applied',JSON.stringify(refused));
+    const refusal=JSON.parse(refused.content[0].text);
+    assert.equal(refusal.effect_possible,false);
+    assert.equal(refusal.cleanup_complete,true);
+    assert.equal(refusal.operation_id,null);
+    assert.equal(refusal.next_step.arguments.parameters.path,ownPath);
+    const saved=await trackedSave(ownPath,'shared-copy-save');
+    assert.equal(JSON.parse(saved.content[0].text).status,'SUCCEEDED',JSON.stringify(saved));
+    assert.equal(saved._meta.loginomFields.step.save.path,ownPath);
+    assert.equal(files.get(shared),'shared original');
     const quitCopySave=await saveAtQuit(ownPath);
     assert.equal(quitCopySave.status,'saved');
     assert.equal(quitCopySave.lastSave.path,ownPath);
-    const saved=await client.callTool({name:'dock_action_run',arguments:{
-      action_key:'package.save_checkpoint',operation_id:'shared-copy-save',parameters:{path:ownPath,conflict_policy:'replace'},
-    }});
-    assert.equal(JSON.parse(saved.content[0].text).status,'SUCCEEDED',JSON.stringify(saved));
-    assert.equal(files.get(shared),'shared original');
     files.set(ownPath,'shared edited');
     const changed=await bridge.packageCopy('replace-original',{confirmed:true,sourcePath:ownPath},signal);
     assert.equal(changed.path,shared);
@@ -928,10 +941,13 @@ test('a blocked step allows only the exact preparation replay of its existing ag
     const [a,b]=InMemoryTransport.createLinkedPair();await bridge.server.connect(b);await client.connect(a);
     const args={intent:'open_package',package_path:original,operation_id:'prepare-copy',copy_for_edit:true};
     const prepare=arguments_=>client.callTool({name:'dock_prepare',arguments:arguments_});
+    const source=await prepare({intent:'open_package',package_path:original,operation_id:'prepare-original'});
+    assert.equal(JSON.parse(source.content[0].text).workspace.package_ref.path,original);
     const opened=await prepare(args);
     assert.equal(JSON.parse(opened.content[0].text).prepared,true);
     const copy=opened._meta.loginomFields.agentCopy;
     assert.equal(copy.originalPath,original);
+    assert.equal(f.copy.active,copy.path);
     const pathRequest={intent:'open_package',package_path:copy.path,operation_id:args.operation_id};
     const prepareByPath=async()=>{
       const byPath=await prepare(pathRequest);
@@ -965,6 +981,6 @@ test('a blocked step allows only the exact preparation replay of its existing ag
     assert.deepEqual([...files],[[original,'original'],[other,'other'],[copy.path,'edited']]);
     const resume=await tracked('dock_node_resume',()=>assert.fail('preparation released the edited step'));
     assert.equal(resume.isError,true);
-    assert.match(resume.content[0].text,/Keep the manual changes/);
+    assert.match(resume.content[0].text,/save or discard.*Loginom wizard/);
   }finally{await client.close();await bridge.close();}
 });

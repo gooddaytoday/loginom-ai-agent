@@ -133,7 +133,7 @@ def run(config):
                 if finishing is not None:
                     if not exit_sent and time.monotonic() - finishing > 1:
                         os.write(master, b'\x04'); exit_sent = True
-                    if time.monotonic() - finishing > 60: raise TimeoutError('TWO_TURN_EXIT_TIMEOUT')
+                    if time.monotonic() - finishing > runner['MODEL_CLOSE_TIMEOUT']: raise TimeoutError('TWO_TURN_EXIT_TIMEOUT')
                     continue
                 if time.monotonic() > deadline: raise TimeoutError('TWO_TURN_MODEL_TIMEOUT')
                 try: messages, parts = transcript(profile)

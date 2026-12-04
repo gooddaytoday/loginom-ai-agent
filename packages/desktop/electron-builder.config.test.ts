@@ -112,11 +112,64 @@ test.each(channels)("channel identity for $channel", ({ channel, appId, name, sl
 test.each(channels)("the $channel DEB postinst sets the Electron sandbox owner and mode", async ({ channel }) => {
   const { deb } = load(channel, "linux-x64")
   expect(deb?.afterInstall).toBeTruthy()
-  const postinst = await readFile(path.resolve(import.meta.dirname, deb?.afterInstall ?? ""), "utf8")
+  const templatePath = path.resolve(import.meta.dirname, deb?.afterInstall ?? "")
+  const postinst = (await readFile(templatePath, "utf8")).replaceAll("\r\n", "\n")
   const sandbox = "'/opt/${sanitizedProductName}/chrome-sandbox'"
   expect(postinst).toContain(`chown root:root ${sandbox} || exit $?\nchmod 4755 ${sandbox} || exit $?`)
   expect(postinst).not.toContain("unshare --user")
 })
+
+test.skipIf(process.platform !== "linux")(
+  "the rendered DEB postinst uses LF",
+  async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "loginom-deb-postinst-"))
+    const prepackaged = path.join(root, "app")
+    const config = load("dev", "linux-x64")
+
+    try {
+      await mkdir(path.join(prepackaged, "resources"), { recursive: true })
+      await writeFile(
+        path.join(root, "package.json"),
+        JSON.stringify({
+          name: "loginom-deb-test",
+          version: "2.3.0",
+          description: "Builder fixture",
+          author: "Loginom",
+          homepage: "https://example.invalid",
+          packageManager: `bun@${Bun.version}`,
+        }),
+      )
+
+      let postinst = ""
+      await build({
+        projectDir: root,
+        prepackaged,
+        targets: Platform.LINUX.createTarget("deb", Arch.x64),
+        publish: "never",
+        config: {
+          ...config,
+          electronVersion: pkg.devDependencies.electron,
+          linux: { ...config.linux, icon: path.join(import.meta.dirname, "icons/dev/linux") },
+          deb: { ...config.deb, afterInstall: path.resolve(import.meta.dirname, config.deb?.afterInstall ?? "") },
+        },
+        effectiveOptionComputed: async ([args]: [string[]]) => {
+          const index = args.indexOf("--after-install")
+          expect(index).toBeGreaterThanOrEqual(0)
+          postinst = await readFile(args[index + 1], "utf8")
+
+          // Returning true stops the build before FPM creates the archive.
+          return true
+        },
+      })
+
+      expect(postinst).toStartWith("#!/bin/bash\n")
+      expect(postinst).not.toContain("\r")
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  },
+  30_000,
+)
 
 test.each(channels)("the $channel packaging names nothing of OpenCode", ({ channel }) => {
   // Every key and string value that mentions it, without the absolute path of this package.
