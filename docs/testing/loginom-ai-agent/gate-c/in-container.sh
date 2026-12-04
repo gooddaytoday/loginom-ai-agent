@@ -34,7 +34,12 @@ run_profile() {
     set -euo pipefail
     umask 077
     export GATE_C_ROOT
-    GATE_C_ROOT=$(mktemp -d)
+    if [[ -n ${GATE_C_GUEST_TMPDIR:-} ]]; then
+      [[ $GATE_C_GUEST_TMPDIR == /* && -d $GATE_C_GUEST_TMPDIR && -w $GATE_C_GUEST_TMPDIR ]]
+      GATE_C_ROOT=$(mktemp -d --tmpdir="$GATE_C_GUEST_TMPDIR")
+    else
+      GATE_C_ROOT=$(mktemp -d)
+    fi
     cd "$GATE_C_ROOT"
     trap '\''rm -rf "$GATE_C_ROOT"'\'' EXIT
     export HOME="$GATE_C_ROOT/home" TMPDIR="$GATE_C_ROOT/tmp"

@@ -139,6 +139,7 @@ GUEST
       --env "GATE_C_SCENARIO=$GATE_C_SCENARIO" --env "GATE_C_FIXTURE_USER=$GATE_C_FIXTURE_USER" \
       --env "GATE_C_FIXTURE_PASSWORD=$GATE_C_FIXTURE_PASSWORD" --env "GATE_C_EVIDENCE=$guest/evidence" \
       --env "GATE_C_DESKTOP=${GATE_C_DESKTOP:-}" \
+      --env "GATE_C_GUEST_TMPDIR=${GATE_C_GUEST_TMPDIR:-}" \
       -- bash "$guest/$driver/in-container.sh" 2>&1 | tee "$out/run.log" || status=$?
     printf '%s\n' "$status" > "$out/exit-code"
     "$lxc" file pull -r "$instance$guest/evidence" "$out/"
