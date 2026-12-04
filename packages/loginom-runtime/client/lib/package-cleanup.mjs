@@ -101,7 +101,7 @@ function bindFailedOpen(o) {
 // Journal snapshot only: no preparation binding or native mutations.
 export function makeColdOpenDiagnosticCode({loginomUrl,loginomBuild,account}) {
   const origin=new URL(loginomUrl).origin;
-  if(loginomBuild!=='7.4.2'||typeof account!=='string'||!account)throw Error('Exact diagnostic context required');
+  if(!['7.4.2','7.5.0-beta+build.8672'].includes(loginomBuild)||typeof account!=='string'||!account)throw Error('Exact diagnostic context required');
   return `async page=>page.evaluate(${readColdOpenFailure.toString()},${JSON.stringify({origin,loginomBuild,account})})`;
 }
 function readColdOpenFailure(o) {

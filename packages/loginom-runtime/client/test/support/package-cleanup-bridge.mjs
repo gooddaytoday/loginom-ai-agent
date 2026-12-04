@@ -2,7 +2,7 @@ import vm from 'node:vm';
 import {makePackageCleanupCode} from '../../lib/package-cleanup.mjs';
 import test, {mock} from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp,readFile,rm,mkdir} from 'node:fs/promises';
+import {mkdtemp,readFile,rm,mkdir,stat} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {Client as AgentClient} from '@modelcontextprotocol/sdk/client/index.js';
@@ -53,6 +53,12 @@ class ExternalClient {
       await this.f.finishPreparation?.promise;
       value={status:'READY',authenticated:true,target_verified:true,
       target,loginom_account:'test-2',document_id:'own-doc',created_draft:!this.f.scenario.startsWith('opened-'),ownership_verified:!this.f.scenario.startsWith('opened-'),effect_possible:true,workflow_ref:{tab_tid:'own-tab',prefix:'own',workflow_id:'own-workflow',navigation_path:[]},package_ref:this.f.scenario.startsWith('opened-')?{path,persisted:true}:{path:null,...(this.f.finishPreparation?{persisted:false}:{})}};
+      if(this.f.mismatch){
+        const o=JSON.parse(code.slice(code.lastIndexOf('(page, ')+7,-1));
+        value={status:'INCOMPATIBLE',reason:'UI_BUILD_MISMATCH',phase:'ui_build',
+          target:{...target,loginom_build:'7.5.0-beta+build.8673'},authenticated:false,
+          created_draft:false,effect_possible:false,operation_id:o.operationId,session_id:o.sessionId};
+      }
       if(this.f.scenario==='opened-read-only')value.package_ref.read_only=true;
       if(['draft-navigated','draft-nav-refused','draft-nav-exit'].some(p=>this.f.scenario.startsWith(p)))value.package_ref={path:null,persisted:false};
       if(this.f.native)value={status:'NOT_READY',reason:'PACKAGE_OPEN_REJECTED',phase:'exact_workflow_ready',
@@ -431,6 +437,39 @@ for(const scenario of ['opened-clean','opened-read-only','opened-dirty','opened-
     }
   }finally{await client.close();await bridge.close();await rm(directory,{recursive:true,force:true});}
  });
+
+for(const earlierOpen of [false,true])test('managed shutdown after a build refusal before effect, earlier Open='+earlierOpen,async t=>{
+  const directory=await mkdtemp(join(tmpdir(),'cleanup-build-refusal-'));
+  const resources=await createBundledSkillFixture(t),catalog=await createActionCatalogFixture(target);
+  const f=current={scenario:'opened-build-refusal',events:[],busy:false,saves:0,path,receipts:new Map(),catalog};
+  const session={directory,browserCli:'/test/browser',browserRoot:'/test',browserConfig:'/test/config',
+    metadata:{client:'test',sessionId:'own-session',clientRevision:'a'.repeat(64)},async save(){},
+    artifactStore:{list:()=>[],async releaseUploads(){}}};
+  const bridge=await createBridge({resources:resources.resources,actionManifestUri:catalog.manifestUri,actionManifestSha256:catalog.manifestSha256,
+    mode:'executor-replay',resultProfile:'user-v1',apiKey:'test-only',endpoint:'https://dock.invalid/mcp',stateDir:directory,
+    loginomUrl:'http://loginom.invalid/app',replayBootstrap:true,replayLoginUser:'test-2',closeSavedPackageOnShutdown:true},session);
+  const client=new AgentClient({name:'build-refusal-cleanup',version:'1'});
+  const profile=join(directory,'profile');await mkdir(profile);
+  try{
+    const [a,b]=InMemoryTransport.createLinkedPair();await bridge.server.connect(b);await client.connect(a);
+    const open=(operation_id)=>client.callTool({name:'dock_prepare',arguments:{intent:'open_package',package_path:path,operation_id}});
+    if(earlierOpen)assert.equal(JSON.parse((await open('first-open')).content[0].text).prepared,true);
+    f.mismatch=true;
+    const refusal=JSON.parse((await open('mismatched-open')).content[0].text);
+    assert.equal(refusal.workspace.status,'INCOMPATIBLE');
+    assert.equal(refusal.workspace.reason,'UI_BUILD_MISMATCH');
+    assert.equal(refusal.workspace.effect_possible,false);
+    const close=()=>closeManagedResources({bridge,session,browserProfile:profile},[]);
+    if(earlierOpen)await assert.rejects(close(),/LOGINOM_RUNTIME_CLEANUP_FAILED/);
+    else await close();
+    const cleanup=JSON.parse(await readFile(join(directory,'saved-package-cleanup.json'),'utf8'));
+    assert.equal(cleanup.status,earlierOpen?'BLOCKED':'SKIPPED_UNPREPARED');
+    assert.equal(cleanup.reason,earlierOpen?'CONFIRMED_SAVE_REQUIRED':undefined);
+    assert.equal(f.events.includes('package-cleanup'),false);
+    assert.equal(f.events.includes('browser-close'),true);
+    if(!earlierOpen)await assert.rejects(stat(profile),{code:'ENOENT'});
+  }finally{await client.close();await bridge.close();await rm(directory,{recursive:true,force:true});}
+});
 
 test('unknown prepared workflow advises only the last confirmed Save of its own bridge',async t=>{
   const directory=await mkdtemp(join(tmpdir(),'prepared-workflow-hint-'));

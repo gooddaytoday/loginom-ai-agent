@@ -1,8 +1,8 @@
 # Замена (`transform.replace_columns`)
 
 <!-- mode: exact regex mixed external -->
-Для словаря соответствий используй этот тип. Схему параметров читай в
-`dock_action_describe` с выбранным mode. Вычисляемые формулы — Калькулятор.
+Словарь: этот тип. Схема: `dock_action_describe` с нужным mode.
+Формулы: Калькулятор.
 <!-- /mode -->
 
 <!-- mode: exact -->

@@ -1,13 +1,13 @@
 # Текстовый файл
 
 <!-- mode: delimited -->
-Existing needs confirmed source CSV before Execute/read.
-Reads may add a visualizer. `NOT_APPLIED`/`effect_possible=false`: ask CSV, skip cleanup/Save.
+Existing: confirm source CSV before Execute/read.
+Read may add a visualizer. `NOT_APPLIED`/`effect_possible=false`: ask CSV; no cleanup/Save.
 
-Missing CSV: `next_step`; SAME node, no XML.
+Missing CSV: `next_step`, same node, no XML.
 
-Known schema/format: Execute. Else preview and compare ORIGINAL text.
-Server download only by request or contradiction. User bans win.
+Known schema/format: Execute; else compare preview to source text.
+Download only if requested or contradicted; honor user bans.
 `dock_node_apply` `parameters:{source:{kind:"storage",server_source_ref:"…"},preview_only:true,settings:{source:{source_path:"…"}}}`,
 `finish:"close"`, `inputs:[]`, `mappings:[]`, `read:{ports:[]}`:
 `output.server_profile`: native format/types, no Execute. Reuse `node` as `target.ref` after Close.
@@ -45,7 +45,7 @@ Parallel before threads; lists/masks default sequential. Resend parallel with pa
 Read `configuration.readback.source`, full row multisets/duplicates/NULL;
 Order/speed unguaranteed.
 
-## Auto-detected types
+## Type detection
 
 User types win. Fix contradictions only: leading-zero IDs → string;
 wrong decimals → correct; date strings/NULL → `date_format`/`date_separator`.
@@ -67,14 +67,14 @@ Mixed: `settings.format.variant_as_general_type:true` and
 and refresh to redetect strings. Check values/types/NULL.
 
 New: pass the caption in `target.label`. `settings.node_title` overrides it
-(automatic uses basename). Verify `configuration.readback.node_title`.
+(automatic: basename). Verify `configuration.readback.node_title`.
 
 ## Path from variable
 
 `binding_schema`; `variable_inputs`: `variables.user` 4 → Import 0. Execute
 `variables.to_table`/`columns` (source 4 → variables 0), `parameters:{}`,
 `read:{ports:[0]}`. No UserVars values reopening: Cancel deactivates. No Calculator/
-JS/literal copy. Fresh `dock_storage_source` before EACH Execute/bound reread.
+JS/literal copy. Refresh `dock_storage_source` before each Execute/bound reread.
 Bind with verified `parameters.source`. Rerun (new CsvPath, Save/reopen): SAME
 Import, `parameters:{settings:{}}` WITHOUT `source`, `bindings:[]`, no
 inputs/mappings. Check `configuration.bindings`.

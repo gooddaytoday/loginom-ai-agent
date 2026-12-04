@@ -34,19 +34,25 @@ test('user-v1 model receives dock_node_apply within 20000 bytes',t=>{
 
 test('every registered user-v1 node card fits its type budget',async t=>{
  const release=JSON.parse(await readFile(new URL('../../../product/loginom-release.json',import.meta.url),'utf8'));
- const pinned=await pinActionCatalog({callTool:()=>assert.fail('unexpected remote catalog read')},{
-  manifestUri:release.actionManifestUri,manifestSha256:release.actionManifestSha256,
-  allowCandidate:true,releases:BUNDLED_CATALOG_RELEASES});
  const source=await createBundledSkillFixture(t),loader=createSkillLoader({resources:source.resources}),skill=await loader.prepare();
- const support=createCandidateNodeSupport({targetOrigin:'https://app.loginom.ai',targetBuild:pinned.compatibility.loginom_build});
- const runtime=createActionRuntime({pinned,...support,allowCandidate:true,
-  getNodeContractPins:()=>({...pinned.pins,skillRevision:skill.detail.revision,loginomProfile:pinned.compatibility}),
-  execute:()=>assert.fail('describe must not access the browser')});
+ const runtimeForPin=async(manifestUri,manifestSha256)=>{
+  const pinned=await pinActionCatalog({callTool:()=>assert.fail('unexpected remote catalog read')},{
+   manifestUri,manifestSha256,allowCandidate:true,releases:BUNDLED_CATALOG_RELEASES});
+  const support=createCandidateNodeSupport({targetOrigin:'https://app.loginom.ai',targetBuild:pinned.compatibility.loginom_build});
+  return createActionRuntime({pinned,...support,allowCandidate:true,
+   getNodeContractPins:()=>({...pinned.pins,skillRevision:skill.detail.revision,loginomProfile:pinned.compatibility}),
+   execute:()=>assert.fail('describe must not access the browser')});
+ };
+ const runtime=await runtimeForPin(release.actionManifestUri,release.actionManifestSha256);
  const types=runtime.describe().available_node_types;
  assert.ok(types.length>0);
+ // JavaScript retains its verified 7.4 profile, so measure its cards on that pin.
+ assert.ok(!types.includes('programming.javascript'));
+ const legacyPin=JSON.parse(await readFile(new URL('2026.11.16-rest-save-linux-candidate/current.json',BUNDLED_CATALOG_RELEASES),'utf8'));
+ const legacy=await runtimeForPin(legacyPin.manifest_uri,legacyPin.manifest_sha256);
  const cards=[];
- for(const type of types){
-  const description=userActionInventory(runtime.describe({node_types:[type]}));
+ for(const type of [...types,'programming.javascript']){
+  const description=userActionInventory((type==='programming.javascript'?legacy:runtime).describe({node_types:[type]}));
   const original=description.node_types[0];
   for(const modes of [undefined,...original.modes.map(mode=>[mode]),original.modes]){
    description.node_types=await loader.describeNodes([original],modes);
@@ -65,7 +71,7 @@ test('every registered user-v1 node card fits its type budget',async t=>{
  }
  const sizes=cards.map(card=>({type:card.type,bytes:bytes(card)})).sort((a,b)=>b.bytes-a.bytes);
  t.diagnostic(JSON.stringify({rest_request_card_bytes:sizes.find(card=>card.type==='integration.rest_request')?.bytes}));
- t.diagnostic(JSON.stringify({registered_types:types.length,largest_five:sizes.slice(0,5)}));
+ t.diagnostic(JSON.stringify({card_count:cards.length,largest_five:sizes.slice(0,5)}));
  for(const card of cards)await t.test(card.type,()=>{
   assert.equal(card.candidate_node_apply_available,true,card.type);
   assert.ok(card.parameter_schema,`${card.type}: missing parameter_schema`);

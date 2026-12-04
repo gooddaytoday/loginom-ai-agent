@@ -5,7 +5,7 @@ function fixture(overrides={}){
  const s={path:'/mimo/own.lgp',account:'mimo',modified:false,readonly:false,running:false,...overrides};let calls=0;
  class PackageTreeNode{};const pack=new PackageTreeNode();Object.defineProperties(pack,{PackageFileName:{get:()=>s.path},ReadOnly:{get:()=>s.readonly}});pack.Package={};pack.HasRunningNodes=()=>s.running;
  const card={Controller:{Node:{data:{node:{ParentNode:pack}}}}};const m={PackageNodes:{Count:1,Items:()=>pack},FServerConnection:{Connected:true,get UserName(){return s.account;},Session:{async IsPackageModified(p){assert.equal(p,pack.Package);calls++;overrides.race?.(s,pack,card,m);return s.modified;}}}};
- const doc={},ctx=vm.createContext({document:doc,location:{origin:'http://loginom.invalid'},bg:{app:{Version:'7.4.2',PackageTreeNode,Application:{FInstance:{FMainForm:{FMapTree:m,Items:{Workspace:{getActiveTab:()=>card}}}}}}}});
+ const doc={},ctx=vm.createContext({document:doc,location:{origin:'http://loginom.invalid'},bg:{app:{Version:s.build??options.loginomBuild,PackageTreeNode,Application:{FInstance:{FMainForm:{FMapTree:m,Items:{Workspace:{getActiveTab:()=>card}}}}}}}});
  vm.runInContext(`globalThis.__loginomDockPreparationV1={document,id:'doc',receipts:new Map([['r',{request:JSON.stringify({session:'own'})}]])}`,ctx);
  const page={evaluate:(fn,arg)=>vm.runInContext('('+fn.toString()+')',ctx)(arg)};
  ctx.reloadReceipt={phase:'verified',request:JSON.stringify({session:'own'}),packageNode:pack,
@@ -15,12 +15,17 @@ function fixture(overrides={}){
   readReload:changed=>page.evaluate(readSavedPackageState,{...options,origin:'http://loginom.invalid',
    reloadOperationId:'reopen',expectedReadOnly:s.readonly,...changed})};
 }
-for(const modified of [false,true])test('bound saved state remains a read, dirty='+modified,async()=>{
- const f=fixture({modified}),state=await f.run();assert.equal(state.modified,modified);assert.equal(f.calls(),1);
+for(const build of ['7.4.2','7.5.0-beta+build.8672'])for(const modified of [false,true])test('bound saved state remains a read, '+build+' dirty='+modified,async()=>{
+ const f=fixture({modified,build}),state=await f.run({loginomBuild:build});assert.equal(state.modified,modified);assert.equal(f.calls(),1);
  const response={content:[{type:'text',text:JSON.stringify(state)}]};assert.equal(parseSavedPackageState(response,options).modified,modified);
  const a=savedPackageStateAdvice(state,{status:'SUCCEEDED',action_key:'package.save_as',operation_id:'save',output:{package_ref:{path:options.packagePath}}});
  assert.equal(a.persisted_content_verified,false);assert.equal(!!a.next_step,modified);if(modified){assert.equal(a.next_step.arguments.action_key,'package.save_checkpoint');assert.equal(a.next_step.arguments.parameters.conflict_policy,'replace');}
  if(!modified)assert.match(a.instruction,/report from the verified outcome receipts and exports/);
+});
+test('saved-state read rejects a build mismatch before touching the native package',async()=>{
+ const f=fixture({build:'7.5.0-beta+build.8673'});
+ await assert.rejects(f.run({loginomBuild:'7.5.0-beta+build.8672'}),/Saved package document changed/);
+ assert.equal(f.calls(),0);
 });
 for(const [name,change] of Object.entries({foreign_path:{path:'/mimo/foreign.lgp'},foreign_account:{account:'other'},readonly:{readonly:true},running:{running:true},unknown_modified:{modified:null},path_race:{race:s=>s.path='/other.lgp'},proxy_race:{race:(_,p)=>p.Package={}},connection_race:{race:(_s,_p,_c,m)=>m.FServerConnection.Session={}},inventory_race:{race:(_s,_p,_c,m)=>m.PackageNodes.Count=2}}))test('reject '+name,async()=>{await assert.rejects(fixture(change).run());});
 for(const readonly of [false,true])for(const modified of [false,true])
