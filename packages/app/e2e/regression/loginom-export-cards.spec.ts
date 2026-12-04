@@ -178,6 +178,36 @@ test("keeps the export card visible under a collapsed profile-instructions summa
   await expect(card).toBeVisible()
 })
 
+for (const width of [1440, 390]) {
+  test(`focus after actions: keeps a focus target while opening the export folder at ${width}px`, async ({ page }, info) => {
+    const opening = Promise.withResolvers<void>()
+    await page.route("**/e2e/reveal-path", async (route) => {
+      if (!route.request().postDataJSON().checkOnly) await opening.promise
+      await route.fulfill({ status: 204 })
+    })
+    await setupExportTimeline(page, {
+      desktopReveal: true,
+      locale: "ru",
+      viewport: { width, height: 900 },
+      messages: [userMessage(), assistantMessage([confirmed("prt_export"), answer()])],
+    })
+    const card = page.getByRole("group", { name: report.name, exact: true })
+    const open = card.getByRole("button", { name: "Открыть папку", exact: true })
+    await expect(open).toBeEnabled()
+    try {
+      await open.press("Enter")
+      await expect(open).toBeDisabled()
+      await expect(card).toBeFocused()
+      await expect(card).toHaveCSS("outline-style", "solid")
+      await page.screenshot({ path: info.outputPath(`export-pending-${width}.png`), animations: "disabled" })
+    } finally {
+      opening.resolve()
+    }
+    await expect(open).toBeEnabled()
+    await expect(open).toBeFocused()
+  })
+}
+
 test("allows another folder opening after the Desktop timeout", async ({ page }) => {
   const first = Promise.withResolvers<void>()
   let openings = 0

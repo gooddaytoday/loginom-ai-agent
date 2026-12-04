@@ -54,6 +54,7 @@ jobs:
         uses: ./.github/actions/setup-loginom-inputs
 
       - name: Read browser and runner versions
+        if: ${{ !matrix.shard }}
         id: versions
         run: |
           playwright=$(node -p 'require("@playwright/test/package.json").version')
@@ -62,12 +63,14 @@ jobs:
           echo "PLAYWRIGHT_BROWSERS_PATH=$RUNNER_TEMP/loginom-e2e-chromium" >> "$GITHUB_ENV"
 
       - name: Cache Playwright Chromium
+        if: ${{ !matrix.shard }}
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ${{ runner.temp }}/loginom-e2e-chromium
           key: loginom-e2e-chromium-${{ runner.os }}-${{ runner.arch }}-${{ steps.versions.outputs.playwright }}
 
       - name: Cache Chromium apt packages
+        if: ${{ !matrix.shard }}
         id: apt-cache
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
@@ -75,6 +78,7 @@ jobs:
           key: loginom-e2e-apt-${{ runner.arch }}-${{ steps.versions.outputs.image }}-${{ steps.versions.outputs.playwright }}
 
       - name: Install Chromium system dependencies
+        if: ${{ !matrix.shard }}
         env:
           APT_ARCHIVES: ${{ runner.temp }}/loginom-e2e-apt
           APT_CACHE_HIT: ${{ steps.apt-cache.outputs.cache-hit }}
@@ -98,6 +102,7 @@ jobs:
           sudo APT_CONFIG="$config" "$(command -v node)" node_modules/@playwright/test/cli.js install-deps chromium
 
       - name: Install Playwright Chromium
+        if: ${{ !matrix.shard }}
         run: bunx --no-install playwright install chromium
 
       - name: Allow the Loginom runtime Chromium sandbox
@@ -119,6 +124,11 @@ jobs:
       - name: Run Chromium shard against the production build
         if: matrix.shard
         run: >-
+          docker run --rm --init --ipc=host
+          --user "$(id -u):$(id -g)" --env HOME=/tmp --env CI
+          --volume "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" --workdir "$PWD"
+          --volume "$(command -v bun):/usr/local/bin/bun:ro"
+          mcr.microsoft.com/playwright:v1.60.0-noble@sha256:9bd26ad900bb5e0f4dee75839e957a89ae89c2b7ab1e76050e559790e946b948
           bun run test:e2e:built --project=chromium --shard=${{ matrix.shard }}
           --workers=2 --retries=0 --trace=retain-on-failure
 

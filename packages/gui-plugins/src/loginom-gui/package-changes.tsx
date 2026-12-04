@@ -1,6 +1,7 @@
 import { createKeyed, usePlugin, type MountedSession } from "@opencode/plugin/gui"
 import { nodeCounts } from "@loginom-ai-agent/loginom-host/package-review"
 import { Button } from "@opencode/ui/button"
+import { actionCardFocusClass, holdActionFocus, preserveFocusOnUnmount } from "@opencode/ui/focus"
 import { Collapsible } from "@opencode/ui/collapsible"
 import { Option } from "effect"
 import { For, Match, Show, Switch, batch, createMemo, createRoot, createSignal, getOwner, onCleanup, onMount, runWithOwner } from "solid-js"
@@ -79,11 +80,12 @@ export function PackageChangesCard(props: {
   replacements: ReplacementRequests
   actionsOnly?: boolean
   onSaved?: () => void
-  openSchema?: (session: MountedSession, changes: ChangesWithSchema) => void
+  openSchema?: (session: MountedSession, changes: ChangesWithSchema, button: HTMLButtonElement) => void
 }) {
   const ctx = usePlugin<typeof definition>()
   const cardOwner = getOwner()
   const card = () => props.changes
+  const schemaOpenerID = () => `loginom-changes-schema-${card().turnID}`
   const [state, setState] = createSignal(initial)
   const send = (event: Parameters<typeof transition>[1]) => setState((value) => transition(value, event))
 
@@ -109,6 +111,17 @@ export function PackageChangesCard(props: {
   let readGeneration = 0
   let outcomeGeneration = 0
   const [journal, setJournal] = createSignal<"checking" | "fresh" | "failed">("checking")
+  const [initialJournal, setInitialJournal] = createSignal<"checking" | "fresh" | "failed">("checking")
+  let cardElement: HTMLElement | undefined
+  let actionButtons: HTMLDivElement | undefined
+  let finishFocus: ReturnType<typeof holdActionFocus> | undefined
+
+  const holdFocus = (button?: HTMLButtonElement) => {
+    finishFocus = holdActionFocus(cardElement, button)
+  }
+
+  const showsActions = (value: Outcome) => value.kind !== "discarded" && value.kind !== "stale" && value.kind !== "unavailable"
+
   const replacementRequest = createMemo(() => props.replacements.request(props.session, card()))
   const pendingReplacement = () => replacementRequest() !== undefined
 
@@ -139,6 +152,11 @@ export function PackageChangesCard(props: {
     if (check) outcomeGeneration = readGeneration
 
     const generation = ++readGeneration
+    const focused = cardElement?.ownerDocument.activeElement
+
+    if (focused instanceof HTMLButtonElement && cardElement?.contains(focused) && focused.hasAttribute("data-journal-action"))
+      holdFocus(focused)
+
     setJournal("checking")
 
     const { outcome, failure } = await (check ?? readCopyOutcome(props.session, card(), controller.signal).then(
@@ -152,6 +170,9 @@ export function PackageChangesCard(props: {
     const failed = outcome.kind === "unavailable"
 
     batch(() => {
+      // Returning from comparison belongs to the initial journal request.
+      if (generation === 1) setInitialJournal(failed ? "failed" : "fresh")
+
       if (latest) setJournal(failed ? "failed" : "fresh")
 
       // Only a newer successful snapshot can advance the outcome.
@@ -176,6 +197,8 @@ export function PackageChangesCard(props: {
       }
 
       if (!check && !failed && unchanged && (current.kind === "ready" || current.kind === "opening")) return
+
+      if (!showsActions(next) && actionButtons?.contains(actionButtons.ownerDocument.activeElement)) holdFocus()
 
       setState({
         kind: current.kind === "opening" ? "opening" : "ready",
@@ -210,6 +233,21 @@ export function PackageChangesCard(props: {
 
   const ready = () => state().kind === "ready" && !pendingReplacement() && journal() !== "checking"
   const freshActions = () => journal() === "fresh" && !pendingReplacement()
+  const canRestoreFocus = () => ready() && !editing() && !!session()
+
+  // The action and the journal can settle independently. Wait until the card's controls render again.
+  createKeyed(canRestoreFocus, () => {
+    const finish = finishFocus
+
+    if (!finish) return
+
+    queueMicrotask(() => {
+      if (controller.signal.aborted || finishFocus !== finish || !canRestoreFocus()) return
+
+      finishFocus = undefined
+      finish()
+    })
+  })
 
   const disabled = (action?: Action) => {
     const value = state()
@@ -223,10 +261,12 @@ export function PackageChangesCard(props: {
       (failure() === "unconfirmed" && !canRecover(outcome(), action))
   }
 
-  async function openPackage(path: string) {
+  async function openPackage(path: string, button: HTMLButtonElement) {
     const current = session()
 
     if (!current || editing() || !ready()) return
+
+    holdFocus(button)
     send({ kind: "open" })
 
     try {
@@ -241,12 +281,18 @@ export function PackageChangesCard(props: {
     }
   }
 
-  async function act(action: Action) {
+  async function act(action: Action, opener?: HTMLButtonElement) {
     const current = session()
 
     if (!current || !ready() || disabled(action)) return
 
-    let actionState = send({ kind: "start", action })
+    let actionState = transition(state(), { kind: "start", action })
+
+    // Let dialog dismissal return to the card even if a journal read hides its opener.
+    if (actionState.kind === "confirming") holdFocus(opener)
+    else if (actionState.kind === "working") holdFocus()
+
+    setState(actionState)
 
     try {
       if (actionState.kind === "confirming") {
@@ -275,6 +321,7 @@ export function PackageChangesCard(props: {
           return
         }
 
+        holdFocus()
         actionState = send({ kind: "confirmed" })
       }
 
@@ -425,9 +472,17 @@ export function PackageChangesCard(props: {
 
   return (
     <section
+      ref={(element) => {
+        cardElement = element
+        preserveFocusOnUnmount(element)
+      }}
+      tabIndex={-1}
+      data-focus-fallback
       aria-label={ctx.t("changes.title")}
       aria-busy={!ready()}
-      class="grid min-w-0 gap-3 rounded-lg border border-border-weak-base bg-surface-base p-4 text-13-regular"
+      data-loginom-schema-journal={diagram() ? schemaOpenerID() : undefined}
+      data-loginom-initial-journal={diagram() ? initialJournal() : undefined}
+      class={`grid min-w-0 gap-3 rounded-lg border border-border-weak-base bg-surface-base p-4 text-13-regular ${actionCardFocusClass}`}
     >
       <Show when={!props.actionsOnly}>
         <header class="flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -461,7 +516,16 @@ export function PackageChangesCard(props: {
         {status()}
       </p>
       <Show when={journal() === "failed"}>
-        <Button size="small" class="justify-self-start" onClick={() => void readStatus()}>
+        <Button
+          size="small"
+          class="justify-self-start"
+          data-primary-action
+          data-journal-action
+          onClick={() => {
+            holdFocus()
+            void readStatus()
+          }}
+        >
           {ctx.t("changes.retryStatus")}
         </Button>
       </Show>
@@ -486,75 +550,112 @@ export function PackageChangesCard(props: {
       <Show when={state().openFailed}>
         <p role="alert" class="text-text-danger-base">{ctx.t("changes.openFailed")}</p>
       </Show>
-      <Show when={!editing() && outcome().kind !== "discarded" && outcome().kind !== "stale" && outcome().kind !== "unavailable"}>
-        <div class="flex flex-wrap items-center gap-2">
+      <Show when={!editing() && showsActions(outcome())}>
+        <div
+          ref={(element) => {
+            actionButtons = element
+            preserveFocusOnUnmount(element)
+          }}
+          class="flex flex-wrap items-center gap-2"
+        >
           <Switch>
             <Match when={outcome().kind === "draft"}>
-              <Button size="small" variant="contrast" disabled={disabled()} onClick={() => void act("save")}>
+              <Button size="small" variant="contrast" data-primary-action data-journal-action disabled={disabled()} onClick={() => void act("save")}>
                 {ctx.t("changes.save")}
               </Button>
             </Match>
             <Match when={outcome().kind === "pendingSave"}>
-              <Button size="small" variant="contrast" disabled={disabled("checkSave")} onClick={() => void act("checkSave")}>
+              <Button size="small" variant="contrast" data-primary-action data-journal-action disabled={disabled("checkSave")} onClick={() => void act("checkSave")}>
                 {ctx.t("changes.checkSave")}
               </Button>
             </Match>
             <Match when={outcome().kind === "pendingReplace" && freshActions()}>
-              <Button size="small" variant="contrast" disabled={disabled("replace")} onClick={() => void act("replace")}>
+              <Button size="small" variant="contrast" data-primary-action data-journal-action disabled={disabled("replace")} onClick={() => void act("replace")}>
                 {ctx.t("changes.resumeReplace")}
               </Button>
             </Match>
             <Match when={outcome().kind === "pendingRestore" && freshActions()}>
-              <Button size="small" variant="contrast" disabled={disabled("restore")} onClick={() => void act("restore")}>
+              <Button size="small" variant="contrast" data-primary-action data-journal-action disabled={disabled("restore")} onClick={() => void act("restore")}>
                 {ctx.t("changes.resumeRestore")}
               </Button>
             </Match>
           </Switch>
           <Show when={!props.actionsOnly && (diagram() || webUrl(card().schemaUrl))}>
-            <Button size="small" onClick={() => {
+            <Button
+              id={schemaOpenerID()}
+              size="small"
+              onClick={(event: MouseEvent & { currentTarget: HTMLButtonElement }) => {
                 const current = session()
                 const schemaDiff = diagram()
+
+                if (current && schemaDiff) {
+                  props.openSchema?.(current, { ...card(), schemaDiff }, event.currentTarget)
+
+                  return
+                }
+
                 const url = webUrl(card().schemaUrl)
 
-                if (current && schemaDiff) props.openSchema?.(current, { ...card(), schemaDiff })
-                else if (url) ctx.system.openExternal(url)
-              }}>
-                {ctx.t("changes.schema")}
+                if (url) ctx.system.openExternal(url)
+              }}
+            >
+              {ctx.t("changes.schema")}
             </Button>
           </Show>
           <Show when={["draft", "saved", "replaced", "restored"].includes(outcome().kind)}>
-            <Button size="small" disabled={!session() || !ready()} onClick={() => void openPackage(viewedPackage())}>
+            <Button
+              size="small"
+              data-primary-action={outcome().kind === "draft" ? undefined : ""}
+              data-journal-action
+              disabled={!session() || !ready()}
+              onClick={(event: MouseEvent & { currentTarget: HTMLButtonElement }) =>
+                void openPackage(viewedPackage(), event.currentTarget)
+              }
+            >
               {ctx.t(outcome().kind === "saved" ? "changes.open" : "changes.loginom")}
             </Button>
           </Show>
           <Show when={outcome().kind === "draft" || saved()?.fingerprint}>
-            <Button size="small" variant="ghost" disabled={disabled("replace")} onClick={() => void act("replace")}>
+            <Button
+              size="small"
+              variant="ghost"
+              data-journal-action
+              disabled={disabled("replace")}
+              onClick={(event: MouseEvent & { currentTarget: HTMLButtonElement }) => void act("replace", event.currentTarget)}
+            >
               {ctx.t("changes.replace")}
             </Button>
           </Show>
           <Switch>
             <Match when={outcome().kind === "pendingUndo"}>
-              <Button size="small" variant="ghost" disabled={disabled("undo")} onClick={() => void act("undo")}>
+              <Button size="small" variant="ghost" data-journal-action disabled={disabled("undo")} onClick={() => void act("undo")}>
                 {ctx.t("changes.resumeUndo")}
               </Button>
             </Match>
             <Match when={outcome().kind === "pendingDiscard"}>
-              <Button size="small" variant="ghost" disabled={disabled("discard")} onClick={() => void act("discard")}>
+              <Button size="small" variant="ghost" data-journal-action disabled={disabled("discard")} onClick={() => void act("discard")}>
                 {ctx.t("changes.resumeDiscard")}
               </Button>
             </Match>
             <Match when={outcome().kind === "draft"}>
-              <Button size="small" variant="ghost" disabled={disabled()} onClick={() => void act("discard")}>
+              <Button size="small" variant="ghost" data-journal-action disabled={disabled()} onClick={() => void act("discard")}>
                 {ctx.t("changes.discard")}
               </Button>
             </Match>
             <Match when={outcome().kind === "saved"}>
-              <Button size="small" variant="ghost" disabled={disabled()} onClick={() => void act("undo")}>
+              <Button size="small" variant="ghost" data-journal-action disabled={disabled()} onClick={() => void act("undo")}>
                 {ctx.t("changes.undo")}
               </Button>
             </Match>
-            <Match when={outcome().kind === "replaced" && freshActions()}>
-              <Button size="small" variant="ghost" disabled={disabled("restore")} onClick={() => void act("restore")}>
+            <Match when={outcome().kind === "replaced"}>
+              <Button
+                size="small"
+                variant="ghost"
+                data-journal-action
+                hidden={!freshActions()}
+                disabled={!freshActions() || disabled("restore")}
+                onClick={(event: MouseEvent & { currentTarget: HTMLButtonElement }) => void act("restore", event.currentTarget)}
+              >
                 {ctx.t("changes.restore")}
               </Button>
             </Match>
@@ -562,7 +663,7 @@ export function PackageChangesCard(props: {
         </div>
       </Show>
       <Show when={!props.actionsOnly && outcome().kind !== "discarded"}>
-        <Collapsible variant="ghost">
+        <Collapsible ref={preserveFocusOnUnmount} variant="ghost">
           <Collapsible.Trigger class="gap-1">
             <Collapsible.Arrow class="!opacity-100" />
             {ctx.t("changes.nodeList", { count: String(counts().added + counts().changed + counts().removed) })}
