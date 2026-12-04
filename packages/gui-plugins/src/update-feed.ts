@@ -7,6 +7,7 @@ import { join } from "node:path"
 import {
   parseUpdateAdminPolicy,
   parseUpdateFeed,
+  policyFeedTargetAllowed,
   type UpdateAdminPolicy,
   type UpdateChannel,
 } from "@loginom-ai-agent/product/update-policy"
@@ -178,15 +179,7 @@ export function updateTargetAllowed(url: string, source: UpdateSource) {
   if (source.kind !== "policy") return true
 
   const target = URL.parse(url)
-  const base = new URL(source.base)
-
-  return (
-    target?.protocol === "https:" &&
-    target.origin === base.origin &&
-    target.pathname.startsWith(base.pathname) &&
-    !target.username &&
-    !target.password
-  )
+  return target !== null && policyFeedTargetAllowed(target, source.base)
 }
 
 function updateSources(

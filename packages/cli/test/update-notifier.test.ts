@@ -24,7 +24,14 @@ const manifest = {
 }
 
 async function fixture(
-  options: { value?: unknown; key?: typeof primary; invalid?: boolean; tamper?: boolean; status?: number } = {},
+  options: {
+    value?: unknown
+    key?: typeof primary
+    invalid?: boolean
+    tamper?: boolean
+    status?: number
+    redirect?: (pathname: string) => string | undefined
+  } = {},
 ) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "loginom-update-notifier-"))
   const requests: string[] = []
@@ -38,6 +45,8 @@ async function fixture(
     fetch(request) {
       const route = new URL(request.url).pathname
       requests.push(route)
+      const redirect = options.redirect?.(route)
+      if (redirect) return new Response(null, { status: 302, headers: { Location: redirect } })
       if (options.status) return new Response(null, { status: options.status })
       return new Response(
         route.endsWith(".sig") ? (options.invalid ? "bad signature" : signature) : bytes + (options.tamper ? " " : ""),
@@ -434,7 +443,7 @@ describe("signed CLI update notifier", () => {
     await using f = await fixture()
     const profile = path.join(f.input.config, "loginom-ai-agent.jsonc")
     const feed = { feedUrl: f.input.feed }
-    await fs.writeFile(profile, JSON.stringify({ network: change === "profile" ? "intranet" : "online" }))
+    await fs.writeFile(profile, '{"network":"online"}')
     await fs.writeFile(f.input.policyFile, JSON.stringify(change === "policy" ? { ...feed, network: "online" } : feed))
 
     await UpdateNotifier.notify({
@@ -442,7 +451,7 @@ describe("signed CLI update notifier", () => {
       request: async (url, init) => {
         const response = await f.input.request(url, init)
         if (url.pathname.endsWith("/cli.json")) {
-          if (change === "profile") await fs.writeFile(profile, '{"network":"online"}')
+          if (change === "profile") await fs.writeFile(profile, "{}")
           else await fs.writeFile(f.input.policyFile, JSON.stringify(feed))
         }
         return response
@@ -519,4 +528,58 @@ test("machine policy paths match Desktop locations", () => {
   expect(UpdateNotifier.policyPath("win32", { ProgramData: "D:\\ProgramData" })).toBe(
     "D:\\ProgramData\\Loginom AI Agent\\policy.json",
   )
+})
+
+describe("effective machine update feed", () => {
+  test("follows same-directory redirects for a signed notice without a built-in feed", async () => {
+    await using f = await fixture({
+      redirect: (route) => route.startsWith("/feed/stable/") ? "../mirror/" + path.posix.basename(route) : undefined,
+    })
+    await fs.writeFile(f.input.policyFile, JSON.stringify({ feedUrl: f.input.feed }))
+    await UpdateNotifier.notify({ ...f.input, feed: "" })
+
+    expect(f.requests).toEqual([
+      "/feed/stable/cli.json", "/feed/mirror/cli.json", "/feed/stable/cli.json.sig", "/feed/mirror/cli.json.sig",
+    ])
+    expect(f.output).toHaveLength(1)
+  })
+
+  test.each(["directory", "origin"])("does not follow a machine feed outside its %s", async (boundary) => {
+    await using f = await fixture({
+      redirect: () => boundary === "origin" ? "https://outside.invalid/feed/cli.json" : "/other/cli.json",
+    })
+    await fs.writeFile(f.input.policyFile, JSON.stringify({ feedUrl: f.input.feed }))
+    await UpdateNotifier.notify(f.input)
+
+    expect(f.asked).toHaveLength(1)
+    expect(f.requests).toEqual(["/feed/stable/cli.json"])
+    expect(f.output).toEqual([])
+  })
+
+  test("rechecks policy before following a redirect and does not throttle a canceled attempt", async () => {
+    await using f = await fixture({ redirect: () => "/feed/mirror/cli.json" })
+    await fs.writeFile(f.input.policyFile, JSON.stringify({ feedUrl: f.input.feed }))
+    await UpdateNotifier.notify({
+      ...f.input,
+      request: async (url, init) => {
+        const response = await f.input.request(url, init)
+        if (response.status === 302)
+          await fs.writeFile(f.input.policyFile, JSON.stringify({ feedUrl: f.input.feed, network: "device" }))
+        return response
+      },
+    })
+    expect(f.requests).toEqual(["/feed/stable/cli.json"])
+    expect(await fs.readdir(f.input.data)).toEqual([])
+  })
+
+  test("does not publish a signed machine-feed download link outside the directory", async () => {
+    await using f = await fixture({
+      value: { ...manifest, downloads: { "linux-x64": { url: "/other/cli.tar.gz", sha256: "ab".repeat(32) } } },
+    })
+    await fs.writeFile(f.input.policyFile, JSON.stringify({ feedUrl: f.input.feed }))
+    await UpdateNotifier.notify(f.input)
+
+    expect(f.requests).toHaveLength(2)
+    expect(f.output).toEqual([])
+  })
 })
