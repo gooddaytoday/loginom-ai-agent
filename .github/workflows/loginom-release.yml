@@ -121,6 +121,12 @@ jobs:
             echo "::error::The G5 control stayed green on an undamaged copy"
             exit 1
           fi
+      # On tag pushes setup-bun already exports the verified Node input.
+      - name: Setup Loginom pinned Node for CLI tests
+        if: github.event_name != 'push' || github.ref_type != 'tag'
+        uses: ./.github/actions/setup-loginom-inputs
+        with:
+          node-only: "true"
       # cli-resources.test.ts builds its fixture on Linux and skips elsewhere; the other platforms run the same
       # completeness check on their real CLI archive in the G5 step.
       - name: G5, cli-resources.test.ts
