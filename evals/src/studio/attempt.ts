@@ -80,7 +80,7 @@ export async function attempt(caseSha: string) {
     const csv = Buffer.from(`order,region,amount\r\n${crypto.randomUUID()},Киров,42.50\r\n`, "utf8")
     const fullFolder = `/${homeFolder}/${folder}`
     report.fixture = { folder, bytes: csv.length, sha256: sha256(csv) }
-    const agent = await prepareAgent(root, cli.executable, settings.loginom, required("STUDIO_EVAL_AUTH"))
+    const agent = await prepareAgent(root, cli.executable, settings.loginom, required("STUDIO_EVAL_OAUTH"))
     input = { account: settings.loginom, homeFolder, folder, csv: csv.toString("base64"), requiredNames: [originalName, copyName] }
     stage = "prepare fixture"
     const prepared = await studio("prepare", input)
