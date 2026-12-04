@@ -54,9 +54,10 @@ on:
       - "!packages/**/docs/**"
       - "!packages/process-daemon/*.md"
       - "!packages/process-daemon/src/ghostty/tests.rs"
-      # These trees are copied into the installer as product resources.
+      # The installer carries Help, skills, and the PTY README alongside its notices.
       - "packages/product/help/**"
       - "packages/product/skills/**"
+      - "packages/process-daemon/README.md"
 
 permissions:
   contents: read
