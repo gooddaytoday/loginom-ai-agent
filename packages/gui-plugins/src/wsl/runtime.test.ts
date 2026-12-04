@@ -5,7 +5,7 @@ import { tmpdir } from "node:os"
 import { delimiter, join } from "node:path"
 import { createWslRuntime, WslNetworkBlockedError, wslArgs } from "./runtime"
 import { createWslWindowsDownloads } from "./windows-downloads"
-import { nativeWeb } from "../../happydom"
+import { nativeWeb } from "./runtime.fixture"
 
 test("wslArgs bypasses the distro default shell", () => {
   expect(wslArgs(["sh", "-lc", 'printf "%s\\n" "$HOME"'], "Debian")).toEqual([
