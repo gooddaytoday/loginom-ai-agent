@@ -1,3 +1,4 @@
+import { SESSION_DESKTOP_MIN_WIDTH } from "@opencode/plugin/gui/builtin"
 import type { SessionMessageInfo } from "@opencode/client/promise"
 import { idleLoginomHeaderRpc, openLoginomWindowFixture } from "../utils/loginom-windows"
 import { expect, test, type Page } from "@playwright/test"
@@ -271,7 +272,12 @@ for (const direction of ["ltr", "rtl"] as const) {
   })
 }
 
-test("the web session header leaves window dragging to the browser", async ({ page }) => {
+test("the web session header leaves window dragging to the browser", async ({ page, viewport }) => {
+  test.skip(
+    (viewport?.width ?? 1280) < SESSION_DESKTOP_MIN_WIDTH,
+    "Checks the desktop conversation header's drag region",
+  )
+
   await mockStressTimeline(page)
   await seed(page, { tabs: [fixture.targetID] })
   await page.goto(sessionHref(fixture.targetID))
@@ -807,6 +813,11 @@ test.describe("location", () => {
 })
 
 test.describe("rename", () => {
+  test.skip(
+    ({ viewport }) => (viewport?.width ?? 1280) < SESSION_DESKTOP_MIN_WIDTH,
+    "These scenarios use the inline heading editor and permanent desktop tab strip",
+  )
+
   const heading = (page: Page, name: string) => page.getByRole("heading", { name, exact: true })
   // Rename requests (`PATCH /api/session/:id`); the mock stores the new title for later reads.
   const renames: { sessionID: string; body: unknown }[] = []
@@ -1042,7 +1053,17 @@ test.describe("revert", () => {
     await expect(undoToast).toHaveCount(0)
   })
 
-  test("Undo after switching tabs restages the earlier revert in the Session it came from", async ({ page }) => {
+  test("Undo after switching tabs restages the earlier revert in the Session it came from", async ({
+    page,
+    viewport,
+  }) => {
+    const narrow = (viewport?.width ?? 1280) < SESSION_DESKTOP_MIN_WIDTH
+    const switchTab = async (title: string) => {
+      if (narrow) await page.locator('[data-slot="mobile-tabs-trigger"]').click()
+      const links = narrow ? page.locator('[data-slot="mobile-tabs-drawer"] [data-titlebar-tab-link]') : tabs(page)
+      await links.filter({ hasText: title }).click()
+    }
+
     const staged: { sessionID: string; messageID: string }[] = []
     const cleared: string[] = []
 
@@ -1065,7 +1086,7 @@ test.describe("revert", () => {
     await chooseUserMessageAction(page, message, "Undo")
     await expect(prompt).toHaveText("First prompt")
 
-    await tabs(page).filter({ hasText: "Rewind other" }).click()
+    await switchTab("Rewind other")
     await expectSessionTitle(page, "Rewind other")
 
     const restaged = page.waitForResponse(
@@ -1082,7 +1103,7 @@ test.describe("revert", () => {
     ])
     expect(cleared).toEqual([])
 
-    await tabs(page).filter({ hasText: "Rewind source" }).click()
+    await switchTab("Rewind source")
     await expectSessionTitle(page, "Rewind source")
     await expect(prompt).toHaveText("Draft in source")
   })
