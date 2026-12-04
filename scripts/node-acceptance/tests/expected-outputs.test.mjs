@@ -2,10 +2,69 @@ import {parseExpectedVariableInventory,matchVariableInventoryOutput,matchVariabl
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {parseExpectedOutputs,matchExpectedOutputs} from '../expected-outputs.mjs';
+import {parseExpectedOutputs,matchExpectedOutputs,resolveExportInput,selectColdOutputReads} from '../expected-outputs.mjs';
 const columns=[{name:'Region',label:'Region',type:'string'},{name:'Amount',label:'A|Amount|Сумма',type:'real'}];
 const report=value=>({output_node_type:'transform.cross_table',columns,rows:[{Region:'North',Amount:value}]});
 const actual=(id,value)=>({node:{node_id:id},type:'transform.cross_table',execution:{execution_id:id},data:{schema:columns,row_count:1,sample_complete:true,precision:{numbers_verified:true},sample:[[{type:'string',is_null:false,value:'North'},{type:'real',is_null:false,value}]]}});
+
+for(const [name,file,type,port] of [
+ ['s5','docs/testing/loginom-ai-agent/demo-2026-10-22/s5-pivot/expected-demo.json','transform.cross_table',0],
+ ['rest-get-plain','docs/node-development/nodes/integration-restrequest/acceptance/plain/expected.json','integration.rest_request',1],
+]){
+ test(name+' cold reads the export on the specified calculation path',async t=>{
+  const expected=JSON.parse(readFileSync(new URL('../../../'+file,import.meta.url)));
+  expected.package_path='/test/case.lgp';
+  const destination='/test/result.csv';
+  expected.outputs[0].export_destination=destination;
+  const {outputs}=parseExpectedOutputs(expected);
+  const want=outputs[0];
+  const node=(node_id,type,outputs)=>({ref:{node_id},type,outputs});
+  const calculation=node('calculation',type,type==='integration.rest_request'?[0,1]:[0]);
+  const reform=node('fields','transform.reform_columns',[0]);
+  const imported=node('ready-table','imports.text',[0]);
+  const sink=node('csv','exports.text',[]);
+  const edge=(source,output,target)=>({source,output,target,input:0});
+  const graph={complete:true,nodes:[calculation,reform,imported,sink],links:[]};
+  const check=(links,csv=want.columns.map(c=>c.name))=>{
+   const saved={...graph,links};
+   const exportInput=resolveExportInput(saved,{destination,destinations:[{node_id:'csv',destination}]});
+   const reads=selectColdOutputReads(saved,outputs,{exportInput});
+   const actual=reads.flatMap(({node,ports})=>ports.map(({port})=>({
+    node:node.ref,type:node.type,output_port:port,
+    data:{
+     schema:want.columns.map(c=>({...c,label:c.name})),
+     row_count:want.rows.length,sample_complete:true,precision:{numbers_verified:true},
+     sample:want.rows.map(row=>want.columns.map(c=>({
+      type:c.type,is_null:false,value:c.type==='integer'?String(row[c.name]):row[c.name],
+     }))),
+    },
+   })));
+   return matchExpectedOutputs(actual,outputs,{exportInput,exportCsv:{header:'names',columns:csv}})[0];
+  };
+  const linked=[edge('calculation',port,'fields'),edge('fields',0,'csv')];
+  await t.test('accepts the saved calculation through field projection',()=>{
+   assert.equal(check(linked).node.node_id,'fields');
+  });
+  for(const [label,links] of [
+   ['an isolated calculation', [edge('ready-table',0,'csv')]],
+   ['field projection from the ready table', [edge('ready-table',0,'fields'),linked[1]]],
+   ['field projection with a second source', [...linked,edge('ready-table',0,'fields')]],
+  ]) await t.test('rejects '+label,()=>assert.throws(()=>check(links),/COLD_EXPORT_SOURCE_MISMATCH/));
+  if(name==='s5'){
+   await t.test('accepts a direct export from the pivot',()=>{
+    assert.equal(check([edge('calculation',0,'csv')]).node.node_id,'calculation');
+   });
+   await t.test('rejects reversed CSV columns',()=>{
+    assert.throws(()=>check(linked,want.columns.map(c=>c.name).reverse()),/COLD_OUTPUT_NOT_UNIQUELY_MATCHED/);
+   });
+  }else{
+   await t.test('rejects the REST response port as the diagnostics source',()=>{
+    assert.throws(()=>check([edge('calculation',0,'fields'),linked[1]]),/COLD_EXPORT_SOURCE_MISMATCH/);
+   });
+  }
+ });
+}
+
 test('registered Union automatic fixture passes the stock cold output parser',()=>{
  const expected=JSON.parse(readFileSync(new URL('../../../docs/node-development/nodes/union/acceptance/union-auto-match/expected.json',import.meta.url)));
  expected.package_path='/test/union-auto-match.lgp';

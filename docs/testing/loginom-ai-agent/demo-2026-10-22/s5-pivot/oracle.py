@@ -32,7 +32,9 @@ expected = {
     "nodes": [{"type": kind} for kind in NODE_TYPES],
     "outputs": [{
         "output_node_type": OUTPUT_TYPE,
+        "export_source": {"type": "transform.cross_table", "port": 0},
         "ordered": ORDERED,
+        "column_order": "exact",
         "columns": [{"name": name, "label_any": True, "type": kind} for name, kind in COLUMNS],
         "rows": rows,
     }],

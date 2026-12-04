@@ -8,7 +8,12 @@
   "outputs": [
     {
       "output_node_type": "export_input",
+      "export_source": {
+        "type": "transform.cross_table",
+        "port": 0
+      },
       "ordered": false,
+      "column_order": "exact",
       "columns": [
         {
           "name": "Region",
