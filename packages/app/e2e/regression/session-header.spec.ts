@@ -992,26 +992,90 @@ test.describe("revert", () => {
     expect(settles).toEqual(["/interrupt", "/wait", "/revert/stage"])
   })
 
-  test("Undo on the Reverted toast clears the revert and puts the draft back before the staged event arrives", async ({
-    page,
-  }) => {
-    const { session, editor } = await openSession(page, workspace)
-    const prompt = page.getByRole("textbox", { name: "Prompt" })
-    await editor.pressSequentially("Unsent draft")
-    const message = page.locator('[data-message-id="msg_second"]')
-    await chooseUserMessageAction(page, message, "Undo")
-    await expect(prompt).toHaveText("Second prompt")
+  for (const viewport of [
+    { width: 1440, height: 900 },
+    { width: 390, height: 844 },
+  ]) {
+    test(`Undo on the Reverted toast restores the draft during its entrance at ${viewport.width}px`, async ({
+      page,
+    }) => {
+      await page.setViewportSize(viewport)
+      const { session, editor } = await openSession(page, workspace)
+      const prompt = page.getByRole("textbox", { name: "Prompt" })
+      await editor.pressSequentially("Unsent draft")
 
-    const cleared = page.waitForRequest(
-      (request) =>
-        request.method() === "DELETE" && new URL(request.url()).pathname === `/api/session/${session.id}/revert`,
-    )
+      // Seek the real entrance between pointer down and up so the press does not depend on frame timing.
+      await page.evaluate(() => {
+        const pauseEntrance = (event: TransitionEvent) => {
+          const toast = event.target
 
-    // The mock server never sends session.revert.staged, so Undo must not depend on it.
-    await page.getByRole("button", { name: "Undo", exact: true }).click()
-    await cleared
-    await expect(prompt).toHaveText("Unsent draft")
-  })
+          if (!(toast instanceof HTMLElement) || !toast.matches('[data-sonner-toast][data-mounted="true"]')) return
+
+          if (toast.querySelector("[data-title]")?.textContent !== "Reverted") return
+
+          document.removeEventListener("transitionrun", pauseEntrance)
+
+          for (const animation of toast.getAnimations()) {
+            const duration = Number(animation.effect?.getComputedTiming().duration)
+
+            if (!Number.isFinite(duration)) continue
+
+            animation.pause()
+            animation.currentTime = duration * 0.3
+          }
+        }
+
+        document.addEventListener("transitionrun", pauseEntrance)
+      })
+
+      const message = page.locator('[data-message-id="msg_second"]')
+      await chooseUserMessageAction(page, message, "Undo")
+      await expect(prompt).toHaveText("Second prompt")
+
+      const toast = page.locator('[data-sonner-toast][data-mounted="true"]').filter({
+        has: page.getByText("Reverted", { exact: true }),
+      })
+
+      await expect(toast).toBeVisible()
+      await expect
+        .poll(() =>
+          toast.evaluate((element) => element.getAnimations().some((animation) => animation.playState === "paused")),
+        )
+        .toBe(true)
+
+      const undo = toast.getByRole("button", { name: "Undo", exact: true })
+
+      const point = await undo.evaluate((button) => {
+        const rect = button.getBoundingClientRect()
+
+        return { x: rect.x + rect.width / 2, y: rect.y + 4 }
+      })
+
+      // The mock server never sends session.revert.staged, so Undo must work before that event.
+      const cleared: string[] = []
+      page.on("request", (request) => {
+        const path = new URL(request.url()).pathname
+
+        if (request.method() === "DELETE" && path === `/api/session/${session.id}/revert`) cleared.push(path)
+      })
+
+      await page.mouse.move(point.x, point.y)
+      await page.mouse.down()
+      await toast.evaluate(async (element) => {
+        for (const animation of element.getAnimations()) {
+          const duration = Number(animation.effect?.getComputedTiming().duration)
+
+          if (animation.playState === "paused" && Number.isFinite(duration)) animation.currentTime = duration * 0.6
+        }
+
+        await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+      })
+      await page.mouse.up()
+
+      await expect(prompt).toHaveText("Unsent draft")
+      await expect.poll(() => cleared).toEqual([`/api/session/${session.id}/revert`])
+    })
+  }
 
   test("a second /undo before the staged event rewinds one prompt further, and /redo retires the toast", async ({
     page,
