@@ -119,6 +119,7 @@ test("creates a session in a new project and selects its model", async ({ page }
   const modelSearch = page.getByPlaceholder("Search models", { exact: true })
 
   const narrow = isNarrow(page)
+
   const chooseModel = async (name: string, key: "ArrowDown" | "ArrowUp") => {
     await modelControl.click()
 
