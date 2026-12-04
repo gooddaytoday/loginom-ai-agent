@@ -42,7 +42,7 @@ package=$(dpkg-deb -f agent.deb Package)
 export DEBIAN_FRONTEND=noninteractive
 sed -i 's|URIs: http://|URIs: https://|' /etc/apt/sources.list.d/ubuntu.sources
 apt-get update -o Acquire::Retries=2 -o Acquire::Languages=none -o Acquire::IndexTargets::deb::DEP-11::DefaultEnabled=false
-apt-get install -y --no-install-recommends ./agent.deb ca-certificates dbus-x11 fonts-liberation gnome-keyring libsecret-tools locales xvfb xauth xdotool
+apt-get install -y --no-install-recommends ./agent.deb ca-certificates dbus-x11 fonts-liberation gnome-keyring libsecret-tools locales xvfb xauth
 localedef -i ru_RU -f UTF-8 ru_RU.UTF-8
 useradd --uid 1200 --create-home gate-c
 printf '%s\n' "$package" > package

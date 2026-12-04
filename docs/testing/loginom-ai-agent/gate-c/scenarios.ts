@@ -1,7 +1,4 @@
 import assert from "node:assert/strict"
-import { mkdir } from "node:fs/promises"
-import { join } from "node:path"
-import { setTimeout as sleep } from "node:timers/promises"
 import { expect, type Page } from "../../../../packages/app/node_modules/@playwright/test"
 import { gateMessageContents } from "../../../../packages/app/e2e/utils/gate-scenarios"
 import type { serveLoginomConnection } from "../../../../packages/loginom-host/test/fixtures/loginom-connection"
@@ -109,9 +106,9 @@ async function scenario1(run: Run) {
   const { page, check, screenshot } = run
   await check("Модель на чистом профиле", async () => {
     await expect(button(page, "Новый разговор").first().or(editor(page).first()).first()).toBeVisible(timeout)
-    await screenshot("first-launch")
     if (!(await editor(page).isVisible())) await newConversation(page)
     await expect(model(page)).toContainText(run.modelName, timeout)
+    await screenshot("first-launch")
   })
   await check("Вход в Loginom из настроек Desktop", async () => {
     await connect(run)
@@ -158,28 +155,6 @@ async function scenario4(run: Run) {
   }
 }
 
-async function selectTrialFolder(page: Page) {
-  const root = process.env.GATE_C_ROOT
-  assert(root)
-  const directory = join(root, "trial")
-  await mkdir(directory)
-  const x = (...args: string[]) => Bun.spawnSync(["xdotool", ...args], { timeout: 5000 })
-  const folderWindow = () => x("search", "--onlyvisible", "--name", "^(Выберите папку|Choose a folder)$")
-    .stdout.toString().trim()
-  await expect.poll(async () => !!folderWindow() || await editor(page).isVisible(), timeout).toBe(true)
-  const window = folderWindow()
-  if (!window) return
-  assert.match(window, /^\d+$/, "Expected one native folder picker")
-  // Switch GTK from Recent to the filesystem before entering the directory.
-  assert.equal(x(
-    "windowfocus", "--sync", window, "sleep", "0.3", "key", "--clearmodifiers", "alt+Home",
-    "sleep", "0.5", "key", "--clearmodifiers", "ctrl+l",
-    "sleep", "0.25", "type", "--clearmodifiers", "--delay", "20", directory,
-  ).exitCode, 0)
-  await sleep(250)
-  assert.equal(x("key", "Return").exitCode, 0)
-}
-
 async function scenario7(run: Run) {
   const { page, check, screenshot } = run
   const name = "Проверка строк"
@@ -189,6 +164,12 @@ async function scenario7(run: Run) {
     await page.getByRole("group", { name: "Разделы каталога" }).getByRole("button", { name: "Мои", exact: true }).click(timeout)
   }
   await connect(run)
+  await leaveSettings(page)
+  await button(page, "Главная").click(timeout)
+  const project = page.locator('[data-component="home-project-row"]').and(button(page, "Проект по умолчанию"))
+  await expect(project).toBeVisible(timeout)
+  if (await project.getAttribute("aria-current") !== "page") await project.click(timeout)
+  await expect(project).toHaveAttribute("aria-current", "page", timeout)
   await check("Каталог и условия комплектного действия", async () => {
     await catalog(page)
     await expect(page.getByRole("article").getByRole("heading")).toHaveText([
@@ -208,7 +189,6 @@ async function scenario7(run: Run) {
     await button(page, "Сохранить черновик").click(timeout)
     await expect(card(name).getByText("Черновик", { exact: true })).toBeVisible(timeout)
     await card(name).getByRole("button", { name: "Попробовать", exact: true }).click()
-    await selectTrialFolder(page)
     await expect(editor(page).locator('[data-mention="skill"]')).toHaveText("@" + name, timeout)
     await screenshot("trial")
     await page.locator('[data-action="composer-submit"]:visible').click(timeout)
