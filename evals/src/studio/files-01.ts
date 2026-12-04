@@ -62,36 +62,38 @@ function checkMarkdownPath(reply: string, expectedPath: string) {
   const prefix = expectedPath.match(/^\S+/)![0]
   const protectedRanges = [...reply.matchAll(new RegExp([fence, inline, quotes].join("|"), "gmu"))]
     .filter(match => !match.groups?.inline)
+  const protectedAt = (offset: number) => protectedRanges.find(range => range.index <= offset && offset < range.index + range[0].length)
   const offsets: number[] = []
   let marker = "\uE000"
   while (reply.includes(marker)) marker += "\uE000"
   const tags = new RegExp(`${marker}(\\d+)\uE001`, "g")
   // Tag path text rather than surrounding Markdown so the parser sees the original block syntax.
-  const tagged = reply.replaceAll(prefix, (value, offset: number) => {
-    if (protectedRanges.some(range => range.index <= offset && offset < range.index + range[0].length)) return value
-    return `${value[0]}${marker}${offsets.push(offset) - 1}\uE001${value.slice(1)}`
-  })
+  const tagged = reply.replaceAll(prefix, (value, offset: number) => `${value[0]}${marker}${offsets.push(offset) - 1}\uE001${value.slice(1)}`)
   if (!offsets.length) return { exact: false, prose: reply }
+  const markedOffsets = (text: string) => [...text.matchAll(tags)].map(tag => offsets[Number(tag[1])]!)
   const blocked = new Set<number>()
   let codeOrdinal = 0
   let exact = false
   Bun.markdown.render(tagged, {
     code(text) {
       ++codeOrdinal
-      const positions = [...text.matchAll(tags)].map(tag => offsets[Number(tag[1])]!)
+      const positions = markedOffsets(text)
       for (const offset of positions) blocked.add(offset)
-      exact ||= text.replace(tags, "").trim() === expectedPath &&
-        positions.some(offset => isCompleteCodeBlock(reply, offset, codeOrdinal, marker))
+      exact ||= text.replace(tags, "").trim() === expectedPath && positions.some(offset => {
+        const raw = protectedAt(offset)
+        return (!raw || raw.groups?.closing && raw.groups.block?.trim() === expectedPath) &&
+          isCompleteCodeBlock(reply, offset, codeOrdinal, marker)
+      })
       return ""
     },
     codespan(text) {
-      exact ||= text.includes(marker) && text.replace(tags, "").replace(/\r\n?|\n/g, " ").trim() === expectedPath
+      exact ||= text.replace(tags, "").replace(/\r\n?|\n/g, " ").trim() === expectedPath &&
+        markedOffsets(text).some(offset => !protectedAt(offset))
       return ""
     },
     paragraph(text) {
-      for (const tag of text.matchAll(tags)) {
-        const offset = offsets[Number(tag[1])]!
-        if (!reply.startsWith(expectedPath, offset)) continue
+      for (const offset of markedOffsets(text)) {
+        if (protectedAt(offset) || !reply.startsWith(expectedPath, offset)) continue
         const tail = reply.slice(offset + expectedPath.length).split(/\r\n?|\n/, 1)[0]!
         exact ||= (offset === 0 || /[\s(<\[=]/u.test(reply[offset - 1]!)) && /^[.!?]?[\t ]*$/u.test(tail)
       }
