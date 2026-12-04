@@ -274,7 +274,7 @@ try {
       await login.or(no).first().waitFor({ timeout: 12_000 })
       if (scenario && await no.isVisible()) {
         const message = await page.locator(".x-message-box:visible").innerText()
-        if (!/сохранить изменения/iu.test(message)) throw Error("Unexpected sign-out dialog")
+        if (!/сохранить.+(?:изменени|пакет)/isu.test(message)) throw Error("Unexpected sign-out dialog")
         await no.click()
       }
       await login.waitFor({ timeout: 12_000 })

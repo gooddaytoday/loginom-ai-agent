@@ -34,3 +34,12 @@ test("an unconfirmed Studio creation cannot make preparation succeed", () => {
     .toThrow("no independent UI result")
   expect(receipts).toEqual(["unknown"])
 })
+
+test("keeps an independent Studio observation when sign-out fails", () => {
+  const result = { version: "7.4.2", graph: { nodes: [], links: [], ports: [] } }
+  const reply = JSON.stringify({ folderCreation: "confirmed", result, error: "Studio sign-out was not confirmed" })
+  const observations: unknown[] = []
+  expect(() => readStudioResponse("prepare", 2, reply, undefined, observation => observations.push(observation)))
+    .toThrow("Studio sign-out was not confirmed")
+  expect(observations).toEqual([result])
+})

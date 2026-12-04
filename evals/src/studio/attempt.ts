@@ -32,7 +32,8 @@ function required(key: string) {
 type StudioAction = "prepare" | "inspect" | "cleanup" | "verify-cleanup"
 type FolderCreation = "not-requested" | "unknown" | "confirmed"
 
-async function studio(action: StudioAction, input: StudioInput, onCreation?: (creation: FolderCreation) => void) {
+async function studio(action: StudioAction, input: StudioInput,
+  onCreation?: (creation: FolderCreation) => void, onObservation?: (result: StudioResult) => void) {
   const env = {
     ...childEnvironment(process.env),
     TMPDIR: "/tmp",
@@ -44,10 +45,11 @@ async function studio(action: StudioAction, input: StudioInput, onCreation?: (cr
     stdout: "pipe", stderr: "ignore", signal: AbortSignal.timeout(140_000),
   })
   const [code, output] = await Promise.all([proc.exited, new Response(proc.stdout).text()])
-  return readStudioResponse(action, code, output, onCreation)
+  return readStudioResponse(action, code, output, onCreation, onObservation)
 }
 
-export function readStudioResponse(action: StudioAction, code: number, output: string, onCreation?: (creation: FolderCreation) => void): StudioResult {
+export function readStudioResponse(action: StudioAction, code: number, output: string,
+  onCreation?: (creation: FolderCreation) => void, onObservation?: (result: StudioResult) => void): StudioResult {
   let response
   try {
     response = JSON.parse(output)
@@ -57,6 +59,7 @@ export function readStudioResponse(action: StudioAction, code: number, output: s
   if (action === "prepare") {
     const creation = response?.folderCreation
     onCreation?.(creation === "confirmed" || creation === "not-requested" ? creation : "unknown")
+    if (creation === "confirmed" && response.result) onObservation?.(response.result)
   }
   if (code !== 0 || !response?.result) throw Error(`Studio ${action}: ${response?.error ?? `exit ${code}`}`)
   if (action === "prepare" && response.folderCreation !== "confirmed")
@@ -135,16 +138,19 @@ export async function attempt(caseSha: string, caseId: "FILES-01" | "SCN-02" = "
     }
     stage = "prepare fixture"
     fixtureState.creation = "unknown"
-    const prepared = await studio("prepare", input, creation => { fixtureState.creation = creation })
+    const prepared = await studio("prepare", input, creation => { fixtureState.creation = creation }, observation => {
+      if (observation.version) report.studio = { version: observation.version, edition: observation.edition ?? null }
+      if (report.scenario) {
+        report.scenario.before = observation.graph ?? null
+        report.scenario.after = observation.probe ?? null
+      }
+    })
     if (!prepared.version) throw Error("Studio version was not captured")
-    report.studio = { version: prepared.version, edition: prepared.edition ?? null }
 
     if (report.scenario) {
-      report.scenario.before = prepared.graph ?? null
       if (!prepared.graph || !validScenarioFixture(prepared.graph)) throw Error("Studio scenario fixture was not verified")
       if (probe) {
         if (!prepared.probe) throw Error("Studio scenario observation was not captured")
-        report.scenario.after = prepared.probe
         const score = scoreScenarioLink(prepared.graph, prepared.probe.after, prepared.probe.activity)
         report.outcome = score.outcome
         report.reasons = score.reasons
