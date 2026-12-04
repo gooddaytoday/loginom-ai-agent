@@ -2224,40 +2224,56 @@ test.describe("background work", () => {
 
     const title = header.getByRole("heading")
     const before = await title.boundingBox()
-    const exit = await pauseExitAnimations(working)
+    const exit = await working.evaluateHandle((indicator) => {
+      const title = indicator.nextElementSibling
+      if (!title) throw new Error("Missing title beside working indicator")
 
-    await timeline.transport.send(status("idle", 1, childID))
-    await expect
-      .poll(() =>
-        exit.evaluate((animations) => ({
+      const { promise, resolve } = Promise.withResolvers<{
+        attached: boolean
+        exit: boolean
+        width: boolean
+        x: number
+      }>()
+      const observer = new MutationObserver(() => {
+        if (indicator.getAttribute("data-visible") !== "false") return
+        observer.disconnect()
+
+        // Seek and measure in one browser task so the presence fallback cannot remove the paused indicator first.
+        const animations = indicator.getAnimations()
+        for (const animation of animations) {
+          const duration = animation.effect?.getComputedTiming().activeDuration
+          if (typeof duration !== "number") continue
+          animation.pause()
+          animation.currentTime = duration / 2
+        }
+
+        resolve({
+          attached: indicator.isConnected,
           exit: animations.some((animation) => animation instanceof CSSAnimation && animation.animationName === "exit"),
           width: animations.some(
             (animation) => animation instanceof CSSTransition && animation.transitionProperty === "width",
           ),
-        })),
-      )
-      .toEqual({ exit: true, width: true })
-    await exit.evaluate(async (animations) => {
-      await Promise.all(animations.map((animation) => animation.ready))
-      for (const animation of animations) {
-        const duration = animation.effect?.getComputedTiming().activeDuration
+          x: title.getBoundingClientRect().x,
+        })
+        animations.forEach((animation) => animation.finish())
+      })
 
-        if (typeof duration === "number") animation.currentTime = duration / 2
-      }
+      observer.observe(indicator, { attributeFilter: ["data-visible"] })
+      return { midpoint: promise }
     })
-    await expect(working).toBeAttached()
 
-    const midway = await title.boundingBox()
+    await timeline.transport.send(status("idle", 1, childID))
+    const midway = await exit.evaluate(({ midpoint }) => midpoint)
+    await exit.dispose()
 
-    expect(midway!.x).toBeLessThan(before!.x)
-    await exit.evaluate((animations) => animations.forEach((animation) => animation.finish()))
+    expect(midway).toMatchObject({ attached: true, exit: true, width: true })
+    expect(midway.x).toBeLessThan(before!.x)
     await expect(working).toHaveCount(0)
 
     const after = await title.boundingBox()
 
-    expect(after!.x).toBeLessThan(midway!.x)
+    expect(after!.x).toBeLessThan(midway.x)
     expect(after!.x).toBeCloseTo(before!.x - 24, 0)
-    await exit.dispose()
     await header.locator('[data-slot="session-title-parent"]').click()
     await expect(page).toHaveURL(new RegExp(`/session/${sessionID}$`))
   })
@@ -4077,25 +4093,6 @@ test("reaches the quote action from the keyboard and blocks a selection over the
   await expect(toolbar).toBeVisible()
   await page.mouse.up()
 })
-
-function pauseExitAnimations(locator: Locator) {
-  return locator.evaluateHandle((element) => {
-    const animations: Animation[] = []
-
-    // Pause on the state change, before a delayed paint can finish the width transition.
-    const observer = new MutationObserver(() => {
-      if (element.getAttribute("data-visible") !== "false") return
-
-      animations.push(...element.getAnimations())
-      animations.forEach((animation) => animation.pause())
-      observer.disconnect()
-    })
-
-    observer.observe(element, { attributeFilter: ["data-visible"] })
-
-    return animations
-  })
-}
 
 function notes(label: string, count: number) {
   return Array.from({ length: count }, (_, index) => `${label} note ${index + 1}.`).join("\n\n")
