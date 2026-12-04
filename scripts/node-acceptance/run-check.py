@@ -3683,12 +3683,27 @@ class Runner:
             check_case_excel_artifact(replies, profile, folder, artifact, expected['outputs'][0])
         if port_output:
             candidates = []
-            for _, reply in replies:
+            parts = {line: event.get('part', {}) for line, event in events}
+            # Wait/status receipts keep the operation ID but omit the original read options.
+            zero_row_operations = set()
+            for line, reply in replies:
+                part = parts[line]
+                if (part.get('tool') in ('loginom_dock_node_apply', 'loginom_dock_node_read')
+                        and not reply.get('request_rejected')
+                        and (reply.get('state') == 'running' or reply.get('status') == 'SUCCEEDED')):
+                    request = part['state'].get('input') or {}
+                    operation = reply.get('operation_id')
+                    sample_rows = (request.get('read') or {}).get('sample_rows')
+                    if operation and request.get('operation_id') == operation and sample_rows == 0 and sample_rows is not False:
+                        zero_row_operations.add(operation)
                 for owner, port in ports(reply):
                     node_id = owner.get('node', {}).get('node_id')
                     node = observed['nodes'].get(node_id)
                     if node and port_path(owner, port) and owner.get('status') == 'SUCCEEDED':
-                        candidates.append(dict(node_id=node_id, type=node['type'], label=node['label'], port=port.get('port'), data=port))
+                        candidate = dict(node_id=node_id, type=node['type'], label=node['label'], port=port.get('port'), data=port)
+                        if owner.get('operation_id') in zero_row_operations:
+                            candidate['requested_sample_rows'] = 0
+                        candidates.append(candidate)
             write(folder / 'case-port-evidence.json', candidates)
             live_turn = live and live.child is not None
             before_next_turn = live_turn and folder.name != self.current.get('scenario')
