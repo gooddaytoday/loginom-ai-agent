@@ -22,9 +22,6 @@ jobs:
     name: Browser (${{ matrix.suite }})
     if: ${{ github.repository == 'gooddaytoday/loginom-ai-agent' && !github.event.pull_request.draft }}
     runs-on: ubuntu-24.04
-    container:
-      image: ${{ matrix.shard && 'mcr.microsoft.com/playwright:v1.60.0-noble@sha256:9bd26ad900bb5e0f4dee75839e957a89ae89c2b7ab1e76050e559790e946b948' || '' }}
-      options: --init --ipc=host
     timeout-minutes: ${{ matrix.shard && 35 || 25 }}
     strategy:
       fail-fast: false
@@ -49,15 +46,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup Bun
-        if: ${{ !matrix.shard }}
         uses: ./.github/actions/setup-bun
-
-      - name: Setup Bun in Playwright container
-        if: matrix.shard
-        working-directory: .
-        run: |
-          npm install --global "$(node -p 'require("./package.json").packageManager')"
-          bun install --frozen-lockfile
 
       - name: Setup Loginom pinned inputs
         if: matrix.suite == 'gate'
@@ -90,6 +79,11 @@ jobs:
       - name: Run Chromium shard against the production build
         if: matrix.shard
         run: >-
+          docker run --rm --init --ipc=host
+          --user "$(id -u):$(id -g)" --env HOME=/tmp --env CI
+          --volume "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" --workdir "$PWD"
+          --volume "$(command -v bun):/usr/local/bin/bun:ro"
+          mcr.microsoft.com/playwright:v1.60.0-noble@sha256:9bd26ad900bb5e0f4dee75839e957a89ae89c2b7ab1e76050e559790e946b948
           bun run test:e2e:built --project=chromium --shard=${{ matrix.shard }}
           --workers=2 --retries=0 --trace=retain-on-failure
 
