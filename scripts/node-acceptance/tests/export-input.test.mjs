@@ -26,7 +26,8 @@ test('cold inspects saved export mapping after execution restores the complete d
  const data=actual('rename',1).data;
  data.schema.push({name:'Status',label:'Status',type:'integer'});
  data.sample[0].push({type:'integer',is_null:false,value:'200'});
- const want={...output,column_order:'exact',columns:fields.map(({name,type})=>({name,type})),rows:[{Code:'A',Status:200}]};
+ const want={...output,column_order:'exact',export_source_path:['transform.filter_data'],
+  columns:fields.map(({name,type})=>({name,type})),rows:[{Code:'A',Status:200}]};
  for(const header of [true,false])for(const completeAfterExecution of [true,false])for(const csvProvided of [true,false]){
   let restored=false;const calls=[];
   const result=run({expectedOutputs:[{...want,header}],expected:{nodes:[]},graph:graph(),load:async()=>({}),
@@ -41,7 +42,10 @@ test('cold inspects saved export mapping after execution restores the complete d
    exportCsv:header&&csvProvided?{columns:['Code','Status'],header:'names'}:undefined,state:{},
    observeExportDestinations:async()=>{calls.push('mapping');return [{node_id:'export',input_fields:restored?fields:fields.slice(1)}];}});
   if(header&&!csvProvided)await assert.rejects(result,/COLD_EXPORT_CSV_REQUIRED/);
-  else if(completeAfterExecution)assert.equal((await result).length,1);
+  else if(completeAfterExecution){
+   const [proof]=await result;
+   assert.deepEqual(proof.export_source_path.links,graph().links);
+  }
   else await assert.rejects(result,/COLD_OUTPUT_NOT_UNIQUELY_MATCHED/);
   assert.deepEqual(calls,['execute','mapping']);
  }
@@ -156,6 +160,53 @@ test('export input follows the immediate renamed table and connected port after 
  for(const a of [actual('filter',0),actual('rename',0),actual('other-rename',1),actual('rename',1,'OriginalCode')])
   assert.throws(()=>matchExpectedOutputs([a],[output],{exportInput:binding}));
  assert.throws(()=>matchExpectedOutputs([actual('rename',1)],[output]));
+});
+
+for (const [fixture, stages, required] of [
+ ['s1-revenue', ['transform.calculator','transform.group_data','transform.sorting'], [0,1,2]],
+ ['s3-reconcile', ['transform.join_data','transform.calculator','transform.filter_data'], [0,2]],
+ ['s5-pivot', ['transform.cross_table','transform.reform_columns'], [0]],
+]) test(fixture+' binds correct CSV data and column order to one saved calculation path',async()=>{
+ const file=new URL('../../../docs/testing/loginom-ai-agent/demo-2026-10-22/'+fixture+'/expected-demo.json',import.meta.url);
+ const expected=JSON.parse(await readFile(file,'utf8'));
+ const {outputs}=parseExpectedOutputs({...expected,package_path:'/own/p2.lgp'});
+ const destination='/own/result.csv';
+ const names=outputs[0].columns.map(c=>c.name);
+ const data={
+  schema:outputs[0].columns.map(c=>({name:c.name,label:c.label??c.name,type:c.type})),
+  row_count:outputs[0].rows.length,sample_complete:true,precision:{numbers_verified:true},
+  sample:outputs[0].rows.map(row=>outputs[0].columns.map(c=>({type:c.type,is_null:false,value:row[c.name]}))),
+ };
+ const stagesAndExport=[...stages.map((type,i)=>node('stage-'+i,type)),node('export','exports.text',[])];
+ const links=stagesAndExport.slice(1).map((target,i)=>({
+  source:stagesAndExport[i].ref.node_id,output:0,target:target.ref.node_id,input:0,
+ }));
+ const saved={complete:true,nodes:stagesAndExport,links};
+ const check=(savedGraph,columns=names)=>{
+  const destinations=savedGraph.nodes.filter(n=>n.type==='exports.text').map(n=>({
+   node_id:n.ref.node_id,destination:n.ref.node_id==='export'?destination:'/own/other.csv',
+  }));
+  const exportInput=resolveExportInput(savedGraph,{destination,destinations});
+  const [read]=selectColdOutputReads(savedGraph,outputs,{exportInput});
+  return matchExpectedOutputs([{node:read.node.ref,type:read.node.type,output_port:read.ports[0].port,data}],outputs,
+   {exportInput,exportCsv:{columns,header:'names'}});
+ };
+ const unrelated={complete:true,
+  nodes:[...saved.nodes,node('other-export','exports.text',[]),node('prepared','imports.text')],
+  links:[...links.slice(0,-1),{...links.at(-1),target:'other-export'},{...links.at(-1),source:'prepared'}],
+ };
+ assert.throws(()=>check(unrelated),/COLD_EXPORT_SOURCE_PATH_MISSING/);
+ assert.throws(()=>check(saved,names.toReversed()),/COLD_OUTPUT_NOT_UNIQUELY_MATCHED/);
+ if (required.length>1) {
+  const wrongOrder=structuredClone(stagesAndExport);
+  const first=required[0],last=required.at(-1);
+  [wrongOrder[first].type,wrongOrder[last].type]=[wrongOrder[last].type,wrongOrder[first].type];
+  assert.throws(()=>check({...saved,nodes:wrongOrder}),/COLD_EXPORT_SOURCE_PATH_MISSING/);
+ }
+ const [proof]=check(saved);
+ assert.equal(proof.node.node_id,stagesAndExport.at(-2).ref.node_id);
+ assert.deepEqual(proof.export_source_path.links,links);
+ assert.deepEqual(required.map(i=>proof.export_source_path.nodes[i].type),required.map(i=>stages[i]));
 });
 
 test('missing or ambiguous export, connection, source and port refuse before output reading',()=>{

@@ -1419,7 +1419,7 @@ story.describe("with the new question UI experiment enabled", () => {
     await expect(keys).toHaveText(["1", "2", "3"])
     await expect(keys.first()).toBeVisible()
     await expect(keys.first()).toHaveAttribute("data-type", "radio")
-    await expect(question.getByText("Pick any", { exact: true })).toHaveCount(0)
+    await expect(question.getByText("Select all that apply.", { exact: true })).toHaveCount(0)
     await focused.press("1")
     await expect(focused.locator('[data-slot="question-option-key"]')).toHaveAttribute("data-picked", "true")
 
@@ -1427,7 +1427,7 @@ story.describe("with the new question UI experiment enabled", () => {
     const files = question.getByRole("checkbox", { name: "Changed files", exact: true })
     await expect(files).toBeFocused()
     await expect(keys.first()).toHaveAttribute("data-type", "checkbox")
-    await expect(question.getByText("Pick any", { exact: true })).toBeVisible()
+    await expect(question.getByText("Select all that apply.", { exact: true })).toBeVisible()
   })
 
   story("toggles a lone many-answer question and sends it with Enter", async ({ mount, page }) => {
@@ -1436,7 +1436,7 @@ story.describe("with the new question UI experiment enabled", () => {
     const files = question.getByRole("checkbox", { name: "Changed files", exact: true })
     const terminal = question.getByRole("checkbox", { name: "Terminal", exact: true })
     await expect(files).toBeFocused()
-    await expect(question.getByText("Pick any", { exact: true })).toBeVisible()
+    await expect(question.getByText("Select all that apply.", { exact: true })).toBeVisible()
     await expect(question.locator('[data-slot="question-option-key"][data-type="radio"]')).toHaveCount(0)
 
     await page.keyboard.press(" ")

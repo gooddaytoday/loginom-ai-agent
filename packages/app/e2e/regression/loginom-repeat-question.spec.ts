@@ -10,8 +10,9 @@ import { expect, test } from "@playwright/test"
 import { Schema } from "effect"
 import { repeatGuard } from "../../../loginom-agent/src/repeat-guard"
 import { SERVER, holdRoute, sessionHref } from "../utils/app"
+import { expectTextToFit } from "../utils/narrow-layout"
 import { installSseTransport } from "../utils/sse-transport"
-import { assistantMessage, toolPart, userMessage, userText } from "../utils/timeline"
+import { assistantMessage, setupTimeline, toolPart, userMessage, userText } from "../utils/timeline"
 import { expectSessionTitle } from "../utils/waits"
 import { mockWorkspace } from "../utils/workspace"
 
@@ -29,14 +30,27 @@ const hint = "Проверь только заголовок"
 
 const decodeReply = Schema.decodeUnknownSync(Schema.Struct({ answer: Form.Answer }))
 
-const scenarios: { width: number; newTimeline: boolean; answer: FormAnswer; button: string; calls: number }[] = [
-  { width: 1440, newTimeline: false, answer: { decision: "continue" }, button: "Продолжить", calls: 3 },
-  { width: 390, newTimeline: true, answer: { decision: "stop" }, button: "Остановить", calls: 2 },
-  { width: 390, newTimeline: false, answer: { decision: "hint", hint }, button: "Отправить", calls: 2 },
+const labels = {
+  ru: { continue: "Продолжить", stop: "Остановить", hint: "Подсказать агенту", send: "Отправить" },
+  en: { continue: "Continue", stop: "Stop", hint: "Give the agent a hint", send: "Send" },
+}
+
+const scenarios: {
+  width: number
+  newTimeline: boolean
+  answer: FormAnswer & { decision: "continue" | "stop" | "hint" }
+  calls: number
+  locale: keyof typeof labels
+}[] = [
+  { width: 1440, newTimeline: false, answer: { decision: "continue" }, calls: 3, locale: "ru" },
+  { width: 1440, newTimeline: false, answer: { decision: "continue" }, calls: 3, locale: "en" },
+  { width: 390, newTimeline: true, answer: { decision: "stop" }, calls: 2, locale: "ru" },
+  { width: 390, newTimeline: false, answer: { decision: "hint", hint }, calls: 2, locale: "ru" },
+  { width: 390, newTimeline: true, answer: { decision: "hint", hint }, calls: 2, locale: "en" },
 ]
 
 for (const scenario of scenarios) {
-  test(`repeat question: ${scenario.answer.decision} at ${scenario.width}px`, async ({ page }, info) => {
+  test(`repeat question: ${scenario.answer.decision} at ${scenario.width}px (${scenario.locale})`, async ({ page }, info) => {
     await page.setViewportSize({ width: scenario.width, height: 900 })
     const transport = await installSseTransport(page, { server: SERVER, retry: 20 })
     const input = { parameters: { filter: "2026" } }
@@ -120,7 +134,7 @@ for (const scenario of scenarios) {
         reply.resolve({ status: "answered", answer: decodeReply(request.body).answer })
       },
       seed: {
-        locale: "ru",
+        locale: scenario.locale,
         settings: { general: { newTimeline: scenario.newTimeline, timelineDetail: timelinePresets[2].value } },
       },
     })
@@ -160,28 +174,47 @@ for (const scenario of scenarios) {
     const dock = page.locator('[data-component="session-composer-dock"]')
     const question = dock.locator('[data-component="dock-prompt"][data-kind="question"]')
     await expect(question).toHaveCount(1)
-    await expect(question.getByText(/Агент собирается в третий раз/)).toBeVisible()
+    if (scenario.locale === "en") {
+      await expect(question.getByText("Repeated action", { exact: true })).toBeVisible()
+      await expectTextToFit(
+        question.getByText(
+          "The agent is about to run “Apply Loginom node settings” for the third time with the same settings.",
+          { exact: true },
+        ),
+      )
+    } else {
+      await expect(question.getByText(/Агент собирается в третий раз/)).toBeVisible()
+    }
     const staleResponse = page.waitForResponse((response) => response.request() === formRequest)
     stale.release()
     expect(await (await staleResponse).json()).toEqual({ data: [] })
     await expect(dock.locator('[data-component="composer"]')).toHaveCount(0)
     await expect(row).toHaveCount(1)
-    await expect(row).toHaveText(summary)
+    await expect(row).toHaveText(
+      scenario.locale === "en" ? "The agent ran “Apply Loginom node settings” twice with the same settings" : summary,
+    )
 
     for (const id of calls) await expect(page.locator(`[data-timeline-part-id="${id}"]`)).toHaveCount(0)
-    await expect(question.getByRole("button", { name: "Продолжить" })).toBeVisible()
-    await expect(question.getByRole("button", { name: "Остановить" })).toBeVisible()
-
-    const send = question.getByRole("button", { name: "Отправить" })
-    await expect(send).toBeDisabled()
+    const copy = labels[scenario.locale]
+    const buttons = {
+      continue: question.getByRole("button", { name: copy.continue, exact: true }),
+      stop: question.getByRole("button", { name: copy.stop, exact: true }),
+      hint: question.getByRole("button", { name: copy.send, exact: true }),
+    }
+    const hintInput = question.getByRole("textbox", { name: copy.hint, exact: true })
+    await expect(buttons.continue).toBeVisible()
+    await expect(buttons.stop).toBeVisible()
+    await expect(hintInput).toBeVisible()
+    await expect(buttons.hint).toBeVisible()
+    await expect(buttons.hint).toBeDisabled()
 
     if (scenario.answer.decision === "hint") {
-      await question.getByRole("textbox", { name: "Подсказать агенту" }).fill(hint)
-      await expect(send).toBeEnabled()
+      await hintInput.fill(hint)
+      await expect(buttons.hint).toBeEnabled()
     }
 
     await page.screenshot({ path: info.outputPath(`repeat-question-${scenario.width}.png`) })
-    await question.getByRole("button", { name: scenario.button }).dblclick()
+    await buttons[scenario.answer.decision].dblclick()
     await expect.poll(() => replies).toEqual([{ sessionID, formID, body: { answer: scenario.answer } }])
     const result = await thirdResult
     expect(calls).toHaveLength(scenario.calls)
@@ -200,6 +233,38 @@ for (const scenario of scenarios) {
     await expect(question).toHaveCount(0)
     await expect(row).toHaveCount(1)
   })
+}
+
+for (const locale of ["ru", "en"]) {
+  for (const width of [1440, 390]) {
+    test(`localized history for a legacy Loginom repeat at ${width}px (${locale})`, async ({ page }, info) => {
+      const group = { id: "legacy-repeat" }
+      await setupTimeline(page, {
+        locale,
+        viewport: { width, height: 900 },
+        settings: { newTimeline: width === 390, timelineDetail: timelinePresets[2].value },
+        messages: [
+          userMessage(),
+          assistantMessage([
+            toolPart("prt_legacy_repeat_1", tool, "completed", {}, {
+              metadata: { timelineGroup: { ...group, attempt: 1 } },
+            }),
+            toolPart("prt_legacy_repeat_2", tool, "completed", {}, {
+              metadata: { timelineGroup: { ...group, attempt: 2 } },
+            }),
+            toolPart("prt_legacy_repeat_3", tool, "error", {}, {
+              metadata: { timelineGroup: { ...group, attempt: 3, formID: "form_legacy_repeat", summary } },
+            }),
+          ]),
+        ],
+      })
+
+      const row = page.locator('[data-component="tool-group-row"]')
+      const expected = locale === "en" ? "The agent ran an action twice with the same settings" : summary
+      await expectTextToFit(row.getByText(expected, { exact: true }))
+      await page.screenshot({ path: info.outputPath(`repeat-history-${locale}-${width}.png`), animations: "disabled" })
+    })
+  }
 }
 
 function wireForm(form: Form.Info) {

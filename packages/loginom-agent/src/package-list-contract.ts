@@ -14,6 +14,7 @@ const errors = {
 }
 
 const generation = Schema.optionalKey(ReadFolder.fields.generation)
+const locale = Schema.optionalKey(Schema.Literals(["ru", "en"]))
 
 export const Search = Schema.Struct({
   folder: Folder,
@@ -21,6 +22,7 @@ export const Search = Schema.Struct({
   recursive: Schema.Boolean,
   cursor: Schema.optional(Schema.String.check(Schema.isUUID())),
   generation,
+  locale,
 })
 export type Search = typeof Search.Type
 
@@ -28,7 +30,7 @@ export const Definition = Rpc.define({
   id: "loginom.packages",
   methods: {
     list: {
-      input: Schema.toStandardSchemaV1(Schema.Struct({ folder: Folder, generation })),
+      input: Schema.toStandardSchemaV1(Schema.Struct({ folder: Folder, generation, locale })),
       output: Schema.toStandardSchemaV1(FolderListing),
       errors,
     },

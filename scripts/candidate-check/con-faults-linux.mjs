@@ -1,64 +1,54 @@
 import assert from "node:assert/strict"
 import { createServer } from "node:net"
 import { once } from "node:events"
-import { mkdir, readdir, readFile, readlink, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, readdir, readFile, readlink, rm, writeFile } from "node:fs/promises"
 import { dirname, isAbsolute, join } from "node:path"
 import { _electron, expect } from "../../packages/app/node_modules/@playwright/test/index.mjs"
 import { oracleProvider } from "../../packages/loginom-host/script/oracle-provider.ts"
 import { serveLoginomConnection } from "../../packages/loginom-host/test/fixtures/loginom-connection.ts"
 
 const [executablePath, evidence, ...requested] = process.argv.slice(2)
-const methods = ["con03", "con07", "start", "before-activate", "lost-runtime", "release-control"]
+const methods = ["ui02", "con01-ready", "con02-files-503", "con03", "con04", "con07", "start", "before-activate", "lost-runtime", "release-control"]
 assert(executablePath && isAbsolute(executablePath) && evidence && isAbsolute(evidence))
 assert(requested.length && requested.every((name) => methods.includes(name)), `Select cases: ${methods.join(", ")}`)
-const workspace = join(evidence, "workspace")
-await mkdir(workspace, { recursive: true })
+await mkdir(evidence, { recursive: true })
 const packagePath = "/first-user/scenario.lgp"
 const operationId = "con07-copy-with-lost-reply"
-const fixture = await serveLoginomConnection({ packages: {
-  [packagePath]: {
-    file: join(import.meta.dirname, "../../packages/loginom-host/test/fixtures/package-docs/demo.lgp"),
-    name: "scenario",
-  },
-} })
 const provider = oracleProvider({ directory: evidence, apiKey: "fixture-key" })
 const model = { providerID: "test", id: "test-model" }
 const modelURL = new URL(provider.config.provider.test.options.baseURL)
 assert.equal(modelURL.hostname, "127.0.0.1")
-const probe = await fetch(new URL("/v1/chat/completions", modelURL), {
-  method: "POST",
-  body: JSON.stringify({ messages: [{ role: "user", content: "Generate a title for this conversation" }] }),
-})
-assert.match(await probe.text(), /CLI acceptance/)
 
 let application, page, form
-let profile, root, backend, statusPath
-let currentStep
+let profile, workspace, temporary, root, backend, statusPath
+let currentCase, currentStep, fixture, expectedPassword
+const registrations = new Bun.Glob("*/service-desktop.json")
 
 async function launch() {
-  const dirs = Object.fromEntries(["HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "TMPDIR"]
+  const dirs = Object.fromEntries(["HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"]
     .map((key) => [key, join(profile, key)]))
   await Promise.all(Object.values(dirs).map((path) => mkdir(path, { recursive: true })))
-  application = await _electron.launch({ executablePath, cwd: workspace, timeout: 60_000,
+  application = await _electron.launch({ executablePath, cwd: workspace, timeout: 60_000, chromiumSandbox: true,
     args: ["--lang=en-US", "--disable-background-networking"],
-    env: { ...process.env, ...dirs,
+    env: { ...process.env, ...dirs, TMPDIR: temporary,
       LOGINOM_AI_AGENT_DISABLE_MODELS_FETCH: "1",
       LOGINOM_AI_AGENT_DISABLE_FREE_MODELS: "1",
       LOGINOM_AI_AGENT_DESKTOP_DISABLE_PROTOCOL_REGISTRATION: "1",
-      ...(requested.includes("release-control") && { LOGINOM_AI_AGENT_CON08_TEST_BUILD: "1" }),
+      ...(currentCase === "release-control" && { LOGINOM_AI_AGENT_CON08_TEST_BUILD: "1" }),
       LOGINOM_AI_AGENT_CONFIG_CONTENT: JSON.stringify({ ...provider.config, model: "test/test-model",
         enabled_providers: ["test"], permission: { "*": "allow" } }),
     },
   })
+  assert(!application.process().spawnargs.includes("--no-sandbox"), "Electron must run with its sandbox")
   page = await application.firstWindow({ timeout: 60_000 })
   statusPath = undefined
   page.on("request", (request) => {
     const url = new URL(request.url())
-    if (url.pathname === "/api/rpc/loginom.connection/status" && url.origin === backend?.url)
+    if (url.pathname === "/api/rpc/loginom.connection/status" && url.hostname === "127.0.0.1")
       statusPath = url.pathname + url.search
   })
   await poll(async () => {
-    backend = await registration().catch(() => undefined)
+    backend = await registration()
     if (!backend) return false
     return await call("/api/info").then((info) => info.pid === backend.pid, () => false)
   }, true)
@@ -67,25 +57,36 @@ async function launch() {
 
 async function settings() {
   await expect(page.getByRole("button", { name: /^(Home|Главная)$/ })).toBeVisible({ timeout: 90_000 })
-  await page.keyboard.press("Control+,")
-  await page.getByRole("tab", { name: "Loginom", exact: true }).click()
+  await page.locator("#vertical-tabs-sidebar").getByRole("button", { name: /^(Settings|Настройки)$/ }).click()
+  const tab = page.getByRole("tab", { name: "Loginom", exact: true })
+  await tab.click()
+  await readForm()
+}
+
+async function readForm() {
   form = page.getByRole("tabpanel", { name: "Loginom", exact: true })
   await expect(field("Address", "Адрес")).toBeEditable({ timeout: 90_000 })
-  await poll(() => Boolean(statusPath), true, 30_000)
+  await poll(() => Boolean(statusPath), true, 30_000, "No Loginom status RPC from the form")
 }
 
 function field(en, ru) { return form.getByRole("textbox", { name: new RegExp(`^(${en}|${ru})$`) }) }
 function button(en, ru) { return form.getByRole("button", { name: new RegExp(`^(${en}|${ru})$`) }) }
-function registration() {
-  return readFile(join(profile, "XDG_STATE_HOME/loginom-ai-agent-dev/service-desktop.json"), "utf8").then(JSON.parse)
+async function registration() {
+  const files = registrations.scanSync({ cwd: join(profile, "XDG_STATE_HOME"), absolute: true })
+  const [file, extra] = files
+  assert(!extra, "Expected one Desktop service registration in the isolated profile")
+  if (!file) return undefined
+  const service = await Bun.file(file).json()
+  assert.equal(new URL(service.url).hostname, "127.0.0.1")
+  return service
 }
 async function connection() {
   const { output } = await call(statusPath, { input: {} })
   return output.value ?? output
 }
 function active() { return readFile(join(root, "connection/connection.json"), "utf8").then(JSON.parse) }
-async function poll(callback, expected, timeout = 120_000) {
-  await expect.poll(callback, { timeout, intervals: [300, 600, 1000] }).toEqual(expected)
+async function poll(callback, expected, timeout = 120_000, message) {
+  await expect.poll(callback, { message, timeout, intervals: [300, 600, 1000] }).toEqual(expected)
 }
 
 async function within(promise, message, timeout = 120_000) {
@@ -104,9 +105,10 @@ function oracleCall(name, args) {
   return within(provider.request("call", { name, arguments: args }), `No oracle reply for ${name}`)
 }
 
-async function screenshot(label) {
-  for (const [width, height] of [[1280, 800], [800, 750]]) {
+async function screenshot(label, checkViewport) {
+  for (const [width, height] of [[1280, 800], [390, 844]]) {
     await page.setViewportSize({ width, height })
+    await checkViewport?.(width)
     await page.screenshot({ path: join(evidence, `${label}-${width}.png`) })
   }
   await page.setViewportSize({ width: 1280, height: 800 })
@@ -120,10 +122,18 @@ async function setCandidate(username, url = fixture.url, password = "fixture-pas
   await form.locator('input[type="password"]').fill(password)
 }
 
-async function initialize() {
+async function initialize(name) {
   await launch()
+  if (name === "ui02") {
+    const trigger = await catalogIndicator("before-save")
+    await trigger.click()
+    await expect(page.getByRole("button", { name: /^(Connect|Подключить)$/ })).toBeVisible()
+    await screenshot("ui02-public-stand-action")
+    await page.keyboard.press("Escape")
+  }
   await settings()
   await setCandidate("first-user")
+  if (name === "con01-ready" || name === "con02-files-503") await validated()
   await button("Save", "Сохранить").click()
   await poll(async () => (await connection()).state, "ready")
   const files = await readdir(join(profile, "XDG_DATA_HOME"), { recursive: true })
@@ -134,8 +144,11 @@ async function initialize() {
 }
 
 async function restart() {
+  const priorPid = backend.pid
   await closeApplication()
+  await poll(() => Bun.file(`/proc/${priorPid}/status`).exists(), false, 35_000, "Previous backend is still running")
   await launch()
+  assert.notEqual(backend.pid, priorPid, "Expected a new backend process after restart")
   await settings()
   await poll(async () => (await connection()).state, "ready")
 }
@@ -166,6 +179,128 @@ async function call(path, body) {
   })
   if (!response.ok) throw Error(`Backend returned ${response.status} for ${path}: ${(await response.text()).slice(0, 400)}`)
   return response.status === 204 ? undefined : await response.json()
+}
+
+function backToApp() {
+  return page.getByRole("button", { name: /^(Back to app|Назад в приложение)$/ }).click()
+}
+
+async function catalogIndicator(stage) {
+  const catalog = /^(Catalog|Каталог)$/
+  const heading = page.getByRole("heading", { name: catalog })
+  if (!(await heading.isVisible())) {
+    await page.getByRole("navigation").getByRole("button", { name: catalog }).click()
+    await expect(heading).toBeVisible()
+  }
+  await expect(page.locator('[data-component="composer-editor"]:visible')).toHaveCount(0)
+  const trigger = page.getByRole("button", { name: /^(Loginom connection|Подключение Loginom)$/ })
+  await expect(trigger).toBeVisible()
+  await screenshot(`ui02-catalog-indicator-${stage}`, async (width) => {
+    const box = await trigger.boundingBox()
+    assert(box && box.x >= width / 2 && box.y < 150, "Expected the Loginom indicator at the top right of the catalog")
+  })
+  return trigger
+}
+
+async function indicatorSettings(stage) {
+  const trigger = await catalogIndicator(stage)
+  await trigger.click()
+  await page.getByRole("button", { name: /^(Connection settings|Настройки подключения)$/ }).click()
+  await readForm()
+}
+
+async function ui02() {
+  const savedForm = async () => {
+    await expect(field("Address", "Адрес")).toHaveValue(fixture.url)
+    await expect(field("Username", "Пользователь")).toHaveValue("first-user")
+    await expect(form.locator('input[type="password"]')).toHaveValue("")
+    assert.equal((await connection()).hasPassword, true)
+  }
+  await savedForm()
+  await backToApp()
+  await indicatorSettings("after-save")
+  await savedForm()
+  await restart()
+  await savedForm()
+  await screenshot("ui02-settings-after-restart")
+  await backToApp()
+  await indicatorSettings("after-restart")
+  await savedForm()
+  await screenshot("ui02-indicator-form-after-restart")
+  console.log("UI-02 evidence: default indicator offers public stand Connect; 2/2 entrances for the saved fixture before and after cold restart")
+}
+
+async function validated() {
+  const count = fixture.logins.length
+  await button("Check", "Проверить").click()
+  await expect(form.getByText(/Checked, not yet saved|Проверено, ещё не сохранено/i)).toBeVisible({ timeout: 120_000 })
+  assert.equal(fixture.logins.length, count + 1, "Expected a successful Loginom sign-in on Check")
+}
+
+async function con01() {
+  await restart()
+  assert.equal((await active()).generation, 1)
+  await expect(field("Username", "Пользователь")).toHaveValue("first-user")
+  await validated()
+  const phases = new Set()
+  const files = await readdir(profile, { recursive: true })
+  for (const file of files.filter((entry) => /\.(?:jsonl|log)$/.test(entry))) {
+    const data = await readFile(join(profile, file), "utf8")
+    for (const line of data.split("\n")) {
+      const match = /(?:["']phase["']\s*[:=]\s*["']?|phase=)(help\.load|login\.submit|login\.identity)\b/.exec(line)
+      if (match && /\bready\b/.test(line)) phases.add(match[1])
+    }
+  }
+  assert.deepEqual([...phases].sort(), ["help.load", "login.identity", "login.submit"])
+  await screenshot("con01-ready")
+  console.log("CON-01 evidence: 2/2 checks, generation=1, ready phases:", [...phases].sort().join(", "))
+}
+
+async function con02(requestStart) {
+  const routes = fixture.requests.slice(requestStart).map(({ method, path }) => method + " " + path)
+  const expected = ["GET /app/", "POST /login", "GET /live", "POST /logout"]
+  assert.deepEqual([...new Set(routes)], expected)
+  assert.equal((await active()).generation, 1)
+  assert.equal((await connection()).generation, 1)
+  await screenshot("con02-files-503")
+  console.log("CON-02 evidence: files=503, requests=" + routes.join(", ") + ", generation=1")
+}
+
+async function con04() {
+  const password = () => form.locator('input[type="password"]')
+  await restart()
+  await expect(password()).toHaveValue("")
+  await validated()
+  const [saved] = await Promise.all([
+    page.waitForResponse((response) => new URL(response.url()).pathname === "/api/rpc/loginom.connection/save" &&
+      response.request().method() === "POST"),
+    button("Save", "Сохранить").click(),
+  ])
+  const { output } = await saved.json()
+  assert.equal(output.ok, true, "Saving with the existing password must succeed")
+  await restart()
+  await expect(password()).toHaveValue("")
+  await validated()
+  expectedPassword = "fixture-replacement"
+  await password().fill(expectedPassword)
+  const prior = (await active()).generation
+  await button("Save", "Сохранить").click()
+  await poll(async () => (await connection()).generation, prior + 1)
+  await restart()
+  await expect(password()).toHaveValue("")
+  await validated()
+  await screenshot("con04-replacement")
+  expectedPassword = ""
+  const noPassword = /^(No password required|Пароль не нужен)$/
+  await form.getByText(noPassword).click()
+  await expect(form.getByRole("checkbox", { name: noPassword })).toBeChecked()
+  await button("Save", "Сохранить").click()
+  await poll(async () => (await connection()).generation, prior + 2)
+  await restart()
+  await expect(password()).toBeDisabled()
+  await validated()
+  await screenshot("con04-no-password")
+  console.log("CON-04 evidence: 4/4 sign-ins verified after cold starts")
 }
 
 async function con03() {
@@ -269,7 +404,9 @@ async function con07() {
   const { data: history } = await call(`/api/session/${session.id}/message`)
   const tool = history.flatMap((message) => message.type === "assistant" ? message.content : [])
     .find((part) => part.type === "tool" && part.name === "loginom_dock_prepare")
-  assert.match(JSON.stringify(tool?.state ?? {}), /state_check_required/i)
+  assert.equal(tool?.state.status, "error")
+  assert.equal(tool.state.metadata?.loginom?.operationId, operationId)
+  assert.equal(tool.state.metadata?.loginom?.step?.outcome, "check_required")
   assert.deepEqual(fixture.mutations, ["copy", "move"], "The copy must not be reissued on a generation change or restart")
   await showConversation()
   await showResult()
@@ -288,20 +425,54 @@ async function con07() {
   async function showResult() {
     await expect(page.getByText("CLI oracle completed", { exact: true }).first()).toBeVisible()
     await page.getByRole("button", { name: /^(Detailed|Подробно)$/ }).click()
-    const group = page.locator('[data-component="collapsed-tool-group"] > [data-component="collapsible"] > [data-slot="collapsible-trigger"]').first()
-    if (await group.isVisible() && await group.getAttribute("aria-expanded") !== "true") await group.click()
-    await expect(page.getByText(/^state_check_required$/i)).toBeVisible()
+    await expect(page.locator('[data-loginom-step-outcome="check_required"]')).toBeVisible()
   }
 }
 
 try {
+  const probe = await fetch(new URL("/v1/chat/completions", modelURL), {
+    method: "POST",
+    body: JSON.stringify({ messages: [{ role: "user", content: "Generate a title for this conversation" }] }),
+    signal: AbortSignal.timeout(10_000),
+  })
+  assert.match(await probe.text(), /CLI acceptance/)
+  console.log("Model preflight: test/test-model on 127.0.0.1 replied")
   for (const name of requested) {
+    currentCase = name
+    page = undefined
     profile = join(evidence, name)
+    workspace = join(profile, "workspace")
     try {
+      currentStep = "create isolated profile"
+      await mkdir(profile)
+      await mkdir(workspace)
+      // Chromium's SingletonSocket must fit a Unix socket path even under a long evidence path.
+      temporary = await mkdtemp("/tmp/gatec-")
+      expectedPassword = "fixture-password"
+      fixture = await serveLoginomConnection({
+        ...(name === "con04" && {
+          acceptPassword: (username, password) => password === (username === "first-user" ? expectedPassword : "fixture-password"),
+        }),
+        ...(name === "con07" && { packages: {
+          [packagePath]: {
+            file: join(import.meta.dirname, "../../packages/loginom-host/test/fixtures/package-docs/demo.lgp"),
+            name: "scenario",
+          },
+        } }),
+      })
+      if (name === "con02-files-503") {
+        currentStep = "file service 503 preflight"
+        assert.equal((await fetch(new URL("/package-list?folder=/first-user", fixture.url))).status, 503)
+      }
+      const requestStart = fixture.requests.length
       currentStep = "initial settings save"
-      await initialize()
+      await initialize(name)
       currentStep = name
-      if (name === "con03") await con03()
+      if (name === "ui02") await ui02()
+      else if (name === "con01-ready") await con01()
+      else if (name === "con02-files-503") await con02(requestStart)
+      else if (name === "con03") await con03()
+      else if (name === "con04") await con04()
       else if (name === "con07") await con07()
       else if (name === "release-control") {
         await writeFile(join(root, "con03-help-auth"), "")
@@ -323,9 +494,14 @@ try {
         console.error(`${name}: ${error.message}`)
         process.exitCode = 1
       })
+      await fixture?.close()
+      fixture = undefined
+      if (temporary) {
+        await rm(temporary, { recursive: true, force: true })
+        temporary = undefined
+      }
     }
   }
 } finally {
   provider.stop()
-  await fixture.close()
 }

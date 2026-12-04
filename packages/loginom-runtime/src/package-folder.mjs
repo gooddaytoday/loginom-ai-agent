@@ -3,8 +3,17 @@ import { maxPackageBytes, packageFolderPath, packageStoragePath } from "./packag
 const unavailable = "LOGINOM_PACKAGE_FOLDER_UNAVAILABLE"
 const denied = "LOGINOM_PACKAGE_FOLDER_ACCESS_DENIED"
 
-export function isPackageFolder(folder) {
-  return typeof folder === "string" && folder.length <= 1024 && folder.isWellFormed() && packageFolderPath.test(folder)
+function personalFolder(username) {
+  if (typeof username !== "string" || username.includes("/")) return
+  const folder = "/" + username
+  if (folder.isWellFormed() && packageStoragePath.test(folder)) return folder
+}
+
+export function isPackageFolder(folder, username) {
+  if (typeof folder !== "string" || folder.length > 1024 || !folder.isWellFormed()) return false
+  if (packageFolderPath.test(folder)) return true
+  const personal = personalFolder(username)
+  return personal !== undefined && packageStoragePath.test(folder) && (folder === personal || folder.startsWith(personal + "/"))
 }
 
 function bounded(work, timeout, signal) {
@@ -210,7 +219,7 @@ const maxSearchMs = 60_000
 
 export async function readStoredPackage(page, { path, origin, username, signal, deadline, unsizedStream = false }) {
   const timeout = Math.min(60_000, deadline - Date.now())
-  if (!isPackageFolder(path) || !/\.lgp$/i.test(path) || timeout <= 0) throw Error(unavailable)
+  if (!isPackageFolder(path, username) || !/\.lgp$/i.test(path) || timeout <= 0) throw Error(unavailable)
   const { readSavedBytes } = await import("./saved-copy-readback.mjs")
   return bounded(
     () => readSavedBytes(page, { path, origin, username, limit: maxPackageBytes, unsizedStream }),
@@ -221,10 +230,11 @@ export async function readStoredPackage(page, { path, origin, username, signal, 
 
 export async function uploadPackage(page, { origin, username, signal, upload, temporary, deadline = Infinity }) {
   const timeout = Math.min(60_000, deadline - Date.now() - 6_000)
-  if (timeout <= 0) throw Error(unavailable)
+  const folder = personalFolder(username)
+  if (timeout <= 0 || !folder) throw Error(unavailable)
   signal?.throwIfAborted()
   let settled = false
-  const pending = page.evaluate(async ({ origin, username, name, content, temporary }) => {
+  const pending = page.evaluate(async ({ origin, username, folder, name, content, temporary }) => {
     const mapTree = () => globalThis.bg?.app?.Application?.FInstance?.FMainForm?.FMapTree
     const connection = mapTree()?.FServerConnection
     const session = connection?.Session
@@ -238,8 +248,8 @@ export async function uploadPackage(page, { origin, username, signal, upload, te
     const storage = await session.get_FileStorage()
     const bytes = Uint8Array.from(atob(content), character => character.charCodeAt(0))
     if (!ownsSession() || cancelled) return null
-    const path = `/user/${name}`
-    const staged = `/user/.loginom-agent-${temporary}.part`
+    const path = `${folder}/${name}`
+    const staged = `${folder}/.loginom-agent-${temporary}.part`
     let cleanupStaged = true
     let createAnswered = false
     const creating = Promise.resolve().then(() => storage.CreateFile(staged)).then(async stream => {
@@ -335,7 +345,7 @@ export async function uploadPackage(page, { origin, username, signal, upload, te
         await ReleaseObject(info, true)
       }
     }
-  }, { origin, username, name: upload.name, content: upload.content, temporary })
+  }, { origin, username, folder, name: upload.name, content: upload.content, temporary })
     .catch(() => "cleanup_failed")
     .finally(() => { settled = true })
   let saved

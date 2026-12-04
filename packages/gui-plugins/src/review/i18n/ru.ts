@@ -16,4 +16,12 @@ export default {
   noChanges: "Нет изменений",
   "settings.wrapLines.title": "Переносить строки",
   "settings.wrapLines.description": "Переносить длинные строки при просмотре изменений на узком экране",
+  "menu.count.one": "Изменён {{count}} файл",
+  "menu.count.other": "Изменено файлов: {{count}}",
+  "folder.more": "Ещё не показано: {{count}}",
+  "folder.failed": "Не удалось загрузить изменения",
+  "command.open": "Открыть изменения",
+  "load.failed": "Не удалось загрузить изменения",
+  "load.timeout": "Сервер не ответил вовремя",
+  offline: "Сервер недоступен",
 }

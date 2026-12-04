@@ -500,6 +500,28 @@ button.session-service-dot {
   }
 }
 
+.session-service-drawer .session-mcp-row {
+  & button.session-service-dot::after {
+    inset: -9px;
+  }
+
+  & .session-mcp-sign-in {
+    min-width: 24px;
+    min-height: 24px;
+  }
+
+  & [data-slot="switch-control"] {
+    position: relative;
+
+    /* Extend the pointer target without enlarging the visible track. */
+    &::after {
+      content: "";
+      position: absolute;
+      inset: -4px 0;
+    }
+  }
+}
+
 .session-mcp-error-body {
   display: flex;
   min-height: 0;

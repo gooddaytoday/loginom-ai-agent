@@ -164,6 +164,16 @@ test("a session limit produces the approved client message", async () => {
     type: "session_limit",
     message: "Сейчас заняты все сессии Loginom вашей организации",
   })
+  await expect(f.rpc.list({ folder: "/common", locale: "en" }, call())).rejects.toMatchObject({
+    type: "session_limit",
+    message: "All Loginom sessions in your organization are in use.",
+  })
+  await expect(
+    f.rpc.search({ folder: "/common", locale: "en", text: "", recursive: true, cursor: crypto.randomUUID() }, call()),
+  ).rejects.toMatchObject({
+    type: "search_expired",
+    message: "The search ended or the connection changed. Start a new search.",
+  })
 })
 
 for (const { state, failure, type } of [

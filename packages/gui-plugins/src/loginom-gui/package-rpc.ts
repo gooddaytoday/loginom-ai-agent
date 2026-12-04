@@ -2,12 +2,32 @@ import { Definition } from "@loginom-ai-agent/loginom-agent/package-list"
 import type { Package as ServerPackage } from "@loginom-ai-agent/loginom-host/package-folder"
 import { UploadRpc } from "@loginom-ai-agent/loginom-host/package-upload"
 import { ConnectionSettingsRpc } from "@loginom-ai-agent/loginom-host/settings-rpc"
+import type { Rpc } from "@opencode/schema/rpc"
 import type { ServerRef } from "@opencode/plugin/gui"
 import { Effect, Schema } from "effect"
 import type { PackageConnectionIdentity } from "./contract"
 import { startupWait, statusPollDelay } from "./machine"
 import type { Package, Listing } from "./package-model"
 import { profileDirectory } from "./profile-service"
+
+const readErrorKeys = {
+  session_limit: "packages.sessionLimit",
+  not_connected: "packages.notConnected",
+  recovering: "packages.recovering",
+  connecting: "packages.connecting",
+  connection_failed: "packages.connectionFailed",
+  cancelled: "packages.readCancelled",
+  connection_changed: "changed",
+  unavailable: "packages.readUnavailable",
+  search_expired: "packages.searchExpired",
+} satisfies Record<Rpc.ErrorName<typeof Definition.methods.search>, string>
+
+const hasErrorType = Schema.is(Schema.Struct({ type: Schema.String }))
+
+// oxlint-disable-next-line anti-slop/no-unknown-parameters -- SAFETY: Validate thrown RPC errors before reading their type.
+export function packageReadErrorKey(error: unknown) {
+  if (hasErrorType(error)) return Object.entries(readErrorKeys).find(([type]) => type === error.type)?.[1]
+}
 
 const isRpcUnavailable = Schema.is(Schema.Struct({ type: Schema.Literal("rpc.unavailable") }))
 
@@ -99,7 +119,7 @@ export async function packageConnection(server: ServerRef, signal: AbortSignal) 
         .rpc(UploadRpc)
         .upload({ name: file.name, content, generation }, { location, signal })
 
-      return toPackage(entry, "/user")
+      return toPackage(entry, entry.path.slice(0, entry.path.lastIndexOf("/")))
     },
   }
 }

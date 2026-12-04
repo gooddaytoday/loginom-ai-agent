@@ -1,6 +1,6 @@
 import { expectTargetSize, expectTextToFit, narrowViewports } from "../utils/narrow-layout"
 import { readFile } from "node:fs/promises"
-import { expect, test, type Page } from "@playwright/test"
+import { expect, test, type Locator, type Page } from "@playwright/test"
 import { Schema } from "effect"
 import type {
   ConfigEntry,
@@ -42,6 +42,27 @@ const override =
 const contributors = "https://api.github.com/repos/anomalyco/opencode/contributors?anon=1&per_page=1"
 
 test.use({ serviceWorkers: "block" })
+
+function settingsMenuTrigger(settings: Locator) {
+  return settings.locator(".settings-mobile-menu-trigger")
+}
+
+function settingsMenu(settings: Locator) {
+  return settings.page().getByRole("menu").and(settings.page().locator(".settings-mobile-menu"))
+}
+
+async function openSettingsSection(settings: Locator, name: string, key?: "Enter") {
+  const tab = settings.getByRole("tab", { name, exact: true })
+  const trigger = settingsMenuTrigger(settings)
+  const activate = (item: Locator) => (key ? item.press(key) : item.click())
+
+  await expect(tab.or(trigger.filter({ visible: true }))).toBeVisible({ timeout: APP_READY_TIMEOUT })
+  if (!(await trigger.isVisible())) return activate(tab)
+
+  await activate(trigger)
+  await activate(settingsMenu(settings).getByRole("menuitemradio", { name, exact: true }))
+  await expect(trigger).toHaveAccessibleName(name)
+}
 
 for (const { locale, width, version } of [
   { locale: "ru", width: 1440, version: undefined },
@@ -102,6 +123,28 @@ for (const { locale, width, version } of [
     })
 
     expect(overflow, "version text extends outside the visible toast").toBeLessThanOrEqual(1)
+  })
+}
+
+for (const width of [1440, 390]) {
+  test(`Russian detailed timeline setting fits at ${width}px`, async ({ page }, testInfo) => {
+    await page.setViewportSize({ width, height: 900 })
+    await mockWorkspace(page, { name: "Timeline settings", seed: { locale: "ru" } })
+    await page.goto("/settings?tab=general")
+
+    const timeline = page.getByRole("region", { name: "Хронология" })
+    const slider = timeline.getByRole("slider", { name: "Подробности временной шкалы" })
+    await slider.press("End")
+    await slider.press("ArrowLeft")
+    await expect(slider).toHaveAttribute("aria-valuetext", "Подробно")
+
+    const description = timeline.getByText(
+      "Подробно: Разворачивать вывод терминала и правки. Показывать помощников отдельно, остальные действия группировать.",
+      { exact: true },
+    )
+    await description.scrollIntoViewIfNeeded()
+    await expectTextToFit(description)
+    await page.screenshot({ animations: "disabled", path: testInfo.outputPath(`settings-ru-${width}.png`) })
   })
 }
 
@@ -937,7 +980,7 @@ for (const [width, height, pending] of [
 
     await page.locator('[data-action="composer-attach"], [data-action="composer-attach-file"]').filter({ visible: true }).click()
     const before = pendingReads
-    await page.getByRole("menuitem", { name: "Пакет из Loginom…" }).click()
+    await page.getByRole("menuitem", { name: "Выбрать пакет из Loginom…", exact: true }).click()
     const picker = page.getByRole("dialog", { name: "Из Loginom" })
     const card = picker.getByRole("region", { name: "Подключиться к Loginom" })
     await expect(picker).toBeVisible()
@@ -984,7 +1027,7 @@ test("Loginom package picker offers only server settings on a fresh device profi
   })
 
   await page.locator('[data-action="composer-attach"], [data-action="composer-attach-file"]').filter({ visible: true }).click()
-  await page.getByRole("menuitem", { name: "Пакет из Loginom…" }).click()
+  await page.getByRole("menuitem", { name: "Выбрать пакет из Loginom…", exact: true }).click()
   const picker = page.getByRole("dialog", { name: "Из Loginom" })
   const card = picker.getByRole("region", { name: "Подключиться к Loginom" })
   const ownServer = card.getByRole("button", { name: "Свой сервер Loginom" })
@@ -1036,7 +1079,7 @@ test("Loginom package picker connects before listing packages and keeps the sele
   await expect(chip.getByText("Не подключён", { exact: true })).toBeVisible()
   await editor.fill("Проверь пакет")
   await page.locator('[data-action="composer-attach"], [data-action="composer-attach-file"]').filter({ visible: true }).click()
-  await page.getByRole("menuitem", { name: "Пакет из Loginom…" }).click()
+  await page.getByRole("menuitem", { name: "Выбрать пакет из Loginom…", exact: true }).click()
   const picker = page.getByRole("dialog", { name: "Из Loginom" })
   const card = picker.getByRole("region", { name: "Подключиться к Loginom" })
   await expect(card.getByRole("button", { name: "Свой сервер Loginom" })).toBeEnabled()
@@ -1095,7 +1138,7 @@ for (const response of ["ready", "starting"] as const) {
 
     await editor.fill("Продолжи с пакетом")
     await page.locator('[data-action="composer-attach"], [data-action="composer-attach-file"]').filter({ visible: true }).click()
-    await page.getByRole("menuitem", { name: "Пакет из Loginom…" }).click()
+    await page.getByRole("menuitem", { name: "Выбрать пакет из Loginom…", exact: true }).click()
     const picker = page.getByRole("dialog", { name: "Из Loginom" })
     const card = picker.getByRole("region", { name: "Подключиться к Loginom" })
     await card.getByRole("button", { name: "Завершить восстановление" }).click()
@@ -1198,7 +1241,9 @@ test("network settings show sanitized proxy details and save only an available p
   await expect(panel.getByText("Текущий порт — 28288")).toBeVisible()
   await port.fill("28291")
   await save.click()
-  await expect(panel.getByText("Порт 28291 сохранён. Он вступит в силу после перезапуска приложения.")).toBeVisible()
+  await expect(
+    panel.getByText("Порт 28291 сохранён. Служба начнёт использовать его после перезапуска приложения.", { exact: true }),
+  ).toBeVisible()
   await expect(panel.getByText("Текущий порт — 28288")).toBeVisible()
 
   await screen.getByRole("tab", { name: /^(Предпочтения|Общие)$/ }).press("Enter")
@@ -1234,14 +1279,14 @@ test("network settings fit a 390 px window and show the default port fallback", 
 
 test("network settings use the canonical service connection in the web app", async ({ page }) => {
   const screen = await openNetworkSettings(page, { proxy: "direct", web: true })
-  await screen.getByRole("tab", { name: "Сеть", exact: true }).press("Enter")
+  await openSettingsSection(screen, "Сеть", "Enter")
   await expect(screen.getByText("Без прокси · прямое подключение")).toBeVisible()
   await expect(screen.getByText("Текущий порт — 28288")).toBeVisible()
 })
 
 test("network settings show the configured proxy address and report a full bypass", async ({ page }) => {
   const screen = await openNetworkSettings(page, { proxy: "bypassed" })
-  await screen.getByRole("tab", { name: "Сеть", exact: true }).press("Enter")
+  await openSettingsSection(screen, "Сеть", "Enter")
   const panel = screen.getByRole("tabpanel")
   await expect(panel.getByText("Прямое подключение · заданный прокси обходится (NO_PROXY=*)")).toBeVisible()
   await expect(panel.getByText("proxy.example:8080", { exact: true })).toBeVisible()
@@ -1253,13 +1298,15 @@ test("network settings confirm a saved port using status after the save request 
 
   try {
     const screen = await openNetworkSettings(page, { proxy: "direct", stallSave: stall.promise })
-    await screen.getByRole("tab", { name: "Сеть", exact: true }).press("Enter")
+    await openSettingsSection(screen, "Сеть", "Enter")
     const port = screen.getByRole("textbox", { name: "Новый порт" })
     const save = screen.getByRole("button", { name: "Сохранить", exact: true })
     await port.fill("28290")
     await save.click()
     await expect(save).toBeDisabled()
-    await expect(screen.getByText("Порт 28290 сохранён. Он вступит в силу после перезапуска приложения.")).toBeVisible({
+    await expect(
+      screen.getByText("Порт 28290 сохранён. Служба начнёт использовать его после перезапуска приложения.", { exact: true }),
+    ).toBeVisible({
       timeout: 18_000,
     })
     await expect(screen.getByRole("alert")).toHaveCount(0)
@@ -1360,7 +1407,7 @@ test("profile instructions retain an unsaved draft after a failed save and enfor
   const loading = await holdRoute(page, (url) => url.pathname === "/api/rpc/loginom.instructions/read", { method: "POST" })
   await page.goto("/settings")
   const settings = page.getByTestId("settings-screen")
-  await settings.getByRole("tab", { name: "Инструкции", exact: true }).click()
+  await openSettingsSection(settings, "Инструкции")
 
   try {
     await expect(settings.getByRole("status", { name: "", exact: true }).filter({ hasText: "Загружаем инструкции…" })).toBeVisible()
@@ -1934,7 +1981,7 @@ for (const width of [1280, 390]) {
     await expect(connected).toBeVisible()
     await expect(warning).toBeVisible()
     await page.screenshot({ path: testInfo.outputPath("connection-warning.png"), animations: "disabled" })
-    await form.getByRole("button", { name: "Got it" }).click()
+    await form.getByRole("button", { name: "Dismiss", exact: true }).click()
     await expect(warning).toHaveCount(0)
     await expect(connected).toBeVisible()
     await page.reload()
@@ -1943,18 +1990,46 @@ for (const width of [1280, 390]) {
   })
 }
 
+async function openMobileTabs(page: Page) {
+  const trigger = page.getByRole("button", { name: "Tabs", exact: true })
+  if (!(await trigger.isVisible())) return
+  await trigger.click()
+  const drawer = page.getByRole("dialog", { name: "Tabs", exact: true })
+  await expect(drawer).toBeVisible()
+  return drawer
+}
+
 test("settings has its own route and returns through app history", async ({ page }) => {
   const { settings } = await open(page)
-  const home = page.getByRole("button", { name: "Home", exact: true })
+  const homeTab = async (current: boolean) => {
+    const drawer = await openMobileTabs(page)
+    const home = (drawer ?? page).getByRole("button", { name: "Home", exact: true })
+    if (!drawer) {
+      await expect(home).toHaveAttribute("aria-pressed", String(current))
+    } else {
+      await expect(home).toBeVisible()
+      if (current) await expect(home).toHaveAttribute("aria-current", "page")
+      else await expect(home).not.toHaveAttribute("aria-current", "page")
+    }
+    return home
+  }
+  const closeTabs = async () => {
+    const drawer = page.getByRole("dialog", { name: "Tabs", exact: true })
+    if (!(await drawer.isVisible())) return
+    await page.keyboard.press("Escape")
+    await expect(drawer).toBeHidden()
+  }
+
   await expect(page).toHaveURL("/settings")
-  await expect(home).toHaveAttribute("aria-pressed", "false")
+  await homeTab(false)
+  await closeTabs()
   await settings.getByRole("button", { name: "Back to app", exact: true }).click()
   await expect(page).toHaveURL("/")
-  await expect(home).toHaveAttribute("aria-pressed", "true")
+  await homeTab(true)
+  await closeTabs()
   await page.keyboard.press("Control+]")
   await expect(page).toHaveURL("/settings")
-  await expect(home).toHaveAttribute("aria-pressed", "false")
-  await home.click()
+  await (await homeTab(false)).click()
   await expect(page).toHaveURL("/")
   await expect(settings).toBeHidden()
 })
@@ -1975,11 +2050,21 @@ test("Ctrl+, opens settings as soon as the app loads", async ({ page }) => {
 
 test("a settings page survives refresh", async ({ page }) => {
   const { settings } = await open(page)
-  const appearance = settings.getByRole("tab", { name: "Appearance", exact: true })
-  await appearance.click()
+  await openSettingsSection(settings, "Appearance")
+  const trigger = settingsMenuTrigger(settings)
+  const narrow = await trigger.isVisible()
   await expect(page).toHaveURL("/settings?tab=appearance")
   await page.reload()
-  await expect(appearance).toHaveAttribute("aria-selected", "true")
+  if (narrow) {
+    await expect(trigger).toHaveAccessibleName("Appearance")
+    await trigger.click()
+    await expect(settingsMenu(settings).getByRole("menuitemradio", { name: "Appearance", exact: true })).toHaveAttribute(
+      "aria-checked",
+      "true",
+    )
+  } else {
+    await expect(settings.getByRole("tab", { name: "Appearance", exact: true })).toHaveAttribute("aria-selected", "true")
+  }
   await expect(page).toHaveURL("/settings?tab=appearance")
 })
 
@@ -2174,10 +2259,21 @@ test("hidden settings are unavailable from a direct link", async ({ page }) => {
   await mockWorkspace(page, { name: "Settings demo", directory, provider: NO_PROVIDER, sessions: [] })
   await page.goto("/settings?tab=extensions&subtab=mcps")
   const settings = page.getByTestId("settings-screen")
-  await expect(settings.getByRole("tab", { name: "General", exact: true })).toHaveAttribute("aria-selected", "true")
+  const trigger = settingsMenuTrigger(settings)
+  await trigger.waitFor({ state: "attached" })
+  const narrow = await trigger.isVisible()
+  if (narrow) await expect(trigger).toHaveAccessibleName("General")
+  else await expect(settings.getByRole("tab", { name: "General", exact: true })).toHaveAttribute("aria-selected", "true")
   await expect(settings.getByRole("heading", { name: "General", exact: true, level: 2 })).toBeVisible()
   await expect(settings.locator('[data-action="settings-auto-accept-permissions"]')).toHaveCount(0)
-  await expect(settings.getByRole("tab", { name: "Extensions", exact: true })).toHaveCount(0)
+  if (narrow) {
+    await trigger.click()
+    const menu = settingsMenu(settings)
+    await expect(menu).toBeVisible()
+    await expect(menu.getByRole("menuitemradio", { name: "Extensions", exact: true })).toHaveCount(0)
+  } else {
+    await expect(settings.getByRole("tab", { name: "Extensions", exact: true })).toHaveCount(0)
+  }
 })
 
 test("project settings hide the auto-accept control", async ({ page }) => {
@@ -2310,7 +2406,7 @@ test("General notification settings migrate old preferences and survive reload",
   await search.fill("Your decision")
   await expect(settings.locator('[data-setting-target="settings-notifications-decision"]')).toBeVisible()
   await search.press("Escape")
-  await settings.getByRole("tab", { name: "Notifications", exact: true }).click()
+  await openSettingsSection(settings, "Notifications")
   await expect(settings.locator('[data-action="settings-notifications-errors"]').getByRole("switch")).toBeChecked()
   const questionSound = settings.locator('[data-action="settings-sounds-questions"]')
   const permissionSound = settings.locator('[data-action="settings-sounds-permissions"]')
@@ -2347,8 +2443,14 @@ test("decision notifications share a setting and open the conversation with the 
   })
 
   await transport.waitForConnection()
-  await page.getByRole("button", { name: "Home", exact: true }).click()
-  await page.getByRole("button", { name: "Settings", exact: true }).click()
+  const openSettingsFromHome = async () => {
+    const drawer = await openMobileTabs(page)
+    await (drawer ?? page).getByRole("button", { name: "Home", exact: true }).click()
+    if (drawer) await expect(drawer).toBeHidden()
+    const home = (await openMobileTabs(page)) ?? page
+    await home.getByRole("button", { name: "Settings", exact: true }).click()
+  }
+  await openSettingsFromHome()
   const settings = page.getByTestId("settings-screen")
 
   const decision = settings.getByRole("switch", { name: "Your decision is needed" })
@@ -2420,8 +2522,7 @@ test("decision notifications share a setting and open the conversation with the 
   await expect(page).toHaveURL(sessionHref(workspace.session.id))
   await expect(page.getByRole("button", { name: "Allow once", exact: true })).toBeVisible()
 
-  await page.getByRole("button", { name: "Home", exact: true }).click()
-  await page.getByRole("button", { name: "Settings", exact: true }).click()
+  await openSettingsFromHome()
   await decision.press("Space")
   await expect(decision).not.toBeChecked()
   await transport.burst([
@@ -2480,7 +2581,7 @@ test("a second page delivers a notification when the first closes the conversati
     data: { sessionID: session.id, status: { type: "idle" } },
   }
 
-  const tab = (window: Page) => window.locator(`[data-titlebar-tab-link][href="${sessionHref(session.id)}"]`)
+  const tab = (window: Page | Locator) => window.locator(`[data-titlebar-tab-link][href="${sessionHref(session.id)}"]`)
   const pending = () => page.evaluate(() => navigator.locks.query().then((state) => state.pending?.map((lock) => lock.name)))
 
   // Hold system delivery long enough for both pages to receive the same event before the first tab closes.
@@ -2502,13 +2603,21 @@ test("a second page delivers a notification when the first closes the conversati
     await expect.poll(pending).toContain("opencode:notification-delivery")
     await secondEvents.send(idle)
     await expect.poll(pending).toContainEqual(expect.stringMatching(/:system:.*evt_shared_conversation_idle$/))
-    await page
+    const firstDrawer = await openMobileTabs(page)
+    const firstTabs = firstDrawer ?? page
+    await firstTabs
       .locator("[data-titlebar-tab-slot]")
       .filter({ has: tab(page) })
       .getByRole("button", { name: "Close tab" })
       .click()
-    await expect(tab(page)).toHaveCount(0)
-    await expect(tab(second)).toBeVisible()
+    if (firstDrawer) {
+      await expect(firstDrawer).toBeHidden()
+      await openMobileTabs(page)
+      await expect(firstDrawer).toBeVisible()
+    }
+    await expect(tab(firstTabs)).toHaveCount(0)
+    const secondTabs = (await openMobileTabs(second)) ?? second
+    await expect(tab(secondTabs)).toBeVisible()
   } finally {
     await page.evaluate(() => window.dispatchEvent(new Event("test:release-notification-delivery")))
   }
@@ -2731,17 +2840,29 @@ test("another server's settings page survives refresh", async ({ page }) => {
 
 test("single-server settings expose scoped pages without a server picker", async ({ page }) => {
   const { settings } = await open(page, { hostname: "hailmary" })
-  await expect(settings.getByRole("tab", { name: "Server", exact: true })).toBeVisible()
-  await expect(settings.getByRole("tab", { name: "Servers", exact: true })).toHaveCount(0)
+  const trigger = settingsMenuTrigger(settings)
+  await trigger.waitFor({ state: "attached" })
+  const narrow = await trigger.isVisible()
+  if (narrow) {
+    await trigger.click()
+    const menu = settingsMenu(settings)
+    await expect(menu.getByRole("menuitemradio", { name: "Server", exact: true })).toBeVisible()
+    await expect(menu.getByRole("menuitemradio", { name: "Servers", exact: true })).toHaveCount(0)
+    await page.keyboard.press("Escape")
+    await expect(menu).toBeHidden()
+  } else {
+    await expect(settings.getByRole("tab", { name: "Server", exact: true })).toBeVisible()
+    await expect(settings.getByRole("tab", { name: "Servers", exact: true })).toHaveCount(0)
+  }
 
   for (const name of ["Providers", "Models"]) {
-    await settings.getByRole("tab", { name, exact: true }).click()
-    await expect(settings.getByRole("tab", { name, exact: true })).toHaveAttribute("aria-selected", "true")
+    await openSettingsSection(settings, name)
+    if (!narrow) await expect(settings.getByRole("tab", { name, exact: true })).toHaveAttribute("aria-selected", "true")
     await expect(settings.locator('[data-action="settings-server-select"]')).toHaveCount(0)
     await expect(settings.getByText(/hailmary|This computer|Local server/i)).toHaveCount(0)
   }
 
-  await settings.getByRole("tab", { name: "Server", exact: true }).click()
+  await openSettingsSection(settings, "Server")
   await expect(settings.getByText("Terminal shell", { exact: true })).toBeVisible()
   await settings.getByText("zsh", { exact: true }).click()
 
@@ -2776,7 +2897,7 @@ test("several servers share one selected server across per-server pages", async 
   const switcher = settings.locator('[data-action="settings-server-select"]:visible')
   const connected = settings.locator('[data-component="connected-providers-section"]')
 
-  await settings.getByRole("tab", { name: "Providers", exact: true }).click()
+  await openSettingsSection(settings, "Providers")
   // The server the app runs beside is named by its hostname; only the menu that chooses a server adds "This computer".
   await expect(switcher).toHaveText("Serverhailmary")
   await expect(connected.getByText("No connected providers")).toBeVisible()
@@ -2788,7 +2909,7 @@ test("several servers share one selected server across per-server pages", async 
     (url) => url.searchParams.get("server") === REMOTE_SERVER && url.searchParams.get("tab") === "providers",
   )
 
-  await settings.getByRole("tab", { name: "Models", exact: true }).click()
+  await openSettingsSection(settings, "Models")
   await expect(switcher).toHaveText("ServerBuild server")
   await expect(settings.getByRole("switch", { name: "Kimi K2.5", exact: true })).toBeVisible()
 
@@ -2977,10 +3098,19 @@ test("a project rename that hangs keeps its field focused, and Escape cancels it
 test("project settings open as a nested view that keeps its route", async ({ page }) => {
   const { settings } = await open(page)
   await openProject(page)
-  await expect(settings.getByRole("tab", { name: "General", exact: true })).toBeVisible()
-  await expect(settings.getByRole("tab", { name: "Extensions", exact: true })).toHaveCount(0)
-  await expect(settings.getByRole("tab", { name: "Worktrees", exact: true })).toHaveCount(0)
-  await expect(settings.getByRole("tab", { name: "Scripts", exact: true })).toHaveCount(0)
+  const trigger = settingsMenuTrigger(settings)
+  if (await trigger.isVisible()) {
+    await trigger.click()
+    const menu = settingsMenu(settings)
+    await expect(menu.getByRole("menuitemradio")).toHaveText(["General"])
+    await page.keyboard.press("Escape")
+    await expect(menu).toBeHidden()
+  } else {
+    await expect(settings.getByRole("tab", { name: "General", exact: true })).toBeVisible()
+    await expect(settings.getByRole("tab", { name: "Extensions", exact: true })).toHaveCount(0)
+    await expect(settings.getByRole("tab", { name: "Worktrees", exact: true })).toHaveCount(0)
+    await expect(settings.getByRole("tab", { name: "Scripts", exact: true })).toHaveCount(0)
+  }
   const menu = page.getByRole("menu")
   await settings.locator(".settings-tab-header").getByRole("button", { name: "More options", exact: true }).click()
   await expect(menu.getByRole("menuitem")).toHaveText(["Clear notifications"])
@@ -3297,7 +3427,7 @@ test("Enter removes a custom project icon, and a failed save stays marked until 
 test("shortcuts list conversation search once and unbind a shortcut while recording it", async ({ page }) => {
   // Opening Settings from Home also registers its Find command.
   const { settings } = await open(page)
-  await settings.getByRole("tab", { name: "Shortcuts", exact: true }).click()
+  await openSettingsSection(settings, "Shortcuts")
   const search = settings.locator('[data-keybind-id="sessions.search"]')
   await expect(search).toHaveCount(1)
   await expect(search).toBeVisible()
@@ -3324,7 +3454,7 @@ for (const own of [false, true]) {
       seed: { settings: { keybinds: own ? { "terminal.close": "ctrl+alt+e" } : {} } },
     })
 
-    await settings.getByRole("tab", { name: "Shortcuts", exact: true }).click()
+    await openSettingsSection(settings, "Shortcuts")
     await expect(settings.locator('[data-keybind-id="terminal.new"]')).toBeVisible()
     await expect(settings.locator('[data-keybind-id="terminal.close"]')).toHaveText(own ? ["Ctrl+Alt+E"] : [])
   })
@@ -3332,7 +3462,7 @@ for (const own of [false, true]) {
 
 test("typing in the shortcut search while recording filters instead of binding the key", async ({ page }) => {
   const { settings } = await open(page)
-  await settings.getByRole("tab", { name: "Shortcuts", exact: true }).click()
+  await openSettingsSection(settings, "Shortcuts")
   const binding = settings.locator('[data-keybind-id="tab.new"]')
   const shortcut = (await binding.textContent()) ?? ""
   await binding.click()
@@ -3349,20 +3479,26 @@ test("typing in the shortcut search while recording filters instead of binding t
 
 test("the new session shortcut waits for a shortcut recording, then leaves settings", async ({ page }) => {
   const { settings } = await open(page)
-  await settings.getByRole("tab", { name: "Shortcuts", exact: true }).click()
+  await openSettingsSection(settings, "Shortcuts")
   const binding = settings.locator('[data-keybind-id="tab.new"]')
   await binding.click()
   await expect(binding).toHaveText("Press keys")
   await page.keyboard.press("Control+t")
   await expect(binding).toHaveText("Ctrl+T")
   await expect(page).toHaveURL("/settings?tab=shortcuts")
-  await expect(page.locator("[data-titlebar-tab]")).toHaveCount(0)
+  const drawer = await openMobileTabs(page)
+  await expect((drawer ?? page).locator("[data-titlebar-tab]")).toHaveCount(0)
+  if (drawer) {
+    await page.keyboard.press("Escape")
+    await expect(drawer).toBeHidden()
+  }
 
   await page.keyboard.press("Control+t")
   await expect(page).toHaveURL(/\/new-session\?draftId=.+$/)
   await expect(settings).toBeHidden()
   await expect(page.locator('[data-component="composer-editor"]')).toBeEditable()
-  await expect(page.locator('[data-titlebar-tab][data-active="true"]')).toHaveCount(1)
+  const draftTabs = (await openMobileTabs(page)) ?? page
+  await expect(draftTabs.locator('[data-titlebar-tab][data-active="true"]')).toHaveCount(1)
 })
 
 test("single extension rows stay aligned when switching tabs", async ({ page }) => {
@@ -3633,7 +3769,7 @@ test.describe("pages open before slow data", () => {
         () => false,
       )
 
-    await settings.getByRole("tab", { name: "Help", exact: true }).click()
+    await openSettingsSection(settings, "Help")
     const about = settings.locator(".settings-about-content")
     await expect(about.getByText("Loginom AI Agent", { exact: true })).toBeVisible()
     await expect(about.getByText("Loginom AI Agent — desktop assistant for Loginom workflows")).toBeVisible()
@@ -3670,13 +3806,13 @@ test("the version's Copied tooltip closes when another settings page opens", asy
   await context.grantPermissions(["clipboard-read", "clipboard-write"])
   const { settings } = await open(page)
   await page.route(contributors, (route) => route.abort("failed"))
-  await settings.getByRole("tab", { name: "Help", exact: true }).click()
+  await openSettingsSection(settings, "Help")
   await settings.getByRole("button", { name: "Copy", exact: true }).click()
   const tooltip = page.getByRole("tooltip")
   await expect(tooltip).toHaveText("Copied")
   await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toMatch(/^Version /)
 
-  await settings.getByRole("tab", { name: "General", exact: true }).click()
+  await openSettingsSection(settings, "General")
   await expect(tooltip).toBeHidden()
 })
 
@@ -4072,7 +4208,7 @@ for (const row of [
       ],
     })
 
-    await settings.getByRole("tab", { name: "Providers", exact: true }).click()
+    await openSettingsSection(settings, "Providers")
     await expect(settings.getByRole("heading", { name: "Popular providers" })).toBeVisible()
     const connected = settings.locator('[data-component="connected-providers-section"]')
 
@@ -4108,7 +4244,7 @@ test("providers: Escape restores focus to the same Connect button after a catalo
       ),
   })
 
-  await settings.getByRole("tab", { name: "Providers", exact: true }).click()
+  await openSettingsSection(settings, "Providers")
 
   const connect = settings
     .locator(".settings-provider-row", { hasText: consoleName })
@@ -4134,7 +4270,7 @@ test("providers: OpenCode Console signs in from its method list", async ({ page,
   await context.route("https://auth.example.test/**", (route) => route.fulfill({ body: "Sign in" }))
   const { settings } = await open(page, { integrations: consoleIntegrations, onIntegrationOAuth: () => ({ url }) })
 
-  await settings.getByRole("tab", { name: "Providers", exact: true }).click()
+  await openSettingsSection(settings, "Providers")
   await settings
     .locator(".settings-provider-row", { hasText: "OpenCode Console" })
     .getByRole("button", { name: "Connect", exact: true })
@@ -4238,7 +4374,7 @@ for (const catalog of ["delayed", "empty"] as const) {
       },
     })
 
-    await settings.getByRole("tab", { name: "Providers", exact: true }).click()
+    await openSettingsSection(settings, "Providers")
 
     const connect = settings
       .locator(".settings-provider-row", { hasText: "OpenRouter" })
@@ -4432,7 +4568,7 @@ test("providers: OpenCode Go connects with its own methods, not the Console sign
     },
   })
 
-  await settings.getByRole("tab", { name: "Providers", exact: true }).click()
+  await openSettingsSection(settings, "Providers")
   await settings
     .locator(".settings-provider-row", { hasText: "OpenCode Go" })
     .getByRole("button", { name: "Connect", exact: true })
@@ -4454,7 +4590,7 @@ test("providers: a rejected API key shows the server error and can be sent again
     },
   })
 
-  await settings.getByRole("tab", { name: "Providers", exact: true }).click()
+  await openSettingsSection(settings, "Providers")
   await settings
     .locator(".settings-provider-row", { hasText: "OpenRouter" })
     .getByRole("button", { name: "Connect", exact: true })
@@ -4491,7 +4627,7 @@ test("providers: Back during a pending API key request does not report the provi
   })
 
   const held = await holdRoute(page, /\/api\/integration\/openrouter\/connect\/key(\?|$)/, { method: "POST" })
-  await settings.getByRole("tab", { name: "Providers", exact: true }).click()
+  await openSettingsSection(settings, "Providers")
   await settings
     .locator(".settings-provider-row", { hasText: "OpenRouter" })
     .getByRole("button", { name: "Connect", exact: true })
@@ -4516,14 +4652,36 @@ test("providers: Back during a pending API key request does not report the provi
   await expect(dialog.getByPlaceholder("API key")).toHaveValue("")
 })
 
-test("providers: the free model picker lists Go without a subscription offer", async ({ page }) => {
+test("providers: the free model picker lists Go without a subscription offer", async ({ page }, info) => {
+  const narrow = (page.viewportSize()?.width ?? 1440) < 768
   const view = await openSession(page, { name: "FreeTier", integrations: consoleIntegrations })
   await expect(view.editor).toBeVisible()
   await page.locator('[data-action="composer-model"]').click()
   const models = page.getByRole("dialog", { name: "Select model", exact: true })
-  await expect(models.getByText("Free models provided by OpenCode", { exact: true })).toBeVisible()
-  await expect(models.getByRole("button", { name: "OpenCode Go", exact: true })).toBeVisible()
-  await models.getByRole("button", { name: "More providers", exact: true }).click()
+  if (narrow) {
+    const drawer = models.locator('[data-slot="model-selector-drawer"]')
+    await expect(drawer.getByRole("heading", { name: "OpenCode Free", exact: true })).toBeVisible()
+    await expect(drawer.getByRole("button", { name: "Test Free", exact: true })).toBeVisible()
+    const go = drawer.getByRole("button", { name: "OpenCode Go", exact: true })
+    await expectTargetSize(go)
+    await go.scrollIntoViewIfNeeded()
+    await expect(go).toBeInViewport({ ratio: 1 })
+    await page.screenshot({ path: info.outputPath("free-model-picker-390.png"), animations: "disabled" })
+    await go.click()
+    await expect(models).toBeHidden()
+    const setup = page.getByRole("dialog", { name: "Connect OpenCode Go", exact: true })
+    await expect(setup.getByPlaceholder("API key")).toBeVisible()
+    await page.keyboard.press("Escape")
+    await expect(setup).toBeHidden()
+    await expect(page.locator('[data-action="composer-model"]')).toBeFocused()
+    await page.locator('[data-action="composer-model"]').click()
+    await drawer.getByRole("button", { name: "Connect model…", exact: true }).click()
+  } else {
+    await expect(models.getByText("Free models provided by OpenCode", { exact: true })).toBeVisible()
+    await expect(models.getByRole("button", { name: "OpenCode Go", exact: true })).toBeVisible()
+    await page.screenshot({ path: info.outputPath("free-model-picker-1440.png"), animations: "disabled" })
+    await models.getByRole("button", { name: "More providers", exact: true }).click()
+  }
   const providers = page.getByRole("dialog", { name: "Connect provider", exact: true })
   await expect(providers).toContainText("Connect a provider to use its models in Loginom AI Agent.")
   await expect(providers.getByText("OpenCode Go", { exact: true })).toBeVisible()
@@ -4555,9 +4713,9 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 
     await page.locator('[data-action="composer-model"]').click()
     const models = page.getByRole("dialog", { name: "Выбрать модель", exact: true })
 
+    await expect(models.getByRole("button", { name: "OpenAI", exact: true })).toBeVisible()
+    await expect(models.locator("[data-provider-id]")).toHaveCount(1)
     if (viewport.width === 1280) {
-      await expect(models.getByRole("button", { name: "OpenAI", exact: true })).toBeVisible()
-      await expect(models.locator("[data-provider-id]")).toHaveCount(1)
       await page.screenshot({ path: info.outputPath("model-policy-1280.png"), animations: "disabled" })
     }
 
@@ -4580,6 +4738,7 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 
 }
 
 test("providers: a policy edit refreshes the open picker and disables its old keyboard selection", async ({ page }) => {
+  const narrow = (page.viewportSize()?.width ?? 1440) < 768
   const openAI = { id: "openai", name: "OpenAI", methods: [{ type: "key" }], connections: [] } satisfies IntegrationInfo
   let denied = false
 
@@ -4589,7 +4748,8 @@ test("providers: a policy edit refreshes the open picker and disables its old ke
   })
 
   await page.locator('[data-action="composer-model"]').click()
-  await page.getByRole("button", { name: "More providers", exact: true }).click()
+  const models = page.getByRole("dialog", { name: "Select model", exact: true })
+  await models.getByRole("button", { name: narrow ? "Connect model…" : "More providers", exact: true }).click()
   const picker = page.getByRole("dialog", { name: "Connect provider", exact: true })
   const provider = picker.getByRole("button", { name: "OpenAI", exact: true })
   const search = picker.getByRole("searchbox", { name: "Search providers" })
@@ -4644,7 +4804,7 @@ for (const surface of ["settings", "connect dialog"]) {
     })
 
     const coldSettings = coldResponse()
-    await settings.getByRole("tab", { name: "Providers", exact: true }).click()
+    await openSettingsSection(settings, "Providers")
     await coldSettings
 
     if (surface === "connect dialog") {
@@ -4675,7 +4835,7 @@ for (const surface of ["settings", "connect dialog"]) {
       },
     })
 
-    await settings.getByRole("tab", { name: "Providers", exact: true }).click()
+    await openSettingsSection(settings, "Providers")
 
     if (surface === "connect dialog")
       await settings.getByRole("button", { name: "Show more providers", exact: true }).click()
@@ -4711,7 +4871,7 @@ test("providers: settings and the connect dialog list popular providers in the s
 
   const names = popular.map((item) => item.name)
 
-  await settings.getByRole("tab", { name: "Providers", exact: true }).click()
+  await openSettingsSection(settings, "Providers")
 
   const section = settings.locator(".settings-section").filter({
     has: page.getByRole("heading", { name: "Popular providers", exact: true }),
@@ -4745,7 +4905,7 @@ test("providers: an open dialog reacts to catalog changes across an event stream
 
   const first = await transport.waitForConnection()
   expect(await page.evaluate(() => navigator.onLine)).toBe(true)
-  await settings.getByRole("tab", { name: "Providers", exact: true }).click()
+  await openSettingsSection(settings, "Providers")
   await settings.getByRole("button", { name: "Show more providers", exact: true }).click()
 
   const dialog = page.getByRole("dialog", { name: "Connect provider", exact: true })
@@ -4833,7 +4993,7 @@ test("providers: the Russian dialog lists other providers and warns when saving 
   await form.getByRole("button", { name: "Найти модели", exact: true }).click()
   await expect(form.getByRole("radio", { name: "alpha", exact: true })).toBeChecked()
   await form.getByRole("button", { name: "Подключить", exact: true }).click()
-  const notice = page.getByText("Короткий ключ не защищается при выводе ошибок", { exact: true })
+  const notice = page.getByText("Короткий ключ может быть виден в тексте ошибки", { exact: true })
   await expect(notice).toBeVisible()
   await expect.poll(() => notice.evaluate((element) => element.getBoundingClientRect().top)).toBeLessThan(160)
 })
@@ -4845,7 +5005,7 @@ test("providers: Escape cancels custom server removal before closing Settings", 
     provider: { all: [{ id: providerID, name: "Local server", models: {} }], connected: [providerID], default: {} },
   })
 
-  await settings.getByRole("tab", { name: "Providers", exact: true }).click()
+  await openSettingsSection(settings, "Providers")
   const row = settings.locator(".settings-provider-row", { hasText: "Local server" })
   await row.getByRole("button", { name: "Remove server", exact: true }).click()
   const confirmation = page.getByRole("dialog", { name: "Remove server", exact: true })
@@ -4878,7 +5038,7 @@ test("providers: a partial custom server removal explains the failure and can be
     },
   })
 
-  await settings.getByRole("tab", { name: "Providers", exact: true }).click()
+  await openSettingsSection(settings, "Providers")
 
   const row = settings.locator(".settings-provider-row", { hasText: "Local server" })
   await row.getByRole("button", { name: "Remove server", exact: true }).click()
@@ -4930,7 +5090,7 @@ test("providers: the connect dialog lists connected providers and manages their 
     },
   })
 
-  await settings.getByRole("tab", { name: "Providers", exact: true }).click()
+  await openSettingsSection(settings, "Providers")
   await settings.getByRole("button", { name: "Show more providers", exact: true }).click()
   const dialog = page.getByRole("dialog")
   const openai = dialog.locator('[data-provider-id="openai"]')
@@ -5062,7 +5222,7 @@ test("providers: adding an account starts a lone method once", async ({ page, co
     },
   })
 
-  await settings.getByRole("tab", { name: "Providers", exact: true }).click()
+  await openSettingsSection(settings, "Providers")
   await settings.getByRole("button", { name: "Show more providers", exact: true }).click()
   const dialog = page.getByRole("dialog")
   await dialog.locator('[data-provider-id="opencode-go"]').click()
@@ -5101,7 +5261,7 @@ test("providers: Back from a pending sign-in cancels it and lets a backdrop clic
     onIntegrationOAuthCancel: (attemptID) => cancelled.push(attemptID),
   })
 
-  await settings.getByRole("tab", { name: "Providers", exact: true }).click()
+  await openSettingsSection(settings, "Providers")
   await settings.getByRole("button", { name: "Show more providers", exact: true }).click()
   const dialog = page.getByRole("dialog")
   const popup = page.waitForEvent("popup")
@@ -5131,7 +5291,7 @@ test("providers: Back from a Claude Agent check started by Add account returns t
   })
 
   const held = await holdRoute(page, /\/api\/integration\/claude-agent\/connect\/external(\?|$)/, { method: "POST" })
-  await settings.getByRole("tab", { name: "Providers", exact: true }).click()
+  await openSettingsSection(settings, "Providers")
   await settings.getByRole("button", { name: "Show more providers", exact: true }).click()
   const dialog = page.getByRole("dialog")
   await dialog.locator('[data-provider-id="claude-agent"]').click()
@@ -5174,7 +5334,7 @@ test("providers: Back from a Console connection without models returns to its si
     },
   })
 
-  await settings.getByRole("tab", { name: "Providers", exact: true }).click()
+  await openSettingsSection(settings, "Providers")
   await settings
     .locator(".settings-provider-row", { hasText: "OpenCode Console" })
     .getByRole("button", { name: "Connect", exact: true })
@@ -5220,7 +5380,7 @@ test("providers: the account options rename and remove the active account", asyn
     if (request.method() === "DELETE" && path.startsWith("/api/credential/")) removed.push(path.split("/").at(-1)!)
   })
 
-  await settings.getByRole("tab", { name: "Providers", exact: true }).click()
+  await openSettingsSection(settings, "Providers")
   const trigger = settings.getByRole("button", { name: "Manage OpenAI accounts", exact: true })
   await expect(trigger).toHaveText("Work")
 
@@ -5250,7 +5410,7 @@ test("providers: the account options rename and remove the active account", asyn
   await settings.getByRole("button", { name: "Team options", exact: true }).click()
   await page.getByRole("menuitem", { name: "Rename", exact: true }).click()
   await name.fill("Shared")
-  await settings.getByRole("tab", { name: "Providers", exact: true }).click()
+  await openSettingsSection(settings, "Providers")
   await expect(trigger).toHaveText("Shared")
 
   await settings.getByRole("button", { name: "Shared options", exact: true }).click()
@@ -5277,7 +5437,7 @@ test("providers: Escape closes Settings after removing the last OpenRouter accou
       removed = true
   })
 
-  await settings.getByRole("tab", { name: "Providers", exact: true }).click()
+  await openSettingsSection(settings, "Providers")
   const row = settings.getByRole("group", { name: "OpenRouter", exact: true, includeHidden: true })
   await row.getByRole("button", { name: "Work options", exact: true }).click()
   const menu = page.getByRole("menu")
@@ -5296,7 +5456,7 @@ test("providers: a disconnect that finds no stored credentials keeps the provide
     integrations: [],
   })
 
-  await settings.getByRole("tab", { name: "Providers", exact: true }).click()
+  await openSettingsSection(settings, "Providers")
   const connected = settings.locator('[data-component="connected-providers-section"]')
   const disconnect = connected.getByRole("button", { name: "Disconnect", exact: true })
   await expect(connected.getByText("OpenRouter", { exact: true })).toBeVisible()
@@ -5350,7 +5510,7 @@ test("providers: switching to a Zen API key does not wait for a Console workspac
     },
   })
 
-  await settings.getByRole("tab", { name: "Providers", exact: true }).click()
+  await openSettingsSection(settings, "Providers")
   const trigger = settings.getByRole("button", { name: "Manage OpenCode Console accounts", exact: true })
   await expect(trigger).toHaveText("Anomaly")
   await trigger.click()
@@ -5419,7 +5579,7 @@ test("providers: adding a Console account keeps the Console row in place", async
     },
   })
 
-  await settings.getByRole("tab", { name: "Providers", exact: true }).click()
+  await openSettingsSection(settings, "Providers")
   const connected = settings.locator('[data-component="connected-providers-section"]')
   await expect(connected.getByText("OpenCode Console", { exact: true })).toBeVisible()
   await connected.evaluate((element) => {
@@ -5487,7 +5647,7 @@ test("providers: switching Console accounts keeps the list until the new workspa
     },
   })
 
-  await settings.getByRole("tab", { name: "Providers", exact: true }).click()
+  await openSettingsSection(settings, "Providers")
   const connected = settings.locator('[data-component="connected-providers-section"]')
   const trigger = connected.getByRole("button", { name: "Manage OpenCode Console accounts", exact: true })
   await expect(trigger).toHaveText("Clara")
@@ -5543,11 +5703,11 @@ test("models: a Console provider picked on Providers opens its collapsed group, 
     .locator('[data-component="settings-models-console"]')
     .getByRole("button", { name: /^OpenCode Console/ })
 
-  await settings.getByRole("tab", { name: "Models", exact: true }).click()
+  await openSettingsSection(settings, "Models")
   await group.click()
   await expect(group).toHaveAttribute("aria-expanded", "false")
 
-  await settings.getByRole("tab", { name: "Providers", exact: true }).click()
+  await openSettingsSection(settings, "Providers")
   const connected = settings.locator('[data-component="connected-providers-section"]')
   await connected.getByRole("button", { name: "2 providers available", exact: true }).click()
   await connected.getByRole("button", { name: "Google", exact: true }).click()
@@ -5567,7 +5727,7 @@ test("the add server dialog keeps focus above fullscreen settings", async ({ pag
   await mockRemoteServer(page, { directory: "/remote/settings-demo" })
   const { settings } = await open(page)
   await expect(page.getByRole("dialog")).toHaveCount(0)
-  await settings.getByRole("tab", { name: "Servers", exact: true }).click()
+  await openSettingsSection(settings, "Servers")
   await settings.getByRole("button", { name: "Add server" }).click()
 
   const editor = page.getByRole("dialog", { name: "Add server" })
@@ -5602,7 +5762,7 @@ test("the add server dialog pairs from a one-time link and explains a spent one"
   const link = `${paired}/auth/connect/one-time-code`
 
   const addServer = async () => {
-    await settings.getByRole("tab", { name: "Servers", exact: true }).click()
+    await openSettingsSection(settings, "Servers")
     await settings.getByRole("button", { name: "Add server" }).click()
     const editor = page.getByRole("dialog", { name: "Add server" })
     await editor.getByLabel("Pairing link", { exact: true }).fill(link)
@@ -5636,7 +5796,7 @@ test("a server check that answers after its dialog closed saves nothing and leav
   })
   const check = await holdRoute(page, /^http:\/\/127\.0\.0\.1:4098\/api\/info/)
   const { settings } = await open(page)
-  await settings.getByRole("tab", { name: "Servers", exact: true }).click()
+  await openSettingsSection(settings, "Servers")
   await settings.getByRole("button", { name: "Add server" }).click()
   const editor = page.getByRole("dialog", { name: "Add server" })
   await editor.getByRole("button", { name: "Use password", exact: true }).click()
@@ -5683,7 +5843,7 @@ test("a pairing code with several addresses keeps the first one that works with 
   }
 
   const { settings } = await open(page)
-  await settings.getByRole("tab", { name: "Servers", exact: true }).click()
+  await openSettingsSection(settings, "Servers")
   await settings.getByRole("button", { name: "Add server" }).click()
   const editor = page.getByRole("dialog", { name: "Add server" })
   await editor
@@ -5699,16 +5859,25 @@ test("a pairing code with several addresses keeps the first one that works with 
 test("the Side tabs interface mode switches to vertical tabs and survives reload", async ({ page }) => {
   const { settings } = await open(page)
   const layout = settings.getByRole("group", { name: "Interface layout", exact: true })
+  const tabs = page.getByRole("button", { name: "Tabs", exact: true })
+  const narrowViewport = (await tabs.isVisible()) ? page.viewportSize() : null
+  const expectSideTabs = async () => {
+    await expect(layout.getByRole("radio", { name: "Side tabs", exact: true })).toBeChecked()
+    if (narrowViewport) {
+      await expect(tabs).toBeVisible()
+      await page.setViewportSize({ width: 1440, height: 900 })
+    }
+    await expect(page.locator('[data-slot="vertical-tabs-sidebar"]')).toBeVisible()
+    await expect(page.locator('[data-slot="titlebar-tabs"]')).toHaveCount(0)
+  }
+
   await expect(layout.getByRole("radio", { name: "Top tabs", exact: true })).toBeChecked()
   await layout.getByText("Side tabs", { exact: true }).click()
-  await expect(layout.getByRole("radio", { name: "Side tabs", exact: true })).toBeChecked()
-  await expect(page.locator('[data-slot="vertical-tabs-sidebar"]')).toBeVisible()
-  await expect(page.locator('[data-slot="titlebar-tabs"]')).toHaveCount(0)
+  await expectSideTabs()
 
+  if (narrowViewport) await page.setViewportSize(narrowViewport)
   await page.reload()
-  await expect(layout.getByRole("radio", { name: "Side tabs", exact: true })).toBeChecked()
-  await expect(page.locator('[data-slot="vertical-tabs-sidebar"]')).toBeVisible()
-  await expect(page.locator('[data-slot="titlebar-tabs"]')).toHaveCount(0)
+  await expectSideTabs()
 })
 
 for (const viewport of [

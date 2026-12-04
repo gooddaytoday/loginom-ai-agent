@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test"
 import { SERVER, project } from "../utils/app"
+import { isNarrow, openTabsDrawer } from "../utils/narrow-layout"
 import { mockWorkspace, newSessionLocation } from "../utils/workspace"
 
 const mockModel = {
@@ -15,7 +16,8 @@ test("the catalog filters bundled actions and skills and resets filters when swi
     provider: mockModel,
   })
   await page.goto("/")
-  const nav = page.getByRole("navigation").getByRole("button", { name: "Каталог", exact: true })
+  const navigation = isNarrow(page) ? await openTabsDrawer(page) : page.getByRole("navigation")
+  const nav = navigation.getByRole("button", { name: "Каталог", exact: true })
   await nav.click()
 
   const cards = page.getByRole("article")

@@ -221,7 +221,7 @@ export const DESKTOP_NATIVE_ENGLISH = {
   "desktop.menu.help": "Help",
   "desktop.menu.installCli": "Install CLI…",
   "desktop.menu.settings": "Settings",
-  "desktop.menu.reloadWebview": "Reload Webview",
+  "desktop.menu.reloadWebview": "Reload Window",
   "desktop.menu.restart": "Restart",
   "desktop.menu.exportLogs": "Export Logs…",
   "desktop.menu.newSession": "New Session",

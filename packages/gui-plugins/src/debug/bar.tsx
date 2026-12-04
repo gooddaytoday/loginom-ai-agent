@@ -70,6 +70,7 @@ function Cell(props: { dim?: boolean; inline?: boolean; label: string; tip: stri
 
 function ToggleCell(props: {
   active: boolean
+  accessibleValue?: string
   inline?: boolean
   label: string
   onClick: () => void
@@ -79,7 +80,7 @@ function ToggleCell(props: {
   const content = () => (
     <button
       type="button"
-      aria-label={`${props.label}: ${props.value}`}
+      aria-label={`${props.label}: ${props.accessibleValue ?? props.value}`}
       aria-pressed={props.active}
       classList={{
         "flex min-w-0 items-center font-mono uppercase hover:bg-surface-raised-base focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-v2-border-border-focus": true,
@@ -320,6 +321,7 @@ export default function DebugBar(props: {
             label={ctx.t("direction.label")}
             tip={ctx.t("direction.tip")}
             value={ctx.t(`direction.${locale.direction()}`)}
+            accessibleValue={ctx.t(`direction.${locale.direction()}Name`)}
             onClick={() => locale.setDirection(locale.direction() === "rtl" ? "ltr" : "rtl")}
           />
           <Show when={desktop}>

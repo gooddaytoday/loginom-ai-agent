@@ -62,14 +62,27 @@ test('bootstrap stops the DOM walk at its budget and cannot claim readiness',asy
 });
 function pageFixture({ authenticated = false, workflow = false, nativeWorkflow = false, actualBuild = build, loseReply = false, refuseMenuOnce = false, blocked = false, entryDelay = 0, busyTicks = 0, fileExists = true, fileRead = null, fileDialog = {}, copyUi = {} } = {}) {
   const events = [], tabs = [], packages = new Map();
+  const observers=new Set();
+  const surfaceChanged=()=>{for(const observer of observers)queueMicrotask(observer.callback);};
+  class SurfaceObserver{
+    constructor(callback){this.callback=callback;}
+    observe(){observers.add(this);}
+    disconnect(){observers.delete(this);}
+  }
   let url = 'about:blank', active = null, openedPath = null, pickerOpen = fileDialog.foreign === true, menuOpen=false, hasBlocker=blocked;
   const element = (tid, text = '') => ({tid,textContent:text,innerHTML:'',isConnected:true,
     getAttribute: () => tid,getBoundingClientRect:()=>({width:100,height:100}),
     classList:{contains:()=>false},matches:()=>false});
+  const nativeSurface=properties=>{
+    const listeners=new Map();
+    return {...properties,
+      on(event,listener){listeners.set(event,listener);},
+      emitHide(){const listener=listeners.get('hide');listeners.delete('hide');listener?.();}};
+  };
   const picker=element('OpenDialogForm');picker.id='picker-owner';
   picker.getBoundingClientRect=()=>({x:283,y:-2327,width:730,height:500});
-  const nativePicker={$className:'bg.filedialog.view.OpenDialogForm',el:{dom:picker},hidden:false,
-    close(){this.hidden=true;pickerOpen=false;events.push('close_picker');}};
+  const nativePicker=nativeSurface({$className:'bg.filedialog.view.OpenDialogForm',el:{dom:picker},hidden:false,
+    close(){this.hidden=true;pickerOpen=false;this.emitHide();events.push('close_picker');}});
   const pickerChild=element('picker-child');pickerChild.closest=()=>picker;
   const openButton=element('OpenDialogForm;btnOpen');
   openButton.closest=()=>null;
@@ -77,11 +90,21 @@ function pageFixture({ authenticated = false, workflow = false, nativeWorkflow =
   picker.contains=e=>e===openButton||e===field;
   openButton.click=()=>{
     events.push('open_package');add(openedPath);nativePicker.hidden=fileDialog.hidden!==false;
+    if(nativePicker.hidden)nativePicker.emitHide();
     if(loseReply){loseReply=false;throw new Error('lost response');}
   };
   const field=element('OpenDialogForm;edtFileName');
   const fieldInput=element('picker-input');
-  Object.defineProperty(fieldInput,'value',{get:()=>openedPath??''});
+  Object.defineProperty(fieldInput,'value',{get:()=>openedPath??'',set(value){
+    events.push({fill:value});
+    openedPath=copyUi.fill?copyUi.fill(value):value;
+  }});
+  fieldInput.focus=()=>{context.document.activeElement=fieldInput;};
+  fieldInput.dispatchEvent=()=>{};
+  fieldInput.blur=()=>{
+    context.document.activeElement=null;
+    if(copyUi.commitPath)openedPath=copyUi.commitPath(openedPath);
+  };
   field.querySelectorAll=()=>[fieldInput];
   const toolbar=element('MF;cntMain;tlbMainToolbar;btnPackagesMenu');
   const menu=element('MF;MainMenuForm');menu.id='packages-menu';
@@ -92,18 +115,18 @@ function pageFixture({ authenticated = false, workflow = false, nativeWorkflow =
   toolbar.closest=menuItem.closest=()=>null;
   toolbar.click=()=>{
     events.push('menu');
-    const show=()=>{menuOpen=!menuOpen;};
+    const show=()=>{menuOpen=!menuOpen;if(!menuOpen)nativeMenu.emitHide();surfaceChanged();};
     if(copyUi.deferMenu)copyUi.deferMenu(show);
     else show();
   };
   menuItem.click=()=>{
-    menuOpen=false;events.push('menu');
-    const show=()=>{pickerOpen=true;nativePicker.hidden=false;};
+    menuOpen=false;nativeMenu.emitHide();events.push('menu');
+    const show=()=>{pickerOpen=true;nativePicker.hidden=false;surfaceChanged();};
     if(copyUi.deferPicker)copyUi.deferPicker(show);
     else show();
   };
   menu.contains=e=>e===menuItem;
-  const nativeMenu={el:{dom:menu},hide(){menuOpen=false;events.push('close_menu');}};
+  const nativeMenu=nativeSurface({el:{dom:menu},hide(){menuOpen=false;this.emitHide();events.push('close_menu');}});
   const hitControl=y=>controls.find(control=>{
     const box=control.getBoundingClientRect();
     return y===box.y+box.height/2;
@@ -130,7 +153,7 @@ function pageFixture({ authenticated = false, workflow = false, nativeWorkflow =
   class FileStorageForm{constructor(root){this.FView={el:{dom:root}};this.FFileInput={isConnected:true,files:[]};this.FFileSenderManager=new FileSenderManager();}}
   if (workflow) add(null);
   else {add(null);tabs[0].home=element('MF;TF-2;HomePage;btnCreateUnsavedPackage');tabs[0].graph=null;tabs[0].area=null;packages.delete(tabs[0]);}
-  const context=createContext({Date,Math,Map,Set,JSON,setTimeout,clearTimeout,screen:{availWidth:1000,availHeight:900},
+  const context=createContext({Date,Math,Map,Set,JSON,Event,MutationObserver:SurfaceObserver,setTimeout,clearTimeout,screen:{availWidth:1000,availHeight:900},
     innerWidth:1000,innerHeight:800,outerWidth:1000,outerHeight:900,getComputedStyle:e=>({visibility:
       (e===picker&&nativePicker.hidden&&!fileDialog.cssVisible||[menu,menuItem].includes(e)&&!menuOpen)?'hidden':'visible'}),
     Ext:{getCmp:id=>{
@@ -140,7 +163,7 @@ function pageFixture({ authenticated = false, workflow = false, nativeWorkflow =
       return nativeWorkflow&&id&&id===crumb?.id?{el:{dom:crumb},_node:{data:{node:active.workflowNode}}}:null;
     }},
     location:{origin:'http://loginom.example',pathname:'/app'},
-    document:{elementFromPoint:(_x,y)=>hitControl(y),querySelectorAll(selector) {
+    document:{documentElement:{},addEventListener(){},removeEventListener(){},elementFromPoint:(_x,y)=>hitControl(y),querySelectorAll(selector) {
       if(selector.startsWith('[data-tid^="MF;cntMain;cntWorkspace'))return tabs;
       if(pickerOpen&&selector.includes('.x-window'))return fileDialog.nested?[picker,pickerChild]:[picker];
       if(pickerOpen&&selector==='[data-tid="OpenDialogForm"]')return [picker];
@@ -205,7 +228,9 @@ function pageFixture({ authenticated = false, workflow = false, nativeWorkflow =
     },
     locator(child) { return locator(selector + ' ' + child); },
   });
-  return { events, tabs, context, openButton, hitControl, openPackagesMenu:toolbar.click, menuVisible:()=>menuOpen, setBlocked(value){hasBlocker=value;}, activate(tab){active=tab;}, activeTab:()=>active, openFiles() {add(null);const tab=tabs.at(-1);tab.graph=null;tab.area=null;packages.delete(tab);tab.files=element('MF;TF-'+(tabs.length+1)+';FileStorageForm');tab.filesForm=new FileStorageForm(tab.files);return tab;},
+  return { events, tabs, context, openButton, hitControl, openPackagesMenu:toolbar.click, menuVisible:()=>menuOpen,
+    setPickerPath(value){openedPath=value;},pickerPath:()=>openedPath,closePicker:()=>nativePicker.close(),openPicker:menuItem.click,
+    setBlocked(value){hasBlocker=value;}, activate(tab){active=tab;}, activeTab:()=>active, openFiles() {add(null);const tab=tabs.at(-1);tab.graph=null;tab.area=null;packages.delete(tab);tab.files=element('MF;TF-'+(tabs.length+1)+';FileStorageForm');tab.filesForm=new FileStorageForm(tab.files);return tab;},
     async replaceActivePackage(path) {
       const proxy = packages.get(active).Package;
       await map.FServerConnection.Session.SavePackageAs(proxy,path);
@@ -505,7 +530,7 @@ for (const scenario of ['one Open','observe','reserve','effect','open_submit','m
 }
 
 for(const scenario of ['delayed menu','delayed dialog','mask before menu','path commits on Tab',
-  'fill fails','user reopens menu before Open','switch while dialog opens']){
+  'fill fails','path changes after Tab','user reopens menu before Open','switch while dialog opens']){
   test('guarded copy preparation: '+scenario,async()=>{
     const sourcePath='/test-account/Original.lgp',copyPath='/test-account/Copies/Original copy.lgp';
     const copyUi={};
@@ -534,6 +559,7 @@ for(const scenario of ['delayed menu','delayed dialog','mask before menu','path 
       copyUi.commitPath=value=>value.trim();
     }
     if(scenario==='fill fails')copyUi.fill=()=>{throw Error('fixture fill failed before writing the filename');};
+    if(scenario==='path changes after Tab')copyUi.commitPath=()=>'/test-account/Unexpected.lgp';
     if(scenario==='mask before menu'){
       const query=workspace.context.document.querySelectorAll;
       let masked=false;
@@ -564,12 +590,13 @@ for(const scenario of ['delayed menu','delayed dialog','mask before menu','path 
     const options={intent:'open_package',operationId:'copy',packagePath:copyPath,copySourcePath:sourcePath,timeoutMs:1000};
     const receipt=await execute(workspace,options,clock);
     const opens=()=>workspace.events.filter(event=>event==='open_package').length;
-    if(scenario==='fill fails'){
-      assert.equal(receipt.reason,'PREPARATION_INTERRUPTED');
+    if(['fill fails','path changes after Tab'].includes(scenario)){
+      assert.equal(receipt.reason,scenario==='fill fails'?'PREPARATION_INTERRUPTED':'UI_BLOCKED');
       assert.equal(receipt.effect_possible,false);
       assert.equal(opens(),0);
       assert.ok(workspace.events.includes('close_picker'));
       delete copyUi.fill;
+      delete copyUi.commitPath;
       const retry=await execute(workspace,{...options,operationId:'retry-copy'},clock);
       assert.equal(retry.status,'READY',JSON.stringify(retry));
       assert.equal(opens(),1);
@@ -587,6 +614,178 @@ for(const scenario of ['delayed menu','delayed dialog','mask before menu','path 
     assert.equal(receipt.status,'READY',JSON.stringify(receipt));
     assert.equal(receipt.package_ref.path,copyPath);
     assert.equal(opens(),1);
+  });
+}
+
+for(const [loseReplyAt,recovery] of [
+  ['copy_menu','recoverOnly'],['effect','recoverOnly'],['open_dialog','recoverOnly'],
+  ['effect','ordinary retry'],['copy_menu','user reopens menu'],['copy_menu','delayed menu'],['effect','delayed picker'],
+]){
+  test('guarded copy lost reply at '+loseReplyAt+': '+recovery,async()=>{
+    const sourcePath='/test-account/Original.lgp',copyPath='/test-account/Copies/Original copy.lgp';
+    const copyUi={};
+    let showSurface;
+    if(recovery==='delayed menu')copyUi.deferMenu=show=>{showSurface=show;};
+    if(recovery==='delayed picker')copyUi.deferPicker=show=>{showSurface=show;};
+    const workspace=pageFixture({authenticated:true,workflow:true,nativeWorkflow:true,copyUi});
+    await workspace.page.goto('http://loginom.example/app?testable=true');
+    workspace.activeTab().workflowNode.ParentNode.PackageFileName=sourcePath;
+    const evaluate=workspace.page.evaluate;
+    let lost=false;
+    workspace.page.evaluate=async(fn,args)=>{
+      const observed=await evaluate(fn,args);
+      if(!lost&&args?.mode===loseReplyAt&&observed?.bound){
+        lost=true;
+        throw Error('fixture lost the browser reply before Open');
+      }
+      return observed;
+    };
+    const options={intent:'open_package',operationId:'copy',packagePath:copyPath,copySourcePath:sourcePath,timeoutMs:1000};
+    const first=await execute(workspace,options);
+    const opens=()=>workspace.events.filter(event=>event==='open_package').length;
+    assert.equal(first.reason,'PREPARATION_INTERRUPTED');
+    assert.equal(opens(),0);
+    if(recovery==='user reopens menu'){
+      workspace.openPackagesMenu();
+      workspace.openPackagesMenu();
+    }
+    if(showSurface){
+      showSurface();
+      delete copyUi.deferMenu;
+      delete copyUi.deferPicker;
+    }
+    if(recovery!=='ordinary retry'){
+      const recovered=await execute(workspace,{...options,recoverOnly:true});
+      assert.equal(recovered.status,'NOT_READY');
+      assert.equal(recovered.effect_possible,false);
+      assert.equal(opens(),0);
+      if(recovery==='user reopens menu'){
+        assert.equal(recovered.reason,'UI_BLOCKED');
+        assert.equal(workspace.menuVisible(),true);
+        assert.ok(!workspace.events.includes('close_menu'));
+        return;
+      }
+      assert.equal(recovered.reason,'PREVIOUS_ATTEMPT_NOT_COMPLETED');
+      assert.ok(workspace.events.includes(loseReplyAt==='copy_menu'?'close_menu':'close_picker'));
+    }
+    const retry=await execute(workspace,options);
+    assert.equal(retry.status,'READY',JSON.stringify(retry));
+    assert.equal(retry.package_ref.path,copyPath);
+    assert.equal(opens(),1);
+  });
+}
+
+for(const [loseReplyAt,prepareBudget] of [['copy_menu',12000],['effect',12000],['effect',4000]]){
+  test('early copy recovery after '+loseReplyAt+' with original budget '+prepareBudget,async()=>{
+    const sourcePath='/test-account/Original.lgp',copyPath='/test-account/Copies/Original copy.lgp';
+    const showAt=4500;
+    let elapsed=0,showSurface;
+    const clock={now:()=>elapsed};
+    const copyUi={};
+    const defer=show=>{showSurface=show;};
+    if(loseReplyAt==='copy_menu')copyUi.deferMenu=defer;
+    else copyUi.deferPicker=defer;
+    const workspace=pageFixture({authenticated:true,workflow:true,nativeWorkflow:true,copyUi});
+    workspace.context.Date=clock;
+    const renderSurface=()=>{
+      const show=showSurface;
+      showSurface=undefined;
+      delete copyUi.deferMenu;
+      delete copyUi.deferPicker;
+      show?.();
+    };
+    workspace.page.waitForTimeout=async ms=>{
+      elapsed+=ms;
+      if(elapsed>=showAt&&showSurface)renderSurface();
+    };
+    await workspace.page.goto('http://loginom.example/app?testable=true');
+    workspace.activeTab().workflowNode.ParentNode.PackageFileName=sourcePath;
+    const evaluate=workspace.page.evaluate;
+    let lost=false;
+    workspace.page.evaluate=async(fn,args)=>{
+      const observed=await evaluate(fn,args);
+      if(!lost&&args?.mode===loseReplyAt&&observed?.bound){
+        lost=true;
+        throw Error('fixture lost the browser reply before the window appeared');
+      }
+      return observed;
+    };
+    const options={intent:'open_package',operationId:'copy',packagePath:copyPath,copySourcePath:sourcePath,timeoutMs:prepareBudget};
+    const first=await execute(workspace,options,clock);
+    assert.equal(first.reason,'PREPARATION_INTERRUPTED');
+    const opens=()=>workspace.events.filter(event=>event==='open_package').length;
+    try {
+      const recovered=await execute(workspace,{...options,timeoutMs:12000,recoverOnly:true},clock);
+      assert.equal(recovered.status,'NOT_READY');
+      assert.equal(recovered.effect_possible,false);
+      assert.equal(opens(),0);
+      if(prepareBudget<showAt){
+        assert.equal(recovered.reason,'DEADLINE');
+        assert.equal(elapsed,prepareBudget);
+        assert.ok(!workspace.events.includes('close_picker'));
+        return;
+      }
+      assert.equal(recovered.reason,'PREVIOUS_ATTEMPT_NOT_COMPLETED');
+      assert.ok(elapsed>=showAt);
+      assert.ok(workspace.events.includes(loseReplyAt==='copy_menu'?'close_menu':'close_picker'));
+      const retry=await execute(workspace,options,clock);
+      assert.equal(retry.status,'READY',JSON.stringify(retry));
+      assert.equal(opens(),1);
+    } finally {
+      if(showSurface){
+        elapsed=Math.max(elapsed,prepareBudget);
+        renderSurface();
+      }
+    }
+  });
+}
+
+for(const surface of ['menu','picker','picker before submit']){
+  test('guarded copy preparation preserves a manually reopened '+surface,async()=>{
+    const sourcePath='/test-account/Original.lgp',copyPath='/test-account/Copies/Original copy.lgp';
+    const workspace=pageFixture({authenticated:true,workflow:true,nativeWorkflow:true});
+    await workspace.page.goto('http://loginom.example/app?testable=true');
+    const source=workspace.activeTab();
+    source.workflowNode.ParentNode.PackageFileName=sourcePath;
+    assert.equal((await execute(workspace,{intent:'open_package',operationId:'other',packagePath:'/other/Original.lgp'})).status,'READY');
+    const other=workspace.activeTab();
+    workspace.activate(source);
+    workspace.events.length=0;
+    const evaluate=workspace.page.evaluate;
+    let reopened=false;
+    const reopenPicker=path=>{
+      reopened=true;
+      workspace.closePicker();
+      workspace.openPackagesMenu();
+      workspace.openPicker();
+      workspace.setPickerPath(path);
+    };
+    workspace.page.evaluate=async(fn,args)=>{
+      if(!reopened&&surface==='menu'&&args?.mode==='effect'){
+        reopened=true;
+        workspace.openPackagesMenu();
+        workspace.activate(other);
+        workspace.openPackagesMenu();
+      }
+      if(!reopened&&surface==='picker before submit'&&args?.mode==='open_submit')reopenPicker(copyPath);
+      const observed=await evaluate(fn,args);
+      if(!reopened&&surface==='picker'&&args?.mode==='open_dialog'&&observed?.bound)reopenPicker('/test-account/Manual.lgp');
+      return observed;
+    };
+    const receipt=await execute(workspace,{intent:'open_package',operationId:'copy',packagePath:copyPath,copySourcePath:sourcePath,timeoutMs:1000});
+    assert.equal(reopened,true);
+    assert.equal(receipt.status,'NOT_READY');
+    assert.equal(receipt.effect_possible,false);
+    assert.ok(!workspace.events.includes('open_package'));
+    if(surface==='menu'){
+      assert.equal(receipt.reason,'WORKFLOW_CHANGED');
+      assert.equal(workspace.menuVisible(),true);
+      assert.equal(workspace.activeTab(),other);
+    }else{
+      assert.equal(receipt.reason,'UI_BLOCKED');
+      assert.equal(workspace.pickerPath(),surface==='picker'?'/test-account/Manual.lgp':copyPath);
+      assert.equal(workspace.events.filter(event=>event==='close_picker').length,1);
+    }
   });
 }
 
@@ -699,18 +898,6 @@ for (const state of ['available', 'source prepared twice', 'two source tabs', 'a
           activations.push(workspace.activeTab());
         };
       }
-      if(state==='user switches after filling the picker'&&selector.includes('OpenDialogForm;edtFileName')){
-        const findInput=control.locator;
-        control.locator=child=>{
-          const input=findInput(child), fill=input.fill;
-          input.fill=async (...args)=>{
-            await fill(...args);
-            workspace.activate(foreign);
-            interleaved=true;
-          };
-          return input;
-        };
-      }
       return control;
     };
     const evaluate=workspace.page.evaluate;
@@ -725,7 +912,8 @@ for (const state of ['available', 'source prepared twice', 'two source tabs', 'a
       const afterCheck=['user switches after check','source replaced after check','user returns to Files'].includes(state)&&['INACTIVE','ACTIVATED'].includes(value?.status);
       const beforeReservation=state==='user switches before reservation'&&args?.requiredPackagePath&&!args.fromFilesTab&&value?.status==='READY';
       const afterReservation=state==='user switches after reservation'&&args?.mode==='reserve'&&!value?.error;
-      if (afterObservation||afterCheck||beforeReservation||afterReservation) {
+      const afterFill=state==='user switches after filling the picker'&&args?.mode==='copy_fill'&&value?.bound;
+      if (afterObservation||afterCheck||beforeReservation||afterReservation||afterFill) {
         interleaved=true;
         if (foreign) workspace.activate(foreign);
         else if(state==='user returns to Files')workspace.activate(files);

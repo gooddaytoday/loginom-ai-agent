@@ -3,6 +3,7 @@ import { timelinePresets } from "@opencode/session-ui/timeline/detail"
 import { expect, test, type Page } from "@playwright/test"
 import { sessionHref } from "../utils/app"
 import { trackPageErrors } from "../utils/errors"
+import { isNarrow, openTabsDrawer } from "../utils/narrow-layout"
 import { fixture, installTimelineSettings, mockStressTimeline } from "../utils/session-fixture"
 import {
   assistantMessage,
@@ -280,22 +281,39 @@ test.describe("timeline history", () => {
     await expect.poll(() => requests).toEqual([undefined, "older"])
     await expect.poll(() => scroller.evaluate((element) => element.scrollTop)).toBeGreaterThan(200)
 
-    await page.locator(`[data-slot="titlebar-tabs"] a[href="${sessionHref(other)}"]`).click()
+    const switchTo = async (sessionID: string) => {
+      const tabs = isNarrow(page) ? await openTabsDrawer(page) : page.locator('[data-slot="titlebar-tabs"]')
+      await tabs.locator(`a[href="${sessionHref(sessionID)}"]`).click()
+    }
+
+    await switchTo(other)
     await expect(page.getByText("Other session", { exact: true })).toBeVisible()
     // Only the return needs controlled time. A fake clock from the start also runs the first mount's frames late,
     // and a scroll to the end queued by one of them lands after the upward gesture.
     await page.clock.install()
-    await page.locator(`[data-slot="titlebar-tabs"] a[href="${sessionHref(id)}"]`).click()
+    await switchTo(id)
     await expect(page.locator("[data-timeline-virtual-content]")).toHaveCSS("visibility", "visible")
     // Exhaust the delayed leading-turn enrichment without a real-time sleep.
     await page.clock.runFor(1_000)
     expect(requests).toEqual([undefined, "older"])
 
-    await scroller.evaluate((element) => {
-      element.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: -1 }))
-      element.scrollTop = 0
-    })
-    await expect(page.getByText("Original prompt", { exact: true })).toBeInViewport()
+    const original = page.getByText("Original prompt", { exact: true })
+
+    if (isNarrow(page)) {
+      await scroller.hover()
+      await page.mouse.wheel(0, -100_000)
+      await expect.poll(() => requests).toEqual([undefined, "older", "oldest"])
+      // The prepend preserves the previously visible row. An additional gesture reveals the new prompt.
+      await expect(original).toBeAttached()
+      await page.mouse.wheel(0, -100_000)
+    } else {
+      await scroller.evaluate((element) => {
+        element.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: -1 }))
+        element.scrollTop = 0
+      })
+    }
+
+    await expect(original).toBeInViewport()
     expect(requests).toEqual([undefined, "older", "oldest"])
   })
 

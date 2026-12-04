@@ -64,6 +64,7 @@ export async function loginomConnectionFixture(
 
 export async function serveLoginomConnection(options: {
   packages?: Readonly<Record<string, { file: string; name: string }>>
+  acceptPassword?: (username: string, password: string | null) => boolean
   onOpen?: (path: string) => void
   beforeNavigationReply?: () => Promise<void>
   beforeLoginReply?: (username: string) => Promise<void>
@@ -105,7 +106,7 @@ export async function serveLoginomConnection(options: {
           const username = fields.get("username")
           if (
             (username !== "first-user" && username !== "second-user") ||
-            fields.get("password") !== "fixture-password"
+            !(options.acceptPassword?.(username, fields.get("password")) ?? (fields.get("password") === "fixture-password"))
           )
             return response.writeHead(403).end()
           await options.beforeLoginReply?.(username)
