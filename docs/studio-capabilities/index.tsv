@@ -1,0 +1,285 @@
+id	area	status	priority	fail_count	pr	sha	regression_sha	prev_status	issue_id	defect_class
+PKG-01	packages-modules	Поддержано	1	0	-	-	-	-	-	-
+PKG-02	packages-modules	Поддержано	2	0	-	-	-	-	-	-
+PKG-03	packages-modules	Поддержано	1	0	-	-	-	-	-	-
+PKG-04	packages-modules	Поддержано	1	0	-	-	-	-	-	-
+PKG-05	packages-modules	Поддержано	1	0	-	-	-	-	-	-
+PKG-06	packages-modules	Поддержано	2	0	-	-	-	-	-	-
+PKG-07	packages-modules	Подтверждённый пробел	2	0	-	-	-	-	-	-
+PKG-08	packages-modules	Подтверждённый пробел	2	0	-	-	-	-	-	-
+PKG-09	packages-modules	Не проверено	2	0	-	-	-	-	-	-
+PKG-10	packages-modules	Поддержано	2	0	-	-	-	-	-	-
+PKG-11	packages-modules	Поддержано	2	0	-	-	-	-	-	-
+PKG-12	packages-modules	Подтверждённый пробел	2	0	-	-	-	-	-	-
+PKG-13	packages-modules	Не проверено	2	0	-	-	-	-	-	-
+MOD-01	packages-modules	Подтверждённый пробел	2	0	-	-	-	-	-	-
+MOD-02	packages-modules	Подтверждённый пробел	2	0	-	-	-	-	-	-
+MOD-03	packages-modules	Подтверждённый пробел	2	0	-	-	-	-	-	-
+MOD-04	packages-modules	Подтверждённый пробел	2	0	-	-	-	-	-	-
+MOD-05	packages-modules	Принято	1	0	1772	03d9df13eb5d48d6a1338462df6f27b46ef3e1de	-	-	-	-
+MOD-06	packages-modules	Не проверено	1	0	-	-	-	-	-	-
+REF-01	packages-modules	Подтверждённый пробел	2	0	-	-	-	-	-	-
+REF-02	packages-modules	Подтверждённый пробел	2	0	-	-	-	-	-	-
+REF-03	packages-modules	Подтверждённый пробел	2	0	-	-	-	-	-	-
+PKG-14	packages-modules	В очереди	2	0	-	-	-	-	-	-
+PKG-15	packages-modules	В очереди	2	0	-	-	-	-	-	-
+SYS-01	packages-modules	Отложено	1	0	-	-	-	-	-	DEFECT_SYSTEM
+FILES-01	storage	Принято	2	0	1709	b306c6eb9c269aac7234d032509158a06acc21c2	-	-	LAB-3152	-
+FILES-02	storage	Поддержано	2	0	-	-	-	-	-	-
+FILES-03	storage	Подтверждённый пробел	2	0	-	-	-	-	-	-
+FILES-04	storage	Подтверждённый пробел	2	0	-	-	-	-	-	-
+FILES-05	storage	Поддержано	2	0	-	-	-	-	-	-
+FILES-06	storage	Подтверждённый пробел	2	0	-	-	-	-	-	-
+FILES-07	storage	Подтверждённый пробел	2	0	-	-	-	-	-	-
+FILES-08	storage	Подтверждённый пробел	2	0	-	-	-	-	-	-
+FILES-09	storage	Подтверждённый пробел	2	0	-	-	-	-	-	-
+FILES-10	storage	Подтверждённый пробел	2	0	-	-	-	-	-	-
+FILES-11	storage	Подтверждённый пробел	2	0	-	-	-	-	-	-
+FILES-12	storage	Подтверждённый пробел	2	0	-	-	-	-	-	-
+FILES-13	storage	Подтверждённый пробел	2	0	-	-	-	-	-	-
+FILES-14	storage	Поддержано	2	0	-	-	-	-	-	-
+FILES-15	storage	Поддержано	2	0	-	-	-	-	-	-
+FILES-16	storage	Поддержано	2	0	-	-	-	-	-	-
+FILES-17	storage	Поддержано	2	0	-	-	-	-	-	-
+FILES-18	storage	Подтверждённый пробел	2	0	-	-	-	-	-	-
+FILES-19	storage	Подтверждённый пробел	2	0	-	-	-	-	-	-
+FILES-20	storage	Подтверждённый пробел	2	0	-	-	-	-	-	-
+FILES-21	storage	Подтверждённый пробел	2	0	-	-	-	-	-	-
+FILES-22	storage	Подтверждённый пробел	2	0	-	-	-	-	-	-
+FILES-23	storage	Подтверждённый пробел	2	0	-	-	-	-	-	-
+FILES-24	storage	Не проверено	2	0	-	-	-	-	-	-
+FILES-25	storage	Не проверено	2	0	-	-	-	-	-	-
+FILES-26	storage	Не проверено	2	0	-	-	-	-	-	-
+FILES-27	storage	Не проверено	2	0	-	-	-	-	-	-
+FILES-28	storage	Не проверено	2	0	-	-	-	-	-	-
+FILES-29	storage	Не проверено	2	0	-	-	-	-	-	-
+FILES-30	storage	Не проверено	2	0	-	-	-	-	-	-
+FILES-31	storage	Не проверено	2	0	-	-	-	-	-	-
+FILES-32	storage	Не проверено	2	0	-	-	-	-	-	-
+FILES-33	storage	Не проверено	2	0	-	-	-	-	-	-
+FILES-34	storage	Не проверено	2	0	-	-	-	-	-	-
+SCN-01	scenario-canvas	Поддержано	1	0	-	-	-	-	-	-
+SCN-02	scenario-canvas	Подтверждённый пробел	1	0	-	-	-	-	-	-
+SCN-03	scenario-canvas	Подтверждённый пробел	1	0	-	-	-	-	-	-
+SCN-04	scenario-canvas	Подтверждённый пробел	1	0	-	-	-	-	-	-
+SCN-05	scenario-canvas	Подтверждённый пробел	1	0	-	-	-	-	-	-
+SCN-06	scenario-canvas	Частично	1	0	-	-	-	-	-	-
+SCN-25	scenario-canvas	В очереди	1	0	-	-	-	-	-	-
+SCN-07	scenario-canvas	Подтверждённый пробел	1	0	-	-	-	-	-	-
+SCN-08	scenario-canvas	Подтверждённый пробел	1	0	-	-	-	-	-	-
+SCN-09	scenario-canvas	Подтверждённый пробел	1	0	-	-	-	-	-	-
+SCN-10	scenario-canvas	Подтверждённый пробел	1	0	-	-	-	-	-	-
+SCN-11	scenario-canvas	Подтверждённый пробел	2	0	-	-	-	-	-	-
+SCN-26	scenario-canvas	Подтверждённый пробел	2	0	-	-	-	-	-	-
+SCN-12	scenario-canvas	Подтверждённый пробел	2	0	-	-	-	-	-	-
+SCN-13	scenario-canvas	Поддержано	1	0	-	-	-	-	-	-
+SCN-14	scenario-canvas	Поддержано	1	0	-	-	-	-	-	-
+SCN-15	scenario-canvas	Подтверждённый пробел	1	0	-	-	-	-	-	-
+SCN-16	scenario-canvas	Подтверждённый пробел	2	0	-	-	-	-	-	-
+SCN-17	scenario-canvas	Подтверждённый пробел	2	0	-	-	-	-	-	-
+SCN-18	scenario-canvas	Подтверждённый пробел	2	0	-	-	-	-	-	-
+SCN-19	scenario-canvas	Подтверждённый пробел	2	0	-	-	-	-	-	-
+SCN-20	scenario-canvas	Поддержано	1	0	-	-	-	-	-	-
+SCN-21	scenario-canvas	Подтверждённый пробел	2	0	-	-	-	-	-	-
+SCN-22	scenario-canvas	Не проверено	1	0	-	-	-	-	-	-
+SCN-23	scenario-canvas	Не проверено	2	0	-	-	-	-	-	-
+SCN-24	scenario-canvas	Не проверено	2	0	-	-	-	-	-	-
+SCN-27	scenario-canvas	В очереди	1	0	-	-	-	-	-	-
+SCN-28	scenario-canvas	В очереди	1	0	-	-	-	-	-	-
+SCN-29	scenario-canvas	В очереди	1	0	-	-	-	-	-	-
+SCN-30	scenario-canvas	В очереди	1	0	-	-	-	-	-	-
+SCN-31	scenario-canvas	В очереди	1	0	-	-	-	-	-	-
+SCN-32	scenario-canvas	В очереди	1	0	-	-	-	-	-	-
+SCN-33	scenario-canvas	В очереди	1	0	-	-	-	-	-	-
+SCN-34	scenario-canvas	В очереди	1	0	-	-	-	-	-	-
+SCN-35	scenario-canvas	В очереди	1	0	-	-	-	-	-	-
+SCN-36	scenario-canvas	В очереди	1	0	-	-	-	-	-	-
+SCN-37	scenario-canvas	В очереди	1	0	-	-	-	-	-	-
+SCN-38	scenario-canvas	В очереди	1	0	-	-	-	-	-	-
+SCN-39	scenario-canvas	В очереди	1	0	-	-	-	-	-	-
+SCN-40	scenario-canvas	В очереди	1	0	-	-	-	-	-	-
+SCN-41	scenario-canvas	В очереди	1	0	-	-	-	-	-	-
+SCN-42	scenario-canvas	В очереди	1	0	-	-	-	-	-	-
+SCN-43	scenario-canvas	В очереди	1	0	-	-	-	-	-	-
+SCN-44	scenario-canvas	В очереди	2	0	-	-	-	-	-	-
+SCN-45	scenario-canvas	В очереди	2	0	-	-	-	-	-	-
+SCN-46	scenario-canvas	В очереди	2	0	-	-	-	-	-	-
+SCN-47	scenario-canvas	В очереди	2	0	-	-	-	-	-	-
+SCN-48	scenario-canvas	Не проверено	2	0	-	-	-	-	-	-
+SCN-49	scenario-canvas	Не проверено	2	0	-	-	-	-	-	-
+SCN-50	scenario-canvas	В очереди	2	0	-	-	-	-	-	-
+SCN-51	scenario-canvas	В очереди	2	0	-	-	-	-	-	-
+VAR-01	variables	Поддержано	1	0	-	-	-	-	-	-
+VAR-02	variables	Поддержано	1	0	-	-	-	-	-	-
+VAR-03	variables	Поддержано	1	0	-	-	-	-	-	-
+VAR-04	variables	Поддержано	1	0	-	-	-	-	-	-
+VAR-05	variables	Подтверждённый пробел	1	0	-	-	-	-	-	-
+VAR-06	variables	Подтверждённый пробел	1	0	-	-	-	-	-	-
+VAR-07	variables	Подтверждённый пробел	1	0	-	-	-	-	-	-
+VAR-08	variables	Подтверждённый пробел	1	0	-	-	-	-	-	-
+VAR-09	variables	Поддержано	1	0	-	-	-	-	-	-
+VAR-10	variables	Поддержано	1	0	-	-	-	-	-	-
+VAR-11	variables	Подтверждённый пробел	2	0	-	-	-	-	-	-
+VAR-12	variables	Подтверждённый пробел	2	0	-	-	-	-	-	-
+VAR-13	variables	Подтверждённый пробел	1	0	-	-	-	-	-	-
+VAR-14	variables	Подтверждённый пробел	1	0	-	-	-	-	-	-
+VAR-15	variables	Не проверено	2	0	-	-	-	-	-	-
+VAR-16	variables	Не проверено	2	0	-	-	-	-	-	-
+VAR-17	variables	В очереди	1	0	-	-	-	-	-	-
+VAR-18	variables	В очереди	1	0	-	-	-	-	-	-
+VAR-19	variables	В очереди	1	0	-	-	-	-	-	-
+VAR-20	variables	В очереди	2	0	-	-	-	-	-	-
+VAR-21	variables	Не проверено	2	0	-	-	-	-	-	-
+VAR-22	variables	В очереди	2	0	-	-	-	-	-	-
+CONN-01	connections	Подтверждённый пробел	1	0	-	-	-	-	-	-
+CONN-02	connections	Подтверждённый пробел	1	0	-	-	-	-	-	-
+CONN-03	connections	Подтверждённый пробел	1	0	-	-	-	-	-	-
+CONN-04	connections	Подтверждённый пробел	2	0	-	-	-	-	-	-
+CONN-05	connections	Подтверждённый пробел	1	0	-	-	-	-	-	-
+CONN-06	connections	Подтверждённый пробел	2	0	-	-	-	-	-	-
+CONN-07	connections	Подтверждённый пробел	2	0	-	-	-	-	-	-
+CONN-08	connections	Подтверждённый пробел	1	0	-	-	-	-	-	-
+CONN-09	connections	Поддержано	1	0	-	-	-	-	-	-
+CONN-10	connections	Подтверждённый пробел	1	0	-	-	-	-	-	-
+CONN-11	connections	Подтверждённый пробел	1	0	-	-	-	-	-	-
+CONN-12	connections	Поддержано	1	0	-	-	-	-	-	-
+CONN-13	connections	Не проверено	2	0	-	-	-	-	-	-
+CONN-14	connections	Не проверено	1	0	-	-	-	-	-	-
+CONN-15	connections	Не проверено	2	0	-	-	-	-	-	-
+CONN-16	connections	Не проверено	2	0	-	-	-	-	-	-
+CONN-17	connections	Не проверено	2	0	-	-	-	-	-	-
+CONN-18	connections	Не проверено	1	0	-	-	-	-	-	-
+CONN-19	connections	В очереди	2	0	-	-	-	-	-	-
+CONN-20	connections	В очереди	2	0	-	-	-	-	-	-
+CONN-21	connections	В очереди	2	0	-	-	-	-	-	-
+CONN-22	connections	В очереди	2	0	-	-	-	-	-	-
+CONN-23	connections	В очереди	2	0	-	-	-	-	-	-
+CONN-24	connections	В очереди	2	0	-	-	-	-	-	-
+CONN-25	connections	В очереди	2	0	-	-	-	-	-	-
+CONN-26	connections	Не проверено	2	0	-	-	-	-	-	-
+CONN-27	connections	Не проверено	2	0	-	-	-	-	-	-
+CONN-28	connections	В очереди	2	0	-	-	-	-	-	-
+CONN-29	connections	В очереди	2	0	-	-	-	-	-	-
+CONN-30	connections	Не проверено	2	0	-	-	-	-	-	-
+CONN-31	connections	Не проверено	2	0	-	-	-	-	-	-
+CONN-32	connections	Не проверено	2	0	-	-	-	-	-	-
+VIEW-01	visualizers	Поддержано	-	0	-	-	-	-	-	-
+VIEW-02	visualizers	Подтверждённый пробел	1	0	-	-	-	-	-	-
+VIEW-03	visualizers	Подтверждённый пробел	1	0	-	-	-	-	-	-
+VIEW-04	visualizers	Подтверждённый пробел	2	0	-	-	-	-	-	-
+VIEW-05	visualizers	Подтверждённый пробел	1	0	-	-	-	-	-	-
+VIEW-06	visualizers	Подтверждённый пробел	1	0	-	-	-	-	-	-
+VIEW-07	visualizers	Подтверждённый пробел	1	0	-	-	-	-	-	-
+VIEW-08	visualizers	Подтверждённый пробел	1	0	-	-	-	-	-	-
+VIEW-09	visualizers	Подтверждённый пробел	1	0	-	-	-	-	-	-
+VIEW-10	visualizers	Подтверждённый пробел	2	0	-	-	-	-	-	-
+VIEW-11	visualizers	Подтверждённый пробел	2	0	-	-	-	-	-	-
+VIEW-12	visualizers	Подтверждённый пробел	2	0	-	-	-	-	-	-
+VIEW-13	visualizers	Подтверждённый пробел	2	0	-	-	-	-	-	-
+VIEW-14	visualizers	Подтверждённый пробел	2	0	-	-	-	-	-	-
+VIEW-15	visualizers	Поддержано	-	0	-	-	-	-	-	-
+VIEW-16	visualizers	Не проверено	-	0	-	-	-	-	-	-
+VIEW-17	visualizers	В очереди	1	0	-	-	-	-	-	-
+VIEW-18	visualizers	В очереди	1	0	-	-	-	-	-	-
+VIEW-19	visualizers	В очереди	1	0	-	-	-	-	-	-
+VIEW-20	visualizers	В очереди	1	0	-	-	-	-	-	-
+VIEW-21	visualizers	В очереди	2	0	-	-	-	-	-	-
+VIEW-22	visualizers	В очереди	2	0	-	-	-	-	-	-
+VIEW-23	visualizers	В очереди	2	0	-	-	-	-	-	-
+VIEW-24	visualizers	В очереди	2	0	-	-	-	-	-	-
+VIEW-25	visualizers	В очереди	2	0	-	-	-	-	-	-
+VIEW-26	visualizers	В очереди	2	0	-	-	-	-	-	-
+VIEW-27	visualizers	В очереди	2	0	-	-	-	-	-	-
+VIEW-28	visualizers	В очереди	2	0	-	-	-	-	-	-
+VIEW-29	visualizers	В очереди	2	0	-	-	-	-	-	-
+VIEW-30	visualizers	В очереди	2	0	-	-	-	-	-	-
+VIEW-31	visualizers	В очереди	2	0	-	-	-	-	-	-
+VIEW-32	visualizers	В очереди	2	0	-	-	-	-	-	-
+VIEW-33	visualizers	Не проверено	2	0	-	-	-	-	-	-
+VIEW-34	visualizers	Не проверено	2	0	-	-	-	-	-	-
+VIEW-35	visualizers	В очереди	2	0	-	-	-	-	-	-
+VIEW-36	visualizers	В очереди	2	0	-	-	-	-	-	-
+VIEW-37	visualizers	В очереди	2	0	-	-	-	-	-	-
+VIEW-38	visualizers	В очереди	2	0	-	-	-	-	-	-
+VIEW-39	visualizers	В очереди	2	0	-	-	-	-	-	-
+VIEW-40	visualizers	В очереди	2	0	-	-	-	-	-	-
+VIEW-41	visualizers	В очереди	2	0	-	-	-	-	-	-
+VIEW-42	visualizers	В очереди	2	0	-	-	-	-	-	-
+VIEW-43	visualizers	В очереди	2	0	-	-	-	-	-	-
+SCHED-01	scheduler	Подтверждённый пробел	2	0	-	-	-	-	-	-
+SCHED-02	scheduler	Подтверждённый пробел	2	0	-	-	-	-	-	-
+SCHED-03	scheduler	Подтверждённый пробел	2	0	-	-	-	-	-	-
+SCHED-04	scheduler	Не проверено	2	0	-	-	-	-	-	-
+SCHED-05	scheduler	Не проверено	2	0	-	-	-	-	-	-
+SCHED-06	scheduler	Не проверено	2	0	-	-	-	-	-	-
+SCHED-07	scheduler	Не проверено	2	0	-	-	-	-	-	-
+SCHED-08	scheduler	Не проверено	2	0	-	-	-	-	-	-
+SCHED-09	scheduler	Не проверено	2	0	-	-	-	-	-	-
+SCHED-10	scheduler	Не проверено	2	0	-	-	-	-	-	-
+SCHED-11	scheduler	Не проверено	2	0	-	-	-	-	-	-
+SCHED-12	scheduler	Не проверено	2	0	-	-	-	-	-	-
+SCHED-13	scheduler	Не проверено	2	0	-	-	-	-	-	-
+SCHED-14	scheduler	Не проверено	2	0	-	-	-	-	-	-
+SCHED-15	scheduler	Не проверено	2	0	-	-	-	-	-	-
+SCHED-16	scheduler	Не проверено	2	0	-	-	-	-	-	-
+SCHED-17	scheduler	Не проверено	2	0	-	-	-	-	-	-
+SCHED-18	scheduler	Не проверено	2	0	-	-	-	-	-	-
+SCHED-19	scheduler	Не проверено	2	0	-	-	-	-	-	-
+SCHED-20	scheduler	Не проверено	2	0	-	-	-	-	-	-
+SCHED-21	scheduler	Не проверено	2	0	-	-	-	-	-	-
+SCHED-22	scheduler	Не проверено	2	0	-	-	-	-	-	-
+SCHED-23	scheduler	Не проверено	2	0	-	-	-	-	-	-
+SCHED-24	scheduler	Не проверено	2	0	-	-	-	-	-	-
+SCHED-25	scheduler	Не проверено	2	0	-	-	-	-	-	-
+SCHED-26	scheduler	Не проверено	2	0	-	-	-	-	-	-
+SCHED-27	scheduler	В очереди	2	0	-	-	-	-	-	-
+SCHED-28	scheduler	Не проверено	2	0	-	-	-	-	-	-
+COL-01	collaboration	Подтверждённый пробел	2	0	-	-	-	-	-	-
+COL-02	collaboration	Поддержано	1	0	-	-	-	-	-	-
+COL-03	collaboration	Подтверждённый пробел	1	0	-	-	-	-	-	-
+COL-04	collaboration	Подтверждённый пробел	2	0	-	-	-	-	-	-
+COL-05	collaboration	Частично	2	0	-	-	-	-	-	-
+COL-06	collaboration	Подтверждённый пробел	2	0	-	-	-	-	-	-
+COL-07	collaboration	Поддержано	2	0	-	-	-	-	-	-
+COL-08	collaboration	Поддержано	2	0	-	-	-	-	-	-
+COL-09	collaboration	Поддержано	2	0	-	-	-	-	-	-
+COL-10	collaboration	Подтверждённый пробел	2	0	-	-	-	-	-	-
+COL-11	collaboration	Не проверено	-	0	-	-	-	-	-	-
+COL-12	collaboration	Не проверено	-	0	-	-	-	-	-	-
+COL-13	collaboration	Не проверено	-	0	-	-	-	-	-	-
+COL-14	collaboration	Не проверено	-	0	-	-	-	-	-	-
+COL-15	collaboration	Не проверено	-	0	-	-	-	-	-	-
+COL-16	collaboration	Не проверено	-	0	-	-	-	-	-	-
+COL-17	collaboration	Не проверено	-	0	-	-	-	-	-	-
+COL-18	collaboration	Не проверено	-	0	-	-	-	-	-	-
+COL-19	collaboration	Не проверено	-	0	-	-	-	-	-	-
+COL-20	collaboration	Не проверено	-	0	-	-	-	-	-	-
+COL-21	collaboration	Не проверено	-	0	-	-	-	-	-	-
+COL-22	collaboration	Не проверено	-	0	-	-	-	-	-	-
+COL-23	collaboration	Не проверено	-	0	-	-	-	-	-	-
+COL-24	collaboration	В очереди	2	0	-	-	-	-	-	-
+COL-25	collaboration	В очереди	2	0	-	-	-	-	-	-
+COL-26	collaboration	Не проверено	2	0	-	-	-	-	-	-
+ADM-01	administration	Не проверено	2	0	-	-	-	-	-	-
+ADM-02	administration	Подтверждённый пробел	2	0	-	-	-	-	-	-
+ADM-03	administration	Не проверено	2	0	-	-	-	-	-	-
+ADM-04	administration	Не проверено	2	0	-	-	-	-	-	-
+ADM-05	administration	Не проверено	2	0	-	-	-	-	-	-
+ADM-06	administration	Не проверено	2	0	-	-	-	-	-	-
+ADM-07	administration	Не проверено	2	0	-	-	-	-	-	-
+ADM-08	administration	Не проверено	2	0	-	-	-	-	-	-
+ADM-09	administration	Не проверено	2	0	-	-	-	-	-	-
+ADM-10	administration	Не проверено	2	0	-	-	-	-	-	-
+ADM-11	administration	Не проверено	2	0	-	-	-	-	-	-
+ADM-12	administration	Не проверено	2	0	-	-	-	-	-	-
+ADM-13	administration	Не проверено	2	0	-	-	-	-	-	-
+ADM-14	administration	Не проверено	2	0	-	-	-	-	-	-
+ADM-15	administration	Не проверено	2	0	-	-	-	-	-	-
+ADM-16	administration	Не проверено	2	0	-	-	-	-	-	-
+ADM-17	administration	Не проверено	2	0	-	-	-	-	-	-
+ADM-18	administration	Не проверено	2	0	-	-	-	-	-	-
+ADM-19	administration	Не проверено	2	0	-	-	-	-	-	-
+ADM-20	administration	Не проверено	2	0	-	-	-	-	-	-
+ADM-21	administration	Не проверено	2	0	-	-	-	-	-	-
+ADM-22	administration	Не проверено	2	0	-	-	-	-	-	-
+ADM-23	administration	Не проверено	2	0	-	-	-	-	-	-
