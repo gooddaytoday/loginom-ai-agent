@@ -2232,6 +2232,72 @@ close()
                         self.assertEqual((turn['status'], turn['graph'], turn['cleanup']),
                                          ('PASS', 'PASS', 'main PASS'))
 
+    def test_model_deadline_checks_idle_written_during_poll_and_before_exit(self):
+        for idle_on_time in (True, False):
+            with self.subTest(idle_on_time=idle_on_time), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                instance = self.make_runner(root)
+                instance.options.update(spacing=0, host_load_max=1000000)
+                started = 1000.0
+                signals = []
+                log = root / 'model.stdout'
+
+                class CLI:
+                    pid = 12345
+                    now = started
+                    returncode = None
+
+                    def idle(self, elapsed):
+                        with log.open('a') as out:
+                            print(json.dumps(dict(type='session.status', sessionID='chat',
+                                timestamp=round((started + elapsed) * 1000), status=dict(type='idle'))), file=out)
+
+                    def poll(self):
+                        return self.returncode
+
+                    def wait(self, timeout=None):
+                        if self.returncode is not None:
+                            return self.returncode
+                        if idle_on_time and self.now == started:
+                            self.now = started + 179.998
+                            raise subprocess.TimeoutExpired('fake-cli', timeout)
+                        if idle_on_time and self.now == started + 180.001:
+                            self.now = started + 180.002
+                            raise subprocess.TimeoutExpired('fake-cli', timeout)
+                        if not idle_on_time:
+                            self.idle(181)
+                        self.now = started + (190 if idle_on_time else 181.001)
+                        self.returncode = 0
+                        return self.returncode
+
+                    def send_signal(self, sig):
+                        signals.append(sig)
+                        self.returncode = 130
+
+                child = CLI()
+
+                def finish_times():
+                    for finished in runner.model_finish_times(log):
+                        if child.now == started + 179.998:
+                            # Publish just after the reader has reached EOF.
+                            child.idle(179.999)
+                            child.now = started + 180.001
+                        yield finished
+
+                fake_time = types.SimpleNamespace(time=lambda: child.now, sleep=time.sleep)
+                with patch.object(runner, 'time', fake_time), patch.object(runner, 'daemon_pid', return_value=1), \
+                        patch.object(runner.subprocess, 'Popen', return_value=child), \
+                        patch.object(instance, 'memory', return_value={}):
+                    options = dict(timeout=180, model_finishes=finish_times())
+                    command = ['fake-cli', '--model', 'test/fake']
+                    if idle_on_time:
+                        self.assertEqual(instance.phase('model', command, root, **options), 0)
+                    else:
+                        with self.assertRaisesRegex(TimeoutError, '^model deadline$'):
+                            instance.phase('model', command, root, **options)
+                self.assertEqual(signals, [])
+                self.assertEqual(child.returncode, 0)
+
     def test_deadline_interrupts_cli_before_emergency_group_signals(self):
         for exits_on in ['owner', 'group', 'kill']:
             with self.subTest(exits_on=exits_on), tempfile.TemporaryDirectory() as directory:

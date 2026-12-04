@@ -2790,19 +2790,27 @@ class Runner:
                         pass  # Read the command exit status and masked stderr below.
                 end = min(self.deadline, (launched if model_finishes is not None else time.time()) + timeout)
                 closing = False
-                while child.poll() is None:
-                    loads.write(json.dumps({'at': time.time(), 'phase': name, 'load': os.getloadavg(), 'rss_bytes': self.memory(child.pid)}) + '\n')
-                    loads.flush()
-                    finished = next(model_finishes) if model_finishes is not None and not closing else None
+                while True:
+                    exited = child.poll() is not None
+                    if exited and model_finishes is None:
+                        break
+                    if not exited:
+                        loads.write(json.dumps({'at': time.time(), 'phase': name, 'load': os.getloadavg(), 'rss_bytes': self.memory(child.pid)}) + '\n')
+                        loads.flush()
+                    # A deadline observed here must include evidence already written to the journal.
                     now = time.time()
-                    if finished is not None and int(launched * 1000) / 1000 <= finished <= min(now, end):
+                    finished = next(model_finishes) if model_finishes is not None and not closing else None
+                    if finished is not None and int(launched * 1000) / 1000 <= finished <= end:
                         end = min(self.deadline, finished + MODEL_CLOSE_TIMEOUT)
                         closing = True
                     if now >= end:
                         # The CLI owns runtime close/ACK. Let it close children
                         # before interrupting the whole process group.
-                        stop_phase(child)
+                        if not exited:
+                            stop_phase(child)
                         raise TimeoutError(name + (' close deadline' if closing else ' deadline'))
+                    if exited:
+                        break
                     try: child.wait(timeout=min(1, end - now))
                     except subprocess.TimeoutExpired: pass
                 if check_exit:
