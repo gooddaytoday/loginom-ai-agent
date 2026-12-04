@@ -35,6 +35,22 @@ test("checks the entire copy path in quoted replies and accepts a standalone pat
   expect(verifyCopy(csv, folder, files, `Не «${full} backup», а ${full}.`)).toEqual([])
 })
 
+test("rejects a longer path in multiline quotes, fenced code and an unquoted line", () => {
+  const csv = Buffer.from("order,amount\r\n1,42\r\n")
+  const folder = "/sample-user/attempt"
+  const copy = "sales — копия.csv"
+  const files = [{ name: "sales.csv", bytes: csv }, { name: copy, bytes: csv }]
+  const full = `${folder}/${copy}`
+  const block = (value: string) => ["```text", value, "```"].join("\n")
+  expect(verifyCopy(csv, folder, files, block(full))).toEqual([])
+  expect(verifyCopy(csv, folder, files, `Копия сохранена: «\n${full}\n»`)).toEqual([])
+  for (const reply of [`«\n${full} backup\n»`, `«${full}\nbackup»`, block(`${full} backup`),
+    block(`${full}\nbackup`), ["`".repeat(3), full].join("\n"), `Копия сохранена: ${full} backup`]) {
+    expect(verifyCopy(csv, folder, files, reply)).toContain("copy path missing from final reply")
+  }
+  expect(verifyCopy(csv, folder, files, `${block(`${full} backup`)}\nКопия: ${full}.`)).toEqual([])
+})
+
 test("treats proved loss of the attempt folder as a product mismatch even if the answer gives the copy path", () => {
   const csv = Buffer.from("order,amount\r\nα,42\r\n")
   const folder = "/sample-user/attempt"

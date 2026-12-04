@@ -23,17 +23,21 @@ export function verifyCopy(
   }
 
   const expectedPath = `${folder}/${copyName}`
-  const formatted = /(`+)([^`\r\n]+)\1|"([^"\r\n]+)"|'([^'\r\n]+)'|«([^»\r\n]+)»|“([^”\r\n]+)”|„([^“\r\n]+)“/gu
+  const fences = /(`{3,}|~{3,})[^\r\n]*(?:\r?\n|(?![\s\S]))([\s\S]*?)(^[\t ]*\1[\t ]*(?=\r?$)|(?![\s\S]))/gmu
   let formattedPathMatches = false
-  const prose = reply.replace(formatted, (segment, ...groups: (string | number | undefined)[]) => {
+  const outsideFences = reply.replace(fences, (_segment, _fence: string, content: string, closing: string) => {
+    formattedPathMatches ||= Boolean(closing) && content.trim() === expectedPath
+    return "\n"
+  })
+  const formatted = /(`+)([^`]+)\1(?!`)|"([^"]+)"|(?<![\p{L}\p{N}])'([^']+)'(?![\p{L}\p{N}])|«([^»]+)»|“([^”]+)”|„([^“]+)“/gu
+  const prose = outsideFences.replace(formatted, (_segment, ...groups: (string | number | undefined)[]) => {
     const content = groups.slice(1, -2).find(group => typeof group === "string")?.trim()
-    if (!content?.startsWith("/")) return segment
     formattedPathMatches ||= content === expectedPath
-    return " "
+    return "\u0000"
   })
   const path = expectedPath.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
-  const boundary = String.raw`(?:^|[\s\u0060"'(<\[«=])${path}(?=$|[\s\u0060"')>\]»,!?;:]|\.(?=$|\s))`
-  if (!formattedPathMatches && !new RegExp(boundary, "u").test(prose))
+  const boundary = String.raw`(?:^|[\s(<\[=])${path}[.!?]?[\t ]*(?=\r?$)`
+  if (!formattedPathMatches && !new RegExp(boundary, "mu").test(prose))
     problems.push("copy path missing from final reply")
   return problems
 }
