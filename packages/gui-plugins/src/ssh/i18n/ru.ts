@@ -35,7 +35,8 @@ export default {
   "stage.connecting": "Подключение по SSH…",
   "stage.authentication": "Требуется аутентификация",
   "form.name": "Имя сервера (необязательно)",
-  "form.namePlaceholder": "Localhost",
+  "form.namePlaceholder": "Этот компьютер",
   "form.add": "Добавить сервер",
   "menu.delete": "Удалить",
+  "error.unavailable": "SSH недоступен",
 }

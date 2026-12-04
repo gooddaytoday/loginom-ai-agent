@@ -7,7 +7,7 @@ import type { PackageSelection } from "./contract"
 import type definition from "./index"
 import { transitionUpload, type UploadState } from "./machine"
 import { matches, visible, type Folder, type Recent, type Listing, type Package } from "./package-model"
-import { packageConnection, type Connection } from "./package-rpc"
+import { packageConnection, packageReadErrorKey, type Connection } from "./package-rpc"
 import { profileService } from "./profile-service"
 
 const PERSONAL = "/user"
@@ -46,7 +46,17 @@ export default function Picker(props: {
   const [query, setQuery] = createSignal("")
   const [searchRequest, setDeep] = createSignal<Search>()
   const [searchResult, setSearchResult] = createSignal<{ request: Search; items: Listing }>()
-  const [searchStatus, setSearchStatus] = createSignal<"running" | "done" | "stopped" | "error" | "session_limit">("done")
+
+  const [searchStatus, setSearchStatus] = createSignal<
+    "running" | "done" | "stopped" | "packages.searchFailed" | NonNullable<ReturnType<typeof packageReadErrorKey>>
+  >("done")
+
+  const searchError = () => {
+    const status = searchStatus()
+
+    if (status !== "running" && status !== "done" && status !== "stopped") return status
+  }
+
   const [byName, setByName] = createSignal(false)
   const [uploadState, setUpload] = createSignal<UploadState>({ kind: "idle", file: props.initialFile })
   const file = () => uploadState().file
@@ -182,12 +192,14 @@ export default function Picker(props: {
             setSearchResult({ request: search, items: found })
           } while (cursor)
 
-          setSearchStatus(truncated ? "error" : "done")
+          setSearchStatus(truncated ? "packages.searchFailed" : "done")
         } catch (error) {
           if (signal.aborted) return
 
-          if (ConnectionChanged(error)) setStatusIssue("changed")
-          else setSearchStatus(SessionLimit(error) ? "session_limit" : "error")
+          const key = packageReadErrorKey(error)
+
+          if (key === "changed") setStatusIssue(key)
+          else setSearchStatus(key ?? "packages.searchFailed")
         }
       })()
     },
@@ -229,7 +241,7 @@ export default function Picker(props: {
     return current ? props.recent(current.identity.key).filter((item) => matches(item.package.name, query())) : []
   })
 
-  const listError = () => ctx.t(SessionLimit(listing.error) ? "packages.sessionLimit" : "packages.listFailed")
+  const listError = () => ctx.t(packageReadErrorKey(listing.error) ?? "packages.listFailed")
 
   const date = (value: number) =>
     Number.isFinite(value) ? new Intl.DateTimeFormat(ctx.locale.locale(), { dateStyle: "medium" }).format(value) : "—"
@@ -537,9 +549,13 @@ export default function Picker(props: {
                 <Show when={searchStatus() === "stopped"}>
                   <span role="status">{ctx.t("packages.searchStopped")}</span>
                 </Show>
-                <Show when={searchStatus() === "error" || searchStatus() === "session_limit"}>
-                  <span role="alert">{ctx.t(searchStatus() === "session_limit" ? "packages.sessionLimit" : "packages.searchFailed")}</span>
-                  <ui.Button onClick={startSearch}>{ctx.t("packages.retry")}</ui.Button>
+                <Show when={searchError()}>
+                  {(key) => (
+                    <>
+                      <span role="alert">{ctx.t(key())}</span>
+                      <ui.Button onClick={startSearch}>{ctx.t("packages.retry")}</ui.Button>
+                    </>
+                  )}
                 </Show>
                 <button type="button" class="underline" onClick={() => setDeep(undefined)}>
                   {ctx.t("packages.thisFolder")}

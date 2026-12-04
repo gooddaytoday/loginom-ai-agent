@@ -1,13 +1,14 @@
-import { Option, Schema } from "effect"
+import { usePlugin } from "@opencode/plugin/gui"
 import type { QuestionRendererProps } from "@opencode/plugin/gui/builtin"
 import { DockPrompt } from "@opencode/session-ui/dock-prompt"
 import { Button } from "@opencode/ui/button"
 import { TextInput } from "@opencode/ui/text-input"
 import { createUniqueId } from "solid-js"
 
-const decodeMessage = Schema.decodeUnknownOption(Schema.String)
+import type definition from "./index"
 
 export function LoginomRepeatDock(props: QuestionRendererProps) {
+  const ctx = usePlugin<typeof definition>()
   const hintID = createUniqueId()
 
   return (
@@ -16,11 +17,11 @@ export function LoginomRepeatDock(props: QuestionRendererProps) {
       header={
         <>
           <div data-slot="question-header-top">
-            <div data-slot="question-header-title">{props.request.title}</div>
+            <div data-slot="question-header-title">{ctx.t("repeat.title")}</div>
           </div>
           <div data-slot="question-details">
             <div data-slot="question-text">
-              {Option.getOrElse(decodeMessage(props.request.metadata?.message), () => "")}
+              {ctx.t("repeat.message")}
             </div>
           </div>
         </>
@@ -35,7 +36,7 @@ export function LoginomRepeatDock(props: QuestionRendererProps) {
             disabled={props.busy}
             onClick={() => props.reply({ decision: "continue" })}
           >
-            Продолжить
+            {ctx.t("repeat.continue")}
           </Button>
           <Button
             variant="neutral"
@@ -43,7 +44,7 @@ export function LoginomRepeatDock(props: QuestionRendererProps) {
             disabled={props.busy}
             onClick={() => props.reply({ decision: "stop" })}
           >
-            Остановить
+            {ctx.t("repeat.stop")}
           </Button>
         </div>
         <form
@@ -57,7 +58,7 @@ export function LoginomRepeatDock(props: QuestionRendererProps) {
           }}
         >
           <label class="text-12-medium" for={hintID}>
-            Подсказать агенту
+            {ctx.t("repeat.hint")}
           </label>
           <div class="flex items-center gap-2">
             <TextInput
@@ -68,7 +69,7 @@ export function LoginomRepeatDock(props: QuestionRendererProps) {
               onInput={(event) => props.setDraft(event.currentTarget.value)}
             />
             <Button type="submit" variant="neutral" size="large" disabled={props.busy || !props.draft.trim()}>
-              Отправить
+              {ctx.t("repeat.send")}
             </Button>
           </div>
         </form>

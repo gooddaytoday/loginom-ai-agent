@@ -4,6 +4,7 @@ import { SessionMessage } from "@opencode/schema/session-message"
 import { Button } from "@opencode/ui/button"
 import { Icon } from "@opencode/ui/icon"
 import { createSignal, onCleanup, Show } from "solid-js"
+import { copyErrorText } from "../copy"
 import type definition from "../index"
 import { WriteOutcomeRpc } from "./contracts"
 import {
@@ -249,13 +250,7 @@ export default function Block(props: {
 
     const text = ctx.t(failure.kind === "read" ? readMessage() : reaccept() ? "failure.fileChanged" : "failure.write")
 
-    const ok = await ctx.system.copy(`${text}\n${code}`).then(
-      () => true,
-      () => false,
-    )
-
-    if (!lifetime.signal.aborted)
-      ctx.toast.show({ title: ctx.t(ok ? "failure.copied" : "failure.copyFailed"), variant: ok ? "success" : "error" })
+    await copyErrorText(ctx, `${text}\n${code}`, lifetime.signal)
   }
 
   const connectionLabel = () => {

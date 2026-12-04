@@ -128,6 +128,7 @@
         "packages/gui-plugins/src/update-feed.ts", "packages/gui-plugins/src/update-proxy.ts", "packages/gui-plugins/src/update-request.ts", "packages/gui-plugins/src/shell-escape.ts",
         "packages/app/e2e/regression/settings-wsl.spec.ts", "packages/app/e2e/utils/settings-wsl.*"],
       "notes": {
+        "packages/gui-plugins/src/wsl/i18n/ru.ts": "LAB-3579: Translate the busy-distribution message into Russian.",
         "packages/app/e2e/regression/settings-wsl.spec.ts": "LAB-3372: Verify the error toast clears both header controls and has a full-size dismiss target."
       }
     },
@@ -1175,6 +1176,22 @@
         "packages/client/src/solid/data.ts", "packages/**"
       ],
       "notes": {
+        "packages/gui-plugins/src/browser/i18n/ru.ts": "LAB-3579: Translate browser controls, annotations and site information into Russian.",
+        "packages/gui-plugins/src/context/i18n/ru.ts": "LAB-3579: Translate the context toggle into Russian.",
+        "packages/gui-plugins/src/debug/bar.tsx": "LAB-3579: Expose the accessible name of the text direction alongside the compact label.",
+        "packages/gui-plugins/src/debug/i18n/en.ts": "LAB-3579: Name both text directions for assistive technology.",
+        "packages/gui-plugins/src/debug/i18n/ru.ts": "LAB-3579: Translate debug controls, statistics and text direction into Russian.",
+        "packages/gui-plugins/src/details/i18n/ru.ts": "LAB-3579: Translate conversation moves, MCP sign-in and status into Russian.",
+        "packages/gui-plugins/src/file/i18n/ru.ts": "LAB-3579: Translate file preview and search into Russian.",
+        "packages/gui-plugins/src/goal/index.ts": "LAB-3579: Register the Russian goal catalog.",
+        "packages/gui-plugins/src/microsoft-office/index.ts": "LAB-3579: Register the Russian Office preview catalog.",
+        "packages/gui-plugins/src/pairing/index.ts": "LAB-3579: Register the Russian pairing catalog.",
+        "packages/gui-plugins/src/review/i18n/ru.ts": "LAB-3579: Translate file-change counts and loading states into Russian.",
+        "packages/gui-plugins/src/sources/index.ts": "LAB-3579: Register the Russian sources catalog.",
+        "packages/gui-plugins/src/ssh/i18n/en.ts": "LAB-3579: Use a readable example for the connection name.",
+        "packages/gui-plugins/src/ssh/i18n/ru.ts": "LAB-3579: Translate SSH availability and the connection name example into Russian.",
+        "packages/gui-plugins/src/terminal/i18n/ru.ts": "LAB-3579: Translate terminal actions and failures into Russian.",
+        "packages/gui-plugins/src/updater/i18n/ru.ts": "LAB-3579: Translate web update and reload controls into Russian.",
         "packages/gui-plugins/src/file/artifact-view.css": "LAB-3372: Wrap filenames in the mobile file toolbar and give its text room to grow.",
         "packages/gui-plugins/src/file/mobile.tsx": "LAB-3372: Wrap full filenames in mobile file tabs while retaining the larger All files target.",
         "packages/cli/src/index.ts": "LAB-3292: write a typed migration failure as the final stderr line while retaining the original error.",

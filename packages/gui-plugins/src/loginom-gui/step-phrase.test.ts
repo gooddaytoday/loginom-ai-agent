@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import { Option } from "effect"
 import { decodeLoginomMetadata } from "../../../loginom-agent/src/loginom-metadata"
 import { dict } from "./i18n/ru"
-import { decodeFacts, failureReason, failureTitle, loginomStepPhrase, nativeFailure, stepDetails } from "./step-phrase"
+import { decodeFacts, failureReason, failureTitle, loginomStepPhrase, nativeFailure, stepDetails, stepErrorCopy } from "./step-phrase"
 
 function russianCopy() {
   const messages = new Map(Object.entries(dict))
@@ -82,7 +82,20 @@ test("step details display the omitted manual edits even when every edit was omi
   expect(details(-1)).toEqual([])
 })
 
-test("uses the confirmed error code and short reason without inferring a retry limit", () => {
+test.each([
+  {
+    message: 'NODE_EXECUTION_FAILED — Loginom не ответил\n{"private":"raw"}',
+    title: "Не удалось выполнить узел в Loginom · Loginom не ответил · попытка 1",
+  },
+  {
+    message: "NODE_EXECUTION_FAILED",
+    title: "Не удалось выполнить узел в Loginom · попытка 1",
+  },
+  {
+    message: "The node timed out",
+    title: "Не удалось выполнить узел в Loginom · The node timed out · попытка 1",
+  },
+])("shows a code-free step title and copies a localized error followed by the code", ({ message, title }) => {
   const facts = Option.getOrUndefined(
     decodeFacts({
       ...settled,
@@ -92,15 +105,14 @@ test("uses the confirmed error code and short reason without inferring a retry l
       attempt: 1,
       error: {
         code: "NODE_EXECUTION_FAILED",
-        message: 'Loginom не ответил\n{"private":"raw"}',
+        message,
         source: "loginom",
       },
     }),
   )
 
-  expect(failureTitle(russianCopy(), facts)).toBe(
-    "Не удалось выполнить узел в Loginom · NODE_EXECUTION_FAILED — Loginom не ответил · попытка 1",
-  )
+  expect(failureTitle(russianCopy(), facts)).toBe(title)
+  expect(stepErrorCopy(russianCopy(), facts)).toBe("Не удалось выполнить узел в Loginom\nNODE_EXECUTION_FAILED")
   expect(failureReason(russianCopy(), undefined)).toBeUndefined()
 })
 
