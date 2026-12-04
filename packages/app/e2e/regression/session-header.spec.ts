@@ -828,13 +828,20 @@ test.describe("revert", () => {
     await chooseUserMessageAction(page, message, "Undo")
     await expect(prompt).toHaveText("Second prompt")
 
+    const toast = page.locator('[data-sonner-toast][data-mounted="true"]').filter({
+      has: page.getByText("Reverted", { exact: true }),
+    })
+    await expect(toast).toBeVisible()
+    // The draft updates while the toast is still sliding into place.
+    await expect.poll(() => toast.evaluate((element) => element.getAnimations().length)).toBe(0)
+
     const cleared = page.waitForRequest(
       (request) =>
         request.method() === "DELETE" && new URL(request.url()).pathname === `/api/session/${session.id}/revert`,
     )
 
     // The mock server never sends session.revert.staged, so Undo must not depend on it.
-    await page.getByRole("button", { name: "Undo", exact: true }).click()
+    await toast.getByRole("button", { name: "Undo", exact: true }).click()
     await cleared
     await expect(prompt).toHaveText("Unsent draft")
   })
