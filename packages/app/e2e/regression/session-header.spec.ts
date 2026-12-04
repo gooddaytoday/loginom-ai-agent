@@ -831,6 +831,7 @@ test.describe("revert", () => {
     const toast = page.locator('[data-sonner-toast][data-mounted="true"]').filter({
       has: page.getByText("Reverted", { exact: true }),
     })
+
     await expect(toast).toBeVisible()
     // The draft updates while the toast is still sliding into place.
     await expect.poll(() => toast.evaluate((element) => element.getAnimations().length)).toBe(0)
