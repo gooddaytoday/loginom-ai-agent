@@ -961,6 +961,14 @@ while b'\x04' not in data: data+=os.read(sys.stdin.fileno(),4096)
                 self.assertEqual(result['status'], 'FAIL', result)
                 self.assertEqual(result['failure_class'], error, result)
 
+    def test_attempt_cancelled_before_spawn_does_not_require_an_ack(self):
+        def cancelled_attempt(_attempt, _package, ack_dir):
+            (ack_dir / 'runtime-attempt-earlier.cancelled-before-spawn').touch()
+
+        with tempfile.TemporaryDirectory() as directory:
+            result, _, _ = self.refusal_run(Path(directory), after_model=cancelled_attempt)
+        self.assertEqual(result['status'], 'PASS', result)
+
     def check_next_cli_cleanup(self, variant, other_status, error):
         def finish_next_cli(attempt, package, ack_dir):
             foreign_attempt = attempt.with_name('next-cli')
