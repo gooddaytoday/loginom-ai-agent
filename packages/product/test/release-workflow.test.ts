@@ -260,8 +260,19 @@ describe("loginom-release workflow", () => {
     expect(build.run).toMatch(/^unset CSC_LINK\s*\n\s*bun run --cwd packages\/desktop build$/m)
   })
 
-  test("the Linux job also runs cli-resources.test.ts", () => {
-    expect(workflow).toContain("bun test --timeout 60000 test/cli-resources.test.ts")
+  test("the Linux job provisions pinned Node before running cli-resources.test.ts", () => {
+    const steps = doc.jobs["verify-linux"].steps
+    const cliTest = steps.findIndex(
+      (step: { run?: string }) => step.run === "bun test --timeout 60000 test/cli-resources.test.ts",
+    )
+    expect(cliTest).toBeGreaterThan(-1)
+    expect(steps.slice(0, cliTest)).toContainEqual(
+      expect.objectContaining({
+        uses: "./.github/actions/setup-loginom-inputs",
+        if: "github.event_name != 'push' || github.ref_type != 'tag'",
+        with: { "node-only": "true" },
+      }),
+    )
   })
 
   test("SHA256SUMS.txt is written only after all three platforms are verified", () => {
