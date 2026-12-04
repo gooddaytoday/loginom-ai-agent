@@ -35,7 +35,7 @@ test("Windows Studio sends creation and editing snapshots to the selected Deskto
       await link.click()
       const [, edit] = await page.evaluate(() => window.desktopLinks)
 
-      const registered = desktopScheme(channel, "win32")
+      const registered = desktopScheme(channel)
       for (const [url, action, id] of [
         [create, "create", "00000000-0000-4000-8000-000000000001"],
         [edit, "edit", "00000000-0000-4000-8000-000000000002"],
