@@ -24,7 +24,10 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], schema: Pack
 
             if (review?.sessionID === props.session.id && review.turnID === message.id &&
                 (review.edits.length || review.summary)) {
-              return { key: JSON.stringify([props.session.key, message.id, part.id, review.revision]), review }
+              return {
+                key: JSON.stringify([props.session.key, props.session.directory, message.id, part.id, review.revision]),
+                review,
+              }
             }
           }
         }
@@ -36,7 +39,13 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], schema: Pack
             <Show when={changes()?.key === key && changes()?.review}>
               {(review) => (
                 <Suspense>
-                  <Card changes={review()} session={props.session} replacements={replacements} openSchema={schema.openChanges} />
+                  <Card
+                    changes={review()}
+                    session={props.session}
+                    replacements={replacements}
+                    actions={schema.changeActions(props.session, key)}
+                    openSchema={(session, changes, actions) => schema.openChanges(session, { key, changes, actions })}
+                  />
                 </Suspense>
               )}
             </Show>

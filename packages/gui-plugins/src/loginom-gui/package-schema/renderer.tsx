@@ -6,6 +6,7 @@ import { Option, Schema } from "effect"
 import { createMemo, createResource, lazy, Suspense, untrack } from "solid-js"
 import { copyText, isInvalidSession, readPackageCopy, reportUnavailableCopy, samePackage } from "../copy"
 import type { ChangesWithSchema } from "../package-changes-data"
+import type { PackageChangeActions } from "../package-changes-model"
 import type { ReplacementRequests } from "../package-changes-replacements"
 import { PackageSchema, readFinding, type CheckedFinding, type Snapshot, type StepNode } from "./contract"
 import { transition, type LoadResult, type SessionRequest, type SessionTarget, type State } from "./machine"
@@ -20,7 +21,9 @@ const SchemaPage = lazy(() => import("./page"))
 
 type SchemaPreview = { client: ServerRef["client"]; snapshot: Extract<Snapshot, { source: "saved" }> }
 
-type ComparisonVisit = { session: MountedSession; client: ServerRef["client"]; changes: ChangesWithSchema }
+type Comparison = { key: string; changes: ChangesWithSchema; actions: PackageChangeActions }
+
+type ComparisonVisit = Comparison & { session: MountedSession; client: ServerRef["client"] }
 
 function packageWorkflow(state: State) {
   if (state.status !== "ready") return
@@ -239,9 +242,9 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], replacements
       const visit = () => visits.get(new URLSearchParams(router.path().split("?", 2)[1]).get("visit") ?? "")
 
       const comparisonActions = () => {
-        const session = visit()?.comparison?.session
+        const comparison = visit()?.comparison
 
-        if (session) return { session, replacements }
+        if (comparison) return { ...comparison, replacements }
       }
 
       const model = createSchemaModel(async (request, signal) => {
@@ -328,7 +331,7 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], replacements
           <SchemaPage
             {...model}
             t={ctx.t}
-            comparisonActions={comparisonActions()}
+            comparison={comparisonActions()}
             packageCopy={verifiedCopy}
             copyPackage={() => void copyPackage()}
             copyText={(text) => void copyText(ctx, text)}
@@ -382,8 +385,14 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], replacements
     preview,
     openChecked: (session: Pick<MountedSession, "id" | "server" | "directory">, finding: CheckedFinding) =>
       open(session, { finding }),
-    openChanges: (session: MountedSession, changes: ChangesWithSchema) =>
-      open(session, {}, undefined, { session, client: session.server.client, changes }),
+    openChanges: (session: MountedSession, comparison: Comparison) =>
+      open(session, {}, undefined, { ...comparison, session, client: session.server.client }),
+    changeActions(session: MountedSession, key: string) {
+      // Keep the action state while the conversation is unmounted for its diagram.
+      for (const { comparison } of [...visits.values()].reverse()) {
+        if (comparison?.key === key && comparison.client === session.server.client) return comparison.actions
+      }
+    },
     openNode: (session: MountedSession, node: StepNode | string, preview?: SchemaPreview) =>
       open(session, Schema.is(Schema.String)(node) ? { targetGuid: node } : { node }, preview),
     canOpen(sessionKey: string | undefined, node: StepNode) {
