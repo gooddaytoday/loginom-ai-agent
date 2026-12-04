@@ -52,12 +52,14 @@ on:
       - "!packages/**/AGENTS.md"
       - "!packages/**/README.md"
       - "!packages/**/docs/**"
-      - "!packages/process-daemon/*.md"
       - "!packages/process-daemon/src/ghostty/tests.rs"
-      # The installer carries Help, skills, and the PTY README alongside its notices.
+      # The installers carry Help, skills, and top-level PTY notices.
       - "packages/product/help/**"
       - "packages/product/skills/**"
-      - "packages/process-daemon/README.md"
+      - "packages/process-daemon/*"
+      - "!packages/process-daemon/AGENTS.md"
+      - "!packages/process-daemon/PLAN.md"
+      - "!packages/process-daemon/SPEC.md"
 
 permissions:
   contents: read

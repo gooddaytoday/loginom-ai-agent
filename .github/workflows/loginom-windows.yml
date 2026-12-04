@@ -32,6 +32,7 @@ on:
       - "patches/**"
       - "script/build-windows.ps1"
       - "script/native-arch.ts"
+      - "script/test-windows-profile.ps1"
       - "tsconfig.json"
       # Desktop and CLI build inputs, including their workspace dependencies.
       - "packages/ai/**"
@@ -76,12 +77,34 @@ on:
       - "!packages/**/AGENTS.md"
       - "!packages/**/README.md"
       - "!packages/**/docs/**"
-      - "!packages/process-daemon/*.md"
       - "!packages/process-daemon/src/ghostty/tests.rs"
-      # The installer carries Help, skills, and the PTY README alongside its notices.
+      # The installers carry Help, skills, and top-level PTY notices.
       - "packages/product/help/**"
       - "packages/product/skills/**"
-      - "packages/process-daemon/README.md"
+      - "packages/process-daemon/*"
+      - "!packages/process-daemon/AGENTS.md"
+      - "!packages/process-daemon/PLAN.md"
+      - "!packages/process-daemon/SPEC.md"
+      # These files are inputs to this workflow's source and installed-package checks.
+      - "packages/cli/test/profile-windows.test.ts"
+      - "packages/desktop/electron.vite.config.test.ts"
+      - "packages/desktop/electron-builder.config.test.ts"
+      - "packages/desktop/scripts/copy-icons.test.ts"
+      - "packages/desktop/scripts/release/artifact.test.ts"
+      - "packages/desktop/src/main/app-identity.test.ts"
+      - "packages/desktop/test/loginom/committed-hash-attributes.test.mjs"
+      - "packages/desktop/test/loginom/fixtures/standalone-cli/*/sales.csv"
+      - "packages/desktop/test/loginom/fixtures/standalone-cli/manifest.json"
+      - "packages/desktop/test/loginom/safe-storage-smoke.cjs"
+      - "packages/desktop/test/loginom/windows-installed-smoke*.ps1"
+      - "packages/desktop/test/loginom/windows-sidecar-smoke*.mjs"
+      - "packages/loginom-host/test/cli-credentials.test.ts"
+      - "packages/loginom-host/test/cli-install-windows.test.ts"
+      - "packages/loginom-host/test/cli-manifest.test.ts"
+      - "packages/loginom-host/test/environment.test.ts"
+      - "packages/loginom-host/test/fixtures/product-skills.ts"
+      - "packages/loginom-host/test/native-resource-candidates.test.ts"
+      - "packages/loginom-host/test/process.test.ts"
 
 permissions:
   contents: read

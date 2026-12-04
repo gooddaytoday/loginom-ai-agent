@@ -124,9 +124,9 @@
         "packages/desktop/script/windows-installer.test.ts": "LAB-2918: execute URI cleanup with handlers owned by this executable and by a sibling executable.",
         "packages/cli/script/build.ts": "LAB-2826: exclude the Windows ia32 ffi-rs optional binding from the x64 and arm64 Bun executables. LAB-3107: bake the standalone browser recovery build flag into the CLI.",
         ".github/workflows/loginom-linux.yml": "LAB-3086: verify the standalone CLI's product name and version.",
-        ".github/workflows/loginom-macos.yml": "LAB-3086: verify the standalone CLI's product name and version. LAB-3738: filter pull requests by candidate build inputs, including the PTY README shipped with notices, and skip test- and documentation-only changes, including component test fixtures and Playwright setup.",
+        ".github/workflows/loginom-macos.yml": "LAB-3086: verify the standalone CLI's product name and version. LAB-3738: filter pull requests by candidate inputs, keeping the packaged PTY notices and README and skipping component tests, Playwright setup and repository documentation.",
         ".github/workflows/loginom-pty.yml": "LAB-3738: exclude standalone tests and documentation from the pull request trigger.",
-        ".github/workflows/loginom-windows.yml": "LAB-3086: verify the installed standalone CLI's product name and version. LAB-3738: filter pull requests by Desktop and CLI build inputs, including the PTY README shipped with notices, and skip test- and documentation-only changes, including component test fixtures and Playwright setup."
+        ".github/workflows/loginom-windows.yml": "LAB-3086: verify the installed standalone CLI's product name and version. LAB-3738: filter pull requests by Desktop and CLI build inputs, keeping the packaged PTY notices and README and the workflow's source, profile and installed-package checks."
       }
     },
     {
