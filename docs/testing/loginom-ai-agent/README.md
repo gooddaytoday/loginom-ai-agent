@@ -176,7 +176,7 @@ Beta,1,1
 
 REC-01/CON-07 выполняются на одноразовом тестовом пакете с управляемой сетевой точкой отказа. В отчёте фиксируется, в какой момент произошёл разрыв. Простой таймаут до отправки запроса не доказывает обработку неопределённого исхода. Повреждать рабочие runtime-файлы или отключать общий сервер для проверки не нужно.
 
-**CON-03, CON-07, CON-08 на установленном Linux DEB.** Соберите обычный Desktop канала `dev`. В отдельном дереве сборки перед упаковкой тестового DEB пересоберите только Host, передав абсолютный путь к подготовленному каталогу `packages/desktop/resources/loginom/host`:
+**UI-02, CON-01…04, CON-07/08 на установленном Linux DEB.** Подготовьте обычный Desktop канала `dev` или `prod`. Для CON-03/08 в отдельном дереве сборки на том же SHA пересоберите только Host перед упаковкой тестового DEB. Передайте абсолютный путь к подготовленному каталогу `packages/desktop/resources/loginom/host`.
 
 ```bash
 bun packages/loginom-host/script/build-node-host.ts "$PWD/packages/desktop/resources/loginom/host" --connection-fixture
@@ -187,12 +187,22 @@ bun packages/loginom-host/script/build-node-host.ts "$PWD/packages/desktop/resou
 Установите DEB (`dpkg -i`) в одноразовом Docker Ubuntu x64. Для прогона отключите внешнюю сеть (`--network none`), оставьте песочницы Electron и Chromium включёнными, используйте обычного пользователя, Xvfb, отдельный D-Bus и разблокированное временное хранилище Secret Service. Из дерева с установленными зависимостями Bun 1.4.4 запустите:
 
 ```bash
-bun scripts/candidate-check/con-faults-linux.mjs \
-  /opt/loginom-ai-agent-dev/loginom-ai-agent-dev "$EVIDENCE" \
-  con03 con07 start before-activate lost-runtime
+# Обычный DEB. DESKTOP — абсолютный путь к программе из установленного пакета.
+(
+  set -e
+  for row in ui02 con01-ready con02-files-503 con04 con07 release-control; do
+    bun scripts/candidate-check/con-faults-linux.mjs "$DESKTOP" "$EVIDENCE/$row" "$row"
+  done
+)
+
+# Тестовый DEB с Host fixture.
+bun scripts/candidate-check/con-faults-linux.mjs "$DESKTOP" "$EVIDENCE/con03" con03
+bun scripts/candidate-check/con-faults-linux.mjs "$DESKTOP" "$EVIDENCE/con08" start before-activate lost-runtime
 ```
 
-`EVIDENCE` — абсолютный путь к пустому доступному для записи каталогу. Драйвер заводит отдельный профиль для каждого сценария, использует только модель `test/test-model` и Loginom на loopback. Если Chromium не может создать вложенные namespaces, тестовый контейнер с `--network none` можно запустить с `--cap-add SYS_ADMIN` и `--security-opt seccomp=unconfined --security-opt apparmor=unconfined`: приложение и Chromium по-прежнему запускаются с песочницей от обычного пользователя. Для отчёта достаточно вывода и PNG 1280×800 и 800×750; профили, журнал модели и файлы Secret Service не прикладывайте. В отдельном контейнере с обычным DEB запустите только `release-control`: оба маркера должны остаться нетронутыми, сохранение должно сменить generation.
+`EVIDENCE` — абсолютный путь к новому доступному для записи каталогу. Драйвер заводит отдельный профиль для каждого сценария, использует модель `test/test-model` и Loginom на loopback. Если Chromium не может создать вложенные namespaces, тестовый контейнер с `--network none` можно запустить с `--cap-add SYS_ADMIN` и `--security-opt seccomp=unconfined --security-opt apparmor=unconfined`: приложение и Chromium по-прежнему запускаются с песочницей от обычного пользователя. Для отчёта достаточно вывода и PNG 1280×800 и 390×844. В `release-control` оба маркера должны остаться нетронутыми, сохранение должно сменить generation.
+
+В чистом обычном профиле индикатор предлагает «Подключить» к публичному стенду. Драйвер `ui02` сохраняет адрес фикстуры через «Настройки → Loginom». После сохранения оба входа должны открывать эту форму до и после холодного старта.
 
 - **CON-03:** перед «Проверить» создайте пустой файл `<data>/loginom/con03-help-auth`. Тестовый Host один раз возвращает `LOGINOM_KNOWLEDGE_AUTH_FAILED` на границе встроенной справки, до входа в Loginom. Это имитация отказа ключа: в форме поля ключа нет, справка в кандидате работает локально. Отдельно проверьте закрытый loopback-порт и неверный пароль; все три ошибки различимы, прежнее поколение осталось рабочим.
 - **CON-07:** откройте одноразовый пакет как копию для редактирования. Фикстура принимает финальный `MoveFile`, публикует копию, обрывает передачу ответа и оставляет чтение результата недоступным. Если чтение доступно, Runtime может подтвердить исход и сценарий не проверит неопределённый результат. Сверьте факт публикации, неопределённый receipt и историю разговора, сохранение второго подключения и холодный старт. В журнале фикстуры должен остаться один MoveFile без второго запроса после смены поколения или старта.
