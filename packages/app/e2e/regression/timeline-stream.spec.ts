@@ -833,8 +833,8 @@ test.describe("static projection", () => {
     await group.getByRole("button").click()
     const loaded = group.locator('[data-component="tool-loaded-item"]')
     await expect(loaded).toHaveCount(2)
-    await expect(loaded.nth(0)).toHaveAttribute("aria-label", "Loaded ocpr, effect, ui-pr-screenshots skills")
-    await expect(loaded.nth(1)).toHaveAttribute("aria-label", "Loaded opencode skill")
+    await expect(loaded.nth(0)).toHaveAttribute("aria-label", "Loaded skills: ocpr, effect, ui-pr-screenshots")
+    await expect(loaded.nth(1)).toHaveAttribute("aria-label", "Loaded skill: opencode")
   })
 
   test("leaves tools expanded by settings outside the collapsed stack", async ({ page }) => {

@@ -105,6 +105,28 @@ for (const { locale, width, version } of [
   })
 }
 
+for (const width of [1440, 390]) {
+  test(`Russian detailed timeline setting fits at ${width}px`, async ({ page }, testInfo) => {
+    await page.setViewportSize({ width, height: 900 })
+    await mockWorkspace(page, { name: "Timeline settings", seed: { locale: "ru" } })
+    await page.goto("/settings?tab=general")
+
+    const timeline = page.getByRole("region", { name: "Хронология" })
+    const slider = timeline.getByRole("slider", { name: "Подробности временной шкалы" })
+    await slider.press("End")
+    await slider.press("ArrowLeft")
+    await expect(slider).toHaveAttribute("aria-valuetext", "Подробно")
+
+    const description = timeline.getByText(
+      "Подробно: Разворачивать вывод терминала и правки. Показывать помощников отдельно, остальные действия группировать.",
+      { exact: true },
+    )
+    await description.scrollIntoViewIfNeeded()
+    await expectTextToFit(description)
+    await page.screenshot({ animations: "disabled", path: testInfo.outputPath(`settings-ru-${width}.png`) })
+  })
+}
+
 test("diagnostics flags a disconnected catalog but treats a starting Loginom Host as neutral", async ({ page }, testInfo) => {
   const checks: unknown[] = []
   await mockWorkspace(page, {
