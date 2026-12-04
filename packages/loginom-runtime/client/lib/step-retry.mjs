@@ -130,6 +130,13 @@ export function createStepRetry({workspace,observe,receipt,rebound,checkContinua
     if(!step)return reply;
     if(isEditedDraft?.(id))refuseDraft(step);
     const current=receipt(id)??replyReceipt(reply,id);
+    const rejection=!current&&step.save&&admitted===step?replyReceipt(reply,null):undefined;
+    if(rejection?.request_rejected===true&&rejection.action_key==='request.validate'&&rejection.effect_possible===false){
+      // Validation refused before the executor admitted this Save.
+      steps.delete(id);
+      step.outcome='not_applied';
+      return withStepFields(reply,facts(step));
+    }
     if(noEffect(current))step.unapplied=true;
     if(!step.outcome&&value?.state==='running'){
       if(value.operation_id===id)return reply;

@@ -1066,8 +1066,15 @@ export async function createBridge(config, session, { browserTransport: managedB
                 tracksCreatedPackage = active === destination && await ownsCreatedPackage(prepared);
               } else {
                 const access = await packageEditAccess(prepared,args.action_key==='package.save_checkpoint');
-                if (!access || (active && destination !== active))
-                  throw Error('Save requires the owned agent copy. Use the package card to replace an original.');
+                if (!access || (active && destination !== active)) {
+                  const message = 'Save requires the owned agent copy. Use the package card to replace an original.';
+                  if (access === 'draft') return actionReply({status:'NOT_APPLIED',action_key:'request.validate',action_revision:'1',
+                    operation_id:null,phase:'request_rejected',request_rejected:true,effect_possible:false,cleanup_complete:true,
+                    error:{code:'REQUEST_REJECTED',message},next_step:{tool:'dock_action_run',
+                      arguments:{action_key:args.action_key,parameters:{path:active,conflict_policy:args.parameters?.conflict_policy}},
+                      instruction:'Retry Save with this exact copy path and a new operation_id.'}},{userProfile});
+                  throw Error(message);
+                }
                 if (access === 'new') {
                   if (!packageCopyPath(destination) || !destination.startsWith(packageCopy.root + '/'))
                     throw Error('A new package must be saved within your own Loginom folder');
