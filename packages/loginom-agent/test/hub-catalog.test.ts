@@ -5,6 +5,7 @@ import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { readOnlineCatalog, readOnlineScenario, readOnlineSkill } from "../src/hub-catalog"
+import { hubSkillsProfile } from "../src/hub-skills"
 import { scenario, testCatalog } from "./fixture/hub"
 
 async function fixture(scenarioBytes?: Uint8Array) {
@@ -97,6 +98,33 @@ test("a Loginom-signed scenario supplies its README and preserves the exact bina
   hub.publish(next)
   hub.file(archive, Buffer.from("damaged"))
   expect(await preview()).toBeUndefined()
+})
+
+test("a scenario requiring a newer agent cannot be copied to Loginom", async () => {
+  const bytes = Uint8Array.of(0x50, 0x4b, 0, 0xff)
+  await using hub = await fixture(bytes)
+  let uploads = 0
+  const { handlers } = hubSkillsProfile()(
+    { baseURL: hub.baseURL, profile: hub.profile, trustedRoot: hub.trustedRoot, agentVersion: "0.4.0" },
+    async () => true,
+    () => true,
+    async ({ name }) => {
+      uploads++
+      return { kind: "package", name, path: `/user/${name}`, modifiedAt: "", sizeBytes: bytes.length }
+    },
+  )
+  const call = {
+    signal: AbortSignal.timeout(10_000),
+    error(...[type, message, data]: [string, string, ...unknown[]]): never {
+      throw Object.assign(new Error(message), { type, data })
+    },
+  }
+  const preview = await handlers.previewScenario({ id: scenario.id, version: scenario.version, generation: 1 }, call)
+  if (!("ticket" in preview)) throw new Error("Missing scenario preview ticket")
+  expect(preview.card.requires.agent).toBe(">=0.5.0")
+  const outcome = await handlers.openScenario({ ticket: preview.ticket, folder: "/user" }, call)
+    .catch((error: unknown) => error)
+  expect({ outcome, uploads }).toMatchObject({ outcome: { type: "incompatible", data: "agent" }, uploads: 0 })
 })
 
 test("signed metadata supplies the original cards and the reviewing role", async () => {

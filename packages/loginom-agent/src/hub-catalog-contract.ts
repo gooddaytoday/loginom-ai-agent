@@ -95,7 +95,11 @@ export const HubCatalogBaseRpc = Rpc.define({
     openScenario: {
       input: Schema.toStandardSchemaV1(Schema.Struct({ ticket: Ticket, folder: Schema.Literal("/user") })),
       output: Schema.toStandardSchemaV1(Package),
-      errors: { ...previewErrors, ...UploadRpc.methods.upload.errors, incompatible: noData },
+      errors: {
+        ...previewErrors,
+        ...UploadRpc.methods.upload.errors,
+        incompatible: Schema.toStandardSchemaV1(Schema.UndefinedOr(Schema.Literal("agent"))),
+      },
     },
   },
   events: {},
