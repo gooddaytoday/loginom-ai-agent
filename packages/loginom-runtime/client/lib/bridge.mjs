@@ -1250,7 +1250,7 @@ export async function createBridge(config, session, { browserTransport: managedB
                     admission.savedFile={fileExists:null};
                     const file=await readSavedFile({origin:new URL(config.loginomUrl).origin,build:session.metadata.targetIdentity.loginom_build,
                       path:admission.path,tabTid:workflow.tab_tid,documentId:prepared.document_id,sessionId:session.metadata.sessionId,
-                      account:savedState.account},savedOutcome.operation_id);
+                      account:savedState.account,afterSave:true},savedOutcome.operation_id);
                     const {graphs,evidence,fileExists,packageGraphMatch}=await readSavedPackageFacts({file,before});
                     admission.savedFile={fileExists,evidence,packageGraphMatch};
                     if(!graphs||!before) throw Error('Saved graph comparison unavailable');
