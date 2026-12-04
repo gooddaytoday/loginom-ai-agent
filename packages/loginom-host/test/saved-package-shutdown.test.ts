@@ -117,22 +117,29 @@ test("a runtime exit without requested closure cannot certify normal CLI shutdow
   }
 })
 
-test.each(["writable", "missing", "partial"] as const)("runner close ACK stays in its invocation directory (%s)", async (mode) => {
+test.each(["writable", "missing", "partial", "partial-first", "default", "relative"] as const)(
+  "runner close ACK stays in its invocation directory (%s)", async (mode) => {
   const directory = await mkdtemp(join(fixture.directory, "runner-ack-"))
   const acknowledgements = join(directory, "ack")
-  const runtimeSessionId = "10203d04-0506-4708-890a-0b0c0d0e0f10"
-  if (mode !== "missing") await mkdir(acknowledgements)
+  const runtimeSessionIds = ["10203d04-0506-4708-890a-0b0c0d0e0f10"]
+  if (mode === "partial-first") runtimeSessionIds.push("10203d04-0506-4708-890a-0b0c0d0e0f11")
+  const scoped = mode !== "default" && mode !== "relative"
+  if (scoped && mode !== "missing") await mkdir(acknowledgements)
   const injected = join(directory, "enospc")
+  const starts = join(directory, "starts")
   let entry = fixture.entry
-  if (mode === "partial") {
+  if (mode === "partial" || mode === "partial-first") {
     entry = join(directory, "fail-ack-write.mjs")
     await Bun.write(entry, `
       import fs from "node:fs/promises";
       import { syncBuiltinESMExports } from "node:module";
-      import { dirname } from "node:path";
+      import { basename, dirname } from "node:path";
       const write = fs.writeFile;
+      let failed = false;
       fs.writeFile = async (path, data, options) => {
-        if (dirname(String(path)) !== ${JSON.stringify(acknowledgements)}) return write(path, data, options);
+        if (failed || dirname(String(path)) !== ${JSON.stringify(acknowledgements)} ||
+            !basename(String(path)).startsWith("runtime-close-")) return write(path, data, options);
+        failed = true;
         const partial = Buffer.from(data).subarray(0, 8);
         await write(path, partial, options);
         await write(${JSON.stringify(injected)}, String(partial.byteLength));
@@ -143,13 +150,22 @@ test.each(["writable", "missing", "partial"] as const)("runner close ACK stays i
     `)
   }
   const configured = await configuredRuntime(directory, `
+    import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+    const sessions = ${JSON.stringify(runtimeSessionIds)};
+    const starts = ${JSON.stringify(starts)};
+    let runtimeSessionId;
     process.on('message', m => {
-      if (m.operation === 'start') process.send({ id: m.id, result: {
-        protocol: 1, generation: m.input.generation, chat: m.input.chat, ready: true,
-        runtimeSessionId: ${JSON.stringify(runtimeSessionId)},
-      } });
+      if (m.operation === 'start') {
+        const index = existsSync(starts) ? Number(readFileSync(starts, 'utf8')) : 0;
+        runtimeSessionId = sessions[index];
+        writeFileSync(starts, String(index + 1));
+        process.send({ id: m.id, result: {
+          protocol: 1, generation: m.input.generation, chat: m.input.chat, ready: true, runtimeSessionId,
+        } });
+      }
       if (m.operation === 'call') process.send({ id: m.id, result: {
-        result: { ok: true }, recoveryPending: false, activeWork: false,
+        result: { runtimeSessionId }, recoveryPending: false, activeWork: false,
+        readCleanupPending: sessions.length > 1 && runtimeSessionId === sessions[0],
       } });
       if (m.operation === 'interrupt') process.send({ id: m.id, result: { interrupted: true } });
       if (m.operation === 'close') process.send({ id: m.id, result: { closed: true } }, () => process.disconnect());
@@ -157,34 +173,60 @@ test.each(["writable", "missing", "partial"] as const)("runner close ACK stays i
   `)
   const host = await launchNodeHost({
     node: fixture.node, entry, ...configured, headless: true, closeSavedPackageOnShutdown: true,
-    environment: { ...process.env, LOGINOM_AI_AGENT_RUN_CHECK_ACK_DIR: acknowledgements },
+    environment: {
+      ...process.env,
+      LOGINOM_AI_AGENT_RUN_CHECK_ACK_DIR: scoped ? acknowledgements : mode === "relative" ? "relative-ack" : undefined,
+    },
   })
   try {
     await host.request("connection.ready", {})
-    await host.request("acquire", { run: "one", session: "chat" })
-    await host.request("scope", {
-      run: "one", mode: "bind", scope: { taskMessageID: "msg_original", profile: "loginom-automation" },
-    })
-    expect(await host.request("call", {
-      run: "one", userMessage: "msg_original", name: "dock_prepare", args: {},
-    })).toEqual({ ok: true })
-    await host.request("release", { run: "one" })
+    for (const runtimeSessionId of runtimeSessionIds) {
+      await host.request("acquire", { run: runtimeSessionId, session: "chat" })
+      await host.request("scope", {
+        run: runtimeSessionId, mode: "bind", scope: { taskMessageID: "msg_original", profile: "loginom-automation" },
+      })
+      const call = host.request("call", {
+        run: runtimeSessionId, userMessage: "msg_original", name: "dock_prepare", args: {},
+      })
+      if (mode === "missing") await expect(call).rejects.toThrow()
+      else expect(await call).toEqual({ runtimeSessionId })
+      await host.request("release", { run: runtimeSessionId })
+    }
   } finally {
     await host.close()
   }
   expect(await host.exited).toEqual({ code: 0, signal: null })
-  expect((await readdir(join(configured.root, "runtime"))).filter((name) => name.startsWith("runtime-close-"))).toEqual([])
-  if (mode === "writable") {
-    const files = await readdir(acknowledgements)
-    expect(files).toHaveLength(1)
-    expect(await Bun.file(join(acknowledgements, files[0])).json()).toMatchObject({
-      pid: expect.any(Number), session_id: runtimeSessionId, closed_ack: true, exit_code: 0, exit_signal: null,
-    })
-  } else if (mode === "partial") {
-    expect(await readFile(injected, "utf8")).toBe("8")
-    expect(await readdir(acknowledgements)).toEqual([])
-  } else {
+  if (mode === "missing") {
+    await expect(readFile(starts)).rejects.toMatchObject({ code: "ENOENT" })
     await expect(readdir(acknowledgements)).rejects.toMatchObject({ code: "ENOENT" })
+    return
+  }
+  const runtimeDir = join(configured.root, "runtime")
+  const ordinaryAcks = (await readdir(runtimeDir)).filter((name) => name.startsWith("runtime-close-"))
+  if (!scoped) {
+    expect(ordinaryAcks).toHaveLength(1)
+    const ack = await Bun.file(join(runtimeDir, ordinaryAcks[0])).json()
+    expect(ack).toMatchObject({ closed_ack: true, exit_code: 0 })
+    expect(ack).not.toHaveProperty("session_id")
+    expect(ack).not.toHaveProperty("attempt_id")
+    return
+  }
+  expect(ordinaryAcks).toEqual([])
+  const files = await readdir(acknowledgements)
+  const absentFirst = mode === "partial" || mode === "partial-first"
+  if (absentFirst) expect(await readFile(injected, "utf8")).toBe("8")
+  const markers = files.filter((name) => name.startsWith("runtime-attempt-") && name.endsWith(".expected"))
+  expect(markers).toHaveLength(runtimeSessionIds.length)
+  const acks = files.filter((name) => name.startsWith("runtime-close-") && name.endsWith(".json"))
+  const closedSessions = absentFirst ? runtimeSessionIds.slice(1) : runtimeSessionIds
+  expect(acks).toHaveLength(closedSessions.length)
+  expect(files).toHaveLength(markers.length + acks.length)
+  for (const [index, path] of acks.entries()) {
+    const ack = await Bun.file(join(acknowledgements, path)).json()
+    expect(ack).toMatchObject({
+      pid: expect.any(Number), session_id: closedSessions[index], closed_ack: true, exit_code: 0, exit_signal: null,
+    })
+    expect(markers).toContain(`runtime-attempt-${ack.attempt_id}.expected`)
   }
 }, 10_000)
 

@@ -2573,8 +2573,12 @@ def close_record(path):
 
 
 def invocation_close_acks(directory):
+    attempts = {path.stem.removeprefix('runtime-attempt-') for path in directory.glob('runtime-attempt-*.expected')}
     acks = [close_record(path) for path in directory.glob('runtime-close-*.json')]
-    return acks if all(type(ack.get('closed_ack')) is bool for ack in acks) else []
+    if len(acks) != len(attempts) or not all(
+            type(ack.get('closed_ack')) is bool and isinstance(ack.get('attempt_id'), str) for ack in acks):
+        return []
+    return acks if {ack['attempt_id'] for ack in acks} == attempts else []
 
 
 def acknowledged_cleanups(paths, acks):

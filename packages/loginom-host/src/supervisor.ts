@@ -250,6 +250,15 @@ async function superviseProcess(
   if (![input.node, input.entry, input.stateDir].every(isAbsolute)) throw new Error("LOGINOM_ABSOLUTE_PATH_REQUIRED")
   await mkdir(input.stateDir, { recursive: true, mode: 0o700 })
   const startupFailures = join(input.startupLogDir ?? input.stateDir, "startup-failures.jsonl")
+  const diagnosticsDir = input.closeDiagnosticsDir && isAbsolute(input.closeDiagnosticsDir) ? input.closeDiagnosticsDir : undefined
+  const attemptId = randomUUID()
+  if (diagnosticsDir) {
+    // Register the attempt before spawning so a failed ACK write cannot erase it from acceptance.
+    await writeFile(join(diagnosticsDir, `runtime-attempt-${attemptId}.expected`), "", { mode: 0o600, flag: "wx" })
+      .catch((cause: unknown) => {
+        throw new RuntimeStartupError(new Error("LOGINOM_RUNTIME_FAILED", { cause }), true)
+      })
+  }
   signal?.throwIfAborted()
   const child = fork(input.entry, [], {
     execPath: input.node,
@@ -374,12 +383,11 @@ async function superviseProcess(
           await publishValidationPhases(input.startupLogDir ?? input.stateDir, input.validationChat, validationChecked)
         // Private transport evidence, not a cleanup receipt. Never include the
         // remote reply or exception text; they may contain sensitive values.
-        const directory = input.closeDiagnosticsDir && isAbsolute(input.closeDiagnosticsDir) ? input.closeDiagnosticsDir : input.stateDir
-        const path = join(directory, `runtime-close-${child.pid}-${randomUUID()}.json`)
+        const path = join(diagnosticsDir ?? input.stateDir, `runtime-close-${child.pid}-${attemptId}.json`)
         const temporary = path + ".tmp"
         const diagnostic = writeFile(temporary, JSON.stringify({
           version: 1, pid: child.pid, started_at: started, completed_at: new Date().toISOString(),
-          session_id: runtimeSessionId,
+          ...(diagnosticsDir ? { attempt_id: attemptId, session_id: runtimeSessionId } : {}),
           request_error: response.error,
           ...(closing.auditError ? { audit_error: closing.auditError } : {}),
           closed_ack: !!reply && typeof reply === "object" && "closed" in reply && reply.closed === true,
@@ -430,7 +438,7 @@ async function superviseProcess(
     }
     validationChecked = "checked" in ready && ready.checked === true
     // Managed Runtime uses this UUID in its own cleanup receipt.
-    if ("runtimeSessionId" in ready && typeof ready.runtimeSessionId === "string" &&
+    if (diagnosticsDir && "runtimeSessionId" in ready && typeof ready.runtimeSessionId === "string" &&
         /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(ready.runtimeSessionId)) {
       runtimeSessionId = ready.runtimeSessionId
     }

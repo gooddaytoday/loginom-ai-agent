@@ -765,16 +765,19 @@ test.each(["late cleanup before acquire", "clean open package", "dirty package",
 test("managed runtime session ID reaches its shutdown diagnostic", async () => {
   const { directory, node, src } = await managedFixture()
   const stateDir = join(directory, "state")
+  const closeDiagnosticsDir = join(directory, "ack")
+  await mkdir(closeDiagnosticsDir)
   try {
     const runtime = await supervise({
       node, entry: join(src, "managed-entry.mjs"), resources: directory, stateDir, generation: 1, chat: "chat",
+      closeDiagnosticsDir,
       connection: { url: "http://example.test", username: "user", apiKey: "fixture", password: "" },
       headless: true, environment: {},
     })
     await runtime.close()
-    const acks = (await readdir(stateDir)).filter((name) => name.startsWith("runtime-close-"))
+    const acks = (await readdir(closeDiagnosticsDir)).filter((name) => name.startsWith("runtime-close-"))
     expect(acks).toHaveLength(1)
-    expect(await Bun.file(join(stateDir, acks[0])).json()).toMatchObject({
+    expect(await Bun.file(join(closeDiagnosticsDir, acks[0])).json()).toMatchObject({
       session_id: fixtureRuntimeSessionId, closed_ack: true, exit_code: 0,
     })
   } finally {

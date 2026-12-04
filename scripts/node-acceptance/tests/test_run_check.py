@@ -30,6 +30,12 @@ def start_model_phase(kwargs):
     return Path(kwargs['env'][runner.ACK_DIR_ENV])
 
 
+def write_close_ack(path, evidence):
+    attempt_id = path.stem.removeprefix('runtime-close-')
+    (path.parent / f'runtime-attempt-{attempt_id}.expected').touch()
+    runner.write(path, dict(evidence, attempt_id=attempt_id))
+
+
 class RunCheckTests(unittest.TestCase):
     def test_copied_runner_shows_help_without_sibling_modules(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -248,7 +254,7 @@ while b'\x04' not in data: data+=os.read(sys.stdin.fileno(),4096)
                 return transport.shutdown_signature(profile,ack_dir,exit_code,complete,'chat',package,started_ns)
             ack=dict(closed_ack=False,request_error='LOGINOM_RUNTIME_TIMEOUT',exit_code=0,exit_signal=None,session_id='runtime-fixture')
             def put(c=cleanup,a=ack):
-                runner.write(profile/'package-cleanup.json',c);runner.write(ack_dir/'runtime-close-1.json',a)
+                runner.write(profile/'package-cleanup.json',c);write_close_ack(ack_dir/'runtime-close-1.json',a)
             put(); self.assertIsNotNone(signature(1,True))
             self.assertIsNone(signature(1,False))
             self.assertIsNone(signature(130,True))
@@ -845,7 +851,7 @@ while b'\x04' not in data: data+=os.read(sys.stdin.fileno(),4096)
                     session_id='runtime-current', package_path='/test/another.lgp' if variant == 'wrong package' else package,
                     package_closed=variant != 'cleanup', logged_out=True, unsaved_changes_discarded=False))
             if variant != 'ack':
-                runner.write(ack_dir / 'runtime-close-test.json', dict(closed_ack=True, session_id='runtime-current'))
+                write_close_ack(ack_dir / 'runtime-close-test.json', dict(closed_ack=True, session_id='runtime-current'))
             if after_model:
                 after_model(attempt, package, ack_dir)
         with patch.object(instance, 'build', return_value=root / 'build'), patch.object(instance, 'phase', side_effect=phase):
@@ -894,7 +900,7 @@ while b'\x04' not in data: data+=os.read(sys.stdin.fileno(),4096)
                         os.utime(ack, (1, 1))
                     elif fault == 'blocked':
                         ack_dir = Path(_env[runner.ACK_DIR_ENV])
-                        runner.write(ack_dir / 'runtime-close-blocked.json', dict(closed_ack=False, session_id='runtime-blocked'))
+                        write_close_ack(ack_dir / 'runtime-close-blocked.json', dict(closed_ack=False, session_id='runtime-blocked'))
 
                 result, _, _ = self.refusal_run(Path(directory), fault, on_phase=add_receipt)
                 self.assertEqual(result['status'], 'PASS' if error is None else 'FAIL', result)
@@ -932,6 +938,28 @@ while b'\x04' not in data: data+=os.read(sys.stdin.fileno(),4096)
 
     def test_next_cli_blocked_cleanup_cannot_override_successful_own_receipt(self):
         self.check_next_cli_cleanup(None, 'BLOCKED', None)
+
+    def test_all_runtime_attempts_of_the_cli_require_an_ack(self):
+        for first_ack, error in [('missing', 'RUNTIME_CLOSE_ACK_MISSING'),
+                                 ('duplicate', 'RUNTIME_CLOSE_ACK_MISSING'),
+                                 ('own', 'MAIN_CLEANUP_UNCONFIRMED')]:
+            with self.subTest(first_ack=first_ack), tempfile.TemporaryDirectory() as directory:
+                def earlier_attempt(attempt, _package, ack_dir):
+                    prior = attempt.with_name('earlier')
+                    prior.mkdir()
+                    (ack_dir / 'runtime-attempt-earlier.expected').touch()
+                    runner.write(prior / 'saved-package-cleanup.json', dict(
+                        status='SUCCEEDED', session_id='runtime-earlier', package_path='/test/incorrect.lgp',
+                        package_closed=True, logged_out=True))
+                    if first_ack == 'own':
+                        write_close_ack(ack_dir / 'runtime-close-earlier.json',
+                                        dict(closed_ack=True, session_id='runtime-earlier'))
+                    elif first_ack == 'duplicate':
+                        shutil.copyfile(ack_dir / 'runtime-close-test.json', ack_dir / 'runtime-close-earlier.json')
+
+                result, _, _ = self.refusal_run(Path(directory), after_model=earlier_attempt)
+                self.assertEqual(result['status'], 'FAIL', result)
+                self.assertEqual(result['failure_class'], error, result)
 
     def check_next_cli_cleanup(self, variant, other_status, error):
         def finish_next_cli(attempt, package, ack_dir):
@@ -1032,7 +1060,7 @@ ok = status == 'SUCCEEDED'
                     runner.write(attempt / 'saved-package-cleanup.json', dict(status='SUCCEEDED', package_path=package, session_id=name,
                         package_closed=True, logged_out=True, unsaved_changes_discarded=False))
                 if (name, 'ack') != (broken_phase, missing):
-                    runner.write(ack_dir / f'runtime-close-{name}.json', dict(closed_ack=True, session_id=name))
+                    write_close_ack(ack_dir / f'runtime-close-{name}.json', dict(closed_ack=True, session_id=name))
                 return 0
 
             with patch.object(instance, 'phase', side_effect=phase), \
@@ -1181,7 +1209,7 @@ ok = status == 'SUCCEEDED'
                     ack_dir = start_model_phase(kwargs)
                     runner.write(profile / 'saved-package-cleanup.json', dict(session_id='runtime-fixture',
                         status='SUCCEEDED', package_path='/test/run-x.lgp', package_closed=True, logged_out=True))
-                    runner.write(ack_dir / 'runtime-close-1.json', dict(session_id='runtime-fixture', closed_ack=True))
+                    write_close_ack(ack_dir / 'runtime-close-1.json', dict(session_id='runtime-fixture', closed_ack=True))
                 elif name != 'variable-oracle': self.fail('Unexpected phase ' + name)
             with patch.object(instance, 'phase', side_effect=phase):
                 instance.model('variables-from-table-scalars', folder, profile, workspace, '/test/run-x.lgp', {'package_directory': '/test'}, root / 'build')
@@ -1303,7 +1331,7 @@ ok = status == 'SUCCEEDED'
                         ack_dir = start_model_phase(kwargs)
                         runner.write(profile / 'saved-package-cleanup.json', dict(session_id='runtime-fixture',
                             status='SUCCEEDED', package_path='/test/result.lgp', package_closed=True, logged_out=True))
-                        runner.write(ack_dir / 'runtime-close-1.json', dict(session_id='runtime-fixture', closed_ack=True))
+                        write_close_ack(ack_dir / 'runtime-close-1.json', dict(session_id='runtime-fixture', closed_ack=True))
                     elif name == 'variable-oracle':
                         self.assertTrue((folder / 'variable-events.json').is_file())
                         self.assertIn('variables-user', list(map(str, command)))
@@ -1832,7 +1860,7 @@ ok = status == 'SUCCEEDED'
             ack_dir = start_model_phase(kwargs)
             runner.write(profile / 'saved-package-cleanup.json', dict(session_id='runtime-fixture', status='SUCCEEDED', package_closed=True,
                          logged_out=True, package_path='/test/run.lgp', unsaved_changes_discarded=False))
-            runner.write(ack_dir / 'runtime-close-test.json', dict(session_id='runtime-fixture', closed_ack=True))
+            write_close_ack(ack_dir / 'runtime-close-test.json', dict(session_id='runtime-fixture', closed_ack=True))
             (folder / 'model.stdout').write_text('\n'.join(json.dumps(dict(
                 type='tool_use', sessionID='session', part=part)) for part in calls))
         with patch.object(instance, 'phase', side_effect=phase):
@@ -1946,7 +1974,7 @@ ok = status == 'SUCCEEDED'
             ack_dir = start_model_phase(kwargs)
             runner.write(profile / 'saved-package-cleanup.json', dict(session_id='runtime-fixture', status='SUCCEEDED', package_closed=True,
                          logged_out=True, package_path=None, save_operation_id=None, unsaved_changes_discarded=False))
-            runner.write(ack_dir / 'runtime-close-test.json', dict(session_id='runtime-fixture', closed_ack=True))
+            write_close_ack(ack_dir / 'runtime-close-test.json', dict(session_id='runtime-fixture', closed_ack=True))
             (folder / 'model.stdout').write_text('\n'.join(json.dumps(dict(
                 type='tool_use', sessionID='session', part=part)) for part in events))
         with patch.object(instance, 'phase', side_effect=phase):
@@ -2275,7 +2303,7 @@ ok = status == 'SUCCEEDED'
                 ack.parent.mkdir()
                 if name == 'first':
                     self.assertIsNone(session)
-                    runner.write(ack, dict(closed_ack=True, session_id='runtime-fixture'))
+                    write_close_ack(ack, dict(closed_ack=True, session_id='runtime-fixture'))
                     if mode != 'close-failure':
                         runner.write(cleanup, dict(status='SUCCEEDED', package_closed=True, logged_out=True,
                                                   package_path=package, session_id='runtime-fixture'))
@@ -2425,7 +2453,7 @@ ok = status == 'SUCCEEDED'
                 ack_dir = start_model_phase(kwargs)
                 runner.write(profile / 'saved-package-cleanup.json', dict(session_id='runtime-fixture',
                     status='SUCCEEDED', package_closed=True, logged_out=True, package_path='/own/run.lgp'))
-                runner.write(ack_dir / 'runtime-close-model.json', dict(session_id='runtime-fixture', closed_ack=True))
+                write_close_ack(ack_dir / 'runtime-close-model.json', dict(session_id='runtime-fixture', closed_ack=True))
 
             with patch.object(instance, 'phase', side_effect=phase):
                 session, expected, actual, delimiter = instance.model(
@@ -2482,7 +2510,7 @@ ok = status == 'SUCCEEDED'
                     ack_dir = start_model_phase(kwargs)
                     runner.write(profile / 'saved-package-cleanup.json', dict(session_id='runtime-fixture',
                         status='SUCCEEDED', package_closed=True, logged_out=True, package_path='/own/run.lgp'))
-                    runner.write(ack_dir / 'runtime-close-model.json', dict(session_id='runtime-fixture', closed_ack=True))
+                    write_close_ack(ack_dir / 'runtime-close-model.json', dict(session_id='runtime-fixture', closed_ack=True))
                     if contract['outputs']:
                         self.assertIn('/own/run-run-bh-sales-sales.csv', command[-1])
                         (profile / 'run-run-bh-sales-sales.csv').write_text('Value\n1\n')
@@ -2935,7 +2963,7 @@ else:
                     ack_dir = start_model_phase(kwargs)
                     runner.write(profile / 'saved-package-cleanup.json', dict(session_id='runtime-fixture', status='SUCCEEDED',
                         package_closed=True, logged_out=True, package_path=runner.read(folder / 'expected.json')['package_path']))
-                    runner.write(ack_dir / 'runtime-close-test.json', {'session_id': 'runtime-fixture', 'closed_ack': True})
+                    write_close_ack(ack_dir / 'runtime-close-test.json', {'session_id': 'runtime-fixture', 'closed_ack': True})
                     destination = Path(expected['export_destination']).name
                     with (profile / destination).open('w') as file:
                         writer = csv.writer(file)
@@ -2995,7 +3023,7 @@ matchExpectedOutputs([{node,type:'transform.reform_columns',output_port:0,data}]
                     ack_dir = start_model_phase(kwargs)
                     runner.write(profile / 'saved-package-cleanup.json', dict(session_id='runtime-fixture', status='SUCCEEDED',
                         package_closed=True, logged_out=True, package_path=runner.read(folder / 'expected.json')['package_path']))
-                    runner.write(ack_dir / 'runtime-close-test.json', {'session_id': 'runtime-fixture', 'closed_ack': True})
+                    write_close_ack(ack_dir / 'runtime-close-test.json', {'session_id': 'runtime-fixture', 'closed_ack': True})
                     order = ['PredictionEvent', 'PredictionProbability', 'ActualEvent', 'Target_predicted', 'RowID', 'X', 'Noise', 'Target', 'Note']
                     # The task replacement gives the owned export path explicitly.
                     import re
@@ -3244,7 +3272,7 @@ matchExpectedOutputs([{node,type:'transform.reform_columns',output_port:0,data}]
                         ack_dir = start_model_phase(kwargs)
                         runner.write(profile / 'saved-package-cleanup.json', dict(cleanup, session_id='runtime-fixture',
                             package_closed=fault != 'dirty', logged_out=fault != 'dirty'))
-                        runner.write(ack_dir / 'runtime-close-1.json', {'session_id': 'runtime-fixture', 'closed_ack': fault != 'no-ack'})
+                        write_close_ack(ack_dir / 'runtime-close-1.json', {'session_id': 'runtime-fixture', 'closed_ack': fault != 'no-ack'})
                         (folder / 'model.stdout').write_text('\n'.join(map(runner.json.dumps, events)) + '\n')
                     instance.current = {}
                     with patch.object(instance, 'phase', side_effect=output):
@@ -3824,7 +3852,7 @@ matchExpectedOutputs([{node,type:'transform.reform_columns',output_port:0,data}]
                         ack_dir = start_model_phase(kwargs)
                         runner.write(profile / 'saved-package-cleanup.json', dict(session_id='runtime-fixture', status='SUCCEEDED',
                             package_closed=True, logged_out=True, package_path=runner.read(folder / 'expected.json')['package_path']))
-                        runner.write(ack_dir / 'runtime-close-test.json', {'session_id': 'runtime-fixture', 'closed_ack': True})
+                        write_close_ack(ack_dir / 'runtime-close-test.json', {'session_id': 'runtime-fixture', 'closed_ack': True})
                         for i, cols in enumerate(columns):
                             delimiter = ',' if i == 0 else ';'
                             (profile / ('run-repeat-' + names[i])).write_text(
@@ -3895,7 +3923,7 @@ matchExpectedOutputs([{node,type:'transform.reform_columns',output_port:0,data}]
                         ack_dir = start_model_phase(kwargs)
                         runner.write(profile / 'saved-package-cleanup.json', dict(session_id='runtime-fixture', status='SUCCEEDED',
                             package_closed=True, logged_out=True, package_path=runner.read(folder / 'expected.json')['package_path']))
-                        runner.write(ack_dir / 'runtime-close-test.json', {'session_id': 'runtime-fixture', 'closed_ack': True})
+                        write_close_ack(ack_dir / 'runtime-close-test.json', {'session_id': 'runtime-fixture', 'closed_ack': True})
                         for i, cols in enumerate(columns):
                             delimiter = ',' if i == 0 else ';'
                             (profile / ('run-types300-' + names[i])).write_text(

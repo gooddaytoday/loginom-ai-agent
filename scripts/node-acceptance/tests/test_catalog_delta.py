@@ -5,9 +5,9 @@ import unittest
 from unittest.mock import patch
 
 if __package__:
-    from .test_run_check import runner, start_model_phase
+    from .test_run_check import runner, start_model_phase, write_close_ack
 else:
-    from test_run_check import runner, start_model_phase
+    from test_run_check import runner, start_model_phase, write_close_ack
 
 
 class UngroupSeasonalEdgesTests(unittest.TestCase):
@@ -90,7 +90,7 @@ class TreeOnlyTests(unittest.TestCase):
                             part=dict(state=dict(status='completed', output=json.dumps(reply))))) for reply in replies))
                         runner.write(profile / 'saved-package-cleanup.json', dict(session_id='runtime-fixture', status='SUCCEEDED', package_closed=True,
                             logged_out=True, package_path=runner.read(folder / 'expected.json')['package_path']))
-                        runner.write(ack_dir / 'runtime-close-test.json', dict(session_id='runtime-fixture', closed_ack=True))
+                        write_close_ack(ack_dir / 'runtime-close-test.json', dict(session_id='runtime-fixture', closed_ack=True))
                     if name == 'cold':
                         self.assertNotIn('--csv', command)
                         cold_calls.append(command)
@@ -174,7 +174,7 @@ class ExecutionErrorTests(unittest.TestCase):
                 ack_dir = start_model_phase(kwargs)
                 runner.write(profile / 'saved-package-cleanup.json', dict(session_id='runtime-fixture', status='SUCCEEDED', package_path='/test/run.lgp',
                              package_closed=True, logged_out=fault != 'cleanup', unsaved_changes_discarded=False))
-                if fault != 'no ack': runner.write(ack_dir / 'runtime-close-test.json', dict(session_id='runtime-fixture', closed_ack=True))
+                if fault != 'no ack': write_close_ack(ack_dir / 'runtime-close-test.json', dict(session_id='runtime-fixture', closed_ack=True))
                 (folder / 'model.stdout').write_text('\n'.join(json.dumps(e) for e in events))
             with patch.object(instance, 'phase', side_effect=phase):
                 result = instance.model(name, folder, profile, workspace, '/test/run.lgp',

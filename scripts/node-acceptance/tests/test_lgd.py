@@ -3,9 +3,9 @@ from pathlib import Path
 import tempfile
 import unittest
 if __package__:
-    from .test_run_check import runner, start_model_phase
+    from .test_run_check import runner, start_model_phase, write_close_ack
 else:
-    from test_run_check import runner, start_model_phase
+    from test_run_check import runner, start_model_phase, write_close_ack
 
 
 class LgdTests(unittest.TestCase):
@@ -161,7 +161,7 @@ class LgdTests(unittest.TestCase):
                     (folder / 'model.stdout').write_text('\n'.join(map(json.dumps, events)))
                     runner.write(profile / 'saved-package-cleanup.json', dict(session_id='runtime-fixture', status='SUCCEEDED',
                         package_path='/own/run.lgp', package_closed=clean, logged_out=clean))
-                    runner.write(ack_dir / 'runtime-close-test.json', {'session_id': 'runtime-fixture', 'closed_ack': True})
+                    write_close_ack(ack_dir / 'runtime-close-test.json', {'session_id': 'runtime-fixture', 'closed_ack': True})
                 instance.phase = phase
                 call = lambda: instance.model('lgd-corrupt', stage, profile, workspace, '/own/run.lgp', {'package_directory': '/own'}, root / 'build')
                 if clean and settled:
