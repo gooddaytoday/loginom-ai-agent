@@ -4,6 +4,7 @@ import { Command, createKeyed, SettingsPage, TitlebarItem, type SetupContext, ty
 import { onIdle } from "@opencode/plugin/gui/builtin"
 import { Updater } from "@opencode/plugin/gui/updater"
 import { updaterAction } from "./action"
+import { DesktopUpdateStatus } from "./contract"
 import {
   ACTION_CHUNK_TIMEOUT_MS,
   initialWindowUpdater,
@@ -23,13 +24,25 @@ import {
 import type definition from "./index"
 
 const setup: Plugin.Setup<typeof definition> = (ctx) => {
-  whatsNew(ctx)
+  if (!ctx.desktop) {
+    whatsNew(ctx, true)
 
-  if (!ctx.desktop) return webUpdates(ctx)
+    return webUpdates(ctx)
+  }
+
   const updater = ctx.main(Updater)
   // Undefined until main's updater is up and has sent its state, and again while it is gone.
   const state = () => updater.state()
   const [windowState, setWindowState] = createSignal(initialWindowUpdater)
+  ctx.provide(DesktopUpdateStatus, state)
+  createKeyed(
+    () => {
+      const current = state()
+
+      return current && (current.publicNotes === true ? "allowed" : "blocked")
+    },
+    (notes) => whatsNew(ctx, notes === "allowed"),
+  )
 
   const dispatchWindow = (event: WindowUpdaterEvent) => {
     const next = transitionWindowUpdater(untrack(windowState), event)
@@ -40,7 +53,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
 
   const runWindow = (effect: WindowUpdaterEffect) => {
     if (effect.type === "toast-failed")
-      return void showToast({ title: ctx.t("common.requestFailed"), description: effect.message })
+      return void showToast({ title: ctx.t("common.requestFailed"), description: ctx.t("check.failed") })
     const attempt = effect.attempt
     const chunk = Promise.withResolvers<never>()
     const timer = setTimeout(() => chunk.reject(new Error()), ACTION_CHUNK_TIMEOUT_MS)
@@ -55,12 +68,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
             dispatchWindow({ type: "action.settled", attempt }),
           )
         },
-        (cause: unknown) =>
-          dispatchWindow({
-            type: "action.failed",
-            attempt,
-            message: cause instanceof Error && cause.message ? cause.message : undefined,
-          }),
+        () => dispatchWindow({ type: "action.failed", attempt }),
       )
   }
 
@@ -68,7 +76,11 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
 
   // Main missing (not loaded yet, failed, or not on this platform) answers that nothing can check or install.
   const act = (name: "check" | "install") =>
-    dispatchWindow({ type: "action.requested", action: name, available: state() !== undefined })
+    dispatchWindow({
+      type: "action.requested",
+      action: name,
+      available: state() !== undefined && state()?.status !== "disabled",
+    })
 
   const Section = lazy(() => import("./section"))
   // Settings rows are small; load them while idle so settings opens without a blank row.
@@ -76,16 +88,16 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
 
   ctx.add(TitlebarItem, () => {
     const current = state()
-    const installing = current?.status === "installing"
+    const busy = current?.status === "installing" || (current?.status === "downloading" && current.delivery === "manual")
     const ready = current?.status === "ready" || current?.status === "download-required"
 
-    if (!ready && !installing) return
+    if (!ready && !busy) return
 
     return {
       id: "update",
       label: ctx.t("status.label"),
       title: ctx.t(updaterAction(current, windowState()).label),
-      busy: installing,
+      busy,
       run: () => act("install"),
     }
   })
@@ -106,6 +118,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     render: () => (
       <Suspense>
         <Section
+          state={state}
           action={() => updaterAction(state(), windowState())}
           run={() => {
             const run = updaterAction(state(), windowState()).run
@@ -128,14 +141,14 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
  * What's New after an update, on every platform: the release highlights since the version last seen. The first run
  * and a disabled What's New only remember the version.
  */
-function whatsNew(ctx: SetupContext<typeof definition>) {
+function whatsNew(ctx: SetupContext<typeof definition>, available: boolean) {
   const seen = ctx.stores.seen
   const controller = new AbortController()
 
   const start = initWhatsNew({
     version: ctx.app.version,
     previousVersion: seen.value.version,
-    enabled: ctx.stores.releaseNotes.value.enabled,
+    enabled: available && ctx.stores.releaseNotes.value.enabled,
   })
 
   let whatsNewState = start.state

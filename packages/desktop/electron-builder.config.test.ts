@@ -72,7 +72,7 @@ test.each(channels)("channel identity for $channel", ({ channel, appId, name, sl
   expect(config.productName).toBe(process.platform === "linux" ? slug : name)
   expect(config.extraMetadata?.productName).toBe(name)
   expect(config.artifactName).toBe("loginom-ai-agent-${os}-${arch}.${ext}")
-  expect(config.protocols).toEqual({ name: "Loginom AI Agent", schemes: ["loginom-ai-agent"] })
+  expect(config.protocols).toEqual({ name: "Loginom AI Agent", schemes: [slug] })
   expect(config.win?.executableName).toBe(slug)
   expect(config.nsis?.shortcutName).toBe(name)
   // Without a product feed at build time, app-update.yml points nowhere rather than at an upstream feed.
@@ -186,8 +186,11 @@ test("the installer verifies the installed app, and the uninstaller removes the 
   }
 })
 
-test.each(channels)("macOS bundle for $channel", ({ channel }) => {
-  const config = load(channel)
+test.each(channels)("macOS bundle for $channel", ({ channel, appId, name, slug }) => {
+  const config = load(channel, "darwin-arm64")
+  expect(config.appId).toBe(appId)
+  expect(config.extraMetadata?.productName).toBe(name)
+  expect(config.protocols).toEqual({ name: "Loginom AI Agent", schemes: [slug] })
   expect(config.mac?.icon).toBe("resources/icons/icon.icns")
   expect(config.dmg?.icon).toBeUndefined()
   // The prod override must keep the rest of the shared macOS settings.
@@ -288,10 +291,10 @@ test.each(channels)(
   },
 )
 
-test.skipIf(process.platform !== "linux")("the AppImage desktop entry lets AppRun choose the sandbox", async () => {
+test.skipIf(process.platform !== "linux").each(channels)("$channel AppImage entry", async ({ channel, slug }) => {
   const root = await mkdtemp(path.join(os.tmpdir(), "loginom-appimage-entry-"))
   const prepackaged = path.join(root, "app")
-  const config = load("dev", "linux-x64")
+  const config = load(channel, "linux-x64")
 
   try {
     await mkdir(path.join(prepackaged, "resources"), { recursive: true })
@@ -323,6 +326,7 @@ test.skipIf(process.platform !== "linux")("the AppImage desktop entry lets AppRu
     })
 
     expect(desktopEntry).toMatch(/^Exec=AppRun %U$/m)
+    expect(desktopEntry.split("\n")).toContain(`MimeType=x-scheme-handler/${slug};`)
   } finally {
     await rm(root, { recursive: true, force: true })
   }
@@ -431,9 +435,9 @@ test.skipIf(process.platform !== "linux")(
 
 test("shared packaging defaults", async () => {
   const config = load("dev")
-  // Packaging runs in secretless build jobs; the release workflow signs and notarizes afterwards.
   expect(config.mac?.sign).toBeUndefined()
-  expect(config.mac?.notarize).toBeUndefined()
+  expect(config.mac?.identity).toBe("-")
+  expect(config.mac?.notarize).toBe(false)
   expect(config.win?.signtoolOptions).toBeUndefined()
   expect(config.dmg?.sign).not.toBe(true)
   expect(config.mac?.extendInfo?.NSAutoFillRequiresTextContentTypeForOneTimeCodeOnMac).toBe(true)

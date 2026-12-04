@@ -1,6 +1,18 @@
-import { Product } from "@loginom-ai-agent/product"
+import { policyPath } from "@loginom-ai-agent/loginom-host/admin-policy"
+import { Product, productSlug } from "@loginom-ai-agent/product"
+import { NetworkMode, type Mode } from "@loginom-ai-agent/product/network-mode"
 import { readFileSync } from "node:fs"
-import { parseUpdateAdminPolicy, type UpdateAdminPolicy, type UpdateChannel } from "@loginom-ai-agent/product/update-policy"
+import { readFile } from "node:fs/promises"
+import { homedir } from "node:os"
+import { join } from "node:path"
+import {
+  parseUpdateAdminPolicy,
+  parseUpdateFeed,
+  policyFeedTargetAllowed,
+  resolveUpdateSettings,
+  type UpdateAdminPolicy,
+  type UpdateChannel,
+} from "@loginom-ai-agent/product/update-policy"
 import {
   UPDATE_PUBLIC_KEYS,
   parseUpdateS3Config,
@@ -8,7 +20,7 @@ import {
   type UpdateS3Config,
 } from "@loginom-ai-agent/product/update-signature"
 import type { EventEmitter } from "node:events"
-import { Predicate } from "effect"
+import { Predicate, Schema } from "effect"
 
 declare const LOGINOM_AI_AGENT_UPDATE_TEST_PUBLIC_KEY: string | null
 
@@ -17,22 +29,45 @@ export const updateKeys =
     ? [LOGINOM_AI_AGENT_UPDATE_TEST_PUBLIC_KEY]
     : UPDATE_PUBLIC_KEYS
 
-function updateSettings(feed: string | null, preference: UpdateChannel | null | undefined, policy: UpdateAdminPolicy = {}) {
-  const channel = policy.channel ?? (preference === "unstable" ? "unstable" : "stable")
-  const base = policy.feedUrl ?? feed
-  const url = base ? new URL(base.endsWith("/") ? base : base + "/") : undefined
+const serviceConfig = Schema.decodeUnknownSync(
+  Schema.fromJsonString(Schema.Struct({ env: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)) })),
+)
 
-  if (url && (url.protocol !== "https:" || url.username || url.password || url.search || url.hash))
-    throw Error("LOGINOM_UPDATE_FEED_INVALID")
+/** Match the config used by the bundled CLI, including an override saved for Desktop's service. */
+export async function desktopUpdateNetwork(config: string, state: string) {
+  try {
+    const saved = serviceConfig(await readFile(join(state, "service-desktop.json"), "utf8"))
 
-  return {
-    channel,
-    feed: url ? new URL(channel + "/", url).href : undefined,
+    return NetworkMode.read(saved.env?.LOGINOM_AI_AGENT_CONFIG_DIR ?? config)
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return NetworkMode.read(config)
+
+    return "device"
   }
+}
+
+/** Resolve one channel-specific Desktop profile for updater checks and WSL installs. */
+export async function readDesktopUpdateSettings(input: {
+  channel: keyof typeof Product.channels
+  preference: UpdateChannel | null
+}) {
+  const slug = productSlug(input.channel)
+  const config = join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), slug)
+  const state = join(process.env.XDG_STATE_HOME || join(homedir(), ".local", "state"), slug)
+
+  return readUpdateSettings({
+    policyPath: policyPath(),
+    s3Path: join(process.resourcesPath, "updates-s3.json"),
+    feed: Product.updateFeed,
+    github: Product.updateGithub,
+    preference: input.preference,
+    network: await desktopUpdateNetwork(config, state),
+  })
 }
 
 export function readUpdateSettings(input: {
   policyPath: string
+  network?: Mode
   s3Path: string
   feed: string | null
   github: typeof Product.updateGithub
@@ -47,74 +82,71 @@ export function readUpdateSettings(input: {
       throw Error("LOGINOM_UPDATE_POLICY_INVALID")
   }
 
-  // `updates: "off"` turns off automatic downloads (`enabled`). The configured sources stay for a download the user
-  // asks for, such as installing the CLI into WSL (owner decision, LAB-2374).
-  let s3: UpdateS3Config | null = null
+  const { channel, network, builtIn, source } = resolveUpdateSettings({ ...input, policy })
 
-  if (!policy.feedUrl) {
+  // `updates: "off"` stops automatic updates. A requested WSL install or repair still uses the permitted sources.
+  const sources: UpdateSource[] = []
+
+  if (source?.kind === "policy") sources.push(source)
+
+  if (builtIn) {
+    if (input.github)
+      sources.push({
+        kind: "github",
+        api: parseUpdateFeed(input.github.api).href.replace(/\/+$/, ""),
+        download: parseUpdateFeed(input.github.download).href,
+        channel,
+      })
+
+    let s3: UpdateS3Config | null = null
+
     try {
       s3 = parseUpdateS3Config(JSON.parse(readFileSync(input.s3Path, "utf8")))
     } catch {
       s3 = null
     }
+
+    const feed =
+      source?.feed ?? (input.github && s3 ? new URL("/" + channel + "/", presignUpdateGet(s3, "probe")).href : undefined)
+
+    if (feed) sources.push({ kind: "s3", feed, config: s3 })
   }
 
-  return updateSources(input.feed, input.github, input.preference, policy, s3)
-}
+  const enabled = policy.updates !== "off" && sources.length > 0
 
-export function updatePolicyPath(platform: NodeJS.Platform, programData = "C:\\ProgramData") {
-  if (platform === "win32") return programData.replace(/[\\/]$/, "") + "\\Loginom AI Agent\\policy.json"
-
-  if (platform === "darwin") return "/Library/Application Support/Loginom AI Agent/policy.json"
-
-  return "/etc/loginom-ai-agent/policy.json"
+  return {
+    channel,
+    network,
+    enabled,
+    sources,
+    blocked:
+      network === "device"
+        ? ("device" as const)
+        : policy.updates === "off"
+          ? ("policy" as const)
+          : enabled
+            ? undefined
+            : ("unavailable" as const),
+  }
 }
 
 export type UpdateSource =
   | { kind: "github"; api: string; download: string; channel: UpdateChannel }
   | { kind: "generic"; feed: string }
+  | { kind: "policy"; feed: string; base: string }
   | { kind: "s3"; feed: string; config: UpdateS3Config | null }
 
-function updateSources(
-  feed: string | null,
-  github: { api: string; download: string } | null,
-  preference: UpdateChannel | null | undefined,
-  policy: UpdateAdminPolicy = {},
-  s3?: UpdateS3Config | null,
-) {
-  const builtIn = feed || (github && s3 ? new URL(presignUpdateGet(s3, "probe")).origin + "/" : null)
-  const settings = updateSettings(builtIn, preference, policy)
+/**
+ * Owner decision policy-feed-redirects: a `feedUrl` from the machine policy keeps every update request (metadata,
+ * signature, Desktop installer, WSL archive) inside its origin and directory, in any network mode. Without a machine
+ * policy any HTTPS target is allowed, so GitHub can still redirect to its CDN.
+ */
+export function updateTargetAllowed(url: string, source: UpdateSource) {
+  if (source.kind !== "policy") return true
 
-  const clean = (value: string) => {
-    const url = new URL(value.endsWith("/") ? value : value + "/")
+  const target = URL.parse(url)
 
-    if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash)
-      throw Error("LOGINOM_UPDATE_FEED_INVALID")
-
-    return url.href
-  }
-
-  const sources: UpdateSource[] = [
-    ...(github && policy.feedUrl === undefined
-      ? [
-          {
-            kind: "github" as const,
-            api: clean(github.api).replace(/\/+$/, ""),
-            download: clean(github.download),
-            channel: settings.channel,
-          },
-        ]
-      : []),
-    ...(settings.feed
-      ? [
-          policy.feedUrl !== undefined || s3 === undefined
-            ? { kind: "generic" as const, feed: settings.feed }
-            : { kind: "s3" as const, feed: settings.feed, config: s3 },
-        ]
-      : []),
-  ]
-
-  return { ...settings, enabled: policy.updates !== "off" && sources.length > 0, sources }
+  return target !== null && policyFeedTargetAllowed(target, source.base)
 }
 
 // Only transport failures carry this type. Parsing, signature, TLS trust and

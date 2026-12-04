@@ -45,8 +45,8 @@ describe("build-windows.ps1", () => {
   test("can be dispatched and called, and uploads the candidates before the installed checks", () => {
     expect(Object.keys(doc.on)).toEqual(expect.arrayContaining(["workflow_call", "workflow_dispatch"]))
     const names: string[] = doc.jobs["build-package-test"].steps.map((step: any) => step.name ?? "")
-    expect(names.indexOf("Upload short-lived unsigned candidates")).toBeGreaterThan(-1)
-    expect(names.indexOf("Upload short-lived unsigned candidates")).toBeLessThan(
+    expect(names.indexOf("Upload short-lived Windows candidates")).toBeGreaterThan(-1)
+    expect(names.indexOf("Upload short-lived Windows candidates")).toBeLessThan(
       names.indexOf("Install, execute and remove the CLI ZIP candidate"),
     )
   })
@@ -91,8 +91,8 @@ describe("installed-product checks", () => {
     const calls = run("Install, launch and uninstall Desktop candidate")
     expect(smoke).toContain("$userData = Join-Path $env:APPDATA $appId")
     expect(smoke).toContain('$serviceData = Join-Path $env:USERPROFILE ".local\\share\\$slug"')
-    expect(calls).toContain("(Join-Path $env:APPDATA 'com.loginom.aiagent.dev')")
-    expect(calls).toContain("'.local\\share\\loginom-ai-agent-dev'")
+    expect(calls).toContain("(Join-Path $env:APPDATA $manifest.product.appId)")
+    expect(calls).toContain('".local\\share\\$($manifest.product.executable)"')
     expect(calls).toContain('Clear-Profile "before $Name"')
     expect(smoke).toContain("Check 'clean-profile' (-not (Test-Path -LiteralPath $userData) -and -not (Test-Path -LiteralPath $serviceData))")
   })

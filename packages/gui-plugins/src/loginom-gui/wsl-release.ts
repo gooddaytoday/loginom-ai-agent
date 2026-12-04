@@ -6,7 +6,7 @@ export async function downloadWslRelease(input: {
   sources: readonly UpdateSource[]
   version: string
   destination: string
-  get: (url: string) => Promise<Response>
+  get: (url: string, source: UpdateSource) => Promise<Response>
   keys?: readonly string[]
 }) {
   if (!input.sources.length) throw Error("WSL_CLI_RELEASE_UNAVAILABLE")
@@ -25,7 +25,7 @@ export async function downloadWslRelease(input: {
         keys: input.keys ?? updateKeys,
         get: async (name) => {
           try {
-            return await input.get(updateAssetUrl(source, feed, release + name))
+            return await input.get(updateAssetUrl(source, feed, release + name), source)
           } catch (error) {
             if (!fallback && error instanceof UpdateHttpError && error.statusCode === 404)
               return new Response(null, { status: 404 })
