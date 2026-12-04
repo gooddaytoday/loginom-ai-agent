@@ -49,6 +49,8 @@ export async function launchNodeHost(
     throw new NodeHostStartupError(new Error("LOGINOM_ABSOLUTE_PATH_REQUIRED"), true)
   const source = input.environment ?? process.env
   const environment = runtimeEnvironment(source)
+  const runCheckAckDir = source.LOGINOM_AI_AGENT_RUN_CHECK_ACK_DIR
+  if (runCheckAckDir && isAbsolute(runCheckAckDir)) environment.LOGINOM_AI_AGENT_RUN_CHECK_ACK_DIR = runCheckAckDir
   if (process.platform === "linux" && source.LOGINOM_AI_AGENT_SERVICE_IDENTITY === "desktop") {
     environment.LOGINOM_AI_AGENT_SERVICE_IDENTITY = "desktop"
     environment.PATH = source.PATH

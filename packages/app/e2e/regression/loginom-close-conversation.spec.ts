@@ -1,3 +1,4 @@
+import { SESSION_DESKTOP_MIN_WIDTH } from "@opencode/plugin/gui/builtin"
 import { expect, test, type Page } from "@playwright/test"
 import { SERVER, sessionHref, type session } from "../utils/app"
 import { loginomProductPlugin } from "../utils/loginom-settings"
@@ -287,8 +288,62 @@ async function openConversation(
 
 const dialog = (page: Page) => page.getByRole("dialog", { name: "Закрыть разговор?" })
 
+const isNarrow = (page: Page) => (page.viewportSize()?.width ?? 1280) < SESSION_DESKTOP_MIN_WIDTH
+
+const tabsDrawer = (page: Page) => page.getByRole("dialog", { name: "Вкладки", exact: true })
+
 const tab = (page: Page, id = conversation.id) =>
-  page.locator(`[data-titlebar-tab-slot]:has(a[href="${sessionHref(id)}"])`)
+  (isNarrow(page) ? page.locator('[data-slot="mobile-tabs-drawer"]') : page).locator(
+    `[data-titlebar-tab-slot]:has(a[href="${sessionHref(id)}"])`,
+  )
+
+async function openTabsDrawer(page: Page) {
+  if (!isNarrow(page)) return
+
+  const drawer = tabsDrawer(page)
+
+  if (!(await drawer.isVisible())) await page.getByRole("button", { name: "Вкладки", exact: true }).click()
+  await expect(drawer).toBeVisible()
+}
+
+async function dismissTabsDrawer(page: Page) {
+  if (!isNarrow(page)) return
+
+  await page.keyboard.press("Escape")
+  await expect(tabsDrawer(page)).toBeHidden()
+}
+
+async function expectActiveConversationOpen(page: Page) {
+  // A package or delete dialog can cover the Tabs drawer while the active conversation stays open.
+  if (isNarrow(page)) {
+    await expect(page).toHaveURL(sessionHref(conversation.id))
+    await expectSessionTitle(page, conversation.title)
+    await expect(tab(page)).toHaveCount(1)
+  } else await expect(tab(page)).toBeVisible()
+}
+
+async function expectConversationTabRemoved(page: Page, timeout?: number) {
+  if (isNarrow(page)) {
+    await expect(page).toHaveURL(sessionHref(other.id))
+    // The drawer can be closed or covered by a dialog. Check the surviving tab before checking for removal.
+    await expect(tab(page, other.id)).toHaveCount(1)
+  }
+
+  await expect(tab(page)).toHaveCount(0, { timeout })
+}
+
+async function reopenConversation(page: Page) {
+  if (!isNarrow(page)) {
+    await page.goto(sessionHref(conversation.id))
+
+    return
+  }
+
+  await expect(tabsDrawer(page)).toBeHidden()
+  await openTabsDrawer(page)
+  await tabsDrawer(page).getByRole("button", { name: "Главная", exact: true }).click()
+  await page.locator('[data-component="home-session-row"]').filter({ hasText: conversation.title }).click()
+}
 
 function projectSidebar(page: Page, narrow: boolean) {
   const sidebar = page.getByRole("navigation", { name: "Навигация по разговорам" })
@@ -407,6 +462,7 @@ test("a cold Loginom registration still intercepts closing a tab", async ({ page
   expect(fixture.snapshots).toEqual([conversation.id])
   expect(fixture.decisions).toEqual([])
   await cancel(page).click()
+  await openTabsDrawer(page)
   await expect(tab(page)).toBeVisible()
 })
 
@@ -439,16 +495,16 @@ for (const action of ["close", "delete"] as const) {
     await dialog(page).getByRole("button", { name: "Сохранить в Loginom" }).click()
     await expect.poll(() => fixture.decisions).toEqual(["save"])
     await expect(dialog(page).getByRole("status")).toBeVisible()
-    await expect(tab(page)).toBeVisible()
+    await expectActiveConversationOpen(page)
     expect(fixture.removeRequests).toEqual([])
 
     fixture.releaseSave.resolve()
-    await expect(tab(page)).toHaveCount(0)
+    await expectConversationTabRemoved(page)
     await expect(dialog(page)).toBeHidden()
 
     if (action === "delete") expect(fixture.removeRequests).toEqual([treePath(conversation.id)])
     else {
-      await page.goto(sessionHref(conversation.id))
+      await reopenConversation(page)
       await expect(page.getByText("Вы сохранили «package-new.lgp» перед закрытием")).toBeVisible()
     }
 
@@ -487,13 +543,14 @@ test("a transient provider 503 does not block closing on a server without Logino
     },
   )
   await closeByShortcut(page)
-  await expect(tab(page)).toHaveCount(0)
+  await expectConversationTabRemoved(page)
   expect(failures).toBe(1)
   expect(fixture.packageRequests).toEqual([])
 })
 
 test("waits for the Save receipt, closes the tab, and shows the decision when reopened", async ({ page }) => {
   const fixture = await openConversation(page, "dirty")
+  await openTabsDrawer(page)
   await tab(page).getByRole("button", { name: "Закрыть вкладку", exact: true }).click()
   await dialog(page).getByRole("button", { name: "Сохранить в Loginom" }).click()
   await expect.poll(() => fixture.decisions).toEqual(["save"])
@@ -502,8 +559,8 @@ test("waits for the Save receipt, closes the tab, and shows the decision when re
 
   fixture.releaseSave.resolve()
   await expect(page).toHaveURL(sessionHref(other.id))
-  await expect(tab(page)).toHaveCount(0)
-  await page.goto(sessionHref(conversation.id))
+  await expectConversationTabRemoved(page)
+  await reopenConversation(page)
   await expect(page.getByText("Вы сохранили «sales.lgp» перед закрытием")).toBeVisible()
 })
 
@@ -538,7 +595,7 @@ for (const result of ["blocked", "no-receipt"] as const) {
     await expect(page.getByText("Не удалось подтвердить сохранение и закрытие пакета в Loginom.")).toBeVisible()
     await expect(page.getByText("Разговор остаётся открытым.")).toBeVisible()
     await expect(page).toHaveURL(sessionHref(conversation.id))
-    await expect(tab(page)).toBeVisible()
+    await expectActiveConversationOpen(page)
     expect(fixture.decisions).toEqual(["save"])
   })
 }
@@ -557,18 +614,14 @@ test("deletes a conversation only after accepting the unsaved package decision",
   await dialog(page).getByRole("button", { name: "Закрыть без сохранения" }).click()
   await expect.poll(() => fixture.removeRequests.length).toBe(1)
   await expect.poll(() => fixture.decisions).toEqual(["discard"])
-  await expect(tab(page)).toHaveCount(0)
+  await expectConversationTabRemoved(page)
 })
 
 test("opens the delete conversation confirmation from the command palette at 390px", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })
   const fixture = await openConversation(page, "clean")
 
-  await page.keyboard.press("ControlOrMeta+Shift+P")
-  const input = page.getByRole("combobox")
-  await expect(input).toBeFocused()
-  await input.fill("Удалить разговор")
-  await page.getByRole("option", { name: "Удалить разговор", exact: true }).click()
+  await openDeleteFromPalette(page)
 
   const confirm = deleteDialog(page)
   await expect(confirm).toContainText(conversation.title)
@@ -915,7 +968,7 @@ for (const action of ["close", "delete"] as const) {
     if (action === "close") await closeByShortcut(page)
     else await confirmDelete(page)
 
-    await expect(tab(page)).toHaveCount(0, { timeout: 5000 })
+    await expectConversationTabRemoved(page, 5000)
     await expect(dialog(page)).toHaveCount(0)
     expect(fixture.snapshots).toEqual([conversation.id])
     expect(fixture.packageRequests).toEqual([`${packageRPC}/snapshot`])
@@ -928,6 +981,7 @@ test("legacy snapshot blocks closing an open package with no target ID", async (
   await closeByShortcut(page)
 
   await expect(page.getByText("Не удалось проверить состояние пакета в Loginom.")).toBeVisible()
+  await openTabsDrawer(page)
   await expect(tab(page)).toBeVisible()
   expect(fixture.packageRequests).toEqual([`${packageRPC}/snapshot`])
 })
@@ -938,12 +992,14 @@ test("a failed Loginom plugin registration keeps the conversation open", async (
   await expect(page.getByText("Не удалось проверить состояние пакета в Loginom.")).toBeVisible()
   expect(fixture.packageRequests).toEqual([`${packageRPC}/snapshot`])
   await expect(page).toHaveURL(sessionHref(conversation.id))
+  await openTabsDrawer(page)
   await expect(tab(page)).toBeVisible()
 })
 
 for (const outcome of ["cancel", "confirm"] as const) {
   test(`close other tabs waits for both package decisions before it can ${outcome}`, async ({ page }) => {
     const fixture = await openConversation(page, "dirty", "saved", false, { batch: "tabs" })
+    await openTabsDrawer(page)
     await tab(page, other.id).locator('[data-slot="tab-title"]').click({ button: "right" })
     await page.getByRole("menuitem", { name: "Закрыть другие вкладки", exact: true }).click()
 
@@ -955,14 +1011,18 @@ for (const outcome of ["cancel", "confirm"] as const) {
     if (outcome === "cancel") {
       await cancel(page).click()
       await expect(dialog(page)).toBeHidden()
+      await openTabsDrawer(page)
       await expect(tab(page)).toBeVisible()
       await expect(tab(page, child.id)).toBeVisible()
       expect(fixture.closedSessions).toEqual([])
     } else {
       await discard(page).click()
-      await expect(tab(page)).toHaveCount(0)
+      await expectConversationTabRemoved(page)
       await expect(tab(page, child.id)).toHaveCount(0)
       await expect.poll(() => fixture.closedSessions).toEqual([conversation.id, child.id])
+
+      if (isNarrow(page)) await expect(tabsDrawer(page)).toBeHidden()
+      await openTabsDrawer(page)
     }
 
     await expect(tab(page, other.id)).toBeVisible()
@@ -971,7 +1031,9 @@ for (const outcome of ["cancel", "confirm"] as const) {
 
 test("cancelling the second package prompt leaves the conversation tree and its packages open", async ({ page }) => {
   const fixture = await openConversation(page, "dirty", "saved", false, { batch: "tree" })
+  await openTabsDrawer(page)
   await expect(tab(page, child.id)).toBeVisible()
+  await dismissTabsDrawer(page)
   await confirmDelete(page)
   await expect(dialog(page)).toContainText(conversation.title)
   await discard(page).click()
@@ -980,8 +1042,12 @@ test("cancelling the second package prompt leaves the conversation tree and its 
 
   await expect(dialog(page)).toBeHidden()
   await expect(deleteDialog(page)).toBeVisible()
-  await expect(tab(page)).toBeVisible()
-  await expect(tab(page, child.id)).toBeVisible()
+
+  for (const id of [conversation.id, child.id]) {
+    if (isNarrow(page)) await expect(tab(page, id)).toHaveCount(1)
+    else await expect(tab(page, id)).toBeVisible()
+  }
+
   expect(fixture.snapshots).toEqual([conversation.id, child.id])
   expect(fixture.closedSessions).toEqual([])
   expect(fixture.removeRequests).toEqual([])
@@ -1006,8 +1072,12 @@ for (const entry of ["timeline", "Home"] as const) {
       { ...root, ...child, parentID: root.id, time: { ...root.time, archived: 101 } },
       { ...root, ...grandchild, parentID: child.id },
     )
+    await openTabsDrawer(page)
+
+    if (isNarrow(page)) await expect(tab(page)).toBeVisible()
     await expect(tab(page, child.id)).toHaveCount(0)
     await expect(tab(page, grandchild.id)).toHaveCount(0)
+    await dismissTabsDrawer(page)
 
     if (entry === "Home") {
       await home.click({ button: "right" })
@@ -1033,7 +1103,7 @@ for (const entry of ["timeline", "Home"] as const) {
       expect(fixture.closedSessions).toEqual([])
       expect(fixture.removeRequests).toEqual([])
     } else {
-      await expect(tab(page)).toHaveCount(0)
+      await expectConversationTabRemoved(page)
       await expect.poll(() => fixture.closedSessions).toEqual([conversation.id, child.id, grandchild.id])
       expect(fixture.removeRequests).toEqual([treePath(conversation.id)])
     }
@@ -1053,7 +1123,7 @@ test("a new descendant during package confirmation stops the cascade before chan
 
   await expect(page.getByText("Список дочерних разговоров изменился. Повторите удаление.")).toBeVisible()
   await expect(deleteDialog(page)).toBeVisible()
-  await expect(tab(page)).toBeVisible()
+  await expectActiveConversationOpen(page)
   expect(fixture.snapshots).toEqual([conversation.id])
   expect(fixture.closedSessions).toEqual([])
   expect(fixture.removeRequests).toEqual([])
@@ -1097,7 +1167,7 @@ for (const phase of ["snapshot", "discard"] as const) {
     expect(response.status()).toBe(409)
     expect(response.request().postDataJSON()).toEqual({ confirmedSessionIDs: [root.id] })
     await expect(deleteDialog(page)).toBeVisible()
-    await expect(tab(page)).toBeVisible()
+    await expectActiveConversationOpen(page)
     await expect(page.getByText("Список дочерних разговоров изменился. Повторите удаление.")).toBeVisible()
     expect(fixture.snapshots).toEqual([root.id])
     expect(fixture.closedSessions).toEqual([])
@@ -1143,7 +1213,7 @@ test("a server without checked deletion keeps the package and conversation open"
   expect((await result).status()).toBe(404)
   await expect(page.getByText("Не удалось удалить разговор")).toBeVisible()
   await expect(deleteDialog(page)).toBeVisible()
-  await expect(tab(page)).toBeVisible()
+  await expectActiveConversationOpen(page)
   expect(fixture.packageRequests).toEqual([])
   expect(fixture.removeRequests).toEqual([])
 })
@@ -1166,8 +1236,7 @@ test("a cold Loginom registration cannot use the original delete API", async ({ 
 
   const result = page.waitForResponse((response) => new URL(response.url()).pathname === treePath(conversation.id))
 
-  await page.getByRole("button", { name: "Дополнительные опции", exact: true }).click()
-  await page.getByRole("menuitem", { name: "Удалить…", exact: true }).click()
+  await openDeleteConfirmation(page)
   cold = true
   await deleteDialog(page).getByRole("button", { name: "Удалить разговор" }).click()
 
@@ -1202,14 +1271,34 @@ for (const entry of ["timeline", "Home"] as const) {
     await fixture.answeredSnapshot.promise
     // A package prompt used to open after the delayed snapshot, even after the outer dialog exited.
     await expect(dialog(page).waitFor({ state: "visible", timeout: 500 })).rejects.toThrow("Timeout")
+
+    if (entry === "timeline") await openTabsDrawer(page)
     await expect(entry === "Home" ? homeRow : tab(page)).toBeVisible()
     expect(fixture.packageRequests).toEqual([`${packageRPC}/snapshot`])
     expect(fixture.removeRequests).toEqual([])
   })
 }
 
-async function confirmDelete(page: Page) {
+async function openDeleteFromPalette(page: Page) {
+  await page.keyboard.press("ControlOrMeta+Shift+P")
+  const input = page.getByRole("combobox")
+  await expect(input).toBeFocused()
+  await input.fill("Удалить разговор")
+  await page.getByRole("option", { name: "Удалить разговор", exact: true }).click()
+}
+
+async function openDeleteConfirmation(page: Page) {
+  if (isNarrow(page)) {
+    await openDeleteFromPalette(page)
+
+    return
+  }
+
   await page.getByRole("button", { name: "Дополнительные опции", exact: true }).click()
   await page.getByRole("menuitem", { name: "Удалить…", exact: true }).click()
+}
+
+async function confirmDelete(page: Page) {
+  await openDeleteConfirmation(page)
   await deleteDialog(page).getByRole("button", { name: "Удалить разговор" }).click()
 }
