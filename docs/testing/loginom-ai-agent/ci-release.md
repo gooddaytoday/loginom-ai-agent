@@ -13,8 +13,8 @@
 Выше описан выпуск 0.1.x через `release.yml`; для ветки переноса `oc2-migration` кандидат собирает
 [loginom-release.yml](../../../.github/workflows/loginom-release.yml). `release.yml` upstream выключен и не правится.
 
-- Запуск: `workflow_dispatch` (кандидат любого ref с каналом `dev`, `beta` или `prod`), push в `oc2-migration` при изменении самого workflow, трёх платформенных
-  workflow или `packages/desktop/scripts/release/**`, push тега `v*` (тег обязан быть `v<версия packages/desktop/package.json>`).
+- Запуск: `workflow_dispatch` (кандидат любого ref с каналом `dev` или `beta`), push в `oc2-migration` при изменении самого workflow, трёх платформенных
+  workflow или `packages/desktop/scripts/release/**`. Канал `prod` требует push тега `v<версия packages/desktop/package.json>`.
   Доставка в GitHub Releases и зеркало S3 выполняется отдельно по команде владельца.
 - `plan` читает версию Desktop; `linux`, `windows`, `macos` вызывают `loginom-linux.yml`, `loginom-windows.yml`,
   `loginom-macos.yml` через `workflow_call`. Linux и macOS собираются один раз внутри этого запуска.
@@ -33,14 +33,7 @@
   (`script/release-notes.ts` вызывает этап G и по-прежнему требует её).
 - Штатный переход по ленте рассчитан на 0.4.4 и 0.4.5. Для более ранних 0.4.x требуется ручная установка. Для внутренней доставки администратор задаёт `feedUrl` в машинной политике. Значение `network: "device"` в профиле или машинной политике отключает сетевую проверку и загрузку.
 
-Для доказательства доставки нужны артефакт `loginom-signed-<sha>` из защищённого запуска, доступный на чтение GitHub-каталог ассетов и выделенный S3-префикс с `unstable/latest*.yml{,.sig}` и `releases/0.5.0/`. У читателя S3 должен быть отдельный GET-ключ на этот префикс. После размещения комплекта по разрешению владельца сверка выполняется без записи.
-
-```sh
-bun script/update-feed.ts verify-public --assets "$SIGNED_KIT" --version 0.5.0 \
-  --channel unstable --github-base "$GITHUB_ASSETS_URL" --feed-base "$ISOLATED_S3_URL"
-```
-
-Команда сверяет байты YAML и подписи с локальным комплектом, SHA-512 скачанных установщиков и SHA-256 blockmap. Локальный прогон с тестовым ключом воспроизводит эту схему командой `bun test ./scripts/release/candidate.test.ts` из `packages/desktop`.
+[Приёмка доставки 0.4.4 и 0.4.5 → 0.5.0](acceptance-050.md) использует артефакт `loginom-signed-<sha>`, закрытый GitHub draft pre-release и внутренний HTTPS-хост сквада с тестовым CA. Проверки публичного зеркала выполняются отдельно при разрешённом выпуске.
 
 ## Последний проверенный выпуск
 
