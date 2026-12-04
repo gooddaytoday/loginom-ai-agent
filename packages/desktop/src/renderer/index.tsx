@@ -18,6 +18,8 @@ startDesktopMenu(api)
 
 startDeepLinks(api)
 
-render(() => <DesktopApp api={api} version={version} />, root)
+const dispose = render(() => <DesktopApp api={api} version={version} />, root)
+// Release the app and plugin subscriptions before Chromium tears down the renderer's connections.
+window.addEventListener("pagehide", dispose, { once: true })
 
 void initializeSentry(version)
