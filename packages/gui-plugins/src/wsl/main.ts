@@ -17,6 +17,7 @@ const Saved = Schema.Struct({ servers: Schema.Array(Schema.Unknown) })
 
 type WslCliAdapter = {
   discover: () => string
+  allowWindowsDownloads: () => Promise<boolean>
   /** Variables the server must not inherit, such as those that choose where the CLI keeps its data. */
   unset: readonly string[]
   install: (input: {

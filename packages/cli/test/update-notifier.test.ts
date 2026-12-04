@@ -390,6 +390,45 @@ describe("signed CLI update notifier", () => {
     }
   })
 
+  test.each(["profile", "policy", "invalid"])("a policy change (%s) closes the manifest stream without requesting the signature", async (change) => {
+    await using f = await fixture()
+    const received = Promise.withResolvers<void>()
+    const disconnected = Promise.withResolvers<void>()
+    const paths: string[] = []
+    const server = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch(request) {
+        paths.push(new URL(request.url).pathname)
+        request.signal.addEventListener("abort", () => disconnected.resolve(), { once: true })
+        if (paths.length > 1) return new Response(null, { status: 404 })
+        return new Response(new ReadableStream({
+          start(controller) {
+            controller.enqueue(new Uint8Array([123]))
+            received.resolve()
+          },
+        }))
+      },
+    })
+    try {
+      const pending = UpdateNotifier.notify({
+        ...f.input,
+        feed: server.url.toString().replace(/^http:/, "https:"),
+        timeout: 10_000,
+      })
+      await received.promise
+      const file = change === "profile" ? path.join(f.input.config, "loginom-ai-agent.jsonc") : f.input.policyFile
+      await fs.writeFile(file + ".new", change === "invalid" ? "{" : '{"network":"device"}')
+      await fs.rename(file + ".new", file)
+      await Promise.all([pending, disconnected.promise])
+      expect(paths).toEqual(["/stable/cli.json"])
+      expect(f.output).toEqual([])
+      expect(await fs.readdir(f.input.data)).toEqual([])
+    } finally {
+      await server.stop(true)
+    }
+  })
+
   test("an already aborted invocation does not start a check", async () => {
     await using f = await fixture()
     await UpdateNotifier.notify({ ...f.input, signal: AbortSignal.abort() })

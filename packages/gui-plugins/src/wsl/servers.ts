@@ -10,7 +10,7 @@ import {
   type WslMachineEffect,
   type WslMachineEvent,
 } from "./machine"
-import type { WslCliBuild, WslRuntime } from "./runtime"
+import { WslNetworkBlockedError, type WslCliBuild, type WslRuntime } from "./runtime"
 
 type RunningSidecar = {
   stop: () => Promise<void>
@@ -144,9 +144,19 @@ export function createWslServersController(options: WslServersControllerOptions)
   }
 
   const listDistros = async () => {
-    const [installed, online] = await Promise.all([runtime.listInstalled(), runtime.listOnline()])
+    const [installed, catalog] = await Promise.all([
+      runtime.listInstalled(),
+      runtime
+        .listOnline()
+        .then((online) => ({ online, onlineBlocked: false }))
+        .catch((error) => {
+          if (error instanceof WslNetworkBlockedError) return { online: [], onlineBlocked: true }
 
-    return { installed, online }
+          throw error
+        }),
+    ])
+
+    return { installed, ...catalog }
   }
 
   const hostJob = async (job: WslHostJob, attempt: string): Promise<WslMachineEvent> => {

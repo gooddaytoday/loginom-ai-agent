@@ -96,6 +96,7 @@ export const WslServersState = Schema.Struct({
   runtime: Schema.NullOr(WslRuntimeCheck),
   installed: Schema.Array(WslInstalledDistro),
   online: Schema.Array(WslOnlineDistro),
+  onlineBlocked: Schema.optionalKey(Schema.Boolean),
   distroProbes: Schema.Record(Schema.String, WslDistroProbe),
   opencodeChecks: Schema.Record(Schema.String, WslOpencodeCheck),
   pendingRestart: Schema.Boolean,

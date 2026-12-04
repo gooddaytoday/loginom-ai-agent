@@ -1,5 +1,8 @@
 import { expect, test } from "bun:test"
-import { createWslRuntime, wslArgs } from "./runtime"
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { delimiter, join } from "node:path"
+import { createWslRuntime, WslNetworkBlockedError, wslArgs } from "./runtime"
 
 test("wslArgs bypasses the distro default shell", () => {
   expect(wslArgs(["sh", "-lc", 'printf "%s\\n" "$HOME"'], "Debian")).toEqual([
@@ -40,3 +43,48 @@ test.skipIf(!distro)(
   },
   30_000,
 )
+
+test.skipIf(process.platform === "win32")("closed policies leave local WSL commands available and prevent Windows downloads", async () => {
+  const root = await mkdtemp(join(tmpdir(), "wsl-contour-"))
+  const calls = join(root, "calls")
+  const path = process.env.PATH
+
+  try {
+    for (const command of ["wsl", "wsl.exe", "powershell.exe"])
+      await writeFile(join(root, command), `#!/bin/sh\nprintf '%s\\n' "$*" >> "${calls}"\n`, { mode: 0o700 })
+
+    process.env.PATH = root + delimiter + path
+
+    let mode = "online"
+
+    const runtime = createWslRuntime((key) => key, {
+      discover: () => "",
+      allowWindowsDownloads: async () => {
+        if (mode === "invalid") throw Error("invalid policy")
+
+        return mode === "online"
+      },
+    })
+
+    await runtime.listOnline()
+
+    for (const closed of ["device", "intranet", "invalid"]) {
+      mode = closed
+      await runtime.listInstalled()
+      await expect(runtime.listOnline()).rejects.toBeInstanceOf(WslNetworkBlockedError)
+      await expect(runtime.installRuntimeElevated()).rejects.toBeInstanceOf(WslNetworkBlockedError)
+      await expect(runtime.installDistro("Debian")).rejects.toBeInstanceOf(WslNetworkBlockedError)
+    }
+
+    expect((await readFile(calls, "utf8")).trim().split("\n")).toEqual([
+      "--list --online",
+      "--list --verbose",
+      "--list --verbose",
+      "--list --verbose",
+    ])
+  } finally {
+    if (path === undefined) delete process.env.PATH
+    else process.env.PATH = path
+    await rm(root, { force: true, recursive: true })
+  }
+})

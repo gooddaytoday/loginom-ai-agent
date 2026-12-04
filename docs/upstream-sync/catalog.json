@@ -139,6 +139,8 @@
         "packages/app/e2e/regression/settings-wsl.spec.ts", "packages/app/e2e/utils/settings-wsl.*"],
       "note": "LAB-3265: apply the Desktop network mode and machine feed policy to downloads of the standalone CLI for WSL.",
       "notes": {
+        "packages/gui-plugins/src/wsl/runtime.ts": "LAB-3577: Gate Windows WSL download commands against the effective Desktop network mode and retain local distro discovery.",
+        "packages/gui-plugins/src/wsl/dialog.tsx": "LAB-3577: Explain the closed-network setting and the approved local WSL options.",
         "packages/app/e2e/regression/settings-wsl.spec.ts": "LAB-3372: Verify the error toast clears both header controls and has a full-size dismiss target."
       }
     },
@@ -157,6 +159,7 @@
       "id": "CAT-04",
       "title": "Upstream endpoints: updates, installer, sharing",
       "notes": {
+        "packages/gui-plugins/src/updater/platform.ts": "LAB-3577: Recheck policy for each update request and cancel active installer transfers on policy changes.",
         "packages/gui-plugins/src/updater/renderer.tsx": "LAB-3407 indexes the current version in Desktop settings when it is available.",
         "packages/gui-plugins/src/updater/section.tsx": "LAB-3371 shows the installed app version in Desktop update settings. LAB-3407 gives the version row a settings search target.",
         "packages/gui-plugins/src/updater/actions.tsx": "LAB-3371 shows the installed version in the successful check notification. The number uses the wrapping description."
@@ -648,6 +651,7 @@
       "note": "Plugin inventory is ready without waiting for the bundled CLI; setup still resolves the CLI before starting a main plugin (LAB-2276).",
       "paths": ["packages/desktop/**"],
       "notes": {
+        "packages/desktop/package.json": "LAB-3577: Run the Electron download cancellation suite alongside the window tests.",
         "packages/desktop/src/main/ipc-handlers/app.ts": "LAB-3292: send the typed migration failure and its data folder to the renderer.",
         "packages/desktop/src/shared/ipc-rpc/app.ts": "LAB-3292: describe the migration failure in the startup RPC.",
         "packages/desktop/src/renderer/desktop-app.tsx": "LAB-3292: show the migration recovery screen for the reported startup failure.",

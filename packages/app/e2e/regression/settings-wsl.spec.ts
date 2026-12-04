@@ -91,6 +91,35 @@ test("a narrow WSL row unlocks the setup command after stopping and lets the use
   await expect(page.getByLabel("WSL actions")).toHaveText("update:Ubuntu,stop:wsl:Ubuntu,start:wsl:Ubuntu")
 })
 
+for (const scenario of [
+  { width: 1280, locale: "en", section: "Servers", add: "Add server", wsl: "Add WSL server", hint: /approved offline installer/ },
+  { width: 500, locale: "ru", section: "Серверы", add: "Добавить сервер", wsl: "Добавить сервер WSL", hint: /разрешённый автономный установщик/ },
+]) {
+  test(`WSL shows local options under a closed network policy at ${scenario.width}px`, async ({ page }, testInfo) => {
+    await page.setViewportSize({ width: scenario.width, height: 900 })
+    await mockWorkspace(page, { name: "WSL" })
+    await page.goto(`/e2e/utils/settings-wsl.html?${new URLSearchParams({
+      server: SERVER, mode: "stopped", locale: scenario.locale, distros: "Debian", offline: "",
+    })}`)
+    const settings = page.getByTestId("settings-screen")
+
+    if (scenario.width === 500) {
+      await settings.getByRole("button", { name: "Общие", exact: true }).click()
+      await page.getByRole("menuitemradio", { name: scenario.section, exact: true }).click()
+    } else {
+      await settings.getByRole("tab", { name: scenario.section, exact: true }).click()
+    }
+
+    await settings.getByRole("button", { name: scenario.add, exact: true }).click()
+    await page.getByRole("menuitem", { name: scenario.wsl, exact: true }).click()
+    const dialog = page.getByRole("dialog")
+    await expect(dialog.getByText(scenario.hint)).toBeVisible()
+    await expect(dialog.getByRole("radio", { name: /Debian/ })).toBeVisible()
+    await expect(dialog.getByRole("button", { name: /another distro|другой дистрибутив/i })).toHaveCount(0)
+    await page.screenshot({ path: testInfo.outputPath(`wsl-${scenario.width}.png`) })
+  })
+}
+
 for (const viewport of narrowViewports) {
   test(`narrow layout: an update error clears the settings header at ${viewport.width}px`, async ({ page }) => {
     await page.setViewportSize(viewport)

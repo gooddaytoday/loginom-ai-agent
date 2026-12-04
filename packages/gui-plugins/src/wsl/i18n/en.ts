@@ -39,6 +39,7 @@ export default {
   "onboarding.adding": "Adding…",
   "error.unavailable": "WSL is unavailable",
   "error.listInstalled": "Failed to list installed WSL distros",
+  "error.networkBlocked": "The network policy blocks Windows from downloading WSL or distros. Use an approved offline installer or import a local WSL image, then check again.",
   "error.listOnline": "Failed to list online WSL distros",
   "error.executeDistro": "Cannot execute commands in distro",
   "error.installWsl": "WSL installation failed",

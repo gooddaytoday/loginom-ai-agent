@@ -8,6 +8,7 @@ export async function downloadWslRelease(input: {
   destination: string
   get: (url: string, source: UpdateSource) => Promise<Response>
   keys?: readonly string[]
+  signal?: AbortSignal
 }) {
   if (!input.sources.length) throw Error("WSL_CLI_RELEASE_UNAVAILABLE")
   const release = `releases/${encodeURIComponent(input.version)}/`
@@ -23,6 +24,7 @@ export async function downloadWslRelease(input: {
         version: input.version,
         destination: input.destination,
         keys: input.keys ?? updateKeys,
+        signal: input.signal,
         get: async (name) => {
           try {
             return await input.get(updateAssetUrl(source, feed, release + name), source)
@@ -34,6 +36,7 @@ export async function downloadWslRelease(input: {
         },
       })
     } catch (error) {
+      input.signal?.throwIfAborted()
       const network = error instanceof Error && isUpdateTransportError(error)
       const notFound = error instanceof UpdateHttpError && error.statusCode === 404
 

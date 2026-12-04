@@ -37,8 +37,22 @@ export function summarize(value: string) {
     .join("\n")
 }
 
+export class WslNetworkBlockedError extends Error {}
+
 /** WSL commands; `t` resolves the plugin's copy for errors the user sees. */
-export function createWslRuntime(t: MainContext["t"], cli = { discover: discoverScript }) {
+export function createWslRuntime(
+  t: MainContext["t"],
+  cli: { discover: () => string; allowWindowsDownloads?: () => Promise<boolean> } = { discover: discoverScript },
+) {
+  const requireOnline = async (signal?: AbortSignal) => {
+    signal?.throwIfAborted()
+
+    if (!(await cli.allowWindowsDownloads?.().catch(() => false)))
+      throw new WslNetworkBlockedError(t("error.networkBlocked"))
+
+    signal?.throwIfAborted()
+  }
+
   const runWsl = (args: string[], opts: RunWslOptions = {}) => runCommand("wsl", args, opts)
 
   const runPowerShell = (command: string, opts: RunWslOptions = {}) =>
@@ -120,7 +134,9 @@ export function createWslRuntime(t: MainContext["t"], cli = { discover: discover
     defaultTimeoutMs: number,
   ) => {
     // The native addon is only needed for interactive installs; loading it here keeps it out of startup.
+    await requireOnline(opts.signal)
     const pty = await import("@lydell/node-pty")
+    await requireOnline(opts.signal)
 
     return new Promise<WslCommandResult>((resolve, reject) => {
       const child = pty.spawn(command, args, {
@@ -236,6 +252,7 @@ export function createWslRuntime(t: MainContext["t"], cli = { discover: discover
     },
 
     async listOnline(opts?: RunWslOptions) {
+      await requireOnline(opts?.signal)
       const result = await runWsl(["--list", "--online"], opts)
 
       if (result.code !== 0) {
@@ -252,6 +269,7 @@ export function createWslRuntime(t: MainContext["t"], cli = { discover: discover
         "if ($null -ne $process.ExitCode) { exit $process.ExitCode }",
       ].join("; ")
 
+      await requireOnline(opts?.signal)
       const result = await runPowerShell(script, withTimeout(opts, DEFAULT_WSL_INSTALL_TIMEOUT_MS))
       requireSuccess(result, t("error.installWsl"))
     },

@@ -202,6 +202,10 @@ export function DialogAddWslServer(props: DialogWslServerProps) {
                 </div>
               </Show>
 
+              <Show when={controller.state()?.onlineBlocked}>
+                <p class="settings-wsl-distro-empty">{language.t("error.networkBlocked")}</p>
+              </Show>
+
               <Show when={model().installableDistros.length > 0}>
                 <button
                   type="button"

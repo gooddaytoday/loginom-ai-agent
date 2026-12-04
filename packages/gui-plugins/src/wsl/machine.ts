@@ -37,6 +37,7 @@ type Data = {
   readonly runtime: WslRuntimeCheck | null
   readonly installed: readonly WslInstalledDistro[]
   readonly online: readonly WslOnlineDistro[]
+  readonly onlineBlocked?: boolean
   readonly distroProbes: Readonly<Record<string, WslDistroProbe>>
   readonly opencodeChecks: Readonly<Record<string, WslOpencodeCheck>>
   readonly pendingRestart: boolean
@@ -72,6 +73,7 @@ export type WslMachineEvent =
       readonly attempt: string
       readonly installed: readonly WslInstalledDistro[]
       readonly online: readonly WslOnlineDistro[]
+      readonly onlineBlocked?: boolean
     }
   | { readonly type: "host.failed"; readonly attempt: string; readonly message: string }
   | {
@@ -92,6 +94,7 @@ export type WslMachineEvent =
       readonly attempt: string
       readonly installed: readonly WslInstalledDistro[]
       readonly online: readonly WslOnlineDistro[]
+      readonly onlineBlocked?: boolean
       readonly probe: WslDistroProbe
     }
   | {
@@ -209,7 +212,11 @@ export function transitionWslMachine(state: WslMachineState, event: WslMachineEv
   }
 
   if (event.type === "distros.listed") {
-    return hostSettled(state, event.attempt, { installed: event.installed, online: event.online })
+    return hostSettled(state, event.attempt, {
+      installed: event.installed,
+      online: event.online,
+      onlineBlocked: event.onlineBlocked,
+    })
   }
 
   if (event.type === "host.failed") return hostFailed(state, event.attempt, event.message)
@@ -259,6 +266,7 @@ export function toServersState(state: WslMachineState): WslServersState {
     runtime: state.runtime,
     installed: state.installed,
     online: state.online,
+    onlineBlocked: state.onlineBlocked ?? false,
     distroProbes: state.distroProbes,
     opencodeChecks: state.opencodeChecks,
     pendingRestart: state.pendingRestart,
@@ -305,6 +313,7 @@ function close(state: OpenState): WslMachineTransition {
       runtime: state.runtime,
       installed: state.installed,
       online: state.online,
+      onlineBlocked: state.onlineBlocked,
       distroProbes: state.distroProbes,
       opencodeChecks: state.opencodeChecks,
       pendingRestart: state.pendingRestart,
@@ -390,6 +399,7 @@ function distroInstalled(
     attempt: string
     installed: readonly WslInstalledDistro[]
     online: readonly WslOnlineDistro[]
+    onlineBlocked?: boolean
     probe: WslDistroProbe
   },
 ) {
@@ -401,6 +411,7 @@ function distroInstalled(
     ...state,
     installed: event.installed,
     online: event.online,
+    onlineBlocked: event.onlineBlocked,
     distroProbes: { ...state.distroProbes, [event.distro]: event.probe },
   }
 

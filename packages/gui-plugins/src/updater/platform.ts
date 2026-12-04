@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process"
-import { isDeepStrictEqual, promisify } from "node:util"
+import { addAbortListener } from "node:events"
+import { promisify } from "node:util"
 import { app, autoUpdater, shell, type AuthInfo } from "electron"
 import pkg from "electron-updater"
 import { Effect, Match } from "effect"
@@ -15,7 +16,7 @@ import {
   updateMode,
   type SelectedUpdate,
 } from "./signed-feed"
-import { readUpdateBytes, updateTargetAllowed, type readDesktopUpdateSettings, type UpdateSource } from "../update-feed"
+import { readUpdateBytes, updateTargetAllowed, watchDesktopDownloads, type readDesktopUpdateSettings, type UpdateSource } from "../update-feed"
 import type { Platform } from "./machine"
 import { updateProxy } from "../update-proxy"
 import { updateRequest } from "../update-request"
@@ -79,40 +80,60 @@ export const make = Effect.fn("Updater.platform")(function* (
   updateClient.disableWebInstaller = true
   updateClient.disableDifferentialDownload = true
 
-  const read = (url: string, timeout: number, source: UpdateSource) =>
-    readUpdateBytes(url, (url) => updateRequest(url, updateClient.netSession, source, login), timeout)
-
   const failure = (message: string) => Error(redactUpdateMessage(message))
 
-  let selectedSources: readonly UpdateSource[] = []
+  type Settings = NonNullable<Awaited<ReturnType<typeof readSettings>>>
 
-  // Owner decision policy-feed-redirects: electron-updater follows installer redirects on its own, so the updater
-  // session cancels any request outside a machine-policy feed before it is sent.
+  type DownloadWatch = ReturnType<typeof watchDesktopDownloads>
+
+  let selectedSettings: Settings | undefined
+  let active: DownloadWatch | undefined
+
+  // Chromium gates electron-updater's installer requests and each redirect before any bytes are sent.
   yield* Effect.acquireRelease(
     Effect.sync(() =>
-      updateClient.netSession.webRequest.onBeforeRequest((details, callback) =>
-        callback({ cancel: !selectedSources.every((source) => updateTargetAllowed(details.url, source)) }),
-      ),
+      updateClient.netSession.webRequest.onBeforeRequest((details, callback) => {
+        const denied = selectedSettings?.sources.some((source) => !updateTargetAllowed(details.url, source))
+
+        if (denied || !active) return callback({ cancel: denied ?? false })
+        void active.check().then(() => callback({ cancel: false }), () => callback({ cancel: true }))
+      }),
     ),
     () => Effect.sync(() => updateClient.netSession.webRequest.onBeforeRequest(null)),
   )
 
-  const currentSources = async (signal: AbortSignal) => {
-    const settings = await readSettings()
-    signal.throwIfAborted()
+  const withDownloads = async <A>(
+    signal: AbortSignal,
+    settings: Settings,
+    run: (watch: DownloadWatch) => Promise<A>,
+  ) => {
+    using watch = watchDesktopDownloads(readSettings, settings, signal, true)
+    active = watch
 
-    if (!settings?.enabled || !isDeepStrictEqual(settings.sources, selectedSources))
-      throw Error("LOGINOM_UPDATE_SOURCES_CHANGED")
+    try {
+      await watch.check()
 
-    return settings.sources
+      return await run(watch)
+    } finally {
+      if (active === watch) active = undefined
+    }
   }
 
-  const loadFallback = async (signal: AbortSignal) =>
+  const load = (sources: readonly UpdateSource[], watch: DownloadWatch) =>
     loadSignedUpdate({
-      sources: (await currentSources(signal)).filter((source) => source.kind !== "github"),
+      sources,
       file,
       currentVersion,
-      read,
+      read: async (url, timeout, source) => {
+        await watch.check()
+
+        return readUpdateBytes(
+          url,
+          (url) => updateRequest(url, updateClient.netSession, source, login),
+          timeout,
+          watch.signal,
+        )
+      },
       productChannel,
     })
 
@@ -129,41 +150,44 @@ export const make = Effect.fn("Updater.platform")(function* (
 
         if (!settings?.enabled) return { mode: "blocked" } as const
         const { sources } = settings
-        selectedSources = sources
-        const proxy = updateProxy(process.env, systemProxyEnabled())
+        selectedSettings = settings
 
-        credentials = proxy.credentials
-        await updateClient.netSession.setProxy(proxy.config)
-        await updateClient.netSession.closeAllConnections()
-        signal.throwIfAborted()
-        const selected = await loadSignedUpdate({ sources, file, currentVersion, read, productChannel })
-        signal.throwIfAborted()
+        return withDownloads(signal, settings, async (watch) => {
+          const proxy = updateProxy(process.env, systemProxyEnabled())
 
-        if (
-          !selected ||
-          compareUpdateVersions(selected.signed.version, currentVersion) <= 0 ||
-          selected.signed.stagingPercentage === 0
-        )
-          return undefined
+          credentials = proxy.credentials
+          await updateClient.netSession.setProxy(proxy.config)
+          await updateClient.netSession.closeAllConnections()
+          await watch.check()
+          const selected = await load(sources, watch)
+          await watch.check()
 
-        if (mode === "notify") {
-          const extension = process.platform === "darwin" ? /\.dmg$/i : /\.deb$/i
-          const installer = selected.signed.files.find((candidate) => extension.test(candidate.url))
+          if (
+            !selected ||
+            compareUpdateVersions(selected.signed.version, currentVersion) <= 0 ||
+            selected.signed.stagingPercentage === 0
+          )
+            return undefined
 
-          if (!installer) throw Error("LOGINOM_UPDATE_TARGET_INVALID")
+          if (mode === "notify") {
+            const extension = process.platform === "darwin" ? /\.dmg$/i : /\.deb$/i
+            const installer = selected.signed.files.find((candidate) => extension.test(candidate.url))
 
-          if (!(await updateClient.isUserWithinRollout(selected.signed))) return undefined
-          signal.throwIfAborted()
-          notification = { selected, url: selected.url(installer.url, false), file: installer }
+            if (!installer) throw Error("LOGINOM_UPDATE_TARGET_INVALID")
 
-          return { mode: "external", version: selected.signed.version, url: notification.url } as const
-        }
+            if (!(await updateClient.isUserWithinRollout(selected.signed))) return undefined
+            await watch.check()
+            notification = { selected, url: selected.url(installer.url, false), file: installer }
 
-        const candidate = await checkAutomaticUpdate(updateClient, selected, preferArm64)
-        signal.throwIfAborted()
-        approved = candidate
+            return { mode: "external", version: selected.signed.version, url: notification.url } as const
+          }
 
-        if (approved) return { mode: "restart", version: approved.info.version } as const
+          const candidate = await checkAutomaticUpdate(updateClient, selected, preferArm64)
+          await watch.check()
+          approved = candidate
+
+          if (approved) return { mode: "restart", version: approved.info.version } as const
+        })
       },
       catch: (error) => failure(error instanceof Error ? error.message : String(error)),
     }),
@@ -172,21 +196,41 @@ export const make = Effect.fn("Updater.platform")(function* (
         try: async (signal) => {
           if (!approved || downloadTarget(updateClient) !== approved.info)
             throw Error("LOGINOM_UPDATE_MANIFEST_MISMATCH")
-          const { selected, info } = approved
+          const candidate = approved
+          const settings = selectedSettings
+
+          if (!settings) throw Error("LOGINOM_UPDATE_SOURCES_CHANGED")
+          const { selected, info } = candidate
           matchUpdateManifest(selected.signed, info)
-          await currentSources(signal)
 
-          updateClient.allowDowngrade = false
+          return withDownloads(signal, settings, async (watch) => {
+            updateClient.allowDowngrade = false
 
-          return downloadSignedUpdate({
-            selected,
-            fallback: () => loadFallback(signal),
-            download: async (target) => {
-              if (target !== selected && !(await checkAutomaticUpdate(updateClient, target, preferArm64)))
-                throw Error("LOGINOM_UPDATE_MANIFEST_MISMATCH")
+            return downloadSignedUpdate({
+              selected,
+              fallback: () => load(settings.sources.filter((source) => source.kind !== "github"), watch),
+              download: async (target) => {
+                const next = target === selected ? candidate : await checkAutomaticUpdate(updateClient, target, preferArm64)
 
-              return updateClient.downloadUpdate()
-            },
+                if (!next?.cancellationToken) throw Error("LOGINOM_UPDATE_MANIFEST_MISMATCH")
+
+                await watch.check()
+                const token = next.cancellationToken
+                const cancel = addAbortListener(watch.signal, () => token.cancel())
+
+                try {
+                  const files = await updateClient.downloadUpdate(token)
+                  await watch.check()
+
+                  return files
+                } catch (error) {
+                  watch.signal.throwIfAborted()
+                  throw error
+                } finally {
+                  cancel[Symbol.dispose]()
+                }
+              },
+            })
           })
         },
         catch: (error) => failure(error instanceof Error ? error.message : String(error)),
@@ -196,28 +240,30 @@ export const make = Effect.fn("Updater.platform")(function* (
         ? (url: string) =>
             Effect.tryPromise({
               try: async (signal) => {
-                await currentSources(signal)
-
+                const settings = selectedSettings
                 const target = notification
 
-                if (!target || target.url !== url) throw Error("LOGINOM_UPDATE_TARGET_INVALID")
+                if (!settings || !target || target.url !== url) throw Error("LOGINOM_UPDATE_TARGET_INVALID")
 
-                const installer = await downloadSignedUpdate({
-                  selected: target.selected,
-                  fallback: () => loadFallback(signal),
-                  download: (release) =>
-                    downloadInstaller({
-                      directory: app.getPath("downloads"),
-                      url: release.url(target.file.url),
-                      sha512: target.file.sha512,
-                      source: release.source,
-                      session: updateClient.netSession,
-                      login,
-                      signal,
-                    }),
+                return withDownloads(signal, settings, async (watch) => {
+                  const installer = await downloadSignedUpdate({
+                    selected: target.selected,
+                    fallback: () => load(settings.sources.filter((source) => source.kind !== "github"), watch),
+                    download: (release) =>
+                      downloadInstaller({
+                        directory: app.getPath("downloads"),
+                        url: release.url(target.file.url),
+                        sha512: target.file.sha512,
+                        source: release.source,
+                        session: updateClient.netSession,
+                        login,
+                        signal: watch.signal,
+                        check: watch.check,
+                      }),
+                  })
+
+                  shell.showItemInFolder(installer)
                 })
-
-                shell.showItemInFolder(installer)
               },
               catch: (error) => failure(error instanceof Error ? error.message : String(error)),
             })

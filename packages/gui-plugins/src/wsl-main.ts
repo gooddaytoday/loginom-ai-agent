@@ -2,12 +2,18 @@ import { productChannel } from "@loginom-ai-agent/product"
 import type { Plugin } from "@opencode/plugin/gui/main"
 import { setupWsl } from "./wsl/main"
 import { discoverProductCli, installProductCli } from "./loginom-gui/wsl-install"
+import { readDesktopUpdateSettings } from "./update-feed"
 import { wslCliProfileVariables } from "./loginom-gui/wsl-path"
 
 export function loginomWslMain(systemProxyEnabled: () => boolean): Plugin.MainSetup {
-  return (ctx) =>
-    setupWsl(ctx, {
+  return (ctx) => {
+    const readSettings = () => readDesktopUpdateSettings({ channel: productChannel(ctx.app.channel), preference: null })
+
+    return setupWsl(ctx, {
       discover: discoverProductCli,
+      allowWindowsDownloads: async () => {
+        return (await readSettings()).network === "online"
+      },
       unset: wslCliProfileVariables,
       install: ({ ctx, runtime, distro, version, logFailure }) =>
         installProductCli(
@@ -23,12 +29,13 @@ export function loginomWslMain(systemProxyEnabled: () => boolean): Plugin.MainSe
               version,
               destination,
               signal,
-              channel: productChannel(ctx.app.channel),
+              readSettings,
               systemProxyEnabled: systemProxyEnabled(),
             })
           },
         ),
     })
+  }
 }
 
 export default loginomWslMain(() => true)

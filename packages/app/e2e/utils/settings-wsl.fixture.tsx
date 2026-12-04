@@ -35,6 +35,7 @@ export function mount(input: {
   hold?: string | null
   /** Comma-separated installed distributions for the add-server dialog. */
   distros?: string | null
+  onlineBlocked?: boolean
   /** Holds the distribution refresh job while inspecting disabled dialog controls. */
   busy?: string | null
   /** Enables the updater Ipc; check and install reject with this message, which may be empty. */
@@ -109,7 +110,8 @@ export function mount(input: {
       state: {
         runtime: { available: true, version: "2", error: null },
         installed: distros.map((name) => ({ name, version: name === "Debian-WSL1" ? 1 : 2, isDefault: false })),
-        online: distros.length
+        onlineBlocked: input.onlineBlocked ?? false,
+        online: distros.length && !input.onlineBlocked
           ? ["Debian", "FedoraLinux-43", "openSUSE-Tumbleweed", "OracleLinux_9_1", "kali-linux"].map((name) => ({
               name,
               label: name,

@@ -12,7 +12,7 @@
     "typecheck": "bun check --no-script -b",
     "typecheck:tsc": "tsc -b",
     "test": "bun test --timeout 30000",
-    "test:electron": "node --test test/loginom/desktop-window.mjs",
+    "test:electron": "node --test test/loginom/desktop-window.mjs test/loginom/update-policy.mjs",
     "dev": "bun run script/dev.ts",
     "migration": "bun run script/migration.ts",
     "build": "bun run script/build.ts",
