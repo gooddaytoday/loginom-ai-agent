@@ -14,6 +14,7 @@ import {
   type JSX,
 } from "solid-js"
 import { Schema } from "effect"
+import { createEventListener } from "@solid-primitives/event-listener"
 import { createMediaQuery } from "@solid-primitives/media"
 import {
   SESSION_REVIEW_V2_SIDEBAR_WIDTH_DEFAULT,
@@ -128,6 +129,16 @@ export function createRegion(input: {
   settled?: (run: () => void) => void
 }) {
   const settled = input.settled ?? ((run: () => void) => run())
+  let pointerPresses = 0
+  createEventListener(
+    document,
+    "pointerdown",
+    () => {
+      pointerPresses++
+    },
+    { capture: true },
+  )
+
   // The text field focus left when the user opened the side region, which a close from inside it returns to.
   let returnFocus: HTMLElement | undefined
   const host = usePluginHost()
@@ -441,6 +452,7 @@ export function createRegion(input: {
     toggle() {
       const side = input.side()
       const focused = document.activeElement
+      const pressesAtToggle = pointerPresses
 
       if (side.opened()) {
         giveBackFocus()
@@ -459,6 +471,9 @@ export function createRegion(input: {
 
       if (entry) entry.provider.enter?.(panelInput(input.view, input.screen, { tab: entry.tab }))
       settled(() => {
+        // A later pointer press can open a popover whose own focus has not arrived yet.
+        if (pointerPresses !== pressesAtToggle) return
+
         const root = document.getElementById("review-panel")
         const current = document.activeElement
 
