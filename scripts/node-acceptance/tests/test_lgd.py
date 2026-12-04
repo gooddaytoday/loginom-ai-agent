@@ -158,7 +158,8 @@ class LgdTests(unittest.TestCase):
                             'status': 'SUCCEEDED', 'action_key': 'package.save_checkpoint', 'output': {'save_completed': True}})}}},
                         {'type': 'text', 'sessionID': 'session', 'part': {'text': failure['error']['message']}}]
                     (folder / 'model.stdout').write_text('\n'.join(map(json.dumps, events)))
-                    runner.write(profile / 'saved-package-cleanup.json', {'package_closed': clean, 'logged_out': clean})
+                    runner.write(profile / 'saved-package-cleanup.json', dict(status='SUCCEEDED',
+                        package_path='/own/run.lgp', package_closed=clean, logged_out=clean))
                     runner.write(profile / 'runtime-close-test.json', {'closed_ack': True})
                 instance.phase = phase
                 call = lambda: instance.model('lgd-corrupt', stage, profile, workspace, '/own/run.lgp', {'package_directory': '/own'}, root / 'build')

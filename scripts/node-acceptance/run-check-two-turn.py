@@ -18,6 +18,8 @@ import sys
 import termios
 import time
 
+from run_check_receipts import cleanup_confirmed, current_close_acks, current_runtime_paths
+
 
 def transcript(profile):
     database = profile / 'data/loginom-ai-agent.db'
@@ -69,13 +71,13 @@ def pending_execution(profile):
     return None
 
 
-def shutdown_signature(profile, exit_code, complete):
+def shutdown_signature(profile, exit_code, complete, session, package, started_ns):
     """Owner waiver 2026-11-16: only the known late ACK, after real cleanup."""
-    if exit_code != 1 or not complete: return None
-    cleanups = [json.loads(p.read_text()) for p in profile.rglob('package-cleanup.json')]
-    acks = [json.loads(p.read_text()) for p in profile.rglob('runtime-close-*.json')]
-    if not cleanups or not all(c.get('status') == 'SUCCEEDED' and c.get('package_closed') is True
-       and c.get('logged_out') is True and c.get('unsaved_changes_discarded') is False for c in cleanups): return None
+    if exit_code != 1 or not complete or not session: return None
+    cleanups = [json.loads(p.read_text()) for p in current_runtime_paths(profile, 'package-cleanup.json', session, started_ns)]
+    acks = current_close_acks(profile, started_ns)
+    if not cleanup_confirmed(cleanups, package) or not all(
+        c.get('unsaved_changes_discarded') is False for c in cleanups): return None
     def known(a):
         return a.get('closed_ack') is False and a.get('request_error') == 'LOGINOM_RUNTIME_TIMEOUT' and a.get('exit_code') == 0 and a.get('exit_signal') is None
     if not acks or not any(known(a) for a in acks) or not all(a.get('closed_ack') is True or known(a) for a in acks): return None
@@ -87,6 +89,7 @@ def run(config):
     folder, profile = Path(config['folder']), Path(config['profile'])
     master, slave = pty.openpty()
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 40, 140, 0, 0))
+    started_ns = time.time_ns()
     child = subprocess.Popen([config['executable'], config['workspace'], '--headless', '--model', config['model'],
                               '--dangerously-skip-permissions', '--prompt', config['prompts'][0]],
                              stdin=slave, stdout=slave, stderr=slave, start_new_session=True,
@@ -182,7 +185,7 @@ def run(config):
             print(json.dumps(dict(type='tool_use' if part['type'] == 'tool' else 'text',
                                   sessionID=part['sessionID'], part=part), ensure_ascii=False), flush=True)
     if error: raise error
-    signature = shutdown_signature(profile, child.returncode, completed_turn(messages, 2))
+    signature = shutdown_signature(profile, child.returncode, completed_turn(messages, 2), session, config['package'], started_ns)
     if signature: (folder / 'shutdown-signature.json').write_text(json.dumps(signature) + '\n')
     assert (child.returncode == 0 or signature) and completed_turn(messages, 2), 'TWO_TURN_INCOMPLETE'
 
