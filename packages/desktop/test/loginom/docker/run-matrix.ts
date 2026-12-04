@@ -96,6 +96,7 @@ for (const target of targets) {
     else await Bun.write(join(context, "depends"), await control("Depends"))
 
     const installStarted = performance.now()
+
     const buildCode = await logged(`${target.name}-build.log`, [
       "docker",
       "build",
@@ -106,6 +107,7 @@ for (const target of targets) {
       image,
       context,
     ])
+
     const installMs = Math.round(performance.now() - installStarted)
 
     if (buildCode !== 0) {
@@ -125,6 +127,7 @@ for (const target of targets) {
 
     // Keep the X server alive between the bundled Chromium check and Desktop startup.
     const xvfb = "xvfb-run -a -s '-screen 0 1280x1024x24 -noreset'"
+
     const run = (log: string, script: string, mounts: string[], extra: string[]) =>
       logged(log, [
         "docker",
@@ -171,6 +174,7 @@ for (const target of targets) {
 
     if (args.shutdown && target.kind === "deb") {
       const shutdownStarted = performance.now()
+
       const shutdownCode = await run(
         `${target.name}-shutdown.log`,
         "/test/shutdown-validation.mjs",
