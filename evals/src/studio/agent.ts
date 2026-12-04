@@ -1,0 +1,110 @@
+import { createHash } from "node:crypto"
+import { mkdir, readFile, realpath, writeFile } from "node:fs/promises"
+import path from "node:path"
+import { childEnvironment } from "../child-environment"
+import { superviseProcess } from "../process-supervisor"
+import { assertNoDebuggers, sandboxCommand } from "../sandbox"
+
+export const model = "openai/gpt-6.2-sol"
+export const variant = "medium"
+export const sha256 = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex")
+
+export type Account = { url: string; username: string; password: string }
+
+export async function installedCli(binary: string, commit: string) {
+  const executable = await realpath(binary).catch(() => { throw Error("STUDIO_EVAL_CLI: executable unavailable") })
+  const install = path.dirname(path.dirname(executable))
+  const manifest = await Bun.file(path.join(install, "cli-manifest.json")).json().catch(() => {
+    throw Error("STUDIO_EVAL_CLI: installation manifest unavailable")
+  })
+  const digest = sha256(await readFile(executable))
+  if (!/^[0-9a-f]{40}$/.test(commit) || manifest.metadata?.sourceCommit !== commit ||
+    !manifest.files?.some((file: { path: string; sha256: string }) =>
+      file.path === path.relative(install, executable) && file.sha256 === digest))
+    throw Error("STUDIO_EVAL_CLI: source SHA or binary digest disagrees with installation manifest")
+  return { executable, version: String(manifest.metadata.version), digest }
+}
+
+export async function prepareAgent(root: string, binary: string, account: Account, authFile: string) {
+  const profile = path.join(root, "profile")
+  const workspace = path.join(root, "workspace")
+  await mkdir(profile, { mode: 0o700 })
+  await mkdir(workspace, { mode: 0o700 })
+
+  const auth = await Bun.file(authFile).json().catch(() => { throw Error("OAuth: prepared auth.json unavailable") })
+  // Use the existing OAuth login in a fresh profile. Require a live access token so
+  // a disposable profile never rotates the shared login's refresh token.
+  if (auth?.openai?.type !== "oauth" || typeof auth.openai.access !== "string" ||
+    !(auth.openai.expires > Date.now() + 15 * 60_000))
+    throw Error("OAuth: refresh the prepared OpenAI login before running the eval")
+  const openai = { ...auth.openai, refresh: "" }
+
+  await assertNoDebuggers()
+  const env = {
+    ...childEnvironment(process.env),
+    LOGINOM_AI_AGENT_CLI_PROFILE: profile,
+    LOGINOM_AI_AGENT_PURE: "1",
+    LOGINOM_AI_AGENT_DISABLE_PROJECT_CONFIG: "1",
+    LOGINOM_AI_AGENT_DISABLE_CLAUDE_CODE_PROMPT: "1",
+    LOGINOM_AI_AGENT_EXPERIMENTAL_WEBSOCKETS: "false",
+  }
+  async function invoke(stage: string, args: string[], stdin: string, timeoutMs: number) {
+    const cmd = [binary, ...args]
+    const boundary = await sandboxCommand({ cmd, profileDir: profile, workdir: workspace, env })
+    const result = await superviseProcess({
+      cmd, cwd: boundary.cwd, env: boundary.env, sandbox: boundary.cmd, profileDir: profile,
+      stdin, timeoutMs, captureSecrets: [account.password, openai.access],
+    })
+    if (result.timedOut) throw Error(`${stage}: exceeded ${timeoutMs / 1000}s`)
+    if (result.sandboxError) throw Error(`${stage}: bubblewrap boundary failed`)
+    if (result.processCleanup.status !== "confirmed") throw Error(`${stage}: CLI process cleanup unconfirmed`)
+    if (!result.processCleanup.capture_complete || result.exitCode !== 0) {
+      const knownCodes = [...new Set((result.stdout + result.stderr).match(/\b(?:LOGINOM_[A-Z_]{5,}|ERR_[A-Z_]{5,}|PROFILE_[A-Z_]{5,}|EACCES|ENOENT|EPERM)\b/gu) ?? [])]
+      throw Error(`${stage}: CLI exit ${result.exitCode}, output capture ${result.processCleanup.capture_complete ? "complete" : "failed"}${knownCodes.length ? ` (${knownCodes.join(", ")})` : ""}`)
+    }
+    return result.stdout
+  }
+
+  const setup = await invoke("loginom setup", ["loginom", "setup", "--headless", "--stdin-json", "--format", "json"],
+    JSON.stringify(account), 180_000)
+  const connection = parseJson(setup, "loginom setup")
+  if (connection.browser?.state !== "verified") {
+    const status = [connection.state, connection.browser?.state, connection.browser?.failure, connection.browser?.lastCheck?.failure]
+      .filter((value): value is string => typeof value === "string" && /^[a-zA-Z0-9_-]{1,60}$/u.test(value))
+    throw Error(`loginom setup: browser connection was not verified (${status.join(", ") || "state unavailable"})`)
+  }
+  await mkdir(path.join(profile, "data"), { recursive: true, mode: 0o700 })
+  await mkdir(path.join(profile, "config"), { recursive: true, mode: 0o700 })
+  await writeFile(path.join(profile, "data/auth.json"), JSON.stringify({ openai }), { mode: 0o600 })
+  await writeFile(path.join(profile, "config/loginom-ai-agent.json"), JSON.stringify({
+    provider: { openai: { models: { "gpt-6.2-sol": {
+      name: "GPT-6.2 Sol", reasoning: true, tool_call: true, limit: { context: 400000, output: 128000 },
+      variants: { medium: { reasoningEffort: "medium" } },
+    } } } },
+  }), { mode: 0o600 })
+
+  return async (prompt: string) => {
+    const output = await invoke("model", ["run", "--headless", "--format", "json", "--dir", workspace, "--model", model,
+      "--variant", variant, "--dangerously-skip-permissions"], prompt, 360_000)
+    const events = output.trim().split("\n").map(line => parseJson(line, "model"))
+    if (events.some(event => event.type === "error") || !events.some(event =>
+      event.type === "step_finish" && event.part?.tokens?.output > 0))
+      throw Error("model: completion with generated tokens was not observed")
+    // Treat intermediate messages before the last tool call as progress, not the final reply.
+    const lastTool = events.findLastIndex(event => event.type === "tool_use")
+    const reply = events.slice(lastTool + 1).filter(event => event.type === "text")
+      .map(event => typeof event.part?.text === "string" ? event.part.text : "").join("\n")
+    const storageTools = events.filter(event => event.type === "tool_use")
+      .map(event => String(event.part?.tool))
+      .filter(name => /^loginom_dock_storage_(?:copy|list|download|upload|move|rename|delete|create_dir)$/.test(name))
+    return { reply, storageTools }
+  }
+}
+
+function parseJson(text: string, stage: string) {
+  try {
+    return JSON.parse(text)
+  } catch {
+    throw Error(`${stage}: invalid JSON output`)
+  }
+}

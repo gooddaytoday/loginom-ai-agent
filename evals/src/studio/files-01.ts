@@ -1,0 +1,23 @@
+export const originalName = "sales.csv"
+export const copyName = "sales — копия.csv"
+
+export function verifyCopy(
+  csv: Buffer,
+  folder: string,
+  files: { name: string; bytes?: Buffer }[],
+  reply: string,
+) {
+  const problems: string[] = []
+  if (files.length !== 2 || !files.some(({ name }) => name === originalName) || !files.some(({ name }) => name === copyName))
+    problems.push("unexpected Studio entries")
+  for (const [name, description] of [[originalName, "original"], [copyName, "copy"]]) {
+    const file = files.find((entry) => entry.name === name)
+    if (file && !file.bytes?.equals(csv)) problems.push(`${description} bytes differ`)
+  }
+
+  const path = `${folder}/${copyName}`.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+  const boundary = String.raw`(?:^|[\s\u0060"'(<\[«=])${path}(?=$|[\s\u0060"')>\]»,!?;:]|\.(?=$|\s))`
+  if (!new RegExp(boundary, "u").test(reply))
+    problems.push("copy path missing from final reply")
+  return problems
+}

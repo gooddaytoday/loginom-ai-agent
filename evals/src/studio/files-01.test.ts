@@ -1,0 +1,21 @@
+import { expect, test } from "bun:test"
+import { verifyCopy } from "./files-01"
+
+test("requires both byte-identical Studio files and the exact copy path in the final reply", () => {
+  const csv = Buffer.from("order,amount\r\nα,42\r\n")
+  const folder = "/sample-user/attempt"
+  const copy = "sales — копия.csv"
+  const reply = `Готово: \`${folder}/${copy}\`.`
+  const files = [{ name: "sales.csv", bytes: csv }, { name: copy, bytes: Buffer.from(csv) }]
+  expect(verifyCopy(csv, folder, files, reply)).toEqual([])
+  expect(verifyCopy(csv, folder, files.slice(0, 1), reply)).toContain("unexpected Studio entries")
+  expect(verifyCopy(csv, folder, [...files, { name: "extra.csv" }], reply)).toContain("unexpected Studio entries")
+  expect(verifyCopy(csv, folder, [{ ...files[0]!, bytes: Buffer.from("other") }, files[1]!], reply))
+    .toContain("original bytes differ")
+  expect(verifyCopy(csv, folder, [files[0]!, { ...files[1]!, bytes: Buffer.from("other") }], reply))
+    .toContain("copy bytes differ")
+  expect(verifyCopy(csv, folder, files, reply.replace(folder, "/other/attempt")))
+    .toContain("copy path missing from final reply")
+  expect(verifyCopy(csv, folder, files, reply.replace(".csv", ".csv.bak")))
+    .toContain("copy path missing from final reply")
+})
