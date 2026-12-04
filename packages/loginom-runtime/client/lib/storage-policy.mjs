@@ -45,7 +45,7 @@ export function storageTidSuffix(name) {
 export function createStorageBinding({ sessionId, origin, build, documentId, account, directories }) {
   if (!['http:', 'https:'].includes(new URL(origin).protocol)) throw Error('Observed Loginom origin is required');
   if (![sessionId, documentId, account].every(v => typeof v === 'string' && v.trim() && v.length <= 200)
-      || build !== '7.4.2' || new URL(origin).origin !== origin) throw Error('Observed Loginom identity is required');
+      || !['7.4.2', '7.5.0-beta+build.8672'].includes(build) || new URL(origin).origin !== origin) throw Error('Observed Loginom identity is required');
   return Object.freeze({ version: 1, session_id: sessionId, origin, loginom_build: build,
     document_id: documentId, loginom_account: account, directories: storageDirectories(directories) });
 }
