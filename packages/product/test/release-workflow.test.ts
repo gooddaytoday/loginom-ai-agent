@@ -416,9 +416,9 @@ describe("loginom-release workflow", () => {
     expect(upload.with.name).toBe("loginom-signed-${{ github.sha }}")
   })
 
-  test("acceptance mirroring requires a release tag and downloads its signed kit", () => {
+  test("acceptance mirroring requires a v0.5.0 push and downloads its signed kit", () => {
     const tag =
-      "github.repository == 'gooddaytoday/loginom-ai-agent' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')"
+      "github.repository == 'gooddaytoday/loginom-ai-agent' && github.event_name == 'push' && github.ref == 'refs/tags/v0.5.0'"
     const job = doc.jobs["acceptance-mirror"]
     expect(job.needs).toEqual(["plan", "sign-feed"])
     expect(job.environment).toBe("release-acceptance")
@@ -428,24 +428,41 @@ describe("loginom-release workflow", () => {
     expect(protection.if).toBe(tag)
     const download = job.steps.find((step: { uses?: string }) => step.uses?.startsWith("actions/download-artifact@"))
     expect(download.with).toEqual({ name: "loginom-signed-${{ github.sha }}", path: "${{ runner.temp }}/signed" })
+    const mirror = job.steps.find((step: { run?: string }) => step.run)
+    expect(mirror.env.LOGINOM_UPDATES_S3_ACCESS_KEY).toBe("${{ secrets.LOGINOM_ACCEPTANCE_S3_ACCESS_KEY }}")
+    expect(mirror.env.LOGINOM_UPDATES_S3_SECRET_KEY).toBe("${{ secrets.LOGINOM_ACCEPTANCE_S3_SECRET_KEY }}")
+    expect(JSON.stringify(job)).not.toContain("secrets.LOGINOM_UPDATES_")
   })
 
-  test.skipIf(process.platform === "win32" || !Bun.which("ruby"))("the plan requires a matching deployment tag rule", async () => {
+  test.skipIf(process.platform === "win32" || !Bun.which("jq"))("the plan requires independent approval and the sole acceptance tag", async () => {
     const directory = await mkdtemp(join(tmpdir(), "loginom-acceptance-plan-"))
     try {
       const step = doc.jobs.plan.steps.find((step: { id?: string }) => step.id === "acceptance")
       const output = join(directory, "output")
       const mock = `gh() {
-        if [[ "$*" == "api repos/$GITHUB_REPOSITORY/environments/release-acceptance --jq "* ]]; then
-          printf '%s\\n' "$PROTECTED"
+        if [[ "$*" == "api repos/$GITHUB_REPOSITORY/environments/release-acceptance" ]]; then
+          printf '%s\\n' "$ENVIRONMENT"
           return "$ENVIRONMENT_EXIT"
         fi
-        if [[ "$*" == "api --paginate --slurp repos/$GITHUB_REPOSITORY/environments/release-acceptance/deployment-branch-policies" ]]; then
+        if [[ "$*" == "api --paginate repos/$GITHUB_REPOSITORY/environments/release-acceptance/deployment-branch-policies" ]]; then
           printf '%s\\n' "$POLICIES"
           return "$POLICY_EXIT"
         fi
         return 2
       }`
+      const approval = {
+        type: "required_reviewers",
+        prevent_self_review: true,
+        reviewers: [{ type: "User", reviewer: { id: 1 } }],
+      }
+      const environment = {
+        can_admins_bypass: false,
+        protection_rules: [approval],
+        deployment_branch_policy: { protected_branches: false, custom_branch_policies: true },
+      }
+      const policy = { type: "tag", name: "v0.5.0" }
+      const page = (rules: { type: string; name: string }[]) => JSON.stringify({ branch_policies: rules })
+      const exact = page([policy])
       const plan = (overrides: NodeJS.ProcessEnv) =>
         Bun.spawnSync(["bash", "-eo", "pipefail", "-c", `${mock}\n${step.run}`], {
           env: {
@@ -453,37 +470,55 @@ describe("loginom-release workflow", () => {
             GITHUB_REPOSITORY: "gooddaytoday/loginom-ai-agent",
             GITHUB_REF_NAME: "v0.5.0",
             GITHUB_OUTPUT: output,
-            PROTECTED: "true",
+            ENVIRONMENT: JSON.stringify(environment),
             ENVIRONMENT_EXIT: "0",
+            POLICIES: exact,
             POLICY_EXIT: "0",
             ...overrides,
           },
         })
-      const exact = JSON.stringify([{ branch_policies: [{ type: "tag", name: "v0.5.0" }] }])
-      const globOnSecondPage = JSON.stringify([
-        { branch_policies: [{ type: "branch", name: "v0.5.0" }] },
-        { branch_policies: [{ type: "tag", name: "v0.5.[0-9]" }] },
-      ])
-      for (const overrides of [
-        { PROTECTED: "false", POLICIES: exact },
-        { ENVIRONMENT_EXIT: "1", POLICIES: exact },
-        { POLICY_EXIT: "1", POLICIES: exact },
-        { POLICIES: "invalid JSON" },
-        { POLICIES: '[{"branch_policies":[]}]' },
-        { POLICIES: '[{"branch_policies":[{"type":"branch","name":"v0.5.0"},{"type":"tag","name":"v0.4.*"}]}]' },
-        { POLICIES: exact, GITHUB_REF_NAME: "v0.5.1" },
-      ]) {
+      const withoutApproval = (overrides: Partial<typeof approval>) =>
+        JSON.stringify({ ...environment, protection_rules: [{ ...approval, ...overrides }] })
+      const cases = {
+        "self-approval allowed": { ENVIRONMENT: withoutApproval({ prevent_self_review: false }) },
+        "self-approval unconfirmed": { ENVIRONMENT: withoutApproval({ prevent_self_review: undefined }) },
+        "no required reviewer": { ENVIRONMENT: withoutApproval({ reviewers: [] }) },
+        "admin bypass allowed": { ENVIRONMENT: JSON.stringify({ ...environment, can_admins_bypass: true }) },
+        "admin bypass unconfirmed": { ENVIRONMENT: JSON.stringify({ ...environment, can_admins_bypass: undefined }) },
+        "custom policies disabled": {
+          ENVIRONMENT: JSON.stringify({
+            ...environment,
+            deployment_branch_policy: { protected_branches: false, custom_branch_policies: false },
+          }),
+        },
+        "protected branches allowed": {
+          ENVIRONMENT: JSON.stringify({
+            ...environment,
+            deployment_branch_policy: { protected_branches: true, custom_branch_policies: true },
+          }),
+        },
+        "environment API unavailable": { ENVIRONMENT_EXIT: "1" },
+        "policy API unavailable": { POLICY_EXIT: "1" },
+        "malformed policy response": { POLICIES: "invalid JSON" },
+        "no tag policy": { POLICIES: page([]) },
+        "branch rule with the same name": { POLICIES: page([{ ...policy, type: "branch" }]) },
+        "wildcard tag": { POLICIES: page([{ ...policy, name: "v*" }]) },
+        "wrong tag": { POLICIES: page([{ ...policy, name: "v0.5.1" }]) },
+        "extra tag on another page": { POLICIES: exact + "\n" + page([{ ...policy, name: "v0.5.1" }]) },
+        "extra branch on another page": { POLICIES: exact + "\n" + page([{ ...policy, type: "branch" }]) },
+        "unexpected tag ref": { GITHUB_REF_NAME: "v0.5.1" },
+        "tag differs in case": { GITHUB_REF_NAME: "V0.5.0" },
+      } satisfies Record<string, NodeJS.ProcessEnv>
+      for (const [scenario, overrides] of Object.entries(cases)) {
         const result = plan(overrides)
-        expect(result.exitCode).toBe(0)
-        expect(result.stdout.toString()).toContain("::notice::Acceptance mirror skipped")
-        expect(await Bun.file(output).exists()).toBe(false)
+        expect(result.exitCode, scenario).toBe(0)
+        expect(result.stdout.toString(), scenario).toContain("::notice::Acceptance mirror skipped")
+        expect(await Bun.file(output).exists(), scenario).toBe(false)
       }
-      for (const policies of [exact, globOnSecondPage]) {
-        const result = plan({ POLICIES: policies })
-        expect(result.exitCode).toBe(0)
-        expect(result.stdout.toString()).toBe("")
-      }
-      expect(await Bun.file(output).text()).toBe("enabled=true\nenabled=true\n")
+      const result = plan({})
+      expect(result.exitCode).toBe(0)
+      expect(result.stdout.toString()).toBe("")
+      expect(await Bun.file(output).text()).toBe("enabled=true\n")
     } finally {
       await rm(directory, { recursive: true, force: true })
     }
