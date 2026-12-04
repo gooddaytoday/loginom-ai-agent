@@ -44,7 +44,7 @@ bun script/update-feed.ts verify-public --assets "$SIGNED_KIT" --version 0.5.0 \
 
 ### Изолированное зеркало приёмки 0.5.0
 
-1. В основном репозитории создайте Environment `release-acceptance`. В **Deployment branches and tags** разрешите только теги `v*`. Настройте **Required reviewers** и **Prevent self-review** до добавления ключей. [Настройка защиты в GitHub](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments)
+1. В основном репозитории создайте Environment `release-acceptance`. В **Deployment branches and tags** выберите **Selected branches and tags** и добавьте правило типа **tag** с именем `v0.5.0`. Настройте **Required reviewers** и **Prevent self-review** до добавления ключей. [Настройка защиты в GitHub](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments)
 2. Добавьте переменные в Environment `release-acceptance`.
 
    | Переменная | Значение |
@@ -55,11 +55,13 @@ bun script/update-feed.ts verify-public --assets "$SIGNED_KIT" --version 0.5.0 \
    | `LOGINOM_ACCEPTANCE_FEED_BASE` | `https://updates-loginom.s3.cloud.ru/acceptance-050/` |
 
 3. Добавьте в то же окружение `LOGINOM_UPDATES_S3_ACCESS_KEY` и `LOGINOM_UPDATES_S3_SECRET_KEY` для отдельного S3 writer. Ему нужны чтение, проверка наличия и запись объектов только под `acceptance-050/*`. Проверьте права на своём тестовом ключе в интерфейсе хранилища и убедитесь, что для отсутствующих объектов префикса HEAD возвращает `404`. Для `status` выдайте отдельный ключ с правом чтения префикса. Ключ подписи хранится в `release`.
-4. Выполняйте реальный прогон `v0.5.0` по разрешению владельца. Если `plan` не подтверждает обязательных ревьюеров и настройку правил GitHub для веток и тегов, он отмечает пропуск зеркала. После `sign-feed` создайте GitHub pre-release в статусе draft с комплектом `loginom-signed-<sha>`. Перед одобрением `acceptance-mirror` сверьте тег, SHA и наличие draft. Job берёт подписанный артефакт этого же запуска и пишет `acceptance-050/releases/0.5.0/` и `acceptance-050/unstable/`.
-5. С тем же подписанным комплектом и отдельной конфигурацией S3 для чтения выполните проверку. Ожидается `"status":"PASS"`. Проверка сверяет подписи и SHA-512 установщиков в локальном комплекте, байты указателей и SHA-256 объектов зеркала.
+4. Выполняйте реальный прогон `v0.5.0` по разрешению владельца. Если `plan` не подтверждает обязательных ревьюеров и действующее правило типа **tag** для текущего тега, он отмечает пропуск зеркала. После `sign-feed` создайте GitHub pre-release в статусе draft с комплектом `loginom-signed-<sha>`. Перед одобрением `acceptance-mirror` сверьте тег, SHA и наличие draft. Job берёт подписанный артефакт этого же запуска и пишет `acceptance-050/releases/0.5.0/` и `acceptance-050/unstable/`.
+5. Скачайте вложения из GitHub draft в пустой каталог и передайте этот каталог в `status` вместе с отдельной конфигурацией S3 для чтения. Ожидается `"status":"PASS"`. `status` сверяет подписи и SHA-512 установщиков из draft, байты указателей и SHA-256 объектов зеркала.
 
    ```sh
-   bun script/update-feed.ts status --assets "$SIGNED_KIT" --version 0.5.0 \
+   DRAFT_KIT=$(mktemp -d)
+   gh release download v0.5.0 --repo gooddaytoday/loginom-ai-agent --dir "$DRAFT_KIT"
+   bun script/update-feed.ts status --assets "$DRAFT_KIT" --version 0.5.0 \
      --channel unstable --config "$ACCEPTANCE_READ_CONFIG" \
      --feed-base https://updates-loginom.s3.cloud.ru/acceptance-050/
    ```
@@ -190,12 +192,12 @@ Repository variables (адреса — параметры сборки, runtime 
 | Secret                               | Где хранить                  | Назначение                                                                              |
 | ------------------------------------ | ---------------------------- | --------------------------------------------------------------------------------------- |
 | `LOGINOM_UPDATES_SIGNING_KEY`        | Только Environment `release` | Ed25519 PKCS8 PEM, соответствующий одному из `UPDATE_PUBLIC_KEYS`; подпись метаданных Desktop и WSL |
-| `LOGINOM_UPDATES_S3_ACCESS_KEY`      | Только Environment `release` | Ключ записи в формате `<tenant_id>:<key_id>`, только шаг mirror                         |
-| `LOGINOM_UPDATES_S3_SECRET_KEY`      | Только Environment `release` | Секрет ключа записи, только шаг mirror                                                  |
+| `LOGINOM_UPDATES_S3_ACCESS_KEY`      | Environments `release` и `release-acceptance` | Ключ записи в формате `<tenant_id>:<key_id>`. В `release-acceptance` отдельный ключ с доступом к `acceptance-050/*` |
+| `LOGINOM_UPDATES_S3_SECRET_KEY`      | Environments `release` и `release-acceptance` | Секрет ключа записи соответствующего окружения                                           |
 | `LOGINOM_UPDATES_S3_READ_ACCESS_KEY` | Repository secrets           | Access Key чтения в формате `<tenant_id>:<key_id>`; ресурсы Desktop и проверка зеркала  |
 | `LOGINOM_UPDATES_S3_READ_SECRET_KEY` | Repository secrets           | Secret Key чтения; ресурсы Desktop и проверка зеркала                                   |
 
-Ключи записи сохраняют прежние имена `LOGINOM_UPDATES_S3_ACCESS_KEY` и `LOGINOM_UPDATES_S3_SECRET_KEY`: владелец уже перенёс их в Environment `release` и удалил repository-копии. Ключ подписи `LOGINOM_UPDATES_SIGNING_KEY` также размещается **только в Environment `release`**. Эти секреты используются только в задачах с `environment: release`; при отсутствии любого из них шаг подписи/записи завершается с сообщением, называющим недостающий секрет. Одноимённые repository-копии не создавать.
+Ключи записи `LOGINOM_UPDATES_S3_ACCESS_KEY` и `LOGINOM_UPDATES_S3_SECRET_KEY` хранятся в секретах соответствующего Environment. Ключ подписи `LOGINOM_UPDATES_SIGNING_KEY` размещается **только в Environment `release`**. При отсутствии нужного секрета шаг подписи или записи называет недостающий секрет. Одноимённые repository-копии не создавать.
 
 До помещения ключей владелец настраивает в GitHub:
 

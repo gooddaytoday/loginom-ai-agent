@@ -430,28 +430,60 @@ describe("loginom-release workflow", () => {
     expect(download.with).toEqual({ name: "loginom-signed-${{ github.sha }}", path: "${{ runner.temp }}/signed" })
   })
 
-  test.skipIf(process.platform === "win32")("the plan skips the mirror when GitHub cannot confirm its protection", async () => {
+  test.skipIf(process.platform === "win32" || !Bun.which("ruby"))("the plan requires a matching deployment tag rule", async () => {
     const directory = await mkdtemp(join(tmpdir(), "loginom-acceptance-plan-"))
     try {
       const step = doc.jobs.plan.steps.find((step: { id?: string }) => step.id === "acceptance")
       const output = join(directory, "output")
-      const plan = (protectedEnvironment: string, apiExit: string) =>
-        Bun.spawnSync(["bash", "-e", "-c", `gh() { printf '%s\\n' "$PROTECTED"; return "$API_EXIT"; }\n${step.run}`], {
+      const mock = `gh() {
+        if [[ "$*" == "api repos/$GITHUB_REPOSITORY/environments/release-acceptance --jq "* ]]; then
+          printf '%s\\n' "$PROTECTED"
+          return "$ENVIRONMENT_EXIT"
+        fi
+        if [[ "$*" == "api --paginate --slurp repos/$GITHUB_REPOSITORY/environments/release-acceptance/deployment-branch-policies" ]]; then
+          printf '%s\\n' "$POLICIES"
+          return "$POLICY_EXIT"
+        fi
+        return 2
+      }`
+      const plan = (overrides: NodeJS.ProcessEnv) =>
+        Bun.spawnSync(["bash", "-eo", "pipefail", "-c", `${mock}\n${step.run}`], {
           env: {
             PATH: process.env.PATH,
             GITHUB_REPOSITORY: "gooddaytoday/loginom-ai-agent",
+            GITHUB_REF_NAME: "v0.5.0",
             GITHUB_OUTPUT: output,
-            PROTECTED: protectedEnvironment,
-            API_EXIT: apiExit,
+            PROTECTED: "true",
+            ENVIRONMENT_EXIT: "0",
+            POLICY_EXIT: "0",
+            ...overrides,
           },
         })
-      for (const result of [plan("false", "0"), plan("", "1")]) {
+      const exact = JSON.stringify([{ branch_policies: [{ type: "tag", name: "v0.5.0" }] }])
+      const globOnSecondPage = JSON.stringify([
+        { branch_policies: [{ type: "branch", name: "v0.5.0" }] },
+        { branch_policies: [{ type: "tag", name: "v0.5.[0-9]" }] },
+      ])
+      for (const overrides of [
+        { PROTECTED: "false", POLICIES: exact },
+        { ENVIRONMENT_EXIT: "1", POLICIES: exact },
+        { POLICY_EXIT: "1", POLICIES: exact },
+        { POLICIES: "invalid JSON" },
+        { POLICIES: '[{"branch_policies":[]}]' },
+        { POLICIES: '[{"branch_policies":[{"type":"branch","name":"v0.5.0"},{"type":"tag","name":"v0.4.*"}]}]' },
+        { POLICIES: exact, GITHUB_REF_NAME: "v0.5.1" },
+      ]) {
+        const result = plan(overrides)
         expect(result.exitCode).toBe(0)
         expect(result.stdout.toString()).toContain("::notice::Acceptance mirror skipped")
+        expect(await Bun.file(output).exists()).toBe(false)
       }
-      expect(await Bun.file(output).exists()).toBe(false)
-      expect(plan("true", "0").exitCode).toBe(0)
-      expect(await Bun.file(output).text()).toBe("enabled=true\n")
+      for (const policies of [exact, globOnSecondPage]) {
+        const result = plan({ POLICIES: policies })
+        expect(result.exitCode).toBe(0)
+        expect(result.stdout.toString()).toBe("")
+      }
+      expect(await Bun.file(output).text()).toBe("enabled=true\nenabled=true\n")
     } finally {
       await rm(directory, { recursive: true, force: true })
     }
@@ -477,6 +509,8 @@ describe("loginom-release workflow", () => {
       { FEED_BASE: "https://updates-loginom.s3.cloud.ru/" },
       { FEED_BASE: "https://updates-loginom.s3.cloud.ru/stable/" },
       { FEED_BASE: "https://updates-loginom.s3.cloud.ru/unstable/" },
+      { FEED_BASE: "https://updates-loginom.s3.cloud.ru/acceptance-050" },
+      { FEED_BASE: "https://updates-loginom.s3.cloud.ru/acceptance-050/../unstable/" },
       { FEED_BASE: "https://other-bucket.s3.cloud.ru/acceptance-050/" },
       { LOGINOM_UPDATES_S3_BUCKET: "other-bucket" },
       { LOGINOM_UPDATES_S3_ENDPOINT: "https://s3.example.test" },

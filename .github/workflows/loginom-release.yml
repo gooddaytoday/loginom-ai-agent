@@ -112,10 +112,23 @@ jobs:
         if: github.repository == 'gooddaytoday/loginom-ai-agent' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
+        shell: bash
         run: |
-          if protected=$(gh api "repos/$GITHUB_REPOSITORY/environments/release-acceptance" \
+          environment="repos/$GITHUB_REPOSITORY/environments/release-acceptance"
+          # GitHub uses slash-aware Ruby glob patterns for deployment rules.
+          if protected=$(gh api "$environment" \
             --jq 'any(.protection_rules[]; .type == "required_reviewers" and (.reviewers | length > 0)) and .deployment_branch_policy.custom_branch_policies == true') \
-            && [[ "$protected" == true ]]; then
+            && [[ "$protected" == true ]] \
+            && policies=$(gh api --paginate --slurp "$environment/deployment-branch-policies") \
+            && ruby -rjson -e '
+              tag = ENV.fetch("GITHUB_REF_NAME")
+              pages = JSON.parse(STDIN.read)
+              exit pages.any? { |page|
+                page.fetch("branch_policies").any? { |rule|
+                  rule["type"] == "tag" && File.fnmatch?(rule.fetch("name"), tag, File::FNM_PATHNAME)
+                }
+              }
+            ' <<< "$policies"; then
             echo "enabled=true" >> "$GITHUB_OUTPUT"
           else
             echo "::notice::Acceptance mirror skipped. Check the required reviewers and deployment tag rules for release-acceptance."
@@ -354,7 +367,7 @@ jobs:
         working-directory: packages/desktop
         run: >-
           bun test ./scripts/release/candidate.test.ts
-          ../gui-plugins/src/updater/signed-feed.test.ts ../../script/wsl-update-feed.test.ts
+          ../gui-plugins/src/updater/signed-feed.test.ts ../../script/wsl-update-feed.test.ts ../../script/update-feed-mirror.test.ts
       - name: Write SHA256SUMS.txt
         run: |
           bun packages/desktop/scripts/release/sums.ts "$RUNNER_TEMP/candidate"
