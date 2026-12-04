@@ -135,6 +135,9 @@ export function PackageChangesCard(props: {
   })
 
   async function readStatus(check?: Promise<JournalCheck>) {
+    // The post-write check supersedes snapshots started while the write was still unresolved.
+    if (check) outcomeGeneration = readGeneration
+
     const generation = ++readGeneration
     setJournal("checking")
 
