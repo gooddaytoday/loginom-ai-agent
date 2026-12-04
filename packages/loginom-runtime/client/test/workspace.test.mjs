@@ -60,7 +60,7 @@ test('bootstrap stops the DOM walk at its budget and cannot claim readiness',asy
   assert.equal(scanned,4000);assert.equal(result.output.scan.complete,false);
   assert.equal(result.output.target_state,'indeterminate');
 });
-function pageFixture({ authenticated = false, workflow = false, nativeWorkflow = false, actualBuild = build, loseReply = false, refuseMenuOnce = false, blocked = false, entryDelay = 0, busyTicks = 0, fileExists = true, fileRead = null, fileDialog = {} } = {}) {
+function pageFixture({ authenticated = false, workflow = false, nativeWorkflow = false, actualBuild = build, loseReply = false, refuseMenuOnce = false, blocked = false, entryDelay = 0, busyTicks = 0, fileExists = true, fileRead = null, fileDialog = {}, copyUi = {} } = {}) {
   const events = [], tabs = [], packages = new Map();
   let url = 'about:blank', active = null, openedPath = null, pickerOpen = fileDialog.foreign === true, menuOpen=false, hasBlocker=blocked;
   const element = (tid, text = '') => ({tid,textContent:text,innerHTML:'',isConnected:true,
@@ -80,7 +80,9 @@ function pageFixture({ authenticated = false, workflow = false, nativeWorkflow =
     if(loseReply){loseReply=false;throw new Error('lost response');}
   };
   const field=element('OpenDialogForm;edtFileName');
-  field.querySelectorAll=()=>[{get value(){return openedPath;}}];
+  const fieldInput=element('picker-input');
+  Object.defineProperty(fieldInput,'value',{get:()=>openedPath??''});
+  field.querySelectorAll=()=>[fieldInput];
   const toolbar=element('MF;cntMain;tlbMainToolbar;btnPackagesMenu');
   const menu=element('MF;MainMenuForm');menu.id='packages-menu';
   const menuItem=element('MF;MainMenuForm;btnOpenPackage');
@@ -88,8 +90,18 @@ function pageFixture({ authenticated = false, workflow = false, nativeWorkflow =
   toolbar.getBoundingClientRect=()=>({x:0,y:20,width:100,height:20});
   menuItem.getBoundingClientRect=()=>({x:0,y:50,width:100,height:20});
   toolbar.closest=menuItem.closest=()=>null;
-  toolbar.click=()=>{menuOpen=!menuOpen;events.push('menu');};
-  menuItem.click=()=>{menuOpen=false;pickerOpen=true;nativePicker.hidden=false;events.push('menu');};
+  toolbar.click=()=>{
+    events.push('menu');
+    const show=()=>{menuOpen=!menuOpen;};
+    if(copyUi.deferMenu)copyUi.deferMenu(show);
+    else show();
+  };
+  menuItem.click=()=>{
+    menuOpen=false;events.push('menu');
+    const show=()=>{pickerOpen=true;nativePicker.hidden=false;};
+    if(copyUi.deferPicker)copyUi.deferPicker(show);
+    else show();
+  };
   menu.contains=e=>e===menuItem;
   const nativeMenu={el:{dom:menu},hide(){menuOpen=false;events.push('close_menu');}};
   const hitControl=y=>controls.find(control=>{
@@ -144,7 +156,8 @@ function pageFixture({ authenticated = false, workflow = false, nativeWorkflow =
       if(prefix)return tabs.flatMap(t=>t.crumbs).filter(e=>e.tid.startsWith(JSON.parse(prefix[1])));
       const exact=selector.match(/^\[data-tid=(".*")\]$/);
       if(exact && JSON.parse(exact[1]).endsWith(';HomePage;btnCreateUnsavedPackage') && entryDelay>0)return [];
-      return exact?[toolbar,menu,menuItem,...tabs.flatMap(t=>[t,t.graph,t.area,t.home,t.files,...t.crumbs])].filter(e=>e&&e.tid===JSON.parse(exact[1])):[];
+      const menuControls=copyUi.deferMenu&&!menuOpen?[toolbar]:[toolbar,menu,menuItem];
+      return exact?[...menuControls,...tabs.flatMap(t=>[t,t.graph,t.area,t.home,t.files,...t.crumbs])].filter(e=>e&&e.tid===JSON.parse(exact[1])):[];
     }},bg:{app:{Version:actualBuild,PackageTreeNode:PackageNode,WorkFlowTreeNode,ModelForm,Application:{FInstance:{FMainForm:{Items:{Workspace:{
       getActiveTab:()=>active?.card,
       items:{get items(){return tabs.map(tab=>tab.card);}},
@@ -177,11 +190,22 @@ function pageFixture({ authenticated = false, workflow = false, nativeWorkflow =
         else if(selector.includes('btnOpenPackage'))menuItem.click();
         else events.push('menu');}
     },
-    async fill(value) { events.push({ fill: value });if(selector.includes('edtFileName'))openedPath=value; },
-    async press(key) { assert.equal(key,'Tab');assert.ok(selector.includes('edtUsername'));events.push('username_lookup'); },
+    async fill(value) {
+      events.push({fill:value});
+      if(!selector.includes('edtFileName'))return;
+      openedPath=copyUi.fill?copyUi.fill(value):value;
+    },
+    async press(key) {
+      assert.equal(key,'Tab');
+      if(selector.includes('OpenDialogForm;edtFileName')){
+        if(copyUi.commitPath)openedPath=copyUi.commitPath(openedPath);
+        return;
+      }
+      assert.ok(selector.includes('edtUsername'));events.push('username_lookup');
+    },
     locator(child) { return locator(selector + ' ' + child); },
   });
-  return { events, tabs, context, openButton, hitControl, setBlocked(value){hasBlocker=value;}, activate(tab){active=tab;}, activeTab:()=>active, openFiles() {add(null);const tab=tabs.at(-1);tab.graph=null;tab.area=null;packages.delete(tab);tab.files=element('MF;TF-'+(tabs.length+1)+';FileStorageForm');tab.filesForm=new FileStorageForm(tab.files);return tab;},
+  return { events, tabs, context, openButton, hitControl, openPackagesMenu:toolbar.click, menuVisible:()=>menuOpen, setBlocked(value){hasBlocker=value;}, activate(tab){active=tab;}, activeTab:()=>active, openFiles() {add(null);const tab=tabs.at(-1);tab.graph=null;tab.area=null;packages.delete(tab);tab.files=element('MF;TF-'+(tabs.length+1)+';FileStorageForm');tab.filesForm=new FileStorageForm(tab.files);return tab;},
     async replaceActivePackage(path) {
       const proxy = packages.get(active).Package;
       await map.FServerConnection.Session.SavePackageAs(proxy,path);
@@ -460,7 +484,7 @@ for (const scenario of ['one Open','observe','reserve','effect','open_submit','m
     assert.equal(graph.innerHTML,'<g id="original-node"></g>');
     if(!succeeds){
       assert.equal(receipt.status,'NOT_READY');
-      assert.equal(receipt.reason,scenario==='Open stays disabled'?'UI_BLOCKED':'WORKFLOW_CHANGED');
+      assert.equal(receipt.reason,scenario==='Open stays disabled'?'DEADLINE':'WORKFLOW_CHANGED');
       assert.equal(receipt.effect_possible,false);
       assert.equal(workspace.activeTab(),scenario==='Open stays disabled'?source:foreign);
       if(['open_submit','switch while Open disabled','Open stays disabled'].includes(scenario)){
@@ -477,6 +501,92 @@ for (const scenario of ['one Open','observe','reserve','effect','open_submit','m
       assert.equal(receipt.package_ref.path,copyPath);
       assert.deepEqual(receipt.preserved_workflows,[{tab_tid:source.tid,graph_unchanged:true},{tab_tid:foreign.tid,graph_unchanged:true}]);
     }
+  });
+}
+
+for(const scenario of ['delayed menu','delayed dialog','mask before menu','path commits on Tab',
+  'fill fails','user reopens menu before Open','switch while dialog opens']){
+  test('guarded copy preparation: '+scenario,async()=>{
+    const sourcePath='/test-account/Original.lgp',copyPath='/test-account/Copies/Original copy.lgp';
+    const copyUi={};
+    const workspace=pageFixture({authenticated:true,workflow:true,nativeWorkflow:true,copyUi});
+    await workspace.page.goto('http://loginom.example/app?testable=true');
+    const source=workspace.activeTab();
+    source.workflowNode.ParentNode.PackageFileName=sourcePath;
+    const other=await execute(workspace,{intent:'open_package',operationId:'other',packagePath:'/other/Original.lgp'});
+    assert.equal(other.status,'READY',JSON.stringify(other));
+    const foreign=workspace.activeTab();
+    workspace.activate(source);
+    workspace.events.length=0;
+    let elapsed=0,pendingUi;
+    const clock={now:()=>elapsed};
+    workspace.context.Date=clock;
+    workspace.page.waitForTimeout=async ms=>{
+      elapsed+=ms;
+      const show=pendingUi;
+      pendingUi=undefined;
+      show?.();
+    };
+    if(scenario==='delayed menu')copyUi.deferMenu=show=>{pendingUi=show;};
+    if(['delayed dialog','switch while dialog opens'].includes(scenario))copyUi.deferPicker=show=>{pendingUi=show;};
+    if(scenario==='path commits on Tab'){
+      copyUi.fill=value=>value+' ';
+      copyUi.commitPath=value=>value.trim();
+    }
+    if(scenario==='fill fails')copyUi.fill=()=>{throw Error('fixture fill failed before writing the filename');};
+    if(scenario==='mask before menu'){
+      const query=workspace.context.document.querySelectorAll;
+      let masked=false;
+      workspace.context.document.querySelectorAll=selector=>masked&&selector.includes('.bg-mask-message')
+        ? [{...source.graph,matches:()=>true}]:query(selector);
+      const evaluate=workspace.page.evaluate;
+      workspace.page.evaluate=async(fn,args)=>{
+        const result=await evaluate(fn,args);
+        if(args?.mode==='reserve'&&result?.guarded_open){
+          masked=true;
+          pendingUi=()=>{masked=false;};
+        }
+        return result;
+      };
+    }
+    if(['user reopens menu before Open','switch while dialog opens'].includes(scenario)){
+      const evaluate=workspace.page.evaluate;
+      workspace.page.evaluate=async(fn,args)=>{
+        if(scenario==='user reopens menu before Open'&&args?.mode==='open_submit'){
+          workspace.activate(foreign);
+          workspace.openPackagesMenu();
+        }
+        const result=await evaluate(fn,args);
+        if(scenario==='switch while dialog opens'&&args?.mode==='effect'&&pendingUi)workspace.activate(foreign);
+        return result;
+      };
+    }
+    const options={intent:'open_package',operationId:'copy',packagePath:copyPath,copySourcePath:sourcePath,timeoutMs:1000};
+    const receipt=await execute(workspace,options,clock);
+    const opens=()=>workspace.events.filter(event=>event==='open_package').length;
+    if(scenario==='fill fails'){
+      assert.equal(receipt.reason,'PREPARATION_INTERRUPTED');
+      assert.equal(receipt.effect_possible,false);
+      assert.equal(opens(),0);
+      assert.ok(workspace.events.includes('close_picker'));
+      delete copyUi.fill;
+      const retry=await execute(workspace,{...options,operationId:'retry-copy'},clock);
+      assert.equal(retry.status,'READY',JSON.stringify(retry));
+      assert.equal(opens(),1);
+      return;
+    }
+    if(['user reopens menu before Open','switch while dialog opens'].includes(scenario)){
+      assert.equal(receipt.reason,'WORKFLOW_CHANGED');
+      assert.equal(receipt.effect_possible,false);
+      assert.equal(opens(),0);
+      assert.equal(workspace.activeTab(),foreign);
+      if(scenario==='user reopens menu before Open')assert.equal(workspace.menuVisible(),true);
+      assert.ok(workspace.events.includes('close_picker'));
+      return;
+    }
+    assert.equal(receipt.status,'READY',JSON.stringify(receipt));
+    assert.equal(receipt.package_ref.path,copyPath);
+    assert.equal(opens(),1);
   });
 }
 
