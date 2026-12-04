@@ -623,6 +623,9 @@
       ],
       "notes": {
         "packages/ui/src/overlays/dialog/dialog.tsx": "LAB-3325: use the stack's Escape handler after nested dismissable layers and keep standalone dialogs open during IME composition.",
+        "packages/app/src/session/timeline/controller.tsx": "LAB-3643: close the session confirmation by its layer ID while the nested decision exits.",
+        "packages/app/src/home/sessions/controller.tsx": "LAB-3643: close the Home session confirmation by its layer ID while the nested decision exits.",
+        "packages/app/e2e/regression/loginom-close-conversation.spec.ts": "LAB-3643: verify prompt closure and keyboard focus after an immediate DELETE at desktop and narrow widths.",
         "packages/app/e2e/regression/tabs.spec.ts": "LAB-3385: exercise package replacement with the same size and mtime and distinguish same-name packages over the live file route."
       }
     },
