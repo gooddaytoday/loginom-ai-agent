@@ -3571,6 +3571,20 @@ matchExpectedOutputs([{node,type:'transform.reform_columns',output_port:0,data}]
             with self.assertRaisesRegex(AssertionError, 'CSV_VALUES'):
                 runner.check_csv(actual, expected, column_order='any')
 
+    def test_p2_demo_cases_require_saved_nodes_and_independent_output(self):
+        for name, types in [
+            ('s1', {'transform.calculator', 'transform.group_data', 'transform.sorting'}),
+            ('s3', {'transform.join_data', 'transform.filter_data'}),
+            ('s5', {'transform.cross_table'}),
+        ]:
+            with self.subTest(case=name):
+                case = runner.scenario(name)
+                expected = runner.expected_for(case, '/test/p2.lgp')
+                self.assertEqual({node['type'] for node in expected['nodes']}, types)
+                independent = json.loads(subprocess.check_output(
+                    [sys.executable, '-B', case['source'] / 'oracle.py']))
+                self.assertEqual(expected['outputs'], independent['outputs'])
+
     def test_all_87_expected_specifications_have_audited_fields(self):
         names = ([f'{prefix}{i}' for prefix, count in [('n', 20), ('p', 25), ('s', 8), ('q', 10), ('r', 6)]
                   for i in range(1, count + 1)] + [f'v{v}s{i}' for v in range(1, 4) for i in range(1, 7)])

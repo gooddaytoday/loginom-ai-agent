@@ -1,6 +1,16 @@
 {
   "package_path": "/demo-2026-10-22/s1-revenue.lgp",
-  "nodes": [],
+  "nodes": [
+    {
+      "type": "transform.calculator"
+    },
+    {
+      "type": "transform.group_data"
+    },
+    {
+      "type": "transform.sorting"
+    }
+  ],
   "outputs": [
     {
       "output_node_type": "export_input",
@@ -9,17 +19,17 @@
         {
           "name": "Region",
           "type": "string",
-          "label_any": true
+          "label": "Region"
         },
         {
           "name": "Category",
           "type": "string",
-          "label_any": true
+          "label": "Category"
         },
         {
           "name": "Revenue",
           "type": "real",
-          "label_any": true
+          "label": "Revenue"
         }
       ],
       "rows": [

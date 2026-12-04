@@ -75,18 +75,14 @@ python3 -B "$case/oracle.py" '/<username>/demo-022-s1-<run-id>.lgp' > ./s1-run-e
 ## Демо-формулировки R1
 
 В s1–s6 использовать пару `prompt-demo.md` / `expected-demo.json`.
-Проверочные `prompt.md` и `expected.json` сохранены. В демо-ожиданиях все
-`outputs` совпадают с проверочными: схема, значения, конечный узел и флаг
-порядка. Сокращён только список обязательных типов в `nodes`:
+Проверочные `prompt.md` и `expected.json` сохранены. Для П2 холодная проверка
+`s1`, `s3` и `s5` требует итоговую таблицу и следующие типы сохранённых узлов:
 
-| Сценарий | Помимо импорта и экспорта обязателен |
+| Сценарий | Обязательные типы узлов |
 |---|---|
-| s1 | `transform.group_data` |
-| s2 | `transform.replace_columns`, `transform.filter_data` |
-| s3 | `transform.join_data` |
-| s4 | `transform.union_data` |
+| s1 | `transform.calculator`, `transform.group_data`, `transform.sorting` |
+| s3 | `transform.join_data`, `transform.filter_data` |
 | s5 | `transform.cross_table` |
-| s6 | `transform.group_data` |
 
 Равные ключи проверены расчётами `oracle.py`: у итоговых групп s1 и s4 нет
 равной Revenue. В s6 при сортировке товаров Revenue = 0.00 у P-011 и P-012;
@@ -96,9 +92,8 @@ python3 -B "$case/oracle.py" '/<username>/demo-022-s1-<run-id>.lgp' > ./s1-run-e
 внутри групп равных ключей; в этих данных такой частичный режим не нужен.
 
 В R1 модели передаются только короткий запрос и исходные CSV, а проверяющему —
-`expected-demo.json` с личным путём пакета. Чтобы воспроизвести демо-ожидания,
-рассчитать `oracle.py` и заменить `nodes` строго по таблице выше; `outputs`
-не менять. Модельных прогонов при подготовке демо-формулировок не было.
+`expected-demo.json` с личным путём пакета. `oracle.py` независимо рассчитывает
+`outputs` из исходных CSV. Типы узлов П2 заданы в `expected-demo.json`.
 
 ## Проведение показа
 
