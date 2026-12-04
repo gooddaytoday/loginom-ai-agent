@@ -1729,10 +1729,7 @@ test("keeps focus in a dialog that replaces the model dialog and returns it to t
   page,
   viewport,
 }) => {
-  test.skip(
-    (viewport?.width ?? 1280) < SESSION_DESKTOP_MIN_WIDTH,
-    "The narrow model drawer focuses its container first",
-  )
+  const narrow = (viewport?.width ?? 1280) < SESSION_DESKTOP_MIN_WIDTH
 
   const { editor } = await openSession(page, {
     name: "ComposerDialogFocus",
@@ -1745,10 +1742,14 @@ test("keeps focus in a dialog that replaces the model dialog and returns it to t
   await editor.press("ArrowLeft")
   await editor.press("ArrowLeft")
   // Clicking the trigger leaves focus at the caret, so the replacing dialog returns it there.
-  await page.locator('[data-component="composer"] [data-action="composer-model"]').click()
+  const trigger = page.locator('[data-component="composer"] [data-action="composer-model"]')
+  await trigger.click()
 
   const models = page.getByRole("dialog", { name: "Select model", exact: true })
-  await expect(models.getByRole("combobox", { name: "Search models", exact: true })).toBeFocused()
+  const initialFocus = narrow
+    ? models.locator('[data-slot="model-selector-drawer"]')
+    : models.getByRole("combobox", { name: "Search models", exact: true })
+  await expect(initialFocus).toBeFocused()
   await models.getByRole("button", { name: "Manage models", exact: true }).click()
   await expect(models).toBeHidden()
 
@@ -1760,7 +1761,7 @@ test("keeps focus in a dialog that replaces the model dialog and returns it to t
   await expect(search).toBeFocused()
   await page.keyboard.press("Escape")
   await expect(manage).toBeHidden()
-  await expect(editor).toBeFocused()
+  await expect(narrow ? trigger : editor).toBeFocused()
   await page.keyboard.type(",")
   await expect(editor).toHaveText("keep, me")
 })

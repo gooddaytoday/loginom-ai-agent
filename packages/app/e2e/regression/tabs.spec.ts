@@ -1398,7 +1398,6 @@ for (const navigation of ["horizontal", "vertical", "keyboard"] as const) {
     viewport,
   }) => {
     const narrow = isNarrowViewport(viewport)
-    test.skip(narrow && navigation !== "keyboard", "The narrow viewport replaces the desktop tab strips with a drawer")
 
     const tabLayout = navigation === "vertical" ? "vertical" : "horizontal"
 
@@ -1413,10 +1412,19 @@ for (const navigation of ["horizontal", "vertical", "keyboard"] as const) {
       seed: { settings: { appearance: { tabLayout } } },
     })
     const editor = page.locator('[data-component="composer-editor"]')
-    const tabB = strip.locator(`[data-titlebar-tab-link][href="${sessionHref(b.id)}"]`)
+    const tabB = `[data-titlebar-tab-link][href="${sessionHref(b.id)}"]`
+    const selectTabB = async () => {
+      if (!narrow) return strip.locator(tabB).click()
+
+      await page.locator('[data-slot="mobile-tabs-trigger"]').click()
+      const drawer = page.getByRole("dialog", { name: "Tabs", exact: true })
+      await drawer.locator(tabB).click()
+      await expect(drawer).toBeHidden()
+    }
     await editor.fill("Draft A")
 
-    await (navigation === "keyboard" ? page.keyboard.press("Control+Alt+ArrowRight") : tabB.click())
+    if (navigation === "keyboard") await page.keyboard.press("Control+Alt+ArrowRight")
+    else await selectTabB()
     await expectPath(page, sessionHref(b.id))
     await expect(editor).toBeFocused()
     await page.evaluate(() => navigator.clipboard.writeText("Draft B"))
@@ -1431,8 +1439,8 @@ for (const navigation of ["horizontal", "vertical", "keyboard"] as const) {
     await page.keyboard.press("ControlOrMeta+V")
     await expect(editor).toHaveText("Draft A appended")
 
-    if (narrow) await page.keyboard.press("Control+Alt+ArrowRight")
-    else await tabB.click()
+    if (narrow && navigation === "keyboard") await page.keyboard.press("Control+Alt+ArrowRight")
+    else await selectTabB()
     await expectPath(page, sessionHref(b.id))
     await expect(editor).toBeFocused()
     await expect(editor).toHaveText("Draft B")

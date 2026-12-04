@@ -53,6 +53,7 @@ import { createRouteTabSync } from "./route-sync"
 import {
   INITIAL_MOBILE_TABS_STATE,
   selectMobileTabsOpen,
+  selectMobileTabsRestoreFocus,
   transitionMobileTabs,
   type MobileTabsEvent,
 } from "./mobile-tabs-machine"
@@ -600,6 +601,16 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement; width: n
               if (next.state !== previous) setMobileTabsState(next.state)
               next.effects.forEach((effect) => {
                 if (effect.type === "settings.open") return openSettings()
+                if (effect.type === "tab.open") {
+                  return queueMicrotask(() => {
+                    const active = document.activeElement
+                    const drawer = active?.closest('[data-slot="mobile-drawer-content"]')
+                    if (active instanceof HTMLElement && drawer?.querySelector('[data-slot="mobile-tabs-drawer"]')) {
+                      active.blur()
+                    }
+                    tabs.select(effect.tab)
+                  })
+                }
                 clearTimeout(closeTimer)
                 closeTimer = undefined
 
@@ -698,6 +709,11 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement; width: n
                       side={managedConnection() ? "left" : "bottom"}
                       onOpenChange={(open) => dispatchMobileTabs({ type: "drawer.changed", open })}
                       onContentPresentChange={(present) => dispatchMobileTabs({ type: "content.present", present })}
+                      onFinalFocus={(event) => {
+                        if (selectMobileTabsRestoreFocus(mobileTabsState())) return
+                        event.preventDefault()
+                        dispatchMobileTabs({ type: "focus.released" })
+                      }}
                     >
                       <MobileDrawerTrigger
                         data-slot="mobile-tabs-trigger"
@@ -758,6 +774,13 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement; width: n
                                   tabs={tabsStore}
                                   currentTab={currentTab()}
                                   onNavigate={(tab) => {
+                                    if (
+                                      tab.type === "session" &&
+                                      tab !== currentTab() &&
+                                      selectMobileTabsOpen(mobileTabsState())
+                                    ) {
+                                      return dispatchMobileTabs({ type: "tab.requested", tab })
+                                    }
                                     tabs.select(tab)
                                     closeMobileTabs()
                                   }}
