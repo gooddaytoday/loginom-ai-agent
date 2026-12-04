@@ -159,7 +159,7 @@ async function launch(
   return { app, page, home, servicePids, profile }
 }
 
-test("first launch opens the draft after the provider catalog returns a plugin activation timeout", async (t) => {
+async function launchWithProviderTimeout(t, { times } = {}) {
   const { app, page, profile } = await launch(t, { firstLaunch: true })
   const documents = await app.evaluate(({ app }) => app.getPath("documents"))
   expect(documents.startsWith(profile + sep)).toBe(true)
@@ -180,7 +180,7 @@ test("first launch opens the draft after the provider catalog returns a plugin a
         },
         headers: { "access-control-allow-origin": "*" },
       }),
-    { times: 1 },
+    { times },
   )
 
   const statuses = []
@@ -188,7 +188,13 @@ test("first launch opens the draft after the provider catalog returns a plugin a
     if (isOnboardingProvider(new URL(response.url()))) statuses.push(response.status())
   })
 
-  await writeFile(join(profile, "start-service"), "")
+  return { page, statuses, start: () => writeFile(join(profile, "start-service"), "") }
+}
+
+test("first launch opens the draft after the provider catalog returns a plugin activation timeout", async (t) => {
+  const { page, statuses, start } = await launchWithProviderTimeout(t, { times: 1 })
+
+  await start()
   const editor = page.locator('[data-component="composer-editor"]')
   const error = page.getByRole("heading", { name: /^(Something went wrong|Что-то пошло не так)$/ })
   await expectWindow(editor.or(error)).toBeVisible()
@@ -197,6 +203,24 @@ test("first launch opens the draft after the provider catalog returns a plugin a
   expect(await error.isVisible()).toBe(false)
   await expectWindow(editor).toBeEditable()
   expect(statuses.slice(0, 2)).toEqual([503, 200])
+})
+
+test("first launch offers Restart after the provider catalog keeps timing out", async (t) => {
+  const { page, statuses, start } = await launchWithProviderTimeout(t)
+  await page.clock.install()
+  await start()
+
+  const project = page.locator('[data-component="home-project-row"]').filter({
+    hasText: /Default Project|Проект по умолчанию/,
+  })
+
+  await expectWindow(project).toBeVisible()
+  await expect.poll(() => statuses.length).toBeGreaterThan(1)
+  expect(statuses.every((status) => status === 503)).toBe(true)
+  await page.clock.fastForward(30_000)
+
+  await expect(page.getByRole("button", { name: /^(Restart|Перезапустить)$/ })).toBeVisible({ timeout: 8_000 })
+  await expectWindow(page.locator('[data-component="startup-overlay"]')).toBeHidden()
 })
 
 test("settings-ux: open Loginom from the sidebar, check and save settings", async (t) => {

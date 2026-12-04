@@ -17,10 +17,11 @@ export async function syncOnboardingCatalogs(catalogs: readonly (() => Promise<v
 
         return
       } catch (error) {
-        // The client decodes the API's 503 ServiceUnavailableError and preserves its fields.
         if (
           stopped ||
           !isServiceUnavailableError(error) ||
+          !("httpStatus" in error) ||
+          error.httpStatus !== 503 ||
           (error.service !== "plugin" && error.message !== "Location plugins did not finish activating")
         )
           throw error

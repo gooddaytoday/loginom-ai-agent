@@ -206,6 +206,7 @@
         "packages/plugin/src/promise/adapter.ts", "packages/plugin/README.md"
       ],
       "notes": {
+        "packages/client/src/promise/generated/client.ts": "LAB-3817: retain the actual HTTP response status on decoded Promise client errors so callers can distinguish an unavailable service from a different response with the same body.",
         "packages/client/src/solid/connection.ts": "LAB-3517: deliver queued events from the previous stream before a new connection starts snapshot reads for forms and permissions.",
         "packages/client/test/solid-connection.test.ts": "LAB-3517: verify that fresh HTTP snapshots clear forms answered or cancelled while the SSE stream was offline.",
         "packages/client/test/lab-3544-probe.test.ts": "LAB-3517: verify HTTP refreshes triggered by queued session and reference events, fresh form and permission snapshots, and recovery from a stalled SSE reader.",
@@ -624,6 +625,8 @@
         "packages/ui/src/overlays/dialog/dialog.tsx"
       ],
       "notes": {
+        "packages/client/test/promise.test.ts": "LAB-3817: verify that declared Promise client errors retain their response status as metadata and keep the error body.",
+        "packages/httpapi-codegen/src/index.ts": "LAB-3817: emit the actual response status as metadata on decoded Promise client errors.",
         "packages/ui/src/overlays/dialog/dialog.tsx": "LAB-3325: use the stack's Escape handler after nested dismissable layers and keep standalone dialogs open during IME composition.",
         "packages/app/src/session/timeline/controller.tsx": "LAB-3643: close the session confirmation by its layer ID while the nested decision exits.",
         "packages/app/src/home/sessions/controller.tsx": "LAB-3643: close the Home session confirmation by its layer ID while the nested decision exits.",
@@ -652,7 +655,7 @@
         "packages/desktop/src/main/lifecycle/index.ts": "LAB-2869: close the renderer windows before stopping the service on quit so they release their event streams and pending requests.",
         "packages/desktop/src/main/loginom/quit-packages.ts": "LAB-2856: retry inventory while the Location RPC registers. After approval of incomplete inventory, keep the final quit barrier for every Runtime outside the unreadable conversations.",
         "packages/app/src/runtime/i18n/desktop-native.ts": "LAB-2856: add the quit-without-checking label, with Russian copy in CAT-25.",
-        "packages/desktop/test/loginom/desktop-window.mjs": "LAB-2856: verify that closing the last window stops the service and exercise both quit dialogs. LAB-3202: send clicks from the Electron main process because the quit dialog closes on selection. LAB-3236: distinguish a running service from an exited process awaiting reaping on Linux. LAB-3292: exercise the recovery actions, both localized guide links, complete Desktop restart, a documented retry after restoring 0.4, split database files and unreadable SQLite in a built app. LAB-3817: open the first-launch draft after a simulated provider catalog timeout."
+        "packages/desktop/test/loginom/desktop-window.mjs": "LAB-2856: verify that closing the last window stops the service and exercise both quit dialogs. LAB-3202: send clicks from the Electron main process because the quit dialog closes on selection. LAB-3236: distinguish a running service from an exited process awaiting reaping on Linux. LAB-3292: exercise the recovery actions, both localized guide links, complete Desktop restart, a documented retry after restoring 0.4, split database files and unreadable SQLite in a built app. LAB-3817: open the first-launch draft after a transient catalog timeout and offer Restart on a persistent timeout with a mounted project row."
       }
     },
     {
@@ -1041,6 +1044,7 @@
         "packages/gui-plugins/src/details/{server-panel.tsx,flyout-machine.ts,flyout-machine.test.ts}"
       ],
       "notes": {
+        "packages/app/src/home/projects/view.tsx": "LAB-3817: close the row menu by its captured identity when removing the row, before any read of a disposed server branch can interrupt startup recovery.",
         "packages/ui/src/components/scroll-view.css": "LAB-3494: show keyboard focus on a scroll viewport used as a fallback region.",
         "packages/app/src/composer/editor/editor.css": "LAB-3372: Wrap the toolbar in narrow new conversations so the model and Loginom connection stay visible.",
         "packages/app/src/settings/general/interface-mode.css": "LAB-3372: Wrap option labels inside narrow Settings cards so both tab layouts are distinguishable.",

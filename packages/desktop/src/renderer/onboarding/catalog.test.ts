@@ -119,3 +119,30 @@ test.each([
   await flush()
   expect(requests).toEqual(["/api/provider", "/api/model"])
 })
+
+test("does not retry HTTP 401 even when its body describes a plugin timeout", async () => {
+  let first = true
+
+  const { requests, sync } = setup((request) => {
+    if (request === "/api/provider" && first) {
+      first = false
+
+      return Response.json({ ...pluginTimeout, httpStatus: 503 }, { status: 401 })
+    }
+
+    return Response.json({ location: { directory }, data: [] })
+  })
+
+  let failure: unknown
+
+  const outcome = sync().catch((error) => {
+    failure = error
+  })
+
+  await flush()
+  jest.advanceTimersToNextTimer()
+  await outcome
+  expect(requests).toEqual(["/api/provider", "/api/model"])
+  expect(failure).toMatchObject(pluginTimeout)
+  expect(failure).toHaveProperty("httpStatus", 401)
+})
