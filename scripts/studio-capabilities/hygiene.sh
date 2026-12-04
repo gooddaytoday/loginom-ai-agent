@@ -36,15 +36,16 @@ def main():
     prune_builds(root, args.dry_run)
     prune_worktrees(root / "repo", args.dry_run)
     runs = root / "runs"
-    chrome_runs = set()
     if owned(runs, stat.S_ISDIR):
         rotate_log(runs / "multica.log", args.dry_run)
-        chrome_runs = reap_chrome(runs, args.dry_run)
-
-    if chrome_runs is None:
-        print("run retention skipped: could not verify process profiles", file=sys.stderr)
-    else:
-        for directory in directories(runs):
+    for output_root in (runs, root / "home/.cache/loginom-runs"):
+        if not owned(output_root, stat.S_ISDIR) or output_root.resolve() != output_root:
+            continue
+        chrome_runs = reap_chrome(output_root, args.dry_run)
+        if chrome_runs is None:
+            print("run retention skipped: could not verify process profiles", file=sys.stderr)
+            continue
+        for directory in directories(output_root):
             if directory.name in chrome_runs:
                 continue
             finished = finished_run(directory)
