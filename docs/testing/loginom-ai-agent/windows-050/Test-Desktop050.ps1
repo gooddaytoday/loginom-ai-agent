@@ -266,8 +266,12 @@ switch ($Phase) {
         }
     }
     'Audit' {
-        Check 'A14' 'synthetic password and key absent from supplied files and diagnostic ZIPs' {
-            if (-not $AuditPaths -or -not $DiagnosticZip) { return $false }
+        Check 'A14' 'two distinct diagnostic ZIPs and no synthetic markers in audited files' {
+            if (-not $AuditPaths -or $DiagnosticZip.Count -ne 2) { return $false }
+            $archives = @(Get-Item -LiteralPath $DiagnosticZip)
+            if ($archives.Count -ne 2 -or $archives.PSIsContainer -contains $true) { return $false }
+            $hashes = @(Get-FileHash -LiteralPath $archives.FullName -Algorithm SHA256)
+            if ($hashes.Count -ne 2 -or $hashes[0].Hash -eq $hashes[1].Hash) { return $false }
             $markers = @((Get-TestMarker 'Synthetic Loginom password'), (Get-TestMarker 'Synthetic key'))
             if ($markers[0] -ceq $markers[1]) { return $false }
             $needles = $markers + @($markers | ForEach-Object { ($_.ToCharArray() -join "`0") })
@@ -281,8 +285,8 @@ switch ($Phase) {
                 }
             }
             Add-Type -AssemblyName System.IO.Compression.FileSystem
-            foreach ($path in $DiagnosticZip) {
-                $zip = [IO.Compression.ZipFile]::OpenRead((Get-Item -LiteralPath $path).FullName)
+            foreach ($archive in $archives) {
+                $zip = [IO.Compression.ZipFile]::OpenRead($archive.FullName)
                 try {
                     if (-not ($zip.Entries | Where-Object Name -like '*.log' | Select-Object -First 1)) { return $false }
                     foreach ($entry in $zip.Entries) {
