@@ -81,8 +81,8 @@ function checkMarkdownPath(reply: string, expectedPath: string) {
       for (const offset of positions) blocked.add(offset)
       exact ||= text.replace(tags, "").trim() === expectedPath && positions.some(offset => {
         const raw = protectedAt(offset)
-        return (!raw || raw.groups?.closing && raw.groups.block?.trim() === expectedPath) &&
-          isCompleteCodeBlock(reply, offset, codeOrdinal, marker)
+        const opener = completeCodeOpener(reply, offset, codeOrdinal, marker)
+        return opener !== undefined && (!raw || Boolean(raw.groups?.fence) && raw.index === opener)
       })
       return ""
     },
@@ -93,7 +93,13 @@ function checkMarkdownPath(reply: string, expectedPath: string) {
     },
     paragraph(text) {
       for (const offset of markedOffsets(text)) {
-        if (protectedAt(offset) || !reply.startsWith(expectedPath, offset)) continue
+        const raw = protectedAt(offset)?.groups
+        if (raw) {
+          const quoted = raw.double ?? raw.single ?? raw.guillemets ?? raw.curly ?? raw.low
+          exact ||= quoted?.trim() === expectedPath
+          continue
+        }
+        if (!reply.startsWith(expectedPath, offset)) continue
         const tail = reply.slice(offset + expectedPath.length).split(/\r\n?|\n/, 1)[0]!
         exact ||= (offset === 0 || /[\s(<\[=]/u.test(reply[offset - 1]!)) && /^[.!?]?[\t ]*$/u.test(tail)
       }
@@ -103,7 +109,7 @@ function checkMarkdownPath(reply: string, expectedPath: string) {
   return { exact, prose: reply.replaceAll(prefix, (value, offset: number) => blocked.has(offset) ? `\u0000${value.slice(1)}` : value) }
 }
 
-function isCompleteCodeBlock(reply: string, offset: number, ordinal: number, marker: string) {
+function completeCodeOpener(reply: string, offset: number, ordinal: number, marker: string): number | "indented" | undefined {
   const lines = [...reply.matchAll(/[^\r\n]*(?:\r\n?|\n|$)/g)]
   const current = lines.findIndex(line => line.index <= offset && offset < line.index + line[0].length)
   const unquote = /^[\t ]*(?:>[\t ]*)*/
@@ -113,17 +119,17 @@ function isCompleteCodeBlock(reply: string, offset: number, ordinal: number, mar
   const meaningful = (line: RegExpMatchArray) => content(line).replace(unquote, "").trim()
   const before = lines.slice(0, current).findLast(meaningful)
   const open = before && delimiter.exec(content(before).replace(container, ""))
-  if (!before || !open || open[1]!.startsWith("`") && open[2]!.includes("`")) return true
+  if (!before || !open || open[1]!.startsWith("`") && open[2]!.includes("`")) return "indented"
   // An indented block needs no closing fence. Check that the preceding delimiter actually opened this block.
   const opening = codeBlocks(reply.slice(0, before.index! + before[0].length))
   if (opening.length !== ordinal || opening.at(-1)?.trim() ||
-    opening.length !== codeBlocks(reply.slice(0, before.index)).length + 1) return true
+    opening.length !== codeBlocks(reply.slice(0, before.index)).length + 1) return "indented"
   const after = lines.slice(current + 1).find(meaningful)
   const close = after && delimiter.exec(content(after).replace(unquote, ""))
-  if (!after || !close || close[1]![0] !== open[1]![0] || close[1]!.length < open[1]!.length || close[2]!.trim()) return false
+  if (!after || !close || close[1]![0] !== open[1]![0] || close[1]!.length < open[1]!.length || close[2]!.trim()) return
   // A delimiter in another list or quote is not a close. A probe at its source indentation must still belong to this block.
   const prefix = content(after).match(unquote)![0]
-  return codeBlocks(`${reply.slice(0, after.index)}${prefix}${marker}\n`)[ordinal - 1]?.includes(marker) === true
+  if (codeBlocks(`${reply.slice(0, after.index)}${prefix}${marker}\n`)[ordinal - 1]?.includes(marker)) return before.index
 }
 
 function codeBlocks(reply: string) {

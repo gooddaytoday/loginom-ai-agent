@@ -78,6 +78,7 @@ test("checks the entire multiline quote or code block and rejects longer paths i
   expect(verifyCopy(csv, folder, files, listBlock.join("\n")))
     .toContain("copy path missing from final reply")
   const outsideList = ["- Пример", "", "  ```", `  ${full}`, "```"]
+  expect(verifyCopy(csv, folder, files, [...outsideList.slice(0, -1), "    ```"].join("\n"))).toEqual([])
   const quotedCode = ["> ~~~text", `> «${full}»`, "> backup", "> ~~~"]
   const outsideQuote = ["- Пример", "", "  ```", "  чужое содержимое", "«", "> ~~~", `> ${full}`, "> ~~~", "»"]
   for (const reply of [outsideList, quotedCode, outsideQuote]) {
@@ -98,6 +99,7 @@ test("accepts the exact path on a continued paragraph line with indentation", ()
   }
   expect(verifyCopy(csv, folder, files, `Путь копии:\n    «\n    \`${full}\`\n    backup\n    »`))
     .toContain("copy path missing from final reply")
+  expect(verifyCopy(csv, folder, files, `Путь копии:\n    «${full}».`)).toEqual([])
 })
 
 test("accepts a longer closing fence of the same type", () => {
