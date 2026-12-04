@@ -357,6 +357,39 @@ const cancel = (page: Page) => dialog(page).getByRole("button", { name: "Отм�
 
 const closeByShortcut = (page: Page) => page.keyboard.press("Control+Alt+w")
 
+for (const width of [1440, 390]) {
+  test(`closes the deletion dialog and restores focus after an immediate DELETE at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 })
+    await page.clock.install()
+    await openConversation(page, "dirty")
+    const composer = page.getByRole("textbox", { name: "Промпт", exact: true })
+    const confirmation = deleteDialog(page)
+
+    await expect(composer).toBeEditable()
+    await composer.focus()
+    await page.keyboard.press("ControlOrMeta+Shift+P")
+    await page.getByRole("combobox").fill("Удалить разговор")
+    await page.getByRole("option", { name: "Удалить разговор", exact: true }).click()
+    await confirmation.getByRole("button", { name: "Удалить разговор" }).click()
+    await expect(discard(page)).toBeVisible()
+
+    // Keep the package prompt's exit timer pending while DELETE and navigation complete.
+    await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1_000)
+    const result = page.waitForResponse(
+      (response) =>
+        response.request().method() === "DELETE" && new URL(response.url()).pathname === treePath(conversation.id),
+    )
+
+    await discard(page).click()
+    expect((await result).status()).toBe(204)
+    await expect(page).toHaveURL(sessionHref(other.id))
+    await page.clock.resume()
+
+    await expect(confirmation).toBeHidden({ timeout: 1_000 })
+    await expect(composer).toBeFocused()
+  })
+}
+
 for (const width of [1280, 390]) {
   test(`offers the prototype choices and cancels closing at ${width}px`, async ({ page }, info) => {
     await page.setViewportSize({ width, height: 844 })

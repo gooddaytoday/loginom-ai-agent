@@ -7,7 +7,7 @@ import { useNavigate } from "@solidjs/router"
 import { createEffect, createMemo, createSignal, on, onCleanup, untrack, type Accessor } from "solid-js"
 import { Option, Predicate, Schema } from "effect"
 import { notifySessionTabsRemoved } from "@/shell/titlebar/session-events"
-import { useDialog } from "@opencode/ui/context/dialog"
+import { useDialog, useDialogLayer } from "@opencode/ui/context/dialog"
 import { useLanguage } from "@/runtime/i18n/language"
 import { useSettings } from "@/settings/model"
 import { useWorkspaceLocation } from "@/workspaces/location"
@@ -334,6 +334,7 @@ export function createTimelineController(input: {
   }
 
   function DeleteDialog(props: { sessionID: string }) {
+    const layer = useDialogLayer()
     const name = createMemo(
       () => sessionTitle(data.session.get(props.sessionID)?.title) ?? language.t("session.tab.session"),
     )
@@ -362,7 +363,7 @@ export function createTimelineController(input: {
         return
       }
 
-      if (effect.type === "dialog.close") return dialog.close()
+      if (effect.type === "dialog.close") return layer && dialog.close(layer.id)
 
       if (effect.type === "session.removed") {
         void navigateAfterRemoval(effect.sessionID, effect.target.parentID, effect.target.nextID)
