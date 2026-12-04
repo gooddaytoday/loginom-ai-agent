@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process"
 import { existsSync } from "node:fs"
-import { copyFile, readdir, stat } from "node:fs/promises"
+import { copyFile, stat } from "node:fs/promises"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { promisify } from "node:util"
@@ -14,7 +14,7 @@ import { builderIdentity, macSigning } from "./scripts/release/mac-signing"
 import { signMac } from "./script/sign-macos"
 import { linuxPermissions } from "./scripts/linux-permissions"
 import { windowsSigner, windowsSigning } from "./scripts/release/windows-signing"
-import { CLI_BINARIES, getCurrentCli, nodePtyPackage, versionFile } from "./script/utils"
+import { getCurrentCli, versionFile } from "./script/utils"
 
 const packageDir = path.dirname(fileURLToPath(import.meta.url))
 
@@ -111,10 +111,6 @@ const getBase = (channel: keyof typeof Product.channels): Configuration => {
       // Loginom AI Agent: the Loginom resources and optional updater S3 read key ship next to app.asar.
       "!resources/loginom{,/**/*}",
       "!resources/updates-s3.json",
-      // Keep only the target platform's node-pty prebuild when cross-packaging with --cpu=*.
-      ...CLI_BINARIES.filter((item) => item.os !== target.os || item.cpu !== target.cpu).map(
-        (item) => `!**/node_modules/@lydell/node-pty-${item.os}-${item.cpu}{,/**/*}`,
-      ),
       // Log export imports Zip.js as ESM. Keep index.js and lib, including its inline worker.
       "!**/node_modules/@zip.js/zip.js/dist{,/**/*}",
       "!**/node_modules/@zip.js/zip.js/{index.cjs,index.min.js,index-fflate.js,deno.json,eslint.config.mjs}",
@@ -143,13 +139,12 @@ const getBase = (channel: keyof typeof Product.channels): Configuration => {
       // Dock, which 0.4 got by skipping setDockIcon when packaged.
       { from: "resources/icons", to: "icons", filter: ["**/*", "!dock.png"] },
     ],
-    // Loginom AI Agent (B4.5b): the service and the Host run in the bundled CLI and Node. Main-process native
-    // dependencies are N-API platform packages that the lockfile already selected, so nothing is rebuilt for Electron.
+    // Loginom AI Agent (B4.5b): the service, Host and terminals run through the bundled CLI.
     npmRebuild: false,
     afterPack: async (context) => {
       const arch = Arch[context.arch]
 
-      // The --arm64 flag picks Electron while LOGINOM_AI_AGENT_TARGET picks the CLI and node-pty, so they can disagree.
+      // The --arm64 flag picks Electron while LOGINOM_AI_AGENT_TARGET picks the CLI, so they can disagree.
       if (arch !== "x64" && arch !== "arm64") throw new Error(`Unsupported desktop architecture: ${arch}`)
 
       if (arch !== target.cpu) throw new Error(`Packaging ${arch} Electron with the ${target.target} CLI`)
@@ -192,31 +187,6 @@ const getBase = (channel: keyof typeof Product.channels): Configuration => {
           path.join(resources, `loginom/browsers/chromium-${release.chromiumRevision}/chrome-linux64/chrome-sandbox`),
         ])
       }
-
-      if (context.electronPlatformName !== "win32") return
-
-      const prebuilds = path.join(
-        resources,
-        "app.asar.unpacked/node_modules",
-        nodePtyPackage(target.target),
-        "prebuilds",
-        `${target.os}-${target.cpu}`,
-      )
-
-      const addon = path.join(prebuilds, "conpty.node")
-
-      if ((await stat(addon)).size === 0) throw new Error(`Bundled node-pty must be a non-empty file: ${addon}`)
-      const entries = await readdir(prebuilds, { recursive: true, withFileTypes: true })
-
-      await Promise.all(
-        entries
-          .filter((entry) => entry.isFile())
-          .map(async (entry) => {
-            const file = path.join(entry.parentPath, entry.name)
-
-            if (await NativeArch.isNative(file)) await NativeArch.verify(file, arch)
-          }),
-      )
     },
     mac: {
       category: "public.app-category.developer-tools",

@@ -1,18 +1,17 @@
 export * as UpdateNotifier from "./update-notifier"
 
+import { addAbortListener } from "node:events"
+import { isDeepStrictEqual } from "node:util"
 import fs from "node:fs/promises"
 import path from "node:path"
-import { policyPath } from "@loginom-ai-agent/loginom-host/admin-policy"
+import { policyPath, readAdminPolicy } from "@loginom-ai-agent/loginom-host/admin-policy"
 import { Product } from "@loginom-ai-agent/product"
+import { policyFeedTargetAllowed, resolveUpdateSettings } from "@loginom-ai-agent/product/update-policy"
 import { verifyUpdateSignature } from "@loginom-ai-agent/product/update-signature"
 import { LOGINOM_AI_AGENT_VERSION } from "./version"
 import { NetworkMode } from "./network-mode"
 
-// Loginom AI Agent (B2.7d): the update notice of the product CLI, as in 0.4 (`v0.4.0:packages/opencode/src/cli/
-// update-notifier.ts`). It asks only the product feed of the build (`Product.updateFeed`, the define
-// `LOGINOM_AI_AGENT_UPDATE_FEED`); without one it is silent and asks nobody, and a runtime environment variable cannot
-// redirect it. The machine `policy.json` turns notices off (`updates`) and picks the channel; `feedUrl` belongs to
-// Desktop's updater, as in 0.4. It never installs anything: `upgrade` refuses (`services/product-updater.ts`).
+// Loginom AI Agent (B2.7d): the CLI announces signed updates from the machine feed or the build's product feed.
 // Nothing here may import `@opencode/util/global`: the entry calls this right after applying the profile.
 
 const day = 24 * 60 * 60 * 1000
@@ -39,7 +38,6 @@ export async function notify(input: {
   const env = input.env ?? process.env
   const feed = input.feed ?? Product.updateFeed
   if (
-    !feed ||
     !(input.isTTY ?? process.stderr.isTTY) ||
     input.signal?.aborted ||
     env.LOGINOM_AI_AGENT_NO_UPDATE_NOTIFIER === "1" ||
@@ -63,33 +61,43 @@ export async function notify(input: {
     AbortSignal.timeout(input.timeout ?? 2500),
     ...(input.signal ? [input.signal] : []),
   ])
+  let attempt: { marker: string; now: number; signal: AbortSignal; changed: Error } | undefined
   try {
     const current = input.current ?? LOGINOM_AI_AGENT_VERSION
     if (!releaseVersion(current)) return
     const platform = input.platform ?? process.platform
-    const policy = await readSettings(input.policyFile ?? policyPath(platform, env), signal)
-    if (policy.updates === "off") return
-    // Loginom AI Agent (B2.8): «Только этот компьютер» checks for no updates.
-    if ((await NetworkMode.read(input.config)) === "device") return
-    const config = await readSettings(path.join(input.config, "updates.json"), signal)
-    const channel = policy.channel ?? config.channel ?? "stable"
-    if (channel !== "stable" && channel !== "unstable") return
-    const base = new URL(`${feed.replace(/\/+$/, "")}/${channel}/`)
-    if (base.protocol !== "https:" || base.username || base.password || base.search || base.hash) return
+    const policyFile = input.policyFile ?? policyPath(platform, env)
+    const profileSettings = path.join(input.config, "updates.json")
+    const readSource = async () => {
+      const policy = await readAdminPolicy(policyFile, signal) ?? {}
+      if (policy.updates === "off") return
+      const network = await NetworkMode.read(input.config)
+      const config = await readSettings(profileSettings, signal)
+      const preference = policy.channel ?? config.channel ?? "stable"
+      if (preference !== "stable" && preference !== "unstable") return
+      return resolveUpdateSettings({ network, policy, feed, preference }).source
+    }
+
+    const source = await readSource()
+    if (!source) return
+    const base = source.feed
 
     const marker = path.join(input.data, "update-notifier.json")
     const previous = await readSettings(marker, signal).catch(() => ({ checkedAt: undefined }))
     const now = input.now ?? Date.now()
     if (typeof previous.checkedAt === "number" && now - previous.checkedAt < day) return
-    signal.throwIfAborted()
-    // Record attempts too: an offline machine must not retry on every invocation.
-    await fs.writeFile(marker, JSON.stringify({ checkedAt: now }), { mode: 0o600, signal })
-    signal.throwIfAborted()
+
+    const changed = Error("LOGINOM_UPDATE_SOURCES_CHANGED")
+    using watch = NetworkMode.watchChanges(async () => isDeepStrictEqual(await readSource(), source), signal, changed)
+    await watch.check()
+    attempt = { marker, now, signal: watch.signal, changed }
+
     // Bun fetch uses the same HTTP(S)_PROXY / NO_PROXY environment as the rest of the CLI.
-    const [bytes, signature] = await Promise.all([
-      readFeed(new URL("cli.json", base), signal, 64 * 1024, input.request),
-      readFeed(new URL("cli.json.sig", base), signal, 1024, input.request),
-    ])
+    const policyBase = source.kind === "policy" ? source.base : undefined
+    const read = (file: string, limit: number) => readFeed(new URL(file, base), watch, limit, policyBase, input.request)
+    const bytes = await read("cli.json", 64 * 1024)
+    const signature = await read("cli.json.sig", 1024)
+    await watch.check()
     if (!verifyUpdateSignature(bytes, signature.toString("utf8"), input.publicKeys)) return
 
     const manifest: unknown = JSON.parse(bytes.toString("utf8"))
@@ -108,11 +116,13 @@ export async function notify(input: {
       return
     const url = new URL(download.url, base)
     if (url.protocol !== "https:" || url.username || url.password) return
+    if (source.kind === "policy" && !policyFeedTargetAllowed(url, source.base)) return
     signal.throwIfAborted()
     const warning =
       Bun.semver.order(current, manifest.minSupportedVersion) < 0
         ? "Текущая версия CLI больше не поддерживается сервером. Обновите CLI. "
         : ""
+    await watch.check()
     const line = `${warning}Доступно обновление CLI до версии ${manifest.version}. Скачать: ${url.href}\n`
     if (input.write) return input.write(line)
     // The CLI ends its streams before it exits; a notice that comes after that is dropped.
@@ -120,6 +130,9 @@ export async function notify(input: {
   } catch {
     // Network, signature, policy, and storage failures never affect the command or its output.
   } finally {
+    // Genuine transport failures are throttled. A revoked source can be checked again after the policy is restored.
+    if (attempt && attempt.signal.reason !== attempt.changed)
+      await fs.writeFile(attempt.marker, JSON.stringify({ checkedAt: attempt.now }), { mode: 0o600 }).catch(() => undefined)
     controller.abort()
   }
 }
@@ -138,16 +151,33 @@ async function readSettings(file: string, signal: AbortSignal) {
 
 async function readFeed(
   url: URL,
-  signal: AbortSignal,
+  watch: Pick<ReturnType<typeof NetworkMode.watchChanges>, "signal" | "check">,
   limit: number,
+  policyBase: string | undefined,
   request: (url: URL, init: RequestInit) => Promise<Response> = fetch,
 ) {
-  const response = await request(url, { signal, redirect: "error", headers: { "Cache-Control": "no-cache" } })
+  const { signal } = watch
+  const init: RequestInit = { signal, redirect: policyBase ? "manual" : "error", headers: { "Cache-Control": "no-cache" } }
+  await watch.check()
+  let response = await request(url, init)
+  for (let redirects = 0; policyBase && [301, 302, 303, 307, 308].includes(response.status); redirects++) {
+    const location = response.headers.get("location")
+    const target = location && URL.parse(location, url)
+    await response.body?.cancel()
+    if (!target || redirects >= 5 || !policyFeedTargetAllowed(target, policyBase))
+      throw new Error("Update feed redirect rejected")
+
+    await watch.check()
+    url = target
+    response = await request(url, init)
+  }
   if (!response.ok || !response.body) throw new Error("Update feed unavailable")
   const chunks: Uint8Array[] = []
   const state = { size: 0 }
   const reader = response.body.getReader()
+  const cancel = addAbortListener(signal, () => void reader.cancel().catch(() => undefined))
   try {
+    signal.throwIfAborted()
     while (true) {
       const chunk = await reader.read()
       if (chunk.done) break
@@ -156,9 +186,11 @@ async function readFeed(
       chunks.push(chunk.value)
     }
   } finally {
+    cancel[Symbol.dispose]()
     await reader.cancel().catch(() => {})
     reader.releaseLock()
   }
+  signal.throwIfAborted()
   return Buffer.concat(chunks)
 }
 
