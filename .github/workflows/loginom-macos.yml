@@ -25,7 +25,36 @@ on:
         type: boolean
         default: false
   pull_request:
-    paths: ["packages/**", "patches/**", "bun.lock", "package.json", ".github/workflows/loginom-macos.yml"]
+    paths:
+      - ".gitattributes"
+      - ".github/actions/setup-bun/**"
+      - ".github/actions/setup-loginom-inputs/**"
+      - ".github/actions/setup-rust-pty/**"
+      - ".github/workflows/loginom-macos.yml"
+      - ".github/workflows/loginom-pty.yml"
+      - "bun.lock"
+      - "bunfig.toml"
+      - "LICENSE"
+      - "package.json"
+      - "patches/**"
+      - "script/native-arch.ts"
+      - "tsconfig.json"
+      - "packages/**"
+      - "!packages/app/e2e/**"
+      - "!packages/app/playwright*.config.ts"
+      - "!packages/app/test-browser/**"
+      - "!packages/**/test/**"
+      - "!packages/**/tests/**"
+      - "!packages/**/*.test.*"
+      - "!packages/**/*.spec.*"
+      - "!packages/**/AGENTS.md"
+      - "!packages/**/README.md"
+      - "!packages/**/docs/**"
+      - "!packages/process-daemon/*.md"
+      - "!packages/process-daemon/src/ghostty/tests.rs"
+      # These trees are copied into the installer as product resources.
+      - "packages/product/help/**"
+      - "packages/product/skills/**"
 
 permissions:
   contents: read
