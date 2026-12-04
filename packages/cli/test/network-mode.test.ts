@@ -4,6 +4,7 @@ import net from "node:net"
 import os from "node:os"
 import path from "node:path"
 import { MachinePolicy } from "@loginom-ai-agent/product/policy"
+import { terminalClosedText } from "@loginom-ai-agent/product/permissions"
 import { ModelServerRpc } from "@loginom-ai-agent/loginom-host/model-server-rpc"
 import { Definition } from "@loginom-ai-agent/loginom-host/network-settings-rpc"
 import { TerminalPolicyRpc } from "@loginom-ai-agent/loginom-host/settings-rpc"
@@ -983,6 +984,97 @@ describe("product defaults of the server", () => {
     )
   }
 
+  for (const mode of ["device", "intranet"] as const) {
+    test.skipIf(process.platform === "win32" || !process.env.LOGINOM_AI_AGENT_PTY_BIN)(
+      `tightening a live contour to ${mode} closes an inherited PTY`,
+      async () => {
+        const model = scriptedModel([])
+        using _server = model.server
+        const { root, project, profile } = await productRoot(model.url, { model: "test/test-model", network: "online" })
+        roots.push(root)
+        const env = { LOGINOM_AI_AGENT_DISABLE_MODELS_FETCH: "true" }
+        await Bun.write(path.join(root, "config", "loginom-ai-agent.json"), Bun.file(path.join(profile.config, "loginom-ai-agent.json")))
+        const listener = await listen()
+        const port = boundPort(listener)
+        await close(listener)
+        await Bun.write(path.join(root, "config", "service-local.json"), JSON.stringify({ port, password }))
+        const args = ["--service"]
+        const location = { directory: project }
+        const original = await serve(root, async (call, client, pid) => {
+          await active(call, project)
+          const sessionID = (await call("POST", "/api/session", { location })).data.id
+          const terminal = await client.experimental.persistentPty.create({
+            sessionID,
+            cwd: project,
+            command: "/bin/sh",
+            args: ["-c", 'while IFS= read -r line; do printf "%s\\n" "$line" >> input; done'],
+            title: "Inherited terminal",
+            env: {},
+          })
+          const { handoff } = await client.experimental.persistentPty.handoff()
+          expect(handoff).not.toBeNull()
+          return { sessionID, terminal, handoff, pid }
+        }, env, args)
+        const { sessionID, terminal, handoff, pid } = original.value
+        const replacement = await serve(root, async (call, client, replacementPID, url) => {
+          await active(call, project)
+          expect(replacementPID).not.toBe(pid)
+          const pty = client.experimental.persistentPty
+          expect(await pty.list({ sessionID })).toMatchObject([{ id: terminal.id, pid: terminal.pid, status: "running" }])
+          expect(process.kill(terminal.pid, 0)).toBe(true)
+          const connectToken = () => pty.connectToken({ ptyID: terminal.id, "x-opencode-ticket": "1" })
+          const { ticket } = await connectToken()
+          const connect = new URL(`/api/experimental/persistent-pty/${terminal.id}/connect`, url)
+          connect.protocol = "ws:"
+          connect.searchParams.set("ticket", ticket)
+          const socket = new WebSocket(connect)
+          const attached = Promise.withResolvers<void>()
+          const ready = AbortSignal.timeout(5_000)
+          ready.addEventListener("abort", () => attached.reject(ready.reason), { once: true })
+          socket.addEventListener("message", ({ data }) => {
+            if (typeof data === "string" && data.includes('"type":"replay_complete"')) attached.resolve()
+          })
+          socket.addEventListener("close", () => attached.reject(new Error("PTY connection closed")), { once: true })
+          try {
+            await attached.promise
+            socket.send("accepted\n")
+            const input = path.join(project, "input")
+            while (!(await Bun.file(input).exists()) || (await fs.readFile(input, "utf8")) !== "accepted\n") {
+              ready.throwIfAborted()
+              await Bun.sleep(20)
+            }
+
+            expect(await client.rpc(Definition).saveMode({ mode }, { location })).toBe("saved")
+            if (socket.readyState === WebSocket.OPEN) socket.send("blocked\n")
+            expect(await client.rpc(TerminalPolicyRpc).terminalPolicy({}, { location }))
+              .toEqual({ disabled: true, source: "network" })
+            await expect(connectToken()).rejects.toThrow(terminalClosedText)
+
+            const deadline = AbortSignal.timeout(5_000)
+            let running = true
+            while (running && !deadline.aborted) {
+              try {
+                process.kill(terminal.pid, 0)
+              } catch (error) {
+                if (!(error instanceof Error && "code" in error && error.code === "ESRCH")) throw error
+                running = false
+              }
+              if (running) await Bun.sleep(20)
+            }
+            expect(await fs.readFile(input, "utf8")).toBe("accepted\n")
+            expect(running).toBe(false)
+            expect(await pty.list({ sessionID })).toEqual([])
+          } finally {
+            socket.close()
+          }
+        }, { ...env, LOGINOM_AI_AGENT_PTY_HANDOFF: JSON.stringify(handoff) }, args)
+        expect([...original.requests, ...replacement.requests]).toEqual([])
+        expect(model.hits.count).toBe(0)
+      },
+      60_000,
+    )
+  }
+
   test("«Только этот компьютер» repeats S6 without a request off loopback", async () => {
     const root = await temporary("cli-network-device-")
     const project = path.join(root, "project")
@@ -1216,7 +1308,7 @@ type Call = ReturnType<typeof api>
 // `serve --port 0` (or `args`) in an isolated home with a recording proxy stub; `run` drives it, then the server stops.
 async function serve<A>(
   root: string,
-  run: (call: Call, client: ReturnType<typeof OpenCode.make>, pid: number) => Promise<A>,
+  run: (call: Call, client: ReturnType<typeof OpenCode.make>, pid: number, url: string) => Promise<A>,
   overrides: Record<string, string | undefined> = {},
   args = ["--port", "0"],
   windows?: { accessDeniedPort?: number },
@@ -1276,7 +1368,7 @@ async function serve<A>(
       baseUrl: url,
       headers: { authorization: `Basic ${btoa(`loginom-ai-agent:${secret}`)}` },
     })
-    const value = await run(api(url, secret), client, child.pid)
+    const value = await run(api(url, secret), client, child.pid, url)
     return { value, requests }
   } finally {
     child.kill("SIGTERM")

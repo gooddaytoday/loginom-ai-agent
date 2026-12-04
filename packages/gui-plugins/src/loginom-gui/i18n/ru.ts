@@ -1141,6 +1141,8 @@ export default {
   "catalog.import.error.blocked": "Навык запрещён политикой.",
   "catalog.import.error.installed": "Уже установлена другая версия навыка.",
   "catalog.tab.installed": "Установленные",
+  "catalog.tab.updates": "Обновления",
+  "catalog.tab.history": "История",
   "catalog.tab.mine": "Мои",
   "catalog.search": "Поиск в каталоге",
   "catalog.searchPlaceholder": "Что нужно сделать? Например, «проверить данные»",

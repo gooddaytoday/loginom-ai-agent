@@ -883,9 +883,9 @@ for (const width of [1440, 390]) {
       const title = "Проверить качество данных"
       const card = page.getByRole("article").filter({ has: page.getByRole("heading", { name: title, exact: true }) })
       const tab = (name: string) => page.getByRole("button", { name, exact: true })
-      const updates = () => tab("Updates").click()
+      const updates = () => tab("Обновления").click()
       const installed = () => tab("Установленные").click()
-      const history = () => tab("History").click()
+      const history = () => tab("История").click()
 
       await page.goto("/page/loginom-gui/catalog")
       await card.getByRole("button", { name: "В избранное", exact: true }).click()
@@ -1112,7 +1112,7 @@ for (const width of [1440, 390]) {
         await page.goto("/page/loginom-gui/catalog")
         const heading = page.getByRole("heading", { name: "Каталог", exact: true })
         const sections = page.getByRole("group", { name: "Разделы каталога" })
-        const tab = sections.getByRole("button", { name: "History", exact: true })
+        const tab = sections.getByRole("button", { name: "История", exact: true })
         const installed = page.getByRole("article").filter({ hasText: "Проверить структуру таблицы" })
         await tab.click()
         await opening.requested.promise

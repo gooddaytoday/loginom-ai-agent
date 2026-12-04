@@ -208,6 +208,7 @@ const makeLayer = (options: Options = {}) =>
       const terminalAllowed = terminalPolicy.source.pipe(Effect.map((source) => source === undefined))
       const context = yield* Effect.context()
       const runFork = Effect.runForkWith(context)
+      const inheritedOnline = options.handoff && (yield* Effect.promise(HostNetwork.onlineSignal))
       let binary: Promise<string> | undefined
       const daemon = yield* makeDaemonTransport(
         options.root ?? path.join(global.state, "pty"),
@@ -277,26 +278,7 @@ const makeLayer = (options: Options = {}) =>
         )
         if (response.type !== "created") return yield* unexpected(response)
         const terminal = toInfo(response.process)
-        if (online) {
-          if (online.aborted) {
-            yield* remove(terminal.id).pipe(Effect.ignore)
-            return yield* new TerminalPolicy.DisabledError()
-          }
-          const terminals = onlineTerminals.get(online)
-          if (terminals) terminals.add(terminal.id)
-          else {
-            const created = new Set([terminal.id])
-            onlineTerminals.set(online, created)
-            yield* HostNetwork.networkClosed(online).pipe(
-              Effect.andThen(Effect.suspend(() => {
-                onlineTerminals.delete(online)
-                return Effect.forEach(created, (id) => remove(id).pipe(Effect.ignore), { discard: true })
-              })),
-              Effect.interruptible,
-              Effect.forkIn(scope),
-            )
-          }
-        }
+        if (online && !(yield* trackOnline(online, [terminal.id]))) return yield* new TerminalPolicy.DisabledError()
         yield* bus.publish(Added, { sessionID, terminal })
         return terminal
       }, Effect.uninterruptible)
@@ -422,6 +404,43 @@ const makeLayer = (options: Options = {}) =>
         if (prepared) handoffExpiresAt = prepared.expiresAt
         return prepared
       })
+
+      const trackOnline = Effect.fnUntraced(function* (online: AbortSignal, ids: readonly Pty.ID[]) {
+        if (ids.length === 0) return true
+        const stop = (ids: Iterable<Pty.ID>) =>
+          Effect.forEach(ids, (id) => remove(id).pipe(Effect.ignore), { discard: true })
+        if (online.aborted) {
+          yield* stop(ids)
+          return false
+        }
+        const tracked = onlineTerminals.get(online)
+        if (tracked) {
+          for (const id of ids) tracked.add(id)
+          return true
+        }
+        const terminals = new Set(ids)
+        onlineTerminals.set(online, terminals)
+        yield* HostNetwork.networkClosed(online).pipe(
+          Effect.andThen(Effect.suspend(() => {
+            onlineTerminals.delete(online)
+            return stop(terminals)
+          })),
+          Effect.interruptible,
+          Effect.forkIn(scope),
+        )
+        return true
+      })
+
+      if (inheritedOnline)
+        yield* list().pipe(
+          Effect.flatMap((terminals) => trackOnline(inheritedOnline, terminals.map(({ id }) => id))),
+          Effect.catchTag("PersistentPty.UnavailableError", (error) =>
+            Effect.logWarning("Discarding inherited PTYs that could not be tracked", { error: error.message }).pipe(
+              Effect.andThen(shutdown()),
+              Effect.ignore,
+            ),
+          ),
+        )
 
       const removeVisibleExit = (id: Pty.ID) => {
         if (removing.has(id)) return
