@@ -395,17 +395,7 @@ function installDistro(state: OpenState, distro: string, attempt: string) {
   return next(put(state, distro, { status: "installing", attempt }), [{ type: "install-distro", distro, attempt }])
 }
 
-function distroInstalled(
-  state: OpenState,
-  event: {
-    distro: string
-    attempt: string
-    installed: readonly WslInstalledDistro[]
-    online: readonly WslOnlineDistro[]
-    onlineBlocked?: boolean
-    probe: WslDistroProbe
-  },
-) {
+function distroInstalled(state: OpenState, event: Extract<WslMachineEvent, { type: "distro.installed" }>) {
   const current = distroOf(state, event.distro)
 
   if (current.status !== "installing" || current.attempt !== event.attempt) return next(state)
