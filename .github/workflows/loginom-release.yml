@@ -248,6 +248,10 @@ jobs:
     needs: [verify-linux, verify-windows, verify-macos]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    outputs:
+      source-sha: ${{ steps.sums.outputs.source-sha }}
+      artifact-id: ${{ steps.candidate.outputs.artifact-id }}
+      artifact-digest: ${{ steps.candidate.outputs.artifact-digest }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
       - uses: ./.github/actions/setup-bun
@@ -262,10 +266,13 @@ jobs:
           path: ${{ runner.temp }}/candidate
       # Every file the three manifests list must have the hash its manifest holds; then SHA256SUMS.txt covers them all.
       - name: Write SHA256SUMS.txt
+        id: sums
         run: |
           bun packages/desktop/scripts/release/sums.ts "$RUNNER_TEMP/candidate"
           cat "$RUNNER_TEMP/candidate/SHA256SUMS.txt"
+          echo "source-sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        id: candidate
         with:
           name: loginom-candidate-${{ github.sha }}
           path: ${{ runner.temp }}/candidate/*
@@ -277,22 +284,42 @@ jobs:
     if: github.repository == 'gooddaytoday/loginom-ai-agent' && github.event_name == 'push' && github.ref_type == 'tag'
     needs: [plan, collect]
     environment: release
+    permissions:
+      contents: read
+      actions: read
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
+          ref: ${{ github.sha }}
           persist-credentials: false
+      - name: Verify the collected artifact
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ needs.collect.outputs.source-sha }}
+          ARTIFACT_ID: ${{ needs.collect.outputs.artifact-id }}
+          ARTIFACT_DIGEST: ${{ needs.collect.outputs.artifact-digest }}
+        run: |
+          if [[ "$(git rev-parse HEAD)" != "$GITHUB_SHA" || "$SOURCE_SHA" != "$GITHUB_SHA" ]]; then
+            echo "::error::Candidate and signing checkout must match the tag commit"
+            exit 1
+          fi
+          if [[ ! "$ARTIFACT_ID" =~ ^[0-9]+$ || ! "$ARTIFACT_DIGEST" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::The collect job did not return a valid artifact ID and digest"
+            exit 1
+          fi
+          archive="$RUNNER_TEMP/candidate.zip"
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID/zip" > "$archive"
+          printf '%s  %s\n' "$ARTIFACT_DIGEST" "$archive" | sha256sum -c -
+          unzip -q "$archive" -d "$RUNNER_TEMP/candidate"
       - uses: ./.github/actions/setup-bun
         with:
           install-flags: --ignore-scripts
       - name: Install locked client dependencies
         working-directory: packages/loginom-runtime/client
         run: npm ci --ignore-scripts --omit=dev --no-audit --fund=false --workspaces=false
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          name: loginom-candidate-${{ github.sha }}
-          path: ${{ runner.temp }}/candidate
       - name: Sign WSL archive checksum
         env:
           LOGINOM_UPDATES_SIGNING_KEY: ${{ secrets.LOGINOM_UPDATES_SIGNING_KEY }}

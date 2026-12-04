@@ -139,6 +139,9 @@ export async function withGate(
       })
       await page.goto(new URL(draftHref("gate"), url).href)
       await run({ url, loginomURL, directory, requests, openedPackages, publicChecks })
+      // Drain pending requests before disconnecting the backend after a successful run.
+      // This also removes the external-network block and renderer proxy during backend shutdown.
+      await page.context().unrouteAll({ behavior: "wait" })
     } finally {
       if (child.connected) child.disconnect()
       await exited

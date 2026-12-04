@@ -3,9 +3,9 @@ from pathlib import Path
 import tempfile
 import unittest
 if __package__:
-    from .test_run_check import runner
+    from .test_run_check import runner, start_model_phase, write_close_ack
 else:
-    from test_run_check import runner
+    from test_run_check import runner, start_model_phase, write_close_ack
 
 
 class LgdTests(unittest.TestCase):
@@ -150,6 +150,7 @@ class LgdTests(unittest.TestCase):
                            'execution': {'status': 'not_requested'}, 'output': {'ports': []},
                            'error': {'message': 'Контрольная сумма блока не совпадает'}}
                 def phase(name, command, folder, **kwargs):
+                    ack_dir = start_model_phase(kwargs)
                     events = [{'type': 'tool_use', 'sessionID': 'session', 'part': {'tool': 'loginom_dock_node_apply', 'state': {
                         'status': 'completed', 'input': {'target': {'type': 'imports.lgd'}}, 'output': json.dumps({'state': 'running'})}}},
                         {'type': 'tool_use', 'sessionID': 'session', 'part': {'tool': 'loginom_dock_node_wait', 'state': {
@@ -158,8 +159,9 @@ class LgdTests(unittest.TestCase):
                             'status': 'SUCCEEDED', 'action_key': 'package.save_checkpoint', 'output': {'save_completed': True}})}}},
                         {'type': 'text', 'sessionID': 'session', 'part': {'text': failure['error']['message']}}]
                     (folder / 'model.stdout').write_text('\n'.join(map(json.dumps, events)))
-                    runner.write(profile / 'saved-package-cleanup.json', {'package_closed': clean, 'logged_out': clean})
-                    runner.write(profile / 'runtime-close-test.json', {'closed_ack': True})
+                    runner.write(profile / 'saved-package-cleanup.json', dict(session_id='runtime-fixture', status='SUCCEEDED',
+                        package_path='/own/run.lgp', package_closed=clean, logged_out=clean))
+                    write_close_ack(ack_dir / 'runtime-close-test.json', {'session_id': 'runtime-fixture', 'closed_ack': True})
                 instance.phase = phase
                 call = lambda: instance.model('lgd-corrupt', stage, profile, workspace, '/own/run.lgp', {'package_directory': '/own'}, root / 'build')
                 if clean and settled:
