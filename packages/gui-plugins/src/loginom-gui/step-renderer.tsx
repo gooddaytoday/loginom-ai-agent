@@ -435,7 +435,7 @@ function Step(
         <Show when={!detailed() && details().length > 0}>
           <button
             type="button"
-            class="shrink-0 rounded px-1 leading-5 hover:bg-v2-overlay-simple-overlay-hover"
+            class="shrink-0 rounded px-1 leading-5 hover:bg-v2-overlay-simple-overlay-hover max-sm:min-h-6 max-sm:min-w-6"
             aria-label={ctx.t("detail.more")}
             aria-controls={id}
             aria-expanded={open()}

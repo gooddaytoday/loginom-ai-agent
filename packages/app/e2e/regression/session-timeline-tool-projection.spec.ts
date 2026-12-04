@@ -1680,7 +1680,7 @@ for (const newTimeline of [false, true]) {
           response.resolve()
         }
 
-        await expect(card.getByRole("status")).toHaveText("Не удалось подтвердить состояние пакета в Loginom.")
+        await expect(card.getByRole("status")).toHaveText("Не удалось проверить состояние пакета в Loginom.")
         await expect(resume).toHaveCount(0)
         await expect(card.getByRole("button", { name: "Вернуть прежнюю версию" })).toHaveCount(0)
         expect(calls).toEqual([request])

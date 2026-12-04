@@ -88,6 +88,7 @@ for (const position of ["top", "bottom"] as const) {
     await expect(drawer.getByRole("button", { name: "Settings", exact: true })).toBeInViewport()
     await page.keyboard.press("Escape")
     await expect(drawer).toBeHidden()
+    await expect(page.getByRole("button", { name: "Tabs", exact: true })).toBeFocused()
 
     await more.click()
     await expect(views).toBeVisible()
@@ -204,6 +205,46 @@ for (const position of ["top", "bottom"] as const) {
     await expect(page.locator("[data-session-title]")).toBeVisible()
   })
 }
+
+test("Tabs keeps focus when opened as More options closes", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await mockStressTimeline(page, { fileList: () => [] })
+  await openStress(page)
+  await page.goto(sessionHref(fixture.targetID))
+
+  const tabs = page.getByRole("tablist", { name: "Session view", exact: true })
+  const more = tabs.getByRole("tab", { name: "More...", exact: true })
+  const views = page.getByRole("dialog", { name: "More options", exact: true })
+  const trigger = page.getByRole("button", { name: "Tabs", exact: true })
+  const drawer = page.getByRole("dialog", { name: "Tabs", exact: true })
+
+  await expect(tabs.getByRole("tab", { selected: true })).toHaveText("Session")
+  await expect(trigger).toBeVisible()
+  await more.click()
+  await expect(views).toHaveAttribute("data-open", "")
+  await expect(views).not.toHaveAttribute("data-transitioning")
+
+  // Click in the same page turn as the close, before More options can restore focus.
+  await views.evaluate((element) => {
+    const tabsTrigger = element.ownerDocument.querySelector('[data-slot="mobile-tabs-trigger"]')
+
+    if (!(tabsTrigger instanceof HTMLElement)) throw new Error("Missing Tabs trigger")
+
+    new MutationObserver((_, observer) => {
+      if (!element.hasAttribute("data-closed")) return
+      observer.disconnect()
+      tabsTrigger.click()
+    }).observe(element, { attributeFilter: ["data-closed"] })
+  })
+
+  await views.getByRole("button", { name: "Usage", exact: true }).click()
+  await expect(page.getByText("Total Cost", { exact: true })).toBeVisible()
+  await expect(drawer).toHaveAttribute("data-open", "")
+  await expect(drawer).not.toHaveAttribute("data-transitioning")
+  await expect
+    .poll(() => drawer.evaluate((element) => element.contains(element.ownerDocument.activeElement)))
+    .toBe(true)
+})
 
 test("the project menu's changes row switches the view and keeps the side tabs", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 900 })
@@ -404,8 +445,10 @@ test.describe("touch", () => {
 
     test("dismisses a touch context menu by tapping outside", async ({ page }) => {
       const drawer = page.locator('[data-slot="mobile-tabs-drawer"]')
+      const trigger = page.getByRole("button", { name: "Tabs", exact: true })
       const tab = drawer.locator('[data-slot="tab-link"]').filter({ hasText: fixture.expected.sourceTitle })
-      const homeBox = await drawer.getByRole("button", { name: "Home", exact: true }).boundingBox()
+      const home = drawer.getByRole("button", { name: "Home", exact: true })
+      const homeBox = await home.boundingBox()
       const box = await tab.boundingBox()
       expect(homeBox).not.toBeNull()
       expect(box).not.toBeNull()
@@ -421,6 +464,10 @@ test.describe("touch", () => {
       await page.touchscreen.tap(homeBox!.x + homeBox!.width / 2, homeBox!.y + homeBox!.height / 2)
       await expect(rename).toBeHidden()
       await expect(drawer).toBeVisible()
+      expect(await trigger.getAttribute("aria-expanded")).toBe("true")
+
+      await home.tap()
+      await expect(drawer).toBeHidden()
     })
   })
 })
