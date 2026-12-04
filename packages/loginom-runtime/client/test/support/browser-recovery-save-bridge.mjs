@@ -928,10 +928,13 @@ test('a blocked step allows only the exact preparation replay of its existing ag
     const [a,b]=InMemoryTransport.createLinkedPair();await bridge.server.connect(b);await client.connect(a);
     const args={intent:'open_package',package_path:original,operation_id:'prepare-copy',copy_for_edit:true};
     const prepare=arguments_=>client.callTool({name:'dock_prepare',arguments:arguments_});
+    const source=await prepare({intent:'open_package',package_path:original,operation_id:'prepare-original'});
+    assert.equal(JSON.parse(source.content[0].text).workspace.package_ref.path,original);
     const opened=await prepare(args);
     assert.equal(JSON.parse(opened.content[0].text).prepared,true);
     const copy=opened._meta.loginomFields.agentCopy;
     assert.equal(copy.originalPath,original);
+    assert.equal(f.copy.active,copy.path);
     const pathRequest={intent:'open_package',package_path:copy.path,operation_id:args.operation_id};
     const prepareByPath=async()=>{
       const byPath=await prepare(pathRequest);
