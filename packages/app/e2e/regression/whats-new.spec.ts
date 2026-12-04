@@ -2,6 +2,7 @@ import { expect, test, type Page } from "@playwright/test"
 import pkg from "../../package.json" with { type: "json" }
 import { SERVER, type SeedInput } from "../utils/app"
 import { openHeldStart } from "../utils/direction"
+import { isNarrow, tabsTrigger } from "../utils/narrow-layout"
 import { expectAppVisible } from "../utils/waits"
 import { mockWorkspace } from "../utils/workspace"
 
@@ -70,7 +71,7 @@ async function blockUpstreamChangelog(page: Page) {
 async function start(page: Page, seed: SeedInput) {
   await mockWorkspace(page, { name: "Whats New", sessions: [], seed })
   await page.goto("/")
-  await expectAppVisible(page.getByRole("button", { name: "Settings", exact: true }))
+  await expectAppVisible(isNarrow(page) ? tabsTrigger(page) : page.getByRole("button", { name: "Settings", exact: true }))
 }
 
 function stored(page: Page, key: string) {

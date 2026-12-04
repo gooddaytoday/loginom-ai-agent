@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test"
 import type { OpenCodeEvent, SessionMessageAssistant, SessionMessageInfo } from "@opencode/client/promise"
 import { provider, seed, sessionHref } from "../utils/app"
+import { isNarrow, openTabsDrawer } from "../utils/narrow-layout"
 import { openSession } from "../utils/workspace"
 
 test.use({ locale: "ru-RU", timezoneId: "UTC", video: "off" })
@@ -792,8 +793,9 @@ for (const tabLayout of ["horizontal", "vertical"]) {
       },
     })
 
-    if (tabLayout === "horizontal") {
-      const tab = page.locator(`[data-titlebar-tab]:has(a[href="${sessionHref(failedID)}"])`)
+    if (isNarrow(page) || tabLayout === "horizontal") {
+      const tabs = isNarrow(page) ? await openTabsDrawer(page) : page
+      const tab = tabs.locator(`[data-titlebar-tab]:has(a[href="${sessionHref(failedID)}"])`)
       await expect(tab).toHaveAttribute("data-status", "model-stopped")
       await expect(tab).toHaveAttribute("aria-description", "Модель не ответила")
       await expect(tab.locator('[data-mark="model-stopped"]')).toBeVisible()

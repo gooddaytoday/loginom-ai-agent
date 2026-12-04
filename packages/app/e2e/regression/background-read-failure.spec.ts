@@ -1,5 +1,7 @@
 import type { OpenCodeEvent } from "@opencode/client/promise"
 import { expect, test } from "@playwright/test"
+import { isNarrow } from "../utils/narrow-layout"
+import { expectSessionTitle } from "../utils/waits"
 import { openCommandPalette, paletteSession } from "../utils/command-palette"
 
 test.use({ serviceWorkers: "block" })
@@ -38,6 +40,8 @@ test("failed event-driven reads report an error and recover without an unhandled
       data: { sessionID: paletteSession.id, title: "Recovered session" },
     } as OpenCodeEvent,
   ])
-  await expect(page.getByRole("heading", { name: "Recovered session", exact: true })).toBeVisible()
+
+  if (isNarrow(page)) await expectSessionTitle(page, "Recovered session")
+  else await expect(page.getByRole("heading", { name: "Recovered session", exact: true })).toBeVisible()
   expect(errors).toEqual([])
 })

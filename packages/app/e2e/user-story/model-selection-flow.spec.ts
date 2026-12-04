@@ -1,10 +1,27 @@
-import { expect, test } from "@playwright/test"
+import { expect, test, type Page } from "@playwright/test"
 import { blockFileViewer, project, provider, sessionHref } from "../utils/app"
 import { mockOpenCodeServer, type MockProject } from "../utils/mock-server"
+import { isNarrow, openHomeProjects, openTabsDrawer } from "../utils/narrow-layout"
 import { expectAppVisible } from "../utils/waits"
 import { openSession } from "../utils/workspace"
 
 const directory = "C:/OpenCode/NewProject"
+
+async function chooseHighVariant(page: Page) {
+  await page.getByRole("button", { name: "Choose model variant", exact: true }).click()
+
+  if (isNarrow(page)) {
+    await page
+      .getByRole("dialog", { name: "Choose model variant", exact: true })
+      .getByRole("button", { name: "high", exact: true })
+      .click()
+  } else await page.getByRole("menuitemradio", { name: "high", exact: true }).click()
+}
+
+async function switchTo(page: Page, href: string) {
+  const tabs = isNarrow(page) ? await openTabsDrawer(page) : page
+  await tabs.locator(`[data-titlebar-tab-link][href="${href}"]`).click()
+}
 
 test("creates a session in a new project and selects its model", async ({ page }) => {
   // An empty draft must remain usable when the file viewer is unavailable.
@@ -70,6 +87,7 @@ test("creates a session in a new project and selects its model", async ({ page }
   })
 
   await page.goto("/")
+  await openHomeProjects(page)
   const addProject = page.locator('[data-action="home-add-project-row"]')
   await expectAppVisible(addProject)
   await addProject.click()
@@ -98,20 +116,28 @@ test("creates a session in a new project and selects its model", async ({ page }
   await expectAppVisible(page.locator('[data-component="composer"]'))
 
   const modelControl = page.locator('[data-action="composer-model"]')
-  await expect(modelControl).toContainText("Go Model 1")
-  await modelControl.click()
   const modelSearch = page.getByPlaceholder("Search models", { exact: true })
-  await expect(modelSearch).toBeFocused()
-  await modelSearch.press("ArrowDown")
-  await modelSearch.press("Enter")
-  await expect(modelControl).toContainText("Free Model")
 
-  await modelControl.click()
-  await expect(modelSearch).toBeFocused()
-  await modelSearch.press("ArrowUp")
-  await modelSearch.press("Enter")
+  const chooseModel = async (name: string, key: "ArrowDown" | "ArrowUp") => {
+    await modelControl.click()
+
+    if (isNarrow(page)) {
+      const drawer = page.getByRole("dialog", { name: "Select model", exact: true })
+      await expect(drawer.locator('[data-slot="model-selector-drawer"]')).toBeFocused()
+      await modelSearch.fill(name)
+      await expect(drawer.getByRole("button").filter({ hasText: name })).toBeVisible()
+    } else {
+      await expect(modelSearch).toBeFocused()
+      await modelSearch.press(key)
+    }
+
+    await modelSearch.press("Enter")
+    await expect(modelControl).toContainText(name)
+  }
 
   await expect(modelControl).toContainText("Go Model 1")
+  await chooseModel("Free Model", "ArrowDown")
+  await chooseModel("Go Model 1", "ArrowUp")
 })
 
 test("restores each existing session's model and variant when switching tabs", async ({ page }) => {
@@ -140,25 +166,24 @@ test("restores each existing session's model and variant when switching tabs", a
   const variant = composer.getByRole("button", { name: "Choose model variant", exact: true })
   await expect(modelControl).toHaveText("Model A")
   await expect(variant).toHaveText("balanced")
-  await variant.click()
-  await page.getByRole("menuitemradio", { name: "high", exact: true }).click()
+  await chooseHighVariant(page)
   await expect(variant).toHaveText("high")
 
-  await page.locator(`[data-titlebar-tab-link][href="${hrefB}"]`).click()
+  await switchTo(page, hrefB)
   await expect(page).toHaveURL(hrefB)
   await expect(modelControl).toHaveText("Model B")
   await expect(variant).toHaveText("balanced")
-  await variant.click()
-  await page.getByRole("menuitemradio", { name: "high", exact: true }).click()
+  await chooseHighVariant(page)
   await expect(variant).toHaveText("high")
 
   // A new draft starts from the current session's non-default model and chosen variant.
-  await page.getByRole("button", { name: "New session", exact: true }).click()
+  const navigation = isNarrow(page) ? await openTabsDrawer(page) : page
+  await navigation.getByRole("button", { name: "New session", exact: true }).click()
   await expect(page).toHaveURL(/\/new-session\?draftId=/)
   await expect(modelControl).toHaveText("Model B")
   await expect(variant).toHaveText("high")
 
-  await page.locator(`[data-titlebar-tab-link][href="${hrefA}"]`).click()
+  await switchTo(page, hrefA)
   await expect(page).toHaveURL(hrefA)
   await expect(modelControl).toHaveText("Model A")
   await expect(variant).toHaveText("high")
@@ -193,19 +218,18 @@ test("keeps a variant picked in another directory's session with that session ac
   const modelControl = composer.locator('[data-action="composer-model"]')
   const variant = composer.getByRole("button", { name: "Choose model variant", exact: true })
   await expect(modelControl).toHaveText("Home session")
-  await page.locator(`[data-titlebar-tab-link][href="${away}"]`).click()
+  await switchTo(page, away!)
   await expect(page).toHaveURL(away!)
   await expect(modelControl).toHaveText("Away session")
   await expect(variant).toHaveText("balanced")
-  await variant.click()
-  await page.getByRole("menuitemradio", { name: "high", exact: true }).click()
+  await chooseHighVariant(page)
   await expect(variant).toHaveText("high")
 
   await page.reload()
   await expect(modelControl).toHaveText("Away session")
   await expect(variant).toHaveText("high")
 
-  await page.locator(`[data-titlebar-tab-link][href="${home}"]`).click()
+  await switchTo(page, home!)
   await expect(page).toHaveURL(home!)
   await expect(modelControl).toHaveText("Home session")
   await expect(variant).toHaveText("balanced")

@@ -12,6 +12,12 @@ import { mockRemoteServer, mockWorkspace } from "../utils/workspace"
 
 test.use({ serviceWorkers: "block", permissions: ["clipboard-read", "clipboard-write"] })
 
+const generalSection = (page: Page) =>
+  page.getByTestId("settings-screen").getByRole((page.viewportSize()?.width ?? 1280) < 800 ? "button" : "tab", {
+    name: "General",
+    exact: true,
+  })
+
 const searchButton = (page: Page) => page.getByRole("button", { name: "Search", exact: true })
 
 test("copies the session ID while file and session searches are still pending", async ({ page }) => {
@@ -45,7 +51,7 @@ test("home commands do not wait for session search", async ({ page }) => {
   await expect(dialog.getByRole("option", { name: /^Open settings/ })).toHaveAttribute("aria-selected", "true")
   await input.press("Enter")
   await expect(page).toHaveURL("/settings")
-  await expect(page.getByTestId("settings-screen").getByRole("tab", { name: "General", exact: true })).toBeVisible()
+  await expect(generalSection(page)).toBeVisible()
   release.resolve()
 })
 
@@ -86,7 +92,7 @@ test("opens from the Settings page and finds another setting", async ({ page }) 
   await page.keyboard.press("ControlOrMeta+,")
   await expect(page).toHaveURL("/settings")
   const screen = page.getByTestId("settings-screen")
-  await expect(screen.getByRole("tab", { name: "General", exact: true })).toBeVisible()
+  await expect(generalSection(page)).toBeVisible()
 
   await page.keyboard.press("ControlOrMeta+Shift+P")
   const dialog = page.getByRole("dialog")

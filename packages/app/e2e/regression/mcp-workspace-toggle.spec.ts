@@ -2,6 +2,7 @@ import { expect, test, type Page } from "@playwright/test"
 import { holdRoute, NO_PROVIDER, sessionHref } from "../utils/app"
 import type { MockMcpStatus, MockServerConfig } from "../utils/mock-server"
 import { mockWorkspace } from "../utils/workspace"
+import { isNarrow } from "../utils/narrow-layout"
 import { expectSessionTitle } from "../utils/waits"
 
 const directory = "C:\\OpenCode\\main"
@@ -16,8 +17,7 @@ type Surface = "popover" | "dialog" | "settings"
 
 // A session in a worktree of the project. The harness answers the MCP list for each location directory and stores
 // connect/disconnect results per directory; `requests` records every MCP request and the directory it targeted.
-// The popover is the session details' MCP list; the dialog (Ctrl+;) is the app's own MCP manager; settings is the
-// Extensions page opened (Ctrl+,) from the session.
+// Session details uses a popover or a narrow drawer. Ctrl+; opens the MCP manager, and Ctrl+, opens Settings.
 async function open(
   page: Page,
   input: { surface: Surface } & Pick<
@@ -61,7 +61,7 @@ async function open(
 
   const panel = {
     settings: page.getByTestId("settings-screen"),
-    popover: page.getByRole("group", { name: "MCP", exact: true }),
+    popover: page.getByRole(isNarrow(page) ? "dialog" : "group", { name: "MCP", exact: true }),
     dialog: page.getByRole("dialog", { name: "MCPs", exact: true }),
   }[input.surface]
 
@@ -76,9 +76,24 @@ async function open(
       return panel.getByRole("tab", { name: "Extensions", exact: true }).click()
     }
 
-    await page.getByRole("button", { name: "Session details", exact: true }).click()
-    const item = page.getByRole("button", { name: "MCP", exact: true })
-    await item.click()
+    if (isNarrow(page)) {
+      await page
+        .getByRole("tablist", { name: "Session view", exact: true })
+        .getByRole("tab", { name: "More...", exact: true })
+        .click()
+      await page
+        .getByRole("dialog", { name: "More options", exact: true })
+        .getByRole("button", { name: "Session details", exact: true })
+        .click()
+      await page
+        .getByRole("dialog", { name: "Session details", exact: true })
+        .getByRole("button", { name: "MCP", exact: true })
+        .click()
+    } else {
+      await page.getByRole("button", { name: "Session details", exact: true }).click()
+      await page.getByRole("button", { name: "MCP", exact: true }).click()
+    }
+
     await expect(panel).toBeVisible()
   }
 
@@ -241,7 +256,12 @@ test("the MCP popover shows a failed server and reconnects it from its details",
   await expect(details).toBeHidden()
 
   // The details closed and opened again still show the retry the dialog started, and take no second connect.
-  if (await view.panel.isVisible()) await page.getByRole("button", { name: "Session details", exact: true }).click()
+  if (isNarrow(page)) {
+    if (await view.panel.isVisible()) await page.keyboard.press("Escape")
+  } else if (await view.panel.isVisible()) {
+    await page.getByRole("button", { name: "Session details", exact: true }).click()
+  }
+
   await expect(view.panel).toBeHidden()
   await view.show()
   await expect(view.toggle).toBeDisabled()
@@ -691,24 +711,35 @@ for (const surface of ["popover", "dialog"] as const) {
     }
 
     const name = view.panel.locator('[data-slot="truncated-text-label"]').filter({ hasText: names[0] })
-    await name.hover()
-    // The modal aria-hides body portals; the full name remains the trigger's accessible text.
-    const tooltip = page.getByRole("tooltip", { includeHidden: true })
-    await expect(tooltip).toHaveText(names[0])
-    await expect(tooltip).toBeVisible()
-    await page.mouse.move(0, 0)
-    await view.panel.locator(".truncated-text").filter({ hasText: names[0] }).focus()
-    await expect(tooltip).toHaveText(names[0])
-    expect(actions).toEqual([])
-    await view.panel.locator(".truncated-text").filter({ hasText: names[0] }).blur()
-    await view.panel.locator('[data-slot="truncated-text-label"]').filter({ hasText: "figma-desktop" }).hover()
-    await expect(tooltip).toBeHidden()
 
-    if (surface !== "dialog") return
-    await page.setViewportSize({ width: 390, height: 844 })
+    if (!isNarrow(page)) {
+      await name.hover()
+      // The modal aria-hides body portals; the full name remains the trigger's accessible text.
+      const tooltip = page.getByRole("tooltip", { includeHidden: true })
+      await expect(tooltip).toHaveText(names[0])
+      await expect(tooltip).toBeVisible()
+      await page.mouse.move(0, 0)
+      await view.panel.locator(".truncated-text").filter({ hasText: names[0] }).focus()
+      await expect(tooltip).toHaveText(names[0])
+      expect(actions).toEqual([])
+      await view.panel.locator(".truncated-text").filter({ hasText: names[0] }).blur()
+      await view.panel.locator('[data-slot="truncated-text-label"]').filter({ hasText: "figma-desktop" }).hover()
+      await expect(tooltip).toBeHidden()
+
+      if (surface !== "dialog") return
+      await page.setViewportSize({ width: 390, height: 844 })
+    }
+
     await expect(name).toHaveCSS("white-space", "normal")
     await expect.poll(() => name.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
-    await view.panel.getByRole("button", { name: `View error for ${names[2]}`, exact: true }).scrollIntoViewIfNeeded()
-    await expect(view.panel.getByRole("button", { name: `View error for ${names[2]}`, exact: true })).toBeInViewport()
+
+    const error = view.panel.getByRole("button", {
+      name: surface === "dialog" ? `View error for ${names[2]}` : `Details for ${names[2]}`,
+      exact: true,
+    })
+
+    await error.scrollIntoViewIfNeeded()
+    await expect(error).toBeInViewport()
+    expect(actions).toEqual([])
   })
 }
