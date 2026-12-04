@@ -220,7 +220,7 @@ page = context.pages()[0]
   const channelFor=(node,id)=>createNodeProcedure({operation:{id:id+'-'+(++coldChannelSequence),action:{action_key:'acceptance.cold_read',revision:'1'},deadline:Date.now()+540000},execute,record,targetOrigin:origin,targetBuild:build,maxSteps:4096,
    preparedNodeContext:{document_id:prepared.document_id,workflow_ref:prepared.workflow_ref,node},wrapMutation:(code,receipt)=>withBrowserReceipt(`(${code})(page)`,{receipt_namespace:session,receipt_id:receipt.id,receipt_signature:receipt.signature,operation_id:receipt.id})});
   if(graph.supernode_variable_boundary&&loopFor)graph.loop_for=await observeLoopForSaved({graph,prepared,execute,origin,build,channelFor,record});
-  if(expected.lgd&&!expected.lgd.source_variable&&!expected.lgd.binding)await inspectSavedLgd({load,graph,channelFor,execute,expected,origin});
+  if(expected.lgd&&!expected.lgd.source_variable&&!expected.lgd.binding)await inspectSavedLgd({load,graph,channelFor,execute,expected,origin,build});
   if(expected.coarse_frozen){
    const nodes=graph.nodes.filter(n=>n.type==='preprocessing.coarse_classes');
    if(nodes.length!==1)throw Error('COARSE_FROZEN_ONE_SAVED_NODE');
@@ -248,7 +248,7 @@ page = context.pages()[0]
    const runtime=createActionRuntime({pinned,execute,onRecord:record,targetOrigin:origin,targetBuild:build,allowCandidate:true});
    const account=config.workflow_profile.loginom_user;
    const before=await observeStaticSources({load,graph:{...graph,nodes:graph.nodes.filter(n=>n.type==='imports.text')},channelFor,account,revealSource});
-   const verified=await verifyStaticSourceBytes({load,runtime,execute,sources:before,allowed:expected.static_sources,account,origin,output:args.output});
+   const verified=await verifyStaticSourceBytes({load,runtime,execute,sources:before,allowed:expected.static_sources,account,origin,build,output:args.output});
    const returned=await adapter.activateWorkflow({document_id:prepared.document_id,workflow_ref:prepared.workflow_ref},{deadline:Date.now()+30000,receipt_id:'cold-return-from-files'});
    if(returned.status!=='SUCCEEDED'||!returned.verified||!returned.cleanup_complete)throw Error('COLD_SOURCE_RETURN_UNCONFIRMED');
    graph=await adapter.observe({document_id:prepared.document_id,workflow_ref:prepared.workflow_ref},Date.now()+30000);
@@ -305,10 +305,10 @@ page = context.pages()[0]
   // A bound LGD destination needs the saved variable source's fresh value.
   if(expected.binding_inventory)state.bindingInventory=await (expected.binding_inventory.every(b=>['imports.text','imports.excel'].includes(b.node.type))?observeImportBindingInventory:observeFilterBindingInventory)({load,graph,channelFor,expected,record});
   // The existing inventory audit executes/reads it without changing settings.
-  if(expected.lgd?.binding)await inspectSavedLgd({load,graph,channelFor,execute,expected});
+  if(expected.lgd?.binding)await inspectSavedLgd({load,graph,channelFor,execute,expected,origin,build});
   const types=new Set(expectedOutputs.map(o=>o.output_node_type));
   const destination=expectedOutputs.find(o=>o.output_node_type==='export_input')?.export_destination;
-  const destinations=destination===undefined?undefined:await observeExportDestinations({load,graph,channelFor,execute});
+  const destinations=destination===undefined?undefined:await observeExportDestinations({load,graph,channelFor,execute,build});
   if(expected.excel_sinks)for(const sink of expected.excel_sinks)verifyExcelColdSettings(destinations,sink);
   else if(expected.xlsx_sink)verifyExcelColdSettings(destinations,expected.xlsx_sink);
   if(expected.excel_bindings)verifyExcelColdBindings(destinations,expected);
@@ -603,12 +603,12 @@ page = context.pages()[0]
   }
   }
   // LGD sources materialize their output definitions on the first cold Execute.
-  if(expected.lgd)await inspectSavedLgd({load,graph,channelFor,execute,expected,origin,outputProperties:true});
-  if(expected.lgd?.source_variable)await inspectSavedLgd({load,graph,channelFor,execute,expected,origin});
+  if(expected.lgd)await inspectSavedLgd({load,graph,channelFor,execute,expected,origin,build,outputProperties:true});
+  if(expected.lgd?.source_variable)await inspectSavedLgd({load,graph,channelFor,execute,expected,origin,build});
   // REST-dependent schemas are restored by cold execution. Inspect the saved
   // export input only after its source has executed and its output was read.
   if(exportInput){
-   const [savedExport]=await observeExportDestinations({load,channelFor,execute,includeInputFields:true,
+   const [savedExport]=await observeExportDestinations({load,channelFor,execute,build,includeInputFields:true,
     graph:{...graph,nodes:graph.nodes.filter(n=>n.ref.node_id===exportInput.export_node_id)}});
    if(savedExport.node_id!==exportInput.export_node_id)throw Error('COLD_EXPORT_INPUT_MAPPING_CHANGED');
    exportInput.input_fields=savedExport.input_fields;

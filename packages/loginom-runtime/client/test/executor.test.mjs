@@ -29,7 +29,7 @@ test('a retained preparation cannot mask a settled node worker using the same ID
 });
 
 for(const action of ['package.save_checkpoint','package.save_as'])
-for(const fault of ['none','retry-restore','recover-owner','recover-awaiting','reopened','reused-detached',
+for(const fault of ['same-path-fail','same-path-replace','same-path-completed','none','retry-restore','recover-owner','recover-awaiting','reopened','reused-detached',
  'reused-connected','reused-unknown','new-tid-connected','stale-navigation','path','graph','guid','type','account','document','native-session','dirty'])
 test(action+' reconciles a lost Save As response without repeating Save: '+fault,async()=>{
  const page=await restSavePage([fault==='dirty'],false),binding={...page.storageBinding,loginom_build:build};
@@ -42,13 +42,35 @@ test(action+' reconciles a lost Save As response without repeating Save: '+fault
  if(fault==='retry-restore')page.context.Ext.Msg={cfg:{}};
  const engine=runtime(page,{getStorageBinding:()=>binding,
   execute:(code,options)=>page.execute(withStorageIdentity(code,binding,options?.storageSession))});
- const path='/user/data/packages/lost-save.lgp',click=page.click.bind(page),initialPath=page.packagePath;
+ const path='/user/data/packages/lost-save.lgp',click=page.click.bind(page);
+ const samePath=fault.startsWith('same-path-'),completed=fault==='same-path-completed';
+ const unconfirmed=samePath&&!completed,conflict_policy=fault==='same-path-fail'||!samePath?'fail':'replace';
+ if(samePath){
+  page.packagePath=path;
+  page.storage.set(path,{nodes:structuredClone(page.nodes),edges:structuredClone(page.edges)});
+ }
+ const initialPath=page.packagePath;
+ let overwriteConfirmations=0,stoppedAfterCompletion=false;
+ const stopAfterCompletion=()=>{
+  if(completed&&page.saveWrites===1&&!stoppedAfterCompletion){
+   stoppedAfterCompletion=true;
+   throw Error('Save reply lost after the native flow completed');
+  }
+ };
+ const evaluate=page.evaluate.bind(page);
+ page.evaluate=async(fn,...args)=>{
+  if(action==='package.save_checkpoint'&&fn.toString().includes('Package reference inventory exceeds bound'))stopAfterCompletion();
+  return evaluate(fn,...args);
+ };
  let restoring=fault.startsWith('recover-');
  page.click=async item=>{
+  if(action==='package.save_as'&&item.symbol==='packages.menu')stopAfterCompletion();
+  if(item.symbol==='message.yes')overwriteConfirmations++;
   await click(item);
-  if(item.symbol==='file_dialog.confirm'&&page.saveWrites===1){
-   // The native application has committed Save As; its response is lost and
-   // the connection prompt replaces the file dialog before the action reads it.
+  if(item.symbol==='file_dialog.confirm'&&(unconfirmed||!samePath&&page.saveWrites===1)){
+   // The connection prompt can replace the Save UI before the action observes
+   // either the overwrite question or the successful write.
+   if(unconfirmed){assert.equal(page.conflict,true);page.dialog=null;}
    page.conflict=true;page.conflictText='Обнаружен разрыв связи. Восстановить сессию?';
    connection.Connected=false;form.FReconnecting=true;
   }
@@ -75,7 +97,7 @@ test(action+' reconciles a lost Save As response without repeating Save: '+fault
   return locator(query);
  };
  page.waitForFunction=async fn=>assert.equal(await page.evaluate(fn),true);
- const stopped=await engine.run(action,{path,conflict_policy:'fail'},{operationId:'lost-save'});
+ const stopped=await engine.run(action,{path,conflict_policy},{operationId:'lost-save'});
  assert.equal(stopped.status,'AMBIGUOUS',JSON.stringify(stopped));
  assert.equal(cancelledRecovery,0,'cleanup must not cancel the native recovery prompt and log out');
  const original=page.context.__loginomDockPreparationV1.receipts.get('prepared');
@@ -120,6 +142,29 @@ test(action+' reconciles a lost Save As response without repeating Save: '+fault
  }
  const inspected=await engine.inspect({operationId:'lost-save'});
  assert.equal(inspected.output.outcome.effect_possible,true,'Inspection must retain the original possible Save effect');
+ if(unconfirmed){
+  assert.ok(stopped.trace.some(e=>e.event==='save_requested'&&e.path===path));
+  assert.equal(stopped.trace.some(e=>e.event==='save_flow_completed'),false);
+  assert.equal(page.saveWrites,0);
+  assert.equal(overwriteConfirmations,0);
+  assert.equal(inspected.output.state,'pending');
+  assert.equal(inspected.output.outcome.status,'AMBIGUOUS');
+  const repeated=await engine.run(action,{path,conflict_policy},{operationId:'lost-save'});
+  assert.equal(repeated.status,'AMBIGUOUS');
+  assert.equal(page.saveWrites,0);
+  assert.equal(overwriteConfirmations,0);
+  assert.equal(original.tab,oldTab);
+  return;
+ }
+ if(completed){
+  assert.equal(stoppedAfterCompletion,true);
+  assert.ok(stopped.trace.some(e=>e.event==='save_flow_completed'&&e.path===path));
+  assert.equal(inspected.output.state,'resolved',JSON.stringify(inspected));
+  assert.equal(inspected.output.outcome.status,'SUCCEEDED');
+  assert.equal(page.saveWrites,1);
+  assert.equal(overwriteConfirmations,1);
+  return;
+ }
  const mismatch=['path','graph','guid','type'].includes(fault);
  const protectedIdentity=unclearOwner||['account','document','native-session','dirty'].includes(fault);
  if(mismatch||protectedIdentity){

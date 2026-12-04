@@ -1972,6 +1972,11 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
         || before.package_identity.native_nodes.some(n => typeof n[0] !== 'string' || !n[0])
         || new Set(before.package_identity.native_nodes.map(n => n[0])).size !== before.package_identity.native_nodes.length)
       return result('AMBIGUOUS', {}, { code: 'SAVE_RECEIPT_MISSING', message: 'The original Save request and native workflow proof are required; no Save was repeated' });
+    // At the original path, clean state can predate the Save request.
+    // Only the original flow's completion establishes a write there.
+    if (normalizeStoredPath(before.package_identity.path) === before.path
+        && !receipt.trace.some(e => e.event === 'save_flow_completed' && e.path === before.path))
+      return result('AMBIGUOUS', {}, { code: 'SAVE_RESULT_UNVERIFIED', message: 'The original Save has no completion receipt for this path; no Save was repeated' });
     await page.evaluate(b => {
       const prep = globalThis.__loginomDockPreparationV1, app = globalThis.bg?.app;
       const c = app?.Application?.FInstance?.FMainForm?.FMapTree?.FServerConnection;
