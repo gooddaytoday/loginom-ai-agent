@@ -87,11 +87,24 @@ async function windowsFixture(stall?: string) {
                 FriendlyName: "Debian",
                 Amd64Url: {
                   Url: "https://vendor.invalid" + distroPath,
-                  Sha256: digest,
+                  Sha256: "0x" + digest.toUpperCase(),
                 },
+              },
+              {
+                Name: "Invalid",
+                FriendlyName: "Invalid",
+                Amd64Url: { Url: "https://vendor.invalid/invalid.wsl", Sha256: "0x00" },
               },
             ],
           },
+          Distributions: [
+            {
+              Name: "OracleLinux",
+              FriendlyName: "Oracle Linux",
+              Amd64PackageUrl: "https://vendor.invalid/oracle.appx",
+              Arm64PackageUrl: null,
+            },
+          ],
         })
       if (path === releasePath)
         return nativeWeb.Response.json({
@@ -171,6 +184,15 @@ test.skipIf(process.platform === "win32")(
   },
 )
 
+test.skipIf(process.platform === "win32")("lists valid modern and x64-only legacy catalog entries", async () => {
+  await using f = await windowsFixture()
+  expect(await f.runtime.listOnline()).toEqual([
+    { name: "Debian", label: "Debian" },
+    { name: "OracleLinux", label: "Oracle Linux" },
+  ])
+  expect(f.paths).toEqual([catalogPath])
+})
+
 for (const [label, path, requests] of [
   ["catalog", catalogPath, [catalogPath]],
   ["runtime", installerPath, [releasePath, installerPath]],
@@ -238,7 +260,7 @@ while [ ! -f "${finish}" ]; do sleep .05; done
   },
 )
 
-test.skipIf(process.platform === "win32")("hands a complete local MSI to the elevated Windows installer", async () => {
+test.skipIf(process.platform === "win32")("hands the MSI and digest to the elevated Windows installer", async () => {
   await using f = await windowsFixture()
   const fixture = join(f.root, "installer.ts")
   await writeFile(
@@ -250,15 +272,25 @@ test.skipIf(process.platform === "win32")("hands a complete local MSI to the ele
     const inner = Buffer.from(command, "base64").toString("utf16le");
     if (!outer.includes("-Verb RunAs") || !inner.includes("Get-AuthenticodeSignature") ||
         !inner.includes("-LimitAccess") || !inner.includes("msiexec.exe")) process.exit(1);
-    const file = inner.match(/\\$file = '([^']+)'/)[1];
-    await writeFile(${JSON.stringify(f.calls)}, await readFile(file));
+    const source = inner.match(/\\$source = '([^']+)'/)[1];
+    const hash = inner.match(/\\$expectedHash = '([^']+)'/)[1];
+    await writeFile(${JSON.stringify(f.calls)}, JSON.stringify({ bytes: await readFile(source, "utf8"), hash, script: inner }));
   `,
   )
   await writeFile(join(f.root, "powershell.exe"), `#!/bin/sh\nexec "${process.execPath}" "${fixture}" "$@"\n`, {
     mode: 0o700,
   })
   expect(await f.runtime.installRuntimeElevated()).toBe(false)
-  expect(await readFile(f.calls, "utf8")).toBe(payload)
+  const handoff = await Bun.file(f.calls).json()
+  expect(handoff.bytes).toBe(payload)
+  expect(handoff.hash).toBe(digest)
+  // The downloaded path is only a copy source. Validation and installation share the protected path.
+  expect(handoff.script).toMatch(/\[IO\.Directory\]::CreateDirectory\(\$stagePath, \$directorySecurity\)/)
+  expect(handoff.script).toContain("$security.SetOwner($administrators)")
+  expect(handoff.script).toMatch(/\[IO\.FileStream\]::new\(\$file, 'CreateNew', [^\n]+, \$fileSecurity\)/)
+  expect(handoff.script).toContain("Get-FileHash -LiteralPath $file")
+  expect(handoff.script).toContain("Get-AuthenticodeSignature -LiteralPath $file")
+  expect(handoff.script).toContain(`@('/i', ('"' + $file + '"'), '/passive','/norestart')`)
   expect(f.paths).toEqual([releasePath, installerPath])
   expect(await readdir(f.stage)).toEqual([])
 })

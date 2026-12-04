@@ -213,19 +213,8 @@ export function createWslRuntime(
 
     installRuntimeElevated(opts?: RunWslOptions) {
       return withWindowsDownloads(opts, (downloads, watch) =>
-        downloads.installRuntime(watch, async (file) => {
-          const install = powershellEncoded(
-            [
-              "$ErrorActionPreference = 'Stop'",
-              `$file = ${powershellLiteral(file)}`,
-              "$signature = Get-AuthenticodeSignature -LiteralPath $file",
-              "if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.GetNameInfo('SimpleName', $false) -ne 'Microsoft Corporation') { throw 'WSL installer signature invalid' }",
-              "$feature = Enable-WindowsOptionalFeature -Online -FeatureName VirtualMachinePlatform -All -NoRestart -LimitAccess",
-              `$process = Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\\msiexec.exe') -ArgumentList @('/i', ('"' + $file + '"'), '/passive','/norestart') -Wait -PassThru`,
-              "if ($process.ExitCode -notin @(0,3010)) { exit $process.ExitCode }",
-              "if ($feature.RestartNeeded -or $process.ExitCode -eq 3010) { exit 3010 }",
-            ].join("\n"),
-          )
+        downloads.installRuntime(watch, async (packageFile) => {
+          const install = powershellEncoded(windowsRuntimeInstallScript(packageFile))
           const result = await runPowerShell(
             [
               "$ErrorActionPreference = 'Stop'",
@@ -375,4 +364,51 @@ function powershellEncoded(script: string) {
 
 function powershellLiteral(value: string) {
   return "'" + value.replaceAll("'", "''") + "'"
+}
+
+function windowsRuntimeInstallScript(packageFile: { path: string; sha256: string }) {
+  return `
+$ErrorActionPreference = 'Stop'
+$source = ${powershellLiteral(packageFile.path)}
+$expectedHash = ${powershellLiteral(packageFile.sha256)}
+$administrators = [Security.Principal.SecurityIdentifier]::new('S-1-5-32-544')
+$system = [Security.Principal.SecurityIdentifier]::new('S-1-5-18')
+function Set-InstallerSecurity($security) {
+  $security.SetAccessRuleProtection($true, $false)
+  $security.SetOwner($administrators)
+  foreach ($trustee in @($administrators, $system)) {
+    $security.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($trustee, 'FullControl', 'Allow'))
+  }
+}
+
+$programFiles = [Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFiles)
+if (!$programFiles) { throw 'Cannot locate Program Files for WSL installer staging' }
+$stagePath = [IO.Path]::Combine($programFiles, ('Loginom-WSL-' + [Guid]::NewGuid().ToString('N')))
+$directorySecurity = [Security.AccessControl.DirectorySecurity]::new()
+Set-InstallerSecurity $directorySecurity
+$stage = [IO.Directory]::CreateDirectory($stagePath, $directorySecurity)
+
+try {
+  # Create a new file with its own owner and DACL instead of copying the caller's security descriptor.
+  $file = [IO.Path]::Combine($stage.FullName, 'wsl.msi')
+  $fileSecurity = [Security.AccessControl.FileSecurity]::new()
+  Set-InstallerSecurity $fileSecurity
+  $incoming = [IO.File]::OpenRead($source)
+  try {
+    $staged = [IO.FileStream]::new($file, 'CreateNew', [Security.AccessControl.FileSystemRights]::Write, 'None', 65536, 'None', $fileSecurity)
+    try { $incoming.CopyTo($staged) } finally { $staged.Dispose() }
+  } finally { $incoming.Dispose() }
+
+  if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $expectedHash) { throw 'WSL installer checksum mismatch' }
+  $signature = Get-AuthenticodeSignature -LiteralPath $file
+  if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.GetNameInfo('SimpleName', $false) -ne 'Microsoft Corporation') { throw 'WSL installer signature invalid' }
+  $feature = Enable-WindowsOptionalFeature -Online -FeatureName VirtualMachinePlatform -All -NoRestart -LimitAccess
+  $process = Start-Process -FilePath (Join-Path ([Environment]::SystemDirectory) 'msiexec.exe') -ArgumentList @('/i', ('"' + $file + '"'), '/passive','/norestart') -Wait -PassThru
+  $exitCode = $process.ExitCode
+  if ($exitCode -eq 0 -and $feature.RestartNeeded) { $exitCode = 3010 }
+} finally {
+  $stage.Delete($true)
+}
+exit $exitCode
+`
 }

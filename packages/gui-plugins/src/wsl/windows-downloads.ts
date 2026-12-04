@@ -5,12 +5,12 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Transform } from "node:stream"
 import { pipeline } from "node:stream/promises"
-import { Schema } from "effect"
+import { Option, Schema } from "effect"
 
 const catalogUrl = "https://raw.githubusercontent.com/microsoft/WSL/master/distributions/DistributionInfo.json"
 const releaseUrl = "https://api.github.com/repos/microsoft/WSL/releases/latest"
 
-const Digest = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/i))
+const Digest = Schema.String.check(Schema.isPattern(/^(?:0x)?[a-f0-9]{64}$/i))
 const Image = Schema.Struct({ Url: Schema.String, Sha256: Digest })
 const Name = Schema.Struct({
   Name: Schema.String.check(Schema.isPattern(/^[a-z0-9][a-z0-9._-]{0,80}$/i)),
@@ -18,18 +18,22 @@ const Name = Schema.Struct({
 })
 const Modern = Name.mapFields((fields) => ({
   ...fields,
-  Amd64Url: Schema.optionalKey(Image),
-  Arm64Url: Schema.optionalKey(Image),
+  Amd64Url: Schema.optionalKey(Schema.Unknown),
+  Arm64Url: Schema.optionalKey(Schema.Unknown),
 }))
 const Legacy = Name.mapFields((fields) => ({
   ...fields,
-  Amd64PackageUrl: Schema.optionalKey(Schema.String),
-  Arm64PackageUrl: Schema.optionalKey(Schema.String),
+  Amd64PackageUrl: Schema.optionalKey(Schema.Unknown),
+  Arm64PackageUrl: Schema.optionalKey(Schema.Unknown),
 }))
+const decodeModern = Schema.decodeUnknownOption(Modern)
+const decodeImage = Schema.decodeUnknownOption(Image)
+const decodeLegacy = Schema.decodeUnknownOption(Legacy)
+const decodePackageUrl = Schema.decodeUnknownOption(Schema.NullOr(Schema.String))
 const decodeCatalog = Schema.decodeUnknownSync(
   Schema.Struct({
-    ModernDistributions: Schema.optionalKey(Schema.Record(Schema.String, Schema.Array(Modern))),
-    Distributions: Schema.optionalKey(Schema.Array(Legacy)),
+    ModernDistributions: Schema.optionalKey(Schema.Record(Schema.String, Schema.Array(Schema.Unknown))),
+    Distributions: Schema.optionalKey(Schema.Array(Schema.Unknown)),
   }),
 )
 const decodeRelease = Schema.decodeUnknownSync(
@@ -73,21 +77,27 @@ export function createWslWindowsDownloads(
     const arch = await archForDownload()
     const metadata = decodeCatalog(await readJson(await get(new URL(catalogUrl), watch)))
     const entries = new Map<string, DistroAsset>()
-    for (const distro of Object.values(metadata.ModernDistributions ?? {}).flat()) {
-      const image = arch === "x64" ? distro.Amd64Url : distro.Arm64Url
+    for (const entry of Object.values(metadata.ModernDistributions ?? {}).flat()) {
+      const distro = Option.getOrUndefined(decodeModern(entry))
+      if (!distro) continue
+
+      const image = Option.getOrUndefined(decodeImage(arch === "x64" ? distro.Amd64Url : distro.Arm64Url))
       const url = httpsUrl(image?.Url)
       if (url && image)
         entries.set(distro.Name, {
           url,
           file: "distro.wsl",
-          sha256: image.Sha256,
+          sha256: image.Sha256.replace(/^0x/i, ""),
           name: distro.Name,
           label: distro.FriendlyName,
         })
     }
-    for (const distro of metadata.Distributions ?? []) {
-      if (entries.has(distro.Name)) continue
-      const url = httpsUrl(arch === "x64" ? distro.Amd64PackageUrl : distro.Arm64PackageUrl)
+    for (const entry of metadata.Distributions ?? []) {
+      const distro = Option.getOrUndefined(decodeLegacy(entry))
+      if (!distro || entries.has(distro.Name)) continue
+
+      const packageUrl = decodePackageUrl(arch === "x64" ? distro.Amd64PackageUrl : distro.Arm64PackageUrl)
+      const url = httpsUrl(Option.getOrUndefined(packageUrl) ?? undefined)
       const extension = url && /\.(appx|appxbundle|msix|msixbundle)$/i.exec(url.pathname)?.[1]?.toLowerCase()
       if (url && extension)
         entries.set(distro.Name, {
@@ -134,7 +144,7 @@ export function createWslWindowsDownloads(
     async list(watch: Watch) {
       return Array.from((await catalog(watch)).values(), ({ name, label }) => ({ name, label }))
     },
-    async installRuntime<A>(watch: Watch, install: (path: string) => Promise<A>) {
+    async installRuntime<A>(watch: Watch, install: (packageFile: { path: string; sha256: string }) => Promise<A>) {
       const arch = await archForDownload()
       const release = decodeRelease(await readJson(await get(new URL(releaseUrl), watch)))
       const asset = release.assets.find(({ name }) => name.endsWith("." + arch + ".msi"))
@@ -147,7 +157,7 @@ export function createWslWindowsDownloads(
       )
         throw Error("WSL_WINDOWS_INSTALLER_UNAVAILABLE")
 
-      return withLocalFile({ url, file: "wsl.msi", sha256 }, watch, install)
+      return withLocalFile({ url, file: "wsl.msi", sha256 }, watch, (path) => install({ path, sha256 }))
     },
     async installDistro<A>(name: string, watch: Watch, install: (path: string) => Promise<A>) {
       const asset = (await catalog(watch)).get(name)
