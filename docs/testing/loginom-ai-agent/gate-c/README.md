@@ -26,7 +26,7 @@
 
 Если LXD запрещает загрузить AppArmor из гостя, `prepare` повторяет только настройку пакета внутри гостя и проверяет режим setuid у Electron и комплектного Chromium. Первоначальный отказ и результат повтора остаются в журнале подготовки. Проверку загрузки профиля AppArmor выполняют на нативной системе.
 
-Для AppImage подготовьте отдельный Ubuntu 24.04 LXD с теми же библиотеками Desktop, Xvfb, Secret Service, Bun 1.4.4 и пользователем `gate-c` (UID 1200). Скопируйте AppImage в контейнер, оставьте только `lo` и запишите SHA кандидата в `/var/lib/gate-c-stand/candidate.sha`, ожидаемый SHA-256 AppImage в `appimage.sha256` там же и создайте маркер `ready`. Команда `run` сверяет хеш файла в госте и запускает его через `APPIMAGE_EXTRACT_AND_RUN=1`. Для `cleanup` контейнер должен иметь метку `user.gate-c=stand`.
+Для AppImage подготовьте отдельный Ubuntu 24.04 LXD с теми же библиотеками Desktop, Xvfb, Secret Service, Bun 1.4.4 и пользователем `gate-c` (UID 1200). Скопируйте AppImage в контейнер, оставьте только `lo` и запишите SHA кандидата в `/var/lib/gate-c-stand/candidate.sha`, ожидаемый SHA-256 AppImage в `appimage.sha256` там же и создайте маркер `ready`. Команда `run` сверяет хеш файла в госте, распаковывает его через `--appimage-extract` под UID 1200 во временном каталоге прогона и запускает `AppRun` оттуда. Для `cleanup` контейнер должен иметь метку `user.gate-c=stand`.
 
 | Сценарий | Что проверяет драйвер |
 | --- | --- |
