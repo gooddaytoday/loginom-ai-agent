@@ -9,6 +9,7 @@ import { SelectedPackageDiagram } from "./package-schema/page"
 export default function Packages(props: {
   selected?: PackageSelection
   emptyHint: string
+  uploadInterrupted: boolean
   actions: readonly PackageAction[]
   choose: () => void
   upload: (file?: File) => void
@@ -46,6 +47,11 @@ export default function Packages(props: {
             <ui.Button onClick={() => props.upload(local()?.file)}>{ctx.t("packages.fromComputer")}</ui.Button>
           </div>
         </header>
+        <Show when={props.uploadInterrupted}>
+          <p role="alert" class="text-13-regular text-v2-state-fg-danger">
+            {ctx.t("packages.uploadUncertain")}
+          </p>
+        </Show>
         <Switch fallback={<p class="text-text-weak">{props.emptyHint}</p>}>
           <Match when={local()} keyed>
             {(entry) => (

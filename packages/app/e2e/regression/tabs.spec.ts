@@ -2,7 +2,7 @@ import { SESSION_DESKTOP_MIN_WIDTH } from "@opencode/plugin/gui/builtin"
 import { expectTargetSize, narrowViewports } from "../utils/narrow-layout"
 import { permissionAutoApproveEnabled } from "../../src/settings/pages"
 import { readFile, unlink } from "node:fs/promises"
-import { expect, test, type Page, type ViewportSize } from "@playwright/test"
+import { expect, test, type Page, type TestInfo, type ViewportSize } from "@playwright/test"
 import { fileURLToPath } from "node:url"
 import type { OpenCodeEvent, SessionMessageInfo } from "@opencode/client/promise"
 import { Schema } from "effect"
@@ -416,7 +416,12 @@ for (const viewport of [
     await expect(page.getByRole("alert")).toHaveCount(0)
   })
 
-  test(`Loginom package picker and page at ${viewport.width}px`, async ({ page }, testInfo) => {
+  test.describe(() => {
+    test.use({ hasTouch: viewport.width === 390 })
+    test(`Loginom package picker and page at ${viewport.width}px`, checkPackagePicker)
+  })
+
+  async function checkPackagePicker({ page }: { page: Page }, testInfo: TestInfo) {
     await page.setViewportSize(viewport)
 
     const sales = {
@@ -777,7 +782,8 @@ for (const viewport of [
     const packageAction = page.getByRole("button", { name: "Example package action" })
 
     await expect(packageAction).toHaveCount(0)
-    await page.getByRole("button", { name: "С компьютера" }).click()
+    const fromComputer = page.getByRole("button", { name: "С компьютера", exact: true })
+    await fromComputer.click()
     const upload = page.getByRole("dialog", { name: "С компьютера" })
     await upload
       .locator('input[type="file"]')
@@ -805,7 +811,17 @@ for (const viewport of [
     await expect(upload).toBeHidden()
     await expect(page.getByText(uncertainUpload, { exact: false })).toBeVisible()
     pendingUpload.release()
-    await page.getByRole("button", { name: "С компьютера" }).click()
+    const bounds = await fromComputer.boundingBox()
+
+    if (!bounds) throw new Error("The From this computer button is missing")
+
+    const x = bounds.x + bounds.width / 2
+    const y = bounds.y + bounds.height / 2
+
+    // Send one pointer action so the test cannot wait out an overlay.
+    if (viewport.width === 390) await page.touchscreen.tap(x, y)
+    else await page.mouse.click(x, y)
+    await expect(upload).toBeVisible()
     await upload
       .locator('input[type="file"]')
       .setInputFiles({ name: "Копия.lgp", mimeType: "application/octet-stream", buffer: Buffer.from("demo") })
@@ -926,7 +942,7 @@ for (const viewport of [
     await expect(picker.getByRole("button", { name: "Файл .lgp с компьютера" })).toBeVisible()
     await expect(picker.getByRole("textbox")).toHaveCount(0)
     await expect(picker.getByRole("region", { name: "Недавние" })).toHaveCount(0)
-  })
+  }
 }
 
 for (const layout of ["horizontal", "vertical", "narrow"] as const) {

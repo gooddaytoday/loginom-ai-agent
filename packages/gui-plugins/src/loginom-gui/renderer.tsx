@@ -299,6 +299,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     showPage?: () => void
     upload?: true
     file?: File
+    onUploadInterrupted?: () => void
     select?: (input: PackageSelection) => void
   }) {
     ctx.dialogs.open((dialog) => (
@@ -322,6 +323,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
           connectionVersion={connection.version()}
           connectionCard={() => connection.pickerCard(() => open(options), dialog.close)}
           close={dialog.close}
+          onUploadInterrupted={options.onUploadInterrupted}
           showPage={options.showPage}
           select={(input) => {
             if (input.kind === "loginom") {
@@ -345,8 +347,6 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
       </Suspense>
     ))
   }
-
-  const upload = (file?: File) => open({ upload: true, file, select: selectPackage })
 
   const pick = (select: (input: PackageInput) => void, showPage: () => void) =>
     open({ select, showPage })
@@ -389,6 +389,8 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
       return ctx.t("packages.title")
     },
     render: () => {
+      const [uploadInterrupted, setUploadInterrupted] = createSignal(false)
+
       const restored = restoreLocalPackage(() => {
         const path = selected() ? undefined : savedPath()
 
@@ -408,9 +410,13 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
           <Packages
             selected={guard.visible()}
             emptyHint={ctx.t(restored().emptyHint)}
+            uploadInterrupted={uploadInterrupted()}
             actions={actions()}
             choose={() => open({ select: selectPackage })}
-            upload={upload}
+            upload={(file) => {
+              setUploadInterrupted(false)
+              open({ upload: true, file, select: selectPackage, onUploadInterrupted: () => setUploadInterrupted(true) })
+            }}
             variables={variables}
             run={async (action, selection) => {
               if ((await guard.verify(selection)) && selected() === selection) run(action, selection)
