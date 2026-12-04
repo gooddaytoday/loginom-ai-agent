@@ -6,7 +6,7 @@ import { tmpdir } from "node:os"
 import { hostError, hostException } from "./errors"
 import { runtimeNoProxyKey } from "./system-proxy/environment"
 import { startupDiagnostic } from "../../loginom-runtime/client/lib/catalog.mjs"
-import { runtimeExitTimeout, shortLoginShutdownTimeout } from "../../loginom-runtime/src/short-login-timeouts.mjs"
+import { packageViewStartupTimeout, runtimeExitTimeout, shortLoginShutdownTimeout } from "../../loginom-runtime/src/short-login-timeouts.mjs"
 import { publishValidationPhases } from "../../loginom-runtime/src/validation-phases.mjs"
 import { recordLocalDiagnostics } from "../../loginom-runtime/client/lib/local-diagnostics.mjs"
 import type { WindowBounds } from "./browser-window"
@@ -30,6 +30,7 @@ export type Launch = {
   packageQuery?: string
   packageUpload?: UploadInput
   packagePath?: string
+  packageView?: string
   packageDownload?: true
   // Host-owned HTTP cache only; browser profiles and authentication remain fresh.
   validationHttpCache?: boolean
@@ -192,11 +193,12 @@ export async function supervise(input: Launch, signal?: AbortSignal, onWindow?: 
       diagnosticSecrets: [input.connection.apiKey, input.connection.password, input.connection.username] },
     { ...input, packageBrowserProfile, environment: undefined, closeDiagnosticsDir: undefined, protocol: 1,
       ...(input.validation ? { validationJournalByHost: true } : {}), ...(onWindow ? { observeWindow: true } : {}) },
-    Math.max(1, Math.min(input.validation ? 210_000 : 120_000, (input.startupDeadline ?? Infinity) - Date.now())),
+    Math.max(1, Math.min(input.packageView ? packageViewStartupTimeout : input.validation ? 210_000 : 120_000,
+      (input.startupDeadline ?? Infinity) - Date.now())),
     signal,
     // Both short sessions may have already submitted a login when cancelled.
     picker || input.validationLogout ? shortLoginShutdownTimeout - runtimeExitTimeout
-      : input.closeSavedPackageOnShutdown === true || input.acceptanceCleanupPackage ? guardedCloseTimeout : 15_000,
+      : input.closeSavedPackageOnShutdown === true || input.acceptanceCleanupPackage || input.packageView ? guardedCloseTimeout : 15_000,
     pickerProfiles,
     onWindow,
   )
@@ -375,9 +377,14 @@ async function superviseProcess(
       const received = request("close", { deadline }, closeTimeout)
         .then((result) => ({ result, error: null }), (error: unknown) => ({ result: undefined,
           error: error instanceof Error && ["LOGINOM_RUNTIME_TIMEOUT", "LOGINOM_RUNTIME_DISCONNECTED",
-            "LOGINOM_RUNTIME_CLEANUP_FAILED"].includes(error.message) ? error.message : "LOGINOM_RUNTIME_FAILED" }))
+            "LOGINOM_RUNTIME_CLEANUP_FAILED", "LOGINOM_PACKAGE_VIEW_CLOSE_BLOCKED"].includes(error.message) ? error.message : "LOGINOM_RUNTIME_FAILED" }))
       const response = (expired ? await Promise.race([received, expired]) : await received)
         ?? { result: undefined, error: "LOGINOM_RUNTIME_TIMEOUT" }
+      if (response.error === "LOGINOM_PACKAGE_VIEW_CLOSE_BLOCKED") {
+        clearTimeout(closeTimer)
+        closing.promise = undefined
+        throw Error(response.error)
+      }
       const reply = response.result
       const kill = () => { if (!child.killed) child.kill("SIGKILL") }
       const timer = guardedClose ? undefined : setTimeout(kill, runtimeExitTimeout)

@@ -182,7 +182,7 @@ const relink = (operation: string) =>
 const outage = observe({ status: "FAILED", action_key: "workspace.observe" })
 const saved = { package_ref: { path: packagePath }, save_completed: true }
 
-export type GateScenario = "7" | "7b" | "8" | "9" | "10"
+export type GateScenario = "7" | "7b" | "8" | "9" | "10" | "check"
 
 export const gateScenarios: Record<GateScenario, readonly Turn[]> = {
   "7": [],
@@ -195,6 +195,7 @@ export const gateScenarios: Record<GateScenario, readonly Turn[]> = {
       reply: "Черновик готов. Проверьте его в редакторе.",
     },
   ],
+  check: [],
   "8": [
     {
       prompt: gatePrompts.read,

@@ -2274,14 +2274,16 @@ export function createData(config: CreateDataInput) {
             try {
               const list = await api().permission.list({ sessionID }).catch(evictMissing)
               if ((deletedAt.get(sessionID) ?? 0) > started) return
-              const requests = new Map(list.map((request) => [request.id, request]))
+              // An event can arrive before an older HTTP snapshot reaches the client.
+              const current = new Map(list.map((request) => [request.id, request]))
               updates.forEach((request, id) => {
-                if (request) requests.set(id, request)
-                else requests.delete(id)
+                if (request === undefined) current.delete(id)
+                else current.set(id, request)
               })
-              setStore("session", "permission", sessionID, [...requests.values()])
+              // Keep mounted controls for requests that are still pending.
+              setStore("session", "permission", sessionID, reconcile([...current.values()]))
             } finally {
-              permissionUpdates.delete(sessionID)
+              if (permissionUpdates.get(sessionID) === updates) permissionUpdates.delete(sessionID)
             }
           })
         },

@@ -5,6 +5,7 @@ import { createMemo, lazy, Show, Suspense } from "solid-js"
 import type definition from "./index"
 import { decodePackageChanges } from "./package-changes-data"
 import type { ReplacementRequests } from "./package-changes-replacements"
+import type { PackageViewConnection } from "./package-view"
 import type { PackageSchemaNavigation } from "./package-schema/renderer"
 
 const Card = lazy(async () => {
@@ -13,7 +14,12 @@ const Card = lazy(async () => {
   return { default: PackageChangesCard }
 })
 
-function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], schema: PackageSchemaNavigation, replacements: ReplacementRequests) {
+function setup(
+  ctx: Parameters<Plugin.Setup<typeof definition>>[0],
+  schema: PackageSchemaNavigation,
+  replacements: ReplacementRequests,
+  connection: PackageViewConnection,
+) {
   ctx.add(TurnResultRenderer, {
     render(props) {
       const changes = createMemo(() => {
@@ -24,7 +30,10 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], schema: Pack
 
             if (review?.sessionID === props.session.id && review.turnID === message.id &&
                 (review.edits.length || review.summary)) {
-              return { key: JSON.stringify([props.session.key, message.id, part.id, review.revision]), review }
+              return {
+                key: JSON.stringify([props.session.key, props.session.directory, message.id, part.id, review.revision]),
+                review,
+              }
             }
           }
         }
@@ -36,7 +45,15 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], schema: Pack
             <Show when={changes()?.key === key && changes()?.review}>
               {(review) => (
                 <Suspense>
-                  <Card changes={review()} session={props.session} replacements={replacements} openSchema={schema.openChanges} />
+                  <Card
+                    changes={review()}
+                    session={props.session}
+                    replacements={replacements}
+                    connection={connection}
+                    openStoredSchema={schema.openPackage}
+                    actions={schema.changeActions(props.session, key)}
+                    openSchema={(session, changes, actions, button) => schema.openChanges(session, { key, changes, actions }, button)}
+                  />
                 </Suspense>
               )}
             </Show>

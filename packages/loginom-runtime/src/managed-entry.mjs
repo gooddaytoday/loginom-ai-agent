@@ -1,6 +1,6 @@
 import { packageCopyJournal } from "./package-copy-source.mjs"
 import { maxCopyPackageBytes, packageCopyStorage } from './package-copy-storage.mjs'
-import { PackageCopyError } from '../client/lib/package-copy.mjs'
+import { PackageCopyError, packageCopyPath } from '../client/lib/package-copy.mjs'
 import { createRequire } from "node:module"
 import { randomUUID } from "node:crypto"
 import { isAbsolute, join } from "node:path"
@@ -13,7 +13,7 @@ import { validateStartInput } from "./start-input.mjs"
 import { closeManagedResources, writeCloseDiagnostics } from "./managed-resources-close.mjs"
 import { observeLoginomWindow } from "./window-observer.mjs"
 import { dashboardStorage } from "./dashboard-storage.mjs"
-import { runtimeExitTimeout, shortLoginShutdownTimeout } from "./short-login-timeouts.mjs"
+import { packageViewStartupTimeout, runtimeExitTimeout, shortLoginShutdownTimeout } from "./short-login-timeouts.mjs"
 import { publishValidationPhases, validationPhasesPath } from "./validation-phases.mjs"
 import { runtimeCallTimeout } from "./call-timeout.mjs"
 import { createExecutionJournal } from "../client/lib/execution-journal.mjs"
@@ -157,7 +157,10 @@ function close(deadline) {
   state.controller?.abort()
   state.nodeOutput?.controller.abort()
   state.startupController.abort(Error("LOGINOM_HOST_CLOSED"))
-  state.closing = closeManagedResources(state, requests, { deadline })
+  state.closing = closeManagedResources(state, requests, { deadline }).catch(error => {
+    if (error?.message === "LOGINOM_PACKAGE_VIEW_CLOSE_BLOCKED") state.closing = undefined
+    throw error
+  })
   return state.closing
 }
 async function yieldNodeOutput() {
@@ -178,7 +181,7 @@ const stop = (exitCode = 0) => {
     terminalTrace("cleanup_budget_exhausted_lock_may_remain")
     setTimeout(() => exitWithTerminalTrace(1), runtimeExitTimeout).unref()
     void Promise.resolve().then(() => state.browser?.close()).finally(() => exitWithTerminalTrace(1))
-  }, state.shortLogin ? shortLoginShutdownTimeout - runtimeExitTimeout : 30_000)
+  }, state.shortLogin || state.viewingPackage ? shortLoginShutdownTimeout - runtimeExitTimeout : 30_000)
   void close().then(
     () => {
       clearTimeout(timer)
@@ -239,6 +242,15 @@ async function handle(message) {
       if (input.packageScan !== undefined && typeof input.packageScan !== "boolean") throw Error("LOGINOM_START_INVALID")
       const packageScan = input.packageScan === true
       const packageStorage = packageScan || input.packageFolder !== undefined
+      const viewing = input.packageView !== undefined
+      if (viewing) {
+        const { packageStoragePath } = await import("./package-folder-path.mjs")
+        if (input.headless !== false || input.validation || packageStorage || acceptanceCleanupPackage
+            || closeSavedPackageOnShutdown || browserRecovery || typeof input.packageView !== "string"
+            || input.packageView.length > 1024 || !packageStoragePath.test(input.packageView) || !/\.lgp$/i.test(input.packageView))
+          throw Error("LOGINOM_START_INVALID")
+      }
+      state.viewingPackage = viewing
       state.shortLogin = validationLogout || packageStorage
       const packageReader = packageStorage ? await import("./package-folder.mjs") : undefined
       if (input.packageQuery !== undefined && (packageScan || !packageReader || typeof input.packageQuery !== "string" || input.packageQuery.length > 1024))
@@ -262,7 +274,8 @@ async function handle(message) {
       state.startupStarted = performance.now()
       state.uploadDirectory = `/${input.connection.username}`
       // Match the existing supervisor allowance; retries never restart it.
-      const deadline = Math.min(Date.now() + (input.validation === true ? 210_000 : 120_000), input.startupDeadline ?? Infinity)
+      const startupTimeout = viewing ? packageViewStartupTimeout : input.validation === true ? 210_000 : 120_000
+      const deadline = Math.min(Date.now() + startupTimeout, input.startupDeadline ?? Infinity)
       await startupPhase({ phase: "resources.verify", status: "starting" })
       // Every start rechecks file metadata against the Host's profile cache;
       // a changed file is hashed again and a mismatch refuses the start.
@@ -307,6 +320,24 @@ async function handle(message) {
         onPhase: startupPhase,
         onRetry: createExecutionJournal({ directory, knownSecrets, metadata: { sessionId: input.chat,
           clientRevision: resources.manifestHash, actionManifestDigest: resources.manifest.actionManifestSha256 } }),
+      }
+      if (viewing) {
+        const { packageView, showPackageViewProgress } = await import("./package-view.mjs")
+        const path = input.packageView
+        const { page, context } = await loginBrowser({
+          ...login, keepOpen: true, reportSessionLimit: true, cleanupAbandonedLogin: true,
+          onWindowPage: page => showPackageViewProgress(page, input.connection.url, path),
+        })
+        state.browser = context
+        state.windowPage = page
+        context.once("close", () => { if (!state.closing) stop(1) })
+        state.packageView = packageView(page, {
+          ...input, path, deadline, manifestUri: input.actionManifestUri, manifestSha256: input.actionManifestSha256,
+          requestClose: () => send({ windowSnapshot: { kind: "close-package-view" } }),
+        })
+        await state.packageView.open()
+        send({ id: message.id, result: { ready: true, protocol: 1, generation: input.generation, chat: input.chat } })
+        return
       }
       if (input.validation === true) {
         const journal = validationPhasesPath(state.startupStateDir, input.chat)
@@ -538,6 +569,17 @@ async function handle(message) {
       return
     }
     if (state.closing) throw Error("LOGINOM_RUNTIME_CLOSING")
+    if (state.packageView) {
+      if (message.operation === "showWindow") {
+        send({ id: message.id, result: await showBrowserWindow(state.windowPage, process.platform, state.startupController.signal) })
+        return
+      }
+      const result = message.operation === "closePackageView" ? await state.packageView.close()
+        : message.operation === "readPackageViewReview" ? await state.packageView.readReview(message.input) : undefined
+      if (result === undefined) throw Error("LOGINOM_REQUEST_INVALID")
+      send({ id: message.id, result })
+      return
+    }
     if (state.packageStorage) {
       if (message.operation !== "packageList" && message.operation !== "packageRead") throw Error("LOGINOM_REQUEST_INVALID")
       const result = await state.packageStorage[message.operation === "packageList" ? "list" : "read"](message.input)
@@ -632,8 +674,8 @@ async function handle(message) {
           (["check-save", "discard"].includes(action) && !revision(input.revision)) ||
           (action === "check-save" && typeof input.copyPath !== "string") ||
           (action === "open" && typeof input.path !== "string") ||
-          (action === "replace-original" && (typeof input.sourcePath !== "string" ||
-            (input.fingerprint !== undefined && !revision(input.fingerprint)))) ||
+          (action === "replace-original" && typeof input.sourcePath !== "string") ||
+          (input.fingerprint !== undefined && !revision(input.fingerprint)) ||
           ((action === "undo-save" || input.recordID !== undefined) && !revision(input.recordID)))
         throw Error("LOGINOM_REQUEST_INVALID")
       if (state.controller || state.nodeOutput || state.packageAction || state.packageReleased) throw Error("LOGINOM_CALL_BUSY")
@@ -977,6 +1019,11 @@ async function handle(message) {
       throw Error("LOGINOM_REQUEST_INVALID")
     if (message.input.packageArtifact !== undefined && message.input.name !== "dock_prepare")
       throw Error("LOGINOM_REQUEST_INVALID")
+    const checkedCopy = message.input.checkedCopy
+    if (checkedCopy !== undefined && (!checkedCopy || message.input.packageArtifact !== undefined ||
+        !packageCopyPath(checkedCopy.path) || typeof checkedCopy.sha256 !== "string" ||
+        checkedCopy.sha256.length !== 64 || !/^[a-f0-9]+$/.test(checkedCopy.sha256)))
+      throw Error("LOGINOM_REQUEST_INVALID")
     const { controller, schemaRead } = reserveBrowserCall()
     state.updateWindow?.()
     const unsubscribeBusy = message.input.stepProgress === true
@@ -992,12 +1039,19 @@ async function handle(message) {
         signal: controller.signal,
         timeout: runtimeCallTimeout(message.input.name, message.input.arguments),
       }
+      if (message.input.planReadExports === true) {
+        if (message.input.name !== "dock_node_read" || message.input.arguments?.execution !== "execute")
+          throw Error("LOGINOM_REQUEST_INVALID")
+        send({ id: message.id, result: await state.bridge.planReadExports(message.input.arguments, controller.signal) })
+        return
+      }
       const snapshot = () => state.bridge.graphSnapshot(controller.signal).catch(() => null)
       const graphBefore = message.input.graphBefore === true ? await snapshot() : null
       controller.signal.throwIfAborted()
       if (graphBefore) send({ id: message.id, progress: { graphBefore } })
       const before = state.session.metadata.workspacePreparation
       const { name, arguments: args, packageArtifact, scanReceipt, writeReceipt, observeOnly } = message.input
+      let dispatched = false
       const copyWriteID = writeReceipt?.owner === state.owner.attempt ? writeReceipt.copyWriteID : undefined
       const reply = await toolInvocation.run({ invocation: message.input.invocation, copyWriteID }, () => withStepProgress({
         name,
@@ -1005,6 +1059,7 @@ async function handle(message) {
         lastReply: () => state.lastLoginomReplyAt,
         send: message.input.stepProgress === true ? progress => send({ id: message.id, progress }) : undefined,
       }, () => state.bridge.trackedStep(name, args, continuation => {
+        dispatched = true
         if (continuation) return state.bridge.resumeCheckedStep(args, continuation, {
           ...options, signal: AbortSignal.any([controller.signal, AbortSignal.timeout(options.timeout)]),
         })
@@ -1017,10 +1072,13 @@ async function handle(message) {
               if (upload) send({ id: message.id, progress: { upload } })
             } : undefined,
           })
+        if (checkedCopy && name === "dock_prepare") return state.bridge.prepareCheckedPackage(args, checkedCopy.sha256, options)
         if (scanReceipt !== undefined) return state.bridge.applyWithScanReceipt(args, scanReceipt, options)
         if (observeOnly === true && name === "dock_operation_inspect") return state.bridge.inspectWithoutRecovery(args, options)
+        if (name === "dock_node_read" && Array.isArray(message.input.approvedReadExports))
+          return state.bridge.readApprovedExports(args, message.input.approvedReadExports, options)
         return state.client.callTool({ name, arguments: args }, undefined, options)
-      }, controller.signal)))
+      }, controller.signal, checkedCopy)))
       const result = withUploadFeedFields(name, reply, state.uploadReceiptScope)
       if (writeReceipt?.saveProof && writeReceipt.owner === state.owner.attempt) {
         const { recordSavedWriteProof } = await import("./saved-copy-readback.mjs")
@@ -1040,7 +1098,9 @@ async function handle(message) {
       const packagePath = message.input.name === "dock_prepare" && result.isError !== true
         && state.session.metadata.workspaceReady === true && pkg?.persisted === true && pkg.read_only === true
         ? pkg.path : undefined
-      const writeVerdict = writeReceipt ? (await import("../client/lib/write-outcome.mjs")).writeReplyVerdict(result, name, args) : undefined
+      const writeVerdict = writeReceipt
+        ? (await import("../client/lib/write-outcome.mjs")).writeReplyVerdict(result, name, args, !dispatched)
+        : undefined
       const recoveryPending = state.bridge.hasUnsettledWork()
       const graphAfter = recoveryPending ? null : await snapshot()
       const node = name.startsWith("dock_node_")
@@ -1094,7 +1154,8 @@ async function handle(message) {
         version: 1, recorded_at: new Date().toISOString(), code: error.message, ...error.cause.login,
       }) + "\n", { mode: 0o600, flag: "wx" }).catch(() => undefined)
     }
-    if (message.operation === "start" && error?.message === "LOGINOM_RUNTIME_CLEANUP_FAILED")
+    if (message.operation === "start" && (error?.message === "LOGINOM_RUNTIME_CLEANUP_FAILED"
+        || state.viewingPackage && error?.message === "LOGINOM_LOGOUT_UNCONFIRMED"))
       state.startupCleanupFailed = true
     const code = error === sampleCleanupUnconfirmed ? error.message
       : error?.message !== sampleCleanupUnconfirmed.message && /^(?:LOGINOM|DASHBOARD)_[A-Z_]+$/.test(error?.message ?? "")
@@ -1102,7 +1163,8 @@ async function handle(message) {
     send({ id: message.id, ...(artifactFailure(error) ?? { error: code }),
       ...(message.operation === "close" && code === "LOGINOM_RUNTIME_CLEANUP_FAILED" && error.audit_error
         ? { audit_error: error.audit_error } : {}),
-      ...(message.operation === "start" ? { startupDiagnostics: state.startupDiagnostics.splice(0) } : {}) }, message.operation === "close")
+      ...(message.operation === "start" ? { startupDiagnostics: state.startupDiagnostics.splice(0) } : {}) },
+    message.operation === "close" && code !== "LOGINOM_PACKAGE_VIEW_CLOSE_BLOCKED")
     if (message.operation === "start") {
       // Clean up immediately, but keep IPC until the owner requests an acknowledged close.
       // close() retains a rejection so that the later close request reports cleanup failure.
