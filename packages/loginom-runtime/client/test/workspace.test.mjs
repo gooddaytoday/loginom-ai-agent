@@ -138,7 +138,7 @@ function pageFixture({ authenticated = false, workflow = false, nativeWorkflow =
       else if(selector.includes('t.br;tb')){
         active=tabs.find(t=>selector.includes(t.tid));
       }
-      else {assert.equal(entryDelay,0,'menu must wait for homepage readiness');events.push('menu');if(selector.includes('btnOpenPackage'))pickerOpen=true;}
+      else {assert.equal(entryDelay,0,'menu must wait for homepage readiness');events.push('menu');if(selector.includes('btnOpenPackage')){pickerOpen=true;nativePicker.hidden=false;}}
     },
     async fill(value) { events.push({ fill: value });if(selector.includes('edtFileName'))openedPath=value; },
     async press(key) { assert.equal(key,'Tab');assert.ok(selector.includes('edtUsername'));events.push('username_lookup'); },
@@ -316,6 +316,44 @@ test('server-path opening from the exact native Files directory preserves the ex
   assert.ok(state.preserved_workflows.some(workflow=>workflow.graph_unchanged===true));
   assert.equal(fixture.events.filter(event=>event==='open_package').length,1);
   assert.equal(fixture.events.includes('create_draft'),false);
+});
+
+for (const entry of ['ready', 'masked', 'graph missing']) test('working copy from an open source package: '+entry, async () => {
+  const fixture = pageFixture({authenticated:true,nativeWorkflow:true});
+  const original = await execute(fixture,{intent:'open_package',operationId:'original',packagePath:'/test-account/Original.lgp'});
+  assert.equal(original.status,'READY',JSON.stringify(original));
+  const source = fixture.tabs.at(-1);
+  const graph = source.graph;
+  const scan = fixture.context.document.querySelectorAll;
+  let elapsed=0;
+  if(entry!=='ready')fixture.context.document.querySelectorAll=selector=>{
+    if(selector.includes('.bg-mask-message')&&(entry==='masked'||elapsed===0))
+      return [{...graph,matches:()=>true}];
+    if(entry==='graph missing'&&selector.includes(';cmpDiagram'))return [];
+    return scan(selector);
+  };
+  fixture.page.waitForTimeout=async ms=>{elapsed+=ms;};
+  const clock={now:()=>elapsed};
+  fixture.context.Date=clock;
+  fixture.events.length=0;
+  const path='/test-account/Копии агента/Original — правка агента.lgp';
+  const raw = await execute(fixture,{intent:'open_package',operationId:'copy',packagePath:path,timeoutMs:500},clock);
+  const receipt = parseWorkspacePreparation({content:[{type:'text',text:JSON.stringify(raw)}]});
+  if(entry==='ready'){
+    assert.equal(receipt.status,'READY',JSON.stringify(receipt));
+    assert.equal(receipt.package_ref.path,path);
+    assert.deepEqual(receipt.preserved_workflows,[{tab_tid:source.tid,graph_unchanged:true}]);
+    assert.equal(fixture.events.filter(event=>event==='open_package').length,1);
+  }else{
+    assert.equal(receipt.status,'NOT_READY');
+    assert.equal(receipt.reason,'DEADLINE');
+    assert.equal(receipt.phase,'workspace_entry_ready');
+    assert.equal(receipt.effect_possible,false);
+    assert.deepEqual(receipt.entry_readiness,{
+      blocked:entry==='masked',hard_blocked:false,ready:false,home_ready:false,files_ready:false,
+    });
+    assert.deepEqual(fixture.events,[]);
+  }
 });
 
 // LAB-1331: cleanup after Save As rebinds the package it reopened. This binding

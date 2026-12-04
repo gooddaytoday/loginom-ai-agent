@@ -317,7 +317,7 @@ async function prepareWorkspace(page, options) {
   let phase = 'page', createdDraft = false, effectPossible = options.recoverOnly === true, target = null;
   let stage = phase;
   const trace = [];
-  let authenticated = false;
+  let authenticated = false, entryReadiness;
   const remaining = () => {
     const now = Date.now();
     if (now >= deadline) throw new Error('DEADLINE');
@@ -367,6 +367,7 @@ async function prepareWorkspace(page, options) {
   const result = (status, reason, extra = {}) => ({ status, reason, phase, target,
     authenticated, created_draft: createdDraft, effect_possible: effectPossible,
     operation_id: options.operationId, session_id: options.sessionId, trace,
+    ...(reason==='DEADLINE'&&entryReadiness?{entry_readiness:entryReadiness}:{}),
     ...(status!=='READY'&&connectionRestore?restoreRefusal(connectionRestore):{}), ...extra });
   const missingPackage = proof => result('NOT_READY','PACKAGE_OPEN_REJECTED',{
     ...proof, authenticated:true, effect_possible:false, package_absence_verified:true, package_path:options.packagePath,
@@ -378,6 +379,10 @@ async function prepareWorkspace(page, options) {
   const inspect = async mode => {
     if (mode !== 'observe' && mode !== 'verify') stage = mode;
     const value = await inspectPage(mode);
+    if (mode === 'observe' && typeof value?.ready === 'boolean') {
+      const {blocked,hard_blocked,ready,home_ready,files_ready}=value;
+      entryReadiness={blocked,hard_blocked,ready,home_ready:home_ready===true,files_ready:files_ready===true};
+    }
     // Each verify sample reports the current restore state; a settled restore
     // leaves no stale diagnostic on a later unrelated refusal.
     if (mode === 'verify') connectionRestore = value?.connection_restore ?? null;
