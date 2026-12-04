@@ -8,6 +8,7 @@ import { SelectedPackageDiagram } from "./package-schema/page"
 
 export default function Packages(props: {
   selected?: PackageSelection
+  emptyHint: string
   actions: readonly PackageAction[]
   choose: () => void
   upload: (file?: File) => void
@@ -45,7 +46,7 @@ export default function Packages(props: {
             <ui.Button onClick={() => props.upload(local()?.file)}>{ctx.t("packages.fromComputer")}</ui.Button>
           </div>
         </header>
-        <Switch fallback={<p class="text-text-weak">{ctx.t("packages.noSelection")}</p>}>
+        <Switch fallback={<p class="text-text-weak">{props.emptyHint}</p>}>
           <Match when={local()} keyed>
             {(entry) => (
               <section class="rounded-xl border border-border-weak-base p-4">
