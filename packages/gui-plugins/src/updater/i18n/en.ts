@@ -9,11 +9,13 @@ export default {
   "action.reload": "Reload to update",
   "action.reloading": "Reloading…",
   "toast.latest.title": "You're up to date",
+  "toast.latest.desktopTitle": "You have the latest version",
   "toast.latest.description": "You're running the latest version of Loginom AI Agent.",
   "migration.title": "Move from Beta to Stable",
   "migration.description":
     "For now, Loginom AI Agent Beta is moving to Loginom AI Agent Stable. Download version {{version}}, then install Loginom AI Agent from the disk image to continue receiving updates.",
   "section.title": "Updates",
+  "version.title": "Current version",
   "releaseNotes.title": "Release notes",
   "releaseNotes.description": "Show What's New popups after updates",
   "check.title": "Check for updates",

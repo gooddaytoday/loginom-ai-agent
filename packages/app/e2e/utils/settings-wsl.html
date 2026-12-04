@@ -12,6 +12,7 @@
       mount({
         server: query.get("server"),
         mode: query.get("mode"),
+        updaterVersion: query.get("updater-version"),
         locale: query.get("locale") === "ru" ? "ru" : "en",
         wsl: query.get("wsl"),
         cli: query.get("cli"),
@@ -23,6 +24,9 @@
         distros: query.get("distros"),
         busy: query.get("busy"),
         updater: query.get("updater"),
+        updaterState: query.get("updater-state"),
+        updaterCheckResult: query.get("updater-check-result"),
+        updaterDownloadError: query.get("updater-download-error"),
         groupedSettings: query.has("grouped-settings"),
         loginomWindow: query.get("loginomWindow"),
       })
