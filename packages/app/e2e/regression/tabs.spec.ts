@@ -36,7 +36,7 @@ import {
   openLocalPackages,
   withLocalPackageServer,
 } from "../utils/loginom-local-packages"
-import { loginomProductPlugin } from "../utils/loginom-settings"
+import { loginomProductPlugin, loginomSettingsFixture } from "../utils/loginom-settings"
 
 const a = { id: "ses_tab_a", title: "Tab A session" }
 
@@ -419,6 +419,93 @@ for (const viewport of [
   test.describe(() => {
     test.use({ hasTouch: viewport.width === 390 })
     test(`Loginom package picker and page at ${viewport.width}px`, checkPackagePicker)
+
+    for (const [locale, labels] of [
+      [
+        "ru",
+        {
+          pick: "Пакет из Loginom…",
+          open: "Открыть страницу «Пакеты»",
+          fromComputer: "С компьютера",
+          upload: "Загрузить копию и открыть",
+          cancel: "Отмена",
+          warning:
+            "Не удалось подтвердить загрузку или удаление временного файла. Перед повтором проверьте «Мою папку» в Loginom.",
+        },
+      ],
+      [
+        "en",
+        {
+          pick: "Package from Loginom…",
+          open: "Open Packages",
+          fromComputer: "From this computer",
+          upload: "Upload a copy and open",
+          cancel: "Cancel",
+          warning: "Could not confirm the upload or temporary file cleanup. Check My Folder in Loginom before retrying.",
+        },
+      ],
+    ] as const) {
+      test(`interrupted upload stays with its conversation and leaves the composer in place at ${viewport.width}px (${locale})`, async ({
+        page,
+      }, testInfo) => {
+        await page.setViewportSize(viewport)
+
+        const connection = loginomSettingsFixture()
+
+        const workspace = await openSession(page, {
+          name: "Packages",
+          sessions: [a, b],
+          seed: { locale, storage: { "opencode.e2e.page-plugin": "packages", "opencode.e2e.loginom-composer": "1" } },
+          plugins: [loginomProductPlugin],
+          onRpc: (request) => connection.onRpc?.(request) ?? idleLoginomHeaderRpc(request),
+        })
+
+        const narrow = isNarrowViewport(viewport)
+        const plus = page.locator('[data-action="composer-attach"], [data-action="composer-attach-file"]').filter({ visible: true })
+        const pick = page.getByRole("menuitem", { name: labels.pick })
+        const composerBounds = async () => ({ plus: await plus.boundingBox(), editor: await workspace.editor.boundingBox() })
+
+        await expect(plus).toBeVisible()
+        const before = await composerBounds()
+        await page.screenshot({ path: testInfo.outputPath("before-cancel.png") })
+        await plus.click()
+        await pick.click()
+        await page.getByRole("dialog").getByRole("button", { name: labels.open }).click()
+        await page.getByRole("button", { name: labels.fromComputer }).click()
+
+        const dialog = page.getByRole("dialog", { name: labels.fromComputer })
+        await dialog.locator('input[type="file"]').setInputFiles({
+          name: "copy.lgp",
+          mimeType: "application/octet-stream",
+          buffer: Buffer.from("demo"),
+        })
+        const pending = await holdRoute(page, /\/api\/rpc\/loginom\.package-upload\/upload(?:\?|$)/)
+        await dialog.getByRole("button", { name: labels.upload }).click()
+        await pending.arrived
+        await page.goBack()
+        await expectPath(page, sessionHref(a.id))
+        await dialog.getByRole("button", { name: labels.cancel }).click()
+        await expect(dialog).toBeHidden()
+        pending.release()
+
+        const warning = page.getByRole("alert").filter({ hasText: labels.warning })
+        await expect(warning).toBeVisible()
+        await page.screenshot({ path: testInfo.outputPath("after-cancel.png") })
+        expect.soft(await composerBounds()).toEqual(before)
+
+        if (narrow) await plus.tap()
+        else await plus.click()
+        await expect(pick).toBeVisible()
+        await page.keyboard.press("Escape")
+
+        if (narrow) await page.locator('[data-slot="mobile-tabs-trigger"]').click()
+        const navigation = narrow ? page.locator('[data-slot="mobile-tabs-drawer"]') : page
+        await navigation.locator(`a[data-titlebar-tab-link][href="${sessionHref(b.id)}"]`).click()
+        await expectSessionTitle(page, b.title)
+        await page.screenshot({ path: testInfo.outputPath("conversation-b.png") })
+        await expect(warning).toHaveCount(0)
+      })
+    }
   })
 
   async function checkPackagePicker({ page }: { page: Page }, testInfo: TestInfo) {

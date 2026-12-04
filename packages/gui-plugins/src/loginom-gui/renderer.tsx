@@ -1,10 +1,11 @@
 import type { ConversationSkillDraft } from "@loginom-ai-agent/loginom-agent/conversation-skill"
 import { isModelServerID } from "@loginom-ai-agent/loginom-host/model-server-id"
 import { dashboardLinkChannel } from "@loginom-ai-agent/product/dashboard-link"
-import { bindPlugin, createKeyed, SettingsPage, Slot, type Plugin } from "@opencode/plugin/gui"
+import { bindPlugin, createKeyed, SettingsPage, type Plugin } from "@opencode/plugin/gui"
 import {
   builtinContext,
   BuiltinProviderSetup,
+  BuiltinSlot,
   Page,
   PermissionDock,
   QuestionRenderer,
@@ -277,8 +278,14 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
 
   const Picker = lazy(() => import("./package-picker"))
   const Packages = lazy(() => import("./packages-page"))
-  const [uploadWarning, setUploadWarning] = createSignal<"packages" | "window">()
-  let packagesMounted = false
+  const [uploadWarning, setUploadWarning] = createSignal<{ ownerPath: string | undefined }>()
+  const packagesPath = `/page/${ctx.id}/packages`
+  let packagesOrigin: string | undefined
+
+  createKeyed(ctx.router.path, (path) => {
+    if (path !== packagesPath) packagesOrigin = path
+  })
+
   const history = ctx.stores.recent
   const [connectionCheck, setConnectionCheck] = createSignal(0)
   const [selected, setSelected] = createSignal<PackageSelection>()
@@ -303,6 +310,9 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     file?: File
     select?: (input: PackageSelection) => void
   }) {
+    // Browser Back can leave the upload dialog open after the Packages page unmounts.
+    const origin = packagesOrigin
+
     ctx.dialogs.open((dialog) => (
       <Suspense>
         <Picker
@@ -325,7 +335,9 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
           connectionCard={() => connection.pickerCard(() => open(options), dialog.close)}
           close={dialog.close}
           onUploadInterrupted={() => {
-            if (!ctx.signal.aborted) setUploadWarning(packagesMounted ? "packages" : "window")
+            if (ctx.signal.aborted) return
+
+            setUploadWarning({ ownerPath: ctx.router.path() === packagesPath ? undefined : origin })
           }}
           showPage={options.showPage}
           select={(input) => {
@@ -386,11 +398,14 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   })
   registerStartScreen(ctx)
 
-  ctx.add(Slot, {
-    at: "window.bottom",
+  ctx.add(BuiltinSlot, {
+    at: "composer.above",
     render: () => (
-      <Show when={uploadWarning() === "window"}>
-        <p role="alert" class="shrink-0 border-t border-border-weak-base px-4 py-2 text-13-regular text-v2-state-fg-danger">
+      <Show when={uploadWarning()?.ownerPath === ctx.router.path()}>
+        <p
+          role="alert"
+          class="pointer-events-none absolute inset-x-0 z-10 -mt-2 -translate-y-full rounded-lg border border-border-weak-base bg-surface-base px-3 py-2 text-13-regular text-v2-state-fg-danger"
+        >
           {ctx.t("packages.uploadUncertain")}
         </p>
       </Show>
@@ -403,11 +418,6 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
       return ctx.t("packages.title")
     },
     render: () => {
-      packagesMounted = true
-      onCleanup(() => { packagesMounted = false })
-
-      if (uploadWarning() === "window") setUploadWarning("packages")
-
       const restored = restoreLocalPackage(() => {
         const path = selected() ? undefined : savedPath()
 
@@ -427,7 +437,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
           <Packages
             selected={guard.visible()}
             emptyHint={ctx.t(restored().emptyHint)}
-            uploadInterrupted={uploadWarning() === "packages"}
+            uploadInterrupted={uploadWarning() !== undefined}
             actions={actions()}
             choose={() => open({ select: selectPackage })}
             upload={(file) => {
