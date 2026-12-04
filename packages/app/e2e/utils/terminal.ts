@@ -12,7 +12,7 @@ export function terminalScreen(page: Page, ptyID: string) {
 export async function terminalText(page: Page, screen: Locator) {
   const box = await screen.locator("canvas").boundingBox()
 
-  if (!box) throw new Error("The terminal has no canvas")
+  if (!box) return null
 
   // An empty selection copies nothing, so an earlier copy must not pass for the screen.
   await page.evaluate(() => navigator.clipboard.writeText(""))

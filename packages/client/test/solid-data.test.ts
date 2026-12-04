@@ -5,8 +5,10 @@ import { unwrap } from "solid-js/store"
 import { createData, type CreateDataInput } from "../src/solid"
 import {
   OpenCode,
+  type FormInfo,
   type ModelInfo,
   type OpenCodeEvent,
+  type PermissionRequest,
   type Project,
   type SessionInfo,
   type SessionMessageAssistant,
@@ -21,6 +23,67 @@ const session = (viewed: number): SessionInfo => ({
   time: { created: 0, updated: 0, idle: 2, viewed },
   location: { directory: "/project" },
 })
+
+test.each(["form.created", "form.replied", "form.cancelled"] as const)(
+  "keeps %s when a session form list finishes late",
+  async (type) => {
+    const sessionID = "ses_refresh"
+    const location = { directory: "/project" }
+    const existing: FormInfo = {
+      id: "form_existing",
+      sessionID,
+      title: "Existing question",
+      fields: [{ key: "answer", type: "string" }],
+    }
+    const changed = { ...existing, id: "form_changed", title: "Changed question" }
+    const reading = Promise.withResolvers<void>()
+    const snapshot = Promise.withResolvers<Response>()
+    const api = OpenCode.make({
+      baseUrl: "http://opencode.local",
+      fetch: () => {
+        reading.resolve()
+        return snapshot.promise
+      },
+    })
+    const listeners = new Set<Parameters<CreateDataInput["event"]["listen"]>[0]>()
+    const setup = createRoot((dispose) => ({
+      data: createData({
+        api: () => api,
+        directory: location.directory,
+        event: {
+          on: () => () => {},
+          listen(handler) {
+            listeners.add(handler)
+            return () => listeners.delete(handler)
+          },
+        },
+      }),
+      dispose,
+    }))
+
+    try {
+      const sync = setup.data.session.form.sync(sessionID)
+      await reading.promise
+      const base = { id: "evt_form", created: 1, location }
+      const details: OpenCodeEvent =
+        type === "form.created"
+          ? { ...base, type, data: { form: changed } }
+          : type === "form.replied"
+            ? { ...base, type, data: { id: changed.id, sessionID, answer: { answer: "Yes" } } }
+            : { ...base, type, data: { id: changed.id, sessionID } }
+      listeners.forEach((handler) => handler({ name: details.type, details }))
+
+      snapshot.resolve(Response.json({ data: type === "form.created" ? [existing] : [existing, changed] }))
+      await sync
+
+      expect(setup.data.session.form.list(sessionID)?.map((form) => form.id)).toEqual(
+        type === "form.created" ? [existing.id, changed.id] : [existing.id],
+      )
+    } finally {
+      setup.dispose()
+    }
+  },
+)
 
 function transcriptFixture(
   snapshot: () => SessionMessageAssistant[] | Promise<SessionMessageAssistant[]>,
@@ -2504,6 +2567,67 @@ function activityFixture(read: () => Response | Promise<Response>, sessions: Ses
     dispose,
   }))
 }
+
+const permission: PermissionRequest = {
+  id: "per_report",
+  sessionID: "ses_report",
+  action: "write",
+  resources: ["report.pdf"],
+}
+
+test.each([
+  { type: "permission.asked", data: permission },
+  {
+    type: "permission.replied",
+    data: { sessionID: permission.sessionID, requestID: permission.id, reply: "once" },
+  },
+] satisfies Pick<Extract<OpenCodeEvent, { type: `permission.${string}` }>, "type" | "data">[])(
+  "preserves $type when an older permission list arrives",
+  async (event) => {
+    const other = { ...permission, id: "per_other", resources: ["report.docx"] }
+    const asked = event.type === "permission.asked"
+    const started = Promise.withResolvers<void>()
+    const snapshot = Promise.withResolvers<Response>()
+    const listeners = new Set<Parameters<CreateDataInput["event"]["listen"]>[0]>()
+    const api = OpenCode.make({
+      baseUrl: "http://opencode.local",
+      fetch: () => {
+        started.resolve()
+        return snapshot.promise
+      },
+    })
+    const setup = createRoot((dispose) => ({
+      data: createData({
+        api: () => api,
+        directory: "/project",
+        event: {
+          on: () => () => {},
+          listen(handler) {
+            listeners.add(handler)
+            return () => listeners.delete(handler)
+          },
+        },
+      }),
+      dispose,
+    }))
+
+    try {
+      const reading = setup.data.session.permission.sync(permission.sessionID)
+      await started.promise
+      const details = { ...event, id: "evt_permission", created: 1, location: { directory: "/project" } }
+      listeners.forEach((listener) => listener({ name: details.type, details }))
+
+      snapshot.resolve(Response.json({ data: asked ? [other] : [other, permission] }))
+      await reading
+
+      expect(unwrap(setup.data.session.permission.list(permission.sessionID))).toEqual(
+        asked ? [other, permission] : [other],
+      )
+    } finally {
+      setup.dispose()
+    }
+  },
+)
 
 async function wait(check: () => boolean) {
   const started = Date.now()

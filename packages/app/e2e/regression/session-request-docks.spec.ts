@@ -537,10 +537,19 @@ test("keeps a typed MCP elicitation answer across a session switch and submits i
   const input = dock.getByRole("textbox", { name: "Environment", exact: true })
   await input.fill("staging")
 
-  await page.locator(`[data-titlebar-tab-slot]:has(a[href="${sessionHref(other.id)}"])`).click()
+  const narrow = (page.viewportSize()?.width ?? 1280) < 768
+  const drawer = page.getByRole("dialog", { name: "Tabs", exact: true })
+  const tabs = narrow ? drawer : page
+  const selectSession = async (id: string) => {
+    if (narrow) await page.getByRole("button", { name: "Tabs", exact: true }).click()
+    await tabs.locator(`[data-titlebar-tab-link][href="${sessionHref(id)}"]`).click()
+    if (narrow) await expect(drawer).toBeHidden()
+  }
+
+  await selectSession(other.id)
   await expectSessionTitle(page, other.title)
   await expect(dock).toHaveCount(0)
-  await page.locator(`[data-titlebar-tab-slot]:has(a[href="${sessionHref(sessionID)}"])`).click()
+  await selectSession(sessionID)
   await expectSessionTitle(page, title)
   await expect(input).toHaveValue("staging")
 
@@ -728,6 +737,7 @@ test("loads a running subagent's question without polling idle subagents on ever
   ).toBeVisible()
 
   // Every session update used to re-request the forms of the whole subagent tree.
+  const renamedTitle = "Renamed request docks"
   await workspace.push(
     [...idleIDs, sessionID].map(
       (id, index) =>
@@ -737,11 +747,15 @@ test("loads a running subagent's question without polling idle subagents on ever
           created: index + 2,
           type: "session.renamed",
           durable: { aggregateID: id, seq: 1, version: 1 },
-          data: { sessionID: id, title: id === sessionID ? "Renamed request docks" : `${id} renamed` },
+          data: { sessionID: id, title: id === sessionID ? renamedTitle : `${id} renamed` },
         }) as OpenCodeEvent,
     ),
   )
-  await expect(page.getByRole("heading", { name: "Renamed request docks", exact: true })).toBeVisible()
+  if ((page.viewportSize()?.width ?? 1280) < 768) {
+    await expectSessionTitle(page, renamedTitle)
+  } else {
+    await expect(page.getByRole("heading", { name: renamedTitle, exact: true })).toBeVisible()
+  }
   expect(forms.toSorted()).toEqual([`/api/session/${runningID}/form`, `/api/session/${sessionID}/form`].toSorted())
 })
 

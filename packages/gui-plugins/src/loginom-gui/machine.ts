@@ -239,6 +239,25 @@ export function transitionProjectForm(state: ProjectForm, event: ProjectFormEven
   }
 }
 
+export type UploadWarnings = ReadonlyMap<string | undefined, "packages" | "conversation">
+
+export type UploadWarningEvent =
+  | { type: "interrupted"; ownerPath: string | undefined; surface: "packages" | "conversation" }
+  | { type: "cleared"; ownerPath: string | undefined }
+
+export function transitionUploadWarning(state: UploadWarnings, event: UploadWarningEvent): UploadWarnings {
+  const warning = event.type === "interrupted" ? event.surface : undefined
+
+  if (state.get(event.ownerPath) === warning) return state
+
+  const next = new Map(state)
+
+  if (warning) next.set(event.ownerPath, warning)
+  else next.delete(event.ownerPath)
+
+  return next
+}
+
 export type UploadFailure = "invalidFile" | "fileTooLarge" | "nameTaken" | "sessionLimit" | "uploadFailed" | "uploadUncertain"
 
 export type UploadState =
@@ -863,6 +882,7 @@ export function transitionSidebarAction(state: SidebarActionState, event: Sideba
       if (state.type === "working") return keep
 
       const dialog = { prompt: event.prompt }
+
       if (event.prompt.type !== "deleteConversation")
         return { state: { type: "editing", attempt, dialog }, effects: [] }
 
@@ -871,8 +891,10 @@ export function transitionSidebarAction(state: SidebarActionState, event: Sideba
         effects: [{ type: "count", attempt, id: event.prompt.id }],
       }
     }
+
     case "cancel":
       if (state.type === "working") return keep
+
       return { state: { type: "closed", attempt }, effects: [] }
     case "submit": {
       if (state.type !== "editing") return keep
@@ -890,11 +912,14 @@ export function transitionSidebarAction(state: SidebarActionState, event: Sideba
         effects: [{ type: "execute", attempt, action }],
       }
     }
+
     case "run":
       if (state.type !== "closed") return keep
+
       return { state: { type: "working", attempt }, effects: [{ type: "execute", attempt, action: event.action }] }
     case "counted":
       if (state.type !== "counting" || event.attempt !== state.attempt) return keep
+
       return {
         state: {
           type: "editing",

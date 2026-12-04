@@ -9,6 +9,7 @@ import { SelectedPackageDiagram } from "./package-schema/page"
 export default function Packages(props: {
   selected?: PackageSelection
   emptyHint: string
+  uploadInterrupted: boolean
   actions: readonly PackageAction[]
   choose: () => void
   upload: (file?: File) => void
@@ -19,6 +20,14 @@ export default function Packages(props: {
   const ui = ctx.ui
   const local = () => props.selected?.kind === "file" ? props.selected : undefined
   const remote = () => props.selected?.kind === "loginom" ? props.selected : undefined
+
+  const uploadWarning = () => (
+    <Show when={props.uploadInterrupted}>
+      <p role="alert" class="text-13-regular text-v2-state-fg-danger">
+        {ctx.t("packages.uploadUncertain")}
+      </p>
+    </Show>
+  )
 
   const diagram = (entry: PackageSelection) => (
     <SelectedPackageDiagram
@@ -46,6 +55,7 @@ export default function Packages(props: {
             <ui.Button onClick={() => props.upload(local()?.file)}>{ctx.t("packages.fromComputer")}</ui.Button>
           </div>
         </header>
+        <Show when={!local()}>{uploadWarning()}</Show>
         <Switch fallback={<p class="text-text-weak">{props.emptyHint}</p>}>
           <Match when={local()} keyed>
             {(entry) => (
@@ -54,7 +64,8 @@ export default function Packages(props: {
                   <h2 class="min-w-0 break-all">{entry.file.name}</h2>
                   <ui.Button onClick={() => props.upload(entry.file)}>{ctx.t("packages.copy")}</ui.Button>
                 </div>
-                <div class="mt-4">
+                <div class="mt-4 flex flex-col gap-4">
+                  {uploadWarning()}
                   {diagram(entry)}
                 </div>
               </section>
