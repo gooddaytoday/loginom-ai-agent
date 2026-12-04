@@ -12,6 +12,7 @@ runs:
     - uses: mlugg/setup-zig@8d6198c65fb0feaa111df26e6b467fea8345e46f # v2.0.5
       with:
         version: 0.16.0
+        use-cache: ${{ github.event_name != 'push' || github.ref_type != 'tag' }}
         cache-key: ${{ inputs.target }}
 
     - name: Configure baseline Zig builds
@@ -36,9 +37,12 @@ runs:
 
     - name: Install Rust
       shell: bash
-      run: rustup toolchain install 1.90.0 --profile minimal --target "${{ inputs.target }}"
+      env:
+        TARGET: ${{ inputs.target }}
+      run: rustup toolchain install 1.90.0 --profile minimal --target "$TARGET"
 
     - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+      if: github.event_name != 'push' || github.ref_type != 'tag'
       with:
         key: pty-${{ inputs.target }}-zig-0.16.0
         workspaces: packages/process-daemon -> target

@@ -7,6 +7,7 @@ import { trackedSnapshot } from "./tracked"
 const { read } = trackedSnapshot(resolve(import.meta.dir, "../../.."))
 const workflow = read(".github/workflows/loginom-pty.yml")
 const action = read(".github/actions/setup-rust-pty/action.yml")
+const smoke = read(".github/actions/setup-rust-pty/smoke/action.yml")
 const doc: any = (Bun as any).YAML.parse(workflow)
 const job = doc.jobs.pty
 
@@ -20,8 +21,10 @@ describe("loginom-pty workflow", () => {
     expect(doc.on.workflow_call.inputs.targets.default).toBe("")
     // Only targets without a cached binary are built; the plan job reads the input and falls back to all three.
     expect(job.strategy.matrix.target).toBe("${{ fromJSON(needs.plan.outputs.missing) }}")
-    expect(workflow).toContain('echo "all=${REQUESTED:-$ALL_TARGETS}"')
-    expect(doc.jobs.plan.steps.find((step: any) => step.id === "targets").env.REQUESTED).toBe("${{ inputs.targets }}")
+    expect(workflow).toContain('echo "all=${REQUESTED_TARGETS:-$ALL_TARGETS}"')
+    expect(doc.jobs.plan.steps.find((step: any) => step.id === "targets").env.REQUESTED_TARGETS).toBe(
+      "${{ inputs.targets }}",
+    )
     expect(job["runs-on"]).toContain("contains(matrix.target, 'linux') && 'ubuntu-22.04'")
     expect(job["runs-on"]).toContain("contains(matrix.target, 'apple') && 'macos-15'")
     expect(job["runs-on"]).toContain("|| 'windows-2022'")
@@ -31,13 +34,13 @@ describe("loginom-pty workflow", () => {
 
   test("Linux is linked against glibc 2.30 and verified with readelf", () => {
     expect(doc.env.GNU_GLIBC_VERSION).toBe("2.30")
-    expect(workflow).toContain('cargo zigbuild --locked --release --target "${{ matrix.target }}.$GNU_GLIBC_VERSION"')
+    expect(workflow).toContain('cargo zigbuild --locked --release --target "$TARGET.$GNU_GLIBC_VERSION"')
     expect(workflow).toContain("readelf --version-info")
   })
 
   test("the smoke step checks the product name, a play session and the shipped artifact", () => {
-    expect(workflow).toContain('"loginom-ai-agent-pty $version (protocol $protocol)"')
-    expect(workflow).toContain('play --runtime-dir "$runtime" --name smoke')
+    expect(smoke).toContain('"loginom-ai-agent-pty $version (protocol $protocol)"')
+    expect(smoke).toContain('play --runtime-dir "$runtime" --name smoke')
     expect(workflow).toContain("if-no-files-found: error")
     expect(workflow).not.toContain("opencode-pty")
   })
@@ -67,11 +70,12 @@ describe("loginom-pty workflow", () => {
     }
   })
 
-  test("a cached target never starts a build runner and is published as the same artifact", () => {
+  test("a cached target is smoke-tested on its native runner before publishing the same artifact", () => {
+    const nonTagPush = "github.event_name != 'push' || github.ref_type != 'tag'"
     expect(doc.jobs.plan["runs-on"]).toBe("ubuntu-24.04")
-    expect(doc.jobs.reuse["runs-on"]).toBe("ubuntu-24.04")
+    expect(doc.jobs.reuse["runs-on"]).toBe(job["runs-on"])
     expect(doc.jobs.reuse.strategy.matrix.target).toBe("${{ fromJSON(needs.plan.outputs.cached) }}")
-    expect(doc.jobs.reuse.if).toBe("needs.plan.outputs.cached != '[]'")
+    expect(doc.jobs.reuse.if).toBe(`(${nonTagPush}) && needs.plan.outputs.cached != '[]'`)
     expect(job.if).toBe("needs.plan.outputs.missing != '[]'")
     const upload = (name: string) =>
       doc.jobs[name].steps.find((step: any) => step.uses?.startsWith("actions/upload-artifact@")).with.name
@@ -80,9 +84,22 @@ describe("loginom-pty workflow", () => {
     // The lookup never downloads, and a restore on a hit must not fall through to an empty artifact.
     const lookups = doc.jobs.plan.steps.filter((step: any) => step.uses?.startsWith("actions/cache/restore@"))
     expect(lookups).toHaveLength(3)
-    for (const step of lookups) expect(step.with["lookup-only"]).toBe(true)
+    for (const step of lookups) {
+      expect(step.with["lookup-only"]).toBe(true)
+      expect(step.if).toContain(nonTagPush)
+    }
     const restore = doc.jobs.reuse.steps.find((step: any) => step.uses?.startsWith("actions/cache/restore@"))
     expect(restore.with["fail-on-cache-miss"]).toBe(true)
+    for (const name of ["reuse", "pty"]) {
+      const steps = doc.jobs[name].steps
+      const smokeIndex = steps.findIndex(
+        (step: { uses?: string }) => step.uses === "./.github/actions/setup-rust-pty/smoke",
+      )
+      expect(smokeIndex).toBeGreaterThan(-1)
+      expect(smokeIndex).toBeLessThan(
+        steps.findIndex((step: { uses?: string }) => step.uses?.startsWith("actions/upload-artifact@")),
+      )
+    }
   })
 
   test("the cache key covers every input of the binary and the target, and is saved only after the smoke test", () => {
