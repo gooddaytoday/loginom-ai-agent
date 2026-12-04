@@ -435,6 +435,66 @@ for (const width of [1440, 390]) {
   })
 }
 
+for (const newTimeline of [false, true]) {
+  for (const width of [1440, 390]) {
+    const viewport = `${newTimeline ? "new" : "original"} timeline at ${width}px`
+
+    test(`focus after actions: moves from the unavailable schema to retry in the ${viewport}`, async ({ page }, testInfo) => {
+      const { card, failNextStatus } = await setupPackageChanges(page, { width, newTimeline, review: "changes" })
+      const save = card.getByRole("button", { name: "Сохранить новой версией", exact: true })
+      const schema = card.getByRole("button", { name: "Посмотреть на схеме", exact: true })
+      await expect(save).toBeEnabled()
+      await save.focus()
+      await page.keyboard.press("Tab")
+      await expect(schema).toBeFocused()
+
+      await failNextStatus()
+      await page.evaluate(() => window.dispatchEvent(new Event("focus")))
+      const retry = card.getByRole("button", { name: "Повторить проверку", exact: true })
+      await expect(retry).toBeVisible()
+      await expect(schema).toHaveCount(0)
+      await expect(retry).toBeFocused()
+      expect(await focusedAXNode(page)).toEqual({ role: "button", name: "Повторить проверку" })
+      await page.screenshot({ path: testInfo.outputPath("schema-journal-retry-focus.png"), animations: "disabled" })
+    })
+
+    test(`focus after actions: restores focus after cancelling restore during a journal read in the ${viewport}`, async ({
+      page,
+    }, testInfo) => {
+      const { card, calls } = await setupPackageChanges(page, { width, newTimeline })
+      await card.getByRole("button", { name: "Заменить исходный…" }).press("Enter")
+      await page.getByRole("dialog", { name: "Заменить исходный пакет?" })
+        .getByRole("button", { name: "Заменить", exact: true }).press("Enter")
+      const restore = card.getByRole("button", { name: "Вернуть прежнюю версию", exact: true })
+      await expect(restore).toBeEnabled()
+      await restore.press("Enter")
+      const dialog = page.getByRole("dialog", { name: "Вернуть прежнюю версию?" })
+      await expect(dialog).toBeVisible()
+      const journal = await holdRoute(page, /\/loginom\.package-copy\/status(?:\?|$)/)
+
+      try {
+        await page.evaluate(() => window.dispatchEvent(new Event("focus")))
+        await journal.arrived
+        await page.keyboard.press("Escape")
+        await expect(dialog).toHaveCount(0)
+        const active = await card.evaluate((element) => element === document.activeElement ? null : document.activeElement?.tagName)
+
+        expect.soft(active).toBeNull()
+        expect.soft(await focusedAXNode(page)).toEqual({ role: "region", name: "Изменения пакета" })
+
+        journal.release()
+        await expect(restore).toBeEnabled()
+        await expect(restore).toBeFocused()
+        expect(await focusedAXNode(page)).toEqual({ role: "button", name: "Вернуть прежнюю версию" })
+        expect(calls.map(({ method }) => method)).toEqual(["replace-original"])
+        await page.screenshot({ path: testInfo.outputPath("restore-journal-opener-focus.png"), animations: "disabled" })
+      } finally {
+        journal.release()
+      }
+    })
+  }
+}
+
 test("shows settings and connections published by a confirmed package save", async ({ page }, testInfo) => {
   const { card } = await setupPackageChanges(page, { review: "changes" })
   await page.setViewportSize({ width: 1280, height: 1080 })

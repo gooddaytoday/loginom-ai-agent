@@ -110,11 +110,14 @@ export function PackageChangesCard(props: {
   let readGeneration = 0
   const [journal, setJournal] = createSignal<"checking" | "fresh" | "failed">("checking")
   let cardElement: HTMLElement | undefined
+  let actionButtons: HTMLDivElement | undefined
   let finishFocus: ReturnType<typeof holdActionFocus> | undefined
 
   const holdFocus = (button?: HTMLButtonElement) => {
     finishFocus = holdActionFocus(cardElement, button)
   }
+
+  const showsActions = (value: Outcome) => value.kind !== "discarded" && value.kind !== "stale" && value.kind !== "unavailable"
 
   const replacementRequest = createMemo(() => props.replacements.request(props.session, card()))
   const pendingReplacement = () => replacementRequest() !== undefined
@@ -175,6 +178,8 @@ export function PackageChangesCard(props: {
       }
 
       if (!check && !failed && unchanged && (current.kind === "ready" || current.kind === "opening")) return
+
+      if (!showsActions(next) && actionButtons?.contains(actionButtons.ownerDocument.activeElement)) holdFocus()
 
       setState({
         kind: current.kind === "opening" ? "opening" : "ready",
@@ -257,14 +262,17 @@ export function PackageChangesCard(props: {
     }
   }
 
-  async function act(action: Action) {
+  async function act(action: Action, opener?: HTMLButtonElement) {
     const current = session()
 
     if (!current || !ready() || disabled(action)) return
 
     let actionState = transition(state(), { kind: "start", action })
 
-    if (actionState.kind === "working") holdFocus()
+    // Let dialog dismissal return to the card even if a journal read hides its opener.
+    if (actionState.kind === "confirming") holdFocus(opener)
+    else if (actionState.kind === "working") holdFocus()
+
     setState(actionState)
 
     try {
@@ -514,8 +522,8 @@ export function PackageChangesCard(props: {
       <Show when={state().openFailed}>
         <p role="alert" class="text-text-danger-base">{ctx.t("changes.openFailed")}</p>
       </Show>
-      <Show when={!editing() && outcome().kind !== "discarded" && outcome().kind !== "stale" && outcome().kind !== "unavailable"}>
-        <div class="flex flex-wrap items-center gap-2">
+      <Show when={!editing() && showsActions(outcome())}>
+        <div ref={actionButtons} class="flex flex-wrap items-center gap-2">
           <Switch>
             <Match when={outcome().kind === "draft"}>
               <Button size="small" variant="contrast" data-primary-action data-journal-action disabled={disabled()} onClick={() => void act("save")}>
@@ -574,7 +582,13 @@ export function PackageChangesCard(props: {
             </Button>
           </Show>
           <Show when={outcome().kind === "draft" || saved()?.fingerprint}>
-            <Button size="small" variant="ghost" data-journal-action disabled={disabled("replace")} onClick={() => void act("replace")}>
+            <Button
+              size="small"
+              variant="ghost"
+              data-journal-action
+              disabled={disabled("replace")}
+              onClick={(event: MouseEvent & { currentTarget: HTMLButtonElement }) => void act("replace", event.currentTarget)}
+            >
               {ctx.t("changes.replace")}
             </Button>
           </Show>
@@ -599,8 +613,15 @@ export function PackageChangesCard(props: {
                 {ctx.t("changes.undo")}
               </Button>
             </Match>
-            <Match when={outcome().kind === "replaced" && freshActions()}>
-              <Button size="small" variant="ghost" data-journal-action disabled={disabled("restore")} onClick={() => void act("restore")}>
+            <Match when={outcome().kind === "replaced"}>
+              <Button
+                size="small"
+                variant="ghost"
+                data-journal-action
+                hidden={!freshActions()}
+                disabled={!freshActions() || disabled("restore")}
+                onClick={(event: MouseEvent & { currentTarget: HTMLButtonElement }) => void act("restore", event.currentTarget)}
+              >
                 {ctx.t("changes.restore")}
               </Button>
             </Match>
