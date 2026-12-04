@@ -44,6 +44,9 @@ export function DialogAddWslServer(props: DialogWslServerProps) {
   const model = controller.model
   const primaryButton = () => model().primaryButton
 
+  const installDistroAction = () =>
+    language.t(language.locale.locale() === "ru" ? "onboarding.installDistroAction" : "onboarding.installDistro")
+
   const primaryButtonStyle = () => {
     const minWidth = primaryButton().minWidth
 
@@ -151,7 +154,7 @@ export function DialogAddWslServer(props: DialogWslServerProps) {
                     style={{ "min-width": "99px" }}
                     onClick={controller.installCatalogDistro}
                   >
-                    <Show when={model().installingCatalogDistro} fallback={language.t("onboarding.installDistro")}>
+                    <Show when={model().installingCatalogDistro} fallback={installDistroAction()}>
                       <Loader />
                     </Show>
                   </Button>
@@ -435,6 +438,7 @@ function DialogWslSetup(props: {
 
   const description = () => {
     if (props.state === "pendingRestart") return language.t("onboarding.windowsRestartRequired")
+
     if (props.downloadsBlocked) return language.t("error.networkBlocked")
 
     if (!props.installable) return language.t("onboarding.wslUnavailable.description")

@@ -338,7 +338,7 @@ describe("signed CLI update notifier", () => {
       expect(builtIn.requests).toEqual([])
       expect(managed.requests.splice(0).toSorted()).toEqual(["/feed/stable/cli.json", "/feed/stable/cli.json.sig"])
       expect(builtIn.output.splice(0)).toEqual([
-        `Доступна версия 0.4.0 — скачать: ${managed.input.feed}stable/0.4.0/cli-linux.tar.gz\n`,
+        `Доступно обновление CLI до версии 0.4.0. Скачать: ${managed.input.feed}stable/0.4.0/cli-linux.tar.gz\n`,
       ])
       await fs.unlink(path.join(builtIn.input.data, "update-notifier.json"))
     }
@@ -397,7 +397,7 @@ describe("signed CLI update notifier", () => {
       "/feed/stable/cli.json",
       "/feed/stable/cli.json.sig",
     ])
-    expect(f.output).toEqual([`Доступна версия 0.4.0 — скачать: ${f.input.feed}stable/0.4.0/cli-linux.tar.gz\n`])
+    expect(f.output).toEqual([`Доступно обновление CLI до версии 0.4.0. Скачать: ${f.input.feed}stable/0.4.0/cli-linux.tar.gz\n`])
   })
 
   test.each(["directory", "origin", "scheme"])("a machine feed stops a redirect across its %s boundary", async (boundary) => {

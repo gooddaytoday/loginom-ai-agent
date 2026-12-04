@@ -5923,6 +5923,19 @@ for (const width of [1440, 390]) {
       await page.screenshot({ path: info.outputPath(`update-download-error-${width}.png`), animations: "disabled" })
     })
 
+    test("explains why a source change canceled a manual download", async ({ page }, info) => {
+      const expected = "Источник обновлений изменился. Загрузка отменена. Проверьте обновления ещё раз."
+      const manual = url("general", { status: "download-required", version: "0.5.1" })
+      await page.goto(manual + "&updater-download-error=LOGINOM_UPDATE_SOURCES_CHANGED")
+      await page.getByTestId("settings-screen").getByRole("button", { name: "Скачать установщик", exact: true }).click()
+      await page.getByRole("dialog").getByRole("button", { name: "Скачать установщик", exact: true }).click()
+
+      await expect(page.getByLabel("Updater actions")).toHaveText("updater:download:0.5.1")
+      await expectTextToFit(page.getByText(expected, { exact: true }))
+      await expect(page.getByText("Не удалось проверить или загрузить обновление.", { exact: true })).toHaveCount(0)
+      await page.screenshot({ path: info.outputPath(`update-source-changed-${width}.png`), animations: "disabled" })
+    })
+
     test("confirms the manual download when the check response arrives before the state event", async ({ page }) => {
       await page.goto(url("general", { status: "idle" }, { status: "download-required", version: "0.5.1" }))
       await page.getByRole("button", { name: "Проверить сейчас" }).click()

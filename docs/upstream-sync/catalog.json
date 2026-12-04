@@ -148,8 +148,8 @@
         "packages/gui-plugins/src/wsl/i18n/ru.ts": "LAB-3696: localize the WSL catalog, Windows installation handoff and download policy errors.",
         "packages/gui-plugins/src/wsl/runtime.ts": "LAB-3577: Download WSL packages in Desktop under the current policy and hand verified local files to Windows. Create the elevated installer copy with a protected owner and ACL before verification. Check the installed WSL version before downloading catalog images. Keep local distro discovery available.",
         "packages/gui-plugins/src/wsl/windows-downloads.ts": "LAB-3577: Decode Microsoft catalog entries independently, including prefixed digests and absent architecture URLs. Select compatible AppX packages on older WSL and refuse unsupported image downloads.",
-        "packages/gui-plugins/src/wsl/dialog.tsx": "LAB-3577: Explain approved local WSL options and that Windows can finish an installation already started. Size the CLI installation action to fit the translated text. Explain incompatible catalog entries and the first launch after AppX installation.",
-        "packages/app/e2e/regression/settings-wsl.spec.ts": "LAB-3372: Verify the error toast clears both header controls and has a full-size dismiss target. LAB-3577: verify the AppX alternative and disabled modern catalog entries in both supported locales."
+        "packages/gui-plugins/src/wsl/dialog.tsx": "LAB-3577: Explain approved local WSL options and that Windows can finish an installation already started. Size the CLI installation action to fit the translated text. Explain incompatible catalog entries and the first launch after AppX installation. LAB-3696: keep the full Russian catalog title and use a shorter install action.",
+        "packages/app/e2e/regression/settings-wsl.spec.ts": "LAB-3372: Verify the error toast clears both header controls and has a full-size dismiss target. LAB-3577: verify the AppX alternative and disabled modern catalog entries in both supported locales. LAB-3696: verify the Russian Windows handoff warning and distinct catalog title and action."
       }
     },
     {
@@ -168,8 +168,10 @@
       "title": "Upstream endpoints: updates, installer, sharing",
       "notes": {
         "packages/gui-plugins/src/updater/platform.ts": "LAB-3577: Recheck permission for the active feed and every update request. Cancel revoked transfers and discard pending cache files after late cancellation.",
-        "packages/gui-plugins/src/updater/i18n/ru.ts": "LAB-3696: clarify Russian update actions and disabled reasons and supply the web update translations.",
-        "packages/app/e2e/regression/settings.spec.ts": "LAB-3696: verify Russian update and network labels and policy errors.",
+        "packages/gui-plugins/src/updater/action.ts": "LAB-3696: report cancellation when an administrator changes the update source.",
+        "packages/gui-plugins/src/updater/i18n/en.ts": "LAB-3696: explain cancellation when the update source changes.",
+        "packages/gui-plugins/src/updater/i18n/ru.ts": "LAB-3696: clarify Russian update actions and disabled reasons, explain source changes and supply the web update translations.",
+        "packages/app/e2e/regression/settings.spec.ts": "LAB-3696: verify Russian update and network labels, policy errors and a manual download canceled by a source change.",
         "packages/gui-plugins/src/updater/renderer.tsx": "LAB-3407 indexes the current version in Desktop settings when it is available.",
         "packages/gui-plugins/src/updater/section.tsx": "LAB-3371 shows the installed app version in Desktop update settings. LAB-3407 gives the version row a settings search target.",
         "packages/gui-plugins/src/updater/actions.tsx": "LAB-3371 shows the installed version in the successful check notification. The number uses the wrapping description."
