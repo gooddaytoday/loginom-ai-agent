@@ -624,8 +624,10 @@ matches «Регион/Категория/Выручка» against saved native 
 technical names such as Region/Category/Revenue independent.
 Save, main close/logout and runtime-close ACK must all be confirmed.
 Keep the invocation's `model-close-*` directory as evidence. The Host registers each
-runtime attempt there before launch. The runner requires one ACK per registered
-`attempt_id` and matches the package cleanup receipt to that ACK by `session_id`.
+runtime attempt there as `.expected` before launch and renames the marker to
+`.cancelled-before-spawn` if the attempt is cancelled before fork. The runner
+requires one ACK per remaining `.expected` attempt and matches the package cleanup
+receipt to that ACK by `session_id`.
 The table reports `port-read` and the observed path (`port`, `native`, or both).
 Every delivered port must satisfy its path:
 
