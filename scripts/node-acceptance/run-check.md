@@ -295,6 +295,9 @@ reads the explicit level from the existing per-model TUI state. Keep
 `turn-model-proof.json` with `turns.jsonl` and `read-turn-proof.json` from each
 case stage. The first file ties both user messages and every assistant record,
 including intermediate tool-call replies, to their parent turn and session.
+Both verifiers use the last assistant message's own parts to confirm completion.
+A local tool call requiring continuation keeps the turn open even when its
+message has `finish=stop`.
 Use the other two for the turn boundary and execution journal line references.
 
 **Desktop.** In the installed GUI from the same candidate SHA, open a new chat,
@@ -305,18 +308,16 @@ package and source paths and use an owned export destination for `result.csv`.
 Use the original six-row `data/rows.csv` for the filter case. Keep the package
 open between turns. For the filter, send the second prompt after the first
 reply and a successful Execute. For the wait case, send it after the first
-reply and as soon as the journal shows the owned native execution pending.
-The first reply's `operation_id` identifies the source operation. Use the
-pending event for that operation and the later read to prove the same
-document/root/process group was still pending during turn two. On the admitted
-Linux Desktop, set `DESKTOP_RUNTIME` to the fresh runtime attempt directory
-under the approved profile's `<userData>/loginom/runtime`. Run the existing
-transport's read-only pending probe on that attempt while waiting for the
-running receipt:
-
-```sh
-python3 -B -c 'from pathlib import Path; import runpy, sys; print(runpy.run_path("scripts/node-acceptance/run-check-two-turn.py")["pending_execution"](Path(sys.argv[1])))' "$DESKTOP_RUNTIME"
-```
+reply reports the launched `operation_id`. Have the second prompt ready before
+sending the first, so it can be submitted within the 90-second execution window.
+The second prompt asks the agent to wait on that original job and then read it.
+The runtime samples the worker again in its next native wait window. In the
+active attempt under `<userData>/loginom/runtime`, capture a fresh
+`node_observation_sample` for `new node execution completed` with that exact
+`operation_id`, recorded after the second user message and before the original
+job's successful checkpoint. Confirm the same document, workflow, node, root
+and process group in the sample and subsequent Read. A launch-time sample
+alone leaves the wait case open.
 
 After both replies, use **Export session** (`/export`) in the chat to save
 its JSON privately. In the same chat, **Collect diagnostics…** can collect the
@@ -337,7 +338,8 @@ turns = checks["verified_turns"](
     [item["info"] for item in export["messages"]],
     export["info"]["id"], "openai", "gpt-6.1-terra", "high",
 )
-if not checks["completed_turn"](turns, 2):
+parts = [part for item in export["messages"] for part in item["parts"]]
+if not checks["completed_turn"](turns, 2, parts):
     raise SystemExit("Two completed turns required")
 for turn, (user, assistants) in enumerate(turns, 1):
     print({"turn": turn, "user_created_ms": user["time"]["created"],
@@ -346,20 +348,45 @@ for turn, (user, assistants) in enumerate(turns, 1):
 PY
 ```
 
-For both entry points, run `python3 -B scripts/node-acceptance/read-output-oracle.py`
-outside the chat workspace. Compare the second-turn port 0 read (three typed
-rows, `sample_complete=true`), downloaded CSV, and cold reopen with the
-independent expected rows. Retained output requires the original
-`source_operation_id` and `execution_id`. Waiting requires native pending and
-completion of the same execution. Confirm the separate successful Read and
-absence of a second Execute or configuration edit in the two-turn window.
-Record Save, cold and cleanup separately, so a cold verification Execute does
-not enter the two-turn window.
+For each Desktop case, archive the downloaded CSV locally as the warm artifact
+and record the confirmed Save of the exact owned server `.lgp`. Close the
+Desktop chat and confirm package close and logout before the cold step.
+
+1. In a fresh native Studio browser session on the measured build, sign in
+   with the admitted independent pair. In **Files**, archive the owned warm
+   server CSV under another name so its destination is free. Reopen the exact
+   saved `.lgp` from Save and record the path and workflow. Select the saved
+   Filter or JavaScript node identified in the warm Read. Execute it with its
+   saved settings. For the Filter, execute its saved input Import first if
+   needed. Wait for native success and open **Quick View** on port 0. Record
+   the complete three-row table and both integer field types.
+2. Execute the saved Text Export connected to that port, using its saved
+   destination and format. Download the newly produced file as the cold CSV
+   and keep the warm file. Close the cold package without saving and confirm
+   logout. Record the cold timestamps, LGP path and node identity separately
+   from the two chat turns.
+3. Use the original local GUI export, that attempt's `execution-events.jsonl`,
+   the source operation ID from turn one and both actual downloaded CSVs.
+   The checker verifies the two turns, runtime evidence, the typed second-turn
+   port and both files against the frozen expectation. Save the private receipt
+   outside the chat workspace.
+
+```sh
+python3 -B scripts/node-acceptance/read-desktop-evidence.py "$CASE" "$DESKTOP_EXPORT" \
+  "$DESKTOP_JOURNAL" "$SOURCE_OPERATION_ID" "$WARM_CSV" "$COLD_CSV" > "$DESKTOP_RECEIPT"
+```
+
+Set `CASE` to `read-no-rerun` or `read-wait-running` and use the checkout's
+supported Node binary on PATH or pass `--node`. Run the independent
+`python3 -B scripts/node-acceptance/read-output-oracle.py` from the checkout
+to validate the frozen data. For CLI, the `start --cold` invocation above
+runs the stock actual output, Save, cold and cleanup checks on the campaign
+build. The Desktop cold replay uses the native Studio GUI on the measured build.
 
 For the handoff, report per-turn model tuples and parent links using stable
 aliases for the session, user and assistant messages, execution, node and
 operation IDs. Include journal line numbers, timestamps, port and typed row
-comparison, CSV hash, and Save/cold/cleanup outcomes. Keep raw exports,
+comparison, hashes for both Desktop CSVs, and Save/cold/cleanup outcomes. Keep raw exports,
 diagnostics, prompts, local paths and profiles in the private result directory.
 A missing or mismatched model field, turn, native proof or effect leaves that
 ID open.

@@ -23,6 +23,7 @@ def transcript(profile):
     database = profile / 'data/loginom-ai-agent.db'
     if not database.exists(): return [], []
     with closing(sqlite3.connect(database.as_uri() + '?mode=ro', uri=True)) as db:
+        db.execute('BEGIN')
         messages = [dict(json.loads(data), id=id, sessionID=session) for id, session, data in
                     db.execute('select id,session_id,data from message order by time_created,id')]
         parts = [dict(json.loads(data), id=id, sessionID=session, messageID=message) for id, session, message, data in
@@ -49,11 +50,25 @@ def verified_turns(messages, session, provider, model, variant):
     return list(turns.values())
 
 
-def completed_turn(turns, count):
-    return len(turns) == count and all(
-        any(m.get('time', {}).get('completed') and m.get('finish') not in [None, 'tool-calls', 'unknown']
-            for m in assistants)
-        for _, assistants in turns)
+def completed_turn(turns, count, parts):
+    if len(turns) != count: return False
+    by_message = {}
+    for part in parts:
+        by_message.setdefault((part['sessionID'], part['messageID']), []).append(part)
+    for _, assistants in turns:
+        if not assistants: return False
+        last = assistants[-1]
+        if not last.get('time', {}).get('completed') or last.get('finish') in [None, '', 'tool-calls', 'unknown']:
+            return False
+        related = by_message.get((last['sessionID'], last['id']))
+        if not related: return False
+        # Match the product prompt loop's local tool continuation rule.
+        for part in related:
+            if part.get('type') != 'tool' or (part.get('metadata') or {}).get('providerExecuted'): continue
+            state = part.get('state') or {}
+            if state.get('status') != 'error' or (state.get('metadata') or {}).get('interrupted') is not True:
+                return False
+    return True
 
 
 def model_evidence(message):
@@ -168,7 +183,7 @@ def run(config):
                     actual = next(iter(sessions))
                     assert session is None or session == actual, 'TWO_TURN_CHAT_CHANGED'
                     session = actual
-                if not completed_turn(verified_turns(messages, session, provider, model, variant), turn): continue
+                if not completed_turn(verified_turns(messages, session, provider, model, variant), turn, parts): continue
                 if turn == 1:
                     if not first_completed:
                         boundary('completed', parts); first_completed = True
@@ -205,7 +220,7 @@ def run(config):
                                   sessionID=part['sessionID'], part=part), ensure_ascii=False), flush=True)
     if error: raise error
     turns = verified_turns(messages, session, provider, model, variant)
-    assert completed_turn(turns, 2), 'TWO_TURN_INCOMPLETE'
+    assert completed_turn(turns, 2, parts), 'TWO_TURN_INCOMPLETE'
     signature = shutdown_signature(profile, child.returncode, True)
     if signature: (folder / 'shutdown-signature.json').write_text(json.dumps(signature) + '\n')
     assert child.returncode == 0 or signature, 'TWO_TURN_INCOMPLETE'

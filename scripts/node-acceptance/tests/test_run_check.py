@@ -194,6 +194,39 @@ for(const change of [d=>{d.schema.pop();d.sample.forEach(r=>r.pop());},
                 self.check_pty_transport(kind, model='openai/gpt-6.1-terra', variant='high')
         self.check_pty_transport('read-no-rerun', model='openai/gpt-6.1-terra', variant='')
 
+    def test_real_pty_waits_for_final_reply_after_local_tool_stop(self):
+        self.check_pty_transport('read-no-rerun', model='openai/gpt-6.1-terra', variant='high', tool_stop=True)
+
+    def test_desktop_export_rejects_local_tool_stop_without_final_reply(self):
+        doc = (runner.REPO / 'scripts/node-acceptance/run-check.md').read_text()
+        command = doc.split('python3 -B - "$DESKTOP_EXPORT" <<\'PY\'\n', 1)[1].split('\nPY\n', 1)[0]
+        model = dict(providerID='openai', modelID='gpt-6.1-terra', variant='high')
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'desktop.json'
+            for mode in ['final', 'local', 'provider', 'interrupted']:
+                with self.subTest(mode=mode):
+                    messages = []
+                    for turn in [1, 2]:
+                        user, assistant = f'u{turn}', f'a{turn}'
+                        messages.append(dict(info=dict(role='user', id=user, sessionID='chat',
+                                                       time=dict(created=turn), model=model), parts=[]))
+                        parts = [dict(type='text', messageID=assistant, sessionID='chat')]
+                        if turn == 1 and mode != 'final':
+                            parts.append(dict(type='tool', messageID=assistant, sessionID='chat',
+                                              metadata=dict(providerExecuted=True) if mode == 'provider' else {},
+                                              state=dict(status='error', metadata=dict(interrupted=True)) if mode == 'interrupted'
+                                              else dict(status='completed')))
+                        messages.append(dict(info=dict(role='assistant', id=assistant, sessionID='chat', parentID=user,
+                                                       finish='stop', time=dict(completed=turn), **model), parts=parts))
+                    runner.write(path, dict(info=dict(id='chat'), messages=messages))
+                    result = subprocess.run([sys.executable, '-B', '-', path], input=command, cwd=runner.REPO,
+                                            capture_output=True, text=True)
+                    if mode == 'local':
+                        self.assertNotEqual(result.returncode, 0, 'local tool call accepted as final reply')
+                        self.assertIn('Two completed turns required', result.stderr)
+                    else:
+                        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_rejects_second_turn_model_or_variant_substitution(self):
         for role, field, value in [
             ('user', 'modelID', 'gpt-6.1-sol'),
@@ -208,7 +241,7 @@ for(const change of [d=>{d.schema.pop();d.sample.forEach(r=>r.pop());},
                 self.check_pty_transport('read-no-rerun', model='openai/gpt-6.1-terra', variant='high',
                                          change=[role, field, value])
 
-    def check_pty_transport(self, kind, model='openai/gpt-6.1-sol', variant='medium', change=None):
+    def check_pty_transport(self, kind, model='openai/gpt-6.1-sol', variant='medium', change=None, tool_stop=False):
         with tempfile.TemporaryDirectory() as directory:
             root=Path(directory); profile=root/'profile'; (profile/'data').mkdir(parents=True)
             fake=root/'fake-cli'
@@ -232,13 +265,16 @@ def turn(n):
    else: fields[change[1]]=change[2]
   return fields
  db.execute('insert into message values(?,?,?,?)',(f'u{n}','chat',json.dumps(dict(role='user',model=model('user'))),n*3))
- messages=[
-  (f't{n}',dict(role='assistant',parentID=f'u{n}',finish='tool-calls',time=dict(completed=time.time()),**model('assistant'))),
-  (f'a{n}',dict(role='assistant',parentID=f'u{n}',finish='stop',time=dict(completed=time.time()),**model('final'))),
- ]
- for offset,(id,info) in enumerate(messages,1):
-  db.execute('insert into message values(?,?,?,?)',(id,'chat',json.dumps(info),n*3+offset))
- db.execute('insert into part values(?,?,?,?,?)',(f'p{n}','chat',f'a{n}',json.dumps(dict(type='tool',state=dict(status='completed',output=json.dumps(dict(execution=dict(execution_id=f'native-{n}')))))),n))
+ tool_stop=n==1 and fixture['tool_stop']
+ tool=dict(role='assistant',parentID=f'u{n}',finish='stop' if tool_stop else 'tool-calls',time=dict(completed=time.time()),**model('assistant'))
+ db.execute('insert into message values(?,?,?,?)',(f't{n}','chat',json.dumps(tool),n*3+1))
+ db.execute('insert into part values(?,?,?,?,?)',(f'p{n}','chat',f't{n}',json.dumps(dict(type='tool',state=dict(status='completed',output=json.dumps(dict(execution=dict(execution_id=f'native-{n}')))))),n))
+ if tool_stop:
+  db.commit()
+  assert not select.select([sys.stdin],[],[],.7)[0], 'second prompt arrived before the final first reply'
+ final=dict(role='assistant',parentID=f'u{n}',finish='stop',time=dict(completed=time.time()),**model('final'))
+ db.execute('insert into message values(?,?,?,?)',(f'a{n}','chat',json.dumps(final),n*3+2))
+ db.execute('insert into part values(?,?,?,?,?)',(f'f{n}','chat',f'a{n}',json.dumps(dict(type='text',text='final reply')),n))
  db.commit()
 turn(1)
 if sys.argv[-1]=='read-wait-running':
@@ -255,7 +291,7 @@ data=b''
 while b'\x04' not in data: data+=os.read(sys.stdin.fileno(),4096)
 ''')
             fake.chmod(0o755)
-            runner.write(root/'fixture.json', dict(model=model, variant=variant, change=change))
+            runner.write(root/'fixture.json', dict(model=model, variant=variant, change=change, tool_stop=tool_stop))
             config=dict(executable=str(fake),workspace=str(root),folder=str(root),profile=str(profile),kind=kind,
                         prompts=[kind,'second'],model=model,variant=variant,daemon_pid=1)
             runner.write(root/'transport.json',config)
