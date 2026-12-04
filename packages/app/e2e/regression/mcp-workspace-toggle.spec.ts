@@ -274,6 +274,60 @@ test("the MCP popover shows a failed server and reconnects it from its details",
   ])
 })
 
+test("the MCP drawer has separate 24px targets for sign-in, error details and the switch", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+
+  const view = await open(page, {
+    surface: "popover",
+    mcp: [
+      { name: "figma-desktop", status: { status: "failed", error: "Connection refused" } },
+      { name: "auth-mcp", integrationID: "test-oauth", status: { status: "needs_auth", error: "Sign in required" } },
+    ],
+  })
+
+  const details = view.panel.getByRole("button", { name: "Details for figma-desktop", exact: true })
+  const signIn = view.panel.getByRole("button", { name: "Sign in to auth-mcp", exact: true })
+  const switchControl = view.panel.locator('[data-slot="switch-control"]')
+
+  for (const [label, target] of [
+    ["sign-in", signIn],
+    ["error details", details],
+    ["switch", switchControl],
+  ] as const) {
+    await expect(target).toBeInViewport()
+    await expect
+      .poll(
+        () =>
+          target.evaluate((element) => {
+            const rect = element.getBoundingClientRect()
+            const x = rect.x + rect.width / 2
+            const y = rect.y + rect.height / 2
+
+            const points: [number, number][] = [
+              [x - 11.5, y],
+              [x + 11.5, y],
+              [x, y - 11.5],
+              [x, y + 11.5],
+            ]
+
+            return points.every(([px, py]) => element.contains(document.elementFromPoint(px, py)))
+          }),
+        { message: `${label} receives pointer events across 24 × 24 CSS pixels` },
+      )
+      .toBe(true)
+  }
+
+  const bounds = await switchControl.boundingBox()
+
+  if (!bounds) throw new Error("Missing MCP switch bounds")
+
+  await page.mouse.click(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2 - 11)
+  const toggle = view.panel.getByRole("switch", { name: "figma-desktop", exact: true })
+  await expect(toggle).not.toBeChecked()
+  await expect(page.getByRole("dialog", { name: "figma-desktop", exact: true })).toHaveCount(0)
+  expect(view.requests).toContainEqual({ path: "/api/experimental/mcp/figma-desktop/disconnect", directory: workspace })
+})
+
 test("the MCP dialog keeps a retrying server's error open, and its other servers stay free", async ({ page }) => {
   const error = "Streamable HTTP error: Error POSTing to endpoint: 404 Not Found"
   const again = "Streamable HTTP error: Error POSTing to endpoint: 503 Service Unavailable"

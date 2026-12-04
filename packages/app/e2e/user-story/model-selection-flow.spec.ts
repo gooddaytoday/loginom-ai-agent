@@ -118,18 +118,21 @@ test("creates a session in a new project and selects its model", async ({ page }
   const modelControl = page.locator('[data-action="composer-model"]')
   const modelSearch = page.getByPlaceholder("Search models", { exact: true })
 
+  const narrow = isNarrow(page)
   const chooseModel = async (name: string, key: "ArrowDown" | "ArrowUp") => {
     await modelControl.click()
 
-    if (isNarrow(page)) {
+    if (narrow) {
       const drawer = page.getByRole("dialog", { name: "Select model", exact: true })
       await expect(drawer.locator('[data-slot="model-selector-drawer"]')).toBeFocused()
-      await modelSearch.fill(name)
-      await expect(drawer.getByRole("button").filter({ hasText: name })).toBeVisible()
-    } else {
-      await expect(modelSearch).toBeFocused()
-      await modelSearch.press(key)
+      await modelSearch.click()
     }
+
+    await expect(modelSearch).toBeFocused()
+    await modelSearch.press(key)
+
+    // The drawer starts on the first recent model when it reopens, so ArrowUp wraps through the free model.
+    if (narrow && key === "ArrowUp") await modelSearch.press(key)
 
     await modelSearch.press("Enter")
     await expect(modelControl).toContainText(name)

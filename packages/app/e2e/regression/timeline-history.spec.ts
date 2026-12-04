@@ -297,16 +297,20 @@ test.describe("timeline history", () => {
     await page.clock.runFor(1_000)
     expect(requests).toEqual([undefined, "older"])
 
-    await scroller.evaluate((element) => {
-      element.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: -1 }))
-      element.scrollTop = 0
-    })
     const original = page.getByText("Original prompt", { exact: true })
 
     if (isNarrow(page)) {
-      // The prepend preserves the previously visible row, so the new prompt can be just above it.
+      await scroller.hover()
+      await page.mouse.wheel(0, -100_000)
       await expect.poll(() => requests).toEqual([undefined, "older", "oldest"])
-      await original.scrollIntoViewIfNeeded()
+      // The prepend preserves the previously visible row. An additional gesture reveals the new prompt.
+      await expect(original).toBeAttached()
+      await page.mouse.wheel(0, -100_000)
+    } else {
+      await scroller.evaluate((element) => {
+        element.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: -1 }))
+        element.scrollTop = 0
+      })
     }
 
     await expect(original).toBeInViewport()
