@@ -104,9 +104,9 @@ test("a scenario requiring a newer agent cannot be copied to Loginom", async () 
   const bytes = Uint8Array.of(0x50, 0x4b, 0, 0xff)
   await using hub = await fixture(bytes)
   let uploads = 0
-  const { handlers } = hubSkillsProfile()(
+  const { handlers } = await hubSkillsProfile()(
     { baseURL: hub.baseURL, profile: hub.profile, trustedRoot: hub.trustedRoot, agentVersion: "0.4.0" },
-    async () => true,
+    async () => new AbortController().signal,
     () => true,
     async ({ name }) => {
       uploads++
