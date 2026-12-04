@@ -1,6 +1,6 @@
 import { pathToFileURL } from "node:url"
 import { resolve } from "node:path"
-import { buildScenarioFixture, closeScenarioFixture, probeScenarioLink } from "./scn-02-ui.mjs"
+import { buildScenarioFixture, probeScenarioLink } from "./scn-02-ui.mjs"
 import { completeStorageInventory, verifyCleanupContents } from "./storage-inventory.mjs"
 
 const { action, account, homeFolder, folder, csv, requiredNames, scenario, probe } = JSON.parse(await readStdin())
@@ -201,8 +201,6 @@ try {
         stage = "observe controlled scenario link"
         result.probe = await probeScenarioLink(page, result.graph)
       }
-      stage = "close the scenario fixture"
-      await closeScenarioFixture(page, scenario, probe)
     }
   } else if (action === "inspect") {
     stage = "read complete inventory of the attempt's parent folder"
@@ -272,7 +270,14 @@ try {
       else if (await ok.isVisible()) await ok.click({ timeout: 3_000 })
       await avatar.click({ timeout: 5_000 })
       await control("MF;AppMenuForm;btnLogOut").click({ timeout: 5_000 })
-      await control("LoginForm;Login;btnLogin").waitFor({ timeout: 12_000 })
+      const login = control("LoginForm;Login;btnLogin")
+      await login.or(no).first().waitFor({ timeout: 12_000 })
+      if (scenario && await no.isVisible()) {
+        const message = await page.locator(".x-message-box:visible").innerText()
+        if (!/сохранить изменения/iu.test(message)) throw Error("Unexpected sign-out dialog")
+        await no.click()
+      }
+      await login.waitFor({ timeout: 12_000 })
     }
   } catch {
     error ??= "Studio sign-out was not confirmed"
