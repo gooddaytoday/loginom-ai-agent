@@ -176,7 +176,7 @@ test('LAB-1162 skill text covers repeated model refusals from live runs',async t
  const source=await createBundledSkillFixture(t);
  const loader=createSkillLoader({resources:source.resources});
  const skill=await readFile(source.main,'utf8');
- assert.match(skill,/[Пп]осле каждого `loginom_dock_prepare`[^\n]*(open_package|повторн)[^\n]*\n?[^\n]*describe/);
+ assert.match(skill,/After every `loginom_dock_prepare`[^\n]*open_package[^\n]*\n?[^\n]*dock_action_describe/);
  const workflow=await readFile(join(source.directory,'references/workflow.md'),'utf8');
  assert.match(workflow,/source_operation_id[\s\S]{0,80}finish:"execute"/);
  assert.match(workflow,/табличного узла[\s\S]{0,60}finish:"execute"[\s\S]{0,20}`finish:"done"` и экспорт не подходят[\s\S]{0,20}снимок\s+`variables\.user` — по его карточке/);

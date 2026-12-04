@@ -31,7 +31,7 @@ for(const tool of [actionDescribeTool,userActionTool(actionDescribeTool)])test('
 
 test('verified bundled main skill delivers the single/batch rule without opening references',async t=>{
  const source=await createBundledSkillFixture(t),loaded=await createSkillLoader({resources:source.resources}).prepare();
- assert.match(loaded.detail.content,/одиночный `action_key` нельзя сочетать с `action_keys` или\s+`node_types`/);
+ assert.match(loaded.detail.content,/never combine a single `action_key` with `action_keys` or\s+`node_types`/);
  const example=JSON.parse(/`(\{"action_keys":\["package.save_checkpoint"\],"node_types":\["imports.text"\]\})`/.exec(loaded.detail.content)[1]);
  assert.doesNotThrow(()=>runtime(new Page()).describe(example));
 });

@@ -6,10 +6,10 @@ const root = new URL("../skills/loginom-automation/", import.meta.url)
 const skill = await Bun.file(new URL("SKILL.md", root)).text()
 
 test("automation entry explains where to look for task files", () => {
-  const fileScope = "Файлы задания ищи только в рабочем каталоге и по точным путям из задания."
+  const fileScope = "Look for task files only in the working directory and at exact paths from the request."
   expect(skill).toContain(fileScope)
-  expect(skill).toContain("В CLI `glob`, `read`, `list` вне рабочего каталога отклоняются и обрывают прогон.")
-  expect(skill.indexOf(fileScope)).toBeLessThan(skill.indexOf("Если пользователь явно просит сначала загрузить"))
+  expect(skill).toContain("In the CLI, `glob`, `read`, and `list` outside the working directory are rejected and terminate the run.")
+  expect(skill.indexOf(fileScope)).toBeLessThan(skill.indexOf("If the user explicitly asks to upload the complete attachment first"))
 })
 
 test("row filter routing includes both registered modes without growing its row", () => {
@@ -34,7 +34,7 @@ test("every installed node handler has one routing row and one bounded reference
   const { handlers, registered }: { handlers: string[]; registered: string[] } = JSON.parse(inventory.stdout.toString())
   const references = [...skill.matchAll(/^\|.*\[([^\]]+)\]\((references\/nodes\/([\w.-]+)\.md)\).*\|$/gm)]
   // A recipe uses existing handlers; it does not add a node type or handler.
-  const rows = references.filter((row) => row[1] !== "рецепт")
+  const rows = references.filter((row) => row[1] !== "recipe")
   expect(rows.map((row) => row[3]).toSorted()).toEqual(handlers.toSorted())
   expect((await readdir(new URL("references/nodes/", root))).filter(name => name !== "README.md").toSorted()).toEqual(
     references.map((row) => `${row[3]}.md`).toSorted(),
@@ -53,33 +53,33 @@ test("every installed node handler has one routing row and one bounded reference
 
 test("node paths are usable beyond the sampled SkillTool resource list", () => {
   expect(skill).toContain("Base directory for this skill")
-  expect(skill).toContain("Список ресурсов")
-  expect(skill).toContain("буквально")
+  expect(skill).toContain("The resource list")
+  expect(skill).toContain("literally")
   expect(skill).toContain("references/nodes/")
 })
 
 test('node selection preserves the standard-node restriction', () => {
-  expect(skill).toContain('Для операций ниже используй указанные штатные узлы и режимы, без замены Калькулятором или JavaScript')
+  expect(skill).toContain('Use the specified native nodes and modes below without substituting Calculator («Калькулятор») or JavaScript')
 })
 
 test("final message leaves package cleanup to the host and never links server paths", () => {
-  const finish = skill.slice(skill.indexOf("## Завершение"))
+  const finish = skill.slice(skill.indexOf("## Completion"))
   // The host closes the saved package and logs out after the answer; no tool does it.
-  expect(finish).toContain("закрытие и выход выполнит приложение")
-  expect(finish).toContain("не пиши, что пакет останется открытым")
+  expect(finish).toContain("«Пакет сохранён; закрытие и выход выполнит приложение»; otherwise say the same in the user's language.")
+  expect(finish).toContain("do not say the package will remain open")
   // Export results carry artifact_id/destination, not a download URL.
-  expect(finish).toContain("серверный путь пиши в `коде`, не ссылкой")
+  expect(finish).toMatch(/Write the server path in `code` and avoid a «Скачать»\s+\(Download\) link or a Markdown link/)
 })
 
 test("the final report uses results collected before saving", () => {
-  const finish = skill.slice(skill.indexOf("## Завершение"))
-  expect(finish).toContain("Сопоставь каждый требуемый результат с выполненным узлом и прочитанным выходом")
-  expect(finish).toContain("Сообщи результаты и ограничения")
-  expect(finish).toContain("Собери значения для отчёта до Save")
-  expect(finish).toContain("После Save используй проверенные квитанции и выгрузки")
+  const finish = skill.slice(skill.indexOf("## Completion"))
+  expect(finish).toContain("Match each requested result to the executed node and the output you read")
+  expect(finish).toContain("Report results and limitations")
+  expect(finish).toContain("Collect values for the report before Save")
+  expect(finish).toContain("After Save, use verified receipts and exports")
 })
 
 test("node operations run serially in one browser session", () => {
-  expect(skill).toMatch(/Дождись итогового статуса\s+через `loginom_dock_node_wait`/)
-  expect(skill).toContain("даже если узлы независимы")
+  expect(skill).toMatch(/Wait for terminal status\s+through `loginom_dock_node_wait`/)
+  expect(skill).toContain("even for independent nodes")
 })

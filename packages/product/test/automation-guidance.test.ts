@@ -2,39 +2,39 @@ import { expect, test } from "bun:test"
 import { fileURLToPath } from "node:url"
 
 const skill = await Bun.file(new URL("../skills/loginom-automation/SKILL.md", import.meta.url)).text()
-const chain = skill.split("## Один расчёт цепочки\n")[1].split("\n## Выбор узлов")[0]
+const chain = skill.split("## Run a Chain Once\n")[1].split("\n## Node Selection")[0]
 
 test("stepwise edits use the current graph and verify only the requested step", () => {
-  const step = skill.split("## Пошаговая сборка\n")[1]?.split("\n## ")[0] ?? ""
-  expect(step).toContain("Перед обработкой каждого сообщения пользователя наблюдай текущий граф")
-  expect(step).toContain("Ручные правки между сообщениями")
-  expect(step).toContain("Соседние узлы не меняй")
-  expect(step).toContain("Подпись узла меняй только по просьбе")
-  expect(step).toContain("Имя файла не задаёт подпись импорта")
-  expect(step).toContain("Неоднозначную ссылку уточни одной строкой")
+  const step = skill.split("## Stepwise Building\n")[1]?.split("\n## ")[0] ?? ""
+  expect(step).toContain("Observe the current graph before handling each user message")
+  expect(step).toContain("Manual edits between messages")
+  expect(step).toContain("Do not change adjacent nodes")
+  expect(step).toContain("Change a node label only on request")
+  expect(step).toContain("The filename does not determine the Import label")
+  expect(step).toContain("Clarify an ambiguous reference in one line")
   expect(step).toContain('finish:"execute"')
-  expect(step).toContain("В пошаговом режиме (одно действие в просьбе)")
-  expect(step).toContain("сводки порта")
-  expect(step).toContain("числе строк")
-  expect(step).toContain("пропусти запуск")
-  expect(step).toContain("Если узел добавлен без подключения")
-  expect(step).toContain("что мешает запуску")
+  expect(step).toContain("In stepwise mode (one action in the request)")
+  expect(step).toContain("port summary")
+  expect(step).toContain("row count")
+  expect(step).toContain("skip execution")
+  expect(step).toContain("If the node was added without a required input connected")
+  expect(step).toContain("explain what prevents it")
 })
 
 test("stepwise verification and data processing stay in Loginom", () => {
-  const step = skill.split("## Пошаговая сборка\n")[1]?.split("\n## ")[0] ?? ""
-  expect(step).toContain("Данные пользователя считай, проверяй и преобразуй только в Loginom")
-  expect(step).toContain("Без Read, bash, Python и awk")
-  expect(step).toContain("Если Loginom не открывает файл, сообщи причину и предложи пересохранить его")
-  expect(step).toContain("Сам файл не исправляй")
+  const step = skill.split("## Stepwise Building\n")[1]?.split("\n## ")[0] ?? ""
+  expect(step).toContain("Compute, verify, and transform user data only in Loginom")
+  expect(step).toContain("Do not use Read, bash, Python, or awk")
+  expect(step).toContain("If Loginom cannot open a file, explain why and suggest saving it again")
+  expect(step).toContain("Do not repair the file yourself")
 })
 
 test("a step self-check uses a summary unless the card or request needs rows", async () => {
-  const step = skill.split("## Пошаговая сборка\n")[1]?.split("\n## ")[0] ?? ""
+  const step = skill.split("## Stepwise Building\n")[1]?.split("\n## ")[0] ?? ""
   const workflow = await Bun.file(new URL("../skills/loginom-automation/references/workflow.md", import.meta.url)).text()
-  expect(step).toContain("Если просьба требует значений, прочитай и покажи их")
+  expect(step).toContain("If the request requires values, read and show them")
   expect(step).toContain("`read.sample_rows:0`")
-  expect(step).toContain("Настройка чтения в карточке узла важнее значения по умолчанию")
+  expect(step).toContain("Read settings in the node card take precedence over defaults")
   expect(step).toContain("`row_count`")
   expect(chain).not.toContain("sample_rows:100")
   expect(workflow).toContain("Для самопроверки шага используй `read.sample_rows:0` по умолчанию")
@@ -42,10 +42,10 @@ test("a step self-check uses a summary unless the card or request needs rows", a
 })
 
 test("automation guidance scopes package saving to a request or the full-source checkpoint", async () => {
-  const finish = skill.split("## Завершение\n")[1]
-  expect(finish).toContain("Итоговый пакет сохраняй только по явной просьбе пользователя")
-  expect(finish).toContain("Для сохранения вызови `package.save_checkpoint` и дождись\nквитанции")
-  expect(finish).toContain("`package.save_as` с переоткрытием нужен при соответствующем запросе")
+  const finish = skill.split("## Completion\n")[1]
+  expect(finish).toContain("Only save the final package when the user explicitly asks")
+  expect(finish).toContain("To save, call `package.save_checkpoint` and wait for\nthe receipt")
+  expect(finish).toContain("Use `package.save_as` with reopening when requested")
   const root = new URL("../skills/loginom-automation/", import.meta.url)
   for (const path of ["references/large-files.md", "references/workflow.md"]) {
     const reference = await Bun.file(new URL(path, root)).text()
@@ -66,13 +66,13 @@ test("automation guidance scopes package saving to a request or the full-source 
 })
 
 test("automation describes the selected node type and modes before apply and again after prepare", () => {
-  expect(skill).toContain("Перед `dock_node_apply` вызови `dock_action_describe` с типом узла и нужными `modes`")
-  expect(skill).toContain("После каждого `loginom_dock_prepare` (и `open_package`) карточки сброшены: снова `dock_action_describe` с типом и `modes` перед apply")
+  expect(skill).toContain("Before `dock_node_apply`, call `dock_action_describe` with the node type and required `modes`")
+  expect(skill).toContain("After every `loginom_dock_prepare` (including `open_package`), cards are reset. Call `dock_action_describe` again with the type and `modes` before apply")
 })
 
 test("input replacement requires an explicit user request and preserves the downstream node", async () => {
   const canvas = await Bun.file(new URL("../skills/loginom-automation/references/canvas.md", import.meta.url)).text()
-  expect(skill).toContain("вставка узла и замена входа")
+  expect(skill).toContain("node insertion and input replacement")
   for (const rule of ["inputs[].replace_existing:true", "только по прямой просьбе пользователя",
     "Отказ занятого входа", "Создай новый фильтр с входом от прежнего источника",
     'target.kind:"existing"', "Не пересоздавай группировку или Export", "только связи на указанном табличном",
@@ -108,9 +108,9 @@ test("missing Loginom connection directs the user to settings without searching 
   const browser = await Bun.file(new URL("../skills/loginom-automation/references/browser.md", import.meta.url)).text()
   expect(skill).toMatch(/LOGINOM_CONFIG_REQUIRED[\s\S]*?unconfigured[\s\S]*?references\/browser.md/)
   const entry = skill.split("\n## ")[0]
-  expect(entry).toContain("открыть «Loginom»")
-  expect(entry).toContain("адрес, логин и пароль")
-  expect(entry).toContain("без поиска конфигураций/ключей")
+  expect(entry).toContain("open «Loginom» settings")
+  expect(entry).toContain("address, username, and password")
+  expect(entry).toContain("Do not search for configuration or keys")
   expect(browser).toContain("LOGINOM_CONFIG_REQUIRED")
   expect(browser).toContain("state=unconfigured")
   expect(browser).toContain("открыть «Loginom»")
@@ -125,7 +125,7 @@ test("missing Loginom connection directs the user to settings without searching 
 test("sampling selects native modes through node-specific guidance", async () => {
   for (const type of ["preprocessing.sampling", "preprocessing.data_partition"]) {
     const settings = await Bun.file(new URL(`../skills/loginom-automation/references/nodes/${type}.md`, import.meta.url)).text()
-    expect(skill).toContain(`[читать](references/nodes/${type}.md)`)
+    expect(skill).toContain(`[reference](references/nodes/${type}.md)`)
     expect(settings).toContain('mode:"biased"')
     expect(settings).toContain('strata_fields:[{kind:"input_field",name:"Class"}]')
     expect(settings).toContain('bias_factors:[{value:"A",factor:0.4},{value:"B",factor:1}]')
@@ -143,8 +143,8 @@ test("sampling selects native modes through node-specific guidance", async () =>
 })
 
 test("automation preserves technical output names explicitly requested by the user", () => {
-  expect(skill).toMatch(/пользователь называет поле или колонку[\s\S]*?RequestId[\s\S]*?Key[\s\S]*?EchoPath/)
-  expect(skill).toMatch(/выходное техническое имя[\s\S]*?ровно[\s\S]*?без приставок[\s\S]*?Returned[\s\S]*?переводов[\s\S]*?суффиксов/)
+  expect(skill).toMatch(/the user names a field or column[\s\S]*?RequestId[\s\S]*?Key[\s\S]*?EchoPath/)
+  expect(skill).toMatch(/technical output name[\s\S]*?exactly match[\s\S]*?without prefixes[\s\S]*?Returned[\s\S]*?translations[\s\S]*?suffixes/)
 })
 
 test("exports preserve NULL separately from empty strings with an explicit announced marker", async () => {
@@ -158,7 +158,7 @@ test("exports preserve NULL separately from empty strings with an explicit annou
   expect(exports).toContain("тот же непустой маркер, что при импорте")
   expect(exports).toContain("иначе `NULL`")
   expect(exports).toContain("Назови выбранный маркер пользователю")
-  expect(skill).not.toContain('используй `parameters:{null_marker:""}`')
+  expect(skill).not.toContain('use `parameters:{null_marker:""}`')
   expect(exports).not.toMatch(/\$(?:1|ARGUMENTS)/)
 })
 
@@ -175,14 +175,14 @@ test("single chain calculation permits source activation only after a safe prefl
   expect(chain).toContain('finish:"done"')
   expect(chain).toContain("requires an active source output")
   expect(chain).toMatch(/NOT_APPLIED[\s\S]*?effect_possible:false[\s\S]*?cleanup_complete:true/)
-  expect(chain).toMatch(/ближайш[\s\S]*?предыдущ[\s\S]*?один раз[\s\S]*?finish:"execute"/)
-  expect(chain).toMatch(/повтори настройку[\s\S]*?новым operation_id/)
-  expect(chain).toContain("не нарушает правило одного расчёта")
-  expect(chain).toContain("Последний вычисляющий узел")
-  expect(chain).toMatch(/`loginom_dock_node_read` читает выход последнего\s+завершённого выполнения и ждёт идущее/)
-  expect(chain).toContain('Изменения внешнего файла/БД/REST не обнаруживает')
-  expect(chain).toContain('После правки источника пользователем или замены файла укажи `execution:"execute"`')
-  expect(chain).toMatch(/Не повторяй\s+Execute вычисляющих узлов ради чтения, ответа или экспорта/)
+  expect(chain).toMatch(/nearest[\s\S]*?preceding[\s\S]*?once[\s\S]*?finish:"execute"/)
+  expect(chain).toMatch(/retry configuration[\s\S]*?new operation_id/)
+  expect(chain).toContain("is compatible with the one-run rule")
+  expect(chain).toContain("the last calculating node")
+  expect(chain).toMatch(/`loginom_dock_node_read` reads the output of the last\s+completed run and waits for a run in progress/)
+  expect(chain).toContain('It does not detect changes to an external file, database, or REST source')
+  expect(chain).toContain('After a user edits the source or replaces the file, use `execution:"execute"`')
+  expect(chain).toMatch(/Do not repeat\s+Execute on calculating nodes to read, answer, or export/)
 })
 
 test("tree guidance retains the native link and documents separate Dock read limits", async () => {
@@ -211,12 +211,12 @@ test("relocated large-file and JavaScript rules stay reachable from the entry", 
   const references = new URL("../skills/loginom-automation/references/", import.meta.url)
   const large = await Bun.file(new URL("large-files.md", references)).text()
   const javascript = await Bun.file(new URL("nodes/programming.javascript.md", references)).text()
-  expect(skill).toMatch(/XLSX любого размера[\s\S]*?16 МиБ[\s\S]*?10 МиБ[\s\S]*?неизвестного размера[\s\S]*?\(references\/large-files.md\)/)
-  expect(skill).toContain("полный расчёт будет после загрузки полного файла")
+  expect(skill).toMatch(/XLSX of any size[\s\S]*?16 MiB[\s\S]*?10 MiB[\s\S]*?unknown size[\s\S]*?\(references\/large-files.md\)/)
+  expect(skill).toContain("if the user writes in Russian, say: «полный расчёт будет после загрузки полного файла»; otherwise say the same in the user's language.")
   expect(large).toContain("число `expected_records` передавать запрещено")
   expect(large).toContain("(workflow.md#серверный-источник-и-cache)")
-  expect(skill).toMatch(/Узел JavaScript разрешён только[\s\S]*?\(references\/nodes\/programming.javascript.md\)/)
-  expect(skill).toContain("Существующие JS-узлы не удаляй автоматически")
+  expect(skill).toMatch(/Use a JavaScript node only[\s\S]*?\(references\/nodes\/programming.javascript.md\)/)
+  expect(skill).toContain("Do not remove existing JS nodes automatically")
   expect(javascript).toMatch(/unknown functions,\s*invalid parameters,\s*transient failure,\s*unavailable terminal\/\s*execute_code and incomplete preview are not gaps/)
 })
 
