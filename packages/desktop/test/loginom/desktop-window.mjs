@@ -226,10 +226,11 @@ test("settings-ux: open Loginom from the sidebar, check and save settings", asyn
   await expectWindow(user).toHaveValue("analyst")
 })
 
-test("recovery-ui: the same window reconnects after the service crashes", async (t) => {
-  const { page, servicePids } = await launch(t)
+test("recovery-ui: Desktop logs an unexpected transport loss and reconnects in the same window", async (t) => {
+  const { page, profile, servicePids } = await launch(t)
   const ready = page.getByText(homeTitle)
   await expectWindow(ready).toBeVisible()
+  expect(await transportErrors(profile)).toEqual([])
   const pid = Number((await readFile(servicePids, "utf8")).trim().split("\n").at(-1))
   expect(Number.isSafeInteger(pid) && pid > 1).toBe(true)
 
@@ -249,6 +250,7 @@ test("recovery-ui: the same window reconnects after the service crashes", async 
   )
 
   await Promise.all([reconnected, Promise.resolve().then(() => process.kill(pid, "SIGKILL"))])
+  await expect.poll(() => transportErrors(profile), { timeout }).not.toHaveLength(0)
   const sidebar = page.locator(desktopSidebar)
   await sidebar.getByRole("button", { name: settingsLabel }).click({ timeout })
   await expectWindow(page.getByTestId("settings-screen")).toBeVisible()
@@ -504,24 +506,38 @@ test("unreadable SQLite shows its path and advice to save the profile", async (t
 })
 
 async function checkQuit(t, exercise) {
-  const { app, page, home, servicePids } = await launch(t)
+  const { app, page, home, profile, servicePids } = await launch(t)
   const desktop = app.process()
   try {
     await expectWindow(page.getByText(homeTitle)).toBeVisible()
     const service = Number((await readFile(servicePids, "utf8")).trim().split("\n").at(-1))
     expect(Number.isSafeInteger(service) && service > 1 && alive(service)).toBe(true)
     const window = await app.browserWindow(page)
-    await exercise({ app, page, home, service, close: () => window.evaluate((win) => win.close()) })
+    await exercise({ app, page, home, profile, service, close: () => window.evaluate((win) => win.close()) })
     await expect.poll(() => desktop.exitCode, { timeout: 20_000 }).toBe(0)
     expect(alive(service)).toBe(false)
+    return profile
   } finally {
     if (desktop.exitCode === null && desktop.signalCode === null) desktop.kill("SIGTERM")
   }
 }
 
-test("LIFE-01: closing Desktop without packages also stops its service", (t) =>
-  checkQuit(t, ({ close }) => close()),
-)
+test("LIFE-01: closing Desktop without packages stops its service without transport errors", async (t) => {
+  const profile = await checkQuit(t, async ({ profile, close }) => {
+    expect(await transportErrors(profile)).toEqual([])
+    await close()
+  })
+  expect(await transportErrors(profile)).toEqual([])
+})
+
+async function transportErrors(profile) {
+  const matches = []
+  for await (const file of glob("desktop/logs/*/{main,renderer}.log", { cwd: profile })) {
+    const lines = (await readFile(join(profile, file), "utf8")).split("\n")
+    matches.push(...lines.filter((line) => /"level":"error".*ClientError: Transport\b/.test(line)))
+  }
+  return matches
+}
 
 test("LIFE-01: Desktop prompts for known unsaved changes and offers a choice when inventory fails", (t) =>
   checkQuit(t, async ({ app, page, home, service, close }) => {
