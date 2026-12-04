@@ -714,7 +714,8 @@ export async function createBridge(config, session, { browserTransport: managedB
               },
               async prepare({ recoverOnly, refreshVerified, request: originalRequest }) {
                 if (!config.loginomUrl) throw new Error('Workspace preparation requires the configured Loginom URL');
-                const options = {...workspaceOptions(originalRequest),captureFailure:true,recoverInterruptedRead};
+                const options = {...workspaceOptions(originalRequest),captureFailure:true,recoverInterruptedRead,
+                  copySourcePath:edit?.originalPath??null};
                 if(privatePackage){
                   if(recoverOnly)throw Error('Reconcile the original package preparation using its server package_path; do not upload again');
                   extra.signal.throwIfAborted();

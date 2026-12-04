@@ -14,6 +14,7 @@ import { createSerialGate } from '../lib/clipboard.mjs';
 import {createExecutionJournal} from '../lib/execution-journal.mjs';
 import {createRedactor} from '../lib/redact.mjs';
 import { loginomAddress, loginPage } from '../../src/connection-check.mjs';
+import { fixture } from './support/artifact-delivery-fixture.mjs';
 
 const build = '7.5.0-alpha+build.49202';
 
@@ -144,7 +145,7 @@ function pageFixture({ authenticated = false, workflow = false, nativeWorkflow =
     async press(key) { assert.equal(key,'Tab');assert.ok(selector.includes('edtUsername'));events.push('username_lookup'); },
     locator(child) { return locator(selector + ' ' + child); },
   });
-  return { events, tabs, context, setBlocked(value){hasBlocker=value;}, activate(tab){active=tab;}, openFiles() {add(null);const tab=tabs.at(-1);tab.graph=null;tab.area=null;packages.delete(tab);tab.files=element('MF;TF-'+(tabs.length+1)+';FileStorageForm');tab.filesForm=new FileStorageForm(tab.files);},
+  return { events, tabs, context, setBlocked(value){hasBlocker=value;}, activate(tab){active=tab;}, activeTab:()=>active, openFiles() {add(null);const tab=tabs.at(-1);tab.graph=null;tab.area=null;packages.delete(tab);tab.files=element('MF;TF-'+(tabs.length+1)+';FileStorageForm');tab.filesForm=new FileStorageForm(tab.files);return tab;},
     async replaceActivePackage(path) {
       const proxy = packages.get(active).Package;
       await map.FServerConnection.Session.SavePackageAs(proxy,path);
@@ -351,10 +352,133 @@ for (const entry of ['ready', 'masked', 'graph missing']) test('working copy fro
     assert.equal(receipt.effect_possible,false);
     assert.deepEqual(receipt.entry_readiness,{
       blocked:entry==='masked',hard_blocked:false,ready:false,home_ready:false,files_ready:false,
+      files_active:false,files_directory_matches:false,
     });
     assert.deepEqual(fixture.events,[]);
   }
 });
+
+async function deliverToFiles(workspace, original) {
+  const delivery = fixture();
+  const toolbar = 'MF;cntMain;tlbMainToolbar', filesButton = toolbar+';btnFilestorage';
+  const observeFiles = delivery.runtime.observe;
+  const navigateFiles = delivery.runtime.uiAct;
+  let files;
+  delivery.runtime.observe = async options => {
+    if (files) {
+      const observed = await observeFiles(options);
+      files.filesForm.FFileSenderManager.CurrentDirectory = observed.output.file_storage.directory+'/';
+      return observed;
+    }
+    const button={tid:filesButton,ref:filesButton,visible:true,enabled:true,allowed_actions:['click'],
+      interaction:{state:'point_observed'}};
+    return {status:'SUCCEEDED',output:{observation_id:'toolbar',dom_epoch:{document:original.document_id},
+      workflow_ref:original.workflow_ref,active_tab_ref:original.workflow_ref.tab_tid,
+      ui:{elements:[{tid:toolbar,ref:toolbar},button]}}};
+  };
+  delivery.runtime.uiAct = async (action, options) => {
+    if (action.ref !== filesButton) return navigateFiles(action,options);
+    files = workspace.openFiles();
+    return {operation_id:options.operationId,action_key:'ui.act',status:'SUCCEEDED',cleanup_complete:true};
+  };
+  const receipt = await delivery.service.deliver({operation_id:'delivery',artifact_id:'artifact',upload_grant_id:'grant',budget_ms:120000});
+  assert.equal(receipt.outcome.status,'SUCCEEDED',JSON.stringify(receipt));
+  assert.equal(receipt.outcome.destination,delivery.artifact.upload.destination);
+  assert.equal(workspace.activeTab(),files);
+  assert.equal(files.filesForm.FFileSenderManager.CurrentDirectory,delivery.artifact.upload.directory+'/');
+  return files;
+}
+
+for (const state of ['available', 'alert only', 'masked', 'same directory busy', 'source closed', 'source tab reused', 'modal', 'unsaved']) {
+  test('working copy after artifact delivery from Files: '+state, async t => {
+    const workspace = pageFixture({authenticated:true,nativeWorkflow:true});
+    const sourcePath = '/test-account/Original.lgp';
+    const original = await execute(workspace,{intent:'open_package',operationId:'original',packagePath:sourcePath});
+    assert.equal(original.status,'READY',JSON.stringify(original));
+    const source=workspace.activeTab(), graph=source.graph;
+    graph.innerHTML='<g id="original-node"></g>';
+    const files=await deliverToFiles(workspace,original);
+    const copyPath='/test-account/Копии агента/Original — правка агента.lgp';
+    if (state==='source closed') {
+      workspace.activate(source);
+      workspace.closeActivePackage();
+      workspace.activate(files);
+    }
+    if (state==='source tab reused') {
+      const replacement={...source,classList:{contains:()=>false}};
+      workspace.tabs.splice(workspace.tabs.indexOf(source),1,replacement);
+    }
+    if (state==='same directory busy') {
+      const sender=files.filesForm.FFileSenderManager;
+      sender.CurrentDirectory='/test-account/Копии агента/';
+      sender.FActiveLoadersCount=1;
+    }
+    if (['masked','modal','unsaved'].includes(state)) {
+      const query=workspace.context.document.querySelectorAll;
+      const blocker={...graph,matches:()=>state==='masked',
+        textContent:state==='unsaved'?'Сохранить изменения в пакете?':'Fixture blocker'};
+      workspace.context.document.querySelectorAll=selector=>selector.includes('.bg-mask-message')?[blocker]:query(selector);
+    }
+    if (state==='alert only') {
+      const query=workspace.context.document.querySelectorAll;
+      const alert={...graph,matches:selector=>selector==='[role="alert"]'};
+      workspace.context.document.querySelectorAll=selector=>selector.includes('[role="alert"]')?[alert]:query(selector);
+    }
+    workspace.events.length=0;
+    const activations=[];
+    const locate=workspace.page.locator;
+    workspace.page.locator=selector=>{
+      const control=locate(selector);
+      if(selector.includes('Workspace;t.br;tb')){
+        const click=control.click;
+        control.click=async options=>{
+          await click(options);
+          activations.push(workspace.activeTab()?.tid);
+        };
+      }
+      return control;
+    };
+    let elapsed=0;
+    const clock={now:()=>elapsed};
+    workspace.context.Date=clock;
+    workspace.page.waitForTimeout=async ms=>{elapsed+=ms;};
+    const options={intent:'open_package',operationId:'copy',packagePath:copyPath,copySourcePath:sourcePath,timeoutMs:500};
+    const raw=await execute(workspace,options,clock);
+    const result=parseWorkspacePreparation({content:[{type:'text',text:JSON.stringify(raw)}]});
+    const opens=workspace.events.filter(event=>event==='open_package').length;
+    t.diagnostic(JSON.stringify({status:result.status,reason:result.reason,phase:result.phase,opens,activations:activations.length,entry_readiness:result.entry_readiness}));
+    if (state==='available'||state==='alert only') {
+      assert.equal(result.status,'READY',JSON.stringify(result));
+      assert.equal(opens,1);
+      assert.deepEqual(activations,[source.tid]);
+      assert.equal(result.package_ref.path,copyPath);
+      assert.deepEqual(result.preserved_workflows,[{tab_tid:source.tid,graph_unchanged:true}]);
+      assert.equal(source.graph,graph);
+      assert.equal(graph.innerHTML,'<g id="original-node"></g>');
+      assert.equal(files.filesForm.FFileSenderManager.CurrentDirectory,'/user/dock-p3/');
+      workspace.activate(files);
+      const replay=await execute(workspace,{...options,refreshVerified:true,recoverOnly:true},clock);
+      assert.equal(replay.status,'READY',JSON.stringify(replay));
+      assert.equal(replay.replayed,true);
+      assert.equal(workspace.events.filter(event=>event==='open_package').length,1);
+      return;
+    }
+    assert.equal(result.status,'NOT_READY');
+    assert.equal(result.effect_possible,false);
+    assert.deepEqual(workspace.events,[]);
+    assert.deepEqual(activations,[]);
+    assert.equal(workspace.activeTab(),files);
+    if (state==='modal'||state==='unsaved') {
+      assert.equal(result.reason,state==='modal'?'UI_BLOCKED':'UNSAVED_CHANGES');
+      assert.equal(elapsed,0);
+      return;
+    }
+    assert.equal(result.reason,'DEADLINE');
+    assert.equal(result.phase,'workspace_entry_ready');
+    assert.deepEqual(result.entry_readiness,{blocked:state==='masked',hard_blocked:false,ready:false,home_ready:false,
+      files_ready:false,files_active:true,files_directory_matches:state==='same directory busy'});
+  });
+}
 
 // LAB-1331: cleanup after Save As rebinds the package it reopened. This binding
 // may only adopt that already active package; it never opens, logs in or navigates.
@@ -1661,6 +1785,7 @@ test('D70 an active owned offscreen picker retains the original preparation dead
  const r=await execute(f,{intent:'open_package',packagePath:'/operator/example.lgp',timeoutMs:500},Clock);
  assert.equal(r.status,'NOT_READY');assert.equal(r.reason,'DEADLINE');assert.equal(r.phase,'exact_workflow_ready');
  assert.equal(elapsed,500);assert.equal(f.events.filter(e=>e==='open_package').length,1);
+ assert.equal(r.entry_readiness,undefined);
  assert.equal(r.trace.at(-1).blocking_windows.windows[0].native_owner.hidden,false);
 });
 

@@ -22,7 +22,7 @@ export function verifyRetainedStep(ticket) {
 // scenario in one read. Historical snapshots remain with their operations.
 async function captureWorkspaceStep(page, options) {
   return page.evaluate(async ({origin, pathname, expectedBuild, sessionId, workflowRef, replayId, prepareId,
-    inspectState, operationId, intent, packagePath, reserveActivation, continuation, captureDraft})=>{
+    inspectState, operationId, intent, packagePath, reserveActivation, continuation, captureDraft, requiredPackagePath, fromFilesTab})=>{
     const state=globalThis.__loginomDockPreparationV1,app=globalThis.bg?.app;
     const refused=reason=>({status:'NOT_READY',reason});
     if(location.origin!==origin||location.pathname!==pathname||app?.Version!==expectedBuild
@@ -46,6 +46,11 @@ async function captureWorkspaceStep(page, options) {
     if(!replayId&&!samePath(source.crumbs,workflowRef.navigation_path))return refused('WORKFLOW_CHANGED');
     const owner=source.nodeTargetWorkflowNode??source.stepWorkflowNode;
     const session=source.stepSession;
+    if(requiredPackagePath){
+      const file=source.packageNode?.PackageFileName;
+      if(typeof file!=='string'||'/'+file.replaceAll('\\','/').replace(/^\/+/, '')!==requiredPackagePath)
+        return refused('WORKFLOW_CHANGED');
+    }
     const exact=tid=>[...document.querySelectorAll('[data-tid='+JSON.stringify(tid)+']')];
     const tabTid=source.tab?.getAttribute('data-tid'),tabSuffix=tabTid?.match(/^MF;cntMain;cntWorkspace;Workspace;t\.br;tb(-\d+)?$/);
     if(!tabSuffix||workflowRef&&workflowRef.tab_tid!==tabTid)return refused('WORKFLOW_CHANGED');
@@ -85,6 +90,10 @@ async function captureWorkspaceStep(page, options) {
       ||activation.preserved.some(item=>!tabs.includes(item.tab)||!item.graph.isConnected||item.graph.innerHTML!==item.html)))
       return refused('FOREIGN_WORKFLOW_CHANGED');
     if(!active){
+      if(fromFilesTab){
+        const selected=tabs.filter(tab=>tab.classList.contains('x-tab-active'));
+        if(selected.length!==1||selected[0].getAttribute('data-tid')!==fromFilesTab)return {status:'UNAVAILABLE'};
+      }
       if(continuation)return {status:'UNAVAILABLE'};
       if(reserveActivation){
         if(activation)return refused('OPERATION_CONFLICT');
@@ -251,6 +260,7 @@ async function captureWorkspaceStep(page, options) {
         return {status:'READY'};
       }
     }else if(!samePath(source.crumbs,crumbs)){
+      if(requiredPackagePath)return refused('WORKFLOW_CHANGED');
       if(activeNode!==owner)return {status:'UNAVAILABLE'};
       const last=elements.at(-1),component=globalThis.Ext?.getCmp?.(last.id);
       if(exact(crumbs.at(-1).tid).length!==1||component?.el?.dom!==last||component?._node?.data?.node!==owner)
@@ -367,7 +377,8 @@ async function prepareWorkspace(page, options) {
   const result = (status, reason, extra = {}) => ({ status, reason, phase, target,
     authenticated, created_draft: createdDraft, effect_possible: effectPossible,
     operation_id: options.operationId, session_id: options.sessionId, trace,
-    ...(reason==='DEADLINE'&&entryReadiness?{entry_readiness:entryReadiness}:{}),
+    ...(reason==='DEADLINE'&&entryReadiness&&['workspace_entry_ready','storage_workspace_ready'].includes(phase)
+      ?{entry_readiness:entryReadiness}:{}),
     ...(status!=='READY'&&connectionRestore?restoreRefusal(connectionRestore):{}), ...extra });
   const missingPackage = proof => result('NOT_READY','PACKAGE_OPEN_REJECTED',{
     ...proof, authenticated:true, effect_possible:false, package_absence_verified:true, package_path:options.packagePath,
@@ -380,8 +391,8 @@ async function prepareWorkspace(page, options) {
     if (mode !== 'observe' && mode !== 'verify') stage = mode;
     const value = await inspectPage(mode);
     if (mode === 'observe' && typeof value?.ready === 'boolean') {
-      const {blocked,hard_blocked,ready,home_ready,files_ready}=value;
-      entryReadiness={blocked,hard_blocked,ready,home_ready:home_ready===true,files_ready:files_ready===true};
+      const {blocked,hard_blocked,ready,home_ready,files_ready,files_active,files_directory_matches}=value;
+      entryReadiness={blocked,hard_blocked,ready,home_ready:home_ready===true,files_ready,files_active,files_directory_matches};
     }
     // Each verify sample reports the current restore state; a settled restore
     // leaves no stale diagnostic on a later unrelated refusal.
@@ -480,12 +491,14 @@ async function prepareWorkspace(page, options) {
       return {error:'STORAGE_IDENTITY_CHANGED'};
     const form=app?.Application?.FInstance?.FMainForm?.Items?.Workspace?.getActiveTab?.()?.Controller?.FController;
     const files=prefix&&exact(prefix+';FileStorageForm'),sender=form?.FFileSenderManager,input=form?.FFileInput;
-    const filesReady=(options.intent==='open_package'||options.identityOnly)&&files?.length===1&&visible(files[0])
-      &&form?.constructor?.name==='FileStorageForm'&&form.FView?.el?.dom===files[0]
-      &&sender?.constructor?.name==='FileSenderManager'&&sender.FActiveLoadersCount===0
-      &&sender.FLastConflictResult===undefined&&!Object.keys(sender.FCurrentUploadFilePaths??{}).length
-      &&(options.identityOnly||sender.CurrentDirectory===options.packagePath.slice(0,options.packagePath.lastIndexOf('/')+1))
-      &&input?.isConnected&&input.files?.length===0;
+    const filesActive=files?.length===1&&visible(files[0])
+      &&form?.constructor?.name==='FileStorageForm'&&form.FView?.el?.dom===files[0];
+    const nativeSender=filesActive&&sender?.constructor?.name==='FileSenderManager';
+    const filesDirectoryMatches=nativeSender&&options.intent==='open_package'
+      &&sender.CurrentDirectory===options.packagePath.slice(0,options.packagePath.lastIndexOf('/')+1);
+    const filesIdle=nativeSender&&sender.FActiveLoadersCount===0&&sender.FLastConflictResult===undefined
+      &&!Object.keys(sender.FCurrentUploadFilePaths??{}).length&&input?.isConnected===true&&input.files?.length===0;
+    const filesReady=filesIdle&&(options.identityOnly||filesDirectoryMatches);
     let node = app?.Application?.FInstance?.FMainForm?.Items?.Workspace?.getActiveTab()?.Controller?.Node?.data?.node;
     let packageNode = null, workflowNode = null;
     const activeNode=node;
@@ -496,8 +509,8 @@ async function prepareWorkspace(page, options) {
       if (app.PackageTreeNode && node instanceof app.PackageTreeNode) { packageNode=node; break; }
       node=node.ParentNode;
     }
-    let path = packageNode?.PackageFileName;
-    path = typeof path==='string' && path ? '/'+path.replaceAll('\\','/').replace(/^\/+/, '') : null;
+    const savedPath=file=>typeof file==='string'&&file?'/'+file.replaceAll('\\','/').replace(/^\/+/, ''):null;
+    const path=savedPath(packageNode?.PackageFileName);
     const ready = !!tab && graph?.length===1 && visible(graph[0]) && workarea?.length===1 && visible(workarea[0])
       && !!packageNode && crumbs.length>2 && crumbs.length<=32 && blockers.length===0;
     // A pressed restore binds the whole page: until it settles on its own
@@ -789,7 +802,24 @@ async function prepareWorkspace(page, options) {
         window:{width:innerWidth,height:innerHeight,outer_width:outerWidth,outer_height:outerHeight,
           available_width:screen.availWidth,available_height:screen.availHeight}};
     }
+    // Delivery can leave Files at the upload directory. A same-session receipt
+    // identifies the source independently of which tab is now active.
+    let copySourceWorkflow;
+    if(mode==='observe'&&options.copySourcePath&&filesIdle&&!filesDirectoryMatches&&!blockers.length){
+      const bound=new Map();
+      for(const saved of state.receipts.values()){
+        if(saved.phase!=='verified'||!tabs.includes(saved.tab)||JSON.parse(saved.request).session!==options.sessionId
+          ||savedPath(saved.packageNode?.PackageFileName)!==options.copySourcePath)continue;
+        bound.set(saved.workflowId,saved);
+      }
+      if(bound.size===1){
+        const saved=bound.values().next().value,tabTid=saved.tab.getAttribute('data-tid');
+        copySourceWorkflow={document_id:state.id,workflow_id:saved.workflowId,tab_tid:tabTid,
+          prefix:'MF;TF'+(tabTid.match(/;tb(-\d+)?$/)?.[1]??''),navigation_path:saved.crumbs};
+      }
+    }
     return {document_id:state.id,requested_tab_present:!!knownWorkflow && tabs.includes(knownWorkflow.tab) && knownWorkflow.tab.getAttribute('data-tid')===options.workflowRef?.tab_tid,blocked:blockers.length>0,hard_blocked:hardBlocked,unsaved,ready,files_ready:filesReady,home_ready:home?.length===1 && visible(home[0]),package_path:path,tab_tid:tabTid,
+      files_active:filesActive,files_directory_matches:filesDirectoryMatches,copy_source_workflow:copySourceWorkflow,
       ...(blockingWindows?{blocking_windows:blockingWindows}:{})};
   }, {mode, options, deadline, connectionLost});
   try {
@@ -883,8 +913,27 @@ async function prepareWorkspace(page, options) {
       effectPossible=true;
     } else {
       if (options.recoverOnly) return result('NOT_READY','RECEIPT_LOST',{authenticated:true});
-      const before=await wait('workspace_entry_ready',async()=>{const state=await inspect('observe');return state.error || state.hard_blocked || (!state.blocked && (state.ready || state.home_ready || state.files_ready
-        || options.intent==='existing_workflow'&&state.requested_tab_present)) ? state : null;});
+      let returningToSource;
+      const before=await wait('workspace_entry_ready',async()=>{
+        const state=await inspect('observe');
+        if(state.error||state.hard_blocked)return state;
+        if(state.blocked)return null;
+        const workflowRef=returningToSource??state.copy_source_workflow;
+        if(workflowRef){
+          const source=await captureStep(page,{...options,workflowRef,requiredPackagePath:options.copySourcePath,
+            fromFilesTab:returningToSource?null:state.tab_tid});
+          if(source.status==='NOT_READY')return {error:source.reason};
+          if(!returningToSource&&source.status==='INACTIVE'){
+            returningToSource=workflowRef;
+            stage='activate_copy_source';
+            await tid(source.tab_tid).click({timeout:remaining()});
+            stage='workspace_entry_ready';
+          }
+          if(source.status!=='READY'||state.tab_tid!==workflowRef.tab_tid)return null;
+        }
+        return state.ready||state.home_ready||state.files_ready
+          ||options.intent==='existing_workflow'&&state.requested_tab_present ? state : null;
+      });
       if(before.error)return result('NOT_READY',before.error,{authenticated:true});
       if (before.blocked) return result('NOT_READY',before.unsaved?'UNSAVED_CHANGES':'UI_BLOCKED',{authenticated:true});
       if(options.intent==='existing_workflow' && (before.document_id!==options.workflowRef.document_id || !before.requested_tab_present)) return result('NOT_READY','WORKFLOW_LOST',{authenticated:true});
@@ -1188,7 +1237,7 @@ async function navigatePreparedGraph(page, options) {
   }
 }
 
-export function makeWorkspacePrepareCode({ loginomUrl, compatibility, allowTestLogin = false, testLoginUser = null, platform = process.platform, sessionId = "standalone", operationId = "prepare", intent = "new_draft", packagePath = null, workflowRef = null, graphNavigation = null, timeoutMs = 120000, recoverOnly = false, refreshVerified = false, identityOnly = false, storageBinding = null, bindOpenOnly = false, recoveryAccount = null, saveOperationId = null, captureFailure = false, recoverInterruptedRead = false }) {
+export function makeWorkspacePrepareCode({ loginomUrl, compatibility, allowTestLogin = false, testLoginUser = null, platform = process.platform, sessionId = "standalone", operationId = "prepare", intent = "new_draft", packagePath = null, workflowRef = null, graphNavigation = null, timeoutMs = 120000, recoverOnly = false, refreshVerified = false, identityOnly = false, storageBinding = null, bindOpenOnly = false, recoveryAccount = null, saveOperationId = null, captureFailure = false, recoverInterruptedRead = false, copySourcePath = null }) {
   const url = new URL(loginomUrl);
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.hash
       || [...url.searchParams.keys()].some(key => /token|password|secret|auth|api.?key/i.test(key))) {
@@ -1227,7 +1276,7 @@ export function makeWorkspacePrepareCode({ loginomUrl, compatibility, allowTestL
   }
   if (!compatibility?.loginom_build) throw new Error('An exact Loginom build pin is required');
   const options = { url: url.href, origin: url.origin, pathname: url.pathname,
-    sessionId, operationId, intent, packagePath, workflowRef, graphNavigation, timeoutMs, recoverOnly, refreshVerified, identityOnly, storageBinding, bindOpenOnly, recoveryAccount, saveOperationId, captureFailure,
+    sessionId, operationId, intent, packagePath, workflowRef, graphNavigation, timeoutMs, recoverOnly, refreshVerified, identityOnly, storageBinding, bindOpenOnly, recoveryAccount, saveOperationId, captureFailure, copySourcePath,
     expectedBuild: compatibility?.loginom_build ?? null, profileId: compatibility?.profile_id,
     recoverInterruptedRead: recoverInterruptedRead && intent === 'open_package' && !recoveryAccount && !identityOnly && !bindOpenOnly,
     platform: ({ darwin: 'macos', linux: 'linux', win32: 'windows' })[platform] ?? platform,
