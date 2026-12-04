@@ -19,11 +19,17 @@
 | `GATE_C_SCENARIO` | `1`, `4`, `7`, `8`, `9` или `10` |
 | `GATE_C_EVIDENCE` | Абсолютный путь к новому каталогу доказательств. Его родитель должен существовать |
 | `GATE_C_IMAGE` | Необязательный образ LXD. По умолчанию `ubuntu:24.04`. На mas2 можно использовать `local:lab-3357-ubuntu-noble` |
+| `GATE_C_STORAGE`, `GATE_C_NETWORK` | Пул и сеть установки для `prepare`, если в профиле LXD `default` нет диска или сети. Сеть гостя отключается до запуска Desktop |
 | `GATE_C_DESKTOP` | Для `run` с AppImage задайте абсолютный путь к исполняемому `.AppImage` внутри контейнера |
+| `GATE_C_GUEST_TMPDIR` | Необязательный абсолютный временный каталог внутри гостя для распаковки и профиля. На mas3 для AppImage использовался `/dev/shm` |
 
-Из корня репозитория запустите `docs/testing/loginom-ai-agent/gate-c/run.sh prepare` один раз. Затем для каждого сценария задайте `GATE_C_SCENARIO` и новый `GATE_C_EVIDENCE` и запускайте `docs/testing/loginom-ai-agent/gate-c/run.sh run` последовательно. Тяжёлые шаги ожидают `load1 ≤ 20`. По окончании `docs/testing/loginom-ai-agent/gate-c/run.sh cleanup` удаляет созданный стенд. Выходные файлы остаются на хосте.
+Из корня репозитория запустите `docs/testing/loginom-ai-agent/gate-c/run.sh prepare` один раз. Затем для каждого сценария задайте `GATE_C_SCENARIO` и новый `GATE_C_EVIDENCE` и запускайте `docs/testing/loginom-ai-agent/gate-c/run.sh run` последовательно. Тяжёлые шаги ожидают `load1 ≤ nproc` (12 на mas3). На mas3 используйте обвязку плана для общего замка Desktop. По окончании `docs/testing/loginom-ai-agent/gate-c/run.sh cleanup` удаляет созданный стенд. Выходные файлы остаются на хосте.
 
-Для AppImage подготовьте отдельный Ubuntu 24.04 LXD с теми же библиотеками Desktop, Xvfb, Secret Service, Bun 1.4.4 и пользователем `gate-c` (UID 1200). Скопируйте AppImage в контейнер, оставьте только `lo` и запишите SHA кандидата в `/var/lib/gate-c-stand/candidate.sha`, ожидаемый SHA-256 AppImage в `appimage.sha256` там же и создайте маркер `ready`. Команда `run` сверяет хеш файла в госте и запускает его через `APPIMAGE_EXTRACT_AND_RUN=1`. Для `cleanup` контейнер должен иметь метку `user.gate-c=stand`.
+Если LXD запрещает загрузить AppArmor из гостя, `prepare` повторяет только настройку пакета внутри гостя и проверяет режим setuid у Electron и комплектного Chromium. Первоначальный отказ и результат повтора остаются в журнале подготовки. Проверку загрузки профиля AppArmor выполняют на нативной системе.
+
+Для AppImage подготовьте отдельный Ubuntu 24.04 LXD с теми же библиотеками Desktop, Xvfb, Secret Service, Bun 1.4.4 и пользователем `gate-c` (UID 1200). Скопируйте AppImage в контейнер, оставьте только `lo` и запишите SHA кандидата в `/var/lib/gate-c-stand/candidate.sha`, ожидаемый SHA-256 AppImage в `appimage.sha256` там же и создайте маркер `ready`. Команда `run` сверяет хеш файла в госте, распаковывает его через `--appimage-extract` под UID 1200 во временном каталоге прогона и запускает `AppRun` оттуда. Для `cleanup` контейнер должен иметь метку `user.gate-c=stand`.
+
+Для AppImage на mas3 проверьте свободное место через `df -h /dev/shm` и разрешение запуска через `findmnt -no OPTIONS /dev/shm` внутри гостя. Если `tmpfs` вмещает распакованный образ и профиль и смонтирован без `noexec`, задайте `GATE_C_GUEST_TMPDIR=/dev/shm`. При репетиции сценария 10 эта конфигурация прошла выбор вложения после тайм-аутов запуска на диске.
 
 | Сценарий | Что проверяет драйвер |
 | --- | --- |
