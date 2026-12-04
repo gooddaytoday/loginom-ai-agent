@@ -66,10 +66,16 @@ function pageFixture({ authenticated = false, workflow = false, nativeWorkflow =
   const element = (tid, text = '') => ({tid,textContent:text,innerHTML:'',isConnected:true,
     getAttribute: () => tid,getBoundingClientRect:()=>({width:100,height:100}),
     classList:{contains:()=>false},matches:()=>false});
+  const nativeSurface=properties=>{
+    const listeners=new Map();
+    return {...properties,
+      on(event,listener){listeners.set(event,listener);},
+      emitHide(){const listener=listeners.get('hide');listeners.delete('hide');listener?.();}};
+  };
   const picker=element('OpenDialogForm');picker.id='picker-owner';
   picker.getBoundingClientRect=()=>({x:283,y:-2327,width:730,height:500});
-  const nativePicker={$className:'bg.filedialog.view.OpenDialogForm',el:{dom:picker},hidden:false,
-    close(){this.hidden=true;pickerOpen=false;events.push('close_picker');}};
+  const nativePicker=nativeSurface({$className:'bg.filedialog.view.OpenDialogForm',el:{dom:picker},hidden:false,
+    close(){this.hidden=true;pickerOpen=false;this.emitHide();events.push('close_picker');}});
   const pickerChild=element('picker-child');pickerChild.closest=()=>picker;
   const openButton=element('OpenDialogForm;btnOpen');
   openButton.closest=()=>null;
@@ -77,6 +83,7 @@ function pageFixture({ authenticated = false, workflow = false, nativeWorkflow =
   picker.contains=e=>e===openButton||e===field;
   openButton.click=()=>{
     events.push('open_package');add(openedPath);nativePicker.hidden=fileDialog.hidden!==false;
+    if(nativePicker.hidden)nativePicker.emitHide();
     if(loseReply){loseReply=false;throw new Error('lost response');}
   };
   const field=element('OpenDialogForm;edtFileName');
@@ -92,18 +99,18 @@ function pageFixture({ authenticated = false, workflow = false, nativeWorkflow =
   toolbar.closest=menuItem.closest=()=>null;
   toolbar.click=()=>{
     events.push('menu');
-    const show=()=>{menuOpen=!menuOpen;};
+    const show=()=>{menuOpen=!menuOpen;if(!menuOpen)nativeMenu.emitHide();};
     if(copyUi.deferMenu)copyUi.deferMenu(show);
     else show();
   };
   menuItem.click=()=>{
-    menuOpen=false;events.push('menu');
+    menuOpen=false;nativeMenu.emitHide();events.push('menu');
     const show=()=>{pickerOpen=true;nativePicker.hidden=false;};
     if(copyUi.deferPicker)copyUi.deferPicker(show);
     else show();
   };
   menu.contains=e=>e===menuItem;
-  const nativeMenu={el:{dom:menu},hide(){menuOpen=false;events.push('close_menu');}};
+  const nativeMenu=nativeSurface({el:{dom:menu},hide(){menuOpen=false;this.emitHide();events.push('close_menu');}});
   const hitControl=y=>controls.find(control=>{
     const box=control.getBoundingClientRect();
     return y===box.y+box.height/2;
@@ -505,7 +512,7 @@ for (const scenario of ['one Open','observe','reserve','effect','open_submit','m
 }
 
 for(const scenario of ['delayed menu','delayed dialog','mask before menu','path commits on Tab',
-  'fill fails','user reopens menu before Open','switch while dialog opens']){
+  'fill fails','path changes after Tab','user reopens menu before Open','switch while dialog opens']){
   test('guarded copy preparation: '+scenario,async()=>{
     const sourcePath='/test-account/Original.lgp',copyPath='/test-account/Copies/Original copy.lgp';
     const copyUi={};
@@ -534,6 +541,7 @@ for(const scenario of ['delayed menu','delayed dialog','mask before menu','path 
       copyUi.commitPath=value=>value.trim();
     }
     if(scenario==='fill fails')copyUi.fill=()=>{throw Error('fixture fill failed before writing the filename');};
+    if(scenario==='path changes after Tab')copyUi.commitPath=()=>'/test-account/Unexpected.lgp';
     if(scenario==='mask before menu'){
       const query=workspace.context.document.querySelectorAll;
       let masked=false;
@@ -564,12 +572,13 @@ for(const scenario of ['delayed menu','delayed dialog','mask before menu','path 
     const options={intent:'open_package',operationId:'copy',packagePath:copyPath,copySourcePath:sourcePath,timeoutMs:1000};
     const receipt=await execute(workspace,options,clock);
     const opens=()=>workspace.events.filter(event=>event==='open_package').length;
-    if(scenario==='fill fails'){
-      assert.equal(receipt.reason,'PREPARATION_INTERRUPTED');
+    if(['fill fails','path changes after Tab'].includes(scenario)){
+      assert.equal(receipt.reason,scenario==='fill fails'?'PREPARATION_INTERRUPTED':'UI_BLOCKED');
       assert.equal(receipt.effect_possible,false);
       assert.equal(opens(),0);
       assert.ok(workspace.events.includes('close_picker'));
       delete copyUi.fill;
+      delete copyUi.commitPath;
       const retry=await execute(workspace,{...options,operationId:'retry-copy'},clock);
       assert.equal(retry.status,'READY',JSON.stringify(retry));
       assert.equal(opens(),1);
@@ -586,6 +595,64 @@ for(const scenario of ['delayed menu','delayed dialog','mask before menu','path 
     }
     assert.equal(receipt.status,'READY',JSON.stringify(receipt));
     assert.equal(receipt.package_ref.path,copyPath);
+    assert.equal(opens(),1);
+  });
+}
+
+for(const [loseReplyAt,recovery] of [
+  ['copy_menu','recoverOnly'],['effect','recoverOnly'],['open_dialog','recoverOnly'],
+  ['effect','ordinary retry'],['copy_menu','user reopens menu'],['effect','unbound delayed picker'],
+]){
+  test('guarded copy lost reply at '+loseReplyAt+': '+recovery,async()=>{
+    const sourcePath='/test-account/Original.lgp',copyPath='/test-account/Copies/Original copy.lgp';
+    const copyUi={};
+    let showPicker;
+    if(recovery==='unbound delayed picker')copyUi.deferPicker=show=>{showPicker=show;};
+    const workspace=pageFixture({authenticated:true,workflow:true,nativeWorkflow:true,copyUi});
+    await workspace.page.goto('http://loginom.example/app?testable=true');
+    workspace.activeTab().workflowNode.ParentNode.PackageFileName=sourcePath;
+    const evaluate=workspace.page.evaluate;
+    let lost=false;
+    workspace.page.evaluate=async(fn,args)=>{
+      const observed=await evaluate(fn,args);
+      if(!lost&&args?.mode===loseReplyAt&&observed?.bound){
+        lost=true;
+        throw Error('fixture lost the browser reply before Open');
+      }
+      return observed;
+    };
+    const options={intent:'open_package',operationId:'copy',packagePath:copyPath,copySourcePath:sourcePath,timeoutMs:1000};
+    const first=await execute(workspace,options);
+    const opens=()=>workspace.events.filter(event=>event==='open_package').length;
+    assert.equal(first.reason,'PREPARATION_INTERRUPTED');
+    assert.equal(opens(),0);
+    if(recovery==='user reopens menu'){
+      workspace.openPackagesMenu();
+      workspace.openPackagesMenu();
+    }
+    if(recovery==='unbound delayed picker')showPicker();
+    if(recovery!=='ordinary retry'){
+      const recovered=await execute(workspace,{...options,recoverOnly:true});
+      assert.equal(recovered.status,'NOT_READY');
+      assert.equal(recovered.effect_possible,false);
+      assert.equal(opens(),0);
+      if(recovery==='user reopens menu'){
+        assert.equal(recovered.reason,'UI_BLOCKED');
+        assert.equal(workspace.menuVisible(),true);
+        assert.ok(!workspace.events.includes('close_menu'));
+        return;
+      }
+      if(recovery==='unbound delayed picker'){
+        assert.equal(recovered.reason,'UI_BLOCKED');
+        assert.ok(!workspace.events.includes('close_picker'));
+        return;
+      }
+      assert.equal(recovered.reason,'PREVIOUS_ATTEMPT_NOT_COMPLETED');
+      assert.ok(workspace.events.includes(loseReplyAt==='copy_menu'?'close_menu':'close_picker'));
+    }
+    const retry=await execute(workspace,options);
+    assert.equal(retry.status,'READY',JSON.stringify(retry));
+    assert.equal(retry.package_ref.path,copyPath);
     assert.equal(opens(),1);
   });
 }

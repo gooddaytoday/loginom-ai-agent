@@ -420,7 +420,7 @@ async function prepareWorkspace(page, options) {
     return value;
   };
   const waitForCopyControl = async mode => {
-    const controlDeadline=mode==='open_submit'?Math.min(deadline,Date.now()+3000):deadline;
+    const controlDeadline=['open_submit','copy_recover'].includes(mode)?Math.min(deadline,Date.now()+3000):deadline;
     for(;;){
       // Only Open can have been dispatched when its browser reply is lost.
       if(mode==='open_submit')effectPossible=packageGesture=true;
@@ -602,6 +602,15 @@ async function prepareWorkspace(page, options) {
       return component?.el?.dom===element&&element?{element,component}:null;
     };
     const sameBinding=(expected,current)=>current&&expected?.element===current.element&&expected.component===current.component;
+    const trackOpening=opening=>{
+      if(typeof opening.component.on==='function'){
+        try {
+          opening.component.on('hide',()=>{opening.closed=true;},undefined,{single:true});
+          opening.tracksHide=true;
+        } catch { /* The same opening cannot be proved on a later retry. */ }
+      }
+      return opening;
+    };
     const clickable=(tid,root)=>{
       const entries=exact(tid),button=entries.length===1?entries[0]:null;
       if(!button?.isConnected||root&&!root.contains(button)||!visible(button)
@@ -615,20 +624,19 @@ async function prepareWorkspace(page, options) {
       return inputs.length===1?inputs[0]:null;
     };
     const picker=copySource||mode==='open_dialog'?binding(pickerTid):null;
-    const menu=copySource&&(mode==='effect'||mode==='copy_menu')?binding(menuTid):null;
+    const menu=copySource&&['effect','copy_menu','copy_recover'].includes(mode)?binding(menuTid):null;
     const pickerActive=picker?.component.$className==='bg.filedialog.view.OpenDialogForm'&&picker.component.hidden===false;
     const beforeOpen=receipt?.phase==='reserved'&&!receipt.packageGesture&&!receipt.openSubmitted;
     // A confirmed opener may render its exact native surface in a later browser task.
     if(mode==='effect'&&beforeOpen&&receipt.copyMenuRequested&&!receipt.copyMenu&&visible(menu?.element))
-      receipt.copyMenu=menu;
+      receipt.copyMenu=trackOpening(menu);
     if(mode==='open_dialog'&&beforeOpen&&receipt.copyPickerRequested&&!receipt.copyPicker&&pickerActive)
-      receipt.copyPicker=picker;
+      receipt.copyPicker=trackOpening(picker);
     const dismiss=(component,method)=>{
       try { component[method]?.(); } catch { /* Cleanup cannot change the original refusal. */ }
     };
-    const closeCopyPicker=allowUnfilled=>{
-      if(!beforeOpen||!pickerActive||!sameBinding(receipt.copyPicker,picker)
-        ||!allowUnfilled&&pickerField(picker.element)?.value!==options.packagePath)return;
+    const closeCopyPicker=()=>{
+      if(!beforeOpen||!pickerActive||!sameBinding(receipt.copyPicker,picker)||receipt.copyPicker.closed)return;
       receipt.openDialogElement=picker.element;
       receipt.openDialog=picker.component;
       dismiss(picker.component,'close');
@@ -642,12 +650,31 @@ async function prepareWorkspace(page, options) {
         if(Date.now()<receipt.copyRefusal.until)return {waiting:true};
       }
       if(mode==='effect'&&sameBinding(receipt.copyMenu,menu)&&visible(menu.element))dismiss(menu.component,'hide');
-      if(mode==='open_dialog'||mode==='open_submit')closeCopyPicker(mode==='open_dialog');
+      if(mode==='open_dialog'||mode==='open_submit')closeCopyPicker();
       return {error:reason};
     };
     if(mode==='copy_cancel'){
-      closeCopyPicker(true);
+      closeCopyPicker();
       return {bound:true};
+    }
+    if(mode==='copy_recover'){
+      if(!beforeOpen||!copySource||copySource.path!==options.copySourcePath)return {error:'OPERATION_CONFLICT'};
+      // Once the picker was requested the menu may have been reopened by the user.
+      const recoverPicker=receipt.copyPickerRequested===true;
+      const tid=recoverPicker?pickerTid:menuTid;
+      const opening=recoverPicker?receipt.copyPicker:receipt.copyMenu;
+      const active=recoverPicker&&pickerActive||exact(tid).some(visible);
+      if(!active&&opening)return {bound:true};
+      if(Date.now()>=controlDeadline)return {error:Date.now()>=deadline?'DEADLINE':'UI_BLOCKED'};
+      if(!active)return {waiting:true};
+      if(!opening?.tracksHide||!sameBinding(opening,recoverPicker?picker:menu)||opening.closed&&!opening.dismissed)
+        return {error:'UI_BLOCKED'};
+      if(!opening.dismissed){
+        opening.dismissed=true;
+        if(recoverPicker)closeCopyPicker();
+        else dismiss(menu.component,'hide');
+      }
+      return {waiting:true};
     }
     if(copySource&&['reserve','copy_menu','effect','open_dialog','open_submit'].includes(mode)){
       if((mode==='effect'||mode==='open_dialog')&&receipt.copyRefusal)return refuseCopyOpen(receipt.copyRefusal.reason);
@@ -706,7 +733,7 @@ async function prepareWorkspace(page, options) {
       current.copyPicker=null;
       button.click();
       const opened=binding(menuTid);
-      current.copyMenu=visible(opened?.element)?opened:null;
+      current.copyMenu=visible(opened?.element)?trackOpening(opened):null;
       return {bound:true};
     }
     if(mode==='effect'&&copySource){
@@ -723,7 +750,7 @@ async function prepareWorkspace(page, options) {
       button.click();
       const opened=binding(pickerTid);
       if(opened?.component.$className==='bg.filedialog.view.OpenDialogForm'&&opened.component.hidden===false)
-        current.copyPicker=opened;
+        current.copyPicker=trackOpening(opened);
       return {bound:true};
     }
     const baselineKept=()=>!!current&&current.openConnected===true&&!!current.openRemoteSession&&!!current.openLocalSession
@@ -876,7 +903,8 @@ async function prepareWorkspace(page, options) {
         return {exists:true,tab_tid:receipt.tab.getAttribute('data-tid'),phase:receipt.phase,
           step_refresh:receipt.stepRefresh===true,package_gesture:receipt.packageGesture===true};
       }
-      return {exists:true,phase:receipt.phase,package_gesture:receipt.packageGesture===true};
+      return {exists:true,phase:receipt.phase,package_gesture:receipt.packageGesture===true,
+        copy_cleanup:beforeOpen&&!!copySource&&receipt.copyMenuRequested===true};
     }
     if (mode==='verify') {
       // A restore whose reconnect outlived its wait settles on later calls.
@@ -1054,6 +1082,12 @@ async function prepareWorkspace(page, options) {
     packageGesture=old.package_gesture===true;
     if (old.error) return result('NOT_READY',old.error,{authenticated:true});
     if (old.missing) return missingPackage(old);
+    if(old.copy_cleanup){
+      const cleanup=await waitForCopyControl('copy_recover');
+      if(cleanup.error!=='OPERATION_CONFLICT')effectPossible=false;
+      if(cleanup.error||options.recoverOnly)
+        return result('NOT_READY',cleanup.error??'PREVIOUS_ATTEMPT_NOT_COMPLETED',{authenticated:true});
+    }
     // A confirmed pre-open refusal may continue without replacing its original receipt.
     if (old.phase==='reserved' && (options.intent!=='open_package' || options.recoverOnly&&!options.recoveryAccount))
       return result('NOT_READY','PREVIOUS_ATTEMPT_NOT_COMPLETED',{authenticated:true});
