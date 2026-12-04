@@ -25,7 +25,11 @@ async function main() {
     throw Error("Commit Studio eval changes before running a measured attempt")
   const caseSha = git("rev-parse", "HEAD")
   const results = []
-  for (const _case of selected) results.push(await attempt(caseSha))
+  for (const _case of selected) {
+    const result = await attempt(caseSha)
+    results.push(result)
+    if (result.cleanup.localAttempt === false) break
+  }
   console.log(JSON.stringify({ selected, results }, null, 2))
   process.exitCode = results.some(result => result.outcome === "ERROR") ? 2 :
     results.some(result => result.outcome === "FAIL") ? 1 : 0

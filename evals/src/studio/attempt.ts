@@ -1,6 +1,8 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises"
+import { link, lstat, mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises"
+import { homedir } from "node:os"
 import path from "node:path"
 import { childEnvironment } from "../child-environment"
+import { archiveProfileHistory } from "../profile"
 import { copyName, copyPrompt, originalName, verifyCopy } from "./files-01"
 import { installedCli, model, modelTimeoutMs, prepareAgent, ProcessCleanupUnconfirmed, sha256, variant } from "./agent"
 import type { Account } from "./agent"
@@ -11,6 +13,8 @@ type StudioResult = {
   version?: string; edition?: string | null; removed?: boolean; requested?: boolean; folderPresent?: boolean
   files?: { name: string; bytes?: string }[]
 }
+
+const inputName = "studio-eval-input.json"
 
 function required(key: string) {
   const value = process.env[key]
@@ -62,6 +66,7 @@ export async function attempt(caseSha: string) {
   let root: string | undefined
   let stage = "preflight"
   let unconfirmed: ProcessCleanupUnconfirmed | undefined
+  let archive: string | undefined
   let recovery: { localAttemptId: string; receipt: string | null } | undefined
   try {
     const cli = await installedCli(required("STUDIO_EVAL_CLI"), productSha)
@@ -77,20 +82,29 @@ export async function attempt(caseSha: string) {
     if (!homeFolder || /[/>\\]/.test(homeFolder) || homeFolder === ".." || homeFolder === ".")
       throw Error("STUDIO_EVAL_ACCOUNT must name a single private top-level folder")
 
-    root = await mkdtemp("/tmp/loginom-studio-eval-")
+    const authFile = required("STUDIO_EVAL_OAUTH")
+    const state = path.join(await realpath(homedir()), ".loginom-studio-eval")
+    await mkdir(state, { recursive: true, mode: 0o700 })
+    const info = await lstat(state)
+    if (!info.isDirectory() || info.uid !== process.getuid?.() || (info.mode & 0o077) !== 0)
+      throw Error("Studio eval state directory must be private")
+    root = await mkdtemp(path.join(state, "attempt-"))
     const folder = `FILES-01-${crypto.randomUUID()}`
     const csv = Buffer.from(`order,region,amount\r\n${crypto.randomUUID()},Киров,42.50\r\n`, "utf8")
+    const prompt = copyPrompt(folder)
+    const encodedCsv = csv.toString("base64")
+    await writeFile(path.join(root, inputName), JSON.stringify({ prompt, csv: encodedCsv }), { mode: 0o600, flag: "wx" })
     const fullFolder = `/${homeFolder}/${folder}`
     report.fixture = { folder, bytes: csv.length, sha256: sha256(csv) }
-    const agent = await prepareAgent(root, cli.executable, settings.loginom, required("STUDIO_EVAL_OAUTH"))
-    input = { account: settings.loginom, homeFolder, folder, csv: csv.toString("base64"), requiredNames: [originalName, copyName] }
+    const agent = await prepareAgent(root, cli.executable, settings.loginom, authFile)
+    input = { account: settings.loginom, homeFolder, folder, csv: encodedCsv, requiredNames: [originalName, copyName] }
     stage = "prepare fixture"
     const prepared = await studio("prepare", input)
     if (!prepared.version) throw Error("Studio version was not captured")
     report.studio = { version: prepared.version, edition: prepared.edition ?? null }
 
     stage = "run installed CLI"
-    const response = await agent(copyPrompt(folder))
+    const response = await agent(prompt)
     stage = "read back independently"
     const observed = await studio("inspect", { ...input, csv: "" })
     if (!observed.files || typeof observed.folderPresent !== "boolean")
@@ -125,11 +139,12 @@ export async function attempt(caseSha: string) {
       } : undefined,
       unconfirmed, owned?.folder)
     report.cleanup = settled.cleanup
+    archive = settled.archive
     recovery = settled.recovery
     report.reasons.push(...settled.reasons)
     if (Object.values(report.cleanup).includes(false)) report.outcome = "ERROR"
   }
-  return { ...report, recovery, finishedAt: new Date().toISOString() }
+  return { ...report, archive, recovery, finishedAt: new Date().toISOString() }
 }
 
 export async function settleAttemptResources(
@@ -151,6 +166,25 @@ export async function settleAttemptResources(
     if (!receipt) reasons.push("Could not save process recovery receipt")
     return { cleanup, reasons, recovery: { localAttemptId: path.basename(root), receipt } }
   }
+  let archive: string | undefined
+  if (root) {
+    const profile = path.join(root, "profile")
+    try {
+      const original = path.join(root, inputName)
+      const staged = path.join(profile, inputName)
+      await link(original, staged).catch(async (error: NodeJS.ErrnoException) => {
+        if (error.code !== "EEXIST") throw error
+        const [source, existing] = await Promise.all([lstat(original), lstat(staged)])
+        if (!existing.isFile() || source.dev !== existing.dev || source.ino !== existing.ino) throw error
+      })
+      archive = path.basename(await archiveProfileHistory(profile, path.basename(root), path.join(path.dirname(root), "history")))
+    } catch (error) {
+      cleanup.localAttempt = false
+      if (cleanupStudio) cleanup.studioFolder = false
+      reasons.push(`local attempt archive failed: ${safeError(error)}`)
+      return { cleanup, reasons, recovery: { localAttemptId: path.basename(root), receipt: null } }
+    }
+  }
   if (cleanupStudio) {
     try {
       cleanup.studioFolder = await cleanupStudio()
@@ -162,7 +196,7 @@ export async function settleAttemptResources(
   }
   if (root) cleanup.localAttempt = await rm(root, { force: true, recursive: true }).then(() => true, () => false)
   if (cleanup.localAttempt === false) reasons.push("local attempt cleanup failed")
-  return { cleanup, reasons }
+  return { cleanup, reasons, archive }
 }
 
 function safeError(error: unknown) {
