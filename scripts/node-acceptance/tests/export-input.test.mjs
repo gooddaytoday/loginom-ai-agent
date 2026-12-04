@@ -207,20 +207,26 @@ for (const [fixture, stages, required] of [
   assert.deepEqual(check(direct)[0].export_source_path.links,[toExport]);
   const projection={complete:true,nodes:[pivot,stagesAndExport[1],sink],links:[links[0],{...toExport,source:'stage-1'}]};
   assert.deepEqual(check(projection)[0].export_source_path.links,projection.links);
-  const filter=node('filter','transform.filter_data',[0,1]);
-  const filterInput={...projection.links.at(-1),target:'filter'};
-  const filterOutput={...toExport,source:'filter'};
-  const filtered={complete:true,nodes:[...projection.nodes,filter],
-   links:[links[0],filterInput,filterOutput]};
-  for(const output of filter.outputs){
-   const selected={...filtered,links:[links[0],filterInput,{...filterOutput,output}]};
-   const [proof]=check(selected);
-   assert.equal(proof.output_port,output);
-   assert.deepEqual(proof.export_source_path.links,selected.links);
+  for(const [type,ports] of [['transform.filter_data',[0,1]],['preprocessing.sampling',[0]]]){
+   const selector=node('selector',type,ports);
+   const selectorInput={...projection.links.at(-1),target:'selector'};
+   const selectorOutput={...toExport,source:'selector'};
+   const selected={complete:true,nodes:[...projection.nodes,selector],
+    links:[links[0],selectorInput,selectorOutput]};
+   for(const output of ports){
+    const fromPort={...selected,links:[links[0],selectorInput,{...selectorOutput,output}]};
+    const [proof]=check(fromPort);
+    assert.equal(proof.output_port,output);
+    assert.deepEqual(proof.export_source_path.links,fromPort.links);
+   }
+   const mixedInput={...selected,nodes:[...selected.nodes,node('prepared','imports.text')],
+    links:[...selected.links,{...selectorInput,source:'prepared',input:1}]};
+   assert.throws(()=>check(mixedInput),/COLD_EXPORT_SOURCE_PATH_MISSING/);
+   const unsupported=ports.at(-1)+1;
+   const wrongOutput={...selected,nodes:[...projection.nodes,{...selector,outputs:[...ports,unsupported]}],
+    links:[links[0],selectorInput,{...selectorOutput,output:unsupported}]};
+   assert.throws(()=>check(wrongOutput),/COLD_EXPORT_SOURCE_PATH_MISSING/);
   }
-  const mixedInput={...filtered,nodes:[...filtered.nodes,node('prepared','imports.text')],
-   links:[...filtered.links,{...filterInput,source:'prepared',input:1}]};
-  assert.throws(()=>check(mixedInput),/COLD_EXPORT_SOURCE_PATH_MISSING/);
   assert.throws(()=>check(saved,names,[{...outputs[0],ordered:true}]),/COLD_EXPORT_SOURCE_PATH_MISSING/);
   const wrongPort={...direct,nodes:[{...pivot,outputs:[0,1]},sink],links:[{...toExport,output:1}]};
   assert.throws(()=>check(wrongPort),/COLD_EXPORT_SOURCE_PATH_MISSING/);

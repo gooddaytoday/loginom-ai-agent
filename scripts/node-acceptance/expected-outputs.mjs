@@ -165,9 +165,10 @@ function verifyExactExportSourcePath({graph,nodes,link,source,ordered,error}){
    need(link.output===source.port,error);
    return exportPathProof(nodes,links.reverse());
   }
-  // Both Row Filter outputs select rows from the same table.
+  // Row Filter exposes both partitions. Sampling exposes its selected rows on port 0.
   const filter=node.type==='transform.filter_data';
-  const transparent=filter||node.type==='transform.reform_columns'||ordered===false&&node.type==='transform.sorting';
+  const transparent=filter||node.type==='preprocessing.sampling'||node.type==='transform.reform_columns'
+   ||ordered===false&&node.type==='transform.sorting';
   need(transparent&&(link.output===0||filter&&link.output===1),error);
   const inputs=graph.links.filter(input=>input.target===link.source);
   need(inputs.length===1&&inputs[0].input===0,error);
