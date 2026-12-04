@@ -239,7 +239,7 @@ test("keeps the side panel's tabs and selection when the session moves", async (
     sessions: [session],
     fileList: () => [],
     findFiles: (input) => ["README.md", "NOTES.md"].filter((name) => name.startsWith(input.query)),
-    fileContent: (path) => ({ type: "text", content: `contents:${session.directory}:${path}` }),
+    fileContent: (path, location) => ({ type: "text", content: `contents:${location.directory}:${path}` }),
     pageMessages: () => ({
       items: [{ id: "msg_saved", type: "user", text: "Keep my tabs", time: { created: 1 } }],
     }),
