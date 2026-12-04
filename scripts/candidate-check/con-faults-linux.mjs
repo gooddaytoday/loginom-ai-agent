@@ -319,7 +319,6 @@ async function log01() {
     location: { directory: workspace },
   })
   const chat = createHash("sha256").update(session.id).digest("hex")
-  const runtime = join(root, "runtime")
   currentStep = "fixture model turn"
   const skill = oracleCall("skill", { id: "loginom-automation" })
   void skill.catch(() => {})
@@ -344,11 +343,6 @@ async function log01() {
   const controlsLog = join(dirname(root), "log", "log01-controls.log")
   await mkdir(dirname(controlsLog), { recursive: true })
   await writeFile(controlsLog, control.join("\n") + "\n")
-  // Legacy ACK metadata may name a session outside this turn.
-  const unrelated = [randomUUID(), randomUUID()]
-  await writeFile(join(runtime, `runtime-close-1-${randomUUID()}.json`), JSON.stringify({
-    closed_ack: true, exit_code: 0, session_id: unrelated[0], attempt_id: unrelated[1],
-  }))
   await page.getByRole("button", { name: /^(Back to app|Назад в приложение)$/ }).click()
   const zip = await exportDiagnostics(application, page, join(profile, "HOME"))
   await screenshot("log01-export", [[1280, 800], [390, 844]])
@@ -372,23 +366,31 @@ async function log01() {
   const secrets = ["fixture-password", "fixture-key", ...fixture.logins.map((login) => login.cookie)]
   const variants = new Set(secrets.flatMap((secret) => [secret, encodeURIComponent(secret), Buffer.from(secret).toString("base64")]))
   const findings = [...variants].filter((value) => archive.includes(value)).length
-  const foreignMatches = unrelated.filter((value) => archive.includes(value)).length
-  const navigation = [inProfile, inZip].map((log) => log.split("\n").filter((line) => line.includes("login.navigation")).length)
-  const logout = [inProfile, inZip].map((log) => log.split("\n").filter((line) => line.includes("login.logout") && line.includes("ready")).length)
+  const countNavigation = (log) => log.split("\n").filter((line) => line.includes("login.navigation")).length
+  const validationNavigation = [inProfile, inZip].map(countNavigation)
+  const validationLogoutReady = [inProfile, inZip].map((log) =>
+    log.split("\n").filter((line) => line.includes("login.logout") && line.includes("ready")).length,
+  )
   const controlFile = names.find((name) => name.endsWith("/log01-controls.log"))
   const visible = controlFile ? await read(controlFile) : ""
   const readable = ["cwd=~ exit=1 elapsed=3s", ...control.slice(1)].filter((line) => visible.includes(line)).length
   const manifest = JSON.parse(await read("manifest.json"))
-  const receipt = { members: names.length, knownSecrets: manifest.knownSecrets, findings, foreignMatches, navigation,
-    logout, correlated, readable, chatHash: chat, operation: turnOperation }
+  const receipt = { members: names.length, knownSecrets: manifest.knownSecrets, findings, validationNavigation,
+    validationLogoutReady, runtimeNavigation: countNavigation(runtimePhases), correlated, readable,
+    chatHash: chat, operation: turnOperation }
   await writeFile(join(evidence, "log01-audit.json"), JSON.stringify(receipt, null, 2) + "\n")
   console.log("LOG-01 audit " + JSON.stringify(receipt))
   assert.equal(findings, 0)
-  assert.equal(foreignMatches, 0)
-  assert.deepEqual(navigation, [0, 0])
-  assert(logout.every((count) => count > 0) && correlated)
+  assert.deepEqual(validationNavigation, [0, 0])
+  assert(validationLogoutReady.every((count) => count > 0) && correlated)
   assert.equal(readable, 4)
   assert.equal(manifest.knownSecrets, "ok")
+
+  currentStep = "chat-scoped ACK export"
+  const { auditSessionAck } = await import("./diagnostics-ack-linux.mjs")
+  const ack = await auditSessionAck({ loginom: root, sessionID: session.id, evidence, secretVariants: variants })
+  await writeFile(join(evidence, "log01-ack-audit.json"), JSON.stringify(ack, null, 2) + "\n")
+  console.log("LOG-01 chat ACK " + JSON.stringify(ack))
 }
 
 try {

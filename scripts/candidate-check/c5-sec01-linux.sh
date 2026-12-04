@@ -30,6 +30,8 @@ run() (
         # An empty session bus can still activate installed services. Remove its address for this branch.
         unset DBUS_SESSION_BUS_ADDRESS
       fi
+      # The application must enforce its own credential file modes.
+      umask 022
       exec timeout 600 bun "$@"
     ' sec01 "$driver" "$root" "$@"
 )
