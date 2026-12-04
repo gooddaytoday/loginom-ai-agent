@@ -36,8 +36,10 @@ on:
         description: Candidate version (empty uses the Desktop manifest)
         type: string
       channel:
-        description: Installation channel (defaults to prod for a tag, dev otherwise)
-        type: string
+        description: Installation channel (defaults to dev)
+        type: choice
+        options: [dev, beta]
+        default: dev
       browser_recovery:
         description: Bake temporary browser recovery into this candidate (demo and acceptance builds)
         type: boolean
@@ -79,6 +81,14 @@ jobs:
       CSC_FOR_PULL_REQUEST: "true"
       FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
     steps:
+      - name: Validate the manual candidate channel
+        shell: bash
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] &&
+            [ "$LOGINOM_AI_AGENT_CHANNEL" != dev ] && [ "$LOGINOM_AI_AGENT_CHANNEL" != beta ]; then
+            echo "::error::Manual candidates require the dev or beta channel."
+            exit 1
+          fi
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
           persist-credentials: false

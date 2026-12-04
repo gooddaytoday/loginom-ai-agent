@@ -33,7 +33,7 @@ describe("loginom-release workflow", () => {
     expect(Object.keys(doc.on).sort()).toEqual(["push", "workflow_dispatch"])
     expect(doc.on.workflow_dispatch.inputs.channel).toMatchObject({
       type: "choice",
-      options: ["dev", "beta", "prod"],
+      options: ["dev", "beta"],
       default: "dev",
     })
     expect(doc.on.push.branches).toEqual(["oc2-migration"])
@@ -55,6 +55,100 @@ describe("loginom-release workflow", () => {
       expect(doc.jobs[name].with.version).toBe("${{ needs.plan.outputs.version }}")
       expect(doc.jobs[name].with.channel).toBe("${{ needs.plan.outputs.channel }}")
     }
+  })
+
+  test.skipIf(process.platform === "win32")("the plan reserves prod for a tag push", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "loginom-release-channel-"))
+    try {
+      const step = doc.jobs.plan.steps.find((step: { id?: string }) => step.id === "channel")
+      expect(doc.jobs.plan.outputs.channel).toBe("${{ steps.channel.outputs.channel }}")
+      expect(step.env.REQUESTED_CHANNEL).toBe("${{ inputs.channel }}")
+
+      const cases = [
+        ["workflow_dispatch", "branch", "prod", null],
+        ["workflow_dispatch", "tag", "prod", null],
+        ["workflow_dispatch", "branch", "dev", "dev"],
+        ["workflow_dispatch", "branch", "beta", "beta"],
+        ["workflow_dispatch", "tag", "dev", "dev"],
+        ["workflow_dispatch", "tag", "beta", "beta"],
+        ["workflow_dispatch", "branch", "", "dev"],
+        ["push", "branch", "", "dev"],
+        ["push", "tag", "", "prod"],
+      ] satisfies [event: string, ref: string, requested: string, channel: string | null][]
+      for (const [event, ref, requested, channel] of cases) {
+        const output = join(directory, `${event}-${ref}-${requested}`)
+        const result = Bun.spawnSync(["bash", "-e", "-c", step.run], {
+          env: {
+            ...process.env,
+            GITHUB_EVENT_NAME: event,
+            GITHUB_REF_TYPE: ref,
+            GITHUB_OUTPUT: output,
+            REQUESTED_CHANNEL: requested,
+          },
+        })
+        if (channel === null) {
+          expect(result.exitCode).toBe(1)
+          expect(result.stdout.toString()).toContain("The prod channel requires pushing a release tag")
+          expect(await Bun.file(output).exists()).toBe(false)
+        } else {
+          expect(result.exitCode).toBe(0)
+          expect(await Bun.file(output).text()).toBe(`channel=${channel}\n`)
+        }
+      }
+    } finally {
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
+  test.skipIf(process.platform === "win32")("Windows and macOS allow only dev or beta in manual candidates", () => {
+    const windows: typeof doc = Bun.YAML.parse(read(".github/workflows/loginom-windows.yml"))
+    const cases = [
+      ["workflow_dispatch", "branch", "prod", 1],
+      ["workflow_dispatch", "tag", "prod", 1],
+      ["workflow_dispatch", "branch", "latest", 1],
+      ["workflow_dispatch", "branch", "dev", 0],
+      ["workflow_dispatch", "branch", "beta", 0],
+      ["workflow_dispatch", "tag", "dev", 0],
+      ["workflow_dispatch", "tag", "beta", 0],
+      ["workflow_dispatch", "branch", "", 0],
+      ["push", "tag", "prod", 0],
+    ] satisfies [event: string, ref: string, requested: string, exitCode: number][]
+
+    for (const { platform, builder, job } of [
+      { platform: "Windows", builder: windows, job: windows.jobs["build-package-test"] },
+      { platform: "macOS", builder: macDoc, job: macDoc.jobs.macos },
+    ]) {
+      const input = builder.on.workflow_dispatch.inputs.channel
+      expect(input).toMatchObject({ type: "choice", options: ["dev", "beta"], default: "dev" })
+      expect(builder.on.workflow_call.inputs.channel).toMatchObject({ type: "string", default: "dev" })
+      expect(job.env.LOGINOM_AI_AGENT_CHANNEL).toBe("${{ inputs.channel || 'dev' }}")
+      const guard = job.steps[0]
+      expect(guard).toMatchObject({ name: "Validate the manual candidate channel", shell: "bash" })
+      expect(guard.if).toBeUndefined()
+      for (const [event, ref, requested, exitCode] of cases) {
+        const result = Bun.spawnSync(["bash", "-e", "-c", guard.run], {
+          env: {
+            ...process.env,
+            GITHUB_EVENT_NAME: event,
+            GITHUB_REF_TYPE: ref,
+            LOGINOM_AI_AGENT_CHANNEL: requested || input.default,
+          },
+        })
+        expect(result.exitCode, `${platform} ${event} ${ref} ${requested}`).toBe(exitCode)
+        if (exitCode === 1) expect(result.stdout.toString()).toContain("Manual candidates require the dev or beta channel")
+      }
+    }
+  })
+
+  test("Windows dispatch exposes only the candidate and dev CON-08 fixture builds", () => {
+    const windows: typeof doc = Bun.YAML.parse(read(".github/workflows/loginom-windows.yml"))
+    expect(Object.keys(windows.on.workflow_dispatch.inputs).sort()).toEqual(["channel", "con08-fixture", "version"])
+    expect(windows.jobs["updater-fixtures"]).toBeUndefined()
+    expect(windows.jobs["updater-mirror-linux"]).toBeUndefined()
+    const fixture = windows.jobs["con08-fixture"].steps.find(
+      (step: { name?: string }) => step.name === "Build and verify the isolated CON-08 installer",
+    )
+    expect(fixture.run).toContain("-Channel dev")
   })
 
   test.skipIf(process.platform === "win32")("the tag plan emits only the version that matches the locked manifests", async () => {
@@ -271,7 +365,6 @@ describe("loginom-release workflow", () => {
       const recipients = build.steps.filter((step: { env?: NodeJS.ProcessEnv }) => step.env?.[key])
       expect(recipients.map((step: { name: string }) => step.name)).toEqual([desktopStep])
       expect(recipients[0].env[key]).toBe("${{ env.LOGINOM_AI_AGENT_UPDATE_FEED != '' && " + source + " || '' }}")
-      if (platform === "windows") expect(builder.jobs["updater-fixtures"].env[key] ?? "").toBe("")
     }
   })
 

@@ -34,20 +34,12 @@ on:
       channel:
         description: "Windows kit channel"
         type: choice
-        options: [dev, beta, prod]
+        options: [dev, beta]
         default: dev
       con08-fixture:
         description: "Build an isolated CON-08 Desktop installer (never publish)"
         type: boolean
         default: false
-      updater-fixtures:
-        description: "Build isolated updater fixtures 0.4.0 and 0.4.1 (never publish)"
-        type: boolean
-        default: false
-      updater-public-key:
-        description: "Ed25519 public PEM for explicitly requested updater fixtures only"
-        type: string
-        default: ""
   pull_request:
     paths:
       - ".gitattributes"
@@ -95,7 +87,7 @@ jobs:
 
   # loginom-ai-agent-pty.exe for the CLIs. The reusable workflow builds only the target asked for here.
   pty:
-    if: ${{ (github.event_name == 'workflow_dispatch' && inputs.con08-fixture) || (!inputs.updater-fixtures && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'v040-batch-') || contains(fromJSON('["dev","loginom"]'), github.base_ref))) }}
+    if: github.event_name != 'pull_request' || startsWith(github.head_ref, 'v040-batch-') || contains(fromJSON('["dev","loginom"]'), github.base_ref)
     uses: ./.github/workflows/loginom-pty.yml
     with:
       targets: '["x86_64-pc-windows-msvc"]'
@@ -104,7 +96,7 @@ jobs:
     # Owner decision v040-ci-platform-batches: pull requests build platform candidates only for integration
     # batches and release PRs; node PRs skip (a skipped job still satisfies required checks).
     needs: pty
-    if: ${{ !inputs.updater-fixtures && !inputs.con08-fixture && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'v040-batch-') || contains(fromJSON('["dev","loginom"]'), github.base_ref)) }}
+    if: ${{ !inputs.con08-fixture && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'v040-batch-') || contains(fromJSON('["dev","loginom"]'), github.base_ref)) }}
     runs-on: windows-2022
     timeout-minutes: 120
     environment: ${{ github.event_name == 'push' && github.ref_type == 'tag' && inputs.feed && 'release' || '' }}
@@ -116,6 +108,14 @@ jobs:
       LOGINOM_WINDOWS_RELEASE: ${{ github.repository == 'gooddaytoday/loginom-ai-agent' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && inputs.feed != '' }}
       LOGINOM_AI_AGENT_UPDATE_FEED: ${{ github.event_name == 'push' && github.ref_type == 'tag' && inputs.feed || '' }}
     steps:
+      - name: Validate the manual candidate channel
+        shell: bash
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] &&
+            [ "$LOGINOM_AI_AGENT_CHANNEL" != dev ] && [ "$LOGINOM_AI_AGENT_CHANNEL" != beta ]; then
+            echo "::error::Manual candidates require the dev or beta channel."
+            exit 1
+          fi
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
@@ -527,108 +527,5 @@ jobs:
         with:
           name: loginom-con08-fixture
           path: ${{ runner.temp }}/con08/desktop/*-win-x64.exe
-          if-no-files-found: error
-          retention-days: 7
-
-  updater-fixtures:
-    if: github.event_name == 'workflow_dispatch' && inputs.updater-fixtures
-    runs-on: windows-2022
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { version: "0.4.0", fixture: true, kind: fixture }
-          - { version: "0.4.1", fixture: true, kind: fixture }
-          - { version: "0.4.0", fixture: false, kind: manual }
-    env:
-      CSC_IDENTITY_AUTO_DISCOVERY: "false"
-      FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
-      LOGINOM_AI_AGENT_CHANNEL: prod
-      LOGINOM_AI_AGENT_VERSION: ${{ matrix.version }}
-      LOGINOM_AI_AGENT_UPDATE_TEST_BUILD: ${{ matrix.fixture && '1' || '0' }}
-      LOGINOM_AI_AGENT_UPDATE_TEST_PUBLIC_KEY: ${{ matrix.fixture && inputs.updater-public-key || '' }}
-      LOGINOM_AI_AGENT_UPDATE_FEED: "https://updates-loginom.s3.cloud.ru/dryrun-040/"
-      LOGINOM_AI_AGENT_UPDATE_GITHUB_API: ""
-      LOGINOM_AI_AGENT_UPDATE_GITHUB_DOWNLOAD: ""
-    steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
-        with:
-          node-version: "24.19.0"
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
-        with:
-          bun-version-file: package.json
-      - uses: ./.github/actions/setup-loginom-inputs
-      - name: Build isolated updater fixture
-        shell: pwsh
-        run: |
-          if ($env:LOGINOM_AI_AGENT_UPDATE_TEST_BUILD -eq '1' -and -not $env:LOGINOM_AI_AGENT_UPDATE_TEST_PUBLIC_KEY) { throw "Fixture public key required" }
-          & ./script/build-windows.ps1 -Product Desktop -OutputDirectory "$env:RUNNER_TEMP/updater" -NodeSource $env:LOGINOM_AI_AGENT_NODE_SOURCE -BrowserSource $env:LOGINOM_AI_AGENT_BROWSER_SOURCE -Channel prod
-      - name: Verify fixture source and installed payload
-        shell: pwsh
-        run: |
-          Push-Location packages/desktop
-          try {
-            bun typecheck
-            if ($LASTEXITCODE -ne 0) { throw "Desktop typecheck failed" }
-            bun test electron.vite.config.test.ts ../gui-plugins/src/updater/signed-feed.test.ts ../gui-plugins/src/updater/machine.test.ts
-            if ($LASTEXITCODE -ne 0) { throw "Updater checks failed" }
-          } finally { Pop-Location }
-          $installer = Get-Item "$env:RUNNER_TEMP/updater/desktop/loginom-ai-agent-win-x64.exe"
-          if ((Get-AuthenticodeSignature $installer.FullName).Status -ne 'NotSigned') { throw "Expected unsigned fixture" }
-          & ./packages/desktop/test/loginom/windows-installed-smoke.test.ps1 -RipgrepPath "$env:RUNNER_TEMP/updater/desktop/win-unpacked/resources/loginom/ripgrep/rg.exe"
-          if ($LASTEXITCODE -ne 0) { throw "Installed smoke regression failed" }
-          & ./packages/desktop/test/loginom/windows-installed-smoke.ps1 -Installer $installer.FullName -RunRoot "$env:RUNNER_TEMP/updater/smoke" -ExpectedVersion $env:LOGINOM_AI_AGENT_VERSION -Channel prod -AllowServer
-          if ($LASTEXITCODE -ne 0) { throw "Installed fixture smoke failed" }
-          @{ commit=$env:GITHUB_SHA; version=$env:LOGINOM_AI_AGENT_VERSION; fixture=($env:LOGINOM_AI_AGENT_UPDATE_TEST_BUILD -eq '1'); sha256=(Get-FileHash $installer.FullName -Algorithm SHA256).Hash.ToLowerInvariant(); bytes=$installer.Length; publicKey=$env:LOGINOM_AI_AGENT_UPDATE_TEST_PUBLIC_KEY } | ConvertTo-Json | Set-Content "$env:RUNNER_TEMP/updater/fixture.json" -Encoding utf8
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        if: always()
-        with:
-          name: loginom-updater-${{ matrix.kind }}-${{ matrix.version }}
-          path: |
-            ${{ runner.temp }}/updater/desktop/*-win-x64.exe
-            ${{ runner.temp }}/updater/fixture.json
-            ${{ runner.temp }}/updater/smoke/report.json
-            ${{ runner.temp }}/updater/smoke/logs.zip
-          if-no-files-found: error
-          retention-days: 7
-
-  updater-mirror-linux:
-    # mirror-release requires real Windows and Linux metadata, even for a Windows dry run.
-    if: github.event_name == 'workflow_dispatch' && inputs.updater-fixtures
-    runs-on: ubuntu-24.04
-    timeout-minutes: 90
-    env:
-      CSC_IDENTITY_AUTO_DISCOVERY: "false"
-      LOGINOM_AI_AGENT_CHANNEL: prod
-      LOGINOM_AI_AGENT_VERSION: "0.4.1"
-      LOGINOM_AI_AGENT_UPDATE_TEST_BUILD: "1"
-      LOGINOM_AI_AGENT_UPDATE_TEST_PUBLIC_KEY: ${{ inputs.updater-public-key }}
-      LOGINOM_AI_AGENT_UPDATE_FEED: ""
-      LOGINOM_AI_AGENT_UPDATE_GITHUB_API: ""
-      LOGINOM_AI_AGENT_UPDATE_GITHUB_DOWNLOAD: ""
-    steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
-      - uses: ./.github/actions/setup-bun
-        with:
-          install-flags: --frozen-lockfile
-      - uses: ./.github/actions/setup-loginom-inputs
-      - name: Build matching Linux mirror asset
-        working-directory: packages/desktop
-        env:
-          NODE_OPTIONS: --max-old-space-size=6144
-        run: |
-          bun run build
-          bun run package --linux AppImage --x64 --publish never --config.directories.output="$RUNNER_TEMP/updater-linux"
-          sha256sum "$RUNNER_TEMP/updater-linux/"*.AppImage > "$RUNNER_TEMP/updater-linux/SHA256SUMS.txt"
-          git rev-parse HEAD > "$RUNNER_TEMP/updater-linux/source-sha.txt"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: loginom-updater-mirror-linux-0.4.1
-          path: |
-            ${{ runner.temp }}/updater-linux/*.AppImage
-            ${{ runner.temp }}/updater-linux/SHA256SUMS.txt
-            ${{ runner.temp }}/updater-linux/source-sha.txt
           if-no-files-found: error
           retention-days: 7
