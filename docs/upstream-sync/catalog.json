@@ -1184,6 +1184,9 @@
         "packages/client/src/solid/data.ts", "packages/**"
       ],
       "notes": {
+        "packages/loginom-host/src/host.ts": "LAB-3543: accept startup cancellation during Host shutdown before Runtime is spawned or once Runtime close and exit are confirmed.",
+        "packages/loginom-host/src/supervisor.ts": "LAB-3543: classify cancellation before fork as requiring no process cleanup, and preserve the cleanup result after fork.",
+        "packages/loginom-host/test/node-host.test.ts": "LAB-3543: check Host exit when shutdown cancels startup before fork or before readiness, including rejected or incomplete Runtime close.",
         "packages/gui-plugins/src/file/artifact-view.css": "LAB-3372: Wrap filenames in the mobile file toolbar and give its text room to grow.",
         "packages/gui-plugins/src/file/mobile.tsx": "LAB-3372: Wrap full filenames in mobile file tabs while retaining the larger All files target.",
         "packages/cli/src/index.ts": "LAB-3292: write a typed migration failure as the final stderr line while retaining the original error.",
