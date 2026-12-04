@@ -1338,6 +1338,12 @@
   text-align: start;
 }
 
+@media (max-width: 639px) {
+  .settings-providers-view-all {
+    min-height: 24px;
+  }
+}
+
 .settings-providers-view-all:hover {
   color: var(--v2-text-text-accent-hover);
 }

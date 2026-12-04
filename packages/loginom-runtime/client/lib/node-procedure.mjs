@@ -291,14 +291,17 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
       if(!preparedNodeContext)throw Error('Prepared node required for direct output read');
       const finish=operation.nodeOutputWitnesses&&operation.nodeApply?.phases.find(phase=>phase.phase==='finish')?.value;
       if(finish?.mode==='execute'&&finish.execution_id===request.execution.execution_id)request={...request,captureInput:true};
-      const code=makeNodePortOutputCode(preparedNodeContext,request,{origin:targetOrigin,build:targetBuild,deadline:operation.deadline});
+      const options={
+        origin:targetOrigin,build:targetBuild,deadline:operation.deadline,
+      };
+      const code=makeNodePortOutputCode(preparedNodeContext,request,options);
       snapshot=null;evidenceSnapshot=null;
       // Only an actual dispatch invalidates the previous read's cleanup proof.
       operation.portReadCleanupComplete=false;
       operation.cleanupConfirmed=false;
       let result;
       try{result=(operation.nodeApply?.request??operation.parameters)?.target?.type==='research.quality'&&request.port===4
-       ?await readQualityPortOutput(execute,preparedNodeContext,request,{origin:targetOrigin,build:targetBuild,deadline:operation.deadline})
+       ?await readQualityPortOutput(execute,preparedNodeContext,request,options)
        :await execute(code,{timeout:Math.max(5000,operation.deadline-now()+5000)});}
       catch(error){operation.transportUncertain=true;throw error;}
       const context=result?.node_context;
@@ -1380,6 +1383,9 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
         ||['finish_wizard','execute_wizard','apply_output_column','cancel_output_column','apply_reform_column','cancel_reform_column'].includes(action.verb))
         ?Math.max(1,Math.floor(operation.deadline-now())):null;
       const code = processCode??makeWorkspaceUiCode({ mode: 'act', operation_id: id, action,
+        ...(executionBaseline&&preparedNodeContext&&['execute_graph_node','execute_wizard'].includes(action.verb)&&{
+          schema_launch:{rootId:executionBaseline.root_id,previousIds:executionBaseline.roots.map(process=>process.process_id)},
+        }),
         ...(openingWait||settlementWait?{deadline:operation.deadline}:{}),
         ...(action.verb==='execute_graph_node'?{deadline_at:operation.deadline}:{}),
         ...(preserveJoinMapping?{preserve_join_mapping:true}:{}),...(variablesUnionInputChange?{variables_union_input_change:true}:{}),

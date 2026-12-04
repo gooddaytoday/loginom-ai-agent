@@ -5311,6 +5311,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
           const originalContinuation=operation.nodeApplyDrivers.verifyContinuation;
           const originalSource=operation.nodeApplyDrivers.verifySource;
           operation.nodeApplyDrivers={...operation.nodeApplyDrivers,
+            noteSchemaSettingsChange:ctx=>operation.nodeTargetAdapter.noteSchemaSettingsChange?.(ctx.node,ctx.deadline),
             ...(request.target.type==='variables.user'&&typeof operation.nodeTargetAdapter.needsWorkflowActivation==='function'?{
               needsWorkflowActivation:ctx=>operation.nodeTargetAdapter.needsWorkflowActivation(
                 {document_id:request.document_id,workflow_ref:request.workflow_ref},ctx)}:{}),

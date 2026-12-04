@@ -18,6 +18,12 @@ export default function UpdatesSection(props: {
 
   return (
     <ui.SettingsSection title={ctx.t("section.title")}>
+      <Show when={ctx.desktop && ctx.app.version}>
+        <ui.SettingsRow id="settings-current-version" title={ctx.t("version.title")}>
+          {ctx.app.version}
+        </ui.SettingsRow>
+      </Show>
+
       <ui.SettingsRow
         id="settings-release-notes"
         title={ctx.t("releaseNotes.title")}

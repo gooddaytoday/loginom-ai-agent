@@ -30,8 +30,12 @@ export type EnsureOptions = DiscoverOptions & {
   readonly command?: ReadonlyArray<string>
   /** Environment variables added to the inherited service process environment. */
   readonly env?: Readonly<Record<string, string>>
+  /** Allow a second process to compete with a slow startup (default true). */
+  readonly parallelStarts?: boolean
   /** Called once before spawning a new service process. */
   readonly onStart?: (reason: EnsureReason, previousVersion?: string) => void
+  /** Receives stderr lines from startup attempts until the service is available. */
+  readonly onStderrLine?: (line: string) => void
 }
 
 /** Options used to stop the local OpenCode service. */

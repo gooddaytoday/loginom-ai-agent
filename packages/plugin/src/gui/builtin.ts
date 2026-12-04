@@ -451,6 +451,8 @@ export interface BuiltinCommand extends Command {
    * Shortcuts lists only that command. Pair it with `scope`, so the shared shortcut reaches this command only there.
    */
   readonly follows?: string
+  /** While disabled, keep typed invocations in the composer and display this reason below it. */
+  readonly slashDisabledReason?: string
 }
 
 /**
@@ -1193,7 +1195,18 @@ export interface BuiltinDesktop extends Desktop {
    * @param enabled - Turns it on or off.
    */
   forceFocus(enabled: boolean): Promise<void>
+
+  /**
+   * Gets the local path of a file the user selected in this window, when the platform supports it.
+   *
+   * @param file - The file received from a picker or drop.
+   * @returns The absolute path, or undefined for a file created in the renderer.
+   */
+  pathForFile?(file: File): string | undefined
 }
+
+/** Minimum viewport width in CSS pixels for the desktop session layout. */
+export const SESSION_DESKTOP_MIN_WIDTH = 768
 
 /** `Layout` with the abilities only built-ins use. */
 export interface BuiltinLayout extends Layout {

@@ -19,7 +19,7 @@ export function checkCasePorts(expected, candidates, verified, includeComplete =
         if (output?.node?.node_id !== observed.node_id || !full) {
           throw Error('CASE_PORT_READBACK_NODE_CHANGED: ' + want.output_node_type);
         }
-        if (!matchesPartialSample(observed.data, full, want)) {
+        if (!matchesPartialSample(observed.data, full, want, observed.requested_sample_rows)) {
           throw Error('CASE_PORT_SAMPLE_MISMATCH: ' + want.output_node_type);
         }
       }
@@ -35,11 +35,11 @@ export function checkCasePorts(expected, candidates, verified, includeComplete =
   return readback;
 }
 
-function matchesPartialSample(sampled, full, want) {
+function matchesPartialSample(sampled, full, want, requestedRows) {
   if (full.sample_complete !== true || sampled.row_count !== full.row_count
       || !Array.isArray(sampled.sample) || !Array.isArray(full.sample)
       || full.sample.length !== full.row_count || sampled.sample.length > full.sample.length
-      || (full.row_count > 0 && sampled.sample.length === 0)
+      || (full.row_count > 0 && sampled.sample.length === 0 && requestedRows !== 0)
       || !Array.isArray(sampled.schema) || sampled.schema.length !== full.schema?.length) return false;
 
   const indices = full.schema.map((field, index) => sampled.schema.findIndex((source, i) =>

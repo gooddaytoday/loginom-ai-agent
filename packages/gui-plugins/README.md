@@ -420,11 +420,11 @@ directory when a draft is closed or promoted. An explicit project directory is n
 | `BuiltinPanel`, `BuiltinPanelTab`                       | `legacy` stored keys of a panel; `first` and stable `dom` ids of a tab                         |
 | `Page`                                                  | Top-level plugin pages with optional navigation entries                                        |
 | `QuestionRenderer`                                      | Renders matching forms through the window host’s form reply and draft controls                |
-| `BuiltinCommand`                                        | `follows`: share another command's shortcut inside `scope`                                     |
+| `BuiltinCommand`                                        | Share a shortcut with `follows` or explain an unavailable slash command with `slashDisabledReason` |
 | `ComposerAddItem`                                       | A menu item under the composer `+`                                                             |
 | `ComposerFileType`                                      | A file type the composer attaches by path                                                      |
 | `BuiltinStore`, `BuiltinStoreFrom`                      | Window stores imported from parts of the app's own keys                                        |
-| `builtinContext(ctx)`                                   | `ctx.desktop.forceFocus`, `ctx.locale.setDirection`                                            |
+| `builtinContext(ctx)`                                   | `ctx.desktop.forceFocus`, `ctx.desktop.pathForFile`, `ctx.locale.setDirection`                 |
 | `builtinMainContext(ctx)`, `MainStoreFrom`, `Lifecycle` | Main stores imported from settings files or other namespaces, and `lifecycle.restart(handoff)` |
 | `builtinCatalog(catalog)`, `BuiltinCatalog`             | Locales other than English as loaders, loaded when the user picks the locale                   |
 
@@ -441,6 +441,8 @@ ctx.add(ComposerAddItem, { title: "Open assets", run: ({ openPage }) => openPage
 ```
 
 Only built-in plugins can register `ComposerAddItem`, `ComposerFileType`, or fill `composer.above`.
+
+A disabled `BuiltinCommand` can set `slashDisabledReason` to a localized string. When the draft starts with that slash command, the composer shows the reason under the editor and keeps the draft on submit.
 Use the shared menu for adding items and the slot above the editor for package cards. The opaque `draft` identity
 passed to both survives editor remounts and can key a `WeakMap` for draft-specific selection. The Loginom GUI
 provides one `PackagePicker` contract for opening the package dialog and listing package actions.

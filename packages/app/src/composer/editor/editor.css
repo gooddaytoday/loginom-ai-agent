@@ -68,6 +68,20 @@
   );
 }
 
+@media (max-width: 639px) {
+  [data-component="new-session"] [data-slot="composer-toolbar"] {
+    height: auto;
+    min-height: 44px;
+    padding-block: 8px;
+  }
+
+  [data-component="new-session"] [data-slot="composer-controls-content"] {
+    width: 100%;
+    flex-wrap: wrap;
+    row-gap: 4px;
+  }
+}
+
 /* The controls viewport scrolls and clips, so toolbar rings sit inside each control where no edge can cut them. */
 [data-component="composer"]
   :is([data-component="button-v2"], [data-component="icon-button-v2"]):is(:focus-visible, [data-state="focus"]) {

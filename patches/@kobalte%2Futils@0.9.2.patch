@@ -1,0 +1,64 @@
+diff --git a/dist/index.cjs b/dist/index.cjs
+index 9b1289e66449ca7252cc4bd86922f8f400759460..3aa772e17e9e1ec295ee8fac0564477a928afaec 100644
+--- a/dist/index.cjs
++++ b/dist/index.cjs
+@@ -762,14 +762,14 @@ function scrollIntoViewport(targetElement, opts) {
+         targetElement.scrollIntoView?.({ block: "nearest" });
+       }
+     } else {
+-      let scrollParent = getScrollParent(targetElement);
++      let scrollParent = getScrollParent(targetElement.parentElement ?? root);
+       while (targetElement && scrollParent && targetElement !== root && scrollParent !== root) {
+         scrollIntoView(
+           scrollParent,
+           targetElement
+         );
+         targetElement = scrollParent;
+-        scrollParent = getScrollParent(targetElement);
++        scrollParent = getScrollParent(targetElement.parentElement ?? root);
+       }
+     }
+   }
+diff --git a/dist/index.js b/dist/index.js
+index 503080597f7d15c7dce8f4a057c6faf6a3ad929f..25d77b9e2d432b9f6625de4bc9eab060d762f718 100644
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -760,14 +760,14 @@ function scrollIntoViewport(targetElement, opts) {
+         targetElement.scrollIntoView?.({ block: "nearest" });
+       }
+     } else {
+-      let scrollParent = getScrollParent(targetElement);
++      let scrollParent = getScrollParent(targetElement.parentElement ?? root);
+       while (targetElement && scrollParent && targetElement !== root && scrollParent !== root) {
+         scrollIntoView(
+           scrollParent,
+           targetElement
+         );
+         targetElement = scrollParent;
+-        scrollParent = getScrollParent(targetElement);
++        scrollParent = getScrollParent(targetElement.parentElement ?? root);
+       }
+     }
+   }
+diff --git a/src/scroll-into-view.ts b/src/scroll-into-view.ts
+index 4a6fb94ba296797cf6bad59dd2ab0e1845306035..4bfb2826d2c52f29f6799e91125f63fa142d9319 100644
+--- a/src/scroll-into-view.ts
++++ b/src/scroll-into-view.ts
+@@ -108,7 +108,7 @@ export function scrollIntoViewport(
+ 				targetElement.scrollIntoView?.({ block: "nearest" });
+ 			}
+ 		} else {
+-			let scrollParent = getScrollParent(targetElement);
++			let scrollParent = getScrollParent(targetElement.parentElement ?? root);
+ 			// If scrolling is prevented, we don't want to scroll the body since it might move the overlay partially offscreen and the user can't scroll it back into view.
+ 			while (
+ 				targetElement &&
+@@ -122,7 +122,7 @@ export function scrollIntoViewport(
+ 				);
+ 				// biome-ignore lint/style/noParameterAssign: used in loop
+ 				targetElement = scrollParent;
+-				scrollParent = getScrollParent(targetElement);
++				scrollParent = getScrollParent(targetElement.parentElement ?? root);
+ 			}
+ 		}
+ 	}

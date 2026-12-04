@@ -1,11 +1,20 @@
 import { Schema } from "effect"
 import { Rpc, RpcGroup } from "effect/rpc"
+import { LegacyMigrationFailure } from "@opencode/schema/legacy-migration-failure"
 
 const ServerReadyData = Schema.Struct({
   url: Schema.String,
 })
 
-export const AppAwaitInitialization = Rpc.make("AppAwaitInitialization", { success: ServerReadyData })
+export const DesktopLegacyMigrationFailure = Schema.Struct({
+  ...LegacyMigrationFailure.fields,
+  directory: Schema.NonEmptyString,
+})
+
+export const AppAwaitInitialization = Rpc.make("AppAwaitInitialization", {
+  success: ServerReadyData,
+  error: DesktopLegacyMigrationFailure,
+})
 
 export const AppReconnectService = Rpc.make("AppReconnectService", { success: ServerReadyData })
 

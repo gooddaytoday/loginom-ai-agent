@@ -174,6 +174,7 @@ function PaletteRow(props: {
     <button
       type="button"
       class="command-palette-row group"
+      data-entry-type={props.item.type}
       data-size="compact"
       aria-busy={props.busy || undefined}
       {...props.row}
@@ -251,7 +252,7 @@ function PaletteSessionRow(props: {
   return (
     <>
       <div class="command-palette-row-main">
-        <div class="relative shrink-0">
+        <div class="command-palette-session-avatar relative shrink-0">
           <Show when={props.sessionOpen}>
             <span
               aria-hidden="true"

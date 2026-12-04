@@ -1,3 +1,4 @@
+import { expectTextToFit, narrowViewports } from "../utils/narrow-layout"
 import type { OpenCodeEvent } from "@opencode/client/promise"
 import { expect, test, type Page } from "@playwright/test"
 import {
@@ -6,7 +7,7 @@ import {
   openPaletteWorkspace,
   paletteSession,
 } from "../utils/command-palette"
-import { expectPath, REMOTE_SERVER, seed, SERVER, sessionHref } from "../utils/app"
+import { expectPath, REMOTE_SERVER, seed, SERVER, sessionHref, T0 } from "../utils/app"
 import { mockRemoteServer, mockWorkspace } from "../utils/workspace"
 
 test.use({ serviceWorkers: "block", permissions: ["clipboard-read", "clipboard-write"] })
@@ -804,3 +805,46 @@ test("sidebar search shrinks with results while its field stays anchored through
   await expect.poll(async () => (await geometry()).inputTop).toBeCloseTo(initial.inputTop, 0)
   await expect(input).toBeFocused()
 })
+
+for (const viewport of narrowViewports) {
+  test(`narrow layout: conversation search shows distinguishing title endings at ${viewport.width}px`, async ({ page }, testInfo) => {
+    await page.setViewportSize(viewport)
+    const titles = Array.from({ length: 24 }, (_, index) =>
+      `Продажи по регионам и категориям товаров · выгрузка ${index + 1}`,
+    )
+    const longTitle = "Продажи по регионам и категориям товаров за предыдущий квартал с разбивкой по магазинам · выгрузка 25"
+    const sessions = [...titles, longTitle].map((title, index) => ({
+      id: `ses_search_sales_${index}`,
+      title,
+      time: { created: T0 - index, updated: T0 - index },
+    }))
+    await mockWorkspace(page, { name: "Сводка продаж", sessions, seed: { locale: "ru", tabs: [] } })
+    await page.goto("/")
+    await expect(page.getByRole("button", { name: "Вкладки", exact: true })).toBeVisible()
+    await page.keyboard.press("ControlOrMeta+Shift+F")
+    const dialog = page.getByRole("dialog")
+    await dialog.getByRole("combobox").fill("Продажи по регионам")
+
+    const results = dialog.getByRole("option", { name: /выгрузка/ })
+    await expect(results).toHaveCount(sessions.length)
+
+    for (const title of titles) {
+      const label = dialog.getByText(title, { exact: true })
+      await expectTextToFit(label)
+      const lines = await label.evaluate(
+        (element) => element.getBoundingClientRect().height / parseFloat(getComputedStyle(element).lineHeight),
+      )
+      expect(lines).toBeLessThanOrEqual(2)
+    }
+
+    const longResult = results.filter({ has: page.getByText(longTitle, { exact: true }) })
+    await expect(longResult).not.toBeInViewport()
+    await longResult.scrollIntoViewIfNeeded()
+    await expect(longResult).toBeInViewport({ ratio: 1 })
+    await expectTextToFit(longResult.getByText(longTitle, { exact: true }))
+    await page.screenshot({ path: testInfo.outputPath(`search-long-result-${viewport.width}.png`), animations: "disabled" })
+    await longResult.click()
+    await expect(dialog).toBeHidden()
+    await expectPath(page, sessionHref("ses_search_sales_24"))
+  })
+}
