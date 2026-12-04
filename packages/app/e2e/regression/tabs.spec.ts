@@ -1600,6 +1600,36 @@ for (const navigation of ["horizontal", "vertical", "keyboard"] as const) {
   })
 }
 
+test("switching conversations through narrow Loginom navigation pastes into the destination draft", async ({
+  page,
+  context,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await context.grantPermissions(["clipboard-read", "clipboard-write"])
+  await seed(page, { usedProjects: { local: [fixture.project.id] }, storage: { "opencode.e2e.loginom-navigation": "1" } })
+  await openLoginomWindowFixture(page)
+
+  const editor = page.locator('[data-component="composer-editor"]')
+  const trigger = page.getByRole("button", { name: "Вкладки", exact: true })
+  const navigation = page.getByRole("navigation", { name: "Навигация по разговорам" })
+  await editor.fill("Draft A")
+  await trigger.click()
+  await navigation.getByTitle("Проверка импорта", { exact: true }).click()
+  await expectSessionTitle(page, "Проверка импорта")
+  await expect(navigation).toBeHidden()
+  await expect(editor).toBeFocused()
+  await page.evaluate(() => navigator.clipboard.writeText("Draft B"))
+  await page.keyboard.press("ControlOrMeta+V")
+  await expect(editor).toHaveText("Draft B")
+
+  await trigger.click()
+  await navigation.getByTitle("Продажи по регионам", { exact: true }).click()
+  await expectSessionTitle(page, "Продажи по регионам")
+  await expect(navigation).toBeHidden()
+  await expect(editor).toBeFocused()
+  await expect(editor).toHaveText("Draft A")
+})
+
 for (const row of [
   { tabLayout: "horizontal", width: 360, hasTouch: false, direction: "ltr" },
   { tabLayout: "vertical", width: 390, hasTouch: true, direction: "rtl" },

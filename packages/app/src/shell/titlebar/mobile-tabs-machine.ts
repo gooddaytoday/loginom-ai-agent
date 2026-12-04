@@ -1,5 +1,3 @@
-import type { Tab } from "@/shell/tabs/tabs"
-
 // The drawer's exit transition takes 200ms. A pending action still runs if its close notification is lost.
 export const MOBILE_TABS_CLOSE_TIMEOUT_MS = 500
 
@@ -7,7 +5,7 @@ export type MobileTabsState =
   | { readonly status: "closed"; readonly attempt: number; readonly restoreFocus: boolean }
   | { readonly status: "open"; readonly attempt: number }
   | { readonly status: "closing-to-settings"; readonly attempt: number }
-  | { readonly status: "closing-to-tab"; readonly attempt: number; readonly tab: Tab }
+  | { readonly status: "closing-to-tab"; readonly attempt: number; readonly open: () => void }
   | { readonly status: "disposed" }
 
 export type MobileTabsEvent =
@@ -16,7 +14,7 @@ export type MobileTabsEvent =
   /** Home, New session or Help was picked. */
   | { readonly type: "close" }
   | { readonly type: "settings.requested" }
-  | { readonly type: "tab.requested"; readonly tab: Tab }
+  | { readonly type: "tab.requested"; readonly open: () => void }
   | { readonly type: "content.present"; readonly present: boolean }
   | { readonly type: "focus.released" }
   | { readonly type: "close.timed-out"; readonly attempt: number }
@@ -28,7 +26,7 @@ export type MobileTabsEffect =
   | { readonly type: "timer.start"; readonly attempt: number; readonly timeoutMs: number }
   | { readonly type: "timer.clear" }
   | { readonly type: "settings.open" }
-  | { readonly type: "tab.open"; readonly tab: Tab }
+  | { readonly type: "tab.open"; readonly open: () => void }
 
 export type MobileTabsTransition = {
   readonly state: MobileTabsState
@@ -78,7 +76,7 @@ export function transitionMobileTabs(state: MobileTabsState, event: MobileTabsEv
     return {
       state: event.type === "settings.requested"
         ? { status: "closing-to-settings", attempt }
-        : { status: "closing-to-tab", attempt, tab: event.tab },
+        : { status: "closing-to-tab", attempt, open: event.open },
       effects: [{ type: "timer.start", attempt, timeoutMs: MOBILE_TABS_CLOSE_TIMEOUT_MS }],
     }
   }
@@ -118,7 +116,7 @@ function finish(
 
   return {
     state: { status: "closed", attempt: state.attempt, restoreFocus: !opensTab },
-    effects: [...CLEAR, opensTab ? { type: "tab.open", tab: state.tab } : { type: "settings.open" }],
+    effects: [...CLEAR, opensTab ? { type: "tab.open", open: state.open } : { type: "settings.open" }],
   }
 }
 

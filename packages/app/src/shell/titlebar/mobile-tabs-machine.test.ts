@@ -1,5 +1,4 @@
 import { describe, expect, test } from "bun:test"
-import { ServerConnection } from "@/runtime/server/registry"
 import {
   INITIAL_MOBILE_TABS_STATE,
   MOBILE_TABS_CLOSE_TIMEOUT_MS,
@@ -33,12 +32,12 @@ const opensSettings = (effects: MobileTabsEffect[]) =>
 
 describe("mobile tabs drawer", () => {
   test("a selected conversation opens after the drawer releases focus", () => {
-    const tab = { type: "session", server: ServerConnection.Key.make("sidecar"), sessionId: "session-b" } as const
-    const closing = replay([opened, { type: "tab.requested", tab }, gone])
+    const open = () => {}
+    const closing = replay([opened, { type: "tab.requested", open }, gone])
     expect(closing.effects.some((effect) => effect.type === "tab.open")).toBe(false)
     expect(transitionMobileTabs(closing.state, { type: "focus.released" }).effects).toContainEqual({
       type: "tab.open",
-      tab,
+      open,
     })
 
     const reopened = replay([opened, { type: "focus.released" }], closing.state)
