@@ -305,15 +305,22 @@ test('replace requires confirmation and a separate backup, then restores its exa
   const {copy, files, runtime, server} = await fixture(t);
   await assert.rejects(server.execute('replace-original', {confirmed:false}), {code:'access_denied'});
   assert.equal(files.has(backupPath), false);
-  const result = await server.execute('replace-original', {confirmed:true, sourcePath:copy});
+  const changed = [];
+  const reportChange = path => changed.push(path);
+  const selection = {confirmed:true, sourcePath:copy};
+  const result = await server.execute('replace-original', selection, undefined, undefined, reportChange);
   assert.equal(result.path, original);
   assert.equal(result.backupPath, backupPath);
-  assert.deepEqual(await runtime().execute('replace-original', {confirmed:true, sourcePath:copy}), result);
+  assert.deepEqual(await runtime().execute('replace-original', selection, undefined, undefined, reportChange), result);
+  assert.deepEqual(changed, [original]);
   assert.equal(files.get(original), edited);
   assert.equal(files.get(backupPath), 'original package');
   await assert.rejects(server.execute('restore-previous', {backupPath:original}), {code:'copy_missing'});
-  assert.deepEqual(await runtime().execute('restore-previous', {backupPath, recordID:result.recordID}), {path:original});
+  const restore = {backupPath, recordID:result.recordID};
+  assert.deepEqual(await runtime().execute('restore-previous', restore, undefined, undefined, reportChange), {path:original});
+  assert.deepEqual(await runtime().execute('restore-previous', restore, undefined, undefined, reportChange), {path:original});
   assert.equal(files.get(original), 'original package');
+  assert.deepEqual(changed, [original, original]);
 });
 
 test('discard removes only the copy and repeated discard stays settled', async t => {
