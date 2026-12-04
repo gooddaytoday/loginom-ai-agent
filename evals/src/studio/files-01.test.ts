@@ -41,6 +41,7 @@ test("checks the entire copy path in quoted replies and accepts a standalone pat
   expect(verifyCopy(csv, folder, files, "Путь копии: ``\n\n" + splitPath + "\n\n``"))
     .toContain("copy path missing from final reply")
   expect(verifyCopy(csv, folder, files, `Копия сохранена: ${full}.`)).toEqual([])
+  expect(verifyCopy(csv, folder, files, `Копия сохранена:    «${full}».`)).toEqual([])
   expect(verifyCopy(csv, folder, files, `Не «${full} backup», а ${full}.`)).toEqual([])
 })
 
@@ -52,10 +53,12 @@ test("checks the entire multiline quote or code block and rejects longer paths i
   const full = `${folder}/${copy}`
   const block = (value: string) => ["```text", value, "```"].join("\n")
   expect(verifyCopy(csv, folder, files, block(full))).toEqual([])
-  const indented = `Путь копии:\n\n    ${full}`
-  expect(verifyCopy(csv, folder, files, indented)).toEqual([])
-  expect(verifyCopy(csv, folder, files, `${indented}\n    backup`)).toContain("copy path missing from final reply")
-  expect(verifyCopy(csv, folder, files, `${indented}\n\n    backup`)).toContain("copy path missing from final reply")
+  for (const prefix of ["Путь копии:\n", "### Путь копии", block("Пример")]) {
+    const indented = `${prefix}\n    ${full}`
+    expect(verifyCopy(csv, folder, files, indented)).toEqual([])
+    expect(verifyCopy(csv, folder, files, `${indented}\n    backup`)).toContain("copy path missing from final reply")
+    expect(verifyCopy(csv, folder, files, `${indented}\n\n    backup`)).toContain("copy path missing from final reply")
+  }
   expect(verifyCopy(csv, folder, files, `Копия сохранена: «\n${full}\n»`)).toEqual([])
   for (const reply of [`«\n${full} backup\n»`, `«${full}\nbackup»`, block(`${full} backup`),
     block(`${full}\nbackup`), ["`".repeat(3), full].join("\n"), ["«", full, block("backup"), "»"].join("\n"),
