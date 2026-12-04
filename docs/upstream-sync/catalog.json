@@ -145,10 +145,10 @@
         "packages/app/e2e/regression/settings-wsl.spec.ts", "packages/app/e2e/utils/settings-wsl.*"],
       "note": "LAB-3265: apply the Desktop network mode and machine feed policy to downloads of the standalone CLI for WSL.",
       "notes": {
-        "packages/gui-plugins/src/wsl/runtime.ts": "LAB-3577: Download WSL packages in Desktop under the current policy and hand verified local files to Windows. Create the elevated installer copy with a protected owner and ACL before verification. Keep local distro discovery available.",
-        "packages/gui-plugins/src/wsl/windows-downloads.ts": "LAB-3577: decode Microsoft catalog entries independently, including prefixed digests and absent architecture URLs.",
-        "packages/gui-plugins/src/wsl/dialog.tsx": "LAB-3577: Explain approved local WSL options and that Windows can finish an installation already started. Size the CLI installation action to fit the translated text.",
-        "packages/app/e2e/regression/settings-wsl.spec.ts": "LAB-3372: Verify the error toast clears both header controls and has a full-size dismiss target."
+        "packages/gui-plugins/src/wsl/runtime.ts": "LAB-3577: Download WSL packages in Desktop under the current policy and hand verified local files to Windows. Create the elevated installer copy with a protected owner and ACL before verification. Check the installed WSL version before downloading catalog images. Keep local distro discovery available.",
+        "packages/gui-plugins/src/wsl/windows-downloads.ts": "LAB-3577: Decode Microsoft catalog entries independently, including prefixed digests and absent architecture URLs. Select compatible AppX packages on older WSL and refuse unsupported image downloads.",
+        "packages/gui-plugins/src/wsl/dialog.tsx": "LAB-3577: Explain approved local WSL options and that Windows can finish an installation already started. Size the CLI installation action to fit the translated text. Explain incompatible catalog entries and the first launch after AppX installation.",
+        "packages/app/e2e/regression/settings-wsl.spec.ts": "LAB-3372: Verify the error toast clears both header controls and has a full-size dismiss target. LAB-3577: verify the AppX alternative and disabled modern catalog entries in both supported locales."
       }
     },
     {

@@ -36,6 +36,8 @@ export default {
   "onboarding.allDistrosAdded": "All installed distros are already added.",
   "onboarding.noDistros": "No distros detected yet. You can import a local WSL image or tar archive in Windows.",
   "onboarding.installDistro": "Install distro",
+  "onboarding.updateWslForDistro": "Requires WSL 2.4.4 or later.",
+  "onboarding.openAppxAfterInstall": "After installation, open {{distro}} from the Windows Start menu to finish setup, then check again.",
   "onboarding.searchDistros": "Search distros",
   "onboarding.adding": "Adding…",
   "error.unavailable": "WSL is unavailable",

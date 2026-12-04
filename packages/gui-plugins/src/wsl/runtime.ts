@@ -6,7 +6,7 @@ import type { MainContext } from "@opencode/plugin/gui/main"
 import type { RunWslOptions, WslCommandResult, WslDistroProbe, WslInstalledDistro, WslRuntimeCheck } from "./contract"
 import { discoverScript, parseVersion, versionScript } from "./remote-cli"
 import { shellEscape } from "../shell-escape"
-import type { WslWindowsDownloads } from "./windows-downloads"
+import { WslImageUnsupportedError, type WslWindowsDownloads } from "./windows-downloads"
 
 export { shellEscape } from "../shell-escape"
 
@@ -164,6 +164,17 @@ export function createWslRuntime(
     throw new Error(summarize(result.stderr || result.stdout) || fallback)
   }
 
+  const supportsWslImage = async (signal: AbortSignal) => {
+    const version = await runWsl(["--version"], { signal }).catch(() => undefined)
+    if (version?.code !== 0) return false
+
+    // The .wsl format and --install --from-file arrived in WSL 2.4.4.
+    const match = firstLine(version.stdout)?.match(/\b(\d+)\.(\d+)\.(\d+)(?:\.\d+)?$/)
+    if (!match) return false
+    const [major, minor, patch] = match.slice(1).map(Number)
+    return major > 2 || (major === 2 && (minor > 4 || (minor === 4 && patch >= 4)))
+  }
+
   return {
     runWslSh,
 
@@ -207,7 +218,7 @@ export function createWslRuntime(
     listOnline(opts?: RunWslOptions) {
       return withWindowsDownloads(
         { ...opts, timeoutMs: opts?.timeoutMs ?? DEFAULT_WSL_TIMEOUT_MS },
-        (downloads, watch) => downloads.list(watch),
+        async (downloads, watch) => downloads.list(watch, await supportsWslImage(watch.signal)),
       )
     },
 
@@ -231,18 +242,24 @@ export function createWslRuntime(
     },
 
     installDistro(distro: string, opts?: RunWslOptions) {
-      return withWindowsDownloads(opts, (downloads, watch) =>
-        downloads.installDistro(distro, watch, async (file) => {
-          const command = file.endsWith(".wsl")
-            ? runWsl(["--install", "--from-file", file, "--name", distro, "--no-launch"], {
-                timeoutMs: DEFAULT_WSL_INSTALL_TIMEOUT_MS,
-              })
-            : runPowerShell("$ErrorActionPreference = 'Stop'; Add-AppxPackage -Path " + powershellLiteral(file), {
-                timeoutMs: DEFAULT_WSL_INSTALL_TIMEOUT_MS,
-              })
-          requireSuccess(await command, t("error.installDistro", { distro }))
-        }),
-      )
+      return withWindowsDownloads(opts, async (downloads, watch) => {
+        const supportsImage = await supportsWslImage(watch.signal)
+        return downloads
+          .installDistro(distro, watch, supportsImage, async (file) => {
+            const command = file.endsWith(".wsl")
+              ? runWsl(["--install", "--from-file", file, "--name", distro, "--no-launch"], {
+                  timeoutMs: DEFAULT_WSL_INSTALL_TIMEOUT_MS,
+                })
+              : runPowerShell("$ErrorActionPreference = 'Stop'; Add-AppxPackage -Path " + powershellLiteral(file), {
+                  timeoutMs: DEFAULT_WSL_INSTALL_TIMEOUT_MS,
+                })
+            requireSuccess(await command, t("error.installDistro", { distro }))
+          })
+          .catch((error: unknown) => {
+            if (error instanceof WslImageUnsupportedError) throw Error(t("onboarding.updateWslForDistro"))
+            throw error
+          })
+      })
     },
 
     async probeDistro(name: string, opts?: RunWslOptions): Promise<WslDistroProbe> {

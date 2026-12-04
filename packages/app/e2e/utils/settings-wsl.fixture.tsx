@@ -36,6 +36,7 @@ export function mount(input: {
   /** Comma-separated installed distributions for the add-server dialog. */
   distros?: string | null
   onlineBlocked?: boolean
+  legacyWsl?: boolean
   runtimeMissing?: boolean
   /** Holds the distribution refresh job while inspecting disabled dialog controls. */
   busy?: string | null
@@ -111,10 +112,12 @@ export function mount(input: {
       state: {
         runtime: input.runtimeMissing
           ? { available: false, version: null, error: "WSL is not installed", downloadsBlocked: input.onlineBlocked ?? false }
-          : { available: true, version: "2", error: null },
+          : { available: true, version: input.legacyWsl ? "2.3.26.0" : "2", error: null },
         installed: distros.map((name) => ({ name, version: name === "Debian-WSL1" ? 1 : 2, isDefault: false })),
         onlineBlocked: input.onlineBlocked ?? false,
-        online: distros.length && !input.onlineBlocked
+        online: input.legacyWsl && !input.onlineBlocked
+          ? [{ name: "Ubuntu-24.04", label: "Ubuntu 24.04", install: "wsl-update" }, { name: "Ubuntu", label: "Ubuntu", install: "appx" }]
+          : distros.length && !input.onlineBlocked
           ? ["Debian", "FedoraLinux-43", "openSUSE-Tumbleweed", "OracleLinux_9_1", "kali-linux"].map((name) => ({
               name,
               label: name,

@@ -64,7 +64,11 @@ export const WslInstalledDistro = Schema.Struct({
 
 export type WslInstalledDistro = typeof WslInstalledDistro.Type
 
-export const WslOnlineDistro = Schema.Struct({ name: Schema.String, label: Schema.String })
+export const WslOnlineDistro = Schema.Struct({
+  name: Schema.String,
+  label: Schema.String,
+  install: Schema.optionalKey(Schema.Literals(["wsl", "appx", "wsl-update"])),
+})
 
 export type WslOnlineDistro = typeof WslOnlineDistro.Type
 

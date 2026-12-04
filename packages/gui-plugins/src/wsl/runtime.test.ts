@@ -53,8 +53,10 @@ const catalogPath = "/microsoft/WSL/master/distributions/DistributionInfo.json"
 const releasePath = "/repos/microsoft/WSL/releases/latest"
 const installerPath = "/microsoft/WSL/releases/download/2.5.0/wsl.2.5.0.0.x64.msi"
 const distroPath = "/debian.wsl"
+const ubuntuImagePath = "/ubuntu.wsl"
+const ubuntuPackagePath = "/ubuntu.appx"
 
-async function windowsFixture(stall?: string) {
+async function windowsFixture(stall?: string, ubuntu = false) {
   const root = await mkdtemp(join(tmpdir(), "wsl-windows-test-"))
   const stage = join(root, "stage")
   const calls = join(root, "calls")
@@ -81,6 +83,13 @@ async function windowsFixture(stall?: string) {
       if (path === catalogPath)
         return nativeWeb.Response.json({
           ModernDistributions: {
+            ...(ubuntu && {
+              Ubuntu: [{
+                Name: "Ubuntu",
+                FriendlyName: "Ubuntu",
+                Amd64Url: { Url: "https://vendor.invalid" + ubuntuImagePath, Sha256: digest },
+              }],
+            }),
             Debian: [
               {
                 Name: "Debian",
@@ -98,6 +107,11 @@ async function windowsFixture(stall?: string) {
             ],
           },
           Distributions: [
+            ...(ubuntu ? [{
+              Name: "Ubuntu",
+              FriendlyName: "Ubuntu",
+              Amd64PackageUrl: "https://vendor.invalid" + ubuntuPackagePath,
+            }] : []),
             {
               Name: "OracleLinux",
               FriendlyName: "Oracle Linux",
@@ -116,16 +130,21 @@ async function windowsFixture(stall?: string) {
             },
           ],
         })
-      if (path === distroPath || path === installerPath) return new nativeWeb.Response(payload)
+      if ([distroPath, installerPath, ubuntuImagePath, ubuntuPackagePath].includes(path))
+        return new nativeWeb.Response(payload)
       return new nativeWeb.Response(null, { status: 404 })
     },
   })
   const originalPath = process.env.PATH
   const originalTemp = process.env.TMPDIR
   await mkdir(stage)
-  for (const command of ["wsl", "powershell.exe"]) {
-    await writeFile(join(root, command), `#!/bin/sh\nprintf '%s\\n' "$*" >> "${calls}"\n`, { mode: 0o700 })
-  }
+  await writeFile(join(root, "powershell.exe"), `#!/bin/sh\nprintf '%s\\n' "$*" >> "${calls}"\n`, { mode: 0o700 })
+  const setWsl = (version: string, install: string) => writeFile(
+    join(root, "wsl"),
+    `#!/bin/sh\nif [ "$1" = --version ]; then\n  printf '%s\\n' '${version}' 'Kernel version: 5.15.167.4'\n  exit 0\nfi\n${install}\n`,
+    { mode: 0o700 },
+  )
+  await setWsl("WSL version: 2.5.0.0", `printf '%s\\n' "$*" >> "${calls}"`)
   process.env.PATH = root + delimiter + originalPath
   process.env.TMPDIR = stage
   let mode = "online"
@@ -152,6 +171,7 @@ async function windowsFixture(stall?: string) {
     calls,
     paths,
     runtime,
+    setWsl,
     reached: reached.promise,
     disconnected: disconnected.promise,
     mode: (value: string) => {
@@ -187,10 +207,32 @@ test.skipIf(process.platform === "win32")(
 test.skipIf(process.platform === "win32")("lists valid modern and x64-only legacy catalog entries", async () => {
   await using f = await windowsFixture()
   expect(await f.runtime.listOnline()).toEqual([
-    { name: "Debian", label: "Debian" },
-    { name: "OracleLinux", label: "Oracle Linux" },
+    { name: "Debian", label: "Debian", install: "wsl" },
+    { name: "OracleLinux", label: "Oracle Linux", install: "appx" },
   ])
   expect(f.paths).toEqual([catalogPath])
+})
+
+test.skipIf(process.platform === "win32")("WSL 2.3.26 installs Ubuntu from AppX without downloading a .wsl image", async () => {
+  await using f = await windowsFixture(undefined, true)
+  await f.setWsl("Версия WSL: 2.3.26.0", 'echo "Invalid command line option: --from-file" >&2; exit 1')
+  expect((await f.runtime.probeRuntime()).available).toBe(true)
+  expect(await f.runtime.listOnline()).toContainEqual({ name: "Ubuntu", label: "Ubuntu", install: "appx" })
+  await f.runtime.installDistro("Ubuntu")
+  const script = Buffer.from((await readFile(f.calls, "utf8")).trim().split(" ").at(-1) ?? "", "base64").toString("utf16le")
+  expect(script).toMatch(/Add-AppxPackage -Path '[^']+\/distro\.appx'/)
+  expect(f.paths).toEqual([catalogPath, catalogPath, ubuntuPackagePath])
+})
+
+test.skipIf(process.platform === "win32")("WSL 2.3.26 explains a modern-only distro and downloads no image", async () => {
+  await using f = await windowsFixture()
+  // The catalog can go stale while the user is looking at it.
+  expect(await f.runtime.listOnline()).toContainEqual({ name: "Debian", label: "Debian", install: "wsl" })
+  await f.setWsl("WSL version: 2.3.26.0", 'echo "Invalid command line option: --from-file" >&2; exit 1')
+  await expect(f.runtime.installDistro("Debian")).rejects.toThrow("onboarding.updateWslForDistro")
+  expect(await f.runtime.listOnline()).toContainEqual({ name: "Debian", label: "Debian", install: "wsl-update" })
+  expect(f.paths).toEqual([catalogPath, catalogPath, catalogPath])
+  expect(await readdir(f.stage)).toEqual([])
 })
 
 for (const [label, path, requests] of [
@@ -230,14 +272,12 @@ test.skipIf(process.platform === "win32")(
   async () => {
     await using f = await windowsFixture()
     const finish = join(f.root, "finish")
-    await writeFile(
-      join(f.root, "wsl"),
-      `#!/bin/sh
-[ "$1" = --install ] && [ "$2" = --from-file ] && [ "$4" = --name ] && [ "$5" = Debian ] && [ "$6" = --no-launch ] || exit 1
+    await f.setWsl(
+      "WSL version: 2.4.4.0",
+      `[ "$1" = --install ] && [ "$2" = --from-file ] && [ "$4" = --name ] && [ "$5" = Debian ] && [ "$6" = --no-launch ] || exit 1
 cat "$3" > "${f.calls}"
 while [ ! -f "${finish}" ]; do sleep .05; done
 `,
-      { mode: 0o700 },
     )
     const pending = f.runtime.installDistro("Debian", { timeoutMs: 3000 })
     try {

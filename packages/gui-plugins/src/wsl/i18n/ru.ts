@@ -38,6 +38,8 @@ export default {
   "onboarding.noDistros": "Дистрибутивы пока не обнаружены. В Windows можно импортировать локальный образ WSL или tar-архив.",
   "onboarding.installDistro": "Установить дистрибутив",
   "onboarding.searchDistros": "Поиск дистрибутивов",
+  "onboarding.updateWslForDistro": "Требуется WSL 2.4.4 или новее.",
+  "onboarding.openAppxAfterInstall": "После установки откройте {{distro}} через меню «Пуск», завершите настройку и проверьте список снова.",
   "onboarding.adding": "Добавление…",
   "error.unavailable": "WSL недоступна",
   "error.listInstalled": "Не удалось получить список установленных дистрибутивов WSL",

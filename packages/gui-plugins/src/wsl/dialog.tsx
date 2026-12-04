@@ -122,13 +122,23 @@ export function DialogAddWslServer(props: DialogWslServerProps) {
                           <RadioItem
                             class="settings-wsl-distro-row settings-wsl-catalog-row"
                             value={item.name}
-                            disabled={model().busy}
+                            disabled={item.install === "wsl-update" || model().busy}
                             label={<span class="settings-wsl-distro-label">{item.label}</span>}
+                            description={
+                              item.install === "wsl-update" ? (
+                                <span class="settings-wsl-distro-status">
+                                  {language.t("onboarding.updateWslForDistro")}
+                                </span>
+                              ) : undefined
+                            }
                           />
                         )}
                       </For>
                     </RadioGroup>
                   </div>
+                  <Show when={model().installableDistros.find((item) => item.name === model().catalogTarget && item.install === "appx")}>
+                    {(item) => <p class="settings-wsl-distro-empty">{language.t("onboarding.openAppxAfterInstall", { distro: item().label })}</p>}
+                  </Show>
                   <p class="settings-wsl-distro-empty">{language.t("onboarding.windowsInstallContinues")}</p>
                 </DialogBody>
                 <DialogFooter>
@@ -138,7 +148,7 @@ export function DialogAddWslServer(props: DialogWslServerProps) {
                   <Button
                     variant={model().installingCatalogDistro ? "loading" : "contrast"}
                     disabled={!model().installingCatalogDistro && (model().busy || !model().catalogTarget)}
-                    style={{ width: "99px" }}
+                    style={{ "min-width": "99px" }}
                     onClick={controller.installCatalogDistro}
                   >
                     <Show when={model().installingCatalogDistro} fallback={language.t("onboarding.installDistro")}>
@@ -379,7 +389,7 @@ function useWslAddServerController(props: DialogWslServerProps) {
     openCatalog: () =>
       dispatch({
         type: "catalog.opened",
-        defaultTarget: model().installableDistros[0]?.name ?? null,
+        defaultTarget: model().catalogTarget,
         busy: model().busy,
       }),
     closeCatalog: () => dispatch({ type: "catalog.closed", busy: model().busy }),

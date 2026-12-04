@@ -281,7 +281,7 @@ function addServerSelectedDistroSettled(state: WslServersState | undefined, sele
 
 function addServerInstallableDistros(installedDistros: WslInstalledDistro[], onlineDistros: WslOnlineDistro[]) {
   const installed = new Set(installedDistros.map((item) => item.name))
-  const hasVersionedUbuntu = onlineDistros.some((item) => /^Ubuntu-\d/.test(item.name))
+  const hasVersionedUbuntu = onlineDistros.some((item) => /^Ubuntu-\d/.test(item.name) && item.install !== "wsl-update")
 
   return onlineDistros
     .filter((item) => !installed.has(item.name))
@@ -297,9 +297,9 @@ function addServerFilteredInstallableDistros(installableDistros: WslOnlineDistro
 }
 
 function addServerCatalogTarget(target: string | null, distros: WslOnlineDistro[]) {
-  if (target && distros.some((item) => item.name === target)) return target
+  if (target && distros.some((item) => item.name === target && item.install !== "wsl-update")) return target
 
-  return distros[0]?.name ?? null
+  return distros.find((item) => item.install !== "wsl-update")?.name ?? null
 }
 
 function addableProbePlan(input: {

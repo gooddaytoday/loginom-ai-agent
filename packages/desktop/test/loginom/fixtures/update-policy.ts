@@ -44,7 +44,7 @@ async function exercise() {
 
     try {
       return await downloads
-        .installDistro("Debian", watch, async () => {
+        .installDistro("Debian", watch, true, async () => {
           writeFileSync(join(root, "handoff"), "started")
         })
         .catch(async (error: unknown) => {

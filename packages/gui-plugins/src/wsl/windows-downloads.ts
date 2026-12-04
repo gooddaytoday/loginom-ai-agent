@@ -6,6 +6,7 @@ import { join } from "node:path"
 import { Transform } from "node:stream"
 import { pipeline } from "node:stream/promises"
 import { Option, Schema } from "effect"
+import type { WslOnlineDistro } from "./contract"
 
 const catalogUrl = "https://raw.githubusercontent.com/microsoft/WSL/master/distributions/DistributionInfo.json"
 const releaseUrl = "https://api.github.com/repos/microsoft/WSL/releases/latest"
@@ -50,9 +51,10 @@ const decodeRelease = Schema.decodeUnknownSync(
 
 type Watch = { signal: AbortSignal; check: () => Promise<void> }
 type Asset = { url: URL; file: string; sha256?: string }
-type DistroAsset = Asset & { name: string; label: string }
+type DistroAsset = Asset & { name: string; label: string; format: "wsl" | "appx" }
 
 export type WslWindowsDownloads = ReturnType<typeof createWslWindowsDownloads>
+export class WslImageUnsupportedError extends Error {}
 
 export function createWslWindowsDownloads(
   request: (url: URL, signal: AbortSignal) => Promise<Response>,
@@ -73,7 +75,7 @@ export function createWslWindowsDownloads(
     throw Error("WSL_WINDOWS_DOWNLOAD_FAILED")
   }
 
-  const catalog = async (watch: Watch) => {
+  const catalog = async (watch: Watch, supportsWslImage: boolean) => {
     const arch = await archForDownload()
     const metadata = decodeCatalog(await readJson(await get(new URL(catalogUrl), watch)))
     const entries = new Map<string, DistroAsset>()
@@ -87,6 +89,7 @@ export function createWslWindowsDownloads(
         entries.set(distro.Name, {
           url,
           file: "distro.wsl",
+          format: "wsl",
           sha256: image.Sha256.replace(/^0x/i, ""),
           name: distro.Name,
           label: distro.FriendlyName,
@@ -94,7 +97,9 @@ export function createWslWindowsDownloads(
     }
     for (const entry of metadata.Distributions ?? []) {
       const distro = Option.getOrUndefined(decodeLegacy(entry))
-      if (!distro || entries.has(distro.Name)) continue
+      if (!distro) continue
+      const current = entries.get(distro.Name)
+      if (current && (supportsWslImage || current.format === "appx")) continue
 
       const packageUrl = decodePackageUrl(arch === "x64" ? distro.Amd64PackageUrl : distro.Arm64PackageUrl)
       const url = httpsUrl(Option.getOrUndefined(packageUrl) ?? undefined)
@@ -103,6 +108,7 @@ export function createWslWindowsDownloads(
         entries.set(distro.Name, {
           url,
           file: "distro." + extension,
+          format: "appx",
           name: distro.Name,
           label: distro.FriendlyName,
         })
@@ -141,8 +147,12 @@ export function createWslWindowsDownloads(
   }
 
   return {
-    async list(watch: Watch) {
-      return Array.from((await catalog(watch)).values(), ({ name, label }) => ({ name, label }))
+    async list(watch: Watch, supportsWslImage: boolean) {
+      return Array.from((await catalog(watch, supportsWslImage)).values(), ({ name, label, format }): WslOnlineDistro => ({
+        name,
+        label,
+        install: format === "wsl" && !supportsWslImage ? "wsl-update" : format,
+      }))
     },
     async installRuntime<A>(watch: Watch, install: (packageFile: { path: string; sha256: string }) => Promise<A>) {
       const arch = await archForDownload()
@@ -159,9 +169,10 @@ export function createWslWindowsDownloads(
 
       return withLocalFile({ url, file: "wsl.msi", sha256 }, watch, (path) => install({ path, sha256 }))
     },
-    async installDistro<A>(name: string, watch: Watch, install: (path: string) => Promise<A>) {
-      const asset = (await catalog(watch)).get(name)
+    async installDistro<A>(name: string, watch: Watch, supportsWslImage: boolean, install: (path: string) => Promise<A>) {
+      const asset = (await catalog(watch, supportsWslImage)).get(name)
       if (!asset) throw Error("WSL_WINDOWS_DISTRO_UNAVAILABLE")
+      if (asset.format === "wsl" && !supportsWslImage) throw new WslImageUnsupportedError()
 
       return withLocalFile(asset, watch, install)
     },

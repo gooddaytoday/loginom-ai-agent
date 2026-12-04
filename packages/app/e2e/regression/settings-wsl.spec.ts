@@ -158,6 +158,49 @@ for (const scenario of [
   })
 }
 
+for (const scenario of [
+  { width: 1280, locale: "en", section: "Servers", add: "Add server", wsl: "Add WSL server", catalog: /Need another distro/, install: "Install distro", reason: "Requires WSL 2.4.4 or later.", firstRun: /open Ubuntu from the Windows Start menu/ },
+  { width: 500, locale: "ru", section: "Серверы", add: "Добавить сервер", wsl: "Добавить сервер WSL", catalog: /другой дистрибутив/i, install: "Установить дистрибутив", reason: "Требуется WSL 2.4.4 или новее.", firstRun: /откройте Ubuntu через меню «Пуск»/ },
+]) {
+  test(`WSL offers a compatible Ubuntu package and explains the update at ${scenario.width}px`, async ({ page }, testInfo) => {
+    await page.setViewportSize({ width: scenario.width, height: 900 })
+    await mockWorkspace(page, { name: "WSL" })
+    await page.goto(`/e2e/utils/settings-wsl.html?${new URLSearchParams({
+      server: SERVER, mode: "stopped", locale: scenario.locale, distros: "Debian", "legacy-wsl": "",
+    })}`)
+    const settings = page.getByTestId("settings-screen")
+    if (scenario.width === 500) {
+      await settings.getByRole("button", { name: "Общие", exact: true }).click()
+      await page.getByRole("menuitemradio", { name: scenario.section, exact: true }).click()
+    } else {
+      await settings.getByRole("tab", { name: scenario.section, exact: true }).click()
+    }
+    await settings.getByRole("button", { name: scenario.add, exact: true }).click()
+    await page.getByRole("menuitem", { name: scenario.wsl, exact: true }).click()
+
+    const dialog = page.getByRole("dialog")
+    await dialog.getByRole("button", { name: scenario.catalog }).click()
+    const search = dialog.getByRole("textbox")
+    const install = dialog.getByRole("button", { name: scenario.install })
+    await expect(dialog.getByRole("radio", { name: "Ubuntu", exact: true })).toBeChecked()
+    await expect(dialog.getByRole("radio", { name: /Ubuntu 24\.04/ })).toBeDisabled()
+    await expect(dialog.getByText(scenario.reason)).toBeVisible()
+    await expect(dialog.getByText(scenario.firstRun)).toBeVisible()
+    await expect(install).toBeEnabled()
+    expect(await install.evaluate((button) => {
+      const label = document.createRange()
+      label.selectNodeContents(button)
+      const content = label.getBoundingClientRect()
+      const bounds = button.getBoundingClientRect()
+
+      return content.top > bounds.top && content.bottom < bounds.bottom
+    })).toBe(true)
+    await page.screenshot({ path: testInfo.outputPath(`wsl-legacy-${scenario.width}.png`) })
+    await search.fill("24.04")
+    await expect(install).toBeDisabled()
+  })
+}
+
 for (const viewport of narrowViewports) {
   test(`narrow layout: an update error clears the settings header at ${viewport.width}px`, async ({ page }) => {
     await page.setViewportSize(viewport)
