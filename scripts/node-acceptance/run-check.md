@@ -262,6 +262,108 @@ uses a zero-input native JavaScript node computing three rows after 90 seconds,
 so the execution window is reproducible without a large-file upload or simulated
 process state. It neither intercepts nor modifies Loginom internals.
 
+### Studio 7.5 two-turn acceptance
+
+Use the independent pair admitted in LAB-3771. Record the exact clean checkout
+and artifact source SHA, entry point/version, measured Studio `bg.app.Version`,
+case ID and UTC run interval. Run each case in a fresh chat with its own package
+and output paths. The four IDs in the frozen coverage matrix require live results.
+
+| Case | CLI ID | Desktop ID |
+|---|---|---|
+| `read-no-rerun` | `NODE-read-retained-cli` | `NODE-read-retained-desktop` |
+| `read-wait-running` | `NODE-read-wait-cli` | `NODE-read-wait-desktop` |
+
+**CLI.** From the clean checkout of the candidate SHA, with `PAIR` and
+`RUN_CHECK_AUTH` supplied by the approved CLI pair, and `MODELS_JSON` pointing
+to the operator-verified public model catalog:
+
+```sh
+export RUN_CHECK_MODEL=openai/gpt-6.1-terra RUN_CHECK_VARIANT=high
+export RUN_CHECK_AUTH LOGINOM_AI_AGENT_MODELS_PATH="$MODELS_JSON"
+result=$(python3 -B scripts/node-acceptance/run-check.py start \
+  --head "$(git rev-parse HEAD)" --scenarios read-no-rerun,read-wait-running \
+  --pair "$PAIR" --cold) &&
+  python3 -B scripts/node-acceptance/run-check.py wait "$result" --timeout 5400
+```
+
+For a fresh profile use the catalog identified in the LAB-3794 operator receipt
+(SHA-256 `b7e55ec646b5ca6ec1672683fe4acfaa47d7d36b7115c09e0a77e12ccb2b1e27`
+for that snapshot, with `openai.models.gpt-6.1-terra.reasoning=true`).
+Record the provenance and hash of the catalog actually used. The interactive CLI
+reads the explicit level from the existing per-model TUI state. Keep
+`turn-model-proof.json` with `turns.jsonl` and `read-turn-proof.json` from each
+case stage. The first file ties both user messages and every assistant record,
+including intermediate tool-call replies, to their parent turn and session.
+Use the other two for the turn boundary and execution journal line references.
+
+**Desktop.** In the installed GUI from the same candidate SHA, open a new chat,
+select the OpenAI model ID `gpt-6.1-terra`, and choose **High** in the prompt's
+model variant control. From `scenarios/<case>/` send `task.md` followed by
+`task-second.md` in that chat. Bind the existing placeholders to the owned
+package and source paths and use an owned export destination for `result.csv`.
+Use the original six-row `data/rows.csv` for the filter case. Keep the package
+open between turns. For the filter, send the second prompt after the first
+reply and a successful Execute. For the wait case, send it after the first
+reply and as soon as the journal shows the owned native execution pending.
+The first reply's `operation_id` identifies the source operation. Use the
+pending event for that operation and the later read to prove the same
+document/root/process group was still pending during turn two. On the admitted
+Linux Desktop, set `DESKTOP_RUNTIME` to the fresh runtime attempt directory
+under the approved profile's `<userData>/loginom/runtime`. Run the existing
+transport's read-only pending probe on that attempt while waiting for the
+running receipt:
+
+```sh
+python3 -B -c 'from pathlib import Path; import runpy, sys; print(runpy.run_path("scripts/node-acceptance/run-check-two-turn.py")["pending_execution"](Path(sys.argv[1])))' "$DESKTOP_RUNTIME"
+```
+
+After both replies, use **Export session** (`/export`) in the chat to save
+its JSON privately. In the same chat, **Collect diagnostics…** can collect the
+session-scoped runtime journal for the receipt. The GUI variant label is useful
+for documenting the selection. Verify the actual model and turn ownership from
+the exported session:
+
+```sh
+python3 -B - "$DESKTOP_EXPORT" <<'PY'
+import json
+from pathlib import Path
+import runpy
+import sys
+
+checks = runpy.run_path("scripts/node-acceptance/run-check-two-turn.py")
+export = json.loads(Path(sys.argv[1]).read_text())
+turns = checks["verified_turns"](
+    [item["info"] for item in export["messages"]],
+    export["info"]["id"], "openai", "gpt-6.1-terra", "high",
+)
+if not checks["completed_turn"](turns, 2):
+    raise SystemExit("Two completed turns required")
+for turn, (user, assistants) in enumerate(turns, 1):
+    print({"turn": turn, "user_created_ms": user["time"]["created"],
+           "user": "openai/gpt-6.1-terra/high",
+           "linked_assistants": ["openai/gpt-6.1-terra/high" for _ in assistants]})
+PY
+```
+
+For both entry points, run `python3 -B scripts/node-acceptance/read-output-oracle.py`
+outside the chat workspace. Compare the second-turn port 0 read (three typed
+rows, `sample_complete=true`), downloaded CSV, and cold reopen with the
+independent expected rows. Retained output requires the original
+`source_operation_id` and `execution_id`. Waiting requires native pending and
+completion of the same execution. Confirm the separate successful Read and
+absence of a second Execute or configuration edit in the two-turn window.
+Record Save, cold and cleanup separately, so a cold verification Execute does
+not enter the two-turn window.
+
+For the handoff, report per-turn model tuples and parent links using stable
+aliases for the session, user and assistant messages, execution, node and
+operation IDs. Include journal line numbers, timestamps, port and typed row
+comparison, CSV hash, and Save/cold/cleanup outcomes. Keep raw exports,
+diagnostics, prompts, local paths and profiles in the private result directory.
+A missing or mismatched model field, turn, native proof or effect leaves that
+ID open.
+
 `row-filter-top-n` uses the approved row-filter `acceptance/typed/task-top-n.md`
 and only `fixtures/typed/rows.csv`. The private stdlib oracle checks TopN 3→5,
 both full ordered outputs and four CSVs. The source alone changes on the same
@@ -670,7 +772,8 @@ OAuth link. `RUN_CHECK_MODEL`, `RUN_CHECK_VARIANT` (empty: no `--variant`) and
 `RUN_CHECK_AUTH` (an `auth.json` symlinked into each profile, never copied)
 select another provider, e.g. `opencode-go/deepseek-v4.1-flash` with
 `RUN_CHECK_AUTH=~/.config/loginom-run-check/auth-opencode-go.json`. Two-turn
-scenarios keep the default model. `results.json` records the model per run.
+scenarios also use the selected model and level. `results.json` records the
+requested model per run.
 
 Each output may declare `header: false` in private `expected.json` for a CSV
 without a header (including a single JSON cell). Columns then declare CSV

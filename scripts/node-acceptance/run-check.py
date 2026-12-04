@@ -2767,7 +2767,6 @@ class Runner:
         env = dict(self.env, LOGINOM_AI_AGENT_CLI_PROFILE=str(profile), LOGINOM_AI_AGENT_DISABLE_PROJECT_CONFIG='1', LOGINOM_AI_AGENT_DISABLE_CLAUDE_CODE='1', LOGINOM_AI_AGENT_PURE='1')
         if spec.get('two_turn'):
             assert session is None, 'TWO_TURN_REQUIRES_FRESH_CHAT'
-            assert MODEL == 'openai/gpt-6.1-sol', 'TWO_TURN_REQUIRES_DEFAULT_MODEL'
             # Unique physical name prevents collisions with prior attempts (#1157).
             source = workspace / 'rows.csv'
             unique = workspace / (self.out.name + '-' + folder.parent.name + '-rows.csv')
@@ -2778,12 +2777,13 @@ class Runner:
             second += '\n' + prompt[prompt.rfind('\nСохрани пакет как '):]
             config_path = profile / 'config/loginom-ai-agent.json'
             config = read(config_path)
-            config['model'] = 'openai/gpt-6.1-sol'
+            config['model'] = MODEL
             write(config_path, config)
             (profile / 'state').mkdir(exist_ok=True)
-            write(profile / 'state/model.json', dict(recent=[], favorite=[], variant={'openai/gpt-6.1-sol':'medium'}))
+            write(profile / 'state/model.json', dict(recent=[], favorite=[], variant={MODEL: VARIANT} if VARIANT else {}))
             write(folder / 'two-turn.json', dict(executable=str(command[0]), workspace=str(workspace),
-                  profile=str(profile), folder=str(folder), kind=spec['two_turn'], prompts=[first, second], require_medium=True, daemon_pid=daemon_pid()))
+                  profile=str(profile), folder=str(folder), kind=spec['two_turn'], prompts=[first, second],
+                  model=MODEL, variant=VARIANT, daemon_pid=daemon_pid()))
             self.phase('model', [sys.executable, '-B', REPO / 'scripts/node-acceptance/run-check-two-turn.py',
                        folder / 'two-turn.json'], folder, timeout=1800, env=env, cwd=workspace)
         else:

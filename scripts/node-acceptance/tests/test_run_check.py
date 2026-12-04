@@ -108,6 +108,13 @@ for(const change of [d=>{d.schema.pop();d.sample.forEach(r=>r.pop());},
         self.assertTrue(case['oracle'].is_file())
 
     def test_only_read_scenarios_select_persistent_transport(self):
+        self.check_model_transport('openai/gpt-6.1-sol', 'medium')
+
+    def test_selected_model_reaches_persistent_transport(self):
+        self.check_model_transport('openai/gpt-6.1-terra', 'high')
+        self.check_model_transport('openai/gpt-6.1-terra', '')
+
+    def check_model_transport(self, model, variant):
         for name in ['read-no-rerun-1', 'read-wait-running-1', 'row-filter-scalar']:
             with self.subTest(name=name), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
@@ -120,7 +127,8 @@ for(const change of [d=>{d.schema.pop();d.sample.forEach(r=>r.pop());},
                 def phase(phase_name, command, *args, **kwargs):
                     calls.append((phase_name, command))
                     if phase_name == 'model': raise InterruptedError
-                with patch.object(instance, 'phase', side_effect=phase), patch.object(runner, 'daemon_pid', return_value=1):
+                with patch.object(instance, 'phase', side_effect=phase), patch.object(runner, 'daemon_pid', return_value=1), \
+                        patch.multiple(runner, MODEL=model, VARIANT=variant):
                     with self.assertRaises(InterruptedError):
                         instance.model(name, folder, profile, workspace, '/own/run.lgp',
                                        {'package_directory':'/own/'}, root/'build')
@@ -128,6 +136,11 @@ for(const change of [d=>{d.schema.pop();d.sample.forEach(r=>r.pop());},
                 if name.startswith('read-'):
                     self.assertEqual(Path(command[2]).name, 'run-check-two-turn.py')
                     config = runner.read(folder/'two-turn.json')
+                    self.assertEqual(config.get('model'), model)
+                    self.assertEqual(config.get('variant'), variant)
+                    self.assertEqual(runner.read(profile/'config/loginom-ai-agent.json')['model'], model)
+                    state = runner.read(profile/'state/model.json')
+                    self.assertEqual(state['variant'], {model: variant} if variant else {})
                     self.assertEqual(len(config['prompts']), 2)
                     self.assertNotIn('oracle', '\n'.join(config['prompts']))
                     self.assertIn('не перезапускай' if 'no-rerun' in name else 'не запускай', config['prompts'][1])
@@ -175,19 +188,56 @@ for(const change of [d=>{d.schema.pop();d.sample.forEach(r=>r.pop());},
     def test_real_pty_waits_for_owned_native_start_before_second_turn(self):
         self.check_pty_transport('read-wait-running')
 
-    def check_pty_transport(self, kind):
+    def test_selected_model_is_verified_for_both_turns(self):
+        for kind in ['read-no-rerun', 'read-wait-running']:
+            with self.subTest(kind=kind):
+                self.check_pty_transport(kind, model='openai/gpt-6.1-terra', variant='high')
+        self.check_pty_transport('read-no-rerun', model='openai/gpt-6.1-terra', variant='')
+
+    def test_rejects_second_turn_model_or_variant_substitution(self):
+        for role, field, value in [
+            ('user', 'modelID', 'gpt-6.1-sol'),
+            ('assistant', 'modelID', 'gpt-6.1-sol'),
+            ('final', 'providerID', 'test'),
+            ('user', 'variant', 'medium'),
+            ('assistant', 'variant', 'medium'),
+            ('assistant', 'variant', None),
+            ('user', 'providerID', None),
+        ]:
+            with self.subTest(role=role, field=field, value=value):
+                self.check_pty_transport('read-no-rerun', model='openai/gpt-6.1-terra', variant='high',
+                                         change=[role, field, value])
+
+    def check_pty_transport(self, kind, model='openai/gpt-6.1-sol', variant='medium', change=None):
         with tempfile.TemporaryDirectory() as directory:
             root=Path(directory); profile=root/'profile'; (profile/'data').mkdir(parents=True)
             fake=root/'fake-cli'
             fake.write_text(r'''#!/usr/bin/env python3
 import json,os,sqlite3,sys,time,tty,select,pathlib,datetime
 tty.setraw(sys.stdin.fileno())
-db=sqlite3.connect(os.environ['LOGINOM_AI_AGENT_CLI_PROFILE']+'/data/loginom-ai-agent.db')
+profile=pathlib.Path(os.environ['LOGINOM_AI_AGENT_CLI_PROFILE'])
+fixture=json.loads((profile.parent/'fixture.json').read_text())
+(profile.parent/'cli-model.txt').write_text(sys.argv[sys.argv.index('--model')+1])
+db=sqlite3.connect(profile/'data/loginom-ai-agent.db')
 db.execute('create table message(id text,session_id text,data text,time_created integer)')
 db.execute('create table part(id text,session_id text,message_id text,data text,time_created integer)')
 def turn(n):
- db.execute('insert into message values(?,?,?,?)',(f'u{n}','chat',json.dumps(dict(role='user')),n*2))
- db.execute('insert into message values(?,?,?,?)',(f'a{n}','chat',json.dumps(dict(role='assistant',parentID=f'u{n}',finish='stop',time=dict(completed=time.time()))),n*2+1))
+ def model(role):
+  provider, name=fixture['model'].split('/',1)
+  fields=dict(providerID=provider,modelID=name)
+  if fixture['variant']: fields['variant']=fixture['variant']
+  change=fixture['change']
+  if n==2 and change and role==change[0]:
+   if change[2] is None: del fields[change[1]]
+   else: fields[change[1]]=change[2]
+  return fields
+ db.execute('insert into message values(?,?,?,?)',(f'u{n}','chat',json.dumps(dict(role='user',model=model('user'))),n*3))
+ messages=[
+  (f't{n}',dict(role='assistant',parentID=f'u{n}',finish='tool-calls',time=dict(completed=time.time()),**model('assistant'))),
+  (f'a{n}',dict(role='assistant',parentID=f'u{n}',finish='stop',time=dict(completed=time.time()),**model('final'))),
+ ]
+ for offset,(id,info) in enumerate(messages,1):
+  db.execute('insert into message values(?,?,?,?)',(id,'chat',json.dumps(info),n*3+offset))
  db.execute('insert into part values(?,?,?,?,?)',(f'p{n}','chat',f'a{n}',json.dumps(dict(type='tool',state=dict(status='completed',output=json.dumps(dict(execution=dict(execution_id=f'native-{n}')))))),n))
  db.commit()
 turn(1)
@@ -205,15 +255,33 @@ data=b''
 while b'\x04' not in data: data+=os.read(sys.stdin.fileno(),4096)
 ''')
             fake.chmod(0o755)
-            config=dict(executable=str(fake),workspace=str(root),folder=str(root),profile=str(profile),kind=kind,prompts=[kind,'second'],daemon_pid=1)
+            runner.write(root/'fixture.json', dict(model=model, variant=variant, change=change))
+            config=dict(executable=str(fake),workspace=str(root),folder=str(root),profile=str(profile),kind=kind,
+                        prompts=[kind,'second'],model=model,variant=variant,daemon_pid=1)
             runner.write(root/'transport.json',config)
             result=subprocess.run([sys.executable,str(runner.REPO/'scripts/node-acceptance/run-check-two-turn.py'),str(root/'transport.json')],env=dict(os.environ,LOGINOM_AI_AGENT_CLI_PROFILE=str(profile)),capture_output=True,text=True,timeout=15)
-            self.assertEqual(result.returncode,0,result.stdout+result.stderr)
             turns=[e for _,e in runner.records(root/'turns.jsonl')]
+            if change:
+                self.assertNotEqual(result.returncode, 0, 'accepted substituted model metadata')
+                self.assertIn('TWO_TURN_MODEL_VARIANT_CHANGED', result.stderr)
+                self.assertEqual([(t['turn'], t['event']) for t in turns], [(1,'submitted'),(1,'completed'),(2,'submitted')])
+                self.assertFalse((root/'turn-model-proof.json').exists())
+                return
+            self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+            self.assertEqual((root/'cli-model.txt').read_text(), model)
             self.assertEqual([(t['turn'],t['event']) for t in turns],[(1,'submitted'),(1,'completed'),(2,'submitted'),(2,'completed')])
             self.assertEqual(len({t['cli_pid'] for t in turns}),1)
             self.assertEqual(turns[1]['execution_ids'],['native-1'])
             self.assertEqual(turns[3]['execution_ids'],['native-1','native-2'])
+            proof = runner.read(root/'turn-model-proof.json')
+            self.assertEqual(proof['sessionID'], turns[3]['sessionID'])
+            provider, name = model.split('/', 1)
+            fields = dict(providerID=provider, modelID=name, variant=variant or None)
+            self.assertEqual(proof['turns'], [
+                dict(turn=n, user=dict(id=f'u{n}', **fields), assistants=[
+                    dict(id=f'{prefix}{n}', parentID=f'u{n}', **fields) for prefix in ['t', 'a']
+                ]) for n in [1, 2]
+            ])
             if kind=='read-wait-running': self.assertEqual(turns[2]['native_execution']['execution_id'],'doc:root:1')
 
     def test_two_turn_known_ack_signature_requires_complete_cleanup_and_actual_exit(self):
