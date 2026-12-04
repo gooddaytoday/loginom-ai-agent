@@ -70,6 +70,13 @@ function pageFixture({ authenticated = false, workflow = false, nativeWorkflow =
   picker.getBoundingClientRect=()=>({x:283,y:-2327,width:730,height:500});
   const nativePicker={$className:'bg.filedialog.view.OpenDialogForm',el:{dom:picker},hidden:false};
   const pickerChild=element('picker-child');pickerChild.closest=()=>picker;
+  const openButton=element('OpenDialogForm;btnOpen');
+  openButton.closest=()=>null;
+  picker.contains=e=>e===openButton;
+  openButton.click=()=>{
+    events.push('open_package');add(openedPath);nativePicker.hidden=fileDialog.hidden!==false;
+    if(loseReply){loseReply=false;throw new Error('lost response');}
+  };
   const add = path => {
     const n=tabs.length+2,prefix='MF;TF-'+n;
     const tab=element('MF;cntMain;cntWorkspace;Workspace;t.br;tb-'+n);
@@ -104,6 +111,7 @@ function pageFixture({ authenticated = false, workflow = false, nativeWorkflow =
       if(selector.startsWith('[data-tid^="MF;cntMain;cntWorkspace'))return tabs;
       if(pickerOpen&&selector.includes('.x-window'))return fileDialog.nested?[picker,pickerChild]:[picker];
       if(pickerOpen&&selector==='[data-tid="OpenDialogForm"]')return [picker];
+      if(pickerOpen&&selector==='[data-tid="OpenDialogForm;btnOpen"]')return [openButton];
       if(selector.startsWith('[role=')) {
         assert.ok(!selector.endsWith(']')||selector==='[role="dialog"]','Invalid blocker selector');
         if(hasBlocker)return [element('blocker')];
@@ -138,8 +146,7 @@ function pageFixture({ authenticated = false, workflow = false, nativeWorkflow =
       else if(selector.includes('btnCreateUnsavedPackage')) {
         events.push('create_draft');if(active?.home)tabs.splice(tabs.indexOf(active),1);add(null);
         if(loseReply){loseReply=false;throw new Error('lost response');}
-      } else if(selector.includes('btnOpen"')){events.push('open_package');add(openedPath);nativePicker.hidden=fileDialog.hidden!==false;
-        if(loseReply){loseReply=false;throw new Error('lost response');}}
+      } else if(selector.includes('btnOpen"')){openButton.click();}
       else if(selector.includes('t.br;tb')){
         active=tabs.find(t=>selector.includes(t.tid));
       }
@@ -149,7 +156,7 @@ function pageFixture({ authenticated = false, workflow = false, nativeWorkflow =
     async press(key) { assert.equal(key,'Tab');assert.ok(selector.includes('edtUsername'));events.push('username_lookup'); },
     locator(child) { return locator(selector + ' ' + child); },
   });
-  return { events, tabs, context, setBlocked(value){hasBlocker=value;}, activate(tab){active=tab;}, activeTab:()=>active, openFiles() {add(null);const tab=tabs.at(-1);tab.graph=null;tab.area=null;packages.delete(tab);tab.files=element('MF;TF-'+(tabs.length+1)+';FileStorageForm');tab.filesForm=new FileStorageForm(tab.files);return tab;},
+  return { events, tabs, context, openButton, setBlocked(value){hasBlocker=value;}, activate(tab){active=tab;}, activeTab:()=>active, openFiles() {add(null);const tab=tabs.at(-1);tab.graph=null;tab.area=null;packages.delete(tab);tab.files=element('MF;TF-'+(tabs.length+1)+';FileStorageForm');tab.filesForm=new FileStorageForm(tab.files);return tab;},
     async replaceActivePackage(path) {
       const proxy = packages.get(active).Package;
       await map.FServerConnection.Session.SavePackageAs(proxy,path);
@@ -394,7 +401,9 @@ async function deliverToFiles(workspace, original) {
 }
 
 for (const state of ['available', 'source prepared twice', 'two source tabs', 'alert only', 'masked', 'same directory busy', 'source closed',
-  'source tab reused', 'source covered', 'user switches before activation', 'user switches after check', 'source replaced after check', 'modal', 'unsaved']) {
+  'source tab reused', 'source covered', 'user switches before activation', 'user switches after check', 'source replaced after check',
+  'user switches before reservation', 'user switches after reservation', 'user switches after filling the picker', 'lost Open reply',
+  'modal', 'unsaved']) {
   test('working copy after artifact delivery from Files: '+state, async t => {
     const workspace = pageFixture({authenticated:true,nativeWorkflow:true});
     const sourcePath = '/test-account/Original.lgp';
@@ -452,11 +461,13 @@ for (const state of ['available', 'source prepared twice', 'two source tabs', 'a
     workspace.events.length=0;
     const activations=[];
     source.getBoundingClientRect=()=>({x:0,y:0,width:100,height:20});
-    workspace.context.document.elementFromPoint=()=>state==='source covered'?null:source;
+    workspace.openButton.getBoundingClientRect=()=>({x:0,y:100,width:100,height:20});
+    workspace.context.document.elementFromPoint=(x,y)=>y>100?workspace.openButton:state==='source covered'?null:source;
     source.click=()=>{
       workspace.activate(source);
       activations.push(source);
     };
+    let interleaved=false;
     const locate=workspace.page.locator;
     workspace.page.locator=selector=>{
       const control=locate(selector);
@@ -467,16 +478,33 @@ for (const state of ['available', 'source prepared twice', 'two source tabs', 'a
           activations.push(workspace.activeTab());
         };
       }
+      if(state==='user switches after filling the picker'&&selector.includes('OpenDialogForm;edtFileName')){
+        const findInput=control.locator;
+        control.locator=child=>{
+          const input=findInput(child), fill=input.fill;
+          input.fill=async (...args)=>{
+            await fill(...args);
+            workspace.activate(foreign);
+            interleaved=true;
+          };
+          return input;
+        };
+      }
       return control;
     };
-    let interleaved=false;
     const evaluate=workspace.page.evaluate;
-    workspace.page.evaluate=async (...args)=>{
-      const value=await evaluate(...args);
+    workspace.page.evaluate=async (fn,args)=>{
+      const value=await evaluate(fn,args);
       if (interleaved) return value;
+      if(state==='lost Open reply'&&args?.mode==='open_submit'&&!value?.error){
+        interleaved=true;
+        throw new Error('lost browser reply');
+      }
       const afterObservation=state==='user switches before activation'&&value?.copy_source_workflow;
       const afterCheck=['user switches after check','source replaced after check'].includes(state)&&['INACTIVE','ACTIVATED'].includes(value?.status);
-      if (afterObservation||afterCheck) {
+      const beforeReservation=state==='user switches before reservation'&&args?.requiredPackagePath&&!args.fromFilesTab&&value?.status==='READY';
+      const afterReservation=state==='user switches after reservation'&&args?.mode==='reserve'&&!value?.error;
+      if (afterObservation||afterCheck||beforeReservation||afterReservation) {
         interleaved=true;
         if (foreign) workspace.activate(foreign);
         else {
@@ -495,6 +523,18 @@ for (const state of ['available', 'source prepared twice', 'two source tabs', 'a
     const result=parseWorkspacePreparation({content:[{type:'text',text:JSON.stringify(raw)}]});
     const opens=workspace.events.filter(event=>event==='open_package').length;
     t.diagnostic(JSON.stringify({status:result.status,reason:result.reason,phase:result.phase,opens,activations:activations.length,entry_readiness:result.entry_readiness}));
+    if(state==='lost Open reply'){
+      assert.equal(result.status,'NOT_READY');
+      assert.equal(result.reason,'PREPARATION_INTERRUPTED');
+      assert.equal(result.effect_possible,true);
+      assert.equal(opens,1);
+      const replay=await execute(workspace,{...options,recoverOnly:true},clock);
+      assert.equal(replay.status,'READY',JSON.stringify(replay));
+      assert.equal(replay.replayed,true);
+      assert.equal(replay.package_ref.path,copyPath);
+      assert.equal(workspace.events.filter(event=>event==='open_package').length,1);
+      return;
+    }
     if (['available','alert only','source prepared twice'].includes(state)) {
       assert.equal(result.status,'READY',JSON.stringify(result));
       assert.equal(opens,1);
@@ -517,7 +557,7 @@ for (const state of ['available', 'source prepared twice', 'two source tabs', 'a
       assert.equal(result.status,'NOT_READY');
       assert.equal(result.reason,foreign?'WORKFLOW_CHANGED':'WORKFLOW_LOST');
       assert.equal(result.effect_possible,false);
-      assert.deepEqual(workspace.events,[]);
+      assert.equal(opens,0);
       assert.equal(activations.length,state==='user switches before activation'?0:1);
       assert.ok(activations.every(tab=>tab===source));
       assert.equal(workspace.activeTab(),foreign??files);
