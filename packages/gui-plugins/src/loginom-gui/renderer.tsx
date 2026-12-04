@@ -631,6 +631,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
       return [
         { id: "network-proxy", title: ctx.t("network.proxy") },
         { id: "network-port", title: ctx.t("network.port") },
+        ...(ctx.desktop ? [{ id: "network-updates", title: ctx.t("network.updates") }] : []),
       ]
     },
     render: () => (
