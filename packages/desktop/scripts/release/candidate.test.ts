@@ -7,7 +7,7 @@ import { deflateRawSync, gzipSync } from "node:zlib"
 import { createPackage } from "@electron/asar"
 import { Product } from "@loginom-ai-agent/product"
 import { buildBlockMap } from "app-builder-lib/out/targets/blockmap/blockmap"
-import { prepareFeed, verifyFeed } from "./feed-assets"
+import { prepareFeed, readFeed, verifyFeed } from "./feed-assets"
 import { verifyDesktopMetadata } from "./verify-identity"
 import { signRelease, verifyPublicRelease, verifySignedRelease } from "../../../../script/update-feed"
 import { loadSignedUpdate } from "../../../gui-plugins/src/updater/signed-feed"
@@ -57,6 +57,13 @@ async function collect() {
     }
     const bytes = files.get(primary)!
     const sha512 = createHash("sha512").update(bytes).digest("base64")
+    const linuxEntries =
+      platform === "linux" && secondary
+        ? [secondary, "loginom-ai-agent-linux-x86_64.rpm"].map((url) => {
+            const installer = files.get(url) ?? Buffer.from("RPM fixture")
+            return { url, sha512: createHash("sha512").update(installer).digest("base64"), size: installer.length }
+          })
+        : []
     await Bun.write(
       join(directory, metadata),
       Bun.YAML.stringify({
@@ -73,6 +80,7 @@ async function collect() {
               blockMapSize: bytes.readUInt32BE(bytes.length - 4),
             }),
           },
+          ...linuxEntries,
         ],
       }),
     )
@@ -127,17 +135,40 @@ async function collect() {
   return directory
 }
 
-test("SHA256SUMS.txt covers a candidate whose files are the ones the manifests hash", async () => {
+test("SHA256SUMS.txt covers the prepared Linux feed with AppImage and DEB only", async () => {
   const directory = await collect()
   try {
     await writeSums(directory)
     const sums = await readFile(join(directory, "SHA256SUMS.txt"), "utf8")
+    const linuxFeed = await readFeed(directory, "linux")
+    expect(linuxFeed.files.map((file) => file.url)).toEqual([
+      "loginom-ai-agent-linux-x86_64.AppImage",
+      "loginom-ai-agent-linux-amd64.deb",
+    ])
+    expect(sums).toContain(`${hash(await readFile(join(directory, "latest-linux.yml")))}  latest-linux.yml\n`)
     expect(sums).toContain(`${hash("installer loginom-ai-agent-mac-arm64.dmg")}  loginom-ai-agent-mac-arm64.dmg\n`)
     for (const [, name, primary] of fixturePlatforms) {
       expect(sums).toContain(`  ${name}\n`)
       expect(sums).toContain(`  ${primary}.blockmap\n`)
     }
     expect(sums).not.toContain("SHA256SUMS.txt")
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
+test("the Linux feed rejects any other RPM installer", async () => {
+  const directory = await collect()
+  try {
+    const data = await readFeed(directory, "linux")
+    const url = "other-linux-x86_64.rpm"
+    await Bun.write(
+      join(directory, "latest-linux.yml"),
+      Bun.YAML.stringify({ ...data, files: [...data.files, { ...data.files[0], url }] }),
+    )
+    await expect(prepareFeed(directory, "linux", version, "prod")).rejects.toThrow(
+      `Unexpected installer in latest-linux.yml: ${url}`,
+    )
   } finally {
     await rm(directory, { recursive: true, force: true })
   }
@@ -279,6 +310,10 @@ test("the complete signed feed serves 0.4.4 and 0.4.5 the same candidate and det
       "latest-linux.yml",
       "latest-mac.yml",
       "latest.yml",
+    ])
+    expect((await readFeed(dir, "linux")).files.map((file) => file.url)).toEqual([
+      "releases/0.5.0/loginom-ai-agent-linux-x86_64.AppImage",
+      "releases/0.5.0/loginom-ai-agent-linux-amd64.deb",
     ])
     await verifyPublicRelease(dir, version, github, s3, "unstable", keys)
     const sources = [{ kind: "generic" as const, feed: s3 + "unstable/" }]

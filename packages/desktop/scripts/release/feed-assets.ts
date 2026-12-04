@@ -48,6 +48,10 @@ const Document = Schema.Struct({
 
 export type FeedPlatform = keyof typeof feedMatrix
 
+const excludedInstallers: Partial<Record<FeedPlatform, readonly string[]>> = {
+  linux: ["loginom-ai-agent-linux-x86_64.rpm"],
+}
+
 export function feedSidecars(platform: FeedPlatform) {
   const { installers, sidecars } = feedMatrix[platform]
   return sidecars.map((index) => installers[index] + ".blockmap")
@@ -89,11 +93,12 @@ export async function prepareFeed(directory: string, platform: FeedPlatform, ver
   const { metadata, installers } = feedMatrix[platform]
   const data = await readFeed(directory, platform)
   if (data.version !== version) throw Error(`Version mismatch: ${metadata}`)
-  for (const entry of data.files)
+  const entriesInFeed = data.files.filter((entry) => !excludedInstallers[platform]?.includes(entry.url))
+  for (const entry of entriesInFeed)
     if (!installers.includes(entry.url)) throw Error(`Unexpected installer in ${metadata}: ${entry.url}`)
   const files = await Promise.all(
     installers.map(async (name, index) => {
-      const entries = data.files.filter((file) => file.url === name)
+      const entries = entriesInFeed.filter((file) => file.url === name)
       if (!entries.length && index > 0) return feedEntry(directory, name)
       if (entries.length !== 1) throw Error(`Expected one ${name} in ${metadata}`)
       return entries[0]
