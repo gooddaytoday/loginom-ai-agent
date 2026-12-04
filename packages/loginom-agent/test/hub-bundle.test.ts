@@ -98,6 +98,7 @@ test("an installed skill loads into a new service profile after the bundle expir
     expect(await restarted.canInvoke(["community.clean-data"])).toBe(true)
     const restored: { path: string; text: string }[] = []
     restarted.apply({
+      alias() {},
       add(skill: Parameters<OwnSkillEditor["add"]>[0], files?: Readonly<Record<string, string>>) {
         restored.push({ path: "SKILL.md", text: skill.content })
         for (const [path, text] of Object.entries(files ?? {})) restored.push({ path, text })

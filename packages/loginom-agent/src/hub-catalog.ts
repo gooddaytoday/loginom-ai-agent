@@ -96,6 +96,15 @@ export type OnlineScenario = {
 type SignedTarget = { item: Item; card: HubCard; target: TargetFile }
 type OnlineResult<A> = { status: "ready"; value: A } | Exclude<CatalogResult, { status: "ready" }>
 
+export function currentSkill(
+  catalog: Awaited<ReturnType<typeof verifyCatalog>>,
+  selection: Pick<HubCard, "tier" | "id" | "version">,
+) {
+  const path = itemPath(selection.tier, selection)
+  const entry = catalog.targets.get(path)
+  if (entry?.item.kind === "skill" && !catalog.withdrawn.has(path)) return entry
+}
+
 export async function readOnlineCatalog(input: OnlineCatalog): Promise<CatalogResult> {
   const result = await withOnlineCatalog(input, async ({ cards }) => cards)
   return result.status === "ready" ? { status: "ready", cards: result.value } : result
@@ -107,10 +116,10 @@ export async function readOnlineSkill<A>(
   allowed: (card: HubCard) => boolean,
   prepare: (skill: OnlineSkill) => A,
 ) {
-  const result = await withOnlineCatalog(input, async ({ cards, targets, update }, dir, signal) => {
-    const path = itemPath(selection.tier, selection)
-    const entry = targets.get(path)
-    if (!entry || entry.item.kind !== "skill" || !cards.includes(entry.card) || !allowed(entry.card)) return
+  const result = await withOnlineCatalog(input, async (catalog, dir, signal) => {
+    const entry = currentSkill(catalog, selection)
+    if (!entry || !catalog.cards.includes(entry.card) || !allowed(entry.card)) return
+    const { update } = catalog
     const { card, item } = entry
     const files = await readSkillTree(item, await downloadArchive(entry, update, dir))
     signal.throwIfAborted()

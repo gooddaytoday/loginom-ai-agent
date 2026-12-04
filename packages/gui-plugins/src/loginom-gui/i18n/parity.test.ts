@@ -5,8 +5,43 @@ import russianPlugin, { dict as russianShared } from "./ru"
 const placeholders = (message: string) =>
   Array.from(message.matchAll(/{{\s*([^}]+?)\s*}}/g), ([, name]) => name).sort()
 
-// Hub scenario copy awaiting separate Russian language review.
-const scenarioFallbacks = [
+// Hub lifecycle and scenario copy awaiting separate Russian language review.
+const hubFallbacks = [
+  "catalog.hub.cancel",
+  "catalog.hub.change.added",
+  "catalog.hub.change.before",
+  "catalog.hub.change.changed",
+  "catalog.hub.change.internet",
+  "catalog.hub.change.loginom",
+  "catalog.hub.change.no",
+  "catalog.hub.change.noFiles",
+  "catalog.hub.change.removed",
+  "catalog.hub.change.tier",
+  "catalog.hub.change.yes",
+  "catalog.hub.changes",
+  "catalog.hub.history.install",
+  "catalog.hub.history.remove",
+  "catalog.hub.history.revert",
+  "catalog.hub.history.update",
+  "catalog.hub.historyReading",
+  "catalog.hub.historyUnavailable",
+  "catalog.hub.noHistory",
+  "catalog.hub.noUpdates",
+  "catalog.hub.operationFailed",
+  "catalog.hub.remove",
+  "catalog.hub.removeDescription",
+  "catalog.hub.removeTitle",
+  "catalog.hub.revert",
+  "catalog.hub.revertDescription",
+  "catalog.hub.revertLink",
+  "catalog.hub.revertTitle",
+  "catalog.hub.update",
+  "catalog.hub.updateConsent",
+  "catalog.hub.updateTo",
+  "catalog.hub.updated",
+  "catalog.tab.history",
+  "catalog.tab.updates",
+
   "catalog.scenario.checking",
   "catalog.scenario.compatible",
   "catalog.scenario.incompatible",
@@ -22,7 +57,7 @@ const scenarioFallbacks = [
 ] satisfies (keyof typeof englishPlugin)[]
 
 test.each([
-  { scope: "plugin", english: englishPlugin, russian: russianPlugin, fallbacks: scenarioFallbacks },
+  { scope: "plugin", english: englishPlugin, russian: russianPlugin, fallbacks: hubFallbacks },
   { scope: "shared", english: englishShared, russian: russianShared, fallbacks: [] },
 ])("Russian $scope strings cover English keys and preserve placeholders", ({ english, russian, fallbacks }) => {
   const translations: Partial<Record<string, string>> = russian
