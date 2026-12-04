@@ -743,7 +743,7 @@
         "packages/app/src/shell/mobile-drawer.tsx": "LAB-3364: preserve focus already restored inside the drawer when a queued drawer autofocus runs.",
         "packages/app/src/shell/titlebar/mobile-tabs-machine.ts": "LAB-3414 waits for the Tabs drawer to release focus before opening the selected conversation.",
         "packages/app/src/shell/titlebar/mobile-tabs-machine.test.ts": "LAB-3414 covers deferred conversation navigation and cancellation on reopen.",
-        "packages/app/src/shell/titlebar/titlebar.tsx": "LAB-3414 transfers focus from the selected conversation row to the newly opened conversation after the drawer closes.",
+        "packages/app/src/shell/titlebar/titlebar.tsx": "LAB-3414 transfers focus between conversations after the Tabs drawer closes and preserves trigger focus when opening a conversation from Home.",
         "packages/app/src/shell/mobile-drawer.css": "LAB-2984: the navigation list fills the left drawer so Settings stays at the bottom.",
         "packages/gui-plugins/src/loginom-gui/files-and-steps.tsx": "LAB-2985: open Files and steps over the conversation through 1000 pixels and use the side panel on wider screens.",
         "packages/gui-plugins/src/loginom-gui/turn-review.ts": "LAB-2985: project the current answer's verified file creations, journal and applied instruction sources. Include new packages confirmed present and reopened by either Save As or a REST checkpoint. В-128: omit the separate transfer entry from the journal.",

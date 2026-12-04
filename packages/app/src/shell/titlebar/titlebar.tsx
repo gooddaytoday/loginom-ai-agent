@@ -776,6 +776,7 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement; width: n
                                   onNavigate={(tab) => {
                                     if (
                                       tab.type === "session" &&
+                                      layout.route().type === "session" &&
                                       tab !== currentTab() &&
                                       selectMobileTabsOpen(mobileTabsState())
                                     ) {
