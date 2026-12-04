@@ -145,11 +145,11 @@ test('observation usage is a separate bounded hint and never changes the authori
   assert.deepEqual(JSON.parse(actionReply(ambiguous, { observe: true }).content[1].text).root_read_arguments, []);
 });
 
-const testBudgetMs = 460_000;
+const testBudgetMs = 480_000;
 // Round up from 1.5 times the longest run with 22 CPU stressors on mas3.
-const startupBudgetMs = 230_000;
-const journalBudgetMs = 400_000;
-const protocolBudgetMs = 270_000;
+const startupBudgetMs = 240_000;
+const journalBudgetMs = 420_000;
+const protocolBudgetMs = 300_000;
 const catalogFaults = ['initialize-one', 'list-one', 'read-one', 'list-two', 'read-two', 'list-semantic'];
 
 test('bridge child budgets fit the parent test timeout', () => {
