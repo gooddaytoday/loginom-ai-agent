@@ -1548,10 +1548,10 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
   },binding);
   const bindSavedContinuations = async (before, previous, mode) => page.evaluate(({previous,current,path,nativeNodes,binding,mode})=>{
       const prep=globalThis.__loginomDockPreparationV1,app=globalThis.bg?.app;
-      if(!binding)return [];
+      if(!binding)return {continuations:[],reopened:false};
       const pending=prep?.savedPackageReopen;
       if(mode==='recover'){
-        if(!pending)return [];
+        if(!pending)return {continuations:[],reopened:false};
         if(JSON.stringify(binding)!==JSON.stringify(pending.binding)||path!==pending.path
           ||current.tab_tid!==pending.current.tab_tid||current.prefix!==pending.current.prefix)
           throw Error('Saved reopen binding changed');
@@ -1583,15 +1583,25 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
           ||p.record.packageNode!==p.packageNode||p.record.request!==p.request
           ||p.record.nodeTargetWorkflowNode!==p.workflowNode)))throw Error('Saved reopen native owner changed');
       const recordsBefore=[];
+      let reopened;
       for(const prior of previous){
         const old=exact(prior.workflow_ref.tab_tid);
         const records=[...prep.receipts.values()].filter(r=>r.phase==='verified'&&r.workflowId===prior.workflow_ref.workflow_id);
         if(!records.length||records.some(r=>JSON.parse(r.request).session!==binding.session_id))throw Error('Original saved workflow receipt unavailable');
-        // Studio can reuse the tab TID immediately after the verified Close/Open.
-        const reusedTabId=old.length===1&&old[0]===tabs[0]&&records.every(r=>r.tab?.isConnected===false
-          &&r.tab!==tabs[0]&&r.packageNode&&r.packageNode!==packageNode&&r.nodeTargetWorkflowNode&&r.nodeTargetWorkflowNode!==workflowNode);
-        const reconciledTab=mode==='reconcile'&&old.length===1&&old[0]===tabs[0];
-        if(prior.document_id!==prep.id||old.length&&!reconciledTab&&!reusedTabId)throw Error('Saved workflow close was not confirmed');
+        const sameTabId=old.length===1&&old[0]===tabs[0];
+        const detachedOwner=records.every(r=>r.tab?.isConnected===false && r.tab!==tabs[0]
+          &&r.packageNode&&r.packageNode!==packageNode&&r.nodeTargetWorkflowNode&&r.nodeTargetWorkflowNode!==workflowNode);
+        if(prior.document_id!==prep.id)throw Error('Saved workflow document changed');
+        if(mode==='reconcile'){
+          // A lost reply leaves no confirmed Close/Open. The TID alone can
+          // identify neither the original owner nor its replacement.
+          const sameOwner=sameTabId&&records.every(r=>r.tab===tabs[0]
+            &&r.packageNode===packageNode&&r.nodeTargetWorkflowNode===workflowNode);
+          const replacedOwner=(!old.length||sameTabId)&&detachedOwner;
+          if((!sameOwner&&!replacedOwner)||(reopened!==undefined&&reopened!==replacedOwner))
+            throw Error('Saved workflow native owner or close was not confirmed');
+          reopened=replacedOwner;
+        }else if(old.length&&!(sameTabId&&detachedOwner))throw Error('Saved workflow close was not confirmed');
         if(mode==='recover'&&records.some(r=>!pending.records.some(p=>p.record===r)))throw Error('Saved reopen receipt inventory changed');
         for(const record of records)recordsBefore.push({record,tab:record.tab,packageNode:record.packageNode,request:record.request,workflowNode:record.nodeTargetWorkflowNode});
       }
@@ -1599,7 +1609,7 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
         // Evidence only: an ambiguous Save cannot transfer the issued ownership.
         prep.savedPackageReopen={previous,current,path,nativeNodes,binding,packageNode,workflowNode,tab:tabs[0],
           connection,serverSession:connection.Session,records:recordsBefore};
-        return [];
+        return {continuations:[],reopened:false};
       }
       const rebound=[];
       for(const prior of previous){
@@ -1611,7 +1621,7 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
           workflow_ref:{...current,workflow_id:prior.workflow_ref.workflow_id,navigation_path:crumbs}});
       }
       delete prep.savedPackageReopen;
-      return rebound;
+      return {continuations:rebound,reopened:reopened??true};
     },{previous,current:workflow,path:before.path,nativeNodes:before.package_identity.native_nodes,binding:task.storage_binding,mode});
 
   const refreshSavedNavigation = async current => {
@@ -1833,7 +1843,7 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
       if (!workflowMatches || !pathMatches || !graphMatches)
         return result('AMBIGUOUS', { reason: 'Saved destination, workflow or graph changed' });
       let recovered=[];
-      try { recovered=await bindSavedContinuations(before,[],'recover'); }
+      try { recovered=(await bindSavedContinuations(before,[],'recover')).continuations; }
       catch { record('saved_reopen_recovery_refused'); }
       let continuationsAfter = await packageContinuations(before.workflow_ref);
       if(continuationsBefore.length && continuationsAfter.length
@@ -1947,7 +1957,7 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
     // Only our verified Save roundtrip may replace native objects behind an
     // issued logical workflow. Node GUID/type and complete graph checks above
     // preserve source ownership; subsequent operations still observe fresh links.
-    const continuations=await bindSavedContinuations(before,continuationsBefore,'rebind');
+    const {continuations}=await bindSavedContinuations(before,continuationsBefore,'rebind');
     record('save_continuations_observed',{continuations,reopened:true,native_identity_verified:true});
     if(normalizeRest)record('postcondition_verified', { proof: 'rest_package_normalized', package_path: before.path });
     return keepOpen ? result('SUCCEEDED', { ...verified.output, workflow_preserved: false, save_completed: true,
@@ -1991,8 +2001,7 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
     if (state.modified !== false)
       return result('AMBIGUOUS', {}, { code: 'SAVE_RESULT_UNVERIFIED', message: 'The package still has unsaved changes; no Save was repeated' });
     if (!same(await graphSnapshot(prefix), before.graph)) throw Error('Saved graph changed during reconciliation');
-    let continuations = await bindSavedContinuations(before, before.continuations, 'reconcile');
-    const reopened = workflow.tab_tid !== before.workflow_ref.tab_tid;
+    let { continuations, reopened } = await bindSavedContinuations(before, before.continuations, 'reconcile');
     if (!reopened && continuations.some(c => !same(c.previous_workflow_ref.navigation_path, c.workflow_ref.navigation_path))) {
       // The saved caption can precede the native NavigationBar key rebuild.
       // Settle it through the same owned UI transition as ordinary Save before
@@ -2000,7 +2009,7 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
       await refreshSavedNavigation(continuations[0]);
       await ensureReady();
       if (!same(await graphSnapshot(workflow.prefix), before.graph)) throw Error('Saved graph changed while refreshing navigation');
-      continuations = await bindSavedContinuations(before, before.continuations, 'reconcile');
+      ({ continuations, reopened } = await bindSavedContinuations(before, before.continuations, 'reconcile'));
     }
     record('save_continuations_observed', { continuations, reopened, native_identity_verified: true });
     phase = 'verified'; effectPossible = true;

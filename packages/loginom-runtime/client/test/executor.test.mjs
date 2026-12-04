@@ -29,7 +29,8 @@ test('a retained preparation cannot mask a settled node worker using the same ID
 });
 
 for(const action of ['package.save_checkpoint','package.save_as'])
-for(const fault of ['none','retry-restore','recover-owner','recover-awaiting','reopened','stale-navigation','path','graph','guid','type','account','document','native-session','dirty'])
+for(const fault of ['none','retry-restore','recover-owner','recover-awaiting','reopened','reused-detached',
+ 'reused-connected','reused-unknown','new-tid-connected','stale-navigation','path','graph','guid','type','account','document','native-session','dirty'])
 test(action+' reconciles a lost Save As response without repeating Save: '+fault,async()=>{
  const page=await restSavePage([fault==='dirty'],false),binding={...page.storageBinding,loginom_build:build};
  page.staleSavedNavigation=fault==='stale-navigation';
@@ -77,9 +78,16 @@ test(action+' reconciles a lost Save As response without repeating Save: '+fault
  const stopped=await engine.run(action,{path,conflict_policy:'fail'},{operationId:'lost-save'});
  assert.equal(stopped.status,'AMBIGUOUS',JSON.stringify(stopped));
  assert.equal(cancelledRecovery,0,'cleanup must not cancel the native recovery prompt and log out');
- const original=page.context.__loginomDockPreparationV1.receipts.get('prepared'),oldPackage=original.packageNode;
- if(fault==='reopened'){
-  page.prefix='MF;TF-2';page.tabTid='MF;cntMain;cntWorkspace;Workspace;t.br;tb-2';page.onReopen();
+ const original=page.context.__loginomDockPreparationV1.receipts.get('prepared');
+ const oldPackage=original.packageNode,oldTab=original.tab,oldWorkflow=original.nodeTargetWorkflowNode;
+ const reopened=fault==='reopened'||fault==='reused-detached';
+ const unclearOwner=['reused-connected','reused-unknown','new-tid-connected'].includes(fault);
+ if(reopened||unclearOwner){
+  if(fault==='reopened'||fault==='new-tid-connected'){
+   page.prefix='MF;TF-2';page.tabTid='MF;cntMain;cntWorkspace;Workspace;t.br;tb-2';
+  }
+  if(fault!=='reused-unknown')oldTab.isConnected=!reopened;
+  page.onReopen();
  }
  if(fault==='path')page.packagePath='/user/data/packages/other.lgp';
  if(fault==='graph')page.nodes.pop();
@@ -113,15 +121,19 @@ test(action+' reconciles a lost Save As response without repeating Save: '+fault
  const inspected=await engine.inspect({operationId:'lost-save'});
  assert.equal(inspected.output.outcome.effect_possible,true,'Inspection must retain the original possible Save effect');
  const mismatch=['path','graph','guid','type'].includes(fault);
- const protectedIdentity=['account','document','native-session','dirty'].includes(fault);
+ const protectedIdentity=unclearOwner||['account','document','native-session','dirty'].includes(fault);
  if(mismatch||protectedIdentity){
   assert.equal(inspected.output.state,protectedIdentity?'pending':'resolved',JSON.stringify(inspected));
   assert.equal(inspected.output.outcome.status,protectedIdentity?'AMBIGUOUS':'NOT_APPLIED');
   if(mismatch)assert.equal(inspected.output.outcome.error.code,'SAVE_RESULT_MISMATCH');
-  assert.equal(original.packageNode,oldPackage);assert.equal(page.saveWrites,1);
-  if(mismatch){
+  assert.equal(original.tab,oldTab);
+  assert.equal(original.packageNode,oldPackage);
+  assert.equal(original.nodeTargetWorkflowNode,oldWorkflow);
+  assert.equal(page.saveWrites,1);
+  if(mismatch||unclearOwner){
    const repeated=await engine.run(action,{path,conflict_policy:'fail'},{operationId:'lost-save'});
-   assert.equal(repeated.status,'NOT_APPLIED');assert.equal(repeated.effect_possible,true);assert.equal(page.saveWrites,1);
+   assert.equal(repeated.status,mismatch?'NOT_APPLIED':'AMBIGUOUS');
+   assert.equal(repeated.effect_possible,true);assert.equal(page.saveWrites,1);
   }
   if(fault==='dirty'){
    connection.Session.IsPackageModified=async()=>false;
@@ -135,11 +147,16 @@ test(action+' reconciles a lost Save As response without repeating Save: '+fault
  assert.equal(inspected.output.state,'resolved',JSON.stringify(inspected));
  assert.equal(inspected.output.outcome.status,'SUCCEEDED');
  assert.equal(inspected.output.outcome.output.package_ref.path,path);
+ assert.equal(inspected.output.outcome.output.reopened,reopened);
+ const savedContinuations=inspected.output.outcome.trace.find(e=>e.event==='save_continuations_observed');
+ assert.equal(savedContinuations.reopened,reopened);
+ assert.equal(savedContinuations.native_identity_verified,true);
+ if(action==='package.save_checkpoint')assert.equal(inspected.output.outcome.output.workflow_preserved,!reopened);
  assert.equal(page.saveWrites,1);assert.equal(restores,fault==='retry-restore'?2:1);
  assert.equal(page.context.__loginomDockPreparationV1.receipts.get('prepared').packageNode,
   form.Items.Workspace.getActiveTab().Controller.Node.data.node.ParentNode);
  if(fault==='none')assert.equal(prepared.nodeTargetPortIdentities?.get(nativePort)?.tid,portIdentity.tid);
- if(fault==='reopened')assert.equal(prepared.nodeTargetPortIdentities,undefined);
+ if(reopened)assert.equal(prepared.nodeTargetPortIdentities,undefined);
  const repeated=await engine.run(action,{path,conflict_policy:'fail'},{operationId:'lost-save'});
  assert.equal(repeated.status,'SUCCEEDED');assert.equal(page.saveWrites,1);
  if(fault==='stale-navigation'){
