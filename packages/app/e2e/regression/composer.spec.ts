@@ -753,6 +753,84 @@ test("the free usage limit offers model connection without an upsell and restore
   await expect(view.editor).toHaveText("")
 })
 
+const goLimitSessionID = "ses_go_limit"
+
+function mockGoLimitWorkspace(page: Page, locale: "en" | "ru" = "en") {
+  const model = { id: "glm-5-go", providerID: "opencode-go" }
+
+  return mockWorkspace(page, {
+    name: "GoLimit",
+    seed: { locale },
+    sessions: [{ id: goLimitSessionID, agent: "build", model }],
+    onFileWrite: () => undefined,
+    provider: () => ({
+      all: [
+        {
+          id: "opencode",
+          name: "OpenCode",
+          models: {
+            "big-pickle": {
+              id: "big-pickle",
+              name: "Big Pickle",
+              cost: { input: 0, output: 0 },
+              limit: { context: 200_000 },
+            },
+          },
+        },
+        {
+          id: "opencode-go",
+          name: "OpenCode Go",
+          models: {
+            "glm-5-go": {
+              id: "glm-5-go",
+              name: "GLM-5 Go",
+              cost: { input: 1, output: 1 },
+              limit: { context: 200_000 },
+            },
+          },
+        },
+      ],
+      connected: ["opencode", "opencode-go"],
+    }),
+    pageMessages: () => ({
+      items: [
+        { id: "msg_go_user", type: "user", text: "Refactor the parser", time: { created: T0 } },
+        { id: "msg_go_assistant", type: "assistant", agent: "build", model, content: [], time: { created: T0 + 1 } },
+      ],
+    }),
+  })
+}
+
+async function pushGoLimit(view: Awaited<ReturnType<typeof mockGoLimitWorkspace>>) {
+  // The refusal OpenCode Console sends a Go subscriber at a limit, as core records it.
+  const body = {
+    type: "error",
+    error: { type: "GoUsageLimitError", message: "Go usage limit exceeded" },
+    metadata: { workspace: "wrk_go_limit", limitName: "5 hour" },
+  }
+
+  await view.push([
+    {
+      id: "evt_go_limit_1",
+      created: T0 + 2,
+      type: "session.step.failed",
+      location: { directory: view.directory },
+      durable: { aggregateID: goLimitSessionID, seq: 1, version: 1 },
+      data: {
+        sessionID: goLimitSessionID,
+        assistantMessageID: "msg_go_assistant",
+        error: {
+          type: "provider.go-limit",
+          message: "OpenCode Go 5 hour usage limit reached.",
+          status: 429,
+          response: { body: JSON.stringify(body) },
+          retryAfterMs: 3_600_000,
+        },
+      },
+    },
+  ])
+}
+
 for (const action of ["tray", "picker"] as const) {
   test(`the Go usage limit restores the prompt and dismisses the tray when switching models through the ${action}`, async ({
     page,
@@ -761,85 +839,17 @@ for (const action of ["tray", "picker"] as const) {
   }) => {
     await page.clock.setFixedTime(T0)
     await context.route("https://opencode.ai/**", (route) => route.fulfill({ body: "Go" }))
-    const sessionID = "ses_go_limit"
-    const model = { id: "glm-5-go", providerID: "opencode-go" }
-
-    const view = await mockWorkspace(page, {
-      name: "GoLimit",
-      sessions: [{ id: sessionID, agent: "build", model }],
-      onFileWrite: () => undefined,
-      provider: () => ({
-        all: [
-          {
-            id: "opencode",
-            name: "OpenCode",
-            models: {
-              "big-pickle": {
-                id: "big-pickle",
-                name: "Big Pickle",
-                cost: { input: 0, output: 0 },
-                limit: { context: 200_000 },
-              },
-            },
-          },
-          {
-            id: "opencode-go",
-            name: "OpenCode Go",
-            models: {
-              "glm-5-go": {
-                id: "glm-5-go",
-                name: "GLM-5 Go",
-                cost: { input: 1, output: 1 },
-                limit: { context: 200_000 },
-              },
-            },
-          },
-        ],
-        connected: ["opencode", "opencode-go"],
-      }),
-      pageMessages: () => ({
-        items: [
-          { id: "msg_go_user", type: "user", text: "Refactor the parser", time: { created: T0 } },
-          { id: "msg_go_assistant", type: "assistant", agent: "build", model, content: [], time: { created: T0 + 1 } },
-        ],
-      }),
-    })
+    const view = await mockGoLimitWorkspace(page)
 
     // Let the catalog arrive before the agents so the picker can briefly resolve a fallback model.
     const catalog = await holdRoute(page, /\/api\/model(\?|$)/, { method: "GET" })
     const agents = await holdRoute(page, /\/api\/agent(\?|$)/, { method: "GET" })
-    await page.goto(sessionHref(sessionID))
+    await page.goto(sessionHref(goLimitSessionID))
     const editor = page.locator('[data-component="composer-editor"]')
     await expect(page.getByText("Refactor the parser", { exact: true })).toBeVisible()
     await Promise.all([catalog.arrived, agents.arrived])
 
-    // The refusal OpenCode Console sends a Go subscriber at a limit, as core records it.
-    const body = {
-      type: "error",
-      error: { type: "GoUsageLimitError", message: "Go usage limit exceeded" },
-      metadata: { workspace: "wrk_go_limit", limitName: "5 hour" },
-    }
-
-    await view.push([
-      {
-        id: "evt_go_limit_1",
-        created: T0 + 2,
-        type: "session.step.failed",
-        location: { directory: view.directory },
-        durable: { aggregateID: sessionID, seq: 1, version: 1 },
-        data: {
-          sessionID,
-          assistantMessageID: "msg_go_assistant",
-          error: {
-            type: "provider.go-limit",
-            message: "OpenCode Go 5 hour usage limit reached.",
-            status: 429,
-            response: { body: JSON.stringify(body) },
-            retryAfterMs: 3_600_000,
-          },
-        },
-      },
-    ])
+    await pushGoLimit(view)
 
     const tray = page.locator('[data-component="session-go-limit-tray"]')
     const limitMessage = /Go 5 hour usage limit reached\. It resets at .+?\./
@@ -876,6 +886,33 @@ for (const action of ["tray", "picker"] as const) {
     await expect(page.locator('[data-action="composer-model"]')).toContainText("Big Pickle")
     await expect(tray).toHaveCount(0)
     await expect(editor).toHaveText("Refactor the parser")
+  })
+}
+
+for (const locale of ["en", "ru"] as const) {
+  test(`the narrow Go usage limit shows its warning and all actions (${locale})`, async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.emulateMedia({ reducedMotion: "reduce" })
+    await page.clock.setFixedTime(T0)
+    const view = await mockGoLimitWorkspace(page, locale)
+    await page.goto(sessionHref(goLimitSessionID))
+    await expect(page.getByText("Refactor the parser", { exact: true })).toBeVisible()
+    const model = page.locator('[data-action="composer-model"]')
+    await expect(model).toContainText("GLM-5 Go")
+    await expect(model).toBeEnabled()
+    await pushGoLimit(view)
+
+    const tray = page.locator('[data-component="session-go-limit-tray"]')
+    const text = locale === "ru" ? /Лимит Go.*Лимит обновится в/ : /Go 5 hour usage limit reached\. It resets at/
+    const extra = locale === "ru" ? "Разрешить расход сверх лимита" : "Turn on Extra Usage"
+    const free = locale === "ru" ? "Выбрать бесплатную модель" : "Switch to a free model"
+    const dismiss = locale === "ru" ? "Закрыть" : "Dismiss"
+    await expectTextToFit(tray.getByText(text))
+    for (const name of [extra, free, dismiss]) {
+      const button = tray.getByRole("button", { name, exact: true })
+      await expect(button).toBeInViewport({ ratio: 1 })
+      await button.click({ trial: true })
+    }
   })
 }
 
