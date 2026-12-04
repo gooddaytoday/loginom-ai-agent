@@ -79,6 +79,10 @@ function pageFixture({ authenticated = false, workflow = false, nativeWorkflow =
     tabs.push(tab);active=tab;packages.set(tab,new PackageNode(path));
     tab.workflowNode=Object.assign(new WorkFlowTreeNode(),{ParentNode:packages.get(tab)});
     tab.model=Object.assign(new ModelForm(),{FDiagram:{FmxGraph:{container:tab.graph}}});
+    tab.card={tab:{el:{dom:tab}},get Controller(){
+      return {Node:{data:{node:nativeWorkflow&&packages.has(tab)?tab.workflowNode:packages.get(tab)}},
+        FController:tab.filesForm??(nativeWorkflow?tab.model:undefined)};
+    }};
     tab.crumbs.at(-1).id=prefix+'-workflow-crumb';
   };
   class PackageNode { constructor(path) {this.PackageFileName=path;this.PackageName='Draft';} }
@@ -112,8 +116,8 @@ function pageFixture({ authenticated = false, workflow = false, nativeWorkflow =
       if(exact && JSON.parse(exact[1]).endsWith(';HomePage;btnCreateUnsavedPackage') && entryDelay>0)return [];
       return exact?tabs.flatMap(t=>[t,t.graph,t.area,t.home,t.files,...t.crumbs]).filter(e=>e && e.tid===JSON.parse(exact[1])):[];
     }},bg:{app:{Version:actualBuild,PackageTreeNode:PackageNode,WorkFlowTreeNode,ModelForm,Application:{FInstance:{FMainForm:{Items:{Workspace:{
-      getActiveTab:()=>({Controller:{Node:{data:{node:nativeWorkflow&&packages.has(active)?active.workflowNode:packages.get(active)}},
-        FController:active?.filesForm??(nativeWorkflow?active?.model:undefined)}}),
+      getActiveTab:()=>active?.card,
+      items:{get items(){return tabs.map(tab=>tab.card);}},
     }},FMapTree:{FServerConnection:{UserName:'test-account'}}}}}}}});
   const map=context.bg.app.Application.FInstance.FMainForm.FMapTree;
   map.PackageNodes={get Count(){return packages.size;},Items:index=>[...packages.values()][index]};
@@ -389,7 +393,8 @@ async function deliverToFiles(workspace, original) {
   return files;
 }
 
-for (const state of ['available', 'alert only', 'masked', 'same directory busy', 'source closed', 'source tab reused', 'modal', 'unsaved']) {
+for (const state of ['available', 'source prepared twice', 'two source tabs', 'alert only', 'masked', 'same directory busy', 'source closed',
+  'source tab reused', 'source covered', 'user switches before activation', 'user switches after check', 'source replaced after check', 'modal', 'unsaved']) {
   test('working copy after artifact delivery from Files: '+state, async t => {
     const workspace = pageFixture({authenticated:true,nativeWorkflow:true});
     const sourcePath = '/test-account/Original.lgp';
@@ -397,6 +402,26 @@ for (const state of ['available', 'alert only', 'masked', 'same directory busy',
     assert.equal(original.status,'READY',JSON.stringify(original));
     const source=workspace.activeTab(), graph=source.graph;
     graph.innerHTML='<g id="original-node"></g>';
+    if (state==='source prepared twice') {
+      const again=await execute(workspace,{intent:'open_package',operationId:'original-again',packagePath:sourcePath});
+      assert.equal(again.status,'READY',JSON.stringify(again));
+      assert.equal(again.workflow_ref.tab_tid,original.workflow_ref.tab_tid);
+      assert.equal(workspace.activeTab(),source);
+      assert.equal(workspace.events.filter(event=>event==='open_package').length,1);
+    }
+    let foreign;
+    if (state.startsWith('user switches')||state==='two source tabs') {
+      const other=await execute(workspace,{intent:'open_package',operationId:'other',packagePath:'/other/Original.lgp'});
+      assert.equal(other.status,'READY',JSON.stringify(other));
+      if (state==='two source tabs') {
+        const duplicate=await execute(workspace,{intent:'open_package',operationId:'duplicate-tab',packagePath:sourcePath});
+        assert.equal(duplicate.status,'READY',JSON.stringify(duplicate));
+        assert.notEqual(duplicate.workflow_ref.tab_tid,original.workflow_ref.tab_tid);
+      } else {
+        foreign=workspace.activeTab();
+      }
+      workspace.activate(source);
+    }
     const files=await deliverToFiles(workspace,original);
     const copyPath='/test-account/Копии агента/Original — правка агента.lgp';
     if (state==='source closed') {
@@ -426,6 +451,12 @@ for (const state of ['available', 'alert only', 'masked', 'same directory busy',
     }
     workspace.events.length=0;
     const activations=[];
+    source.getBoundingClientRect=()=>({x:0,y:0,width:100,height:20});
+    workspace.context.document.elementFromPoint=()=>state==='source covered'?null:source;
+    source.click=()=>{
+      workspace.activate(source);
+      activations.push(source);
+    };
     const locate=workspace.page.locator;
     workspace.page.locator=selector=>{
       const control=locate(selector);
@@ -433,10 +464,27 @@ for (const state of ['available', 'alert only', 'masked', 'same directory busy',
         const click=control.click;
         control.click=async options=>{
           await click(options);
-          activations.push(workspace.activeTab()?.tid);
+          activations.push(workspace.activeTab());
         };
       }
       return control;
+    };
+    let interleaved=false;
+    const evaluate=workspace.page.evaluate;
+    workspace.page.evaluate=async (...args)=>{
+      const value=await evaluate(...args);
+      if (interleaved) return value;
+      const afterObservation=state==='user switches before activation'&&value?.copy_source_workflow;
+      const afterCheck=['user switches after check','source replaced after check'].includes(state)&&['INACTIVE','ACTIVATED'].includes(value?.status);
+      if (afterObservation||afterCheck) {
+        interleaved=true;
+        if (foreign) workspace.activate(foreign);
+        else {
+          workspace.tabs.splice(workspace.tabs.indexOf(source),1,{...source,classList:{contains:()=>false}});
+          workspace.activate(files);
+        }
+      }
+      return value;
     };
     let elapsed=0;
     const clock={now:()=>elapsed};
@@ -447,10 +495,11 @@ for (const state of ['available', 'alert only', 'masked', 'same directory busy',
     const result=parseWorkspacePreparation({content:[{type:'text',text:JSON.stringify(raw)}]});
     const opens=workspace.events.filter(event=>event==='open_package').length;
     t.diagnostic(JSON.stringify({status:result.status,reason:result.reason,phase:result.phase,opens,activations:activations.length,entry_readiness:result.entry_readiness}));
-    if (state==='available'||state==='alert only') {
+    if (['available','alert only','source prepared twice'].includes(state)) {
       assert.equal(result.status,'READY',JSON.stringify(result));
       assert.equal(opens,1);
-      assert.deepEqual(activations,[source.tid]);
+      assert.equal(activations.length,1);
+      assert.equal(activations[0],source);
       assert.equal(result.package_ref.path,copyPath);
       assert.deepEqual(result.preserved_workflows,[{tab_tid:source.tid,graph_unchanged:true}]);
       assert.equal(source.graph,graph);
@@ -463,13 +512,24 @@ for (const state of ['available', 'alert only', 'masked', 'same directory busy',
       assert.equal(workspace.events.filter(event=>event==='open_package').length,1);
       return;
     }
+    if (foreign||state==='source replaced after check') {
+      assert.equal(interleaved,true);
+      assert.equal(result.status,'NOT_READY');
+      assert.equal(result.reason,foreign?'WORKFLOW_CHANGED':'WORKFLOW_LOST');
+      assert.equal(result.effect_possible,false);
+      assert.deepEqual(workspace.events,[]);
+      assert.equal(activations.length,state==='user switches before activation'?0:1);
+      assert.ok(activations.every(tab=>tab===source));
+      assert.equal(workspace.activeTab(),foreign??files);
+      return;
+    }
     assert.equal(result.status,'NOT_READY');
     assert.equal(result.effect_possible,false);
     assert.deepEqual(workspace.events,[]);
     assert.deepEqual(activations,[]);
     assert.equal(workspace.activeTab(),files);
-    if (state==='modal'||state==='unsaved') {
-      assert.equal(result.reason,state==='modal'?'UI_BLOCKED':'UNSAVED_CHANGES');
+    if (['modal','unsaved','source covered'].includes(state)) {
+      assert.equal(result.reason,state==='unsaved'?'UNSAVED_CHANGES':'UI_BLOCKED');
       assert.equal(elapsed,0);
       return;
     }

@@ -22,7 +22,7 @@ export function verifyRetainedStep(ticket) {
 // scenario in one read. Historical snapshots remain with their operations.
 async function captureWorkspaceStep(page, options) {
   return page.evaluate(async ({origin, pathname, expectedBuild, sessionId, workflowRef, replayId, prepareId,
-    inspectState, operationId, intent, packagePath, reserveActivation, continuation, captureDraft, requiredPackagePath, fromFilesTab})=>{
+    inspectState, operationId, intent, packagePath, reserveActivation, continuation, captureDraft, requiredPackagePath, fromFilesTab, deadline})=>{
     const state=globalThis.__loginomDockPreparationV1,app=globalThis.bg?.app;
     const refused=reason=>({status:'NOT_READY',reason});
     if(location.origin!==origin||location.pathname!==pathname||app?.Version!==expectedBuild
@@ -89,11 +89,29 @@ async function captureWorkspaceStep(page, options) {
     if(activation&&(activation.tab!==source.tab||activation.owner!==owner||activation.packageNode!==source.packageNode
       ||activation.preserved.some(item=>!tabs.includes(item.tab)||!item.graph.isConnected||item.graph.innerHTML!==item.html)))
       return refused('FOREIGN_WORKFLOW_CHANGED');
+    if(fromFilesTab){
+      const workspace=main.Items?.Workspace,card=workspace?.getActiveTab?.();
+      const selected=tabs.filter(tab=>tab.classList.contains('x-tab-active'));
+      const filesTabs=exact(fromFilesTab),filesPrefix='MF;TF'+(fromFilesTab.match(/;tb(-\d+)?$/)?.[1]??'');
+      const files=exact(filesPrefix+';FileStorageForm'),form=card?.Controller?.FController;
+      const sender=form?.FFileSenderManager,input=form?.FFileInput;
+      if(active||selected.length!==1||filesTabs.length!==1||selected[0]!==filesTabs[0]||card?.tab?.el?.dom!==selected[0]
+        ||files.length!==1||!visible(files[0])||form?.constructor?.name!=='FileStorageForm'||form.FView?.el?.dom!==files[0]
+        ||sender?.constructor?.name!=='FileSenderManager'||sender.FActiveLoadersCount!==0||sender.FLastConflictResult!==undefined
+        ||Object.keys(sender.FCurrentUploadFilePaths??{}).length||input?.isConnected!==true||input.files?.length!==0
+        ||sender.CurrentDirectory===packagePath.slice(0,packagePath.lastIndexOf('/')+1))return refused('WORKFLOW_CHANGED');
+      const cards=workspace.items?.items?.filter?.(item=>item.tab?.el?.dom===source.tab);
+      if(cards?.length!==1||cards[0].Controller?.Node?.data?.node!==owner)return refused('WORKFLOW_CHANGED');
+      const target=source.tab,box=target.getBoundingClientRect();
+      const hit=document.elementFromPoint(box.x+box.width/2,box.y+box.height/2);
+      if(!target.isConnected||!visible(target)||!(hit===target||hit&&target.contains(hit))
+        ||target.closest?.('[disabled],[aria-disabled="true"],.x-item-disabled,.x-tab-disabled'))return refused('UI_BLOCKED');
+      if(Date.now()>=deadline)return refused('DEADLINE');
+      // Check Files and the exact native tab in the same browser task as the click.
+      target.click();
+      return {status:'ACTIVATED'};
+    }
     if(!active){
-      if(fromFilesTab){
-        const selected=tabs.filter(tab=>tab.classList.contains('x-tab-active'));
-        if(selected.length!==1||selected[0].getAttribute('data-tid')!==fromFilesTab)return {status:'UNAVAILABLE'};
-      }
       if(continuation)return {status:'UNAVAILABLE'};
       if(reserveActivation){
         if(activation)return refused('OPERATION_CONFLICT');
@@ -806,16 +824,22 @@ async function prepareWorkspace(page, options) {
     // identifies the source independently of which tab is now active.
     let copySourceWorkflow;
     if(mode==='observe'&&options.copySourcePath&&filesIdle&&!filesDirectoryMatches&&!blockers.length){
-      const bound=new Map();
+      let source;
       for(const saved of state.receipts.values()){
         if(saved.phase!=='verified'||!tabs.includes(saved.tab)||JSON.parse(saved.request).session!==options.sessionId
           ||savedPath(saved.packageNode?.PackageFileName)!==options.copySourcePath)continue;
-        bound.set(saved.workflowId,saved);
+        // Independent preparations of one native workflow can have different IDs.
+        if(source&&(source.tab!==saved.tab||source.packageNode!==saved.packageNode
+          ||(source.nodeTargetWorkflowNode??source.stepWorkflowNode)!==(saved.nodeTargetWorkflowNode??saved.stepWorkflowNode))){
+          source=null;
+          break;
+        }
+        source=saved;
       }
-      if(bound.size===1){
-        const saved=bound.values().next().value,tabTid=saved.tab.getAttribute('data-tid');
-        copySourceWorkflow={document_id:state.id,workflow_id:saved.workflowId,tab_tid:tabTid,
-          prefix:'MF;TF'+(tabTid.match(/;tb(-\d+)?$/)?.[1]??''),navigation_path:saved.crumbs};
+      if(source){
+        const tabTid=source.tab.getAttribute('data-tid');
+        copySourceWorkflow={document_id:state.id,workflow_id:source.workflowId,tab_tid:tabTid,
+          prefix:'MF;TF'+(tabTid.match(/;tb(-\d+)?$/)?.[1]??''),navigation_path:source.crumbs};
       }
     }
     return {document_id:state.id,requested_tab_present:!!knownWorkflow && tabs.includes(knownWorkflow.tab) && knownWorkflow.tab.getAttribute('data-tid')===options.workflowRef?.tab_tid,blocked:blockers.length>0,hard_blocked:hardBlocked,unsaved,ready,files_ready:filesReady,home_ready:home?.length===1 && visible(home[0]),package_path:path,tab_tid:tabTid,
@@ -918,17 +942,17 @@ async function prepareWorkspace(page, options) {
         const state=await inspect('observe');
         if(state.error||state.hard_blocked)return state;
         if(state.blocked)return null;
-        const workflowRef=returningToSource??state.copy_source_workflow;
+        const workflowRef=returningToSource?.workflowRef??state.copy_source_workflow;
         if(workflowRef){
           const source=await captureStep(page,{...options,workflowRef,requiredPackagePath:options.copySourcePath,
-            fromFilesTab:returningToSource?null:state.tab_tid});
+            fromFilesTab:returningToSource?null:state.tab_tid,deadline});
           if(source.status==='NOT_READY')return {error:source.reason};
-          if(!returningToSource&&source.status==='INACTIVE'){
-            returningToSource=workflowRef;
-            stage='activate_copy_source';
-            await tid(source.tab_tid).click({timeout:remaining()});
-            stage='workspace_entry_ready';
+          if(source.status==='ACTIVATED'){
+            returningToSource={workflowRef,filesTab:state.tab_tid};
+            return null;
           }
+          if(returningToSource&&state.tab_tid&&state.tab_tid!==workflowRef.tab_tid&&state.tab_tid!==returningToSource.filesTab)
+            return {error:'WORKFLOW_CHANGED'};
           if(source.status!=='READY'||state.tab_tid!==workflowRef.tab_tid)return null;
         }
         return state.ready||state.home_ready||state.files_ready
