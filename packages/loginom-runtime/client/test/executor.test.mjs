@@ -1003,6 +1003,29 @@ test('ordinary Save As rebinds preparation before the next workflow activation',
  assert.equal(saved.trace.some(e=>e.event==='rest_package_normalization'),false);
 });
 
+for(const detached of [true,false])test('Save As with a reused native tab ID requires the old tab to be detached: '+detached,async()=>{
+ const page=await restSavePage([false],false),reopen=page.onReopen;
+ const original=page.context.__loginomDockPreparationV1.receipts.get('prepared');
+ const oldTab=original.tab,oldPackage=original.packageNode,tabTid=page.tabTid,prefix=page.prefix;
+ page.onReopen=()=>{
+  page.tabTid=tabTid;page.prefix=prefix;
+  oldTab.isConnected=!detached;
+  reopen();
+ };
+ const saved=await run(page,'package.save_as',{path:'/user/data/packages/reused-tab.lgp',conflict_policy:'fail'});
+ assert.deepEqual(page.events.filter(event=>event.startsWith('package_')),['package_closed','package_reopened']);
+ assert.equal(saved.status,detached?'SUCCEEDED':'AMBIGUOUS',JSON.stringify(saved));
+ if(detached){
+  const continuation=saved.trace.find(e=>e.event==='save_continuations_observed')?.continuations[0];
+  assert.equal(continuation?.workflow_ref.tab_tid,tabTid);
+  assert.notEqual(original.tab,oldTab);
+  assert.notEqual(original.packageNode,oldPackage);
+ }else{
+  assert.match(saved.error.message,/Saved workflow close was not confirmed/);
+  assert.equal(original.tab,oldTab);
+ }
+});
+
 for(const fault of ['native-node','package-path'])test('ordinary Save As refuses a foreign reopened identity: '+fault,async()=>{
  const page=await restSavePage([false],false),reopen=page.onReopen;
  const original=page.context.__loginomDockPreparationV1.receipts.get('prepared'),oldTab=original.tab;

@@ -1585,9 +1585,13 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
       const recordsBefore=[];
       for(const prior of previous){
         const old=exact(prior.workflow_ref.tab_tid);
-        if(prior.document_id!==prep.id||old.length&&(mode!=='reconcile'||old.length!==1||old[0]!==tabs[0]))throw Error('Saved workflow close was not confirmed');
         const records=[...prep.receipts.values()].filter(r=>r.phase==='verified'&&r.workflowId===prior.workflow_ref.workflow_id);
         if(!records.length||records.some(r=>JSON.parse(r.request).session!==binding.session_id))throw Error('Original saved workflow receipt unavailable');
+        // Studio can reuse the tab TID immediately after the verified Close/Open.
+        const reusedTabId=old.length===1&&old[0]===tabs[0]&&records.every(r=>r.tab?.isConnected===false
+          &&r.tab!==tabs[0]&&r.packageNode&&r.packageNode!==packageNode&&r.nodeTargetWorkflowNode&&r.nodeTargetWorkflowNode!==workflowNode);
+        const reconciledTab=mode==='reconcile'&&old.length===1&&old[0]===tabs[0];
+        if(prior.document_id!==prep.id||old.length&&!reconciledTab&&!reusedTabId)throw Error('Saved workflow close was not confirmed');
         if(mode==='recover'&&records.some(r=>!pending.records.some(p=>p.record===r)))throw Error('Saved reopen receipt inventory changed');
         for(const record of records)recordsBefore.push({record,tab:record.tab,packageNode:record.packageNode,request:record.request,workflowNode:record.nodeTargetWorkflowNode});
       }
