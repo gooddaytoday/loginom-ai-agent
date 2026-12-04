@@ -404,7 +404,9 @@ async function con07() {
   const { data: history } = await call(`/api/session/${session.id}/message`)
   const tool = history.flatMap((message) => message.type === "assistant" ? message.content : [])
     .find((part) => part.type === "tool" && part.name === "loginom_dock_prepare")
-  assert.match(JSON.stringify(tool?.state ?? {}), /state_check_required/i)
+  assert.equal(tool?.state.status, "error")
+  assert.equal(tool.state.metadata?.loginom?.operationId, operationId)
+  assert.equal(tool.state.metadata?.loginom?.step?.outcome, "check_required")
   assert.deepEqual(fixture.mutations, ["copy", "move"], "The copy must not be reissued on a generation change or restart")
   await showConversation()
   await showResult()
@@ -423,9 +425,7 @@ async function con07() {
   async function showResult() {
     await expect(page.getByText("CLI oracle completed", { exact: true }).first()).toBeVisible()
     await page.getByRole("button", { name: /^(Detailed|Подробно)$/ }).click()
-    const group = page.locator('[data-component="collapsed-tool-group"] > [data-component="collapsible"] > [data-slot="collapsible-trigger"]').first()
-    if (await group.isVisible() && await group.getAttribute("aria-expanded") !== "true") await group.click()
-    await expect(page.getByText(/^state_check_required$/i)).toBeVisible()
+    await expect(page.locator('[data-loginom-step-outcome="check_required"]')).toBeVisible()
   }
 }
 

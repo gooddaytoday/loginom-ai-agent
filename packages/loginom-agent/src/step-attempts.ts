@@ -1,4 +1,4 @@
-import { StepOperationId, type Step } from "@loginom-ai-agent/loginom-host/step-state"
+import { StepOperationId, unknownWriteStep, type Step } from "@loginom-ai-agent/loginom-host/step-state"
 import type { SessionMessage } from "@opencode/schema/session-message"
 import { Option, Predicate, Schema } from "effect"
 import { LoginomMetadata } from "./loginom-metadata"
@@ -38,10 +38,27 @@ export function stepFacts(value: unknown) {
   return Option.getOrUndefined(decode(value))
 }
 
+export const copyStateCheckCode = "state_check_required"
+
+export function legacyCopyCheck(tool: StepTool) {
+  const { state } = tool
+
+  if (tool.name !== "loginom_dock_prepare" || state.status !== "error" ||
+    state.input.copy_for_edit !== true || state.error.message !== copyStateCheckCode) return
+
+  const id = Option.getOrUndefined(operationId(state.input.operation_id)) ?? tool.id
+
+  if (id) return { v: 1, operationId: id, state: "settled", step: unknownWriteStep } satisfies LoginomMetadata
+}
+
 export function facts(tool: StepTool) {
   if (tool.state.status === "streaming") return
 
   const receipt = stepFacts(tool.state.metadata?.loginom)
+  const legacy = receipt?.step ? undefined : legacyCopyCheck(tool)
+
+  if (legacy) return { ...receipt, ...legacy }
+
   // Host failures reported before a runtime receipt use the tool call ID for display.
   if (receipt?.error?.source !== "host") return receipt
 }
@@ -264,10 +281,6 @@ function writeFailure(attempt: Attempt): WriteFailure | undefined {
 
   if (value?.state !== "settled" || value.step?.outcome === "released") return
 
-  const id = Option.getOrUndefined(operationId(value.operationId))
-
-  if (!id) return
-
   if (
     value.step?.outcome === "check_required" ||
     value.step?.outcome === "not_applied" ||
@@ -275,6 +288,12 @@ function writeFailure(attempt: Attempt): WriteFailure | undefined {
   ) {
     const call = attempt.call
     const contents = contentAcceptance(call)
+    // Older copy errors can have only the provider's opaque call ID.
+    const id = Option.getOrUndefined(operationId(value.operationId)) ??
+      (call === attempt.result ? legacyCopyCheck(call)?.operationId : undefined)
+
+    if (!id) return
+
     return {
       id: call.id,
       messageID: attempt.messageID,

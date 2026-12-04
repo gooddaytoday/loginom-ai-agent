@@ -1174,6 +1174,7 @@ for (const newTimeline of [false, true]) {
               output: { path: first.original, backupPath: first.backup, recordID: first.backupRecordID },
             })
           }
+
           await expect(first.card.getByRole("status")).toHaveText(restored)
           await expect(first.card.getByRole("button", { name: restore })).toHaveCount(0)
           expect(first.calls).toEqual([{
@@ -1300,6 +1301,7 @@ for (const newTimeline of [false, true]) {
         const replacedStarted = Promise.withResolvers<void>()
         const restoredStarted = Promise.withResolvers<void>()
         const failedStarted = Promise.withResolvers<void>()
+
         const replies = {
           replaced: Promise.withResolvers<void>(),
           restored: Promise.withResolvers<void>(),
@@ -1350,6 +1352,7 @@ for (const newTimeline of [false, true]) {
           for (const reply of replyOrder) {
             const response = page.waitForResponse((response) =>
               statusPath(new URL(response.url())) && response.status() === (reply === "failed" ? 503 : 200))
+
             replies[reply].resolve()
 
             if (reply === "failed") {
@@ -1424,6 +1427,7 @@ for (const newTimeline of [false, true]) {
                 isPackageCopy(response.url(), "replace-original") && response.status() === 503)
 
             if (status503) await failNextStatus()
+
             const statusFailure = status503
               ? page.waitForResponse((response) => isPackageCopy(response.url(), "status") && response.status() === 503)
               : undefined
@@ -1440,10 +1444,12 @@ for (const newTimeline of [false, true]) {
           await expect(schemaCard.getByRole("status")).toHaveText(replaced)
           await expect(schemaCard.getByRole("button", { name: "Завершить замену" })).toHaveCount(0)
           const restore = schemaCard.getByRole("button", { name: "Вернуть прежнюю версию" })
+
           if (status503) {
             await expect(restore).toHaveCount(0)
             await schemaCard.getByRole("button", { name: "Повторить проверку" }).click()
           }
+
           await expect(restore).toBeEnabled()
           await page.screenshot({ path: testInfo.outputPath("package-changes-journal-confirmed.png"), animations: "disabled" })
 
@@ -4340,6 +4346,64 @@ for (const [newTimeline, width] of [[false, 1440], [false, 390], [true, 1440], [
   })
 }
 
+for (const { width, locale, callID, operationId, message, check, retry } of [
+  {
+    width: 1440,
+    locale: "ru",
+    callID: "prt_legacy_copy",
+    operationId: "interrupted-copy-prepare",
+    message: "Не удалось подтвердить создание копии. Проверьте пакет перед повтором.",
+    check: "Проверить состояние",
+    retry: "Повторить шаг",
+  },
+  {
+    width: 390,
+    locale: "en",
+    callID: "call:provider/1",
+    message: "Could not confirm that the copy was created. Check the package before retrying.",
+    check: "Check state",
+    retry: "Retry step",
+  },
+]) {
+  test(`Loginom restores an unconfirmed copy from older history at ${width}px`, async ({ page }, testInfo) => {
+    await setupTimeline(page, {
+      locale,
+      viewport: { width, height: 900 },
+      settings: { newTimeline: width === 390, timelineDetail: timelinePresets[0].value },
+      messages: [
+        userMessage(),
+        assistantMessage([
+          toolPart(callID, "loginom_dock_prepare", "error", {
+            intent: "open_package",
+            copy_for_edit: true,
+            package_path: "/fixture/package.lgp",
+            ...(operationId && { operation_id: operationId }),
+          }, { error: "state_check_required", metadata: { isError: true, generation: 1 } }),
+        ]),
+      ],
+      onRpc({ rpcID, method }) {
+        if (rpcID === "loginom.connection" && method === "probe") return { output: { reachable: true } }
+
+        if (rpcID === "loginom.write-outcome" && method === "check") return { output: { status: "unknown" } }
+      },
+    })
+
+    await expect(page.getByText(message, { exact: true })).toBeVisible()
+    await expect(page.getByText(/state_check_required/i)).toHaveCount(0)
+    const checkState = page.getByRole("button", { name: check, exact: true })
+
+    await expect(checkState).toBeEnabled()
+    await expect(page.getByRole("button", { name: retry, exact: true })).toBeDisabled()
+    await page.screenshot({ path: testInfo.outputPath(`loginom-unconfirmed-copy-${width}.png`), animations: "disabled" })
+
+    const checked = page.waitForRequest((request) =>
+      new URL(request.url()).pathname === "/api/rpc/loginom.write-outcome/check")
+
+    await checkState.click()
+    expect((await checked).postDataJSON()).toEqual({ input: { sessionID, callID } })
+  })
+}
+
 for (const { width, copy, focusOnly = false, saveAs = false, newTimeline = width === 390 } of [
   { width: 1440, copy: false, focusOnly: true },
   { width: 390, copy: false, focusOnly: true },
@@ -4494,6 +4558,7 @@ for (const { width, copy, focusOnly = false, saveAs = false, newTimeline = width
 
           if (focusOnly) {
             admitted.resolve(sent)
+
             return
           }
 
@@ -4526,7 +4591,12 @@ for (const { width, copy, focusOnly = false, saveAs = false, newTimeline = width
 
       if (!lookUpByCall) {
         const step = page.locator('[data-timeline-part-id="prt_interrupted_save"]')
-        await expect(step.getByText("Не удалось подтвердить, что Loginom применил изменения", { exact: true })).toBeVisible()
+
+        const message = copy
+          ? "Не удалось подтвердить создание копии. Проверьте пакет перед повтором."
+          : "Не удалось подтвердить, что Loginom применил изменения"
+
+        await expect(step.getByText(message, { exact: true })).toBeVisible()
         await expect(step.getByText("LOGINOM_CALL_UNCERTAIN", { exact: true })).toHaveCount(0)
       }
 

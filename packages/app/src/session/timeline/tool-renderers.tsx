@@ -106,20 +106,20 @@ export function createToolRenderers(
 
     prefixes.sort((a, b) => b.prefix.length - a.prefix.length)
 
+    const findEntry = (name: string, matches: (entry: RendererEntry) => boolean) => {
+      const exact = byTool.get(name)
+
+      if (exact && matches(exact)) return exact
+
+      return prefixes.find(({ prefix, entry }) => name.startsWith(prefix) && matches(entry))?.entry
+    }
+
     const find = (
       name: string,
       status: ToolRendererProps["status"],
       metadata: ToolRendererProps["metadata"],
       stopped?: boolean,
-    ) => {
-      const exact = byTool.get(name)
-
-      if (exact && exact.matches?.(status, metadata, stopped) !== false) return exact
-
-      return prefixes.find(
-        ({ prefix, entry }) => name.startsWith(prefix) && entry.matches?.(status, metadata, stopped) !== false,
-      )?.entry
-    }
+    ) => findEntry(name, (entry) => entry.matches?.(status, metadata, stopped) !== false)
 
     const entries = [...byTool.values(), ...prefixes.map(({ entry }) => entry)]
     const hasSeparate = entries.some(({ separate }) => separate)
@@ -148,7 +148,9 @@ export function createToolRenderers(
           if (group) groups.set(projectionKey(message.id, call.id), group)
           if (!hasProjection || call.state.status === "running") continue
 
-          const entry = find(call.name, call.state.status, call.state.metadata ?? {})
+          // A projection can supply the metadata required to render an older call.
+          const entry = find(call.name, call.state.status, call.state.metadata ?? {}) ??
+            findEntry(call.name, (entry) => entry.project !== undefined)
 
           if (!entry?.project) continue
 

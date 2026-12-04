@@ -127,6 +127,7 @@ export const dict = {
   "verified.gap.notRequested": "{{subject}} (not requested)",
   "verified.gap.unconfirmed": "{{subject}} (unconfirmed)",
   "failure.packageOpenUnconfirmed": "Opening the package in Loginom could not be confirmed",
+  "failure.copyCheckRequired": "Could not confirm that the copy was created. Check the package before retrying.",
   "failure.generic": "Could not complete the step in Loginom",
   "failure.manualEdit": "You changed the workflow during the step. The step stopped and your changes are still in the window.",
   "failure.graphConflict": "Loginom could not verify the workflow state",
