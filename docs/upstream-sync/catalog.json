@@ -167,7 +167,7 @@
         "packages/app/src/entry.tsx", "packages/app/e2e/regression/settings.spec.ts",
         "packages/app/e2e/utils/settings-wsl.{fixture.tsx,html}"
       ],
-      "note": "LAB-3264: Desktop resolves its update network and feed from the configured profile and machine policy. Report disabled reasons and update states over IPC, restrict managed downloads to the policy origin and directory, and verify manual installers before revealing the file. LAB-3265: validate the signed product channel and restrict automatic and manual download fallback to the same signed release. LAB-3579: assert the reviewed warning and package picker labels in settings.spec.ts."
+      "note": "LAB-3264: Desktop resolves its update network and feed from the configured profile and machine policy. Report disabled reasons and update states over IPC, restrict managed downloads to the policy origin and directory, and verify manual installers before revealing the file. LAB-3265: validate the signed product channel and restrict automatic and manual download fallback to the same signed release. LAB-3579: assert the reviewed warnings, package picker labels, and saved port status in settings.spec.ts."
     },
     {
       "id": "CAT-05",

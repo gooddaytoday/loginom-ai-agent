@@ -1198,7 +1198,9 @@ test("network settings show sanitized proxy details and save only an available p
   await expect(panel.getByText("Текущий порт — 28288")).toBeVisible()
   await port.fill("28291")
   await save.click()
-  await expect(panel.getByText("Порт 28291 сохранён. Он вступит в силу после перезапуска приложения.")).toBeVisible()
+  await expect(
+    panel.getByText("Порт 28291 сохранён. Служба начнёт использовать его после перезапуска приложения.", { exact: true }),
+  ).toBeVisible()
   await expect(panel.getByText("Текущий порт — 28288")).toBeVisible()
 
   await screen.getByRole("tab", { name: /^(Предпочтения|Общие)$/ }).press("Enter")
@@ -1259,7 +1261,9 @@ test("network settings confirm a saved port using status after the save request 
     await port.fill("28290")
     await save.click()
     await expect(save).toBeDisabled()
-    await expect(screen.getByText("Порт 28290 сохранён. Он вступит в силу после перезапуска приложения.")).toBeVisible({
+    await expect(
+      screen.getByText("Порт 28290 сохранён. Служба начнёт использовать его после перезапуска приложения.", { exact: true }),
+    ).toBeVisible({
       timeout: 18_000,
     })
     await expect(screen.getByRole("alert")).toHaveCount(0)
