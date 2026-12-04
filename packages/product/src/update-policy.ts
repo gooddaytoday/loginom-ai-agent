@@ -27,7 +27,7 @@ export function parseUpdateAdminPolicy(value: unknown): UpdateAdminPolicy {
   const channel = "channel" in value ? value.channel : undefined
   const feedUrl = "feedUrl" in value ? value.feedUrl : undefined
   const network = "network" in value ? value.network : undefined
-  if (network !== undefined && network !== "online" && network !== "intranet" && network !== "device")
+  if (network !== undefined && network !== "online" && network !== "device")
     throw new UpdateAdminPolicyError("network")
   if (updates !== undefined && updates !== "on" && updates !== "off") throw new UpdateAdminPolicyError("updates")
   if (channel !== undefined && channel !== "stable" && channel !== "unstable") throw new UpdateAdminPolicyError("channel")
@@ -42,9 +42,9 @@ export function parseUpdateAdminPolicy(value: unknown): UpdateAdminPolicy {
   return { updates, channel, feedUrl, network }
 }
 
-/** When policy has no mode, use the profile. An unreadable or invalid policy closes the network. */
-export function resolveUpdateNetwork(profile: Mode, policy: UpdateAdminPolicy | undefined): Mode {
-  return policy ? policy.network ?? profile : "device"
+/** A device restriction in either the profile or the machine policy blocks downloads. */
+export function resolveUpdateNetwork(profile: Mode, policy: UpdateAdminPolicy): Mode {
+  return profile === "device" || policy.network === "device" ? "device" : "online"
 }
 
 export function resolveUpdateSettings(input: {

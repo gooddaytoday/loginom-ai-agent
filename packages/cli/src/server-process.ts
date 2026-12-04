@@ -1,7 +1,6 @@
 export * as ServerProcess from "./server-process"
 
 import { NodeServices } from "@effect/platform-node"
-import { effectiveNetwork } from "@loginom-ai-agent/loginom-host/admin-policy"
 import { withBundledRipgrep } from "@loginom-ai-agent/loginom-host/bundled-ripgrep"
 import { serviceProxyStatus } from "@loginom-ai-agent/loginom-host/system-proxy"
 import { Service } from "@opencode/client/effect/service"
@@ -26,6 +25,7 @@ import { databasePath } from "./database-path"
 import { announceMigrationWait } from "./migration-wait"
 import { CliProfile } from "./profile"
 import { CliResources } from "./resources"
+import { NetworkMode } from "./network-mode"
 import { ServiceOwner } from "./service-owner"
 import { ShutdownDeadline } from "./shutdown-deadline"
 
@@ -123,9 +123,11 @@ const processEffect = Effect.fnUntraced(function* (options: Options, platform: N
       // Loginom AI Agent (B2.7a10b): as in 0.4, glob and grep find the resources' rg on PATH before core downloads one.
       if (process.env.LOGINOM_AI_AGENT_RESOURCES)
         withBundledRipgrep(process.env, process.env.LOGINOM_AI_AGENT_RESOURCES)
-      // Use the effective policy of the service's profile, including a saved config directory override.
+      // Loginom AI Agent (B2.8, U4): the network mode comes from the product's global config, not from Desktop's
+      // environment: the directory the server below reads, which a saved service environment may move. "device" closes
+      // the model catalog and OpenCode's free models, whose switch core reads from the environment only.
       const network = yield* Effect.promise(() =>
-        effectiveNetwork(process.env.LOGINOM_AI_AGENT_CONFIG_DIR ?? global.config),
+        NetworkMode.read(process.env.LOGINOM_AI_AGENT_CONFIG_DIR ?? global.config),
       )
       const settings = yield* networkSettings({
         editable: options.mode === "service" && options.port === undefined,
@@ -133,7 +135,7 @@ const processEffect = Effect.fnUntraced(function* (options: Options, platform: N
         maximum: ServiceConfig.maximumPort(platform),
         proxy: serviceProxyStatus(process.env, config.env),
       })
-      if (network !== "online") process.env.LOGINOM_AI_AGENT_DISABLE_FREE_MODELS = "1"
+      if (network === "device") process.env.LOGINOM_AI_AGENT_DISABLE_FREE_MODELS = "1"
       // Loginom AI Agent (B2.3): the product's Loginom Host lives as long as this server. It recovers the leases a stopped
       // process left before any Location activates or a suspended session resumes.
       const { ServiceHost } = yield* Effect.promise(() => import("@loginom-ai-agent/loginom-agent/host"))

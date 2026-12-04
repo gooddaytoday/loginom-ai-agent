@@ -2,7 +2,7 @@ import { Schema } from "effect"
 import { Ipc } from "./core.js"
 
 const settings = {
-  network: Schema.optionalKey(Schema.Literals(["online", "intranet", "device"])),
+  network: Schema.optionalKey(Schema.Literals(["online", "device"])),
   managed: Schema.optionalKey(Schema.Boolean),
   delivery: Schema.optionalKey(Schema.Literals(["automatic", "manual"])),
   publicNotes: Schema.optionalKey(Schema.Boolean),
