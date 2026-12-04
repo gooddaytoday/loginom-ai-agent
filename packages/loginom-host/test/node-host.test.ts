@@ -1593,26 +1593,29 @@ test.each(["before-fork", "acknowledged", "rejected", "exit-without-ack", "ack-w
   const acknowledged = mode === "acknowledged"
   const staysAlive = mode === "ack-without-exit"
   const clean = beforeFork || acknowledged
-  const mkdirEntered = join(directory, "mkdir-entered")
+  const ackDir = join(directory, "ack")
+  const attemptRegistered = join(directory, "attempt-registered")
   const forked = join(directory, "runtime-forked")
-  const entry = beforeFork ? join(directory, "hold-runtime-mkdir.mjs") : fixture.entry
+  const entry = beforeFork ? join(directory, "hold-runtime-registration.mjs") : fixture.entry
   if (beforeFork) await writeFile(entry, `
     import fs from 'node:fs/promises';
     import { writeFileSync } from 'node:fs';
     import children from 'node:child_process';
     import { syncBuiltinESMExports } from 'node:module';
+    import { basename, dirname } from 'node:path';
 
     const closing = Promise.withResolvers();
     process.prependListener('message', message => {
       if (message.method === 'close') closing.resolve();
     });
-    const mkdir = fs.mkdir;
-    fs.mkdir = async (path, ...args) => {
-      if (path === ${JSON.stringify(runtime)}) {
-        writeFileSync(${JSON.stringify(mkdirEntered)}, '');
+    const writeFile = fs.writeFile;
+    fs.writeFile = async (path, ...args) => {
+      const result = await writeFile(path, ...args);
+      if (typeof path === 'string' && dirname(path) === ${JSON.stringify(ackDir)} && path.endsWith('.expected')) {
+        writeFileSync(${JSON.stringify(attemptRegistered)}, basename(path));
         await closing.promise;
       }
-      return mkdir(path, ...args);
+      return result;
     };
     const fork = children.fork;
     children.fork = (path, ...args) => {
@@ -1647,7 +1650,11 @@ test.each(["before-fork", "acknowledged", "rejected", "exit-without-ack", "ack-w
   const store = connectionStore(join(root, "connection"), cliCredentials(process.platform, { root, resources }))
   await store.stage({ generation: 1, revision: 1, url: "http://example.test", username: "user", apiKey: "", password: "" })
   await store.activate(1)
-  const host = await launchNodeHost({ node: fixture.node, entry, root, resources, headless: true })
+  if (beforeFork) await mkdir(ackDir)
+  const host = await launchNodeHost({
+    node: fixture.node, entry, root, resources, headless: true,
+    environment: { ...process.env, LOGINOM_AI_AGENT_RUN_CHECK_ACK_DIR: beforeFork ? ackDir : undefined },
+  })
   try {
     const session = "ses_starting"
     await host.request("connection.ready", {})
@@ -1659,7 +1666,7 @@ test.each(["before-fork", "acknowledged", "rejected", "exit-without-ack", "ack-w
       run: session, name: "dock_prepare", args: {}, userMessage: "msg_original",
     }).catch((error: unknown) => error)
     const timeout = AbortSignal.timeout(5_000)
-    while (!(await Bun.file(beforeFork ? mkdirEntered : started).exists())) {
+    while (!(await Bun.file(beforeFork ? attemptRegistered : started).exists())) {
       timeout.throwIfAborted()
       await Bun.sleep(5)
     }
@@ -1668,6 +1675,8 @@ test.each(["before-fork", "acknowledged", "rejected", "exit-without-ack", "ack-w
     await expect(pending).resolves.toMatchObject({ message: "LOGINOM_HOST_CLOSED" })
     if (beforeFork) {
       expect(await Bun.file(forked).exists()).toBe(false)
+      const expected = await readFile(attemptRegistered, "utf8")
+      expect(await readdir(ackDir)).toEqual([expected.replace(/\.expected$/, ".cancelled-before-spawn")])
     } else {
       const pid = Number(await readFile(started, "utf8"))
       expect(() => process.kill(pid, 0)).toThrow()

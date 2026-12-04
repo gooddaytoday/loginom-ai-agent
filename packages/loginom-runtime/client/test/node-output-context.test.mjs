@@ -6,13 +6,17 @@ import {chromium} from 'playwright-core';
 import {chromiumSandbox} from './support/chromium-fixture.mjs';
 import {readVariableRecords,readOutputContext,makeNodeOutputContextCode} from '../lib/node-output-context.mjs';
 const portGuid='11111111-1111-1111-1111-111111111111',viewGuid='22222222-2222-2222-2222-222222222222';
-function fixture(surface='graph') {
+function fixture(surface='graph',graphName='Import') {
  const binding={document_id:'doc',workflow_ref:{workflow_id:'flow',prefix:'MF;TF-1',tab_tid:'MF;TF-1',navigation_path:[]},node:{node_id:'node'}};
- const base={verified:true,surface,tid:'MF;TF-1;Graph;Import',document_id:'doc',workflow_id:'flow',node_id:'node'};
+ const base={verified:true,surface,tid:'MF;TF-1;Graph;'+graphName,document_id:'doc',workflow_id:'flow',node_id:'node'};
  const elements=new Map(),el=tid=>{const e={getAttribute:k=>k==='data-tid'?tid:null,contains:x=>e.children?.includes(x)};elements.set(tid,e);return e;};
  const port=el(base.tid+';Output_Data-7');port.querySelectorAll=()=>[{getAttribute:k=>k==='href'?'/output_table_active.svg':null}];
- const cell={},node={FGuid:'node',FCell:cell,FPorts:[{FCollection:[{FGuid:portGuid,FCell:{},FDisplayName:'Data'}]}]};
- const d={FNodes:{FCollection:[node]},FmxGraph:{container:{contains:e=>e===port},getSelectionCells:()=>[cell],view:{getState:()=>({shape:{node:port}})}}};
+ const cell={},node={FGuid:'node',FCell:cell,FPorts:[{FCollection:[]}]};
+ const nativePort={FGuid:portGuid,parent:node,FCell:{parent:cell},FType:1,FSubType:1,FDisplayName:'Data'};
+ node.FPorts[0].FCollection.push(nativePort);
+ const states=new Map([[nativePort.FCell,{cell:nativePort.FCell,shape:{node:port}}]]);
+ const d={FNodes:{FCollection:[node]},FmxGraph:{container:{contains:e=>e===port},getSelectionCells:()=>[cell],
+  view:{getState:cell=>states.get(cell)}}};
  const panelEl=el('MF;TF-1;ViewsForm;cntPorts;'+portGuid),panel={el:{dom:panelEl}},nativeCard=el('MF;TF-1;ViewsForm;ViewerCard');panelEl.children=[nativeCard];
  const table=el('MF;TF-1;ViewsForm;BrowseView');class BrowseView{};class BrowseViewVendor{};
  const desc={Vendor:new BrowseViewVendor(),PortPanel:panel,ViewerCard:{FView:{el:{dom:nativeCard}}},BaseView:Object.assign(new BrowseView(),{FView:{el:{dom:table}}})};
@@ -23,7 +27,7 @@ function fixture(surface='graph') {
  const document={querySelectorAll:q=>{const tid=JSON.parse(q.slice(10,-1)),e=elements.get(tid),matches=[...(e?[e]:[]),...copies.filter(c=>c.getAttribute('data-tid')===tid)];return {length:matches.length,...matches,[Symbol.iterator]:function*(){yield*matches;}};}};
  const context=vm.createContext({document,bg:{app}});
  const page={evaluate:(fn,arg)=>structuredClone(vm.runInContext('('+fn.toString()+')('+JSON.stringify(arg)+')',context))};
- return {binding,base,node,d,model,desc,panelEl,table,port,copies,page,readNode:async()=>({...base})};
+ return {binding,base,node,d,model,desc,panelEl,table,port,copies,el,states,nativePort,page,readNode:async()=>({...base})};
 }
 test('native output IDs retain public order and distinguish selection from activation',async()=>{
  const f=fixture(),r=await readOutputContext(f.page,f.binding,f.readNode);assert.equal(r.verified,true);
@@ -86,6 +90,41 @@ for(const inside of [false,true])test('graph output inventory '+(inside?'rejects
  f.d.FmxGraph.container.contains=e=>e===f.port||(inside&&e===copy);
  const r=await readOutputContext(f.page,f.binding,f.readNode);
  assert.equal(r.verified,!inside);if(inside)assert.equal(r.reason,'port_identity');else assert.equal(r.ports.length,1);
+});
+
+test('cold reopened partition inventories its three native outputs when the test port shows the training TID',async()=>{
+ const f=fixture('graph','Обучающее:_8_Тестовое:_4');
+ const ports=[
+  {index:0,guid:portGuid,label:'Общий выходной набор данных'},
+  {index:1,guid:'33333333-3333-3333-3333-333333333333',label:'Обучающий выходной набор данных'},
+  {index:2,guid:'44444444-4444-4444-4444-444444444444',label:'Тестовый выходной набор данных'},
+ ];
+ const hoverShape={getAttribute:()=>f.base.tid+';Output_Data-1',
+  querySelectorAll:()=>[{getAttribute:k=>k==='href'?'/output_table_hover.svg':null}]};
+ f.copies.push(hoverShape);
+ const canvas=new Set([hoverShape]);
+ f.d.FmxGraph.container.contains=e=>canvas.has(e);
+ f.states.clear();
+ f.node.FPorts[0].FCollection=ports.toReversed().map(({index,guid,label})=>{
+  const shape=f.el(f.base.tid+';Output_Data-'+index);
+  shape.querySelectorAll=f.port.querySelectorAll;
+  canvas.add(shape);
+  const cell={parent:f.node.FCell};
+  f.states.set(cell,{cell,shape:{node:index===2?hoverShape:shape}});
+  return {FGuid:guid,FCell:cell,parent:f.node,FType:1,FSubType:1,FPortIndex:index,FDisplayName:label};
+ });
+ const result=await readOutputContext(f.page,f.binding,f.readNode);
+ assert.equal(result.verified,true,result.reason);
+ assert.deepEqual(result.ports.map(p=>[p.index,p.port_guid,p.label,p.tid]),
+  ports.map(p=>[p.index,p.guid,p.label,f.base.tid+';Output_Data-'+p.index]));
+});
+
+test('graph output inventory rejects a foreign port under the prepared node TID',async()=>{
+ const f=fixture();
+ f.nativePort.parent={FGuid:'another-node'};
+ const result=await readOutputContext(f.page,f.binding,f.readNode);
+ assert.equal(result.verified,false);
+ assert.equal(result.reason,'port_identity');
 });
 
 function variableStore(){
