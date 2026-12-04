@@ -106,7 +106,7 @@ test('a 1000 ms request still delivers a small attachment after slower navigatio
  assert.equal(f.calls.filter(c=>c==='verify').length,1);
  assert.equal(f.events.find(e=>e.phase==='artifact_delivery_prepared').deadline_at,121000);
 });
-test('slow folder transitions return a resumable delivery receipt before the managed MCP timeout',async t=>{
+async function callManagedDelivery(t,f,args,gateWait=0){
  const {Client}=await import('@modelcontextprotocol/sdk/client/index.js');
  const {Server}=await import('@modelcontextprotocol/sdk/server/index.js');
  const {InMemoryTransport}=await import('@modelcontextprotocol/sdk/inMemory.js');
@@ -114,6 +114,25 @@ test('slow folder transitions return a resumable delivery receipt before the man
  const {runtimeCallTimeout}=await import('../../src/call-timeout.mjs');
  const {deliveryApiTools,dispatchNodeApi}=await import('../lib/node-api.mjs');
  const {nodeResultReply}=await import('../lib/node-result-reply.mjs');
+ const server=new Server({name:'delivery-runtime',version:'1'},{capabilities:{tools:{}}});
+ const client=new Client({name:'delivery-owner',version:'1'});
+ server.setRequestHandler(CallToolRequestSchema,async({params},{signal})=>{
+  const requestStartedAt=Date.now();
+  t.mock.timers.tick(gateWait);
+  const result=await dispatchNodeApi({tools:deliveryApiTools,deliverArtifact:f.service.deliver},
+   params.name,params.arguments,{signal,requestStartedAt});
+  return nodeResultReply(result,{userProfile:true,tool:params.name});
+ });
+ const [clientTransport,serverTransport]=InMemoryTransport.createLinkedPair();
+ await server.connect(serverTransport);
+ await client.connect(clientTransport);
+ t.after(async()=>{await client.close();await server.close();});
+ t.mock.timers.enable({apis:['Date','setTimeout'],now:0});
+ const name='dock_artifact_deliver',timeout=runtimeCallTimeout(name,args);
+ const reply=await client.callTool({name,arguments:args},undefined,{timeout});
+ return {receipt:JSON.parse(reply.content[0].text),timeout};
+}
+test('slow folder transitions return a resumable delivery receipt before the managed MCP timeout',async t=>{
  const f=fixture(undefined,'/',{now:()=>Date.now()}),observe=f.runtime.observe;
  const folders=['user','dock-p3','archive','incoming','samples'],readDirectories=new Set();
  f.artifact.upload.directory='/'+folders.join('/');
@@ -134,19 +153,7 @@ test('slow folder transitions return a resumable delivery receipt before the man
   }
   return result;
  };
- const server=new Server({name:'delivery-runtime',version:'1'},{capabilities:{tools:{}}});
- const client=new Client({name:'delivery-owner',version:'1'});
- server.setRequestHandler(CallToolRequestSchema,async({params},{signal})=>nodeResultReply(
-  await dispatchNodeApi({tools:deliveryApiTools,deliverArtifact:f.service.deliver},params.name,params.arguments,{signal}),
-  {userProfile:true,tool:params.name}));
- const [clientTransport,serverTransport]=InMemoryTransport.createLinkedPair();
- await server.connect(serverTransport);
- await client.connect(clientTransport);
- t.after(async()=>{await client.close();await server.close();});
- t.mock.timers.enable({apis:['Date','setTimeout'],now:0});
- const name='dock_artifact_deliver',args={...request,budget_ms:300000},timeout=runtimeCallTimeout(name,args);
- const reply=await client.callTool({name,arguments:args},undefined,{timeout});
- const receipt=reply.structuredContent;
+ const {receipt,timeout}=await callManagedDelivery(t,f,{...request,budget_ms:300000},5000);
  assert.equal(receipt.error?.code,'ARTIFACT_DELIVERY_INCOMPLETE');
  assert.match(receipt.error.message,/readiness timeout: storage navigation loaded/);
  assert.equal(receipt.state,'settled');
@@ -157,6 +164,49 @@ test('slow folder transitions return a resumable delivery receipt before the man
  assert.ok(Date.now()>=72000&&Date.now()<=timeout-15000,`elapsed ${Date.now()} ms, MCP timeout ${timeout} ms`);
  assert.ok(!f.calls.includes('upload'));
 });
+for(const {uploadMs,verifyMs} of [{uploadMs:24000,verifyMs:0},{uploadMs:18000,verifyMs:20000}]){
+ test(`managed delivery ${uploadMs===24000?'verifies after the navigation limit':'returns a receipt when verification outlives the request'}`,async t=>{
+  const f=fixture(undefined,'/',{now:()=>Date.now()}),observe=f.runtime.observe;
+  const upload=f.runtime.uploadDeliveredArtifact,verify=f.runtime.verifyDeliveredArtifact;
+  f.artifact.upload.directory='/user';
+  f.artifact.upload.destination='/user/input.csv';
+  let initial=true,uploaded=false;
+  f.runtime.observe=async options=>{
+   if(initial){initial=false;t.mock.timers.tick(10000);}
+   if(!uploaded&&options.rootRef?.endsWith(';NavigationBar;NavigationPanel'))t.mock.timers.tick(29000);
+   return observe(options);
+  };
+  f.runtime.uploadDeliveredArtifact=async options=>{
+   t.mock.timers.tick(uploadMs);uploaded=true;return upload(options);
+  };
+  f.runtime.verifyDeliveredArtifact=async options=>{
+   const remaining=(options.deadlineAt??Infinity)-Date.now();
+   if(remaining<verifyMs){
+    options.onDispatched();f.calls.push('verify');
+    t.mock.timers.tick(remaining);
+    return {error:{code:'BROWSER_CALL_UNCERTAIN'}};
+   }
+   t.mock.timers.tick(verifyMs);
+   return verify(options);
+  };
+  const {receipt,timeout}=await callManagedDelivery(t,f,{...request,budget_ms:300000});
+  assert.equal(receipt.state,'settled');
+  assert.equal(receipt.status,verifyMs===0?'SUCCEEDED':'AMBIGUOUS',JSON.stringify(receipt));
+  assert.equal(f.calls.filter(call=>call==='upload').length,1);
+  assert.equal(f.calls.filter(call=>call==='verify').length,1);
+  if(verifyMs===0){
+   assert.equal(receipt.output.sha256,f.artifact.sha256);
+   assert.equal(Date.now(),92000);
+  }else{
+   assert.equal(receipt.error.code,'ARTIFACT_DELIVERY_INCOMPLETE');
+   assert.equal(receipt.output.upload_submitted_or_unknown,true);
+   assert.equal(receipt.output.inspection_required,true);
+   assert.equal(receipt.next_step.original_operation_id,request.operation_id);
+   assert.equal(f.calls.filter(call=>call==='inspect').length,1,'return the receipt before starting another browser request');
+   assert.ok(Date.now()>=86000&&Date.now()<timeout,`elapsed ${Date.now()} ms, MCP timeout ${timeout} ms`);
+  }
+ });
+}
 test('an expired pre-upload checkpoint resumes successfully without repeating an upload',async()=>{
  let clock=0,failed=false;
  const f=fixture(undefined,'/',{now:()=>clock}),observe=f.runtime.observe;
