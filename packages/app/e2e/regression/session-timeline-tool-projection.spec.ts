@@ -17,7 +17,7 @@ import receipts from "../fixtures/loginom-feed-receipts.json" with { type: "json
 import nodeOutput from "../fixtures/loginom-node-output.json" with { type: "json" }
 // Captured from the projection functions in #1471 (c67339391b) and #1504 (e887158b27).
 import loginomReceipts from "../utils/loginom-feed-receipts.json" with { type: "json" }
-import { SERVER, seed, sessionHref } from "../utils/app"
+import { holdRoute, SERVER, seed, sessionHref } from "../utils/app"
 import { finalMessageID, finalPartID, packageChangesState, setupPackageChanges } from "../utils/loginom-package-changes"
 import {
   assistantMessage,
@@ -327,6 +327,221 @@ test("confirms replacement on a narrow screen and restores the previous version"
     { method: "restore-previous", input: { sessionID, backupPath: backup, recordID: backupRecordID } },
   ])
 })
+
+async function focusedAXNode(page: Page) {
+  const devtools = await page.context().newCDPSession(page)
+
+  try {
+    const { root } = await devtools.send("DOM.getDocument")
+    const { nodeId } = await devtools.send("DOM.querySelector", { nodeId: root.nodeId, selector: ":focus" })
+
+    if (!nodeId) return
+
+    const { nodes: [focused] } = await devtools.send("Accessibility.getPartialAXTree", { nodeId, fetchRelatives: false })
+
+    return { role: focused?.role?.value, name: focused?.name?.value }
+  } finally {
+    await devtools.detach()
+  }
+}
+
+for (const width of [1440, 390]) {
+  test(`focus after actions: holds focus while opening the changed package at ${width}px`, async ({ page }, testInfo) => {
+    const open = Promise.withResolvers<void>()
+    const { card } = await setupPackageChanges(page, { width, openPackageReply: open.promise })
+    const button = card.getByRole("button", { name: "Посмотреть в Loginom", exact: true })
+    await expect(button).toBeEnabled()
+
+    try {
+      await button.press("Enter")
+      await expect(button).toBeDisabled()
+      expect.soft(await card.evaluate((element) => element === document.activeElement)).toBe(true)
+      expect.soft(await focusedAXNode(page)).toEqual({ role: "region", name: "Изменения пакета" })
+      await page.screenshot({ path: testInfo.outputPath(`open-package-focus-${width}.png`), animations: "disabled" })
+
+      open.resolve()
+      await expect(button).toBeEnabled()
+      await expect(button).toBeFocused()
+      expect(await focusedAXNode(page)).toEqual({ role: "button", name: "Посмотреть в Loginom" })
+    } finally {
+      open.resolve()
+    }
+  })
+
+  test(`focus after actions: restores the open button after returning to the window at ${width}px`, async ({ page }, testInfo) => {
+    const { card } = await setupPackageChanges(page, { width })
+    const button = card.getByRole("button", { name: "Посмотреть в Loginom", exact: true })
+    await expect(button).toBeEnabled()
+
+    const opened = page.waitForResponse((response) =>
+      new URL(response.url()).pathname.endsWith("/loginom.package-copy/open"),
+    )
+
+    await button.press("Enter")
+    expect((await opened).ok()).toBe(true)
+    await expect(button).toBeFocused()
+
+    const journal = await holdRoute(page, /\/loginom\.package-copy\/status(?:\?|$)/)
+
+    try {
+      await page.evaluate(() => window.dispatchEvent(new Event("focus")))
+      await journal.arrived
+      await expect(button).toBeDisabled()
+
+      const wrongTarget = await card.evaluate((element) =>
+        element === document.activeElement ? null : document.activeElement?.tagName,
+      )
+
+      expect.soft(wrongTarget).toBeNull()
+      expect.soft(await focusedAXNode(page)).toEqual({ role: "region", name: "Изменения пакета" })
+      await page.screenshot({ path: testInfo.outputPath(`window-journal-focus-${width}.png`), animations: "disabled" })
+
+      journal.release()
+      await expect(button).toBeEnabled()
+      await expect(button).toBeFocused()
+      expect(await focusedAXNode(page)).toEqual({ role: "button", name: "Посмотреть в Loginom" })
+    } finally {
+      journal.release()
+    }
+  })
+
+  test(`focus after actions: restores the open button after a concurrent journal refresh at ${width}px`, async ({ page }, testInfo) => {
+    const { card } = await setupPackageChanges(page, { width })
+    const button = card.getByRole("button", { name: "Посмотреть в Loginom", exact: true })
+    await expect(button).toBeEnabled()
+
+    const refusal = Promise.withResolvers<void>()
+    const opened = Promise.withResolvers<void>()
+    await page.route(/\/loginom\.package-copy\/open(?:\?|$)/, async (route) => {
+      opened.resolve()
+      await refusal.promise
+      await route.fulfill({ status: 503, json: { message: "Open refused" } })
+    })
+    const journal = await holdRoute(page, /\/loginom\.package-copy\/status(?:\?|$)/)
+
+    try {
+      await button.press("Enter")
+      await opened.promise
+      await expect(card).toBeFocused()
+
+      await page.evaluate(() => window.dispatchEvent(new Event("focus")))
+      await journal.arrived
+      refusal.resolve()
+      await expect(card.getByRole("alert")).toHaveText("Не удалось открыть пакет в Loginom.")
+      await expect(button).toBeDisabled()
+      await expect(card).toBeFocused()
+      expect(await focusedAXNode(page)).toEqual({ role: "region", name: "Изменения пакета" })
+      await page.screenshot({ path: testInfo.outputPath(`open-journal-focus-${width}.png`), animations: "disabled" })
+
+      journal.release()
+      await expect(button).toBeEnabled()
+      await expect(button).toBeFocused()
+      expect(await focusedAXNode(page)).toEqual({ role: "button", name: "Посмотреть в Loginom" })
+    } finally {
+      refusal.resolve()
+      journal.release()
+    }
+  })
+
+  test(`focus after actions: holds focus while retrying the package journal at ${width}px`, async ({ page }, testInfo) => {
+    const { card, failNextStatus } = await setupPackageChanges(page, { width })
+    await expect(card.getByRole("button", { name: "Посмотреть в Loginom", exact: true })).toBeEnabled()
+    await failNextStatus()
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")))
+    const retry = card.getByRole("button", { name: "Повторить проверку", exact: true })
+    await expect(retry).toBeEnabled()
+    const journal = await holdRoute(page, /\/loginom\.package-copy\/status(?:\?|$)/)
+
+    try {
+      await retry.press("Enter")
+      await journal.arrived
+      await expect(retry).toHaveCount(0)
+      expect.soft(await card.evaluate((element) => element === document.activeElement)).toBe(true)
+      expect.soft(await focusedAXNode(page)).toEqual({ role: "region", name: "Изменения пакета" })
+      await page.screenshot({ path: testInfo.outputPath(`retry-journal-focus-${width}.png`), animations: "disabled" })
+
+      journal.release()
+      await expect(card.getByRole("button", { name: "Сохранить новой версией", exact: true })).toBeFocused()
+      expect(await focusedAXNode(page)).toEqual({ role: "button", name: "Сохранить новой версией" })
+    } finally {
+      journal.release()
+    }
+  })
+
+  test(`focus after actions: restoring the previous version moves focus to the new action at ${width}px`, async ({ page }) => {
+    const { card } = await setupPackageChanges(page, { width })
+    await card.getByRole("button", { name: "Заменить исходный…" }).click()
+    await page.getByRole("dialog", { name: "Заменить исходный пакет?" })
+      .getByRole("button", { name: "Заменить", exact: true }).click()
+    const restore = card.getByRole("button", { name: "Вернуть прежнюю версию", exact: true })
+    await expect(restore).toBeEnabled()
+    await restore.press("Enter")
+    await page.getByRole("dialog", { name: "Вернуть прежнюю версию?" })
+      .getByRole("button", { name: "Вернуть прежнюю версию", exact: true }).press("Enter")
+    await expect(card.getByRole("status")).toHaveText("Прежняя версия восстановлена.")
+    await expect(card.getByRole("button", { name: "Посмотреть в Loginom", exact: true })).toBeFocused()
+  })
+}
+
+for (const newTimeline of [false, true]) {
+  for (const width of [1440, 390]) {
+    const viewport = `${newTimeline ? "new" : "original"} timeline at ${width}px`
+
+    test(`focus after actions: moves from the unavailable schema to retry in the ${viewport}`, async ({ page }, testInfo) => {
+      const { card, failNextStatus } = await setupPackageChanges(page, { width, newTimeline, review: "changes" })
+      const save = card.getByRole("button", { name: "Сохранить новой версией", exact: true })
+      const schema = card.getByRole("button", { name: "Посмотреть на схеме", exact: true })
+      await expect(save).toBeEnabled()
+      await save.focus()
+      await page.keyboard.press("Tab")
+      await expect(schema).toBeFocused()
+
+      await failNextStatus()
+      await page.evaluate(() => window.dispatchEvent(new Event("focus")))
+      const retry = card.getByRole("button", { name: "Повторить проверку", exact: true })
+      await expect(retry).toBeVisible()
+      await expect(schema).toHaveCount(0)
+      await expect(retry).toBeFocused()
+      expect(await focusedAXNode(page)).toEqual({ role: "button", name: "Повторить проверку" })
+      await page.screenshot({ path: testInfo.outputPath("schema-journal-retry-focus.png"), animations: "disabled" })
+    })
+
+    test(`focus after actions: restores focus after cancelling restore during a journal read in the ${viewport}`, async ({
+      page,
+    }, testInfo) => {
+      const { card, calls } = await setupPackageChanges(page, { width, newTimeline })
+      await card.getByRole("button", { name: "Заменить исходный…" }).press("Enter")
+      await page.getByRole("dialog", { name: "Заменить исходный пакет?" })
+        .getByRole("button", { name: "Заменить", exact: true }).press("Enter")
+      const restore = card.getByRole("button", { name: "Вернуть прежнюю версию", exact: true })
+      await expect(restore).toBeEnabled()
+      await restore.press("Enter")
+      const dialog = page.getByRole("dialog", { name: "Вернуть прежнюю версию?" })
+      await expect(dialog).toBeVisible()
+      const journal = await holdRoute(page, /\/loginom\.package-copy\/status(?:\?|$)/)
+
+      try {
+        await page.evaluate(() => window.dispatchEvent(new Event("focus")))
+        await journal.arrived
+        await page.keyboard.press("Escape")
+        await expect(dialog).toHaveCount(0)
+        const active = await card.evaluate((element) => element === document.activeElement ? null : document.activeElement?.tagName)
+
+        expect.soft(active).toBeNull()
+        expect.soft(await focusedAXNode(page)).toEqual({ role: "region", name: "Изменения пакета" })
+
+        journal.release()
+        await expect(restore).toBeEnabled()
+        await expect(restore).toBeFocused()
+        expect(await focusedAXNode(page)).toEqual({ role: "button", name: "Вернуть прежнюю версию" })
+        expect(calls.map(({ method }) => method)).toEqual(["replace-original"])
+        await page.screenshot({ path: testInfo.outputPath("restore-journal-opener-focus.png"), animations: "disabled" })
+      } finally {
+        journal.release()
+      }
+    })
+  }
+}
 
 test("shows settings and connections published by a confirmed package save", async ({ page }, testInfo) => {
   const { card } = await setupPackageChanges(page, { review: "changes" })
@@ -952,77 +1167,98 @@ for (const newTimeline of [false, true]) {
       ])
     })
 
-    test(`keeps the external restore receipt after a failed focus refresh (${newTimeline ? "new timeline" : "original timeline"}, ${width}px)`, async ({ page }, testInfo) => {
-      const state = packageChangesState()
-      const replacedStarted = Promise.withResolvers<void>()
-      const restoredStarted = Promise.withResolvers<void>()
-      const replacedReply = Promise.withResolvers<void>()
-      const restoredReply = Promise.withResolvers<void>()
+    for (const replyOrder of [
+      ["replaced", "restored", "failed"],
+      ["replaced", "failed", "restored"],
+      ["restored", "replaced", "failed"],
+      ["restored", "failed", "replaced"],
+      ["failed", "replaced", "restored"],
+      ["failed", "restored", "replaced"],
+    ] as const) {
+      test(`keeps the external restore receipt after a failed focus refresh, ${replyOrder.join(" → ")} (${newTimeline ? "new timeline" : "original timeline"}, ${width}px)`, async ({ page }, testInfo) => {
+        const state = packageChangesState()
+        const replacedStarted = Promise.withResolvers<void>()
+        const restoredStarted = Promise.withResolvers<void>()
+        const failedStarted = Promise.withResolvers<void>()
+        const replies = {
+          replaced: Promise.withResolvers<void>(),
+          restored: Promise.withResolvers<void>(),
+          failed: Promise.withResolvers<void>(),
+        }
 
-      const { card, calls, original, statusReads, failNextStatus } = await setupPackageChanges(page, {
-        newTimeline,
-        width,
-        state,
-        async beforeStatusResponse(outcome) {
-          if (outcome.kind === "replaced") {
-            replacedStarted.resolve()
-            await replacedReply.promise
+        const { card, calls, original, statusReads } = await setupPackageChanges(page, {
+          newTimeline,
+          width,
+          state,
+          async beforeStatusResponse(outcome) {
+            if (outcome.kind === "replaced") {
+              replacedStarted.resolve()
+              await replies.replaced.promise
+            }
+
+            if (outcome.kind === "restored") {
+              restoredStarted.resolve()
+              await replies.restored.promise
+            }
+          },
+        })
+
+        const retry = card.getByRole("button", { name: "Повторить проверку" })
+        const receipt = "Прежняя версия восстановлена."
+        const focus = () => page.evaluate(() => window.dispatchEvent(new FocusEvent("focus")))
+
+        const statusPath = (url: URL) => url.pathname.endsWith("/loginom.package-copy/status")
+
+        try {
+          await card.getByRole("button", { name: "Заменить исходный…" }).click()
+          await page.getByRole("dialog", { name: "Заменить исходный пакет?" })
+            .getByRole("button", { name: "Заменить", exact: true }).click()
+          await replacedStarted.promise
+
+          state.outcome = { kind: "restored", path: original }
+          await focus()
+          await restoredStarted.promise
+
+          await page.route(statusPath, async (route) => {
+            failedStarted.resolve()
+            await replies.failed.promise
+            await route.fulfill({ status: 503, json: { message: "Temporary status failure" } })
+          }, { times: 1 })
+          await focus()
+          await failedStarted.promise
+
+          for (const reply of replyOrder) {
+            const response = page.waitForResponse((response) =>
+              statusPath(new URL(response.url())) && response.status() === (reply === "failed" ? 503 : 200))
+            replies[reply].resolve()
+
+            if (reply === "failed") {
+              await response
+              await expect(retry).toBeVisible()
+            } else {
+              const result = await response
+              expect(await result.json()).toMatchObject({ output: { kind: reply } })
+            }
           }
+        } finally {
+          for (const reply of Object.values(replies)) reply.resolve()
+        }
 
-          if (outcome.kind === "restored") {
-            restoredStarted.resolve()
-            await restoredReply.promise
-          }
-        },
-      })
-
-      const retry = card.getByRole("button", { name: "Повторить проверку" })
-      const receipt = "Прежняя версия восстановлена."
-      const focus = () => page.evaluate(() => window.dispatchEvent(new FocusEvent("focus")))
-
-      const statusResponse = () => page.waitForResponse((response) =>
-        response.ok() && new URL(response.url()).pathname.endsWith("/loginom.package-copy/status"))
-
-      try {
-        await card.getByRole("button", { name: "Заменить исходный…" }).click()
-        await page.getByRole("dialog", { name: "Заменить исходный пакет?" })
-          .getByRole("button", { name: "Заменить", exact: true }).click()
-        await replacedStarted.promise
-
-        state.outcome = { kind: "restored", path: original }
-        await focus()
-        await restoredStarted.promise
-
-        await failNextStatus()
-        await focus()
+        await expect(card).toHaveAttribute("aria-busy", "false")
+        await expect(card.getByRole("status")).toHaveText(receipt)
         await expect(retry).toBeVisible()
+        await card.scrollIntoViewIfNeeded()
+        await page.screenshot({ path: testInfo.outputPath("external-restore-after-focus.png"), animations: "disabled" })
 
-        const restoredResponse = statusResponse()
-        restoredReply.resolve()
-        await (await restoredResponse).finished()
-
-        const replacedResponse = statusResponse()
-        replacedReply.resolve()
-        await (await replacedResponse).finished()
-      } finally {
-        restoredReply.resolve()
-        replacedReply.resolve()
-      }
-
-      await expect(card).toHaveAttribute("aria-busy", "false")
-      await expect(card.getByRole("status")).toHaveText(receipt)
-      await expect(retry).toBeVisible()
-      await card.scrollIntoViewIfNeeded()
-      await page.screenshot({ path: testInfo.outputPath("external-restore-after-focus.png"), animations: "disabled" })
-
-      const readsBeforeRetry = statusReads()
-      await retry.click()
-      await expect(retry).toHaveCount(0)
-      await expect(card.getByRole("button", { name: "Вернуть прежнюю версию" })).toHaveCount(0)
-      await expect(card.getByRole("status")).toHaveText(receipt)
-      expect(statusReads() - readsBeforeRetry).toBe(1)
-      expect(calls.map(({ method }) => method)).toEqual(["replace-original"])
-    })
+        const readsBeforeRetry = statusReads()
+        await retry.click()
+        await expect(retry).toHaveCount(0)
+        await expect(card.getByRole("button", { name: "Вернуть прежнюю версию" })).toHaveCount(0)
+        await expect(card.getByRole("status")).toHaveText(receipt)
+        expect(statusReads() - readsBeforeRetry).toBe(1)
+        expect(calls.map(({ method }) => method)).toEqual(["replace-original"])
+      })
+    }
   }
 }
 
@@ -2382,6 +2618,109 @@ for (const { reason, metadata, execution } of unconfirmedReadResults) {
     await expect(
       page.locator("[data-titlebar-tab]:visible").getByRole("img", { name: "Шаг Loginom требует внимания" }),
     ).toBeVisible()
+  })
+}
+
+for (const width of [1440, 390]) {
+  test(`focus after actions: holds focus while checking the failed step connection at ${width}px`, async ({ page }, testInfo) => {
+    const probe = Promise.withResolvers<void>()
+    let holdProbe = false
+    await setupTimeline(page, {
+      locale: "ru",
+      viewport: { width, height: 900 },
+      reducedMotion: true,
+      messages: [
+        userMessage(),
+        assistantMessage([
+          toolPart("prt_connection_read_first", readTool, "error", {}),
+          toolPart("prt_connection_read_second", readTool, "error", {}),
+        ]),
+      ],
+      async onRpc({ rpcID, method }) {
+        if (rpcID !== "loginom.connection" || method !== "probe") return
+
+        if (holdProbe) await probe.promise
+
+        return { output: { reachable: true } }
+      },
+    })
+    const card = page.getByRole("group", { name: "Шаг не выполнен", exact: true })
+    const button = card.getByRole("button", { name: "Проверить подключение", exact: true })
+    await expect(card.getByRole("button", { name: "Повторить шаг", exact: true })).toBeEnabled()
+
+    try {
+      holdProbe = true
+      await button.press("Enter")
+      await expect(button).toBeDisabled()
+      expect.soft(await card.evaluate((element) => element === document.activeElement)).toBe(true)
+      expect.soft(await focusedAXNode(page)).toEqual({ role: "group", name: "Шаг не выполнен" })
+      await page.screenshot({ path: testInfo.outputPath(`check-connection-focus-${width}.png`), animations: "disabled" })
+
+      probe.resolve()
+      await expect(button).toBeEnabled()
+      await expect(button).toBeFocused()
+      expect(await focusedAXNode(page)).toEqual({ role: "button", name: "Проверить подключение" })
+    } finally {
+      probe.resolve()
+    }
+  })
+
+  test(`focus after actions: holds focus while retrying a failed read at ${width}px`, async ({ page }, testInfo) => {
+    const probe = Promise.withResolvers<boolean>()
+    const prompt = Promise.withResolvers<void>()
+    let holdProbe = false
+
+    await setupTimeline(page, {
+      locale: "ru",
+      viewport: { width, height: 900 },
+      reducedMotion: true,
+      messages: [
+        userMessage(),
+        assistantMessage([
+          toolPart("prt_connection_read_first", readTool, "error", {}),
+          toolPart("prt_connection_read_second", readTool, "error", {}),
+        ]),
+      ],
+      async onRpc({ rpcID, method }) {
+        if (rpcID === "loginom.connection" && method === "probe")
+          return { output: { reachable: holdProbe ? await probe.promise : true } }
+      },
+    })
+    await page.route((url) => url.pathname === `/api/session/${sessionID}/prompt`, async (route) => {
+      await prompt.promise
+      await route.fulfill({ status: 503, json: { message: "Temporary prompt refusal" } })
+    })
+
+    const retry = page.getByRole("button", { name: "Повторить шаг", exact: true })
+
+    const card = page.locator("section").filter({
+      has: page.getByRole("heading", { name: "Шаг не выполнен", exact: true }),
+    })
+
+    const focusedCard = card.and(page.locator(":focus"))
+    await expect(retry).toBeEnabled()
+
+    try {
+      holdProbe = true
+      await retry.press("Enter")
+      await expect(retry).toBeDisabled()
+      expect.soft(await focusedCard.count()).toBe(1)
+
+      holdProbe = false
+      probe.resolve(true)
+      await expect(page.getByText("Ждём результат повтора…", { exact: true })).toBeVisible()
+      expect.soft(await focusedCard.count()).toBe(1)
+      await page.screenshot({ path: testInfo.outputPath(`retry-focus-${width}.png`), animations: "disabled" })
+
+      prompt.resolve()
+      await expect(page.getByText("Не удалось отправить запрос на повтор шага.", { exact: true })).toBeVisible()
+      await expect(retry).toBeEnabled()
+      await expect(retry).toBeFocused()
+    } finally {
+      holdProbe = false
+      probe.resolve(false)
+      prompt.resolve()
+    }
   })
 }
 
@@ -3881,7 +4220,9 @@ for (const [newTimeline, width] of [[false, 1440], [false, 390], [true, 1440], [
   })
 }
 
-for (const { width, copy, saveAs = false, newTimeline = width === 390 } of [
+for (const { width, copy, focusOnly = false, saveAs = false, newTimeline = width === 390 } of [
+  { width: 1440, copy: false, focusOnly: true },
+  { width: 390, copy: false, focusOnly: true },
   { width: 1440, copy: false },
   { width: 390, copy: false },
   { width: 1440, copy: true },
@@ -3892,9 +4233,11 @@ for (const { width, copy, saveAs = false, newTimeline = width === 390 } of [
   { width: 390, copy: false, saveAs: true, newTimeline: false },
 ]) {
   test(
-    saveAs
-      ? `Loginom recovers the next Save after reaccepting a conflict (${newTimeline ? "new" : "classic"}, ${width}px)`
-      : "Loginom accepts the current contents after an uncertain " + (copy ? "copy preparation" : "Save") + " at " + width + "px",
+    focusOnly
+      ? `focus after actions: follows the write-recovery actions at ${width}px`
+      : saveAs
+        ? `Loginom recovers the next Save after reaccepting a conflict (${newTimeline ? "new" : "classic"}, ${width}px)`
+        : "Loginom accepts the current contents after an uncertain " + (copy ? "copy preparation" : "Save") + " at " + width + "px",
     async ({ page, browser }, testInfo) => {
       const operationId = copy ? "interrupted-copy-prepare" : "interrupted-save"
       const nextOperationId = "next-uncertain-save"
@@ -3930,6 +4273,7 @@ for (const { width, copy, saveAs = false, newTimeline = width === 390 } of [
       )
 
       const prompts: ReturnType<typeof prompt>[] = []
+      const admitted = Promise.withResolvers<ReturnType<typeof prompt>>()
 
       const history: SessionMessageInfo[] = [
         userMessage([userText(copy ? "Открой копию пакета." : "Сохрани пакет.")]),
@@ -4027,6 +4371,12 @@ for (const { width, copy, saveAs = false, newTimeline = width === 390 } of [
         onPrompt({ body }) {
           const sent = prompt(body)
           prompts.push(sent)
+
+          if (focusOnly) {
+            admitted.resolve(sent)
+            return
+          }
+
           const message = userMessage([userText(sent.text)], { id: sent.id, created: 1700000011000 })
           message.metadata = {
             displayText: sent.metadata.displayText,
@@ -4066,6 +4416,41 @@ for (const { width, copy, saveAs = false, newTimeline = width === 390 } of [
       await expect(accept).toBeEnabled()
       expect(checks).toBe(1)
       await expect(page.getByText(blocked, { exact: true })).toBeVisible()
+
+      if (focusOnly) {
+        await expect.soft(accept).toBeFocused()
+        await accept.press("Enter")
+        const recoveryCard = page.locator("section").filter({ has: page.getByText(resolved, { exact: true }) })
+        await expect(recoveryCard).toBeFocused()
+        const cdp = await page.context().newCDPSession(page)
+
+        try {
+          const { root } = await cdp.send("DOM.getDocument")
+          const { nodeId } = await cdp.send("DOM.querySelector", { nodeId: root.nodeId, selector: ":focus" })
+          const { nodes } = await cdp.send("Accessibility.getPartialAXTree", { nodeId, fetchRelatives: false })
+          expect(nodes).toMatchObject([{ role: { value: "group" }, name: { value: "Содержимое файла принято" } }])
+        } finally {
+          await cdp.detach()
+        }
+
+        await expect(recoveryCard.getByRole("status")).toContainText(resolved)
+        await page.screenshot({ path: testInfo.outputPath(`recovery-focus-${width}.png`), animations: "disabled" })
+        await proceed.press("Enter")
+        await expect.poll(() => prompts).toHaveLength(1)
+        const interruption = page.getByRole("region", { name: "Ход прерван", exact: true })
+        await expect(interruption).toBeFocused()
+
+        const { id, text } = await admitted.promise
+        await timeline.send([
+          inboxEnqueued({ sessionID, inboxID: id, item: { type: "user", payload: { text }, delivery: "steer" } }),
+          inboxDelivered({ sessionID, inboxID: id }),
+        ])
+        await expect(interruption).toHaveCount(0)
+        await expect(page.getByRole("textbox", { name: "Промпт", exact: true })).toBeFocused()
+
+        return
+      }
+
       await expect(page.getByRole("button", { name: "Повторить шаг", exact: true })).toHaveCount(0)
       await proceed.click()
       await expect(page.getByText("Не удалось подтвердить исход записи в Loginom.")).toBeVisible()
