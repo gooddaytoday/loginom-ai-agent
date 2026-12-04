@@ -128,13 +128,15 @@ function fixture(overrides = {}) {
   }};
 }
 
-test('saved owned package closes with native guards, tabs disappear, then logout', async () => {
-  const f=fixture(), result=await f.run();
+for (const loginomBuild of ['7.4.2', '7.5.0-beta+build.8672']) test('saved owned package closes with native guards, tabs disappear, then logout: '+loginomBuild, async () => {
+  const f=fixture();
+  f.context.bg.app.Version=loginomBuild;
+  const result=await f.run({loginomBuild});
   assert.equal(result.status,'SUCCEEDED'); assert.equal(result.package_closed,true); assert.equal(result.logged_out,true);
   assert.equal(result.stage,'complete');
   assert.equal(result.unsaved_changes_discarded,false);
   assert.deepEqual(f.events,['modified-read','close','tab-detached','avatar','logout','login-visible']);
-  const again=await f.run();assert.equal(again.reason,'CLEANUP_ALREADY_ATTEMPTED');assert.equal(f.events.filter(e=>e==='close').length,1);
+  const again=await f.run({loginomBuild});assert.equal(again.reason,'CLEANUP_ALREADY_ATTEMPTED');assert.equal(f.events.filter(e=>e==='close').length,1);
 });
 
 for(const mode of ['saved','readonly','diagnostic discard'])for(const changedAt of ['native Close','logout account readback'])
