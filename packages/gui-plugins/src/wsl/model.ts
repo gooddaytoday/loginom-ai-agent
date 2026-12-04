@@ -30,7 +30,7 @@ export type AddServerPrimaryButton = {
   disabled: boolean
   action: "install-opencode" | "add" | null
   loading: boolean
-  width: string | null
+  minWidth: string | null
 }
 
 export type AddServerRuntimeState = "loading" | "pendingRestart" | "checking" | "unavailable" | "ready"
@@ -231,7 +231,7 @@ function addServerPrimaryButton(input: {
       disabled: true,
       action: null,
       loading: probingSelected,
-      width: null,
+      minWidth: null,
     }
   }
 
@@ -248,7 +248,7 @@ function addServerPrimaryButton(input: {
       disabled: input.busy,
       action: "install-opencode",
       loading: installingOpencode,
-      width: update ? "138px" : "129px",
+      minWidth: update ? "138px" : "129px",
     }
   }
 
@@ -258,7 +258,7 @@ function addServerPrimaryButton(input: {
     disabled: input.busy,
     action: "add",
     loading: input.adding,
-    width: null,
+    minWidth: null,
   }
 }
 

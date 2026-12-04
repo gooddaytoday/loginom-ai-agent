@@ -45,11 +45,11 @@ export function DialogAddWslServer(props: DialogWslServerProps) {
   const primaryButton = () => model().primaryButton
 
   const primaryButtonStyle = () => {
-    const width = primaryButton().width
+    const minWidth = primaryButton().minWidth
 
-    if (!width) return undefined
+    if (!minWidth) return undefined
 
-    return { width }
+    return { "min-width": minWidth, height: "auto" }
   }
 
   return (

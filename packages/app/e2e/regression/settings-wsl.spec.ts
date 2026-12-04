@@ -116,6 +116,17 @@ for (const scenario of [
     await expect(dialog.getByText(scenario.hint)).toBeVisible()
     await expect(dialog.getByRole("radio", { name: /Debian/ })).toBeVisible()
     await expect(dialog.getByRole("button", { name: /another distro|другой дистрибутив/i })).toHaveCount(0)
+    const installer = dialog.getByRole("button", { name: /(?:Install|Установить) Loginom AI Agent CLI/ })
+    await expect(installer).toBeVisible()
+    expect(await installer.evaluate((button) => {
+      const range = document.createRange()
+      range.selectNodeContents(button)
+      const content = range.getBoundingClientRect()
+      const bounds = button.getBoundingClientRect()
+
+      return content.left >= bounds.left && content.right <= bounds.right &&
+        content.top >= bounds.top && content.bottom <= bounds.bottom
+    })).toBe(true)
     await page.screenshot({ path: testInfo.outputPath(`wsl-${scenario.width}.png`) })
   })
 }

@@ -144,8 +144,8 @@
         "packages/app/e2e/regression/settings-wsl.spec.ts", "packages/app/e2e/utils/settings-wsl.*"],
       "note": "LAB-3265: apply the Desktop network mode and machine feed policy to downloads of the standalone CLI for WSL.",
       "notes": {
-        "packages/gui-plugins/src/wsl/runtime.ts": "LAB-3577: Gate Windows WSL download commands against the effective Desktop network mode and retain local distro discovery.",
-        "packages/gui-plugins/src/wsl/dialog.tsx": "LAB-3577: Explain the closed-network setting and the approved local WSL options.",
+        "packages/gui-plugins/src/wsl/runtime.ts": "LAB-3577: Gate Windows WSL download commands, cancel the online catalog process on policy changes and retain local distro discovery.",
+        "packages/gui-plugins/src/wsl/dialog.tsx": "LAB-3577: Explain the closed-network setting and the approved local WSL options. Size the CLI installation action to fit the translated text.",
         "packages/app/e2e/regression/settings-wsl.spec.ts": "LAB-3372: Verify the error toast clears both header controls and has a full-size dismiss target."
       }
     },
@@ -164,7 +164,7 @@
       "id": "CAT-04",
       "title": "Upstream endpoints: updates, installer, sharing",
       "notes": {
-        "packages/gui-plugins/src/updater/platform.ts": "LAB-3577: Recheck policy for each update request and cancel active installer transfers on policy changes.",
+        "packages/gui-plugins/src/updater/platform.ts": "LAB-3577: Recheck permission for the active feed and every update request. Cancel revoked transfers and discard pending cache files after late cancellation.",
         "packages/gui-plugins/src/updater/renderer.tsx": "LAB-3407 indexes the current version in Desktop settings when it is available.",
         "packages/gui-plugins/src/updater/section.tsx": "LAB-3371 shows the installed app version in Desktop update settings. LAB-3407 gives the version row a settings search target.",
         "packages/gui-plugins/src/updater/actions.tsx": "LAB-3371 shows the installed version in the successful check notification. The number uses the wrapping description."

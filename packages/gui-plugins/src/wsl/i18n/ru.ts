@@ -48,6 +48,7 @@ export default {
   "error.archUnsupported": "Эта архитектура WSL не поддерживается",
   "error.armUnsupported": "WSL на ARM не поддерживается",
   "error.releaseUnavailable": "Источник релизов CLI для WSL недоступен.",
+  "error.releasePolicyChanged": "Загрузка CLI отменена из-за изменения сетевой политики. Повторите попытку, когда источник релизов будет доступен по политике.",
   "error.releaseVerification": "Не удалось скачать и проверить релиз Loginom AI Agent CLI.",
   "error.installOpencode": "Не удалось установить Loginom AI Agent CLI",
   "error.alreadyAdded": "Дистрибутив {{distro}} уже добавлен",

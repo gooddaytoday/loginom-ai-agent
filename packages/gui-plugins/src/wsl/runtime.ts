@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process"
 import { existsSync } from "node:fs"
 import { join } from "node:path"
+import { NetworkMode } from "@loginom-ai-agent/product/network-mode"
 import type { MainContext } from "@opencode/plugin/gui/main"
 import type { RunWslOptions, WslCommandResult, WslDistroProbe, WslInstalledDistro, WslOnlineDistro, WslRuntimeCheck } from "./contract"
 import { discoverScript, parseVersion, versionScript } from "./remote-cli"
@@ -42,12 +43,14 @@ export class WslNetworkBlockedError extends Error {}
 /** WSL commands; `t` resolves the plugin's copy for errors the user sees. */
 export function createWslRuntime(
   t: MainContext["t"],
-  cli: { discover: () => string; allowWindowsDownloads?: () => Promise<boolean> } = { discover: discoverScript },
+  cli: { discover: () => string; allowWindowsDownloads?: () => Promise<boolean>; signal?: AbortSignal } = { discover: discoverScript },
 ) {
+  const windowsDownloadsAllowed = async () => (await cli.allowWindowsDownloads?.().catch(() => false)) === true
+
   const requireOnline = async (signal?: AbortSignal) => {
     signal?.throwIfAborted()
 
-    if (!(await cli.allowWindowsDownloads?.().catch(() => false)))
+    if (!(await windowsDownloadsAllowed()))
       throw new WslNetworkBlockedError(t("error.networkBlocked"))
 
     signal?.throwIfAborted()
@@ -64,6 +67,8 @@ export function createWslRuntime(
 
   const runCommand = (command: string, args: string[], opts: RunWslOptions = {}) =>
     new Promise<WslCommandResult>((resolve, reject) => {
+      opts.signal?.throwIfAborted()
+
       const child = spawn(command, args, {
         stdio: ["ignore", "pipe", "pipe"],
         windowsHide: true,
@@ -118,11 +123,16 @@ export function createWslRuntime(
       })
 
       child.once("error", (error) => {
+        // spawn emits its abort error before it confirms that the process has closed.
+        if (error.name === "AbortError" && opts.signal?.aborted) return
+
         clearTimeout(timeoutId)
         reject(error)
       })
       child.once("close", (code, signal) => {
         clearTimeout(timeoutId)
+        if (opts.signal?.aborted) return reject(opts.signal.reason)
+
         resolve({ code, signal, stdout, stderr })
       })
     })
@@ -252,8 +262,15 @@ export function createWslRuntime(
     },
 
     async listOnline(opts?: RunWslOptions) {
-      await requireOnline(opts?.signal)
-      const result = await runWsl(["--list", "--online"], opts)
+      const signals = [opts?.signal, cli.signal].filter((signal) => signal !== undefined)
+      using watch = NetworkMode.watchChanges(
+        windowsDownloadsAllowed,
+        AbortSignal.any(signals),
+        new WslNetworkBlockedError(t("error.networkBlocked")),
+      )
+      await watch.check()
+      const result = await runWsl(["--list", "--online"], { ...opts, signal: watch.signal })
+      await watch.check()
 
       if (result.code !== 0) {
         throw new Error(summarize(result.stderr || result.stdout) || t("error.listOnline"))

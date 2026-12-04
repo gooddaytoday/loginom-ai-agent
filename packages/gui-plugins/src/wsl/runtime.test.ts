@@ -88,3 +88,51 @@ test.skipIf(process.platform === "win32")("closed policies leave local WSL comma
     await rm(root, { force: true, recursive: true })
   }
 })
+
+test.skipIf(process.platform === "win32")("tightening the policy closes an active WSL catalog download", async () => {
+  const root = await mkdtemp(join(tmpdir(), "wsl-catalog-"))
+  const path = process.env.PATH
+  const started = Promise.withResolvers<void>()
+  const closed = Promise.withResolvers<void>()
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request) {
+      request.signal.addEventListener("abort", () => closed.resolve(), { once: true })
+
+      return new Response(new ReadableStream({
+        start(body) {
+          body.enqueue(new TextEncoder().encode("partial list"))
+          started.resolve()
+        },
+      }))
+    },
+  })
+
+  try {
+    await writeFile(join(root, "catalog.ts"), `await (await fetch(${JSON.stringify(server.url.href)})).text()`)
+    await writeFile(join(root, "wsl"), `#!/bin/sh\nexec "${process.execPath}" "${join(root, "catalog.ts")}"\n`, {
+      mode: 0o700,
+    })
+    process.env.PATH = root + delimiter + path
+
+    let allowed = true
+    const runtime = createWslRuntime((key) => key, {
+      discover: () => "",
+      allowWindowsDownloads: async () => allowed,
+    })
+    const pending = runtime.listOnline({ timeoutMs: 2000 })
+    await Promise.race([
+      started.promise,
+      pending.then(() => { throw Error("WSL command completed without reaching the server") }),
+    ])
+    allowed = false
+    await expect(pending).rejects.toBeInstanceOf(WslNetworkBlockedError)
+    await closed.promise
+  } finally {
+    if (path === undefined) delete process.env.PATH
+    else process.env.PATH = path
+    await server.stop(true)
+    await rm(root, { force: true, recursive: true })
+  }
+})

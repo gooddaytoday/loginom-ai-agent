@@ -33,7 +33,7 @@ export function setupWsl(ctx: MainContext, cli: WslCliAdapter) {
   const packaged = ctx.app.packaged
   const desktopLog = ctx.log
   const t = ctx.t
-  const runtime = createWslRuntime(t, cli)
+  const runtime = createWslRuntime(t, { ...cli, signal: ctx.signal })
 
   // The distros main serves; stored before in the desktop settings file. Read leniently like that file: one bad record
   // must not drop the others.
