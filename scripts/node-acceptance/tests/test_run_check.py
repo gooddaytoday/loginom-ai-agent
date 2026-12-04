@@ -2129,7 +2129,7 @@ ok = status == 'SUCCEEDED'
 
     def test_completed_cli_turn_can_close_after_model_deadline_and_continue(self):
         for mode, failure in [
-                ('completed', None), ('unfinished', 'model deadline'), ('late', 'model deadline'),
+                ('completed', None), ('background', None), ('unfinished', 'model deadline'), ('late', 'model deadline'),
                 ('stuck-closing', 'model close deadline')]:
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
@@ -2183,15 +2183,28 @@ signal.signal(signal.SIGINT, interrupted)
 clock = Path(os.environ['TEST_CLOCK'])
 start = float(clock.read_text())
 mode = os.environ['TEST_MODE']
+
+def advance(seconds):
+    next_clock = clock.with_suffix('.next')
+    next_clock.write_text(str(start + seconds))
+    next_clock.replace(clock)
+
+emit('session.status', timestamp=int(start * 1000), status=dict(type='busy'))
 save = dict(status='SUCCEEDED', action_key='package.save_checkpoint', output=dict(save_completed=True))
 emit('tool_use', part=dict(state=dict(status='completed', output=json.dumps(save))))
 reason = 'tool-calls' if mode == 'unfinished' else 'stop'
-emit('step_finish', timestamp=int((start + (1801 if mode == 'late' else 1790)) * 1000),
+emit('step_finish', timestamp=int((start + (20 if mode == 'background' else 170)) * 1000),
      part=dict(type='step-finish', reason=reason))
+if turn == 'first' and mode == 'background':
+    emit('background_wait', timestamp=int((start + 21) * 1000), jobs=[dict(id='job', kind='shell')])
+    advance(81)
+    time.sleep(2.2)
+    emit('text', timestamp=int((start + 169) * 1000), part=dict(text='Background work finished.'))
+if mode != 'unfinished':
+    emit('session.status', timestamp=int((start + (181 if mode == 'late' else 170)) * 1000),
+         status=dict(type='idle'))
 if turn == 'first':
-    next_clock = clock.with_suffix('.next')
-    next_clock.write_text(str(start + (1851 if mode == 'stuck-closing' else 1802)))
-    next_clock.replace(clock)
+    advance(231 if mode == 'stuck-closing' else 182)
     time.sleep(2.2)
 graph = dict(complete=True, nodes=[dict(ref=dict(node_id='sales'), type='imports.text')], links=[])
 with (profile / 'execution-events.jsonl').open('a') as log:
@@ -2201,7 +2214,8 @@ close()
 ''')
                 cli.chmod(0o700)
                 fake_time = types.SimpleNamespace(time=lambda: float(clock.read_text()), sleep=time.sleep)
-                with patch.object(runner, 'time', fake_time), patch.object(runner, 'daemon_pid', return_value=1), \
+                with patch.dict(runner.SCENARIOS, first=dict(model_timeout=180)), \
+                        patch.object(runner, 'time', fake_time), patch.object(runner, 'daemon_pid', return_value=1), \
                         patch.object(instance, 'build', return_value=root):
                     instance.run()
 

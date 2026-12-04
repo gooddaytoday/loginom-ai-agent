@@ -2130,9 +2130,9 @@ def model_finish_times(path, session=None, *, two_turn=False):
                             timestamp = event.get('at')
                     else:
                         session = session or event.get('sessionID')
-                        part = event.get('part')
-                        if (session and event.get('sessionID') == session and event.get('type') == 'step_finish'
-                                and isinstance(part, dict) and part.get('reason') == 'stop'):
+                        status = event.get('status')
+                        if (session and event.get('sessionID') == session and event.get('type') == 'session.status'
+                                and isinstance(status, dict) and status.get('type') == 'idle'):
                             timestamp = event.get('timestamp')
                     if type(timestamp) in (int, float):
                         finished = timestamp / scale
