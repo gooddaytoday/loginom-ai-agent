@@ -37,14 +37,21 @@ try {
     await table.waitFor()
   }
   const download = async (name) => {
-    await row(name).click()
+    stage = "select one CSV for Studio download"
+    const checkbox = row(name).locator("xpath=ancestor::tr[1]").locator("[data-tid*=';colCheck_']:visible")
+    await checkbox.click()
+    stage = "start browser download from Studio"
     const pending = page.waitForEvent("download")
     void pending.catch(() => {})
     await button("Download").click()
-    const item = control("mn;btnDownload;mn;mn.i")
-    if (await item.isVisible()) await item.click()
+    const item = suffix("FileStorageForm;mniDownload")
+    const choice = await Promise.race([pending.then(() => false), item.waitFor().then(() => true)])
+    if (choice) await item.click()
+    stage = "read downloaded CSV bytes"
     const stream = await (await pending).createReadStream()
-    return Buffer.concat(await Array.fromAsync(stream)).toString("base64")
+    const bytes = Buffer.concat(await Array.fromAsync(stream)).toString("base64")
+    await checkbox.click()
+    return bytes
   }
 
   stage = "navigate to configured Studio URL"
