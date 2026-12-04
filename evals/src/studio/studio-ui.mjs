@@ -29,7 +29,7 @@ try {
   })
   const breadcrumb = (location) => suffix(`cnrNaviMode;b.s_${location}`)
   const entries = async () => (await table.locator("[data-tid*='FileStorageForm;colName_']:visible").allTextContents())
-    .map(name => name.trim()).filter(name => name !== "..")
+    .filter(name => name !== "..")
   const button = (name) => suffix(`FileStorageForm;btn${name}`)
   const openFolder = async () => {
     await row(folder).dblclick()
@@ -137,16 +137,6 @@ try {
     if (names.length !== 1 || names[0] !== requiredNames[0] || await download(requiredNames[0]) !== csv)
       throw Error()
     result = { version, edition }
-  } else if (action === "observe") {
-    stage = "read current contents in a fresh Studio session"
-    await openFolder()
-    const names = await entries()
-    stage = "download expected entries from Studio"
-    const files = []
-    for (const name of names) {
-      files.push({ name, ...(requiredNames.includes(name) && { base64: await download(name) }) })
-    }
-    result = { files }
   } else if (action === "inspect") {
     stage = "open fresh attempt folder and enumerate entries"
     await openFolder()

@@ -13,7 +13,7 @@
 | `STUDIO_EVAL_CLI` | Абсолютный путь к установленному `bin/loginom-ai-agent-cli`. Runner проверяет SHA исходников и хэш бинарника по манифесту установки. |
 | `STUDIO_EVAL_PRODUCT_SHA` | Полный SHA проверяемого продукта. |
 | `STUDIO_EVAL_ACCOUNT` | Закрытый JSON-файл назначенной роли с полями `loginom.url`, `loginom.username`, `loginom.password` и `package_directory`. |
-| `STUDIO_EVAL_OAUTH` | Штатный `auth.json` профиля CLI с действующим OpenAI OAuth. Порог действительности токена при старте 15 минут. |
+| `STUDIO_EVAL_OAUTH` | Штатный `auth.json` профиля CLI с действующим OpenAI OAuth. Порог действительности токена при старте 20 минут. |
 | `STUDIO_EVAL_PLAYWRIGHT` | Абсолютный путь к `playwright/index.mjs` для независимого чтения Studio. |
 | `STUDIO_EVAL_BROWSER` | Путь к исполняемому файлу Chromium для браузерной проверки. |
 

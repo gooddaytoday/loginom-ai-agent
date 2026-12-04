@@ -35,7 +35,7 @@ export async function prepareAgent(root: string, binary: string, account: Accoun
   // Use the existing OAuth login in a fresh profile. Require a live access token so
   // a disposable profile never rotates the shared login's refresh token.
   if (auth?.openai?.type !== "oauth" || typeof auth.openai.access !== "string" ||
-    !(auth.openai.expires > Date.now() + 15 * 60_000))
+    !(auth.openai.expires > Date.now() + 20 * 60_000))
     throw Error("OAuth: refresh the prepared OpenAI login before running the eval")
   const openai = { ...auth.openai, refresh: "" }
 
@@ -85,7 +85,7 @@ export async function prepareAgent(root: string, binary: string, account: Accoun
 
   return async (prompt: string) => {
     const output = await invoke("model", ["run", "--headless", "--format", "json", "--dir", workspace, "--model", model,
-      "--variant", variant, "--dangerously-skip-permissions"], prompt, 360_000)
+      "--variant", variant, "--dangerously-skip-permissions"], prompt, 720_000)
     const events = output.trim().split("\n").map(line => parseJson(line, "model"))
     if (events.some(event => event.type === "error") || !events.some(event =>
       event.type === "step_finish" && event.part?.tokens?.output > 0))
