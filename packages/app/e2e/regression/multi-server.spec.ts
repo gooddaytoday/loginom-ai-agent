@@ -145,8 +145,6 @@ test("settings opened from a remote session keep the remote scope", async ({ pag
   await expect(settings.getByRole("tab", { name: "Models", exact: true })).toHaveAttribute("aria-selected", "true")
   await expect(settings.getByRole("searchbox", { name: "Search models" })).toBeFocused()
   await page.keyboard.press("Escape")
-  await expect(settings).toBeFocused()
-  await page.keyboard.press("Escape")
   await expectPath(page, sessionHref(sessionB.id, REMOTE_SERVER))
   await expectSessionTitle(page, sessionB.title)
 })

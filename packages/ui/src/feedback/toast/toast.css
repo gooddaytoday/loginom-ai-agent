@@ -46,6 +46,11 @@
     overflow: visible;
   }
 
+  /* Fade the incoming toast at its final position so its buttons stay under the pointer. */
+  &[data-mounted="false"][data-front="true"] {
+    --y: translateY(0);
+  }
+
   &[data-expanded="false"][data-front="false"] > * {
     opacity: 0;
   }

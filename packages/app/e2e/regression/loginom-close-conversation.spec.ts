@@ -339,7 +339,7 @@ for (const width of [1440, 390]) {
     }
 
     await expect(navigation.sidebar).toBeHidden()
-    await expect.soft(trigger).toBeFocused()
+    await expect(page.getByRole("textbox", { name: "Промпт", exact: true })).toBeFocused()
     await trigger.press("Enter")
     await expect(navigation.sidebar).toBeVisible()
     await page.keyboard.press("Escape")

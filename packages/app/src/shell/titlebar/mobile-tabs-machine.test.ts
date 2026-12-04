@@ -31,6 +31,19 @@ const opensSettings = (effects: MobileTabsEffect[]) =>
   effects.filter((effect) => effect.type === "settings.open").length
 
 describe("mobile tabs drawer", () => {
+  test("a selected conversation opens after the drawer releases focus", () => {
+    const open = () => {}
+    const closing = replay([opened, { type: "tab.requested", open }, gone])
+    expect(closing.effects.some((effect) => effect.type === "tab.open")).toBe(false)
+    expect(transitionMobileTabs(closing.state, { type: "focus.released" }).effects).toContainEqual({
+      type: "tab.open",
+      open,
+    })
+
+    const reopened = replay([opened, { type: "focus.released" }], closing.state)
+    expect(reopened.effects.some((effect) => effect.type === "tab.open")).toBe(false)
+  })
+
   test("Settings opens once the drawer has slid out", () => {
     const closing = replay([opened, settings])
     expect(closing.state).toEqual({ status: "closing-to-settings", attempt: 1 })
@@ -42,7 +55,7 @@ describe("mobile tabs drawer", () => {
     expect(echoed.state).toBe(closing.state)
 
     const done = transitionMobileTabs(closing.state, gone)
-    expect(done.state).toEqual({ status: "closed", attempt: 1 })
+    expect(done.state).toEqual({ status: "closed", attempt: 1, restoreFocus: true })
     expect(done.effects).toEqual([{ type: "timer.clear" }, { type: "settings.open" }])
   })
 
@@ -87,7 +100,7 @@ describe("mobile tabs drawer", () => {
       { type: "viewport.changed", mobile: false },
     ] satisfies MobileTabsEvent[]) {
       const result = replay([opened, event])
-      expect(result.state).toEqual({ status: "closed", attempt: 0 })
+      expect(result.state).toEqual({ status: "closed", attempt: 0, restoreFocus: true })
       expect(result.effects).toEqual([])
     }
 
