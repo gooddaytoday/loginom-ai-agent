@@ -41,6 +41,7 @@ import type { WindowList } from "../../../loginom-host/src/windows"
 import { Effect, Layer, Option, Predicate, Schema } from "effect"
 import { HttpRouter, HttpServer, HttpServerResponse } from "effect/http"
 import { HttpApiBuilder, HttpApiSchema } from "effect/http-api"
+import type { Status as NetworkStatus } from "../../../loginom-host/src/network-settings-rpc"
 import { SERVER } from "./app"
 import {
   MockApi,
@@ -864,6 +865,15 @@ function mockHandlers(
       // A session with a finished answer asks whether it can be saved as a skill; the server says no in dashboard chats.
       if (ctx.params.rpcID === "loginom.conversation-skill" && ctx.params.method === "available")
         return { output: { available: false } }
+
+      // The policy banner reads the service's default network status when the app connects.
+      if (ctx.params.rpcID === "loginom.network" && ctx.params.method === "status")
+        return {
+          output: {
+            proxy: { source: "none", hosts: [] },
+            network: { mode: "online", preference: "online", locked: false },
+          } satisfies NetworkStatus,
+        }
 
       // Completed turns in ordinary history have no recorded export receipts.
       if (ctx.params.sessionID && ctx.params.rpcID === "loginom.exports" && ctx.params.method === "turn")

@@ -15,6 +15,8 @@ test('validation reuses HTTP bytes with fresh cookies and authenticates every ne
   const sessionEvents=[];
   const submitted=Promise.withResolvers();
   const completeLogin=Promise.withResolvers();
+  const policySubmit=Promise.withResolvers();
+  const policyResponse=Promise.withResolvers();
   const http=createServer(async(request,response)=>{
     if(request.url.startsWith('/static.js')){
       assets++;response.setHeader('Cache-Control','public, max-age=3600');response.setHeader('Content-Type','application/javascript');response.end('window.fixtureAsset=true;');return;
@@ -28,6 +30,7 @@ test('validation reuses HTTP bytes with fresh cookies and authenticates every ne
       submits++;let body='';for await(const chunk of request)body+=chunk;
       if(JSON.parse(body).password!=='fixture-password'){response.statusCode=403;response.end('{}');return;}
       if(submits===5){submitted.resolve();await completeLogin.promise;}
+      if(submits===7){policySubmit.resolve();await policyResponse.promise;}
       response.setHeader('Set-Cookie','fixture-auth=1; Path=/; SameSite=Lax');response.end('{}');return;
     }
     if(!request.url.startsWith('/app/')){response.statusCode=404;response.end();return;}
@@ -43,7 +46,7 @@ test('validation reuses HTTP bytes with fresh cookies and authenticates every ne
       </script>`);
   });
   await new Promise(resolve=>http.listen(0,'127.0.0.1',resolve));
-  t.after(async()=>{completeLogin.resolve();http.closeAllConnections();await new Promise(resolve=>http.close(resolve));await rm(root,{recursive:true,force:true});});
+  t.after(async()=>{completeLogin.resolve();policyResponse.resolve();http.closeAllConnections();await new Promise(resolve=>http.close(resolve));await rm(root,{recursive:true,force:true});});
   const initialCookies=[],events=[];
   const run=async(number,password='fixture-password',validationLogout=false,options={})=>loginBrowser({browserPath:process.env.LOGINOM_DOCK_TEST_BROWSER,
     profile:join(root,'profile-'+number),httpCachePath:join(root,'http-cache'),headless:true,
@@ -84,4 +87,14 @@ test('validation reuses HTTP bytes with fresh cookies and authenticates every ne
   });
   assert.deepEqual(result,[]);
   assert.deepEqual(sessionEvents,['logout','logout','read','logout']);
+
+  const policy=new AbortController();
+  const revoked=run(7,undefined,true,{signal:AbortSignal.any([policy.signal,t.signal])});
+  void revoked.catch(()=>{});
+  await Promise.race([policySubmit.promise,revoked.then(()=>{throw Error('Expected the login request');})]);
+  policy.abort(Error('LOGINOM_NETWORK_REVOKED'));
+  policyResponse.resolve();
+  await assert.rejects(revoked,/LOGINOM_LOGOUT_UNCONFIRMED|LOGINOM_NETWORK_REVOKED/);
+  assert.equal(logouts,3);
+
 });

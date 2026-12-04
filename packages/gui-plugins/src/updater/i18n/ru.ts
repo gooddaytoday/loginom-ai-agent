@@ -1,4 +1,5 @@
 export default {
+  "policy.administrator": "Задано администратором",
   "status.label": "Обновить",
   "action.checkNow": "Проверить сейчас",
   "action.checking": "Проверка…",

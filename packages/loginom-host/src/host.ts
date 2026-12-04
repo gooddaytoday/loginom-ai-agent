@@ -64,6 +64,11 @@ const PendingCopyJournal = Schema.Struct({
   }),
 })
 
+function verifiedBrowser(ready: object): Loginom.BrowserStatus {
+  const version = "loginomVersion" in ready ? ready.loginomVersion : undefined
+  return { state: "verified", ...(typeof version === "string" && version.length <= 110 && { version }) }
+}
+
 function resourceStartupError(error: unknown) {
   // JSON parser errors can quote the contents of the damaged manifest.
   return error instanceof SyntaxError
@@ -466,6 +471,7 @@ export async function createLoginomHost(options: {
     validationHttpCache = false,
     validationLogout = false,
     onWindow?: (value: unknown) => void,
+    validationOrigins?: readonly string[],
   ) {
     const validation = purpose === "validation"
     const packageFolder = typeof purpose === "object" ? purpose.packageFolder : undefined
@@ -594,6 +600,7 @@ export async function createLoginomHost(options: {
         packageDownload: typeof purpose === "object" ? purpose.packageDownload : undefined,
         validationHttpCache: httpCache,
         validationLogout,
+        validationOrigins,
         // CLI supplies its explicit browser policy for background launches too.
         headless: packageStorage || (purpose === "chat" ? options.headless === true : (options.preflightHeadless ?? true)),
         desktopWindow,
@@ -668,7 +675,7 @@ export async function createLoginomHost(options: {
   const service = await connectionService(
     connections,
     {
-      async check(connection, signal, settings) {
+      async check(connection, signal, settings, allowedOrigins) {
         signal?.throwIfAborted()
         const chat = randomUUID()
         // An overlapping check keeps its independent fresh cache; no queue or new deadline.
@@ -701,7 +708,7 @@ export async function createLoginomHost(options: {
             await knowledge.close()
           }
           signal?.throwIfAborted()
-          const child = await launch(connection, chat, "validation", signal, undefined, httpCache, settings).catch((error: unknown) => {
+          const child = await launch(connection, chat, "validation", signal, undefined, httpCache, settings, undefined, allowedOrigins).catch((error: unknown) => {
             if (error instanceof Error && Schema.is(Loginom.BrowserFailure)(error.message))
               return { state: "failed" as const, failure: error.message }
             throw error
@@ -712,7 +719,7 @@ export async function createLoginomHost(options: {
             throw error
           })
           signal?.throwIfAborted()
-          return { state: "verified" as const }
+          return verifiedBrowser(child.ready)
         } finally {
           if (httpCache) validationCache.inUse = false
           await Promise.all([
@@ -1807,7 +1814,7 @@ export async function createLoginomHost(options: {
         chat,
         launch(current.connection, chat, "chat", startup?.signal, startup?.deadline, false, false, onWindow).then(
           (child) => {
-            service.browserStatus(generation, { state: "verified" })
+            service.browserStatus(generation, verifiedBrowser(child.ready))
             return child
           },
           (error: unknown) => {

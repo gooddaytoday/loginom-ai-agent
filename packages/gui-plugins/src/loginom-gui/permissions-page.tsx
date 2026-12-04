@@ -4,7 +4,8 @@ import { createKeyed, createLatest, usePlugin, type SettingsPage } from "@openco
 import { createMemo, createSignal, createUniqueId, For, onCleanup, Show, untrack } from "solid-js"
 import type definition from "./index"
 import { initialPermissions, permissionPatch, permissionView, transitionPermissions } from "./permissions-machine"
-import { profileService } from "./profile-service"
+import { AdministratorLock } from "../administrator-lock"
+import { profileNetwork, profileService } from "./profile-service"
 
 const effects = ["allow", "ask", "deny"] as const
 
@@ -20,7 +21,7 @@ export default function PermissionsPage(props: Pick<Parameters<SettingsPage["ren
     const workspace = props.workspace
     const directory = workspace?.server === server.id ? workspace.directory : undefined
 
-    return { client: server.client, data: server.data, directory }
+    return { client: server.client, data: server.data, directory, server }
   })
 
   const [policyAttempt, setPolicyAttempt] = createSignal(0)
@@ -35,12 +36,19 @@ export default function PermissionsPage(props: Pick<Parameters<SettingsPage["ren
     const target = request.target
     const location = target.directory ? { directory: target.directory } : undefined
 
-    const result = await target.client.rpc(TerminalPolicyRpc).terminalPolicy(
-      {},
-      { location, signal: AbortSignal.any([signal, AbortSignal.timeout(12_000)]) },
-    )
+    const [result, network] = await Promise.all([
+      target.client.rpc(TerminalPolicyRpc).terminalPolicy(
+        {},
+        { location, signal: AbortSignal.any([signal, AbortSignal.timeout(12_000)]) },
+      ),
+      profileNetwork(target.server, signal).catch(() => undefined),
+    ])
 
-    return { disabled: result.disabled, owns: () => policySource() === request }
+    return {
+      disabled: result.disabled,
+      managed: result.disabled && network?.locked && network.mode !== "online",
+      owns: () => policySource() === request,
+    }
   })
 
   const terminalMode = () => {
@@ -248,6 +256,9 @@ export default function PermissionsPage(props: Pick<Parameters<SettingsPage["ren
                   dispatch({ type: "save", selected: [{ kind: "terminal", effect: checked ? "ask" : "deny" }] })
                 }
               />
+              <Show when={policy.latest?.owns() && policy.latest?.managed}>
+                <AdministratorLock label={ctx.t("policy.administrator")} />
+              </Show>
               <Show when={terminalAvailable()}>
                 <Override kind="terminal" />
               </Show>

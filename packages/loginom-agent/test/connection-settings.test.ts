@@ -2,6 +2,13 @@ import { expect, test } from "bun:test"
 import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { connectionService } from "@loginom-ai-agent/loginom-host/connection/connection-service"
+import { connectionStore } from "@loginom-ai-agent/loginom-host/connection/connection-store"
+import { Loginom } from "@loginom-ai-agent/loginom-host/loginom"
+import { credentials } from "@loginom-ai-agent/loginom-host/connection/credentials"
+import { NetworkMode } from "@loginom-ai-agent/product/network-mode"
+import { MachinePolicy } from "@loginom-ai-agent/product/policy"
+import { Schema } from "effect"
 import { NodeHostStartupError } from "@loginom-ai-agent/loginom-host/node-client"
 import { ConnectionSettingsRpc, type Candidate, type Issue } from "@loginom-ai-agent/loginom-host/settings-rpc"
 import { connectionSettings } from "../src/connection-settings"
@@ -49,6 +56,99 @@ test.each([false, true])("the settings RPC answers while the Host handshake is p
   } finally {
     handshake.resolve(connection)
     await ServiceHost.close()
+    await rm(data, { recursive: true, force: true })
+  }
+})
+
+test.skipIf(process.platform !== "linux")("saved connection checks follow the service's live network policy", async () => {
+  const data = await mkdtemp(join(tmpdir(), "saved-probe-policy-"))
+  try {
+    const probeInput = Schema.decodeUnknownSync(Schema.Struct({ allowedOrigins: Schema.optionalKey(Schema.Array(Schema.String)) }))
+    for (const hostname of ["0.0.0.0", "127.0.0.1"]) {
+      let hits = 0
+      using server = Bun.serve({
+        hostname,
+        port: 0,
+        fetch() {
+          hits++
+          return new Response("Loginom fixture")
+        },
+      })
+      const config = join(data, hostname)
+      const store = connectionStore(join(config, "connection"), credentials("linux"))
+      await store.initialize()
+      await store.stage({
+        url: server.url.href,
+        username: "analyst",
+        password: "TEST-PASSWORD",
+        apiKey: "TEST-API-KEY",
+        generation: 1,
+        revision: 1,
+      })
+      await store.activate(1)
+      const host = await connectionService(store, {
+        async check(record) {
+            await (await fetch(record.url, { proxy: false })).text()
+            return { state: "verified" }
+          },
+        async prepare() { return { async close() {} } },
+      })
+      let contents = ""
+      const network = NetworkMode.live(config, async () => MachinePolicy.parse(contents, join(config, "policy.json")))
+      let validationRequest: unknown
+      try {
+        await ServiceHost.start({
+          data: config,
+          liveNetwork: network,
+          connect: async () => ({
+            port: { postMessage() {}, on() {}, start() {} },
+            close: host.close,
+            async request(method, input, _timeout, signal) {
+              if (!signal) throw Error("Expected an operation signal")
+              const { allowedOrigins } = probeInput(input)
+              if (method === "connection.probe") return host.probe(signal, allowedOrigins)
+              if (method === "connection.settings.check") {
+                validationRequest = input
+                return host.api.check(Schema.decodeUnknownSync(Loginom.Candidate)(input), true, signal, allowedOrigins)
+              }
+              throw Error("Unexpected request")
+            },
+          }),
+        })
+        const context = {
+          signal: new AbortController().signal,
+          error: () => { throw Error("Unexpected probe error") },
+        }
+        const settings = connectionSettings()
+        const candidate: Candidate = {
+          revision: 1,
+          url: server.url.href,
+          username: "analyst",
+          password: { operation: "preserve" },
+        }
+        const local = hostname === "127.0.0.1"
+        for (const [policy, allowed] of [
+          ['{"network":"online"}', true],
+          ['{"network":"device"}', local],
+          ['{"network":"intranet"}', local],
+          ['{', local],
+          [JSON.stringify({ network: "intranet", allowedDestinations: [server.url.origin] }), true],
+          ['{"network":"online"}', true],
+        ] as const) {
+          contents = policy
+          const before = hits
+          expect(await settings.probe({}, context)).toEqual({ reachable: allowed })
+          expect(hits - before).toBe(allowed ? 1 : 0)
+          expect((await settings.check(candidate, context)).ok).toBe(allowed)
+          expect(hits - before).toBe(allowed ? 2 : 0)
+          if (policy === '{"network":"online"}') expect(validationRequest).toMatchObject({ networkMode: "online" })
+        }
+      } finally {
+        await ServiceHost.close()
+        await host.close()
+      }
+    }
+  } finally {
     await rm(data, { recursive: true, force: true })
   }
 })

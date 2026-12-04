@@ -865,7 +865,7 @@ export const builtins = compose({
   details,
   browser: { ...browser, mainEntry: () => import("./browser/main") },
   pairing: { ...pairing, mainEntry: () => import("./pairing/main") },
-  updater: { ...updater, mainEntry: () => import("./updater/main") },
+  updater,
   ssh: { ...ssh, mainEntry: () => import("./ssh/main") },
   wsl: { ...wsl, mainEntry: () => import("./wsl-main") },
   "microsoft-office": microsoftOffice,
@@ -874,6 +874,8 @@ export const builtins = compose({
   "loginom-gui": { ...loginom, mainEntry: () => import("./loginom-gui/main") },
 })
 ```
+
+Desktop attaches the updater main entry with `withUpdaterNetwork` using the effective startup network policy.
 
 The window list adds each window entry, loaded with the app. Loginom AI Agent enables WSL on Windows (C5.7). Pairing and SSH remain hidden in the window.
 

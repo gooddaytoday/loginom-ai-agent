@@ -107,6 +107,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
       <Suspense>
         <Section
           action={() => updaterAction(state(), windowState())}
+          managed={() => state()?.managed === true}
           run={() => {
             const run = updaterAction(state(), windowState()).run
 

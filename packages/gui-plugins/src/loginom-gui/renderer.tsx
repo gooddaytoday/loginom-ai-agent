@@ -61,6 +61,7 @@ import { registerTurnInterruption } from "./turn-interruption"
 import { registerSystemProxy } from "./system-proxy"
 import setupTurnPresentation from "./turn-presentation"
 import windowSetup from "./window-renderer"
+import { registerDiagnostics } from "./diagnostics"
 import { createConnection } from "./connection"
 
 const decodeLink = Schema.decodeUnknownOption(DashboardLink)
@@ -141,6 +142,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   registerPackageWindows(ctx, () => protection.active() !== undefined, packageSchema.openNode)
 
   const connection = createConnection(ctx)
+  const policyNotice = registerDiagnostics(ctx)
 
   const Documentation = lazy(() => import("./documentation"))
   const [chatAction, setChatAction] = createSignal<ChatAction>()
@@ -284,6 +286,15 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   const [savedPath, setSavedPath] = createSignal(desktop ? savedLocalPackagePath() : undefined)
   const [actions, setActions] = createSignal<readonly PackageAction[]>([])
 
+  function rememberPackage(input: RemotePackageSelection, action?: string) {
+    history.update((draft) => {
+      const usage = { package: input.package, usedAt: Date.now() }
+      const recent = action ? { ...usage, action } : usage
+      const account = input.connection.key
+      draft.accounts[account] = remember(draft.accounts[account] ?? [], recent)
+    })
+  }
+
   function selectPackage(entry?: PackageSelection, localPath?: string) {
     const path = desktop && entry?.kind === "file" ? localPath ?? desktop.pathForFile?.(entry.file) : undefined
 
@@ -324,18 +335,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
           close={dialog.close}
           showPage={options.showPage}
           select={(input) => {
-            if (input.kind === "loginom") {
-              history.update((draft) => {
-                const usage = {
-                  package: input.package,
-                  usedAt: Date.now(),
-                }
-
-                const recent = options.action ? { ...usage, action: options.action.title } : usage
-                const account = input.connection.key
-                draft.accounts[account] = remember(draft.accounts[account] ?? [], recent)
-              })
-            }
+            if (input.kind === "loginom") rememberPackage(input, options.action?.title)
 
             dialog.close()
             options.action?.run(input)
@@ -429,7 +429,13 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     },
     render: () => (
       <Suspense>
-        <Catalog />
+        <Catalog
+          openPackage={(selection) => {
+            rememberPackage(selection)
+            selectPackage(selection)
+            builtinContext(ctx).router.openPage("packages")
+          }}
+        />
       </Suspense>
     ),
   })
@@ -455,6 +461,18 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
         </Suspense>
       )
     },
+  })
+
+  ctx.add(Page, {
+    id: "edit-skill",
+    get title() {
+      return ctx.t("catalog.own.editPage")
+    },
+    render: () => (
+      <Suspense>
+        <NewSkill />
+      </Suspense>
+    ),
   })
 
   ctx.add(PermissionDock, {
@@ -489,7 +507,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     },
     render: (input) => (
       <Suspense>
-        <Diagnostics workspace={input.workspace} />
+        <Diagnostics workspace={input.workspace} policyNotice={policyNotice} />
       </Suspense>
     ),
   })

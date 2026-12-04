@@ -5,6 +5,7 @@ import { tmpdir } from "node:os"
 import path from "node:path"
 import { createInterface } from "node:readline"
 import { fileURLToPath } from "node:url"
+import { PublicSessionMessage } from "@opencode/protocol/groups/message"
 import { expect, type Page, type TestInfo } from "@playwright/test"
 import { Schema } from "effect"
 import type { GateScenario } from "../../../server/test/fixture/loginom-gate-scenarios"
@@ -39,6 +40,8 @@ const readStatus = Schema.decodeUnknownSync(
     graph: Schema.optional(Schema.Struct({ links: Schema.Array(Schema.String), resultRows: Schema.Number, importLabel: Schema.String })),
   }),
 )
+
+const readMessages = Schema.decodeUnknownSync(Schema.Struct({ data: Schema.Array(PublicSessionMessage) }))
 
 const promptAdmission = Schema.decodeUnknownSync(Schema.Struct({ id: Schema.String }))
 
@@ -143,7 +146,7 @@ async function openGate(page: Page, ready: ReturnType<typeof readReady>, appOrig
   const local = [appOrigin, ready.origin].map((origin) => RegExp.escape(origin)).join("|")
   await page.route(new RegExp(`^(?!(?:${local})/)https?://`), (route) => route.abort("blockedbyclient"))
   await seed(page, {
-    locale: scenario === "7" || scenario === "7b" || scenario === "8" ? "ru" : "en",
+    locale: scenario === "7" || scenario === "7b" || scenario === "e9" || scenario === "8" ? "ru" : "en",
     servers: [ready.origin],
     tabs: [{ session: ready.session, server: ready.origin }],
     settings: {
@@ -164,6 +167,20 @@ async function openGate(page: Page, ready: ReturnType<typeof readReady>, appOrig
     editor,
     model,
     submit,
+    async sessions(query = "") {
+      const response = await page.request.get(`${ready.origin}/api/session${query}`)
+      await expect(response).toBeOK()
+
+      return Schema.decodeUnknownSync(Schema.Struct({ data: Schema.Array(Schema.Struct({ id: Schema.String })) }))(
+        await response.json(),
+      ).data
+    },
+    async messages() {
+      const response = await page.request.get(`${ready.origin}/api/session/${ready.session}/message?limit=200`)
+      await expect(response).toBeOK()
+
+      return readMessages(await response.json()).data
+    },
     async status() {
       const response = await page.request.get(ready.origin + "/__gate")
       await expect(response).toBeOK()

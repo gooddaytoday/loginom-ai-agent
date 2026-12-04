@@ -32,6 +32,7 @@ import { Variant } from "./variant.js"
 import { KV } from "./kv.js"
 import snapshotText from "./models-dev/snapshot.txt" with { type: "text" }
 import { isV1, toV2 } from "./models-dev/v1.js"
+import { HostNetwork } from "./host-network.js"
 
 // Only the fields opencode reads are decoded. Unknown keys are ignored, and a model that
 // doesn't match is skipped rather than failing the whole catalog.
@@ -550,6 +551,8 @@ function cacheKey(source: string) {
   return `models-dev:v2:catalog:${Hash.fast(source)}`
 }
 
+class NetworkClosed extends Schema.TaggedError<NetworkClosed>()("ModelsDev.NetworkClosed", {}) {}
+
 export function bodyDigest(text: string) {
   return Hash.sha256(text)
 }
@@ -620,7 +623,9 @@ export const layer = (options?: Options) =>
         )
 
       const fetchApi = Effect.fn("ModelsDev.fetchApi")(function* (etag?: string) {
-        return yield* fetchPath(catalogPath, etag).pipe(
+        const online = yield* Effect.promise(HostNetwork.onlineSignal)
+        if (online?.aborted) return yield* new NetworkClosed()
+        const request = fetchPath(catalogPath, etag).pipe(
           // A custom mirror may only serve the v1 catalog, which is converted when decoded.
           Effect.catchIf(
             (error) =>
@@ -628,6 +633,7 @@ export const layer = (options?: Options) =>
             () => fetchPath("/api.json", etag),
           ),
         )
+        return yield* (online ? Effect.raceFirst(request, HostNetwork.networkClosed(online).pipe(Effect.andThen(new NetworkClosed()))) : request)
       })
 
       const loadFromFile = options?.file
@@ -664,7 +670,7 @@ export const layer = (options?: Options) =>
       })
 
       const fetchAndWrite = Effect.fn("ModelsDev.fetchAndWrite")(function* () {
-        const response = yield* fetchApi()
+        const response = yield* fetchApi().pipe(Effect.catchTag("ModelsDev.NetworkClosed", () => Effect.undefined))
         if (!response) return {}
         const catalog = yield* decodeCatalog(response.text)
         yield* writeCache(response.text, response.etag)
@@ -694,6 +700,7 @@ export const layer = (options?: Options) =>
       const get = (): Effect.Effect<readonly Snapshot[]> => cachedGet
 
       const refresh = Effect.fn("ModelsDev.refresh")(function* (force = false, checkAvailability = false) {
+        if ((yield* Effect.promise(HostNetwork.onlineSignal))?.aborted) return
         yield* lock
           .withPermit(
             Effect.gen(function* () {
@@ -717,7 +724,7 @@ export const layer = (options?: Options) =>
                 return { response, digest }
               }).pipe(
                 Effect.tap(() => markAvailability(true)),
-                Effect.tapError(() => markAvailability(false)),
+                Effect.tapError((error) => error._tag === "ModelsDev.NetworkClosed" ? Effect.void : markAvailability(false)),
               )
               // models.dev rarely changes between polls; skip invalidation and
               // the Refreshed event for a byte-identical body so downstream
@@ -733,6 +740,7 @@ export const layer = (options?: Options) =>
             }),
           )
           .pipe(
+            Effect.catchTag("ModelsDev.NetworkClosed", () => Effect.void),
             Effect.tapCause((cause) => Effect.logError("Failed to fetch models.dev", { cause: cause })),
             Effect.ignore,
           )
@@ -747,7 +755,12 @@ export const layer = (options?: Options) =>
         get,
         refresh,
         remoteAvailable: refreshEnabled
-          ? refresh(false, true).pipe(Effect.map(() => checked?.available ?? false))
+          ? Effect.gen(function* () {
+              const online = yield* Effect.promise(HostNetwork.onlineSignal)
+              if (online?.aborted) return false
+              yield* refresh(false, true)
+              return !online?.aborted && (checked?.available ?? false)
+            })
           : undefined,
         remoteAvailabilityChanges: refreshEnabled ? Stream.fromPubSub(availabilityChanges) : undefined,
       })

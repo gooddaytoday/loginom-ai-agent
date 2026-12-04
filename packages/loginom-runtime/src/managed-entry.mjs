@@ -151,12 +151,12 @@ const send = (message, disconnect = false) => {
       stop(error ? 1 : 0)
     })
 }
-function close(deadline) {
+function close(deadline, networkRevoked = false) {
   if (state.closing) return state.closing
   if (Number.isSafeInteger(deadline)) state.closeDeadline = deadline
   state.controller?.abort()
   state.nodeOutput?.controller.abort()
-  state.startupController.abort(Error("LOGINOM_HOST_CLOSED"))
+  state.startupController.abort(Error(networkRevoked ? "LOGINOM_NETWORK_REVOKED" : "LOGINOM_HOST_CLOSED"))
   state.closing = closeManagedResources(state, requests, { deadline })
   return state.closing
 }
@@ -223,6 +223,15 @@ function reserveBrowserCall() {
   const controller = new AbortController()
   state.controller = controller
   return { controller, schemaRead }
+}
+
+async function readLoginomVersion(page) {
+  try {
+    const version = await page?.evaluate(() => globalThis.bg?.app?.Version ?? null)
+    if (typeof version === "string" && version.length <= 110 && /^\d+\.\d+\.\d+(?:[-+][\w.+-]+)?$/u.test(version)) return version
+  } catch {
+    return undefined
+  }
 }
 
 async function handle(message) {
@@ -310,14 +319,21 @@ async function handle(message) {
       }
       if (input.validation === true) {
         const journal = validationPhasesPath(state.startupStateDir, input.chat)
+        let loginomVersion
         try {
-          await loginBrowser({ ...login, validationLogout, onPhase: event => startupPhase(event, journal) })
+          loginomVersion = await loginBrowser({
+            ...login,
+            validationLogout,
+            allowedOrigins: input.validationOrigins,
+            onPhase: event => startupPhase(event, journal),
+            readAuthenticated: readLoginomVersion,
+          })
         } catch (error) {
           if (!input.validationJournalByHost) await publishValidationPhases(state.startupStateDir, input.chat)
           throw error
         }
         if (!input.validationJournalByHost) await publishValidationPhases(state.startupStateDir, input.chat, true)
-        send({ id: message.id, result: { checked: true, protocol: 1, generation: input.generation } })
+        send({ id: message.id, result: { checked: true, protocol: 1, generation: input.generation, loginomVersion } })
         return
       }
       if (packageReader) {
@@ -505,6 +521,7 @@ async function handle(message) {
           manifestHash: resources.manifestHash,
           browserHash: resources.browserHash,
           clientRevision: session.metadata.clientRevision,
+          loginomVersion: await readLoginomVersion(authenticated.page),
         },
       })
       if (input.observeWindow === true && !login.headless && state.windowPage) {
@@ -532,7 +549,7 @@ async function handle(message) {
       return
     }
     if (message.operation === "close") {
-      await close(message.input?.deadline)
+      await close(message.input?.deadline, message.input?.networkRevoked === true)
       send({ id: message.id, result: { closed: true } }, true)
       return
     }

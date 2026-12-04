@@ -101,7 +101,19 @@ export async function packageConnection(server: ServerRef, signal: AbortSignal) 
 
       return toPackage(entry, "/user")
     },
+    previewScenario: (item: Pick<HubCard, "id" | "version">, signal: AbortSignal) =>
+      client.rpc(HubCatalogRpc).previewScenario({ id: item.id, version: item.version, generation }, {
+        location, signal: requestSignal(signal),
+      }),
+    openScenario: async (ticket: string, signal: AbortSignal) => {
+      const entry = await client.rpc(HubCatalogRpc).openScenario({ ticket, folder: "/user" }, {
+        location, signal: AbortSignal.any([signal, AbortSignal.timeout(155_000)]),
+      })
+      if (entry.path !== "/user/" + entry.name) throw Error("Unexpected scenario destination")
+      return toPackage(entry, "/user")
+    },
   }
 }
 
 export type Connection = NonNullable<Awaited<ReturnType<typeof packageConnection>>>
+import { HubCatalogRpc, type HubCard } from "@loginom-ai-agent/loginom-agent/hub-catalog"

@@ -7,6 +7,7 @@ import path from "node:path"
 import { cliCredentials } from "@loginom-ai-agent/loginom-host/connection/cli-credentials"
 import { connectionStore } from "@loginom-ai-agent/loginom-host/connection/connection-store"
 import { recoveryStore } from "@loginom-ai-agent/loginom-host/connection/recovery-store"
+import { MachinePolicy } from "@loginom-ai-agent/product/policy"
 import { copyProductSkillsFixture } from "../../loginom-host/test/fixtures/product-skills"
 import { writeHelp } from "../../loginom-runtime/client/test/support/help-fixture.mjs"
 import { resourceInventory } from "../../loginom-runtime/src/resource-inventory.mjs"
@@ -83,6 +84,7 @@ test("setup finishes resource verification before minting its validation token",
     state: "ready",
   }
   // A child process, so setup reads its own stdin.
+  const config = await temporary()
   const child = Bun.spawn(
     [
       process.execPath,
@@ -98,7 +100,7 @@ test("setup finishes resource verification before minting its validation token",
       if (method === "connection.check") return { validationId: "fresh", expiresAt: Date.now() + 300000 };
       throw Error("UNEXPECTED_METHOD");
     } };
-    await LoginomManagement.loginomManagement(host, "setup", { stdinJSON: true, acknowledge: false });
+    await LoginomManagement.loginomManagement(host, "setup", { config: ${JSON.stringify(config)}, stdinJSON: true, acknowledge: false });
     process.stdout.write(JSON.stringify(calls));
   `,
     ],
@@ -395,6 +397,107 @@ describe.skipIf(process.platform !== "linux")("loginom commands with the real No
     }
     expect(await fs.readdir(fixture.profile)).not.toContain(".writer")
   }, 120_000)
+
+  test.each(["check", "setup"])("loginom %s reports policy revocation during validation", async (action) => {
+    const fixture = await setupFixture(undefined, false, true)
+    expect(await loginom(fixture, ["status", "--format=json"])).toMatchObject({ code: 0 })
+    const config = path.join(fixture.profile, "config", "network.json")
+    await fs.writeFile(config, JSON.stringify({ network: "online" }))
+    const release = Promise.withResolvers<void>()
+    using stand = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch() {
+        await fs.writeFile(config, JSON.stringify({ network: "device" }))
+        await release.promise
+        return new Response(null, { status: 204 })
+      },
+    })
+    // Linux routes this address to the loopback listener. Product policy requires explicit admission for it.
+    const candidate = { ...login, url: `http://0.0.0.0:${stand.port}/app/` }
+    const root = path.join(fixture.profile, "loginom")
+    const store = connectionStore(path.join(root, "connection"), cliCredentials("linux", { root, resources: fixture.resources }))
+    await store.stage({ ...candidate, revision: 1, generation: 1, apiKey: "" })
+    await store.activate(1)
+    try {
+      const args = [action, "--headless", "--format=json"]
+      if (action === "setup") args.push("--stdin-json")
+      const result = await loginom(fixture, args, JSON.stringify(candidate), { NO_PROXY: "*", no_proxy: "*" })
+      expect(result).toMatchObject({
+        code: 1,
+        json: { ok: false, code: "LOGINOM_NETWORK_REVOKED" },
+      })
+      expect(result.stderr).toContain("Сетевая политика отозвала доступ к Loginom.")
+      expect(await loginom(fixture, ["status", "--format=json"])).toMatchObject({ json: { generation: 1 } })
+    } finally {
+      release.resolve()
+    }
+  }, 30_000)
+
+  test.skipIf(process.env.LOGINOM_AI_AGENT_TEST_DESTINATION_TMPFS !== "1")(
+    "standalone loginom commands obey the protected network policy",
+    async () => {
+      const file = MachinePolicy.filePath(process.platform)
+      const directory = path.dirname(file)
+      const mounts = (await fs.readFile("/proc/self/mountinfo", "utf8")).split("\n")
+      expect(mounts.some((line) => line.split(" ")[4] === directory && line.split(" - ")[1]?.startsWith("tmpfs "))).toBe(true)
+      expect(await fs.readdir(directory)).toEqual([])
+      const address = "192.0.2.2"
+      expect(Object.values(os.networkInterfaces()).flat().some((entry) => entry?.address === address)).toBe(true)
+      let requests = 0
+      using stand = Bun.serve({
+        hostname: "0.0.0.0",
+        port: 0,
+        fetch() {
+          requests++
+          return new Response(null, { status: 204 })
+        },
+      })
+      const external = `http://${address}:${stand.port}`
+      const loopback = `http://127.0.0.1:${stand.port}`
+      const cases = [
+        { name: "device", policy: { network: "device" }, externalAllowed: false },
+        { name: "invalid", policy: "{", externalAllowed: false },
+        { name: "intranet", policy: { network: "intranet" }, externalAllowed: false },
+        { name: "intranet with allowance", policy: { network: "intranet", allowedDestinations: [external] }, externalAllowed: true },
+        { name: "online", policy: { network: "online" }, externalAllowed: true },
+      ]
+      const failures = []
+      try {
+        for (const { name, policy, externalAllowed } of cases) {
+          await fs.writeFile(file, typeof policy === "string" ? policy : JSON.stringify(policy), { mode: 0o644 })
+          for (const [origin, allowed] of [[external, externalAllowed], [loopback, true]] as const) {
+            const fixture = await setupFixture(undefined, false, true)
+            const command = (args: string[], input?: string) =>
+              loginom(fixture, [...args, "--headless", "--format=json"], input, { NO_PROXY: "*", no_proxy: "*" })
+            expect(await command(["status"])).toMatchObject({ code: 0, json: { generation: 0 } })
+            const storeRoot = path.join(fixture.profile, "loginom")
+            const store = connectionStore(path.join(storeRoot, "connection"), cliCredentials("linux", { root: storeRoot, resources: fixture.resources }))
+            const candidate = { ...login, url: new URL("/app/", origin).href }
+            await store.stage({ ...candidate, revision: 1, generation: 1, apiKey: "" })
+            await store.activate(1)
+            for (const action of ["check", "setup"] as const) {
+              const before = requests
+              const result = action === "check"
+                ? await command(["check"])
+                : await command(["setup", "--stdin-json"], JSON.stringify(candidate))
+              const outcome = action === "check" ? result.json?.code : result.json?.state ?? result.json?.code
+              const success = action === "check" ? "LOGINOM_CONNECTION_VALID" : "ready"
+              const expected = allowed ? success : "LOGINOM_LOGIN_UNAVAILABLE"
+              if (requests - before !== Number(allowed) || result.code !== Number(!allowed) ||
+                  (outcome !== expected && !(allowed && action === "setup" && outcome === "starting"))) {
+                failures.push({ name, origin, action, requests: requests - before, code: result.code, outcome, stderr: result.stderr })
+              }
+            }
+          }
+        }
+        expect(failures).toEqual([])
+      } finally {
+        await fs.rm(file, { force: true })
+      }
+    },
+    120_000,
+  )
 
   test("management commands share durable setup and recovery semantics through the real Node host", async () => {
     const fixture = await setupFixture()
@@ -958,7 +1061,7 @@ async function temporary() {
 // Resources with the pinned Node, the built Host entry and a small shipped Help, as `build-cli.ts` lays them out. Help
 // and the browser are stubs: Help records each start, the browser each validation login, and the login succeeds unless
 // `browser` names its refusal. `skills` adds the product skills, which the server's product plugin offers.
-async function setupFixture(browser?: "LOGINOM_LOGIN_UNAVAILABLE", skills = false) {
+async function setupFixture(browser?: "LOGINOM_LOGIN_UNAVAILABLE", skills = false, observeValidation = false) {
   const root = await temporary()
   const resources = path.join(root, "resources")
   const starts = path.join(root, "help-starts.jsonl")
@@ -994,9 +1097,10 @@ async function setupFixture(browser?: "LOGINOM_LOGIN_UNAVAILABLE", skills = fals
     path.join(resources, "runtime", "src", "managed-entry.mjs"),
     `import { appendFileSync } from "node:fs";
     process.on("disconnect", () => process.exit(0));
-    process.on("message", m => {
+    process.on("message", async m => {
       if (m.operation === "start") {
         const { url, username, password } = m.input.connection;
+        if (${observeValidation}) await fetch(new URL("/login", url), { method: "POST" });
         appendFileSync(${JSON.stringify(validations)}, JSON.stringify({ validation: m.input.validation, headless: m.input.headless, pid: process.pid, url, username, password }) + "\\n");
         process.send(${JSON.stringify(browser ?? "")}
           ? { id: m.id, error: ${JSON.stringify(browser ?? "")} }

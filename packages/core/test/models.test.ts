@@ -1,4 +1,6 @@
 import { describe, expect, test } from "bun:test"
+import { ServiceHost } from "@loginom-ai-agent/loginom-agent"
+import { HostNetwork } from "@opencode/core/host-network"
 import { Money } from "@opencode/schema/money"
 import { Effect, Exit, Fiber, Layer, Ref, Scope, Stream, Tracer } from "effect"
 import { TestClock } from "effect/testing"
@@ -15,6 +17,7 @@ import { Provider } from "@opencode/core/provider"
 import { AbsolutePath } from "@opencode/core/schema"
 import { location } from "./fixture/location"
 import { it } from "./lib/effect"
+import { tmpdirScoped } from "./fixture/tmpdir"
 
 const cacheKey = "models-dev:v2:catalog"
 const metaKey = `${cacheKey}:meta`
@@ -870,6 +873,46 @@ describe("ModelsDev Service", () => {
       expect(final.calls.length).toBe(1)
       expect(final.calls[0].url).toContain(ModelsDev.catalogPath)
       expect(final.calls[0].userAgent).toContain("/opencode")
+    }),
+  )
+
+  it.live("manual catalog refresh waits for the service to return online", () =>
+    Effect.gen(function* () {
+      const directory = yield* tmpdirScoped()
+      let online = AbortSignal.abort()
+      yield* Effect.acquireRelease(Effect.sync(() => HostNetwork.register(ServiceHost)), (release) => Effect.sync(release))
+      yield* Effect.acquireRelease(
+        Effect.promise(() => ServiceHost.start({
+          data: directory.path,
+          liveNetwork: {
+            snapshot: async () => ({
+              mode: online.aborted ? "device" : "online",
+              policy: { kind: "absent", file: "policy.json" },
+              online,
+              outbound: online,
+            }),
+            save: async () => "unavailable",
+          },
+        })),
+        (host) => Effect.promise(host.close),
+      )
+      const cache = makeCache()
+      writeCache(cache, fixture)
+      const state = yield* Ref.make({ ...initialState, body: JSON.stringify(fixture2) })
+      yield* provided(
+        state,
+        cache,
+        Effect.gen(function* () {
+          const svc = yield* ModelsDev.Service
+          yield* svc.refresh(true)
+          expect((yield* Ref.get(state)).calls).toHaveLength(0)
+          expect(yield* svc.get()).toEqual(fixtureSnapshot)
+          online = new AbortController().signal
+          yield* svc.refresh(true)
+          expect((yield* Ref.get(state)).calls).toHaveLength(1)
+          expect(yield* svc.get()).toEqual(fixture2Snapshot)
+        }),
+      )
     }),
   )
 

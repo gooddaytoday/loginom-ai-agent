@@ -11,7 +11,7 @@ import { join } from "node:path"
 import { LoginomHost } from "@loginom-ai-agent/loginom-host/adapter"
 import { type DashboardRead, PublicationSource } from "@loginom-ai-agent/loginom-host/dashboard"
 import { hostError } from "@loginom-ai-agent/loginom-host/errors"
-import type { Loginom } from "@loginom-ai-agent/loginom-host/loginom"
+import { Loginom } from "@loginom-ai-agent/loginom-host/loginom"
 import type { PackageWorkflow } from "@loginom-ai-agent/loginom-host/package-schema"
 import type { Definition as NetworkSettingsRpc } from "@loginom-ai-agent/loginom-host/network-settings-rpc"
 import { launchNodeHost, NodeHostStartupError } from "@loginom-ai-agent/loginom-host/node-client"
@@ -21,6 +21,7 @@ import { decodeFolderListings, packageConnectionError, type ReadFolder, type Sto
 import { ReferenceResult, type ReadReferences } from "@loginom-ai-agent/loginom-host/package-references-contract"
 import type { UploadInput } from "@loginom-ai-agent/loginom-host/package-upload"
 import { WriteAcceptances, ResumeWriteCheck, ResumeWriteResult, WriteOutcomeAccept, WriteOutcomeInput, WriteOutcomeResult, StepCheckRequest, StepCheckResult } from "@loginom-ai-agent/loginom-host/step-state"
+import { requestProxy, type LiveServiceProxy } from "@loginom-ai-agent/loginom-host/system-proxy"
 import type { Port } from "@loginom-ai-agent/loginom-host/transport"
 import { WindowList } from "@loginom-ai-agent/loginom-host/windows"
 import { NetworkMode } from "@loginom-ai-agent/product/network-mode"
@@ -39,6 +40,8 @@ type Started = {
   readonly root: string
   readonly resources?: string
   readonly network?: NetworkMode.Mode
+  readonly liveNetwork?: NetworkMode.Live
+  readonly liveProxy?: LiveServiceProxy
   readonly networkSettings?: RpcHandlers<typeof NetworkSettingsRpc>
   ready: Promise<Connection | undefined>
   startup?: "starting" | "ready" | { reason: string }
@@ -63,6 +66,7 @@ const decodeView = Schema.decodeUnknownOption(Schema.Struct({
   generation: Schema.Number,
   state: Schema.optional(Schema.String),
   failure: Schema.optional(Schema.String),
+  browser: Schema.optional(Loginom.BrowserStatus),
 }))
 const decodePublication = Schema.decodeUnknownOption(Schema.NullOr(PublicationSource), { onExcessProperty: "error" })
 const decodePackageSnapshot = Schema.decodeUnknownSync(PackageSnapshot, { onExcessProperty: "error" })
@@ -81,6 +85,8 @@ export async function start(input: {
   resources?: string
   browserRecovery?: boolean
   network?: NetworkMode.Mode
+  liveNetwork?: NetworkMode.Live
+  liveProxy?: LiveServiceProxy
   connect?: () => Promise<Connection>
 }) {
   if (state.current && !state.current.closing) throw Error("LOGINOM_HOST_ALREADY_STARTED")
@@ -107,6 +113,8 @@ export async function start(input: {
     root,
     resources: input.resources,
     network: input.network,
+    liveNetwork: input.liveNetwork,
+    liveProxy: input.liveProxy,
     networkSettings: input.networkSettings,
     ready: Promise.resolve(undefined),
     startup: connect ? "starting" : undefined,
@@ -150,8 +158,55 @@ export function storageRoot() {
 
 export async function networkMode(config: string) {
   const current = state.current
+  if (current?.liveNetwork && !current.closing) return (await current.liveNetwork.snapshot()).mode
   return (current?.closing ? undefined : current?.network) ?? NetworkMode.read(config)
 }
+
+export async function networkSnapshot() {
+  const current = state.current
+  if (current?.liveNetwork && !current.closing) return current.liveNetwork.snapshot()
+}
+
+export function intranetProxy(network: NonNullable<Awaited<ReturnType<typeof networkSnapshot>>>) {
+  if (network.mode === "intranet") return state.current?.liveProxy?.(network)
+}
+
+type ModelFetchInit = BunFetchRequestInit
+
+export const protectModelFetch =
+  (send: (input: Request | string | URL, init?: ModelFetchInit) => Promise<Response>) =>
+  async (input: Request | string | URL, init?: ModelFetchInit) => {
+    const network = await networkSnapshot()
+    if (!network) return send(input, init)
+    const url = new URL(input instanceof Request ? input.url : input)
+    if (!NetworkMode.allows(network, url))
+      return Response.json({ error: { message: "Model destination is blocked by the network mode" } }, { status: 403 })
+    const caller = init?.signal ?? (input instanceof Request ? input.signal : undefined)
+    const signal = caller ? AbortSignal.any([caller, network.outbound]) : network.outbound
+    signal.throwIfAborted()
+
+    const options: ModelFetchInit = { ...init, signal }
+    if (network.mode !== "online") {
+      options.redirect = "error"
+      if (NetworkMode.isLoopback(url)) options.proxy = false
+      else {
+        const route = await intranetProxy(network)
+        signal.throwIfAborted()
+        if (route?.status.source === "unavailable")
+          return Response.json({ error: { message: "System proxy is unavailable" } }, { status: 503 })
+        options.proxy = (route && requestProxy(url, route.environment)) || false
+      }
+    }
+    return send(input, options)
+  }
+
+// Embedded hosts without a live policy retain their configured behavior.
+export async function onlineSignal() {
+  return (await networkSnapshot())?.online
+}
+
+export const networkClosed = NetworkMode.closed
+export const allowsDestination = NetworkMode.allows
 
 /** Read the conversation's existing runtime without taking a run lease. */
 export async function packageSchema(sessionID: string, target?: typeof PackageWorkflow.Type, signal?: AbortSignal) {
@@ -168,7 +223,7 @@ export function connected() {
 export function diagnosticsProfile() {
   const current = state.current
   if (!current || current.closing) return undefined
-  return { root: current.root, resources: current.resources, network: current.network }
+  return { root: current.root, resources: current.resources, network: current.network, liveNetwork: current.liveNetwork }
 }
 
 /**
@@ -297,6 +352,12 @@ async function connectionView() {
   const view = Option.getOrUndefined(decodeView(await request("connection.status", {})))
   if (!view) throw new Error("LOGINOM_REPLY_INVALID")
   return view
+}
+
+export async function packageLoginomVersion(generation: number) {
+  const view = await connectionView()
+  if (view.generation === generation && view.state === "ready" && view.browser?.state === "verified")
+    return view.browser.version
 }
 
 export const packageFolders = {
