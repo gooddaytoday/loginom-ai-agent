@@ -1,9 +1,17 @@
 {
   "package_path": "/demo-2026-10-22/s5-pivot.lgp",
-  "nodes": [],
+  "nodes": [
+    {
+      "type": "transform.cross_table"
+    }
+  ],
   "outputs": [
     {
       "output_node_type": "export_input",
+      "export_source_path": [
+        "transform.cross_table"
+      ],
+      "column_order": "exact",
       "ordered": false,
       "columns": [
         {
