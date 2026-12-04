@@ -46,9 +46,10 @@ export function SessionGoLimitTray(props: {
   const location = useWorkspaceLocation()
   const [limit, setLimit] = createSignal<GoLimit>()
 
-  // A refusal from the chosen model can arrive while its catalog is still loading.
+  // The chosen model is already known while the agent list is loading and model resolution can yield a fallback.
   const model = createMemo((previous?: string) => {
-    const chosen = props.selection()?.key()
+    const selection = props.selection()
+    const chosen = selection?.preview?.()?.model ?? selection?.key()
 
     return chosen ? `${chosen.providerID}:${chosen.modelID}` : previous
   })

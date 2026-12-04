@@ -805,12 +805,13 @@ for (const action of ["tray", "picker"] as const) {
       }),
     })
 
-    // The limit can arrive before a cold workspace has loaded the chosen model's catalog.
+    // Let the catalog arrive before the agents so the picker can briefly resolve a fallback model.
     const catalog = await holdRoute(page, /\/api\/model(\?|$)/, { method: "GET" })
+    const agents = await holdRoute(page, /\/api\/agent(\?|$)/, { method: "GET" })
     await page.goto(sessionHref(sessionID))
     const editor = page.locator('[data-component="composer-editor"]')
     await expect(page.getByText("Refactor the parser", { exact: true })).toBeVisible()
-    await catalog.arrived
+    await Promise.all([catalog.arrived, agents.arrived])
 
     // The refusal OpenCode Console sends a Go subscriber at a limit, as core records it.
     const body = {
@@ -844,6 +845,8 @@ for (const action of ["tray", "picker"] as const) {
     const limitMessage = /Go 5 hour usage limit reached\. It resets at .+?\./
     await expect(tray).toContainText(limitMessage)
     catalog.release()
+    await expect(tray.getByRole("button", { name: "Switch to a free model", exact: true })).toBeVisible()
+    agents.release()
     await expect(page.locator('[data-action="composer-model"]')).toContainText("GLM-5 Go")
     await expect(tray).toContainText(limitMessage)
     await expect(
