@@ -25,6 +25,10 @@ type SessionMessageData = DistributiveOmit<
 >
 export type SessionPartData = SessionMessage.AssistantContentEncoded
 
+// A server-owned fork marker, projected with the copy in the existing fork boundary column.
+export const temporaryForkMarker = "temporaryFork"
+type StoredForkBoundary = Session.ForkBoundary & { readonly [temporaryForkMarker]?: true }
+
 export const SessionTable = sqliteTable(
   "session_v2",
   {
@@ -36,7 +40,7 @@ export const SessionTable = sqliteTable(
     workspace_id: text().$type<Workspace.ID>(),
     parent_id: text().$type<SessionSchema.ID>(),
     fork_session_id: text().$type<SessionSchema.ID>(),
-    fork_boundary: text({ mode: "json" }).$type<Session.ForkBoundary>(),
+    fork_boundary: text({ mode: "json" }).$type<StoredForkBoundary>(),
     slug: text().notNull(),
     directory: directoryColumn().notNull(),
     path: pathColumn(),

@@ -41,6 +41,7 @@ import {
   BuiltinPanel,
   SESSION_DESKTOP_MIN_WIDTH,
   type BuiltinComposerNote,
+  type BuiltinContext,
   type BuiltinLayout,
   type BuiltinStoreFrom,
   type BuiltinStoreOptions,
@@ -134,6 +135,7 @@ type Attached = {
   mode: Accessor<"light" | "dark">
   routing: Accessor<boolean>
   path: Accessor<string>
+  workspace: BuiltinContext["router"]["workspace"]
   page: (plugin: string, id: string, query?: URLSearchParams) => void
   keybind: (command: string) => readonly string[]
   matches: (command: string, event: KeyboardEvent) => boolean
@@ -385,6 +387,7 @@ export function createHostApis() {
     router: (plugin) => ({
       routing: () => current()?.routing() ?? false,
       path: () => current()?.path() ?? "",
+      workspace: () => current()?.workspace(),
       openPage: (id, query) => write((value) => value.page(plugin, id, query)),
     }),
     keybinds: () => ({
@@ -1231,6 +1234,28 @@ export function createPluginAttachment(apis: HostApis) {
     return result
   }
 
+  const workspace = createMemo<ReturnType<Attached["workspace"]>>((previous) => {
+    const target = route()
+
+    if (target.type === "page" && previous) return previous
+
+    if (target.type === "session") {
+      const directory = global.serverCtx(target.server)?.data.session.get(target.sessionId)?.location.directory
+
+      return { server: target.server, directory }
+    }
+
+    if (target.type === "draft") {
+      const draft = tabs.store.find((tab) => tab.type === "draft" && tab.draftID === target.draftID)
+
+      if (draft?.type === "draft") return { server: draft.server, directory: draft.directory }
+    }
+
+    const selection = layout.home.selection()
+
+    return selection.server ? { server: selection.server, directory: selection.directory } : undefined
+  })
+
   const mounted: Attached = {
     sessions,
     current,
@@ -1270,6 +1295,7 @@ export function createPluginAttachment(apis: HostApis) {
     font: () => terminalFontFamily(settings.appearance.terminalFont()),
     routing: useIsRouting(),
     path: () => `${location.pathname}${location.search}`,
+    workspace,
     page: pages.openPage,
     keybind: command.keybindParts,
     matches: command.matches,

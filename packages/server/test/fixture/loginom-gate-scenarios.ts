@@ -34,6 +34,7 @@ export const gatePrompts = {
 }
 
 export const gateSkill = {
+  trialInstruction: "Проверь, что суммы двух выходов совпадают с итогом входа.",
   answer: "Фильтр строк делит данные на два выхода: «Соответствуют условию» и «Не соответствуют условию».",
   draft: {
     name: "Проверка двух выходов фильтра",
@@ -182,19 +183,22 @@ const relink = (operation: string) =>
 const outage = observe({ status: "FAILED", action_key: "workspace.observe" })
 const saved = { package_ref: { path: packagePath }, save_completed: true }
 
-export type GateScenario = "7" | "7b" | "8" | "9" | "10"
+const skillTurns: readonly Turn[] = [
+  { prompt: gatePrompts.skillContext, calls: [], reply: gateSkill.answer },
+  {
+    prompt: "Prepare a reusable Loginom skill",
+    calls: [],
+    skillDraft: gateSkill.draft,
+    reply: "Черновик готов. Проверьте его в редакторе.",
+  },
+]
+
+export type GateScenario = "7" | "7b" | "e9" | "8" | "9" | "10"
 
 export const gateScenarios: Record<GateScenario, readonly Turn[]> = {
   "7": [],
-  "7b": [
-    { prompt: gatePrompts.skillContext, calls: [], reply: gateSkill.answer },
-    {
-      prompt: "Prepare a reusable Loginom skill",
-      calls: [],
-      skillDraft: gateSkill.draft,
-      reply: "Черновик готов. Проверьте его в редакторе.",
-    },
-  ],
+  "7b": skillTurns,
+  e9: skillTurns,
   "8": [
     {
       prompt: gatePrompts.read,

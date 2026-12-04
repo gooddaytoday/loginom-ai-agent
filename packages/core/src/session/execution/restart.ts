@@ -53,6 +53,9 @@ const DEFAULT_MAX_ATTEMPTS = 10
 type Notices = Pick<Session.Interface, "synthetic">
 
 export interface Interface {
+  /** Removes unfinished temporary forks before accepting requests or resuming executions. */
+  readonly removeTemporaryForks: Effect.Effect<void>
+
   /**
    * Resumes Sessions whose execution claim was never released — turns orphaned
    * by a process that died without teardown, or interrupted by a graceful
@@ -395,6 +398,13 @@ export const layer = (options?: Options) =>
       }
 
       return Service.of({
+        removeTemporaryForks: Effect.gen(function* () {
+          yield* Effect.forEach(
+            yield* store.listTemporaryForks(),
+            (id) => sessions.remove(id).pipe(Effect.catchTag("Session.NotFoundError", () => Effect.void)),
+            { discard: true },
+          )
+        }),
         resumeSuspendedSessions: Effect.gen(function* () {
           const active = yield* execution.active
           const pending = yield* jobs.pendingBackground

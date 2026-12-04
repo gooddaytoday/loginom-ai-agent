@@ -109,7 +109,8 @@ const processEffect = Effect.fnUntraced(function* (options: Options, platform: N
       // Loginom AI Agent (B2.7c): one server writes a CLI profile (`.writer`); a second one opens neither its database nor
       // its Host.
       const profile = CliProfile.current()
-      if (profile && (yield* CliProfile.hold(profile.root, options.mode === "service")) === "incumbent") return
+      const profileWriter = profile && (yield* CliProfile.hold(profile.root, options.mode === "service"))
+      if (profileWriter === "incumbent") return
       // Desktop can launch the service directly without injecting its saved environment.
       Object.assign(process.env, ServiceConfig.processEnv(config.env))
       // Keep a package-manager or curl install replaceable while the service runs; Desktop updates its own copy.
@@ -207,6 +208,7 @@ const processEffect = Effect.fnUntraced(function* (options: Options, platform: N
             password,
             pty: { handoff },
             simulation: truthy(process.env.LOGINOM_AI_AGENT_SIMULATE),
+            ownsProfile: profileWriter === "held",
             database: {
               path: databasePath(global.data),
             },

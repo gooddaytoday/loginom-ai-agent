@@ -434,6 +434,18 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     },
   })
 
+  ctx.add(Page, {
+    id: "edit-skill",
+    get title() {
+      return ctx.t("catalog.own.editPage")
+    },
+    render: () => (
+      <Suspense>
+        <NewSkill />
+      </Suspense>
+    ),
+  })
+
   ctx.add(PermissionDock, {
     id: "loginom",
     matches: (request) => permissionDescription(request) !== undefined,

@@ -1,6 +1,8 @@
 export * as EventFeed from "./event-feed"
 
 import { Bus } from "@opencode/core/bus"
+import { Session } from "@opencode/core/session"
+import { temporaryForkMarker } from "@opencode/core/session/sql"
 import { Event } from "@opencode/schema/event"
 import { isOpenCodeEvent, type OpenCodeEvent } from "@opencode/protocol/groups/event"
 import { Cause, Context, Effect, Layer, Queue, Schema, Scope, Stream } from "effect"
@@ -88,6 +90,24 @@ export const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
     const bus = yield* Bus.Service
-    return yield* make(bus.listen)
+    const sessions = yield* Session.Service
+    const temporary = new Set<string>(yield* sessions.temporaryForks())
+
+    return yield* make((subscriber) =>
+      bus.listen((event) => {
+        const data = event.data
+        const sessionID =
+          data && typeof data === "object" && "sessionID" in data && typeof data.sessionID === "string"
+            ? data.sessionID
+            : event.durable?.aggregateID
+
+        if (!sessionID) return subscriber(event)
+        if (event.type === "session.forked" && event.metadata?.[temporaryForkMarker] === true) temporary.add(sessionID)
+        if (!temporary.has(sessionID)) return subscriber(event)
+        if (event.type === "session.deleted") temporary.delete(sessionID)
+
+        return Effect.void
+      }),
+    )
   }),
 )

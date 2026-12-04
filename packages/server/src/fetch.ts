@@ -45,9 +45,11 @@ export const make = Effect.fn("ServerFetch.make")(function* (options: ServerOpti
   const context = yield* Layer.build(
     createRoutes(options, () => [], boot.overrides ?? []).pipe(Layer.provide(HttpServer.layerServices)),
   ).pipe(withoutParentSpan)
+  const restart = Context.get(context, SessionRestart.Service)
+  yield* restart.removeTemporaryForks
   // Forked so the returned handler is never delayed; resumed drains are already
   // logged and durably recorded by the execution layer.
-  yield* Effect.forkDetach(Context.get(context, SessionRestart.Service).resumeSuspendedSessions)
+  yield* Effect.forkDetach(restart.resumeSuspendedSessions)
   return Context.get(context, HttpRouter.HttpRouter)
     .asHttpEffect()
     .pipe(
