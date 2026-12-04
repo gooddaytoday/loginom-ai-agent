@@ -1034,14 +1034,16 @@ export function createData(config: CreateDataInput) {
         return
       }
       case "session.renamed": {
+        const { sessionID, title } = event.data
+        const live = !config.connection || config.connection.status() === "connected"
+        if (!live) result.session.invalidate(sessionID)
         // Preserve the live title when it races the session's initial read.
         refresh(() => {
-          const family = sync.pending(`session.family:${event.data.sessionID}`)
-            ? result.session.sync(event.data.sessionID, { children: true })
+          const family = sync.pending(`session.family:${sessionID}`)
+            ? result.session.sync(sessionID, { children: true })
             : Promise.resolve()
-          return Promise.all([result.session.sync(event.data.sessionID), family]).then(() => {
-            if (store.session.info[event.data.sessionID])
-              setStore("session", "info", event.data.sessionID, "title", event.data.title)
+          return Promise.all([result.session.sync(sessionID), family]).then(() => {
+            if (live && store.session.info[sessionID]) setStore("session", "info", sessionID, "title", title)
           })
         })
         return
