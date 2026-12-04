@@ -3,9 +3,12 @@ import type { Status } from "@loginom-ai-agent/loginom-host/settings-rpc"
 import type { RemotePackageSelection } from "./contract"
 import {
   initial,
+  initialPackageRestore,
   initialSidebarAction,
   initialVariables,
+  packageRestoreView,
   transition,
+  transitionPackageRestore,
   transitionSidebarAction,
   transitionVariables,
   view,
@@ -59,6 +62,38 @@ test("the connection indicator follows Loginom reachability while the host stays
 })
 
 const validation = { ok: true, value: { validationId: "checked", expiresAt: 5000 } } as const
+
+test("local package restoration only publishes the current read", () => {
+  const first = new AbortController()
+  const second = new AbortController()
+  const file = new File(["package"], "current.lgp")
+  const restoring = transitionPackageRestore(initialPackageRestore, { type: "start", attempt: first })
+  expect(packageRestoreView(restoring)).toEqual({ emptyHint: "packages.localOpening" })
+
+  const restarted = transitionPackageRestore(restoring, { type: "start", attempt: second })
+  const stale = { type: "settled", attempt: first, file } as const
+  expect(transitionPackageRestore(restarted, stale)).toBe(restarted)
+
+  const restored = transitionPackageRestore(restarted, { type: "settled", attempt: second, file })
+  expect(packageRestoreView(restored).selection).toEqual({ kind: "file", file })
+
+  for (const type of ["reset", "disposed"] as const) {
+    const cleared = transitionPackageRestore(restarted, { type })
+    expect(packageRestoreView(cleared)).toEqual({ emptyHint: "packages.noSelection" })
+    expect(transitionPackageRestore(cleared, { type: "settled", attempt: second, file })).toBe(cleared)
+  }
+})
+
+test("a failed or empty local package read asks for a new selection", () => {
+  const attempt = new AbortController()
+  const restoring = transitionPackageRestore(initialPackageRestore, { type: "start", attempt })
+  const missing = { emptyHint: "packages.localUnavailable" } as const
+  expect(packageRestoreView(transitionPackageRestore(initialPackageRestore, { type: "unavailable" }))).toEqual(missing)
+
+  for (const file of [undefined, new File([], "empty.lgp")]) {
+    expect(packageRestoreView(transitionPackageRestore(restoring, { type: "settled", attempt, file }))).toEqual(missing)
+  }
+})
 
 test("closing and reopening package variables discards the previous reply", () => {
   const entry = {
