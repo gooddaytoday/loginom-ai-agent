@@ -122,6 +122,7 @@ export const dict = {
   "verified.gap.notRequested": "{{subject}} (не было запроса)",
   "verified.gap.unconfirmed": "{{subject}} (нет подтверждения)",
   "failure.packageOpenUnconfirmed": "Не удалось подтвердить открытие пакета в Loginom",
+  "failure.copyCheckRequired": "Не удалось подтвердить создание копии. Проверьте пакет перед повтором.",
   "failure.generic": "Не удалось выполнить шаг в Loginom",
   "failure.manualEdit": "Вы изменили схему во время шага: шаг остановлен, ваши правки остались в окне",
   "failure.graphConflict": "Не удалось сверить состояние схемы Loginom",

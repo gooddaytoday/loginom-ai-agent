@@ -1,4 +1,4 @@
-import { StepOperationId, type Step } from "@loginom-ai-agent/loginom-host/step-state"
+import { StepOperationId, uncertainStep, type Step } from "@loginom-ai-agent/loginom-host/step-state"
 import type { SessionMessage } from "@opencode/schema/session-message"
 import { Option, Predicate, Schema } from "effect"
 import { LoginomMetadata } from "./loginom-metadata"
@@ -38,10 +38,28 @@ export function stepFacts(value: unknown) {
   return Option.getOrUndefined(decode(value))
 }
 
+export const copyStateCheckCode = "state_check_required"
+
+export function legacyCopyCheck(tool: StepTool) {
+  const { state } = tool
+
+  if (tool.name !== "loginom_dock_prepare" || state.status !== "error" ||
+    state.input.copy_for_edit !== true || state.error.message !== copyStateCheckCode) return
+
+  const id = Option.getOrUndefined(operationId(state.input.operation_id)) ??
+    Option.getOrUndefined(operationId(tool.id))
+
+  if (id) return uncertainStep(id)
+}
+
 export function facts(tool: StepTool) {
   if (tool.state.status === "streaming") return
 
   const receipt = stepFacts(tool.state.metadata?.loginom)
+  const legacy = receipt?.step ? undefined : legacyCopyCheck(tool)
+
+  if (legacy) return { ...receipt, ...legacy }
+
   // Host failures reported before a runtime receipt use the tool call ID for display.
   if (receipt?.error?.source !== "host") return receipt
 }

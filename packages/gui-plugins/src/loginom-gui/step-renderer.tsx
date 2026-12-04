@@ -30,7 +30,7 @@ import {
   stepDetails,
   uploadPhrase,
 } from "./step-phrase"
-import { projectUploadSteps } from "./upload-timeline"
+import { projectSteps } from "./step-timeline"
 
 const modes = ["compact", "detailed"] as const
 
@@ -115,7 +115,7 @@ export function registerSteps(
       return ctx.t("step.label")
     },
     separate: true,
-    project: projectUploadSteps,
+    project: projectSteps,
     matches: (status, metadata, stopped) =>
       (status === "completed" && metadata.loginomWindowRestarted === true) ||
       isProtectedMetadata(metadata) ||
@@ -337,6 +337,9 @@ function Step(
     if (props.stopped) return ctx.t("step.stopped")
 
     if (failed()) {
+      if (props.tool === "loginom_dock_prepare" && props.input.copy_for_edit === true &&
+        facts()?.step?.reason === "unknown_write") return ctx.t("failure.copyCheckRequired")
+
       if (upload()?.issue === "open_unconfirmed") return ctx.t("failure.packageOpenUnconfirmed")
 
       const failure = native()
@@ -422,6 +425,7 @@ function Step(
         </span>
         <span
           class="min-w-0 break-words leading-5"
+          data-loginom-step-outcome={facts()?.step?.outcome}
           classList={{ "text-v2-text-text-base": failed() }}
           role={running() ? "status" : undefined}
           aria-live={running() ? "off" : undefined}

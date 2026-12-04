@@ -40,6 +40,7 @@ import { manualEditNotice } from "./manual-edits"
 import { copyQuestion } from "./permissions"
 import { rememberSavedPackage } from "./package-schema"
 import { visiblePackageAccess } from "./package-access"
+import { copyStateCheckCode } from "./step-attempts"
 import { PackageReview } from "@loginom-ai-agent/loginom-host/package-review"
 
 type Lease = ServiceHost.Lease
@@ -412,6 +413,7 @@ export async function dockTools(input: {
     return dockToolResult(result, lease.generation, {
       toolCallId: call.id,
       host,
+      ...(editCopy && { copyOperationId: operationId }),
       ...(file && (recorded === "duplicate" || recorded === "unavailable"
         ? { duplicateArtifactId: file.artifactId }
         : { agent: { export: file } })),
@@ -442,6 +444,7 @@ export async function dockTools(input: {
 }
 
 type DockMetadataInput = LoginomMetadataInput & {
+  copyOperationId?: string
   missingExport?: string
   hasSession?: (id: SessionID) => Promise<unknown>
   packageReview?: { sessionID: string; turnID: string }
@@ -497,6 +500,9 @@ export async function dockToolResult(
     .flatMap((block) => (block.type === "text" && typeof block.text === "string" ? [block.text] : []))
     .join("\n\n")
   const state = loginomResultState(result)
+  const copyCheck = state === "failed" && feed?.copyOperationId && text === copyStateCheckCode
+    ? uncertainStep(feed.copyOperationId)
+    : undefined
   const summary = oversized(text) ? loginomResultSummary(result) : undefined
   const outputPath = summary ? await retain(text) : undefined
   const body =
@@ -528,11 +534,16 @@ export async function dockToolResult(
           ? { operationId, state: state === "pending" ? "running" : "settled" }
           : feed.operation,
     },
-    Option.getOrUndefined(decodeStep(result._meta?.loginomFields)),
+    copyCheck ?? Option.getOrUndefined(decodeStep(result._meta?.loginomFields)),
   )
   const metadata = { generation, ...(loginom ? { loginom } : {}) }
   if (state === "failed")
-    throw new Tool.Error({ message: content || "LOGINOM_TOOL_FAILED", metadata: { ...metadata, isError: true } })
+    throw new Tool.Error({
+      message: copyCheck
+        ? "Copy creation could not be confirmed. Verify the package state before retrying."
+        : content || "LOGINOM_TOOL_FAILED",
+      metadata: { ...metadata, isError: true, ...(copyCheck && { loginomCopyError: copyStateCheckCode }) },
+    })
   const review = feed?.packageReview && state !== "pending"
     ? Option.getOrUndefined(decodePackageReview(result._meta?.packageCopyReview))
     : undefined
