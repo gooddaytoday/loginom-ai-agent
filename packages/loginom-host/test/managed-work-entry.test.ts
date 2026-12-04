@@ -71,6 +71,10 @@ async function managedFixture() {
       new URL("../../loginom-runtime/src/call-timeout.mjs", import.meta.url),
       "utf8",
     ),
+    "runtime/client/lib/artifact-delivery-timeout.mjs": await readFile(
+      new URL("../../loginom-runtime/client/lib/artifact-delivery-timeout.mjs", import.meta.url),
+      "utf8",
+    ),
     "runtime/src/dashboard-storage.mjs": await readFile(
       new URL("../../loginom-runtime/src/dashboard-storage.mjs", import.meta.url),
       "utf8",

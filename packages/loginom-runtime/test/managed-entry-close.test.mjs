@@ -25,7 +25,7 @@ for (const scenario of ["foreign-socket", "natural-exit", "browser-log", "reply-
   }
   await copyFile(new URL("../src/window-observer.mjs", import.meta.url), join(directory, "src/window-observer.mjs"))
   await mkdir(join(directory, "client/lib"), { recursive: true })
-  for (const name of ["browser-downloads", "step-progress", "package-copy", "loginom-feed-metadata"])
+  for (const name of ["artifact-delivery-timeout", "browser-downloads", "step-progress", "package-copy", "loginom-feed-metadata"])
     await copyFile(new URL(`../client/lib/${name}.mjs`, import.meta.url), join(directory, "client/lib", `${name}.mjs`))
   const files = {
     "src/resources.mjs": "export async function verifyResources() { return {manifestHash:'fixture',manifest:{}} }",
