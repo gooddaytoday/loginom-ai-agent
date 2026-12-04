@@ -104,7 +104,8 @@ class ExternalClient {
       this.f.events.push('saved-state');
       if(this.f.scenario==='state-unavailable')throw Error('Read response lost');
       value={version:1,session_id:'own-session',document_id:'own-doc',account:'test-2',package_path:this.f.path,
-        modified:this.f.scenario==='dirty-after-save'&&this.f.saves===1,observation:'after_confirmed_save',read_only:true,persisted_content_verified:false};
+        modified:(this.f.scenario==='dirty-after-save'||this.f.dirtyAfterSaveAs===true)&&this.f.saves===1,
+        observation:'after_confirmed_save',read_only:true,persisted_content_verified:false};
     }
     else if(this.f.savedFixture && code.includes('function inSavedFileTab')){
       this.f.events.push('saved-file');
@@ -1771,8 +1772,10 @@ for(const fault of ['none','transport'])test('ambiguous reopen then confirmed ov
  }finally{await client.close();await bridge.close();await rm(directory,{recursive:true,force:true});}
 });
 
-for(const mismatch of [true,false])
-test('the same chat can checkpoint only its verified new package after the runtime restarts: '+(mismatch?'different graph':'matching graph'),async t=>{
+for(const scenario of ['different graph','matching graph','dirty after verified Save As',
+  'dirty after unverified Save As','dirty after preparing again','dirty across runtime restart'])
+test('checkpoint access for an agent-created package: '+scenario,async t=>{
+  const mismatch=scenario==='different graph', dirty=scenario.startsWith('dirty');
   const directory=await mkdtemp(join(tmpdir(),'own-save-restart-'));
   t.after(()=>rm(directory,{recursive:true,force:true}));
   const resources=await createBundledSkillFixture(t),catalog=await createActionCatalogFixture(target);
@@ -1784,7 +1787,8 @@ test('the same chat can checkpoint only its verified new package after the runti
   const savedFixture=Buffer.from(await archive.close());
   const saveGraph={nodes:[],links:[],modules:[{id:moduleId,name:mismatch?'Unrelated':'Unit1',label:'Module',
     workflow:{nodes:[],serviceNodes:[],links:[],serviceLinks:[]}}]};
-  const f=current={scenario:'draft-navigated',events:[],busy:false,saves:0,path,receipts:new Map(),catalog,savedFixture,saveGraph};
+  const f=current={scenario:'draft-navigated',events:[],busy:false,saves:0,path,receipts:new Map(),catalog,savedFixture,saveGraph,
+    reopen:dirty,verifiedReopen:dirty,dirtyAfterSaveAs:dirty,bindingError:scenario==='dirty after unverified Save As'};
   const config={resources:resources.resources,actionManifestUri:catalog.manifestUri,actionManifestSha256:catalog.manifestSha256,
     mode:'executor-replay',resultProfile:'user-v1',apiKey:'test-only',endpoint:'https://dock.invalid/mcp',stateDir:directory,
     loginomUrl:'http://loginom.invalid/app',replayBootstrap:true,replayLoginUser:'test-2',closeSavedPackageOnShutdown:true};
@@ -1793,7 +1797,7 @@ test('the same chat can checkpoint only its verified new package after the runti
     digest:async file=>file===path?serverHash:null,
     verifiedVersion:async file=>file===path?{hash:serverHash,size:savedFixture.length,mtime:'2026-11-27T15:00:00.000Z'}:null,
   }};
-  async function runRuntime(prepare,action,operationId,copy=packageCopy,afterOpen){
+  async function runRuntime(prepare,action,operationId,copy=packageCopy,afterOpen,afterSave){
     const attempt=await mkdtemp(join(directory,'attempt-'));
     const session={directory:attempt,browserCli:'/test/browser',browserRoot:'/test',browserConfig:'/test/config',
       metadata:{client:'test',sessionId:'own-session',clientRevision:'a'.repeat(64)},async save(){},artifactStore:{list:()=>[],async releaseUploads(){}}};
@@ -1805,20 +1809,47 @@ test('the same chat can checkpoint only its verified new package after the runti
       assert.equal(JSON.parse(opened.content[0].text).workspace?.status,'READY',opened.content[0].text);
       await afterOpen?.(client);
       const reply=await client.callTool({name:'dock_action_run',arguments:{action_key:action,parameters:{path},operation_id:operationId}});
+      await afterSave?.(client,reply);
       return JSON.parse(reply.content[0].text);
     }finally{await client.close();await bridge.close();}
   }
-  const created=await runRuntime({intent:'new_draft'},'package.save_as','first-save');
+  const followupAllowed=scenario==='dirty after verified Save As';
+  const open={intent:'open_package',package_path:path};
+  const finishSave=dirty&&scenario!=='dirty across runtime restart'?async(client,reply)=>{
+    const advice=JSON.parse(reply.content.find(block=>block.text?.startsWith('{"kind":"dock_saved_package_state"')).text);
+    assert.equal(advice.modified,true);
+    assert.equal(advice.next_step.arguments.action_key,'package.save_checkpoint');
+    f.verifiedReopen=false;
+    if(scenario==='dirty after preparing again'){
+      const prepared=await client.callTool({name:'dock_prepare',arguments:{...open,operation_id:'new-package-binding'}});
+      assert.equal(JSON.parse(prepared.content[0].text).workspace?.status,'READY');
+    }
+    if(followupAllowed){
+      for(const [operationId,actionKey,destination] of [['wrong-action','package.save_as',path],
+        ['wrong-path','package.save_checkpoint',secondPath]]){
+        const refused=await client.callTool({name:'dock_action_run',arguments:{
+          action_key:actionKey,parameters:{path:destination},operation_id:operationId}});
+        assert.equal(JSON.parse(refused.content[0].text).status,'NOT_APPLIED');
+      }
+    }
+    const finished=await client.callTool({name:advice.next_step.tool,arguments:{
+      ...advice.next_step.arguments,operation_id:'finishing-checkpoint'}});
+    assert.equal(JSON.parse(finished.content[0].text).status,followupAllowed?'SUCCEEDED':'NOT_APPLIED',finished.content[0].text);
+  }:undefined;
+  const created=await runRuntime({intent:'new_draft'},'package.save_as','first-save',undefined,undefined,finishSave);
   assert.equal(created.status,'SUCCEEDED',JSON.stringify(created));
   f.scenario='opened-clean';
-  const open={intent:'open_package',package_path:path};
   const continued=await runRuntime(open,'package.save_checkpoint','continued-save');
-  if(mismatch){
+  if(mismatch||dirty&&!followupAllowed){
     assert.equal(continued.status,'NOT_APPLIED',JSON.stringify(continued));
     assert.equal(f.saves,1);
     return;
   }
   assert.equal(continued.status,'SUCCEEDED',JSON.stringify(continued));
+  if(followupAllowed){
+    assert.equal(f.saves,3);
+    return;
+  }
   const differentChat={...packageCopy,file:join(directory,'other-chat','package-copy.json')};
   const foreign=await runRuntime(open,'package.save_checkpoint','foreign-save',differentChat);
   assert.equal(foreign.status,'NOT_APPLIED',JSON.stringify(foreign));
