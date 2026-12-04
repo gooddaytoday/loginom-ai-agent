@@ -467,7 +467,8 @@ for(const earlierOpen of [false,true])test('managed shutdown after a build refus
     assert.equal(cleanup.reason,earlierOpen?'CONFIRMED_SAVE_REQUIRED':undefined);
     assert.equal(f.events.includes('package-cleanup'),false);
     assert.equal(f.events.includes('browser-close'),true);
-    if(!earlierOpen)await assert.rejects(stat(profile),{code:'ENOENT'});
+    if(earlierOpen)assert.equal((await stat(profile)).isDirectory(),true);
+    else await assert.rejects(stat(profile),{code:'ENOENT'});
   }finally{await client.close();await bridge.close();await rm(directory,{recursive:true,force:true});}
 });
 

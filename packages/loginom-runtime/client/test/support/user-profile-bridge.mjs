@@ -467,6 +467,7 @@ test('managed user preparation returns local pins and dynamic knowledge without 
     // #1272 waits for a settled Home/Files/workflow before binding identity.
     // A loading mask is pending; an unknown dialog must still refuse before upload.
     identityPage.add('button','MF;TF-1;HomePage;btnCreateUnsavedPackage');
+    const beforeMismatch=browserCalls.length;
     identityPage.app.Version='7.5.0-beta+build.8673';
     const mismatched=await bridge.prepareLocalPackage({intent:'open_package',operation_id:expectedOperation},
       {artifactID:artifact.artifact_id,uploadGrantID:artifact.upload.grant_id},{signal:new AbortController().signal});
@@ -477,6 +478,9 @@ test('managed user preparation returns local pins and dynamic knowledge without 
     assert.equal(mismatch.workspace.effect_possible,false);
     assert.equal(session.metadata.workspacePreparation.effect_possible,false);
     assert.equal(packageDeliveries.length,0);
+    const mismatchCalls=browserCalls.slice(beforeMismatch);
+    assert.equal(mismatchCalls.length,1);
+    assert.match(mismatchCalls[0].arguments.code,/"identityOnly":true/);
     identityPage.app.Version=compatibility.loginom_build;
     const mask=identityPage.add('div','preparation-blocker');mask.attrs.class='x-window';
     const refused=await bridge.prepareLocalPackage({intent:'open_package',operation_id:expectedOperation},

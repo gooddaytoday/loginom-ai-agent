@@ -43,7 +43,7 @@ test('LGD cold audits retained source before execution and materialized output p
   const calls=[];let materialized=false;
   const result=run({sampling:undefined,expectedOutputs:[{output_node_type:'imports.lgd',output_port:0,rows:[{RecordId:1}]}],
    expected:{nodes:[{type:'imports.lgd'}],lgd:{columns:[field],...(variable?{source_variable:'SourceFile'}:{})}},graph:{nodes:[target]},saved:{path:'/own/lgd.lgp'},
-   prepared:{document_id:'doc',workflow_ref:{}},origin:'https://app.loginom.ai',multiple:true,session:'cold',
+   prepared:{document_id:'doc',workflow_ref:{}},origin:'https://app.loginom.ai',build:'7.5.0-beta+build.8672',multiple:true,session:'cold',
    load:async()=>({}),execute:async()=>({}),record:async()=>{},createNodeProcedure:()=>({readOutputPort:async()=>{calls.push('read');return {verified:true,cleanup_complete:true,output:{row_count:1,sample_complete:true}};}}),withBrowserReceipt:()=>'',
    createNodeExecutionProcedure:()=>({}),performColdNodeAction:async()=>{},coldProcessObservation:()=>({execute:async()=>{},observe:async()=>{}}),
    selectColdOutputReads:()=>[{node:target,ports:[{port:0}]}],
