@@ -3,6 +3,7 @@ from importlib.util import module_from_spec, spec_from_file_location
 from io import StringIO
 import json
 from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
@@ -137,6 +138,58 @@ class MergeGateTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("CI_HEAD_MISMATCH", message)
         self.assertFalse(any(args[:3] == ("gh", "pr", "merge") for args in calls))
+
+    def test_merges_with_both_exact_review_passes(self):
+        command, calls = self.services()
+        with TemporaryDirectory() as directory:
+            evidence = Path(directory) / "reviews.txt"
+            evidence.write_text(f"Ревью\nCURSOR_REVIEW=PASS:{SHA}\nCODEX_REVIEW=PASS:{SHA}\n", encoding="utf-8")
+            code, message = self.check_pr(
+                command, "--require-code-review", "--review-evidence-file", str(evidence), "--merge",
+            )
+        self.assertEqual(code, 0, message)
+        self.assertIn("MERGE_SHA=" + MERGE_SHA, message)
+        self.assertEqual(calls[-2], ("gh", "pr", "merge", "42", "--merge", "--match-head-commit", SHA))
+
+    def test_refuses_a_fail_even_with_both_exact_review_passes(self):
+        with TemporaryDirectory() as directory:
+            evidence = Path(directory) / "reviews.txt"
+            for reviewer in ("CURSOR_REVIEW", "CODEX_REVIEW"):
+                with self.subTest(reviewer=reviewer):
+                    evidence.write_text(
+                        f"CURSOR_REVIEW=PASS:{SHA}\nCODEX_REVIEW=PASS:{SHA}\n{reviewer}=FAIL:{SHA}\n",
+                        encoding="utf-8",
+                    )
+                    command, calls = self.services()
+                    code, message = self.check_pr(
+                        command, "--require-code-review", "--review-evidence-file", str(evidence), "--merge",
+                    )
+                    self.assertEqual(code, 1, message)
+                    self.assertIn(f"{reviewer}=FAIL:{SHA}", message)
+                    self.assertFalse(any(args[:3] == ("gh", "pr", "merge") for args in calls))
+
+    def test_refuses_missing_or_invalid_review_evidence(self):
+        with TemporaryDirectory() as directory:
+            evidence = Path(directory) / "reviews.txt"
+            cursor_pass = f"CURSOR_REVIEW=PASS:{SHA}\n".encode()
+            cases = (
+                ("no option", None, None),
+                ("missing file", evidence, None),
+                ("cannot read directory as file", Path(directory), None),
+                ("invalid UTF-8", evidence, b"\xff"),
+                ("one reviewer", evidence, cursor_pass),
+                ("wrong SHA", evidence, cursor_pass + f"CODEX_REVIEW=PASS:{BASE_SHA}\n".encode()),
+                ("embedded marker", evidence, cursor_pass + f"quoted CODEX_REVIEW=PASS:{SHA}\n".encode()),
+            )
+            for name, path, content in cases:
+                with self.subTest(case=name):
+                    if content is not None:
+                        evidence.write_bytes(content)
+                    command, calls = self.services()
+                    options = ("--review-evidence-file", str(path)) if path is not None else ()
+                    code, message = self.check_pr(command, "--require-code-review", *options, "--merge")
+                    self.assertEqual(code, 1, message)
+                    self.assertFalse(any(args[:3] == ("gh", "pr", "merge") for args in calls))
 
     def test_refuses_a_head_or_base_that_moves_after_the_checks(self):
         for field, failure in (("headRefOid", "HEAD_CHANGED"), ("baseRefOid", "BASE_CHANGED")):
