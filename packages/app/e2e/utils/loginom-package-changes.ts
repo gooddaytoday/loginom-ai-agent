@@ -103,7 +103,9 @@ export async function setupPackageChanges(
     running?: boolean
     // The session reports idle before the final assistant reply arrives.
     openReply?: "empty-text" | "new-text"
+    beforeStatusResponse?: (outcome: CopyOutcome) => Promise<void>
     beforeReplaceResponse?: () => Promise<void>
+    beforeSaveResponse?: () => Promise<void>
     failedReplaceResponse?: "disconnect" | "unavailable"
     changed?: boolean
     schema?: boolean
@@ -276,7 +278,11 @@ export async function setupPackageChanges(
       if (method === "status") {
         statusReads++
 
-        return { output: state.outcome }
+        const outcome = state.outcome
+
+        if (options.beforeStatusResponse) await options.beforeStatusResponse(outcome)
+
+        return { output: outcome }
       }
 
       calls.push({ method, input })
@@ -310,6 +316,8 @@ export async function setupPackageChanges(
           return { output: target }
         }
       }
+
+      if (method === "save-version" && options.beforeSaveResponse) await options.beforeSaveResponse()
 
       if (method === "save-version" && options.interrupted) {
         state.outcome = { kind: "pending", action: "save-version" }
