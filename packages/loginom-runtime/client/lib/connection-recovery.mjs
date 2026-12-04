@@ -37,7 +37,8 @@ export async function guardLoginomConnection(page, binding, storageSession) {
   // Save As can change the package inventory before its reply is lost. Only
   // its reconciliation may cross that change; the caller must still prove the
   // exact destination, full graph and GUID/types before rebinding receipts.
-  const saveRecovery=storageSession==='save-reconcile';
+  const originalSave=storageSession==='save-reconcile-original';
+  const saveRecovery=originalSave||storageSession==='save-reconcile';
   const store=storageSession&&!saveRecovery?(prep.downloadConnectionGuard??=new Map()):(prep.connectionGuard??=new Map());
   let a=store.get(b.session_id);
   const unchanged=()=>a&&a.document===document&&a.connection===c&&a.remote===c.FRemoteSession&&a.session===c.FSession
@@ -47,7 +48,7 @@ export async function guardLoginomConnection(page, binding, storageSession) {
   // lost click reply) cannot authorize another gesture.
   const prompt=globalThis.Ext?.Msg?.cfg;
   const retry=!!(a?.pending&&a.prompt&&prompt&&a.prompt!==prompt);
-  if(storageSession==='verify'&&!unchanged())return {reason:'owner'};
+  if((storageSession==='verify'||originalSave||saveRecovery&&a)&&!unchanged())return {reason:'owner'};
   if(a?.pending||mode==='verify'||mode==='reserve'){
    if(!unchanged())return {reason:'owner'};
    if(mode==='reserve'){

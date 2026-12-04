@@ -1994,6 +1994,12 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
     ]);
     return { file_picker: filePicker, message, error, busy_mask: masks.length > 0 };
   };
+  const saveWindowIsQuiet = async () => {
+    const blockers = '[role="dialog"],.x-window,.bg-dialog,.x-message-box,.x-mask-msg,[data-tid$=";WizrdMCF"]';
+    return !Object.values(await readSaveDialogState()).some(Boolean)
+      && !(await resolve('packages.save_as', {}, { cardinality: 'zeroOrOne', stable: false }))
+      && !(await visible(page.locator(blockers))).length;
+  };
   const readSaveReconnectPrompt = async () => {
     const title = page.locator('[data-tid="msgbox;p.h;p.t"]');
     return await title.count() === 1 && await title.isVisible()
@@ -2342,14 +2348,9 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
     const before = task.checkpoint, receipt = task.save_receipt, binding = task.storage_binding;
     effectPossible = receipt?.effect_possible === true;
     const expiredStage = receipt?.output?.save_deadline?.last_stage;
-    if (receipt?.effect_possible === false && expiredStage && expiredStage !== 'cleanup') {
-      const quiet = async () => {
-        const blockers = '[role="dialog"],.x-window,.bg-dialog,.x-message-box,.x-mask-msg,[data-tid$=";WizrdMCF"]';
-        return !Object.values(await readSaveDialogState()).some(Boolean)
-          && !(await resolve('packages.save_as', {}, { cardinality: 'zeroOrOne', stable: false }))
-          && !(await visible(page.locator(blockers))).length;
-      };
-      if (!await quiet() || !same(await packageCheckpoint(), before) || !await quiet())
+    const expired = !!expiredStage && expiredStage !== 'cleanup';
+    if (receipt?.effect_possible === false && expired) {
+      if (!await saveWindowIsQuiet() || !same(await packageCheckpoint(), before) || !await saveWindowIsQuiet())
         return result('AMBIGUOUS');
       ensureDeadline();
       phase = 'verified';
@@ -2364,11 +2365,13 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
       return result('AMBIGUOUS', {}, { code: 'SAVE_RECEIPT_MISSING', message: 'The original Save request and native workflow proof are required; no Save was repeated' });
     await page.evaluate(b => {
       const prep = globalThis.__loginomDockPreparationV1, app = globalThis.bg?.app;
-      const c = app?.Application?.FInstance?.FMainForm?.FMapTree?.FServerConnection;
+      const form = app?.Application?.FInstance?.FMainForm, c = form?.FMapTree?.FServerConnection;
       if (location.origin !== b.origin || app?.Version !== b.loginom_build || prep?.document !== document
-          || prep.id !== b.document_id || c?.Connected !== true || c.UserName !== b.loginom_account)
+          || prep.id !== b.document_id || c?.Connected !== true || form.FReconnecting === true || c.UserName !== b.loginom_account)
         throw Error('Saved workflow document/account changed');
     }, binding);
+    const unsettledUI = () => result('AMBIGUOUS', {}, { code: 'SAVE_UI_UNSETTLED', message: 'The original Save UI is still open; no Save was repeated' });
+    if (expired && !await saveWindowIsQuiet()) return unsettledUI();
     // Only this admitted Save may replace the tab/native objects. Reuse the
     // normal Save As proof before rebinding any previously issued identities.
     workflow = null; graphBinding = null;
@@ -2385,12 +2388,13 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
     if (await resolve('file_dialog.file_name', {}, { cardinality: 'zeroOrOne', stable: false })
         || await resolve('message.text', {}, { cardinality: 'zeroOrOne', stable: false })
         || await resolve('message.error', {}, { cardinality: 'zeroOrOne', stable: false }))
-      return result('AMBIGUOUS', {}, { code: 'SAVE_UI_UNSETTLED', message: 'The original Save UI is still open; no Save was repeated' });
+      return unsettledUI();
     const state = await page.evaluate(readSavedState, { sessionId: binding.session_id, documentId: binding.document_id,
       account: binding.loginom_account, packagePath: before.path, origin: binding.origin, loginomBuild });
     if (state.modified !== false)
       return result('AMBIGUOUS', {}, { code: 'SAVE_RESULT_UNVERIFIED', message: 'The package still has unsaved changes; no Save was repeated' });
     if (!same(await graphSnapshot(prefix), before.graph)) throw Error('Saved graph changed during reconciliation');
+    if (expired && !await saveWindowIsQuiet()) return unsettledUI();
     const reopened = workflow.tab_tid !== before.workflow_ref.tab_tid;
     let continuations = await bindSavedContinuations(before, before.continuations, 'reconcile', {deferNavigationChange:!reopened});
     if (!reopened && continuations.some(c => !same(c.previous_workflow_ref.navigation_path, c.workflow_ref.navigation_path))) {
@@ -2874,8 +2878,9 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     // This budget is for fresh cleanup evidence after the Save deadline.
     const cleanupReadDeadline = unappliedSaveRead ? now() + 10000 : undefined;
     // The original write deadline stays fixed. Reconnect and readback use the normal reconciliation budget.
-    const reconnectAfterDeadline = saveReconciliation && saveTimedOut(operation)
-      && operation.saveReceipt.output?.connection_recovery_pending === true;
+    const submittedAfterDeadline = saveReconciliation && submittedSaveTimedOut(operation);
+    const storageSession = unappliedSaveRead ? 'save-cleanup-read'
+      : submittedAfterDeadline ? 'save-reconcile-original' : 'save-reconcile';
     const receipt = mutation ? receiptOptions(operation, receiptId ?? operation.id, operation.action.action_key,
       fingerprint(mode, [operation.action.action_key, operation.parameters, operation.checkpoint])) : {};
     // Recovery receipts retain the original action identity; their storage ID is
@@ -2890,11 +2895,11 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       ...(operation.sharedPackageDestination && {sharedPackageDestination:operation.sharedPackageDestination}),
       ...receipt, ...(mutation ? { deadline_at: mode === 'apply' ? operation.deadline : now() + operation.action.timeout_ms }
         : unappliedSaveRead ? { deadline_at: cleanupReadDeadline }
-        : !reconnectAfterDeadline && operation.parentDeadline !== undefined ? { deadline_at: operation.deadline } : {}),
+        : !submittedAfterDeadline && operation.parentDeadline !== undefined ? { deadline_at: operation.deadline } : {}),
     }), { timeout: unappliedSaveRead ? 15000 : operation.parentDeadline !== undefined && ['prepare', 'apply'].includes(mode)
       ? Math.max(1, Math.min(operation.action.timeout_ms, operation.deadline - now())) + 5000
       : operation.action.timeout_ms + 5000, ...options,
-      ...(saveReconciliation ? { storageSession: unappliedSaveRead ? 'save-cleanup-read' : 'save-reconcile' } : {}) });
+      ...(saveReconciliation ? { storageSession } : {}) });
     assertActionOutcome(outcome);
     if (outcome.action_key !== operation.action.action_key || outcome.action_revision !== operation.action.revision) {
       throw new Error('Dock capability outcome identity does not match the pinned action');
@@ -2938,7 +2943,8 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       receipt_id: reference.id, receipt_signature: reference.signature, receipt_read: true, operation_id: operation.id })})`;
     // Leave time for the original Loginom reconnect guard to return its verdict.
     const value = await execute(code, { timeout: filterReconnectPending(operation) ? 20000 : 10000,
-      ...(['package.save_as','package.save_checkpoint'].includes(operation.action.action_key) ? { storageSession: 'save-reconcile' } : {}) });
+      ...(isSaveAction(operation.action.action_key)
+        ? { storageSession: now() >= operation.deadline ? 'save-reconcile-original' : 'save-reconcile' } : {}) });
     assertActionOutcome(value);
     const state = value.output;
     if (state?.state === 'completed') {
@@ -3251,7 +3257,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     if(result.status!=='AMBIGUOUS'&&result.cleanup_complete===true)settlePending(operation);
     return outcome;
   };
-  const reconcilePending = async (signal, { checkUnappliedSave = false } = {}) => {
+  const reconcilePending = async (signal, { inspectSave = false } = {}) => {
     const operation = pending;
     if(operation.action.capability==='node.apply')return inspectApply(operation,signal);
     if(operation.action.capability==='node.target.internal'){try{return await inspectTarget(operation);}catch(error){return failed(operation,'RECONCILIATION_FAILED',String(error.message));}}
@@ -3286,18 +3292,26 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       }
       if(operation.cleanupConfirmed===false && operation.verification?.byteOutcome?.output?.bytes_verified===true)
         return failed(operation,'TRANSFER_FINALIZATION_PENDING','Verified bytes are retained; transfer cleanup has not completed');
-      if (operation.cleanupConfirmed === false && saveTimedOut(operation) && !saveConnectionPending(operation)) {
-        if (checkUnappliedSave && operation.outcome.effect_possible === false) {
-          const outcome = await invoke(operation, 'reconcile', { signal });
-          signal?.throwIfAborted();
-          if (outcome.status === 'NOT_APPLIED' && outcome.effect_possible === false && outcome.cleanup_complete === true) {
-            await remember(operation, 'reconciled', outcome);
-            operation.outcome = outcome;
-            operation.cleanupConfirmed = true;
-            settlePending(operation);
-          }
+      if (operation.cleanupConfirmed === false && saveTimedOut(operation)) {
+        const submitted = submittedSaveTimedOut(operation);
+        const unapplied = operation.outcome.effect_possible === false;
+        if (!(inspectSave && (submitted || unapplied) || submitted && saveConnectionPending(operation)))
+          return operation.outcome;
+        const outcome = await invoke(operation, 'reconcile', { signal });
+        signal?.throwIfAborted();
+        if (outcome.cleanup_complete === true && (submitted ? outcome.status === 'SUCCEEDED'
+          : outcome.status === 'NOT_APPLIED' && outcome.effect_possible === false)) {
+          await remember(operation, 'reconciled', outcome);
+          operation.outcome = outcome;
+          operation.cleanupConfirmed = true;
+          settlePending(operation);
+          return outcome;
         }
-        return operation.outcome;
+        if (!submitted) return operation.outcome;
+        const unresolved = { ...outcome, status: 'AMBIGUOUS', effect_possible: true, cleanup_complete: false,
+          output: { ...outcome.output, save_deadline: operation.saveReceipt.output.save_deadline } };
+        await remember(operation, 'reconciled', unresolved);
+        return unresolved;
       }
       if (['package.save_as', 'package.save_checkpoint'].includes(operation.action.action_key)
           && operation.outcome?.error && operation.outcome.output?.cleanup_error)
@@ -3556,6 +3570,11 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     const stage = (operation.saveReceipt ?? operation.outcome)?.output?.save_deadline?.last_stage;
     return isSaveAction(operation.action.action_key) && !!stage && stage !== 'cleanup';
   };
+  const submittedSaveTimedOut = operation => {
+    const receipt = operation.saveReceipt ?? operation.outcome;
+    return saveTimedOut(operation) && receipt.status === 'AMBIGUOUS' && receipt.effect_possible === true
+      && receipt.trace.some(entry => entry.event === 'save_requested' && entry.path === operation.checkpoint?.path);
+  };
   const dockRecoveryAdvice = operation => {
     const base = [{ tool: 'dock_workspace_observe', arguments: {}, required_fields: [],
       requires: [], provides: ['observation_id', 'fresh_ui_refs'] }];
@@ -3573,6 +3592,8 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     }
     base.unshift({ tool: 'dock_operation_inspect', arguments: { operation_id: operation.id },
       required_fields: [], requires: [], provides: ['completion_receipt', 'cleanup_state'] });
+    if(!operation.cleanupConfirmed && submittedSaveTimedOut(operation))return {recovery_options:[],next_steps:[{...base[0],
+      instruction:'The Save deadline expired after submission. Inspect this SAME operation_id to check the original session and read back its result. Inspection can wait up to 10 seconds for native reconnect. Do not repeat Save or dismiss its dialog.'}]};
     if(saveConnectionPending(operation))return {recovery_options:[],next_steps:[{...base[0],
       instruction:'The original Save awaits native session recovery. Repeat dock_operation_inspect with this SAME operation_id; each inspection waits up to 10 seconds for the original reconnect. '
         +(saveTimedOut(operation)?'The Save deadline has elapsed. Inspection verifies the result of the original request after reconnect. ':'Continue inspecting while connection recovery is pending within the original operation deadline. ')
@@ -3932,7 +3953,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     if (running) return view(operation);
     running = true;
     let outcome;
-    try { outcome = await reconcilePending(signal, { checkUnappliedSave: true }); }
+    try { outcome = await reconcilePending(signal, { inspectSave: true }); }
     finally { running = false; }
     return view(operation, outcome);
   };
