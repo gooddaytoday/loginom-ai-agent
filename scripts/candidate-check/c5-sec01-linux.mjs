@@ -3,6 +3,7 @@ import { mkdir, readFile, readdir, realpath, stat, writeFile } from "node:fs/pro
 import { basename, dirname, join, relative } from "node:path"
 import { lookup } from "node:dns/promises"
 import { _electron, expect } from "../../packages/app/node_modules/@playwright/test/index.mjs"
+import { verifyAttachments } from "../live-profiles/attachments.mjs"
 
 const [root, executablePath, ...args] = process.argv.slice(2)
 const marker = `sec01-${randomBytes(24).toString("hex")}`
@@ -219,13 +220,14 @@ async function profileMigration() {
     v2Messages += messages.length
     const conversation = JSON.stringify(messages)
     for (const message of session.messages) {
-      require(messages.some((item) => item.id === message.id), `missing message ${message.id}`)
+      const migrated = messages.find((item) => item.id === message.id)
+      require(migrated, `missing message ${message.id}`)
+      attachments += verifyAttachments(message, migrated)
       messageCount++
       // v2 can redistribute parts across messages within the same conversation.
       for (const part of message.parts) {
-        for (const value of [part.text, part.callID, part.tool, part.data, part.filename].filter(Boolean))
+        for (const value of [part.text, part.callID, part.tool].filter(Boolean))
           require(conversation.includes(JSON.stringify(value).slice(1, -1)), `missing ${part.type} in ${message.id}`)
-        if (part.type === "file") attachments++
       }
     }
   }

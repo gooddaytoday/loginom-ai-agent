@@ -1,6 +1,6 @@
 #!/bin/bash
 # B6.2b: B3.3 on Linux. Profiles written by installed Desktop AppImages (0.3.9, 0.4.x) are taken over by the candidate CLI.
-#   b62b-linux.sh <cli> <releases-dir> <work-dir> [serve|migrate]...
+#   b62b-linux.sh <cli> <releases-dir> <work-dir>
 #   <cli>           bin/loginom-ai-agent-cli unpacked by fetch-linux.sh
 #   <releases-dir>  <release>/squashfs-root of each extracted release AppImage (gh release download, --appimage-extract)
 #   <work-dir>      per release: home-<release>, state-<release> (pristine snapshot and reports), run-<release>-<path>
@@ -8,23 +8,35 @@
 # Run as an ordinary user. Needs bwrap, jq, xvfb-run and git. Each application runs with only loopback.
 # The model is the stub inside live.mjs; nothing leaves 127.0.0.1.
 set -euo pipefail
+if [[ $# != 3 ]]; then
+  echo "Usage: b62b-linux.sh <cli> <releases-dir> <work-dir>" >&2
+  exit 2
+fi
 cli=$(realpath "$1")
 rels=$(realpath "$2")
-mkdir -p "$3"
-work=$(realpath "$3")
-shift 3
-if [ "$#" -eq 0 ]; then set -- serve migrate; fi
-for mode in "$@"; do
-  case "$mode" in
-    serve|migrate) ;;
-    *) echo "unknown B3.3 path: $mode" >&2; exit 2 ;;
-  esac
-done
 here=$(cd "$(dirname "$0")/../live-profiles" && pwd)
-[ "$(id -u)" -ne 0 ] || { echo "run as an ordinary user" >&2; exit 2; }
+[[ -x $cli && $(id -u) -ne 0 ]] || { echo "run as an ordinary user with an executable CLI" >&2; exit 2; }
+work=$(realpath -m "$3")
+releases=(0.3.9 0.4.3 0.4.5)
+for rel in "${releases[@]}"; do
+  dir="$rels/$rel/squashfs-root"
+  if [[ ! -x "$dir/loginom-ai-agent" || ! -x "$dir/resources/loginom/bin/node" ]]; then
+    echo "Missing released AppImage payload for $rel" >&2
+    exit 2
+  fi
+  cached="$work/state-$rel"
+  if [[ -f "$cached/old.json" ]] &&
+      { [[ ! -s "$cached/pristine/data/loginom-ai-agent.db" || ! -d "$cached/pristine/config" ]] ||
+        ! jq -e --arg release "$rel" '.label == $release' "$cached/old.json" >/dev/null; }; then
+    echo "Missing or invalid cached CLI snapshot for $rel" >&2
+    exit 2
+  fi
+done
+
+mkdir -p "$work"
 status=0
-for dir in "$rels"/*/squashfs-root; do
-  rel=$(basename "$(dirname "$dir")")
+for rel in "${releases[@]}"; do
+  dir="$rels/$rel/squashfs-root"
   state=$work/state-$rel
   node=$dir/resources/loginom/bin/node
   model=test/fixture
@@ -47,7 +59,7 @@ for dir in "$rels"/*/squashfs-root; do
     # Snapshots made by earlier versions of this driver used a different local provider name.
     model=$(jq -er '.model // "b33stub/b33-model"' "$state/old.json")
   fi
-  for path in "$@"; do
+  for path in serve migrate; do
     echo "== v2 $rel $path"
     started=$SECONDS
     profile=$work/run-$rel-$path
@@ -66,8 +78,10 @@ for dir in "$rels"/*/squashfs-root; do
           and (.messages | split("/") | .[0] == .[1])))
         and ($r.serve.checks | map(.messages | split("/")[0] | tonumber) | add == 11)
         and ($r.serve.checks | map(.v2Messages) | add == 13)
+        and ($r.serve.checks | map(.attachments) | add == 1)
         and ($r.serve.prompt.modelCalls == 2 and $r.serve.prompt.keyFromOldProfile)
-        and (if $path == "migrate" then $r.migrate.code == 0 and $r.migrateAgain.code == 0
+        and (if $path == "migrate" then $r.migrate.code == 0 and $r.explicitMigration == {sessions: 4, messages: 11}
+          and $r.migrateAgain.code == 0
           and ($r.migrateAgain.stdout | join(" ") | contains("Already migrated")) and $r.migrateAgainChangedNothing
           else ($r.guard | length >= 1) end)
       ' "$state/v2-$path.json" > "$state/v2-$path.verify" || code=$?

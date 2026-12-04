@@ -1,0 +1,32 @@
+import assert from "node:assert/strict"
+import test from "node:test"
+import { verifyAttachments } from "./attachments.mjs"
+
+const id = "msg_original"
+const name = "fixture.txt"
+const mime = "text/plain"
+const data = Buffer.from("B3.3 attachment bytes").toString("base64")
+const original = { id, parts: [{ type: "file", filename: name, mime, data }] }
+const migrated = { id, type: "user", files: [{ name, mime, data }] }
+
+test("counts the migrated attachment on its original message", () => {
+  assert.equal(verifyAttachments(original, migrated), 1)
+})
+
+test("rejects attachment names and bytes that survive only in text", () => {
+  assert.throws(
+    () => verifyAttachments(original, { id, type: "user", text: `${name} ${data}` }),
+    /migrated attachments differ/,
+  )
+})
+
+test("rejects an attachment on a different message", () => {
+  assert.throws(() => verifyAttachments(original, { ...migrated, id: "msg_other" }), /migrated attachments differ/)
+})
+
+test("rejects a matching name with different attachment bytes", () => {
+  assert.throws(
+    () => verifyAttachments(original, { ...migrated, files: [{ name, mime, data: "bmV3" }] }),
+    /migrated attachments differ/,
+  )
+})

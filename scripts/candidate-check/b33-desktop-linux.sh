@@ -4,17 +4,33 @@
 # Each snapshot directory holds old.json, pristine/{data,config}, and the released Desktop connection directory.
 set -euo pipefail
 
+if [[ $# != 3 ]]; then
+  echo "Usage: b33-desktop-linux.sh <packaged-desktop> <snapshots-dir> <work-dir>" >&2
+  exit 2
+fi
+here=$(dirname "$(realpath "$0")")
 app=$(realpath "$1")
 snapshots=$(realpath "$2")
+releases=(0.3.9 0.4.3 0.4.5)
+for release in "${releases[@]}"; do
+  snapshot="$snapshots/$release"
+  if [[ ! -s "$snapshot/pristine/data/loginom-ai-agent.db" || ! -d "$snapshot/pristine/config" ||
+        ! -s "$snapshot/connection/connection.json" ]] ||
+      ! jq -e --arg release "$release" '.label == $release' "$snapshot/old.json" >/dev/null; then
+    echo "Missing or invalid Desktop snapshot for $release" >&2
+    exit 2
+  fi
+done
+[[ $(id -u) -ne 0 && $(ip -o link | wc -l) -eq 1 && -x "$app" ]]
+resources="$(dirname "$app")/resources"
+embedded="$resources/loginom-ai-agent-cli"
+node="$resources/loginom/bin/node"
 mkdir -p "$3"
 work=$(realpath "$3")
 cd "$work"
-driver=$(dirname "$(realpath "$0")")/c5-sec01-linux.mjs
-[[ $(id -u) -ne 0 && $(ip -o link | wc -l) -eq 1 && -x "$app" ]]
-embedded="$(dirname "$app")/resources/loginom-ai-agent-cli"
 status=0
-for snapshot in "$snapshots"/*; do
-  release=$(jq -er '.label | select(test("^[0-9]+[.][0-9]+[.][0-9]+$"))' "$snapshot/old.json")
+for release in "${releases[@]}"; do
+  snapshot="$snapshots/$release"
   for path in serve migrate; do
     started=$SECONDS
     code=0
@@ -35,6 +51,10 @@ for snapshot in "$snapshots"/*; do
     if [[ $path == migrate ]]; then
       "${isolated[@]}" timeout 3m "$embedded" migrate "$source" > "$run/evidence/migrate.log" 2>&1 || code=$?
       printf 'Desktop %s %s explicit-exit=%s\n' "$release" "$path" "$code"
+      if [[ $code == 0 ]]; then
+        "${isolated[@]}" "$node" "$here/../live-profiles/live.mjs" verify-explicit --state "$snapshot" --db "$source" \
+          >> "$run/evidence/migrate.log" 2>&1 || code=$?
+      fi
     fi
     if [[ $code == 0 ]]; then
       "${isolated[@]}" timeout 10m dbus-run-session -- xvfb-run -a -s '-screen 0 1280x800x24' bash -ceu '
@@ -42,7 +62,7 @@ for snapshot in "$snapshots"/*; do
         printf fixture | timeout 10 secret-tool store --label=fixture lab purpose
         test "$(timeout 10 secret-tool lookup lab purpose)" = fixture
         exec bun "$@"
-      ' b33 "$driver" "$run" "$app" > "$run/evidence/desktop.log" 2>&1 || code=$?
+      ' b33 "$here/c5-sec01-linux.mjs" "$run" "$app" > "$run/evidence/desktop.log" 2>&1 || code=$?
     fi
     if [[ $code == 0 ]]; then
       backup="${source%.db}.v1-backup.db"

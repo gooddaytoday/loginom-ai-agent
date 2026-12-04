@@ -5,14 +5,16 @@
 // Runs on the Node bundled with the installed Desktop (`resources/loginom/bin/node[.exe]`, Node 24), on Linux and
 // Windows, as the ordinary user whose profile it is, without XDG or database overrides. The provider key is made up; it
 // is compared, never printed. The Desktop backend password stays in memory.
-//   node live.mjs old --app <Desktop executable> --label <release> --state <dir>
+//   node live.mjs old --app <Desktop executable> --label <release> --state <dir> [--connection-url <loopback /app/>]
 //   node live.mjs v2 --bin <opencode> --state <dir> --path serve|migrate [--profile <absolute CLI profile root> [--channel dev]]
 import { spawn, spawnSync } from "node:child_process"
 import crypto from "node:crypto"
+import { lookup } from "node:dns/promises"
 import fs from "node:fs"
 import http from "node:http"
 import os from "node:os"
 import path from "node:path"
+import { verifyAttachments } from "./attachments.mjs"
 
 const win = process.platform === "win32"
 const home = os.homedir()
@@ -23,7 +25,6 @@ const args = Object.fromEntries(
 )
 const KEY = "b33-made-up-provider-key"
 const modelId = args.model ?? "b33stub/b33-model"
-if (!["b33stub/b33-model", "test/fixture"].includes(modelId)) throw new Error("expected a B3.3 fixture model")
 const [PROVIDER, MODEL] = modelId.split("/")
 const SKILL = "b33-sales-summary"
 // The places of a prod-channel profile on both systems (B3.1, B3.2): backend data and configuration under the home
@@ -46,9 +47,14 @@ const directories = {
 const notes = { name: "заметки к отчёту.txt", text: "Три строки данных: север, юг, запад.\n" }
 
 const command = process.argv[2]
+if (!["b33stub/b33-model", "test/fixture"].includes(modelId)) throw new Error("expected a B3.3 fixture model")
 if (command === "old") await old()
 else if (command === "v2") await v2()
-else throw new Error("usage: node live.mjs old|v2 --state <dir> ...")
+else if (command === "verify-explicit") {
+  const state = required("state")
+  const old = JSON.parse(fs.readFileSync(path.join(state, "old.json"), "utf8"))
+  print("verified before Desktop start", verifyExplicitMigration(state, required("db"), old))
+} else throw new Error("usage: node live.mjs old|v2|verify-explicit --state <dir> ...")
 
 async function old() {
   const state = required("state")
@@ -62,12 +68,28 @@ async function old() {
     skill,
     `---\nname: ${SKILL}\ndescription: Сводка продаж по регионам.\n---\n\nСгруппируй строки по региону.\n`,
   )
+  const connectionURL = args["connection-url"] ?? "http://127.0.0.1:9/"
+  if (args["connection-url"]) {
+    const url = new URL(connectionURL)
+    const addresses = await lookup(url.hostname, { all: true })
+    if (
+      url.protocol !== "http:" ||
+      url.pathname !== "/app/" ||
+      !url.port ||
+      !addresses.length ||
+      addresses.some(({ address }) => address !== "127.0.0.1")
+    )
+      throw new Error("expected a loopback Loginom fixture at /app/")
+  }
   const model = await mock(Number(args["model-port"] ?? 20000 + crypto.randomInt(10000)))
   const report = { label: required("label"), model: modelId, modelPort: model.port, home, places, directories }
   const app = launch(required("app"), 20000 + crypto.randomInt(10000), path.join(state, "desktop.log"))
   try {
     const cdp = await connect(app.port)
     // The window's own way to its backend; the password is not written anywhere.
+    await until("Desktop preload", 30_000, () =>
+      cdp.evaluate("typeof window.api?.awaitInitialization === 'function'", 2_000),
+    )
     const server = await cdp.evaluate("window.api.awaitInitialization()", 180_000)
     const call = v1(server)
     await until("Desktop backend", 120_000, () => call("GET", "/path").then(() => true))
@@ -129,7 +151,7 @@ async function old() {
           const deadline = Date.now() + 540_000
           const check = async (tries) => {
             const attempt = await window.api.loginom
-              .check({ revision: view.revision, url: "http://127.0.0.1:9/", username: "b33", password: { operation: "replace", value: "b33-made-up-loginom-password" } })
+              .check({ revision: view.revision, url: ${JSON.stringify(connectionURL)}, username: "b33", password: { operation: "replace", value: "b33-made-up-loginom-password" } })
               .then((value) => ({ ok: true, value, tries }), (error) => ({ ok: false, error: String(error?.message ?? error), tries }))
             if (attempt.ok || Date.now() > deadline) return attempt
             await new Promise((resolve) => setTimeout(resolve, 10_000))
@@ -241,6 +263,8 @@ async function v2() {
   try {
     if (kind === "migrate") {
       report.migrate = cli(bin, ["migrate", source])
+      if (report.migrate.code !== 0) throw new Error(`explicit migrate failed: ${report.migrate.stderr}`)
+      report.explicitMigration = verifyExplicitMigration(state, source, old)
       report.afterMigrate = snapshot()
       report.migrateAgain = cli(bin, ["migrate", source])
       report.afterMigrateAgain = snapshot()
@@ -282,6 +306,7 @@ async function v2() {
     ...(kind === "migrate"
       ? {
           migrate: brief(report.migrate),
+          explicitMigration: report.explicitMigration,
           migrateAgain: brief(report.migrateAgain),
           migrateAgainChangedNothing: kept(report.afterMigrate, report.afterMigrateAgain, "data"),
         }
@@ -298,6 +323,33 @@ async function v2() {
   }
   fs.writeFileSync(path.join(state, `v2-${kind}.json`), JSON.stringify({ ...report, result }, null, 2))
   print(`v2 ${kind}`, result)
+}
+
+// Read the migrated profile before any service can create the backup or import history.
+function verifyExplicitMigration(state, source, old) {
+  const backup = path.join(path.dirname(source), "loginom-ai-agent.v1-backup.db")
+  const original = path.join(state, "pristine", "data", "loginom-ai-agent.db")
+  if (!fs.existsSync(backup) || !fs.readFileSync(original).equals(fs.readFileSync(backup)))
+    throw new Error("explicit migrate did not preserve the original database as a backup")
+
+  const { DatabaseSync } = process.getBuiltinModule("node:sqlite")
+  const db = new DatabaseSync(source, { readOnly: true })
+  try {
+    const sessionRow = db.prepare("SELECT id FROM session_v2 WHERE id = ?")
+    const messageRow = db.prepare("SELECT id FROM session_message WHERE session_id = ? AND id = ?")
+    let messages = 0
+    for (const session of old.sessions) {
+      if (!sessionRow.get(session.id)) throw new Error(`explicit migrate did not import session ${session.id}`)
+      for (const message of session.messages) {
+        if (!messageRow.get(session.id, message.id))
+          throw new Error(`explicit migrate did not import message ${message.id}`)
+        messages++
+      }
+    }
+    return { sessions: old.sessions.length, messages }
+  } finally {
+    db.close()
+  }
 }
 
 // One server run: it must list every 0.4 session with its messages and parts, the sessions of each directory in that
@@ -344,15 +396,19 @@ async function serve(bin, old, model, state, name, key) {
       old.sessions.map(async (session) => {
         const messages = ids.has(session.id) ? await page(`/api/session/${session.id}/message?limit=200&order=asc`) : []
         const json = JSON.stringify(messages)
-        const found = new Set(messages.map((item) => item.id))
+        const found = new Map(messages.map((item) => [item.id, item]))
         return {
           session: session.id,
           listed: ids.has(session.id),
           messages: `${session.messages.filter((message) => found.has(message.id)).length}/${session.messages.length}`,
           v2Messages: messages.length,
+          attachments: session.messages.reduce(
+            (total, message) => total + verifyAttachments(message, found.get(message.id)),
+            0,
+          ),
           missing: session.messages.flatMap((message) =>
             message.parts.flatMap((part) =>
-              [part.text, part.callID, part.tool, part.data, part.filename]
+              [part.text, part.callID, part.tool]
                 .filter((value) => typeof value === "string" && value.length > 0)
                 .filter((value) => !json.includes(JSON.stringify(value).slice(1, -1)))
                 .map((value) => `${message.id}/${part.type}: ${value.slice(0, 60)}`),
@@ -554,7 +610,7 @@ function v1(server) {
   }
 }
 
-// Sessions, messages and parts as the 0.4 backend serves them, without the attachment bytes.
+// Sessions, messages and parts as the 0.4 backend serves them, including inline fixture attachments.
 async function collect(call) {
   const seen = new Map()
   for (const directory of Object.values(directories)) {
@@ -577,7 +633,7 @@ async function collect(call) {
             ...(part.type === "file" && part.url?.startsWith("data:")
               ? { data: part.url.slice(part.url.indexOf(",") + 1) }
               : {}),
-            ...(part.type === "file" ? { filename: part.filename } : {}),
+            ...(part.type === "file" ? { filename: part.filename, mime: part.mime } : {}),
           })),
         })),
       })
@@ -628,7 +684,9 @@ async function close(cdp, app, server) {
 async function connect(port) {
   const target = await until("DevTools page", 120_000, async () => {
     const list = await (await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(2000) })).json()
-    return list.find((item) => item.type === "page" && !item.url.startsWith("devtools://"))
+    return list.find(
+      (item) => item.type === "page" && item.url !== "about:blank" && !item.url.startsWith("devtools://"),
+    )
   })
   const socket = new WebSocket(target.webSocketDebuggerUrl)
   await new Promise((resolve, reject) => {
