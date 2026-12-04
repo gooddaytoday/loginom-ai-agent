@@ -79,7 +79,7 @@
       ],
       "notes": {
         "packages/plugin/src/gui/builtin.ts": "LAB-3365: let a built-in supply a reason to block a typed slash command and expose the existing desktop breakpoint. LAB-3385: expose a selected file's local path through the internal BuiltinDesktop.pathForFile contract.",
-        "packages/gui-plugins/README.md": "LAB-3365: document the disabled slash command reason.",
+        "packages/gui-plugins/README.md": "LAB-3365: document the disabled slash command reason. LAB-3579: show the Russian pairing catalog in the source-checked plugin definition.",
         "packages/session-ui/src/timeline-next/projection.ts": "LAB-3029 (#64565): compute current reasoning visibility when rows are built, keeping the Loginom projection rules.",
         "packages/app/component-tests/plugin-host.spec.ts": "LAB-3010 aligns the exact Russian expectations for editing a dashboard from a conversation.",
         "packages/gui-plugins/src/loginom-gui/renderer.tsx": "LAB-3125: Register the custom model server form with the product setup ID. LAB-2985: register the Loginom Files and steps panel for active conversations. LAB-3282: keep in-flight package replacements in the window plugin's setup. LAB-3385: render the Packages selection and status from the local restoration machine.",

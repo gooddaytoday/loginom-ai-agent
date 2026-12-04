@@ -22,15 +22,11 @@ const readErrorKeys = {
   search_expired: "packages.searchExpired",
 } satisfies Record<Rpc.ErrorName<typeof Definition.methods.search>, string>
 
-type ReadErrorKey = (typeof readErrorKeys)[keyof typeof readErrorKeys]
-
-const readErrors = new Map<string, ReadErrorKey>(Object.entries(readErrorKeys))
-
 const hasErrorType = Schema.is(Schema.Struct({ type: Schema.String }))
 
 // oxlint-disable-next-line anti-slop/no-unknown-parameters -- SAFETY: Validate thrown RPC errors before reading their type.
 export function packageReadErrorKey(error: unknown) {
-  if (hasErrorType(error)) return readErrors.get(error.type)
+  if (hasErrorType(error)) return Object.entries(readErrorKeys).find(([type]) => type === error.type)?.[1]
 }
 
 const isRpcUnavailable = Schema.is(Schema.Struct({ type: Schema.Literal("rpc.unavailable") }))
