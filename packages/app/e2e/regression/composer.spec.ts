@@ -1730,7 +1730,7 @@ test("keeps a narrow session composer contained when invoking a built-in", async
   await expect(editor).toBeEmpty()
 })
 
-test("keeps focus in a dialog that replaces the model dialog and returns it to the composer caret", async ({
+test("keeps focus in a dialog that replaces the model dialog and restores the opening focus", async ({
   page,
   viewport,
 }) => {
@@ -1746,7 +1746,7 @@ test("keeps focus in a dialog that replaces the model dialog and returns it to t
   await editor.press("ArrowLeft")
   await editor.press("ArrowLeft")
   await editor.press("ArrowLeft")
-  // Clicking the trigger leaves focus at the caret, so the replacing dialog returns it there.
+  // The desktop picker preserves the editor caret. The narrow picker opens from a focusable button.
   const trigger = page.locator('[data-component="composer"] [data-action="composer-model"]')
   await trigger.click()
 
@@ -1767,6 +1767,12 @@ test("keeps focus in a dialog that replaces the model dialog and returns it to t
   await page.keyboard.press("Escape")
   await expect(manage).toBeHidden()
   await expect(narrow ? trigger : editor).toBeFocused()
+  if (narrow) {
+    await expect(editor).toHaveText("keep me")
+    await page.keyboard.press("Enter")
+    await expect(models).toBeVisible()
+    return
+  }
   await page.keyboard.type(",")
   await expect(editor).toHaveText("keep, me")
 })
