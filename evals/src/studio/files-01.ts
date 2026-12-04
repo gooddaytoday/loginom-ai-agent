@@ -22,9 +22,18 @@ export function verifyCopy(
     if (file && !file.bytes?.equals(csv)) problems.push(`${description} bytes differ`)
   }
 
-  const path = `${folder}/${copyName}`.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+  const expectedPath = `${folder}/${copyName}`
+  const formatted = /(`+)([^`\r\n]+)\1|"([^"\r\n]+)"|'([^'\r\n]+)'|«([^»\r\n]+)»|“([^”\r\n]+)”|„([^“\r\n]+)“/gu
+  let formattedPathMatches = false
+  const prose = reply.replace(formatted, (segment, ...groups: (string | number | undefined)[]) => {
+    const content = groups.slice(1, -2).find(group => typeof group === "string")?.trim()
+    if (!content?.startsWith("/")) return segment
+    formattedPathMatches ||= content === expectedPath
+    return " "
+  })
+  const path = expectedPath.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
   const boundary = String.raw`(?:^|[\s\u0060"'(<\[«=])${path}(?=$|[\s\u0060"')>\]»,!?;:]|\.(?=$|\s))`
-  if (!new RegExp(boundary, "u").test(reply))
+  if (!formattedPathMatches && !new RegExp(boundary, "u").test(prose))
     problems.push("copy path missing from final reply")
   return problems
 }

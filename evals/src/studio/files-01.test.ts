@@ -20,6 +20,21 @@ test("requires both byte-identical Studio files and the exact copy path in the f
     .toContain("copy path missing from final reply")
 })
 
+test("checks the entire copy path in quoted replies and accepts a standalone path in prose", () => {
+  const csv = Buffer.from("order,amount\r\n1,42\r\n")
+  const folder = "/sample-user/attempt"
+  const copy = "sales — копия.csv"
+  const files = [{ name: "sales.csv", bytes: csv }, { name: copy, bytes: csv }]
+  const full = `${folder}/${copy}`
+  for (const [open, close] of [["`", "`"], ['"', '"'], ["«", "»"], ["„", "“"], ["“", "”"], ["'", "'"]]) {
+    expect(verifyCopy(csv, folder, files, `Готово: ${open}${full}${close}.`)).toEqual([])
+    expect(verifyCopy(csv, folder, files, `Готово: ${open}${full} backup${close}.`))
+      .toContain("copy path missing from final reply")
+  }
+  expect(verifyCopy(csv, folder, files, `Копия сохранена: ${full}.`)).toEqual([])
+  expect(verifyCopy(csv, folder, files, `Не «${full} backup», а ${full}.`)).toEqual([])
+})
+
 test("treats proved loss of the attempt folder as a product mismatch even if the answer gives the copy path", () => {
   const csv = Buffer.from("order,amount\r\nα,42\r\n")
   const folder = "/sample-user/attempt"

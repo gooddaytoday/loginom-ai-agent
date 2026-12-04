@@ -1,8 +1,9 @@
-import { link, lstat, mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises"
+import { constants } from "node:fs"
+import { copyFile, lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises"
 import { homedir } from "node:os"
 import path from "node:path"
 import { childEnvironment } from "../child-environment"
-import { archiveProfileHistory } from "../profile"
+import { archiveProfileEvidence } from "../profile-archive"
 import { copyName, copyPrompt, originalName, verifyCopy } from "./files-01"
 import { installedCli, model, modelTimeoutMs, prepareAgent, ProcessCleanupUnconfirmed, sha256, variant } from "./agent"
 import type { Account } from "./agent"
@@ -22,7 +23,10 @@ function required(key: string) {
   return value
 }
 
-async function studio(action: "prepare" | "inspect" | "cleanup" | "verify-cleanup", input: StudioInput): Promise<StudioResult> {
+type StudioAction = "prepare" | "inspect" | "cleanup" | "verify-cleanup"
+type FolderCreation = "not-requested" | "unknown" | "confirmed"
+
+async function studio(action: StudioAction, input: StudioInput, onCreation?: (creation: FolderCreation) => void) {
   const env = {
     ...childEnvironment(process.env),
     TMPDIR: "/tmp",
@@ -34,13 +38,23 @@ async function studio(action: "prepare" | "inspect" | "cleanup" | "verify-cleanu
     stdout: "pipe", stderr: "ignore", signal: AbortSignal.timeout(140_000),
   })
   const [code, output] = await Promise.all([proc.exited, new Response(proc.stdout).text()])
+  return readStudioResponse(action, code, output, onCreation)
+}
+
+export function readStudioResponse(action: StudioAction, code: number, output: string, onCreation?: (creation: FolderCreation) => void): StudioResult {
   let response
   try {
     response = JSON.parse(output)
   } catch {
     throw Error(`Studio ${action}: no independent UI result (exit ${code})`)
   }
-  if (code !== 0 || !response.result) throw Error(`Studio ${action}: ${response.error ?? `exit ${code}`}`)
+  if (action === "prepare") {
+    const creation = response?.folderCreation
+    onCreation?.(creation === "confirmed" || creation === "not-requested" ? creation : "unknown")
+  }
+  if (code !== 0 || !response?.result) throw Error(`Studio ${action}: ${response?.error ?? `exit ${code}`}`)
+  if (action === "prepare" && response.folderCreation !== "confirmed")
+    throw Error("Studio prepare: folder creation was not confirmed")
   return response.result
 }
 
@@ -63,6 +77,7 @@ export async function attempt(caseSha: string) {
   }
 
   let input: StudioInput | undefined
+  const fixtureState: { creation: FolderCreation } = { creation: "not-requested" }
   let root: string | undefined
   let stage = "preflight"
   let unconfirmed: ProcessCleanupUnconfirmed | undefined
@@ -99,7 +114,8 @@ export async function attempt(caseSha: string) {
     const agent = await prepareAgent(root, cli.executable, settings.loginom, authFile)
     input = { account: settings.loginom, homeFolder, folder, csv: encodedCsv, requiredNames: [originalName, copyName] }
     stage = "prepare fixture"
-    const prepared = await studio("prepare", input)
+    fixtureState.creation = "unknown"
+    const prepared = await studio("prepare", input, creation => { fixtureState.creation = creation })
     if (!prepared.version) throw Error("Studio version was not captured")
     report.studio = { version: prepared.version, edition: prepared.edition ?? null }
 
@@ -130,7 +146,7 @@ export async function attempt(caseSha: string) {
     if (error instanceof ProcessCleanupUnconfirmed) unconfirmed = error
     report.reasons.push(`${stage}: ${safeError(error)}`)
   } finally {
-    const owned = input
+    const owned = fixtureState.creation === "confirmed" ? input : undefined
     const settled = await settleAttemptResources(root,
       owned ? async () => {
         const input = { ...owned, csv: "" }
@@ -139,6 +155,10 @@ export async function attempt(caseSha: string) {
       } : undefined,
       unconfirmed, owned?.folder)
     report.cleanup = settled.cleanup
+    if (fixtureState.creation === "unknown") {
+      report.cleanup.studioFolder = false
+      report.reasons.push("Studio folder creation unconfirmed; automatic cleanup skipped")
+    }
     archive = settled.archive
     recovery = settled.recovery
     report.reasons.push(...settled.reasons)
@@ -169,15 +189,27 @@ export async function settleAttemptResources(
   let archive: string | undefined
   if (root) {
     const profile = path.join(root, "profile")
+    const attemptId = path.basename(root)
+    const history = path.join(path.dirname(root), "history")
+    const destination = path.join(history, attemptId)
+    const journal = path.join(path.dirname(root), "archive-journals", `${attemptId}.json`)
     try {
-      const original = path.join(root, inputName)
-      const staged = path.join(profile, inputName)
-      await link(original, staged).catch(async (error: NodeJS.ErrnoException) => {
-        if (error.code !== "EEXIST") throw error
-        const [source, existing] = await Promise.all([lstat(original), lstat(staged)])
-        if (!existing.isFile() || source.dev !== existing.dev || source.ino !== existing.ino) throw error
-      })
-      archive = path.basename(await archiveProfileHistory(profile, path.basename(root), path.join(path.dirname(root), "history")))
+      await mkdir(history, { recursive: true, mode: 0o700 })
+      const info = await lstat(history)
+      if (!info.isDirectory() || info.uid !== process.getuid?.() || (info.mode & 0o777) !== 0o700)
+        throw Error("Studio eval history directory must be private")
+      await Promise.all([destination, path.dirname(journal)].map(directory => mkdir(directory, { recursive: true, mode: 0o700 })))
+      // A recorded intent owns this input, which may already have moved to the archive.
+      if (!(await Bun.file(journal).exists())) {
+        const original = path.join(root, inputName)
+        const staged = path.join(profile, inputName)
+        await copyFile(original, staged, constants.COPYFILE_EXCL).catch(async (error: NodeJS.ErrnoException) => {
+          if (error.code !== "EEXIST" || !(await lstat(staged)).isFile()) throw error
+          const [source, existing] = await Promise.all([readFile(original), readFile(staged)])
+          if (!source.equals(existing)) throw error
+        })
+      }
+      archive = path.basename((await archiveProfileEvidence(profile, destination, journal)).archive)
     } catch (error) {
       cleanup.localAttempt = false
       if (cleanupStudio) cleanup.studioFolder = false

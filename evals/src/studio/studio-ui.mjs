@@ -7,6 +7,7 @@ let browser, page, avatar, control, modalButton
 let stage = "launch"
 let result = null
 let error = null
+let folderCreation = "not-requested"
 
 try {
   const { chromium } = await import(pathToFileURL(resolve(process.env.STUDIO_EVAL_PLAYWRIGHT)).href)
@@ -167,16 +168,20 @@ try {
     await openHome()
 
     stage = "create empty attempt folder"
-    if ((await readInventory(home, homePath)).some(entry => entry.name === folder)) throw Error()
+    if ((await readInventory(home, homePath)).some(entry => entry.name === folder))
+      throw Error("STUDIO_FILE_ATTEMPT_CONFLICT")
     await button("CreateDirectory").click()
     stage = "fill Studio folder name"
     const prompt = "[data-tid^='msgbox'][data-tid$='cnt;cnt;txt']"
     await page.locator(`input${prompt}:visible, ${prompt} input:visible`).first().fill(folder)
     stage = "confirm Studio folder creation"
+    folderCreation = "unknown"
     await ok.click()
+    await dialog.waitFor({ state: "hidden" })
     stage = "open new attempt folder"
     await openFolder()
-    if ((await readInventory(`${home}>${folder}`, attemptPath)).length) throw Error()
+    if ((await readInventory(`${home}>${folder}`, attemptPath)).length || await dialog.isVisible()) throw Error()
+    folderCreation = "confirmed"
 
     stage = "upload and read back original CSV"
     await page.locator("[data-tid$='FileStorageForm;tbrActions'] input[type=file]").setInputFiles({
@@ -204,7 +209,9 @@ try {
     result = { folderPresent, files }
   } else if (action === "cleanup") {
     stage = "read complete inventory before deleting owned attempt folder"
-    if ((await readInventory(home, homePath)).some(entry => entry.name === folder)) {
+    const entry = (await readInventory(home, homePath)).find(entry => entry.name === folder)
+    if (entry) {
+      if (entry.type !== 1) throw Error("STUDIO_FILE_ATTEMPT_CONFLICT")
       stage = "delete only the unique attempt folder"
       await revealRow(folder)
       await table.locator(`[data-tid$="FileStorageForm;colDelete_${folder}"] img:visible`).click()
@@ -246,7 +253,7 @@ try {
     await browser?.close()
   }
 }
-process.stdout.write(JSON.stringify({ result, error }))
+process.stdout.write(JSON.stringify({ result, error, folderCreation }))
 process.exitCode = error ? 2 : 0
 
 async function readStdin() {
