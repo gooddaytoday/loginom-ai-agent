@@ -60,6 +60,7 @@ import { registerTurnInterruption } from "./turn-interruption"
 import { registerSystemProxy } from "./system-proxy"
 import setupTurnPresentation from "./turn-presentation"
 import windowSetup from "./window-renderer"
+import { registerDiagnostics } from "./diagnostics"
 import { createConnection } from "./connection"
 
 const decodeLink = Schema.decodeUnknownOption(DashboardLink)
@@ -140,6 +141,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   registerPackageWindows(ctx, () => protection.active() !== undefined, packageSchema.openNode)
 
   const connection = createConnection(ctx)
+  const policyNotice = registerDiagnostics(ctx)
 
   const Documentation = lazy(() => import("./documentation"))
   const [chatAction, setChatAction] = createSignal<ChatAction>()
@@ -464,7 +466,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     },
     render: (input) => (
       <Suspense>
-        <Diagnostics workspace={input.workspace} />
+        <Diagnostics workspace={input.workspace} policyNotice={policyNotice} />
       </Suspense>
     ),
   })

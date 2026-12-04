@@ -42,7 +42,7 @@ export const prepareApplicationEnvironment = Effect.fnUntraced(function* (networ
   yield* loadProxyEnvironment(network)
 })
 
-export const prepareDesktop = Effect.gen(function* () {
+export const prepareDesktop = Effect.fnUntraced(function* (restricted: boolean) {
   const path = yield* Path.Path
   const paths = yield* DesktopPaths.resolve
 
@@ -54,7 +54,8 @@ export const prepareDesktop = Effect.gen(function* () {
   )
   registerRendererProtocol(paths.rendererRoot)
   setDockIcon(path, paths)
-  applySpellcheck()
+
+  if (!restricted) applySpellcheck()
 })
 
 const loadProxyEnvironment = Effect.fnUntraced(function* (network: Mode) {

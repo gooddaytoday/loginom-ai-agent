@@ -34,7 +34,7 @@ export type Fields = typeof fields.Type
 export type Result =
   | { kind: "absent"; file: string }
   | { kind: "valid"; file: string; fields: Fields }
-  | { kind: "invalid"; file: string; reason: "permissions" | "read" | "format" }
+  | { kind: "invalid"; file: string; reason: "permissions" | "read" | "format" | "unsupported" }
 
 export function filePath(platform: NodeJS.Platform, programData = "C:\\ProgramData") {
   if (platform === "win32") return path.win32.join(programData, "Loginom AI Agent", "policy.json")
@@ -43,14 +43,20 @@ export function filePath(platform: NodeJS.Platform, programData = "C:\\ProgramDa
 }
 
 export function parse(text: string, file: string): Result {
+  let input: unknown
+  try {
+    input = JSON.parse(text)
+  } catch {
+    return { kind: "invalid", file, reason: "format" }
+  }
   try {
     return {
       kind: "valid",
       file,
-      fields: Schema.decodeUnknownSync(fields)(JSON.parse(text), { onExcessProperty: "error" }),
+      fields: Schema.decodeUnknownSync(fields)(input, { onExcessProperty: "error" }),
     }
   } catch {
-    return { kind: "invalid", file, reason: "format" }
+    return { kind: "invalid", file, reason: "unsupported" }
   }
 }
 

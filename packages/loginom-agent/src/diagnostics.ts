@@ -94,7 +94,12 @@ export async function diagnostics(
       policyFile,
       network: network?.mode ?? profile?.network ?? null,
     }
-    return { status: diagnosticsStatus, keys }
+    const policyDetails = network?.policy.kind === "invalid"
+      ? { file: policyFile, reason: network.policy.reason }
+      : network?.policy.kind === "valid"
+        ? { file: policyFile }
+        : undefined
+    return { status: diagnosticsStatus, keys, policyDetails }
   }
   return {
     async status(input, { signal }) {
@@ -107,7 +112,7 @@ export async function diagnostics(
       return { ...status, help, catalog: { bundled: catalog.length > 0, source: "notConnected" } }
     },
     async report(input, { signal }) {
-      const { status, keys } = await snapshot({ ...input, check: false }, signal)
+      const { status, keys, policyDetails } = await snapshot({ ...input, check: false }, signal)
       const profile = ServiceHost.diagnosticsProfile()
       const secrets = await profileSecrets({
         loginom: profile?.root,
@@ -120,6 +125,7 @@ export async function diagnostics(
       return administratorReport({
         ...status,
         policy: status.policy.state,
+        policyDetails,
         address: secrets.status === "ok" ? status.address : "",
         model: secrets.status === "ok" ? (status.model?.id ?? null) : null,
         knownSecrets: secrets.secrets,

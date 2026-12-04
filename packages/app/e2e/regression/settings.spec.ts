@@ -1182,6 +1182,11 @@ for (const width of [1440, 390]) {
     const panel = screen.getByRole("tabpanel")
     await expect(panel.getByText("Закрытый контур", { exact: true })).toBeVisible()
     await expect(panel.getByText("Сеть организации", { exact: true })).toBeVisible()
+    const details = panel.getByText(/Модели и Loginom доступны на этом компьютере/)
+    await expect(details).toContainText("адресам, разрешённым администратором")
+    await expect(details).toContainText("Сетевой каталог и сайты")
+    await expect(details).toContainText("лента администратора")
+    await expect(details).toContainText("Справка Loginom встроена")
     await expect(panel.getByText("Задано администратором", { exact: true })).toHaveCount(2)
     await expect(panel.getByText("Выключены", { exact: true })).toBeVisible()
     await expect(panel.getByRole("button", { name: /^Интернет|^Закрытый контур/ })).toHaveCount(0)
@@ -1193,6 +1198,192 @@ for (const width of [1440, 390]) {
     await page.screenshot({ path: info.outputPath(`f1-network-${width}.png`), animations: "disabled" })
   })
 }
+
+
+for (const { width, reason, message } of [
+  { width: 1440, reason: "format", message: "некорректный JSON" },
+  { width: 390, reason: "permissions", message: "не защищены от изменения" },
+] as const) {
+  test("invalid policy diagnostics and recovery at " + width + " px", async ({ page }, info) => {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 900 })
+    const file = "/etc/loginom-ai-agent/policy.json"
+    const password = "f2-synthetic-password"
+    const key = "f2-synthetic-key"
+    const conversation = "f2-synthetic-conversation"
+    const fixture = loginomSettingsFixture()
+    let repaired = false
+    let checks = 0
+
+    await page.addInitScript(() => localStorage.setItem("opencode.e2e.loginom-composer", "1"))
+    const { editor } = await openDraft(page, {
+      name: "F2 policy",
+      directory: "/test/policy",
+      provider: NO_PROVIDER,
+      seed: { locale: "ru" },
+      onRpc(request) {
+        if (request.rpcID === "loginom.network" && request.method === "status") {
+          checks++
+          if (checks === 1) return { unavailable: "rpc" }
+          return {
+            output: {
+              proxy: { source: "disabled", hosts: [] },
+              network: repaired
+                ? { mode: "online", locked: true, policyFile: file }
+                : { mode: "device", locked: true, policyError: { file, reason } },
+            },
+          }
+        }
+        if (request.rpcID === "loginom.diagnostics" && request.method === "status") {
+          return {
+            output: {
+              loginom: "ready",
+              address: "http://localhost:4444",
+              help: true,
+              catalog: { bundled: true, source: "notConnected" },
+              model: null,
+              network: repaired ? "online" : "device",
+              policy: repaired ? { state: "present" } : { state: "invalid", issue: reason === "format" ? "syntax" : reason },
+              policyFile: file,
+            },
+          }
+        }
+        if (request.rpcID === "loginom.diagnostics" && request.method === "report") {
+          return {
+            output: JSON.stringify({
+              network: "device",
+              policy: "invalid",
+              policyDetails: { reason, file },
+              loginom: "http://localhost:4444",
+              model: null,
+            }),
+          }
+        }
+        if (request.rpcID === "loginom.connection" && request.method === "status") {
+          return {
+            output: {
+              ok: true,
+              value: { ...fixture.status, url: "http://analyst:" + password + "@localhost:4444/?" + key, folder: "/" + key },
+            },
+          }
+        }
+      },
+    })
+    const help = page.getByRole("button", { name: "Что делать", exact: true })
+    await expect(help).toBeVisible()
+    await expect(page.getByText("Файл политики администратора с ошибкой: модели — только на этом компьютере.")).toBeVisible()
+    await page.screenshot({ path: info.outputPath("f2-conversation-" + width + ".png"), animations: "disabled" })
+    await editor.fill(conversation)
+    await help.click()
+    const settings = page.getByTestId("settings-screen")
+    const banner = settings.getByRole("alert").filter({ hasText: "Файл политики администратора с ошибкой" })
+    await expect(banner).toContainText(file)
+    await expect(banner).toContainText(message)
+    await expect(banner).toContainText("Только этот компьютер")
+    await expect(settings.getByRole("tabpanel", { name: "Модели", exact: true })).toBeVisible()
+
+    if (width === 390) {
+      await settings.getByRole("button", { name: "Модели", exact: true }).click()
+      await page.getByRole("menuitemradio", { name: "Диагностика", exact: true }).click()
+    } else await settings.getByRole("tab", { name: "Диагностика", exact: true }).click()
+
+    const panel = settings.getByRole("tabpanel", { name: "Диагностика", exact: true })
+    await expect(panel.getByText("Служба отвечает.", { exact: true })).toBeVisible()
+    const before = checks
+    await panel.getByRole("button", { name: "Проверить всё" }).click()
+    await expect.poll(() => checks).toBeGreaterThan(before)
+    await expect(panel.getByText(/^Нужно внимание:.*Политика администратора/)).toBeVisible()
+    await expect(panel.getByText("Только этот компьютер", { exact: true })).toBeVisible()
+    await expect(panel.getByText(message, { exact: false })).toContainText(file)
+    await expect.poll(() => panel.evaluate((node) => node.scrollWidth - node.clientWidth)).toBe(0)
+    await page.screenshot({ path: info.outputPath("f2-diagnostics-" + width + ".png"), animations: "disabled" })
+    if (width === 390) {
+      await panel.getByText("Политика администратора", { exact: true }).scrollIntoViewIfNeeded()
+      await page.screenshot({ path: info.outputPath("f2-policy-details-390.png"), animations: "disabled" })
+    }
+
+    const downloaded = page.waitForEvent("download")
+    await panel.getByRole("button", { name: "Сохранить отчёт для администратора", exact: true }).click()
+    const download = await downloaded
+    expect(download.suggestedFilename()).toBe("loginom-agent-diagnostics.json")
+    const report = await readFile(await download.path(), "utf8")
+    expect(JSON.parse(report)).toMatchObject({
+      network: "device",
+      policy: "invalid",
+      policyDetails: { reason, file },
+      loginom: "http://localhost:4444",
+      model: null,
+    })
+    for (const marker of [password, key, conversation]) expect(report).not.toContain(marker)
+
+    repaired = true
+    await panel.getByRole("button", { name: "Проверить всё" }).click()
+    await expect(panel.getByText("Применена (" + file + ")", { exact: true })).toBeVisible()
+    await expect(banner).toHaveCount(0)
+    await expect(page.getByRole("tabpanel").getByText("Интернет", { exact: true })).toBeVisible()
+  })
+}
+
+test("diagnostics stays visible while Loginom status is pending", async ({ page }) => {
+  const started = Promise.withResolvers<void>()
+  const released = Promise.withResolvers<void>()
+  let stall = false
+  const file = "/etc/loginom-ai-agent/policy.json"
+  await page.addInitScript(() => localStorage.setItem("opencode.e2e.loginom-composer", "1"))
+  await openDraft(page, {
+    name: "F2 slow diagnostics",
+    directory: "/test/policy",
+    provider: NO_PROVIDER,
+    seed: { locale: "ru" },
+    async onRpc(request) {
+      if (request.rpcID === "loginom.network" && request.method === "status") {
+        return {
+          output: {
+            proxy: { source: "disabled", hosts: [] },
+            network: { mode: "device", locked: true, policyError: { file, reason: "format" } },
+          },
+        }
+      }
+      if (request.rpcID === "loginom.diagnostics" && request.method === "status") {
+        if (stall) {
+          started.resolve()
+          await released.promise
+        }
+        return {
+          output: {
+            loginom: "ready",
+            address: new URL(loginomAddress).origin,
+            help: true,
+            catalog: { bundled: true, source: "notConnected" },
+            model: null,
+            network: "device",
+            policy: { state: "invalid", issue: "syntax" },
+            policyFile: file,
+          },
+        }
+      }
+    },
+  })
+  await page.getByRole("button", { name: "Что делать", exact: true }).click()
+  const settings = page.getByTestId("settings-screen")
+  const banner = settings.getByRole("alert").filter({ hasText: "Файл политики администратора с ошибкой" })
+  await expect(banner).toContainText(file)
+  stall = true
+
+  try {
+    await settings.getByRole("tab", { name: "Диагностика", exact: true }).click()
+    await started.promise
+    const panel = settings.getByRole("tabpanel", { name: "Диагностика", exact: true })
+    await expect(banner).toContainText(file, { timeout: 5000 })
+    await expect(panel.getByRole("button", { name: "Сохранить отчёт для администратора", exact: true })).toBeVisible()
+    await expect(panel.getByText("Только этот компьютер", { exact: true })).toBeVisible()
+    await expect(panel.getByText("Служба отвечает.", { exact: true })).toBeVisible()
+
+    released.resolve()
+    await expect(panel.getByText(new URL(loginomAddress).origin, { exact: true })).toBeVisible()
+  } finally {
+    released.resolve()
+  }
+})
 
 test("network settings show the configured proxy address and report a full bypass", async ({ page }) => {
   const screen = await openNetworkSettings(page, { proxy: "bypassed" })

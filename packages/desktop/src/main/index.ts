@@ -2,6 +2,7 @@
 import { marks } from "./lifecycle/marks"
 import { app } from "electron"
 import { acquireApplicationLock, configureApplication } from "./lifecycle/configure"
+import { disableExternalStartup, restrictRendererNetwork } from "./loginom/machine-policy"
 import { LoginomResources } from "./loginom/resources"
 import { join } from "node:path"
 import { markCrashSession, monitorMainCrashes } from "./native/crash-logging"
@@ -38,14 +39,21 @@ else if (acquireApplicationLock()) {
   registerRendererScheme()
   const { startupNetwork } = await import("./lifecycle/startup-network")
   const network = await startupNetwork()
+  const restricted = network.mode === "device"
 
   // Chromium consumes its proxy switches before ready and can fetch a PAC during the first window's startup.
-  if (network.mode === "device") app.commandLine.appendSwitch("no-proxy-server")
+  if (restricted) {
+    app.commandLine.appendSwitch("no-proxy-server")
+    disableExternalStartup()
+  }
 
   // Window first, then the bundle: starting the import before ready delays ready itself, because the
   // module graph evaluates on the same thread Chromium needs to finish initialising.
   void app.whenReady().then(async () => {
     marks.ready = Date.now()
+
+    if (restricted) await restrictRendererNetwork()
+
     registerStorageSnapshotHandler()
     createEarlyWindow()
     marks.window = Date.now()

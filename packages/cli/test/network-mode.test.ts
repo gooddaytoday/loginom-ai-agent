@@ -79,6 +79,54 @@ test.skipIf(process.platform !== "linux")("CLI run sends its model request only 
   expect(external.hits.count).toBeGreaterThan(0)
 }, 60_000)
 
+test.skipIf(process.env.LOGINOM_AI_AGENT_TEST_DESTINATION_TMPFS !== "1")(
+  "CLI run applies a protected destination list and rejects an invalid machine policy",
+  async () => {
+    const file = MachinePolicy.filePath(process.platform)
+    const directory = path.dirname(file)
+    const mounts = (await fs.readFile("/proc/self/mountinfo", "utf8")).split("\n")
+    expect(mounts.some((line) => line.split(" ")[4] === directory && line.split(" - ")[1]?.startsWith("tmpfs "))).toBe(true)
+    expect(await fs.readdir(directory)).toEqual([])
+    const model = scriptedModel([{ text: "Approved model reply" }], "192.0.2.3")
+    using _server = model.server
+    const origin = new URL(model.url).origin
+    const cases = [
+      ['{"network":"device"}', false],
+      ['{', false],
+      ['{"network":"intranet"}', false],
+      [JSON.stringify({ network: "intranet", allowedDestinations: [origin] }), true],
+    ] as const
+
+    try {
+      for (const [policy, allowed] of cases) {
+        const next = path.join(directory, "next.json")
+        await fs.writeFile(next, policy, { mode: 0o644 })
+        await fs.rename(next, file)
+        const { root, project } = await productRoot(model.url)
+        roots.push(root)
+        const result = await product(root, ["run", "--model", "test/test-model", "--dir", project, "--format", "json", "Policy probe"], {
+          LOGINOM_AI_AGENT_DISABLE_MODELS_FETCH: "true",
+          LOGINOM_AI_AGENT_NO_UPDATE_NOTIFIER: "1",
+          NO_PROXY: "*",
+          no_proxy: "*",
+        })
+
+        expect(result.code).toBe(allowed ? 0 : 1)
+        if (allowed) {
+          expect(result.stdout).toContain("Approved model reply")
+          expect(model.hits.count).toBeGreaterThan(0)
+        } else {
+          expect(result.stdout + result.stderr).toContain("Model destination is blocked by the network mode")
+          expect(model.hits.count).toBe(0)
+        }
+      }
+    } finally {
+      await fs.unlink(file)
+    }
+  },
+  90_000,
+)
+
 test("settings RPC strips proxy credentials and keeps the active port until restart", async () => {
   const root = await temporary("cli-network-settings-")
   const [occupied, starting, next] = await Promise.all([listen(), listen(), listen()])
@@ -331,6 +379,13 @@ test.skipIf(process.env.LOGINOM_AI_AGENT_TEST_POLICY_TMPFS !== "1")(
           policyError: { file, reason: "permissions" },
         })
         expect(await terminal()).toEqual({ disabled: true })
+
+        const report = await call("POST", `/api/rpc/loginom.diagnostics/report?${query}`, { input: {} })
+        expect(JSON.parse(report.output)).toMatchObject({
+          network: "device",
+          policy: "invalid",
+          policyDetails: { file, reason: "permissions" },
+        })
 
         await deploy("online")
         expect(await status()).toEqual({ mode: "online", locked: true, policyFile: file })

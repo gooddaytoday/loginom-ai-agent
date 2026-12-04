@@ -56,13 +56,6 @@ export default function ModeSettings(props: {
           </Show>
         </div>
       </ui.SettingsRow>
-      <Show when={props.network.policyError}>
-        {(error) => (
-          <p role="alert" class="text-12-regular text-text-danger-base [overflow-wrap:anywhere]">
-            {t(`network.policy.${error().reason}`, { file: error().file })}
-          </p>
-        )}
-      </Show>
       <Show when={!props.network.locked}>
         <div class="grid grid-cols-1 gap-2 min-[560px]:grid-cols-2" role="group" aria-label={t("network.mode.choose")}>
           <button

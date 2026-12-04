@@ -27,7 +27,7 @@ const Network = Schema.Struct({
   policyError: Schema.optionalKey(
     Schema.Struct({
       file: Schema.String,
-      reason: Schema.Literals(["permissions", "read", "format"]),
+      reason: Schema.Literals(["permissions", "read", "format", "unsupported"]),
     }),
   ),
   updates: Schema.optionalKey(

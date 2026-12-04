@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process"
+import { addAbortListener } from "node:events"
 import { promisify } from "node:util"
 import { app, autoUpdater, shell, type AuthInfo } from "electron"
 import pkg from "electron-updater"
@@ -31,6 +32,7 @@ const unpackTimeout = 120_000
 export const make = Effect.fn("Updater.platform")(function* (
   sources: readonly UpdateSource[],
   systemProxyEnabled: () => boolean,
+  organization = false,
 ) {
   const currentVersion = app.getVersion()
   const mode = updateMode(process.platform, process.env.APPIMAGE)
@@ -77,8 +79,20 @@ export const make = Effect.fn("Updater.platform")(function* (
   updateClient.disableWebInstaller = true
   updateClient.disableDifferentialDownload = true
 
-  const read = (url: string, timeout?: number) =>
-    readUpdateBytes(url, (url) => updateRequest(url, updateClient.netSession, login), timeout)
+  const targets = new Set(sources.flatMap((source) => source.kind === "generic" ? [new URL(source.feed).origin] : []))
+  const network = updateClient.netSession
+  const filter = { urls: ["http://*/*", "https://*/*"] }
+  // This partition belongs to electron-updater, including its installer downloads and redirects.
+  network.webRequest.onBeforeRequest(filter, ({ url }, respond) =>
+    respond({ cancel: organization && !targets.has(new URL(url).origin) }),
+  )
+  yield* Effect.addFinalizer(() => Effect.promise(async () => {
+    network.webRequest.onBeforeRequest(filter, (_request, respond) => respond({ cancel: true }))
+    await network.closeAllConnections()
+  }))
+
+  const read = (signal: AbortSignal) => (url: string, timeout?: number) =>
+    readUpdateBytes(url, (url) => updateRequest(url, network, login), timeout, signal)
 
   const failure = (message: string) => Error(redactUpdateMessage(message))
   let approved: Awaited<ReturnType<typeof checkAutomaticUpdate>>
@@ -89,13 +103,13 @@ export const make = Effect.fn("Updater.platform")(function* (
       try: async (signal) => {
         approved = undefined
         notification = undefined
-        const proxy = updateProxy(process.env, systemProxyEnabled())
+        const proxy = organization ? updateProxy({}, true) : updateProxy(process.env, systemProxyEnabled())
 
         credentials = proxy.credentials
         await updateClient.netSession.setProxy(proxy.config)
         await updateClient.netSession.closeAllConnections()
         signal.throwIfAborted()
-        const selected = await loadSignedUpdate({ sources, file, currentVersion, read })
+        const selected = await loadSignedUpdate({ sources, file, currentVersion, read: read(signal) })
         signal.throwIfAborted()
 
         if (
@@ -128,13 +142,16 @@ export const make = Effect.fn("Updater.platform")(function* (
     }),
     stageUpdate: () =>
       Effect.tryPromise({
-        try: () => {
+        try: async (signal) => {
+          signal.throwIfAborted()
           if (!approved || downloadTarget(updateClient) !== approved.info)
             throw Error("LOGINOM_UPDATE_MANIFEST_MISMATCH")
           const { selected, info } = approved
           matchUpdateManifest(selected.signed, info)
 
-          return downloadSignedUpdate(
+          const cancellation = new pkg.CancellationToken()
+          const abort = addAbortListener(signal, () => cancellation.cancel())
+          return await downloadSignedUpdate(
             updateClient,
             selected,
             () =>
@@ -142,10 +159,11 @@ export const make = Effect.fn("Updater.platform")(function* (
                 sources: sources.filter((source) => source.kind !== "github"),
                 file,
                 currentVersion: selected.signed.version,
-                read,
+                read: read(signal),
               }),
             preferArm64,
-          )
+            cancellation,
+          ).finally(() => abort[Symbol.dispose]())
         },
         catch: (error) => failure(error instanceof Error ? error.message : String(error)),
       }).pipe(Effect.flatMap(unpackInstaller)),
@@ -173,8 +191,8 @@ function unpackInstaller(files: string[]) {
 
   if (process.platform !== "win32" || !app.isPackaged || !installer) return Effect.void
 
-  return Effect.tryPromise(() =>
-    execFileAsync(installer, ["--stage"], { windowsHide: true, timeout: unpackTimeout }),
+  return Effect.tryPromise((signal) =>
+    execFileAsync(installer, ["--stage"], { signal, windowsHide: true, timeout: unpackTimeout }),
   ).pipe(
     Effect.andThen(Effect.logInfo("update unpacked before restart", { installer })),
     Effect.catch((error) =>

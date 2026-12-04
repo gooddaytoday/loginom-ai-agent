@@ -29,7 +29,7 @@ export const networkSettings = Effect.fnUntraced(function* (input: {
     const network: Network = {
       mode,
       locked,
-      ...(locked && { policyFile: policy.file }),
+      ...(policy.kind === "valid" && { policyFile: policy.file }),
       ...(!locked && { preference: mode }),
       ...(policy.kind === "invalid" && { policyError: { file: policy.file, reason: policy.reason } }),
       ...(MachinePolicy.updateManaged(admin) && {

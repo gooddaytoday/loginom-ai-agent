@@ -26,6 +26,7 @@ import { announceMigrationWait } from "./migration-wait"
 import { CliProfile } from "./profile"
 import { CliResources } from "./resources"
 import { NetworkMode } from "./network-mode"
+import { MachinePolicy } from "@loginom-ai-agent/product/policy"
 import { ServiceOwner } from "./service-owner"
 import { ShutdownDeadline } from "./shutdown-deadline"
 
@@ -125,9 +126,24 @@ const processEffect = Effect.fnUntraced(function* (options: Options, platform: N
         withBundledRipgrep(process.env, process.env.LOGINOM_AI_AGENT_RESOURCES)
       // Machine policy takes precedence over the same global profile used by the server.
       const networkConfig = process.env.LOGINOM_AI_AGENT_CONFIG_DIR ?? global.config
-      const network = NetworkMode.live(networkConfig)
+      const proxyEnvironment = { ...process.env }
+      const proxyBypass = { NO_PROXY: process.env.NO_PROXY, no_proxy: process.env.no_proxy }
+      let policyBypass = false
+      const network = NetworkMode.live(networkConfig, async (signal) => {
+        const policy = await MachinePolicy.read(signal)
+        const disabled = policy.kind === "invalid"
+        if (disabled !== policyBypass) {
+          policyBypass = disabled
+          for (const [key, value] of Object.entries(proxyBypass)) {
+            if (disabled) process.env[key] = "*"
+            else if (value === undefined) delete process.env[key]
+            else process.env[key] = value
+          }
+        }
+        return policy
+      })
       const initialNetwork = yield* Effect.promise(network.snapshot)
-      const proxy = liveServiceProxy({ ...process.env }, config.env ?? {}, initialNetwork)
+      const proxy = liveServiceProxy(proxyEnvironment, config.env ?? {}, initialNetwork)
       // Requests read the current policy on entry. Refresh idle services too so existing operations can be stopped.
       yield* Effect.forkScoped(
         Effect.promise(network.snapshot).pipe(Effect.repeat(Schedule.spaced("1 second"))),

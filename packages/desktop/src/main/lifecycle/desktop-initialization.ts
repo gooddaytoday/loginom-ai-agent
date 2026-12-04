@@ -31,7 +31,7 @@ export const layer = (network: Snapshot) =>
       yield* Effect.forkScoped(prepareApplicationEnvironment(network.mode).pipe(Effect.andThen(logging.startNetwork)))
       yield* Effect.promise(() => app.whenReady())
       const systemProxy = yield* startSystemProxy(lifecycle.state, desktopProxyPreference(storage.state), network)
-      yield* prepareDesktop
+      yield* prepareDesktop(network.mode === "device")
       marks.init = Date.now()
 
       return Service.of({
