@@ -57,6 +57,47 @@ describe("loginom-release workflow", () => {
     }
   })
 
+  test.skipIf(process.platform === "win32")("the plan reserves prod for a tag push", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "loginom-release-channel-"))
+    try {
+      const step = doc.jobs.plan.steps.find((step: { id?: string }) => step.id === "channel")
+      expect(doc.jobs.plan.outputs.channel).toBe("${{ steps.channel.outputs.channel }}")
+      expect(step.env.REQUESTED_CHANNEL).toBe("${{ inputs.channel }}")
+
+      const cases = [
+        ["workflow_dispatch", "branch", "prod", null],
+        ["workflow_dispatch", "tag", "prod", null],
+        ["workflow_dispatch", "branch", "dev", "dev"],
+        ["workflow_dispatch", "branch", "beta", "beta"],
+        ["workflow_dispatch", "tag", "dev", "dev"],
+        ["push", "branch", "", "dev"],
+        ["push", "tag", "", "prod"],
+      ] satisfies [event: string, ref: string, requested: string, channel: string | null][]
+      for (const [event, ref, requested, channel] of cases) {
+        const output = join(directory, `${event}-${ref}-${requested}`)
+        const result = Bun.spawnSync(["bash", "-e", "-c", step.run], {
+          env: {
+            ...process.env,
+            GITHUB_EVENT_NAME: event,
+            GITHUB_REF_TYPE: ref,
+            GITHUB_OUTPUT: output,
+            REQUESTED_CHANNEL: requested,
+          },
+        })
+        if (channel === null) {
+          expect(result.exitCode).toBe(1)
+          expect(result.stdout.toString()).toContain("The prod channel requires pushing a release tag")
+          expect(await Bun.file(output).exists()).toBe(false)
+        } else {
+          expect(result.exitCode).toBe(0)
+          expect(await Bun.file(output).text()).toBe(`channel=${channel}\n`)
+        }
+      }
+    } finally {
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
   test.skipIf(process.platform === "win32")("the tag plan emits only the version that matches the locked manifests", async () => {
     const root = resolve(import.meta.dir, "../../..")
     const version = JSON.parse(read("packages/desktop/package.json")).version
