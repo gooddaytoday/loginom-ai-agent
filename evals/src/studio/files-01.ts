@@ -24,12 +24,18 @@ export function verifyCopy(
 
   const expectedPath = `${folder}/${copyName}`
   // Use one pass so nested formatting cannot turn a longer literal into just the expected path.
-  const literals = /(?<fence>(?<marker>[`~])\k<marker>{2,})[^\r\n]*(?:\r?\n|(?![\s\S]))(?<block>[\s\S]*?)(?<closing>^ {0,3}\k<fence>\k<marker>*[\t ]*(?=\r?$)|(?![\s\S]))|(?<!`)(?<ticks>`+)(?!`)(?<inline>[\s\S]+?)(?<!`)\k<ticks>(?!`)|"(?<double>[^"]+)"|(?<![\p{L}\p{N}])'(?<single>[^']+)'(?![\p{L}\p{N}])|«(?<guillemets>[^»]+)»|“(?<curly>[^”]+)”|„(?<low>[^“]+)“/gmu
+  const literals = new RegExp([
+    /^ {0,3}(?<fence>(?<marker>[`~])\k<marker>{2,})(?!\k<marker>)(?:(?<=~)[^\r\n]*|[^`\r\n]*)(?:\r?\n|(?![\s\S]))(?<block>[\s\S]*?)(?<closing>^ {0,3}\k<fence>\k<marker>*[\t ]*(?=\r?$)|(?![\s\S]))/.source,
+    /(?:(?<![\s\S])|(?<=\n[\t ]*\r?\n))(?<indented>(?: {4}| {0,3}\t)[^\r\n]*(?:\r?\n(?:[\t ]*\r?\n)*(?: {4}| {0,3}\t)[^\r\n]*)*)/.source,
+    /(?<!`)(?<ticks>`+)(?!`)(?<inline>(?:(?!\r?\n[\t ]*\r?\n)[\s\S])+?)(?<!`)\k<ticks>(?!`)/.source,
+    /"(?<double>[^"]+)"|(?<![\p{L}\p{N}])'(?<single>[^']+)'(?![\p{L}\p{N}])|«(?<guillemets>[^»]+)»|“(?<curly>[^”]+)”|„(?<low>[^“]+)“/.source,
+  ].join("|"), "gmu")
   let formattedPathMatches = false
   const prose = reply.replace(literals, (_segment, ...captures: unknown[]) => {
     const groups = captures.at(-1) as Record<string, string | undefined>
     const content = groups.fence ? groups.closing && groups.block :
-      groups.inline ?? groups.double ?? groups.single ?? groups.guillemets ?? groups.curly ?? groups.low
+      groups.indented ?? groups.inline?.replace(/\r\n?|\n/g, " ") ??
+      groups.double ?? groups.single ?? groups.guillemets ?? groups.curly ?? groups.low
     formattedPathMatches ||= content?.trim() === expectedPath
     return "\u0000"
   })

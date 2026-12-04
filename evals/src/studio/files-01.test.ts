@@ -33,11 +33,18 @@ test("checks the entire copy path in quoted replies and accepts a standalone pat
   }
   const nestedBacktick = "Путь копии: ``" + full + "` backup``."
   expect(verifyCopy(csv, folder, files, nestedBacktick)).toContain("copy path missing from final reply")
+  const tripleTicks = "```" + full + "```"
+  expect(verifyCopy(csv, folder, files, `Путь копии: ${tripleTicks}.`)).toEqual([])
+  expect(verifyCopy(csv, folder, files, tripleTicks)).toEqual([])
+  const splitPath = full.replace(" — ", " —\n")
+  expect(verifyCopy(csv, folder, files, "Путь копии: ``" + splitPath + "``.")).toEqual([])
+  expect(verifyCopy(csv, folder, files, "Путь копии: ``\n\n" + splitPath + "\n\n``"))
+    .toContain("copy path missing from final reply")
   expect(verifyCopy(csv, folder, files, `Копия сохранена: ${full}.`)).toEqual([])
   expect(verifyCopy(csv, folder, files, `Не «${full} backup», а ${full}.`)).toEqual([])
 })
 
-test("rejects a longer path in multiline quotes, fenced code and an unquoted line", () => {
+test("checks the entire multiline quote or code block and rejects longer paths in prose", () => {
   const csv = Buffer.from("order,amount\r\n1,42\r\n")
   const folder = "/sample-user/attempt"
   const copy = "sales — копия.csv"
@@ -45,6 +52,10 @@ test("rejects a longer path in multiline quotes, fenced code and an unquoted lin
   const full = `${folder}/${copy}`
   const block = (value: string) => ["```text", value, "```"].join("\n")
   expect(verifyCopy(csv, folder, files, block(full))).toEqual([])
+  const indented = `Путь копии:\n\n    ${full}`
+  expect(verifyCopy(csv, folder, files, indented)).toEqual([])
+  expect(verifyCopy(csv, folder, files, `${indented}\n    backup`)).toContain("copy path missing from final reply")
+  expect(verifyCopy(csv, folder, files, `${indented}\n\n    backup`)).toContain("copy path missing from final reply")
   expect(verifyCopy(csv, folder, files, `Копия сохранена: «\n${full}\n»`)).toEqual([])
   for (const reply of [`«\n${full} backup\n»`, `«${full}\nbackup»`, block(`${full} backup`),
     block(`${full}\nbackup`), ["`".repeat(3), full].join("\n"), ["«", full, block("backup"), "»"].join("\n"),
