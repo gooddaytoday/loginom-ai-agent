@@ -202,7 +202,7 @@ try {
         result.probe = await probeScenarioLink(page, result.graph)
       }
       stage = "close the scenario fixture"
-      await closeScenarioFixture(page)
+      await closeScenarioFixture(page, scenario, probe)
     }
   } else if (action === "inspect") {
     stage = "read complete inventory of the attempt's parent folder"

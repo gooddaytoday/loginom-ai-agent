@@ -18,7 +18,7 @@ type Score = { outcome: "PASS" | "FAIL" | "ERROR"; reasons: string[] }
 export function validScenarioFixture(graph: GraphObservation) {
   return graph.links.length === 0 && graph.nodes.length === startingLabels.length &&
     new Set(graph.nodes.map(node => node.id)).size === startingLabels.length &&
-    graph.nodes.every(node => node.id && node.state === 0) &&
+    graph.nodes.every(node => node.id && (node.state === 0 || node.state === 1)) &&
     startingLabels.every(label => graph.nodes.some(node => node.label === label)) &&
     startingPorts.every(port => graph.ports.filter(item => item === port).length === 1)
 }

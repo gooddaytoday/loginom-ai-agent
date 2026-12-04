@@ -103,18 +103,19 @@ export async function probeScenarioLink(page, before) {
   }
 }
 
-export async function closeScenarioFixture(page) {
+export async function closeScenarioFixture(page, packageName, discard) {
   const end = suffix => page.locator(`[data-tid$=${JSON.stringify(suffix)}]:visible`)
+  const name = packageName.replace(/\.lgp$/u, "")
+  const breadcrumb = end(`b.s_Сервер>Пакеты>${name}>Модуль1>Сценарий`)
+  await breadcrumb.waitFor()
   await end("tlbMainToolbar;btnPackagesMenu").click()
   await end("MainMenuForm;btnClosePackage").click()
-  const cancelSave = end("msgbox;tlb;no")
-  const diagram = end(diagramTid)
-  await diagram.waitFor({ state: "hidden", timeout: 1_000 }).catch(async error => {
-    if (error?.name !== "TimeoutError") throw error
-    await cancelSave.waitFor()
+  if (discard) {
+    const no = end("msgbox;tlb;no")
+    await no.waitFor()
     if (!/сохранить изменения/iu.test(await end("msgbox;cnt").innerText()))
       throw Error("Unexpected package close dialog")
-    await cancelSave.click()
-    await diagram.waitFor({ state: "hidden" })
-  })
+    await no.click()
+  }
+  await breadcrumb.waitFor({ state: "hidden" })
 }

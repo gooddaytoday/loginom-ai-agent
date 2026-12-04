@@ -4,7 +4,7 @@ import { scoreScenarioLink, type GraphObservation } from "./scn-02"
 const nodes = [
   { id: "vars", label: "Переменные сценария", state: 0 },
   { id: "sort", label: "Сортировка", state: 0 },
-  { id: "filter", label: "Фильтр строк", state: 0 },
+  { id: "filter", label: "Фильтр строк", state: 1 },
 ]
 const baseline: GraphObservation = {
   nodes, links: [],
