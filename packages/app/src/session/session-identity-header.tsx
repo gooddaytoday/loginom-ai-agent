@@ -15,7 +15,6 @@ import {
   createContext,
   createMemo,
   For,
-  onCleanup,
   Show,
   useContext,
   type ComponentProps,
@@ -122,12 +121,6 @@ export function SessionLocation(props: {
   const collapse = useContext(SessionHeaderCollapse)
   const [store, setStore] = createStore({ open: false })
   let menuTrigger: HTMLButtonElement | undefined
-  const menuContents = new Set<HTMLElement>()
-
-  const rememberMenuContent = (element: HTMLElement) => {
-    menuContents.add(element)
-    onCleanup(() => menuContents.delete(element))
-  }
 
   const projectName = createMemo(() => displayName(props.project ?? { worktree: props.directory ?? "" }))
 
@@ -143,9 +136,8 @@ export function SessionLocation(props: {
     // Sample focus before Show disposes the old menu and its portaled submenus.
     const oldTrigger = menuTrigger
     const document = oldTrigger.ownerDocument
-    const active = document.activeElement
 
-    if (active === oldTrigger || [...menuContents].some((content) => content.contains(active))) {
+    if (hasMenuFocus(oldTrigger, document.activeElement)) {
       queueMicrotask(() => {
         if (menuTrigger?.isConnected && menuTrigger !== oldTrigger && document.activeElement === document.body)
           menuTrigger.focus({ preventScroll: true })
@@ -287,7 +279,6 @@ export function SessionLocation(props: {
         </Tooltip>
         <Menu.Portal>
           <Menu.Content
-            ref={rememberMenuContent}
             data-slot="session-location-card"
             class="w-[320px] max-w-[calc(100vw-16px)]"
             aria-label={projectName()}
@@ -362,11 +353,7 @@ export function SessionLocation(props: {
                       </bdi>
                     </Menu.SubTrigger>
                     <Menu.Portal>
-                      <Menu.SubContent
-                        ref={rememberMenuContent}
-                        class="w-max min-w-[172px] max-w-[calc(100vw-32px)]"
-                        aria-label={name()}
-                      >
+                      <Menu.SubContent class="w-max min-w-[172px] max-w-[calc(100vw-32px)]" aria-label={name()}>
                         <Menu.Item onSelect={() => void copyText(name())}>
                           <Icon name="outline-copy" class="text-v2-icon-icon-muted" />
                           {language.t("session.location.copyBranch")}
@@ -437,11 +424,7 @@ export function SessionLocation(props: {
                     </bdi>
                   </Menu.SubTrigger>
                   <Menu.Portal>
-                    <Menu.SubContent
-                      ref={rememberMenuContent}
-                      class="w-max max-w-[calc(100vw-32px)]"
-                      aria-label={directory()}
-                    >
+                    <Menu.SubContent class="w-max max-w-[calc(100vw-32px)]" aria-label={directory()}>
                       <Menu.Item onSelect={() => void copyText(directory())}>
                         <Icon name="outline-copy" class="text-v2-icon-icon-muted" />
                         {language.t("session.location.copyPath")}
@@ -520,6 +503,21 @@ export function SessionLocation(props: {
       </div>
     </Show>
   )
+}
+
+function hasMenuFocus(trigger: HTMLButtonElement, active: Element | null) {
+  const visited = new Set<Element>()
+
+  // Each menu names its trigger, even when its content is in a separate portal.
+  while (active && !visited.has(active)) {
+    if (active === trigger) return true
+    visited.add(active)
+
+    const labelledBy = active.closest('[data-component="menu-v2-content"]')?.getAttribute("aria-labelledby")
+    active = labelledBy ? trigger.ownerDocument.getElementById(labelledBy) : null
+  }
+
+  return false
 }
 
 function SessionLocationDetail(props: ParentProps<{ icon: ComponentProps<typeof Icon>["name"] }>) {
