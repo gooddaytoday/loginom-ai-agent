@@ -543,7 +543,7 @@ async function prepareWorkspace(page, options) {
     }
     const savedPath=file=>typeof file==='string'&&file?'/'+file.replaceAll('\\','/').replace(/^\/+/, ''):null;
     const path=savedPath(packageNode?.PackageFileName);
-    const ready = !!tab && graph?.length===1 && visible(graph[0]) && workarea?.length===1 && visible(workarea[0])
+    let ready = !!tab && graph?.length===1 && visible(graph[0]) && workarea?.length===1 && visible(workarea[0])
       && !!packageNode && crumbs.length>2 && crumbs.length<=32 && blockers.length===0;
     // A pressed restore binds the whole page: until it settles on its own
     // operation, or a reload starts a new document, no other operation may
@@ -571,7 +571,7 @@ async function prepareWorkspace(page, options) {
       ||mode==='reserve'&&mainForm.FMapTree.PackageNodes?.Count!==0
         &&!(mainForm.FMapTree.PackageNodes?.Count===1&&ready&&path===options.packagePath)))return {error:'RELOAD_IDENTITY_UNVERIFIED'};
     if (receipt && receipt.request !== request) return {error:'OPERATION_CONFLICT'};
-    // The package and tab are stable before the graph and its navigation are ready.
+    // Pin the source before the graph and its navigation are ready.
     if(mode==='observe'&&firstEntryObservation&&tab&&path!==null&&path===options.copySourcePath){
       state.activeCopySource={operationId:options.operationId,request,deadline,path,tab,packageNode,
         ref:{document_id:state.id,tab_tid:tabTid}};
@@ -583,6 +583,15 @@ async function prepareWorkspace(page, options) {
       if(tab&&tab!==observed.tab||packageNode&&packageNode!==observed.packageNode||path!==null&&path!==observed.path
         ||ready&&card?.tab?.el?.dom!==tab)
         return {error:'WORKFLOW_CHANGED'};
+      if(tab===observed.tab&&card?.tab?.el?.dom===tab&&packageNode===observed.packageNode){
+        // Each native module owns one scenario, even when its workflow node is rebuilt.
+        const unit=workflowNode?.ParentNode??activeNode;
+        const scenarioOwner=(app.ModelUnitItemTreeNode&&unit instanceof app.ModelUnitItemTreeNode
+          ||app.ModelUnitTreeNode&&unit instanceof app.ModelUnitTreeNode)?unit:workflowNode;
+        if(scenarioOwner&&observed.scenarioOwner&&scenarioOwner!==observed.scenarioOwner)return {error:'WORKFLOW_CHANGED'};
+        observed.scenarioOwner??=scenarioOwner;
+      }
+      if(observed.scenarioOwner&&!workflowNode)ready=false;
       if(ready&&!observed.source){
         observed.ref.navigation_path=crumbs;
         observed.source={tab,packageNode,stepWorkflowNode:workflowNode,stepSession:{connection:serverConnection,
