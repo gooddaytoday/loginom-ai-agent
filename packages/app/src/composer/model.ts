@@ -645,6 +645,7 @@ export function createComposerModel(
       },
       attach: (file) => (file ? controller.addAttachments([file]) : controller.attach()),
       removeFile: controller.removeAttachment,
+      focusEditor: () => controller.restoreFocus(),
       hasSkill: (id) => skills().some((entry) => entry.id === id),
       ...pages,
       appendSkillPrompt(skill, text) {

@@ -105,7 +105,9 @@ GUEST
     tar --mode='a+rX' -C "$stage" -cf - . | "$lxc" exec "$instance" -T -- tar --no-same-owner -C "$guest" -xf -
     "$lxc" exec "$instance" -- chmod 0755 "$guest"
     "$lxc" exec "$instance" -- runuser -u gate-c -- test -r "$guest/$driver/installed.js"
-    "$lxc" file pull "$instance$marker/candidate.sha" "$instance$marker/deb.sha256" "$out/"
+    checksum=deb.sha256
+    if [[ -n ${GATE_C_DESKTOP:-} ]]; then checksum=appimage.sha256; fi
+    "$lxc" file pull "$instance$marker/candidate.sha" "$instance$marker/$checksum" "$out/"
     if [[ -z $(git -C "$repo" status --porcelain) ]]; then
       git -C "$repo" rev-parse HEAD > "$out/checkout.sha"
     fi
@@ -116,6 +118,7 @@ GUEST
     "$lxc" exec "$instance" -T \
       --env "GATE_C_SCENARIO=$GATE_C_SCENARIO" --env "GATE_C_FIXTURE_USER=$GATE_C_FIXTURE_USER" \
       --env "GATE_C_FIXTURE_PASSWORD=$GATE_C_FIXTURE_PASSWORD" --env "GATE_C_EVIDENCE=$guest/evidence" \
+      --env "GATE_C_DESKTOP=${GATE_C_DESKTOP:-}" \
       -- bash "$guest/$driver/in-container.sh" 2>&1 | tee "$out/run.log" || status=$?
     printf '%s\n' "$status" > "$out/exit-code"
     "$lxc" file pull -r "$instance$guest/evidence" "$out/"
