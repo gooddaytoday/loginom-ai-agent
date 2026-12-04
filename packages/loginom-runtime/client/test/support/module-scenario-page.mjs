@@ -34,11 +34,11 @@ export function modulePage({lostClick=false,duplicate=false,changeOwner=false,fo
   const moduleForm=Object.assign(new ListViewForm(),{FView:{el:{dom:moduleRoot}}});
   moduleCard.parentElement=packageRoot;
   scenarioRow.parentElement=moduleRoot;
-  const fixedCrumbs=[element(crumbTid('Сервер'),'Сервер'),element(crumbTid('Сервер>Пакеты'),'Пакеты'),pkgCrumb];
+  const fixedCrumbs=[element(crumbTid('Сервер'),'\u00a0\u00a0'),element(crumbTid('Сервер>Пакеты'),'Пакеты'),pkgCrumb];
   const unitCrumb=element(crumbTid(base+'>Модуль1'),'Модуль1',false,module);
   const targetCrumb=element(crumbTid(base+'>Контроль'),'Контроль',false,targetModule);
   const labels=[...fixedCrumbs,unitCrumb,element(crumbTid(base+'>Модуль1>Сценарий'),'Сценарий',false,source)];
-  const workflowRef={workflow_id:'old',tab_tid:tabTid,prefix,navigation_path:labels.map(({tid,textContent})=>({tid,label:textContent}))};
+  const workflowRef={workflow_id:'old',tab_tid:tabTid,prefix,navigation_path:labels.map(({tid,textContent})=>({tid,label:textContent.trim()}))};
 
   let controls=[...labels,graph];
   const gestures=[], blockers=[], components=new Map();

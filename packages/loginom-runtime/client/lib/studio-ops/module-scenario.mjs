@@ -1,7 +1,8 @@
 const name = {type:'string',minLength:1,maxLength:240};
 const id = {type:'string',pattern:'^[A-Za-z0-9_.:-]{1,128}$'};
 const string = {type:'string',minLength:1};
-const crumb = {type:'object',additionalProperties:false,required:['tid','label'],properties:{tid:string,label:name}};
+// The native server breadcrumb is icon-only, so its label is empty after trimming.
+const crumb = {type:'object',additionalProperties:false,required:['tid','label'],properties:{tid:string,label:{type:'string',maxLength:240}}};
 const workflow = {type:'object',additionalProperties:false,required:['tab_tid','prefix','workflow_id','navigation_path'],
   properties:{tab_tid:string,prefix:string,workflow_id:string,navigation_path:{type:'array',minItems:3,maxItems:32,items:crumb}}};
 

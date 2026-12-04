@@ -52,6 +52,7 @@ test('MOD-05 opens the exact module, publishes its new workflow and supersedes t
   assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
   assert.deepEqual(f.gestures,f.expectedGestures);
   const ref=result.output.workflow_ref;
+  assert.equal(ref.navigation_path[0].label,'');
   assert.equal(ref.navigation_path.at(-2).label,request.module_label);
   assert.notEqual(ref.workflow_id,'old');
   assert.equal(f.state.receipts.get('open').phase,'superseded');
@@ -75,7 +76,7 @@ test('inspection reconciles a lost MCP reply, publishes once, and an older repla
   assert.equal(currentOperation.output.state,'pending');
   assert.equal(f.metadata.workflowRef.workflow_id,'old');
   const inspected=await f.runtime.inspect({operationId:request.operation_id});
-  assert.equal(inspected.output.state,'resolved');
+  assert.equal(inspected.output.state,'resolved',JSON.stringify(inspected));
   assert.equal(inspected.output.outcome.status,'SUCCEEDED');
   const current=inspected.output.outcome.output.workflow_ref.workflow_id;
   assert.equal(f.metadata.workflowRef.workflow_id,current);
