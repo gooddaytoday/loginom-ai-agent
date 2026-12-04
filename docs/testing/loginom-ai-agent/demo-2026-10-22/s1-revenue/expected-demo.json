@@ -14,6 +14,12 @@
   "outputs": [
     {
       "output_node_type": "export_input",
+      "export_source_path": [
+        "transform.calculator",
+        "transform.group_data",
+        "transform.sorting"
+      ],
+      "column_order": "exact",
       "ordered": true,
       "columns": [
         {

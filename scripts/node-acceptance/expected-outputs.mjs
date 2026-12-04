@@ -29,7 +29,7 @@ export function parseExpectedOutputs(expected,{maxRows=100}={}){
  need(Array.isArray(expected.nodes),'EXPECTED_SHAPE_INVALID');
  const multiple=Object.hasOwn(expected,'outputs');
  need(!multiple||!['columns','rows','output_node_type'].some(k=>Object.hasOwn(expected,k)),'EXPECTED_MIXED_OUTPUT_FORMS');
- const fields=['output_node_type','output_node_label','columns','rows','ordered','output_port','column_order','export_destination','header'];
+ const fields=['output_node_type','output_node_label','columns','rows','ordered','output_port','column_order','export_destination','export_source_path','header'];
  const outputs=multiple?expected.outputs:[Object.fromEntries(fields.filter(k=>Object.hasOwn(expected,k)).map(k=>[k,expected[k]]))];
  const caseNodesOnly=Array.isArray(expected.case_port_node_ids)&&expected.case_port_node_ids.length===0&&expected.nodes.length>0;
  need(Array.isArray(outputs)&&outputs.length<=32&&(outputs.length>0||multiple&&(caseNodesOnly||parseExpectedVariableInventory(expected)?.outputs.length>0
@@ -48,6 +48,11 @@ export function parseExpectedOutputs(expected,{maxRows=100}={}){
    'EXPECTED_EXPORT_INPUT_OPTIONS_INVALID');
   need(output.output_node_type!=='table_content'||!['output_port','output_node_label'].some(k=>Object.hasOwn(output,k)),
    'EXPECTED_CONTENT_OPTIONS_INVALID');
+  if(Object.hasOwn(output,'export_source_path')){
+   const path=output.export_source_path;
+   need(output.output_node_type==='export_input'&&Array.isArray(path)&&path.length>0&&path.length<=32
+    &&path.every(type=>typeof type==='string'&&type.trim().length>0),'EXPECTED_EXPORT_SOURCE_PATH_INVALID');
+  }
   if(Object.hasOwn(output,'export_destination'))need(output.output_node_type==='export_input'
    &&typeof output.export_destination==='string'&&/^\/(?:[^/\\\x00-\x1f]+\/)*[^/\\\x00-\x1f]+$/.test(output.export_destination)
    &&!output.export_destination.split('/').some(p=>p==='.'||p==='..'),'EXPECTED_EXPORT_DESTINATION_INVALID');
@@ -137,7 +142,43 @@ export function resolveExportInput(graph,{destination,destinations,type='exports
  const sources=graph.nodes.filter(n=>n.ref.node_id===incoming[0].source);
  need(sources.length===1&&Array.isArray(sources[0].outputs)&&sources[0].outputs.includes(incoming[0].output),error);
  const input_fields=destinations?.find(d=>d.node_id===exports[0].ref.node_id)?.input_fields;
- return {node:sources[0],output_port:incoming[0].output,export_node_id:exports[0].ref.node_id,...(input_fields?{input_fields}:{})};
+ return {node:sources[0],output_port:incoming[0].output,export_node_id:exports[0].ref.node_id,graph,link:incoming[0],
+  ...(input_fields?{input_fields}:{})};
+}
+
+function verifyExportSourcePath({graph,link:exportLink},required){
+ const error='COLD_EXPORT_SOURCE_PATH_MISSING: '+required.join(' -> ');
+ need(graph?.complete===true&&exportLink,error);
+ const nodes=new Map(graph.nodes.map(node=>[node.ref.node_id,node]));
+ const incoming=new Map();
+ for(const link of graph.links){
+  // The graph keeps variables and foreign links separate. Exclude tree ports too.
+  if(nodes.get(link.source)?.output_kinds?.[link.output]==='tree')continue;
+  if(!incoming.has(link.target))incoming.set(link.target,[]);
+  incoming.get(link.target).push(link);
+ }
+
+ // Walk upstream from the exact export port and match the requested types
+ // in reverse order along one path. Extra data transformations in between are valid.
+ const pending=[{links:[exportLink],remaining:required.length}];
+ const seen=new Set();
+ while(pending.length){
+  const {links,remaining}=pending.pop();
+  const id=links.at(-1).source;
+  const key=JSON.stringify([id,remaining]);
+  if(seen.has(key))continue;
+  seen.add(key);
+  const next=nodes.get(id)?.type===required[remaining-1]?remaining-1:remaining;
+  if(next===0){
+   const ordered=links.toReversed();
+   return {links:ordered,nodes:[...ordered.map(link=>link.source),exportLink.target]
+    .map(node_id=>({node_id,type:nodes.get(node_id).type}))};
+  }
+  for(const link of incoming.get(id)??[]){
+   if(!links.some(downstream=>downstream.target===link.source))pending.push({links:[...links,link],remaining:next});
+  }
+ }
+ throw Error(error);
 }
 // export_input is the saved export's input layout, not the temporary Table's
 // display order. Reorder only from the independently observed unchanged mapping.
@@ -313,7 +354,10 @@ export function matchExpectedOutputs(actual,outputs,{allowExtraPortReads=false,e
   const key=candidates.length===1?JSON.stringify([candidates[0].node.node_id,matchedPort]):undefined;
   need(candidates.length===1&&!used.has(key)&&(!content||matchesExpectedOutput(candidates[0].data,want)),
    'COLD_OUTPUT_NOT_UNIQUELY_MATCHED');
-  used.add(key);matches.push({expected_index:index,node:candidates[0].node,output_port:matchedPort,execution:candidates[0].execution});
+  const sourcePath=want.export_source_path?verifyExportSourcePath(exportInput,want.export_source_path):undefined;
+  used.add(key);
+  matches.push({expected_index:index,node:candidates[0].node,output_port:matchedPort,execution:candidates[0].execution,
+   ...(sourcePath?{export_source_path:sourcePath}:{})});
  }
  // The cold reader may inspect requested ports on indistinguishable nodes
  // before values identify each report. Only explicitly marked discovery reads
