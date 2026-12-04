@@ -554,10 +554,8 @@ from pathlib import Path
 repo = Path.cwd().resolve()
 source = (repo / 'scripts/node-acceptance/run-check.py').read_text()
 edits = [
-    ('REPO = Path(__file__).resolve().parents[2]\n', ''),
-    ("_receipt_spec = importlib.util.spec_from_file_location('run_check_receipts', Path(__file__).with_name('run_check_receipts.py'))",
-     f'REPO = Path({str(repo)!r})\nsys.path.insert(0, str(REPO / "scripts/node-acceptance"))\n'
-     "_receipt_spec = importlib.util.spec_from_file_location('run_check_receipts', REPO / 'scripts/node-acceptance/run_check_receipts.py')"),
+    ('REPO = Path(__file__).resolve().parents[2]\n',
+     f'REPO = Path({str(repo)!r})\nsys.path.insert(0, str(REPO / "scripts/node-acceptance"))\n'),
     ("profile, workspace = folder / 'profile', folder / 'workspace'",
      "profile = Path(self.env['LOGINOM_AI_AGENT_CLI_PROFILE']).resolve(strict=True)\n"
      "                workspace = folder / 'workspace'"),
