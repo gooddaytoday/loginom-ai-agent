@@ -75,8 +75,9 @@ def pending_execution(profile):
 def shutdown_signature(profile, ack_dir, exit_code, complete, session, package, started_ns):
     """Owner waiver 2026-11-16: only the known late ACK, after real cleanup."""
     if exit_code != 1 or not complete or not session: return None
-    cleanups = [runner['read'](p) for p in runner['current_runtime_paths'](profile, 'package-cleanup.json', session, started_ns)]
     acks = runner['invocation_close_acks'](ack_dir)
+    paths = runner['current_runtime_paths'](profile, 'package-cleanup.json', session, started_ns)
+    cleanups = runner['acknowledged_cleanups'](paths, acks)
     if not runner['cleanup_confirmed'](cleanups, package) or not all(
         c.get('unsaved_changes_discarded') is False for c in cleanups): return None
     def known(a):

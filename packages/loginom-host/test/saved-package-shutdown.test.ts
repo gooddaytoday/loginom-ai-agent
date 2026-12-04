@@ -117,14 +117,36 @@ test("a runtime exit without requested closure cannot certify normal CLI shutdow
   }
 })
 
-test.each([true, false])("runner close ACK stays in the invocation directory (writable=%s)", async (writable) => {
+test.each(["writable", "missing", "partial"] as const)("runner close ACK stays in its invocation directory (%s)", async (mode) => {
   const directory = await mkdtemp(join(fixture.directory, "runner-ack-"))
   const acknowledgements = join(directory, "ack")
-  if (writable) await mkdir(acknowledgements)
+  const runtimeSessionId = "10203d04-0506-4708-890a-0b0c0d0e0f10"
+  if (mode !== "missing") await mkdir(acknowledgements)
+  const injected = join(directory, "enospc")
+  let entry = fixture.entry
+  if (mode === "partial") {
+    entry = join(directory, "fail-ack-write.mjs")
+    await Bun.write(entry, `
+      import fs from "node:fs/promises";
+      import { syncBuiltinESMExports } from "node:module";
+      import { dirname } from "node:path";
+      const write = fs.writeFile;
+      fs.writeFile = async (path, data, options) => {
+        if (dirname(String(path)) !== ${JSON.stringify(acknowledgements)}) return write(path, data, options);
+        const partial = Buffer.from(data).subarray(0, 8);
+        await write(path, partial, options);
+        await write(${JSON.stringify(injected)}, String(partial.byteLength));
+        throw Object.assign(new Error("synthetic disk full"), { code: "ENOSPC" });
+      };
+      syncBuiltinESMExports();
+      await import(${JSON.stringify(pathToFileURL(fixture.entry).href)});
+    `)
+  }
   const configured = await configuredRuntime(directory, `
     process.on('message', m => {
       if (m.operation === 'start') process.send({ id: m.id, result: {
         protocol: 1, generation: m.input.generation, chat: m.input.chat, ready: true,
+        runtimeSessionId: ${JSON.stringify(runtimeSessionId)},
       } });
       if (m.operation === 'call') process.send({ id: m.id, result: {
         result: { ok: true }, recoveryPending: false, activeWork: false,
@@ -134,7 +156,7 @@ test.each([true, false])("runner close ACK stays in the invocation directory (wr
     });
   `)
   const host = await launchNodeHost({
-    node: fixture.node, entry: fixture.entry, ...configured, headless: true, closeSavedPackageOnShutdown: true,
+    node: fixture.node, entry, ...configured, headless: true, closeSavedPackageOnShutdown: true,
     environment: { ...process.env, LOGINOM_AI_AGENT_RUN_CHECK_ACK_DIR: acknowledgements },
   })
   try {
@@ -152,12 +174,15 @@ test.each([true, false])("runner close ACK stays in the invocation directory (wr
   }
   expect(await host.exited).toEqual({ code: 0, signal: null })
   expect((await readdir(join(configured.root, "runtime"))).filter((name) => name.startsWith("runtime-close-"))).toEqual([])
-  if (writable) {
+  if (mode === "writable") {
     const files = await readdir(acknowledgements)
     expect(files).toHaveLength(1)
     expect(await Bun.file(join(acknowledgements, files[0])).json()).toMatchObject({
-      pid: expect.any(Number), closed_ack: true, exit_code: 0, exit_signal: null,
+      pid: expect.any(Number), session_id: runtimeSessionId, closed_ack: true, exit_code: 0, exit_signal: null,
     })
+  } else if (mode === "partial") {
+    expect(await readFile(injected, "utf8")).toBe("8")
+    expect(await readdir(acknowledgements)).toEqual([])
   } else {
     await expect(readdir(acknowledgements)).rejects.toMatchObject({ code: "ENOENT" })
   }

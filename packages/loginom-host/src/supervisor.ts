@@ -1,6 +1,6 @@
 import { fork } from "node:child_process"
 import { randomUUID } from "node:crypto"
-import { appendFile, mkdir, rm, writeFile } from "node:fs/promises"
+import { appendFile, mkdir, rename, rm, writeFile } from "node:fs/promises"
 import { isAbsolute, join } from "node:path"
 import { tmpdir } from "node:os"
 import { hostError, hostException } from "./errors"
@@ -264,6 +264,7 @@ async function superviseProcess(
   >()
   const startupFailure: { value?: ReturnType<typeof knowledgeStartupFailure> } = {}
   let validationChecked = false
+  let runtimeSessionId: string | undefined
   const exited = new Promise<{ code: number | null; signal: string | null }>((resolve) => {
     child.once("exit", (code, signal) => resolve({ code, signal }))
     child.on("error", () => {
@@ -374,14 +375,19 @@ async function superviseProcess(
         // Private transport evidence, not a cleanup receipt. Never include the
         // remote reply or exception text; they may contain sensitive values.
         const directory = input.closeDiagnosticsDir && isAbsolute(input.closeDiagnosticsDir) ? input.closeDiagnosticsDir : input.stateDir
-        const diagnostic = writeFile(join(directory, `runtime-close-${child.pid}-${randomUUID()}.json`), JSON.stringify({
+        const path = join(directory, `runtime-close-${child.pid}-${randomUUID()}.json`)
+        const temporary = path + ".tmp"
+        const diagnostic = writeFile(temporary, JSON.stringify({
           version: 1, pid: child.pid, started_at: started, completed_at: new Date().toISOString(),
+          session_id: runtimeSessionId,
           request_error: response.error,
           ...(closing.auditError ? { audit_error: closing.auditError } : {}),
           closed_ack: !!reply && typeof reply === "object" && "closed" in reply && reply.closed === true,
           exit_code: outcome?.code ?? null, exit_signal: outcome?.signal ?? null,
           ...(startupFailure.value ? { startup_failure: startupFailure.value } : {}),
-        }) + "\n", { mode: 0o600, flag: "wx" }).catch(() => undefined)
+        }) + "\n", { mode: 0o600, flag: "wx" })
+          .then(() => rename(temporary, path))
+          .catch(() => rm(temporary, { force: true }).catch(() => undefined))
         await (expired ? Promise.race([diagnostic, expired]) : diagnostic)
         const profiles = await Promise.allSettled(pickerProfiles.map((path) =>
           rm(path, { recursive: true, force: true, maxRetries: 4, retryDelay: 100 })))
@@ -423,6 +429,11 @@ async function superviseProcess(
       throw new Error("LOGINOM_HANDSHAKE_INVALID")
     }
     validationChecked = "checked" in ready && ready.checked === true
+    // Managed Runtime uses this UUID in its own cleanup receipt.
+    if ("runtimeSessionId" in ready && typeof ready.runtimeSessionId === "string" &&
+        /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(ready.runtimeSessionId)) {
+      runtimeSessionId = ready.runtimeSessionId
+    }
     return { ready, request, close, exited }
   } catch (cause) {
     await appendFile(startupFailures, JSON.stringify({ version: 1,

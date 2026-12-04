@@ -2562,8 +2562,27 @@ def current_runtime_paths(profile, name, session, started_ns):
     return [path for path in paths if path.stat().st_mtime_ns >= started_ns]
 
 
+def close_record(path):
+    try:
+        value = read(path)
+    except InterruptedError:
+        raise
+    except (OSError, ValueError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
 def invocation_close_acks(directory):
-    return [read(path) for path in directory.glob('runtime-close-*.json')]
+    acks = [close_record(path) for path in directory.glob('runtime-close-*.json')]
+    return acks if all(type(ack.get('closed_ack')) is bool for ack in acks) else []
+
+
+def acknowledged_cleanups(paths, acks):
+    sessions = {ack['session_id'] for ack in acks if isinstance(ack.get('session_id'), str) and ack['session_id']}
+    if not sessions:
+        return []
+    return [receipt for receipt in map(close_record, paths)
+            if isinstance(receipt.get('session_id'), str) and receipt['session_id'] in sessions]
 
 
 def cleanup_confirmed(receipts, package):
@@ -2582,6 +2601,8 @@ class CasePortReadbackMismatch(AssertionError):
 
 
 def require_cli_close(cleanups, acks, package):
+    if not acks:
+        raise PackageCloseUnconfirmed('RUNTIME_CLOSE_ACK_MISSING')
     if not cleanup_confirmed(cleanups, package):
         raise PackageCloseUnconfirmed('MANUAL_EDIT_CLI_PACKAGE_CLOSE_UNCONFIRMED')
     if len(acks) < len(cleanups) or not all(a.get('closed_ack') is True for a in acks):
@@ -3230,14 +3251,16 @@ class Runner:
                                 cwd=workspace, on_start=mark_start, **options)
             return status, (cleanup_started_ns, ack_dir)
 
-        def current_cleanups(invocation):
-            cleanup_started_ns, _ = invocation
-            return [read(path) for path in current_runtime_paths(profile, cleanup_name, session, cleanup_started_ns)]
+        def current_close_evidence(invocation):
+            cleanup_started_ns, ack_dir = invocation
+            acks = invocation_close_acks(ack_dir)
+            paths = current_runtime_paths(profile, cleanup_name, session, cleanup_started_ns)
+            return acknowledged_cleanups(paths, acks), acks
 
         def check_cli_close(invocation, package, *, cleanup_error='MAIN_CLEANUP_UNCONFIRMED', known_ack=False):
-            cleanups = current_cleanups(invocation)
+            cleanups, acks = current_close_evidence(invocation)
+            assert acks, 'RUNTIME_CLOSE_ACK_MISSING'
             assert cleanup_confirmed(cleanups, package), cleanup_error
-            acks = invocation_close_acks(invocation[1])
             assert len(acks) >= len(cleanups) and all(a.get('closed_ack') is True or known_ack
                 and a.get('closed_ack') is False and a.get('request_error') == 'LOGINOM_RUNTIME_TIMEOUT'
                 and a.get('exit_code') == 0 and a.get('exit_signal') is None for a in acks), 'RUNTIME_CLOSE_ACK_MISSING'
@@ -3310,7 +3333,8 @@ class Runner:
             self.current['cli_exit'] = dict(code='CLI_TOOL_FAILED', location=f'{folder / "model.stdout"}:{cli_error}')
             # A nonzero CLI exit remains a failed turn. Later checks may prove
             # the requested work and its saved, closed package are usable.
-            require_cli_close(current_cleanups(invocation), invocation_close_acks(invocation[1]), package)
+            cleanups, acks = current_close_evidence(invocation)
+            require_cli_close(cleanups, acks, package)
         replies = model_replies(events, session)
         if spec.get('attach_all') and 'graph' in expected:
             self.current['graph'] = 'FAIL'
@@ -4136,9 +4160,9 @@ class Runner:
         if live:
             self.close_live(live)
         else:
-            cleanups = [read(path) for path in set(profile.rglob('saved-package-cleanup.json')) - before]
             ack_dirs = list(stage.glob('model-close-*'))
             acks = invocation_close_acks(ack_dirs[0]) if len(ack_dirs) == 1 else []
+            cleanups = acknowledged_cleanups(set(profile.rglob('saved-package-cleanup.json')) - before, acks)
             require_cli_close(cleanups, acks, package)
         output = stage / 'manual'
         output.mkdir()
