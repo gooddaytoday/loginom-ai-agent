@@ -169,6 +169,7 @@ try {
   closeDesktop = () => cdp.send("Browser.close")
   const context = browser.contexts()[0]
   assert(context, "Expected the packaged Desktop browser context")
+  stage = "Desktop renderer"
   await expect.poll(() => context.pages().some((page) => page.url().includes("index.html")), { timeout: 90_000 }).toBe(true)
   const page = context.pages().find((page) => page.url().includes("index.html"))
   assert(page)
@@ -176,6 +177,7 @@ try {
     await page.setViewportSize({ width, height: 900 })
     await expect.poll(() => page.evaluate(() => window.innerWidth)).toBe(width)
   }
+  stage = "Desktop viewport"
   await resize(1280)
   stage = "Desktop service registration"
   const state = process.env.XDG_STATE_HOME
