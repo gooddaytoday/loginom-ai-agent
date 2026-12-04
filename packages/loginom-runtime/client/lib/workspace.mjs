@@ -532,12 +532,15 @@ async function prepareWorkspace(page, options) {
       &&!Object.keys(sender.FCurrentUploadFilePaths??{}).length&&input?.isConnected===true&&input.files?.length===0;
     const filesReady=filesIdle&&(options.identityOnly||filesDirectoryMatches);
     let node = card?.Controller?.Node?.data?.node;
-    let packageNode = null, workflowNode = null;
+    let packageNode = null, workflowNode = null, scenarioModule = null;
     const activeNode=node;
     const seen = new Set();
+    const copyObservation=mode==='observe'&&options.copySourcePath!==null;
     for (let depth=0; node && depth<32 && !seen.has(node); depth++) {
       seen.add(node);
       if (!workflowNode&&app.WorkFlowTreeNode&&node instanceof app.WorkFlowTreeNode) workflowNode=node;
+      if(copyObservation&&!scenarioModule&&(app.ModelUnitItemTreeNode&&node instanceof app.ModelUnitItemTreeNode
+        ||app.ModelUnitTreeNode&&node instanceof app.ModelUnitTreeNode))scenarioModule=node;
       if (app.PackageTreeNode && node instanceof app.PackageTreeNode) { packageNode=node; break; }
       node=node.ParentNode;
     }
@@ -585,13 +588,11 @@ async function prepareWorkspace(page, options) {
         return {error:'WORKFLOW_CHANGED'};
       if(tab===observed.tab&&card?.tab?.el?.dom===tab&&packageNode===observed.packageNode){
         // Each native module owns one scenario, even when its workflow node is rebuilt.
-        const unit=workflowNode?.ParentNode??activeNode;
-        const scenarioOwner=(app.ModelUnitItemTreeNode&&unit instanceof app.ModelUnitItemTreeNode
-          ||app.ModelUnitTreeNode&&unit instanceof app.ModelUnitTreeNode)?unit:workflowNode;
+        const scenarioOwner=scenarioModule??workflowNode;
         if(scenarioOwner&&observed.scenarioOwner&&scenarioOwner!==observed.scenarioOwner)return {error:'WORKFLOW_CHANGED'};
         observed.scenarioOwner??=scenarioOwner;
       }
-      if(observed.scenarioOwner&&!workflowNode)ready=false;
+      if(observed.scenarioOwner&&(!workflowNode||scenarioModule&&workflowNode.ParentNode!==scenarioModule))ready=false;
       if(ready&&!observed.source){
         observed.ref.navigation_path=crumbs;
         observed.source={tab,packageNode,stepWorkflowNode:workflowNode,stepSession:{connection:serverConnection,

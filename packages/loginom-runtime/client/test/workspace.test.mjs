@@ -419,7 +419,9 @@ for (const entry of ['ready', 'masked', 'graph missing']) test('working copy fro
 });
 
 for (const scenario of ['one Open','observe','reserve','effect','open_submit','masked switch','graph missing switch',
-  'graph settles','same-tab scenario switch','same-tab scenario switch from module',
+  'graph settles','nested graph settles','nested graph settles with stale outer diagram',
+  'same-tab scenario switch','same-tab scenario switch from module',
+  'same-tab scenario switch from connections',
   'Open enables','switch while Open disabled','Open stays disabled','foreign picker']) {
   test('working copy from an already active source: '+scenario, async () => {
     const workspace=pageFixture({authenticated:true,workflow:true,nativeWorkflow:true});
@@ -437,7 +439,8 @@ for (const scenario of ['one Open','observe','reserve','effect','open_submit','m
     const graph=source.graph;
     const masked=scenario==='masked switch';
     const sameTabSwitch=scenario.startsWith('same-tab scenario switch');
-    const settles=scenario==='graph settles';
+    const nested=scenario.startsWith('nested graph settles');
+    const settles=scenario==='graph settles'||nested;
     const missing=scenario==='graph missing switch'||settles||sameTabSwitch;
     let navigate;
     if(settles||sameTabSwitch){
@@ -447,8 +450,15 @@ for (const scenario of ['one Open','observe','reserve','effect','open_submit','m
       const module=Object.assign(new app.ModelUnitItemTreeNode(),{ParentNode:parent});
       source.workflowNode.ParentNode=module;
       source.activeNode=scenario.endsWith('from module')?module:{ParentNode:{ParentNode:source.workflowNode}};
+      let selectedModule=module;
+      if(nested){
+        app.ModelUnitTreeNode=class ModelUnitTreeNode {};
+        selectedModule=Object.assign(new app.ModelUnitTreeNode(),{ParentNode:{ParentNode:source.workflowNode}});
+        source.activeNode=selectedModule;
+      }
+      if(scenario.endsWith('from connections'))source.activeNode={ParentNode:module};
       navigate=()=>{
-        const owner=sameTabSwitch?Object.assign(new app.ModelUnitItemTreeNode(),{ParentNode:parent}):module;
+        const owner=sameTabSwitch?Object.assign(new app.ModelUnitItemTreeNode(),{ParentNode:parent}):selectedModule;
         source.workflowNode=Object.assign(new app.WorkFlowTreeNode(),{ParentNode:owner});
         source.activeNode=null;
         source.graph=graph;
@@ -460,7 +470,7 @@ for (const scenario of ['one Open','observe','reserve','effect','open_submit','m
       workspace.context.document.querySelectorAll=selector=>selector.includes('.bg-mask-message')&&workspace.activeTab()===source
         ? [{...graph,matches:()=>true}]:query(selector);
     }
-    if(missing)source.graph=null;
+    if(missing&&!scenario.endsWith('stale outer diagram'))source.graph=null;
     let injected=false,elapsed=0;
     const clock={now:()=>elapsed};
     workspace.context.Date=clock;
@@ -495,7 +505,7 @@ for (const scenario of ['one Open','observe','reserve','effect','open_submit','m
     const raw=await execute(workspace,options,clock);
     const receipt=parseWorkspacePreparation({content:[{type:'text',text:JSON.stringify(raw)}]});
     const opens=workspace.events.filter(event=>event==='open_package').length;
-    const succeeds=['one Open','graph settles','Open enables'].includes(scenario);
+    const succeeds=settles||['one Open','Open enables'].includes(scenario);
     assert.equal(opens,succeeds?1:0,JSON.stringify(receipt));
     assert.equal(graph.innerHTML,'<g id="original-node"></g>');
     if(!succeeds){
