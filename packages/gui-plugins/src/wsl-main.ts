@@ -2,12 +2,14 @@ import { productChannel } from "@loginom-ai-agent/product"
 import type { Plugin } from "@opencode/plugin/gui/main"
 import { setupWsl } from "./wsl/main"
 import { discoverProductCli, installProductCli } from "./loginom-gui/wsl-install"
+import type { createWslReleaseDownloader } from "./loginom-gui/wsl-transport"
 import { readDesktopUpdateSettings } from "./update-feed"
 import { wslCliProfileVariables } from "./loginom-gui/wsl-path"
 
 export function loginomWslMain(systemProxyEnabled: () => boolean): Plugin.MainSetup {
   return (ctx) => {
     const readSettings = () => readDesktopUpdateSettings({ channel: productChannel(ctx.app.channel), preference: null })
+    let downloader: Promise<ReturnType<typeof createWslReleaseDownloader>> | undefined
 
     return setupWsl(ctx, {
       discover: discoverProductCli,
@@ -23,9 +25,12 @@ export function loginomWslMain(systemProxyEnabled: () => boolean): Plugin.MainSe
           ctx.signal,
           logFailure,
           async (destination, signal) => {
-            const { fetchWslRelease } = await import("./loginom-gui/wsl-transport")
+            downloader ??= import("./loginom-gui/wsl-transport").then(({ createWslReleaseDownloader }) =>
+              createWslReleaseDownloader(),
+            )
+            const download = await downloader
 
-            return fetchWslRelease({
+            return download({
               version,
               destination,
               signal,

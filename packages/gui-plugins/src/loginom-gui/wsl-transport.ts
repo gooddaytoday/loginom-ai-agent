@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto"
 import { addAbortListener } from "node:events"
 import { rm } from "node:fs/promises"
 import { Readable } from "node:stream"
@@ -8,21 +9,30 @@ import { updateRequest } from "../update-request"
 import { type readDesktopUpdateSettings, UpdateHttpError, UpdateTransportError, watchDesktopDownloads } from "../update-feed"
 import { downloadWslRelease } from "./wsl-release"
 
-const active = new Set<ReturnType<typeof watchDesktopDownloads>>()
+type DownloadWatch = ReturnType<typeof watchDesktopDownloads>
 
-export async function fetchWslRelease(input: {
+type ReleaseInput = {
   version: string
   destination: string
   signal: AbortSignal
   systemProxyEnabled: boolean
   readSettings: () => ReturnType<typeof readDesktopUpdateSettings>
-}) {
+}
+
+export function createWslReleaseDownloader() {
+  const active = new Set<DownloadWatch>()
+  const partition = "loginom-wsl-downloads-" + randomUUID()
+
+  return (input: ReleaseInput) => fetchWslRelease(input, active, partition)
+}
+
+async function fetchWslRelease(input: ReleaseInput, active: Set<DownloadWatch>, partition: string) {
   const selected = await input.readSettings()
   const { sources } = selected
 
   if (!sources.length) throw Error("WSL_CLI_RELEASE_UNAVAILABLE")
 
-  const transport = session.fromPartition("loginom-wsl-downloads")
+  const transport = session.fromPartition(partition, { cache: false })
   const proxy = updateProxy(process.env, input.systemProxyEnabled)
   using watch = watchDesktopDownloads(input.readSettings, selected, input.signal, false)
   const { signal } = watch
