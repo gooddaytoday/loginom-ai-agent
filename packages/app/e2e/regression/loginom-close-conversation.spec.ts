@@ -1011,6 +1011,13 @@ for (const outcome of ["cancel", "confirm"] as const) {
     if (outcome === "cancel") {
       await cancel(page).click()
       await expect(dialog(page)).toBeHidden()
+      if (isNarrow(page)) {
+        // The drawer can still look open while its exit animation is running.
+        await expect(
+          page.locator('[data-slot="mobile-drawer-content"][data-closing] [data-slot="mobile-tabs-drawer"]'),
+        ).toHaveCount(0)
+      }
+
       await openTabsDrawer(page)
       await expect(tab(page)).toBeVisible()
       await expect(tab(page, child.id)).toBeVisible()
