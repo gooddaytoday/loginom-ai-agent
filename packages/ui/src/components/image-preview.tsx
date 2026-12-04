@@ -715,7 +715,11 @@ export function ImagePreview(props: ImagePreviewProps) {
           close?.focus()
         }}
         onEscapeKeyDown={(event) => {
-          if (scaleSpring.target <= 1) return
+          if (event.defaultPrevented) return
+
+          if (event.isComposing) return event.preventDefault()
+
+          if (scaleSpring.target <= 1) return layer?.onEscapeKeyDown(event)
           event.preventDefault()
           ease(FIT_VIEW)
         }}

@@ -1,3 +1,5 @@
+import { expectTextToFit, narrowViewports } from "../utils/narrow-layout"
+import { loginomProductPlugin } from "../utils/loginom-settings"
 import type { SessionInboxInfo } from "@opencode/client/promise"
 import { expect, test, type Locator, type Page } from "@playwright/test"
 import {
@@ -2104,3 +2106,25 @@ test("pastes into the composer from the session view but not into other inputs",
   await expect(page.locator("#elsewhere")).toBeFocused()
   await expect.poll(() => editor.innerText()).toBe("pasted from the timeline")
 })
+
+for (const viewport of narrowViewports) {
+  test(`narrow layout: the draft shows Loginom status and the model at ${viewport.width}px`, async ({ page }) => {
+    await page.setViewportSize(viewport)
+    await openDraft(page, {
+      name: "Автоматизация отчётов и подготовка витрины продаж",
+      provider: loginomModel,
+      plugins: [loginomProductPlugin],
+      seed: { locale: "ru", storage: { "opencode.e2e.loginom-composer": "1" } },
+    })
+    const controls = page.locator('[data-slot="composer-controls"]')
+    const connection = controls.getByRole("button", { name: "Подключение Loginom", exact: true })
+    const status = connection.getByText("Не подключён", { exact: true })
+    const model = controls.locator('[data-action="composer-model"]')
+    await expect(status).toBeVisible()
+    await expect.soft(status).toBeInViewport({ ratio: 1 })
+    await expect(model).toBeInViewport({ ratio: 1 })
+    await expectTextToFit(connection)
+    await model.click({ trial: true })
+    await connection.click({ trial: true })
+  })
+}

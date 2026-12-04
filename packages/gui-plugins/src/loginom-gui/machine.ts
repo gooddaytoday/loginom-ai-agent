@@ -17,7 +17,59 @@ import {
 } from "@loginom-ai-agent/loginom-host/settings-rpc"
 import type { SessionMessageInfo } from "@opencode/client/promise"
 import { Schema } from "effect"
+import type { PackageSelection } from "./contract"
 import type { Package } from "./package-model"
+
+type LocalPackageSelection = Extract<PackageSelection, { kind: "file" }>
+
+export type PackageRestoreState =
+  | { kind: "idle" }
+  | { kind: "restoring"; attempt: AbortController }
+  | { kind: "restored"; selection: LocalPackageSelection }
+  | { kind: "unavailable" }
+
+export const initialPackageRestore = { kind: "idle" } as const
+
+export type PackageRestoreEvent =
+  | { type: "start"; attempt: AbortController }
+  | { type: "settled"; attempt: AbortController; file: File | undefined }
+  | { type: "unavailable" | "reset" | "disposed" }
+
+export function transitionPackageRestore(state: PackageRestoreState, event: PackageRestoreEvent): PackageRestoreState {
+  switch (event.type) {
+    case "start":
+      return { kind: "restoring", attempt: event.attempt }
+    case "settled":
+      if (state.kind !== "restoring" || state.attempt !== event.attempt) return state
+
+      return event.file?.size
+        ? { kind: "restored", selection: { kind: "file", file: event.file } }
+        : { kind: "unavailable" }
+    case "unavailable":
+      return { kind: "unavailable" }
+    case "reset":
+    case "disposed":
+      return initialPackageRestore
+  }
+}
+
+type PackageRestoreView = {
+  selection?: LocalPackageSelection
+  emptyHint: "packages.localOpening" | "packages.localUnavailable" | "packages.noSelection"
+}
+
+export function packageRestoreView(state: PackageRestoreState): PackageRestoreView {
+  switch (state.kind) {
+    case "restoring":
+      return { emptyHint: "packages.localOpening" }
+    case "unavailable":
+      return { emptyHint: "packages.localUnavailable" }
+    case "restored":
+      return { emptyHint: "packages.noSelection", selection: state.selection }
+    case "idle":
+      return { emptyHint: "packages.noSelection" }
+  }
+}
 
 export type VariablesSnapshot = Omit<PackageVariablesSnapshot, "source"> & { source: "saved" | "window" }
 
