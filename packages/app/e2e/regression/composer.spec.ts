@@ -377,6 +377,38 @@ test("Loginom composer offers the package menu and shows an .lgp above the edito
   await expect(view.editor).toHaveText("Inspect package")
 })
 
+for (const width of [1440, 390]) {
+  test(`focus after actions: closes the package picker and removes the attachment at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 })
+    const { editor } = await openDraft(page, {
+      name: "LoginomComposerFocus",
+      provider: loginomModel,
+      seed: { locale: "ru", storage: { "opencode.e2e.loginom-composer": "1" } },
+      onFileWrite: () => {},
+    })
+    const attach = page.locator(':is([data-action="composer-attach"], [data-action="composer-attach-file"]):visible')
+    const entry = page.getByRole("menuitem", { name: "Пакет из Loginom…", exact: true })
+    await attach.press("Enter")
+    await expect(entry).toBeVisible()
+    await page.keyboard.press("Escape")
+    await expect(attach).toBeFocused()
+
+    await attach.press("Enter")
+    await entry.press("Enter")
+    const picker = page.getByRole("dialog", { name: "Из Loginom", exact: true })
+    await expect(picker).toBeVisible()
+    await page.keyboard.press("Escape")
+    await expect(picker).toBeHidden()
+    await expect.soft(attach).toBeFocused()
+
+    await page.locator('input[type="file"]').setInputFiles(packageFixture)
+    const remove = page.getByRole("button", { name: `Убрать пакет ${packageFixture.name}`, exact: true })
+    await remove.press("Enter")
+    await expect(remove).toHaveCount(0)
+    await expect(editor).toBeFocused()
+  })
+}
+
 test("Loginom Check prepares and sends the built-in skill with the package", async ({ page }) => {
   const prompts: Parameters<NonNullable<MockServerConfig["onPrompt"]>>[0]["body"][] = []
 

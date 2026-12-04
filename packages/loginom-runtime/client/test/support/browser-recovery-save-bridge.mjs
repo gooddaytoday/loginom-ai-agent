@@ -734,7 +734,7 @@ test('Close of an unprepared conversation keeps a window that still holds a pack
   }finally{await bridge.close();await rm(directory,{recursive:true,force:true});}
 });
 
-test('the bridge restores the backup in the same window after confirmed replacement',async t=>{
+test('the bridge restores the backup of a conversation-owned package after confirmed replacement',{timeout:6000},async t=>{
   f.lost=false;
   f.stateReads=1;
   const original='/test-2/packages/Plan.lgp';
@@ -807,7 +807,11 @@ test('the bridge restores the backup in the same window after confirmed replacem
     const manualSave=await saveAtQuit(original);
     assert.equal(manualSave.status,'saved');
     assert.equal(manualSave.lastSave.path,original);
-    await writeFile(file,JSON.stringify({copy:{original,path:draft,baseline:await digest(original)},versions:{},backups:{}}));
+    const journal={createdPackages:{[original]:await digest(original)},versions:{},backups:{}};
+    await writeFile(file,JSON.stringify(journal));
+    const owned=await client.callTool({name:'dock_prepare',arguments:{intent:'open_package',package_path:original,operation_id:'owned-original'}});
+    assert.equal(JSON.parse(owned.content[0].text).workspace?.status,'READY');
+    await writeFile(file,JSON.stringify({...journal,copy:{original,path:draft,baseline:await digest(original)}}));
     const signal=new AbortController().signal;
     const draftOpened=await client.callTool({name:'dock_prepare',arguments:{intent:'open_package',package_path:draft,operation_id:'draft-open'}});
     assert.notEqual(draftOpened.isError,true,JSON.stringify(draftOpened));
@@ -865,7 +869,7 @@ test('the bridge restores the backup in the same window after confirmed replacem
     const restored=await bridge.packageState(undefined,false);
     assert.equal(restored.lastSave?.path,original);
     assert.ok(restored.lastSave.confirmedAt>=lastSave.confirmedAt);
-    assert.deepEqual(f.copy.opened,[original,draft,version.path,draft,replaced.backupPath]);
+    assert.deepEqual(f.copy.opened,[original,original,draft,version.path,draft,replaced.backupPath]);
     const shared='/common/Team/Shared.lgp';
     files.set(shared,'shared original');
     const prepared=await client.callTool({name:'dock_prepare',arguments:{
