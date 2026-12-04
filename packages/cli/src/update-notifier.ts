@@ -2,8 +2,8 @@ export * as UpdateNotifier from "./update-notifier"
 
 import fs from "node:fs/promises"
 import path from "node:path"
-import { policyPath } from "@loginom-ai-agent/loginom-host/admin-policy"
 import { Product } from "@loginom-ai-agent/product"
+import { MachinePolicy } from "@loginom-ai-agent/product/policy"
 import { verifyUpdateSignature } from "@loginom-ai-agent/product/update-signature"
 import { LOGINOM_AI_AGENT_VERSION } from "./version"
 import { NetworkMode } from "./network-mode"
@@ -29,7 +29,7 @@ export async function notify(input: {
   isTTY?: boolean
   platform?: NodeJS.Platform
   arch?: string
-  policyFile?: string
+  policy?: MachinePolicy.Result
   publicKeys?: readonly string[]
   now?: number
   timeout?: number
@@ -63,16 +63,18 @@ export async function notify(input: {
     AbortSignal.timeout(input.timeout ?? 2500),
     ...(input.signal ? [input.signal] : []),
   ])
+  const injectedPolicy = input.policy
+  const network = NetworkMode.live(input.config, injectedPolicy && (async () => injectedPolicy))
+  let monitor: ReturnType<typeof setTimeout> | undefined
   try {
     const current = input.current ?? LOGINOM_AI_AGENT_VERSION
     if (!releaseVersion(current)) return
     const platform = input.platform ?? process.platform
-    const policy = await readSettings(input.policyFile ?? policyPath(platform, env), signal)
-    if (policy.updates === "off") return
-    // Loginom AI Agent (B2.8): «Только этот компьютер» checks for no updates.
-    if ((await NetworkMode.read(input.config)) === "device") return
+    const { policy, mode } = await network.snapshot()
+    if (policy.kind === "valid" && policy.fields.updates === "off") return
+    if (mode !== "online") return
     const config = await readSettings(path.join(input.config, "updates.json"), signal)
-    const channel = policy.channel ?? config.channel ?? "stable"
+    const channel = (policy.kind === "valid" ? policy.fields.channel : undefined) ?? config.channel ?? "stable"
     if (channel !== "stable" && channel !== "unstable") return
     const base = new URL(`${feed.replace(/\/+$/, "")}/${channel}/`)
     if (base.protocol !== "https:" || base.username || base.password || base.search || base.hash) return
@@ -86,6 +88,17 @@ export async function notify(input: {
     await fs.writeFile(marker, JSON.stringify({ checkedAt: now }), { mode: 0o600, signal })
     signal.throwIfAborted()
     // Bun fetch uses the same HTTP(S)_PROXY / NO_PROXY environment as the rest of the CLI.
+    const permitted = async () => {
+      const current = await network.snapshot()
+      return !signal.aborted && current.mode === "online" &&
+        !(current.policy.kind === "valid" && current.policy.fields.updates === "off")
+    }
+    if (!(await permitted())) return
+    const watch = async () => {
+      if (!(await permitted())) return controller.abort()
+      monitor = setTimeout(() => void watch(), 500).unref()
+    }
+    monitor = setTimeout(() => void watch(), 500).unref()
     const [bytes, signature] = await Promise.all([
       readFeed(new URL("cli.json", base), signal, 64 * 1024, input.request),
       readFeed(new URL("cli.json.sig", base), signal, 1024, input.request),
@@ -120,11 +133,10 @@ export async function notify(input: {
   } catch {
     // Network, signature, policy, and storage failures never affect the command or its output.
   } finally {
+    clearTimeout(monitor)
     controller.abort()
   }
 }
-
-export { policyPath }
 
 async function readSettings(file: string, signal: AbortSignal) {
   const text = await fs.readFile(file, { encoding: "utf8", signal }).catch((error: NodeJS.ErrnoException) => {

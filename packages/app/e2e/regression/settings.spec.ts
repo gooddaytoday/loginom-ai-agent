@@ -1133,6 +1133,67 @@ test("network settings use the canonical service connection in the web app", asy
   await expect(screen.getByText("Текущий порт — 28288")).toBeVisible()
 })
 
+test("network settings save each of the three choices and distinguish the effective mode", async ({ page }) => {
+  const screen = await openNetworkSettings(page, {
+    proxy: "direct",
+    network: { mode: "online", preference: "online", locked: false },
+  })
+  await screen.getByRole("tab", { name: "Сеть", exact: true }).press("Enter")
+  const panel = screen.getByRole("tabpanel")
+  const active = panel.locator('[data-component="settings-row"]').filter({ hasText: "Действующий режим" })
+  const internet = panel.getByRole("button", { name: /^Интернет/ })
+  const closed = panel.getByRole("button", { name: /^Закрытый контур/ })
+  const scope = panel.getByRole("combobox", { name: "Где всё работает" })
+
+  await expect(internet).toHaveAttribute("aria-pressed", "true")
+  await closed.click()
+  await page.getByRole("button", { name: "Отмена", exact: true }).click()
+  await expect(scope).toHaveCount(0)
+  await closed.click()
+  await page.getByRole("button", { name: "Включить закрытый контур", exact: true }).click()
+  await expect(scope).toHaveValue("intranet")
+  await expect(active).toContainText("Сеть организации")
+  await scope.selectOption("device")
+  await expect(active).toContainText("Только этот компьютер")
+  await internet.click()
+  await expect(scope).toHaveCount(0)
+  await expect(internet).toHaveAttribute("aria-pressed", "true")
+  await expect(active).toContainText("Интернет")
+})
+
+for (const width of [1440, 390]) {
+  test(`network settings show administrator locks at ${width} px`, async ({ page }, info) => {
+    await page.setViewportSize({ width, height: 900 })
+    const screen = await openNetworkSettings(page, {
+      proxy: "direct",
+      network: {
+        mode: "intranet",
+        locked: true,
+        updates: { updates: "off", customFeed: false },
+      },
+    })
+    if (width === 390) {
+      await screen.getByRole("button", { name: /^(Предпочтения|Общие)$/ }).click()
+      await page.getByRole("group", { name: "Работа", exact: true }).getByRole("menuitemradio", { name: "Сеть", exact: true }).click()
+    } else {
+      await screen.getByRole("tab", { name: "Сеть", exact: true }).press("Enter")
+    }
+
+    const panel = screen.getByRole("tabpanel")
+    await expect(panel.getByText("Закрытый контур", { exact: true })).toBeVisible()
+    await expect(panel.getByText("Сеть организации", { exact: true })).toBeVisible()
+    await expect(panel.getByText("Задано администратором", { exact: true })).toHaveCount(2)
+    await expect(panel.getByText("Выключены", { exact: true })).toBeVisible()
+    await expect(panel.getByRole("button", { name: /^Интернет|^Закрытый контур/ })).toHaveCount(0)
+    await expect(panel.getByRole("combobox")).toHaveCount(0)
+    await expect(panel.getByRole("textbox", { name: "Новый порт" })).toBeEnabled()
+    await expect
+      .poll(() => panel.evaluate((element) => element.scrollWidth - element.clientWidth))
+      .toBe(0)
+    await page.screenshot({ path: info.outputPath(`f1-network-${width}.png`), animations: "disabled" })
+  })
+}
+
 test("network settings show the configured proxy address and report a full bypass", async ({ page }) => {
   const screen = await openNetworkSettings(page, { proxy: "bypassed" })
   await screen.getByRole("tab", { name: "Сеть", exact: true }).press("Enter")

@@ -1,6 +1,7 @@
 import { Product } from "@loginom-ai-agent/product"
+import type { NetworkMode } from "@loginom-ai-agent/product/network-mode"
+import type { MachinePolicy } from "@loginom-ai-agent/product/policy"
 import { readFileSync } from "node:fs"
-import { parseUpdateAdminPolicy, type UpdateAdminPolicy, type UpdateChannel } from "@loginom-ai-agent/product/update-policy"
 import {
   UPDATE_PUBLIC_KEYS,
   parseUpdateS3Config,
@@ -10,6 +11,8 @@ import {
 import type { EventEmitter } from "node:events"
 import { Predicate } from "effect"
 
+type UpdateChannel = "stable" | "unstable"
+
 declare const LOGINOM_AI_AGENT_UPDATE_TEST_PUBLIC_KEY: string | null
 
 export const updateKeys =
@@ -17,7 +20,7 @@ export const updateKeys =
     ? [LOGINOM_AI_AGENT_UPDATE_TEST_PUBLIC_KEY]
     : UPDATE_PUBLIC_KEYS
 
-function updateSettings(feed: string | null, preference: UpdateChannel | null | undefined, policy: UpdateAdminPolicy = {}) {
+function updateSettings(feed: string | null, preference: UpdateChannel | null | undefined, policy: MachinePolicy.Fields = {}) {
   const channel = policy.channel ?? (preference === "unstable" ? "unstable" : "stable")
   const base = policy.feedUrl ?? feed
   const url = base ? new URL(base.endsWith("/") ? base : base + "/") : undefined
@@ -32,20 +35,18 @@ function updateSettings(feed: string | null, preference: UpdateChannel | null | 
 }
 
 export function readUpdateSettings(input: {
-  policyPath: string
+  policy: MachinePolicy.Result
+  network: NetworkMode.Mode
   s3Path: string
   feed: string | null
   github: typeof Product.updateGithub
   preference: UpdateChannel | null | undefined
 }) {
-  let policy: UpdateAdminPolicy = {}
+  if (input.policy.kind === "invalid") throw Error("LOGINOM_UPDATE_POLICY_INVALID")
+  const policy = input.policy.kind === "valid" ? input.policy.fields : {}
 
-  try {
-    policy = parseUpdateAdminPolicy(JSON.parse(readFileSync(input.policyPath, "utf8")))
-  } catch (error) {
-    if (!(error instanceof Error && "code" in error && error.code === "ENOENT"))
-      throw Error("LOGINOM_UPDATE_POLICY_INVALID")
-  }
+  if (input.network === "device" || (input.network === "intranet" && (policy.updates !== "on" || !policy.feedUrl)))
+    return { channel: policy.channel ?? input.preference ?? "stable", enabled: false, sources: [] }
 
   // `updates: "off"` turns off automatic downloads (`enabled`). The configured sources stay for a download the user
   // asks for, such as installing the CLI into WSL (owner decision, LAB-2374).
@@ -62,14 +63,6 @@ export function readUpdateSettings(input: {
   return updateSources(input.feed, input.github, input.preference, policy, s3)
 }
 
-export function updatePolicyPath(platform: NodeJS.Platform, programData = "C:\\ProgramData") {
-  if (platform === "win32") return programData.replace(/[\\/]$/, "") + "\\Loginom AI Agent\\policy.json"
-
-  if (platform === "darwin") return "/Library/Application Support/Loginom AI Agent/policy.json"
-
-  return "/etc/loginom-ai-agent/policy.json"
-}
-
 export type UpdateSource =
   | { kind: "github"; api: string; download: string; channel: UpdateChannel }
   | { kind: "generic"; feed: string }
@@ -79,7 +72,7 @@ function updateSources(
   feed: string | null,
   github: { api: string; download: string } | null,
   preference: UpdateChannel | null | undefined,
-  policy: UpdateAdminPolicy = {},
+  policy: MachinePolicy.Fields = {},
   s3?: UpdateS3Config | null,
 ) {
   const builtIn = feed || (github && s3 ? new URL(presignUpdateGet(s3, "probe")).origin + "/" : null)

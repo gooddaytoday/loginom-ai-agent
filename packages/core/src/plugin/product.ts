@@ -12,6 +12,7 @@ import createLoginomAgent, {
   modelServerHandlers,
   pluginID,
   ModelServerRpc,
+  ServiceHost,
   ownSkillsProfile,
   profileInstructions,
   registerPackageReferencesRpc,
@@ -20,7 +21,6 @@ import createLoginomAgent, {
   requiresSessionRpcLocation,
   usesSessionRpcLocation as productUsesSessionRpcLocation,
 } from "@loginom-ai-agent/loginom-agent"
-import { ServiceHost } from "@loginom-ai-agent/loginom-agent/host"
 import { Integration } from "@opencode/schema/integration"
 import type { ConfigPolicy } from "@opencode/schema/config/policy"
 import type { SessionMessage } from "@opencode/schema/session-message"
@@ -51,6 +51,10 @@ export { requiresSessionRpcLocation }
 export function usesSessionRpcLocation(rpcID: string, method: string): boolean {
   return productUsesSessionRpcLocation(rpcID, method)
 }
+
+export const onlineSignal = Effect.promise(ServiceHost.onlineSignal)
+export const terminalDisabled = onlineSignal.pipe(Effect.map((signal) => signal?.aborted ?? false))
+export const terminalClosedMessage = "The network policy disables the terminal"
 
 export const removeSessionExportReceipts = (sessionID: Session.ID) => Effect.sync(() => removeExportReceipts(sessionID))
 
@@ -147,6 +151,7 @@ export const plugins: readonly InternalPlugin[] = [
         }
         const product = createLoginomAgent(readSession, {
           terminalDisabled: policy.terminalDisabled,
+          liveTerminalDisabled: async () => (await ServiceHost.onlineSignal())?.aborted ?? policy.terminalDisabled,
           readMessage: (input) => Effect.runPromise(sessions.message(input)),
           bindOwnSkills: policy.ownSkills,
           registerSkills: (apply) => run(skills.transform(apply)).then(() => undefined),
@@ -251,7 +256,7 @@ export function configured(allowed = true) {
       Effect.gen(function* () {
         const global = yield* Global.Service
         const network = yield* Effect.promise(() => ServiceHost.networkMode(global.config))
-        return Policy.of({ packagesAllowed: allowed, terminalDisabled: network === "device", ownSkills: ownSkillsProfile() })
+        return Policy.of({ packagesAllowed: allowed, terminalDisabled: network !== "online", ownSkills: ownSkillsProfile() })
       }),
     ),
     deps: [Global.node],

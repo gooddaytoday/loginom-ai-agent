@@ -2,14 +2,14 @@ export * as ServerProcess from "./server-process"
 
 import { NodeServices } from "@effect/platform-node"
 import { withBundledRipgrep } from "@loginom-ai-agent/loginom-host/bundled-ripgrep"
-import { serviceProxyStatus } from "@loginom-ai-agent/loginom-host/system-proxy"
+import { liveServiceProxy } from "@loginom-ai-agent/loginom-host/system-proxy"
 import { Service } from "@opencode/client/effect/service"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Global } from "@opencode/util/global"
 import { LOGINOM_AI_AGENT_ARTIFACT, LOGINOM_AI_AGENT_CHANNEL, LOGINOM_AI_AGENT_VERSION } from "./version"
 import { AppProcess } from "@opencode/util/process"
 import { randomBytes, randomUUID } from "node:crypto"
-import { Effect, Option, Redacted, Schema } from "effect"
+import { Effect, Option, Redacted, Schedule, Schema } from "effect"
 import { PersistentPty } from "@opencode/schema/persistent-pty"
 import { HttpServer } from "effect/http"
 import { NetAddress } from "effect/net"
@@ -123,22 +123,27 @@ const processEffect = Effect.fnUntraced(function* (options: Options, platform: N
       // Loginom AI Agent (B2.7a10b): as in 0.4, glob and grep find the resources' rg on PATH before core downloads one.
       if (process.env.LOGINOM_AI_AGENT_RESOURCES)
         withBundledRipgrep(process.env, process.env.LOGINOM_AI_AGENT_RESOURCES)
-      // Loginom AI Agent (B2.8, U4): the network mode comes from the product's global config, not from Desktop's
-      // environment: the directory the server below reads, which a saved service environment may move. "device" closes
-      // the model catalog and OpenCode's free models, whose switch core reads from the environment only.
-      const network = yield* Effect.promise(() =>
-        NetworkMode.read(process.env.LOGINOM_AI_AGENT_CONFIG_DIR ?? global.config),
+      // Machine policy takes precedence over the same global profile used by the server.
+      const networkConfig = process.env.LOGINOM_AI_AGENT_CONFIG_DIR ?? global.config
+      const network = NetworkMode.live(networkConfig)
+      const initialNetwork = yield* Effect.promise(network.snapshot)
+      const proxy = liveServiceProxy({ ...process.env }, config.env ?? {}, initialNetwork)
+      // Requests read the current policy on entry. Refresh idle services too so existing operations can be stopped.
+      yield* Effect.forkScoped(
+        Effect.promise(network.snapshot).pipe(Effect.repeat(Schedule.spaced("1 second"))),
       )
       const settings = yield* networkSettings({
+        network,
         editable: options.mode === "service" && options.port === undefined,
         hostname,
         maximum: ServiceConfig.maximumPort(platform),
-        proxy: serviceProxyStatus(process.env, config.env),
+        proxy,
       })
-      if (network === "device") process.env.LOGINOM_AI_AGENT_DISABLE_FREE_MODELS = "1"
       // Loginom AI Agent (B2.3): the product's Loginom Host lives as long as this server. It recovers the leases a stopped
       // process left before any Location activates or a suspended session resumes.
       const { ServiceHost } = yield* Effect.promise(() => import("@loginom-ai-agent/loginom-agent/host"))
+      const { start, registerHostNetwork } = yield* Effect.promise(() => import("@opencode/server/process"))
+      yield* Effect.acquireRelease(Effect.sync(() => registerHostNetwork(ServiceHost)), (release) => Effect.sync(release))
       const host = yield* Effect.acquireRelease(
         Effect.promise(() =>
           // A CLI profile keeps its Host in `<root>/loginom`, next to the connection 0.4 saved there.
@@ -146,7 +151,9 @@ const processEffect = Effect.fnUntraced(function* (options: Options, platform: N
             data: profile?.root ?? global.data,
             resources: process.env.LOGINOM_AI_AGENT_RESOURCES,
             browserRecovery,
-            network,
+            network: initialNetwork.mode,
+            liveNetwork: network,
+            liveProxy: proxy,
             networkSettings: settings.handlers,
           }),
         ),
@@ -154,7 +161,6 @@ const processEffect = Effect.fnUntraced(function* (options: Options, platform: N
       )
       if (host.recovered.length)
         yield* Effect.logWarning("recovered Loginom Host leases of a stopped server", { sessions: host.recovered })
-      const { start } = yield* Effect.promise(() => import("@opencode/server/process"))
       const environmentPassword = yield* Env.password
       // Keep the lease credential out of the environment inherited by tools.
       if (options.mode === "stdio") {
@@ -191,7 +197,7 @@ const processEffect = Effect.fnUntraced(function* (options: Options, platform: N
             models: {
               url: process.env.LOGINOM_AI_AGENT_MODELS_URL,
               file: process.env.LOGINOM_AI_AGENT_MODELS_PATH,
-              fetch: network === "online" && !truthy(process.env.LOGINOM_AI_AGENT_DISABLE_MODELS_FETCH),
+              fetch: !truthy(process.env.LOGINOM_AI_AGENT_DISABLE_MODELS_FETCH),
             },
             config: {
               directory: process.env.LOGINOM_AI_AGENT_CONFIG_DIR,

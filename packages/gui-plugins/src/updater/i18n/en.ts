@@ -1,4 +1,5 @@
 export default {
+  "policy.administrator": "Set by your administrator",
   "status.label": "Update",
   "action.checkNow": "Check now",
   "action.checking": "Checking…",

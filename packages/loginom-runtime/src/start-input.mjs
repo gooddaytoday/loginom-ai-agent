@@ -45,6 +45,9 @@ export function validateStartInput(input) {
   const validationLogout = input.validationLogout === undefined ? false : input.validationLogout
   if (typeof validationLogout !== "boolean" || (validationLogout && (input.validation !== true || input.chat === "readiness")))
     throw Error("LOGINOM_START_INVALID")
+  if (input.validationOrigins !== undefined && (input.validation !== true ||
+      !Array.isArray(input.validationOrigins) || input.validationOrigins.some(origin => typeof origin !== "string")))
+    throw Error("LOGINOM_START_INVALID")
   if (input.validationJournalByHost !== undefined && (typeof input.validationJournalByHost !== "boolean" ||
       (input.validationJournalByHost && input.validation !== true)))
     throw Error("LOGINOM_START_INVALID")

@@ -1,11 +1,26 @@
+import { HostNetwork } from "../host-network.js"
 import { LLMClient, RequestExecutor } from "@opencode/ai/route"
 import { Effect, Layer, Option } from "effect"
 import { FetchHttpClient, HttpClient, HttpClientError } from "effect/http"
 import { Socket } from "effect/socket"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
-import { httpClient } from "@opencode/util/effect/app-node-platform"
+import { httpFetch } from "@opencode/util/effect/app-node-platform"
 import { ClientTls } from "#client-tls"
 import { WebSocketConstructor } from "./websocket-constructor.js"
+
+const modelHttp = Layer.effect(
+  HttpClient.HttpClient,
+  Effect.gen(function* () {
+    const fetch = yield* FetchHttpClient.Fetch
+    const client = yield* HttpClient.HttpClient.pipe(Effect.provide(FetchHttpClient.layer))
+    return HttpClient.transformResponse(
+      client,
+      Effect.provideService(FetchHttpClient.Fetch, Object.assign(HostNetwork.protectModelFetch(fetch), {
+        preconnect: fetch.preconnect,
+      })),
+    )
+  }),
+)
 
 // Bun's fetch ends a request after five quiet minutes, before provider routes' own header and chunk timeouts.
 const withoutBunTimeout = Layer.effect(
@@ -40,7 +55,9 @@ const withClientCertificate = Layer.effect(
         const init: RequestInit = Option.getOrElse(yield* Effect.serviceOption(FetchHttpClient.RequestInit), () => ({}))
         return yield* HttpClient.execute(request).pipe(
           Effect.provide(FetchHttpClient.layer),
-          Effect.provideService(FetchHttpClient.Fetch, sender.fetch),
+          Effect.provideService(FetchHttpClient.Fetch, Object.assign(HostNetwork.protectModelFetch(sender.fetch), {
+            preconnect: sender.fetch.preconnect,
+          })),
           Effect.provideService(FetchHttpClient.RequestInit, {
             ...init,
             ...sender.init,
@@ -56,8 +73,8 @@ const withClientCertificate = Layer.effect(
 
 export const requestExecutor = makeGlobalNode({
   service: RequestExecutor.Service,
-  layer: RequestExecutor.layer.pipe(Layer.provide(withoutBunTimeout), Layer.provide(withClientCertificate)),
-  deps: [httpClient],
+  layer: RequestExecutor.layer.pipe(Layer.provide(withoutBunTimeout), Layer.provide(withClientCertificate), Layer.provide(modelHttp)),
+  deps: [httpFetch],
 })
 
 export const llmClient = makeGlobalNode({ service: LLMClient.Service, layer: LLMClient.layer, deps: [requestExecutor] })
