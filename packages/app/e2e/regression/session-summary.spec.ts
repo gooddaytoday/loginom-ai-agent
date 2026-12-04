@@ -487,14 +487,13 @@ test("session details keeps the pointer interaction when review finishes opening
   await expect(trigger).toBeEnabled()
   await editor.focus()
   await expect(review).toBeEnabled()
+  const detailsTrigger = await trigger.evaluateHandle((button) => button)
+
   // Start Review and press Details in one browser task so the motion cannot land between them.
-  await review.evaluate(
-    (toggle, button) => {
-      toggle.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }))
-      button.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, pointerType: "mouse" }))
-    },
-    await trigger.elementHandle(),
-  )
+  await review.evaluate((toggle, button) => {
+    toggle.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }))
+    button.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, pointerType: "mouse" }))
+  }, detailsTrigger)
   await page.waitForFunction(() => {
     const chat = document.querySelector<HTMLElement>('[data-slot="session-chat-panel"]')
     const panel = document.querySelector<HTMLElement>('[data-slot="session-side-panel-content"]')
