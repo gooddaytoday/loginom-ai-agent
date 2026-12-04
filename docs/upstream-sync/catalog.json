@@ -361,7 +361,7 @@
         "packages/server/test/fixture/loginom-dock-host.ts": "C3.12: the scripted Dock Host fixture accepts synchronous throws and rejected promises as Host failures."
       }
     },
-    { "id": "CAT-08", "title": "CLI, worker, configuration of the agent package", "paths": ["packages/cli/src/update-notifier.ts", "packages/cli/test/update-notifier.test.ts"], "note": "LAB-3576: use the machine update policy before requesting signed CLI metadata and enforce the feed boundary on redirects and installer links.", "pending": "B2.7" },
+    { "id": "CAT-08", "title": "CLI, worker, configuration of the agent package", "paths": ["packages/cli/src/update-notifier.ts", "packages/cli/test/update-notifier.test.ts"], "note": "LAB-3576: use the machine update policy before requesting signed CLI metadata, recheck the selected feed before requests and redirects, and enforce its boundary on installer links.", "pending": "B2.7" },
     {
       "id": "CAT-29",
       "title": "Stored turn history for server plugins (S10-9)",

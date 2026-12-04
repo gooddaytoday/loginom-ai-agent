@@ -419,6 +419,34 @@ describe("signed CLI update notifier", () => {
     expect(f.output).toEqual([])
   })
 
+  test("a policy feed change stops a pending redirect and allows a check of the new feed", async () => {
+    await using previous = await fixture({
+      redirect: (route) => route === "/feed/stable/cli.json" ? "moved.json" : undefined,
+    })
+    await using next = await fixture()
+    await Bun.write(previous.input.policyFile, JSON.stringify({ feedUrl: previous.input.feed }))
+
+    await UpdateNotifier.notify({
+      ...previous.input,
+      request: async (url, init) => {
+        const response = await previous.input.request(url, init)
+        if (response.status === 302)
+          await Bun.write(previous.input.policyFile, JSON.stringify({ feedUrl: next.input.feed }))
+        return response
+      },
+    })
+
+    expect(previous.requests).toEqual(["/feed/stable/cli.json"])
+    expect(next.requests).toEqual([])
+    expect(previous.output).toEqual([])
+    expect(await fs.readdir(previous.input.data)).toEqual([])
+
+    await UpdateNotifier.notify(previous.input)
+
+    expect(next.requests.toSorted()).toEqual(["/feed/stable/cli.json", "/feed/stable/cli.json.sig"])
+    expect(previous.output[0]).toContain(next.input.feed)
+  })
+
   test("a machine feed stops after five consecutive redirects", async () => {
     await using f = await fixture({
       redirect: (route) => {
