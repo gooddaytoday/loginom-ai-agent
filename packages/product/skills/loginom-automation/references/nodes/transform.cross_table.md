@@ -1,11 +1,11 @@
 # Кросс-таблица
 
 <!-- mode: pivot -->
-Агрегаты: transform.cross_table, mode:pivot. Без колонок:
+Агрегаты в mode:pivot без колонок:
 columns:[], row_keys, facts с functions, category_mode:fixed,
 include_null:false, include_other:false. Колонки — дискретные;
 ключи строк — дискретные string/integer/real/boolean/datetime или непрерывные
-integer/real. В fixed/sliding можно смешивать оба вида.
+integer/real. Непрерывные и дискретные ключи сочетаются в fixed и sliding.
 Не округляй real-ключи; 0 и −0 равны, NULL — отдельная группа.
 Перенастройка: полные row_keys, column/columns, facts, category_mode
 и явный вход 0. Сверяй configuration.readback.
@@ -20,9 +20,9 @@ Count включает NULL, unique_count исключает NULL. All-NULL: с�
 First/Last учитывают порядок и NULL. Variant Min включает NULL, скалярный — нет.
 Stddev выборочное; одно непустое значение → 0.
 
-После Done или осмотра мастера выход неактивен. Перед следующим узлом/экспортом
-выполни и прочитай тот же узел через loginom_dock_node_read с source_operation_id
-последней успешной настройки с finish=execute.
+После Done или осмотра мастера выход неактивен, поэтому перед следующим узлом или экспортом
+снова выполни и прочитай тот же узел через loginom_dock_node_read с
+source_operation_id последней успешной настройки с finish=execute.
 Если Execute ещё не было, примени существующий узел с parameters:{} и finish=execute.
 После смены источника читай тот же узел с исходным source_operation_id:
 sliding обновляет схему и соответствие категории/факта/функции полю без

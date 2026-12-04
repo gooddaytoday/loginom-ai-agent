@@ -1,13 +1,13 @@
 # Текстовый файл
 
 <!-- mode: delimited -->
-Existing: confirm source CSV before Execute/read.
+Existing needs confirmed source CSV before Execute/read.
 Read may add a visualizer. `NOT_APPLIED`/`effect_possible=false`: ask CSV; no cleanup/Save.
 
 Missing CSV: `next_step`, same node, no XML.
 
 Known schema/format: Execute; else compare preview to source text.
-Download only if requested or contradicted; honor user bans.
+Download only on request or contradiction; honor bans.
 `dock_node_apply` `parameters:{source:{kind:"storage",server_source_ref:"…"},preview_only:true,settings:{source:{source_path:"…"}}}`,
 `finish:"close"`, `inputs:[]`, `mappings:[]`, `read:{ports:[]}`:
 `output.server_profile`: native format/types, no Execute. Reuse `node` as `target.ref` after Close.
@@ -74,7 +74,7 @@ New: pass the caption in `target.label`. `settings.node_title` overrides it
 `binding_schema`; `variable_inputs`: `variables.user` 4 → Import 0. Execute
 `variables.to_table`/`columns` (source 4 → variables 0), `parameters:{}`,
 `read:{ports:[0]}`. No UserVars values reopening: Cancel deactivates. No Calculator/
-JS/literal copy. Refresh `dock_storage_source` before each Execute/bound reread.
+JS/literal copy. Refresh `dock_storage_source` before EACH Execute/bound reread.
 Bind with verified `parameters.source`. Rerun (new CsvPath, Save/reopen): SAME
 Import, `parameters:{settings:{}}` WITHOUT `source`, `bindings:[]`, no
 inputs/mappings. Check `configuration.bindings`.
