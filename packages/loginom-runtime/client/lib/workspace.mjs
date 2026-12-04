@@ -5,12 +5,16 @@ import {createRedactor} from './redact.mjs';
 
 export const packageReadOnlyAdvice = 'The saved package is read-only and the lock owner is unverified. Ask the user for permission to use Save As with a new name before proceeding.';
 
-export const editedDraftAdvice = 'Keep the manual changes in the open Loginom wizard. Decline any close confirmation and finish the wizard yourself in Loginom, then check the original operation and start a new step from the current scenario with a new operation_id.';
+export const editedDraftAdvice = 'Ask the user to save or discard their changes in the open Loginom wizard. Wait for the user to finish, then call dock_operation_inspect for the same operation_id.';
 
-export function verifyRetainedDraft(key) {
+export function verifyRetainedDraft(request) {
+  const reportCheck=typeof request==='object';
+  const key=reportCheck?request.key:request;
   const draft=globalThis.__loginomDockPreparationV1?.retainedDraft;
   if(draft?.key!==key)return false;
-  return draft.verify(false)===true?true:'RETAINED_DRAFT_CHANGED';
+  const result=draft.verify(false,reportCheck);
+  if(result===true)return true;
+  return reportCheck?(result||'snapshot_unavailable'):'RETAINED_DRAFT_CHANGED';
 }
 
 export function verifyRetainedStep(ticket) {
@@ -119,13 +123,14 @@ async function captureWorkspaceStep(page, options) {
     if(continuation){
       // Only a settled gesture of this operation can identify a retained window.
       const {node,observed}=continuation,ui=globalThis[Symbol.for('loginom-dock.workspace-ui.identity.v1')];
-      const inputOpening=observed.inputOpeningId;
+      const portOpening=observed.portOpening;
       if(!samePath(source.crumbs,crumbs.slice(0,source.crumbs.length))||ui?.document!==document)return {status:'UNAVAILABLE'};
       const root=node.surface==='graph'?graph[0]:model?.FView?.el?.dom;
       if(!root?.isConnected||!visible(root))return {status:'UNAVAILABLE'};
-      if(inputOpening){
+      if(portOpening){
         // A newly opened port has a native receipt before it has an observation ID.
-        const opening=state.inputPortOpenReceipts?.get(inputOpening);
+        const receipts=portOpening.direction==='input'?state.inputPortOpenReceipts:state.outputPortOpenReceipts;
+        const opening=receipts?.get(portOpening.id);
         if(opening?.phase!=='verified'||opening.wizard!==model||opening.wizardRoot!==root
           ||opening.workflow!==owner||opening.packageNode!==packageNode)return {status:'UNAVAILABLE'};
       }else if(ui.epoch!==observed.document||ui.ids.get(source.tab)!==observed.tab
@@ -198,7 +203,7 @@ async function captureWorkspaceStep(page, options) {
       const originalValues=new Map(original.fields.map((field,i)=>[field,original.values[i]]));
       const sameFields=(a,b)=>a.length===b.length&&a.every((field,i)=>field===b[i]);
       let wizardChanged;
-      verifySurface=(exactWindow=true)=>{
+      verifySurface=(exactWindow=true,reportCheck=false)=>{
         if(location.origin!==origin||location.pathname!==pathname||app.Version!==expectedBuild
           ||state!==globalThis.__loginomDockPreparationV1||state.document!==document
           ||ui!==globalThis[Symbol.for('loginom-dock.workspace-ui.identity.v1')]
@@ -212,39 +217,41 @@ async function captureWorkspaceStep(page, options) {
             ?model.FDiagram!==diagram||diagram?.FmxGraph?.container!==root
             :model.FView!==view||view?.el?.dom!==root)
           ||packageNode.Package!==proxy||packageNode.PackageFileName!==file||packageNode.HasRunningNodes?.()!==false
-          ||!roots.every(e=>e.isConnected&&visible(e))||detail&&(!detail.isConnected||!visible(detail)))return false;
-        if(wizardChanged?.())return 'RETAINED_DRAFT_CHANGED';
+          ||!roots.every(e=>e.isConnected&&visible(e))||detail&&(!detail.isConnected||!visible(detail)))return reportCheck?'window_identity':false;
+        const change=wizardChanged?.();
+        if(change)return reportCheck?change:'RETAINED_DRAFT_CHANGED';
         ui.captureMutations(ui.observer.takeRecords());
         const live=draft();
         // Native inputs can change without a mutation. Compare values only
         // for the original controls in the same owned window.
         if(live?.fields.some((field,i)=>originalValues.has(field)&&originalValues.get(field)!==live.values[i]))
-          return 'RETAINED_DRAFT_CHANGED';
-        return !!live&&(!exactWindow||ui.revision===revision&&live.focus===original.focus)
+          return reportCheck?'field_values':'RETAINED_DRAFT_CHANGED';
+        const same=!!live&&(!exactWindow||ui.revision===revision&&live.focus===original.focus)
           &&sameFields(live.fields,original.fields)
           &&(!watchWizard||sameFields(live.visibleFields,original.visibleFields));
+        return same||(reportCheck?'field_inventory':false);
       };
       if(captureDraft){
         const opening={key:observed.key,verify:verifySurface};
         if(watchWizard){
           // A rebuilt page can remove the controls carrying an edit before the next snapshot.
-          let changed=false;
+          let changed;
           const parent=root.parentElement,events=new AbortController();
-          const markChanged=()=>{changed=true;opening.dispose();};
+          const markChanged=check=>{changed??=check;opening.dispose();};
           const containsField=node=>node.nodeType===1
             &&(originalValues.has(node)||node.matches(fieldSelector)||node.querySelector(fieldSelector));
           const inspectMutations=records=>{
             if(records.some(record=>{
               const moved=[...record.addedNodes,...record.removedNodes];
               return record.target===parent?moved.includes(root):moved.some(containsField);
-            }))markChanged();
+            }))markChanged('wizard_structure');
           };
           const observer=new MutationObserver(inspectMutations);
           opening.dispose=()=>{observer.disconnect();events.abort();};
           observer.observe(root,{subtree:true,childList:true});
           if(parent)observer.observe(parent,{childList:true});
           for(const event of ['beforeinput','input','change'])
-            root.addEventListener(event,markChanged,{capture:true,signal:events.signal});
+            root.addEventListener(event,()=>markChanged('wizard_input_event'),{capture:true,signal:events.signal});
           wizardChanged=()=>{inspectMutations(observer.takeRecords());return changed;};
         }
         state.retainedDraft=opening;
@@ -1249,15 +1256,19 @@ function retainedWindowEvidence(receipt,key) {
 
 export function retainedDraftCaptureCode() {
   return `async (page,options,receipt,key)=>{
-    const inputOpening=receipt?.action_key==='node.input_port.open.internal';
-    const evidence=inputOpening?null:(${retainedWindowEvidence.toString()})(receipt,key);
-    if(inputOpening?!['SUCCEEDED','AMBIGUOUS'].includes(receipt.status):!evidence)return;
+    const direction=receipt?.action_key==='node.input_port.open.internal'?'input'
+      :receipt?.action_key==='node.output_port.open.internal'?'output':null;
+    const evidence=direction?null:(${retainedWindowEvidence.toString()})(receipt,key);
+    if(direction){
+      if(receipt.status!=='SUCCEEDED'&&!(direction==='input'&&receipt.status==='AMBIGUOUS'))return;
+    }else if(!evidence)return;
     const node=await (${readPreparedNodeContext.toString()})(page,options.binding);
-    if(inputOpening){
-      if(node?.verified!==true||node.surface!=='wizard'||node.input_port?.opening_operation_id!==receipt.operation_id)return;
+    if(direction){
+      if(node?.verified!==true||node.surface!=='wizard'||node[direction+'_port']?.opening_operation_id!==receipt.operation_id)return;
     }else if(JSON.stringify(node)!==JSON.stringify(evidence.node))return;
     await (${captureWorkspaceStep.toString()})(page,{...options,workflowRef:{...options.binding.workflow_ref,document_id:options.binding.document_id},
-      captureDraft:true,continuation:inputOpening?{node,observed:{key,inputOpeningId:receipt.operation_id,dialogs:[],modalMasks:[]}}:evidence});
+      captureDraft:true,continuation:direction?{node,observed:{key,dialogs:[],modalMasks:[],
+        portOpening:{direction,id:receipt.operation_id}}}:evidence});
   }`;
 }
 

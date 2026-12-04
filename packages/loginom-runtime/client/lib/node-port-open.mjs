@@ -426,7 +426,7 @@ export async function openPreparedOutputPort(page,task,readNode=readPreparedNode
     ||r.portTree!==portTree||r.nodeTree!==nodeTree||r.phase==='verified'&&(r.wizardIndex??r.nativeIndex)!==wizardIndex
     ||r.portCollection!==(collectionInput?portCollection:undefined)))fail('Port wizard receipt became stale');
    r.wizard=model;r.enginePort=input||variables?model.FModelSocket:model.FModelEnginePort;r.portTree=portTree;r.nodeTree=nodeTree;
-   if(input)r.wizardRoot=roots[0];
+   r.wizardRoot=roots[0];
    if(collectionInput)r.portCollection=portCollection;
    r.wizardIndex=wizardIndex;r.phase='verified';
    return {phase:r.phase,verified:true,document_id:r.document_id,workflow_id:r.workflow_id,node_id:r.node_id,

@@ -365,7 +365,7 @@ test('managed user preparation returns local pins and dynamic knowledge without 
     assert.equal(JSON.parse(repeatedPrepare.content[0].text).prepared,true);
     const resume=await tracked('dock_node_resume',()=>assert.fail('the original step still has manual edits'));
     assert.equal(resume.isError,true);
-    assert.match(resume.content[0].text,/Keep the manual changes/);
+    assert.match(resume.content[0].text,/save or discard.*Loginom wizard/);
     assert.equal(resume._meta.loginomFields.operationId,stopped.operation_id);
     stepFixture.output={status:'READY',document_id:'fixture-document',workflow_ref:stepFixture.prepareRef,package_ref:packageRef,
       graph:{complete:true,interaction_ready:true,nodes:[],links:[],foreign_links:[]},modified:true};
