@@ -65,6 +65,31 @@ for (const custom of [false, true]) {
   })
 }
 
+test("Escape closes mobile session details without leaving the subagent at 390px", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await mockStressTimeline(page, {
+    sessions: fixture.sessions.map((session) =>
+      session.id === fixture.targetID ? { ...session, parentID: fixture.sourceID } : { ...session },
+    ),
+  })
+  await page.goto(sessionHref(fixture.targetID))
+
+  await page
+    .getByRole("tablist", { name: "Session view", exact: true })
+    .getByRole("tab", { name: "More...", exact: true })
+    .click()
+  await page
+    .getByRole("dialog", { name: "More options", exact: true })
+    .getByRole("button", { name: "Session details", exact: true })
+    .click()
+  const summary = page.getByRole("dialog", { name: "Session details", exact: true })
+  await summary.getByRole("heading", { name: "Extensions", exact: true }).click()
+
+  await page.keyboard.press("Escape")
+  await expect(summary).toBeHidden()
+  await expect(page).toHaveURL(sessionHref(fixture.targetID))
+})
+
 test("the summary always shows services under a static, icon-free heading", async ({ page }) => {
   await openSession(page, {
     name: "SummaryDisclosure",
