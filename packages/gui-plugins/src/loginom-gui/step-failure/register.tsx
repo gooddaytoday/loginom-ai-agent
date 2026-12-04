@@ -1,4 +1,4 @@
-import type { AcceptedWriteCall } from "@loginom-ai-agent/loginom-host/step-state"
+import type { WriteCallRef } from "@loginom-ai-agent/loginom-host/step-state"
 import { createKeyed, createLatest, type Plugin } from "@opencode/plugin/gui"
 import { BuiltinSlot, onIdle } from "@opencode/plugin/gui/builtin"
 import { createMemo, createSignal, lazy, onCleanup, Show, Suspense } from "solid-js"
@@ -24,7 +24,6 @@ export function registerStepFailure(ctx: Parameters<Plugin.Setup<typeof definiti
   const [histories, setHistory] = createStore<{
     [session: string]: {
       history: () => ReturnType<typeof recoveryHistory>
-      accepted: () => readonly (typeof AcceptedWriteCall.Type)[]
       isAccepted: (failure: Failure) => boolean
     } | undefined
   }>({})
@@ -162,7 +161,7 @@ export function registerStepFailure(ctx: Parameters<Plugin.Setup<typeof definiti
       createKeyed(
         () => input.session.key,
         (key) => {
-          setHistory(key, { history, accepted, isAccepted })
+          setHistory(key, { history, isAccepted })
           onCleanup(() => {
             if (histories[key]?.history === history) setHistory(key, undefined)
           })
@@ -277,16 +276,29 @@ export function registerStepFailure(ctx: Parameters<Plugin.Setup<typeof definiti
   return {
     Attention,
     contentsToCheck(sessionKey: string) {
-      const history = histories[sessionKey]?.history()
+      const session = histories[sessionKey]
 
-      return history?.writes.find((failure) => {
-        if (!failure.contents || failure.reaccept || failure.step?.outcome === "not_applied") return false
+      if (!session) return
+
+      return session.history().writes.find((failure) => {
+        if (!failure.contents || failure.reaccept || failure.step?.outcome === "not_applied" || session.isAccepted(failure))
+          return false
+
         const check = checkedOperation(failure, stateFor(sessionKey, failure))
 
         return check === undefined || check.kind === "unknown"
       })?.contents
     },
-    hasAcceptedCalls: (sessionKey: string) => !!histories[sessionKey]?.accepted().length,
+    writeAccepted(sessionKey: string, call: typeof WriteCallRef.Type) {
+      const session = histories[sessionKey]
+
+      if (!session) return false
+
+      const failure = session.history().writes.find((write) => write.messageID === call.messageID && write.id === call.callID)
+
+      return !!failure && (session.isAccepted(failure) ||
+        checkedOperation(failure, stateFor(sessionKey, failure))?.kind === "resolved_by_user")
+    },
     confirmed: (sessionKey: string, id: string) => histories[sessionKey]?.history().confirmed.has(id) === true,
   }
 }

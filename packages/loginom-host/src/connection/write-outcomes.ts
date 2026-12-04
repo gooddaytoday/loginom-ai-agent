@@ -271,7 +271,6 @@ export async function writeOutcomes(
     confirmedAcceptances(chat: string) {
       const confirmed: (typeof ConfirmedWriteAcceptance.Type)[] = []
       for (const entry of entries.values()) {
-        if (entry.chat !== chat) continue
         const file = confirmedFile(entry)
         if (!file) continue
         const key = pathKey(file)
@@ -279,7 +278,14 @@ export async function writeOutcomes(
           if (pathKey(target.path) !== key) continue
           const accepted = entries.get(target.acceptance)
           if (accepted?.chat !== chat || accepted.server !== entry.server || accepted.status !== "resolved_by_user") continue
-          confirmed.push({ writeID: accepted.id, acceptedAt: target.acceptedAt, messageID: entry.turn, callID: entry.call })
+          const revision = { writeID: accepted.id, acceptedAt: target.acceptedAt }
+          if (entry.chat === chat) {
+            confirmed.push({ ...revision, messageID: entry.turn, callID: entry.call })
+            continue
+          }
+          if (!confirmed.some((proof) => "otherSession" in proof &&
+            proof.writeID === revision.writeID && proof.acceptedAt === revision.acceptedAt))
+            confirmed.push({ ...revision, otherSession: true })
         }
       }
       return confirmed

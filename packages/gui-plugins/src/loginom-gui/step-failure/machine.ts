@@ -88,7 +88,8 @@ function recordWrite(
 ) {
   // Before the journal recorded reacceptance call IDs, a later Save proved which accepted revision it used.
   for (const confirmation of confirmations) {
-    if (confirmation.messageID !== attempt.messageID || confirmation.callID !== attempt.call.id) continue
+    if ("otherSession" in confirmation ||
+      confirmation.messageID !== attempt.messageID || confirmation.callID !== attempt.call.id) continue
 
     for (const [key, previous] of writes) {
       if (previous.reaccept === confirmation.writeID && previous.conflictAt <= confirmation.acceptedAt)
@@ -261,7 +262,17 @@ export function recoveryHistory(
 
   if (latest.missing) missing.push(latest.missing)
 
-  return { current: latest.current, confirmed, attempted, writes: [...writes.values()], missing }
+  const closedElsewhere = (failure: Failure) =>
+    failure.kind === "write" && failure.reaccept !== undefined && confirmations.some((proof) =>
+      "otherSession" in proof && proof.writeID === failure.reaccept && failure.conflictAt <= proof.acceptedAt)
+
+  return {
+    current: latest.current && !closedElsewhere(latest.current.failure) ? latest.current : undefined,
+    confirmed,
+    attempted,
+    writes: [...writes.values()].filter((failure) => !closedElsewhere(failure)),
+    missing,
+  }
 }
 
 export function currentRecovery(history: History, state: (failure: Failure) => State): Recovery | undefined {

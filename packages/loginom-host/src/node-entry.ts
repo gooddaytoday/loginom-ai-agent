@@ -290,11 +290,19 @@ async function dispatch(message: unknown) {
           await checkWriteOutcome(host, { sessionID, writeID: entry.id }, controller.signal)
         }
         controller.signal.throwIfAborted()
-        const ready = journal.unsettled(chat).length === 0
+        const unsettled = journal.unsettled(chat)
+        const ready = unsettled.length === 0
+        // Clearing the refusal after acceptance is safe only when this file was the sole blocker.
+        const sole = unsettled.length === 1 ? unsettled[0] : undefined
+        const blockingFile = sole && (sole.effect === "save" && sole.baseline.packagePath ||
+          sole.operation === "dock_prepare" && sole.copyRetryKey)
+          ? { messageID: sole.turn, callID: sole.call }
+          : undefined
         const accepted = ready ? journal.resumeAcceptances(chat) : undefined
         const calls = ready ? acceptedCalls() : []
         reply({ id: message.id, result: {
           ready,
+          ...(blockingFile && { blockingFile }),
           ...(accepted?.savedFile && { resolvedByUser: true }),
           ...(accepted?.packageCopy && { resolvedCopyByUser: true }),
           ...(calls.length && { acceptedCalls: calls }),

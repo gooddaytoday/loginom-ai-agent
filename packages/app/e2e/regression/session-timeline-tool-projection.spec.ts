@@ -3383,10 +3383,14 @@ function saveConflict(callID: string, writeID: string, error = "LOGINOM_ACCEPTED
 }
 
 for (const newTimeline of [false, true]) {
-  for (const width of [1440, 390]) {
+  for (const [width, otherSession] of [[1440, false], [390, false], [1440, true], [390, true]] as const) {
     const layout = `${newTimeline ? "new" : "classic"}, ${width}px`
 
-    test(`Loginom r6 restores legacy recovery from the confirmed Save (${layout})`, async ({ page }, testInfo) => {
+    const scenario = otherSession
+      ? "Loginom r7 closes the legacy conflict after a Save in another conversation"
+      : "Loginom r6 restores legacy recovery from the confirmed Save"
+
+    test(`${scenario} (${layout})`, async ({ page }, testInfo) => {
       const writeID = "7e0cba6c-6ae5-4db4-b482-c9d42a0160f7"
       const conflict = { messageID: "msg_legacy_conflict", callID: "prt_legacy_conflict" }
       const acceptedCalls = [{ sessionID, messageID: "msg_original_save", callID: "prt_original_save" }]
@@ -3406,19 +3410,30 @@ for (const newTimeline of [false, true]) {
         "opencode.global.dat:plugin.loginom-gui.acceptedFileConflicts": { [`${SERVER}\n${sessionID}`]: [conflict] },
       } })
 
+      const finished = otherSession ? "Ход завершён." : "Сохранение подтверждено."
+      const original = userMessage()
+      const conflictPart = saveConflict(conflict.callID, writeID)
+
       const transcript = [
-        userMessage(),
-        assistantMessage([saveConflict(conflict.callID, writeID)], { id: conflict.messageID }),
-        marker,
-        assistantMessage([save, textPart("prt_confirmed_save_text", "Сохранение подтверждено.")], {
-          id: "msg_confirmed_save", parentID: marker.id, created: 1700000005000,
-        }),
+        original,
+        assistantMessage(
+          otherSession ? [conflictPart, textPart("prt_conflict_text", finished)] : [conflictPart],
+          { id: conflict.messageID },
+        ),
+        ...(otherSession ? [] : [
+          marker,
+          assistantMessage([save, textPart("prt_confirmed_save_text", finished)], {
+            id: "msg_confirmed_save", parentID: marker.id, created: 1700000005000,
+          }),
+        ]),
       ]
 
       const confirmation = { writeID, acceptedAt: 1700000003000, messageID: "msg_confirmed_save", callID: "prt_confirmed_save" }
 
-      let confirmedAcceptances = [
-        { ...confirmation, acceptedAt: 1700000001000 },
+      const external = { writeID, acceptedAt: confirmation.acceptedAt, otherSession: true }
+
+      let confirmedAcceptances: (typeof confirmation | typeof external)[] = [
+        otherSession ? { ...external, acceptedAt: 1700000001000 } : { ...confirmation, acceptedAt: 1700000001000 },
         { ...confirmation, messageID: "msg_unrelated_save" },
       ]
 
@@ -3440,14 +3455,14 @@ for (const newTimeline of [false, true]) {
       await acceptAgain.scrollIntoViewIfNeeded()
       await page.screenshot({ path: testInfo.outputPath("legacy-unconfirmed.png"), animations: "disabled" })
 
-      confirmedAcceptances = [confirmation]
+      confirmedAcceptances = [otherSession ? external : confirmation]
 
       const evidence = page.waitForResponse((response) =>
         new URL(response.url()).pathname.endsWith("/loginom.write-outcome/acceptedCalls"))
 
       await page.reload()
       expect((await evidence).ok()).toBe(true)
-      await expect(page.getByText("Сохранение подтверждено.", { exact: true })).toBeVisible()
+      await expect(page.getByText(finished, { exact: true })).toBeVisible()
       await expect(acceptAgain).toHaveCount(0)
       await page.screenshot({ path: testInfo.outputPath("legacy-confirmed.png"), animations: "disabled" })
 
@@ -3455,10 +3470,10 @@ for (const newTimeline of [false, true]) {
       const part = saveConflict(conflict.callID, writeID)
       const started = stepStarted(assistantMessage([], newest))
       const events = partUpdated({ ...part, messageID: newest.id })
-      const message = assistantMessage([part], { ...newest, parentID: marker.id })
+      const message = assistantMessage([part], { ...newest, parentID: otherSession ? original.id : marker.id })
       transcript.push(message)
       await setup.transport.waitForConnection()
-      await setup.send([started, ...events, messageUpdated(message)])
+      await setup.send([started, ...events, messageUpdated(message)].map((event, index) => at(event, newest.created + index)))
       await expect(acceptAgain).toBeEnabled()
     })
   }
@@ -3627,6 +3642,79 @@ for (const newTimeline of [false, true]) {
   }
 }
 
+for (const [newTimeline, width] of [[false, 1440], [false, 390], [true, 1440], [true, 390]] as const) {
+  test(`Loginom r7 explains a new Continue refusal after an accepted Save (${newTimeline ? "new" : "classic"}, ${width}px)`, async ({ page }, testInfo) => {
+    const oldCall = "prt_earlier_accepted_save"
+    const oldMessage = "msg_earlier_accepted_save"
+    const oldSave = "earlier-accepted-save"
+    const nodeChange = "new-uncertain-node"
+    const user = userMessage([userText("Измени узел.")], { id: "msg_change_node", created: 1700000004000 })
+    let ready = false
+    const prompts: unknown[] = []
+
+    const accepted = page.waitForResponse((response) =>
+      new URL(response.url()).pathname.endsWith("/loginom.write-outcome/acceptedCalls"))
+
+    await setupTimeline(page, {
+      locale: "ru",
+      viewport: { width, height: 900 },
+      settings: { newTimeline },
+      sessionMessages: [
+        userMessage(),
+        assistantMessage([
+          toolPart(oldCall, "loginom_dock_action_run", "error",
+            { action_key: "package.save_checkpoint", operation_id: oldSave },
+            { metadata: { loginom: { v: 1, operationId: oldSave, state: "settled", step: unknownWriteStep } } }),
+        ], { id: oldMessage }),
+        user,
+        assistantMessage([
+          toolPart("prt_new_uncertain_node", writeTool, "error", { operation_id: nodeChange },
+            { metadata: { loginom: { v: 1, operationId: nodeChange, state: "settled", step: unknownWriteStep } } }),
+        ], { id: "msg_uncertain_node", parentID: user.id, created: 1700000005000 }),
+        {
+          id: "msg_node_interrupted",
+          type: "idle",
+          outcome: "interrupted",
+          time: { created: 1700000007000 },
+          interruption: { reason: "restart" },
+        },
+      ],
+      onRpc({ rpcID, method, body }) {
+        if (rpcID === "loginom.connection" && method === "probe") return { output: { reachable: true } }
+
+        if (rpcID !== "loginom.write-outcome") return
+
+        if (method === "acceptedCalls")
+          return { output: { acceptedCalls: [{ sessionID, messageID: oldMessage, callID: oldCall }] } }
+
+        if (method === "checkBeforeContinue") {
+          expect(body).toMatchObject({ input: { sessionID } })
+
+          return { output: { ready } }
+        }
+      },
+      onPrompt: ({ body }) => void prompts.push(body),
+    })
+
+    expect((await accepted).ok()).toBe(true)
+    const interruption = page.locator("section").filter({ has: page.getByRole("heading", { name: "Ход прерван" }) })
+    await expect(interruption.getByText(/^Сначала проверьте, прошло ли сохранение/)).toHaveCount(0)
+
+    const proceed = interruption.getByRole("button", { name: "Продолжить", exact: true })
+    await expect(proceed).toBeEnabled()
+    await proceed.click()
+    await expect(proceed).toBeEnabled()
+    await expect(interruption.getByText("Не удалось подтвердить исход записи в Loginom.", { exact: true })).toBeVisible()
+    expect(prompts).toEqual([])
+    await proceed.scrollIntoViewIfNeeded()
+    await page.screenshot({ path: testInfo.outputPath("continue-blocked.png"), animations: "disabled" })
+
+    ready = true
+    await proceed.click()
+    await expect.poll(() => prompts).toHaveLength(1)
+  })
+}
+
 for (const { width, copy, saveAs = false, newTimeline = width === 390 } of [
   { width: 1440, copy: false },
   { width: 390, copy: false },
@@ -3735,7 +3823,7 @@ for (const { width, copy, saveAs = false, newTimeline = width === 390 } of [
           if (method === "acceptedCalls") return { output: { acceptedCalls: accepted ? acceptedCalls : [] } }
 
           if (method === "checkBeforeContinue") {
-            if (!accepted) return { output: { ready: false } }
+            if (!accepted) return { output: { ready: false, blockingFile: { messageID, callID: "prt_interrupted_save" } } }
             const flags = copy ? { resolvedCopyByUser: true } : { resolvedByUser: true }
 
             return { output: { ready: true, acceptedCalls, ...(!savedAs && flags) } }

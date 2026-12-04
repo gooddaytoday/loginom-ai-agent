@@ -119,7 +119,7 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
   const extraModulePath = "/fixture/packages/extra-module.lgp"
   const changedModulePath = "/fixture/packages/changed-module.lgp"
   const missingModulePath = "/fixture/packages/missing-module.lgp"
-  const acceptanceCases = ["replaced-sized", "replaced-unsized", "restart-sized", "restart-unsized", "recovery-pending"]
+  const acceptanceCases = ["replaced-sized", "replaced-unsized", "restart-sized", "restart-unsized", "restart-peer", "recovery-pending"]
     .map((id) => ({ id, path: "/fixture/packages/" + id + ".lgp", file: join(directory, id + ".lgp") }))
   const copyPreparations = ["published-copy", "changed-copy", "unbound-copy",
     "pending-copy", "pending-changed-copy", "pending-unbound-copy", "pending-stage-copy", "unsized-copy"].map((operation) => ({
@@ -499,6 +499,7 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
   const accept = (sessionID: string, writeID: string) => host.request("loginom.write-outcome.accept", { sessionID, writeID })
   const acceptedCallsFor = (sessionID: string) => [{ sessionID, messageID: "msg_current", callID: "tool-call" }]
   const checkBeforeContinue = (sessionID = "chat") => host.request("loginom.write-outcome.checkBeforeContinue", { sessionID })
+  const fileBlocksContinue = { ready: false, blockingFile: { messageID: "msg_current", callID: "tool-call" } }
   const call = (run: string, name: string, args: object = {}, timeout?: number) => host.request("call", { run, name, args,
     userMessage: "msg_original", invocation: { turn: "msg_current", call: "tool-call" } }, timeout)
   const write = (operationID: string, run = "one", timeout?: number) => call(run, "dock_action_run", { action_key: "package.save_checkpoint", operation_id: operationID }, timeout)
@@ -713,7 +714,7 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
     await cancelWizard("cancelled-wizard-direct")
     expect(await write("save-after-cancel-direct")).toMatchObject({ saved: true })
     await expect(write("partial")).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
-    expect(await checkBeforeContinue()).toEqual({ ready: false })
+    expect(await checkBeforeContinue()).toEqual(fileBlocksContinue)
     const pendingSave = await check()
     if (!pendingSave || typeof pendingSave !== "object" || !("writeID" in pendingSave) ||
         typeof pendingSave.writeID !== "string") throw Error("Missing pending Save write ID")
@@ -819,7 +820,7 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
     const first = await check(q3Session, q3.operation)
     expect(first).toMatchObject({ status: "applied" })
     expect(first).not.toMatchObject({ writeID: q3Outcome.writeID })
-    expect(await checkBeforeContinue(q3Session)).toEqual({ ready: false })
+    expect(await checkBeforeContinue(q3Session)).toEqual(fileBlocksContinue)
     await expect(copyCall("q3-blocked")).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
     expect(await accept(q3Session, q3Outcome.writeID)).toMatchObject({
       status: "resolved_by_user", step: { outcome: "check_required", persistence: "unknown" },
@@ -886,7 +887,7 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
     expect(await checkBeforeContinue("pending-copy")).toEqual({ ready: true })
     expect(await check("pending-copy", "pending-copy")).toMatchObject({ status: "applied" })
     for (const operation of ["changed-copy", "unbound-copy", "pending-changed-copy", "pending-unbound-copy", "pending-stage-copy"]) {
-      expect(await checkBeforeContinue(operation)).toEqual({ ready: false })
+      expect(await checkBeforeContinue(operation)).toEqual(fileBlocksContinue)
       expect(await check(operation, operation)).toMatchObject({ status: "unknown" })
     }
     for (const item of copyPreparations.filter(({operation}) => operation === "changed-copy" || operation === "pending-changed-copy")) {
@@ -966,22 +967,22 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
       const raced = await check("restart-save-chat", "restart-save")
       expect(await readFile(savedCopies[restartPath])).toEqual(concurrentCopy)
       expect(raced).toMatchObject({ status: "unknown", readback: "observed", step: { retryAvailable: false } })
-      expect(await checkBeforeContinue("restart-save-chat")).toEqual({ ready: false })
+      expect(await checkBeforeContinue("restart-save-chat")).toEqual(fileBlocksContinue)
       await writeFile(replaceDuringReadback, "")
       await writeFile(savedCopies[restartPath], expectedMultiCopy)
       expect(await check("restart-save-chat", "restart-save")).toMatchObject({ status: "unknown", readback: "observed" })
     }
-    expect(await checkBeforeContinue("restart-replaced-chat")).toEqual({ ready: false })
+    expect(await checkBeforeContinue("restart-replaced-chat")).toEqual(fileBlocksContinue)
     expect(await check("restart-replaced-chat", "restart-replaced")).toMatchObject({
       status: "unknown", readback: "changed",
     })
     for (const operation of [
       "restart-foreign", "restart-edited", "restart-extra-module", "restart-changed-module", "restart-missing-module",
     ]) {
-      expect(await checkBeforeContinue(`${operation}-chat`)).toEqual({ ready: false })
+      expect(await checkBeforeContinue(`${operation}-chat`)).toEqual(fileBlocksContinue)
       expect(await check(`${operation}-chat`, operation)).toMatchObject({ status: "unknown", readback: "changed" })
     }
-    expect(await checkBeforeContinue()).toEqual({ ready: false })
+    expect(await checkBeforeContinue()).toEqual(fileBlocksContinue)
     expect(await check()).toMatchObject({ status: "unknown", writeID: expect.any(String), readback: "changed" })
     expect(await check("chat", "committed")).toMatchObject({ status: "applied", step: { outcome: "completed", save: { path: target } } })
     expect(await check("chat", "removed-node")).toMatchObject({ status: "released", step: { reason: "node_removed" } })
@@ -1017,7 +1018,7 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
     await writeFile(savedCopies[replacedPath], "previous saved copy")
     expect(await check("restart-replaced-chat", "restart-replaced"))
       .toMatchObject({ status: "unknown", readback: "unchanged", step: { retryAvailable: false } })
-    expect(await checkBeforeContinue("restart-replaced-chat")).toEqual({ ready: false })
+    expect(await checkBeforeContinue("restart-replaced-chat")).toEqual(fileBlocksContinue)
     await writeFile(unsizedReadback, missingModulePath)
     await writeFile(savedCopies[missingModulePath], "previous saved copy")
     expect(await check("restart-missing-module-chat", "restart-missing-module"))
@@ -1045,7 +1046,7 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
       expect(await host.request("loginom.write-outcome.check", { sessionID: id, callID: "tool-call" }))
         .toMatchObject({ status: "unknown", writeID: result.writeID, operationId: id, acceptAvailable: true })
       accepts.set(id, result.writeID)
-      expect(await checkBeforeContinue(id)).toEqual({ ready: false })
+      expect(await checkBeforeContinue(id)).toEqual(fileBlocksContinue)
       expect(await accept("other-chat", result.writeID)).toEqual({ status: "unknown" })
       await prepare("peer-" + id, "peer-" + id, path)
       await expect(write("blocked-before-accept-" + id, "peer-" + id)).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
@@ -1105,7 +1106,9 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
         expect(await checkBeforeContinue(id)).toEqual({ ready: true, acceptedCalls: acceptedCallsFor(id) })
         expect(await check(id, "uncertain-after-accept")).toMatchObject({ status: "not_applied" })
       }
-      const legacy = id === "restart-unsized"
+      const fromPeer = id === "restart-peer"
+      const legacy = id === "restart-unsized" || fromPeer
+      const peer = "peer-saves-after-legacy-acceptance"
       const beforeConflict = Date.now()
       if (id.startsWith("restart-")) {
         const modified = Buffer.from(expectedCopy)
@@ -1134,10 +1137,17 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
         })
         expect(await host.request("loginom.write-outcome.acceptedCalls", { sessionID: "different-chat" }))
           .toEqual({ acceptedCalls: [] })
-        await prepare(run, id, path)
+        await prepare(run, fromPeer ? peer : id, path)
       }
       const beforeSave = Date.now()
-      expect(await write("accepted-next-" + id, run)).toMatchObject({ saved: true })
+      const saved = fromPeer
+        ? await host.request("call", {
+            run, name: "dock_action_run", userMessage: "msg_peer_request",
+            args: { action_key: "package.save_checkpoint", operation_id: "accepted-next-peer-save" },
+            invocation: { turn: "msg_peer_save", call: "tool-call-peer" },
+          })
+        : await write("accepted-next-" + id, run)
+      expect(saved).toMatchObject({ saved: true })
       expect(await readFile(file, "utf8")).toBe("new saved contents")
       expect(await checkBeforeContinue(id)).toEqual({
         ready: true,
@@ -1150,13 +1160,18 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
         const writeID = accepts.get(id)
         if (!writeID) throw Error("Missing acceptance reference")
         await expect(accept(id, writeID)).rejects.toThrow("LOGINOM_CALL_BUSY")
-        const evidence = Schema.decodeUnknownSync(WriteAcceptances)(
-          await host.request("loginom.write-outcome.acceptedCalls", { sessionID: id }),
-        )
-        expect(evidence).toEqual({
+        const snapshot = await host.request("loginom.write-outcome.acceptedCalls", { sessionID: id })
+        expect(snapshot).toEqual({
           acceptedCalls: acceptedCallsFor(id),
-          confirmedAcceptances: [{ writeID, acceptedAt: expect.any(Number), messageID: "msg_current", callID: "tool-call" }],
+          confirmedAcceptances: [{
+            writeID,
+            acceptedAt: expect.any(Number),
+            ...(fromPeer ? { otherSession: true } : { messageID: "msg_current", callID: "tool-call" }),
+          }],
         })
+        if (fromPeer) expect(await host.request("loginom.write-outcome.acceptedCalls", { sessionID: peer }))
+          .toEqual({ acceptedCalls: [] })
+        const evidence = Schema.decodeUnknownSync(WriteAcceptances)(snapshot)
         const confirmed = evidence.confirmedAcceptances?.[0]
         if (!confirmed) throw Error("Expected the Save to confirm the legacy acceptance")
         expect(confirmed.acceptedAt).toBeGreaterThanOrEqual(beforeConflict)

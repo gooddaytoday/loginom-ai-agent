@@ -26,7 +26,7 @@ function completedStep(messages: readonly SessionMessageInfo[]) {
 
 export function registerTurnInterruption(
   ctx: Parameters<Plugin.Setup<typeof definition>>[0],
-  failure: Pick<ReturnType<typeof registerStepFailure>, "contentsToCheck" | "hasAcceptedCalls">,
+  failure: Pick<ReturnType<typeof registerStepFailure>, "contentsToCheck" | "writeAccepted">,
 ) {
   ctx.add(BuiltinSlot, {
     at: "session.timeline.end",
@@ -120,8 +120,9 @@ export function registerTurnInterruption(
 
             const visibleError = () => {
               const error = view().error
+              const write = view().blockingFile
 
-              if (error === "check" && !contentsToCheck() && failure.hasAcceptedCalls(input.session.key)) return
+              if (error === "check" && write && failure.writeAccepted(input.session.key, write)) return
 
               return error
             }
@@ -182,6 +183,7 @@ export function registerTurnInterruption(
                 type: "checked",
                 attempt,
                 result: !current ? "cancelled" : checked?.ready === true ? "ready" : "blocked",
+                blockingFile: checked?.blockingFile,
               })
 
               if (next.kind !== "sending" || next.attempt !== attempt) return
