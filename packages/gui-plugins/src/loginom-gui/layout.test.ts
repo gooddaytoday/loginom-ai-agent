@@ -27,18 +27,18 @@ const full: Snapshot = {
 test.each([
   { width: 1024, scale: 1, startup: ["overlay", 0, 1024], show: ["overlay", 0, 1024] },
   { width: 1280, scale: 1, startup: ["overlay", 0, 1280], show: ["overlay", 0, 1280] },
-  { width: 1366, scale: 1, startup: ["overlay", 86, 1280], show: ["overlay", 86, 1280] },
-  { width: 1440, scale: 1, startup: ["overlay", 160, 1280], show: ["overlay", 160, 1280] },
-  { width: 1759, scale: 1, startup: ["overlay", 479, 1280], show: ["overlay", 479, 1280] },
-  { width: 1760, scale: 1, startup: ["overlay", 480, 1280], show: ["split", 480, 1280] },
-  { width: 1920, scale: 1, startup: ["overlay", 640, 1280], show: ["split", 640, 1280] },
-  { width: 2560, scale: 1, startup: ["overlay", 1280, 1280], show: ["split", 1280, 1280] },
+  { width: 1366, scale: 1, startup: ["overlay", 78, 1288], show: ["overlay", 78, 1288] },
+  { width: 1440, scale: 1, startup: ["overlay", 152, 1288], show: ["overlay", 152, 1288] },
+  { width: 1767, scale: 1, startup: ["overlay", 479, 1288], show: ["overlay", 479, 1288] },
+  { width: 1768, scale: 1, startup: ["overlay", 480, 1288], show: ["split", 480, 1288] },
+  { width: 1920, scale: 1, startup: ["overlay", 632, 1288], show: ["split", 632, 1288] },
+  { width: 2560, scale: 1, startup: ["overlay", 1272, 1288], show: ["split", 1272, 1288] },
   { width: 3200, scale: 1, startup: ["beside", 1760, 1440], show: ["split", 1600, 1600] },
   { width: 1024, scale: 1.25, startup: ["overlay", 0, 1024], show: ["overlay", 0, 1024] },
-  { width: 1280, scale: 1.25, startup: ["overlay", 256, 1024], show: ["overlay", 256, 1024] },
-  { width: 1366, scale: 1.25, startup: ["overlay", 342, 1024], show: ["overlay", 342, 1024] },
-  { width: 1440, scale: 1.25, startup: ["overlay", 416, 1024], show: ["overlay", 416, 1024] },
-  { width: 1920, scale: 1.25, startup: ["overlay", 896, 1024], show: ["split", 896, 1024] },
+  { width: 1280, scale: 1.25, startup: ["overlay", 249, 1031], show: ["overlay", 249, 1031] },
+  { width: 1366, scale: 1.25, startup: ["overlay", 335, 1031], show: ["overlay", 335, 1031] },
+  { width: 1440, scale: 1.25, startup: ["overlay", 409, 1031], show: ["overlay", 409, 1031] },
+  { width: 1920, scale: 1.25, startup: ["overlay", 889, 1031], show: ["split", 889, 1031] },
   { width: 2560, scale: 1.25, startup: ["beside", 1408, 1152], show: ["split", 1280, 1280] },
   { width: 3200, scale: 1.25, startup: ["beside", 1760, 1440], show: ["split", 1600, 1600] },
 ])("places Loginom in a $width px work area at scale $scale", ({ width, scale, startup, show }) => {
@@ -63,13 +63,13 @@ test("explicit Show leaves room for 1280 CSS px without shrinking the chat below
   expect(layout(snapshot, "show", "linux")).toEqual({
     kind: "split",
     target: display,
-    app: { ...workArea, width: 640 },
-    browser: { ...workArea, x: 640, width: 1280 },
+    app: { ...workArea, width: 632 },
+    browser: { ...workArea, x: 632, width: 1288 },
   })
   expect(layout({ ...snapshot, minimumWidth: 900 }, "show", "linux")).toEqual({
     kind: "overlay",
     target: display,
-    browser: { ...workArea, x: 640, width: 1280 },
+    browser: { ...workArea, x: 632, width: 1288 },
   })
 })
 
@@ -84,13 +84,13 @@ test("both modes use the target monitor scale and skip an undersized neighboring
     expect(layout({ ...full, others: [narrow] }, mode, "linux")).toEqual({
       kind: "overlay",
       target: first,
-      browser: { ...first.workArea, x: 321, width: 1280 },
+      browser: { ...first.workArea, x: 313, width: 1288 },
     })
     expect(layout({ ...full, others: [second] }, mode, "darwin").browser.width).toBe(1280)
-    expect(layout({ ...full, app: { ...full.app, width: 321 }, maximized: false }, mode, "linux")).toEqual({
+    expect(layout({ ...full, app: { ...full.app, width: 313 }, maximized: false }, mode, "linux")).toEqual({
       kind: "beside",
       target: first,
-      browser: { ...first.workArea, x: 321, width: 1280 },
+      browser: { ...first.workArea, x: 313, width: 1288 },
     })
   }
 })
