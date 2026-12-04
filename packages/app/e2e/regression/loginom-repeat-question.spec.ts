@@ -10,6 +10,7 @@ import { expect, test } from "@playwright/test"
 import { Schema } from "effect"
 import { repeatGuard } from "../../../loginom-agent/src/repeat-guard"
 import { SERVER, sessionHref } from "../utils/app"
+import { expectTextToFit } from "../utils/narrow-layout"
 import { installSseTransport } from "../utils/sse-transport"
 import { assistantMessage, toolPart, userMessage, userText } from "../utils/timeline"
 import { expectSessionTitle } from "../utils/waits"
@@ -29,22 +30,27 @@ const hint = "Проверь только заголовок"
 
 const decodeReply = Schema.decodeUnknownSync(Schema.Struct({ answer: Form.Answer }))
 
+const labels = {
+  ru: { continue: "Продолжить", stop: "Остановить", hint: "Подсказать агенту", send: "Отправить" },
+  en: { continue: "Continue", stop: "Stop", hint: "Give the agent a hint", send: "Send" },
+}
+
 const scenarios: {
   width: number
   newTimeline: boolean
-  answer: FormAnswer
-  button: string | RegExp
+  answer: FormAnswer & { decision: "continue" | "stop" | "hint" }
   calls: number
-  locale?: "en"
+  locale: keyof typeof labels
 }[] = [
-  { width: 1280, newTimeline: false, answer: { decision: "continue" }, button: "Продолжить", calls: 3 },
-  { width: 1440, newTimeline: false, answer: { decision: "continue" }, button: /^(Continue|Продолжить)$/, calls: 3, locale: "en" },
-  { width: 390, newTimeline: true, answer: { decision: "stop" }, button: "Остановить", calls: 2 },
-  { width: 390, newTimeline: false, answer: { decision: "hint", hint }, button: "Отправить", calls: 2 },
+  { width: 1280, newTimeline: false, answer: { decision: "continue" }, calls: 3, locale: "ru" },
+  { width: 1440, newTimeline: false, answer: { decision: "continue" }, calls: 3, locale: "en" },
+  { width: 390, newTimeline: true, answer: { decision: "stop" }, calls: 2, locale: "ru" },
+  { width: 390, newTimeline: false, answer: { decision: "hint", hint }, calls: 2, locale: "ru" },
+  { width: 390, newTimeline: true, answer: { decision: "hint", hint }, calls: 2, locale: "en" },
 ]
 
 for (const scenario of scenarios) {
-  test(`repeat question: ${scenario.answer.decision} at ${scenario.width}px`, async ({ page }, info) => {
+  test(`repeat question: ${scenario.answer.decision} at ${scenario.width}px (${scenario.locale})`, async ({ page }, info) => {
     await page.setViewportSize({ width: scenario.width, height: 900 })
     const transport = await installSseTransport(page, { server: SERVER, retry: 20 })
     const input = { parameters: { filter: "2026" } }
@@ -130,7 +136,7 @@ for (const scenario of scenarios) {
         reply.resolve({ status: "answered", answer: decodeReply(request.body).answer })
       },
       seed: {
-        locale: scenario.locale ?? "ru",
+        locale: scenario.locale,
         settings: { general: { newTimeline: scenario.newTimeline, timelineDetail: timelinePresets[2].value } },
       },
     })
@@ -169,9 +175,12 @@ for (const scenario of scenarios) {
     await expect(question).toHaveCount(1)
     if (scenario.locale === "en") {
       await expect(question.getByText("Repeated action", { exact: true })).toBeVisible()
-      await expect(
-        question.getByText("The agent is about to run “Apply Loginom node settings” for the third time with the same settings."),
-      ).toBeVisible()
+      await expectTextToFit(
+        question.getByText(
+          "The agent is about to run “Apply Loginom node settings” for the third time with the same settings.",
+          { exact: true },
+        ),
+      )
     } else {
       await expect(question.getByText(/Агент собирается в третий раз/)).toBeVisible()
     }
@@ -182,19 +191,26 @@ for (const scenario of scenarios) {
     )
 
     for (const id of calls) await expect(page.locator(`[data-timeline-part-id="${id}"]`)).toHaveCount(0)
-    if (scenario.locale !== "en") {
-      await expect(question.getByRole("button", { name: "Продолжить" })).toBeVisible()
-      await expect(question.getByRole("button", { name: "Остановить" })).toBeVisible()
-      await expect(question.getByRole("button", { name: "Отправить" })).toBeDisabled()
+    const copy = labels[scenario.locale]
+    const buttons = {
+      continue: question.getByRole("button", { name: copy.continue, exact: true }),
+      stop: question.getByRole("button", { name: copy.stop, exact: true }),
+      hint: question.getByRole("button", { name: copy.send, exact: true }),
     }
+    const hintInput = question.getByRole("textbox", { name: copy.hint, exact: true })
+    await expect(buttons.continue).toBeVisible()
+    await expect(buttons.stop).toBeVisible()
+    await expect(hintInput).toBeVisible()
+    await expect(buttons.hint).toBeVisible()
+    await expect(buttons.hint).toBeDisabled()
 
     if (scenario.answer.decision === "hint") {
-      await question.getByRole("textbox", { name: "Подсказать агенту" }).fill(hint)
-      await expect(question.getByRole("button", { name: "Отправить" })).toBeEnabled()
+      await hintInput.fill(hint)
+      await expect(buttons.hint).toBeEnabled()
     }
 
     await page.screenshot({ path: info.outputPath(`repeat-question-${scenario.width}.png`) })
-    await question.getByRole("button", { name: scenario.button }).dblclick()
+    await buttons[scenario.answer.decision].dblclick()
     await expect.poll(() => replies).toEqual([{ sessionID, formID, body: { answer: scenario.answer } }])
     const result = await thirdResult
     expect(calls).toHaveLength(scenario.calls)

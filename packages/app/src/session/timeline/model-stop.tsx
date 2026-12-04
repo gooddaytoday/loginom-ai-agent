@@ -108,7 +108,9 @@ const providerCode = Schema.Union([
 const decodeProviderCodes = Schema.decodeUnknownOption(
   Schema.fromJsonString(
     Schema.Struct({
-      error: Schema.optional(Schema.Struct({ code: Schema.optional(Schema.Unknown) })),
+      error: Schema.optional(
+        Schema.Struct({ code: Schema.optional(Schema.Unknown), type: Schema.optional(Schema.Unknown) }),
+      ),
       code: Schema.optional(Schema.Unknown),
     }),
   ),
@@ -120,6 +122,7 @@ function modelStopCode(error: NonNullable<SessionMessageAssistant["error"]>) {
   return (
     Option.getOrUndefined(decodeProviderCode(codes?.error?.code)) ??
     Option.getOrUndefined(decodeProviderCode(codes?.code)) ??
+    Option.getOrUndefined(decodeProviderCode(codes?.error?.type)) ??
     error.status
   )
 }

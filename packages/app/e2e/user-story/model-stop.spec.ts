@@ -83,9 +83,17 @@ function freeLimitFailure(input: {
 for (const viewport of [{ width: 1440, height: 900 }, narrowViewport]) {
   test(`continues after the free limit at ${viewport.width}px`, async ({ page }, testInfo) => {
     await page.setViewportSize(viewport)
+    await page.context().grantPermissions(["clipboard-read", "clipboard-write"])
     const now = new Date("2026-11-27T02:00:00Z")
     await page.clock.setFixedTime(now)
-    const messages = history("provider.free-limit", now.getTime())
+    const messages = history("provider.free-limit", now.getTime(), {
+      response: {
+        body: JSON.stringify({
+          type: "error",
+          error: { type: "FreeUsageLimitError", message: "Rate limit exceeded. Please try again later." },
+        }),
+      },
+    })
     const requests: string[] = []
     page.on("request", (request) => {
       const action = new URL(request.url()).pathname.match(`/api/session/${sessionID}/(model|prompt)$`)?.[1]
@@ -118,6 +126,11 @@ for (const viewport of [{ width: 1440, height: 900 }, narrowViewport]) {
 
     const stop = page.locator('[data-component="model-stop"]')
     await expectTextToFit(stop.getByText("Ход остановлен: дневной лимит исчерпан", { exact: true }))
+    await expect(stop).not.toContainText("FreeUsageLimitError")
+    await stop.getByRole("button", { name: "Скопировать текст ошибки", exact: true }).click()
+    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(
+      "дневной лимит исчерпан\nFreeUsageLimitError",
+    )
     await expect(stop).toContainText("Лимит обновится в 03:00")
     await expect(page.getByText("Таблица прочитана.")).toBeVisible()
     await expect(page.getByText("Лимит на сегодня исчерпан — обновится в 03:00")).toBeVisible()
@@ -687,7 +700,11 @@ test("copies a model stop error when the Clipboard API is unavailable", async ({
     provider: provider({ id: model.id, name: "Тестовая модель" }),
     pageMessages: () => ({
       items: history("provider.auth", Date.now(), {
-        response: { body: JSON.stringify({ error: { code: "invalid_api_key", message: "Invalid API key" } }) },
+        response: {
+          body: JSON.stringify({
+            error: { code: "invalid_api_key", type: "invalid_request_error", message: "Invalid API key" },
+          }),
+        },
       }),
     }),
   })
