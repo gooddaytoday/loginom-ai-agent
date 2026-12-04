@@ -22,8 +22,9 @@ const args = Object.fromEntries(
     .flatMap((value, index, all) => (value.startsWith("--") ? [[value.slice(2), all[index + 1]]] : [])),
 )
 const KEY = "b33-made-up-provider-key"
-const PROVIDER = "b33stub"
-const MODEL = "b33-model"
+const modelId = args.model ?? "b33stub/b33-model"
+if (!["b33stub/b33-model", "test/fixture"].includes(modelId)) throw new Error("expected a B3.3 fixture model")
+const [PROVIDER, MODEL] = modelId.split("/")
 const SKILL = "b33-sales-summary"
 // The places of a prod-channel profile on both systems (B3.1, B3.2): backend data and configuration under the home
 // directory, Desktop userData under the application data directory.
@@ -62,7 +63,7 @@ async function old() {
     `---\nname: ${SKILL}\ndescription: Сводка продаж по регионам.\n---\n\nСгруппируй строки по региону.\n`,
   )
   const model = await mock(Number(args["model-port"] ?? 20000 + crypto.randomInt(10000)))
-  const report = { label: required("label"), modelPort: model.port, home, places, directories }
+  const report = { label: required("label"), model: modelId, modelPort: model.port, home, places, directories }
   const app = launch(required("app"), 20000 + crypto.randomInt(10000), path.join(state, "desktop.log"))
   try {
     const cdp = await connect(app.port)
@@ -233,19 +234,22 @@ async function v2() {
   const before = snapshot()
   const original = before.data["loginom-ai-agent.db"]
   const report = { path: kind, before }
+  const key = JSON.parse(fs.readFileSync(path.join(places.data, "auth.json"), "utf8"))[PROVIDER]?.key
+  if (typeof key !== "string" || !key) throw new Error("missing the old fixture provider key")
   const model = await mock(old.modelPort)
+  const source = path.join(places.data, "loginom-ai-agent.db")
   try {
     if (kind === "migrate") {
-      report.migrate = cli(bin, ["migrate"])
+      report.migrate = cli(bin, ["migrate", source])
       report.afterMigrate = snapshot()
-      report.migrateAgain = cli(bin, ["migrate"])
+      report.migrateAgain = cli(bin, ["migrate", source])
       report.afterMigrateAgain = snapshot()
     }
-    report.serve = await serve(bin, old, model, state, `${kind}-serve`, true)
+    report.serve = await serve(bin, old, model, state, `${kind}-serve`, key)
     report.afterServe = snapshot()
-    report.serveAgain = await serve(bin, old, model, state, `${kind}-serve-again`, false)
+    report.serveAgain = await serve(bin, old, model, state, `${kind}-serve-again`)
     report.afterServeAgain = snapshot()
-    report.migrateAfter = cli(bin, ["migrate"])
+    report.migrateAfter = cli(bin, ["migrate", source])
     report.afterMigrateAfter = snapshot()
   } finally {
     model.server.close()
@@ -298,7 +302,7 @@ async function v2() {
 
 // One server run: it must list every 0.4 session with its messages and parts, the sessions of each directory in that
 // directory's project, the own skill and the provider; with `prompt` the provider answers with the key 0.4 kept.
-async function serve(bin, old, model, state, name, prompt) {
+async function serve(bin, old, model, state, name, key) {
   const password = crypto.randomUUID()
   const log = fs.openSync(path.join(state, `${name}.log`), "w")
   const started = Date.now()
@@ -348,7 +352,7 @@ async function serve(bin, old, model, state, name, prompt) {
           v2Messages: messages.length,
           missing: session.messages.flatMap((message) =>
             message.parts.flatMap((part) =>
-              [part.text, part.callID, part.tool, part.data]
+              [part.text, part.callID, part.tool, part.data, part.filename]
                 .filter((value) => typeof value === "string" && value.length > 0)
                 .filter((value) => !json.includes(JSON.stringify(value).slice(1, -1)))
                 .map((value) => `${message.id}/${part.type}: ${value.slice(0, 60)}`),
@@ -390,7 +394,13 @@ async function serve(bin, old, model, state, name, prompt) {
       provider: Boolean(JSON.stringify(config).includes(PROVIDER)),
       listing: sessions.map((item) => item.id).sort(),
     }
-    if (prompt) {
+    if (key) {
+      const expectedURL = `http://127.0.0.1:${model.port}/v1`
+      const selected = config.findLast((entry) => entry.type === "document" && entry.info.model)?.info.model
+      const provider = config.findLast((entry) => entry.type === "document" && entry.info.providers?.[PROVIDER])?.info
+        .providers[PROVIDER]
+      if (selected?.providerID !== PROVIDER || selected?.model !== MODEL || provider?.settings?.baseURL !== expectedURL)
+        throw new Error("the migrated config did not select the loopback fixture")
       const before = model.calls.length
       const session = (await call("POST", "/api/session", { location: { directory: old.directories.plain } })).data.id
       await call("POST", `/api/session/${session}/prompt`, { text: "Скажи привет" })
@@ -399,7 +409,7 @@ async function serve(bin, old, model, state, name, prompt) {
       result.prompt = {
         session,
         modelCalls: calls.length,
-        keyFromOldProfile: calls.length > 0 && calls.every((value) => value === `Bearer ${KEY}`),
+        keyFromOldProfile: calls.length > 0 && calls.every((value) => value === `Bearer ${key}`),
       }
       result.listing = (await page("/api/session?limit=100")).map((item) => item.id).sort()
     }
@@ -453,7 +463,6 @@ async function mock(port) {
       response.writeHead(404)
       return response.end()
     }
-    calls.push(request.headers.authorization ?? "")
     try {
       await answer(request, response)
     } catch (error) {
@@ -465,6 +474,11 @@ async function mock(port) {
     const chunks = []
     for await (const chunk of request) chunks.push(chunk)
     const body = JSON.parse(Buffer.concat(chunks).toString())
+    if (body.model !== MODEL) {
+      response.writeHead(400)
+      return response.end("unexpected fixture model")
+    }
+    calls.push(request.headers.authorization ?? "")
     const text = (content) =>
       typeof content === "string"
         ? content
@@ -512,7 +526,13 @@ async function mock(port) {
     server.once("error", reject)
     server.listen(port, "127.0.0.1", resolve)
   })
-  return { server, port: server.address().port, calls }
+  const address = server.address()
+  const models = await fetch(`http://127.0.0.1:${address.port}/v1/models`).then((response) => response.json())
+  if (models.data[0]?.id !== MODEL) {
+    server.close()
+    throw new Error("local model fixture failed preflight")
+  }
+  return { server, port: address.port, calls }
 }
 
 function script(steps, note) {
