@@ -9,6 +9,7 @@ export function verifyAttachments(message, migrated) {
       return (
         file.source?.type !== "inline" ||
         file.uri !== undefined ||
+        file.mention !== undefined ||
         file.name !== part.filename ||
         typeof file.data !== "string" ||
         typeof part.data !== "string" ||

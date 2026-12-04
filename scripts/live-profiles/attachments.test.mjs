@@ -43,3 +43,8 @@ test("rejects a top-level URI that overrides otherwise matching inline bytes", (
   const file = { ...inline, uri: override }
   assert.throws(() => verifyAttachments(original, { ...migrated, files: [file] }), /migrated attachments differ/)
 })
+
+test("rejects an empty mention that drops the inline attachment from the composer", () => {
+  const file = { ...inline, mention: { start: 0, end: 0, text: "" } }
+  assert.throws(() => verifyAttachments(original, { ...migrated, files: [file] }), /migrated attachments differ/)
+})
