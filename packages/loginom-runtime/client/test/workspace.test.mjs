@@ -1366,6 +1366,53 @@ test('D60 nonexistent future Save path refuses before Open and permits explicit 
   assert.equal(fixture.events.filter(e=>e==='create_draft').length,1);
 });
 
+for (const exists of [true,false]) test('saved Open recovers from a lost first existence reply: file exists='+exists, async () => {
+  const packagePath='/test-account/exports-excel.lgp';
+  let first=true;
+  const fixture=pageFixture({authenticated:true,fileExists:exists,fileRead:()=>{
+    if (!first) return;
+    first=false;
+    throw new TypeError('Failed to fetch');
+  }});
+  const state=await execute(fixture,{intent:'open_package',packagePath});
+  assert.equal(state.status,exists?'READY':'NOT_READY');
+  if(exists)assert.equal(state.package_ref.path,packagePath);
+  else assert.equal(state.package_absence_verified,true);
+  assert.equal(fixture.events.filter(event=>event==='open_package').length,exists?1:0);
+});
+
+test('a lost existence reply cannot retry in a replaced session', async () => {
+  const packagePath='/test-account/exports-excel.lgp';
+  const fixture=pageFixture({authenticated:true,fileRead:context=>{
+    const connection=context.bg.app.Application.FInstance.FMainForm.FMapTree.FServerConnection;
+    connection.Session={...connection.Session};
+    throw new TypeError('Failed to fetch');
+  }});
+  const state=await execute(fixture,{intent:'open_package',packagePath});
+  assert.equal(state.status,'NOT_READY');
+  assert.equal(state.effect_possible,false);
+  assert.equal(fixture.events.filter(event=>event?.file_exists===packagePath).length,1);
+  assert.ok(!fixture.events.includes('open_package'));
+});
+
+test('a pending existence retry keeps the original preparation deadline', async () => {
+  let elapsed=0, expire, reads=0;
+  class Clock extends Date { static now() { return elapsed; } }
+  const fixture=pageFixture({authenticated:true,fileRead:()=>{
+    if (++reads===1) throw new TypeError('Failed to fetch');
+    elapsed=500;
+    expire();
+    return new Promise(()=>{});
+  }});
+  fixture.context.Date=Clock;
+  fixture.context.setTimeout=(fn,ms)=>{assert.equal(ms,500);expire=fn;};
+  fixture.context.clearTimeout=()=>{};
+  const state=await execute(fixture,{intent:'open_package',packagePath:'/test-account/exports-excel.lgp',timeoutMs:500},Clock);
+  assert.equal(state.reason,'DEADLINE');
+  assert.equal(state.effect_possible,false);
+  assert.ok(!fixture.events.includes('open_package'));
+});
+
 for(const variant of ['exists','unavailable','account-changed','inventory-changed','session-changed','late-blocker'])
 test('D60 missing-file recovery needs bound native absence: '+variant,async()=>{
  const fixture=pageFixture({authenticated:true,fileExists:variant==='exists',fileRead:context=>{

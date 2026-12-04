@@ -641,9 +641,24 @@ async function prepareWorkspace(page, options) {
         const storage=await proof.session.get_FileStorage();
         if (!absenceStillBound(proof)) return {error:'WORKSPACE_CHANGED'};
         if (typeof storage?.FileExists==='function') {
-          const exists=await storage.FileExists(options.packagePath);
+          const readExists=async()=>({exists:await storage.FileExists(options.packagePath)});
+          let timer;
+          const expired=new Promise(resolve=>{
+            timer=setTimeout(()=>resolve({error:'DEADLINE'}),Math.max(0,deadline-Date.now()));
+          });
+          let checked;
+          try {
+            checked=await Promise.race([expired,readExists().catch(error=>{
+              // A lost read reply can be retried only in the same authenticated Home.
+              if (!absenceStillBound(proof)) throw error;
+              return readExists();
+            })]);
+          } finally {
+            clearTimeout(timer);
+          }
+          if (checked.error) return checked;
           if (!absenceStillBound(proof)) return {error:'WORKSPACE_CHANGED'};
-          if (exists===false) {current.missing=proof;current.phase='missing_package';return {missing:true,document_id:state.id,loginom_account:proof.account};}
+          if (checked.exists===false) {current.missing=proof;current.phase='missing_package';return {missing:true,document_id:state.id,loginom_account:proof.account};}
         }
       }
     }

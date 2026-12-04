@@ -124,6 +124,7 @@ type TimelineServerInput = Partial<
     | "onMessage"
     | "message"
     | "pageMessages"
+    | "onSessionTreeRemove"
     | "onRevertStage"
     | "vcsDiff"
     | "fileList"
@@ -220,6 +221,7 @@ export async function setupTimeline(
     sessionStatus?: Record<string, SessionStatus>
     settings?: Record<string, boolean | string | TimelineDetail>
     sessions?: Session[]
+    openSessionID?: string
     cpuRate?: number
     viewport?: { width: number; height: number }
     eventRetry?: number
@@ -265,6 +267,14 @@ export async function setupTimeline(
     sessions,
     sessionStatus: input.sessionStatus ?? { [sessionID]: initialStatus },
     pageMessages: input.pageMessages ?? (() => ({ items: messages })),
+    async onRpc(request) {
+      const answer = await input.onRpc?.(request)
+
+      if (answer) return answer
+
+      if (request.rpcID === "loginom.write-outcome" && request.method === "acceptedCalls")
+        return { output: { acceptedCalls: [] } }
+    },
   })
 
   if (input.tabs) await seed(page, { tabs: input.tabs })
@@ -304,7 +314,12 @@ export async function setupTimeline(
   }
 
   await input.beforeNavigate?.()
-  const route = sessionHref(sessionID)
+  const opened = sessions.find((session) => session.id === (input.openSessionID ?? sessionID))
+
+  if (!opened) throw Error("Timeline fixture requires the opened session")
+
+  const route = sessionHref(opened.id)
+  const openedTitle = opened.title ?? title
 
   if (input.focusCard || input.desktopReveal) {
     const query = new URLSearchParams({ server: SERVER, route, direction: "ltr" })
@@ -313,10 +328,10 @@ export async function setupTimeline(
 
     if (input.desktopReveal) query.set("desktop-reveal", "")
     await page.goto(`/e2e/utils/app-direction.html?${query}`)
-    await expectSessionTitle(page, title)
+    await expectSessionTitle(page, openedTitle)
   } else {
     await page.goto(route)
-    await expectSessionReady(page, { server: SERVER, sessionID, title })
+    await expectSessionReady(page, { server: SERVER, sessionID: opened.id, title: openedTitle })
   }
 
   await transport.waitForConnection()
@@ -879,7 +894,7 @@ function messageContent(
 
   if (part.type === "tool") {
     owner.partRefs.set(part.id, { messageID, type: part.type })
-    owner.toolStates.set(part.id, part.state.status)
+    owner.toolStates.set(JSON.stringify([messageID, part.id]), part.state.status)
   } else {
     owner.partRefs.set(part.id, { messageID, type: part.type, ordinal: ordinals[part.type]++ })
     owner.startedParts.add(part.id)
@@ -965,7 +980,8 @@ function messageContent(
 
 function toolEvents(part: ToolSeed, messageID: string): readonly OpenCodeEvent[] {
   const toolStates = scenario().toolStates
-  const previous = toolStates.get(part.id)
+  const key = JSON.stringify([messageID, part.id])
+  const previous = toolStates.get(key)
 
   if (previous === "completed" || previous === "error") return []
 
@@ -983,7 +999,7 @@ function toolEvents(part: ToolSeed, messageID: string): readonly OpenCodeEvent[]
   }
 
   if (part.state.status === "streaming") {
-    toolStates.set(part.id, part.state.status)
+    toolStates.set(key, part.state.status)
 
     return events
   }
@@ -1023,7 +1039,7 @@ function toolEvents(part: ToolSeed, messageID: string): readonly OpenCodeEvent[]
           metadata: jsonRecord(metadata),
         }),
       )
-    toolStates.set(part.id, part.state.status)
+    toolStates.set(key, part.state.status)
 
     return events
   }
@@ -1039,7 +1055,7 @@ function toolEvents(part: ToolSeed, messageID: string): readonly OpenCodeEvent[]
         executed: part.executed ?? true,
       }),
     )
-    toolStates.set(part.id, part.state.status)
+    toolStates.set(key, part.state.status)
 
     return events
   }
@@ -1054,7 +1070,7 @@ function toolEvents(part: ToolSeed, messageID: string): readonly OpenCodeEvent[]
       executed: part.executed ?? true,
     }),
   )
-  toolStates.set(part.id, part.state.status)
+  toolStates.set(key, part.state.status)
 
   return events
 }

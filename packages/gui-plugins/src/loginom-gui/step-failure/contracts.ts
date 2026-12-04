@@ -1,6 +1,7 @@
 import {
   ResumeWriteCheck,
   ResumeWriteResult,
+  WriteAcceptances,
   WriteOutcomeAccept,
   WriteOutcomeResult,
   StepOperationId,
@@ -23,6 +24,7 @@ export const WriteOutcomeRpc = Rpc.define({
       output: wire(WriteOutcomeResult),
     },
     accept: { input: wire(WriteOutcomeAccept), output: wire(WriteOutcomeResult) },
+    acceptedCalls: { input: wire(ResumeWriteCheck), output: wire(WriteAcceptances) },
     checkBeforeContinue: { input: wire(ResumeWriteCheck), output: wire(ResumeWriteResult) },
   },
   events: {},

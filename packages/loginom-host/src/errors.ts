@@ -1,3 +1,4 @@
+import { AcceptedFileConflict } from "./step-state"
 import { stepOperationIdPattern } from "./step-operation-id"
 import { CopyRollbackPath } from "./package-copy"
 import { Schema } from "effect"
@@ -130,7 +131,7 @@ const reasons: Record<string, string> = {
   LOGINOM_UPLOAD_UNCERTAIN: "Остановка или уборка загрузки не подтверждена. Не отправляйте файл повторно.",
 }
 
-// Private IPC carries only these fields. Only a validated copy staging path may cross this boundary.
+// Private IPC carries only allowlisted details.
 export function hostFailure(value: unknown) {
   const error = hostError(value)
   const source = value && typeof value === "object" && "details" in value ? value.details : undefined
@@ -146,6 +147,10 @@ export function hostFailure(value: unknown) {
   }
   const reason = reasons[error]
   if (!reason) return { error }
+  if (error === "LOGINOM_ACCEPTED_FILE_CHANGED" && Schema.is(Schema.Struct({ fileConflict: AcceptedFileConflict }))(source)) {
+    const { writeID, contents } = source.fileConflict
+    return { error, details: { reason, fileConflict: { writeID, contents } } }
+  }
   if (error === "LOGINOM_COPY_ROLLBACK_PATH_OCCUPIED" && Schema.is(CopyRollbackPath)(source))
     return { error, details: { reason, path: source.path } }
   const details: { reason: string; actual?: number; limit?: number; hint?: string } = { reason }
@@ -171,7 +176,9 @@ export function uncertainCall(operationId?: string) {
 
 export function hostErrorText(value: unknown) {
   const failure = hostFailure(value)
-  return failure.error + (failure.details ? ": " + JSON.stringify(failure.details) : "")
+  const details = failure.details
+  if (!details) return failure.error
+  return failure.error + ": " + JSON.stringify("fileConflict" in details ? { reason: details.reason } : details)
 }
 
 export function fileError(value: unknown) {

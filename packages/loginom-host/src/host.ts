@@ -16,8 +16,9 @@ import { connectionStore, type ActiveConnection } from "./connection/connection-
 import type { CredentialCodec } from "./connection/credentials"
 import { recoveryStore } from "./connection/recovery-store"
 import { AcceptedTarget, FileObservation, SavedCopyDigest, stepWriteVerdict, writeOutcomes, writeStep, type WriteRecord } from "./connection/write-outcomes"
-import { StepCheckResult, StepOperationId, type WriteOutcomeResult } from "./step-state"
+import { type WriteCallRef, StepCheckResult, StepOperationId, type WriteOutcomeResult } from "./step-state"
 import { fileReferences } from "./file-reference"
+import { hostException } from "./errors"
 import { dashboardRequest, type DashboardStorageOperation } from "../../loginom-runtime/src/dashboard-storage.mjs"
 import { DashboardRead, DashboardDelete, DashboardDeleteResult, DashboardPublish, PublicationRef, PublicationSet, PublicationSource, PublicationWrite, decodeDashboardDeleteResult } from "./dashboard"
 import { legacyCopyTarget, legacyPackageSaveFingerprint, packageCopyJournal, packageCopyPaths, packageCopySaveKey, packageCopyScope, readPackageCopyJournal, readPackageCopyStatus } from "../../loginom-runtime/src/package-copy-source.mjs"
@@ -1514,17 +1515,18 @@ export async function createLoginomHost(options: {
       return { copyScope, paths: [...new Set(paths)], ...(legacyRecord && { legacyRecord }) }
     },
     async verifyAcceptedWrite(entry: WriteRecord, runtime: Runtime) {
-      for (const { path, file } of writes?.acceptedTargets(entry) ?? []) {
+      for (const { path, file, fileConflict } of writes?.acceptedTargets(entry) ?? []) {
         const current = await runtime.request("write-outcome.readback", { packagePath: path, snapshot: true }, 25_000)
         if (!Schema.is(FileObservation)(current)) throw Error("LOGINOM_ACCEPTED_FILE_UNAVAILABLE")
         if (("missing" in file ? !("missing" in current) : !("sha256" in current) || file.sha256 !== current.sha256))
-          throw Error("LOGINOM_ACCEPTED_FILE_CHANGED")
+          throw hostException({ error: "LOGINOM_ACCEPTED_FILE_CHANGED", details: { fileConflict } })
       }
     },
     async checkRecordedStep(
       entry: WriteRecord,
       signal?: AbortSignal,
       accept = false,
+      conflict?: typeof WriteCallRef.Type,
     ): Promise<typeof WriteOutcomeResult.Type & { observation: typeof StepCheckResult.Type }> {
       signal?.throwIfAborted()
       const observation = { state: "unavailable", retryAvailable: false } as const
@@ -1548,7 +1550,7 @@ export async function createLoginomHost(options: {
               (entry.status === "unknown" && copy.beginWriteID === entry.id && !copy.publicationAccepted &&
                 targets[0].file.sha256 === copy.baseline))))
           throw Error("LOGINOM_ACCEPTED_FILE_UNAVAILABLE")
-        await writes.accept(entry, targets, copy?.pendingID)
+        await writes.accept(entry, targets, copy?.pendingID, conflict)
         return { ...accepted, acceptAvailable: true }
       }
       try {

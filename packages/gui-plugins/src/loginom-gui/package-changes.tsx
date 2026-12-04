@@ -114,6 +114,7 @@ export function PackageChangesCard(props: {
   const controller = new AbortController()
   let closeConfirmation: (() => void) | undefined
   let readGeneration = 0
+  let outcomeGeneration = 0
   const [checkedOutcome, setCheckedOutcome] = createSignal<Outcome>()
   const [journal, setJournal] = createSignal<"checking" | "fresh" | "failed">("checking")
   const replacementRequest = createMemo(() => props.replacements.request(props.session, card()))
@@ -141,19 +142,6 @@ export function PackageChangesCard(props: {
 
   const [originalConnection, setOriginalConnection] = createSignal<Connection>()
   const [previewOwner, setPreviewOwner] = createSignal<Connection>()
-
-  function beginStatusRead(result: Promise<JournalCheck>) {
-    return { generation: ++readGeneration, result }
-  }
-
-  let statusRead: ReturnType<typeof beginStatusRead> | undefined
-
-  const currentStatus = () => statusRead ??= beginStatusRead(
-    readCopyOutcome(props.session, card(), controller.signal).then(
-      (outcome): JournalCheck => ({ outcome }),
-      (): JournalCheck => ({ outcome: { kind: "unavailable" } }),
-    ).finally(() => { statusRead = undefined }),
-  )
 
   createKeyed(connection, (bound) => {
     if (!originalConnection()) setOriginalConnection(bound)
@@ -205,25 +193,40 @@ export function PackageChangesCard(props: {
   })
 
   async function readStatus(check?: Promise<JournalCheck>) {
-    const { generation, result } = check ? beginStatusRead(check) : currentStatus()
-    // Focus can reuse an older read while the post-write journal check is in flight.
-    if (generation !== readGeneration) return
+    // The post-write check supersedes snapshots started while the write was still unresolved.
+    if (check) outcomeGeneration = readGeneration
+
+    const generation = ++readGeneration
     setJournal("checking")
 
-    const { outcome, failure } = await result
+    const { outcome, failure } = await (check ?? readCopyOutcome(props.session, card(), controller.signal).then(
+      (outcome): JournalCheck => ({ outcome }),
+      (): JournalCheck => ({ outcome: { kind: "unavailable" } }),
+    ))
 
-    if (controller.signal.aborted || generation !== readGeneration) return
+    if (controller.signal.aborted) return
 
-    const current = state()
-    const previous = checkedOutcome()
-    const confirmed = previous?.kind === "replaced" || previous?.kind === "restored" ? previous : undefined
+    const latest = generation === readGeneration
     const failed = outcome.kind === "unavailable"
-    const next = failed && confirmed ? confirmed : outcome
-    const unchanged = JSON.stringify(next) === JSON.stringify(current.outcome)
 
     batch(() => {
-      setJournal(failed ? "failed" : "fresh")
-      setCheckedOutcome(next)
+      if (latest) setJournal(failed ? "failed" : "fresh")
+
+      // Only a newer successful snapshot can advance the outcome.
+      if (generation <= outcomeGeneration || (failed && !latest)) return
+
+      const current = state()
+      const previous = checkedOutcome()
+      const confirmed = previous?.kind === "replaced" || previous?.kind === "restored" ? previous
+        : !check && current.outcome.kind === "saved" ? current.outcome
+        : undefined
+      const next = failed && confirmed ? confirmed : outcome
+      const unchanged = JSON.stringify(next) === JSON.stringify(current.outcome)
+
+      if (!failed) {
+        outcomeGeneration = generation
+        setCheckedOutcome(outcome)
+      }
 
       // An interrupted Save, Undo or Discard can still be awaiting admission.
       if (!check && !replacementOutcome(next) &&
@@ -568,6 +571,9 @@ export function PackageChangesCard(props: {
       })()
 
       if (ctx.signal.aborted) return
+
+      // Reads started before the direct write result may still describe its prior state.
+      outcomeGeneration = readGeneration
       send({ kind: "success", outcome: result })
 
       if (!controller.signal.aborted && (action === "save" || action === "checkSave") && result.kind === "saved")

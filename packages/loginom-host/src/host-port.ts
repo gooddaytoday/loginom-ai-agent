@@ -602,9 +602,13 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
           }
           if (write) {
             if ("output" in result) {
-              if (request.action !== "check-save") await writes?.finish(write, "applied")
-              else if (Schema.is(CopySaveCheck)(result.output))
-                await writes?.finish(write, result.output.kind === "saved" ? "applied" : "not_applied")
+              if (request.action === "check-save") {
+                if (Schema.is(CopySaveCheck)(result.output)) {
+                  await writes?.finish(write, result.output.kind === "saved" ? "applied" : "not_applied")
+                }
+              } else {
+                await writes?.finish({ ...write, changedPath: result.changedPath }, "applied")
+              }
             } else if (write.status !== "unknown" && result.failure.code !== "state_check_required" &&
                        result.failure.code !== "rollback_path_occupied") {
               await writes?.finish(write, "not_applied")
@@ -625,7 +629,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
               return
             }
           }
-          reply({ id: data.id, result }, lease.generation)
+          reply({ id: data.id, result: "output" in result ? { output: result.output } : result }, lease.generation)
         } finally {
           if (write) writes?.release(write)
           run.cancelPackageCopy = undefined

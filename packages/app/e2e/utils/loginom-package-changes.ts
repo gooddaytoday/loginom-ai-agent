@@ -105,7 +105,9 @@ export async function setupPackageChanges(
     running?: boolean
     // The session reports idle before the final assistant reply arrives.
     openReply?: "empty-text" | "new-text"
+    beforeStatusResponse?: (outcome: CopyOutcome) => Promise<void>
     beforeReplaceResponse?: () => Promise<void>
+    beforeSaveResponse?: () => Promise<void>
     failedReplaceResponse?: "disconnect" | "unavailable"
     changed?: boolean
     legacySchemaUrl?: boolean
@@ -287,7 +289,13 @@ export async function setupPackageChanges(
       if (method === "status") {
         statusReads++
 
-        return (await options.onRpc?.(request)) ?? { output: state.outcome }
+        const outcome = state.outcome
+        const override = await options.onRpc?.(request)
+
+        if (override != null) return override
+        await options.beforeStatusResponse?.(outcome)
+
+        return { output: outcome }
       }
 
       calls.push({ method, input })
@@ -327,6 +335,8 @@ export async function setupPackageChanges(
           type: "access_denied", message: "Нет прав для изменения пакета.",
           data: options.saveDenied === "folder" ? { path: version } : {},
         })
+
+      if (method === "save-version" && options.beforeSaveResponse) await options.beforeSaveResponse()
 
       if (method === "save-version" && options.interrupted === "draft") {
         const selected = Option.getOrUndefined(decodeSaveSelection(input))

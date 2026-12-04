@@ -509,7 +509,17 @@ export function dockHostFailure(
 
   const loginom = feed && decodeLoginomMetadata(undefined, feed)
 
-  return new Tool.Error({ message, metadata: { ...metadata, loginomHostError: code, ...(loginom && { loginom }) } })
+  const fileConflict = details && "fileConflict" in details ? details.fileConflict : undefined
+
+  return new Tool.Error({
+    message,
+    metadata: {
+      ...metadata,
+      loginomHostError: code,
+      ...(fileConflict && { loginomFileConflict: fileConflict }),
+      ...(loginom && { loginom }),
+    },
+  })
 }
 
 export async function dockToolResult(

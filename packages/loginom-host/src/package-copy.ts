@@ -71,7 +71,7 @@ const CopyFailures = Schema.Union([
   Schema.Struct({ code: Schema.Literals(["copy_missing", "copy_changed", "not_applied", "package_too_large", "state_check_required"]), data: CopyEmpty }),
 ])
 export const CopyReply = Schema.Union([
-  Schema.Struct({ output: Schema.Unknown }),
+  Schema.Struct({ output: Schema.Unknown, changedPath: Schema.optionalKey(PackagePath) }),
   Schema.Struct({ failure: CopyFailures }),
 ])
 

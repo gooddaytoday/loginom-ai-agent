@@ -20,12 +20,12 @@ import {
   TerminalPolicyRpc,
   type Status,
 } from "@loginom-ai-agent/loginom-host/settings-rpc"
-import { ResumeWriteCheck, ResumeWriteResult, WriteOutcomeAccept, WriteOutcomeInput, WriteOutcomeResult, StepCheckRequest, StepCheckResult } from "@loginom-ai-agent/loginom-host/step-state"
+import { AcceptedFileConflict, ResumeWriteCheck, ResumeWriteResult, WriteAcceptances, WriteOutcomeAccept, WriteOutcomeInput, WriteOutcomeResult, StepCheckRequest, StepCheckResult } from "@loginom-ai-agent/loginom-host/step-state"
 import { Plugin } from "@opencode/plugin"
 import type { SessionActivePrompt, SessionContext } from "@opencode/plugin/promise/session"
 import type { Permission } from "@opencode/schema/permission"
 import { Session } from "@opencode/schema/session"
-import type { SessionMessage } from "@opencode/schema/session-message"
+import { SessionMessage } from "@opencode/schema/session-message"
 import { Tool } from "@opencode/schema/tool"
 import { Global } from "@opencode/util/global"
 import { Predicate, Schema } from "effect"
@@ -136,6 +136,11 @@ const writeOutcome = {
       errors: invalidSessionErrors,
       output: Schema.toStandardSchemaV1(WriteOutcomeResult),
     },
+    acceptedCalls: {
+      input: Schema.toStandardSchemaV1(ResumeWriteCheck),
+      errors: invalidSessionErrors,
+      output: Schema.toStandardSchemaV1(WriteAcceptances),
+    },
     checkBeforeContinue: {
       input: Schema.toStandardSchemaV1(ResumeWriteCheck),
       errors: invalidSessionErrors,
@@ -185,7 +190,7 @@ export function usesSessionRpcLocation(rpcID: string, method: string) {
     (rpcID === packageStateRpc.id && method === "snapshot") ||
     (rpcID === packageAccessRpc.id && method === "recheck") ||
     (rpcID === loginomStep.id && method === "checkState") ||
-    (rpcID === writeOutcome.id && (method === "check" || method === "accept" || method === "checkBeforeContinue")) ||
+    (rpcID === writeOutcome.id && (method === "check" || method === "accept" || method === "acceptedCalls" || method === "checkBeforeContinue")) ||
     (rpcID === DiagnosticsRpc.id && (method === "status" || method === "report")) ||
     (rpcID === LoginomWorkRpc.id && method === "busy")
   )
@@ -1159,7 +1164,31 @@ export default (
           return call.error("invalid_session", "The conversation is unavailable in this location", {})
         await bound(input.sessionID)
         call.signal.throwIfAborted()
+        if (input.conflict) {
+          const { messageID, callID } = input.conflict
+          const messageRef = { sessionID: input.sessionID, messageID }
+          if (!Schema.is(Schema.Struct({ sessionID: Session.ID, messageID: SessionMessage.ID }))(messageRef))
+            return WriteOutcomeResult.make({ status: "unknown" })
+
+          const message = await options.readMessage(messageRef).catch(() => undefined)
+          const tool = message?.type === "assistant" && message.content.find((part) =>
+            part.type === "tool" && part.id === callID)
+          const metadata = tool && tool.type === "tool" && tool.state.status === "error" && tool.state.metadata
+          const conflict = metadata && metadata.loginomFileConflict
+
+          if (!metadata || metadata.loginomHostError !== "LOGINOM_ACCEPTED_FILE_CHANGED" ||
+            !Schema.is(AcceptedFileConflict)(conflict) || conflict.writeID !== input.writeID) return WriteOutcomeResult.make({ status: "unknown" })
+
+          call.signal.throwIfAborted()
+        }
         return ServiceHost.acceptWriteOutcome(input, call.signal)
+      },
+      acceptedCalls: async (input, call) => {
+        if (!(await ownsSession(input.sessionID).catch(() => false)))
+          return call.error("invalid_session", "The conversation is unavailable in this location", {})
+        await bound(input.sessionID)
+        call.signal.throwIfAborted()
+        return ServiceHost.acceptedWriteCalls(input, call.signal)
       },
       checkBeforeContinue: async (input, call) => {
         if (!(await ownsSession(input.sessionID).catch(() => false)))
