@@ -301,6 +301,7 @@ async function openTabsDrawer(page: Page) {
   if (!isNarrow(page)) return
 
   const drawer = tabsDrawer(page)
+
   if (!(await drawer.isVisible())) await page.getByRole("button", { name: "Вкладки", exact: true }).click()
   await expect(drawer).toBeVisible()
 }
@@ -327,12 +328,14 @@ async function expectConversationTabRemoved(page: Page, timeout?: number) {
     // The drawer can be closed or covered by a dialog. Check the surviving tab before checking for removal.
     await expect(tab(page, other.id)).toHaveCount(1)
   }
+
   await expect(tab(page)).toHaveCount(0, { timeout })
 }
 
 async function reopenConversation(page: Page) {
   if (!isNarrow(page)) {
     await page.goto(sessionHref(conversation.id))
+
     return
   }
 
@@ -987,6 +990,7 @@ for (const outcome of ["cancel", "confirm"] as const) {
       await expectConversationTabRemoved(page)
       await expect(tab(page, child.id)).toHaveCount(0)
       await expect.poll(() => fixture.closedSessions).toEqual([conversation.id, child.id])
+
       if (isNarrow(page)) await expect(tabsDrawer(page)).toBeHidden()
       await openTabsDrawer(page)
     }
@@ -1008,10 +1012,12 @@ test("cancelling the second package prompt leaves the conversation tree and its 
 
   await expect(dialog(page)).toBeHidden()
   await expect(deleteDialog(page)).toBeVisible()
+
   for (const id of [conversation.id, child.id]) {
     if (isNarrow(page)) await expect(tab(page, id)).toHaveCount(1)
     else await expect(tab(page, id)).toBeVisible()
   }
+
   expect(fixture.snapshots).toEqual([conversation.id, child.id])
   expect(fixture.closedSessions).toEqual([])
   expect(fixture.removeRequests).toEqual([])
@@ -1037,6 +1043,7 @@ for (const entry of ["timeline", "Home"] as const) {
       { ...root, ...grandchild, parentID: child.id },
     )
     await openTabsDrawer(page)
+
     if (isNarrow(page)) await expect(tab(page)).toBeVisible()
     await expect(tab(page, child.id)).toHaveCount(0)
     await expect(tab(page, grandchild.id)).toHaveCount(0)
@@ -1234,6 +1241,7 @@ for (const entry of ["timeline", "Home"] as const) {
     await fixture.answeredSnapshot.promise
     // A package prompt used to open after the delayed snapshot, even after the outer dialog exited.
     await expect(dialog(page).waitFor({ state: "visible", timeout: 500 })).rejects.toThrow("Timeout")
+
     if (entry === "timeline") await openTabsDrawer(page)
     await expect(entry === "Home" ? homeRow : tab(page)).toBeVisible()
     expect(fixture.packageRequests).toEqual([`${packageRPC}/snapshot`])
@@ -1252,6 +1260,7 @@ async function openDeleteFromPalette(page: Page) {
 async function openDeleteConfirmation(page: Page) {
   if (isNarrow(page)) {
     await openDeleteFromPalette(page)
+
     return
   }
 
