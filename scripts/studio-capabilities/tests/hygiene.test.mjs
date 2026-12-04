@@ -54,10 +54,10 @@ test("run retention uses finished results and preserves active and unrecognized 
   t.after(async () => { liveWorker.kill(); await liveDone })
   const exitedWorker = spawnSync("true")
   assert.equal(exitedWorker.status, 0)
-  const runCheck = (name, finished, pid, matchingRequest = true) => {
-    const path = join(root, "runs", name)
+  const runCheck = (name, finished, pid, options = {}) => {
+    const path = join(root, options.runs ?? "runs", name)
     mkdirSync(path, { recursive: true })
-    writeJson(join(path, "request.json"), { out: matchingRequest ? path : root })
+    writeJson(join(path, "request.json"), { out: options.matchingRequest === false ? root : path })
     writeJson(join(path, "worker.json"), { pid })
     writeJson(join(path, "results.json"), { finished })
     return path
@@ -66,14 +66,37 @@ test("run retention uses finished results and preserves active and unrecognized 
   const fresh = runCheck("fresh", daysAgo(1) / 1000, exitedWorker.pid)
   const active = runCheck("active", daysAgo(31) / 1000, liveWorker.pid)
   const unfinished = runCheck("unfinished", undefined, exitedWorker.pid)
-  const unrelated = runCheck("unrelated", daysAgo(31) / 1000, exitedWorker.pid, false)
+  const unrelated = runCheck("unrelated", daysAgo(31) / 1000, exitedWorker.pid, { matchingRequest: false })
   const malformed = runCheck("malformed", daysAgo(31) / 1000, null)
-  const protectedPaths = [fresh, active, unfinished, unrelated, malformed]
-  assert.ok(run(root, "--dry-run").includes(expired))
-  assert.equal(existsSync(expired), true)
+  const cache = { runs: "home/.cache/loginom-runs" }
+  const cachedExpired = runCheck("old", daysAgo(31) / 1000, exitedWorker.pid, cache)
+  const cachedActive = runCheck("active", daysAgo(31) / 1000, liveWorker.pid, cache)
+  const protectedPaths = [fresh, active, cachedActive, unfinished, unrelated, malformed]
+  const preview = run(root, "--dry-run")
+  for (const path of [expired, cachedExpired]) {
+    assert.ok(preview.includes(path), path)
+    assert.equal(existsSync(path), true)
+  }
   run(root)
   assert.equal(existsSync(expired), false)
+  assert.equal(existsSync(cachedExpired), false)
   for (const path of protectedPaths) assert.equal(existsSync(path), true, path)
+})
+
+test("run retention preserves reports reached through a symlinked cache", (t) => {
+  const root = fixture(t)
+  mkdirSync(join(root, "home"))
+  symlinkSync(fixture(t), join(root, "home", ".cache"))
+  const runDirectory = join(root, "home", ".cache", "loginom-runs", "old")
+  mkdirSync(runDirectory, { recursive: true })
+  const exitedWorker = spawnSync("true")
+  assert.equal(exitedWorker.status, 0)
+  writeJson(join(runDirectory, "request.json"), { out: runDirectory })
+  writeJson(join(runDirectory, "worker.json"), { pid: exitedWorker.pid })
+  writeJson(join(runDirectory, "results.json"), { finished: daysAgo(31) / 1000 })
+  assert.equal(run(root, "--dry-run"), "")
+  run(root)
+  assert.ok(existsSync(runDirectory))
 })
 
 function git(repo, ...args) {
@@ -252,7 +275,7 @@ test("log rotation preserves the open append inode and dry-run preserves both fi
 
 test("live Chrome keeps a finished run even after its reporting TTL", async (t) => {
   const root = fixture(t)
-  const directory = join(root, "runs", "finished")
+  const directory = join(root, "home", ".cache", "loginom-runs", "finished")
   const temporary = join(directory, "tmp")
   const profile = join(temporary, "lbwQwerty")
   const foreign = join(root, "outside", "lbwQwerty")

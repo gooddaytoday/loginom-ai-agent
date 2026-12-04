@@ -27,22 +27,25 @@ def main():
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
     root = args.studio_root.resolve(strict=True)
-    if not owned(root, stat.S_ISDIR):
-        parser.error("studio-root must be a directory owned by the service user")
+    root_info = root.lstat()
+    protected_root = root_info.st_uid == 0 and not root_info.st_mode & 0o022
+    if not stat.S_ISDIR(root_info.st_mode) or (root_info.st_uid != os.geteuid() and not protected_root):
+        parser.error("studio-root must be a service-owned or protected root-owned directory")
     now = time.time()
     # Multica owns workspace retention through MULTICA_GC_COMPLETED_TASK_TTL=168h.
     prune_builds(root, args.dry_run)
     prune_worktrees(root / "repo", args.dry_run)
     runs = root / "runs"
-    chrome_runs = set()
     if owned(runs, stat.S_ISDIR):
         rotate_log(runs / "multica.log", args.dry_run)
-        chrome_runs = reap_chrome(runs, args.dry_run)
-
-    if chrome_runs is None:
-        print("run retention skipped: could not verify process profiles", file=sys.stderr)
-    else:
-        for directory in directories(runs):
+    for output_root in (runs, root / "home/.cache/loginom-runs"):
+        if not owned(output_root, stat.S_ISDIR) or output_root.resolve() != output_root:
+            continue
+        chrome_runs = reap_chrome(output_root, args.dry_run)
+        if chrome_runs is None:
+            print("run retention skipped: could not verify process profiles", file=sys.stderr)
+            continue
+        for directory in directories(output_root):
             if directory.name in chrome_runs:
                 continue
             finished = finished_run(directory)
