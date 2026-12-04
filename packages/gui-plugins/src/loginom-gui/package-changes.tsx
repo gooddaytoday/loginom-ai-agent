@@ -156,15 +156,22 @@ export function PackageChangesCard(props: {
   )
 
   createKeyed(connection, (bound) => {
-    if (originalConnection()) return
-    setOriginalConnection(bound)
-    // A viewer read only verifies the connection and cannot supersede a journal check.
-    const initialStatus = statusRead?.result.then(({ outcome }) => outcome) ??
-      readCopyOutcome(props.session, card(), controller.signal)
-    void Promise.all([initialStatus, readCopyOutcome(props.session, card(), controller.signal, bound.client)]).then(([initial, outcome]) => {
-      if (!controller.signal.aborted && connection() === bound &&
-          initial.kind === outcome.kind && (!("path" in initial) || "path" in outcome && initial.path === outcome.path) &&
-          outcome.kind !== "unavailable" && outcome.kind !== "stale" && outcome.kind !== "discarded")
+    if (!originalConnection()) setOriginalConnection(bound)
+  })
+
+  // Retry viewer verification when the journal recovers, without rebinding the card.
+  createKeyed(() => {
+    const bound = originalConnection()
+    const initial = checkedOutcome()
+
+    if (!bound || connection() !== bound || previewOwner() || journal() !== "fresh" || !initial ||
+        initial.kind === "unavailable" || initial.kind === "stale" || initial.kind === "discarded") return
+
+    return { bound, initial }
+  }, ({ bound, initial }) => {
+    void readCopyOutcome(props.session, card(), controller.signal, bound.client).then((outcome) => {
+      if (!controller.signal.aborted && connection() === bound && checkedOutcome() === initial &&
+          initial.kind === outcome.kind && (!("path" in initial) || "path" in outcome && initial.path === outcome.path))
         setPreviewOwner(bound)
     }).catch(() => undefined)
   })

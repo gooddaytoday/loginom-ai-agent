@@ -1252,6 +1252,50 @@ for (const newTimeline of [false, true]) {
 
 for (const newTimeline of [false, true]) {
   for (const width of [1440, 390]) {
+    test(`D4c restores the viewer when the draft journal recovers (${newTimeline ? "new timeline" : "original timeline"}, ${width}px)`, async ({ page }, testInfo) => {
+      const connection = loginomSettingsFixture()
+      const scoped = Schema.is(Schema.Struct({ input: Schema.Struct({ generation: Schema.Number }) }))
+      const opened: unknown[] = []
+      let accountJournalUnavailable = true
+      const connectionReady = page.waitForResponse((response) =>
+        new URL(response.url()).pathname.endsWith("/loginom.connection/status"))
+
+      const { card, calls, copy } = await setupPackageChanges(page, {
+        newTimeline,
+        width,
+        onRpc(request) {
+          if (request.rpcID === "loginom.package-copy" && request.method === "status" &&
+              accountJournalUnavailable && !scoped(request.body)) return { output: { kind: "unavailable" } }
+
+          if (request.rpcID === "loginom.window" && request.method === "openPackage") {
+            opened.push(request.body)
+            return { output: "opened" }
+          }
+
+          return connection.onRpc?.(request)
+        },
+      })
+
+      const retry = card.getByRole("button", { name: "Повторить проверку" })
+      const viewer = card.getByRole("button", { name: "Посмотреть в Loginom" })
+      const save = card.getByRole("button", { name: "Сохранить новой версией" })
+      expect(await (await connectionReady).json()).toEqual({ output: { ok: true, value: connection.status } })
+      await expect(retry).toBeVisible()
+      await expect(viewer).toHaveCount(0)
+      await expect(save).toHaveCount(0)
+
+      accountJournalUnavailable = false
+      await retry.click()
+      await expect(card.getByRole("status")).toHaveText(copy)
+      await expect(save).toBeEnabled()
+      await expect(viewer).toBeEnabled()
+      await card.scrollIntoViewIfNeeded()
+      await page.screenshot({ path: testInfo.outputPath("viewer-after-journal-retry.png"), animations: "disabled" })
+      await viewer.click()
+      await expect.poll(() => opened).toEqual([{ input: { path: copy, generation: connection.status.generation } }])
+      expect(calls).toEqual([])
+    })
+
     test(`applies the replacement journal after returning from the diagram (${newTimeline ? "new timeline" : "original timeline"}, ${width}px)`, async ({ page }, testInfo) => {
       const connection = loginomSettingsFixture()
       const releaseJournal = Promise.withResolvers<void>()
