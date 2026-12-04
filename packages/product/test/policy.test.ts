@@ -1,11 +1,21 @@
 import { expect, test } from "bun:test"
-import { mkdtemp, rm, writeFile } from "node:fs/promises"
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { NetworkMode } from "../src/network-mode"
 import { MachinePolicy } from "../src/policy"
 
 const file = "/etc/loginom-ai-agent/policy.json"
+
+test("the administrator guide provides valid policies for all three network modes", async () => {
+  const guide = await readFile(new URL("../../../docs/testing/loginom-ai-agent/machine-policy.md", import.meta.url), "utf8")
+  const modes = Array.from(guide.matchAll(/^```json\r?\n([\s\S]*?)^```$/gm), ([, example]) => {
+    const policy = MachinePolicy.parse(example, file)
+    if (policy.kind !== "valid") throw new Error(`Invalid administrator example: ${policy.kind}`)
+    return policy.fields.network
+  })
+  expect(modes).toEqual(["online", "intranet", "device"])
+})
 
 test("the machine policy keeps the existing platform paths", () => {
   expect(MachinePolicy.filePath("linux")).toBe(file)
