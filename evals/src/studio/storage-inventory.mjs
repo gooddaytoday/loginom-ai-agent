@@ -14,3 +14,13 @@ export function completeStorageInventory(snapshot, folderPath) {
   }
   return entries
 }
+
+export async function verifyCleanupContents(entries, fixtureNames, csv, download) {
+  const names = new Set(fixtureNames)
+  if (!csv || !entries.some(entry => entry.name === fixtureNames[0]) ||
+    entries.some(({ name, type }) => type !== 0 || !names.delete(name))) return false
+
+  for (const { name } of entries)
+    if (await download(name) !== csv) return false
+  return true
+}

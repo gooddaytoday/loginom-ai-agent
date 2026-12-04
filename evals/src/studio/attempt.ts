@@ -149,9 +149,8 @@ export async function attempt(caseSha: string) {
     const owned = fixtureState.creation === "confirmed" ? input : undefined
     const settled = await settleAttemptResources(root,
       owned ? async () => {
-        const input = { ...owned, csv: "" }
-        if (!(await studio("cleanup", input)).requested) return false
-        return (await studio("verify-cleanup", input)).removed === true
+        if (!(await studio("cleanup", owned)).requested) return false
+        return (await studio("verify-cleanup", { ...owned, csv: "" })).removed === true
       } : undefined,
       unconfirmed, owned?.folder)
     report.cleanup = settled.cleanup

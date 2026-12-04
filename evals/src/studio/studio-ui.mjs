@@ -1,6 +1,6 @@
 import { pathToFileURL } from "node:url"
 import { resolve } from "node:path"
-import { completeStorageInventory } from "./storage-inventory.mjs"
+import { completeStorageInventory, verifyCleanupContents } from "./storage-inventory.mjs"
 
 const { action, account, homeFolder, folder, csv, requiredNames } = JSON.parse(await readStdin())
 let browser, page, avatar, control, modalButton
@@ -209,17 +209,31 @@ try {
     result = { folderPresent, files }
   } else if (action === "cleanup") {
     stage = "read complete inventory before deleting owned attempt folder"
-    const entry = (await readInventory(home, homePath)).find(entry => entry.name === folder)
-    if (entry) {
-      if (entry.type !== 1) throw Error("STUDIO_FILE_ATTEMPT_CONFLICT")
-      stage = "delete only the unique attempt folder"
-      await revealRow(folder)
-      await table.locator(`[data-tid$="FileStorageForm;colDelete_${folder}"] img:visible`).click()
-      const yes = modalButton("yes")
-      await yes.waitFor()
-      if (!/удал/iu.test(await dialog.innerText())) throw Error()
-      await yes.click()
-      await dialog.waitFor({ state: "hidden" })
+    const attemptFolderPresent = async () => {
+      const entries = (await readInventory(home, homePath)).filter(entry => entry.name === folder)
+      if (entries.length > 1 || entries.some(entry => entry.type !== 1))
+        throw Error("STUDIO_FILE_ATTEMPT_CONFLICT")
+      return entries.length === 1
+    }
+    if (await attemptFolderPresent()) {
+      stage = "verify ownership of the current attempt folder"
+      await openFolder()
+      const contents = await readInventory(`${home}>${folder}`, attemptPath)
+      if (!await verifyCleanupContents(contents, requiredNames, csv, download))
+        throw Error("STUDIO_FILE_ATTEMPT_OWNERSHIP_UNCONFIRMED")
+      stage = "recheck the attempt folder in its parent"
+      await breadcrumb(home).click()
+      await breadcrumb(`${home}>${folder}`).waitFor({ state: "hidden" })
+      if (await attemptFolderPresent()) {
+        stage = "delete only the unique attempt folder"
+        await revealRow(folder)
+        await table.locator(`[data-tid$="FileStorageForm;colDelete_${folder}"] img:visible`).click()
+        const yes = modalButton("yes")
+        await yes.waitFor()
+        if (!/удал/iu.test(await dialog.innerText())) throw Error()
+        await yes.click()
+        await dialog.waitFor({ state: "hidden" })
+      }
     }
     result = { requested: true }
   } else if (action === "verify-cleanup") {
