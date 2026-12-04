@@ -278,13 +278,30 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
 
   const Picker = lazy(() => import("./package-picker"))
   const Packages = lazy(() => import("./packages-page"))
-  const [uploadWarning, setUploadWarning] = createSignal<{ ownerPath: string | undefined }>()
+
+  const [uploadWarnings, setUploadWarnings] = createSignal<ReadonlyMap<string | undefined, "packages" | "conversation">>(
+    new Map(),
+  )
+
   const packagesPath = `/page/${ctx.id}/packages`
-  let packagesOrigin: string | undefined
+  const [packagesOrigin, setPackagesOrigin] = createSignal<string>()
 
   createKeyed(ctx.router.path, (path) => {
-    if (path !== packagesPath) packagesOrigin = path
+    if (path && !path.startsWith("/page/")) setPackagesOrigin(path)
   })
+
+  function updateUploadWarning(ownerPath: string | undefined, warning?: "packages" | "conversation") {
+    setUploadWarnings((current) => {
+      if (current.get(ownerPath) === warning) return current
+
+      const next = new Map(current)
+
+      if (warning) next.set(ownerPath, warning)
+      else next.delete(ownerPath)
+
+      return next
+    })
+  }
 
   const history = ctx.stores.recent
   const [connectionCheck, setConnectionCheck] = createSignal(0)
@@ -306,13 +323,9 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   function open(options: {
     action?: PackageAction
     showPage?: () => void
-    upload?: true
-    file?: File
+    upload?: { ownerPath: string | undefined; file?: File }
     select?: (input: PackageSelection) => void
   }) {
-    // Browser Back can leave the upload dialog open after the Packages page unmounts.
-    const origin = packagesOrigin
-
     ctx.dialogs.open((dialog) => (
       <Suspense>
         <Picker
@@ -322,7 +335,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
               : ctx.t(options.upload ? "packages.fromComputer" : "packages.fromLoginom")
           }
           upload={!!options.upload}
-          initialFile={options.file}
+          initialFile={options.upload?.file}
           acceptsFile={options.action?.acceptsFile ?? !options.action}
           chooseLocal={options.action?.chooseLocal}
           recent={(account) => history.value.accounts[account] ?? []}
@@ -335,9 +348,13 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
           connectionCard={() => connection.pickerCard(() => open(options), dialog.close)}
           close={dialog.close}
           onUploadInterrupted={() => {
-            if (ctx.signal.aborted) return
+            if (ctx.signal.aborted || !options.upload) return
 
-            setUploadWarning({ ownerPath: ctx.router.path() === packagesPath ? undefined : origin })
+            // Browser Back can leave the upload dialog open after Packages unmounts.
+            const { ownerPath } = options.upload
+            const onOwnerPackages = ctx.router.path() === packagesPath && packagesOrigin() === ownerPath
+
+            updateUploadWarning(ownerPath, onOwnerPackages ? "packages" : "conversation")
           }}
           showPage={options.showPage}
           select={(input) => {
@@ -401,13 +418,16 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   ctx.add(BuiltinSlot, {
     at: "composer.above",
     render: () => (
-      <Show when={uploadWarning()?.ownerPath === ctx.router.path()}>
-        <p
-          role="alert"
-          class="pointer-events-none absolute inset-x-0 z-10 -mt-2 -translate-y-full rounded-lg border border-border-weak-base bg-surface-base px-3 py-2 text-13-regular text-v2-state-fg-danger"
-        >
-          {ctx.t("packages.uploadUncertain")}
-        </p>
+      <Show when={uploadWarnings().get(ctx.router.path()) === "conversation"}>
+        <div class="pointer-events-none absolute inset-x-0 z-10 -mt-2 flex -translate-y-full items-center gap-2 rounded-lg border border-border-weak-base bg-surface-base px-3 py-2 text-13-regular text-v2-state-fg-danger">
+          <p role="alert" class="flex-1">{ctx.t("packages.uploadUncertain")}</p>
+          <ctx.ui.IconButton
+            icon="close"
+            label={ctx.t("packages.dismissUploadWarning")}
+            class="pointer-events-auto shrink-0"
+            onClick={() => updateUploadWarning(ctx.router.path())}
+          />
+        </div>
       </Show>
     ),
   })
@@ -437,12 +457,14 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
           <Packages
             selected={guard.visible()}
             emptyHint={ctx.t(restored().emptyHint)}
-            uploadInterrupted={uploadWarning() !== undefined}
+            uploadInterrupted={uploadWarnings().has(packagesOrigin())}
             actions={actions()}
             choose={() => open({ select: selectPackage })}
             upload={(file) => {
-              setUploadWarning(undefined)
-              open({ upload: true, file, select: selectPackage })
+              const ownerPath = packagesOrigin()
+
+              updateUploadWarning(ownerPath)
+              open({ upload: { ownerPath, file }, select: selectPackage })
             }}
             variables={variables}
             run={async (action, selection) => {

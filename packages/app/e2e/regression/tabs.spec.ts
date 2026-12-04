@@ -429,6 +429,7 @@ for (const viewport of [
           fromComputer: "С компьютера",
           upload: "Загрузить копию и открыть",
           cancel: "Отмена",
+          dismiss: "Закрыть предупреждение о загрузке",
           warning:
             "Не удалось подтвердить загрузку или удаление временного файла. Перед повтором проверьте «Мою папку» в Loginom.",
         },
@@ -441,6 +442,7 @@ for (const viewport of [
           fromComputer: "From this computer",
           upload: "Upload a copy and open",
           cancel: "Cancel",
+          dismiss: "Dismiss upload warning",
           warning: "Could not confirm the upload or temporary file cleanup. Check My Folder in Loginom before retrying.",
         },
       ],
@@ -464,16 +466,30 @@ for (const viewport of [
         const plus = page.locator('[data-action="composer-attach"], [data-action="composer-attach-file"]').filter({ visible: true })
         const pick = page.getByRole("menuitem", { name: labels.pick })
         const composerBounds = async () => ({ plus: await plus.boundingBox(), editor: await workspace.editor.boundingBox() })
+        const fromComputer = page.getByRole("button", { name: labels.fromComputer })
+        const dialog = page.getByRole("dialog", { name: labels.fromComputer })
+
+        async function openPackages() {
+          await plus.click()
+          await pick.click()
+          await page.getByRole("dialog").getByRole("button", { name: labels.open }).click()
+          await expect(fromComputer).toBeVisible()
+        }
+
+        async function switchTo(session: typeof a) {
+          if (narrow) await page.locator('[data-slot="mobile-tabs-trigger"]').click()
+          const navigation = narrow ? page.locator('[data-slot="mobile-tabs-drawer"]') : page
+          await navigation.locator(`a[data-titlebar-tab-link][href="${sessionHref(session.id)}"]`).click()
+          await expectSessionTitle(page, session.title)
+          await expect(plus).toBeVisible()
+        }
 
         await expect(plus).toBeVisible()
         const before = await composerBounds()
         await page.screenshot({ path: testInfo.outputPath("before-cancel.png") })
-        await plus.click()
-        await pick.click()
-        await page.getByRole("dialog").getByRole("button", { name: labels.open }).click()
-        await page.getByRole("button", { name: labels.fromComputer }).click()
+        await openPackages()
+        await fromComputer.click()
 
-        const dialog = page.getByRole("dialog", { name: labels.fromComputer })
         await dialog.locator('input[type="file"]').setInputFiles({
           name: "copy.lgp",
           mimeType: "application/octet-stream",
@@ -498,11 +514,33 @@ for (const viewport of [
         await expect(pick).toBeVisible()
         await page.keyboard.press("Escape")
 
-        if (narrow) await page.locator('[data-slot="mobile-tabs-trigger"]').click()
-        const navigation = narrow ? page.locator('[data-slot="mobile-tabs-drawer"]') : page
-        await navigation.locator(`a[data-titlebar-tab-link][href="${sessionHref(b.id)}"]`).click()
-        await expectSessionTitle(page, b.title)
-        await page.screenshot({ path: testInfo.outputPath("conversation-b.png") })
+        await switchTo(b)
+        await expect(warning).toHaveCount(0)
+
+        await openPackages()
+        await page.screenshot({ path: testInfo.outputPath("packages-b.png") })
+        await expect.soft(warning).toHaveCount(0)
+        await fromComputer.click()
+        await expect(dialog).toBeVisible()
+        await dialog.getByRole("button", { name: labels.cancel }).click()
+        await expect(dialog).toBeHidden()
+        await page.goBack()
+        await expectPath(page, sessionHref(b.id))
+        await switchTo(a)
+        await page.screenshot({ path: testInfo.outputPath("warning-after-b.png") })
+        await expect.soft(warning).toBeVisible()
+
+        const dismiss = page.getByRole("button", { name: labels.dismiss })
+        await workspace.editor.focus()
+        await page.keyboard.press("Shift+Tab")
+        await expect(dismiss).toBeFocused()
+        await page.keyboard.press(narrow ? "Space" : "Enter")
+        await expect(warning).toHaveCount(0)
+        await switchTo(b)
+        await switchTo(a)
+        await expect(warning).toHaveCount(0)
+        await page.screenshot({ path: testInfo.outputPath("warning-dismissed.png") })
+        await openPackages()
         await expect(warning).toHaveCount(0)
       })
     }
