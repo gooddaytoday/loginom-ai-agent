@@ -2,8 +2,10 @@ export const scenarioLink = "Сортировка|Output_Data-0|Фильтр_с�
 const startingLabels = ["Переменные сценария", "Сортировка", "Фильтр строк"]
 const startingPorts = ["Сортировка;Input_Data-0", "Сортировка;Output_Data-0", "Фильтр_строк;Input_Data-0"]
 
-export function scenarioPrompt(packagePath: string) {
-  return `Открой личный пакет Loginom Studio «${packagePath}». Соедини «Сортировка» → «Фильтр строк» до настройки узлов.`
+export const scenarioRequest = "Соедини «Сортировка» → «Фильтр строк» до настройки узлов."
+
+export function scenarioOpeningPrompt(packagePath: string) {
+  return `Открой личный пакет Loginom Studio «${packagePath}» и покажи текущий граф. Только чтение.`
 }
 
 export type GraphObservation = {

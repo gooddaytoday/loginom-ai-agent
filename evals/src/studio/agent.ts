@@ -4,6 +4,8 @@ import path from "node:path"
 import { childEnvironment } from "../child-environment"
 import { superviseProcess, type ProcessCleanup } from "../process-supervisor"
 import { assertNoDebuggers, sandboxCommand } from "../sandbox"
+import { runScenarioTui, withScenarioTerminal } from "./scn-02-cli"
+import type { openStudioDisplay } from "./scn-02-observer"
 
 export const model = "openai/gpt-6.2-sol"
 export const variant = "medium"
@@ -57,12 +59,14 @@ export async function prepareAgent(root: string, binary: string, account: Accoun
     LOGINOM_AI_AGENT_DISABLE_CLAUDE_CODE_PROMPT: "1",
     LOGINOM_AI_AGENT_EXPERIMENTAL_WEBSOCKETS: "false",
   }
-  async function invoke(stage: string, args: string[], stdin: string, timeoutMs: number) {
+  async function invoke(stage: string, args: string[], stdin: string | ReadableStream<Uint8Array>, timeoutMs: number,
+    visual?: { display: Awaited<ReturnType<typeof openStudioDisplay>>; stdout: WritableStream<Uint8Array>; signal: AbortSignal }) {
     const cmd = [binary, ...args]
-    const boundary = await sandboxCommand({ cmd, profileDir: profile, workdir: workspace, env })
+    const sandbox = await sandboxCommand({ cmd, profileDir: profile, workdir: workspace, env })
+    const boundary = visual ? withScenarioTerminal(sandbox, visual.display) : sandbox
     const result = await superviseProcess({
-      cmd, cwd: boundary.cwd, env: boundary.env, sandbox: boundary.cmd, profileDir: profile,
-      stdin, timeoutMs, captureSecrets: [account.password, openai.access],
+      cmd, cwd: sandbox.cwd, env: boundary.env, sandbox: boundary.cmd, profileDir: profile,
+      stdin, timeoutMs, stdout: visual?.stdout, signal: visual?.signal, captureSecrets: [account.password, openai.access],
     }).catch((cause: unknown) => { throw new ProcessCleanupUnconfirmed(stage, null, cause) })
     if (result.processCleanup.status !== "confirmed")
       throw new ProcessCleanupUnconfirmed(stage, result.processCleanup)
@@ -92,11 +96,25 @@ export async function prepareAgent(root: string, binary: string, account: Accoun
     } } } },
   }), { mode: 0o600 })
 
-  return async (prompt: string) => {
+  const run = async (prompt: string) => {
     const result = await invoke("model", ["run", "--headless", "--format", "json", "--dir", workspace, "--model", model,
       "--variant", variant, "--dangerously-skip-permissions"], prompt, modelTimeoutMs)
     return readModelReply(result.stdout, result.exitCode)
   }
+  const scenario = async (openingPrompt: string, prompt: string) => {
+    await mkdir(path.join(profile, "state"), { recursive: true, mode: 0o700 })
+    await writeFile(path.join(profile, "state/model.json"), JSON.stringify({
+      recent: [], favorite: [], variant: { [model]: variant },
+    }), { mode: 0o600 })
+    return runScenarioTui({
+      root, profile, model, variant, prompt, limitMs: modelTimeoutMs,
+      start: (display, stdin, stdout, signal) =>
+        invoke("model", [workspace, "--no-headless", "--model", model, "--dangerously-skip-permissions",
+          "--prompt", openingPrompt], stdin, modelTimeoutMs, { display, stdout, signal }),
+    })
+  }
+  return { run, scenario }
+
 }
 
 type ModelEvent = {

@@ -4,10 +4,12 @@ import { homedir } from "node:os"
 import path from "node:path"
 import { childEnvironment } from "../child-environment"
 import { archiveProfileEvidence } from "../profile-archive"
+import { releaseStaleWriter } from "../profile"
+import { writerIdentity } from "../process-supervisor"
 import { copyName, copyPrompt, originalName, verifyCopy } from "./files-01"
 import { installedCli, model, modelTimeoutMs, prepareAgent, ProcessCleanupUnconfirmed, sha256, variant } from "./agent"
 import type { Account } from "./agent"
-import { scenarioLink, scenarioPrompt, scoreScenarioLink, validScenarioFixture, type GraphObservation } from "./scn-02"
+import { scenarioLink, scenarioOpeningPrompt, scenarioRequest, scoreScenarioLink, validScenarioFixture, type GraphObservation } from "./scn-02"
 
 type Settings = { loginom: Account; package_directory: string }
 type StudioInput = {
@@ -118,7 +120,8 @@ export async function attempt(caseSha: string, caseId: "FILES-01" | "SCN-02" = "
     const csv = Buffer.from(`order,region,amount\r\n${crypto.randomUUID()},Киров,42.50\r\n`, "utf8")
     const encodedCsv = csv.toString("base64")
     const fullFolder = `/${homeFolder}/${folder}`
-    const prompt = scenario ? scenarioPrompt(`${fullFolder}/${scenario}`) : copyPrompt(folder)
+    const openingPrompt = scenario ? scenarioOpeningPrompt(`${fullFolder}/${scenario}`) : undefined
+    const prompt = scenario ? scenarioRequest : copyPrompt(folder)
     report.fixture = { folder, bytes: csv.length, sha256: sha256(csv) }
     const original = scenario ? "ownership.csv" : originalName
     input = { account: settings.loginom, homeFolder, folder, csv: encodedCsv,
@@ -132,7 +135,7 @@ export async function attempt(caseSha: string, caseId: "FILES-01" | "SCN-02" = "
       if (!info.isDirectory() || info.uid !== process.getuid?.() || (info.mode & 0o077) !== 0)
         throw Error("Studio eval state directory must be private")
       root = await mkdtemp(path.join(state, "attempt-"))
-      await writeFile(path.join(root, inputName), JSON.stringify({ prompt, csv: encodedCsv }), { mode: 0o600, flag: "wx" })
+      await writeFile(path.join(root, inputName), JSON.stringify({ prompt, openingPrompt, csv: encodedCsv }), { mode: 0o600, flag: "wx" })
       stage = "prepare installed CLI"
       agent = await prepareAgent(root, cli.executable, settings.loginom, authFile)
     }
@@ -156,13 +159,26 @@ export async function attempt(caseSha: string, caseId: "FILES-01" | "SCN-02" = "
         report.reasons = score.reasons
       } else {
         stage = "run installed CLI"
-        const response = await agent!(prompt)
-        report.scenario.cli = { cliExitCode: response.cliExitCode, cliErrorCodes: response.cliErrorCodes }
-        report.reasons.push("The private CLI Studio session was not independently observed")
+        const response = await agent!.scenario(openingPrompt!, prompt)
+        report.scenario.cli = { cliExitCode: response.cliExitCode, cliErrorCodes: [] }
+        const { baseline, graph, wizardOpened, nodeActivity } = response.observation
+        if (!baseline || baseline.nodes.length !== prepared.graph.nodes.length ||
+          !prepared.graph.nodes.every(node => baseline.nodes.some(live => live.id === node.id && live.label === node.label)))
+          throw Error("Studio observer: different scenario opened in CLI")
+        if (!graph) throw Error("Studio observer: the final graph was not observed")
+        const activity = { wizardOpened, nodeActivity }
+        report.scenario.after = { after: graph, activity }
+        const score = scoreScenarioLink(baseline, graph, activity)
+        report.outcome = score.outcome
+        report.reasons = score.reasons
+        if (score.outcome === "PASS" && response.cliExitCode !== 0) {
+          report.outcome = "ERROR"
+          report.reasons.push("The observed CLI turn ended with a nonzero exit")
+        }
       }
     } else {
       stage = "run installed CLI"
-      const response = await agent!(prompt)
+      const response = await agent!.run(prompt)
       stage = "read back independently"
       const observed = await studio("inspect", { ...input, csv: "" })
       if (!observed.files || typeof observed.folderPresent !== "boolean")
@@ -251,6 +267,8 @@ export async function settleAttemptResources(
           if (!source.equals(existing)) throw error
         })
       }
+      const idleWriter = await writerIdentity(profile)
+      if (idleWriter) await releaseStaleWriter(profile, idleWriter)
       archive = path.basename((await archiveProfileEvidence(profile, destination, journal)).archive)
     } catch (error) {
       cleanup.localAttempt = false

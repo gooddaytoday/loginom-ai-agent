@@ -149,3 +149,19 @@ test("retains a proven product failure when cleanup cannot be confirmed", () => 
   expect(verdictAfterCleanup("PASS", cleanup)).toBe("ERROR")
   expect(verdictAfterCleanup("ERROR", cleanup)).toBe("ERROR")
 })
+
+test("archives an idle owned profile after its stale writer remains", async () => {
+  const fixtures = await mkdtemp(path.join(tmpdir(), "studio-stale-writer-"))
+  try {
+    const local = path.join(fixtures, "owned-attempt")
+    const profile = path.join(local, "profile")
+    await mkdir(path.join(profile, ".writer"), { recursive: true, mode: 0o700 })
+    await writeFile(path.join(profile, ".writer", "owner"), "synthetic closed CLI writer")
+    await writeFile(path.join(local, "studio-eval-input.json"), "synthetic input", { mode: 0o600 })
+    const settled = await settleAttemptResources(local, undefined)
+    expect(settled.cleanup.localAttempt).toBe(true)
+    expect(settled.archive).toBe("owned-attempt")
+  } finally {
+    await rm(fixtures, { recursive: true, force: true })
+  }
+})
