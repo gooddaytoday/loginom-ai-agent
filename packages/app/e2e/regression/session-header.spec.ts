@@ -1309,9 +1309,10 @@ for (const width of [1440, 390]) {
     const checkout = "reports-checkout"
     const directory = `C:/OpenCode/${checkout}`
     const sessionID = "ses_reports"
-    const reports = project({ id: "proj_reports", name: "Отчёты", directory })
+    const name = "Отчёты"
+    const reports = project({ id: "proj_reports", name, directory })
     const { push } = await mockWorkspace(page, {
-      name: reports.name,
+      name,
       directory,
       project: reports,
       sessions: [{ id: sessionID }],
@@ -1329,10 +1330,10 @@ for (const width of [1440, 390]) {
     const location = page.locator(width === 390 ? '[data-slot="session-location-bar"]' : "[data-session-title]")
     const projectButton = location.locator('button[data-slot="session-location-project"]')
     const menuButton = location.locator('[data-slot="session-location-trigger"]')
-    const menu = page.getByRole("menu", { name: reports.name, exact: true })
+    const menu = page.getByRole("menu", { name, exact: true })
     const workspace = menu.getByRole("menuitem", { name: "Локальный репозиторий", exact: true })
     const newWorkspace = page.getByRole("menuitem", { name: "Новое рабочее пространство", exact: true })
-    await expect(projectButton).toHaveAccessibleName(reports.name)
+    await expect(projectButton).toHaveAccessibleName(name)
     await menuButton.press("ArrowDown")
     await workspace.press("ArrowRight")
     await expect(newWorkspace).toBeFocused()
