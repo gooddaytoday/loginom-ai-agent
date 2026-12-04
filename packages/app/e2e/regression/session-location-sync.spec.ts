@@ -247,7 +247,18 @@ test("keeps the side panel's tabs and selection when the session moves", async (
   await page.goto(`/server/${base64Encode(fixture.serverKey)}/session/${sessionID}`)
   await expect(page.getByRole("textbox", { name: "Prompt", exact: true })).toBeEditable()
 
-  const panel = page.getByRole("complementary", { name: "Review and files" })
+  const narrow = (page.viewportSize()?.width ?? 1280) < 768
+  const navigation = page.getByRole("tablist", { name: "Session view", exact: true })
+  const panel = narrow
+    ? page.locator('[data-slot="session-mobile-files"]')
+    : page.getByRole("complementary", { name: "Review and files" })
+  const showMobileFiles = async () => {
+    await navigation.getByRole("tab", { name: "More...", exact: true }).click()
+    await page
+      .getByRole("dialog", { name: "More options", exact: true })
+      .getByRole("button", { name: "Files", exact: true })
+      .click()
+  }
   const files = panel.getByRole("tab", { name: /\.md$/ })
   const notes = panel.getByRole("tab", { name: "NOTES.md", exact: true })
 
@@ -264,11 +275,15 @@ test("keeps the side panel's tabs and selection when the session moves", async (
     )
     await search.press("Enter")
     await expect(dialog).toHaveCount(0)
-    await expect(panel.getByRole("tab", { name: `${name}.md`, exact: true })).toHaveAttribute("aria-selected", "true")
+    if (narrow && name === "README") await showMobileFiles()
+    const tab = panel.getByRole("tab", { name: `${name}.md`, exact: true })
+    if (narrow) await tab.click()
+    await expect(tab).toHaveAttribute("aria-selected", "true")
   }
 
   await expect(files).toHaveText(["README.md", "NOTES.md"])
   await expect(panel.getByText(`contents:${directory}:NOTES.md`, { exact: true })).toBeVisible()
+  if (narrow) await navigation.getByRole("tab", { name: "Session", exact: true }).click()
 
   await transport.waitForConnection()
 
@@ -290,6 +305,7 @@ test("keeps the side panel's tabs and selection when the session moves", async (
   })
   await resolved
   await expect(page.locator('[data-type="location-switched"]').getByText(destination, { exact: true })).toBeVisible()
+  if (narrow) await showMobileFiles()
   await expect(files).toHaveText(["README.md", "NOTES.md"])
   await expect(notes).toHaveAttribute("aria-selected", "true")
   // The carried tab shows the file in the new directory.
