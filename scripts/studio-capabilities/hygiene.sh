@@ -27,8 +27,10 @@ def main():
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
     root = args.studio_root.resolve(strict=True)
-    if not owned(root, stat.S_ISDIR):
-        parser.error("studio-root must be a directory owned by the service user")
+    root_info = root.lstat()
+    protected_root = root_info.st_uid == 0 and not root_info.st_mode & 0o022
+    if not stat.S_ISDIR(root_info.st_mode) or (root_info.st_uid != os.geteuid() and not protected_root):
+        parser.error("studio-root must be a service-owned or protected root-owned directory")
     now = time.time()
     # Multica owns workspace retention through MULTICA_GC_COMPLETED_TASK_TTL=168h.
     prune_builds(root, args.dry_run)
