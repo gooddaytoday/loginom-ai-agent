@@ -333,7 +333,7 @@ export function hubSkillsProfile() {
         if (entry?.kind !== "scenario") return call.error("preview", invalidPreview.preview)
         const issue = previewIssue(ticket, entry)
         if (issue) return call.error(issue, invalidPreview[issue])
-        if (!compatible(entry.scenario.card)) return call.error("incompatible", "The agent version is incompatible")
+        if (!compatible(entry.scenario.card)) return call.error("incompatible", "The agent version is incompatible", "agent")
         if (!entry.supported) return call.error("incompatible", "The connected Loginom version is incompatible")
         const { generation, scenario: { name, bytes } } = entry
         // Recheck the ticket after refreshing revocations under the catalog lock.

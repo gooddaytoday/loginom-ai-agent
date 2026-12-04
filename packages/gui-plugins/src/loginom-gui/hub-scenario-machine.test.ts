@@ -26,6 +26,7 @@ async function review(supported = true): Promise<ScenarioReview> {
     readme: "Compare field types",
     compatibility: { version: supported ? "7.4.2" : "7.3.0", supported },
   })
+
   if (parsed.issues) throw new Error("Invalid scenario fixture")
 
   return {
@@ -44,6 +45,7 @@ async function review(supported = true): Promise<ScenarioReview> {
 
 function loaded(review: ScenarioReview, pending = false) {
   const attempt = Symbol()
+
   return transitionScenario(transitionScenario({ type: "idle" }, { type: "load", attempt }), {
     type: "loaded", attempt, review, pending,
   })
@@ -83,6 +85,22 @@ test("consent does not allow an incompatible version to be copied", async () => 
   const state = transitionScenario(loaded(await review(false)), { type: "confirmed", confirmed: true })
   expect(scenarioView(state).canOpen).toBe(false)
   expect(transitionScenario(state, { type: "open", attempt: Symbol() })).toBe(state)
+})
+
+test("an incompatible agent version requires an update", async () => {
+  const attempt = Symbol()
+  const confirmed = transitionScenario(loaded(await review()), { type: "confirmed", confirmed: true })
+  const opening = transitionScenario(confirmed, { type: "open", attempt })
+
+  const rejected = transitionScenario(opening, {
+    type: "failed",
+    attempt,
+    reason: scenarioOpenFailure({ type: "incompatible", data: "agent" }),
+  })
+
+  expect(scenarioView(rejected)).toMatchObject({ error: "agentIncompatible", canRetry: false, canCheck: false })
+  expect(transitionScenario(rejected, { type: "load", attempt: Symbol() })).toBe(rejected)
+  expect(scenarioOpenFailure({ type: "incompatible" })).toBe("preview")
 })
 
 test("a definite refusal can return to preview and disposal ignores outstanding requests", async () => {

@@ -1093,6 +1093,8 @@ export default {
   "catalog.scenario.versionUnknown": "The connected Loginom version is unknown. Check it against the requirements above.",
   "catalog.scenario.confirm": "Copy “{{name}}” to My folder in Loginom",
   "catalog.scenario.previewFailed": "The scenario could not be verified. Open a fresh preview.",
+  "catalog.scenario.agentIncompatible":
+    "This scenario is incompatible with the current version of Loginom AI Agent. Update the agent to a compatible version.",
   "catalog.scenario.connectionChanged": "The Loginom connection changed. Open a fresh preview.",
   "catalog.scenario.withdrawn": "Loginom withdrew this scenario version.",
   "catalog.scenario.nameTaken": "My folder already contains a package with this name. The existing package was preserved.",

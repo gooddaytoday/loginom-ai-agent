@@ -115,8 +115,8 @@ test("a scenario requiring a newer agent cannot be copied to Loginom", async () 
   )
   const call = {
     signal: AbortSignal.timeout(10_000),
-    error(...[type, message]: [string, string, ...unknown[]]): never {
-      throw Object.assign(new Error(message), { type })
+    error(...[type, message, data]: [string, string, ...unknown[]]): never {
+      throw Object.assign(new Error(message), { type, data })
     },
   }
   const preview = await handlers.previewScenario({ id: scenario.id, version: scenario.version, generation: 1 }, call)
@@ -124,7 +124,7 @@ test("a scenario requiring a newer agent cannot be copied to Loginom", async () 
   expect(preview.card.requires.agent).toBe(">=0.5.0")
   const outcome = await handlers.openScenario({ ticket: preview.ticket, folder: "/user" }, call)
     .catch((error: unknown) => error)
-  expect({ outcome, uploads }).toMatchObject({ outcome: { type: "incompatible" }, uploads: 0 })
+  expect({ outcome, uploads }).toMatchObject({ outcome: { type: "incompatible", data: "agent" }, uploads: 0 })
 })
 
 test("signed metadata supplies the original cards and the reviewing role", async () => {

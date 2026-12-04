@@ -11,6 +11,7 @@ import { packageConnection, type Connection } from "./package-rpc"
 
 const messages = {
   preview: "catalog.scenario.previewFailed",
+  agentIncompatible: "catalog.scenario.agentIncompatible",
   connection: "packages.statusFailed",
   changed: "catalog.scenario.connectionChanged",
   withdrawn: "catalog.scenario.withdrawn",

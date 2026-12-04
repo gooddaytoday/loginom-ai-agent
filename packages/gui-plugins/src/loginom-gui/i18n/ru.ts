@@ -993,6 +993,8 @@ export default {
   "catalog.hub.status.unconfigured": "Интернет-каталог ещё не настроен.",
   "catalog.hub.status.unavailable": "Не удалось загрузить каталог Loginom Hub. Попробуйте ещё раз.",
   "catalog.hub.status.invalid": "Не удалось проверить каталог Loginom Hub. Подпись или метаданные недействительны либо устарели.",
+  "catalog.scenario.agentIncompatible":
+    "Этот сценарий несовместим с текущей версией Loginom AI Agent. Обновите агент до совместимой версии.",
   "catalog.hub.evidence": "Проверка на примерах",
   "catalog.hub.evidenceNone": "Нет сведений о проверке на примерах",
   "catalog.hub.reviewDate": "Проверено на примере · {{date}} · {{reviewer}}",
