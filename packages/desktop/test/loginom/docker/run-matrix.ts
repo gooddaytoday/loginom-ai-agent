@@ -72,7 +72,9 @@ type Report = (typeof targets)[number] & {
   status: "PASS" | "FAIL"
   phase: string
   exitCode: number
-  shutdown?: { status: "PASS" | "FAIL"; exitCode: number; profile: boolean }
+  installMs: number
+  smokeMs?: number
+  shutdown?: { status: "PASS" | "FAIL"; exitCode: number; profile: boolean; elapsedMs: number }
 }
 
 const reports: Report[] = []
@@ -93,6 +95,7 @@ for (const target of targets) {
     if (target.kind === "deb") await copyFile(deb, join(context, "agent.deb"))
     else await Bun.write(join(context, "depends"), await control("Depends"))
 
+    const installStarted = performance.now()
     const buildCode = await logged(`${target.name}-build.log`, [
       "docker",
       "build",
@@ -103,9 +106,10 @@ for (const target of targets) {
       image,
       context,
     ])
+    const installMs = Math.round(performance.now() - installStarted)
 
     if (buildCode !== 0) {
-      reports.push({ ...target, status: "FAIL", phase: "install", exitCode: buildCode })
+      reports.push({ ...target, status: "FAIL", phase: "install", exitCode: buildCode, installMs })
       await write()
       continue
     }
@@ -119,6 +123,8 @@ for (const target of targets) {
             prepare: "/artifact/agent.AppImage --appimage-extract >/dev/null && ",
           }
 
+    // Keep the X server alive between the bundled Chromium check and Desktop startup.
+    const xvfb = "xvfb-run -a -s '-screen 0 1280x1024x24 -noreset'"
     const run = (log: string, script: string, mounts: string[], extra: string[]) =>
       logged(log, [
         "docker",
@@ -148,9 +154,10 @@ for (const target of targets) {
         image,
         "sh",
         "-c",
-        `cd /home/test-user && ${installed.prepare}exec xvfb-run -a ${installed.root}/resources/loginom/bin/node ${script}`,
+        `cd /home/test-user && ${installed.prepare}exec ${xvfb} ${installed.root}/resources/loginom/bin/node ${script}`,
       ])
 
+    const smokeStarted = performance.now()
     const exitCode = await run(`${target.name}-smoke.log`, "/test/docker/installed-smoke.mjs", [], [])
 
     const report: Report = {
@@ -158,9 +165,12 @@ for (const target of targets) {
       status: exitCode === 0 ? "PASS" : "FAIL",
       phase: "offline-nonroot-launch",
       exitCode,
+      installMs,
+      smokeMs: Math.round(performance.now() - smokeStarted),
     }
 
     if (args.shutdown && target.kind === "deb") {
+      const shutdownStarted = performance.now()
       const shutdownCode = await run(
         `${target.name}-shutdown.log`,
         "/test/shutdown-validation.mjs",
@@ -172,6 +182,7 @@ for (const target of targets) {
         status: shutdownCode === 0 ? "PASS" : "FAIL",
         exitCode: shutdownCode,
         profile: !!args.profile,
+        elapsedMs: Math.round(performance.now() - shutdownStarted),
       }
 
       if (shutdownCode !== 0) report.status = "FAIL"
