@@ -1,9 +1,111 @@
 import { expect, test } from "bun:test"
 import { createRoot } from "solid-js"
-import { createClientConnection } from "../src/solid"
-import { OpenCode, type OpenCodeEvent } from "../src/promise"
+import { createClientConnection, createData, type CreateDataInput } from "../src/solid"
+import { OpenCode, type FormInfo, type OpenCodeEvent } from "../src/promise"
 
-const connected = { id: "evt_connected", created: 1, type: "server.connected", data: {} }
+test.each(["reply", "cancel"])("a reconnect drops a form closed by %s while offline", async (action) => {
+  const sessionID = "ses_reconnect"
+  const formID = "form_offline"
+  const location = { directory: "/project" }
+  const form: FormInfo = {
+    id: formID,
+    sessionID,
+    title: "Offline question",
+    fields: [{ key: "answer", type: "string" }],
+  }
+  const formList = `/api/session/${sessionID}/form`
+  const restored = { id: "evt_restored", created: 3, type: "server.connected", data: {} } satisfies OpenCodeEvent
+  const created = {
+    id: "evt_form",
+    created: 2,
+    type: "form.created",
+    location,
+    data: { form },
+  } satisfies OpenCodeEvent
+  const frame = (event: OpenCodeEvent) => `data: ${JSON.stringify(event)}\n\n`
+  const ready = Promise.withResolvers<void>()
+  const delivered = Promise.withResolvers<void>()
+  const snapshot = Promise.withResolvers<Response>()
+  let online = false
+  let pending = [form]
+  const api = OpenCode.make({
+    baseUrl: "http://opencode.local",
+    fetch: async (input, init) => {
+      const request = input instanceof Request ? input : new Request(input, init)
+      const path = new URL(request.url).pathname
+      if (path === formList) return snapshot.promise
+      if (path === `${formList}/${formID}/reply` || path === `${formList}/${formID}`) {
+        pending = []
+        return new Response(null, { status: 204 })
+      }
+      if (path !== "/api/event") return new Response(null, { status: 404 })
+
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          const encoder = new TextEncoder()
+          if (!online) {
+            controller.enqueue(encoder.encode(frame(connected) + frame(created)))
+            controller.close()
+            return
+          }
+          controller.enqueue(encoder.encode(frame(restored)))
+          request.signal.addEventListener("abort", () => controller.error(request.signal.reason), { once: true })
+        },
+      })
+      return new Response(body, { headers: { "content-type": "text/event-stream" } })
+    },
+  })
+
+  const listeners = new Set<Parameters<CreateDataInput["event"]["listen"]>[0]>()
+  const ctx = createRoot((dispose) => {
+    const connection = createClientConnection(api, {
+      flushInterval: 16,
+      reconnect: async () => {
+        if (action === "reply") await api.session.form.reply({ sessionID, formID, answer: { answer: "Yes" } })
+        else await api.session.form.cancel({ sessionID, formID })
+        online = true
+        return api
+      },
+      log: {
+        info: (message) => {
+          if (online && message === "event stream connected") ready.resolve()
+        },
+      },
+      onEvent: (event) => {
+        listeners.forEach((handler) => handler({ name: event.type, details: event }))
+        if (event.id === restored.id) delivered.resolve()
+      },
+    })
+    const data = createData({
+      api: () => api,
+      connection,
+      directory: location.directory,
+      onError: () => {},
+      event: {
+        on: () => () => {},
+        listen(handler) {
+          listeners.add(handler)
+          return () => listeners.delete(handler)
+        },
+      },
+    })
+    return { connection, data, dispose }
+  })
+
+  try {
+    await ready.promise
+    expect(ctx.connection.status()).toBe("connected")
+    const refresh = ctx.data.session.form.sync(sessionID)
+    await delivered.promise
+    snapshot.resolve(Response.json({ data: pending }))
+    await refresh
+    expect(ctx.data.session.form.list(sessionID)).toEqual([])
+  } finally {
+    ctx.dispose()
+  }
+})
+
+const connected = { id: "evt_connected", created: 1, type: "server.connected", data: {} } satisfies OpenCodeEvent
 
 // One fake server whose event streams stay open until the test writes to them or the client aborts.
 function server() {

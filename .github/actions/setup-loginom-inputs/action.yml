@@ -3,6 +3,10 @@ description: >-
   Provision the pinned official Node distribution and the pinned Playwright Chromium from
   packages/product/loginom-release.json, cache both together with the pinned ripgrep archive, and export LOGINOM_AI_AGENT_NODE_SOURCE,
   LOGINOM_AI_AGENT_TEST_NODE, LOGINOM_AI_AGENT_BROWSER_SOURCE and PLAYWRIGHT_BROWSERS_PATH as absolute paths.
+inputs:
+  node-only:
+    description: "Provision Node without Chromium or client dependencies"
+    default: "false"
 outputs:
   node:
     description: "Absolute path of the pinned Node executable inside the full distribution"
@@ -60,6 +64,7 @@ runs:
 
     - name: Restore pinned Node and Chromium
       id: cache
+      if: inputs.node-only != 'true' && (github.event_name != 'push' || github.ref_type != 'tag')
       uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
       with:
         path: |
@@ -73,6 +78,7 @@ runs:
     # A separate entry keyed by the pins: jobs that never stage leave the directory absent, so
     # nothing is saved until a build or test has put the verified archive there.
     - name: Restore pinned ripgrep archive
+      if: inputs.node-only != 'true' && (github.event_name != 'push' || github.ref_type != 'tag')
       uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
       with:
         path: ~/.cache/loginom-bootstrap/ripgrep
@@ -110,6 +116,7 @@ runs:
         rm -f "$NODE_ROOT/$ARCHIVE" "$NODE_ROOT/SHASUMS256.txt"
 
     - name: Install locked runtime dependencies
+      if: inputs.node-only != 'true'
       shell: bash
       # The only in-repo write is the gitignored node_modules; release scripts require a clean tree.
       working-directory: packages/loginom-runtime/client
@@ -122,7 +129,7 @@ runs:
         "$NODE" "$NPM" ci --ignore-scripts --omit=dev --no-audit --fund=false --workspaces=false
 
     - name: Install pinned Chromium
-      if: steps.cache.outputs.cache-hit != 'true'
+      if: inputs.node-only != 'true' && (github.event_name != 'push' || github.ref_type != 'tag') && steps.cache.outputs.cache-hit != 'true'
       shell: bash
       working-directory: packages/loginom-runtime/client
       env:
@@ -133,6 +140,34 @@ runs:
         rm -rf "$PLAYWRIGHT_BROWSERS_PATH"
         "$NODE" node_modules/playwright/cli.js install chromium
 
+    - name: Download verified Chromium
+      if: inputs.node-only != 'true' && github.event_name == 'push' && github.ref_type == 'tag'
+      shell: bash
+      env:
+        BROWSERS: ${{ steps.pins.outputs.browsers }}
+        CHROMIUM: ${{ steps.pins.outputs.chromium-revision }}
+      run: |
+        set -euo pipefail
+        case "$RUNNER_OS:$RUNNER_ARCH" in
+          Linux:X64) platform=linux64 ;;
+          macOS:ARM64) platform=mac-arm64 ;;
+          Windows:X64) platform=win64 ;;
+          *) echo "::error::Unsupported Chromium platform $RUNNER_OS:$RUNNER_ARCH"; exit 1 ;;
+        esac
+        pins=packages/product/loginom-release.json
+        version=$(jq -er .chromiumVersion "$pins")
+        expected=$(jq -er --arg platform "$platform" '.chromiumArchiveSha256[$platform]' "$pins")
+        archive="$RUNNER_TEMP/chrome-$platform.zip"
+        curl -fsSL --retry 3 -o "$archive" "https://storage.googleapis.com/chrome-for-testing-public/$version/$platform/chrome-$platform.zip"
+        if command -v sha256sum >/dev/null 2>&1; then
+          printf '%s  %s\n' "$expected" "$archive" | sha256sum -c -
+        else
+          printf '%s  %s\n' "$expected" "$archive" | shasum -a 256 -c -
+        fi
+        rm -rf "$BROWSERS"
+        mkdir -p "$BROWSERS/chromium-$CHROMIUM"
+        unzip -q "$archive" -d "$BROWSERS/chromium-$CHROMIUM"
+
     - name: Export pinned inputs
       shell: bash
       env:
@@ -140,6 +175,7 @@ runs:
         NODE_VERSION: ${{ steps.pins.outputs.node-version }}
         BROWSERS: ${{ steps.pins.outputs.browsers }}
         CHROMIUM: ${{ steps.pins.outputs.chromium-revision }}
+        NODE_ONLY: ${{ inputs.node-only }}
       run: |
         set -euo pipefail
         if [ ! -f "$NODE" ]; then
@@ -151,13 +187,16 @@ runs:
           echo "::error::Pinned Node at $NODE reports $actual, expected v$NODE_VERSION"
           exit 1
         fi
+        {
+          echo "LOGINOM_AI_AGENT_NODE_SOURCE=$NODE"
+          echo "LOGINOM_AI_AGENT_TEST_NODE=$NODE"
+        } >> "$GITHUB_ENV"
+        if [ "$NODE_ONLY" = "true" ]; then exit 0; fi
         if [ ! -d "$BROWSERS/chromium-$CHROMIUM" ]; then
           echo "::error::Playwright Chromium revision $CHROMIUM is missing under $BROWSERS"
           exit 1
         fi
         {
-          echo "LOGINOM_AI_AGENT_NODE_SOURCE=$NODE"
-          echo "LOGINOM_AI_AGENT_TEST_NODE=$NODE"
           echo "LOGINOM_AI_AGENT_TEST_BROWSERS=$BROWSERS"
           echo "LOGINOM_AI_AGENT_BROWSER_SOURCE=$BROWSERS"
           echo "PLAYWRIGHT_BROWSERS_PATH=$BROWSERS"
