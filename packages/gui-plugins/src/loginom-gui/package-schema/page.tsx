@@ -172,7 +172,10 @@ function LinkCount(props: {
           onClick={() => setTapped(!tapped())}
           onBlur={() => setTapped(false)}
           onKeyDown={(event) => {
-            if (event.key === "Escape") setTapped(false)
+            if (event.key !== "Escape" || !tapped()) return
+
+            event.preventDefault()
+            setTapped(false)
           }}
         >
           {props.anchor ? (compact() ? "…" : props.number) : `${props.endpoints} · …`}

@@ -433,13 +433,22 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], replacements
           ref={(element) => {
             onMount(() => {
               if (element.ownerDocument.activeElement === element.ownerDocument.body) focusElement(element)
+
+              // Controls and portaled overlays handle Escape at the document before the schema page.
+              const view = element.ownerDocument.defaultView
+
+              const handleEscape = (event: KeyboardEvent) => {
+                if (event.key !== "Escape" || event.defaultPrevented) return
+
+                if (!(event.target instanceof Node) || !element.contains(event.target)) return
+
+                event.preventDefault()
+                back()
+              }
+
+              view?.addEventListener("keydown", handleEscape)
+              onCleanup(() => view?.removeEventListener("keydown", handleEscape))
             })
-          }}
-          on:keydown={(event) => {
-            if (event.key !== "Escape" || event.defaultPrevented) return
-            event.preventDefault()
-            event.stopPropagation()
-            back()
           }}
         >
           <Suspense fallback={<p role="status">{ctx.t("schemaLoading")}</p>}>
