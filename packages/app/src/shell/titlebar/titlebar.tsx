@@ -53,6 +53,7 @@ import { createRouteTabSync } from "./route-sync"
 import {
   INITIAL_MOBILE_TABS_STATE,
   selectMobileTabsOpen,
+  selectMobileTabsRestoreFocus,
   transitionMobileTabs,
   type MobileTabsEvent,
 } from "./mobile-tabs-machine"
@@ -600,6 +601,16 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement; width: n
               if (next.state !== previous) setMobileTabsState(next.state)
               next.effects.forEach((effect) => {
                 if (effect.type === "settings.open") return openSettings()
+                if (effect.type === "tab.open") {
+                  return queueMicrotask(() => {
+                    const active = document.activeElement
+                    const drawer = active?.closest('[data-slot="mobile-drawer-content"]')
+                    if (active instanceof HTMLElement && drawer?.querySelector('[data-slot="mobile-tabs-drawer"]')) {
+                      active.blur()
+                    }
+                    effect.open()
+                  })
+                }
                 clearTimeout(closeTimer)
                 closeTimer = undefined
 
@@ -613,6 +624,19 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement; width: n
             }
 
             const closeMobileTabs = () => dispatchMobileTabs({ type: "close" })
+
+            const navigateFromMobileTabs = (open: () => void, switchesConversation: boolean) => {
+              if (
+                switchesConversation &&
+                layout.route().type === "session" &&
+                selectMobileTabsOpen(mobileTabsState())
+              ) {
+                return dispatchMobileTabs({ type: "tab.requested", open })
+              }
+
+              open()
+              closeMobileTabs()
+            }
 
             // The current tab's project avatar stays put; while it works, its activity ring shows beside the tab count.
             const currentStatus = useSessionTabAvatarState(
@@ -698,6 +722,11 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement; width: n
                       side={managedConnection() ? "left" : "bottom"}
                       onOpenChange={(open) => dispatchMobileTabs({ type: "drawer.changed", open })}
                       onContentPresentChange={(present) => dispatchMobileTabs({ type: "content.present", present })}
+                      onFinalFocus={(event) => {
+                        if (selectMobileTabsRestoreFocus(mobileTabsState())) return
+                        event.preventDefault()
+                        dispatchMobileTabs({ type: "focus.released" })
+                      }}
                     >
                       <MobileDrawerTrigger
                         data-slot="mobile-tabs-trigger"
@@ -757,10 +786,12 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement; width: n
                                   orientation="vertical"
                                   tabs={tabsStore}
                                   currentTab={currentTab()}
-                                  onNavigate={(tab) => {
-                                    tabs.select(tab)
-                                    closeMobileTabs()
-                                  }}
+                                  onNavigate={(tab) =>
+                                    navigateFromMobileTabs(
+                                      () => tabs.select(tab),
+                                      tab.type === "session" && tab !== currentTab(),
+                                    )
+                                  }
                                   onClose={(tab) => {
                                     const index = tabsStore.findIndex((item) => tabKey(item) === tabKey(tab))
 
@@ -772,7 +803,19 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement; width: n
                               }
                             >
                               {(conn) => (
-                                <PluginNavigation connection={conn()} tab={currentTab()} onNavigate={closeMobileTabs} />
+                                <PluginNavigation
+                                  connection={conn()}
+                                  tab={currentTab()}
+                                  onNavigate={closeMobileTabs}
+                                  onOpenSession={(id, open) => {
+                                    const active = currentTab()
+                                    const sameConversation =
+                                      active?.type === "session" &&
+                                      active.server === ServerConnection.key(conn()) &&
+                                      active.sessionId === id
+                                    navigateFromMobileTabs(open, !sameConversation)
+                                  }}
+                                />
                               )}
                             </Show>
                           </div>
