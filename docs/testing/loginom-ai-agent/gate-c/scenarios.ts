@@ -69,8 +69,10 @@ async function turn(run: Run, prompt: string, approveLoginom = false) {
 }
 
 async function sidebar(page: Page) {
+  if ((page.viewportSize()?.width ?? 1280) >= 768) return
   const tabs = page.locator('[data-slot="mobile-tabs-trigger"]')
-  if (await tabs.isVisible() && (await tabs.getAttribute("aria-expanded")) !== "true") await tabs.click()
+  await expect(tabs).toBeVisible(timeout)
+  if ((await tabs.getAttribute("aria-expanded")) !== "true") await tabs.click(timeout)
 }
 
 async function leaveSettings(page: Page) {
@@ -91,9 +93,11 @@ async function newConversation(page: Page) {
 }
 
 async function settings(page: Page, name: string) {
-  await sidebar(page)
   const screen = page.getByTestId("settings-screen")
-  if (!(await screen.isVisible())) await button(page, /^(Настройки|Settings)$/).first().click(timeout)
+  if (!(await screen.isVisible())) {
+    await sidebar(page)
+    await button(page, /^(Настройки|Settings)$/).first().click(timeout)
+  }
   const tab = screen.getByRole("tab", { name, exact: true })
   const menu = screen.getByRole("button", { name: /^(Общие|Модели|Провайдеры|Loginom|Инструкции)$/ })
   await expect(tab.or(menu).first()).toBeVisible(timeout)
