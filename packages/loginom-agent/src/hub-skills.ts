@@ -353,6 +353,7 @@ export function hubSkillsProfile() {
         if (issue) return call.error(issue, invalidPreview[issue])
         if (!entry.supported) return call.error("incompatible", "The connected Loginom version is incompatible")
         const { generation, scenario: { name, bytes } } = entry
+        let uploadAttempted = false
         // Recheck the ticket after refreshing revocations under the catalog lock.
         const trusted = await withOnlineCatalog(catalog, async (_catalog, _dir, signal) => {
           const issue = previewIssue(ticket, entry)
@@ -360,11 +361,15 @@ export function hubSkillsProfile() {
           signal.throwIfAborted()
           // A lost or ambiguous upload reply must never allow the same ticket to write again.
           tickets.delete(ticket)
+          uploadAttempted = true
           // The upload keeps its own deadline after catalog verification.
           return { result: await upload({ generation, name, content: bytes.toBase64() }, { ...call, signal: catalog.signal }) }
         })
         call.signal.throwIfAborted()
-        if (trusted.status !== "ready") return call.error("invalid", invalidPreview.invalid)
+        if (trusted.status !== "ready") {
+          if (uploadAttempted) return call.error("uncertain", "Package upload or cleanup not confirmed")
+          return call.error("invalid", invalidPreview.invalid)
+        }
         if (trusted.value.issue) return call.error(trusted.value.issue, invalidPreview[trusted.value.issue])
         return trusted.value.result
       },

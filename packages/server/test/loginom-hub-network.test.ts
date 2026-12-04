@@ -1,14 +1,16 @@
 import { expect, spyOn } from "bun:test"
-import { mkdir, writeFile } from "node:fs/promises"
+import { once } from "node:events"
+import { mkdir, readFile, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { setTimeout } from "node:timers/promises"
 import { Flag } from "@opencode/core/flag"
 import { Effect, Schema } from "effect"
 import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
-import { ServiceHost } from "../../loginom-agent/src/host"
+import { ServiceHost, type Connection } from "../../loginom-agent/src/host"
 import { makeHubBundle, offlineCatalog } from "../../loginom-agent/test/fixture/hub-bundle"
-import { testCatalog } from "../../loginom-agent/test/fixture/hub"
+import { scenario, testCatalog } from "../../loginom-agent/test/fixture/hub"
+import { UploadInput } from "../../loginom-host/src/package-upload"
 import { NetworkMode } from "../../product/src/network-mode"
 import { MachinePolicy } from "../../product/src/policy"
 import { serveRoutes } from "./fixture/routes"
@@ -18,14 +20,14 @@ const readStatus = Schema.decodeUnknownSync(Schema.Struct({ output: Schema.Struc
 const readTicket = Schema.decodeUnknownSync(Schema.Struct({ output: Schema.Struct({ ticket: Schema.String }) }))
 const readSession = Schema.decodeUnknownSync(Schema.Struct({ data: Schema.Struct({ id: Schema.String }) }))
 
-const boot = Effect.fnUntraced(function* () {
+const boot = Effect.fnUntraced(function* (copy?: { bytes: Uint8Array; request: NonNullable<Connection["request"]> }) {
   const { path: root } = yield* tmpdirScoped("loginom-hub-network-")
   const resources = join(root, "resources")
   const file = join(root, "policy.json")
   let mode: NetworkMode.Mode = "online"
   const network = NetworkMode.live(root, async () => MachinePolicy.parse(JSON.stringify({ network: mode }), file))
   const { online, archive } = yield* Effect.promise(async () => {
-    const online = await testCatalog(join(root, "online.sqlite"))(1)
+    const online = await testCatalog(join(root, "online.sqlite"), copy?.bytes)(1)
     const offline = await offlineCatalog(join(root, "offline.sqlite"), 20)(1)
     await mkdir(join(resources, "hub"), { recursive: true })
     await writeFile(join(resources, "hub", "root.json"), online.root)
@@ -42,7 +44,7 @@ const boot = Effect.fnUntraced(function* () {
     async fetch(request) {
       const path = new URL(request.url).pathname.slice(1)
       requests.push(path)
-      if (path === "metadata/timestamp.json") {
+      if (!copy && path === "metadata/timestamp.json") {
         requested.resolve()
         await release.promise
       }
@@ -70,7 +72,15 @@ const boot = Effect.fnUntraced(function* () {
     if (previous === undefined) delete process.env.LOGINOM_AI_AGENT_RESOURCES
     else process.env.LOGINOM_AI_AGENT_RESOURCES = previous
   }))
-  yield* Effect.acquireRelease(Effect.promise(() => ServiceHost.start({ data: root, liveNetwork: network })),
+  yield* Effect.acquireRelease(Effect.promise(() => ServiceHost.start({
+    data: root,
+    liveNetwork: network,
+    connect: copy && (async () => ({
+      port: { postMessage() {}, on() {}, start() {} },
+      async close() {},
+      request: copy.request,
+    })),
+  })),
     () => Effect.promise(() => ServiceHost.close()))
 
   const server = yield* serveRoutes({
@@ -90,6 +100,7 @@ const boot = Effect.fnUntraced(function* () {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(body),
+      signal: AbortSignal.timeout(15_000),
     })
     return response.json()
   }
@@ -166,5 +177,51 @@ it.live("offline import and invocation need admin approval after switching to de
 
       await hub.change("online")
       expect(await hub.invoke(id)).toMatchObject({ data: { effect: "allow" } })
+    })
+  }).pipe(Effect.scoped, Effect.provideService(Flag.Overrides, "hub_import")), 30_000)
+
+it.live("a policy change after writing the Hub scenario leaves its outcome uncertain", () =>
+  Effect.gen(function* () {
+    const { path: root } = yield* tmpdirScoped("loginom-hub-copy-")
+    const bytes = Buffer.from([0x50, 0x4b, 0, 0xff])
+    const written = Promise.withResolvers<void>()
+    const destination = join(root, scenario.name)
+    const decodeUpload = Schema.decodeUnknownSync(UploadInput)
+    let uploads = 0
+    const hub = yield* boot({
+      bytes,
+      async request(method, input, _timeout, signal) {
+        if (method === "connection.status")
+          return { generation: 1, url: "http://127.0.0.1", state: "ready", browser: { state: "verified" } }
+        if (method !== "packages.upload" || !signal) throw new Error(`Unexpected Host request ${method}`)
+
+        const upload = decodeUpload(input)
+        expect(upload.name).toBe(scenario.name)
+        uploads++
+        await writeFile(destination, Buffer.from(upload.content, "base64"))
+        written.resolve()
+
+        // Loginom has stored the copy, but its response is still in flight when the network is closed.
+        signal.throwIfAborted()
+        await once(signal, "abort", { signal: AbortSignal.timeout(10_000) })
+        signal.throwIfAborted()
+      },
+    })
+
+    yield* Effect.promise(async () => {
+      const selection = { id: scenario.id, version: scenario.version, generation: 1 }
+      const ticket = readTicket(await hub.rpc("previewScenario", selection)).output.ticket
+      const input = { ticket, folder: "/user" }
+      const opening = hub.rpc("openScenario", input)
+      await Promise.race([written.promise, opening.then((result) => { throw new Error(JSON.stringify(result)) })])
+      expect(await readFile(destination)).toEqual(bytes)
+
+      await hub.change("device")
+      expect(await opening).toMatchObject({ type: "uncertain" })
+      expect(await readFile(destination)).toEqual(bytes)
+
+      await hub.change("online")
+      expect(await hub.rpc("openScenario", input)).toMatchObject({ type: "preview" })
+      expect(uploads).toBe(1)
     })
   }).pipe(Effect.scoped, Effect.provideService(Flag.Overrides, "hub_import")), 30_000)

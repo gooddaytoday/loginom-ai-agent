@@ -491,7 +491,7 @@ export default function CatalogPage(props: { openPackage: (selection: RemotePack
           {(status) => (
             <div class="flex flex-wrap items-center gap-2 text-sm text-v2-text-text-muted" aria-live="polite">
               <p role={status() === "invalid" ? "alert" : undefined}>{t(`catalog.hub.status.${status()}`)}</p>
-              <Show when={status() === "invalid" || status() === "unavailable"}>
+              <Show when={status() === "disabled" || status() === "invalid" || status() === "unavailable"}>
                 <ui.Button onClick={() => profile.refreshHub()}>{t("catalog.hub.retry")}</ui.Button>
               </Show>
             </div>

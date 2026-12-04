@@ -486,6 +486,30 @@ for (const width of [1440, 390]) {
       await expect(page.getByRole("alert")).toHaveCount(0)
     })
   })
+
+  test(`the open Hub catalog can retry after returning to online at ${width}px`, async ({ page }, info) => {
+    await page.setViewportSize({ width, height: width === 1440 ? 900 : 844 })
+    await withHubCatalog(async (hub) => {
+      await hub.setNetworkMode("device")
+      await openDraft(page, { name: "SignedHub", provider: mockModel, seed: { locale: "ru" }, onRpc: hub.onRpc })
+      await page.goto("/page/loginom-gui/catalog")
+
+      const closed = page.getByText(/^Интернет-каталог недоступен в режиме/)
+      const retry = page.getByRole("button", { name: "Повторить", exact: true })
+      const skill = page.getByRole("heading", { name: "Проверить качество данных", exact: true })
+      await expect(closed).toBeVisible()
+      await expect(skill).toHaveCount(0)
+      await expect(retry).toBeVisible()
+      await retry.scrollIntoViewIfNeeded()
+      await gateScreenshot(page, info, "hub-closed-retry")
+
+      await hub.setNetworkMode("online")
+      await retry.click()
+      await expect(skill).toBeVisible()
+      await expect(closed).toBeHidden()
+      await gateScreenshot(page, info, "hub-online-restored")
+    })
+  })
 }
 
 for (const width of [1440, 390]) {
