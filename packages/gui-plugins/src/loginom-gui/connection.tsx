@@ -4,7 +4,10 @@ import { Product } from "@loginom-ai-agent/product"
 import { isConflictError } from "@opencode/client/promise"
 import { createKeyed, type MountedSession, type Plugin } from "@opencode/plugin/gui"
 import { BuiltinSlot, ToolRenderer } from "@opencode/plugin/gui/builtin"
-import { createSignal, lazy, onCleanup, onMount, Show, Suspense, type Accessor } from "solid-js"
+import { Button } from "@opencode/ui/button"
+import { actionCardFocusClass, focusElement, holdActionFocus } from "@opencode/ui/focus"
+// oxlint-disable-next-line no-restricted-imports -- Move focus before Solid disables the active button and settle after it renders the enabled controls.
+import { createComputed, createEffect, createMemo, createSignal, createUniqueId, lazy, onCleanup, onMount, Show, Suspense, type Accessor } from "solid-js"
 import type definition from "./index"
 import { profileService } from "./target"
 
@@ -245,12 +248,42 @@ export function createConnection(ctx: Parameters<Plugin.Setup<typeof definition>
   }
 
   function ConnectionCard(props: { turn?: Turn; openOwn: () => void }) {
+    const titleID = createUniqueId()
+    const working = createMemo(() => page().busy || (!page().status?.recoveryPending && page().awaitingActivation))
+    let card: HTMLElement | undefined
+    let finishFocus: (() => void) | undefined
+
+    createComputed(() => {
+      if (!working()) return
+
+      const active = card?.ownerDocument.activeElement
+
+      if (active instanceof HTMLButtonElement && card?.contains(active)) finishFocus = holdActionFocus(card, active)
+    })
+
+    createEffect(() => {
+      if (working()) return
+
+      finishFocus?.()
+      finishFocus = undefined
+    })
+
+    onCleanup(() => {
+      if (!card || card.ownerDocument.activeElement !== card || !page().connected) return
+
+      if (focusElement(card.closest<HTMLElement>('[role="dialog"]'))) return
+
+      if (props.turn && current()?.visit === props.turn.session.visit) ctx.screen.current()?.composer.focus()
+    })
+
     return (
       <section
-        class="grid min-w-0 gap-3 rounded-lg border border-border-base p-4"
-        aria-label={ctx.t("connectTitle")}
+        ref={card}
+        tabIndex={-1}
+        class={`grid min-w-0 gap-3 rounded-lg border border-border-base p-4 ${actionCardFocusClass}`}
+        aria-labelledby={titleID}
       >
-        <h3 class="flex items-center gap-2 text-14-medium text-text-strong">
+        <h3 id={titleID} class="flex items-center gap-2 text-14-medium text-text-strong">
           <span aria-hidden="true" class="text-v2-state-fg-warning"><ctx.ui.Icon name="arrow-up-right" /></span>
           {ctx.t("connectTitle")}
         </h3>
@@ -259,13 +292,17 @@ export function createConnection(ctx: Parameters<Plugin.Setup<typeof definition>
           fallback={
             <div class="flex flex-wrap gap-2">
               <Show when={page().status?.recoveryToken}>
-                <ctx.ui.Button variant="contrast" disabled={page().busy} onClick={() => void recover(props.turn)}>
+                <Button variant="contrast" data-primary-action disabled={page().busy} onClick={() => void recover(props.turn)}>
                   {ctx.t("finishRecovery")}
-                </ctx.ui.Button>
+                </Button>
               </Show>
-              <ctx.ui.Button disabled={page().busy} onClick={() => dispatch({ type: "refresh", now: Date.now() })}>
+              <Button
+                data-primary-action={page().status?.recoveryToken ? undefined : ""}
+                disabled={page().busy}
+                onClick={() => dispatch({ type: "refresh", now: Date.now() })}
+              >
                 {ctx.t("checkStatus")}
-              </ctx.ui.Button>
+              </Button>
             </div>
           }
         >
@@ -284,20 +321,22 @@ export function createConnection(ctx: Parameters<Plugin.Setup<typeof definition>
           </Show>
           <div class="flex flex-wrap gap-2">
             <Show when={publicStand() || savedServer()}>
-              <ctx.ui.Button
+              <Button
                 variant="contrast"
-                disabled={page().busy || page().awaitingActivation}
+                data-primary-action
+                disabled={working()}
                 onClick={() => connect(props.turn)}
               >
                 {ctx.t(page().checking ? "checking" : page().saving ? "saving" : publicStand() ? "connectPublic" : "connect")}
-              </ctx.ui.Button>
+              </Button>
             </Show>
-            <ctx.ui.Button
-              disabled={page().busy || page().awaitingActivation || !page().status}
+            <Button
+              data-primary-action={publicStand() || savedServer() ? undefined : ""}
+              disabled={working() || !page().status}
               onClick={props.openOwn}
             >
               {ctx.t(savedServer() ? "editConnection" : "ownServer")}
-            </ctx.ui.Button>
+            </Button>
           </div>
         </Show>
         <Show when={hasContinuation(props.turn) && (page().checking || page().awaitingActivation)}>
