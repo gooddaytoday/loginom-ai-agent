@@ -316,6 +316,7 @@ test("a terminal list that fails says why, and Try again lists the terminals", a
 // A list the server accepted and never answered used to leave "Loading terminal." on screen with no way to retry.
 test("a terminal list the server never answers says so, and Try again lists the terminals", async ({ page }) => {
   await page.clock.install()
+
   const { persistentPty } = await openSession(page, {
     name: "Terminals",
     persistentPty: { initial: [{ id: "pty_build", sessionID: SESSION, title: "Build", output: "still-here\r\n" }] },
