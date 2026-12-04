@@ -7,7 +7,7 @@ import { createMemo, createResource, createSignal, createUniqueId, For, onCleanu
 import { createKeyed, Slot, usePlugin, type Plugin } from "@opencode/plugin/gui"
 import { builtinContext, BuiltinSlot, ToolRenderer, type ToolRendererProps } from "@opencode/plugin/gui/builtin"
 import { GraphNotices, readManualEdits } from "./graph-notices"
-import { copyText, readPackageCopy, reportUnavailableCopy, samePackage } from "./copy"
+import { copyErrorText, copyText, readPackageCopy, reportUnavailableCopy, samePackage } from "./copy"
 import { ExportCard } from "./export-card"
 import { confirmedExport } from "./export-receipt"
 import { readStepNode, type StepNode } from "./package-schema/contract"
@@ -21,6 +21,7 @@ import {
   completedUpload,
   decodeFacts,
   decodeProgress,
+  failureCode,
   failureReason,
   failureTitle,
   hostFailureTitle,
@@ -28,6 +29,7 @@ import {
   nativeFailure,
   verifiedFailureNode,
   stepDetails,
+  stepErrorCopy,
   uploadPhrase,
 } from "./step-phrase"
 import { projectUploadSteps } from "./upload-timeline"
@@ -130,7 +132,7 @@ export function registerSteps(
       return (
         isProtectedMetadata(metadata) ||
         isHostFailure(metadata) ||
-        Boolean(completedUpload(facts) || failureReason(ctx, facts))
+        Boolean(completedUpload(facts) || failureCode(facts?.error?.code) || failureReason(ctx, facts))
       )
     },
     renderBeforeError: (props) => (
@@ -292,6 +294,8 @@ function Step(
       (facts()?.state === "settled" && facts()?.status !== undefined && facts()?.status !== "SUCCEEDED") ||
       (upload()?.issue !== "response_budget" && (props.status === "error" || props.metadata.isError === true)))
 
+  const errorCopy = () => failed() ? stepErrorCopy(ctx, facts(), hostErrorCode(props.metadata)) : undefined
+
   const nodeOnSchema = createMemo(() => {
     if (!failed()) return node()
     const target = verifiedFailureNode(native())
@@ -341,7 +345,7 @@ function Step(
 
       const failure = native()
 
-      if (failure) return ctx.t(`failure.${failure.kind}`, { message: failure.message })
+      if (failure?.message) return ctx.t(`failure.${failure.kind}`, { message: failure.message })
 
       return hostFailureTitle(ctx, hostErrorCode(props.metadata)) ?? failureTitle(ctx, facts())
     }
@@ -460,6 +464,13 @@ function Step(
               showMenu={!failed()}
             />
           </div>
+        )}
+      </Show>
+      <Show when={errorCopy()}>
+        {(text) => (
+          <Button type="button" size="small" variant="ghost" class="ms-7" onClick={() => void copyErrorText(ctx, text())}>
+            {ctx.t("failure.copy")}
+          </Button>
         )}
       </Show>
       <Show when={props.showProtection}>

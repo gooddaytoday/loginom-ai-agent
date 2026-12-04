@@ -1282,9 +1282,7 @@ for (const decision of [
       const message = "😀".repeat(1978)
       const tooLong = `${message}😀`
       await feedback.fill(tooLong)
-      await expect(dock.getByRole("alert")).toHaveText(
-        "Сократите указание, чтобы квитанция уложилась в 2000 символов.",
-      )
+      await expect(dock.getByRole("alert")).toHaveText("Сократите ответ до 2000 символов.")
       await expect(send).toBeDisabled()
       await feedback.press("Enter")
       await expect(feedback).toHaveValue(tooLong)

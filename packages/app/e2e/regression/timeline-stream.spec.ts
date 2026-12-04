@@ -539,7 +539,7 @@ test.describe("application verification", () => {
         },
         {
           link: failedRun,
-          title: /EXECUTION_REFUSED/,
+          title: "Не удалось выполнить узел в Loginom · Нет доступа к выполнению · попытка 1",
           step: nodeStep({ kind: "execute", failed: true }),
         },
       ]
@@ -4375,7 +4375,7 @@ for (const width of [1280, 390]) {
     await expect(running.locator('[data-component="spinner"]')).toBeVisible()
     await expect(
       failure.getByText(
-        "Не удалось выполнить узел в Loginom · NODE_EXECUTION_FAILED — Loginom не ответил · попытка 1",
+        "Не удалось выполнить узел в Loginom · Loginom не ответил · попытка 1",
         {
           exact: true,
         },
@@ -4496,7 +4496,7 @@ test("Loginom shows aborted steps as stopped and preserves tool failures", async
     await expect(page.getByText("Загрузил «Demo.lgp» в /user", { exact: true })).toBeVisible()
 
     await expect(failure).toContainText(
-      "Не удалось выполнить узел в Loginom · NODE_EXECUTION_FAILED — Loginom не ответил · попытка 1",
+      "Не удалось выполнить узел в Loginom · Loginom не ответил · попытка 1",
     )
     await expect(failure.getByText("Шаг остановлен", { exact: true })).toHaveCount(0)
     await expect(page.getByText("Tool execution interrupted")).toHaveCount(0)
@@ -5297,7 +5297,17 @@ for (const width of [1280, 390]) {
       messages: [
         userMessage([userText("Проверь и запусти сценарий продаж.")]),
         assistantMessage([
-          toolPart("prt_node_failure", tool, "error", {}, { metadata: { loginom: receipts.nativeNodeFailure } }),
+          toolPart("prt_node_failure", tool, "error", {}, {
+            metadata: {
+              loginom: {
+                ...receipts.nativeNodeFailure,
+                error: {
+                  ...receipts.nativeNodeFailure.error,
+                  message: "NODE_EXECUTION_FAILED — В источнике отсутствует столбец «Дата»",
+                },
+              },
+            },
+          }),
           toolPart("prt_launch_message", tool, "error", {}, { metadata: { loginom: receipts.nativeLaunchMessage } }),
           toolPart("prt_host_failure", tool, "error", {}, receipts.hostFailure),
           toolPart(
@@ -5332,7 +5342,7 @@ for (const width of [1280, 390]) {
         "Не удалось выполнить узел в Loginom · Не удалось сверить состояние схемы Loginom · попытка 1",
       ],
       ["prt_unbound_failure", "Узел не выполнился: Поле «Выручка» не найдено"],
-      ["prt_host_failure", "Хост Loginom уже выполняет другой запрос"],
+      ["prt_host_failure", "Служба подключения к Loginom уже обрабатывает другой запрос"],
       ["prt_launch_message", "Loginom сообщил после запуска: Нет доступа к источнику"],
       ["prt_node_failure", "Узел не выполнился: В источнике отсутствует столбец «Дата»"],
     ] as const) {
@@ -5347,6 +5357,7 @@ for (const width of [1280, 390]) {
         }, { message: `Mount failure row ${id} by scrolling up` })
         .toBe(true)
 
+      await expect(row).not.toContainText("NODE_EXECUTION_FAILED")
       const message = row.getByText(text, { exact: true })
       await expect(message).toBeVisible()
       await message.scrollIntoViewIfNeeded()

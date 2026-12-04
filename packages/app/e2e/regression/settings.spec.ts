@@ -937,7 +937,7 @@ for (const [width, height, pending] of [
 
     await page.locator('[data-action="composer-attach"], [data-action="composer-attach-file"]').filter({ visible: true }).click()
     const before = pendingReads
-    await page.getByRole("menuitem", { name: "Пакет из Loginom…" }).click()
+    await page.getByRole("menuitem", { name: "Выбрать пакет из Loginom…", exact: true }).click()
     const picker = page.getByRole("dialog", { name: "Из Loginom" })
     const card = picker.getByRole("region", { name: "Подключиться к Loginom" })
     await expect(picker).toBeVisible()
@@ -984,7 +984,7 @@ test("Loginom package picker offers only server settings on a fresh device profi
   })
 
   await page.locator('[data-action="composer-attach"], [data-action="composer-attach-file"]').filter({ visible: true }).click()
-  await page.getByRole("menuitem", { name: "Пакет из Loginom…" }).click()
+  await page.getByRole("menuitem", { name: "Выбрать пакет из Loginom…", exact: true }).click()
   const picker = page.getByRole("dialog", { name: "Из Loginom" })
   const card = picker.getByRole("region", { name: "Подключиться к Loginom" })
   const ownServer = card.getByRole("button", { name: "Свой сервер Loginom" })
@@ -1036,7 +1036,7 @@ test("Loginom package picker connects before listing packages and keeps the sele
   await expect(chip.getByText("Не подключён", { exact: true })).toBeVisible()
   await editor.fill("Проверь пакет")
   await page.locator('[data-action="composer-attach"], [data-action="composer-attach-file"]').filter({ visible: true }).click()
-  await page.getByRole("menuitem", { name: "Пакет из Loginom…" }).click()
+  await page.getByRole("menuitem", { name: "Выбрать пакет из Loginom…", exact: true }).click()
   const picker = page.getByRole("dialog", { name: "Из Loginom" })
   const card = picker.getByRole("region", { name: "Подключиться к Loginom" })
   await expect(card.getByRole("button", { name: "Свой сервер Loginom" })).toBeEnabled()
@@ -1095,7 +1095,7 @@ for (const response of ["ready", "starting"] as const) {
 
     await editor.fill("Продолжи с пакетом")
     await page.locator('[data-action="composer-attach"], [data-action="composer-attach-file"]').filter({ visible: true }).click()
-    await page.getByRole("menuitem", { name: "Пакет из Loginom…" }).click()
+    await page.getByRole("menuitem", { name: "Выбрать пакет из Loginom…", exact: true }).click()
     const picker = page.getByRole("dialog", { name: "Из Loginom" })
     const card = picker.getByRole("region", { name: "Подключиться к Loginom" })
     await card.getByRole("button", { name: "Завершить восстановление" }).click()
@@ -1198,7 +1198,9 @@ test("network settings show sanitized proxy details and save only an available p
   await expect(panel.getByText("Текущий порт — 28288")).toBeVisible()
   await port.fill("28291")
   await save.click()
-  await expect(panel.getByText("Порт 28291 сохранён. Он вступит в силу после перезапуска приложения.")).toBeVisible()
+  await expect(
+    panel.getByText("Порт 28291 сохранён. Служба начнёт использовать его после перезапуска приложения.", { exact: true }),
+  ).toBeVisible()
   await expect(panel.getByText("Текущий порт — 28288")).toBeVisible()
 
   await screen.getByRole("tab", { name: /^(Предпочтения|Общие)$/ }).press("Enter")
@@ -1259,7 +1261,9 @@ test("network settings confirm a saved port using status after the save request 
     await port.fill("28290")
     await save.click()
     await expect(save).toBeDisabled()
-    await expect(screen.getByText("Порт 28290 сохранён. Он вступит в силу после перезапуска приложения.")).toBeVisible({
+    await expect(
+      screen.getByText("Порт 28290 сохранён. Служба начнёт использовать его после перезапуска приложения.", { exact: true }),
+    ).toBeVisible({
       timeout: 18_000,
     })
     await expect(screen.getByRole("alert")).toHaveCount(0)
@@ -1934,7 +1938,7 @@ for (const width of [1280, 390]) {
     await expect(connected).toBeVisible()
     await expect(warning).toBeVisible()
     await page.screenshot({ path: testInfo.outputPath("connection-warning.png"), animations: "disabled" })
-    await form.getByRole("button", { name: "Got it" }).click()
+    await form.getByRole("button", { name: "Dismiss", exact: true }).click()
     await expect(warning).toHaveCount(0)
     await expect(connected).toBeVisible()
     await page.reload()
@@ -4833,7 +4837,7 @@ test("providers: the Russian dialog lists other providers and warns when saving 
   await form.getByRole("button", { name: "Найти модели", exact: true }).click()
   await expect(form.getByRole("radio", { name: "alpha", exact: true })).toBeChecked()
   await form.getByRole("button", { name: "Подключить", exact: true }).click()
-  const notice = page.getByText("Короткий ключ не защищается при выводе ошибок", { exact: true })
+  const notice = page.getByText("Короткий ключ может быть виден в тексте ошибки", { exact: true })
   await expect(notice).toBeVisible()
   await expect.poll(() => notice.evaluate((element) => element.getBoundingClientRect().top)).toBeLessThan(160)
 })

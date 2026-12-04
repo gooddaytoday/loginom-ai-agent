@@ -80,7 +80,7 @@
       ],
       "notes": {
         "packages/plugin/src/gui/builtin.ts": "LAB-3365: let a built-in supply a reason to block a typed slash command and expose the existing desktop breakpoint. LAB-3366: Expose editor focus to built-in composer contributions. LAB-3385: expose a selected file's local path through the internal BuiltinDesktop.pathForFile contract.",
-        "packages/gui-plugins/README.md": "LAB-3365: document the disabled slash command reason.",
+        "packages/gui-plugins/README.md": "LAB-3365: document the disabled slash command reason. LAB-3579: show the Russian pairing catalog in the source-checked plugin definition.",
         "packages/ui/src/actions/focus.ts": "LAB-3366: Keep focus on a card while its action is unavailable, restore the opener for an unchanged action, or transfer to the next primary action. LAB-3494: move focus from an unmounting subtree to its nearest surviving focus boundary.",
         "packages/session-ui/src/timeline-next/projection.ts": "LAB-3029 (#64565): compute current reasoning visibility when rows are built, keeping the Loginom projection rules.",
         "packages/app/component-tests/plugin-host.spec.ts": "LAB-3010 aligns the exact Russian expectations for editing a dashboard from a conversation.",
@@ -134,6 +134,7 @@
         "packages/gui-plugins/src/update-feed.ts", "packages/gui-plugins/src/update-proxy.ts", "packages/gui-plugins/src/update-request.ts", "packages/gui-plugins/src/shell-escape.ts",
         "packages/app/e2e/regression/settings-wsl.spec.ts", "packages/app/e2e/utils/settings-wsl.*"],
       "notes": {
+        "packages/gui-plugins/src/wsl/i18n/ru.ts": "LAB-3579: Translate the busy-distribution message into Russian.",
         "packages/app/e2e/regression/settings-wsl.spec.ts": "LAB-3372: Verify the error toast clears both header controls and has a full-size dismiss target."
       }
     },
@@ -167,7 +168,7 @@
         "packages/app/src/entry.tsx", "packages/app/e2e/regression/settings.spec.ts",
         "packages/app/e2e/utils/settings-wsl.{fixture.tsx,html}"
       ],
-      "note": "LAB-3264: Desktop resolves its update network and feed from the configured profile and machine policy. Report disabled reasons and update states over IPC, restrict managed downloads to the policy origin and directory, and verify manual installers before revealing the file. LAB-3265: validate the signed product channel and restrict automatic and manual download fallback to the same signed release."
+      "note": "LAB-3264: Desktop resolves its update network and feed from the configured profile and machine policy. Report disabled reasons and update states over IPC, restrict managed downloads to the policy origin and directory, and verify manual installers before revealing the file. LAB-3265: validate the signed product channel and restrict automatic and manual download fallback to the same signed release. LAB-3579: assert the reviewed warnings, package picker labels, and saved port status in settings.spec.ts."
     },
     {
       "id": "CAT-05",
@@ -481,6 +482,7 @@
     {
       "id": "CAT-14",
       "title": "Built-in GUI renderers and timeline controls (C3.0, C3.18, C3.18b, S10-9), provider setup (C2.6), and session header slots (S10-6/S10-10)",
+      "note": "LAB-3579: assert the reviewed package action and recovery labels in tabs and the timeline. Check the exact file picker label and the Agent copy badge. Feed a native failure with a code prefix to the timeline and check that its explanation is visible without the code. Check the localized permission answer length warning and the exact failure title when following a link with a repeated call ID.",
       "paths": [
         "packages/app/e2e/regression/session-timeline-tool-projection.spec.ts",
         "packages/app/e2e/utils/loginom-write-recovery-backend.ts",
@@ -705,6 +707,7 @@
     {
       "id": "CAT-23",
       "title": "Built-in composer contributions (C4.5)",
+      "note": "LAB-3579: assert the localized picker entry before testing keyboard focus on dialog dismissal and attachment removal.",
       "paths": [
         "packages/app/src/composer/attachments/attachments.ts",
         "packages/app/src/composer/composer.tsx",
@@ -719,7 +722,7 @@
         "packages/app/src/composer/model.ts": "LAB-2220: name the server that runs the draft in the composer slot input, so an attached .lgp is read where it was uploaded.",
         "packages/plugin/src/gui/builtin.ts": "LAB-2220: `ComposerSlotInput.server` (file classified in CAT-28).",
         "packages/app/e2e/regression/tabs.spec.ts": "LAB-2592 uses the Search button introduced in PR #1461, stubs the optional header RPCs for the tab request test after PR #1533, and waits for the server to record the Recent session view. LAB-2695 verifies that leaving a conversation cancels an attached package read even when the conversation is reopened. LAB-2648: verify Ctrl+N on reload while the restored session route is still loading. LAB-2676: Check the generated session rows against the typed seed. LAB-2793: attach both fixtures in one file picker and observe cancellation of the stale package read before the new diagram opens.",
-        "packages/app/e2e/regression/composer.spec.ts": "LAB-2619: remove ignored legacy defaults from model-limit fixtures. Each scenario already sets its session model. LAB-2621: release a held model catalog after the Go limit appears and verify that the tray stays open until selection changes. LAB-2676: Check the queued prompt fixture against the inbox item type. LAB-3372: Verify that the draft model and Loginom connection are visible and reachable at both narrow widths. LAB-3414 uses the narrow drawer for model selection and conversation navigation, checks the available slash commands, and checks the desktop model popover and narrow drawer focus returns at their respective widths. Load the catalog before the agents to reproduce the Go tray reset and verify both ways of switching models. Check that the warning fits and every tray action is on-screen in English and Russian at 390 px. LAB-3366: Verify focus after the Loginom attachment dialog closes or a package is removed at both widths."
+        "packages/app/e2e/regression/composer.spec.ts": "LAB-2619: remove ignored legacy defaults from model-limit fixtures. Each scenario already sets its session model. LAB-2621: release a held model catalog after the Go limit appears and verify that the tray stays open until selection changes. LAB-2676: Check the queued prompt fixture against the inbox item type. LAB-3372: Verify that the draft model and Loginom connection are visible and reachable at both narrow widths. LAB-3414 uses the narrow drawer for model selection and conversation navigation, checks the available slash commands, and checks the desktop model popover and narrow drawer focus returns at their respective widths. Load the catalog before the agents to reproduce the Go tray reset and verify both ways of switching models. Check that the warning fits and every tray action is on-screen in English and Russian at 390 px. LAB-3366: Verify focus after the Loginom attachment dialog closes or a package is removed at both widths. LAB-3579: Expect the reviewed package picker entry in the Russian desktop and English touch composer."
       }
     },
     {
@@ -823,7 +826,7 @@
         "packages/app/e2e/utils/direction.ts"
       ],
       "notes": {
-        "packages/app/e2e/regression/new-session.spec.ts": "LAB-2675: mock an idle Loginom package header during the worktree layout handoff. LAB-2767: opt into the connection chip and verify that it stays in the composer through worktree creation. LAB-2835: wait for the lazy session route to render before checking the pending worktree screen.",
+        "packages/app/e2e/regression/new-session.spec.ts": "LAB-2675: mock an idle Loginom package header during the worktree layout handoff. LAB-2767: opt into the connection chip and verify that it stays in the composer through worktree creation. LAB-2835: wait for the lazy session route to render before checking the pending worktree screen. LAB-3579: Expect the reviewed English package picker entry in the touch draft.",
         "packages/app/src/session/preparing-composer.tsx": "LAB-2767: use the composer slot during worktree creation so moving the connection chip out of the header cannot shift the conversation."
       }
     },
@@ -1202,6 +1205,22 @@
         "packages/loginom-host/src/host.ts": "LAB-3543: accept startup cancellation during Host shutdown before Runtime is spawned or once Runtime close and exit are confirmed.",
         "packages/loginom-host/src/supervisor.ts": "LAB-3543: classify cancellation before fork as requiring no process cleanup, and preserve the cleanup result after fork.",
         "packages/loginom-host/test/node-host.test.ts": "LAB-3543: check Host exit when shutdown cancels startup before fork or before readiness, including rejected or incomplete Runtime close.",
+        "packages/gui-plugins/src/browser/i18n/ru.ts": "LAB-3579: Translate browser controls, annotations and site information into Russian.",
+        "packages/gui-plugins/src/context/i18n/ru.ts": "LAB-3579: Translate the context toggle into Russian.",
+        "packages/gui-plugins/src/debug/bar.tsx": "LAB-3579: Expose the accessible name of the text direction alongside the compact label.",
+        "packages/gui-plugins/src/debug/i18n/en.ts": "LAB-3579: Name both text directions for assistive technology.",
+        "packages/gui-plugins/src/debug/i18n/ru.ts": "LAB-3579: Translate debug controls, statistics and text direction into Russian.",
+        "packages/gui-plugins/src/details/i18n/ru.ts": "LAB-3579: Translate conversation moves, MCP sign-in and status into Russian.",
+        "packages/gui-plugins/src/file/i18n/ru.ts": "LAB-3579: Translate file preview and search into Russian.",
+        "packages/gui-plugins/src/goal/index.ts": "LAB-3579: Register the Russian goal catalog.",
+        "packages/gui-plugins/src/microsoft-office/index.ts": "LAB-3579: Register the Russian Office preview catalog.",
+        "packages/gui-plugins/src/pairing/index.ts": "LAB-3579: Register the Russian pairing catalog.",
+        "packages/gui-plugins/src/review/i18n/ru.ts": "LAB-3579: Translate file-change counts and loading states into Russian.",
+        "packages/gui-plugins/src/sources/index.ts": "LAB-3579: Register the Russian sources catalog.",
+        "packages/gui-plugins/src/ssh/i18n/en.ts": "LAB-3579: Use a readable example for the connection name.",
+        "packages/gui-plugins/src/ssh/i18n/ru.ts": "LAB-3579: Translate SSH availability and the connection name example into Russian.",
+        "packages/gui-plugins/src/terminal/i18n/ru.ts": "LAB-3579: Translate terminal actions and failures into Russian.",
+        "packages/gui-plugins/src/updater/i18n/ru.ts": "LAB-3579: Translate web update and reload controls into Russian.",
         "packages/gui-plugins/src/file/artifact-view.css": "LAB-3372: Wrap filenames in the mobile file toolbar and give its text room to grow.",
         "packages/gui-plugins/src/file/mobile.tsx": "LAB-3372: Wrap full filenames in mobile file tabs while retaining the larger All files target.",
         "packages/cli/src/index.ts": "LAB-3292: write a typed migration failure as the final stderr line while retaining the original error.",
