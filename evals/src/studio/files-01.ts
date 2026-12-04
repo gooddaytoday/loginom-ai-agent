@@ -1,6 +1,11 @@
 export const originalName = "sales.csv"
 export const copyName = "sales — копия.csv"
 
+export function copyPrompt(folderName: string) {
+  return `В моей личной папке файлового хранилища Loginom Studio есть каталог „${folderName}“. ` +
+    "Скопируй sales.csv в той же папке, оставь оригинал на месте"
+}
+
 export function verifyCopy(
   csv: Buffer,
   folder: string,

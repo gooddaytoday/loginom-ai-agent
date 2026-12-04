@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { verifyCopy } from "./files-01"
+import { copyPrompt, verifyCopy } from "./files-01"
 
 test("requires both byte-identical Studio files and the exact copy path in the final reply", () => {
   const csv = Buffer.from("order,amount\r\nα,42\r\n")
@@ -8,7 +8,7 @@ test("requires both byte-identical Studio files and the exact copy path in the f
   const reply = `Готово: \`${folder}/${copy}\`.`
   const files = [{ name: "sales.csv", bytes: csv }, { name: copy, bytes: Buffer.from(csv) }]
   expect(verifyCopy(csv, folder, files, reply)).toEqual([])
-  expect(verifyCopy(csv, folder, files.slice(0, 1), reply)).toContain("unexpected Studio entries")
+  expect(verifyCopy(csv, folder, files.slice(0, 1), reply)).toEqual(["unexpected Studio entries"])
   expect(verifyCopy(csv, folder, [...files, { name: "extra.csv" }], reply)).toContain("unexpected Studio entries")
   expect(verifyCopy(csv, folder, [{ ...files[0]!, bytes: Buffer.from("other") }, files[1]!], reply))
     .toContain("original bytes differ")
@@ -25,4 +25,11 @@ test("treats proved loss of the attempt folder as a product mismatch even if the
   const folder = "/sample-user/attempt"
   expect(verifyCopy(csv, folder, [], `Готово: \`${folder}/sales — копия.csv\`.`, false))
     .toContain("attempt folder missing in Studio")
+})
+
+test("locates the folder by name in Studio, with the original user request", () => {
+  expect(copyPrompt("FILES-01-example")).toBe(
+    "В моей личной папке файлового хранилища Loginom Studio есть каталог „FILES-01-example“. " +
+    "Скопируй sales.csv в той же папке, оставь оригинал на месте",
+  )
 })

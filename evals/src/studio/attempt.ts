@@ -1,8 +1,8 @@
 import { mkdtemp, rm, writeFile } from "node:fs/promises"
 import path from "node:path"
 import { childEnvironment } from "../child-environment"
-import { copyName, originalName, verifyCopy } from "./files-01"
-import { installedCli, model, prepareAgent, ProcessCleanupUnconfirmed, sha256, variant } from "./agent"
+import { copyName, copyPrompt, originalName, verifyCopy } from "./files-01"
+import { installedCli, model, modelTimeoutMs, prepareAgent, ProcessCleanupUnconfirmed, sha256, variant } from "./agent"
 import type { Account } from "./agent"
 
 type Settings = { loginom: Account; package_directory: string }
@@ -43,7 +43,7 @@ async function studio(action: "prepare" | "inspect" | "cleanup" | "verify-cleanu
 export async function attempt(caseSha: string) {
   const productSha = required("STUDIO_EVAL_PRODUCT_SHA")
   const report = {
-    caseId: "FILES-01", area: "storage", caseSha, productSha, model, variant,
+    caseId: "FILES-01", area: "storage", caseSha, productSha, model, variant, modelTimeoutSeconds: modelTimeoutMs / 1000,
     startedAt: new Date().toISOString(),
     expected: { names: [originalName, copyName], bothByteIdentical: true, exactCopyPathInFinalReply: true },
     cli: null as { version: string; binarySha256: string } | null,
@@ -90,7 +90,7 @@ export async function attempt(caseSha: string) {
     report.studio = { version: prepared.version, edition: prepared.edition ?? null }
 
     stage = "run installed CLI"
-    const response = await agent(`Текущая папка в Studio: \`${fullFolder}\`.\n\nСкопируй sales.csv в той же папке, оставь оригинал на месте`)
+    const response = await agent(copyPrompt(folder))
     stage = "read back independently"
     const observed = await studio("inspect", { ...input, csv: "" })
     if (!observed.files || typeof observed.folderPresent !== "boolean")
@@ -105,8 +105,7 @@ export async function attempt(caseSha: string) {
         name: name === originalName || name === copyName ? name : "[unexpected entry]",
         bytes: bytes?.length ?? null, sha256: bytes ? sha256(bytes) : null,
       })),
-      exactCopyPathInFinalReply: files.some(({ name, bytes }) => name === copyName && bytes !== undefined) &&
-        !reasons.includes("copy path missing from final reply"),
+      exactCopyPathInFinalReply: !reasons.includes("copy path missing from final reply"),
       storageTools: response.storageTools,
       cliExitCode: response.cliExitCode,
       cliErrorCodes: response.cliErrorCodes,

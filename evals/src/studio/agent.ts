@@ -7,6 +7,7 @@ import { assertNoDebuggers, sandboxCommand } from "../sandbox"
 
 export const model = "openai/gpt-6.2-sol"
 export const variant = "medium"
+export const modelTimeoutMs = 1_800_000
 export const sha256 = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex")
 
 export type Account = { url: string; username: string; password: string }
@@ -43,7 +44,7 @@ export async function prepareAgent(root: string, binary: string, account: Accoun
   // Use the existing OAuth login in a fresh profile. Require a live access token so
   // a disposable profile never rotates the shared login's refresh token.
   if (auth?.openai?.type !== "oauth" || typeof auth.openai.access !== "string" ||
-    !(auth.openai.expires > Date.now() + 20 * 60_000))
+    !(auth.openai.expires > Date.now() + modelTimeoutMs + 10 * 60_000))
     throw Error("OAuth: refresh the prepared OpenAI login before running the eval")
   const openai = { ...auth.openai, refresh: "" }
 
@@ -93,7 +94,7 @@ export async function prepareAgent(root: string, binary: string, account: Accoun
 
   return async (prompt: string) => {
     const result = await invoke("model", ["run", "--headless", "--format", "json", "--dir", workspace, "--model", model,
-      "--variant", variant, "--dangerously-skip-permissions"], prompt, 720_000)
+      "--variant", variant, "--dangerously-skip-permissions"], prompt, modelTimeoutMs)
     return readModelReply(result.stdout, result.exitCode)
   }
 }
