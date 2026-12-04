@@ -257,7 +257,7 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
       throw error instanceof PackageCopyError && error.code !== 'state_check_required' ? error : notApplied();
     }
   }
-  async function run(action, input = {}, signal, beginWriteID) {
+  async function run(action, input = {}, signal, beginWriteID, onFileChanged) {
     abortBeforeDispatch(signal);
     const journal = await read();
     if (action === 'check-save') {
@@ -368,6 +368,7 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
       await transaction(state, action, {
         before:snapshot([path, hash], [part, null]), after:snapshot([path, null], [part, null]), next, input, result:{},
       }, () => storage.remove(path, hash, part), signal);
+      onFileChanged?.(path);
       return {};
     }
     if (action === 'restore-previous') {
@@ -409,6 +410,7 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
           catch (error) { if (open || path !== copy.path) throw uncertain(); throw error; }
         }
       }, signal);
+      if (files.some(file => file.path === copy.path)) onFileChanged?.(copy.path);
       return {};
     }
     if (action === 'save-version') {
@@ -443,6 +445,7 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
         next:withResult({...state, versions:{...state.versions, [path]:{hash,sourceHash,original:copy.original,fingerprint,review:input.revision,recordID}}, copy:{...copy, version:path}}, result),
         review:input.revision, input, result, publicationPrefixes:publication.prefixHashes,
       }, id => publication.publish(path, part, cleanupPath(part, id), signal), signal);
+      onFileChanged?.(path);
       return result;
     }
     if (action !== 'replace-original' || input.confirmed !== true) throw new PackageCopyError('access_denied');
@@ -527,6 +530,7 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
           throw error;
         }
       }, signal);
+      if (after[path] !== previous) onFileChanged?.(path);
     }
   }
   return {
@@ -594,8 +598,8 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
         return undefined;
       });
     },
-    execute(action, input, signal, beginWriteID) {
-      return enqueue(() => run(action, input, signal, beginWriteID));
+    execute(action, input, signal, beginWriteID, onFileChanged) {
+      return enqueue(() => run(action, input, signal, beginWriteID, onFileChanged));
     },
   };
 }
