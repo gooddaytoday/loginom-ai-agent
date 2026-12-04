@@ -107,7 +107,19 @@ try {
   if (renderer.wizard) throw Error("WIZARD_SHOWN")
   const electron = await descendants(app.pid)
 
-  if (electron.some((entry) => entry.args.includes("--no-sandbox"))) throw Error("SANDBOX_DISABLED")
+  if (electron.some((entry) => /(?:^|[\0\s])--no-sandbox(?:[=\0\s]|$)/.test(entry.args)))
+    throw Error("SANDBOX_DISABLED")
+
+  const rendererProcess = electron.find((entry) => /(?:^|[\0\s])--type=renderer(?:[\0\s]|$)/.test(entry.args))
+
+  if (!rendererProcess) throw Error("RENDERER_PROCESS_NOT_FOUND")
+
+  const rendererStatus = await readFile(`/proc/${rendererProcess.pid}/status`, "utf8")
+  const rendererUid = Number(rendererStatus.match(/^Uid:\s+(\d+)/m)?.[1])
+  const rendererSeccomp = Number(rendererStatus.match(/^Seccomp:\s+(\d+)/m)?.[1])
+
+  if (rendererUid !== process.getuid() || rendererSeccomp !== 2) throw Error("RENDERER_SANDBOX_INCORRECT")
+
   const sandbox = await stat(join(root, "chrome-sandbox"))
   console.log(
     JSON.stringify({
@@ -125,6 +137,7 @@ try {
         chromeSandbox: `${(sandbox.mode & 0o7777).toString(8)} uid ${sandbox.uid}`,
         processes: electron.length,
         noSandbox: 0,
+        renderer: { pid: rendererProcess.pid, uid: rendererUid, seccomp: rendererSeccomp },
       },
     }),
   )
