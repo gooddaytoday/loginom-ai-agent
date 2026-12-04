@@ -1,7 +1,9 @@
 import { createDecipheriv, createHash, randomBytes, randomUUID } from "node:crypto"
 import { mkdir, readFile, readdir, realpath, stat, writeFile } from "node:fs/promises"
+import { lookup } from "node:dns/promises"
 import { basename, dirname, join, relative } from "node:path"
 import { _electron, expect } from "../../packages/app/node_modules/@playwright/test/index.mjs"
+import { verifyAttachments } from "../live-profiles/attachments.mjs"
 import { exportDiagnostics, zipCommand } from "./diagnostics-linux.mjs"
 
 const [root, executablePath, ...args] = process.argv.slice(2)
@@ -14,17 +16,38 @@ const needles = [marker, legacyMarker, retiredMarker].flatMap((value) => [
   Buffer.from(Buffer.from(value).toString("base64")),
   Buffer.from(encodeURIComponent(value)),
 ])
-const username = "sec01-fixture-user"
+const snapshot = process.env.LOGINOM_AI_AGENT_B33_SNAPSHOT
+const old = snapshot && JSON.parse(await readFile(join(snapshot, "old.json"), "utf8"))
+const legacy = snapshot && JSON.parse(await readFile(join(snapshot, "connection/connection.json"), "utf8"))
+const address = legacy && new URL(legacy.url)
+const migratedPassword = legacy?.secrets?.password
+if (snapshot) {
+  require(address.protocol === "http:" && address.pathname === "/app/" && address.port, "invalid Loginom fixture URL")
+  const resolved = await lookup(address.hostname, { all: true })
+  require(resolved.length > 0 &&
+    resolved.every(({ address }) => address === "127.0.0.1"), "Loginom fixture is not loopback")
+  require(typeof migratedPassword === "string" && migratedPassword.length > 0, "missing the old fixture password")
+  needles.push(
+    Buffer.from(migratedPassword),
+    Buffer.from(migratedPassword, "utf16le"),
+    Buffer.from(Buffer.from(migratedPassword).toString("base64")),
+  )
+}
+const username = legacy?.username ?? "sec01-fixture-user"
+const modelCalls = []
 const signIns = []
 let logouts = 0
 const network = Bun.serve({
   hostname: "127.0.0.1",
-  port: 0,
+  port: address ? Number(address.port) : 0,
   async fetch(request) {
     const path = new URL(request.url).pathname
     if (path === "/fixture-login" && request.method === "POST") {
       const input = await request.json()
-      if (input.username !== username || ![marker, legacyMarker].includes(input.password))
+      if (
+        input.username !== username ||
+        !(snapshot ? [migratedPassword] : [marker, legacyMarker]).includes(input.password)
+      )
         return new Response(null, { status: 403 })
       signIns.push(input.password)
       return new Response(null, { status: 204 })
@@ -36,8 +59,21 @@ const network = Bun.serve({
     if (path === "/app/") return new Response(loginPage(), { headers: { "content-type": "text/html" } })
     if (path === "/v1/models") return Response.json({ data: [{ id: "fixture" }] })
     if (path === "/v1/chat/completions" && request.method === "POST") {
-      const input = await request.json()
-      if (input.model === "fixture") return Response.json({ model: "fixture", choices: [] })
+      const body = await request.json()
+      if (body.model !== "fixture") return new Response(null, { status: 400 })
+      modelCalls.push(request.headers.get("authorization"))
+      const chunk = (delta, finish_reason) =>
+        `data: ${JSON.stringify({
+          id: "fixture",
+          object: "chat.completion.chunk",
+          created: 0,
+          model: "fixture",
+          choices: [{ index: 0, delta, finish_reason }],
+        })}\n\n`
+      return new Response(
+        chunk({ role: "assistant", content: "B3.3 fixture reply" }, null) + chunk({}, "stop") + "data: [DONE]\n\n",
+        { headers: { "content-type": "text/event-stream" } },
+      )
     }
     return new Response(null, { status: 404 })
   },
@@ -58,11 +94,13 @@ try {
     method: "POST",
     body: JSON.stringify({ model: "fixture" }),
   })
-  require(completion.ok, "fixture model POST did not return success")
-  if (process.env.SEC01_MODE === "unavailable") await withoutService()
+  require(completion.ok && (await completion.text()).includes("data: [DONE]"), "fixture model POST failed")
+  modelCalls.length = 0
+  if (snapshot) await profileMigration()
+  else if (process.env.SEC01_MODE === "unavailable") await withoutService()
   else await protectedStorage()
 } catch (error) {
-  console.error(`SEC-01 FAIL: ${step}: ${withoutCanary(error.message).slice(0, 900)}`)
+  console.error(`${snapshot ? "B3.3" : "SEC-01"} FAIL: ${step}: ${withoutCanary(error.message).slice(0, 900)}`)
   for (const path of new Set(matches)) {
     console.error(`  match: ${withoutCanary(path)}`)
   }
@@ -248,6 +286,133 @@ async function closeDesktop() {
   desktop = undefined
 }
 
+async function profileMigration() {
+  const page = await launch()
+  const form = await settings(page)
+  await expect(form.getByRole("textbox", { name: /^(Address|Адрес)$/ })).toHaveValue(legacy.url)
+  await expect(form.getByRole("textbox", { name: /^(Username|Пользователь)$/ })).toHaveValue(username)
+
+  step = "checking migrated history and its local provider"
+  const registration = join(process.env.XDG_STATE_HOME, "loginom-ai-agent-dev", "service-desktop.json")
+  const endpoint = JSON.parse(await readFile(registration, "utf8"))
+  require(new URL(endpoint.url).hostname === "127.0.0.1", "Desktop service is not loopback")
+  const authorization = `Basic ${Buffer.from(`loginom-ai-agent:${endpoint.password}`).toString("base64")}`
+  const api = async (path, body) => {
+    const response = await fetch(new URL(path, endpoint.url), {
+      headers: { authorization, "content-type": "application/json" },
+      signal: AbortSignal.timeout(45_000),
+      ...(body && { method: "POST", body: JSON.stringify(body) }),
+    })
+    require(response.ok, `Desktop service returned HTTP ${response.status} for ${path}`)
+    const text = await response.text()
+    return text ? JSON.parse(text) : undefined
+  }
+  require((await api("/api/info")).pid === endpoint.pid, "service PID did not match the Desktop registration")
+  const sessions = (await api("/api/session?limit=100")).data
+  let messageCount = 0
+  let v2Messages = 0
+  let attachments = 0
+  for (const session of old.sessions) {
+    require(sessions.some((item) => item.id === session.id), `missing session ${session.id}`)
+    const messages = (await api(`/api/session/${session.id}/message?limit=200&order=asc`)).data
+    v2Messages += messages.length
+    const conversation = JSON.stringify(messages)
+    for (const message of session.messages) {
+      const migrated = messages.find((item) => item.id === message.id)
+      require(migrated, `missing message ${message.id}`)
+      attachments += verifyAttachments(message, migrated)
+      messageCount++
+      // v2 can redistribute parts across messages within the same conversation.
+      for (const part of message.parts) {
+        for (const value of [part.text, part.callID, part.tool].filter(Boolean))
+          require(conversation.includes(JSON.stringify(value).slice(1, -1)), `missing ${part.type} in ${message.id}`)
+      }
+    }
+  }
+  require(old.sessions.length === 4 &&
+    messageCount === 11 &&
+    v2Messages === 13 &&
+    attachments ===
+      1, `unexpected history counts: ${old.sessions.length} sessions, ${messageCount} original, ${v2Messages} v2, ${attachments} attachments`)
+  const project = join(root, "home")
+  const directory = encodeURIComponent(project)
+  await expect
+    .poll(
+      async () =>
+        (await api(`/api/skill?location[directory]=${directory}`)).data.some(
+          (skill) => skill.id === "b33-sales-summary",
+        ),
+      { timeout: 60_000 },
+    )
+    .toBe(true)
+  const config = await api("/api/config")
+  require(config.some(
+    (entry) =>
+      entry.info?.model?.providerID === "test" &&
+      entry.info.model.model === "fixture" &&
+      entry.info.providers?.test?.settings?.baseURL === `${network.url.origin}/v1`,
+  ), "missing the migrated fixture provider")
+  const key = JSON.parse(await readFile(join(snapshot, "pristine/data/auth.json"), "utf8")).test?.key
+  require(typeof key === "string" && key, "missing the old fixture provider key")
+  const session = (await api("/api/session", { location: { directory: project } })).data.id
+  await api(`/api/session/${session}/prompt`, { text: "Скажи привет" })
+  await api(`/api/experimental/session/${session}/wait`, {})
+  require(modelCalls.length === 2 &&
+    modelCalls.every(
+      (value) => value === `Bearer ${key}`,
+    ), "the fixture did not receive two requests with the old provider key")
+
+  step = "checking Loginom after a cold restart"
+  await recordReplies()
+  await closeDesktop()
+  await expect
+    .poll(
+      () =>
+        fetch(new URL("/api/info", endpoint.url), { signal: AbortSignal.timeout(1000) }).then(
+          () => false,
+          () => true,
+        ),
+      { timeout: 45_000 },
+    )
+    .toBe(true)
+  const restarted = await launch()
+  const restartedForm = await settings(restarted)
+  const restartedEndpoint = JSON.parse(await readFile(registration, "utf8"))
+  require(restartedEndpoint.pid !== endpoint.pid, "Desktop reused the old service on restart")
+  await expect(restartedForm.getByRole("textbox", { name: /^(Address|Адрес)$/ })).toHaveValue(legacy.url)
+  await expect(restartedForm.getByRole("textbox", { name: /^(Username|Пользователь)$/ })).toHaveValue(username)
+  await checkStored(restartedForm, migratedPassword)
+  for (const width of [1280, 390]) {
+    await restarted.setViewportSize({ width, height: 800 })
+    await restarted.screenshot({
+      path: join(process.env.LOGINOM_AI_AGENT_B33_EVIDENCE, `connection-${width}.png`),
+      animations: "disabled",
+    })
+  }
+  await recordReplies()
+  await closeDesktop()
+
+  step = "checking the migrated connection record"
+  const store = join(process.env.XDG_DATA_HOME, "loginom-ai-agent-dev", "loginom", "connection", "connection.json")
+  await verifyRecord(store, migratedPassword)
+  const generation = JSON.parse(await readFile(store, "utf8")).generation
+  require(generation === legacy.generation + 1, "connection generation did not increase by one")
+  await scanFiles(root)
+  require(!matches.length, "plaintext from old Desktop remains after migration")
+  console.log(
+    JSON.stringify({
+      release: old.label,
+      sessions: old.sessions.length,
+      messageCount,
+      v2Messages,
+      attachments,
+      skill: true,
+      modelCalls: modelCalls.length,
+      loginom: { from: legacy.generation, to: generation, coldRestart: true },
+    }),
+  )
+}
+
 async function save(form, password, active, generation) {
   const before = signIns.length
   const priorLogouts = logouts
@@ -347,7 +512,7 @@ async function launch() {
   lastStatus = undefined
   desktop = await _electron.launch({
     executablePath,
-    chromiumSandbox: true,
+    chromiumSandbox: !snapshot,
     args: [...args, "--lang=en-US", "--disable-background-networking"],
     env: {
       ...process.env,
@@ -356,20 +521,23 @@ async function launch() {
       LOGINOM_AI_AGENT_DESKTOP_DISABLE_PROTOCOL_REGISTRATION: "1",
       LOGINOM_AI_AGENT_MODELS_URL: `${network.url.origin}/models.json`,
       ...(args[0] ? { LOGINOM_AI_AGENT_RESOURCES: join(args[0], "resources/loginom") } : {}),
-      LOGINOM_AI_AGENT_CONFIG_CONTENT: JSON.stringify({
-        model: "test/fixture",
-        enabled_providers: ["test"],
-        provider: {
-          test: {
-            npm: "@ai-sdk/openai-compatible",
-            options: { baseURL: `${network.url.origin}/v1` },
-            models: { fixture: { name: "SEC-01 fixture" } },
+      ...(!snapshot && {
+        LOGINOM_AI_AGENT_CONFIG_CONTENT: JSON.stringify({
+          model: "test/fixture",
+          enabled_providers: ["test"],
+          provider: {
+            test: {
+              npm: "@ai-sdk/openai-compatible",
+              options: { baseURL: `${network.url.origin}/v1` },
+              models: { fixture: { name: "SEC-01 fixture" } },
+            },
           },
-        },
+        }),
       }),
     },
     timeout: 60_000,
   })
+  require(desktop.process().spawnargs.includes("--no-sandbox") === Boolean(snapshot), "unexpected Chromium sandbox mode")
   for (const stream of ["stdout", "stderr"]) {
     desktop.process()[stream]?.on("data", (chunk) => scan(`Desktop ${stream}`, chunk))
   }
