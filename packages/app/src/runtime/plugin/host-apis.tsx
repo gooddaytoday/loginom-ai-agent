@@ -342,6 +342,7 @@ export function createHostApis() {
             reveal: (path, options) => platform.revealPath?.(path, options) ?? Promise.resolve(false),
             installed: (app) => platform.checkAppExists?.(app) ?? Promise.resolve(false),
             forceFocus: (enabled) => platform.setForceFocus?.(enabled) ?? Promise.resolve(),
+            pathForFile: (file) => platform.getPathForFile?.(file) || undefined,
             async pick(options) {
               if (options?.directory) {
                 const picked = await platform.openDirectoryPickerDialog({

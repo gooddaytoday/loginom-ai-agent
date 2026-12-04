@@ -45,9 +45,7 @@ const setup: Plugin.Setup<typeof Btw> = (ctx) => {
       group: ctx.t("command.category.session"),
       section: "session",
       slash: { name: "btw", arguments: true },
-      slashDisabledReason: layout.narrow()
-        ? ctx.t("command.narrow", { width: SESSION_DESKTOP_MIN_WIDTH - 1 })
-        : undefined,
+      slashDisabledReason: layout.narrow() ? ctx.t("command.narrow", { width: SESSION_DESKTOP_MIN_WIDTH }) : undefined,
       hidden: true,
       // Offered only while a session is open in a desktop-width window.
       enabled: !layout.narrow() && mounted(),

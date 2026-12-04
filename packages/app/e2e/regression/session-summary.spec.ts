@@ -476,6 +476,34 @@ for (const direction of ["ltr", "rtl"] as const) {
   })
 }
 
+test("session details stays open when review finishes opening", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await openSession(page, { name: "ReviewFocus" })
+
+  const review = page.getByRole("button", { name: "Toggle review", exact: true })
+  const trigger = page.getByRole("button", { name: "Session details", exact: true })
+  const details = page.getByRole("dialog", { name: "Session details", exact: true })
+
+  await expect(trigger).toBeEnabled()
+  await page.clock.install()
+  await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000))
+  await review.click()
+
+  // Skip frames until 1 ms before Review's motion fallback. The click queues its autofocus
+  // for the same virtual tick as the earlier Review focus.
+  await page.clock.fastForward(1499)
+  await trigger.evaluate((button) => {
+    setTimeout(() => {
+      button.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, pointerType: "mouse" }))
+      button.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }))
+    })
+  })
+  await page.clock.runFor(2)
+
+  await expect(details).toBeFocused()
+  await expect(details.getByRole("button", { name: "MCP", exact: true })).toBeVisible()
+})
+
 test("summary catalogs load, refresh while cached, and tell errors from empty", async ({ page }) => {
   const state = { fail: true, extra: false, empty: false }
   const pluginDirectories: string[] = []

@@ -66,6 +66,13 @@
   flex-shrink: 1;
 }
 
+.session-header-location:has([data-slot="session-title-ancestors"]) {
+  > .session-location-tooltip,
+  [data-slot="session-location-trigger"] {
+    flex-shrink: 1;
+  }
+}
+
 /* Keep the avatar actionable while the project label and the ancestor trail share the available space. */
 .session-location-project-navigation > .session-location-tooltip {
   flex-shrink: 0;
@@ -85,12 +92,12 @@
 }
 
 /* Reserve space for the current conversation after shortening the ancestors. */
-.session-header-layout:has(.session-location-project-navigation) .session-header-title {
+.session-header-layout:has(.session-location-project-navigation, [data-slot="session-title-ancestors"])
+  .session-header-title {
   min-inline-size: min(12ch, 25%);
 }
 
-.session-header-layout:has(.session-location-project-navigation):has([data-slot="session-title-ancestors"])
-  .session-header-title {
+.session-header-layout:has([data-slot="session-title-ancestors"]) .session-header-title {
   flex-basis: auto;
 }
 
@@ -129,7 +136,7 @@
 }
 
 @container session-header (width < 50rem) {
-  .session-header-layout:has(.session-location-project-navigation) {
+  .session-header-layout:has(.session-location-project-navigation, [data-slot="session-title-ancestors"]) {
     display: grid;
     grid-template-columns: fit-content(60%) minmax(0, 1fr);
     grid-template-rows: 20px 28px;
@@ -138,7 +145,8 @@
       max-inline-size: 100%;
     }
 
-    .session-location-project-navigation button {
+    .session-location-project-navigation button,
+    > .session-header-location [data-slot="session-location-trigger"] {
       block-size: 20px;
     }
 
