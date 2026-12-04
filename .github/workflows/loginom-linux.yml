@@ -70,8 +70,11 @@ jobs:
           sudo apt-get install -y --no-install-recommends rpm squashfs-tools xvfb xauth dbus-x11 libgtk-3-0t64 libnss3 libgbm1 libasound2t64
 
       - uses: ./.github/actions/setup-bun
+        with:
+          node-only: "false"
 
       - uses: ./.github/actions/setup-loginom-inputs
+        if: github.event_name != 'push' || github.ref_type != 'tag'
 
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:

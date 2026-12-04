@@ -407,13 +407,34 @@ describe("loginom-release workflow", () => {
     expect(signing.needs).toEqual(["plan", "collect"])
     expect(signing.if).toBe("github.repository == 'gooddaytoday/loginom-ai-agent' && " + tagPush)
     expect(signing.environment).toBe("release")
-    const [download, sign, sums, upload] = signing.steps.slice(-4)
-    expect(download.with.name).toBe("loginom-candidate-${{ github.sha }}")
+    const [checkout, verify, setupBun, , sign, sums, upload] = signing.steps
+    expect(checkout.with).toEqual({ ref: "${{ github.sha }}", "persist-credentials": false })
+    expect(verify.env).toMatchObject({
+      SOURCE_SHA: "${{ needs.collect.outputs.source-sha }}",
+      ARTIFACT_ID: "${{ needs.collect.outputs.artifact-id }}",
+      ARTIFACT_DIGEST: "${{ needs.collect.outputs.artifact-digest }}",
+    })
+    expect(doc.jobs.collect.outputs).toEqual({
+      "source-sha": "${{ steps.sums.outputs.source-sha }}",
+      "artifact-id": "${{ steps.candidate.outputs.artifact-id }}",
+      "artifact-digest": "${{ steps.candidate.outputs.artifact-digest }}",
+    })
+    expect(setupBun.with["install-flags"]).toBe("--ignore-scripts")
     expect(sign.env.LOGINOM_UPDATES_SIGNING_KEY).toBe("${{ secrets.LOGINOM_UPDATES_SIGNING_KEY }}")
     expect(sign.run).toContain("script/update-feed.ts sign-release")
     expect(sign.run).toContain("--min-supported 0.4.4")
     expect(sums.run).toContain("--signed")
     expect(upload.with.name).toBe("loginom-signed-${{ github.sha }}")
+  })
+
+  test("tag pushes bypass the usual Bun, Node and Chromium caches", () => {
+    const nonTagPush = "github.event_name != 'push' || github.ref_type != 'tag'"
+    const setup = (name: string) => (Bun as any).YAML.parse(read(`.github/actions/${name}/action.yml`)).runs.steps
+    const bun = setup("setup-bun")
+    expect(bun.find((step: { id?: string }) => step.id === "cache").if).toContain(nonTagPush)
+    expect(bun.find((step: { name?: string }) => step.name === "Setup Bun").if).toContain(nonTagPush)
+    expect(bun.find((step: { name?: string }) => step.name === "Setup Node").if).toContain(nonTagPush)
+    expect(setup("setup-loginom-inputs").find((step: { id?: string }) => step.id === "cache").if).toContain(nonTagPush)
   })
 
   test("publishes nothing", () => {
