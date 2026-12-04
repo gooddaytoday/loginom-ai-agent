@@ -19,7 +19,7 @@
 import { posix } from "node:path"
 import { setTimeout } from "node:timers/promises"
 import {
-  permissionEffect, permissionTable,
+  permissionEffect, permissionTable, serverPackageCopyPermission,
   settingRules, withPackageCopyRules, type Kind,
 } from "@loginom-ai-agent/product/permissions"
 import type { Plugin } from "@opencode/plugin"
@@ -95,6 +95,11 @@ type Request = {
   readonly resources: readonly string[]
   readonly source?: unknown
   readonly effect: Permission.Effect
+  readonly metadata?: Readonly<Record<string, unknown>>
+}
+
+export function comparisonExportRequest(request: Pick<Request, "action" | "metadata">) {
+  return request.action === "loginom_dock_node_apply" && Array.isArray(request.metadata?.loginomExports)
 }
 
 /**
@@ -126,6 +131,8 @@ export function settle(
   // So does a dashboard's deletion, whatever allows «Сохранять пакеты в Loginom» (В-102, ux-spec).
   if (entry.action === "dashboard_delete")
     return { effect: request.effect === "allow" ? ("ask" as const) : request.effect }
+  // В-26: a comparison needs a decision on its specific list of exports.
+  if (entry.kind === "export" && comparisonExportRequest(request)) return { effect: "ask" as const }
   // A subagent's own rules (`explore` allows sites and reading outside the project) do not loosen the defaults.
   const effect = subagent && entry.effect === "ask" && request.effect === "allow" ? "ask" : request.effect
   if (effect === "ask" && eligible(entry) && granted.has(entry.kind)) return { effect: "allow" as const }
@@ -136,9 +143,19 @@ export function settle(
 // no message, so the text travels in the request's metadata and `permission.evaluate` shows it when the request asks.
 const question = "loginomQuestion"
 
-export const copyQuestion = (packagePath: string) => ({
+export const copyQuestion = (packagePath: string, personalFolder?: string) => ({
   [question]: `Сделать копию «${posix.basename(packagePath)}» в «Копии агента»?`,
-  input: { Пакет: packagePath, Папка: "Копии агента" },
+  input: {
+    Пакет: packagePath,
+    Папка: personalFolder ? posix.join(personalFolder, "Копии агента") : "Копии агента",
+    Копия: `${posix.basename(packagePath).slice(0, -4)} — правка агента.lgp`,
+  },
+})
+
+export const exportsQuestion = (nodes: readonly { label: string }[]) => ({
+  [question]: "Запускать сценарии с выгрузками?",
+  loginomExports: nodes.map(({ label }) => label),
+  requireUserDecision: true,
 })
 
 export function questionText(metadata: Readonly<Record<string, unknown>> | undefined) {
@@ -153,8 +170,8 @@ export function questionText(metadata: Readonly<Record<string, unknown>> | undef
  * that denies a kind (B2.6c) is told as such. Any other deny with its own reason (a hook's: a subagent's terminal, a
  * schedule check, nobody present) and a rejection with the user's words (`Permission.CorrectedError`) keep their text.
  */
-export function refusal(cause: unknown) {
-  if (isDecline(cause)) return declinedText
+export function refusal(cause: unknown, copyForEdit = false) {
+  if (isDecline(cause)) return copyForEdit ? declinedCopyText : declinedText
   const blocked = blockedError(cause)
   if (!blocked) return
   const entry = classify(blocked.permission, blocked.resources)
@@ -184,17 +201,28 @@ export const declinedText =
   "другим инструментом. Скажите пользователю, что не сделали, и продолжайте задачу без этого действия или спросите, " +
   "как поступить."
 
+const declinedCopyText =
+  "LOGINOM_PERMISSION_DECLINED: пользователь отклонил создание копии, копия не создана. Не повторяйте создание копии " +
+  "и не обходите отказ другим инструментом. Скажите пользователю, почему копия не создана." +
+  copyCheckSuggestion(serverPackageCopyPermission)
+
+function copyCheckSuggestion(entry: Pick<Entry, "action">) {
+  return entry.action === serverPackageCopyPermission.action
+    ? " Предложите только проверку исходного пакета без правок."
+    : ""
+}
+
 export const terminalClosedText = "Терминал недоступен в закрытом контуре."
 
 export const deniedText = (entry: Pick<Entry, "action" | "kind">) =>
   `LOGINOM_PERMISSION_DENIED: «${kinds[entry.kind]}» (${entry.action}) запрещено правилами разрешений, действие не ` +
   "выполнено. Не повторяйте его и не обходите другим инструментом. Скажите пользователю, что не сделали и почему; " +
-  "разрешить это пользователь может в «Настройки → Разрешения»."
+  "разрешить это пользователь может в «Настройки → Разрешения»." + copyCheckSuggestion(entry)
 
 export const policyDeniedText = (entry: Pick<Entry, "action" | "kind">) =>
   `LOGINOM_POLICY_DENIED: «${kinds[entry.kind]}» (${entry.action}) запрещено политикой администратора, действие не ` +
   "выполнено. Не повторяйте его и не обходите другим инструментом. Скажите пользователю, что не сделали и почему; " +
-  "изменить это может только администратор."
+  "изменить это может только администратор." + copyCheckSuggestion(entry)
 
 /**
  * The kinds whose every table entry the rules deny, as the settings' «Запрещено» writes them (B2.6b2). OpenCode then
@@ -235,7 +263,7 @@ export const deniedKindsText = (denied: readonly Kind[]) =>
 export const refusalMetadata = (text: string) => ({
   permissionDenied: true,
   permissionRefusal:
-    text === declinedText
+    text.startsWith("LOGINOM_PERMISSION_DECLINED:")
       ? ("declined" as const)
       : text.startsWith("LOGINOM_POLICY_DENIED:")
         ? ("policy" as const)

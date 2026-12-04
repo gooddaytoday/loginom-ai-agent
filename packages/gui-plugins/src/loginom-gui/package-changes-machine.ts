@@ -8,7 +8,7 @@ export type Outcome =
   | { kind: "stale" }
   | { kind: "unavailable" }
   | { kind: "pendingDiscard"; recorded: boolean }
-  | { kind: "pendingSave" }
+  | { kind: "pendingSave"; fingerprint?: string }
   | { kind: "pendingUndo"; path: string; recordID: string }
   | { kind: "pendingReplace"; selection: Replacement }
   | { kind: "pendingRestore"; backupPath: string; recordID: string }
@@ -19,21 +19,23 @@ export type Replacement = Omit<Extract<Status, { action: "replace-original" }>, 
 
 export type Action = "save" | "checkSave" | "undo" | "replace" | "restore" | "discard"
 
-type Failure = "busy" | "exists" | "forbidden" | "noCopy" | "stale" | "unconfirmed" | "notApplied" | "tooLarge"
+type Failure = "busy" | "exists" | "forbidden" | "saveForbidden" | "noCopy" | "stale" | "unconfirmed" | "notApplied" | "tooLarge" | "preflight"
 
 export type State = { outcome: Outcome; openFailed?: boolean } & (
   | { kind: "loading" }
-  | { kind: "ready" | "opening"; failure?: Failure }
+  | { kind: "ready"; failure?: Failure }
   | { kind: "confirming"; action: "replace" | "restore"; failure?: Failure }
-  | { kind: "working"; action: Action }
+  | { kind: "opening"; failure?: Failure; refreshOnCompletion?: true }
+  | { kind: "working"; action: Action; refreshOnCompletion?: true }
 )
 
-type Event =
+export type Event =
   | { kind: "start"; action: Action }
   | { kind: "confirmed" }
   | { kind: "cancel" }
-  | { kind: "failure"; failure: Failure }
+  | { kind: "failure"; failure: Failure; saveFingerprint?: string }
   | { kind: "success"; outcome: Outcome }
+  | { kind: "refresh" }
   | { kind: "loaded"; outcome: Outcome }
   | { kind: "open" }
   | { kind: "opened"; ok: boolean }
@@ -48,7 +50,7 @@ export function loadedOutcome(status: Status): Outcome {
     case "discard":
       return { kind: "pendingDiscard", recorded: true }
     case "save-version":
-      return { kind: "pendingSave" }
+      return { kind: "pendingSave", ...(status.fingerprint && { fingerprint: status.fingerprint }) }
     case "undo-save":
       return { kind: "pendingUndo", path: status.path, recordID: status.recordID }
     case "replace-original": {
@@ -71,10 +73,28 @@ export function canRecover(outcome: Outcome, action?: Action) {
 }
 
 export function transition(state: State, event: Event): State {
-  if (state.kind === "loading") return event.kind === "loaded" ? { kind: "ready", outcome: event.outcome } : state
+  if (event.kind === "refresh") {
+    // A status read can precede admission of a write whose response was lost.
+    if (
+      (state.kind === "ready" || state.kind === "opening") &&
+      (state.failure === "unconfirmed" || state.outcome.kind.startsWith("pending"))
+    ) return state
+
+    if (state.kind === "opening" || state.kind === "working")
+      return state.refreshOnCompletion ? state : { ...state, refreshOnCompletion: true }
+
+    return state.kind === "ready" ? initial : state
+  }
+
+  if (state.kind === "loading") return event.kind === "loaded" ? { ...state, kind: "ready", outcome: event.outcome } : state
 
   if (state.kind === "opening") {
-    return event.kind === "opened" ? { ...state, kind: "ready", openFailed: !event.ok } : state
+    if (event.kind !== "opened") return state
+    const openFailed = !event.ok
+
+    return state.refreshOnCompletion
+      ? { ...initial, ...(openFailed && { openFailed }) }
+      : { kind: "ready", outcome: state.outcome, failure: state.failure, openFailed }
   }
 
   if (state.kind === "confirming") {
@@ -117,13 +137,14 @@ export function transition(state: State, event: Event): State {
   if (state.kind !== "working") return state
   const ready = { kind: "ready" as const, outcome: state.outcome, openFailed: state.openFailed }
 
-  if (event.kind === "success") return { ...ready, outcome: event.outcome }
+  if (event.kind === "success") return state.refreshOnCompletion ? initial : { ...ready, outcome: event.outcome }
 
   if (event.kind === "failure") {
     let outcome = state.outcome
 
     if (event.failure === "unconfirmed") {
-      if (state.action === "save") outcome = { kind: "pendingSave" }
+      if (state.action === "save")
+        outcome = { kind: "pendingSave", ...(event.saveFingerprint && { fingerprint: event.saveFingerprint }) }
 
       if (state.action === "discard" && outcome.kind !== "pendingDiscard") outcome = { kind: "pendingDiscard", recorded: false }
 

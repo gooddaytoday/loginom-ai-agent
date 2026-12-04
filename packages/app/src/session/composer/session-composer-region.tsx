@@ -95,12 +95,24 @@ export function SessionComposerRegion(props: {
 
                 <Grow when={current().permission} fade card class={controller.child() ? "mb-2" : undefined}>
                   {(request) => {
-                    const item = createMemo(() => {
-                      const permission = props.permission
-                      const entry = host?.items(PermissionDock).find((entry) => entry.value.matches(request))
+                    const item = createMemo(
+                      () => {
+                        const permission = props.permission
+                        const entry = host?.items(PermissionDock).find((entry) => entry.value.matches(request))
 
-                      return permission && entry && { permission, entry }
-                    })
+                        return permission && entry && { permission, entry }
+                      },
+                      undefined,
+                      {
+                        // A Location refresh can supply the same dock inputs during an interaction.
+                        equals: (previous, next) => previous === next || (
+                          !!previous && !!next && previous.entry === next.entry &&
+                          previous.permission.client === next.permission.client &&
+                          previous.permission.directory === next.permission.directory &&
+                          previous.permission.confirm === next.permission.confirm
+                        ),
+                      },
+                    )
 
                     const fallback = () => (
                       <SessionPermissionDock

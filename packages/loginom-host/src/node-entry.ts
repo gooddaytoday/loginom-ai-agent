@@ -15,7 +15,7 @@ import { UploadInput } from "./package-upload"
 import { WindowChat, WindowPlacement } from "./browser-window"
 import { writeStep } from "./connection/write-outcomes"
 import { type WriteCallRef, ResumeWriteCheck, StepOperationId, WriteOutcomeAccept, WriteOutcomeInput, WriteOutcomeResult } from "./step-state"
-import { PackageRecheck } from "./package-access"
+import { PackageRecheck, PackageViewRequest } from "./package-access"
 import { PackageQuitAttempt, PreparePackageQuit } from "./package-quit"
 
 declare const LOGINOM_AI_AGENT_CON08_TEST_BUILD: boolean | undefined
@@ -31,9 +31,10 @@ const state: {
   host?: Awaited<ReturnType<typeof createLoginomHost>>
   port?: ReturnType<typeof loginomHostPort>
   stopping?: Promise<void>
+  preparingClose: boolean
   closed: boolean
   setupVerified: boolean
-} = { closed: false, setupVerified: false }
+} = { preparingClose: false, closed: false, setupVerified: false }
 const port: HostPort = {
   postMessage: (value) => reply(value),
   on: (event, listener) => {
@@ -93,13 +94,21 @@ async function dispatch(message: unknown) {
     if (message.method === "close") {
       // Close is also valid after a rejected or still pending start. Exclude
       // this close request from its own drain.
-      void stop().then(
-        () => reply({ id: message.id, result: { closed: true } }, true),
+      state.preparingClose = true
+      void Promise.resolve(state.host?.preparePackageViewShutdown()).then(async (ready) => {
+        if (ready === false) {
+          state.preparingClose = false
+          reply({ id: message.id, result: { closed: false, packageViewBlocked: true } })
+          return
+        }
+        await stop()
+        reply({ id: message.id, result: { closed: true } }, true)
+      }).catch(
         () => reply({ id: message.id, error: "LOGINOM_HOST_CLEANUP_FAILED" }, true),
       )
       return
     }
-    if (state.closed) throw new Error("LOGINOM_HOST_CLOSED")
+    if (state.preparingClose || state.closed) throw new Error("LOGINOM_HOST_CLOSED")
     if (message.method === "start") {
       if (state.starting || state.host) throw new Error("LOGINOM_HANDSHAKE_INVALID")
       if (
@@ -184,6 +193,11 @@ async function dispatch(message: unknown) {
     if (message.method === "window.show") {
       const target = Schema.decodeUnknownSync(WindowChat)(input)
       reply({ id: message.id, result: await state.host.showWindow(target.sessionID, target.identity) })
+      return
+    }
+    if (message.method === "window.openPackage") {
+      const { generation, path } = Schema.decodeUnknownSync(PackageViewRequest)(input)
+      reply({ id: message.id, result: await state.host.openPackageView(generation, path) })
       return
     }
     if (message.method === "dashboard.read") {

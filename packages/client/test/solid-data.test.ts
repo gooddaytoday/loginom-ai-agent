@@ -2,6 +2,7 @@ import { expect, test } from "bun:test"
 import { getEventListeners } from "node:events"
 import { createRoot, createSignal } from "solid-js"
 import { unwrap } from "solid-js/store"
+import { isServer } from "solid-js/web"
 import { createData, type CreateDataInput } from "../src/solid"
 import {
   OpenCode,
@@ -89,11 +90,12 @@ function transcriptFixture(
   snapshot: () => SessionMessageAssistant[] | Promise<SessionMessageAssistant[]>,
   onError?: CreateDataInput["onError"],
 ) {
+  return dataFixture(async () => Response.json({ data: (await snapshot()).toReversed(), cursor: {} }), onError)
+}
+
+function dataFixture(fetch: () => Promise<Response>, onError?: CreateDataInput["onError"]) {
   const listeners = new Set<Parameters<CreateDataInput["event"]["listen"]>[0]>()
-  const api = OpenCode.make({
-    baseUrl: "http://opencode.local",
-    fetch: async () => Response.json({ data: (await snapshot()).toReversed(), cursor: {} }),
-  })
+  const api = OpenCode.make({ baseUrl: "http://opencode.local", fetch })
   return createRoot((dispose) => ({
     data: createData({
       api: () => api,
@@ -111,6 +113,66 @@ function transcriptFixture(
     dispose,
   }))
 }
+
+const copyPermission = {
+  id: "per_copy",
+  sessionID: "ses_refresh",
+  action: "loginom_dock_prepare",
+  resources: ["*"],
+}
+const savePermission = { ...copyPermission, id: "per_save", action: "loginom_dock_action_run" }
+
+test("a permission list read before a new question cannot hide it", async () => {
+  const response = Promise.withResolvers<Response>()
+  const setup = dataFixture(() => response.promise)
+  try {
+    const loading = setup.data.session.permission.sync(savePermission.sessionID)
+    setup.emit({ id: "evt_save_asked", created: 2, type: "permission.asked", data: savePermission })
+    response.resolve(Response.json({ data: [] }))
+    await loading
+
+    expect(unwrap(setup.data.session.permission.list(savePermission.sessionID))).toEqual([savePermission])
+  } finally {
+    response.resolve(Response.json({ data: [] }))
+    setup.dispose()
+  }
+})
+
+test("a permission list read before a reply cannot reopen the answered question", async () => {
+  const response = Promise.withResolvers<Response>()
+  const setup = dataFixture(() => response.promise)
+  try {
+    const loading = setup.data.session.permission.sync(copyPermission.sessionID)
+    setup.emit({
+      id: "evt_copy_replied",
+      created: 2,
+      type: "permission.replied",
+      data: { sessionID: copyPermission.sessionID, requestID: copyPermission.id, reply: "once" },
+    })
+    response.resolve(Response.json({ data: [copyPermission] }))
+    await loading
+
+    expect(unwrap(setup.data.session.permission.list(copyPermission.sessionID))).toEqual([])
+  } finally {
+    response.resolve(Response.json({ data: [] }))
+    setup.dispose()
+  }
+})
+
+test.skipIf(isServer)("reading the same permission retains the live request object", async () => {
+  const setup = dataFixture(async () => Response.json({ data: [copyPermission] }))
+  try {
+    setup.emit({ id: "evt_copy_asked", created: 1, type: "permission.asked", data: copyPermission })
+    const [live] = setup.data.session.permission.list(copyPermission.sessionID) ?? []
+    expect(live?.id).toBe(copyPermission.id)
+
+    await setup.data.session.permission.sync(copyPermission.sessionID)
+
+    expect(setup.data.session.permission.list(copyPermission.sessionID)?.[0]).toBe(live)
+  } finally {
+    setup.dispose()
+  }
+})
 
 test("keeps a single completed answer when its stream arrives after message sync", async () => {
   const sessionID = "ses_refresh"

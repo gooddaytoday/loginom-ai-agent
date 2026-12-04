@@ -1,6 +1,6 @@
 import { Effect, Option, Schema } from "effect"
 import { PackagePath } from "./package-access"
-import { CopyRevision } from "./package-copy"
+export const CopyRevision = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/))
 
 const position = Schema.Struct({ x: Schema.Finite, y: Schema.Finite })
 const node = Schema.Struct({ guid: Schema.NonEmptyString, label: Schema.String })
@@ -122,7 +122,11 @@ export const PackageReview = Schema.Struct({
     Schema.UndefinedOr(Schema.Struct({ revision: CopyRevision, before: Schema.Json, after: Schema.Json }))
       .pipe(Schema.catchDecoding(() => Effect.succeed(Option.some(undefined)))),
   ),
-  comparison: Schema.optionalKey(Schema.Struct({ original: PackageRun, copy: PackageRun })),
+  comparison: Schema.optionalKey(Schema.Struct({
+    original: PackageRun,
+    copy: PackageRun,
+    outputName: Schema.optionalKey(Schema.NonEmptyString.check(Schema.isMaxLength(160))),
+  })),
 })
 
 export function nodeCounts(rows: readonly { kind: "added" | "changed" | "removed" }[]) {

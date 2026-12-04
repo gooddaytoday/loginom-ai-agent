@@ -23,3 +23,21 @@ test.each([
     expect(placeholders(translations[key] ?? ""), key).toEqual(placeholders(source))
   }
 })
+
+test("Russian catalog labels name the planned actions as in the prototype", () => {
+  expect(russianPlugin["catalog.item.regression-studio.title"]).toBe("Проверить на эталоне")
+  expect(russianPlugin["catalog.item.scenario-tournament.title"]).toBe("Сравнить версии")
+  expect(russianPlugin["catalog.item.migration-bridge.title"]).toBe("Собрать пакет из SQL")
+  expect(russianPlugin["catalog.soon"]).toBe("Скоро")
+})
+
+test("Russian package actions and the public stand use the agreed labels", () => {
+  expect(russianPlugin.composerCheck).toBe("Проверить")
+  expect(russianPlugin["catalog.item.package-linter.title"]).toBe(russianPlugin.composerCheck)
+  expect(russianPlugin["check.title"]).toBe(russianPlugin.composerCheck)
+  expect(russianPlugin.composerImprove).toBe("Улучшить")
+  expect(russianPlugin["catalog.item.package-improve.title"]).toBe(russianPlugin.composerImprove)
+  expect(russianPlugin["packageView.open"]).toBe("Посмотреть в Loginom")
+  expect(russianPlugin["changes.loginom"]).toBe(russianPlugin["packageView.open"])
+  expect(russianPlugin.publicStandDescription).toContain("app.loginom.ai — публичный стенд Loginom")
+})
