@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, test } from "bun:test"
-import { access, copyFile, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises"
+import { access, copyFile, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises"
 import { createHash } from "node:crypto"
 import { dirname, join } from "node:path"
 import { tmpdir } from "node:os"
@@ -1579,6 +1579,65 @@ test("package recheck finds another conversation and reports incomplete observat
   } finally {
     LoginomHost.disconnect()
     await host.close()
+  }
+}, 15_000)
+
+test.each(["acknowledged", "rejected"])("Host shutdown before Runtime ready with %s close", async (mode) => {
+  const directory = await mkdtemp(join(fixture.directory, "runtime-starting-"))
+  const resources = join(directory, "resources")
+  const root = join(directory, "profile")
+  const started = join(directory, "runtime-pid")
+  const acknowledged = mode === "acknowledged"
+  await stageKnowledgeFixture(resources)
+  await mkdir(join(resources, "bin"))
+  await symlink(fixture.node, join(resources, "bin", process.platform === "win32" ? "node.exe" : "node"))
+  await writeFile(join(resources, "resource-manifest.json"), "{}")
+  await writeFile(join(resources, "runtime/src/managed-entry.mjs"), `
+    import { writeFileSync } from 'node:fs';
+    process.on('message', ({ id, operation }) => {
+      if (operation === 'start') writeFileSync(${JSON.stringify(started)}, String(process.pid));
+      if (operation === 'close') process.send({ id, ${acknowledged
+        ? "result: { closed: true }" : "error: 'LOGINOM_RUNTIME_CLEANUP_FAILED'"} }, () => process.disconnect());
+    });
+  `)
+  if (process.platform === "darwin") await buildKeychain(join(resources, "bin"))
+  const store = connectionStore(join(root, "connection"), cliCredentials(process.platform, { root, resources }))
+  await store.stage({ generation: 1, revision: 1, url: "http://example.test", username: "user", apiKey: "", password: "" })
+  await store.activate(1)
+  const host = await launchNodeHost({ node: fixture.node, entry: fixture.entry, root, resources, headless: true })
+  try {
+    const session = "ses_starting"
+    await host.request("connection.ready", {})
+    await host.request("acquire", { run: session, session })
+    await host.request("scope", {
+      run: session, mode: "bind", scope: { taskMessageID: "msg_original", profile: "loginom-automation" },
+    })
+    const pending = host.request("call", {
+      run: session, name: "dock_prepare", args: {}, userMessage: "msg_original",
+    }).catch((error: unknown) => error)
+    const timeout = AbortSignal.timeout(5_000)
+    while (!(await Bun.file(started).exists())) {
+      timeout.throwIfAborted()
+      await Bun.sleep(5)
+    }
+
+    const result = await host.close().catch((error: unknown) => error)
+    await expect(pending).resolves.toMatchObject({ message: "LOGINOM_HOST_CLOSED" })
+    const pid = Number(await readFile(started, "utf8"))
+    expect(() => process.kill(pid, 0)).toThrow()
+    const runtime = join(root, "runtime")
+    const receipt = (await readdir(runtime)).find((name) => name.startsWith(`runtime-close-${pid}-`))
+    if (!receipt) throw Error("Missing Runtime close receipt")
+    expect(JSON.parse(await readFile(join(runtime, receipt), "utf8"))).toMatchObject({
+      pid, closed_ack: acknowledged, exit_code: 0, exit_signal: null,
+      request_error: acknowledged ? null : "LOGINOM_RUNTIME_CLEANUP_FAILED",
+    })
+    expect({ result, exit: await host.exited }).toEqual({
+      result: acknowledged ? undefined : new Error("LOGINOM_HOST_CLEANUP_FAILED"),
+      exit: { code: acknowledged ? 0 : 1, signal: null },
+    })
+  } finally {
+    await host.close().catch(() => undefined)
   }
 }, 15_000)
 

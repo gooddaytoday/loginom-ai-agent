@@ -63,6 +63,7 @@ export class RuntimeStartupError extends Error {
   constructor(
     cause: unknown,
     readonly cleanupConfirmed: boolean,
+    readonly cancelled = false,
   ) {
     super(cause instanceof Error ? cause.message : "LOGINOM_RUNTIME_FAILED", { cause })
     this.name = "RuntimeStartupError"
@@ -433,7 +434,8 @@ async function superviseProcess(
     )
     // A closed worker does not certify server logout.
     const logoutUnconfirmed = pickerProfiles.length > 0 && cause instanceof Error && cause.message === "LOGINOM_LOGOUT_UNCONFIRMED"
-    throw new RuntimeStartupError(signal?.aborted && cleanupConfirmed && !logoutUnconfirmed ? signal.reason : cause, cleanupConfirmed)
+    const cancelled = signal?.aborted === true && !logoutUnconfirmed
+    throw new RuntimeStartupError(cancelled && cleanupConfirmed ? signal.reason : cause, cleanupConfirmed, cancelled)
   } finally {
     signal?.removeEventListener("abort", cancel)
   }

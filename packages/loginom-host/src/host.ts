@@ -394,6 +394,14 @@ export async function createLoginomHost(options: {
       },
     )
   type Runtime = Awaited<ReturnType<typeof supervise>>
+  async function runtimeForShutdown(child: Promise<Runtime>) {
+    try {
+      return await child
+    } catch (error) {
+      if (error instanceof RuntimeStartupError && error.cancelled && error.cleanupConfirmed) return
+      throw error
+    }
+  }
   const decodeWindow = Schema.decodeUnknownOption(Schema.NullOr(WindowSnapshot))
   const readyRuntimes = new WeakMap<Promise<Runtime>, Runtime>()
   const closingRuntimes = new WeakMap<Runtime, Promise<void>>()
@@ -658,7 +666,7 @@ export async function createLoginomHost(options: {
           windowsChanged()
         const results = await Promise.allSettled([
           knowledge.close(),
-          ...[...generation.children.values()].map(async (child) => (await child).close()),
+          ...[...generation.children.values()].map(async (child) => (await runtimeForShutdown(child))?.close()),
         ])
         if (results.some((result) => result.status === "rejected")) {
           shutdown.failed = true
@@ -1593,7 +1601,8 @@ export async function createLoginomHost(options: {
         [...generations.values()].flatMap((generation) => [
           generation.knowledge.request("interrupt", { all: true }),
           ...[...generation.children.values()].map(async (child) => {
-            const runtime = await child
+            const runtime = await runtimeForShutdown(child)
+            if (!runtime) return
             // Close already cancels active work and rejects new IPC requests.
             return closingRuntimes.get(runtime) ?? runtime.request("interrupt").catch((error: unknown) => {
               const closing = closingRuntimes.get(runtime)
