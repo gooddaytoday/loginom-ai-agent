@@ -5,6 +5,7 @@ import { unwrap } from "solid-js/store"
 import { createData, type CreateDataInput } from "../src/solid"
 import {
   OpenCode,
+  type FormInfo,
   type ModelInfo,
   type OpenCodeEvent,
   type Project,
@@ -21,6 +22,67 @@ const session = (viewed: number): SessionInfo => ({
   time: { created: 0, updated: 0, idle: 2, viewed },
   location: { directory: "/project" },
 })
+
+test.each(["form.created", "form.replied", "form.cancelled"] as const)(
+  "keeps %s when a session form list finishes late",
+  async (type) => {
+    const sessionID = "ses_refresh"
+    const location = { directory: "/project" }
+    const existing: FormInfo = {
+      id: "form_existing",
+      sessionID,
+      title: "Existing question",
+      fields: [{ key: "answer", type: "string" }],
+    }
+    const changed = { ...existing, id: "form_changed", title: "Changed question" }
+    const reading = Promise.withResolvers<void>()
+    const snapshot = Promise.withResolvers<Response>()
+    const api = OpenCode.make({
+      baseUrl: "http://opencode.local",
+      fetch: () => {
+        reading.resolve()
+        return snapshot.promise
+      },
+    })
+    const listeners = new Set<Parameters<CreateDataInput["event"]["listen"]>[0]>()
+    const setup = createRoot((dispose) => ({
+      data: createData({
+        api: () => api,
+        directory: location.directory,
+        event: {
+          on: () => () => {},
+          listen(handler) {
+            listeners.add(handler)
+            return () => listeners.delete(handler)
+          },
+        },
+      }),
+      dispose,
+    }))
+
+    try {
+      const sync = setup.data.session.form.sync(sessionID)
+      await reading.promise
+      const base = { id: "evt_form", created: 1, location }
+      const details: OpenCodeEvent =
+        type === "form.created"
+          ? { ...base, type, data: { form: changed } }
+          : type === "form.replied"
+            ? { ...base, type, data: { id: changed.id, sessionID, answer: { answer: "Yes" } } }
+            : { ...base, type, data: { id: changed.id, sessionID } }
+      listeners.forEach((handler) => handler({ name: details.type, details }))
+
+      snapshot.resolve(Response.json({ data: type === "form.created" ? [existing] : [existing, changed] }))
+      await sync
+
+      expect(setup.data.session.form.list(sessionID)?.map((form) => form.id)).toEqual(
+        type === "form.created" ? [existing.id, changed.id] : [existing.id],
+      )
+    } finally {
+      setup.dispose()
+    }
+  },
+)
 
 function transcriptFixture(
   snapshot: () => SessionMessageAssistant[] | Promise<SessionMessageAssistant[]>,

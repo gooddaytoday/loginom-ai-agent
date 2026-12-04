@@ -480,6 +480,7 @@ export function createData(config: CreateDataInput) {
   const sync = createSync()
   let activeUpdates: Map<string, DataSessionStatus | undefined> | undefined
   const pendingUpdates = new Map<string, Map<string, PendingUpdate>>()
+  const formUpdates = new Map<string, Map<string, FormInfo | undefined>>()
 
   function setSessionActive(sessionID: string, status: DataSessionStatus) {
     activeUpdates?.set(sessionID, status)
@@ -510,6 +511,7 @@ export function createData(config: CreateDataInput) {
   }
 
   function removeForm(sessionID: string, formID: string, ref?: LocationRef) {
+    formUpdates.get(sessionID)?.set(formID, undefined)
     const forms = store.session.form[sessionID]
     if (!forms) return false
     const location = ref && locationKey(ref)
@@ -1635,13 +1637,17 @@ export function createData(config: CreateDataInput) {
         // it, and a read served before the location's VCS provider loaded has neither.
         refreshLocation("vcs", result.location.vcs, location)
         break
-      case "form.created":
-        if (store.session.form[event.data.form.sessionID]?.some((form) => form.id === event.data.form.id)) break
-        setStore("session", "form", event.data.form.sessionID, [
-          ...(store.session.form[event.data.form.sessionID] ?? []),
-          event.data.form.sessionID === "global" ? { ...event.data.form, location } : event.data.form,
+      case "form.created": {
+        const { form } = event.data
+        formUpdates.get(form.sessionID)?.set(form.id, form)
+        const forms = store.session.form[form.sessionID] ?? []
+        if (forms.some((item) => item.id === form.id)) break
+        setStore("session", "form", form.sessionID, [
+          ...forms,
+          form.sessionID === "global" ? { ...form, location } : form,
         ])
         break
+      }
       case "shell.created":
         setStore("location", locationKey(location), (data) => ({
           shell: {
@@ -2298,9 +2304,20 @@ export function createData(config: CreateDataInput) {
               return
             }
             const started = deletionEpoch
-            const list = await api().session.form.list({ sessionID }).catch(evictMissing)
-            if ((deletedAt.get(sessionID) ?? 0) > started) return
-            setStore("session", "form", sessionID, list)
+            const updates = new Map<string, FormInfo | undefined>()
+            formUpdates.set(sessionID, updates)
+            try {
+              const list = await api().session.form.list({ sessionID }).catch(evictMissing)
+              if ((deletedAt.get(sessionID) ?? 0) > started) return
+              const forms = new Map(list.map((form) => [form.id, form]))
+              updates.forEach((form, id) => {
+                if (form) forms.set(id, form)
+                else forms.delete(id)
+              })
+              setStore("session", "form", sessionID, [...forms.values()])
+            } finally {
+              formUpdates.delete(sessionID)
+            }
           })
         },
         invalidate(sessionID: string, ref?: LocationRef) {

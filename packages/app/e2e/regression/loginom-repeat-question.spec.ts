@@ -9,7 +9,7 @@ import { timelinePresets } from "@opencode/session-ui/timeline/detail"
 import { expect, test } from "@playwright/test"
 import { Schema } from "effect"
 import { repeatGuard } from "../../../loginom-agent/src/repeat-guard"
-import { SERVER, sessionHref } from "../utils/app"
+import { SERVER, holdRoute, sessionHref } from "../utils/app"
 import { installSseTransport } from "../utils/sse-transport"
 import { assistantMessage, toolPart, userMessage, userText } from "../utils/timeline"
 import { expectSessionTitle } from "../utils/waits"
@@ -30,7 +30,7 @@ const hint = "Проверь только заголовок"
 const decodeReply = Schema.decodeUnknownSync(Schema.Struct({ answer: Form.Answer }))
 
 const scenarios: { width: number; newTimeline: boolean; answer: FormAnswer; button: string; calls: number }[] = [
-  { width: 1280, newTimeline: false, answer: { decision: "continue" }, button: "Продолжить", calls: 3 },
+  { width: 1440, newTimeline: false, answer: { decision: "continue" }, button: "Продолжить", calls: 3 },
   { width: 390, newTimeline: true, answer: { decision: "stop" }, button: "Остановить", calls: 2 },
   { width: 390, newTimeline: false, answer: { decision: "hint", hint }, button: "Отправить", calls: 2 },
 ]
@@ -109,14 +109,12 @@ for (const scenario of scenarios) {
     })
 
     const replies: unknown[] = []
-    let pending: ReturnType<typeof wireForm> | undefined
     await mockWorkspace(page, {
       name: "Repeat",
       directory,
       sessions: [{ id: sessionID, title }],
       pageMessages: () => ({ items: [user, ...completed, current] }),
       sessionStatus: { [sessionID]: { type: "busy" } },
-      forms: () => (pending && !replies.length ? [pending] : []),
       onFormReply: (request) => {
         replies.push(request)
         reply.resolve({ status: "answered", answer: decodeReply(request.body).answer })
@@ -126,7 +124,13 @@ for (const scenario of scenarios) {
         settings: { general: { newTimeline: scenario.newTimeline, timelineDetail: timelinePresets[2].value } },
       },
     })
+    const stale = await holdRoute(
+      page,
+      ({ origin, pathname }) => origin === SERVER && pathname === `/api/session/${sessionID}/form`,
+      { method: "GET" },
+    )
     await page.goto(sessionHref(sessionID))
+    const formRequest = await stale.arrived
     await transport.waitForConnection()
     await expectSessionTitle(page, title)
     await expect(page.getByText(user.text)).toBeVisible()
@@ -140,7 +144,7 @@ for (const scenario of scenarios) {
       throw error
     })
 
-    pending = wireForm(await opened.promise)
+    const pending = wireForm(await opened.promise)
     const formID = pending.id
     expect(calls).toEqual(["call_repeat_1", "call_repeat_2"])
     await transport.send({
@@ -155,6 +159,9 @@ for (const scenario of scenarios) {
     const question = dock.locator('[data-component="dock-prompt"][data-kind="question"]')
     await expect(question).toHaveCount(1)
     await expect(question.getByText(/Агент собирается в третий раз/)).toBeVisible()
+    const staleResponse = page.waitForResponse((response) => response.request() === formRequest)
+    stale.release()
+    expect(await (await staleResponse).json()).toEqual({ data: [] })
     await expect(dock.locator('[data-component="composer"]')).toHaveCount(0)
     await expect(row).toHaveCount(1)
     await expect(row).toHaveText(summary)
