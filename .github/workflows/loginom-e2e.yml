@@ -81,9 +81,13 @@ jobs:
         run: |
           shopt -s nullglob
           packages=("$APT_ARCHIVES"/*.deb)
+          empty_sources="$RUNNER_TEMP/loginom-e2e-apt-sources"
+          mkdir -p "$empty_sources"
+          touch "$empty_sources/sources.list"
           # The same runner image and Playwright version need the same additional .debs.
           if [[ "$APT_CACHE_HIT" == 'true' && ${#packages[@]} -gt 0 ]] &&
-            sudo apt-get install -y --no-install-recommends --no-download "${packages[@]}" &&
+            sudo apt-get -o Dir::Etc::sourcelist="$empty_sources/sources.list" -o Dir::Etc::sourceparts="$empty_sources" \
+              install -y --no-install-recommends "${packages[@]}" &&
             bunx --no-install playwright install-deps --dry-run chromium; then
             exit 0
           fi
