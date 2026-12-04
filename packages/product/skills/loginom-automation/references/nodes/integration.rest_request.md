@@ -59,11 +59,11 @@ Empty Response: port 1; ErrorCode ≠ 0 → REST_RESPONSE_BODY_MISSING:
 Empty result ≠ success; retry on request only.
 Один `Response` с массивами записей, включая вложенные: [JSON в дерево](trees.from_json.md) → [Дерево в таблицу](trees.to_table.md).
 Объект без массива: Калькулятор → Свёртка → Кросс-таблица.
-Для разбора нескольких документов в строках REST используй один `programming.javascript`
+Для нескольких документов в строках REST используй один `programming.javascript`
 (JSON.parse(Response), Append per record with its RequestID); no RequestID splits. Не объединяй ответы.
 JS: JSON.parse/reviver round >2^53; quote 16+ digits first (String):
 `text.replace(/("(?:\\.|[^"\\])*")|([:,[]\s*)(-?\d{16,})(?=\s*[,}\]])/g,(m,s,p,n)=>s||p+'"'+n+'"')`
-Запрошенное дерево не заменяй JavaScript.
+Если просят дерево, не подменяй дерево JavaScript.
 
 ## Сведение и завершение
 
