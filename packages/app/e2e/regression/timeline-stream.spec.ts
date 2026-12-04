@@ -1,3 +1,4 @@
+import { expectTargetSize, narrowViewports } from "../utils/narrow-layout"
 import { expect, test, type Locator, type Page } from "@playwright/test"
 import type { SessionMessageAssistant, SessionMessageInfo, ShellInfo } from "@opencode/client/promise"
 import { Schema } from "effect"
@@ -5478,5 +5479,24 @@ for (const width of [1280, 390]) {
     await refreshed
     await expect(page.getByText("Узел не выполнился: В источнике отсутствует столбец «Дата»")).toBeVisible()
     await expect(showNode).toHaveCount(0)
+  })
+}
+
+for (const viewport of narrowViewports) {
+  test(`narrow layout: Loginom step details has a full-size target at ${viewport.width}px`, async ({ page }) => {
+    await setupTimeline(page, {
+      locale: "ru",
+      viewport,
+      settings: { newTimeline: false },
+      messages: [
+        userMessage([userText("Запусти сценарий продаж.")]),
+        assistantMessage([
+          toolPart("prt_step_details", "loginom_dock_node_wait", "error", {}, { metadata: { loginom: receipts.nativeNodeFailure } }),
+        ]),
+      ],
+    })
+    const details = page.getByRole("button", { name: "Показать подробности шага", exact: true })
+    await details.scrollIntoViewIfNeeded()
+    await expectTargetSize(details)
   })
 }
