@@ -31,9 +31,10 @@ const state: {
   host?: Awaited<ReturnType<typeof createLoginomHost>>
   port?: ReturnType<typeof loginomHostPort>
   stopping?: Promise<void>
+  preparingClose: boolean
   closed: boolean
   setupVerified: boolean
-} = { closed: false, setupVerified: false }
+} = { preparingClose: false, closed: false, setupVerified: false }
 const port: HostPort = {
   postMessage: (value) => reply(value),
   on: (event, listener) => {
@@ -93,8 +94,10 @@ async function dispatch(message: unknown) {
     if (message.method === "close") {
       // Close is also valid after a rejected or still pending start. Exclude
       // this close request from its own drain.
+      state.preparingClose = true
       void Promise.resolve(state.host?.preparePackageViewShutdown()).then(async (ready) => {
         if (ready === false) {
+          state.preparingClose = false
           reply({ id: message.id, result: { closed: false, packageViewBlocked: true } })
           return
         }
@@ -105,7 +108,7 @@ async function dispatch(message: unknown) {
       )
       return
     }
-    if (state.closed) throw new Error("LOGINOM_HOST_CLOSED")
+    if (state.preparingClose || state.closed) throw new Error("LOGINOM_HOST_CLOSED")
     if (message.method === "start") {
       if (state.starting || state.host) throw new Error("LOGINOM_HANDSHAKE_INVALID")
       if (
