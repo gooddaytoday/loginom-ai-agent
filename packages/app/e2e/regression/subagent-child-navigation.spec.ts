@@ -177,7 +177,7 @@ test("keeps the active nested session visible in a narrow desktop header", async
   await expect(page).toHaveURL(sessionHref(parentID))
 })
 
-test("restores the project name after closing review in a nested session", async ({ page }) => {
+test("keeps the project name while toggling review in a nested session", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
   await mockWorkspace(page, {
     name: "Project with a moderately long display name",
@@ -200,7 +200,8 @@ test("restores the project name after closing review in a nested session", async
   await header.screenshot({ path: test.info().outputPath("nested-header-before-review.png") })
 
   await review.click()
-  await expect(project).toBeHidden()
+  await expect(review).toHaveAttribute("aria-expanded", "true")
+  await expect(project).toBeVisible()
   await review.click()
   await expect.poll(() => row.evaluate((element) => element.getBoundingClientRect().width)).toBe(width)
   await expect(project).toBeVisible()
