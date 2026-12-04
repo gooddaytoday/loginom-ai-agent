@@ -58,16 +58,15 @@ export async function prepareAgent(root: string, binary: string, account: Accoun
     if (result.timedOut) throw Error(`${stage}: exceeded ${timeoutMs / 1000}s`)
     if (result.sandboxError) throw Error(`${stage}: bubblewrap boundary failed`)
     if (result.processCleanup.status !== "confirmed") throw Error(`${stage}: CLI process cleanup unconfirmed`)
-    if (!result.processCleanup.capture_complete || result.exitCode !== 0) {
-      const knownCodes = [...new Set((result.stdout + result.stderr).match(/\b(?:LOGINOM_[A-Z_]{5,}|ERR_[A-Z_]{5,}|PROFILE_[A-Z_]{5,}|EACCES|ENOENT|EPERM)\b/gu) ?? [])]
-      throw Error(`${stage}: CLI exit ${result.exitCode}, output capture ${result.processCleanup.capture_complete ? "complete" : "failed"}${knownCodes.length ? ` (${knownCodes.join(", ")})` : ""}`)
-    }
-    return result.stdout
+    if (!result.processCleanup.capture_complete) throw Error(`${stage}: CLI output capture failed`)
+    return result
   }
 
   const setup = await invoke("loginom setup", ["loginom", "setup", "--headless", "--stdin-json", "--format", "json"],
     JSON.stringify(account), 180_000)
-  const connection = parseJson(setup, "loginom setup")
+  if (setup.exitCode !== 0)
+    throw Error(`loginom setup: CLI exit ${setup.exitCode}${codesSuffix(setup.stdout + setup.stderr)}`)
+  const connection = parseJson(setup.stdout, "loginom setup")
   if (connection.browser?.state !== "verified") {
     const status = [connection.state, connection.browser?.state, connection.browser?.failure, connection.browser?.lastCheck?.failure]
       .filter((value): value is string => typeof value === "string" && /^[a-zA-Z0-9_-]{1,60}$/u.test(value))
@@ -84,21 +83,43 @@ export async function prepareAgent(root: string, binary: string, account: Accoun
   }), { mode: 0o600 })
 
   return async (prompt: string) => {
-    const output = await invoke("model", ["run", "--headless", "--format", "json", "--dir", workspace, "--model", model,
+    const result = await invoke("model", ["run", "--headless", "--format", "json", "--dir", workspace, "--model", model,
       "--variant", variant, "--dangerously-skip-permissions"], prompt, 720_000)
-    const events = output.trim().split("\n").map(line => parseJson(line, "model"))
-    if (events.some(event => event.type === "error") || !events.some(event =>
-      event.type === "step_finish" && event.part?.tokens?.output > 0))
-      throw Error("model: completion with generated tokens was not observed")
-    // Treat intermediate messages before the last tool call as progress, not the final reply.
-    const lastTool = events.findLastIndex(event => event.type === "tool_use")
-    const reply = events.slice(lastTool + 1).filter(event => event.type === "text")
-      .map(event => typeof event.part?.text === "string" ? event.part.text : "").join("\n")
-    const storageTools = events.filter(event => event.type === "tool_use")
-      .map(event => String(event.part?.tool))
-      .filter(name => /^loginom_dock_storage_(?:copy|list|download|upload|move|rename|delete|create_dir)$/.test(name))
-    return { reply, storageTools }
+    return readModelReply(result.stdout, result.exitCode)
   }
+}
+
+type ModelEvent = {
+  type: string
+  part?: { reason?: string; tokens?: { output: number }; text?: string; tool?: string }
+  error?: { name?: string }
+}
+
+export function readModelReply(output: string, cliExitCode: number) {
+  const events: ModelEvent[] = output.trim().split("\n").map(line => parseJson(line, "model"))
+  const cliErrorCodes = events.filter(event => event.type === "error").map(event => event.error?.name ?? "UNKNOWN")
+  // The standalone CLI reports unresolved tool failures after a completed model turn.
+  // Studio verification, together with the final reply, decides this functional outcome.
+  const completedWithToolFailure = cliExitCode === 1 && cliErrorCodes.length > 0 &&
+    cliErrorCodes.every(code => code === "CLI_TOOL_FAILED")
+  if (!completedWithToolFailure && (cliExitCode !== 0 || cliErrorCodes.length))
+    throw Error(`model: CLI exit ${cliExitCode}${codesSuffix(output)}`)
+
+  const lastTool = events.findLastIndex(event => event.type === "tool_use")
+  const finalEvents = events.slice(lastTool + 1)
+  const reply = finalEvents.filter(event => event.type === "text").map(event => event.part?.text ?? "").join("\n")
+  if (!reply.trim() || !finalEvents.some(event => event.type === "step_finish" &&
+    event.part?.reason === "stop" && (event.part.tokens?.output ?? 0) > 0))
+    throw Error("model: final reply with a completed model turn was not observed")
+
+  const storageTools = events.filter(event => event.type === "tool_use").map(event => event.part?.tool)
+    .filter((name): name is string => typeof name === "string" && /^loginom_dock_storage_[a-z_]+$/u.test(name))
+  return { reply, storageTools, cliExitCode, cliErrorCodes }
+}
+
+function codesSuffix(output: string) {
+  const codes = [...new Set(output.match(/\b(?:CLI_[A-Z_]{5,}|LOGINOM_[A-Z_]{5,}|ERR_[A-Z_]{5,}|PROFILE_[A-Z_]{5,}|EACCES|ENOENT|EPERM)\b/gu) ?? [])]
+  return codes.length ? ` (${codes.join(", ")})` : ""
 }
 
 function parseJson(text: string, stage: string) {

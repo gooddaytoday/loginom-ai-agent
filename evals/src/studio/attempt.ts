@@ -51,7 +51,7 @@ export async function attempt(caseSha: string) {
     fixture: null as { folder: string; bytes: number; sha256: string } | null,
     observed: null as {
       files: { name: string; bytes: number | null; sha256: string | null }[]
-      exactCopyPathInFinalReply: boolean; storageTools: string[]
+      exactCopyPathInFinalReply: boolean; storageTools: string[]; cliExitCode: number; cliErrorCodes: string[]
     } | null,
     outcome: "ERROR" as "PASS" | "FAIL" | "ERROR",
     reasons: [] as string[],
@@ -103,6 +103,8 @@ export async function attempt(caseSha: string) {
       })),
       exactCopyPathInFinalReply: !reasons.includes("copy path missing from final reply"),
       storageTools: response.storageTools,
+      cliExitCode: response.cliExitCode,
+      cliErrorCodes: response.cliErrorCodes,
     }
     report.outcome = reasons.length ? "FAIL" : "PASS"
     report.reasons = reasons
