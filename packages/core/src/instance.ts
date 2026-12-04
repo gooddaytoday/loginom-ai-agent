@@ -35,6 +35,7 @@ import { InstancePlugins } from "./plugin/instance.js"
 import { PluginSupervisor } from "./plugin/supervisor.js"
 import { WorktreeStrategies } from "./worktree/strategies.js"
 import { Pty } from "./pty.js"
+import { TerminalPolicy } from "./terminal-policy.js"
 import { Shell } from "./shell.js"
 import { ShellSelect } from "./shell/select.js"
 import { Reference } from "./reference.js"
@@ -89,6 +90,7 @@ const nodes = [
   ShellSelect.node,
   Pty.node,
   Shell.node,
+  TerminalPolicy.node,
   Skill.node,
   InstructionBuiltIns.node,
   InstructionDiscovery.node,

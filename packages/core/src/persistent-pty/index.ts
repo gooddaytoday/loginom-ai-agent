@@ -19,6 +19,7 @@ import { SessionEvent } from "@opencode/schema/session-event"
 import { Bus } from "../bus.js"
 import { Pty } from "@opencode/schema/pty"
 import { Global } from "@opencode/util/global"
+import { TerminalPolicy } from "../terminal-policy.js"
 import { ShellSelect } from "../shell/select.js"
 import {
   makeDaemonTransport,
@@ -141,12 +142,12 @@ export interface Interface {
       readonly cols?: number
       readonly rows?: number
     },
-  ) => Effect.Effect<Info, InvalidCwdError | UnavailableError>
+  ) => Effect.Effect<Info, InvalidCwdError | UnavailableError | TerminalPolicy.DisabledError>
   readonly write: (
     id: Pty.ID,
     data: string,
     attachmentID?: string,
-  ) => Effect.Effect<void, NotFoundError | UnavailableError>
+  ) => Effect.Effect<void, NotFoundError | UnavailableError | TerminalPolicy.DisabledError>
   readonly resize: (
     id: Pty.ID,
     cols: number,
@@ -158,14 +159,14 @@ export interface Interface {
     attachmentID: string,
     cols: number,
     rows: number,
-  ) => Effect.Effect<void, NotFoundError | UnavailableError>
+  ) => Effect.Effect<void, NotFoundError | UnavailableError | TerminalPolicy.DisabledError>
   readonly input: (
     id: Pty.ID,
     attachmentID: string,
     cols: number,
     rows: number,
     data: Uint8Array,
-  ) => Effect.Effect<void, NotFoundError | UnavailableError>
+  ) => Effect.Effect<void, NotFoundError | UnavailableError | TerminalPolicy.DisabledError>
   readonly rename: (id: Pty.ID, title: string | null) => Effect.Effect<Info, NotFoundError | UnavailableError>
   readonly snapshot: (id: Pty.ID) => Effect.Effect<Snapshot, NotFoundError | UnavailableError>
   readonly read: (sessionID: Session.ID, lines?: number) => Effect.Effect<ReadResult | null, UnavailableError>
@@ -179,7 +180,7 @@ export interface Interface {
   readonly handoffPrepared: () => boolean
   readonly attach: (id: Pty.ID, input: SubscribeInput) => Effect.Effect<Attachment, NotFoundError | UnavailableError>
   /** Starts the daemon if needed. Fall back to another spawner only on `UnavailableError`. */
-  readonly createPipe: (input: CreatePipeInput) => Effect.Effect<PipeInfo, UnavailableError | RequestError>
+  readonly createPipe: (input: CreatePipeInput) => Effect.Effect<PipeInfo, UnavailableError | RequestError | TerminalPolicy.DisabledError>
   /** Resolves when the process exits, on its own connection with no timeout; interrupting closes it. */
   readonly waitPipe: (id: number) => Effect.Effect<PipeExit, UnavailableError | RequestError>
   /** `ProcessNotFoundError` for an unknown id, a PTY, or when no daemon is running. */
@@ -203,6 +204,8 @@ const makeLayer = (options: Options = {}) =>
       const bus = yield* Bus.Service
       const scope = yield* Effect.scope
       const global = yield* Global.Service
+      const terminalPolicy = yield* TerminalPolicy.Service
+      const terminalAllowed = terminalPolicy.source.pipe(Effect.map((source) => source === undefined))
       const context = yield* Effect.context()
       const runFork = Effect.runForkWith(context)
       let binary: Promise<string> | undefined
@@ -216,6 +219,10 @@ const makeLayer = (options: Options = {}) =>
           })),
         options.handoff,
       ).pipe(Effect.mapError(unavailable))
+      const terminalRequest = (value: object, start = false) =>
+        daemon.request(value, start, terminalAllowed).pipe(
+          Effect.mapError((error) => error.kind === "policy" ? new TerminalPolicy.DisabledError() : unavailable(error)),
+        )
       const removing = new Set<Pty.ID>()
       // Controller activity selects a terminal; observer reads and pane visibility do not.
       const current = new Map<Session.ID, Pty.ID>()
@@ -254,9 +261,7 @@ const makeLayer = (options: Options = {}) =>
         )
         if (!directory) return yield* new InvalidCwdError({ cwd, message: `cwd is not a directory: ${cwd}` })
         const online = yield* Effect.promise(HostNetwork.onlineSignal)
-        if (online?.aborted) return yield* new UnavailableError({ message: "The network policy disables the terminal" })
-        const response = yield* request(
-          daemon,
+        const response = yield* terminalRequest(
           {
             op: "create_pty",
             program: input.command ?? ShellSelect.environment(global.bin),
@@ -275,7 +280,7 @@ const makeLayer = (options: Options = {}) =>
         if (online) {
           if (online.aborted) {
             yield* remove(terminal.id).pipe(Effect.ignore)
-            return yield* new UnavailableError({ message: "The network policy disables the terminal" })
+            return yield* new TerminalPolicy.DisabledError()
           }
           const terminals = onlineTerminals.get(online)
           if (terminals) terminals.add(terminal.id)
@@ -297,10 +302,16 @@ const makeLayer = (options: Options = {}) =>
       }, Effect.uninterruptible)
 
       // Sends a terminal command that answers "ok"; `select` marks the terminal as its session's current one.
-      const command = (id: Pty.ID, op: string, body: object, select: boolean) =>
+      const command = <E>(
+        id: Pty.ID,
+        op: string,
+        body: object,
+        select: boolean,
+        send: (value: object) => Effect.Effect<WireResponse, E>,
+      ) =>
         Effect.gen(function* () {
           const terminal = yield* get(id)
-          const response = yield* request(daemon, { op, id: fromID(id), ...body })
+          const response = yield* send({ op, id: fromID(id), ...body })
           if (response.type !== "ok") return yield* unexpected(response)
           if (select) current.set(terminal.sessionID, id)
         })
@@ -311,17 +322,18 @@ const makeLayer = (options: Options = {}) =>
           "write",
           { attachment_id: attachmentID ?? null, data_base64: Buffer.from(data).toString("base64") },
           false,
+          terminalRequest,
         ),
       )
 
       const resize = Effect.fn("PersistentPty.resize")(
         (id: Pty.ID, cols: number, rows: number, attachmentID?: string) =>
-          command(id, "resize", { attachment_id: attachmentID ?? null, cols, rows }, true),
+          command(id, "resize", { attachment_id: attachmentID ?? null, cols, rows }, true, (value) => request(daemon, value)),
       )
 
       const control = Effect.fn("PersistentPty.control")(
         (id: Pty.ID, attachmentID: string, cols: number, rows: number) =>
-          command(id, "control", { attachment_id: attachmentID, cols, rows }, true),
+          command(id, "control", { attachment_id: attachmentID, cols, rows }, true, terminalRequest),
       )
 
       const input = Effect.fn("PersistentPty.input")(
@@ -331,6 +343,7 @@ const makeLayer = (options: Options = {}) =>
             "input",
             { attachment_id: attachmentID, cols, rows, data_base64: Buffer.from(data).toString("base64") },
             true,
+            terminalRequest,
           ),
       )
 
@@ -497,8 +510,9 @@ const makeLayer = (options: Options = {}) =>
               metadata: input.metadata,
             },
             true,
+            terminalAllowed,
           )
-          .pipe(Effect.mapError(pipeError))
+          .pipe(Effect.mapError((error) => error.kind === "policy" ? new TerminalPolicy.DisabledError() : pipeError(error)))
         if (response.type !== "created") return yield* unexpectedPipe(response)
         return toPipeInfo(response.process)
       })
@@ -571,7 +585,7 @@ export const configured = (options?: Options) =>
   makeGlobalNode({
     service: Service,
     layer: options === undefined ? layer : makeLayer(options),
-    deps: [Bus.node, Global.node],
+    deps: [Bus.node, Global.node, TerminalPolicy.node],
   })
 export const node = configured()
 

@@ -99,7 +99,7 @@
       "id": "CAT-01",
       "title": "Manifests and lockfile",
       "paths": ["bun.lock", "**/package.json"],
-      "note": "Keep @types/mime-types in packages/util/package.json for filtered installs that typecheck util source. LAB-2354: Host depends on the Runtime workspace for filtered installs, and Runtime declares yaml as a production dependency for the shared bundled-skill verifier. LAB-2456: Product declares jsonc-parser for the shared profile network-mode reader. LAB-2676: app declares a development-only protocol dependency for its e2e mocks. LAB-2918: the Studio dashboard shell uses the shared Desktop channel URI mapping and a build-only compressor to fit its size budget. LAB-3015: lock the product Hub TUF client and catalog schema dependencies. LAB-3125: export policy-backed provider setup observation from the private GUI plugins package. LAB-2985: export the shared todo reader from session-ui."
+      "note": "Keep @types/mime-types in packages/util/package.json for filtered installs that typecheck util source. LAB-2354: Host depends on the Runtime workspace for filtered installs, and Runtime declares yaml as a production dependency for the shared bundled-skill verifier. LAB-2456: Product declares jsonc-parser for the shared profile network-mode reader. LAB-2676: app declares a development-only protocol dependency for its e2e mocks. LAB-2918: the Studio dashboard shell uses the shared Desktop channel URI mapping and a build-only compressor to fit its size budget. LAB-3015: lock the product Hub TUF client and catalog schema dependencies. LAB-3125: export policy-backed provider setup observation from the private GUI plugins package. LAB-2985: export the shared todo reader from session-ui. LAB-3061: Core depends on Product for machine and profile network policy."
     },
     {
       "id": "CAT-02",
@@ -213,8 +213,8 @@
         "packages/plugin/src/promise/adapter.ts", "packages/plugin/README.md"
       ],
       "notes": {
-        "packages/client/src/promise/generated/types.ts": "LAB-3254: Generate the shared forbidden response for shell and terminal admission.",
-        "packages/client/src/promise/generated/client.ts": "LAB-3254: Generate client handling for the shell and terminal forbidden responses.",
+        "packages/client/src/promise/generated/types.ts": "LAB-3254: Generate the shared forbidden response for shell and terminal admission. LAB-3061: include ForbiddenError in the generated shell and terminal creation responses.",
+        "packages/client/src/promise/generated/client.ts": "LAB-3254: Generate client handling for the shell and terminal forbidden responses. LAB-3061: decode the declared HTTP 403 responses for shell and terminal creation.",
         "packages/core/src/session/projector.ts": "LAB-3162: Project the temporary fork marker atomically with the copied history.",
         "packages/core/test/fixture/policy.ts": "LAB-2842: complete the permission domain in the policy test fixture. LAB-2840: supply the provider transform to the standalone policy fixture.",
         "packages/core/test/plugin/host.ts": "LAB-2842: complete the permission domain in the plugin host test fixture.",
@@ -238,6 +238,7 @@
         "packages/core/src/permission.ts": "C3.2: a competing reply returns ReplyInProgressError while the request remains pending. C3.23: explicit save: [] skips saved project permissions. LAB-3029 (#65899): recognize blanket action denies followed by narrow denies. LAB-3029 (#66000): calculate the saved scope for web approvals and match root queries with or without a slash.",
         "packages/core/test/permission.test.ts": "C3.2: concurrent replies. C3.23: empty save scope cannot inherit or create saved project permissions. LAB-3029 (#65899): cover blanket denies and reachable exceptions. LAB-3029 (#66000): cover persisted web approval for a repeated slashless query, a different host and port, and configured denial.",
         "packages/server/test/loginom-dock-catalog.test.ts": "LAB-2697: check that a copy-only conversation grant leaves a simultaneous ordinary Save question pending.",
+        "packages/protocol/openapi.json": "LAB-3061: document ForbiddenError for session shell and both terminal creation routes.",
         "packages/server/src/handlers/permission.ts": "C3.2. permission.reply returns the existing 409 ConflictError for an in-progress reply and 404 for a closed request."
       }
     },
@@ -302,13 +303,13 @@
         "packages/server/test/loginom-permissions.test.ts"
       ],
       "notes": {
-        "packages/app/e2e/regression/settings.spec.ts": "LAB-2456: verify the disabled terminal in a closed network and editable permissions while the product plugin activates. LAB-2613: verify wheel routing with the settings sidebar overflowing and after resizing so it fits. LAB-2676: Complete the settings integration, credential, MCP, skill, and plugin fixtures. LAB-2840: verify the provider recommendations in the model picker and its expanded list. LAB-3017: exercise all network choices and administrator locks at desktop and narrow widths. LAB-3062: exercise the policy notice after RPC registration, non-blocking diagnostics, report export and recovery. LAB-3254: verify that changing the preference changes the active mode on the same service. LAB-2987: save a replacement Loginom account after a slow check and ignore a superseded check. LAB-3125: Verify custom server setup under connection policy and after cold plugin activation in settings and the provider picker. LAB-2985: open Appearance and check its theme selector and links at 1440 and 390 pixels. LAB-2986: verify model server terminology, toast placement, status size, and focus on the first field when opening Settings from a conversation. LAB-3372: Check the narrow tab layout labels and the More providers target. LAB-3325: Verify Escape on each visible settings tab and query clearing in Models and Shortcuts. Verify that Escape from the Providers dialog restores the original Connect button after a catalog refresh and verify both Escapes after Console OAuth at wide and narrow widths in Web and Desktop. Cover cancelling, denying and waiting on Console OAuth with lost focus, and verify focus transfer after API-key connections with delayed or empty model catalogs. Wait for the account menu and the removed OpenRouter row to leave before checking that Escape exits Settings. Verify that an open account menu still gets the first Escape after focus falls to the body.",
+        "packages/app/e2e/regression/settings.spec.ts": "LAB-2456: verify the disabled terminal in a closed network and editable permissions while the product plugin activates. LAB-2613: verify wheel routing with the settings sidebar overflowing and after resizing so it fits. LAB-2676: Complete the settings integration, credential, MCP, skill, and plugin fixtures. LAB-2840: verify the provider recommendations in the model picker and its expanded list. LAB-3017: exercise all network choices and administrator locks at desktop and narrow widths. LAB-3062: exercise the policy notice after RPC registration, non-blocking diagnostics, report export and recovery. LAB-3254: verify that changing the preference changes the active mode on the same service. LAB-2987: save a replacement Loginom account after a slow check and ignore a superseded check. LAB-3125: Verify custom server setup under connection policy and after cold plugin activation in settings and the provider picker. LAB-2985: open Appearance and check its theme selector and links at 1440 and 390 pixels. LAB-2986: verify model server terminology, toast placement, status size, and focus on the first field when opening Settings from a conversation. LAB-3372: Check the narrow tab layout labels and the More providers target. LAB-3325: Verify Escape on each visible settings tab and query clearing in Models and Shortcuts. Verify that Escape from the Providers dialog restores the original Connect button after a catalog refresh and verify both Escapes after Console OAuth at wide and narrow widths in Web and Desktop. Cover cancelling, denying and waiting on Console OAuth with lost focus, and verify focus transfer after API-key connections with delayed or empty model catalogs. Wait for the account menu and the removed OpenRouter row to leave before checking that Escape exits Settings. Verify that an open account menu still gets the first Escape after focus falls to the body. LAB-3061: verify administrator permission locks and one-time shell confirmation at 1440 and 390, including a delayed settings refresh.",
         "packages/core/src/managed-policy.ts": "LAB-3125: Evaluate one representative of each equivalent fixed-length resource class with the existing ordered policy decision.",
         "packages/util/src/wildcard.ts": "LAB-3125: Share wildcard normalization and optional trailing wildcard syntax with policy resource enumeration.",
         "packages/app/src/settings/shell.tsx": "LAB-2986: focus the first visible enabled field when entering Settings from a conversation. LAB-3325: register Settings as the dialog focus fallback and handle Escape when its controls lose focus.",
         "packages/app/e2e/utils/mock-api.ts": "LAB-2456: return the server's rpc.unavailable error for a cold plugin. LAB-2676: Match mock JSON responses to the protocol by HTTP method and path.",
         "packages/app/e2e/utils/mock-server.ts": "LAB-2456: let settings tests model rpc.unavailable until plugin activation. LAB-2676: Check handler and seed responses against protocol and generated wire types. LAB-2945: Report the requested page size to message list observers. LAB-2838: answer conversation-skill availability as the server does in a dashboard chat. LAB-3325: allow the OAuth fixture to return failed attempts with a reason. LAB-3062: return the service's default network status when the policy banner reads it.",
-        "packages/server/test/loginom-permissions.test.ts": "LAB-2456: verify that a closed network rejects a model shell call even with a saved profile permission."
+        "packages/server/test/loginom-permissions.test.ts": "LAB-2456: verify that a closed network rejects a model shell call even with a saved profile permission. LAB-3061: cover both closed modes, all shell entry points and revocation during pending approval."
       }
     },
     {
@@ -319,7 +320,7 @@
         "packages/core/test/session-skill.test.ts", "packages/core/test/session-owned.test.ts"
       ],
       "notes": {
-        "packages/server/src/handlers/session.ts": "LAB-3254: Refuse manual shell commands when the live policy closes the terminal.",
+        "packages/server/src/handlers/session.ts": "LAB-3254: Refuse manual shell commands when the live policy closes the terminal. LAB-3061: surface the shell policy refusal as ForbiddenError.",
         "packages/protocol/src/groups/session.ts": "LAB-3254: Declare the forbidden response for manual shell commands."
       }
     },
@@ -339,6 +340,10 @@
         "packages/core/test/shell-restart.test.ts", "packages/server/test/schedule.test.ts",
         "packages/sdk/test/embedded.test.ts", "packages/core/src/schedule/check.ts",
         "packages/core/src/tool/plugin/shell.ts", "packages/core/src/tool.ts", "packages/core/src/formatter.ts",
+        "packages/core/test/tool-shell.test.ts", "packages/core/test/schedule.test.ts",
+        "packages/core/src/persistent-pty/daemon.ts", "packages/core/src/persistent-pty/index.ts",
+        "packages/core/src/pty.ts", "packages/core/test/persistent-pty-daemon.test.ts",
+        "packages/core/test/persistent-pty-session.test.ts", "packages/core/test/fixture/persistent-pty-daemon.ts",
         "packages/core/src/session/execution/restart.ts", "packages/core/test/session-execution.test.ts",
         "packages/core/test/subagent-idle-e2e.test.ts", "packages/core/src/plugin/product.ts", "packages/core/src/session.ts",
         "packages/core/src/session/history.ts", "packages/core/src/session/context.ts",
@@ -352,7 +357,11 @@
         "packages/core/src/model-resolver.ts", "packages/core/src/models-dev.ts", "packages/core/test/models.test.ts",
         "packages/server/test/loginom-model-server.test.ts", "packages/server/test/loginom-node-output.test.ts",
         "packages/cli/src/index.ts", "packages/cli/src/framework/runtime.ts", "packages/cli/src/startup-telemetry.ts",
-        "packages/cli/test/otlp-startup.test.ts"
+        "packages/cli/test/otlp-startup.test.ts",
+        "packages/core/src/instance.ts", "packages/core/src/terminal-policy.ts", "packages/core/src/shell.ts",
+        "packages/protocol/src/groups/pty.ts", "packages/protocol/src/groups/persistent-pty.ts",
+        "packages/server/src/handlers/pty.ts", "packages/server/src/handlers/persistent-pty.ts",
+        "packages/app/e2e/regression/terminal.spec.ts", "packages/gui-plugins/src/loginom-gui/permission-dock.tsx"
       ],
       "notes": {
         "packages/core/src/host-network.ts": "LAB-3163: accept the service Host network interface at server startup without importing the Host implementation into core network consumers. LAB-3394: export the HostNetwork namespace by name.",
@@ -376,12 +385,34 @@
         "packages/server/test/loginom-step-scope.test.ts": "LAB-2388: verify Location isolation for step checks and diagnostics at the server RPC and Host boundaries, including diagnostics without a conversation.",
         "packages/server/test/fixture/loginom-step-rpc.ts": "LAB-2388: serve real recovery RPCs with a scripted Host in server and browser tests.",
         "packages/server/test/loginom-model-server.test.ts": "C2.6: verifies that discovery and saves omit identifiers containing an echoed server secret, and that writes from different Locations preserve both the model server and a shell or permission change. LAB-3125: Verify that custom setup availability agrees with discovery under open, blanket-deny, address-exception, and overlapping wildcard policies.",
-        "packages/core/src/plugin/product.ts": "LAB-2456: use one global product policy for every Location. C3.11: give the built-in Loginom plugin an exact stored message lookup for authorized output receipts, independent of the model context window. LAB-2694: pass paginated stored assistant history to the built-in plugin for its fork journal, including steps before compaction, and expose its profile journal cleanup to Session. Register the Loginom package references RPC with the Effect session API so it can check directory, workspace and project before calling Host. LAB-3017: each closed network mode disables the agent terminal through the product policy. LAB-3124: read current profile rules at request selection and supersede the legacy per-session entry.",
+        "packages/core/src/plugin/product.ts": "LAB-2456: use one global product policy for every Location. C3.11: give the built-in Loginom plugin an exact stored message lookup for authorized output receipts, independent of the model context window. LAB-2694: pass paginated stored assistant history to the built-in plugin for its fork journal, including steps before compaction, and expose its profile journal cleanup to Session. Register the Loginom package references RPC with the Effect session API so it can check directory, workspace and project before calling Host. LAB-3017: each closed network mode disables the agent terminal through the product policy. LAB-3124: read current profile rules at request selection and supersede the legacy per-session entry. LAB-3061: use live terminal admission and expose full and partial administrator permission locks.",
         "packages/core/src/session.ts": "LAB-2694: purge profile export receipts before publishing Session.Deleted so cleanup failures leave the session available for retry, even after a move to a cold Location. LAB-3124: stop taking profile snapshots when a session is created.",
         "packages/core/src/session/context.ts": "LAB-3124: include live profile rules in the instruction sources selected for the request.",
         "packages/core/src/instructions/index.ts": "LAB-3124: render live instruction sources in the system prompt without persisting them in the instruction history.",
         "packages/core/test/session-runner.test.ts": "LAB-3124: inspect successive requests for the latest saved, edited, and cleared profile rules in the same conversation.",
-        "packages/core/src/plugin/internal.ts": "LAB-2456: supply the global product policy to the built-in plugin.",
+        "packages/core/src/plugin/internal.ts": "LAB-2456: supply the global product policy to the built-in plugin. LAB-3061: share live terminal admission with the product plugin.",
+        "packages/core/src/instance.ts": "LAB-3061: provide the global terminal gate to schedule checks in every Location.",
+        "packages/core/src/terminal-policy.ts": "LAB-3061: read the current F1/F13 effective network mode for terminal admission.",
+        "packages/core/src/persistent-pty/daemon.ts": "LAB-3061: admit terminal frames after connection and recheck on a retry before dispatch.",
+        "packages/core/src/persistent-pty/index.ts": "LAB-3061: send guarded create, shell and input requests through the daemon transport.",
+        "packages/core/src/pty.ts": "LAB-3061: recheck the closed network immediately before a legacy PTY spawn.",
+        "packages/core/test/persistent-pty-daemon.test.ts": "LAB-3061: verify that a late deny after a slow daemon connection suppresses creation.",
+        "packages/core/test/persistent-pty-session.test.ts": "LAB-3061: verify that tightening while looking up an open terminal blocks its input.",
+        "packages/core/test/fixture/persistent-pty-daemon.ts": "LAB-3061: expose a paused terminal lookup for testing pending input.",
+        "packages/core/test/schedule.test.ts": "LAB-3061: provide the terminal policy in the isolated schedule Location.",
+        "packages/core/test/shell-restart.test.ts": "LAB-3061: implement the repeated permission check in the restart fixture.",
+        "packages/core/src/shell.ts": "LAB-3061: check terminal policy before preparation and at process dispatch, including fallback.",
+        "packages/core/src/session/session.ts": "LAB-3061: retain the operational failure notice while forwarding policy denial to session.shell callers.",
+        "packages/core/src/schedule/check.ts": "LAB-3061: reject closed-mode shell checks before questions and process dispatch.",
+        "packages/core/src/tool/plugin/shell.ts": "LAB-3061: give the permission card the complete command and recheck denial after approval.",
+        "packages/core/test/tool-shell.test.ts": "LAB-3061: have the shell fixture share its denial behavior between initial approval and the subsequent check.",
+        "packages/server/src/routes.ts": "LAB-3061: provide the terminal gate to HTTP and WebSocket handlers.",
+        "packages/gui-plugins/src/loginom-gui/permission-dock.tsx": "LAB-3061: show the complete command before granting one-time terminal permission.",
+        "packages/app/e2e/regression/terminal.spec.ts": "LAB-3061: show the server denial without opening a manual terminal at 1440 and 390.",
+        "packages/server/src/handlers/pty.ts": "LAB-3061: block terminal creation and further input in a closed network.",
+        "packages/server/src/handlers/persistent-pty.ts": "LAB-3061: block persistent terminal creation and further input in a closed network.",
+        "packages/protocol/src/groups/pty.ts": "LAB-3061: declare HTTP 403 for legacy terminal creation.",
+        "packages/protocol/src/groups/persistent-pty.ts": "LAB-3061: declare HTTP 403 for persistent terminal creation.",
         "packages/core/src/plugin/supervisor.ts": "LAB-2456: use the same global product policy for package admission.",
         "packages/cli/test/network-mode.test.ts": "LAB-2456: verify terminal denial across Locations after a config edit and approval after restart. LAB-3254: Exercise a policy deployment, cancellation, invalid permissions and recovery on the same service. LAB-3163: exercise configured models in closed modes and verify a live switch from inherited proxy to system PAC.",
         "packages/cli/src/network-mode.ts": "LAB-2456: keep the CLI entry for the network-mode reader shared with the product plugin.",
@@ -975,7 +1006,7 @@
       ],
       "notes": {
         "packages/gui-plugins/src/loginom-gui/network.tsx": "LAB-3017: render active mode, user choices and machine locks and dispatch mode and port saves through the same machine. LAB-2986: show the port status at 12 pixels.",
-        "packages/cli/src/server-process.ts": "LAB-2456: pass the startup network mode to the product Host. LAB-2976: probe again when startup detects a live registration after a missed probe. LAB-3107: forward the verified CLI browser recovery capability to the Host. LAB-3292: preserve older standalone recovery when there is no recorded automatic attempt. LAB-3296: announce migration lock waits during server startup. LAB-3062: bypass the proxy when machine policy has an error. LAB-3163: register the service network interface at startup and release it at shutdown. LAB-3017: resolve it from machine policy before the user profile. LAB-3254: Keep one live machine policy for the service and refresh it while operations are active. LAB-3163: share live system proxy routing between status and model transport. LAB-3162: Pass profile writer ownership to the server so foreground serve can remove abandoned temporary forks. F11 (LAB-3018): reuse the effective startup snapshot for OTLP.",
+        "packages/cli/src/server-process.ts": "LAB-2456: pass the startup network mode to the product Host. LAB-2976: probe again when startup detects a live registration after a missed probe. LAB-3107: forward the verified CLI browser recovery capability to the Host. LAB-3292: preserve older standalone recovery when there is no recorded automatic attempt. LAB-3296: announce migration lock waits during server startup. LAB-3062: bypass the proxy when machine policy has an error. LAB-3163: register the service network interface at startup and release it at shutdown. LAB-3017: resolve it from machine policy before the user profile. LAB-3254: Keep one live machine policy for the service and refresh it while operations are active. LAB-3163: share live system proxy routing between status and model transport. LAB-3162: Pass profile writer ownership to the server so foreground serve can remove abandoned temporary forks. F11 (LAB-3018): reuse the effective startup snapshot for OTLP. LAB-3535: hand off the live policy source for terminal admission.",
         "packages/cli/src/resources.ts": "LAB-3107: verify the bundled Chromium when granting the baked CLI browser recovery capability.",
         "packages/cli/test/cli-resources.test.ts": "LAB-3107: verify capability forwarding and refuse missing or changed Chromium files before the CLI starts the Host, even when the outer inventory matches disk.",
         "packages/cli/src/services/network-settings.ts": "LAB-3017: expose the active mode and its source, and reject changes to a managed mode at the server RPC. LAB-3254: Read effective mode and policy locks from the same reader as network and terminal admission. LAB-3163: report the proxy resolved for the current network admission.",

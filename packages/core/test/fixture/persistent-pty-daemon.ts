@@ -144,6 +144,7 @@ export const fakeDaemon = Effect.fn(function* () {
   const holdCreate: { until?: Promise<void> } = {}
   // While set, `list` answers only once it resolves, like a busy daemon.
   const holdList: { until?: Promise<void> } = {}
+  const holdGet: { wait?: () => Promise<void> } = {}
   const ops: string[] = []
   const requests: Record<string, unknown>[] = []
   let nextID = 1
@@ -188,9 +189,13 @@ export const fakeDaemon = Effect.fn(function* () {
       return holdList.until ? holdList.until.then(list) : list()
     }
     if (request.op === "get") {
-      const found = find(request.id)
-      if (!found) return { type: "error", message: `terminal ${String(request.id)} not found` }
-      return { type: "process", process: found }
+      const get = () => {
+        const found = find(request.id)
+        return found
+          ? { type: "process", process: found }
+          : { type: "error", message: `terminal ${String(request.id)} not found` }
+      }
+      return holdGet.wait ? holdGet.wait().then(get) : get()
     }
     if (request.op === "create_pty") {
       const created = terminal(nextID++, String(request.group_id))
@@ -209,7 +214,7 @@ export const fakeDaemon = Effect.fn(function* () {
       }
       return holdCreate.until ? holdCreate.until.then(create) : create()
     }
-    if (request.op === "control") return { type: "ok" }
+    if (request.op === "control" || request.op === "input") return { type: "ok" }
     // Unregisters, so the server sees it stopped; it keeps serving connections already open.
     if (request.op === "shutdown") {
       rmSync(path.join(directory, "service.json"), { force: true })
@@ -270,6 +275,7 @@ export const fakeDaemon = Effect.fn(function* () {
     failCreate,
     holdCreate,
     holdList,
+    holdGet,
     handoffTTL,
     trap,
     ops,

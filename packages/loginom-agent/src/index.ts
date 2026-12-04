@@ -1,5 +1,5 @@
 import { Product } from "@loginom-ai-agent/product"
-import { conversationPackageAction, localPackageUploadPermission, packagePermissionAction, serverPackageCopyPermission } from "@loginom-ai-agent/product/permissions"
+import { conversationPackageAction, localPackageUploadPermission, packagePermissionAction, serverPackageCopyPermission, terminalClosedText } from "@loginom-ai-agent/product/permissions"
 // Loginom AI Agent product plugin. Core runs it as a built-in server plugin: last in `post`, with a guarded and
 // reserved ID (seam U1, `packages/core/src/plugin/product.ts`). The Host itself belongs to the server process
 // (`./host`); this plugin leases it for its sessions (B2.3) and offers its Dock catalog (B2.5d).
@@ -19,6 +19,7 @@ import {
   instructionsBytes,
   instructionsMaxBytes,
   TerminalPolicyRpc,
+  type TerminalPolicyStatus,
   type Status,
 } from "@loginom-ai-agent/loginom-host/settings-rpc"
 import { AcceptedFileConflict, ResumeWriteCheck, ResumeWriteResult, WriteAcceptances, WriteOutcomeAccept, WriteOutcomeInput, WriteOutcomeResult, StepCheckRequest, StepCheckResult } from "@loginom-ai-agent/loginom-host/step-state"
@@ -76,7 +77,6 @@ import {
   refusalMetadata,
   settle,
   table,
-  terminalClosedText,
   withDefaults,
 } from "./permissions"
 import { repeatGuard } from "./repeat-guard"
@@ -231,6 +231,8 @@ export default (
     liveTerminalDisabled: () => Promise<boolean>
     createSkillDraftFork: (sessionID: string) => Promise<string>
     hubImportEnabled: boolean
+    terminalSource: () => Promise<TerminalPolicyStatus["source"]>
+    managedPermissions: () => NonNullable<TerminalPolicyStatus["managed"]>
     readMessage: ReadNodeOutputMessage
     bindOwnSkills: ReturnType<typeof ownSkillsProfile>
     bindHubSkills: ReturnType<typeof hubSkillsProfile>
@@ -557,7 +559,7 @@ export default (
           return
         }
       }
-      if (event.action === "shell" && event.effect !== "deny" && (await options.liveTerminalDisabled())) {
+      if (event.action === "shell" && event.effect !== "deny" && (await options.terminalSource())) {
         event.effect = "deny"
         event.message = terminalClosedText
         return
@@ -777,7 +779,7 @@ export default (
       Object.keys(event.tools)
         .filter((name) => !permits(current, name))
         .forEach((name) => delete event.tools[name])
-      if (event.tools.shell && (await options.liveTerminalDisabled())) delete event.tools.shell
+      if (event.tools.shell && (await options.terminalSource())) delete event.tools.shell
       dock.hide(event)
     }
     await ctx.session.hook("context", async (event) => {
@@ -1297,7 +1299,11 @@ export default (
       },
     })
     await ctx.rpc.register(permission, {
-      terminalPolicy: async () => ({ disabled: await options.liveTerminalDisabled() }),
+      terminalPolicy: async () => {
+        const source = await options.terminalSource()
+        const managed = options.managedPermissions()
+        return { disabled: source !== undefined, ...(source && { source }), ...(managed.length && { managed }) }
+      },
       conversation: async (value, call) => {
         const input = value as {
           sessionID: string

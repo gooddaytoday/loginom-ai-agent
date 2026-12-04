@@ -4,7 +4,6 @@ import { Project } from "@opencode/core/project"
 import { KV } from "@opencode/core/kv"
 import { FSUtil } from "@opencode/util/fs-util"
 import { Session } from "@opencode/core/session"
-import { PluginProduct } from "@opencode/core/plugin/product"
 import { SessionStats } from "@opencode/core/session/stats"
 import { SessionTitle } from "@opencode/core/session/title"
 import { SessionTransfer } from "@opencode/core/session/transfer"
@@ -472,11 +471,14 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
       .handle(
         "session.shell",
         Effect.fn(function* (ctx) {
-          if (yield* PluginProduct.terminalDisabled)
-            return yield* new ForbiddenError({ message: PluginProduct.terminalClosedMessage })
           yield* session
             .shell({ sessionID: ctx.params.sessionID, id: ctx.payload.id, command: ctx.payload.command })
-            .pipe(Effect.catchTag("Session.NotFoundError", missingSession))
+            .pipe(
+              Effect.catchTags({
+                "Session.NotFoundError": missingSession,
+                "TerminalPolicy.DisabledError": ({ message }) => new ForbiddenError({ message }),
+              }),
+            )
           return HttpApiSchema.NoContent.make()
         }),
       )

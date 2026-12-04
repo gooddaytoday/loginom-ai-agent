@@ -131,6 +131,26 @@ test("a new terminal opens focused, takes control, and streams input and output"
   await expect.poll(() => terminalText(page, terminalScreen(page, id))).toBe("hi")
 })
 
+for (const width of [1440, 390]) {
+  test(`F6 a closed network refuses the manual terminal (${width}px)`, async ({ page }) => {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 900 })
+    const { editor, persistentPty } = await openSession(page, { name: "Closed network", persistentPty: {} })
+    const endpoint = /\/api\/experimental\/session\/[^/]+\/terminal(?:[?]|$)/
+    await page.route(endpoint, async (route) => {
+      if (route.request().method() !== "POST") return route.fallback()
+      await route.fulfill({
+        status: 403,
+        json: { _tag: "ForbiddenError", message: "Терминал недоступен в закрытом контуре." },
+      })
+    })
+    await editor.focus()
+    await page.keyboard.press("Control+Alt+T")
+    await expect(page.getByText("Терминал недоступен в закрытом контуре.", { exact: true })).toBeVisible()
+    expect(persistentPty.created).toEqual([])
+    await expect(page.getByRole("tab", { name: "Terminal 1", exact: true })).toHaveCount(0)
+  })
+}
+
 test("the New terminal shortcut creates the next numbered terminal", async ({ page }) => {
   const { persistentPty, editor } = await openSession(page, {
     name: "Terminals",

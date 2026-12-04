@@ -19,12 +19,13 @@
 import { posix } from "node:path"
 import { setTimeout } from "node:timers/promises"
 import {
-  permissionEffect, permissionTable,
+  permissionEffect, permissionTable, terminalClosedText,
   settingRules, withPackageCopyRules, type Kind,
 } from "@loginom-ai-agent/product/permissions"
 import type { Plugin } from "@opencode/plugin"
 import type { ToolContext } from "@opencode/plugin/promise/tool"
 import type { Permission } from "@opencode/schema/permission"
+import { Predicate } from "effect"
 import { Wildcard } from "@opencode/util/wildcard"
 
 export type { Kind } from "@loginom-ai-agent/product/permissions"
@@ -155,6 +156,7 @@ export function questionText(metadata: Readonly<Record<string, unknown>> | undef
  */
 export function refusal(cause: unknown) {
   if (isDecline(cause)) return declinedText
+  if (Predicate.isTagged(cause, "TerminalPolicy.DisabledError")) return terminalClosedText
   const blocked = blockedError(cause)
   if (!blocked) return
   const entry = classify(blocked.permission, blocked.resources)
@@ -183,8 +185,6 @@ export const declinedText =
   "LOGINOM_PERMISSION_DECLINED: пользователь отклонил это действие, оно не выполнено. Не повторяйте его и не обходите " +
   "другим инструментом. Скажите пользователю, что не сделали, и продолжайте задачу без этого действия или спросите, " +
   "как поступить."
-
-export const terminalClosedText = "Терминал недоступен в закрытом контуре."
 
 export const deniedText = (entry: Pick<Entry, "action" | "kind">) =>
   `LOGINOM_PERMISSION_DENIED: «${kinds[entry.kind]}» (${entry.action}) запрещено правилами разрешений, действие не ` +

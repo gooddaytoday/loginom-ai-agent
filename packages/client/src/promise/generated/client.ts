@@ -1466,7 +1466,7 @@ export function make(options: ClientOptions) {
                 size: input["size"],
               },
               successStatus: 200,
-              declaredStatuses: [400, 401, 503],
+              declaredStatuses: [400, 401, 403, 503],
               empty: false,
             },
             requestOptions,

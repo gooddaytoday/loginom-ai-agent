@@ -132,12 +132,23 @@ export const InstructionsDefinition = Rpc.define({
   events: {},
 })
 
+const ManagedPermission = Schema.Struct({
+  kind: Schema.Literals(["read", "write", "save", "export", "web", "terminal"]),
+  effect: Schema.Literals(["deny", "mixed"]),
+})
+export const TerminalPolicyStatus = Schema.Struct({
+  disabled: Schema.Boolean,
+  source: Schema.optionalKey(Schema.Literals(["administrator", "network", "policy-error"])),
+  managed: Schema.optionalKey(Schema.Array(ManagedPermission)),
+})
+export type TerminalPolicyStatus = typeof TerminalPolicyStatus.Type
+
 export const TerminalPolicyRpc = Rpc.define({
   id: "loginom.permission",
   methods: {
     terminalPolicy: {
       input: Schema.toStandardSchemaV1(Schema.Struct({})),
-      output: Schema.toStandardSchemaV1(Schema.Struct({ disabled: Schema.Boolean })),
+      output: Schema.toStandardSchemaV1(TerminalPolicyStatus),
     },
   },
   events: {},

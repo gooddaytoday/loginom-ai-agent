@@ -2,6 +2,7 @@ export * as Shell from "./shell.js"
 
 import path from "path"
 import { HostNetwork } from "./host-network.js"
+import { TerminalPolicy } from "./terminal-policy.js"
 import {
   Context,
   Deferred,
@@ -149,7 +150,7 @@ export interface Interface {
   readonly create: <E = never, R = never>(
     input: CreateInput,
     before?: (input: ShellCreateBefore) => Effect.Effect<void, E, R>,
-  ) => Effect.Effect<Shell.Info, E | AppProcess.AppProcessError, R>
+  ) => Effect.Effect<Shell.Info, E | AppProcess.AppProcessError | TerminalPolicy.DisabledError, R>
   // Currently running commands only; exited shells are retained for get/output but excluded here.
   readonly list: () => Effect.Effect<Shell.Info[]>
   readonly get: (id: Shell.ID) => Effect.Effect<Shell.Info, NotFoundError>
@@ -252,7 +253,7 @@ interface Runs {
     readonly timeout: number
     readonly toolCall: ToolCall | undefined
     readonly waited: boolean
-  }) => Effect.Effect<Info, PersistentPty.UnavailableError | PersistentPty.RequestError>
+  }) => Effect.Effect<Info, PersistentPty.UnavailableError | PersistentPty.RequestError | TerminalPolicy.DisabledError>
   readonly timeout: (run: Run, duration: number) => Effect.Effect<void>
   readonly stop: (run: Run, reason: StopReason) => Effect.Effect<void>
   readonly remove: (id: Shell.ID) => Effect.Effect<void>
@@ -608,6 +609,7 @@ const layer = () =>
       const shell = yield* ShellSelect.Service
       const environment = yield* Environment.Service
       const hooks = yield* PluginHooks.Service
+      const terminal = yield* TerminalPolicy.Service
       const environments = yield* SessionEnvironment.Service
       const config = yield* Config.Service
       const daemon = yield* Daemon
@@ -882,6 +884,7 @@ const layer = () =>
         input: CreateInput,
         before?: (input: ShellCreateBefore) => Effect.Effect<void, E, R>,
       ) {
+        yield* terminal.assertAllowed
         const sessionID = input.metadata?.sessionID
         const baseEnv =
           location.workspaceID !== undefined
@@ -921,10 +924,7 @@ const layer = () =>
 
         const online = yield* Effect.promise(HostNetwork.onlineSignal)
         if (online?.aborted)
-          return yield* new AppProcess.AppProcessError({
-            command: invocation.command,
-            cause: "The network policy disables the terminal",
-          })
+          return yield* new TerminalPolicy.DisabledError()
         const monitor = (started: Info) => {
           if (online)
             runFork(
@@ -967,10 +967,11 @@ const layer = () =>
         // Spawn through the Environment and stream combined output to the file. The handle is scope-bound, so
         // the managing fiber keeps its scope open until the command terminates (it awaits `done` at the
         // end). `create` returns once `ready` resolves with the registered command.
-        const ready = Deferred.makeUnsafe<Spawned, AppProcess.AppProcessError>()
+        const ready = Deferred.makeUnsafe<Spawned, AppProcess.AppProcessError | TerminalPolicy.DisabledError>()
         runFork(
           Effect.scoped(
             Effect.gen(function* () {
+              yield* terminal.assertAllowed
               const handle = yield* environment.spawner
                 .spawn(
                   ChildProcess.make(invocation.shell, args, {
@@ -1117,7 +1118,7 @@ const layer = () =>
               // release (kill) the process before its exit is observed.
               yield* Deferred.await(command.done).pipe(Effect.catch(() => Effect.void))
             }),
-          ).pipe(Effect.catchTag("AppProcessError", (error) => Deferred.fail(ready, error))),
+          ).pipe(Effect.catch((error) => Deferred.fail(ready, error))),
         )
 
         const command = yield* Deferred.await(ready)
@@ -1184,6 +1185,7 @@ export const node = makeLocationNode({
     Environment.node,
     PluginHooks.node,
     SessionEnvironment.node,
+    TerminalPolicy.node,
     Config.node,
     daemonNode,
     cleanupNode,
