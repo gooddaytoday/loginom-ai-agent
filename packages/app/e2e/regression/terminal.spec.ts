@@ -326,16 +326,14 @@ test("a terminal list the server never answers says so, and Try again lists the 
   await expect.poll(() => terminalText(page, screen)).toBe("still-here")
 
   const list = await holdRoute(page, /\/api\/experimental\/session\/ses_terminals\/terminal(\?|$)/, { method: "GET" })
-  await page.clock.install()
   await page.reload()
   await list.arrived
   await expect(side(page).getByText("Loading terminal…", { exact: true })).toBeVisible()
-  // The request budget, `TERMINAL_REQUEST_TIMEOUT_MS`.
-  await page.clock.fastForward(15_000)
 
   const failure = side(page).getByRole("alert")
+  // The live event stream can replace the initial list request. Allow its 15 s budget plus time to render the error.
+  await expect(failure.getByText("The server took too long to answer", { exact: true })).toBeVisible({ timeout: 25_000 })
   await expect(failure.getByText("Couldn't load terminals", { exact: true })).toBeVisible()
-  await expect(failure.getByText("The server took too long to answer", { exact: true })).toBeVisible()
 
   list.release()
   await failure.getByRole("button", { name: "Try again", exact: true }).click()

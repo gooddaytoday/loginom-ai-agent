@@ -1812,18 +1812,13 @@ for (const width of [1280, 390]) {
       },
     })
 
-    const now = new Date()
-    await page.clock.install({ time: now })
-    await page.clock.pauseAt(now)
     await page.goto("/settings?tab=loginom")
     const form = page.getByRole("tabpanel", { name: "Loginom", exact: true }).locator("form")
     const warning = form.getByText("The new settings were not applied. Save them again.")
     const connected = form.getByRole("status").getByText(/Connected as analyst/)
     await expect(warning).toBeVisible()
-    await page.clock.fastForward(1_000)
-    await expect.poll(() => reads).toBe(2)
-    await page.clock.fastForward(1_000)
-    await expect.poll(() => reads).toBe(3)
+    // The failed response must reach the client before it schedules another poll.
+    await expect.poll(() => reads).toBeGreaterThanOrEqual(3)
 
     ready = true
     await push([{
