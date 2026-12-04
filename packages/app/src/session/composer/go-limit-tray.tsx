@@ -46,9 +46,10 @@ export function SessionGoLimitTray(props: {
   const location = useWorkspaceLocation()
   const [limit, setLimit] = createSignal<GoLimit>()
 
-  // A refusal from the chosen model can arrive while its catalog is still loading.
+  // The chosen model is already known while the agent list is loading and model resolution can yield a fallback.
   const model = createMemo((previous?: string) => {
-    const chosen = props.selection()?.key()
+    const selection = props.selection()
+    const chosen = selection?.preview?.()?.model ?? selection?.key()
 
     return chosen ? `${chosen.providerID}:${chosen.modelID}` : previous
   })
@@ -96,13 +97,13 @@ export function SessionGoLimitTray(props: {
         <div
           data-component="session-go-limit-tray"
           role="status"
-          class="relative z-0 -mb-3 flex items-center gap-2.5 rounded-xl bg-v2-background-bg-base ps-3 pe-1.5 pt-1.5 pb-[18px] shadow-[inset_0_0_0_0.5px_var(--v2-border-border-base)]"
+          class="relative z-0 -mb-3 flex flex-wrap items-center gap-x-2.5 gap-y-1 rounded-xl bg-v2-background-bg-base ps-3 pe-1.5 pt-1.5 pb-[18px] shadow-[inset_0_0_0_0.5px_var(--v2-border-border-base)]"
         >
-          <div class="min-w-0 flex-1 truncate text-[13px] font-[440] leading-[var(--line-height-compact)] text-v2-text-text-muted [font-variant-numeric:tabular-nums]">
+          <div class="min-w-0 grow basis-64 text-[13px] font-[440] leading-[var(--line-height-compact)] text-v2-text-text-muted [font-variant-numeric:tabular-nums] [overflow-wrap:anywhere]">
             <span class="font-[530] text-v2-text-text-base">{title()}</span>
             <Show when={current.reset}>{(time) => <> {language.t("session.goLimit.reset", { time: time() })}</>}</Show>
           </div>
-          <div class="flex shrink-0 items-center gap-1">
+          <div class="ms-auto flex max-w-full flex-wrap items-center justify-end gap-1">
             <Button
               data-action="session-go-limit-extra-usage"
               type="button"

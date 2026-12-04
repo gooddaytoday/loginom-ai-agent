@@ -194,7 +194,12 @@ export function useNavigationProjectPage(directory: () => string | undefined) {
   )
 }
 
-export function PluginNavigation(props: { connection: ServerConnection.Sidecar; tab?: Tab; onNavigate?: () => void }) {
+export function PluginNavigation(props: {
+  connection: ServerConnection.Sidecar
+  tab?: Tab
+  onNavigate?: () => void
+  onOpenSession?: (id: string, open: () => void) => void
+}) {
   const item = useShellNavigation()
   const global = useGlobal()
   const language = useLanguage()
@@ -355,11 +360,14 @@ export function PluginNavigation(props: { connection: ServerConnection.Sidecar; 
                 const session = sessions().find((item) => item.id === id)
 
                 if (!session) return
-                actions.openProjectSession(
-                  props.connection,
-                  ctx()?.projects.forSession(session)?.worktree ?? session.location.directory,
-                  session,
-                )
+
+                const connection = props.connection
+                const directory = ctx()?.projects.forSession(session)?.worktree ?? session.location.directory
+                const open = () => actions.openProjectSession(connection, directory, session)
+
+                if (props.onOpenSession) return props.onOpenSession(id, open)
+
+                open()
                 props.onNavigate?.()
               },
               announce(status, label) {

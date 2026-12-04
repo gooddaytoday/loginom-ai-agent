@@ -1,6 +1,7 @@
 import { expectTextToFit, narrowViewports } from "../utils/narrow-layout"
 import { loginomProductPlugin } from "../utils/loginom-settings"
 import type { SessionInboxInfo } from "@opencode/client/promise"
+import { SESSION_DESKTOP_MIN_WIDTH } from "@opencode/plugin/gui/builtin"
 import { expect, test, type Locator, type Page } from "@playwright/test"
 import {
   NO_PROVIDER,
@@ -183,7 +184,7 @@ for (const width of [1280, 390]) {
   })
 }
 
-test("a refused Loginom conversation does not attach the old node on a later visit", async ({ page }) => {
+test("a refused Loginom conversation does not attach the old node on a later visit", async ({ page, viewport }) => {
   const other = { id: "ses_node_other", title: "Другой разговор" }
   const source = nodeFixture.source
 
@@ -193,17 +194,25 @@ test("a refused Loginom conversation does not attach the old node on a later vis
     seed: { locale: "ru", storage: { "opencode.e2e.loginom-node": "1" } },
   })
 
-  const tabs = page.locator('[data-slot="titlebar-v2"]')
+  const narrow = (viewport?.width ?? 1280) < SESSION_DESKTOP_MIN_WIDTH
+  const tabs = page.locator(narrow ? '[data-slot="mobile-tabs-drawer"]' : '[data-slot="titlebar-v2"]')
+  const showTabs = async () => {
+    if (narrow) await page.getByRole("button", { name: "Вкладки", exact: true }).click()
+  }
+
+  await showTabs()
   await tabs.getByRole("button", { name: "Тестовый пакет", exact: true }).click()
   await page.getByRole("button", { name: "Спросить агента", exact: true }).click()
   await expect(page).toHaveURL((url) => url.pathname === sessionHref(source.sessionID))
   await expect(page.getByText("Не удалось открыть исходный разговор.")).toBeVisible()
 
+  await showTabs()
   await tabs.locator(`[data-titlebar-tab-link][href="${sessionHref(other.id)}"]`).click()
   await expect(view.editor).toBeEditable()
   view.sessions.push(
     session({ id: source.sessionID, title: "Продажи", projectID: view.projectID, directory: view.directory }),
   )
+  await showTabs()
   await tabs.locator(`[data-titlebar-tab-link][href="${sessionHref(source.sessionID)}"]`).click()
   await expectSessionTitle(page, "Продажи")
   await expect(view.editor).toBeEditable()
@@ -776,96 +785,110 @@ test("the free usage limit offers model connection without an upsell and restore
   await expect(view.editor).toHaveText("")
 })
 
+const goLimitSessionID = "ses_go_limit"
+
+function mockGoLimitWorkspace(page: Page, locale: "en" | "ru" = "en") {
+  const model = { id: "glm-5-go", providerID: "opencode-go" }
+
+  return mockWorkspace(page, {
+    name: "GoLimit",
+    seed: { locale },
+    sessions: [{ id: goLimitSessionID, agent: "build", model }],
+    onFileWrite: () => undefined,
+    provider: () => ({
+      all: [
+        {
+          id: "opencode",
+          name: "OpenCode",
+          models: {
+            "big-pickle": {
+              id: "big-pickle",
+              name: "Big Pickle",
+              cost: { input: 0, output: 0 },
+              limit: { context: 200_000 },
+            },
+          },
+        },
+        {
+          id: "opencode-go",
+          name: "OpenCode Go",
+          models: {
+            "glm-5-go": {
+              id: "glm-5-go",
+              name: "GLM-5 Go",
+              cost: { input: 1, output: 1 },
+              limit: { context: 200_000 },
+            },
+          },
+        },
+      ],
+      connected: ["opencode", "opencode-go"],
+    }),
+    pageMessages: () => ({
+      items: [
+        { id: "msg_go_user", type: "user", text: "Refactor the parser", time: { created: T0 } },
+        { id: "msg_go_assistant", type: "assistant", agent: "build", model, content: [], time: { created: T0 + 1 } },
+      ],
+    }),
+  })
+}
+
+async function pushGoLimit(view: Awaited<ReturnType<typeof mockGoLimitWorkspace>>) {
+  // The refusal OpenCode Console sends a Go subscriber at a limit, as core records it.
+  const body = {
+    type: "error",
+    error: { type: "GoUsageLimitError", message: "Go usage limit exceeded" },
+    metadata: { workspace: "wrk_go_limit", limitName: "5 hour" },
+  }
+
+  await view.push([
+    {
+      id: "evt_go_limit_1",
+      created: T0 + 2,
+      type: "session.step.failed",
+      location: { directory: view.directory },
+      durable: { aggregateID: goLimitSessionID, seq: 1, version: 1 },
+      data: {
+        sessionID: goLimitSessionID,
+        assistantMessageID: "msg_go_assistant",
+        error: {
+          type: "provider.go-limit",
+          message: "OpenCode Go 5 hour usage limit reached.",
+          status: 429,
+          response: { body: JSON.stringify(body) },
+          retryAfterMs: 3_600_000,
+        },
+      },
+    },
+  ])
+}
+
 for (const action of ["tray", "picker"] as const) {
   test(`the Go usage limit restores the prompt and dismisses the tray when switching models through the ${action}`, async ({
     page,
     context,
+    viewport,
   }) => {
     await page.clock.setFixedTime(T0)
     await context.route("https://opencode.ai/**", (route) => route.fulfill({ body: "Go" }))
-    const sessionID = "ses_go_limit"
-    const model = { id: "glm-5-go", providerID: "opencode-go" }
+    const view = await mockGoLimitWorkspace(page)
 
-    const view = await mockWorkspace(page, {
-      name: "GoLimit",
-      sessions: [{ id: sessionID, agent: "build", model }],
-      onFileWrite: () => undefined,
-      provider: () => ({
-        all: [
-          {
-            id: "opencode",
-            name: "OpenCode",
-            models: {
-              "big-pickle": {
-                id: "big-pickle",
-                name: "Big Pickle",
-                cost: { input: 0, output: 0 },
-                limit: { context: 200_000 },
-              },
-            },
-          },
-          {
-            id: "opencode-go",
-            name: "OpenCode Go",
-            models: {
-              "glm-5-go": {
-                id: "glm-5-go",
-                name: "GLM-5 Go",
-                cost: { input: 1, output: 1 },
-                limit: { context: 200_000 },
-              },
-            },
-          },
-        ],
-        connected: ["opencode", "opencode-go"],
-      }),
-      pageMessages: () => ({
-        items: [
-          { id: "msg_go_user", type: "user", text: "Refactor the parser", time: { created: T0 } },
-          { id: "msg_go_assistant", type: "assistant", agent: "build", model, content: [], time: { created: T0 + 1 } },
-        ],
-      }),
-    })
-
-    // The limit can arrive before a cold workspace has loaded the chosen model's catalog.
+    // Let the catalog arrive before the agents so the picker can briefly resolve a fallback model.
     const catalog = await holdRoute(page, /\/api\/model(\?|$)/, { method: "GET" })
-    await page.goto(sessionHref(sessionID))
+    const agents = await holdRoute(page, /\/api\/agent(\?|$)/, { method: "GET" })
+    await page.goto(sessionHref(goLimitSessionID))
     const editor = page.locator('[data-component="composer-editor"]')
     await expect(page.getByText("Refactor the parser", { exact: true })).toBeVisible()
-    await catalog.arrived
+    await Promise.all([catalog.arrived, agents.arrived])
 
-    // The refusal OpenCode Console sends a Go subscriber at a limit, as core records it.
-    const body = {
-      type: "error",
-      error: { type: "GoUsageLimitError", message: "Go usage limit exceeded" },
-      metadata: { workspace: "wrk_go_limit", limitName: "5 hour" },
-    }
-
-    await view.push([
-      {
-        id: "evt_go_limit_1",
-        created: T0 + 2,
-        type: "session.step.failed",
-        location: { directory: view.directory },
-        durable: { aggregateID: sessionID, seq: 1, version: 1 },
-        data: {
-          sessionID,
-          assistantMessageID: "msg_go_assistant",
-          error: {
-            type: "provider.go-limit",
-            message: "OpenCode Go 5 hour usage limit reached.",
-            status: 429,
-            response: { body: JSON.stringify(body) },
-            retryAfterMs: 3_600_000,
-          },
-        },
-      },
-    ])
+    await pushGoLimit(view)
 
     const tray = page.locator('[data-component="session-go-limit-tray"]')
     const limitMessage = /Go 5 hour usage limit reached\. It resets at .+?\./
     await expect(tray).toContainText(limitMessage)
     catalog.release()
+    await expect(tray.getByRole("button", { name: "Switch to a free model", exact: true })).toBeVisible()
+    agents.release()
     await expect(page.locator('[data-action="composer-model"]')).toContainText("GLM-5 Go")
     await expect(tray).toContainText(limitMessage)
     await expect(
@@ -885,13 +908,43 @@ for (const action of ["tray", "picker"] as const) {
     if (action === "picker") {
       await page.locator('[data-action="composer-model"]').click()
       const picker = page.getByRole("dialog", { name: "Select model", exact: true })
-      await picker.getByRole("combobox", { name: "Search models", exact: true }).fill("Big Pickle")
-      await picker.getByRole("option", { name: /Big Pickle/ }).click()
+      const narrow = (viewport?.width ?? 1280) < SESSION_DESKTOP_MIN_WIDTH
+      await picker
+        .getByRole(narrow ? "searchbox" : "combobox", { name: "Search models", exact: true })
+        .fill("Big Pickle")
+      await picker.getByRole(narrow ? "button" : "option", { name: /Big Pickle/ }).click()
     }
 
     await expect(page.locator('[data-action="composer-model"]')).toContainText("Big Pickle")
     await expect(tray).toHaveCount(0)
     await expect(editor).toHaveText("Refactor the parser")
+  })
+}
+
+for (const locale of ["en", "ru"] as const) {
+  test(`the narrow Go usage limit shows its warning and all actions (${locale})`, async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.emulateMedia({ reducedMotion: "reduce" })
+    await page.clock.setFixedTime(T0)
+    const view = await mockGoLimitWorkspace(page, locale)
+    await page.goto(sessionHref(goLimitSessionID))
+    await expect(page.getByText("Refactor the parser", { exact: true })).toBeVisible()
+    const model = page.locator('[data-action="composer-model"]')
+    await expect(model).toContainText("GLM-5 Go")
+    await expect(model).toBeEnabled()
+    await pushGoLimit(view)
+
+    const tray = page.locator('[data-component="session-go-limit-tray"]')
+    const text = locale === "ru" ? /Лимит Go.*Лимит обновится в/ : /Go 5 hour usage limit reached\. It resets at/
+    const extra = locale === "ru" ? "Разрешить расход сверх лимита" : "Turn on Extra Usage"
+    const free = locale === "ru" ? "Выбрать бесплатную модель" : "Switch to a free model"
+    const dismiss = locale === "ru" ? "Закрыть" : "Dismiss"
+    await expectTextToFit(tray.getByText(text))
+    for (const name of [extra, free, dismiss]) {
+      const button = tray.getByRole("button", { name, exact: true })
+      await expect(button).toBeInViewport({ ratio: 1 })
+      await button.click({ trial: true })
+    }
   })
 }
 
@@ -1120,7 +1173,13 @@ test("a send pressed while the Location's plugins activate waits, Esc cancels it
 
 test("an opened session in another Location names its model from a loaded catalog before its agents load", async ({
   page,
+  viewport,
 }) => {
+  test.skip(
+    (viewport?.width ?? 1280) < SESSION_DESKTOP_MIN_WIDTH,
+    "The narrow model drawer becomes available when its catalog loads",
+  )
+
   const other = "C:/OpenCode/WarmOther"
   await mockWorkspace(page, {
     name: "WarmOpen",
@@ -1192,7 +1251,9 @@ declare global {
 
 test("a managed composer label follows direct connections, not picker filtering or model identity", async ({
   page,
+  viewport,
 }) => {
+  const narrow = (viewport?.width ?? 1280) < SESSION_DESKTOP_MIN_WIDTH
   const sessionID = "ses_managed_provider"
   const connected = { direct: false }
   const switches: unknown[] = []
@@ -1271,11 +1332,11 @@ test("a managed composer label follows direct connections, not picker filtering 
   await expect(control).toHaveText("OpenCode / OpenAI / GPT")
   await expect(control).toHaveAccessibleName("OpenCode / OpenAI / GPT")
   await control.click()
-  const search = picker.getByRole("combobox", { name: "Search models", exact: true })
+  const search = picker.getByRole(narrow ? "searchbox" : "combobox", { name: "Search models", exact: true })
   await expect(picker.locator('[data-option-key="openai:direct-model"]')).toBeVisible()
   await search.fill("GPT")
   await expect(picker.locator('[data-option-key="openai:direct-model"]')).toHaveCount(0)
-  await expect(selected).toHaveAttribute("aria-current", "true")
+  await expect(selected).toHaveAttribute(narrow ? "aria-pressed" : "aria-current", "true")
   await expect(control).toHaveText("OpenCode / OpenAI / GPT")
   await search.press("Escape")
   await expect(picker).toBeHidden()
@@ -1738,9 +1799,12 @@ test("keeps a narrow session composer contained when invoking a built-in", async
   await expect(editor).toBeEmpty()
 })
 
-test("keeps focus in a dialog that replaces the model dialog and returns it to the composer caret", async ({
+test("keeps focus in a dialog that replaces the model dialog and restores the opening focus", async ({
   page,
+  viewport,
 }) => {
+  const narrow = (viewport?.width ?? 1280) < SESSION_DESKTOP_MIN_WIDTH
+
   const { editor } = await openSession(page, {
     name: "ComposerDialogFocus",
     provider: provider({ id: "paid", name: "Paid", cost: { input: 1, output: 1 } }),
@@ -1751,11 +1815,15 @@ test("keeps focus in a dialog that replaces the model dialog and returns it to t
   await editor.press("ArrowLeft")
   await editor.press("ArrowLeft")
   await editor.press("ArrowLeft")
-  // Clicking the trigger leaves focus at the caret, so the replacing dialog returns it there.
-  await page.locator('[data-component="composer"] [data-action="composer-model"]').click()
+  // The desktop picker preserves the editor caret. The narrow picker opens from a focusable button.
+  const trigger = page.locator('[data-component="composer"] [data-action="composer-model"]')
+  await trigger.click()
 
   const models = page.getByRole("dialog", { name: "Select model", exact: true })
-  await expect(models.getByRole("combobox", { name: "Search models", exact: true })).toBeFocused()
+  const initialFocus = narrow
+    ? models.locator('[data-slot="model-selector-drawer"]')
+    : models.getByRole("combobox", { name: "Search models", exact: true })
+  await expect(initialFocus).toBeFocused()
   await models.getByRole("button", { name: "Manage models", exact: true }).click()
   await expect(models).toBeHidden()
 
@@ -1767,7 +1835,13 @@ test("keeps focus in a dialog that replaces the model dialog and returns it to t
   await expect(search).toBeFocused()
   await page.keyboard.press("Escape")
   await expect(manage).toBeHidden()
-  await expect(editor).toBeFocused()
+  await expect(narrow ? trigger : editor).toBeFocused()
+  if (narrow) {
+    await expect(editor).toHaveText("keep me")
+    await page.keyboard.press("Enter")
+    await expect(models).toBeVisible()
+    return
+  }
   await page.keyboard.type(",")
   await expect(editor).toHaveText("keep, me")
 })
@@ -1791,7 +1865,7 @@ test("lists OpenCode's free models in the model picker however old they are", as
   await expect(models.locator('[data-option-key="opencode:old-paid"]')).toHaveCount(0)
 })
 
-test("lists slash commands in their built-in order", async ({ page }) => {
+test("lists slash commands in their built-in order", async ({ page, viewport }) => {
   const { editor } = await openSession(page, {
     name: "ComposerSlash",
     provider: NO_PROVIDER,
@@ -1819,7 +1893,7 @@ test("lists slash commands in their built-in order", async ({ page }) => {
     "/connect",
     "/reload",
     "/agent",
-    "/btw",
+    ...((viewport?.width ?? 1280) < SESSION_DESKTOP_MIN_WIDTH ? [] : ["/btw"]),
   ])
 })
 
@@ -2002,7 +2076,15 @@ test("a sent shell command returns the composer to prompt mode, and ! enters she
   await expect(scroll).toHaveText("Enter shell command… git status")
 })
 
-test("marks a Console provider with its workspace only when it is also connected directly", async ({ page }) => {
+test("marks a Console provider with its workspace only when it is also connected directly", async ({
+  page,
+  viewport,
+}) => {
+  test.skip(
+    (viewport?.width ?? 1280) < SESSION_DESKTOP_MIN_WIDTH,
+    "The drawer shows Console providers in a nested group",
+  )
+
   const model = (id: string, name: string) => ({ [id]: { id, name, limit: { context: 200_000 } } })
 
   const managed = (id: string, canonical: string, name: string, models: ReturnType<typeof model>) => ({
@@ -2054,7 +2136,15 @@ test("marks a Console provider with its workspace only when it is also connected
   await expect(menu.getByText(/Anomaly \//)).toHaveCount(0)
 })
 
-test("shows thinking on hover or a non-default selection while preserving keyboard access", async ({ page }) => {
+test("shows thinking on hover or a non-default selection while preserving keyboard access", async ({
+  page,
+  viewport,
+}) => {
+  test.skip(
+    (viewport?.width ?? 1280) < SESSION_DESKTOP_MIN_WIDTH,
+    "Checks hover and keyboard focus in the desktop variant menu",
+  )
+
   const { editor: input } = await openSession(page, {
     name: "ComposerThinking",
     provider: provider({ id: "thinking-model", name: "Thinking Model", variants: { high: {} } }),
