@@ -159,9 +159,10 @@ async function browserArtifactUpload(page,task,observe,resolveConflict,guardDial
       },task);
       if(!admissible)return outcome('NOT_APPLIED','UPLOAD_SENDER_NOT_IDLE');
     }
-    trace.push({event:'upload_preconditions_verified',destination:task.artifact.upload.destination});
-    const inputTimeout=remaining(15000);
+    remaining(15000);
     await guardDialog(page,task,'install');
+    const inputTimeout=remaining(15000);
+    trace.push({event:'upload_preconditions_verified',destination:task.artifact.upload.destination});
     phase='submitting';effect=true;
     await input.setInputFiles(task.upload_path,{timeout:inputTimeout});
     phase='submitted';trace.push({event:'upload_input_submitted'});
@@ -4776,7 +4777,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         return outcome;
       } finally { running = false; }
     },
-    async upload({artifactId,grantId,observationId,operationId,signal,decideConflicts=false,deliveryOperationId,packageCompletion=false,largeUpload=false,deadline,uploadLease}={}) {
+    async upload({artifactId,grantId,observationId,operationId,signal,decideConflicts=false,deliveryOperationId,packageCompletion=false,largeUpload=false,deadline,deadlineAt,uploadLease}={}) {
       signal?.throwIfAborted();checkId(operationId);
       if(!allowCandidate || !artifactStore)throw new Error('Artifact upload is available only in an authorized candidate session');
       const artifact=artifactStore.getUploadGrant(artifactId,grantId);
@@ -4797,24 +4798,33 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         throw new Error('Observe the exact authorized Loginom storage directory before uploading. Open the main Файлы (Files) workspace and enter the directory from the upload grant; require file_storage.status=observed and an exact directory match. The import file-selection dialog cannot receive this upload: cancel that dialog through its observed control, then open Files and observe again. No file was staged or submitted.');
       running=true;
       try {
+        // Leave the native operation time to close its dialog and return a receipt.
+        const browserDeadline=deadlineAt===undefined?undefined:deadlineAt-1000;
         const lease=uploadLease??await artifactStore.stageUpload(artifactId);
         const operation={id:operationId,signature,uploadLease:lease,action:{action_key:'artifact.upload',revision:'1',capability:'artifact.upload'},
           deliveryOperationId,parameters:{artifact_id:artifactId,upload_grant_id:grantId,observation_id:observationId,destination:artifact.upload.destination,overwrite:artifact.upload.overwrite},
-          checkpoint:{workflow_ref:snapshot.workflow_ref,file_storage:snapshot.file_storage,storage_root_ref:snapshot.observation_root?.ref ?? null,artifact},deadline:packageCompletion||largeUpload?deadline:now()+30000};
+          checkpoint:{workflow_ref:snapshot.workflow_ref,file_storage:snapshot.file_storage,storage_root_ref:snapshot.observation_root?.ref ?? null,artifact},
+          deadline:packageCompletion||largeUpload?deadline:Math.min(now()+30000,deadlineAt??Infinity)};
         try {await lease.verify();signal?.throwIfAborted();await remember(operation,'prepared');signal?.throwIfAborted();}
         catch(error){await lease.release();throw error;}
+        if(browserDeadline!==undefined&&now()>=browserDeadline){
+          await lease.release();
+          return {...failed(operation,'UPLOAD_DEADLINE','Artifact upload deadline elapsed before submission','NOT_APPLIED'),
+            phase:'preconditions',effect_possible:false,cleanup_complete:true};
+        }
         operations.set(operationId,operation);pending=operation;observations.clear();
         let outcome;
         try {
           const receipt=receiptOptions(operation,operationId,'artifact.upload',signature);
           const code=makeArtifactUploadCode({operation_id:operationId,artifact,upload_path:lease.path,snapshot,decide_conflicts:decideConflicts,...(largeUpload?{large_upload:true}:{}),
-            expected_build:targetBuild,expected_origin:targetOrigin,...(packageCompletion||largeUpload?{deadline_at:deadline}:{})});
+            expected_build:targetBuild,expected_origin:targetOrigin,deadline_at:packageCompletion||largeUpload?deadline:browserDeadline});
           const submission=withBrowserReceipt(`(${code})(page)`,receipt);
           const dispatched=packageCompletion
             ? `async page=>(${completePackageUpload.toString()})(page,${JSON.stringify({operation_id:operationId,artifact,snapshot,binding:packageBinding,
                 expected_build:targetBuild,expected_origin:targetOrigin,deadline_at:deadline})},${submission},${waitArtifactDiscoveryReady.toString()})`
             : submission;
-          const raw=assertActionOutcome(await execute(dispatched,{timeout:packageCompletion?Math.max(1,deadline-now()):35000}));
+          const timeout=packageCompletion?deadline-now():Math.min(35000,(deadlineAt??Infinity)-now());
+          const raw=assertActionOutcome(await execute(dispatched,{timeout:Math.max(1,timeout)}));
           if(packageCompletion){
             if(raw.action_key!=='artifact.package_completion'||raw.operation_id!==operationId||raw.action_revision!=='1')throw Error('Package completion receipt identity mismatch');
             operation.packageCompletion=structuredClone(raw);
@@ -4828,10 +4838,11 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
           // exact-dialog guard dismisses it; read the original receipt only.
           // Never resend the upload or give it a new deadline.
           if(error.code==='UPLOAD_DEBUG_DIALOG'){
+            const receiptDeadline=deadlineAt===undefined?undefined:operation.deadline;
             for(let attempt=0;attempt<20&&now()<operation.deadline;attempt++){
-              await new Promise(resolve=>setTimeout(resolve,100));
+              await new Promise(resolve=>setTimeout(resolve,Math.min(100,(receiptDeadline??Infinity)-now())));
               try{
-                const state=await readReceipt(operation);
+                const state=await readReceipt(operation,undefined,undefined,receiptDeadline);
                 if(state.state==='completed'){outcome=state.receipt;await remember(operation,'upload_receipt_recovered',outcome);break;}
                 if(state.state!=='running')break;
               }catch(recoveryError){if(recoveryError.code!=='UPLOAD_DEBUG_DIALOG')break;}

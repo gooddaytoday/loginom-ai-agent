@@ -52,7 +52,7 @@ export function createArtifactDelivery({runtime,artifactStore,record,admit,admit
   const synchronous=!job.packageUpload&&!job.largeUpload&&!duringShutdown;
   const replyDeadline=synchronous?requestStartedAt+artifactDeliveryRequestTimeout-deliveryReplyAllowance:undefined;
   const readinessDeadline=synchronous?Math.min(deadline,requestStartedAt+synchronousReadinessBudget):deadline;
-  const verificationDeadline=Math.min(deadline,replyDeadline??Infinity);
+  const transferDeadline=Math.min(deadline,replyDeadline??Infinity);
   const inspectUpload=()=>runtime.inspect({operationId:job.uploadId,deadlineAt:replyDeadline});
   const navigationBounds={signal,deadlineAt:readinessDeadline};
   const check=(limit=deadline)=>{signal?.throwIfAborted();requireValue(now()<limit,'Artifact delivery deadline elapsed');};
@@ -281,10 +281,10 @@ export function createArtifactDelivery({runtime,artifactStore,record,admit,admit
    job.binding={document:s.dom_epoch?.document,workflow_ref:s.workflow_ref,active_tab_ref:s.active_tab_ref};
    const uploadOptions={artifactId:artifact.artifact_id,grantId:artifact.upload.grant_id,
     observationId:s.observation_id,operationId:job.uploadId,deliveryOperationId:job.id,signal};
-   upload=job.packageUpload?await runtime.uploadPackageArtifact({...uploadOptions,deadline:job.deadline}):await runtime.uploadDeliveredArtifact(uploadOptions);
+   upload=job.packageUpload?await runtime.uploadPackageArtifact({...uploadOptions,deadline:job.deadline}):await runtime.uploadDeliveredArtifact({...uploadOptions,deadlineAt:transferDeadline});
    await acknowledge(job,'artifact_delivery_upload_receipt',{upload});
    if(upload.error?.code==='BROWSER_CALL_UNCERTAIN') {
-    check();inspected=await inspectUpload();
+    check(transferDeadline);inspected=await inspectUpload();
     job.uploadCleanupBlocked=cleanupBlocked(inspected);
     requireValue(inspected.output?.operation_id===job.uploadId&&inspected.output?.cleanup_confirmed===true
       &&inspected.output?.outcome?.operation_id===job.uploadId,job.uploadCleanupBlocked?UPLOAD_CLEANUP_BLOCKER:'Original upload receipt remains uncertain');
@@ -329,15 +329,15 @@ export function createArtifactDelivery({runtime,artifactStore,record,admit,admit
     requireValue(inspected.output?.cleanup_confirmed===true&&inspected.output?.outcome?.output?.upload_submitted===true,'Upload cleanup is not confirmed');
    }
    job.phase='verify';
-   const destination=await directory(undefined,verificationDeadline);
+   const destination=await directory(undefined,transferDeadline);
    requireValue(destination.file_storage.directory===artifact.upload.directory,'Verification directory changed');
    if(resumeId||duringShutdown)requireValue(typeof job.binding?.document==='string'&&job.binding.document.length>0
      &&destination.dom_epoch?.document===job.binding.document
      &&JSON.stringify(destination.workflow_ref)===JSON.stringify(job.binding.workflow_ref)
      &&destination.active_tab_ref===job.binding.active_tab_ref,'Delivery browser context changed; no verification dispatched');
-   check(verificationDeadline);job.verificationState='preflight';
+   check(transferDeadline);job.verificationState='preflight';
    const verification=await runtime.verifyDeliveredArtifact({operationId:job.uploadId,verificationId:job.id+(duringShutdown?':shutdown-verify':':verify'),
-    observationId:destination.observation_id,signal,deadlineAt:synchronous?verificationDeadline:undefined,onDispatched:()=>{job.verificationStarted=true;job.verificationState='dispatched';},
+    observationId:destination.observation_id,signal,deadlineAt:synchronous?transferDeadline:undefined,onDispatched:()=>{job.verificationStarted=true;job.verificationState='dispatched';},
     ...(duringShutdown?{shutdownDeadline,acknowledgeShutdown:async proof=>{
      const evidence=completionProof(job,artifact,proof);
      await acknowledge(job,'artifact_delivery_verification_proof',{proof:evidence,deadline_at:deadline});
@@ -356,7 +356,7 @@ export function createArtifactDelivery({runtime,artifactStore,record,admit,admit
    if(job.conflictRejected&&verification.status!=='SUCCEEDED'&&verification.cleanup_complete===true)job.verificationState='settled';
     requireDownloadStorage(verification.error);
    const lostVerification=!duringShutdown&&verification.error?.code==='BROWSER_CALL_UNCERTAIN';
-   if(lostVerification&&synchronous&&now()>=verificationDeadline)
+   if(lostVerification&&synchronous&&now()>=transferDeadline)
     throw Object.assign(Error('Artifact verification deadline elapsed'),{code:verification.error.code});
    requireValue(lostVerification||verification.status==='SUCCEEDED'&&verification.cleanup_complete===true&&verification.output?.bytes_verified===true,'Destination bytes require inspection');
    if(duringShutdown)return snapshot(job);
