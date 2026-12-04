@@ -30,9 +30,11 @@ jobs:
           - suite: gate
           - suite: gate-b
           - suite: chromium-1
-            shard: 1/2
+            shard: 1/3
           - suite: chromium-2
-            shard: 2/2
+            shard: 2/3
+          - suite: chromium-3
+            shard: 3/3
           - suite: chromium-touch-scroll
     defaults:
       run:
@@ -51,11 +53,48 @@ jobs:
         id: loginom-inputs
         uses: ./.github/actions/setup-loginom-inputs
 
-      - name: Install Chromium and system dependencies
+      - name: Read browser and runner versions
+        id: versions
         run: |
-          export PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/loginom-e2e-chromium"
-          bunx --no-install playwright install --with-deps chromium
-          echo "PLAYWRIGHT_BROWSERS_PATH=$PLAYWRIGHT_BROWSERS_PATH" >> "$GITHUB_ENV"
+          playwright=$(node -p 'require("@playwright/test/package.json").version')
+          echo "playwright=$playwright" >> "$GITHUB_OUTPUT"
+          echo "image=${ImageOS:?}-${ImageVersion:?}" >> "$GITHUB_OUTPUT"
+          echo "PLAYWRIGHT_BROWSERS_PATH=$RUNNER_TEMP/loginom-e2e-chromium" >> "$GITHUB_ENV"
+
+      - name: Cache Playwright Chromium
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/loginom-e2e-chromium
+          key: loginom-e2e-chromium-${{ runner.os }}-${{ runner.arch }}-${{ steps.versions.outputs.playwright }}
+
+      - name: Cache Chromium apt packages
+        id: apt-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/loginom-e2e-apt/*.deb
+          key: loginom-e2e-apt-${{ runner.arch }}-${{ steps.versions.outputs.image }}-${{ steps.versions.outputs.playwright }}
+
+      - name: Install Chromium system dependencies
+        env:
+          APT_ARCHIVES: ${{ runner.temp }}/loginom-e2e-apt
+          APT_CACHE_HIT: ${{ steps.apt-cache.outputs.cache-hit }}
+        run: |
+          shopt -s nullglob
+          packages=("$APT_ARCHIVES"/*.deb)
+          # The same runner image and Playwright version need the same additional .debs.
+          if [[ "$APT_CACHE_HIT" == 'true' && ${#packages[@]} -gt 0 ]] &&
+            sudo apt-get install -y --no-install-recommends --no-download "${packages[@]}" &&
+            bunx --no-install playwright install-deps --dry-run chromium; then
+            exit 0
+          fi
+
+          mkdir -p "$APT_ARCHIVES"
+          config="$RUNNER_TEMP/loginom-e2e-apt.conf"
+          printf 'Dir::Cache::archives "%s/";\nAPT::Keep-Downloaded-Packages "true";\n' "$APT_ARCHIVES" > "$config"
+          sudo APT_CONFIG="$config" "$(command -v node)" node_modules/@playwright/test/cli.js install-deps chromium
+
+      - name: Install Playwright Chromium
+        run: bunx --no-install playwright install chromium
 
       - name: Allow the Loginom runtime Chromium sandbox
         if: matrix.suite == 'gate'
