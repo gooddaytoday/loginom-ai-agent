@@ -29,7 +29,7 @@ export function parseExpectedOutputs(expected,{maxRows=100}={}){
  need(Array.isArray(expected.nodes),'EXPECTED_SHAPE_INVALID');
  const multiple=Object.hasOwn(expected,'outputs');
  need(!multiple||!['columns','rows','output_node_type'].some(k=>Object.hasOwn(expected,k)),'EXPECTED_MIXED_OUTPUT_FORMS');
- const fields=['output_node_type','output_node_label','columns','rows','ordered','output_port','column_order','export_destination','export_source','header'];
+ const fields=['output_node_type','output_node_label','columns','rows','ordered','output_port','column_order','export_destination','export_source_path','export_source','header'];
  const outputs=multiple?expected.outputs:[Object.fromEntries(fields.filter(k=>Object.hasOwn(expected,k)).map(k=>[k,expected[k]]))];
  const caseNodesOnly=Array.isArray(expected.case_port_node_ids)&&expected.case_port_node_ids.length===0&&expected.nodes.length>0;
  need(Array.isArray(outputs)&&outputs.length<=32&&(outputs.length>0||multiple&&(caseNodesOnly||parseExpectedVariableInventory(expected)?.outputs.length>0
@@ -48,15 +48,20 @@ export function parseExpectedOutputs(expected,{maxRows=100}={}){
    'EXPECTED_EXPORT_INPUT_OPTIONS_INVALID');
   need(output.output_node_type!=='table_content'||!['output_port','output_node_label'].some(k=>Object.hasOwn(output,k)),
    'EXPECTED_CONTENT_OPTIONS_INVALID');
-  if(Object.hasOwn(output,'export_destination'))need(output.output_node_type==='export_input'
-   &&typeof output.export_destination==='string'&&/^\/(?:[^/\\\x00-\x1f]+\/)*[^/\\\x00-\x1f]+$/.test(output.export_destination)
-   &&!output.export_destination.split('/').some(p=>p==='.'||p==='..'),'EXPECTED_EXPORT_DESTINATION_INVALID');
+  if(Object.hasOwn(output,'export_source_path')){
+   const path=output.export_source_path;
+   need(output.output_node_type==='export_input'&&Array.isArray(path)&&path.length>0&&path.length<=32
+    &&path.every(type=>typeof type==='string'&&type.trim().length>0),'EXPECTED_EXPORT_SOURCE_PATH_INVALID');
+  }
   if(Object.hasOwn(output,'export_source')){
    const source=output.export_source;
    need(output.output_node_type==='export_input'&&source&&Object.keys(source).length===2
     &&typeof source.type==='string'&&source.type.length>0&&Number.isSafeInteger(source.port)&&source.port>=0,
    'EXPECTED_EXPORT_SOURCE_INVALID');
   }
+  if(Object.hasOwn(output,'export_destination'))need(output.output_node_type==='export_input'
+   &&typeof output.export_destination==='string'&&/^\/(?:[^/\\\x00-\x1f]+\/)*[^/\\\x00-\x1f]+$/.test(output.export_destination)
+   &&!output.export_destination.split('/').some(p=>p==='.'||p==='..'),'EXPECTED_EXPORT_DESTINATION_INVALID');
   const names=output.columns.map(c=>c.name);
   need(new Set(names).size===names.length&&output.columns.every(c=>typeof c.name==='string'&&c.name.length>0
    &&typeof (c.label??c.name)==='string'&&['string','integer','real','boolean','datetime','variant'].includes(c.type)
@@ -106,7 +111,7 @@ export function parseExpectedOutputs(expected,{maxRows=100}={}){
  })};
 }
 export function selectColdOutputReads(graph,outputs,{exportInput,savedNode,nodeIds=[]}={}){
- for(const output of outputs)if(output.export_source)verifyExportSource(graph,exportInput,output);
+ for(const {export_source} of outputs)if(export_source)verifyExportSource(graph,exportInput,export_source);
  // Without a prescribed node/port, only reading all exposed tabular outputs
  // can establish both presence and uniqueness. Read failures remain failures.
  const content=outputs.some(o=>o.output_node_type==='table_content');
@@ -124,16 +129,15 @@ export function selectColdOutputReads(graph,outputs,{exportInput,savedNode,nodeI
   return {node,ports:ports.map(port=>({port,content_candidate:!requested.includes(port)}))};
  });
 }
-function verifyExportSource(graph,exportInput,{export_source:expected,ordered}){
+function verifyExportSource(graph,exportInput,expected){
  const error='COLD_EXPORT_SOURCE_MISMATCH';
  need(exportInput,error);
  let {node,output_port:port}=exportInput;
  const seen=new Set();
- // Sorting is transparent only when the oracle compares rows in any order.
+ // Only field projection can pass through an exact source-port contract.
  while(node.type!==expected.type){
   const id=node.ref.node_id;
-  const allowed=node.type==='transform.reform_columns'||!ordered&&node.type==='transform.sorting';
-  need(allowed&&port===0&&!seen.has(id),error);
+  need(node.type==='transform.reform_columns'&&port===0&&!seen.has(id),error);
   seen.add(id);
   const incoming=graph.links.filter(link=>link.target===id);
   need(incoming.length===1&&incoming[0].input===0,error);
@@ -165,7 +169,43 @@ export function resolveExportInput(graph,{destination,destinations,type='exports
  const sources=graph.nodes.filter(n=>n.ref.node_id===incoming[0].source);
  need(sources.length===1&&Array.isArray(sources[0].outputs)&&sources[0].outputs.includes(incoming[0].output),error);
  const input_fields=destinations?.find(d=>d.node_id===exports[0].ref.node_id)?.input_fields;
- return {node:sources[0],output_port:incoming[0].output,export_node_id:exports[0].ref.node_id,...(input_fields?{input_fields}:{})};
+ return {node:sources[0],output_port:incoming[0].output,export_node_id:exports[0].ref.node_id,graph,link:incoming[0],
+  ...(input_fields?{input_fields}:{})};
+}
+
+function verifyExportSourcePath({graph,link:exportLink},required){
+ const error='COLD_EXPORT_SOURCE_PATH_MISSING: '+required.join(' -> ');
+ need(graph?.complete===true&&exportLink,error);
+ const nodes=new Map(graph.nodes.map(node=>[node.ref.node_id,node]));
+ const incoming=new Map();
+ for(const link of graph.links){
+  // The graph keeps variables and foreign links separate. Exclude tree ports too.
+  if(nodes.get(link.source)?.output_kinds?.[link.output]==='tree')continue;
+  if(!incoming.has(link.target))incoming.set(link.target,[]);
+  incoming.get(link.target).push(link);
+ }
+
+ // Walk upstream from the exact export port and match the requested types
+ // in reverse order along one path. Extra data transformations in between are valid.
+ const pending=[{links:[exportLink],remaining:required.length}];
+ const seen=new Set();
+ while(pending.length){
+  const {links,remaining}=pending.pop();
+  const id=links.at(-1).source;
+  const key=JSON.stringify([id,remaining]);
+  if(seen.has(key))continue;
+  seen.add(key);
+  const next=nodes.get(id)?.type===required[remaining-1]?remaining-1:remaining;
+  if(next===0){
+   const ordered=links.toReversed();
+   return {links:ordered,nodes:[...ordered.map(link=>link.source),exportLink.target]
+    .map(node_id=>({node_id,type:nodes.get(node_id).type}))};
+  }
+  for(const link of incoming.get(id)??[]){
+   if(!links.some(downstream=>downstream.target===link.source))pending.push({links:[...links,link],remaining:next});
+  }
+ }
+ throw Error(error);
 }
 // export_input is the saved export's input layout, not the temporary Table's
 // display order. Reorder only from the independently observed unchanged mapping.
@@ -341,7 +381,10 @@ export function matchExpectedOutputs(actual,outputs,{allowExtraPortReads=false,e
   const key=candidates.length===1?JSON.stringify([candidates[0].node.node_id,matchedPort]):undefined;
   need(candidates.length===1&&!used.has(key)&&(!content||matchesExpectedOutput(candidates[0].data,want)),
    'COLD_OUTPUT_NOT_UNIQUELY_MATCHED');
-  used.add(key);matches.push({expected_index:index,node:candidates[0].node,output_port:matchedPort,execution:candidates[0].execution});
+  const sourcePath=want.export_source_path?verifyExportSourcePath(exportInput,want.export_source_path):undefined;
+  used.add(key);
+  matches.push({expected_index:index,node:candidates[0].node,output_port:matchedPort,execution:candidates[0].execution,
+   ...(sourcePath?{export_source_path:sourcePath}:{})});
  }
  // The cold reader may inspect requested ports on indistinguishable nodes
  // before values identify each report. Only explicitly marked discovery reads
