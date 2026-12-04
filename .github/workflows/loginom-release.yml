@@ -8,7 +8,7 @@ name: Loginom release candidate
 # Release: a push of a v* tag (the tag must be v<version of packages/desktop/package.json>).
 # The release environment supplies native Windows and macOS signing and WSL metadata signing for tags only.
 #
-# The plan validates the release version once. Tag runs use prod; ordinary branch candidates default to dev.
+# The plan validates the release version once. Tag pushes use prod; other candidates use dev or beta.
 
 on:
   workflow_dispatch:
@@ -16,7 +16,7 @@ on:
       channel:
         description: Installation channel for this candidate
         type: choice
-        options: [dev, beta, prod]
+        options: [dev, beta]
         default: dev
   push:
     branches: [oc2-migration]
@@ -59,8 +59,21 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
       feed: ${{ steps.release-config.outputs.feed }}
-      channel: ${{ github.ref_type == 'tag' && 'prod' || inputs.channel || 'dev' }}
+      channel: ${{ steps.channel.outputs.channel }}
     steps:
+      - name: Select the candidate channel
+        id: channel
+        env:
+          REQUESTED_CHANNEL: ${{ inputs.channel }}
+        run: |
+          channel="${REQUESTED_CHANNEL:-dev}"
+          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF_TYPE" = tag ]; then
+            channel=prod
+          elif [ "$channel" != dev ] && [ "$channel" != beta ]; then
+            echo "::error::The prod channel requires pushing a release tag. Select dev or beta for a manual run."
+            exit 1
+          fi
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
           # release-config also accepts a version-only commit on top of the verified source.
