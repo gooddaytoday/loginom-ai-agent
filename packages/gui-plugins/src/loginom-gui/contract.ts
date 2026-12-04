@@ -12,7 +12,7 @@ export type PackageConnectionIdentity = { readonly server: string; readonly key:
 export type PackageInput =
   | RemotePackageSelection
   | { kind: "file"; file: File }
-  | { kind: "path"; name: string; path: string }
+  | { kind: "path"; name: string; path: string; server: string }
 
 export type RemotePackageSelection = {
   kind: "loginom"

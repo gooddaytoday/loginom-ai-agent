@@ -7,7 +7,7 @@ import { createMemo, createResource, lazy, Suspense, untrack } from "solid-js"
 import { copyText, isInvalidSession, readPackageCopy, reportUnavailableCopy, samePackage } from "../copy"
 import type { ChangesWithSchema } from "../package-changes-data"
 import type { ReplacementRequests } from "../package-changes-replacements"
-import { PackageSchema, readFinding, type Snapshot, type StepNode } from "./contract"
+import { PackageSchema, readFinding, type CheckedFinding, type Snapshot, type StepNode } from "./contract"
 import { transition, type LoadResult, type SessionRequest, type SessionTarget, type State } from "./machine"
 import { createSchemaModel } from "./model"
 import type definition from "../index"
@@ -28,7 +28,7 @@ function packageWorkflow(state: State) {
   return state.snapshot.source === "window" ? state.snapshot.workflow : state.snapshot.target
 }
 
-function sessionRequest(session: MountedSession) {
+function sessionRequest(session: Pick<MountedSession, "id" | "server" | "directory">) {
   return {
     sessionID: session.id,
     serverID: session.server.id,
@@ -49,7 +49,12 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], replacements
   const { router, timeline } = builtinContext(ctx)
   const visits = new Map<string, { request: SessionRequest; preview?: SchemaPreview; comparison?: ComparisonVisit }>()
 
-  const open = (session: MountedSession, target: SessionTarget = {}, preview?: SchemaPreview, comparison?: ComparisonVisit) => {
+  const open = (
+    session: Pick<MountedSession, "id" | "server" | "directory">,
+    target: SessionTarget = {},
+    preview?: SchemaPreview,
+    comparison?: ComparisonVisit,
+  ) => {
     const visit = uuid()
     visits.set(visit, { request: { ...sessionRequest(session), ...target }, preview, comparison })
     const oldest = visits.keys().next()
@@ -88,7 +93,7 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], replacements
     if (!server) throw Error("Server unavailable")
 
     const input = request.finding
-      ? { sessionID: request.sessionID, source: "saved" as const }
+      ? { sessionID: request.sessionID, source: "checked" in request.finding ? "checked" as const : "saved" as const }
       : request.node
         ? {
             sessionID: request.sessionID,
@@ -375,6 +380,8 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], replacements
 
   return {
     preview,
+    openChecked: (session: Pick<MountedSession, "id" | "server" | "directory">, finding: CheckedFinding) =>
+      open(session, { finding }),
     openChanges: (session: MountedSession, changes: ChangesWithSchema) =>
       open(session, {}, undefined, { session, client: session.server.client, changes }),
     openNode: (session: MountedSession, node: StepNode | string, preview?: SchemaPreview) =>

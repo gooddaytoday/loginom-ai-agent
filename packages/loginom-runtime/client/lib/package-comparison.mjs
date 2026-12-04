@@ -19,6 +19,9 @@ export function packageComparisons({ storage, prepared }) {
   }
 
   return {
+    forget(path) {
+      for (const [id, entry] of completed) if (entry.path === path) completed.delete(id)
+    },
     async start(tool, args) {
       if (tool !== "dock_node_read" || args.execution !== "execute" || typeof args.operation_id !== "string") return
       if (pending.has(args.operation_id) || completed.has(args.operation_id)) return
