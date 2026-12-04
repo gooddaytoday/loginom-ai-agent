@@ -9,7 +9,7 @@ const source=readFileSync(new URL('../cold-check.mjs',import.meta.url),'utf8');
 const branch=source.match(/  for \(const want of expected\.nodes\) \{[\s\S]*?\n  \}/)?.[0];
 assert.ok(branch);
 const AsyncFunction=Object.getPrototypeOf(async function(){}).constructor;
-const check=new AsyncFunction('graph','expected','load','channelFor','record','verifyN18JavascriptStep',branch);
+const check=new AsyncFunction('graph','expected','load','channelFor','record','verifyN18JavascriptStep','state',branch);
 const node={document_id:'doc',workflow_id:'flow',node_id:'calc'};
 const graph=(...types)=>({nodes:types.map(type=>({type,ref:{...node,node_id:type==='transform.calculator'?'calc':type}})),links:[{source:'imports.text',output:0,target:'calc',input:0}]});
 const expected=(alternative=true)=>({n18_javascript_step:true,nodes:[{type:'imports.text'},{type:'programming.javascript',...(alternative?{alternative_types:['transform.calculator'],alternative_syntax:'javascript'}:{})},{type:'exports.text'}]});
@@ -48,7 +48,7 @@ function fixture({syntax='javascript',stage='calculator',change=()=>{},closed={}
    }},options);
    calls.push('cancel');return {verified:true,cleanup_complete:true,settings_applied:false,draft_discarded:true,node_context:{...node,verified:true},...closed};}}
  };
- return {calls,records,state,baseline,executions,run:(g,e=expected())=>check(g,e,async name=>{assert.ok(modules[name]);return modules[name];},ref=>{if(ref.node_id==='imports.text')return importChannel;assert.deepEqual(ref,node);return channel;},async value=>records.push(value),verifyN18JavascriptStep)};
+ return {calls,records,state,baseline,executions,run:(g,e=expected())=>check(g,e,async name=>{assert.ok(modules[name]);return modules[name];},ref=>{if(ref.node_id==='imports.text')return importChannel;assert.deepEqual(ref,node);return channel;},async value=>records.push(value),verifyN18JavascriptStep,{})};
 }
 const observed=()=>graph('imports.text','transform.calculator','transform.sorting','exports.text');
 test('legacy exact JavaScript graph remains accepted without an alternative',async()=>{

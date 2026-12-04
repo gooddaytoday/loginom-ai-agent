@@ -19,7 +19,7 @@ test('the managed bridge pins the bundled catalog without reading it from the kn
     async connect(transport) { this.transport = transport; }
     async close() { this.transport?.onclose?.(); }
     async listTools() {
-      return { tools: (this.browser ? ['browser_run_code_unsafe'] : ['read']).map(name => ({ name, inputSchema: { type: 'object' } })) };
+      return { tools: (this.browser ? ['browser_run_code_unsafe'] : ['read','dock_module_scenario_open']).map(name => ({ name, inputSchema: { type: 'object' } })) };
     }
     async callTool(request) {
       reads.push(request.arguments?.uris?.[0]);
@@ -48,5 +48,9 @@ test('the managed bridge pins the bundled catalog without reading it from the kn
     assert.equal(session.metadata.actionManifestDigest, release.actionManifestSha256);
     assert.equal(session.metadata.catalogLifecycleStatus, 'candidate');
     assert.deepEqual(reads, []);
+    assert.equal(bridge.catalog.routes.get('dock_module_scenario_open'),'action');
+    const diagnostic=await createBridge({...config,resultProfile:undefined},session,options());
+    try { assert.equal(diagnostic.catalog.routes.has('dock_module_scenario_open'),false); }
+    finally { await diagnostic.close(); }
   } finally { await bridge.close(); }
 });
