@@ -19,7 +19,8 @@ import {
   presignUpdateGet,
   type UpdateS3Config,
 } from "@loginom-ai-agent/product/update-signature"
-import type { EventEmitter } from "node:events"
+import { addAbortListener, type EventEmitter } from "node:events"
+import { isDeepStrictEqual } from "node:util"
 import { Predicate, Schema } from "effect"
 
 declare const LOGINOM_AI_AGENT_UPDATE_TEST_PUBLIC_KEY: string | null
@@ -63,6 +64,37 @@ export async function readDesktopUpdateSettings(input: {
     preference: input.preference,
     network: await desktopUpdateNetwork(config, state),
   })
+}
+
+type DesktopUpdateSettings = Awaited<ReturnType<typeof readDesktopUpdateSettings>>
+
+export function watchDesktopDownloads(
+  read: () => Promise<DesktopUpdateSettings | undefined>,
+  selected: DesktopUpdateSettings,
+  signal: AbortSignal,
+  automatic: boolean,
+) {
+  let source: UpdateSource | undefined
+
+  const allowed = (current: DesktopUpdateSettings, candidate: UpdateSource) =>
+    current.sources.some((item) => isDeepStrictEqual(item, candidate))
+
+  const watch = NetworkMode.watchChanges(async () => {
+    const current = await read()
+
+    return current !== undefined &&
+      (!automatic || current.enabled) &&
+      (source ? allowed(current, source) : selected.sources.some((candidate) => allowed(current, candidate)))
+  }, signal, Error("LOGINOM_UPDATE_SOURCES_CHANGED"))
+
+  return {
+    ...watch,
+    select(candidate: UpdateSource) {
+      source = candidate
+
+      return watch.check()
+    },
+  }
 }
 
 export function readUpdateSettings(input: {
@@ -189,8 +221,9 @@ type UpdateRequest = Pick<EventEmitter, "on"> & {
   end(): void
 }
 
-export function readUpdateBytes(url: string, request: (url: string) => UpdateRequest, timeout = 30_000) {
+export function readUpdateBytes(url: string, request: (url: string) => UpdateRequest, timeout = 30_000, signal?: AbortSignal) {
   return new Promise<Buffer>((resolve, reject) => {
+    signal?.throwIfAborted()
     const req = request(url)
     let settled = false
 
@@ -198,11 +231,13 @@ export function readUpdateBytes(url: string, request: (url: string) => UpdateReq
       if (settled) return
       settled = true
       clearTimeout(timer)
+      cancel?.[Symbol.dispose]()
       reject(error)
       req.abort()
     }
 
     const timer = setTimeout(() => fail(new UpdateTransportError("LOGINOM_UPDATE_FEED_TIMEOUT")), timeout)
+    const cancel = signal && addAbortListener(signal, () => fail(signal.reason))
     req.setHeader("Cache-Control", "no-cache")
     req.setHeader("User-Agent", Product.slug)
 
@@ -234,8 +269,10 @@ export function readUpdateBytes(url: string, request: (url: string) => UpdateReq
       response.on("error", networkError)
       response.on("aborted", () => fail(new UpdateTransportError("LOGINOM_UPDATE_FEED_CONNECTION_CLOSED")))
       response.on("end", () => {
+        if (settled) return
         settled = true
         clearTimeout(timer)
+        cancel?.[Symbol.dispose]()
         resolve(Buffer.concat(chunks))
       })
     })

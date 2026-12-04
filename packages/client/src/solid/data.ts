@@ -53,7 +53,7 @@ import {
 } from "../promise"
 import { createStore, produce, reconcile, unwrap } from "solid-js/store"
 import type { SessionInbox } from "@opencode/schema/session-inbox"
-import { batch, createEffect, createMemo, createSignal, onCleanup } from "solid-js"
+import { batch, createEffect, createMemo, createSignal, onCleanup, untrack } from "solid-js"
 
 export type DataSessionStatus = "idle" | "running"
 /**
@@ -377,11 +377,19 @@ const DELETED_SESSION_LIMIT = 512
 
 export function createData(config: CreateDataInput) {
   const api = config.api
+  const deferredRefreshes: (() => Promise<unknown>)[] = []
   let disposed = false
-  onCleanup(() => (disposed = true))
+  onCleanup(() => {
+    disposed = true
+    deferredRefreshes.length = 0
+  })
 
   function refresh(load: () => Promise<unknown>) {
-    if (disposed || (config.connection && config.connection.status() !== "connected")) return
+    if (disposed) return
+    if (config.connection && config.connection.status() !== "connected") {
+      deferredRefreshes.push(load)
+      return
+    }
     void load().catch(refreshFailed)
   }
 
@@ -477,9 +485,11 @@ export function createData(config: CreateDataInput) {
   const omitFiles = () =>
     typeof config.omitToolFileData === "function" ? config.omitToolFileData() : config.omitToolFileData === true
   const stored = (message: SessionMessageInfo) => (omitFiles() ? omitMessageFileData(message) : message)
+  const permissionUpdates = new Map<string, Map<string, PermissionRequest | undefined>>()
   const sync = createSync()
   let activeUpdates: Map<string, DataSessionStatus | undefined> | undefined
   const pendingUpdates = new Map<string, Map<string, PendingUpdate>>()
+  const formUpdates = new Map<string, Map<string, FormInfo | undefined>>()
 
   function setSessionActive(sessionID: string, status: DataSessionStatus) {
     activeUpdates?.set(sessionID, status)
@@ -499,6 +509,7 @@ export function createData(config: CreateDataInput) {
   }
 
   function removePermission(sessionID: string, requestID: string) {
+    permissionUpdates.get(sessionID)?.set(requestID, undefined)
     const requests = store.session.permission[sessionID]
     if (!requests?.some((request) => request.id === requestID)) return
     setStore(
@@ -510,6 +521,7 @@ export function createData(config: CreateDataInput) {
   }
 
   function removeForm(sessionID: string, formID: string, ref?: LocationRef) {
+    formUpdates.get(sessionID)?.set(formID, undefined)
     const forms = store.session.form[sessionID]
     if (!forms) return false
     const location = ref && locationKey(ref)
@@ -919,6 +931,8 @@ export function createData(config: CreateDataInput) {
   function handleEvent(event: OpenCodeEvent) {
     switch (event.type) {
       case "server.connected": {
+        // The handshake can still be queued when its stream disconnects.
+        if (config.connection && config.connection.status() !== "connected") return
         const updates = new Map<string, DataSessionStatus | undefined>()
         activeUpdates = updates
         refresh(() =>
@@ -1020,14 +1034,16 @@ export function createData(config: CreateDataInput) {
         return
       }
       case "session.renamed": {
+        const { sessionID, title } = event.data
+        const live = !config.connection || config.connection.status() === "connected"
+        if (!live) result.session.invalidate(sessionID)
         // Preserve the live title when it races the session's initial read.
         refresh(() => {
-          const family = sync.pending(`session.family:${event.data.sessionID}`)
-            ? result.session.sync(event.data.sessionID, { children: true })
+          const family = sync.pending(`session.family:${sessionID}`)
+            ? result.session.sync(sessionID, { children: true })
             : Promise.resolve()
-          return Promise.all([result.session.sync(event.data.sessionID), family]).then(() => {
-            if (store.session.info[event.data.sessionID])
-              setStore("session", "info", event.data.sessionID, "title", event.data.title)
+          return Promise.all([result.session.sync(sessionID), family]).then(() => {
+            if (live && store.session.info[sessionID]) setStore("session", "info", sessionID, "title", title)
           })
         })
         return
@@ -1562,13 +1578,14 @@ export function createData(config: CreateDataInput) {
         })
         if (event.data.inputID) compacting.get(event.data.sessionID)?.observed.add(event.data.inputID)
         return
-      case "permission.asked":
-        if (store.session.permission[event.data.sessionID]?.some((request) => request.id === event.data.id)) return
-        setStore("session", "permission", event.data.sessionID, [
-          ...(store.session.permission[event.data.sessionID] ?? []),
-          event.data,
-        ])
+      case "permission.asked": {
+        const request = event.data
+        permissionUpdates.get(request.sessionID)?.set(request.id, request)
+        const requests = store.session.permission[request.sessionID] ?? []
+        if (requests.some((item) => item.id === request.id)) return
+        setStore("session", "permission", request.sessionID, [...requests, request])
         return
+      }
       case "permission.replied":
         removePermission(event.data.sessionID, event.data.requestID)
         return
@@ -1635,13 +1652,17 @@ export function createData(config: CreateDataInput) {
         // it, and a read served before the location's VCS provider loaded has neither.
         refreshLocation("vcs", result.location.vcs, location)
         break
-      case "form.created":
-        if (store.session.form[event.data.form.sessionID]?.some((form) => form.id === event.data.form.id)) break
-        setStore("session", "form", event.data.form.sessionID, [
-          ...(store.session.form[event.data.form.sessionID] ?? []),
-          event.data.form.sessionID === "global" ? { ...event.data.form, location } : event.data.form,
+      case "form.created": {
+        const { form } = event.data
+        formUpdates.get(form.sessionID)?.set(form.id, form)
+        const forms = store.session.form[form.sessionID] ?? []
+        if (forms.some((item) => item.id === form.id)) break
+        setStore("session", "form", form.sessionID, [
+          ...forms,
+          form.sessionID === "global" ? { ...form, location } : form,
         ])
         break
+      }
       case "shell.created":
         setStore("location", locationKey(location), (data) => ({
           shell: {
@@ -2248,9 +2269,20 @@ export function createData(config: CreateDataInput) {
         sync(sessionID: string) {
           return sync.run(`session.permission:${sessionID}`, async () => {
             const started = deletionEpoch
-            const list = await api().permission.list({ sessionID }).catch(evictMissing)
-            if ((deletedAt.get(sessionID) ?? 0) > started) return
-            setStore("session", "permission", sessionID, list)
+            const updates = new Map<string, PermissionRequest | undefined>()
+            permissionUpdates.set(sessionID, updates)
+            try {
+              const list = await api().permission.list({ sessionID }).catch(evictMissing)
+              if ((deletedAt.get(sessionID) ?? 0) > started) return
+              const requests = new Map(list.map((request) => [request.id, request]))
+              updates.forEach((request, id) => {
+                if (request) requests.set(id, request)
+                else requests.delete(id)
+              })
+              setStore("session", "permission", sessionID, [...requests.values()])
+            } finally {
+              permissionUpdates.delete(sessionID)
+            }
           })
         },
         invalidate(sessionID: string) {
@@ -2298,9 +2330,20 @@ export function createData(config: CreateDataInput) {
               return
             }
             const started = deletionEpoch
-            const list = await api().session.form.list({ sessionID }).catch(evictMissing)
-            if ((deletedAt.get(sessionID) ?? 0) > started) return
-            setStore("session", "form", sessionID, list)
+            const updates = new Map<string, FormInfo | undefined>()
+            formUpdates.set(sessionID, updates)
+            try {
+              const list = await api().session.form.list({ sessionID }).catch(evictMissing)
+              if ((deletedAt.get(sessionID) ?? 0) > started) return
+              const forms = new Map(list.map((form) => [form.id, form]))
+              updates.forEach((form, id) => {
+                if (form) forms.set(id, form)
+                else forms.delete(id)
+              })
+              setStore("session", "form", sessionID, [...forms.values()])
+            } finally {
+              formUpdates.delete(sessionID)
+            }
           })
         },
         invalidate(sessionID: string, ref?: LocationRef) {
@@ -2478,8 +2521,12 @@ export function createData(config: CreateDataInput) {
   }
 
   createEffect(() => {
-    if (config.connection?.status() === "connected") return
-    sync.invalidate()
+    if (config.connection?.status() !== "connected") {
+      sync.invalidate()
+      return
+    }
+    // Old stream events can invalidate data before the next connection is ready to read it.
+    untrack(() => deferredRefreshes.splice(0).forEach(refresh))
   })
 
   onCleanup(

@@ -14,6 +14,7 @@ export async function downloadInstaller(input: {
   url: string
   sha512: string
   signal: AbortSignal
+  check: () => Promise<void>
   source: UpdateSource
   session: Electron.Session
   login: Parameters<typeof updateRequest>[3]
@@ -26,7 +27,7 @@ export async function downloadInstaller(input: {
   const installer = join(folder, basename(new URL(url).pathname))
 
   try {
-    signal.throwIfAborted()
+    await input.check()
     const request = updateRequest(url, input.session, input.source, input.login)
     const cancel = addAbortListener(signal, () => request.abort())
     request.once("close", () => cancel[Symbol.dispose]())
@@ -63,10 +64,12 @@ export async function downloadInstaller(input: {
     if (hash.digest("base64") !== sha512) throw Error("LOGINOM_UPDATE_INSTALLER_HASH_INVALID")
     signal.throwIfAborted()
     await rename(partial, installer)
+    await input.check()
 
     return installer
   } catch (error) {
     await rm(folder, { recursive: true, force: true })
+    signal.throwIfAborted()
     throw error
   }
 }

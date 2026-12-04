@@ -6,7 +6,6 @@ import { MainConfigFactory } from "electron-vite"
 import { build } from "vite"
 import createConfig from "./electron.vite.config"
 import pkg from "./package.json"
-import { CLI_BINARIES, nodePtyPackage } from "./script/utils"
 
 const load = async (command: "build" | "serve") => ({
   config: await createConfig({ command, mode: command === "build" ? "production" : "development" }),
@@ -17,7 +16,6 @@ const bundled = ["effect", "@effect/platform-node", "@effect/platform-node-share
 
 test("minifies only builds, previews onboarding only in development, and ships sourcemaps and public assets", async () => {
   const previous = process.env.LOGINOM_AI_AGENT_TEST_ONBOARDING
-  const previousTarget = process.env.LOGINOM_AI_AGENT_TARGET
 
   try {
     process.env.LOGINOM_AI_AGENT_TEST_ONBOARDING = "1"
@@ -36,21 +34,11 @@ test("minifies only builds, previews onboarding only in development, and ships s
     const serve = await load("serve")
     expect(serve.config.renderer?.define?.["import.meta.env.LOGINOM_AI_AGENT_TEST_ONBOARDING"]).toBe("false")
 
-    for (const item of CLI_BINARIES) {
-      process.env.LOGINOM_AI_AGENT_TARGET = item.target
-      const main = (await load("build")).config.main
-      expect(main?.build?.externalizeDeps).toEqual({
-        exclude: bundled,
-        include: [nodePtyPackage(item.target)],
-      })
-    }
+    expect((await load("build")).config.main?.build?.externalizeDeps).toEqual({ exclude: bundled })
   } finally {
     delete process.env.LOGINOM_AI_AGENT_TEST_ONBOARDING
-    delete process.env.LOGINOM_AI_AGENT_TARGET
 
     if (previous !== undefined) process.env.LOGINOM_AI_AGENT_TEST_ONBOARDING = previous
-
-    if (previousTarget !== undefined) process.env.LOGINOM_AI_AGENT_TARGET = previousTarget
   }
 
   const renderer = (await load("build")).config.renderer
@@ -102,8 +90,12 @@ test("injects product GitHub endpoints but never fixture trust into a release bu
   Object.assign(process.env, env)
   try {
     const release = (await load("build")).config.main?.define
-    expect(release?.LOGINOM_AI_AGENT_UPDATE_GITHUB_API).toBe(JSON.stringify(env.LOGINOM_AI_AGENT_UPDATE_GITHUB_API.trim()))
-    expect(release?.LOGINOM_AI_AGENT_UPDATE_GITHUB_DOWNLOAD).toBe(JSON.stringify(env.LOGINOM_AI_AGENT_UPDATE_GITHUB_DOWNLOAD.trim()))
+    expect(release?.LOGINOM_AI_AGENT_UPDATE_GITHUB_API).toBe(
+      JSON.stringify(env.LOGINOM_AI_AGENT_UPDATE_GITHUB_API.trim()),
+    )
+    expect(release?.LOGINOM_AI_AGENT_UPDATE_GITHUB_DOWNLOAD).toBe(
+      JSON.stringify(env.LOGINOM_AI_AGENT_UPDATE_GITHUB_DOWNLOAD.trim()),
+    )
     expect(release?.LOGINOM_AI_AGENT_UPDATE_TEST_PUBLIC_KEY).toBe("null")
     process.env.GITHUB_WORKFLOW_REF = "owner/repo/.github/workflows/loginom-windows.yml@refs/heads/fixture"
     expect((await load("build")).config.main?.define?.LOGINOM_AI_AGENT_UPDATE_TEST_PUBLIC_KEY).toBe(JSON.stringify(key))
@@ -115,26 +107,15 @@ test("injects product GitHub endpoints but never fixture trust into a release bu
   }
 })
 
-test("bundles one Effect runtime and Drizzle while keeping native dependencies external", async () => {
+test("cross-builds the main process with one Effect runtime and leaves terminal PTY in the CLI", async () => {
   for (const name of bundled) {
     expect(Object.keys(pkg.dependencies)).not.toContain(name)
-    expect(Object.keys(pkg.optionalDependencies)).not.toContain(name)
   }
-
-  expect(Object.keys(pkg.optionalDependencies).filter((name) => name.startsWith("@lydell/node-pty-"))).toEqual([
-    "@lydell/node-pty-darwin-arm64",
-    "@lydell/node-pty-darwin-x64",
-    "@lydell/node-pty-linux-arm64",
-    "@lydell/node-pty-linux-x64",
-    "@lydell/node-pty-win32-arm64",
-    "@lydell/node-pty-win32-x64",
-  ])
 
   const previousTarget = process.env.LOGINOM_AI_AGENT_TARGET
   const previousFeed = process.env.LOGINOM_AI_AGENT_UPDATE_FEED
   // Build against the opposite architecture to prove cross-packaging resolves the target's native package, not the host's.
   const crossTarget = process.arch === "arm64" ? "windows-x64" : "windows-arm64"
-  const crossNodePty = nodePtyPackage(crossTarget)
 
   try {
     process.env.LOGINOM_AI_AGENT_TARGET = crossTarget
@@ -174,8 +155,8 @@ test("bundles one Effect runtime and Drizzle while keeping native dependencies e
     expect(imports).toContain("electron")
     expect(imports).toContain("node:sqlite")
     expect(chunks.some((chunk) => chunk.dynamicImports.includes("@zip.js/zip.js"))).toBe(true)
-    expect(imports).toContain(crossNodePty)
-    expect(imports).not.toContain(`@lydell/node-pty-${process.platform}-${process.arch}`)
+    expect(imports.filter((id) => id.startsWith("@lydell/node-pty"))).toEqual([])
+    expect(modules.some((id) => id.includes("/node_modules/@lydell/node-pty"))).toBe(false)
     expect(modules.some((id) => id.includes("/node_modules/msgpackr"))).toBe(false)
     expect(chunks.some((chunk) => chunk.code.includes("msgpackr"))).toBe(false)
     // Loginom AI Agent (B4.12): the bundler folds the define into packages/product, so Product.updateFeed is the feed.

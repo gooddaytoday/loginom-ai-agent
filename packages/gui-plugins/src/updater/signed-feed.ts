@@ -171,7 +171,7 @@ export async function checkAutomaticUpdate(updater: AppUpdater, selected: Select
 
   if (downloadTarget(updater) !== result.updateInfo) throw Error("LOGINOM_UPDATE_MANIFEST_MISMATCH")
 
-  return { info: result.updateInfo, selected }
+  return { info: result.updateInfo, selected, cancellationToken: result.cancellationToken }
 }
 
 export async function downloadSignedUpdate<A>(input: {

@@ -76,12 +76,6 @@ export function getCurrentCli(target = process.env.LOGINOM_AI_AGENT_TARGET ?? na
   return binaryConfig
 }
 
-export function nodePtyPackage(target?: string) {
-  const cli = getCurrentCli(target)
-
-  return `@lydell/node-pty-${cli.os}-${cli.cpu}`
-}
-
 // Loginom AI Agent (B4.7): the bundled CLI and its version file carry the product name, as the CLI did in 0.4.
 // Every channel bundles the CLI built from packages/cli, as 0.4 built it from source: the CLI that npm publishes
 // (`@opencode/cli-*`) is OpenCode's.

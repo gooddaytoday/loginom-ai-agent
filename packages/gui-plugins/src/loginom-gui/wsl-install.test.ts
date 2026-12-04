@@ -105,3 +105,25 @@ test.each(["aarch64", "arm64"])("refuses %s before accessing a release feed", as
   await expect(result).rejects.toThrow("error.armUnsupported")
   expect(commands).toEqual(["uname -m"])
 })
+
+test("reports a policy cancellation before invoking WSL installation", async () => {
+  const commands: string[] = []
+  const failures: string[] = []
+
+  const install = installProductCli(
+    async (command) => {
+      commands.push(command)
+
+      return { code: 0, signal: null, stdout: "x86_64", stderr: "" }
+    },
+    "2.3.0",
+    (key) => key,
+    new AbortController().signal,
+    (code) => failures.push(code),
+    async () => { throw Error("LOGINOM_UPDATE_SOURCES_CHANGED") },
+  )
+
+  await expect(install).rejects.toThrow("error.releasePolicyChanged")
+  expect(commands).toEqual(["uname -m"])
+  expect(failures).toEqual(["LOGINOM_UPDATE_SOURCES_CHANGED"])
+})
