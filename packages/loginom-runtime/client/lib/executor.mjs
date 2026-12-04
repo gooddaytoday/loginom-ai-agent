@@ -3316,18 +3316,20 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     if(operation)operation.retainedDraftChanged??=check;
   };
   const draftReceiptKey=reference=>receiptNamespace+'/'+reference.id;
-  const readRetainedDraft=(key,signal,state,inputOpening)=>{
+  const readRetainedDraft=(key,signal,state,actionKey)=>{
+    const inputOpening=actionKey==='node.input_port.open.internal';
+    const outputOpening=actionKey==='node.output_port.open.internal';
     const binding=state?.node?{document_id:state.request.document_id,workflow_ref:state.request.workflow_ref,node:state.node}:null;
     const code=`async page=>{
       let draft=await page.evaluate(${verifyRetainedDraft.toString()},${JSON.stringify({key})});
       const binding=${JSON.stringify(binding)};
       if(binding&&(draft===false||draft==='window_identity'&&${inputOpening})){
         const node=await (${readPreparedNodeContext.toString()})(page,binding);
-        if(node?.verified===true){
-          if(draft===false&&node.surface==='wizard')draft='snapshot_missing';
-          // A manual Close can leave the original input opening ready for graph-only release.
-          if(draft==='window_identity'&&node.surface==='graph'&&node.locked===false)draft=false;
-        }
+        const quietGraph=node?.verified===true&&node.surface==='graph'&&node.locked===false;
+        if(draft===false&&node?.verified===true&&node.surface==='wizard')draft='snapshot_missing';
+        // A manual Close can leave the original input opening ready for graph-only release.
+        else if(draft==='window_identity'&&quietGraph)draft=false;
+        else if(${outputOpening}&&!quietGraph)draft=undefined;
       }
       return {status:'SUCCEEDED',action_key:'workspace.step',action_revision:'1',
         phase:'observed',effect_possible:false,error:null,trace:[],output:{draft}};
@@ -3336,10 +3338,10 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
   };
   const checkDraftBeforeRelease=async(operation,signal)=>{
     const reference=operation.inputOpeningRelease?.reference??operation.lastReceipt;
-    const inputOpening=reference?.action_key==='node.input_port.open.internal';
-    if(!operation.retainedDraftChanged&&retainedWorkspace&&(inputOpening||['ui.act','node.output_port.open.internal'].includes(reference?.action_key))){
+    const actionKey=reference?.action_key;
+    if(!operation.retainedDraftChanged&&retainedWorkspace&&['ui.act','node.input_port.open.internal','node.output_port.open.internal'].includes(actionKey)){
       const key=draftReceiptKey(reference);
-      const checked=await readRetainedDraft(key,signal,operation.nodeApply,inputOpening);
+      const checked=await readRetainedDraft(key,signal,operation.nodeApply,actionKey);
       signal?.throwIfAborted();
       const draft=checked?.output?.draft;
       if(checked?.status!=='SUCCEEDED'||draft===undefined)throw Error('The retained Loginom draft could not be checked before release');
@@ -3844,17 +3846,18 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     if(observeOnly&&operation.transportUncertain&&!running&&!leased&&!nodeJobs.busy)
       await inspectInputPortOpening(operation,signal);
     const outcome=observeOnly?undefined:await reconcilePending(signal);
-    let draftCheckUnavailable=false;
-    if(retainedWorkspace&&pending===operation&&operation.action.capability==='node.apply'&&!operation.transportUncertain
-      &&!operation.releaseRefused?.identityChanged&&!operation.retainedDraftChanged&&!running&&!leased&&!nodeJobs.busy){
-      running=true;
-      try{await checkDraftBeforeRelease(operation,signal);}
-      catch{
-        signal?.throwIfAborted();
-        draftCheckUnavailable=!operation.retainedDraftChanged;
-      }finally{running=false;}
-    }
-    return view(operation,outcome,draftCheckUnavailable);
+    if(!retainedWorkspace||pending!==operation||operation.action.capability!=='node.apply'||operation.transportUncertain
+      ||operation.releaseRefused?.identityChanged||operation.retainedDraftChanged)return view(operation,outcome);
+    if(running||leased||nodeJobs.busy)
+      return view(operation,outcome,operation.lastReceipt?.action_key==='node.output_port.open.internal');
+    running=true;
+    try{
+      await checkDraftBeforeRelease(operation,signal);
+      return view(operation,outcome);
+    }catch{
+      signal?.throwIfAborted();
+      return view(operation,outcome,!operation.retainedDraftChanged);
+    }finally{running=false;}
   };
   const nodeResumeRefusal='Resume requires the original inspected node checkpoint without an unresolved phase';
   const nodeResumeBlocked=operation=>{
