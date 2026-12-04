@@ -50,7 +50,7 @@
         "packages/server/test/fixture/loginom-gate-runtime.ts": "LAB-2925: tie the graph check and retry receipts to their own node operations and report retry availability after confirming the conflicting write had no effect and cleanup completed. LAB-3012: project the verified Save As and post-reopen node receipts in scenario 10. LAB-2926: model a lost Save reply and inspect the retained receipt during continuation.",
         "packages/server/test/fixture/loginom-gate-server.ts": "LAB-2926: run the production restart sweep with an unsettled write and require the application-side check before the loopback model can answer. LAB-3162: check that the catalogue draft receives the selected conversation and the separate trial receives the edited instructions.",
         "packages/server/test/fixture/loginom-gate-scenarios.ts": "LAB-2925: drive the graph retry through the failed-step prompt sent by the recovery button. LAB-3012: request Save As and a fresh run and table read of the reopened result in scenario 10. LAB-2926: save the package and interrupt the next write after dispatch. LAB-3162: reuse the conversation skill turn in the catalogue scenario.",
-        "packages/app/src/runtime/i18n/ru.ts": "LAB-2986: name the agent that stopped and use the accepted wording for the fork command. LAB-3010 clarifies the fork draft boundary and uses the prototype wording for the command. LAB-3292: give Russian instructions for recovering from a failed database migration.",
+        "packages/app/src/runtime/i18n/ru.ts": "LAB-2986: name the agent that stopped and use the accepted wording for the fork command. LAB-3010 clarifies the fork draft boundary and uses the prototype wording for the command. LAB-3292: give Russian instructions for recovering from a failed database migration. LAB-3561: translate permission tool labels copied from English.",
         "packages/app/src/runtime/i18n/en.ts": "LAB-3292: add the Desktop database migration recovery copy."
       }
     },
@@ -1277,6 +1277,7 @@
         "packages/client/src/solid/data.ts", "packages/**"
       ],
       "notes": {
+        "packages/gui-plugins/src/debug/i18n/ru.ts": "LAB-3561: translate debug bar labels copied from English.",
         "packages/gui-plugins/src/file/artifact-view.css": "LAB-3372: Wrap filenames in the mobile file toolbar and give its text room to grow.",
         "packages/gui-plugins/src/file/mobile.tsx": "LAB-3372: Wrap full filenames in mobile file tabs while retaining the larger All files target.",
         "packages/server/src/handlers/pty.ts": "LAB-3254: Publish the policy refusal for legacy terminal creation.",
