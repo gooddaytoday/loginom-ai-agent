@@ -45,11 +45,11 @@ export function DialogAddWslServer(props: DialogWslServerProps) {
   const primaryButton = () => model().primaryButton
 
   const primaryButtonStyle = () => {
-    const width = primaryButton().width
+    const minWidth = primaryButton().minWidth
 
-    if (!width) return undefined
+    if (!minWidth) return undefined
 
-    return { width }
+    return { "min-width": minWidth }
   }
 
   return (
@@ -73,8 +73,10 @@ export function DialogAddWslServer(props: DialogWslServerProps) {
                 state={model().runtimeState}
                 error={controller.runtimeError()}
                 installable={isWslRuntimeMissing(controller.runtimeError())}
+                downloadsBlocked={controller.state()?.runtime?.downloadsBlocked === true}
                 busy={model().busy}
                 onInstall={controller.installWsl}
+                onCheckAgain={controller.checkRuntime}
               />
             }
           >
@@ -120,13 +122,24 @@ export function DialogAddWslServer(props: DialogWslServerProps) {
                           <RadioItem
                             class="settings-wsl-distro-row settings-wsl-catalog-row"
                             value={item.name}
-                            disabled={model().busy}
+                            disabled={item.install === "wsl-update" || model().busy}
                             label={<span class="settings-wsl-distro-label">{item.label}</span>}
+                            description={
+                              item.install === "wsl-update" ? (
+                                <span class="settings-wsl-distro-status">
+                                  {language.t("onboarding.updateWslForDistro")}
+                                </span>
+                              ) : undefined
+                            }
                           />
                         )}
                       </For>
                     </RadioGroup>
                   </div>
+                  <Show when={model().installableDistros.find((item) => item.name === model().catalogTarget && item.install === "appx")}>
+                    {(item) => <p class="settings-wsl-distro-empty">{language.t("onboarding.openAppxAfterInstall", { distro: item().label })}</p>}
+                  </Show>
+                  <p class="settings-wsl-distro-empty">{language.t("onboarding.windowsInstallContinues")}</p>
                 </DialogBody>
                 <DialogFooter>
                   <Button variant="neutral" disabled={model().busy} onClick={controller.closeCatalog}>
@@ -135,7 +148,7 @@ export function DialogAddWslServer(props: DialogWslServerProps) {
                   <Button
                     variant={model().installingCatalogDistro ? "loading" : "contrast"}
                     disabled={!model().installingCatalogDistro && (model().busy || !model().catalogTarget)}
-                    style={{ width: "99px" }}
+                    style={{ "min-width": "99px" }}
                     onClick={controller.installCatalogDistro}
                   >
                     <Show when={model().installingCatalogDistro} fallback={language.t("onboarding.installDistro")}>
@@ -200,6 +213,10 @@ export function DialogAddWslServer(props: DialogWslServerProps) {
                     </For>
                   </RadioGroup>
                 </div>
+              </Show>
+
+              <Show when={controller.state()?.onlineBlocked}>
+                <p class="settings-wsl-distro-empty">{language.t("error.networkBlocked")}</p>
               </Show>
 
               <Show when={model().installableDistros.length > 0}>
@@ -372,7 +389,7 @@ function useWslAddServerController(props: DialogWslServerProps) {
     openCatalog: () =>
       dispatch({
         type: "catalog.opened",
-        defaultTarget: model().installableDistros[0]?.name ?? null,
+        defaultTarget: model().catalogTarget,
         busy: model().busy,
       }),
     closeCatalog: () => dispatch({ type: "catalog.closed", busy: model().busy }),
@@ -380,6 +397,9 @@ function useWslAddServerController(props: DialogWslServerProps) {
     installCatalogDistro: () =>
       dispatch({ type: "catalog.install.requested", distro: model().catalogTarget, busy: model().busy }),
     installWsl: () => dispatch({ type: "wsl.install.requested", busy: model().busy }),
+    checkRuntime: () => {
+      void Promise.try(() => api().probeRuntime({ signal: language.signal })).catch((cause) => requestError(language, cause))
+    },
     runPrimary: () => {
       const button = model().primaryButton
 
@@ -398,8 +418,10 @@ function DialogWslSetup(props: {
   state: string
   error: string | null
   installable: boolean
+  downloadsBlocked: boolean
   busy: boolean
   onInstall: () => void
+  onCheckAgain: () => void
 }) {
   const language = usePlugin()
   const dialog = useDialog()
@@ -413,6 +435,7 @@ function DialogWslSetup(props: {
 
   const description = () => {
     if (props.state === "pendingRestart") return language.t("onboarding.windowsRestartRequired")
+    if (props.downloadsBlocked) return language.t("error.networkBlocked")
 
     if (!props.installable) return language.t("onboarding.wslUnavailable.description")
 
@@ -448,13 +471,16 @@ function DialogWslSetup(props: {
           </svg>
           <h2 class="settings-wsl-not-installed-title">{title()}</h2>
           <p class="settings-wsl-not-installed-description">{description()}</p>
+          <Show when={props.state === "unavailable" && props.installable && !props.downloadsBlocked}>
+            <p class="settings-wsl-not-installed-description">{language.t("onboarding.windowsInstallContinues")}</p>
+          </Show>
           <Show when={!props.installable && props.error}>
             <p class="settings-wsl-unavailable-error">{props.error}</p>
           </Show>
         </div>
-        <Show when={props.state === "unavailable" && props.installable}>
-          <Button variant="neutral" disabled={props.busy} onClick={props.onInstall}>
-            {language.t("onboarding.installWsl")}
+        <Show when={props.state === "unavailable" && (props.installable || props.downloadsBlocked)}>
+          <Button variant="neutral" disabled={props.busy} onClick={props.downloadsBlocked ? props.onCheckAgain : props.onInstall}>
+            {language.t(props.downloadsBlocked ? "onboarding.checkAgain" : "onboarding.installWsl")}
           </Button>
         </Show>
         <Show when={props.state !== "unavailable"}>

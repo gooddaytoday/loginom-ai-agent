@@ -4,6 +4,12 @@
   "playwrightMcp": "0.0.82",
   "playwright": "1.64.0-alpha-1789764292000",
   "chromiumRevision": "1246",
+  "chromiumVersion": "154.0.8037.0",
+  "chromiumArchiveSha256": {
+    "linux64": "653722163d58ef998a028352db9ffe9a038c937acb8962b6abe4ffafc2fb77f5",
+    "mac-arm64": "087abf7d9405bde17889b4ccbe7d12f4a4d12a0164cc087fedd3bfe46817baa7",
+    "win64": "ed8b09ec970e5d5709678e05a2dafb7014c94c2ad959214e7e0f19ae69d2da12"
+  },
   "actionManifestUri": "viking://resources/loginom-dock/catalogs/executor-preview/releases/2026.11.16-rest-save-linux-candidate/manifest.json",
   "actionManifestSha256": "118ee37cccf1a80fafa628b370786da9f9e753308c064ac460f83b40f98e8716",
   "target": "linux-x64",

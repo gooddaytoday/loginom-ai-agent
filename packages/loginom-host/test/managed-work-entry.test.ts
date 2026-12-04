@@ -26,6 +26,8 @@ import { stageKnowledgeFixture, waitForKnowledge } from "./fixtures/knowledge"
 import { dockToolResult, dockTools } from "../../loginom-agent/src/dock"
 import { exportReceipts } from "../../loginom-agent/src/export-receipts"
 
+const fixtureRuntimeSessionId = "a39cf872-504a-4b54-a13e-aa94f9362b80"
+
 async function managedFixture() {
   const node = process.env.LOGINOM_AI_AGENT_TEST_NODE
   if (!node) throw Error("Set LOGINOM_AI_AGENT_TEST_NODE to the pinned Node binary")
@@ -229,6 +231,7 @@ async function managedFixture() {
           sessionId:'export-session', storageDirectories:config.storageDirectories}),
           browserConfig: ${JSON.stringify(work)}, metadata: {
           clientRevision: 'fixture',
+          sessionId: ${JSON.stringify(fixtureRuntimeSessionId)},
           get workspaceReady() {
             const state = JSON.parse(readFileSync(${JSON.stringify(work)}, 'utf8'));
             return state.prepared === true && (!state.requirePreparation || this.fixturePrepared === true);
@@ -758,6 +761,29 @@ test.each(["late cleanup before acquire", "clean open package", "dirty package",
   },
   30_000,
 )
+
+test("managed runtime session ID reaches its shutdown diagnostic", async () => {
+  const { directory, node, src } = await managedFixture()
+  const stateDir = join(directory, "state")
+  const closeDiagnosticsDir = join(directory, "ack")
+  await mkdir(closeDiagnosticsDir)
+  try {
+    const runtime = await supervise({
+      node, entry: join(src, "managed-entry.mjs"), resources: directory, stateDir, generation: 1, chat: "chat",
+      closeDiagnosticsDir,
+      connection: { url: "http://example.test", username: "user", apiKey: "fixture", password: "" },
+      headless: true, environment: {},
+    })
+    await runtime.close()
+    const acks = (await readdir(closeDiagnosticsDir)).filter((name) => name.startsWith("runtime-close-"))
+    expect(acks).toHaveLength(1)
+    expect(await Bun.file(join(closeDiagnosticsDir, acks[0])).json()).toMatchObject({
+      session_id: fixtureRuntimeSessionId, closed_ack: true, exit_code: 0,
+    })
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
+}, 10_000)
 
 test("actual managed entry relays work, dispatch and Dock tool progress over private IPC", async () => {
   const {

@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { generateKeyPairSync, sign } from "node:crypto"
+import { existsSync } from "node:fs"
 import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
@@ -537,6 +538,83 @@ describe("signed CLI update notifier", () => {
     }
   })
 
+  test.each(["profile", "policy", "invalid"])("a policy change (%s) closes the manifest stream without requesting the signature", async (change) => {
+    await using f = await fixture()
+    const received = Promise.withResolvers<void>()
+    const disconnected = Promise.withResolvers<void>()
+    const paths: string[] = []
+    const server = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch(request) {
+        paths.push(new URL(request.url).pathname)
+        request.signal.addEventListener("abort", () => disconnected.resolve(), { once: true })
+        if (paths.length > 1) return new Response(null, { status: 404 })
+        return new Response(new ReadableStream({
+          start(controller) {
+            controller.enqueue(new Uint8Array([123]))
+            received.resolve()
+          },
+        }))
+      },
+    })
+    try {
+      const pending = UpdateNotifier.notify({
+        ...f.input,
+        feed: server.url.toString().replace(/^http:/, "https:"),
+        timeout: 10_000,
+      })
+      await received.promise
+      const file = change === "profile" ? path.join(f.input.config, "loginom-ai-agent.jsonc") : f.input.policyFile
+      await fs.writeFile(file + ".new", change === "invalid" ? "{" : '{"network":"device"}')
+      await fs.rename(file + ".new", file)
+      await Promise.all([pending, disconnected.promise])
+      expect(paths).toEqual(["/stable/cli.json"])
+      expect(f.output).toEqual([])
+      expect(await fs.readdir(f.input.data)).toEqual([])
+    } finally {
+      await server.stop(true)
+    }
+  })
+
+  test.each(["profile", "policy"])("continues from the same feed after a permitted %s change", async (change) => {
+    await using f = await fixture()
+    const profile = path.join(f.input.config, "loginom-ai-agent.jsonc")
+    const feed = { feedUrl: f.input.feed }
+    await fs.writeFile(profile, '{"network":"online"}')
+    await fs.writeFile(f.input.policyFile, JSON.stringify(change === "policy" ? { ...feed, network: "online" } : feed))
+
+    await UpdateNotifier.notify({
+      ...f.input,
+      request: async (url, init) => {
+        const response = await f.input.request(url, init)
+        if (url.pathname.endsWith("/cli.json")) {
+          if (change === "profile") await fs.writeFile(profile, "{}")
+          else await fs.writeFile(f.input.policyFile, JSON.stringify(feed))
+        }
+        return response
+      },
+    })
+    expect(f.requests).toEqual(["/feed/stable/cli.json", "/feed/stable/cli.json.sig"])
+    expect(f.output).toHaveLength(1)
+  })
+
+  test("publishes a permitted notice before storing its daily marker", async () => {
+    await using f = await fixture()
+    const marker = path.join(f.input.data, "update-notifier.json")
+    const markerDuringNotice: boolean[] = []
+
+    await UpdateNotifier.notify({
+      ...f.input,
+      write: (text) => {
+        markerDuringNotice.push(existsSync(marker))
+        f.input.write(text)
+      },
+    })
+    expect(markerDuringNotice).toEqual([false])
+    expect(existsSync(marker)).toBe(true)
+  })
+
   test("an already aborted invocation does not start a check", async () => {
     await using f = await fixture()
     await UpdateNotifier.notify({ ...f.input, signal: AbortSignal.abort() })
@@ -588,4 +666,58 @@ test("machine policy paths match Desktop locations", () => {
   expect(UpdateNotifier.policyPath("win32", { ProgramData: "D:\\ProgramData" })).toBe(
     "D:\\ProgramData\\Loginom AI Agent\\policy.json",
   )
+})
+
+describe("effective machine update feed", () => {
+  test("follows same-directory redirects for a signed notice without a built-in feed", async () => {
+    await using f = await fixture({
+      redirect: (route) => route.startsWith("/feed/stable/") ? "../mirror/" + path.posix.basename(route) : undefined,
+    })
+    await fs.writeFile(f.input.policyFile, JSON.stringify({ feedUrl: f.input.feed }))
+    await UpdateNotifier.notify({ ...f.input, feed: "" })
+
+    expect(f.requests).toEqual([
+      "/feed/stable/cli.json", "/feed/mirror/cli.json", "/feed/stable/cli.json.sig", "/feed/mirror/cli.json.sig",
+    ])
+    expect(f.output).toHaveLength(1)
+  })
+
+  test.each(["directory", "origin"])("does not follow a machine feed outside its %s", async (boundary) => {
+    await using f = await fixture({
+      redirect: () => boundary === "origin" ? "https://outside.invalid/feed/cli.json" : "/other/cli.json",
+    })
+    await fs.writeFile(f.input.policyFile, JSON.stringify({ feedUrl: f.input.feed }))
+    await UpdateNotifier.notify(f.input)
+
+    expect(f.asked).toHaveLength(1)
+    expect(f.requests).toEqual(["/feed/stable/cli.json"])
+    expect(f.output).toEqual([])
+  })
+
+  test("rechecks policy before following a redirect and does not throttle a canceled attempt", async () => {
+    await using f = await fixture({ redirect: () => "/feed/mirror/cli.json" })
+    await fs.writeFile(f.input.policyFile, JSON.stringify({ feedUrl: f.input.feed }))
+    await UpdateNotifier.notify({
+      ...f.input,
+      request: async (url, init) => {
+        const response = await f.input.request(url, init)
+        if (response.status === 302)
+          await fs.writeFile(f.input.policyFile, JSON.stringify({ feedUrl: f.input.feed, network: "device" }))
+        return response
+      },
+    })
+    expect(f.requests).toEqual(["/feed/stable/cli.json"])
+    expect(await fs.readdir(f.input.data)).toEqual([])
+  })
+
+  test("does not publish a signed machine-feed download link outside the directory", async () => {
+    await using f = await fixture({
+      value: { ...manifest, downloads: { "linux-x64": { url: "/other/cli.tar.gz", sha256: "ab".repeat(32) } } },
+    })
+    await fs.writeFile(f.input.policyFile, JSON.stringify({ feedUrl: f.input.feed }))
+    await UpdateNotifier.notify(f.input)
+
+    expect(f.requests).toHaveLength(2)
+    expect(f.output).toEqual([])
+  })
 })

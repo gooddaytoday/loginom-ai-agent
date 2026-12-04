@@ -941,6 +941,7 @@ export default {
   "packages.uploadFailed": "Could not confirm that the copy was uploaded to Loginom.",
   "packages.uploadUncertain":
     "Could not confirm the upload or temporary file cleanup. Check My Folder in Loginom before retrying.",
+  "packages.dismissUploadWarning": "Dismiss upload warning",
   "packages.nameTaken": "My folder already contains a package with this name. Rename the file on your computer.",
   "packages.noSelection": "Open a package from Loginom or upload a copy from this computer.",
   "packages.localOpening": "Opening the package from your computer…",
