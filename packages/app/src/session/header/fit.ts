@@ -36,7 +36,7 @@ export function createSessionHeaderFit() {
       const measure = root.querySelector<HTMLElement>(".session-header-title-measure > span")
       const actions = root.querySelector<HTMLElement>(".session-header-actions")
       const trigger = root.querySelector<HTMLElement>('[data-slot="session-location-trigger"]')
-      const project = trigger?.querySelector<HTMLElement>('[data-slot="session-location-project"]')
+      const project = trigger?.querySelector<HTMLElement>('.session-location-label[data-slot="session-location-project"]')
       const worktree = location?.querySelector<HTMLElement>('[data-slot="session-location-worktree"]')
 
       if (!location || !title || !measure || !trigger || !root.clientWidth) return

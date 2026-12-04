@@ -12,11 +12,13 @@ import { TextInput } from "@opencode/ui/text-input"
 import type { ProviderSetup } from "@opencode/plugin/gui/builtin"
 import {
   type Component,
+  createEffect,
   createMemo,
   createUniqueId,
   For,
   type JSX,
   Match,
+  on,
   onMount,
   Show,
   Switch,
@@ -118,6 +120,15 @@ export const DialogConnectProvider: Component<{
   const consoleSelected = () => view().provider === CONSOLE_INTEGRATION
   let focusHost: HTMLDivElement | undefined
   const holdFocus = () => focusHost?.focus({ preventScroll: true })
+
+  createEffect(
+    on(
+      () => view().body.kind,
+      (kind) => {
+        if ((kind === "models" || kind === "no-models") && document.activeElement === document.body) holdFocus()
+      },
+    ),
+  )
 
   const title = () => {
     const name = controller.providerName()

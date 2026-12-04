@@ -5,6 +5,7 @@ import { Icon } from "@opencode/ui/icon"
 import { IconButton } from "@opencode/ui/icon-button"
 import { Menu } from "@opencode/ui/menu"
 import type { ProviderSetup } from "@opencode/plugin/gui/builtin"
+import { Key } from "@solid-primitives/keyed"
 import { OpenCodeLogo } from "@/providers/opencode-logo"
 import { showToast } from "@/shell/notifications/toast"
 import { useProviders } from "@/providers/catalog/providers"
@@ -74,6 +75,8 @@ export const SettingsProviders: Component<{
   const providerConnect = useProviderConnectController()
   const accountActions = useProviderAccountActions(() => props.directory)
 
+  let connectedSection: HTMLDivElement | undefined
+  const [focusProvider, setFocusProvider] = createSignal<{ id: string; opener: Element | null }>()
   const [consoleExpanded, setConsoleExpanded] = createSignal(false)
   const [removalState, setRemovalState] = createSignal<RemovalState>({ status: "idle" })
   const dispatchRemoval = (event: RemovalEvent) => setRemovalState((state) => transitionRemoval(state, event))
@@ -96,6 +99,9 @@ export const SettingsProviders: Component<{
   // Results that arrive after Settings closes still report through a toast, as the user asked for the change.
   const run = (effect: SettingsProvidersEffect) => {
     if (effect.type === "dialog.open") {
+      setFocusProvider(undefined)
+      const opener = document.activeElement
+      let connectedProvider: string | undefined
       const setup = setups().find((entry) => entry.id === effect.provider)?.id
       providerConnect.select(setup ? undefined : effect.provider)
       void dialog.show(
@@ -105,10 +111,17 @@ export const SettingsProviders: Component<{
             defaultLocation={props.directory === undefined}
             controller={providerConnect}
             setup={setup}
-            onConnected={(providerID) => dispatch({ type: "provider.reconnected", providerID })}
+            onConnected={(providerID) => {
+              connectedProvider = providerID
+              dispatch({ type: "provider.reconnected", providerID })
+            }}
           />
         ),
-        () => dispatch({ type: "dialog.closed", attempt: effect.attempt }),
+        () => {
+          dispatch({ type: "dialog.closed", attempt: effect.attempt })
+
+          if (connectedProvider) setFocusProvider({ id: connectedProvider, opener })
+        },
       )
 
       return
@@ -254,6 +267,27 @@ export const SettingsProviders: Component<{
   const displayedBySource = createMemo(() =>
     displayed().toSorted((left, right) => Number(local(left.id)) - Number(local(right.id))),
   )
+
+  createEffect(() => {
+    const handoff = focusProvider()
+
+    if (!handoff || !displayed().some((item) => item.id === handoff.id)) return
+
+    // Let the catalog update mount the row and remove the old Connect button before transferring focus.
+    queueMicrotask(() => {
+      if (focusProvider() !== handoff) return
+      setFocusProvider(undefined)
+
+      if (dialog.active || handoff.opener?.isConnected || !connectedSection?.isConnected) return
+      const active = document.activeElement
+
+      if (active !== document.body && active !== connectedSection.closest(".settings-screen")) return
+
+      connectedSection
+        .querySelector<HTMLElement>(`[data-provider-id="${CSS.escape(handoff.id)}"]`)
+        ?.focus({ preventScroll: true })
+    })
+  })
 
   const popular = createMemo(() => {
     const connectedIDs = new Set(connected().map((p) => p.id))
@@ -500,7 +534,14 @@ export const SettingsProviders: Component<{
       </div>
 
       <div class="settings-tab-body settings-tab-body--sectioned settings-providers">
-        <div class="settings-section" data-component="connected-providers-section">
+        <div
+          ref={connectedSection}
+          class="settings-section"
+          data-component="connected-providers-section"
+          role="group"
+          aria-label={language.t("settings.providers.section.connected")}
+          tabIndex={-1}
+        >
           <h3 class="settings-section-title">{language.t("settings.providers.section.connected")}</h3>
           <SettingsList variant="catalog">
             <Show
@@ -516,7 +557,13 @@ export const SettingsProviders: Component<{
                     <Show
                       when={managedGroup()}
                       fallback={
-                        <div class="settings-provider-row group">
+                        <div
+                          class="settings-provider-row group"
+                          data-provider-id={item.id}
+                          role="group"
+                          aria-label={item.name}
+                          tabIndex={-1}
+                        >
                           <div class="settings-provider-lead">
                             <ProviderModelIcon provider={item} class="settings-provider-icon shrink-0" />
 
@@ -583,7 +630,13 @@ export const SettingsProviders: Component<{
                       }
                     >
                       {(group) => (
-                        <div class="settings-provider-console group">
+                        <div
+                          class="settings-provider-console group"
+                          data-provider-id={item.id}
+                          role="group"
+                          aria-label={language.t("provider.connect.opencode.name")}
+                          tabIndex={-1}
+                        >
                           <div class="settings-provider-console-header">
                             <div class="settings-provider-lead">
                               <OpenCodeLogo class="settings-provider-icon size-4 shrink-0" />
@@ -685,30 +738,30 @@ export const SettingsProviders: Component<{
         <div class="settings-section">
           <h3 class="settings-section-title">{language.t("settings.providers.section.popular")}</h3>
           <SettingsList variant="catalog">
-            <For each={popular()}>
+            <Key each={popular()} by="id">
               {(item) => (
                 <div class="settings-provider-row">
                   <div class="settings-provider-lead">
-                    <ProviderModelIcon provider={item} class="settings-provider-icon shrink-0" />
+                    <ProviderModelIcon provider={item()} class="settings-provider-icon shrink-0" />
 
                     <div class="settings-provider-copy">
                       <div class="settings-provider-main">
-                        <span class="settings-provider-name">{item.name}</span>
-                        <Show when={item.id === "opencode"}>
+                        <span class="settings-provider-name">{item().name}</span>
+                        <Show when={item().id === "opencode"}>
                           <Badge>{language.t("dialog.provider.tag.recommended")}</Badge>
                         </Show>
                       </div>
-                      <Show when={note(item.id)}>
+                      <Show when={note(item().id)}>
                         {(key) => <p class="settings-provider-description">{language.t(key())}</p>}
                       </Show>
                     </div>
                   </div>
-                  <Button size="normal" variant="neutral" icon="plus" onClick={() => connect(item.id)}>
+                  <Button size="normal" variant="neutral" icon="plus" onClick={() => connect(item().id)}>
                     {language.t("common.connect")}
                   </Button>
                 </div>
               )}
-            </For>
+            </Key>
           </SettingsList>
 
           <button type="button" class="settings-providers-view-all" onClick={() => connect()}>

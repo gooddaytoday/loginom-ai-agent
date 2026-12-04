@@ -73,18 +73,10 @@ export function SettingsSearchField(props: {
         onScroll={updateOverflow}
         onInput={(event) => props.onInput(event.currentTarget.value)}
         onKeyDown={(event) => {
-          if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return
+          if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || !props.value) return
           event.preventDefault()
           event.stopPropagation()
-
-          if (props.value) {
-            clear()
-
-            return
-          }
-
-          event.currentTarget.blur()
-          event.currentTarget.closest<HTMLElement>(".settings-screen")?.focus({ preventScroll: true })
+          clear()
         }}
         placeholder={props.placeholder}
         aria-label={props.placeholder}

@@ -338,7 +338,7 @@ test("Models and Shortcuts leave focus on navigation until the user types", asyn
   await expect(view.settings.getByText("Search everything", { exact: true })).toBeVisible()
 })
 
-test("section search takes typed input, clears in place, and escapes in steps", async ({ page }) => {
+test("Projects search takes typed input and Escape clears the query before closing settings", async ({ page }) => {
   test.skip(true, "C1.2 hides the Projects page")
   const view = await open(page, { count: 8 })
   await view.settings.getByRole("tab", { name: "Projects", exact: true }).click()
@@ -359,9 +359,6 @@ test("section search takes typed input, clears in place, and escapes in steps", 
   await expect(search).toHaveValue("")
   await expect(search).toBeFocused()
   await search.press("Escape")
-  await expect(search).not.toBeFocused()
-  await expect(view.settings).toBeFocused()
-  await page.keyboard.press("Escape")
   await expect(view.settings).toBeHidden()
   await expect(page).toHaveURL("/")
 })

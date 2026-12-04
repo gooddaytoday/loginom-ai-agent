@@ -18,7 +18,7 @@ import {
 } from "@opencode/plugin/gui/builtin"
 import { uuid } from "@opencode/util/uuid"
 import { Option, Schema } from "effect"
-import { createMemo, createSignal, lazy, onCleanup, Show, Suspense, type ComponentProps } from "solid-js"
+import { batch, createMemo, createSignal, lazy, onCleanup, Show, Suspense, type ComponentProps } from "solid-js"
 import { unwrap } from "solid-js/store"
 import setupAppVerified from "./app-verified"
 import closeConversation from "./close-conversation"
@@ -37,6 +37,7 @@ import type { ChatAction } from "./documentation-run"
 import { allocateManagedFolder, availableProjectName, conversationTitle, ManagedFolders } from "./folders"
 import { registerFilesAndSteps } from "./files-and-steps"
 import type definition from "./index"
+import { restoreLocalPackage, savedLocalPackagePath, saveLocalPackagePath } from "./local-package"
 import { modelServerSetupID } from "./model-server-setup"
 import { createNavigationActions } from "./navigation-actions"
 import setupPackageSchema from "./package-schema/renderer"
@@ -279,7 +280,19 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   const history = ctx.stores.recent
   const [connectionCheck, setConnectionCheck] = createSignal(0)
   const [selected, setSelected] = createSignal<PackageSelection>()
+  const desktop = builtinContext(ctx).desktop
+  const [savedPath, setSavedPath] = createSignal(desktop ? savedLocalPackagePath() : undefined)
   const [actions, setActions] = createSignal<readonly PackageAction[]>([])
+
+  function selectPackage(entry?: PackageSelection, localPath?: string) {
+    const path = desktop && entry?.kind === "file" ? localPath ?? desktop.pathForFile?.(entry.file) : undefined
+
+    if (desktop) saveLocalPackagePath(path)
+    batch(() => {
+      setSelected(entry)
+      setSavedPath(path)
+    })
+  }
 
   function open(options: {
     action?: PackageAction
@@ -333,7 +346,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     ))
   }
 
-  const upload = (file?: File) => open({ upload: true, file, select: setSelected })
+  const upload = (file?: File) => open({ upload: true, file, select: selectPackage })
 
   const pick = (select: (input: PackageInput) => void, showPage: () => void) =>
     open({ select, showPage })
@@ -365,7 +378,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     refresh: connectionCheck,
     choose: (select, showPage) => open({ select, showPage }),
     selected,
-    showDiagram: setSelected,
+    showDiagram: selectPackage,
     run,
   })
   registerStartScreen(ctx)
@@ -376,15 +389,27 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
       return ctx.t("packages.title")
     },
     render: () => {
-      const guard = watchPackageSelection(ctx, selected, () => setSelected(undefined), connectionCheck)
+      const restored = restoreLocalPackage(() => {
+        const path = selected() ? undefined : savedPath()
+
+        if (!path) return
+        const server = ctx.servers.list().map((id) => ctx.servers.get(id)).find((candidate) => candidate?.local)
+
+        return { client: server?.client, path }
+      })
+
+      const current = () => selected() ?? restored().selection
+
+      const guard = watchPackageSelection(ctx, current, () => selectPackage(undefined), connectionCheck)
       const variables = watchPackageVariables(ctx, guard)
 
       return (
         <Suspense>
           <Packages
             selected={guard.visible()}
+            emptyHint={ctx.t(restored().emptyHint)}
             actions={actions()}
-            choose={() => open({ select: setSelected })}
+            choose={() => open({ select: selectPackage })}
             upload={upload}
             variables={variables}
             run={async (action, selection) => {
@@ -491,6 +516,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
           signal.throwIfAborted()
 
           const name = availableProjectName(requested, names)
+
           const project = await allocateManagedFolder(
             folders.project(name),
             (directory) => {
