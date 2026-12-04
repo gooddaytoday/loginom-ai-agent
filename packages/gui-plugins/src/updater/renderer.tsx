@@ -98,6 +98,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     },
     get entries() {
       return [
+        ...(ctx.app.version ? [{ id: "settings-current-version", title: ctx.t("version.title") }] : []),
         { id: "settings-release-notes", title: ctx.t("releaseNotes.title") },
         { id: "settings-check-updates", title: ctx.t("check.title") },
       ]
