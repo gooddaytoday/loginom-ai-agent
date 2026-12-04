@@ -315,7 +315,8 @@ test("a terminal list that fails says why, and Try again lists the terminals", a
 
 // A list the server accepted and never answered used to leave "Loading terminal." on screen with no way to retry.
 test("a terminal list the server never answers says so, and Try again lists the terminals", async ({ page }) => {
-  await openSession(page, {
+  await page.clock.install()
+  const { persistentPty } = await openSession(page, {
     name: "Terminals",
     persistentPty: { initial: [{ id: "pty_build", sessionID: SESSION, title: "Build", output: "still-here\r\n" }] },
   })
@@ -325,18 +326,32 @@ test("a terminal list the server never answers says so, and Try again lists the 
   const screen = terminalScreen(page, "pty_build")
   await expect.poll(() => terminalText(page, screen)).toBe("still-here")
 
-  const list = await holdRoute(page, /\/api\/experimental\/session\/ses_terminals\/terminal(\?|$)/, { method: "GET" })
+  // The initial server.connected event can replace a pending list. Wait for its active-session read,
+  // then start a fresh list from the error shown by the reloaded panel.
+  persistentPty.listFails = true
+  const connected = page.waitForRequest(/\/api\/session\/active(\?|$)/)
   await page.reload()
+  await connected
+  const failure = side(page).getByRole("alert")
+  const retry = failure.getByRole("button", { name: "Try again", exact: true })
+  await expect(failure.getByText("UnexpectedStatus: 500", { exact: true })).toBeVisible()
+
+  const list = await holdRoute(page, /\/api\/experimental\/session\/ses_terminals\/terminal(\?|$)/, { method: "GET" })
+  persistentPty.listFails = false
+  await page.clock.pauseAt(await page.evaluate(() => Date.now() + 10_000))
+  await retry.click()
   await list.arrived
+
+  await page.clock.fastForward(14_999)
   await expect(side(page).getByText("Loading terminal…", { exact: true })).toBeVisible()
 
-  const failure = side(page).getByRole("alert")
-  // The live event stream can replace the initial list request. Allow its 15 s budget plus time to render the error.
-  await expect(failure.getByText("The server took too long to answer", { exact: true })).toBeVisible({ timeout: 25_000 })
+  await page.clock.runFor(1)
+  await expect(failure.getByText("The server took too long to answer", { exact: true })).toBeVisible()
   await expect(failure.getByText("Couldn't load terminals", { exact: true })).toBeVisible()
 
   list.release()
-  await failure.getByRole("button", { name: "Try again", exact: true }).click()
+  await page.clock.resume()
+  await retry.click()
 
   await expect(side(page).getByRole("tab", { name: "Build", exact: true })).toHaveAttribute("aria-selected", "true")
   await expect.poll(() => terminalText(page, screen)).toBe("still-here")
