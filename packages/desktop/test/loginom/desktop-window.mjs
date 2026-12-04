@@ -524,24 +524,51 @@ async function checkQuit(t, exercise) {
 }
 
 test("LIFE-01: closing Desktop without packages stops its service without transport errors", async (t) => {
-  const profile = await checkQuit(t, async ({ profile, close }) => {
-    expect(await transportErrors(profile)).toEqual([])
+  let errorsBeforeClose
+
+  const profile = await checkQuit(t, async ({ page, profile, close }) => {
+    await page.addInitScript(() => {
+      const fetch = window.fetch
+      const streams = new Set()
+      window.fetch = (input, options) => {
+        if (input instanceof Request && new URL(input.url).pathname === "/api/event") streams.add(input.signal)
+
+        return fetch(input, options)
+      }
+
+      // Observe after the renderer's pagehide handler and before Chromium drops the connection.
+      window.addEventListener("load", () => {
+        window.addEventListener("pagehide", () => {
+          if (streams.size && [...streams].every((signal) => signal.aborted)) console.info("Fixture: SSE aborted on pagehide")
+        })
+      })
+    })
+    const stream = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/event" && response.ok())
+    await page.reload()
+    await stream
+    await expectWindow(page.getByText(homeTitle)).toBeVisible()
+    errorsBeforeClose = await transportErrors(profile)
     await close()
   })
 
-  expect(await transportErrors(profile)).toEqual([])
+  const lines = await desktopLogLines(profile)
+  expect(lines.filter(isTransportError)).toEqual(errorsBeforeClose)
+  expect(lines.some((line) => line.includes("Fixture: SSE aborted on pagehide"))).toBe(true)
 })
 
-async function transportErrors(profile) {
-  const matches = []
+async function desktopLogLines(profile) {
+  const lines = []
 
   for await (const file of glob("desktop/logs/*/{main,renderer}.log", { cwd: profile })) {
-    const lines = (await readFile(join(profile, file), "utf8")).split("\n")
-    matches.push(...lines.filter((line) => /"level":"error".*ClientError: Transport\b/.test(line)))
+    lines.push(...(await readFile(join(profile, file), "utf8")).split("\n"))
   }
 
-  return matches
+  return lines
 }
+
+const isTransportError = (line) => /"level":"error".*ClientError: Transport\b/.test(line)
+
+const transportErrors = async (profile) => (await desktopLogLines(profile)).filter(isTransportError)
 
 test("LIFE-01: Desktop prompts for known unsaved changes and offers a choice when inventory fails", (t) =>
   checkQuit(t, async ({ app, page, home, service, close }) => {
