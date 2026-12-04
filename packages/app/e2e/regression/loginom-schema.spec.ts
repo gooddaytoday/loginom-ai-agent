@@ -315,6 +315,56 @@ for (const newTimeline of [false, true]) {
       }
     })
 
+    for (const userMovesFocus of [false, true]) {
+      const expected = userMovesFocus ? "keeps the user's new focus" : "restores the comparison opener"
+
+      test(`focus after actions: ${expected} after overlapping journal requests in the ${viewport}`, async ({ page }) => {
+        const { card, sessionID } = await setupPackageChanges(page, { review: "changes", width, newTimeline })
+        const opener = card.getByRole("button", { name: "Посмотреть на схеме", exact: true })
+        const prompt = page.getByRole("textbox", { name: "Промпт", exact: true })
+        const details = card.getByRole("button", { name: /^Изменённые узлы/ })
+        await opener.press("Enter")
+        await expect(page.getByRole("main", { name: "Изменения в «Продажи.lgp»", exact: true })).toBeFocused()
+        await expect(card).toHaveAttribute("aria-busy", "false")
+        const initial = await holdRoute(page, packageJournal)
+
+        try {
+          await page.keyboard.press("Escape")
+          await expect(page).toHaveURL(sessionHref(sessionID))
+          const initialRequest = await initial.arrived
+          await expect(prompt).toBeFocused()
+          const background = await holdRoute(page, packageJournal)
+
+          try {
+            await page.evaluate(() => window.dispatchEvent(new Event("focus")))
+            const backgroundRequest = await background.arrived
+            const initialReply = page.waitForResponse((response) => response.request() === initialRequest)
+            initial.release()
+            expect((await initialReply).status()).toBe(200)
+            // Synchronize with the processed initial reply, which leaves the card busy.
+            await expect(card).toHaveAttribute("data-loginom-initial-journal", "fresh")
+            await expect(opener).toHaveCount(0)
+            await expect(prompt).toBeFocused()
+
+            if (userMovesFocus) {
+              await details.click()
+              await expect(details).toBeFocused()
+            }
+
+            const backgroundReply = page.waitForResponse((response) => response.request() === backgroundRequest)
+            background.release()
+            expect((await backgroundReply).status()).toBe(200)
+            await expect(opener).toBeEnabled()
+            await expect(userMovesFocus ? details : opener).toBeFocused()
+          } finally {
+            background.release()
+          }
+        } finally {
+          initial.release()
+        }
+      })
+    }
+
     test(`focus after actions: keeps the prompt focused after a failed comparison return in the ${viewport}`, async ({
       page,
     }, testInfo) => {

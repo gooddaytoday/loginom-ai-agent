@@ -96,15 +96,12 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], replacements
       if (opener.journalSelector) {
         const initialJournal = document.querySelector(opener.journalSelector)?.getAttribute("data-loginom-initial-journal")
 
-        if (initialJournal !== "fresh" && initialJournal !== "failed") return
+        if (initialJournal === "failed") return stop()
 
-        stop()
-
-        if (initialJournal === "fresh") focusElement(opener.find())
-
-        return
+        if (initialJournal !== "fresh") return
       }
 
+      // A newer journal request can still be keeping the opener unavailable.
       if (focusElement(opener.find())) stop()
     }
 
@@ -123,7 +120,7 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], replacements
       childList: true,
       subtree: true,
       attributes: true,
-      attributeFilter: ["data-loginom-initial-journal"],
+      attributeFilter: ["data-loginom-initial-journal", "disabled"],
     })
     document.addEventListener("focusin", restore)
 
