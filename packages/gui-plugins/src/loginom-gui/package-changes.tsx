@@ -148,8 +148,8 @@ export function PackageChangesCard(props: {
     const latest = generation === readGeneration
     const failed = outcome.kind === "unavailable"
 
-    // A post-write check still supplies the outcome if the newer refresh only failed.
-    if (!latest && (!check || failed || generation < successfulReadGeneration)) return
+    // The latest attempt controls freshness. The newest successful snapshot controls the outcome.
+    if (failed ? !latest : generation < successfulReadGeneration) return
 
     if (!failed) successfulReadGeneration = generation
 

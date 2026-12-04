@@ -903,6 +903,78 @@ for (const newTimeline of [false, true]) {
         { method: "replace-original", input: { sessionID, sourcePath: copy, fingerprint: revision, confirmed: true } },
       ])
     })
+
+    test(`keeps the external restore receipt after a failed focus refresh (${newTimeline ? "new timeline" : "original timeline"}, ${width}px)`, async ({ page }, testInfo) => {
+      const state = packageChangesState()
+      const replacedStarted = Promise.withResolvers<void>()
+      const restoredStarted = Promise.withResolvers<void>()
+      const replacedReply = Promise.withResolvers<void>()
+      const restoredReply = Promise.withResolvers<void>()
+
+      const { card, calls, original, statusReads, failNextStatus } = await setupPackageChanges(page, {
+        newTimeline,
+        width,
+        state,
+        async beforeStatusResponse(outcome) {
+          if (outcome.kind === "replaced") {
+            replacedStarted.resolve()
+            await replacedReply.promise
+          }
+
+          if (outcome.kind === "restored") {
+            restoredStarted.resolve()
+            await restoredReply.promise
+          }
+        },
+      })
+
+      const retry = card.getByRole("button", { name: "Повторить проверку" })
+      const receipt = "Прежняя версия восстановлена."
+      const focus = () => page.evaluate(() => window.dispatchEvent(new FocusEvent("focus")))
+
+      const statusResponse = () => page.waitForResponse((response) =>
+        response.ok() && new URL(response.url()).pathname.endsWith("/loginom.package-copy/status"))
+
+      try {
+        await card.getByRole("button", { name: "Заменить исходный…" }).click()
+        await page.getByRole("dialog", { name: "Заменить исходный пакет?" })
+          .getByRole("button", { name: "Заменить", exact: true }).click()
+        await replacedStarted.promise
+
+        state.outcome = { kind: "restored", path: original }
+        await focus()
+        await restoredStarted.promise
+
+        await failNextStatus()
+        await focus()
+        await expect(retry).toBeVisible()
+
+        const restoredResponse = statusResponse()
+        restoredReply.resolve()
+        await (await restoredResponse).finished()
+
+        const replacedResponse = statusResponse()
+        replacedReply.resolve()
+        await (await replacedResponse).finished()
+      } finally {
+        restoredReply.resolve()
+        replacedReply.resolve()
+      }
+
+      await expect(card).toHaveAttribute("aria-busy", "false")
+      await expect(card.getByRole("status")).toHaveText(receipt)
+      await expect(retry).toBeVisible()
+      await card.scrollIntoViewIfNeeded()
+      await page.screenshot({ path: testInfo.outputPath("external-restore-after-focus.png"), animations: "disabled" })
+
+      const readsBeforeRetry = statusReads()
+      await retry.click()
+      await expect(retry).toHaveCount(0)
+      await expect(card.getByRole("button", { name: "Вернуть прежнюю версию" })).toHaveCount(0)
+      await expect(card.getByRole("status")).toHaveText(receipt)
+      expect(statusReads() - readsBeforeRetry).toBe(1)
+      expect(calls.map(({ method }) => method)).toEqual(["replace-original"])
+    })
   }
 }
 
