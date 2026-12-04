@@ -369,6 +369,48 @@ for (const entry of ['ready', 'masked', 'graph missing']) test('working copy fro
   }
 });
 
+for (const switchAt of [null, 'observe', 'reserve', 'open_submit']) {
+  test('working copy from an already active source: '+(switchAt??'one Open'), async () => {
+    const workspace=pageFixture({authenticated:true,workflow:true,nativeWorkflow:true});
+    const sourcePath='/test-account/Original.lgp';
+    const copyPath='/test-account/Copies/Original copy.lgp';
+    await workspace.page.goto('http://loginom.example/app?testable=true');
+    const source=workspace.activeTab();
+    source.workflowNode.ParentNode.PackageFileName=sourcePath;
+    source.graph.innerHTML='<g id="original-node"></g>';
+    const other=await execute(workspace,{intent:'open_package',operationId:'other',packagePath:'/other/Original.lgp'});
+    assert.equal(other.status,'READY',JSON.stringify(other));
+    const foreign=workspace.activeTab();
+    workspace.activate(source);
+    workspace.events.length=0;
+    workspace.openButton.getBoundingClientRect=()=>({x:0,y:100,width:100,height:20});
+    workspace.context.document.elementFromPoint=()=>workspace.openButton;
+    const evaluate=workspace.page.evaluate;
+    workspace.page.evaluate=async (fn,args)=>{
+      if(switchAt==='open_submit'&&args?.mode===switchAt)workspace.activate(foreign);
+      const observed=await evaluate(fn,args);
+      if(switchAt&&switchAt!=='open_submit'&&args?.mode===switchAt)workspace.activate(foreign);
+      return observed;
+    };
+
+    const raw=await execute(workspace,{intent:'open_package',operationId:'copy',packagePath:copyPath,copySourcePath:sourcePath});
+    const receipt=parseWorkspacePreparation({content:[{type:'text',text:JSON.stringify(raw)}]});
+    const opens=workspace.events.filter(event=>event==='open_package').length;
+    assert.equal(opens,switchAt?0:1,JSON.stringify(receipt));
+    assert.equal(source.graph.innerHTML,'<g id="original-node"></g>');
+    if(switchAt){
+      assert.equal(receipt.status,'NOT_READY');
+      assert.equal(receipt.reason,'WORKFLOW_CHANGED');
+      assert.equal(receipt.effect_possible,false);
+      assert.equal(workspace.activeTab(),foreign);
+    }else{
+      assert.equal(receipt.status,'READY');
+      assert.equal(receipt.package_ref.path,copyPath);
+      assert.deepEqual(receipt.preserved_workflows,[{tab_tid:source.tid,graph_unchanged:true},{tab_tid:foreign.tid,graph_unchanged:true}]);
+    }
+  });
+}
+
 async function deliverToFiles(workspace, original) {
   const delivery = fixture();
   const toolbar = 'MF;cntMain;tlbMainToolbar', filesButton = toolbar+';btnFilestorage';

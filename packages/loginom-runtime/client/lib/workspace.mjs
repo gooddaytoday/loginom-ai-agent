@@ -558,10 +558,19 @@ async function prepareWorkspace(page, options) {
       ||mode==='reserve'&&mainForm.FMapTree.PackageNodes?.Count!==0
         &&!(mainForm.FMapTree.PackageNodes?.Count===1&&ready&&path===options.packagePath)))return {error:'RELOAD_IDENTITY_UNVERIFIED'};
     if (receipt && receipt.request !== request) return {error:'OPERATION_CONFLICT'};
-    const copySource=receipt?.copySource??(verifiedCopySource&&{ref:verifiedCopySource,path:options.copySourcePath});
+    let copySource=receipt?.copySource;
+    if(mode==='reserve'&&!copySource&&verifiedCopySource){
+      if(verifiedCopySource==='active'){
+        const observed=state.activeCopySource;
+        if(observed?.operationId!==options.operationId||observed.request!==request
+          ||observed.deadline!==deadline||observed.path!==options.copySourcePath)return {error:'WORKFLOW_LOST'};
+        copySource=observed;
+        delete state.activeCopySource;
+      }else copySource={ref:verifiedCopySource,path:options.copySourcePath};
+    }
     if(copySource&&['reserve','effect','open_submit'].includes(mode)){
       const {ref}=copySource;
-      const source=[...state.receipts.values()].find(r=>r.phase==='verified'&&r.workflowId===ref.workflow_id);
+      const source=copySource.source??[...state.receipts.values()].find(r=>r.phase==='verified'&&r.workflowId===ref.workflow_id);
       const sourceTabs=exact(ref.tab_tid);
       if(state.id!==ref.document_id||!source||sourceTabs.length!==1||sourceTabs[0]!==source.tab)
         return {error:'WORKFLOW_LOST'};
@@ -569,7 +578,7 @@ async function prepareWorkspace(page, options) {
       if(tab!==source.tab||card?.tab?.el?.dom!==tab||packageNode!==source.packageNode||path!==copySource.path
         ||workflowNode!==(source.nodeTargetWorkflowNode??source.stepWorkflowNode)
         ||JSON.stringify(crumbs)!==JSON.stringify(ref.navigation_path)
-        ||serverConnection?.Connected!==true||mainForm.FReconnecting===true||session?.connection!==serverConnection
+        ||serverConnection?.Connected!==true||mainForm.FReconnecting===true||!session?.nativeSession||session.connection!==serverConnection
         ||session.nativeSession!==serverConnection.Session||session.account!==serverConnection.UserName
         ||session.remote!==serverConnection.FRemoteSession||session.local!==serverConnection.FSession)
         return {error:'WORKFLOW_CHANGED'};
@@ -856,6 +865,16 @@ async function prepareWorkspace(page, options) {
         window:{width:innerWidth,height:innerHeight,outer_width:outerWidth,outer_height:outerHeight,
           available_width:screen.availWidth,available_height:screen.availHeight}};
     }
+    // Native FileStorage copying can leave the source active, even without
+    // a prior preparation. Pin its identity before returning this observation.
+    const activeCopySource=mode==='observe'&&ready&&path!==null&&path===options.copySourcePath;
+    if(activeCopySource){
+      state.activeCopySource={operationId:options.operationId,request,deadline,path,
+        ref:{document_id:state.id,tab_tid:tabTid,navigation_path:crumbs},
+        source:{tab,packageNode,stepWorkflowNode:workflowNode,stepSession:{connection:serverConnection,
+          nativeSession:serverConnection?.Session,remote:serverConnection?.FRemoteSession,local:serverConnection?.FSession,
+          account:serverConnection?.UserName}}};
+    }
     // Delivery can leave Files at the upload directory. A same-session receipt
     // identifies the source independently of which tab is now active.
     let copySourceWorkflow;
@@ -880,6 +899,7 @@ async function prepareWorkspace(page, options) {
     }
     return {document_id:state.id,requested_tab_present:!!knownWorkflow && tabs.includes(knownWorkflow.tab) && knownWorkflow.tab.getAttribute('data-tid')===options.workflowRef?.tab_tid,blocked:blockers.length>0,hard_blocked:hardBlocked,unsaved,ready,files_ready:filesReady,home_ready:home?.length===1 && visible(home[0]),package_path:path,tab_tid:tabTid,
       files_active:filesActive,files_directory_matches:filesDirectoryMatches,copy_source_workflow:copySourceWorkflow,
+      active_copy_source:activeCopySource,
       ...(blockingWindows?{blocking_windows:blockingWindows}:{})};
   }, {mode, options, deadline, connectionLost, verifiedCopySource});
   try {
@@ -991,7 +1011,7 @@ async function prepareWorkspace(page, options) {
             return {error:'WORKFLOW_CHANGED'};
           if(source.status!=='READY'||state.tab_tid!==workflowRef.tab_tid)return null;
           verifiedCopySource=workflowRef;
-        }
+        }else if(state.active_copy_source)verifiedCopySource='active';
         return state.ready||state.home_ready||state.files_ready
           ||options.intent==='existing_workflow'&&state.requested_tab_present ? state : null;
       });
