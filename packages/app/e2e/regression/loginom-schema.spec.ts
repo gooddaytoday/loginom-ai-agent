@@ -88,15 +88,15 @@ test.describe("dense Loginom links", () => {
     await openLoginomSchemaConversation(page, "tight")
     await openConversationDiagram(page)
     const diagram = page.getByRole("region", { name: "Схема пакета", exact: true })
-    const count = diagram.getByRole("button", { name: "Строк на связи Источник А → Приёмник А: 12 345" })
+    const count = diagram.getByRole("button", { name: "Число строк на связи Источник А → Приёмник А: 12 345" })
     await expect(count).toHaveText("Источник А → Приёмник А · …")
     const tooltip = page.getByRole("tooltip")
     await count.hover()
-    await expect(tooltip).toHaveText("Строк на связи Источник А → Приёмник А: 12 345 · по запуску в 14:05")
+    await expect(tooltip).toHaveText("Число строк на связи Источник А → Приёмник А: 12 345 · запуск в 14:05")
     await diagram.getByRole("button", { name: "Источник А", exact: true }).hover()
     await expect(tooltip).toBeHidden()
     await count.tap()
-    await expect(tooltip).toHaveText("Строк на связи Источник А → Приёмник А: 12 345 · по запуску в 14:05")
+    await expect(tooltip).toHaveText("Число строк на связи Источник А → Приёмник А: 12 345 · запуск в 14:05")
     await page.screenshot({ path: testInfo.outputPath("loginom-tight-link-390.png"), animations: "disabled" })
     await diagram.getByRole("button", { name: "Источник А", exact: true }).tap()
     await expect(diagram.getByRole("button", { name: "Источник А", exact: true })).toHaveAttribute(
@@ -111,8 +111,8 @@ test.describe("dense Loginom links", () => {
       await openLoginomSchemaConversation(page, "crossing")
       await openConversationDiagram(page)
       const diagram = page.getByRole("region", { name: "Схема пакета", exact: true })
-      const firstLabel = "Строк на связи Источник А → Приёмник А: 12 345"
-      const secondLabel = "Строк на связи Источник Б → Приёмник Б: 98 765"
+      const firstLabel = "Число строк на связи Источник А → Приёмник А: 12 345"
+      const secondLabel = "Число строк на связи Источник Б → Приёмник Б: 98 765"
       const first = diagram.getByRole("button", { name: firstLabel })
       const second = diagram.getByRole("button", { name: secondLabel })
       await expect(first).toHaveText(width === 390 ? "…" : "12 345")
@@ -148,8 +148,8 @@ test.describe("dense Loginom links", () => {
         ).toBe(true)
       }
 
-      const firstTip = page.getByRole("tooltip", { name: `${firstLabel} · по запуску в 14:05` })
-      const secondTip = page.getByRole("tooltip", { name: `${secondLabel} · по запуску в 14:06` })
+      const firstTip = page.getByRole("tooltip", { name: `${firstLabel} · запуск в 14:05` })
+      const secondTip = page.getByRole("tooltip", { name: `${secondLabel} · запуск в 14:06` })
       await first.hover()
       await expect(firstTip).toBeVisible()
       await second.hover()
@@ -168,8 +168,8 @@ for (const width of [1280, 390]) {
       await openLoginomSchemaConversation(page, "single-digits")
       await openConversationDiagram(page)
       const diagram = page.getByRole("region", { name: "Схема пакета", exact: true })
-      const zero = diagram.getByRole("button", { name: "Строк на связи Источник А → Приёмник А: 0" })
-      const nine = diagram.getByRole("button", { name: "Строк на связи Источник Б → Приёмник Б: 9" })
+      const zero = diagram.getByRole("button", { name: "Число строк на связи Источник А → Приёмник А: 0" })
+      const nine = diagram.getByRole("button", { name: "Число строк на связи Источник Б → Приёмник Б: 9" })
       await expect(zero).toHaveText("0")
       await expect(nine).toHaveText("9")
       await expect(zero).toBeInViewport()
@@ -183,9 +183,9 @@ for (const width of [1280, 390]) {
       await openConversationDiagram(page)
 
       const diagram = page.getByRole("region", { name: "Схема пакета", exact: true })
-      const count = diagram.getByRole("button", { name: "Строк на связи CSV продаж → Фильтр продаж: 12 345" })
+      const count = diagram.getByRole("button", { name: "Число строк на связи CSV продаж → Фильтр продаж: 12 345" })
       await expect(count).toHaveText(width === 390 ? "…" : "12 345")
-      await expect(diagram.getByRole("button", { name: /^Строк на связи/ })).toHaveCount(1)
+      await expect(diagram.getByRole("button", { name: /^Число строк на связи/ })).toHaveCount(1)
       await expect(diagram.getByRole("button", { name: "Параметры", exact: true })).toBeVisible()
 
       if (width === 390) {
@@ -203,8 +203,8 @@ for (const width of [1280, 390]) {
         await count.hover()
       }
 
-      const tooltip = page.getByRole("tooltip", { name: /по запуску в 14:05/ })
-      await expect(tooltip).toHaveText("Строк на связи CSV продаж → Фильтр продаж: 12 345 · по запуску в 14:05")
+      const tooltip = page.getByRole("tooltip", { name: /запуск в 14:05/ })
+      await expect(tooltip).toHaveText("Число строк на связи CSV продаж → Фильтр продаж: 12 345 · запуск в 14:05")
       await page.screenshot({ path: testInfo.outputPath(`loginom-link-counts-${width}.png`), animations: "disabled" })
       await diagram.getByRole("button", { name: "Итоги по регионам", exact: true }).click()
       await expect(page.getByText("← «Фильтр продаж»", { exact: true })).toBeVisible()
@@ -345,8 +345,8 @@ for (const width of [1280, 390]) {
     await expect(withChanges).toHaveAttribute("aria-pressed", "true")
     await expect(changed.getByRole("button", { name: added })).toHaveAccessibleDescription("Новый")
     await expect(changed.getByRole("button", { name: group })).toHaveAccessibleDescription("Изменён")
-    await expect(changed.getByRole("button", { name: /^Строк на связи/ })).toHaveCount(1)
-    await expect(changed.getByRole("button", { name: "Строк на связи Импорт продаж → Фильтр по дате: 0" })).toBeVisible()
+    await expect(changed.getByRole("button", { name: /^Число строк на связи/ })).toHaveCount(1)
+    await expect(changed.getByRole("button", { name: "Число строк на связи Импорт продаж → Фильтр по дате: 0" })).toBeVisible()
     await expect(changed.getByRole("button", { name: removed })).toHaveAccessibleDescription("Удалён")
     await changed.getByRole("button", { name: group }).click()
     const table = schema.getByRole("table", { name: recorded })
@@ -358,7 +358,7 @@ for (const width of [1280, 390]) {
     await expect(prior.getByRole("button", { name: group })).toHaveAttribute("aria-pressed", "true")
     await expect(prior.getByRole("button", { name: added })).toHaveCount(0)
     await expect(prior.getByRole("button", { name: removed })).toBeVisible()
-    await expect(prior.getByRole("button", { name: /^Строк на связи/ })).toHaveCount(0)
+    await expect(prior.getByRole("button", { name: /^Число строк на связи/ })).toHaveCount(0)
     await prior.getByRole("button", { name: "Импорт продаж" }).click()
     await expect(schema.getByText("продажи.csv|https://example.test/sales.csv", { exact: true })).toBeVisible()
     await expect(page.getByText(secrets)).toHaveCount(0)
@@ -393,11 +393,11 @@ test("a confirmed empty Save result appears in the summary while the archived li
   await card.getByRole("button", { name: "Посмотреть на схеме" }).click()
   const changed = page.getByRole("region", { name: "Схема пакета с изменениями" })
   await expect(changed.getByRole("button", { name: "Импорт продаж", exact: true })).toBeVisible()
-  await expect(changed.getByRole("button", { name: /^Строк на связи/ })).toHaveCount(0)
+  await expect(changed.getByRole("button", { name: /^Число строк на связи/ })).toHaveCount(0)
   await page.getByRole("button", { name: "Как было" }).click()
   const prior = page.getByRole("region", { name: "Схема пакета до изменений" })
   await expect(prior.getByRole("button", { name: "Импорт продаж", exact: true })).toBeVisible()
-  await expect(prior.getByRole("button", { name: /^Строк на связи/ })).toHaveCount(0)
+  await expect(prior.getByRole("button", { name: /^Число строк на связи/ })).toHaveCount(0)
 })
 
 for (const width of [1280, 390]) {

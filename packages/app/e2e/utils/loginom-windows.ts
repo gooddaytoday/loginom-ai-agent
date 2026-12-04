@@ -55,6 +55,7 @@ export async function openLoginomWindowFixture(
     storedPath?: boolean
     savedSchema?: boolean
     untitled?: boolean
+    beforeOpen?: () => Promise<void>
   } = {},
 ) {
   let open = true
@@ -237,6 +238,7 @@ export async function openLoginomWindowFixture(
   })
 
   const pathToSession = sessionHref(fixture.targetID, "sidecar")
+  await options.beforeOpen?.()
   await page.goto(
     `/e2e/utils/settings-wsl.html?${new URLSearchParams({ server: SERVER, mode: "stopped", path: pathToSession, loginomWindow: "taskbar" })}`,
   )
