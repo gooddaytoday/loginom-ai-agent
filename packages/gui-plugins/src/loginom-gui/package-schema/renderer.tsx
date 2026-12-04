@@ -94,15 +94,13 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], replacements
       if (router.path() !== path || claimed) return stop()
 
       if (opener.journalSelector) {
-        const initialJournal = document.querySelector(opener.journalSelector)?.getAttribute("data-loginom-initial-journal")
+        const card = document.querySelector(opener.journalSelector)
+        const initialJournal = card?.getAttribute("data-loginom-initial-journal")
 
-        if (initialJournal !== "fresh" && initialJournal !== "failed") return
+        if (initialJournal === "failed") return stop()
 
-        stop()
-
-        if (initialJournal === "fresh") focusElement(opener.find())
-
-        return
+        // An earlier receipt can render the opener while the newer check is still pending.
+        if (initialJournal !== "fresh" || card?.getAttribute("aria-busy") === "true") return
       }
 
       if (focusElement(opener.find())) stop()
@@ -123,7 +121,7 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], replacements
       childList: true,
       subtree: true,
       attributes: true,
-      attributeFilter: ["data-loginom-initial-journal"],
+      attributeFilter: ["data-loginom-initial-journal", "aria-busy", "disabled"],
     })
     document.addEventListener("focusin", restore)
 
