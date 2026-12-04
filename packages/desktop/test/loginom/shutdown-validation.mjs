@@ -23,6 +23,8 @@ const executable = process.env.LOGINOM_AI_AGENT_EXECUTABLE ?? join(root, slug)
 
 const runs = Number(process.env.LOGINOM_AI_AGENT_TEST_RUNS ?? 3)
 
+if (!Number.isSafeInteger(runs) || runs < 1) throw Error("LOGINOM_AI_AGENT_TEST_RUNS must be a positive safe integer")
+
 const report = process.env.LOGINOM_AI_AGENT_TEST_REPORT
 
 const home = homedir()

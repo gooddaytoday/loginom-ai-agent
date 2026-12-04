@@ -1,7 +1,7 @@
 import { closeSync, openSync } from "node:fs"
 import { copyFile, mkdir, mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { join, resolve } from "node:path"
+import { dirname, join, resolve } from "node:path"
 import { parseArgs } from "node:util"
 import { createHash } from "node:crypto"
 
@@ -31,6 +31,11 @@ if (!args.artifact || !args.output)
     "Required: --artifact <deb> --output <report-directory> [--appimage <AppImage>] [--only <target>] [--image-prefix <own-prefix>] [--shutdown <runs> [--profile <home>]] [--keep-images]",
   )
 
+const shutdownRuns = args.shutdown === undefined ? undefined : Number(args.shutdown)
+
+if (shutdownRuns !== undefined && (!Number.isSafeInteger(shutdownRuns) || shutdownRuns < 1))
+  throw Error("--shutdown must be a positive safe integer")
+
 const systems = {
   ubuntu22: "ubuntu:22.04",
   ubuntu24: "ubuntu:24.04",
@@ -48,7 +53,9 @@ if (args.only && !targets.some((target) => target.name === args.only)) throw Err
 
 const output = resolve(args.output)
 
-await mkdir(output, { recursive: true })
+await mkdir(dirname(output), { recursive: true })
+
+await mkdir(output)
 
 const deb = resolve(args.artifact)
 
@@ -172,14 +179,14 @@ for (const target of targets) {
       smokeMs: Math.round(performance.now() - smokeStarted),
     }
 
-    if (args.shutdown && target.kind === "deb") {
+    if (shutdownRuns !== undefined && target.kind === "deb") {
       const shutdownStarted = performance.now()
 
       const shutdownCode = await run(
         `${target.name}-shutdown.log`,
         "/test/shutdown-validation.mjs",
         args.profile ? [`type=bind,src=${resolve(args.profile)},dst=/home/test-user`] : [],
-        ["--env", `LOGINOM_AI_AGENT_TEST_RUNS=${args.shutdown}`],
+        ["--env", `LOGINOM_AI_AGENT_TEST_RUNS=${shutdownRuns}`],
       )
 
       report.shutdown = {
