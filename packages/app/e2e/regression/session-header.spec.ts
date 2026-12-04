@@ -1,7 +1,7 @@
 import type { SessionMessageInfo } from "@opencode/client/promise"
 import { idleLoginomHeaderRpc, openLoginomWindowFixture } from "../utils/loginom-windows"
 import { expect, test, type Page } from "@playwright/test"
-import { REMOTE_SERVER, seed, SERVER, sessionHref, T0 } from "../utils/app"
+import { holdRoute, REMOTE_SERVER, seed, SERVER, sessionHref, T0 } from "../utils/app"
 import { fixture, mockStressTimeline } from "../utils/session-fixture"
 import { reviewTabs } from "../utils/side-panel"
 import { chooseUserMessageAction, openUserMessageMenu, userMessage, userText } from "../utils/timeline"
@@ -435,12 +435,14 @@ test.describe("location", () => {
         storage: { "opencode.e2e.loginom-navigation": "1" },
       },
     })
+
     const desktop = new URLSearchParams({
       server: SERVER,
       mode: "stopped",
       path: sessionHref(workspace.sessions[0].id, "sidecar"),
       loginomWindow: "taskbar",
     })
+
     await page.goto(`/e2e/utils/settings-wsl.html?${desktop}`)
 
     const row = page.locator("[data-session-title] .session-header-layout")
@@ -1244,6 +1246,88 @@ test("Loginom package state stays in the header at the newest message of a long 
   await expect(row.getByText("не сохранено", { exact: true })).toBeVisible()
 })
 
+for (const { width, focused } of [
+  { width: 1440, focused: "menu" },
+  { width: 390, focused: "menu" },
+  { width: 390, focused: "path submenu" },
+  { width: 390, focused: "trigger" },
+  { width: 390, focused: "composer" },
+]) {
+  test(`the session location preserves focus after the project loads at ${width}px from the ${focused}`, async ({ page }) => {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 900 })
+    await seed(page, { storage: { "opencode.e2e.loginom-navigation": "1" } })
+    const projectResponse = Promise.withResolvers<Awaited<ReturnType<typeof holdRoute>>>()
+    await openLoginomWindowFixture(page, 1, {
+      beforeOpen: async () => projectResponse.resolve(await holdRoute(page, /\/api\/project(\?|$)/, { method: "GET" })),
+    })
+
+    const location = page.locator(width === 390 ? '[data-slot="session-location-bar"]' : "[data-session-title]")
+    const trigger = location.locator('[data-slot="session-location-trigger"]')
+    const name = fixture.project.name
+    const projectButton = location.locator('button[data-slot="session-location-project"]')
+    const error = page.getByText("Что-то пошло не так", { exact: true })
+    const transcript = page.getByText("Соберём отчёт по продажам.", { exact: true })
+    const openMenu = page.locator('[data-slot="session-location-card"]')
+    const expectedFocus = focused === "composer" ? page.locator('[data-component="composer-editor"]') : trigger
+    const hold = await projectResponse.promise
+
+    try {
+      await hold.arrived
+      await expectAppVisible(transcript)
+      await expect(trigger).toBeVisible()
+      await expect(projectButton).toHaveCount(0)
+
+      if (focused === "menu" || focused === "path submenu") {
+        await trigger.press("ArrowDown")
+        await expect(openMenu.getByRole("menuitem").and(page.locator(":focus"))).toBeVisible()
+
+        if (focused === "path submenu") {
+          await openMenu.locator('[data-slot="session-location-path"]').press("ArrowRight")
+          await expect(page.getByRole("menuitem", { name: "Скопировать путь", exact: true })).toBeFocused()
+        }
+      } else {
+        await expectedFocus.focus()
+        await expect(expectedFocus).toBeFocused()
+      }
+    } finally {
+      hold.release()
+    }
+
+    await expect(projectButton.or(error)).toBeVisible()
+    expect(await error.allTextContents()).toEqual([])
+    await expect(projectButton).toHaveAccessibleName(name)
+    await expect(transcript).toBeVisible()
+    await expect(openMenu).toBeHidden()
+    await expect(expectedFocus).toBeFocused()
+    await trigger.press("ArrowDown")
+    await page.getByRole("menu", { name, exact: true }).getByRole("menuitem", { name, exact: true }).click()
+    await expect(page.getByRole("tab", { name: "Разговоры", exact: true })).toBeVisible()
+  })
+}
+
+test("the saved project conversation survives five reloads at 390px", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await seed(page, { storage: { "opencode.e2e.loginom-navigation": "1" } })
+  await openLoginomWindowFixture(page)
+
+  const transcript = page.getByText("Соберём отчёт по продажам.", { exact: true })
+  const location = page.locator('[data-slot="session-location-bar"]')
+  const projectButton = location.locator('button[data-slot="session-location-project"]')
+  const trigger = location.locator('[data-slot="session-location-trigger"]')
+  const error = page.getByText("Что-то пошло не так", { exact: true })
+  await expectAppVisible(transcript)
+
+  for (let reload = 1; reload <= 5; reload++) {
+    await test.step(`reload ${reload}`, async () => {
+      await page.reload()
+      await expect(projectButton.or(error)).toBeVisible()
+      expect(await error.allTextContents()).toEqual([])
+      await expect(transcript).toBeVisible()
+      await expect(trigger).toBeVisible()
+    })
+  }
+})
+
 // Every way into a project opens the built-in navigation's project page, not Home filtered by the project.
 for (const entry of ["header", "sidebar pencil"] as const) {
   test(`the Loginom ${entry} opens the project page`, async ({ page }) => {
@@ -1275,27 +1359,37 @@ for (const entry of ["header", "sidebar pencil"] as const) {
   })
 }
 
+async function openLoginomNavigation(page: Page, viewport: { width: number; height: number }) {
+  await page.setViewportSize(viewport)
+  await seed(page, {
+    usedProjects: { local: [fixture.project.id] },
+    storage: { "opencode.e2e.loginom-navigation": "1" },
+  })
+  await openLoginomWindowFixture(page)
+  await expect(page.getByText("Соберём отчёт по продажам.", { exact: true })).toBeVisible({ timeout: 30_000 })
+
+  const tabsButton = page.getByRole("button", { name: "Вкладки", exact: true })
+
+  if (viewport.width === 390) await tabsButton.click()
+
+  const sidebar = page.getByRole("navigation", { name: "Навигация по разговорам" })
+  const reports = sidebar.getByRole("button", { name: fixture.project.name, exact: true })
+  await expect(reports).toBeVisible()
+
+  if ((await reports.getAttribute("aria-expanded")) !== "true") await reports.click()
+
+  await expect(sidebar.getByTitle("Продажи по регионам", { exact: true })).toBeVisible()
+
+  return {
+    sidebar,
+    tabsButton,
+    actions: sidebar.getByRole("button", { name: "Действия — Продажи по регионам", exact: true }),
+  }
+}
+
 for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
   test(`Loginom navigation opens rename and delete dialogs at ${viewport.width}px`, async ({ page }) => {
-    await page.setViewportSize(viewport)
-    await seed(page, {
-      usedProjects: { local: [fixture.project.id] },
-      storage: { "opencode.e2e.loginom-navigation": "1" },
-    })
-    await openLoginomWindowFixture(page)
-    await expect(page.getByText("Соберём отчёт по продажам.", { exact: true })).toBeVisible({ timeout: 30_000 })
-
-    const tabsButton = page.getByRole("button", { name: "Вкладки", exact: true })
-    if (viewport.width === 390) await tabsButton.click()
-
-    const sidebar = page.getByRole("navigation", { name: "Навигация по разговорам" })
-    const reports = sidebar.getByRole("button", { name: fixture.project.name, exact: true })
-    await expect(reports).toBeVisible()
-    if ((await reports.getAttribute("aria-expanded")) !== "true") await reports.click()
-
-    await expect(sidebar.getByTitle("Продажи по регионам", { exact: true })).toBeVisible()
-
-    const actions = sidebar.getByRole("button", { name: "Действия — Продажи по регионам", exact: true })
+    const { sidebar, tabsButton, actions } = await openLoginomNavigation(page, viewport)
     await actions.click()
     await page.getByRole("menuitem", { name: "Переименовать", exact: true }).click()
     const rename = page.getByRole("dialog", { name: "Переименовать", exact: true })
@@ -1305,6 +1399,7 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
 
     await actions.click()
     await page.getByRole("menuitem", { name: "Закрепить", exact: true }).click()
+
     if (viewport.width === 390) {
       await expect(sidebar).toBeHidden()
       await tabsButton.click()
@@ -1321,4 +1416,19 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
     await confirm.getByRole("button", { name: "Отмена", exact: true }).click()
     await expect(confirm).toBeHidden()
   })
+
+  for (const action of ["Переименовать", "Удалить"]) {
+    test(`Loginom sidebar restores conversation focus after cancelling ${action} at ${viewport.width}px`, async ({
+      page,
+    }) => {
+      const { actions } = await openLoginomNavigation(page, viewport)
+      await actions.click()
+      await page.getByRole("menuitem", { name: action, exact: true }).click()
+
+      const dialog = page.getByRole("dialog", { name: action, exact: true })
+      await dialog.getByRole("button", { name: "Отмена", exact: true }).click()
+      await expect(dialog).toBeHidden()
+      await expect(actions).toBeFocused()
+    })
+  }
 }
