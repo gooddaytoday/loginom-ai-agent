@@ -6,6 +6,7 @@ import {
   deniedKinds,
   deniedKindsText,
   deniedText,
+  exportsQuestion,
   grantable,
   isDecline,
   kinds,
@@ -132,6 +133,20 @@ describe("permission kinds", () => {
     expect(grantable(classify("shell", ["ls"]))).toBe(false)
     expect(grantable(classify("question", ["*"]))).toBe(false)
   })
+})
+
+test("a comparison with exports always asks in the conversation unless denied", () => {
+  const request = {
+    action: "loginom_dock_node_apply",
+    resources: ["exports.text"],
+    metadata: exportsQuestion([{ label: "Выгрузка городов" }]),
+  }
+  const exportGrant = new Set<Kind>(["export"])
+
+  expect(settle({ ...request, effect: "allow" }, false, new Set())).toEqual({ effect: "ask" })
+  expect(settle({ ...request, effect: "ask" }, false, exportGrant)).toEqual({ effect: "ask" })
+  expect(settle({ ...request, effect: "deny" }, false, exportGrant)).toEqual({ effect: "deny" })
+  expect(settle({ ...request, metadata: undefined, effect: "ask" }, false, exportGrant)).toEqual({ effect: "allow" })
 })
 
 describe("settle", () => {

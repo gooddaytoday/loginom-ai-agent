@@ -7,10 +7,12 @@ import { Option, Predicate } from "effect"
 import { createMemo, createResource, lazy, onCleanup, onMount, Suspense } from "solid-js"
 import { copyText, isInvalidSession, readPackageCopy, reportUnavailableCopy, samePackage } from "../copy"
 import type { ChangesWithSchema } from "../package-changes-data"
+import type { PackageChangeActions } from "../package-changes-model"
 import type { ReplacementRequests } from "../package-changes-replacements"
-import { PackageSchema, readFinding, type Snapshot, type StepNode } from "./contract"
-import { transition, type LoadResult, type SessionRequest, type SessionTarget, type State } from "./machine"
-import { createSchemaModel } from "./model"
+import { PackageViewButton, type PackageViewConnection } from "../package-view"
+import { PackageSchema, readFinding, type CheckedFinding, type Snapshot, type StepNode } from "./contract"
+import { transition, type LoadResult, type SessionRequest, type SessionTarget, type State, type StoredRequest } from "./machine"
+import { createSchemaModel, readStoredSchema } from "./model"
 import type definition from "../index"
 import { decodeFacts, nativeFailure, verifiedFailureNode } from "../step-phrase"
 import styles from "./schema.css?inline"
@@ -21,7 +23,15 @@ const SchemaPage = lazy(() => import("./page"))
 
 type SchemaPreview = { client: ServerRef["client"]; snapshot: Extract<Snapshot, { source: "saved" }> }
 
-type ComparisonVisit = { session: MountedSession; client: ServerRef["client"]; changes: ChangesWithSchema }
+type Comparison = { key: string; changes: ChangesWithSchema; actions: PackageChangeActions }
+
+type ComparisonVisit = Comparison & { session: MountedSession; client: ServerRef["client"] }
+
+type VisitOptions = {
+  preview?: SchemaPreview
+  comparison?: ComparisonVisit
+  button?: HTMLButtonElement
+}
 
 function packageWorkflow(state: State) {
   if (state.status !== "ready") return
@@ -29,7 +39,7 @@ function packageWorkflow(state: State) {
   return state.snapshot.source === "window" ? state.snapshot.workflow : state.snapshot.target
 }
 
-function sessionRequest(session: MountedSession) {
+function sessionRequest(session: Pick<MountedSession, "id" | "server" | "directory">) {
   return {
     sessionID: session.id,
     serverID: session.server.id,
@@ -62,12 +72,12 @@ function schemaOpener(button: HTMLButtonElement) {
   return () => button.isConnected ? button : button.ownerDocument.querySelectorAll<HTMLButtonElement>(selector)[index]
 }
 
-function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], replacements: ReplacementRequests) {
+function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], replacements: ReplacementRequests, connected: PackageViewConnection, watchConnection: () => void) {
   ctx.add(Style, styles)
   const { router, timeline } = builtinContext(ctx)
-
   const visits = new Map<string, {
-    request: SessionRequest
+    request: SessionRequest | StoredRequest
+    client?: ServerRef["client"]
     preview?: SchemaPreview
     comparison?: ComparisonVisit
     opener?: { path: string; find: ReturnType<typeof schemaOpener>; journalSelector?: string }
@@ -130,11 +140,7 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], replacements
     onCleanup(stop)
   })
 
-  const open = (session: MountedSession, target: SessionTarget = {}, options: {
-    preview?: SchemaPreview
-    comparison?: ComparisonVisit
-    button?: HTMLButtonElement
-  } = {}) => {
+  const openVisit = (request: SessionRequest | StoredRequest, options: VisitOptions = {}) => {
     const visit = uuid()
     const { button, preview, comparison } = options
 
@@ -144,12 +150,18 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], replacements
       journalSelector: comparison && button.id ? `[data-loginom-schema-journal="${CSS.escape(button.id)}"]` : undefined,
     }
 
-    visits.set(visit, { request: { ...sessionRequest(session), ...target }, preview, comparison, opener })
+    visits.set(visit, { request, client: ctx.servers.get(request.serverID)?.client, preview, comparison, opener })
     const oldest = visits.keys().next()
 
     if (visits.size > 32 && !oldest.done) visits.delete(oldest.value)
     router.openPage(pageID, new URLSearchParams({ visit }))
   }
+
+  const open = (
+    session: Pick<MountedSession, "id" | "server" | "directory">,
+    target: SessionTarget = {},
+    options?: VisitOptions,
+  ) => openVisit({ ...sessionRequest(session), ...target, generation: connected(session.server.id)?.generation }, options)
 
   const pending = new Map<string, Promise<LoadResult>>()
 
@@ -181,7 +193,7 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], replacements
     if (!server) throw Error("Server unavailable")
 
     const input = request.finding
-      ? { sessionID: request.sessionID, source: "saved" as const }
+      ? { sessionID: request.sessionID, source: "checked" in request.finding ? "checked" as const : "saved" as const }
       : request.node
         ? {
             sessionID: request.sessionID,
@@ -333,21 +345,30 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], replacements
       }
 
       const comparisonActions = () => {
-        const session = visit()?.comparison?.session
+        const comparison = visit()?.comparison
 
-        if (session) return { session, replacements }
+        if (comparison) return { ...comparison, replacements }
       }
 
       const model = createSchemaModel(async (request, signal) => {
         signal.throwIfAborted()
 
-        if (!("sessionID" in request)) return { snapshot: null }
-        const preview = visit()?.preview
+        if ("sessionID" in request) {
+          const preview = visit()?.preview
 
-        if (preview)
-          return { snapshot: ctx.servers.get(request.serverID)?.client === preview.client ? preview.snapshot : null }
+          if (preview) return { snapshot: ctx.servers.get(request.serverID)?.client === preview.client ? preview.snapshot : null }
 
-        return readSchema(request, signal)
+          return readSchema(request, signal)
+        }
+
+        if (!("path" in request)) return Promise.resolve({ snapshot: null })
+        const connection = connected(request.serverID)
+
+        if (!connection || connection.generation !== request.generation) return Promise.resolve({ snapshot: null })
+        const home = `/${connection.username}/`
+        const path = request.path.startsWith(home) ? "/user/" + request.path.slice(home.length) : request.path
+
+        return readStoredSchema(() => ctx.servers.get(request.serverID), { ...request, path }, signal)
       })
 
       createKeyed(
@@ -355,12 +376,14 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], replacements
           const current = visit()
 
           if (!current) return
-          const client = current.preview?.client ?? current.comparison?.client
+          const client = current.client
 
           if (!client || ctx.servers.get(current.request.serverID)?.client === client) return current
         },
         ({ request, comparison }) => {
-          if (!comparison) return model.load({ ...request })
+          watchConnection()
+
+          if (!comparison || !("sessionID" in request)) return model.load({ ...request })
 
           model.close()
           model.dispatch({ type: "open-changes", request, changes: comparison.changes })
@@ -417,10 +440,29 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], replacements
         reportUnavailableCopy(ctx, fresh)
       }
 
+      const packageView = createMemo(() => {
+        const current = model.state()
+
+        if (current.status === "closed" || !("serverID" in current.request)) return
+        const request = current.request
+        const generation = connected(request.serverID)?.generation
+        const server = ctx.servers.get(request.serverID)
+
+        if (generation === undefined || generation !== request.generation || server?.client !== visit()?.client) return
+
+        if ("path" in request) return { path: request.path, server, generation }
+        const copy = verifiedCopy()
+
+        if (copy && copy !== "workspaceUnavailable") return { path: copy.path, server, generation }
+      })
+
       const back = () => {
         const request = visit()?.request
 
-        if (request) ctx.tabs.open({ server: request.serverID, id: request.sessionID }, { focus: true })
+        if (!request) return
+        const id = "sessionID" in request ? request.sessionID : request.returnSessionID
+
+        if (id) ctx.tabs.open({ server: request.serverID, id }, { focus: true })
       }
 
       return (
@@ -453,10 +495,12 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], replacements
             <SchemaPage
               {...model}
               t={ctx.t}
-              comparisonActions={comparisonActions()}
+              comparison={comparisonActions()}
+              viewConnection={connected}
               packageCopy={verifiedCopy}
               copyPackage={() => void copyPackage()}
               copyText={(text) => void copyText(ctx, text)}
+              packageView={<PackageViewButton {...packageView()} />}
               back={back}
             />
           </Suspense>
@@ -502,8 +546,18 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], replacements
 
   return {
     preview,
-    openChanges: (session: MountedSession, changes: ChangesWithSchema, button: HTMLButtonElement) =>
-      open(session, {}, { comparison: { session, client: session.server.client, changes }, button }),
+    openChecked: (session: Pick<MountedSession, "id" | "server" | "directory">, finding: CheckedFinding) =>
+      open(session, { finding }),
+    openChanges: (session: MountedSession, comparison: Comparison, button: HTMLButtonElement) =>
+      open(session, {}, { comparison: { ...comparison, session, client: session.server.client }, button }),
+    changeActions(session: MountedSession, key: string) {
+      // Keep the action state while the conversation is unmounted for its diagram.
+      for (const { comparison } of [...visits.values()].reverse()) {
+        if (comparison?.key === key && comparison.client === session.server.client) return comparison.actions
+      }
+    },
+    openPackage: (session: MountedSession, path: string, connection: { generation: number }) =>
+      openVisit({ serverID: session.server.id, path, generation: connection.generation, returnSessionID: session.id }),
     openNode: (session: MountedSession, node: StepNode | string, preview?: SchemaPreview, button?: HTMLButtonElement) =>
       open(session, Predicate.isString(node) ? { targetGuid: node } : { node }, { preview, button }),
     canOpen(sessionKey: string | undefined, node: StepNode) {
