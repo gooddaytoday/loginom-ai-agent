@@ -45,6 +45,21 @@ for (const width of [1280, 390]) {
   })
 }
 
+for (const width of [1440, 390]) {
+  test(`focus after actions: Escape from the step diagram returns to its opener at ${width}px`, async ({ page }, info) => {
+    await page.setViewportSize({ width, height: 900 })
+    await openLoginomNodeConversation(page, { packageState: "saved", newTimeline: true })
+    const opener = page.getByRole("button", { name: "Показать на схеме", exact: true })
+    await opener.press("Enter")
+    const node = page.getByRole("region", { name: "Схема пакета", exact: true })
+      .getByRole("button", { name: "Внутренняя проверка", exact: true, pressed: true })
+    await expect(node).toBeFocused()
+    await page.keyboard.press("Escape")
+    await expect(opener).toBeFocused()
+    await page.screenshot({ path: info.outputPath(`diagram-return-${width}.png`), animations: "disabled" })
+  })
+}
+
 test("opens the saved submodel from a step after returning to the parent workflow", async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 1280, height: 900 })
   await openLoginomNodeConversation(page, { packageState: "saved", graph: "parent" })

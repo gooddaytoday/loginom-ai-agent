@@ -319,6 +319,36 @@ function projectSidebar(page: Page, narrow: boolean) {
   return { sidebar, project, confirmation, cancel, row, open, expand, remove }
 }
 
+for (const width of [1440, 390]) {
+  test(`focus after actions: keeps focus after choosing a conversation at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 })
+    await openConversation(page, "absent", "saved", false, { sidebar: "project" })
+    const narrow = width === 390
+    const navigation = projectSidebar(page, narrow)
+    const trigger = page.getByRole("button", { name: "Вкладки", exact: true })
+
+    await navigation.expand()
+    const destination = navigation.sidebar.getByRole("button", { name: other.title, exact: true })
+    await destination.focus()
+    await page.keyboard.press("Enter")
+    await expectSessionTitle(page, other.title)
+
+    if (!narrow) {
+      await expect(destination).toBeFocused()
+      return
+    }
+
+    await expect(navigation.sidebar).toBeHidden()
+    await expect(page.getByRole("textbox", { name: "Промпт", exact: true })).toBeFocused()
+    await trigger.press("Enter")
+    await expect(navigation.sidebar).toBeVisible()
+    await page.keyboard.press("Escape")
+    await expect(navigation.sidebar).toBeHidden()
+    await expect(trigger).toBeFocused()
+    await expect(trigger).toHaveCSS("outline-style", "solid")
+  })
+}
+
 const deleteDialog = (page: Page) => page.getByRole("dialog", { name: "Удалить разговор" })
 
 const discard = (page: Page) => dialog(page).getByRole("button", { name: "Закрыть без сохранения" })
