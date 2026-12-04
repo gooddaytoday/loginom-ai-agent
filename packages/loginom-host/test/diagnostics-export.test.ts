@@ -4,7 +4,7 @@ import { appendFileSync, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync,
 import { tmpdir } from "node:os"
 import { dirname, join, posix, win32 } from "node:path"
 import { TextWriter, Uint8ArrayReader, Uint8ArrayWriter, ZipReader } from "@zip.js/zip.js"
-import { policyStatus } from "../src/admin-policy"
+import { effectiveNetwork, policyStatus } from "../src/admin-policy"
 import { cliCredentials } from "../src/connection/cli-credentials"
 import { connectionStore } from "../src/connection/connection-store"
 import { credentials } from "../src/connection/credentials"
@@ -89,6 +89,28 @@ test("diagnostics distinguishes missing, readable and invalid administrator poli
   expect(await policyStatus(file)).toEqual({ state: "invalid", issue: "feedUrl" })
   expect(await policyStatus(dirname(file))).toEqual({ state: "invalid", issue: "unreadable" })
 })
+test("Host diagnostics use the machine mode when present and the profile otherwise", async () => {
+  const config = profile().root
+  const file = join(config, "policy.json")
+  expect(await effectiveNetwork(config, file)).toBe("online")
+  put(file, '{"network":"intranet","feedUrl":"https://updates.example.test/feed/"}')
+  expect(await effectiveNetwork(config, file)).toBe("intranet")
+  expect(await policyStatus(file)).toEqual({ state: "present" })
+  const settings = join(config, "loginom-ai-agent.json")
+  put(settings, '{"network":"device"}')
+  expect(await effectiveNetwork(config, file)).toBe("intranet")
+  put(settings, '{"network":"intranet"}')
+  put(file, '{"network":"online"}')
+  expect(await effectiveNetwork(config, file)).toBe("online")
+  put(file, '{}')
+  expect(await effectiveNetwork(config, file)).toBe("intranet")
+  put(file, '{"network":"device"}')
+  expect(await effectiveNetwork(config, file)).toBe("device")
+  put(file, '{"network":"intranet","feedUrl":"http://updates.example.test/feed/"}')
+  expect(await effectiveNetwork(config, file)).toBe("device")
+  expect(await policyStatus(file)).toEqual({ state: "invalid", issue: "feedUrl" })
+})
+
 const sha = (value: string | Uint8Array) => createHash("sha256").update(value).digest("hex")
 function attemptDir(runtime: string, sessionID: string, attempt: string) {
   return join(runtime, "generations", "1", "chats", sha(sessionID), "attempts", attempt)

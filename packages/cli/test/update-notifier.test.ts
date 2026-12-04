@@ -23,7 +23,14 @@ const manifest = {
 }
 
 async function fixture(
-  options: { value?: unknown; key?: typeof primary; invalid?: boolean; tamper?: boolean; status?: number } = {},
+  options: {
+    value?: unknown
+    key?: typeof primary
+    invalid?: boolean
+    tamper?: boolean
+    status?: number
+    redirect?: (pathname: string) => string | undefined
+  } = {},
 ) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "loginom-update-notifier-"))
   const requests: string[] = []
@@ -37,6 +44,8 @@ async function fixture(
     fetch(request) {
       const route = new URL(request.url).pathname
       requests.push(route)
+      const redirect = options.redirect?.(route)
+      if (redirect) return new Response(null, { status: 302, headers: { Location: redirect } })
       if (options.status) return new Response(null, { status: options.status })
       return new Response(
         route.endsWith(".sig") ? (options.invalid ? "bad signature" : signature) : bytes + (options.tamper ? " " : ""),
@@ -316,6 +325,128 @@ describe("signed CLI update notifier", () => {
     await UpdateNotifier.notify(f.input)
     expect(f.requests).toContain("/feed/stable/cli.json")
     expect(f.output).toHaveLength(1)
+  })
+
+  test.each(["online", "intranet"])("machine %s policy uses its feed only, even without a built-in feed", async (network) => {
+    await using builtIn = await fixture()
+    await using managed = await fixture()
+    await Bun.write(builtIn.input.policyFile, JSON.stringify({ network, feedUrl: managed.input.feed }))
+    const profile = network === "intranet" ? "device" : "intranet"
+    await Bun.write(path.join(builtIn.input.config, "loginom-ai-agent.json"), JSON.stringify({ network: profile }))
+
+    for (const feed of [builtIn.input.feed, ""]) {
+      await UpdateNotifier.notify({ ...builtIn.input, feed })
+      expect(builtIn.requests).toEqual([])
+      expect(managed.requests.splice(0).toSorted()).toEqual(["/feed/stable/cli.json", "/feed/stable/cli.json.sig"])
+      expect(builtIn.output.splice(0)).toEqual([
+        `Доступна версия 0.4.0 — скачать: ${managed.input.feed}stable/0.4.0/cli-linux.tar.gz\n`,
+      ])
+      await fs.unlink(path.join(builtIn.input.data, "update-notifier.json"))
+    }
+  })
+
+  test("machine online policy overrides an intranet profile and uses the built-in feed", async () => {
+    await using f = await fixture()
+    await Bun.write(path.join(f.input.config, "loginom-ai-agent.json"), '{"network":"intranet"}')
+    await Bun.write(f.input.policyFile, '{"network":"online"}')
+
+    await UpdateNotifier.notify(f.input)
+
+    expect(f.requests.toSorted()).toEqual(["/feed/stable/cli.json", "/feed/stable/cli.json.sig"])
+    expect(f.output).toHaveLength(1)
+  })
+
+  test.each([
+    { name: "device", network: "device", feedUrl: true },
+    { name: "profile device with a feed and no machine mode", profile: "device", feedUrl: true },
+    { name: "profile intranet without a machine feed", profile: "intranet" },
+    { name: "intranet without a feed", network: "intranet" },
+    { name: "intranet with a non-HTTPS feed", network: "intranet", feedUrl: "http://example.test/updates/" },
+    { name: "invalid mode", network: "organization", feedUrl: true },
+  ])("effective policy makes no requests ($name)", async ({ network, feedUrl, profile }) => {
+    await using f = await fixture()
+    if (profile) await Bun.write(path.join(f.input.config, "loginom-ai-agent.json"), JSON.stringify({ network: profile }))
+    await Bun.write(f.input.policyFile, JSON.stringify({ network, feedUrl: feedUrl === true ? f.input.feed : feedUrl }))
+    await UpdateNotifier.notify(f.input)
+    expect(f.asked).toEqual([])
+    expect(f.output).toEqual([])
+    expect(await fs.readdir(f.input.data)).toEqual([])
+  })
+
+  test.each(["origin", "directory"])("a signed machine-feed notice drops an installer outside its %s", async (boundary) => {
+    await using other = await fixture()
+    await using f = await fixture({
+      value: {
+        ...manifest,
+        downloads: {
+          "linux-x64": {
+            ...manifest.downloads["linux-x64"],
+            url:
+              boundary === "origin" ? new URL("installer.tar.gz", other.input.feed).href : "/feed-outside/install.tar.gz",
+          },
+        },
+      },
+    })
+    await Bun.write(f.input.policyFile, JSON.stringify({ network: "intranet", feedUrl: f.input.feed }))
+    await UpdateNotifier.notify(f.input)
+    expect(f.requests.toSorted()).toEqual(["/feed/stable/cli.json", "/feed/stable/cli.json.sig"])
+    expect(other.requests).toEqual([])
+    expect(f.output).toEqual([])
+  })
+
+  test("a machine feed follows metadata and signature redirects within its directory", async () => {
+    await using f = await fixture({
+      redirect: (route) => route.startsWith("/feed/stable/") ? "../mirror/" + path.posix.basename(route) : undefined,
+    })
+    await Bun.write(f.input.policyFile, JSON.stringify({ network: "intranet", feedUrl: f.input.feed }))
+
+    await UpdateNotifier.notify(f.input)
+
+    expect(f.requests.toSorted()).toEqual([
+      "/feed/mirror/cli.json",
+      "/feed/mirror/cli.json.sig",
+      "/feed/stable/cli.json",
+      "/feed/stable/cli.json.sig",
+    ])
+    expect(f.output).toEqual([`Доступна версия 0.4.0 — скачать: ${f.input.feed}stable/0.4.0/cli-linux.tar.gz\n`])
+  })
+
+  test.each(["directory", "origin", "scheme"])("a machine feed stops a redirect across its %s boundary", async (boundary) => {
+    await using other = await fixture()
+    await using f = await fixture({
+      redirect: (route) => {
+        if (route !== "/feed/stable/cli.json") return
+        if (boundary === "origin") return new URL("moved.json", other.input.feed).href
+        if (boundary === "scheme") return new URL("moved.json", f.input.feed).href.replace(/^https:/, "http:")
+        return "/feed-other/moved.json"
+      },
+    })
+    await Bun.write(f.input.policyFile, JSON.stringify({ feedUrl: f.input.feed }))
+
+    await UpdateNotifier.notify(f.input)
+
+    expect(f.asked.every((url) => url.startsWith(f.input.feed + "stable/"))).toBe(true)
+    expect(f.requests).toContain("/feed/stable/cli.json")
+    expect(other.requests).toEqual([])
+    expect(f.output).toEqual([])
+  })
+
+  test("a machine feed stops after five consecutive redirects", async () => {
+    await using f = await fixture({
+      redirect: (route) => {
+        if (route.endsWith(".sig")) return
+        const hop = /^\/feed\/stable\/hop-(\d+)$/.exec(route)
+        return "hop-" + (hop ? Number(hop[1]) + 1 : 1)
+      },
+    })
+    await Bun.write(f.input.policyFile, JSON.stringify({ feedUrl: f.input.feed }))
+
+    await UpdateNotifier.notify(f.input)
+
+    expect(f.requests.filter((route) => route.startsWith("/feed/stable/hop-"))).toEqual(
+      [1, 2, 3, 4, 5].map((hop) => `/feed/stable/hop-${hop}`),
+    )
+    expect(f.output).toEqual([])
   })
 
   test("policy channel overrides CLI channel", async () => {

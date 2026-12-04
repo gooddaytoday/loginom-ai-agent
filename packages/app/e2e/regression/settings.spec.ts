@@ -124,9 +124,9 @@ test("diagnostics flags a disconnected catalog but treats a starting Loginom Hos
           model: { id: "test/test-model", available: true },
           help: true,
           catalog: { bundled: true, source: "notConnected" },
-          policy: { state: "absent" },
+          policy: { state: "present" },
           policyFile: "policy.json",
-          network: "online",
+          network: "intranet",
         },
       }
     },
@@ -157,7 +157,9 @@ test("diagnostics flags a disconnected catalog but treats a starting Loginom Hos
   const hint = loginom.getByText("Проверьте адрес и данные для входа.", { exact: true })
   const openLoginom = loginom.getByRole("button", { name: "Открыть «Loginom»" })
   const openCatalog = catalog.getByRole("button", { name: "Открыть «Каталог»" })
+  const networkMode = settings.getByText("Режим «Сеть организации».", { exact: true })
 
+  await expect(networkMode).toBeVisible()
   await expect(starting).toBeVisible()
   await expect(attention).toHaveCount(0)
   await expect(hint).toHaveCount(0)
@@ -178,7 +180,8 @@ test("diagnostics flags a disconnected catalog but treats a starting Loginom Hos
   await page.screenshot({ path: testInfo.outputPath("diagnostics-catalog-desktop.png") })
   await page.setViewportSize({ width: 390, height: 844 })
   await expect(openCatalog).toBeVisible()
-  await openCatalog.scrollIntoViewIfNeeded()
+  await networkMode.scrollIntoViewIfNeeded()
+  await expect(networkMode).toBeInViewport()
   await page.screenshot({ path: testInfo.outputPath("diagnostics-catalog-narrow.png") })
   await openCatalog.click()
   await expect(page.getByRole("heading", { name: "Каталог", exact: true })).toBeVisible()
@@ -222,7 +225,7 @@ test("diagnostics keeps the unsent composer model for status and download and ex
           model: { id, available: true },
           help: true,
           catalog: { bundled: true, source: "notConnected" },
-          policy: { state: "invalid", issue: calls.length > 1 ? "channel" : "syntax" },
+          policy: { state: "invalid", issue: calls.length > 1 ? "network" : "syntax" },
           policyFile,
           network: "device",
         },
@@ -249,7 +252,7 @@ test("diagnostics keeps the unsent composer model for status and download and ex
   await expect(settings.getByText(`В файле политики ошибка синтаксиса JSON. Попросите администратора проверить файл: ${policyFile}`)).toBeVisible()
 
   await settings.getByRole("button", { name: "Проверить всё", exact: true }).click()
-  const reason = settings.getByText(`Укажите в channel значение stable или unstable. Попросите администратора проверить файл: ${policyFile}`)
+  const reason = settings.getByText(`Укажите в network значение online, intranet или device. Попросите администратора проверить файл: ${policyFile}`)
   await expect(reason).toBeVisible()
   const downloaded = page.waitForEvent("download")
   await settings.getByRole("button", { name: "Сохранить отчёт для администратора", exact: true }).click()

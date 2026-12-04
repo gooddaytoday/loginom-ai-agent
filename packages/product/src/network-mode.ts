@@ -8,9 +8,9 @@ import { parse, type ParseError } from "jsonc-parser"
 // settings write (`<config>/loginom-ai-agent.json(c)`, in a CLI profile its `config`), so it reaches the server without
 // Desktop's environment. A project's `.loginom-ai-agent` or an environment variable cannot change it. "online"
 // («Интернет», В-32) is the default; "device" («Только этот компьютер») makes no request off loopback. Any other value,
-// or a file that does not parse, reads as "device", as a broken policy file does (В-33). The reserved
-// organization and intranet values are ignored.
-export type Mode = "online" | "device"
+// or a file that does not parse, reads as "device" (В-33). The retired "organization" value is ignored.
+// "intranet" restricts downloads to a feed explicitly approved in the machine policy.
+export type Mode = "online" | "intranet" | "device"
 
 export async function read(config: string): Promise<Mode> {
   // Core merges both global files, the later over the earlier.
@@ -29,7 +29,8 @@ function decode(text: string): Mode | undefined {
   const input: unknown = parse(text, errors, { allowTrailingComma: true })
   if (errors.length || typeof input !== "object" || input === null || Array.isArray(input)) return "device"
   if (!("network" in input)) return undefined
-  if (input.network === "intranet" || input.network === "organization") return undefined
+  if (input.network === "organization") return undefined
+  if (input.network === "online" || input.network === "intranet") return input.network
 
-  return input.network === "online" ? "online" : "device"
+  return "device"
 }
