@@ -7,6 +7,8 @@ export function verifyAttachments(message, migrated) {
     expected.some((part, index) => {
       const file = files[index]
       return (
+        file.source?.type !== "inline" ||
+        file.uri !== undefined ||
         file.name !== part.filename ||
         typeof file.data !== "string" ||
         typeof part.data !== "string" ||

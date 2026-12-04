@@ -7,7 +7,8 @@ const name = "fixture.txt"
 const mime = "text/plain"
 const data = Buffer.from("B3.3 attachment bytes").toString("base64")
 const original = { id, parts: [{ type: "file", filename: name, mime, data }] }
-const migrated = { id, type: "user", files: [{ name, mime, data }] }
+const inline = { name, mime, data, source: { type: "inline" } }
+const migrated = { id, type: "user", files: [inline] }
 
 test("counts the migrated attachment on its original message", () => {
   assert.equal(verifyAttachments(original, migrated), 1)
@@ -26,7 +27,19 @@ test("rejects an attachment on a different message", () => {
 
 test("rejects a matching name with different attachment bytes", () => {
   assert.throws(
-    () => verifyAttachments(original, { ...migrated, files: [{ name, mime, data: "bmV3" }] }),
+    () => verifyAttachments(original, { ...migrated, files: [{ ...inline, data: "bmV3" }] }),
     /migrated attachments differ/,
   )
+})
+
+const override = "data:text/plain;base64,bmV3"
+
+test("rejects a URI source that overrides otherwise matching inline bytes", () => {
+  const file = { ...inline, source: { type: "uri", uri: override } }
+  assert.throws(() => verifyAttachments(original, { ...migrated, files: [file] }), /migrated attachments differ/)
+})
+
+test("rejects a top-level URI that overrides otherwise matching inline bytes", () => {
+  const file = { ...inline, uri: override }
+  assert.throws(() => verifyAttachments(original, { ...migrated, files: [file] }), /migrated attachments differ/)
 })
