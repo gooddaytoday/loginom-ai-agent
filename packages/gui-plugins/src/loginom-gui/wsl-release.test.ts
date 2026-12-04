@@ -133,7 +133,7 @@ test.each([
   { source: "built-in", policy: { updates: "off" }, release: "https://bucket.store.example.test/releases/" },
   {
     source: "feedUrl",
-    policy: { updates: "off", network: "intranet", feedUrl: "https://admin.example.test/feed" },
+    policy: { updates: "off", feedUrl: "https://admin.example.test/feed" },
     release: "https://admin.example.test/feed/releases/",
   },
 ])("with updates off the WSL install downloads from the configured source ($source)", async (input) => {
@@ -146,7 +146,6 @@ test.each([
 
   const settings = readUpdateSettings({
     policyPath,
-    network: input.source === "feedUrl" ? "device" : undefined,
     s3Path,
     feed: "https://bucket.store.example.test/",
     github: null,

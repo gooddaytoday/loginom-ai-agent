@@ -327,12 +327,10 @@ describe("signed CLI update notifier", () => {
     expect(f.output).toHaveLength(1)
   })
 
-  test.each(["online", "intranet"])("machine %s policy uses its feed only, even without a built-in feed", async (network) => {
+  test("the machine feed replaces the built-in feed and also works without one", async () => {
     await using builtIn = await fixture()
     await using managed = await fixture()
-    await Bun.write(builtIn.input.policyFile, JSON.stringify({ network, feedUrl: managed.input.feed }))
-    const profile = network === "intranet" ? "device" : "intranet"
-    await Bun.write(path.join(builtIn.input.config, "loginom-ai-agent.json"), JSON.stringify({ network: profile }))
+    await Bun.write(builtIn.input.policyFile, JSON.stringify({ network: "online", feedUrl: managed.input.feed }))
 
     for (const feed of [builtIn.input.feed, ""]) {
       await UpdateNotifier.notify({ ...builtIn.input, feed })
@@ -345,22 +343,12 @@ describe("signed CLI update notifier", () => {
     }
   })
 
-  test("machine online policy overrides an intranet profile and uses the built-in feed", async () => {
-    await using f = await fixture()
-    await Bun.write(path.join(f.input.config, "loginom-ai-agent.json"), '{"network":"intranet"}')
-    await Bun.write(f.input.policyFile, '{"network":"online"}')
-
-    await UpdateNotifier.notify(f.input)
-
-    expect(f.requests.toSorted()).toEqual(["/feed/stable/cli.json", "/feed/stable/cli.json.sig"])
-    expect(f.output).toHaveLength(1)
-  })
-
   test.each([
     { name: "device", network: "device", feedUrl: true },
     { name: "profile device with a feed and no machine mode", profile: "device", feedUrl: true },
-    { name: "profile intranet without a machine feed", profile: "intranet" },
-    { name: "intranet without a feed", network: "intranet" },
+    { name: "profile device with machine online", profile: "device", network: "online", feedUrl: true },
+    { name: "reserved machine intranet mode with a feed", network: "intranet", feedUrl: true },
+    { name: "reserved machine intranet mode without a feed", network: "intranet" },
     { name: "intranet with a non-HTTPS feed", network: "intranet", feedUrl: "http://example.test/updates/" },
     { name: "invalid mode", network: "organization", feedUrl: true },
   ])("effective policy makes no requests ($name)", async ({ network, feedUrl, profile }) => {
@@ -387,7 +375,7 @@ describe("signed CLI update notifier", () => {
         },
       },
     })
-    await Bun.write(f.input.policyFile, JSON.stringify({ network: "intranet", feedUrl: f.input.feed }))
+    await Bun.write(f.input.policyFile, JSON.stringify({ feedUrl: f.input.feed }))
     await UpdateNotifier.notify(f.input)
     expect(f.requests.toSorted()).toEqual(["/feed/stable/cli.json", "/feed/stable/cli.json.sig"])
     expect(other.requests).toEqual([])
@@ -398,7 +386,7 @@ describe("signed CLI update notifier", () => {
     await using f = await fixture({
       redirect: (route) => route.startsWith("/feed/stable/") ? "../mirror/" + path.posix.basename(route) : undefined,
     })
-    await Bun.write(f.input.policyFile, JSON.stringify({ network: "intranet", feedUrl: f.input.feed }))
+    await Bun.write(f.input.policyFile, JSON.stringify({ feedUrl: f.input.feed }))
 
     await UpdateNotifier.notify(f.input)
 
@@ -429,6 +417,34 @@ describe("signed CLI update notifier", () => {
     expect(f.requests).toContain("/feed/stable/cli.json")
     expect(other.requests).toEqual([])
     expect(f.output).toEqual([])
+  })
+
+  test("a policy feed change stops a pending redirect and allows a check of the new feed", async () => {
+    await using previous = await fixture({
+      redirect: (route) => route === "/feed/stable/cli.json" ? "moved.json" : undefined,
+    })
+    await using next = await fixture()
+    await Bun.write(previous.input.policyFile, JSON.stringify({ feedUrl: previous.input.feed }))
+
+    await UpdateNotifier.notify({
+      ...previous.input,
+      request: async (url, init) => {
+        const response = await previous.input.request(url, init)
+        if (response.status === 302)
+          await Bun.write(previous.input.policyFile, JSON.stringify({ feedUrl: next.input.feed }))
+        return response
+      },
+    })
+
+    expect(previous.requests).toEqual(["/feed/stable/cli.json"])
+    expect(next.requests).toEqual([])
+    expect(previous.output).toEqual([])
+    expect(await fs.readdir(previous.input.data)).toEqual([])
+
+    await UpdateNotifier.notify(previous.input)
+
+    expect(next.requests.toSorted()).toEqual(["/feed/stable/cli.json", "/feed/stable/cli.json.sig"])
+    expect(previous.output[0]).toContain(next.input.feed)
   })
 
   test("a machine feed stops after five consecutive redirects", async () => {

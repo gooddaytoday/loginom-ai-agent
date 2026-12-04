@@ -20,7 +20,7 @@ const Status = Schema.Struct({
   catalog: Schema.Struct({ bundled: Schema.Boolean, source: Schema.Literal("notConnected") }),
   policy: Policy,
   policyFile: Schema.String,
-  network: Schema.NullOr(Schema.Literals(["online", "intranet", "device"])),
+  network: Schema.NullOr(Schema.Literals(["online", "device"])),
 })
 
 export type DiagnosticsStatus = typeof Status.Type
