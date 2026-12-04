@@ -139,6 +139,7 @@
         "packages/app/e2e/regression/settings-wsl.spec.ts", "packages/app/e2e/utils/settings-wsl.*"],
       "note": "LAB-3265: apply the Desktop network mode and machine feed policy to downloads of the standalone CLI for WSL.",
       "notes": {
+        "packages/gui-plugins/src/wsl/i18n/ru.ts": "LAB-3696: localize the WSL catalog, Windows installation handoff and download policy errors.",
         "packages/app/e2e/regression/settings-wsl.spec.ts": "LAB-3372: Verify the error toast clears both header controls and has a full-size dismiss target."
       }
     },
@@ -157,6 +158,8 @@
       "id": "CAT-04",
       "title": "Upstream endpoints: updates, installer, sharing",
       "notes": {
+        "packages/gui-plugins/src/updater/i18n/ru.ts": "LAB-3696: clarify Russian update actions and disabled reasons and supply the web update translations.",
+        "packages/app/e2e/regression/settings.spec.ts": "LAB-3696: verify Russian update and network labels and policy errors.",
         "packages/gui-plugins/src/updater/renderer.tsx": "LAB-3407 indexes the current version in Desktop settings when it is available.",
         "packages/gui-plugins/src/updater/section.tsx": "LAB-3371 shows the installed app version in Desktop update settings. LAB-3407 gives the version row a settings search target.",
         "packages/gui-plugins/src/updater/actions.tsx": "LAB-3371 shows the installed version in the successful check notification. The number uses the wrapping description."
@@ -1108,7 +1111,7 @@
         "packages/gui-plugins/src/loginom-gui/machine.ts": "LAB-2521: keep connection settings editable when a Secret Service key is lost, distinguish a keyring failure from a Loginom service outage, and reread the profile only on explicit Retry.",
         "packages/gui-plugins/src/loginom-gui/page.tsx": "LAB-2521: forward explicit Retry to the settings RPC and allow for the keyring lookup deadline.",
         "packages/gui-plugins/src/loginom-gui/i18n/en.ts": "LAB-2521: give separate instructions for a missing profile key and an unavailable keyring. LAB-2986: clarify provider setup and package restoration and name available catalog entries. LAB-3385: describe opening the selected file and an unavailable file after reload.",
-        "packages/gui-plugins/src/loginom-gui/i18n/ru.ts": "LAB-2521: give separate instructions for a missing profile key and an unavailable keyring. LAB-2986: clarify provider setup and package restoration and use the accepted catalog wording. LAB-3385: use the reviewed Russian copy for opening a local package and asking to select it again.",
+        "packages/gui-plugins/src/loginom-gui/i18n/ru.ts": "LAB-2521: give separate instructions for a missing profile key and an unavailable keyring. LAB-2986: clarify provider setup and package restoration and use the accepted catalog wording. LAB-3385: use the reviewed Russian copy for opening a local package and asking to select it again. LAB-3696: use the two release network modes and explain local fallback on policy errors.",
         "packages/app/perf/question.bench.ts": "LAB-2676: Build a typed non-empty array of benchmark form fields.",
         "packages/app/perf/fixtures/timeline.ts": "LAB-2676: Share the protocol diff response type with performance fixtures.",
         "packages/app/e2e/utils/loginom-settings.ts": "LAB-2676: Check the built-in plugin fixture against the client plugin type.",

@@ -139,7 +139,7 @@ describe("signed CLI update notifier", () => {
     await UpdateNotifier.notify(f.input)
     expect(f.requests.toSorted()).toEqual(["/feed/stable/cli.json", "/feed/stable/cli.json.sig"])
     expect(f.asked.toSorted()).toEqual([`${f.input.feed}stable/cli.json`, `${f.input.feed}stable/cli.json.sig`])
-    expect(f.output).toEqual([`Доступна версия 0.4.0 — скачать: ${f.input.feed}stable/0.4.0/cli-linux.tar.gz\n`])
+    expect(f.output).toEqual([`Доступно обновление CLI до версии 0.4.0. Скачать: ${f.input.feed}stable/0.4.0/cli-linux.tar.gz\n`])
   })
 
   for (const current of ["0.4.0", "0.5.0"]) {
@@ -160,20 +160,20 @@ describe("signed CLI update notifier", () => {
   test("updates can cross major versions", async () => {
     await using f = await fixture({ value: { ...manifest, version: "1.0.0" } })
     await UpdateNotifier.notify(f.input)
-    expect(f.output[0]).toContain("Доступна версия 1.0.0")
+    expect(f.output[0]).toContain("Доступно обновление CLI до версии 1.0.0")
   })
 
   test("versions compare by number, not by text", async () => {
     await using f = await fixture({ value: { ...manifest, version: "0.10.0" } })
     await UpdateNotifier.notify(f.input)
-    expect(f.output[0]).toContain("Доступна версия 0.10.0")
+    expect(f.output[0]).toContain("Доступно обновление CLI до версии 0.10.0")
   })
 
   test("unsupported release has a prominent warning on the same line", async () => {
     await using f = await fixture()
     await UpdateNotifier.notify({ ...f.input, current: "0.2.9" })
     expect(f.output).toHaveLength(1)
-    expect(f.output[0]).toStartWith("ВНИМАНИЕ: Эта версия больше не поддерживается сервером — обновитесь.")
+    expect(f.output[0]).toStartWith("Текущая версия CLI больше не поддерживается сервером. Обновите CLI.")
     expect(f.output[0].trim().split("\n")).toHaveLength(1)
   })
 
@@ -225,7 +225,7 @@ describe("signed CLI update notifier", () => {
     expect(result).toEqual({
       code: 0,
       stdout: "",
-      stderr: `Доступна версия 0.4.0 — скачать: ${feed}stable/0.4.0/cli-linux.tar.gz\n`,
+      stderr: `Доступно обновление CLI до версии 0.4.0. Скачать: ${feed}stable/0.4.0/cli-linux.tar.gz\n`,
     })
     expect(f.requests).toHaveLength(2)
   })
@@ -247,7 +247,7 @@ describe("signed CLI update notifier", () => {
     expect(result).toEqual({
       code: 0,
       stdout: "",
-      stderr: "Доступна версия 0.4.0 — скачать: https://updates.example.invalid/feed/stable/0.4.0/cli-linux.tar.gz\n",
+      stderr: "Доступно обновление CLI до версии 0.4.0. Скачать: https://updates.example.invalid/feed/stable/0.4.0/cli-linux.tar.gz\n",
     })
     expect(f.requests).toHaveLength(2)
   })

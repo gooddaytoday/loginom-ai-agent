@@ -111,9 +111,9 @@ export async function notify(input: {
     signal.throwIfAborted()
     const warning =
       Bun.semver.order(current, manifest.minSupportedVersion) < 0
-        ? "ВНИМАНИЕ: Эта версия больше не поддерживается сервером — обновитесь. "
+        ? "Текущая версия CLI больше не поддерживается сервером. Обновите CLI. "
         : ""
-    const line = `${warning}Доступна версия ${manifest.version} — скачать: ${url.href}\n`
+    const line = `${warning}Доступно обновление CLI до версии ${manifest.version}. Скачать: ${url.href}\n`
     if (input.write) return input.write(line)
     // The CLI ends its streams before it exits; a notice that comes after that is dropped.
     if (!process.stderr.writableEnded) process.stderr.write(line)
