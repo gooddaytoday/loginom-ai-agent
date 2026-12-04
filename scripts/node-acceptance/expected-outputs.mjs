@@ -29,7 +29,7 @@ export function parseExpectedOutputs(expected,{maxRows=100}={}){
  need(Array.isArray(expected.nodes),'EXPECTED_SHAPE_INVALID');
  const multiple=Object.hasOwn(expected,'outputs');
  need(!multiple||!['columns','rows','output_node_type'].some(k=>Object.hasOwn(expected,k)),'EXPECTED_MIXED_OUTPUT_FORMS');
- const fields=['output_node_type','output_node_label','columns','rows','ordered','output_port','column_order','export_destination','export_source_path','header'];
+ const fields=['output_node_type','output_node_label','columns','rows','ordered','output_port','column_order','export_destination','export_source_path','export_source','header'];
  const outputs=multiple?expected.outputs:[Object.fromEntries(fields.filter(k=>Object.hasOwn(expected,k)).map(k=>[k,expected[k]]))];
  const caseNodesOnly=Array.isArray(expected.case_port_node_ids)&&expected.case_port_node_ids.length===0&&expected.nodes.length>0;
  need(Array.isArray(outputs)&&outputs.length<=32&&(outputs.length>0||multiple&&(caseNodesOnly||parseExpectedVariableInventory(expected)?.outputs.length>0
@@ -52,6 +52,12 @@ export function parseExpectedOutputs(expected,{maxRows=100}={}){
    const path=output.export_source_path;
    need(output.output_node_type==='export_input'&&Array.isArray(path)&&path.length>0&&path.length<=32
     &&path.every(type=>typeof type==='string'&&type.trim().length>0),'EXPECTED_EXPORT_SOURCE_PATH_INVALID');
+  }
+  if(Object.hasOwn(output,'export_source')){
+   const source=output.export_source;
+   need(output.output_node_type==='export_input'&&source&&Object.keys(source).length===2
+    &&typeof source.type==='string'&&source.type.length>0&&Number.isSafeInteger(source.port)&&source.port>=0,
+   'EXPECTED_EXPORT_SOURCE_INVALID');
   }
   if(Object.hasOwn(output,'export_destination'))need(output.output_node_type==='export_input'
    &&typeof output.export_destination==='string'&&/^\/(?:[^/\\\x00-\x1f]+\/)*[^/\\\x00-\x1f]+$/.test(output.export_destination)
@@ -105,6 +111,7 @@ export function parseExpectedOutputs(expected,{maxRows=100}={}){
  })};
 }
 export function selectColdOutputReads(graph,outputs,{exportInput,savedNode,nodeIds=[]}={}){
+ for(const {export_source} of outputs)if(export_source)verifyExportSource(graph,exportInput,export_source);
  // Without a prescribed node/port, only reading all exposed tabular outputs
  // can establish both presence and uniqueness. Read failures remain failures.
  const content=outputs.some(o=>o.output_node_type==='table_content');
@@ -121,6 +128,26 @@ export function selectColdOutputReads(graph,outputs,{exportInput,savedNode,nodeI
   need(ports.length>0,'COLD_EXTRA_OR_MISSING_OUTPUT_NODE');
   return {node,ports:ports.map(port=>({port,content_candidate:!requested.includes(port)}))};
  });
+}
+function verifyExportSource(graph,exportInput,expected){
+ const error='COLD_EXPORT_SOURCE_MISMATCH';
+ need(exportInput,error);
+ let {node,output_port:port}=exportInput;
+ const seen=new Set();
+ // Only field projection can pass through an exact source-port contract.
+ while(node.type!==expected.type){
+  const id=node.ref.node_id;
+  need(node.type==='transform.reform_columns'&&port===0&&!seen.has(id),error);
+  seen.add(id);
+  const incoming=graph.links.filter(link=>link.target===id);
+  need(incoming.length===1&&incoming[0].input===0,error);
+  const link=incoming[0];
+  const sources=graph.nodes.filter(candidate=>candidate.ref.node_id===link.source);
+  need(sources.length===1&&sources[0].outputs?.includes(link.output),error);
+  node=sources[0];
+  port=link.output;
+ }
+ need(port===expected.port,error);
 }
 export function resolveExportInput(graph,{destination,destinations,type='exports.text'}={}){
  const error='COLD_EXTRA_OR_MISSING_OUTPUT_NODE';
