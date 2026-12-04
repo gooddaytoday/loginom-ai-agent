@@ -19,7 +19,7 @@ export default function Packages(props: {
 }) {
   const ctx = usePlugin<typeof definition>()
   const ui = ctx.ui
-  const stageD = stageDEntriesEnabled(ctx.app.channel)
+  const stageD = stageDEntriesEnabled()
   const local = () => props.selected?.kind === "file" ? props.selected : undefined
   const remote = () => props.selected?.kind === "loginom" ? props.selected : undefined
   const actions = () => remote() ? props.actions : props.actions.filter((action) => action.id === checkAction.id)
@@ -57,6 +57,9 @@ export default function Packages(props: {
                 <div class="flex flex-wrap items-center gap-2">
                   <h2 class="min-w-0 break-all">{entry.file.name}</h2>
                   <ui.Button onClick={() => props.upload(entry.file)}>{ctx.t("packages.copy")}</ui.Button>
+                  <Show when={stageD}>
+                    <ui.Button disabled>{ctx.t("packages.downloadCopy")} · {ctx.t("catalog.soon")}</ui.Button>
+                  </Show>
                 </div>
                 <div class="mt-4">
                   {diagram(entry)}

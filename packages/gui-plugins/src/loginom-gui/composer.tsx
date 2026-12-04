@@ -40,7 +40,7 @@ export function registerComposer(
 ) {
   // A package from Loginom stays with its draft only while this window runs, like the draft's other unsent state.
   const drafts = new WeakMap<object, Signal<RemotePackageSelection | undefined>>()
-  const stageD = stageDEntriesEnabled(ctx.app.channel)
+  const stageD = stageDEntriesEnabled()
 
   const draftPackage = (draft: ComposerSlotInput["draft"]) => {
     const existing = drafts.get(draft)
