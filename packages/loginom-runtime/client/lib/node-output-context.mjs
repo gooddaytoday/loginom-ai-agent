@@ -110,6 +110,9 @@ export async function readOutputContext(page,binding,readNode=readPreparedNodeCo
       const d=model?.FDiagram,nodes=d?.FNodes?.FCollection;
       const node=Array.isArray(nodes)?nodes.filter(n=>n.FGuid===b.node.node_id):[];
       if(node.length!==1 || !Array.isArray(node[0].FPorts) || node[0].FPorts.length>16)return fail('graph_node');
+      const [owner]=node,graph=d.FmxGraph;
+      const inGraph=tid=>[...exact(tid)].filter(candidate=>graph.container.contains(candidate));
+      const tableShapes=[],hoverAliases=new Set();
       const ports=[],variablePorts=[];
       for(const list of node[0].FPorts) {
         if(!Array.isArray(list.FCollection)||list.FCollection.length>100)return fail('port_bound');
@@ -123,17 +126,38 @@ export async function readOutputContext(page,binding,readNode=readPreparedNodeCo
           }
           const match=tid?.startsWith(context.tid+';')&&/^Output_Data(Tree)?-(\d+)$/.exec(tid.slice(context.tid.length+1));
           if(!match)continue;
-          const tree=!!match[1],index=match[2];
-          if(!/^[0-9]{1,2}$/.test(index) || !guid(p.FGuid) || [...exact(tid)].filter(candidate=>d.FmxGraph.container.contains(candidate)).length!==1 || !d.FmxGraph.container.contains(el))return fail('port_identity');
+          const tree=!!match[1];
+          let index=Number(match[2]),portTid=tid;
+          if(!/^[0-9]{1,2}$/.test(match[2]) || !guid(p.FGuid) || !graph.container.contains(el))return fail('port_identity');
           const images=[...el.querySelectorAll('image')];
           if(images.length!==1)return fail('port_icon');
           const href=images[0].getAttribute('href')??images[0].getAttribute('xlink:href');
           const icon=href?.split('/').at(-1);
+          if(tree&&inGraph(tid).length!==1)return fail('port_identity');
           if(tree&&(!p.data||p.parent!==node[0]||p.FCell.parent!==node[0].FCell||p.FType!==1||!Number.isInteger(p.FSubType)))return fail('tree_port_identity');
-          ports.push({native_index:Number(index),port_guid:p.FGuid,tid,label:p.FDisplayName,
+          if(!tree){
+            if(p.parent!==owner||p.FCell.parent!==owner.FCell||p.FType!==1)return fail('port_identity');
+            // Loginom can stamp a sibling's TID on a hovered port's SVG.
+            if(p.FPortIndex!==undefined&&p.FPortIndex!==index){
+              if(icon!=='output_table_hover.svg'||p.FSubType!==1||!Number.isInteger(p.FPortIndex)
+                ||p.FPortIndex<0||p.FPortIndex>=100)return fail('port_identity');
+              hoverAliases.add(el);
+              index=p.FPortIndex;
+              portTid=context.tid+';Output_Data-'+index;
+            }
+            tableShapes.push({el,tid:portTid});
+          }
+          ports.push({native_index:index,port_guid:p.FGuid,tid:portTid,label:p.FDisplayName,
             ...(tree?{kind:'tree',native_subtype:p.FSubType,active:p.FStatus===1,activity_source:'native_port_status'}:
              {active:['output_table_active.svg','output_table_active_no_automapping.svg'].includes(icon),activity_source:'rendered_port_icon'})});
         }
+      }
+      for(const {el,tid} of tableShapes){
+        const matches=inGraph(tid).filter(candidate=>!hoverAliases.has(candidate));
+        if(matches.length!==1)return fail('port_identity');
+        if(hoverAliases.has(el)){
+          if(!tableShapes.some(shape=>shape.tid===el.getAttribute('data-tid')&&!hoverAliases.has(shape.el)))return fail('port_identity');
+        }else if(matches[0]!==el)return fail('port_identity');
       }
       if(new Set(ports.map(p=>p.native_index)).size!==ports.length || new Set(ports.map(p=>p.port_guid)).size!==ports.length)return fail('duplicate_ports');
       ports.sort((a,b)=>a.native_index-b.native_index);
