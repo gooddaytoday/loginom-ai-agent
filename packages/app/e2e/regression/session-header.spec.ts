@@ -435,12 +435,14 @@ test.describe("location", () => {
         storage: { "opencode.e2e.loginom-navigation": "1" },
       },
     })
+
     const desktop = new URLSearchParams({
       server: SERVER,
       mode: "stopped",
       path: sessionHref(workspace.sessions[0].id, "sidecar"),
       loginomWindow: "taskbar",
     })
+
     await page.goto(`/e2e/utils/settings-wsl.html?${desktop}`)
 
     const row = page.locator("[data-session-title] .session-header-layout")
@@ -1407,27 +1409,37 @@ for (const entry of ["header", "sidebar pencil"] as const) {
   })
 }
 
+async function openLoginomNavigation(page: Page, viewport: { width: number; height: number }) {
+  await page.setViewportSize(viewport)
+  await seed(page, {
+    usedProjects: { local: [fixture.project.id] },
+    storage: { "opencode.e2e.loginom-navigation": "1" },
+  })
+  await openLoginomWindowFixture(page)
+  await expect(page.getByText("Соберём отчёт по продажам.", { exact: true })).toBeVisible({ timeout: 30_000 })
+
+  const tabsButton = page.getByRole("button", { name: "Вкладки", exact: true })
+
+  if (viewport.width === 390) await tabsButton.click()
+
+  const sidebar = page.getByRole("navigation", { name: "Навигация по разговорам" })
+  const reports = sidebar.getByRole("button", { name: fixture.project.name, exact: true })
+  await expect(reports).toBeVisible()
+
+  if ((await reports.getAttribute("aria-expanded")) !== "true") await reports.click()
+
+  await expect(sidebar.getByTitle("Продажи по регионам", { exact: true })).toBeVisible()
+
+  return {
+    sidebar,
+    tabsButton,
+    actions: sidebar.getByRole("button", { name: "Действия — Продажи по регионам", exact: true }),
+  }
+}
+
 for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
   test(`Loginom navigation opens rename and delete dialogs at ${viewport.width}px`, async ({ page }) => {
-    await page.setViewportSize(viewport)
-    await seed(page, {
-      usedProjects: { local: [fixture.project.id] },
-      storage: { "opencode.e2e.loginom-navigation": "1" },
-    })
-    await openLoginomWindowFixture(page)
-    await expect(page.getByText("Соберём отчёт по продажам.", { exact: true })).toBeVisible({ timeout: 30_000 })
-
-    const tabsButton = page.getByRole("button", { name: "Вкладки", exact: true })
-    if (viewport.width === 390) await tabsButton.click()
-
-    const sidebar = page.getByRole("navigation", { name: "Навигация по разговорам" })
-    const reports = sidebar.getByRole("button", { name: fixture.project.name, exact: true })
-    await expect(reports).toBeVisible()
-    if ((await reports.getAttribute("aria-expanded")) !== "true") await reports.click()
-
-    await expect(sidebar.getByTitle("Продажи по регионам", { exact: true })).toBeVisible()
-
-    const actions = sidebar.getByRole("button", { name: "Действия — Продажи по регионам", exact: true })
+    const { sidebar, tabsButton, actions } = await openLoginomNavigation(page, viewport)
     await actions.click()
     await page.getByRole("menuitem", { name: "Переименовать", exact: true }).click()
     const rename = page.getByRole("dialog", { name: "Переименовать", exact: true })
@@ -1437,6 +1449,7 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
 
     await actions.click()
     await page.getByRole("menuitem", { name: "Закрепить", exact: true }).click()
+
     if (viewport.width === 390) {
       await expect(sidebar).toBeHidden()
       await tabsButton.click()
@@ -1453,4 +1466,19 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
     await confirm.getByRole("button", { name: "Отмена", exact: true }).click()
     await expect(confirm).toBeHidden()
   })
+
+  for (const action of ["Переименовать", "Удалить"]) {
+    test(`Loginom sidebar restores conversation focus after cancelling ${action} at ${viewport.width}px`, async ({
+      page,
+    }) => {
+      const { actions } = await openLoginomNavigation(page, viewport)
+      await actions.click()
+      await page.getByRole("menuitem", { name: action, exact: true }).click()
+
+      const dialog = page.getByRole("dialog", { name: action, exact: true })
+      await dialog.getByRole("button", { name: "Отмена", exact: true }).click()
+      await expect(dialog).toBeHidden()
+      await expect(actions).toBeFocused()
+    })
+  }
 }
