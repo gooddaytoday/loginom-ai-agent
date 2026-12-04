@@ -211,6 +211,17 @@ test("the archive and its residual scan protect 22 browser credential forms", as
   expect(bytes.includes(Buffer.from(secret).toString("base64"))).toBe(false)
 })
 
+test("chat archives keep shutdown status without runtime session or attempt IDs", async () => {
+  const { runtime } = profile()
+  const sessionId = "726f4cc4-58f8-4250-9268-823c83cc2eb7"
+  const attemptId = "32cff042-e902-4fff-9b51-7b09acac551b"
+  const ack = "runtime-close-42-fixture.json"
+  put(join(runtime, ack), JSON.stringify({ closed_ack: true, exit_code: 0, session_id: sessionId, attempt_id: attemptId }))
+  const { files, text } = await unpack((await buildDiagnosticsArchive({ runtime, sessionID: "different-chat" })).zip)
+  expect(files.has("runtime/" + ack)).toBe(true)
+  expect(JSON.parse(text("runtime/" + ack))).toEqual({ closed_ack: true, exit_code: 0 })
+})
+
 test("archives mask cookie arrays and URL sessions while retaining Dock session IDs", async () => {
   const p = profile()
   const file = join(attemptDir(p.runtime, "ses_credentials", "a1"), "execution-events.jsonl")

@@ -5,6 +5,7 @@ import { bindPlugin, createKeyed, SettingsPage, type Plugin } from "@opencode/pl
 import {
   builtinContext,
   BuiltinProviderSetup,
+  BuiltinSlot,
   Page,
   PermissionDock,
   QuestionRenderer,
@@ -38,6 +39,7 @@ import { allocateManagedFolder, availableProjectName, conversationTitle, Managed
 import { registerFilesAndSteps } from "./files-and-steps"
 import type definition from "./index"
 import { restoreLocalPackage, savedLocalPackagePath, saveLocalPackagePath } from "./local-package"
+import { transitionUploadWarning, type UploadWarningEvent, type UploadWarnings } from "./machine"
 import { modelServerSetupID } from "./model-server-setup"
 import { createNavigationActions } from "./navigation-actions"
 import setupPackageSchema from "./package-schema/renderer"
@@ -277,6 +279,23 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
 
   const Picker = lazy(() => import("./package-picker"))
   const Packages = lazy(() => import("./packages-page"))
+
+  const [uploadWarnings, setUploadWarnings] = createSignal<UploadWarnings>(new Map())
+
+  const packagesPath = `/page/${ctx.id}/packages`
+
+  const activePackages = createMemo(() => {
+    const [path, search] = ctx.router.path().split("?", 2)
+
+    if (path !== packagesPath) return
+
+    return { ownerPath: new URLSearchParams(search).get("from") ?? undefined }
+  })
+
+  function updateUploadWarning(event: UploadWarningEvent) {
+    setUploadWarnings((current) => transitionUploadWarning(current, event))
+  }
+
   const history = ctx.stores.recent
   const [connectionCheck, setConnectionCheck] = createSignal(0)
   const [selected, setSelected] = createSignal<PackageSelection>()
@@ -297,8 +316,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   function open(options: {
     action?: PackageAction
     showPage?: () => void
-    upload?: true
-    file?: File
+    upload?: { ownerPath: string | undefined; file?: File }
     select?: (input: PackageSelection) => void
   }) {
     ctx.dialogs.open((dialog) => (
@@ -310,7 +328,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
               : ctx.t(options.upload ? "packages.fromComputer" : "packages.fromLoginom")
           }
           upload={!!options.upload}
-          initialFile={options.file}
+          initialFile={options.upload?.file}
           acceptsFile={options.action?.acceptsFile ?? !options.action}
           chooseLocal={options.action?.chooseLocal}
           recent={(account) => history.value.accounts[account] ?? []}
@@ -322,6 +340,19 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
           connectionVersion={connection.version()}
           connectionCard={() => connection.pickerCard(() => open(options), dialog.close)}
           close={dialog.close}
+          onUploadInterrupted={() => {
+            if (ctx.signal.aborted || !options.upload) return
+
+            // Browser Back can leave the upload dialog open after Packages unmounts.
+            const { ownerPath } = options.upload
+            const page = activePackages()
+
+            updateUploadWarning({
+              type: "interrupted",
+              ownerPath,
+              surface: page && page.ownerPath === ownerPath ? "packages" : "conversation",
+            })
+          }}
           showPage={options.showPage}
           select={(input) => {
             if (input.kind === "loginom") {
@@ -345,8 +376,6 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
       </Suspense>
     ))
   }
-
-  const upload = (file?: File) => open({ upload: true, file, select: selectPackage })
 
   const pick = (select: (input: PackageInput) => void, showPage: () => void) =>
     open({ select, showPage })
@@ -383,6 +412,26 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   })
   registerStartScreen(ctx)
 
+  ctx.add(BuiltinSlot, {
+    at: "composer.above",
+    render: (input) => (
+      <Show when={uploadWarnings().get(ctx.router.path()) === "conversation"}>
+        <div class="pointer-events-none absolute inset-x-0 z-10 -mt-2 flex -translate-y-full items-center gap-2 rounded-lg border border-border-weak-base bg-surface-base px-3 py-2 text-13-regular text-v2-state-fg-danger">
+          <p role="alert" class="flex-1">{ctx.t("packages.uploadUncertain")}</p>
+          <ctx.ui.IconButton
+            icon="close"
+            label={ctx.t("packages.dismissUploadWarning")}
+            class="pointer-events-auto shrink-0"
+            onClick={() => {
+              updateUploadWarning({ type: "cleared", ownerPath: ctx.router.path() })
+              input.focusEditor()
+            }}
+          />
+        </div>
+      </Show>
+    ),
+  })
+
   ctx.add(Page, {
     id: "packages",
     get title() {
@@ -408,9 +457,15 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
           <Packages
             selected={guard.visible()}
             emptyHint={ctx.t(restored().emptyHint)}
+            uploadInterrupted={uploadWarnings().has(activePackages()?.ownerPath)}
             actions={actions()}
             choose={() => open({ select: selectPackage })}
-            upload={upload}
+            upload={(file) => {
+              const ownerPath = activePackages()?.ownerPath
+
+              updateUploadWarning({ type: "cleared", ownerPath })
+              open({ upload: { ownerPath, file }, select: selectPackage })
+            }}
             variables={variables}
             run={async (action, selection) => {
               if ((await guard.verify(selection)) && selected() === selection) run(action, selection)
