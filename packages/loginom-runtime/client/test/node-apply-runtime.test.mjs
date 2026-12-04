@@ -409,6 +409,7 @@ test('step guard reads the original retained node window through CLI and RPC', {
   ['wizard','cli','page_roundtrip_before_recover'],['wizard','cli','page_roundtrip_before_close_confirmation'],
   ['wizard','cli','page_roundtrip_class_before_close_confirmation'],
   ['wizard','cli','password_before_recover'],['wizard','cli','large_grid_before_recover'],
+  ['wizard','cli','output_mapping_before_recover'],
   ['wizard','cli','unchanged_recovery'],['wizard','cli','focused_cancel_recovery'],
   ['wizard','cli','reopened_after_check'],['wizard','rpc','reopened_after_check'],
   ['wizard','rpc','manual_input_after_check'],['wizard','cli','manual_input_during_resume'],['wizard','rpc','controller_changed_after_check'],
@@ -422,10 +423,11 @@ test('step guard reads the original retained node window through CLI and RPC', {
   const earlyInput=fault==='manual_input_before_check'||earlyCheckbox||earlyPage;
   const pageEdit=fault?.startsWith('page_edit_before_'),gridCheck=fault==='grid_check_before_recover',reorder=fault==='field_reorder_before_recover';
   const uncaptured=fault==='password_before_recover'||fault==='large_grid_before_recover';
+  const outputMapping=fault==='output_mapping_before_recover';
   const roundTrip=fault?.startsWith('page_roundtrip_');
   const classRoundTrip=fault==='page_roundtrip_class_before_close_confirmation';
   const beforeRecovery=fault==='manual_input_before_recover'||fault==='page_edit_before_recover'||gridCheck||reorder||uncaptured
-   ||fault==='page_roundtrip_before_recover';
+   ||fault==='page_roundtrip_before_recover'||outputMapping;
   const duringRecovery=fault==='manual_input_before_close_confirmation'||fault==='page_edit_before_close_confirmation'
    ||fault==='page_roundtrip_before_close_confirmation'||classRoundTrip;
   const focusedCancel=fault==='focused_cancel_recovery';
@@ -553,6 +555,7 @@ test('step guard reads the original retained node window through CLI and RPC', {
   const observations=[];
   const f=fixture({execute:runCode,retainedWorkspace:{origin,pathname:'/app',sessionId,expectedBuild:build},wrapDrivers:(ctx,drivers)=>{
    f.handler.configure=async()=>{
+    if(outputMapping)return {verified:true,cleanup_complete:true,effect_possible:false};
     const id='apply:n2',action_key='ui.act';
     const outcome={operation_id:id,action_key,status:'SUCCEEDED',cleanup_complete:true,effect_possible:true};
     const result=await ctx.execute(withBrowserReceipt(`(async()=>{
@@ -600,21 +603,26 @@ test('step guard reads the original retained node window through CLI and RPC', {
      if(action.ref==='yes')onSettledGraph=true;
     },
    };
+   const stopAtWizard=async()=>{
+    if(!outputMapping)f.calls.push('open');
+    const ref={id:'apply:n1',signature:'sig',operation_id:'apply:n1',action_key:'ui.act'};
+    const options=ctx.receiptOptions(ref.id,ref.action_key,ref.signature);
+    const prepared=await readPreparedNodeContext(page,binding);
+    assert.equal(prepared.surface,'wizard');
+    const output={prepared_node_context:prepared,dom_epoch:{document:'ui-doc'},active_tab_ref:'tab',
+     wizard:{status:'observed',root_ref:'wizard'},ui:{dialogs:surface==='dialog'?[{ref:'dialog'}]:[],masks:[]},
+     ...(surface==='nested'?{observation_root:{ref:'screen'}}:{})};
+    openReceipt={operation_id:ref.id,action_key:'ui.act',action_revision:'1',phase:'observed',status:'SUCCEEDED',
+     cleanup_complete:true,effect_possible:true,output,error:null,trace:[]};
+    await runCode(withBrowserReceipt('('+JSON.stringify(openReceipt)+')',options));
+    const error=Error(outputMapping?'Required output field Cluster cannot be excluded':'UI_EPOCH_CHANGED');
+    error.receipt={error:{code:outputMapping?'REQUIRED_OUTPUT_FIELD':'UI_EPOCH_CHANGED'}};throw error;
+   };
    return {...drivers,...(supportsRecovery?{releasePending:(_state,{signal})=>releasePendingNode({operation:ctx.operation,
-    channel,readReceipt:async()=>({state:'completed',receipt:openReceipt}),deadline:Date.now()+10000,signal})}:{}),openWizard:async()=>{
-   f.calls.push('open');
-   const ref={id:'apply:n1',signature:'sig',operation_id:'apply:n1',action_key:'ui.act'};
-   const options=ctx.receiptOptions(ref.id,ref.action_key,ref.signature);
-   const prepared=await readPreparedNodeContext(page,binding);
-   assert.equal(prepared.surface,'wizard');
-   const output={prepared_node_context:prepared,dom_epoch:{document:'ui-doc'},active_tab_ref:'tab',
-    wizard:{status:'observed',root_ref:'wizard'},ui:{dialogs:surface==='dialog'?[{ref:'dialog'}]:[],masks:[]},
-    ...(surface==='nested'?{observation_root:{ref:'screen'}}:{})};
-   openReceipt={operation_id:ref.id,action_key:'ui.act',action_revision:'1',phase:'observed',status:'SUCCEEDED',
-    cleanup_complete:true,effect_possible:true,output,error:null,trace:[]};
-   await runCode(withBrowserReceipt('('+JSON.stringify(openReceipt)+')',options));
-   const error=Error('UI_EPOCH_CHANGED');error.receipt={error:{code:'UI_EPOCH_CHANGED'}};throw error;
-  },verifyPendingOpen:()=>inspectPendingWizardOpen({operation:ctx.operation,checkpoint:{step:0},now:Date.now,
+    channel,readReceipt:async()=>({state:'completed',receipt:openReceipt}),deadline:Date.now()+10000,signal})}:{}),
+    ...(outputMapping?{mapPorts:(_mapping,{receipt_id})=>receipt_id==='apply:output_mapping'?stopAtWizard():drivers.mapPorts(),
+     inspectOutputMapping:async()=>({available:false,phase:'output_mapping',reason:'No completed output Done receipt'})}:{openWizard:stopAtWizard}),
+    verifyPendingOpen:()=>inspectPendingWizardOpen({operation:ctx.operation,checkpoint:{step:0},now:Date.now,
    channel:{lastPreparedStep:{step:1,internal_operation_id:'apply:n1',signature:'sig',action:{verb:'begin_wizard'}},
     observe:async()=>{
      if(++samples===2&&lateInput)await page.locator('#condition').evaluate(input=>{input.value='42';});
@@ -646,8 +654,8 @@ test('step guard reads the original retained node window through CLI and RPC', {
   const admitted=guard.admit('dock_node_apply',r);
   f.runtime.startNodeApply(r);
   const {outcome:stopped}=await f.runtime.waitNodeApply(r.operation_id,{timeoutMs:1000});
-  assert.equal(stopped.output.pending_phase,'open',JSON.stringify(stopped));
-  assert.equal(stopped.error.message,'UI_EPOCH_CHANGED');
+  assert.equal(stopped.output.pending_phase,outputMapping?'output_mapping':'open',JSON.stringify(stopped));
+  assert.equal(stopped.error.message,outputMapping?'Required output field Cluster cannot be excluded':'UI_EPOCH_CHANGED');
   await guard.finish('dock_node_apply',r,reply(stopped),admitted.step,signal);
   if(deletedBeforeCheck){
    await page.locator('#condition').fill('42');
@@ -665,6 +673,13 @@ test('step guard reads the original retained node window through CLI and RPC', {
   const recoveryArgs={...args,strategy:'abandon_operation',recovery_operation_id:'recover'};
   const recover=()=>f.runtime.recover(r.operation_id,{strategy:recoveryArgs.strategy,recoveryOperationId:recoveryArgs.recovery_operation_id,signal});
   if(beforeRecovery||duringRecovery){
+   if(outputMapping){
+    const {output}=await f.runtime.inspect({operationId:r.operation_id,signal});
+    assert.deepEqual(output.recovery_options,[]);
+    assert.deepEqual(output.next_steps,[]);
+    assert.match(output.next_step.instruction,/Keep the manual changes/);
+    assert.deepEqual(output.retained_draft_check,{status:'changed',check:'wizard_input_event'});
+   }
    await assert.rejects(recover,/Keep the manual changes/);
    assert.equal(await page.locator('#confirm-close').count(),duringRecovery?1:0);
    assert.equal(await page.locator('#condition').inputValue(),gridCheck||reorder||roundTrip?'17':'42');
@@ -680,6 +695,7 @@ test('step guard reads the original retained node window through CLI and RPC', {
    return;
   }
   if(unchangedRecovery){
+   assert.ok((await f.runtime.inspect({operationId:r.operation_id,signal})).output.recovery_options.includes('abandon_operation'));
    const recovered=await recover();
    assert.equal(recovered.status,'SUCCEEDED');
    assert.equal(recovered.output.resolution,'released_after_proof');
@@ -701,7 +717,7 @@ test('step guard reads the original retained node window through CLI and RPC', {
    return;
   }
   const inspect=await f.runtime.inspect({operationId:r.operation_id});
-  assert.ok(inspect.output.next_steps.some(next=>next.tool==='dock_node_resume'));
+  assert.equal(inspect.output.next_steps.some(next=>next.tool==='dock_node_resume'),!earlyInput);
   if(earlyInput){
    let offered;
    if(path==='cli'){

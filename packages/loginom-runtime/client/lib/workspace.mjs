@@ -7,10 +7,14 @@ export const packageReadOnlyAdvice = 'The saved package is read-only and the loc
 
 export const editedDraftAdvice = 'Keep the manual changes in the open Loginom wizard. Decline any close confirmation and finish the wizard yourself in Loginom, then check the original operation and start a new step from the current scenario with a new operation_id.';
 
-export function verifyRetainedDraft(key) {
+export function verifyRetainedDraft(request) {
+  const reportCheck=typeof request==='object';
+  const key=reportCheck?request.key:request;
   const draft=globalThis.__loginomDockPreparationV1?.retainedDraft;
   if(draft?.key!==key)return false;
-  return draft.verify(false)===true?true:'RETAINED_DRAFT_CHANGED';
+  const result=draft.verify(false,reportCheck);
+  if(result===true)return true;
+  return reportCheck?(result||'snapshot_unavailable'):'RETAINED_DRAFT_CHANGED';
 }
 
 export function verifyRetainedStep(ticket) {
@@ -198,7 +202,7 @@ async function captureWorkspaceStep(page, options) {
       const originalValues=new Map(original.fields.map((field,i)=>[field,original.values[i]]));
       const sameFields=(a,b)=>a.length===b.length&&a.every((field,i)=>field===b[i]);
       let wizardChanged;
-      verifySurface=(exactWindow=true)=>{
+      verifySurface=(exactWindow=true,reportCheck=false)=>{
         if(location.origin!==origin||location.pathname!==pathname||app.Version!==expectedBuild
           ||state!==globalThis.__loginomDockPreparationV1||state.document!==document
           ||ui!==globalThis[Symbol.for('loginom-dock.workspace-ui.identity.v1')]
@@ -212,39 +216,41 @@ async function captureWorkspaceStep(page, options) {
             ?model.FDiagram!==diagram||diagram?.FmxGraph?.container!==root
             :model.FView!==view||view?.el?.dom!==root)
           ||packageNode.Package!==proxy||packageNode.PackageFileName!==file||packageNode.HasRunningNodes?.()!==false
-          ||!roots.every(e=>e.isConnected&&visible(e))||detail&&(!detail.isConnected||!visible(detail)))return false;
-        if(wizardChanged?.())return 'RETAINED_DRAFT_CHANGED';
+          ||!roots.every(e=>e.isConnected&&visible(e))||detail&&(!detail.isConnected||!visible(detail)))return reportCheck?'window_identity':false;
+        const change=wizardChanged?.();
+        if(change)return reportCheck?change:'RETAINED_DRAFT_CHANGED';
         ui.captureMutations(ui.observer.takeRecords());
         const live=draft();
         // Native inputs can change without a mutation. Compare values only
         // for the original controls in the same owned window.
         if(live?.fields.some((field,i)=>originalValues.has(field)&&originalValues.get(field)!==live.values[i]))
-          return 'RETAINED_DRAFT_CHANGED';
-        return !!live&&(!exactWindow||ui.revision===revision&&live.focus===original.focus)
+          return reportCheck?'field_values':'RETAINED_DRAFT_CHANGED';
+        const same=!!live&&(!exactWindow||ui.revision===revision&&live.focus===original.focus)
           &&sameFields(live.fields,original.fields)
           &&(!watchWizard||sameFields(live.visibleFields,original.visibleFields));
+        return same||(reportCheck?'field_inventory':false);
       };
       if(captureDraft){
         const opening={key:observed.key,verify:verifySurface};
         if(watchWizard){
           // A rebuilt page can remove the controls carrying an edit before the next snapshot.
-          let changed=false;
+          let changed;
           const parent=root.parentElement,events=new AbortController();
-          const markChanged=()=>{changed=true;opening.dispose();};
+          const markChanged=check=>{changed??=check;opening.dispose();};
           const containsField=node=>node.nodeType===1
             &&(originalValues.has(node)||node.matches(fieldSelector)||node.querySelector(fieldSelector));
           const inspectMutations=records=>{
             if(records.some(record=>{
               const moved=[...record.addedNodes,...record.removedNodes];
               return record.target===parent?moved.includes(root):moved.some(containsField);
-            }))markChanged();
+            }))markChanged('wizard_structure');
           };
           const observer=new MutationObserver(inspectMutations);
           opening.dispose=()=>{observer.disconnect();events.abort();};
           observer.observe(root,{subtree:true,childList:true});
           if(parent)observer.observe(parent,{childList:true});
           for(const event of ['beforeinput','input','change'])
-            root.addEventListener(event,markChanged,{capture:true,signal:events.signal});
+            root.addEventListener(event,()=>markChanged('wizard_input_event'),{capture:true,signal:events.signal});
           wizardChanged=()=>{inspectMutations(observer.takeRecords());return changed;};
         }
         state.retainedDraft=opening;
