@@ -140,8 +140,13 @@ export async function withGate(
       await page.goto(new URL(draftHref("gate"), url).href)
       await run({ url, loginomURL, directory, requests, openedPackages, publicChecks })
     } finally {
-      if (child.connected) child.disconnect()
-      await exited
+      try {
+        // An intercepted status request can still be using the loopback backend after the last assertion.
+        await page.context().unrouteAll({ behavior: "wait" })
+      } finally {
+        if (child.connected) child.disconnect()
+        await exited
+      }
     }
   } finally {
     await rm(root, { recursive: true, force: true })
