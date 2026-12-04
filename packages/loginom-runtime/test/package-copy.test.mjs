@@ -44,7 +44,7 @@ async function fixture(t) {
         .map(FileName => ({FileName})),
     },
     FileExists: path => files.has(path),
-    GetFileInfo: path => files.has(path) ? {Size:files.bytes(path).length} : null,
+    GetFileInfo: path => files.has(path) ? {Size:files.bytes(path).length, Attributes:0, Time:new Date('2026-11-27T15:00:00Z')} : null,
     OpenFile(path) {
       const stored = files.bytes(path);
       let cursor = 0;
@@ -82,12 +82,13 @@ async function fixture(t) {
   function evaluate(callback, argument, extra) {
     const body = extra === undefined ? '(callback)(argument)' : '(callback)(argument, extra)';
     return runInNewContext(body.replace('(callback)', '(' + callback.toString() + ')'), {
-      argument, extra, location:browser, btoa, atob,
+      argument, extra, location:browser, btoa, atob, Date,
       ReleaseObject: value => value.release?.(),
       bg:{
         app:{Version:'7.4.2', Application:{FInstance:{FMainForm:form}}},
-        TBGFileInfoAttributes:{fiaNormalFilesOnly:1},
+        TBGFileInfoAttributes:{fiaNormalFilesOnly:1,fiaReadOnly:1,fiaHidden:2},
         TBGFileOpenMode:{fomRead:0},
+        TBGShareFileMode:{sfmShareDenyWrite:1},
         selectAllAsync: items => cb => cb(items),
         forEach: (items, cb) => items.forEach(cb),
       },
@@ -136,6 +137,43 @@ async function fixture(t) {
     return server.execute('review', {path:copy});
   }};
 }
+
+test('ownership reads a stable file version under deny-write sharing', async t => {
+  const {storage,native,files}=await fixture(t);
+  const open=native.OpenFile;
+  native.OpenFile=(path,mode,share)=>{
+    assert.equal(mode,0);
+    assert.equal(share,1);
+    return open(path);
+  };
+  assert.deepEqual(await storage.verifiedVersion(original),{
+    size:files.bytes(original).length,mtime:'2026-11-27T15:00:00.000Z',
+    hash:createHash('sha256').update(files.bytes(original)).digest('hex'),
+  });
+  native.OpenFile=(path)=>{
+    const stream=open(path);
+    files.set(path,'different file size');
+    return stream;
+  };
+  await assert.rejects(storage.verifiedVersion(original),{code:'state_check_required'});
+});
+
+test('ownership refuses unrecognized native file attributes and changes while reading', async t => {
+  const {storage,native,files}=await fixture(t);
+  const info=native.GetFileInfo;
+  native.GetFileInfo=path=>({...info(path),Attributes:64});
+  await assert.rejects(storage.verifiedVersion(original),{code:'state_check_required'});
+  native.GetFileInfo=info;
+  const open=native.OpenFile;
+  native.OpenFile=path=>{
+    const stream=open(path);
+    return {ReadBuffer(buffer){
+      stream.ReadBuffer(buffer);
+      files.set(path,'size changed while streaming');
+    }};
+  };
+  await assert.rejects(storage.verifiedVersion(original),/File version changed while reading/);
+});
 
 test('the confirmed revision refuses another client’s save or dirty edit without writing the original', async t => {
   const {files, copy, server, runtime, events, review} = await fixture(t);
