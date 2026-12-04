@@ -297,6 +297,7 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], replacements
     },
     render() {
       const visit = () => visitAt(router.path())
+
       const comparisonTitle = () => {
         const changes = visit()?.comparison?.changes
 
