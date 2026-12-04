@@ -341,9 +341,10 @@ for (const newTimeline of [false, true]) {
             const initialReply = page.waitForResponse((response) => response.request() === initialRequest)
             initial.release()
             expect((await initialReply).status()).toBe(200)
-            // Synchronize with the processed initial reply, which leaves the card busy.
+            // The first successful receipt may render the opener while the newer read is pending.
             await expect(card).toHaveAttribute("data-loginom-initial-journal", "fresh")
-            await expect(opener).toHaveCount(0)
+            await expect(card).toHaveAttribute("aria-busy", "true")
+            await expect(opener).toBeEnabled()
             await expect(prompt).toBeFocused()
 
             if (userMovesFocus) {
