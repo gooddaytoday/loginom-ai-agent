@@ -961,6 +961,6 @@ test('a blocked step allows only the exact preparation replay of its existing ag
     assert.deepEqual([...files],[[original,'original'],[other,'other'],[copy.path,'edited']]);
     const resume=await tracked('dock_node_resume',()=>assert.fail('preparation released the edited step'));
     assert.equal(resume.isError,true);
-    assert.match(resume.content[0].text,/Keep the manual changes/);
+    assert.match(resume.content[0].text,/save or discard.*Loginom wizard/);
   }finally{await client.close();await bridge.close();}
 });

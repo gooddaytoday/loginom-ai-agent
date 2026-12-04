@@ -2737,7 +2737,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     const state=operation.nodeApply;
     operation.lastReceipt = { id, signature, action_key: key, operation_id: id };
     return { receipt_namespace: receiptNamespace, receipt_id: id, receipt_signature: signature,
-      ...(retainedWorkspace&&['ui.act','node.input_port.open.internal'].includes(key)&&state?.node&&!operation.releaseDraftKey?{retained_workspace:{...retainedWorkspace,
+      ...(retainedWorkspace&&['ui.act','node.input_port.open.internal','node.output_port.open.internal'].includes(key)&&state?.node&&!operation.releaseDraftKey?{retained_workspace:{...retainedWorkspace,
         binding:{document_id:state.request.document_id,workflow_ref:state.request.workflow_ref,node:state.node}}}:{}),
       ...(operation.releaseDraftKey&&key==='ui.act'?{release_draft:{ticket:operation.releaseDraftKey,action_key:key}}:{}),
       ...(operation.retainedContinuation?{retained_step:{ticket:operation.retainedContinuation.ticket,action_key:key}}:{}) };
@@ -3339,7 +3339,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       if(checked?.status==='SUCCEEDED'&&checked.output?.draft===true)return key;
       return;
     }
-    if(!operation.retainedDraftChanged&&retainedWorkspace&&operation.lastReceipt?.action_key==='ui.act'){
+    if(!operation.retainedDraftChanged&&retainedWorkspace&&['ui.act','node.output_port.open.internal'].includes(operation.lastReceipt?.action_key)){
       const key=draftReceiptKey(operation.lastReceipt);
       const checked=await readRetainedDraft(key,signal,operation.nodeApply);
       signal?.throwIfAborted();
@@ -3564,6 +3564,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
   // the same node failing again after a recovery (T3). Unconfirmed calls never qualify.
   const recoveryAdvice = operation => {
     const advice = dockRecoveryAdvice(operation);
+    if(operation?.retainedDraftChanged)return advice;
     const manualStep=addOnlyWindowStep(operation);
     if(manualStep)return {...advice,next_steps:[manualStep,...advice.next_steps.filter(step=>step.tool!==manualStep.tool)]};
     const trigger = browserRecoveryTrigger(operation, advice);
@@ -3838,8 +3839,8 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
           next_steps:[{tool:'dock_action_describe',instruction:'Request selected node_types and modes for complete rules. This is the retained preparation receipt, not a fresh workspace observation.'}]},error:null,trace:[]};
     }
     if (operationId && !operation) throw new Error('Operation is not known in this session');
-    if (observeOnly || !operation || pending !== operation) return view(operation);
-    const outcome=await reconcilePending(signal);
+    if (!operation || pending !== operation) return view(operation);
+    const outcome=observeOnly?undefined:await reconcilePending(signal);
     let draftCheckUnavailable=false;
     if(retainedWorkspace&&pending===operation&&operation.action.capability==='node.apply'&&!operation.transportUncertain
       &&!operation.releaseRefused?.identityChanged&&!operation.retainedDraftChanged&&!running&&!leased&&!nodeJobs.busy){
