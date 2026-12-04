@@ -27,7 +27,7 @@ export async function guardLoginomConnection(page, binding, storageSession) {
    &&prep?.id===b.document_id&&c?.UserName===b.loginom_account;
   if(!same)return {reason:'identity'};
   const connected=c.Connected===true;
-  if(storageSession==='node-output-read')
+  if(storageSession==='node-output-read'||storageSession==='save-cleanup-read')
    return connected&&form.FReconnecting!==true?{connected:true}:{reason:'disconnected'};
   const packages=map.PackageNodes;
   const proof=!!c.FRemoteSession&&!!c.FSession&&Number.isInteger(packages?.Count)&&packages.Count<=32;
