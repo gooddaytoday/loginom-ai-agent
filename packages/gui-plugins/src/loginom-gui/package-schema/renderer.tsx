@@ -99,6 +99,7 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], replacements
         if (initialJournal !== "fresh" && initialJournal !== "failed") return
 
         stop()
+
         if (initialJournal === "fresh") focusElement(opener.find())
 
         return
