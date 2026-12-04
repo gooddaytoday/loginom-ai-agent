@@ -25,33 +25,33 @@ export function layer(
   },
   fileLogger?: Logger.Logger<unknown, void>,
 ) {
-  const app = {
-    client: options.client ?? Product.slug,
-    version: options.version ?? "unknown",
-    channel: options.channel ?? "local",
-  }
-  const localLoggers = Logging.loggers(app.channel === "local", app.channel, fileLogger)
+  const channel = options.channel ?? "local"
+  const localLoggers = Logging.loggers(channel === "local", channel, fileLogger)
   const local = Logger.layer(localLoggers, { mergeWithExisting: false }).pipe(
     Layer.provide(NodeFileSystem.layer),
     Layer.orDie,
     Layer.merge(Layer.succeed(References.MinimumLogLevel, Logging.minimumLogLevel())),
   )
+  return otlpLayer(options).pipe(Layer.provideMerge(local))
+}
+
+export function otlpLayer(options: Options) {
+  if (!options.endpoint) return Layer.empty
+  const app = {
+    client: options.client ?? Product.slug,
+    version: options.version ?? "unknown",
+    channel: options.channel ?? "local",
+  }
   return Layer.unwrap(
     Effect.gen(function* () {
-      const logs = Logger.layer(
-        [...localLoggers, ...Otlp.loggers(options, app)],
-        { mergeWithExisting: false },
-      ).pipe(
-        Layer.provide(NodeFileSystem.layer),
+      const logs = Logger.layer(Otlp.loggers(options, app), { mergeWithExisting: true }).pipe(
         Layer.provide(OtlpSerialization.layerJson),
         Layer.provide(FetchHttpClient.layer),
         Layer.provide(OtlpExporter.layerFlusher),
-        Layer.orDie,
-        Layer.merge(Layer.succeed(References.MinimumLogLevel, Logging.minimumLogLevel())),
       )
       return Layer.merge(logs, yield* Otlp.tracingLayer(options, app))
     }),
-  ).pipe(Layer.catchCause(() => local))
+  ).pipe(Layer.catchCause(() => Layer.empty))
 }
 
 // Layer.suspend: constructing the loggers eagerly at module scope performs

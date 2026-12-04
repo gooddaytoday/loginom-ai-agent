@@ -350,7 +350,9 @@
         "packages/cli/test/fixture/product-run.ts", "packages/loginom-agent/src/model-server-network.ts",
         "packages/loginom-agent/src/host.ts", "packages/product/src/network-mode.ts", "packages/product/src/policy.ts",
         "packages/core/src/model-resolver.ts", "packages/core/src/models-dev.ts", "packages/core/test/models.test.ts",
-        "packages/server/test/loginom-model-server.test.ts", "packages/server/test/loginom-node-output.test.ts"
+        "packages/server/test/loginom-model-server.test.ts", "packages/server/test/loginom-node-output.test.ts",
+        "packages/cli/src/index.ts", "packages/cli/src/framework/runtime.ts", "packages/cli/src/startup-telemetry.ts",
+        "packages/cli/test/otlp-startup.test.ts"
       ],
       "notes": {
         "packages/core/src/host-network.ts": "LAB-3163: accept the service Host network interface at server startup without importing the Host implementation into core network consumers. LAB-3394: export the HostNetwork namespace by name.",
@@ -383,6 +385,10 @@
         "packages/core/src/plugin/supervisor.ts": "LAB-2456: use the same global product policy for package admission.",
         "packages/cli/test/network-mode.test.ts": "LAB-2456: verify terminal denial across Locations after a config edit and approval after restart. LAB-3254: Exercise a policy deployment, cancellation, invalid permissions and recovery on the same service. LAB-3163: exercise configured models in closed modes and verify a live switch from inherited proxy to system PAC.",
         "packages/cli/src/network-mode.ts": "LAB-2456: keep the CLI entry for the network-mode reader shared with the product plugin.",
+        "packages/cli/src/index.ts": "F11 (LAB-3018): enable OTLP after command parsing and use the server's startup mode for serve. Keep local logging throughout startup.",
+        "packages/cli/src/framework/runtime.ts": "F11 (LAB-3018): allow callers to wrap a parsed command handler before it runs.",
+        "packages/cli/src/startup-telemetry.ts": "F11 (LAB-3018): pass the server's startup network decision to the process telemetry wrapper.",
+        "packages/cli/test/otlp-startup.test.ts": "F11 (LAB-3018): count connections from both entrypoints and verify that serve --service=n ignores the managed service's saved network settings.",
         "packages/server/test/loginom-dock-catalog.test.ts": "C3.12: verifies terminal native error attribution separately from Host failures. LAB-2594: verifies interruption after competing rejections and repeated receiptless timeouts. LAB-2708: checks read targets using defaults from earlier responses, parallel calls in both orders, and late receipts including Execute. LAB-2694 verifies receipt retention across forks and moves, preservation across current and legacy journals when HTTP DELETE is refused, and cleanup on retry before the destination plugin activates. LAB-2897 verifies first-turn attribution with a locked journal or an IMMEDIATE or EXCLUSIVE lock on the reserve, recovery when the saved step contains only a marker or history reads fail, and rejection of a replaced prompt ID.",
         "packages/server/test/fixture/loginom-dock-host.ts": "C3.12: the scripted Dock Host fixture accepts synchronous throws and rejected promises as Host failures."
       }
@@ -460,6 +466,7 @@
         "packages/desktop/src/main/service/background-service-machine.test.ts"
       ],
       "notes": {
+        "packages/util/src/observability.ts": "F11 (LAB-3018): add OTLP to existing local loggers after startup policy is known.",
         "packages/server/src/process.ts": "LAB-3163: expose registration of the Host network interface at the existing CLI-to-server boundary. LAB-3162: Remove temporary forks before accepting requests in a managed server or a server that holds the profile writer lock.",
         "packages/cli/src/loginom-management.ts": "LAB-3163: use the effective network mode and origin list for standalone Loginom setup and check. LAB-3394: report policy revocation with a dedicated code and user-facing message.",
         "packages/cli/test/cli-loginom.test.ts": "LAB-3163: count requests to a test Loginom in all machine policy modes. LAB-3394: verify the policy revocation report and generation after a cancelled setup or check.",
@@ -968,7 +975,7 @@
       ],
       "notes": {
         "packages/gui-plugins/src/loginom-gui/network.tsx": "LAB-3017: render active mode, user choices and machine locks and dispatch mode and port saves through the same machine. LAB-2986: show the port status at 12 pixels.",
-        "packages/cli/src/server-process.ts": "LAB-2456: pass the startup network mode to the product Host. LAB-2976: probe again when startup detects a live registration after a missed probe. LAB-3107: forward the verified CLI browser recovery capability to the Host. LAB-3292: preserve older standalone recovery when there is no recorded automatic attempt. LAB-3296: announce migration lock waits during server startup. LAB-3062: bypass the proxy when machine policy has an error. LAB-3163: register the service network interface at startup and release it at shutdown. LAB-3017: resolve it from machine policy before the user profile. LAB-3254: Keep one live machine policy for the service and refresh it while operations are active. LAB-3163: share live system proxy routing between status and model transport. LAB-3162: Pass profile writer ownership to the server so foreground serve can remove abandoned temporary forks.",
+        "packages/cli/src/server-process.ts": "LAB-2456: pass the startup network mode to the product Host. LAB-2976: probe again when startup detects a live registration after a missed probe. LAB-3107: forward the verified CLI browser recovery capability to the Host. LAB-3292: preserve older standalone recovery when there is no recorded automatic attempt. LAB-3296: announce migration lock waits during server startup. LAB-3062: bypass the proxy when machine policy has an error. LAB-3163: register the service network interface at startup and release it at shutdown. LAB-3017: resolve it from machine policy before the user profile. LAB-3254: Keep one live machine policy for the service and refresh it while operations are active. LAB-3163: share live system proxy routing between status and model transport. LAB-3162: Pass profile writer ownership to the server so foreground serve can remove abandoned temporary forks. F11 (LAB-3018): reuse the effective startup snapshot for OTLP.",
         "packages/cli/src/resources.ts": "LAB-3107: verify the bundled Chromium when granting the baked CLI browser recovery capability.",
         "packages/cli/test/cli-resources.test.ts": "LAB-3107: verify capability forwarding and refuse missing or changed Chromium files before the CLI starts the Host, even when the outer inventory matches disk.",
         "packages/cli/src/services/network-settings.ts": "LAB-3017: expose the active mode and its source, and reject changes to a managed mode at the server RPC. LAB-3254: Read effective mode and policy locks from the same reader as network and terminal admission. LAB-3163: report the proxy resolved for the current network admission.",
