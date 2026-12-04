@@ -66,6 +66,7 @@ export function layout(snapshot: Snapshot, mode: "startup" | "show", platform: N
 function loginomMinimumWidth(display: Display, platform: NodeJS.Platform) {
   // Chromium is launched at device scale 1. Windows and Linux receive physical window bounds.
   const scale = platform === "win32" || platform === "linux" ? display.scaleFactor : 1
+
   // On X11 the restored Chromium frame can consume 4 physical pixels per side.
   return Math.ceil((platform === "linux" ? 1288 : 1280) / scale)
 }
