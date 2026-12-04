@@ -10,10 +10,10 @@ import { Button } from "@opencode/ui/button"
 import { Icon } from "@opencode/ui/icon"
 import { IconButton } from "@opencode/ui/icon-button"
 import { Tooltip } from "@opencode/ui/tooltip"
-import { getDirectory, getFilename } from "@opencode/util/path"
 import { createMemo, createSignal, For, onCleanup, Show, type Accessor, type Signal } from "solid-js"
 import type { PackageAction, PackageSelection, RemotePackageSelection } from "./contract"
 import type definition from "./index"
+import { readPackageFile } from "./local-package"
 import { watchPackageSelection } from "./package-selection"
 
 const packageFile = {
@@ -32,7 +32,7 @@ export function registerComposer(
     refresh: Accessor<number>
     choose(select: (selection: PackageSelection) => void, showPage: () => void): void
     selected: Accessor<PackageSelection | undefined>
-    showDiagram(selection: PackageSelection): void
+    showDiagram(selection: PackageSelection, localPath?: string): void
     run(action: PackageAction, selection: RemotePackageSelection): void
   },
 ) {
@@ -64,25 +64,20 @@ export function registerComposer(
     reading = attempt
     const signal = AbortSignal.any([ctx.signal, attempt.signal, lifetime])
 
-    const bytes = await ctx.servers
-      .get(input.server)
-      ?.client.file.read(
-        { path: getFilename(file.path), location: { directory: getDirectory(file.path) } },
-        { signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]) },
-      )
-      .catch(() => undefined)
+    const server = ctx.servers.get(input.server)
+    const localFile = server && await readPackageFile(server.client, { path: file.path, name: file.filename }, signal)
 
     if (reading === attempt) reading = undefined
 
     if (signal.aborted) return
 
-    if (!bytes) {
+    if (!localFile) {
       ctx.toast.show({ variant: "error", title: ctx.t("failed") })
 
       return
     }
 
-    packages.showDiagram({ kind: "file", file: new File([new Uint8Array(bytes)], file.filename) })
+    packages.showDiagram({ kind: "file", file: localFile }, server?.local ? file.path : undefined)
     input.openPage(ctx.id, "packages")
   }
 

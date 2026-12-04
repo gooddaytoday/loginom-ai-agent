@@ -1,4 +1,4 @@
-import { expect, story } from "../../stories/playwright/story"
+import { expect, sourceURL, story } from "../../stories/playwright/story"
 
 story("returns focus to a menu trigger without a ring after a pointer open", async ({ mount, page }) => {
   await mount("ui-menu--basic")
@@ -85,6 +85,120 @@ story("keeps the ring on a dialog's trigger after a keyboard open", async ({ mou
   await page.keyboard.press("Escape")
   await expect(trigger).toBeFocused()
   await expect(trigger).toHaveCSS("outline-style", "solid")
+})
+
+for (const target of ["body", "outside control"] as const) {
+  story(`Escape on the ${target} closes only the top dialog and restores its opener`, async ({ mount, page }) => {
+    await mount("ui-dialog--opened-from-button")
+    const fixture = sourceURL(new URL("./dialog-focus.fixture.tsx", import.meta.url))
+    await page.evaluate(async (url) => (await import(url)).mountDialogFocus(), fixture)
+    const open = page.getByRole("button", { name: "Open first" })
+    const first = page.getByRole("dialog", { name: "First" })
+    const second = page.getByRole("dialog", { name: "Second" })
+
+    await open.click()
+    const openSecond = first.getByRole("button", { name: "Open second" })
+    await openSecond.click()
+    await expect(second.getByRole("textbox")).toBeFocused()
+
+    if (target === "body") {
+      await second.getByRole("textbox").blur()
+      await expect(page.locator("body")).toBeFocused()
+    } else {
+      const outside = page.getByRole("button", { name: "Outside" })
+      await outside.focus()
+      await expect(outside).toBeFocused()
+    }
+
+    await page.keyboard.press("Escape")
+    await expect(second).toBeHidden()
+    await expect(first).toBeVisible()
+    await expect(openSecond).toBeFocused()
+    await page.keyboard.press("Escape")
+    await expect(first).toBeHidden()
+    await expect(open).toBeFocused()
+  })
+}
+
+for (const { control, popup, modal } of [
+  { control: "Open popover", popup: "Popover action", modal: true },
+  { control: "Open menu", popup: "Menu action", modal: false },
+  { control: "Pick a fruit", popup: "Apple", modal: false },
+]) {
+  story(`Escape closes ${control} before its dialog and returns focus to the trigger`, async ({ mount, page }) => {
+    await mount("ui-dialog--opened-from-button")
+    const fixture = sourceURL(new URL("./dialog-focus.fixture.tsx", import.meta.url))
+    await page.evaluate(async ({ url, contained }) => (await import(url)).mountDialogFocus(contained), {
+      url: fixture,
+      contained: !modal,
+    })
+    await page.getByRole("button", { name: "Open first" }).click()
+    const dialog = page.getByRole("dialog", { name: "First" })
+    const trigger = dialog.getByRole("button", { name: control })
+    await trigger.click()
+    const content = page.getByText(popup, { exact: true })
+    await expect(content).toBeVisible()
+
+    if (modal) {
+      await content.focus()
+      await expect(content).toBeFocused()
+    } else {
+      await expect(content.locator('xpath=ancestor::*[@role="menu" or @role="listbox"]')).toBeFocused()
+    }
+
+    await page.keyboard.press("Escape")
+    await expect(content).toBeHidden()
+    await expect(dialog).toBeVisible()
+    await expect(trigger).toBeFocused()
+    await page.keyboard.press("Escape")
+    await expect(dialog).toBeHidden()
+  })
+}
+
+story("Escape keeps a modal dialog open during IME composition", async ({ mount, page }) => {
+  await mount("ui-dialog--opened-from-button")
+  const fixture = sourceURL(new URL("./dialog-focus.fixture.tsx", import.meta.url))
+  await page.evaluate(async (url) => (await import(url)).mountDialogFocus(false), fixture)
+  await page.getByRole("button", { name: "Open first" }).click()
+  const dialog = page.getByRole("dialog", { name: "First" })
+  const trigger = dialog.getByRole("button", { name: "Open second" })
+  await trigger.focus()
+  await trigger.dispatchEvent("keydown", { key: "Escape", isComposing: true })
+  await expect(dialog).toBeVisible()
+  await expect(trigger).toBeFocused()
+  await page.keyboard.press("Escape")
+  await expect(dialog).toBeHidden()
+})
+
+story("Escape dismisses a focused tooltip before its modal dialog", async ({ mount, page }) => {
+  await mount("ui-dialog--opened-from-button")
+  const fixture = sourceURL(new URL("./dialog-focus.fixture.tsx", import.meta.url))
+  await page.evaluate(async (url) => (await import(url)).mountDialogFocus(false), fixture)
+  await page.getByRole("button", { name: "Open first" }).click()
+  const dialog = page.getByRole("dialog", { name: "First" })
+  const trigger = dialog.getByRole("button", { name: "Short label" })
+  await page.keyboard.press("Shift")
+  await trigger.focus()
+  const tooltip = page.getByRole("tooltip").filter({ hasText: "Full label" })
+  await expect(tooltip).toBeVisible()
+  await page.keyboard.press("Escape")
+  await expect(tooltip).toBeHidden()
+  await expect(dialog).toBeVisible()
+  await expect(trigger).toBeFocused()
+  await page.keyboard.press("Escape")
+  await expect(dialog).toBeHidden()
+})
+
+story("returns focus to the dialog container if its opener was removed", async ({ mount, page }) => {
+  await mount("ui-dialog--opened-from-button")
+  const fixture = sourceURL(new URL("./dialog-focus.fixture.tsx", import.meta.url))
+  await page.evaluate(async (url) => (await import(url)).mountDialogFocus(), fixture)
+  await page.getByRole("button", { name: "Open first" }).click()
+  const first = page.getByRole("dialog", { name: "First" })
+  await first.getByRole("button", { name: "Remove opener" }).click()
+  await page.keyboard.press("Escape")
+  await expect(first).toBeHidden()
+  await expect(page.getByRole("region", { name: "Dialog container" })).toBeFocused()
 })
 
 story("keeps queue rings inside controls under the list fade", async ({ mount, page }) => {
