@@ -260,9 +260,13 @@ function errorMessage(error: NonNullable<Facts["error"]>) {
   const message = error.message.trim()
   const code = failureCode(error.code)
 
-  if (!code || !message.includes(code)) return message
+  if (!code || !message.startsWith(code)) return message
 
-  return message.replaceAll(code, "").trim().replace(/^[\s:—–-]+/, "")
+  const detail = message.slice(code.length)
+
+  if (detail && !/^(?:[\s:—–]|-\s)/.test(detail)) return message
+
+  return detail.replace(/^[\s:—–-]+/, "")
 }
 
 function errorSummary(error: NonNullable<Facts["error"]>) {

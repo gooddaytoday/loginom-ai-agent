@@ -387,7 +387,7 @@ for (const width of [1440, 390]) {
       onFileWrite: () => {},
     })
     const attach = page.locator(':is([data-action="composer-attach"], [data-action="composer-attach-file"]):visible')
-    const entry = page.getByRole("menuitem", { name: "Пакет из Loginom…", exact: true })
+    const entry = page.getByRole("menuitem", { name: "Выбрать пакет из Loginom…", exact: true })
     await attach.press("Enter")
     await expect(entry).toBeVisible()
     await page.keyboard.press("Escape")
@@ -1474,7 +1474,7 @@ test.describe("touch keyboard", () => {
     const add = page.locator('[data-slot="composer-touch-bar"] [data-action="composer-attach-file"]')
     await add.tap()
     const menu = page.getByRole("menu")
-    await expect(menu.getByRole("menuitem", { name: "Choose a package from Loginom…" })).toBeVisible()
+    await expect(menu.getByRole("menuitem", { name: "Choose a package from Loginom…", exact: true })).toBeVisible()
     await expect(menu.getByRole("menuitem", { name: /File from computer/ })).toBeVisible()
     await expect(menu.getByRole("menuitem", { name: "Catalog…" })).toBeVisible()
   })

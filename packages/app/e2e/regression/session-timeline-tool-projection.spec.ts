@@ -128,7 +128,7 @@ test("keeps rendering when a plugin tool reports progress metadata that is not a
 
 test("shows a package changes result and saves and undoes a version", async ({ page }, testInfo) => {
   const { card, calls, sessionID, version, copy, revision, savedRecordID } = await setupPackageChanges(page)
-  await expect(card.getByText("копия агента")).toBeVisible()
+  await expect(card.getByText("Копия агента", { exact: true })).toBeVisible()
   const finalReply = page.getByText("Внёс изменения в копию пакета.", { exact: true })
   await expect(finalReply).toBeVisible()
   await page.getByText("Внеси улучшения в сценарий продаж.", { exact: true }).hover()

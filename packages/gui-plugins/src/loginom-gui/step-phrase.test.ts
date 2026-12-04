@@ -92,10 +92,18 @@ test.each([
     title: "Не удалось выполнить узел в Loginom · попытка 1",
   },
   {
+    message: "NODE_EXECUTION_FAILED — Столбец «FACT_NODE_EXECUTION_FAILED» не найден",
+    title: "Не удалось выполнить узел в Loginom · Столбец «FACT_NODE_EXECUTION_FAILED» не найден · попытка 1",
+  },
+  {
+    message: "NODE_EXECUTION_FAILED_COUNT не найден",
+    title: "Не удалось выполнить узел в Loginom · NODE_EXECUTION_FAILED_COUNT не найден · попытка 1",
+  },
+  {
     message: "The node timed out",
     title: "Не удалось выполнить узел в Loginom · The node timed out · попытка 1",
   },
-])("shows a code-free step title and copies a localized error followed by the code", ({ message, title }) => {
+])("shows the step explanation and copies a localized error followed by the code", ({ message, title }) => {
   const facts = Option.getOrUndefined(
     decodeFacts({
       ...settled,
@@ -147,7 +155,7 @@ test("native failures keep the explanation without its code and link only a veri
 
   const error = {
     code: "NODE_EXECUTION_FAILED",
-    message: "NODE_EXECUTION_FAILED — Ошибка чтения\nСтолбец «Дата» отсутствует",
+    message: "NODE_EXECUTION_FAILED — Ошибка чтения\nСтолбец «FACT_NODE_EXECUTION_FAILED» отсутствует",
     source: "loginom",
   }
 
@@ -160,12 +168,12 @@ test("native failures keep the explanation without its code and link only a veri
 
   expect(failure({ attribution: "verified_node", node })).toEqual({
     kind: "node_failed",
-    message: "Ошибка чтения\nСтолбец «Дата» отсутствует",
+    message: "Ошибка чтения\nСтолбец «FACT_NODE_EXECUTION_FAILED» отсутствует",
     node,
   })
   expect(failure({ attribution: "after_launch" })).toEqual({
     kind: "post_launch_message",
-    message: "Ошибка чтения\nСтолбец «Дата» отсутствует",
+    message: "Ошибка чтения\nСтолбец «FACT_NODE_EXECUTION_FAILED» отсутствует",
   })
   expect(failure({ attribution: "after_launch", node })).toBeUndefined()
 })
