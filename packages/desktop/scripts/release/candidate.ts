@@ -6,7 +6,7 @@ import { verifyCliManifest } from "@loginom-ai-agent/loginom-host/cli-manifest"
 import { verifyProductionHost } from "../../../loginom-host/script/verify-production-host"
 import { assertCliVersion } from "../../../loginom-host/script/assert-cli-version"
 import { Product } from "@loginom-ai-agent/product"
-import { decodeManifest, verifyResourceTree } from "./manifest"
+import { decodeManifest, fileHash, verifyResourceTree } from "./manifest"
 import { feedMatrix, feedSidecars, prepareFeed } from "./feed-assets"
 
 // B5.2b: verifies one platform's candidate artifacts downloaded from a loginom-{linux,windows,macos}.yml run. `prepare`
@@ -56,7 +56,7 @@ if (import.meta.main) {
   if (args.positionals[0] === "g5" && args.values.output)
     await g5(platform, resolve(work), resolve(args.values.output), args.values.undamaged === true)
   else if (args.positionals[0] === "g12" && args.values.output)
-    await g12(platform, resolve(work), resolve(args.values.output))
+    await g12(platform, resolve(work), resolve(args.values.output), args.values.downloads)
   else {
     const values = args.values
     if (!values.version || !values.channel || !values.downloads || !values.output) throw Error("Missing prepare options")
@@ -188,16 +188,32 @@ async function g5(platform: keyof typeof platforms, work: string, output: string
   await verifyResources()
 }
 
-async function g12(platform: keyof typeof platforms, work: string, output: string) {
-  const resources = await Bun.file(join(work, "resources")).text()
-  const archive = await Bun.file(join(work, "cli-archive")).text()
+async function g12(platform: keyof typeof platforms, work: string, output: string, downloads?: string) {
   const manifest = decodeManifest(await Bun.file(join(output, manifestName[platform])).json())
+  const input = downloads
+    ? await macG12Input(resolve(downloads), work, manifest)
+    : {
+        resources: await Bun.file(join(work, "resources")).text(),
+        archive: await Bun.file(join(work, "cli-archive")).text(),
+      }
+  const { resources, archive } = input
   const verifier = resolve(import.meta.dir, "../../../loginom-host/script/verify-cli-installed.ts")
   const result = await $`${process.execPath} ${verifier} ${archive} ${manifest.version} ${manifest.channel} ${dirname(resources)} ${join(work, "cli-installed")}`.text()
   const report = JSON.parse(result)
   if (report.sourceCommit !== manifest.source.commit || report.sourceDirty) throw Error("RELEASE_CLI_SOURCE_MISMATCH")
   await Bun.write(join(output, `cli-installed-${platform}.json`), result)
   console.log(result.trim())
+}
+
+async function macG12Input(downloads: string, work: string, manifest: ReturnType<typeof decodeManifest>) {
+  if (manifest.target.platform !== "darwin") throw Error("Downloaded G12 inputs require a macOS manifest")
+  const zip = manifest.artifacts.find((artifact) => artifact.kind === "zip")
+  if (!zip) throw Error("Expected a macOS ZIP in the release manifest")
+  const installer = join(downloads, zip.file)
+  if ((await fileHash(installer)) !== zip.sha256) throw Error("RELEASE_ARTIFACT_HASH_MISMATCH")
+  const resources = await extractPayload("macos", [installer], join(work, "payload"))
+  const archive = join(downloads, `${Product.cliExecutable}-${manifest.version}-${platforms.macos.target}.tar.gz`)
+  return { resources, archive }
 }
 
 // Moves `file` away, requires `check` to fail, and puts the file back. With `undamaged` the file stays: the control
