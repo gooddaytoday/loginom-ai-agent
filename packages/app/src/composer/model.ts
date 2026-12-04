@@ -298,6 +298,7 @@ export function createComposerModel(
     const name = parseSlashCommand(draftText())?.name
 
     if (!name) return
+
     return command.options.find((item) => item.slash === name && item.disabled && item.slashDisabledReason)
       ?.slashDisabledReason
   })
@@ -638,6 +639,7 @@ export function createComposerModel(
     customFile: (file) => referenceMime(file.filename) === file.mime,
     input: {
       draft: prompt.identity,
+      focus: () => controller.restoreFocus(),
       isNewSession: adapter.kind === "new-session",
       server: server.key,
       get files() {

@@ -120,6 +120,7 @@ test("leaving a conversation cancels an attached package read even when the conv
   viewport,
 }) => {
   const narrow = isNarrowViewport(viewport)
+
   const visit = async (sessionID: string) => {
     if (narrow) await page.getByRole("button", { name: "Вкладки", exact: true }).click()
     const navigation = narrow ? page.locator('[data-slot="mobile-tabs-drawer"]') : page
@@ -244,7 +245,7 @@ for (const viewport of [
     await picker.locator('input[accept=".lgp"]').setInputFiles(fileURLToPath(attachedPackages.get("reference.lgp")!))
     await expect(page.getByRole("button", { name: "Убрать пакет reference.lgp" })).toBeVisible()
     await page.getByRole("button", { name: "Схема пакета" }).click()
-    await expect(page).toHaveURL(/\/page\/loginom-gui\/packages$/)
+    await expect(page).toHaveURL((url) => url.pathname === "/page/loginom-gui/packages")
     await expect(page.getByRole("heading", { name: "reference.lgp", exact: true })).toBeVisible()
     const exporter = graph.getByRole("button", { name: "Export", exact: true })
 
@@ -447,9 +448,7 @@ for (const viewport of [
         },
       ],
     ] as const) {
-      test(`interrupted upload stays with its conversation and leaves the composer in place at ${viewport.width}px (${locale})`, async ({
-        page,
-      }, testInfo) => {
+      async function interruptedUpload(page: Page) {
         await page.setViewportSize(viewport)
 
         const connection = loginomSettingsFixture()
@@ -470,7 +469,9 @@ for (const viewport of [
         const dialog = page.getByRole("dialog", { name: labels.fromComputer })
 
         async function openPackages() {
-          await plus.click()
+          if (narrow) await plus.tap()
+          else await plus.click()
+
           await pick.click()
           await page.getByRole("dialog").getByRole("button", { name: labels.open }).click()
           await expect(fromComputer).toBeVisible()
@@ -484,64 +485,101 @@ for (const viewport of [
           await expect(plus).toBeVisible()
         }
 
+        async function interrupt() {
+          await openPackages()
+          await fromComputer.click()
+
+          await dialog.locator('input[type="file"]').setInputFiles({
+            name: "copy.lgp",
+            mimeType: "application/octet-stream",
+            buffer: Buffer.from("demo"),
+          })
+          const pending = await holdRoute(page, /\/api\/rpc\/loginom\.package-upload\/upload(?:\?|$)/)
+          await dialog.getByRole("button", { name: labels.upload }).click()
+          await pending.arrived
+          await page.goBack()
+          await expectPath(page, sessionHref(a.id))
+          await dialog.getByRole("button", { name: labels.cancel }).click()
+          await expect(dialog).toBeHidden()
+          pending.release()
+          await expect(warning).toBeVisible()
+        }
+
+        const warning = page.getByRole("alert").filter({ hasText: labels.warning })
+
+        return { workspace, narrow, plus, composerBounds, fromComputer, dialog, openPackages, switchTo, interrupt, warning }
+      }
+
+      test(`interrupted upload dismissal restores composer focus at ${viewport.width}px (${locale})`, async ({
+        page,
+      }, testInfo) => {
+        const { workspace, narrow, plus, composerBounds, openPackages, switchTo, interrupt, warning } =
+          await interruptedUpload(page)
+
         await expect(plus).toBeVisible()
         const before = await composerBounds()
         await page.screenshot({ path: testInfo.outputPath("before-cancel.png") })
-        await openPackages()
-        await fromComputer.click()
-
-        await dialog.locator('input[type="file"]').setInputFiles({
-          name: "copy.lgp",
-          mimeType: "application/octet-stream",
-          buffer: Buffer.from("demo"),
-        })
-        const pending = await holdRoute(page, /\/api\/rpc\/loginom\.package-upload\/upload(?:\?|$)/)
-        await dialog.getByRole("button", { name: labels.upload }).click()
-        await pending.arrived
-        await page.goBack()
-        await expectPath(page, sessionHref(a.id))
-        await dialog.getByRole("button", { name: labels.cancel }).click()
-        await expect(dialog).toBeHidden()
-        pending.release()
-
-        const warning = page.getByRole("alert").filter({ hasText: labels.warning })
-        await expect(warning).toBeVisible()
+        await interrupt()
         await page.screenshot({ path: testInfo.outputPath("after-cancel.png") })
         expect.soft(await composerBounds()).toEqual(before)
 
-        if (narrow) await plus.tap()
-        else await plus.click()
-        await expect(pick).toBeVisible()
-        await page.keyboard.press("Escape")
-
-        await switchTo(b)
-        await expect(warning).toHaveCount(0)
-
-        await openPackages()
-        await page.screenshot({ path: testInfo.outputPath("packages-b.png") })
-        await expect.soft(warning).toHaveCount(0)
-        await fromComputer.click()
-        await expect(dialog).toBeVisible()
-        await dialog.getByRole("button", { name: labels.cancel }).click()
-        await expect(dialog).toBeHidden()
-        await page.goBack()
-        await expectPath(page, sessionHref(b.id))
-        await switchTo(a)
-        await page.screenshot({ path: testInfo.outputPath("warning-after-b.png") })
-        await expect.soft(warning).toBeVisible()
-
         const dismiss = page.getByRole("button", { name: labels.dismiss })
-        await workspace.editor.focus()
-        await page.keyboard.press("Shift+Tab")
-        await expect(dismiss).toBeFocused()
-        await page.keyboard.press(narrow ? "Space" : "Enter")
+
+        if (locale === "ru") {
+          await workspace.editor.focus()
+          await page.keyboard.press("Shift+Tab")
+          await expect(dismiss).toBeFocused()
+          await page.keyboard.press(narrow ? "Space" : "Enter")
+        } else if (narrow) await dismiss.tap()
+        else await dismiss.click()
+
         await expect(warning).toHaveCount(0)
+        await expect(workspace.editor).toBeFocused()
+        await page.keyboard.type("Keep typing")
+        await page.screenshot({ path: testInfo.outputPath("after-dismissing-and-typing.png") })
+        await expect(workspace.editor).toHaveText("Keep typing")
         await switchTo(b)
         await switchTo(a)
         await expect(warning).toHaveCount(0)
         await page.screenshot({ path: testInfo.outputPath("warning-dismissed.png") })
         await openPackages()
         await expect(warning).toHaveCount(0)
+      })
+
+      test(`interrupted upload warning follows the Packages history entry at ${viewport.width}px (${locale})`, async ({
+        page,
+      }, testInfo) => {
+        const { narrow, fromComputer, dialog, openPackages, switchTo, interrupt, warning } = await interruptedUpload(page)
+        await interrupt()
+
+        await openPackages()
+        await expect(warning).toBeVisible()
+        await switchTo(b)
+        await expect(warning).toHaveCount(0)
+        await page.goBack()
+        await expect(fromComputer).toBeVisible()
+        await page.screenshot({ path: testInfo.outputPath("history-packages-a.png") })
+        await expect.soft(warning).toBeVisible()
+
+        await page.goForward()
+        await expectPath(page, sessionHref(b.id))
+        await openPackages()
+        await expect(warning).toHaveCount(0)
+        await switchTo(a)
+        await expect(warning).toBeVisible()
+        await page.goBack()
+        await expect(fromComputer).toBeVisible()
+        await page.screenshot({ path: testInfo.outputPath("history-packages-b.png") })
+        await expect.soft(warning).toHaveCount(0)
+
+        if (narrow) await fromComputer.tap()
+        else await fromComputer.click()
+        await expect(dialog).toBeVisible()
+        await dialog.getByRole("button", { name: labels.cancel }).click()
+        await expect(dialog).toBeHidden()
+        await page.goForward()
+        await expectPath(page, sessionHref(a.id))
+        await expect(warning).toBeVisible()
       })
     }
   })
@@ -785,7 +823,7 @@ for (const viewport of [
     await removeLocal.click()
     await expect(cardAction).toHaveCount(1)
     await page.getByRole("button", { name: "Схема пакета" }).click()
-    await expect(page).toHaveURL(/\/page\/loginom-gui\/packages$/)
+    await expect(page).toHaveURL((url) => url.pathname === "/page/loginom-gui/packages")
     await expect(page.getByRole("heading", { name: "Архив.lgp" })).toBeVisible()
     const graph = page.getByRole("region", { name: "Схема пакета" })
 
@@ -794,7 +832,7 @@ for (const viewport of [
     await page.screenshot({ path: testInfo.outputPath("retry-package.png") })
     packageSchemaAvailable = true
     await page.getByRole("button", { name: "Повторить" }).click()
-    await expect(page).toHaveURL(/\/page\/loginom-gui\/packages$/)
+    await expect(page).toHaveURL((url) => url.pathname === "/page/loginom-gui/packages")
     await graph.getByRole("button", { name: "Фильтр продаж" }).click()
     await expect(page.getByRole("heading", { name: "Фильтр продаж" })).toBeVisible()
     await expect(page.getByText("← «CSV продаж»", { exact: true })).toBeVisible()
@@ -1657,6 +1695,7 @@ test("keyboard navigation and numbered shortcuts follow the visible tab order an
     () => new Promise(() => {}),
   )
   await page.goto(sessionHref(a.id))
+
   if (narrow) await page.locator('[data-slot="mobile-tabs-trigger"]').click()
   await expect(navigation.locator("[data-titlebar-tab-slot]:visible")).toHaveCount(2)
   await expect(navigation.locator(`[data-titlebar-tab-slot]:has(a[href="${sessionHref(c.id)}"])`)).toBeVisible()
@@ -1667,6 +1706,7 @@ test("keyboard navigation and numbered shortcuts follow the visible tab order an
     await page.clock.runFor(250)
     await expect(drawer).toBeHidden()
   }
+
   await page.keyboard.press("Control+Alt+ArrowRight")
 
   await expectPath(page, sessionHref(c.id))
@@ -1695,6 +1735,7 @@ test("option arrows move to the previous or next tab, and with shift to the next
   })
   await page.goto(sessionHref(a.id))
   await page.mouse.move(0, 0)
+
   if (narrow) await page.locator('[data-slot="mobile-tabs-trigger"]').click()
   await expect(
     navigation.locator(`[data-titlebar-tab-slot]:has(a[href="${sessionHref(c.id)}"]) [data-mark="attention"]`),
@@ -1704,6 +1745,7 @@ test("option arrows move to the previous or next tab, and with shift to the next
     await page.keyboard.press("Escape")
     await expect(drawer).toBeHidden()
   }
+
   await page.keyboard.press("Alt+ArrowDown")
   await expectPath(page, sessionHref(b.id))
 
@@ -1736,6 +1778,7 @@ for (const navigation of ["horizontal", "vertical", "keyboard"] as const) {
     })
     const editor = page.locator('[data-component="composer-editor"]')
     const tabB = `[data-titlebar-tab-link][href="${sessionHref(b.id)}"]`
+
     const selectTabB = async () => {
       if (!narrow) return strip.locator(tabB).click()
 
@@ -1744,6 +1787,7 @@ for (const navigation of ["horizontal", "vertical", "keyboard"] as const) {
       await drawer.locator(tabB).click()
       await expect(drawer).toBeHidden()
     }
+
     await editor.fill("Draft A")
 
     if (navigation === "keyboard") await page.keyboard.press("Control+Alt+ArrowRight")
@@ -2573,6 +2617,7 @@ test("closing the active server's last tab opens the remaining server tab", asyn
   await expectSessionTitle(page, sessionA.title)
 
   const narrow = isNarrowViewport(viewport)
+
   if (narrow) await page.locator('[data-slot="mobile-tabs-trigger"]').click()
   const navigation = narrow ? page.locator('[data-slot="mobile-tabs-drawer"]') : page
   await navigation

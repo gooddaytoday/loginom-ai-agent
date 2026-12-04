@@ -51,6 +51,7 @@ export function registerComposer(
 
   const catalog = (input: ComposerSlotInput) => input.openPage(ctx.id, "catalog")
   const router = builtinContext(ctx).router
+  const openPackages = (ownerPath: string) => router.openPage("packages", new URLSearchParams({ from: ownerPath }))
 
   // The latest diagram request wins across both attachment sources.
   let reading: AbortController | undefined
@@ -63,6 +64,7 @@ export function registerComposer(
     const attempt = new AbortController()
     reading = attempt
     const signal = AbortSignal.any([ctx.signal, attempt.signal, lifetime])
+    const ownerPath = router.path()
 
     const server = ctx.servers.get(input.server)
     const localFile = server && await readPackageFile(server.client, { path: file.path, name: file.filename }, signal)
@@ -78,7 +80,7 @@ export function registerComposer(
     }
 
     packages.showDiagram({ kind: "file", file: localFile }, server?.local ? file.path : undefined)
-    input.openPage(ctx.id, "packages")
+    openPackages(ownerPath)
   }
 
   function PackageCard(props: {
@@ -186,13 +188,15 @@ export function registerComposer(
     },
     icon: "folder",
     run(input) {
+      const ownerPath = router.path()
+
       packages.choose(
         (selection) => {
           if (selection.kind === "file") return input.attach(selection.file)
 
           draftPackage(input.draft)[1](selection)
         },
-        () => input.openPage("packages"),
+        () => openPackages(ownerPath),
       )
     },
   })
@@ -243,7 +247,7 @@ export function registerComposer(
                 diagram={() => {
                   reading?.abort()
                   packages.showDiagram(item())
-                  input.openPage(ctx.id, "packages")
+                  openPackages(router.path())
                 }}
                 remove={() => setSelection(undefined)}
               />

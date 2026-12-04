@@ -39,6 +39,7 @@ import { allocateManagedFolder, availableProjectName, conversationTitle, Managed
 import { registerFilesAndSteps } from "./files-and-steps"
 import type definition from "./index"
 import { restoreLocalPackage, savedLocalPackagePath, saveLocalPackagePath } from "./local-package"
+import { transitionUploadWarning, type UploadWarningEvent, type UploadWarnings } from "./machine"
 import { modelServerSetupID } from "./model-server-setup"
 import { createNavigationActions } from "./navigation-actions"
 import setupPackageSchema from "./package-schema/renderer"
@@ -279,28 +280,20 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   const Picker = lazy(() => import("./package-picker"))
   const Packages = lazy(() => import("./packages-page"))
 
-  const [uploadWarnings, setUploadWarnings] = createSignal<ReadonlyMap<string | undefined, "packages" | "conversation">>(
-    new Map(),
-  )
+  const [uploadWarnings, setUploadWarnings] = createSignal<UploadWarnings>(new Map())
 
   const packagesPath = `/page/${ctx.id}/packages`
-  const [packagesOrigin, setPackagesOrigin] = createSignal<string>()
 
-  createKeyed(ctx.router.path, (path) => {
-    if (path && !path.startsWith("/page/")) setPackagesOrigin(path)
+  const activePackages = createMemo(() => {
+    const [path, search] = ctx.router.path().split("?", 2)
+
+    if (path !== packagesPath) return
+
+    return { ownerPath: new URLSearchParams(search).get("from") ?? undefined }
   })
 
-  function updateUploadWarning(ownerPath: string | undefined, warning?: "packages" | "conversation") {
-    setUploadWarnings((current) => {
-      if (current.get(ownerPath) === warning) return current
-
-      const next = new Map(current)
-
-      if (warning) next.set(ownerPath, warning)
-      else next.delete(ownerPath)
-
-      return next
-    })
+  function updateUploadWarning(event: UploadWarningEvent) {
+    setUploadWarnings((current) => transitionUploadWarning(current, event))
   }
 
   const history = ctx.stores.recent
@@ -352,9 +345,13 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
 
             // Browser Back can leave the upload dialog open after Packages unmounts.
             const { ownerPath } = options.upload
-            const onOwnerPackages = ctx.router.path() === packagesPath && packagesOrigin() === ownerPath
+            const page = activePackages()
 
-            updateUploadWarning(ownerPath, onOwnerPackages ? "packages" : "conversation")
+            updateUploadWarning({
+              type: "interrupted",
+              ownerPath,
+              surface: page && page.ownerPath === ownerPath ? "packages" : "conversation",
+            })
           }}
           showPage={options.showPage}
           select={(input) => {
@@ -417,7 +414,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
 
   ctx.add(BuiltinSlot, {
     at: "composer.above",
-    render: () => (
+    render: (input) => (
       <Show when={uploadWarnings().get(ctx.router.path()) === "conversation"}>
         <div class="pointer-events-none absolute inset-x-0 z-10 -mt-2 flex -translate-y-full items-center gap-2 rounded-lg border border-border-weak-base bg-surface-base px-3 py-2 text-13-regular text-v2-state-fg-danger">
           <p role="alert" class="flex-1">{ctx.t("packages.uploadUncertain")}</p>
@@ -425,7 +422,10 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
             icon="close"
             label={ctx.t("packages.dismissUploadWarning")}
             class="pointer-events-auto shrink-0"
-            onClick={() => updateUploadWarning(ctx.router.path())}
+            onClick={() => {
+              updateUploadWarning({ type: "cleared", ownerPath: ctx.router.path() })
+              input.focus()
+            }}
           />
         </div>
       </Show>
@@ -457,13 +457,13 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
           <Packages
             selected={guard.visible()}
             emptyHint={ctx.t(restored().emptyHint)}
-            uploadInterrupted={uploadWarnings().has(packagesOrigin())}
+            uploadInterrupted={uploadWarnings().has(activePackages()?.ownerPath)}
             actions={actions()}
             choose={() => open({ select: selectPackage })}
             upload={(file) => {
-              const ownerPath = packagesOrigin()
+              const ownerPath = activePackages()?.ownerPath
 
-              updateUploadWarning(ownerPath)
+              updateUploadWarning({ type: "cleared", ownerPath })
               open({ upload: { ownerPath, file }, select: selectPackage })
             }}
             variables={variables}
