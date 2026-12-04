@@ -2,7 +2,7 @@ import { createHash } from "node:crypto"
 import { mkdir, readFile, realpath, writeFile } from "node:fs/promises"
 import path from "node:path"
 import { childEnvironment } from "../child-environment"
-import { superviseProcess } from "../process-supervisor"
+import { superviseProcess, type ProcessCleanup } from "../process-supervisor"
 import { assertNoDebuggers, sandboxCommand } from "../sandbox"
 
 export const model = "openai/gpt-6.2-sol"
@@ -11,12 +11,20 @@ export const sha256 = (bytes: Buffer) => createHash("sha256").update(bytes).dige
 
 export type Account = { url: string; username: string; password: string }
 
+export class ProcessCleanupUnconfirmed extends Error {
+  constructor(readonly stage: string, readonly receipt: ProcessCleanup | null, cause?: unknown) {
+    super(`${stage}: CLI process cleanup unconfirmed`, { cause })
+  }
+}
+
 export async function installedCli(binary: string, commit: string) {
   const executable = await realpath(binary).catch(() => { throw Error("STUDIO_EVAL_CLI: executable unavailable") })
   const install = path.dirname(path.dirname(executable))
   const manifest = await Bun.file(path.join(install, "cli-manifest.json")).json().catch(() => {
     throw Error("STUDIO_EVAL_CLI: installation manifest unavailable")
   })
+  if (manifest.metadata?.sourceDirty !== false)
+    throw Error("STUDIO_EVAL_CLI: installation manifest must attest a clean source tree")
   const digest = sha256(await readFile(executable))
   if (!/^[0-9a-f]{40}$/.test(commit) || manifest.metadata?.sourceCommit !== commit ||
     !manifest.files?.some((file: { path: string; sha256: string }) =>
@@ -54,10 +62,11 @@ export async function prepareAgent(root: string, binary: string, account: Accoun
     const result = await superviseProcess({
       cmd, cwd: boundary.cwd, env: boundary.env, sandbox: boundary.cmd, profileDir: profile,
       stdin, timeoutMs, captureSecrets: [account.password, openai.access],
-    })
+    }).catch((cause: unknown) => { throw new ProcessCleanupUnconfirmed(stage, null, cause) })
+    if (result.processCleanup.status !== "confirmed")
+      throw new ProcessCleanupUnconfirmed(stage, result.processCleanup)
     if (result.timedOut) throw Error(`${stage}: exceeded ${timeoutMs / 1000}s`)
     if (result.sandboxError) throw Error(`${stage}: bubblewrap boundary failed`)
-    if (result.processCleanup.status !== "confirmed") throw Error(`${stage}: CLI process cleanup unconfirmed`)
     if (!result.processCleanup.capture_complete) throw Error(`${stage}: CLI output capture failed`)
     return result
   }

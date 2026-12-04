@@ -1,14 +1,14 @@
-import { mkdtemp, rm } from "node:fs/promises"
+import { mkdtemp, rm, writeFile } from "node:fs/promises"
 import path from "node:path"
 import { childEnvironment } from "../child-environment"
 import { copyName, originalName, verifyCopy } from "./files-01"
-import { installedCli, model, prepareAgent, sha256, variant } from "./agent"
+import { installedCli, model, prepareAgent, ProcessCleanupUnconfirmed, sha256, variant } from "./agent"
 import type { Account } from "./agent"
 
 type Settings = { loginom: Account; package_directory: string }
 type StudioInput = { account: Account; homeFolder: string; folder: string; csv: string; requiredNames: string[] }
 type StudioResult = {
-  version?: string; edition?: string | null; removed?: boolean
+  version?: string; edition?: string | null; removed?: boolean; requested?: boolean; folderPresent?: boolean
   files?: { name: string; bytes?: string }[]
 }
 
@@ -18,7 +18,7 @@ function required(key: string) {
   return value
 }
 
-async function studio(action: "prepare" | "inspect" | "cleanup", input: StudioInput): Promise<StudioResult> {
+async function studio(action: "prepare" | "inspect" | "cleanup" | "verify-cleanup", input: StudioInput): Promise<StudioResult> {
   const env = {
     ...childEnvironment(process.env),
     TMPDIR: "/tmp",
@@ -50,7 +50,7 @@ export async function attempt(caseSha: string) {
     studio: null as { version: string; edition: string | null } | null,
     fixture: null as { folder: string; bytes: number; sha256: string } | null,
     observed: null as {
-      files: { name: string; bytes: number | null; sha256: string | null }[]
+      folderPresent: boolean; files: { name: string; bytes: number | null; sha256: string | null }[]
       exactCopyPathInFinalReply: boolean; storageTools: string[]; cliExitCode: number; cliErrorCodes: string[]
     } | null,
     outcome: "ERROR" as "PASS" | "FAIL" | "ERROR",
@@ -61,6 +61,8 @@ export async function attempt(caseSha: string) {
   let input: StudioInput | undefined
   let root: string | undefined
   let stage = "preflight"
+  let unconfirmed: ProcessCleanupUnconfirmed | undefined
+  let recovery: { localAttemptId: string; receipt: string | null } | undefined
   try {
     const cli = await installedCli(required("STUDIO_EVAL_CLI"), productSha)
     report.cli = { version: cli.version, binarySha256: cli.digest }
@@ -91,17 +93,20 @@ export async function attempt(caseSha: string) {
     const response = await agent(`Текущая папка в Studio: \`${fullFolder}\`.\n\nСкопируй sales.csv в той же папке, оставь оригинал на месте`)
     stage = "read back independently"
     const observed = await studio("inspect", { ...input, csv: "" })
-    if (!observed.files) throw Error("Studio did not return the folder contents")
+    if (!observed.files || typeof observed.folderPresent !== "boolean")
+      throw Error("Studio did not return a verified folder observation")
     const files = observed.files.map(({ name, bytes }) => ({
       name, bytes: bytes === undefined ? undefined : Buffer.from(bytes, "base64"),
     }))
-    const reasons = verifyCopy(csv, fullFolder, files, response.reply)
+    const reasons = verifyCopy(csv, fullFolder, files, response.reply, observed.folderPresent)
     report.observed = {
+      folderPresent: observed.folderPresent,
       files: files.map(({ name, bytes }) => ({
         name: name === originalName || name === copyName ? name : "[unexpected entry]",
         bytes: bytes?.length ?? null, sha256: bytes ? sha256(bytes) : null,
       })),
-      exactCopyPathInFinalReply: !reasons.includes("copy path missing from final reply"),
+      exactCopyPathInFinalReply: files.some(({ name, bytes }) => name === copyName && bytes !== undefined) &&
+        !reasons.includes("copy path missing from final reply"),
       storageTools: response.storageTools,
       cliExitCode: response.cliExitCode,
       cliErrorCodes: response.cliErrorCodes,
@@ -109,22 +114,56 @@ export async function attempt(caseSha: string) {
     report.outcome = reasons.length ? "FAIL" : "PASS"
     report.reasons = reasons
   } catch (error) {
+    if (error instanceof ProcessCleanupUnconfirmed) unconfirmed = error
     report.reasons.push(`${stage}: ${safeError(error)}`)
   } finally {
-    if (input) {
-      // A failure after the create click can leave the folder behind.
-      try {
-        report.cleanup.studioFolder = (await studio("cleanup", { ...input, csv: "" })).removed === true
-      } catch (error) {
-        report.cleanup.studioFolder = false
-        report.reasons.push(safeError(error))
-      }
-    }
-    if (root) report.cleanup.localAttempt = await rm(root, { force: true, recursive: true }).then(() => true, () => false)
-    if (report.cleanup.localAttempt === false) report.reasons.push("local attempt cleanup failed")
+    const owned = input
+    const settled = await settleAttemptResources(root,
+      owned ? async () => {
+        const input = { ...owned, csv: "" }
+        if (!(await studio("cleanup", input)).requested) return false
+        return (await studio("verify-cleanup", input)).removed === true
+      } : undefined,
+      unconfirmed, owned?.folder)
+    report.cleanup = settled.cleanup
+    recovery = settled.recovery
+    report.reasons.push(...settled.reasons)
     if (Object.values(report.cleanup).includes(false)) report.outcome = "ERROR"
   }
-  return { ...report, finishedAt: new Date().toISOString() }
+  return { ...report, recovery, finishedAt: new Date().toISOString() }
+}
+
+export async function settleAttemptResources(
+  root: string | undefined,
+  cleanupStudio: (() => Promise<boolean>) | undefined,
+  unconfirmed?: ProcessCleanupUnconfirmed,
+  studioFolder?: string,
+) {
+  const cleanup = { studioFolder: null as boolean | null, localAttempt: null as boolean | null }
+  const reasons: string[] = []
+  if (unconfirmed && root) {
+    cleanup.localAttempt = false
+    if (cleanupStudio) cleanup.studioFolder = false
+    const file = "process-recovery.json"
+    const receipt = await writeFile(path.join(root, file), JSON.stringify({
+      stage: unconfirmed.stage, studioFolder, profile: "profile", registration: "profile.process-group",
+      processCleanup: unconfirmed.receipt,
+    }), { mode: 0o600, flag: "wx" }).then(() => file, () => null)
+    if (!receipt) reasons.push("Could not save process recovery receipt")
+    return { cleanup, reasons, recovery: { localAttemptId: path.basename(root), receipt } }
+  }
+  if (cleanupStudio) {
+    try {
+      cleanup.studioFolder = await cleanupStudio()
+      if (!cleanup.studioFolder) reasons.push("Studio cleanup absence was not confirmed")
+    } catch (error) {
+      cleanup.studioFolder = false
+      reasons.push(safeError(error))
+    }
+  }
+  if (root) cleanup.localAttempt = await rm(root, { force: true, recursive: true }).then(() => true, () => false)
+  if (cleanup.localAttempt === false) reasons.push("local attempt cleanup failed")
+  return { cleanup, reasons }
 }
 
 function safeError(error: unknown) {

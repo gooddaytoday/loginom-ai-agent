@@ -19,3 +19,10 @@ test("requires both byte-identical Studio files and the exact copy path in the f
   expect(verifyCopy(csv, folder, files, reply.replace(".csv", ".csv.bak")))
     .toContain("copy path missing from final reply")
 })
+
+test("treats proved loss of the attempt folder as a product mismatch even if the answer gives the copy path", () => {
+  const csv = Buffer.from("order,amount\r\nα,42\r\n")
+  const folder = "/sample-user/attempt"
+  expect(verifyCopy(csv, folder, [], `Готово: \`${folder}/sales — копия.csv\`.`, false))
+    .toContain("attempt folder missing in Studio")
+})

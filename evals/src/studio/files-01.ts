@@ -6,9 +6,11 @@ export function verifyCopy(
   folder: string,
   files: { name: string; bytes?: Buffer }[],
   reply: string,
+  folderPresent = true,
 ) {
   const problems: string[] = []
-  if (files.length !== 2 || !files.some(({ name }) => name === originalName) || !files.some(({ name }) => name === copyName))
+  if (!folderPresent) problems.push("attempt folder missing in Studio")
+  else if (files.length !== 2 || !files.some(({ name }) => name === originalName) || !files.some(({ name }) => name === copyName))
     problems.push("unexpected Studio entries")
   for (const [name, description] of [[originalName, "original"], [copyName, "copy"]]) {
     const file = files.find((entry) => entry.name === name)

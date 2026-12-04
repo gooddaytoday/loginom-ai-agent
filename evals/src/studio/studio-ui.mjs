@@ -1,5 +1,6 @@
 import { pathToFileURL } from "node:url"
 import { resolve } from "node:path"
+import { completeStorageInventory } from "./storage-inventory.mjs"
 
 const { action, account, homeFolder, folder, csv, requiredNames } = JSON.parse(await readStdin())
 let browser, page, avatar, control, modalButton
@@ -23,22 +24,71 @@ try {
   avatar = control("MF;cntMain;tlbMainToolbar;btnAvatar")
   const server = "Сервер>Файлы"
   const home = `${server}>${homeFolder}`
+  const homePath = `/${homeFolder}`
+  const attemptPath = `${homePath}/${folder}`
+  const storagePanel = suffix("FileStorageForm;pnlFileStorage")
   const table = suffix("FileStorageForm;pnlFileStorage;tbl")
   const row = (name) => table.locator("[data-tid*='FileStorageForm;colName_']:visible").filter({
     hasText: new RegExp(`^\\s*${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*$`),
   })
   const breadcrumb = (location) => suffix(`cnrNaviMode;b.s_${location}`)
-  const entries = async () => (await table.locator("[data-tid*='FileStorageForm;colName_']:visible").allTextContents())
-    .filter(name => name !== "..")
   const button = (name) => suffix(`FileStorageForm;btn${name}`)
+  const readInventory = async (location, path) => {
+    await breadcrumb(location).waitFor()
+    const watch = await table.evaluateHandle(watchFileStore, path)
+    try {
+      await page.waitForFunction(observer => observer.store.isLoading() === false, watch)
+      await watch.evaluate(observer => { observer.armed = true })
+      await button("Refresh").click()
+      await page.waitForFunction(observer => observer.loaded !== null && observer.store.isLoading() === false, watch)
+      const snapshot = await watch.evaluate(observer => {
+        if (!observer.bound()) return null
+        const { store } = observer
+        const records = store.getRange()
+        const data = store.getData()
+        const members = new Set(records)
+        if (!Array.isArray(data?.items) || data.items.length !== members.size ||
+          data.items.some(record => !members.has(record)) || records.some(record => !record.isModel)) return null
+        return {
+          loaded: observer.loaded,
+          loading: store.isLoading(),
+          buffered: store.isBufferedStore,
+          filtered: store.isFiltered(),
+          count: store.getCount(),
+          total: store.getTotalCount(),
+          records: records.map(({ data: { FileName, FilePath, Type } }) => ({ FileName, FilePath, Type })),
+        }
+      })
+      await breadcrumb(location).waitFor()
+      const inventory = completeStorageInventory(snapshot, path)
+      if (!inventory) throw Error(snapshot?.loaded === false ? "STUDIO_FILE_REFRESH_FAILED" : "STUDIO_FILE_INVENTORY_INCOMPLETE")
+      return inventory
+    } finally {
+      await watch.evaluate(observer => observer.detach()).catch(() => {})
+      await watch.dispose()
+    }
+  }
+  const revealRow = async (name) => {
+    const cell = row(name)
+    if (!await cell.count()) {
+      // The inventory is complete even when the Grid has not rendered this row.
+      await storagePanel.evaluate((element, entry) => {
+        const panel = globalThis.Ext?.getCmp?.(element.id)
+        const record = panel?.getStore?.()?.getRange?.()?.find(row => row.data?.FileName === entry)
+        if (record) panel.ensureVisible?.(record)
+      }, name)
+    }
+    await cell.waitFor()
+    return cell
+  }
   const openFolder = async () => {
-    await row(folder).dblclick()
+    await (await revealRow(folder)).dblclick()
     await breadcrumb(`${home}>${folder}`).waitFor()
     await table.waitFor()
   }
   const download = async (name) => {
     stage = "select one CSV for Studio download"
-    const checkbox = row(name).locator("xpath=ancestor::tr[1]").locator("[data-tid*=';colCheck_']:visible")
+    const checkbox = (await revealRow(name)).locator("xpath=ancestor::tr[1]").locator("[data-tid*=';colCheck_']:visible")
     await checkbox.click()
     stage = "start browser download from Studio"
     const pending = page.waitForEvent("download")
@@ -117,7 +167,7 @@ try {
     await openHome()
 
     stage = "create empty attempt folder"
-    if (await row(folder).count()) throw Error()
+    if ((await readInventory(home, homePath)).some(entry => entry.name === folder)) throw Error()
     await button("CreateDirectory").click()
     stage = "fill Studio folder name"
     const prompt = "[data-tid^='msgbox'][data-tid$='cnt;cnt;txt']"
@@ -126,45 +176,57 @@ try {
     await ok.click()
     stage = "open new attempt folder"
     await openFolder()
-    if ((await entries()).length) throw Error()
+    if ((await readInventory(`${home}>${folder}`, attemptPath)).length) throw Error()
 
     stage = "upload and read back original CSV"
     await page.locator("[data-tid$='FileStorageForm;tbrActions'] input[type=file]").setInputFiles({
       name: requiredNames[0], mimeType: "text/csv", buffer: Buffer.from(csv, "base64"),
     })
     await row(requiredNames[0]).waitFor()
-    const names = await entries()
-    if (names.length !== 1 || names[0] !== requiredNames[0] || await download(requiredNames[0]) !== csv)
+    const contents = await readInventory(`${home}>${folder}`, attemptPath)
+    if (contents.length !== 1 || contents[0].name !== requiredNames[0] || contents[0].type !== 0 ||
+      await download(requiredNames[0]) !== csv)
       throw Error()
     result = { version, edition }
   } else if (action === "inspect") {
-    stage = "open fresh attempt folder and enumerate entries"
-    await openFolder()
+    stage = "read complete inventory of the attempt's parent folder"
+    const parent = await readInventory(home, homePath)
+    const folderPresent = parent.some(entry => entry.name === folder && entry.type === 1)
     const files = []
-    for (const name of await entries()) {
-      stage = "download observed CSV from Studio"
-      files.push({ name, bytes: requiredNames.includes(name) ? await download(name) : undefined })
+    if (folderPresent) {
+      stage = "open attempt folder and read complete inventory"
+      await openFolder()
+      for (const { name, type } of await readInventory(`${home}>${folder}`, attemptPath)) {
+        const bytes = type === 0 && requiredNames.includes(name) ? await download(name) : undefined
+        files.push({ name, bytes })
+      }
     }
-    result = { files }
+    result = { folderPresent, files }
   } else if (action === "cleanup") {
-    stage = "delete only the unique attempt folder and verify absence"
-    const owned = row(folder)
-    if (await owned.count()) {
+    stage = "read complete inventory before deleting owned attempt folder"
+    if ((await readInventory(home, homePath)).some(entry => entry.name === folder)) {
+      stage = "delete only the unique attempt folder"
+      await revealRow(folder)
       await table.locator(`[data-tid$="FileStorageForm;colDelete_${folder}"] img:visible`).click()
       const yes = modalButton("yes")
       await yes.waitFor()
       if (!/удал/iu.test(await dialog.innerText())) throw Error()
       await yes.click()
-      await owned.waitFor({ state: "hidden" })
+      await dialog.waitFor({ state: "hidden" })
     }
-    result = { removed: true }
+    result = { requested: true }
+  } else if (action === "verify-cleanup") {
+    stage = "confirm attempt folder absence in a fresh complete inventory"
+    result = { removed: !(await readInventory(home, homePath)).some(entry => entry.name === folder) }
   } else {
     stage = "invalid Studio action"
     throw Error()
   }
 } catch (cause) {
   // Browser errors may include form values and private URLs.
-  error = `${stage}: ${cause?.name === "TimeoutError" ? "Studio UI timeout" : "Studio check failed"}`
+  const detail = cause?.name === "TimeoutError" ? "Studio UI timeout" :
+    /^STUDIO_FILE_[A-Z_]+$/u.test(cause?.message ?? "") ? cause.message : "Studio check failed"
+  error = `${stage}: ${detail}`
 } finally {
   try {
     if (await avatar?.isVisible()) {
@@ -191,4 +253,31 @@ async function readStdin() {
   const chunks = []
   for await (const chunk of process.stdin) chunks.push(chunk)
   return Buffer.concat(chunks).toString("utf8")
+}
+
+// The active Studio Grid owns this native FileStore. Subscribe before the UI's
+// Refresh gesture and accept only the completion of a load started for it.
+function watchFileStore(element, path) {
+  const panel = globalThis.Ext?.getCmp?.(element.id)
+  const application = globalThis.bg?.app?.Application?.FInstance
+  const getForm = () => application?.FMainForm?.Items?.Workspace?.getActiveTab?.()?.Controller?.FController
+  const form = getForm()
+  const sender = form?.FFileSenderManager
+  const store = panel?.getStore?.()
+  const bound = () => form?.constructor?.name === "FileStorageForm" && getForm() === form &&
+    sender?.CurrentDirectory === path + "/" && element.isConnected && form.FView?.el?.dom?.contains(element) &&
+    panel?.el?.dom === element && panel.getStore() === store && store?.$className === "bg.filedialog.FileStore"
+  if (!bound()) throw Error("STUDIO_FILE_STORE_UNBOUND")
+  const observer = { store, bound, armed: false, started: false, loaded: null }
+  const begin = () => { if (observer.armed) observer.started = true }
+  const settle = (_store, _records, successful) => {
+    if (observer.started) observer.loaded = successful === true
+  }
+  store.on("beforeload", begin)
+  store.on("load", settle)
+  observer.detach = () => {
+    store.un("beforeload", begin)
+    store.un("load", settle)
+  }
+  return observer
 }
