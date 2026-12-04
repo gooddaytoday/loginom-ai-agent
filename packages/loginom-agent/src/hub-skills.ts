@@ -255,7 +255,7 @@ export function hubSkillsProfile() {
 
     function restorable(snapshot: NonNullable<SkillState["active"]>, catalog: SignedCatalog) {
       const target = currentSkill(catalog, snapshot.card)
-      if (!target || !allowed(target.card)) return false
+      if (!target || !allowed(target.card) || !compatible(target.card)) return false
       const saved = state.load(snapshot)
       return (
         !!saved?.valid &&
@@ -382,6 +382,10 @@ export function hubSkillsProfile() {
               )
                 return call.error("installed", "The installed skill changed since the preview")
               const after = await state.record(entry.skill, accepted, signal)
+              await refreshNetwork()
+              const issue = previewIssue(ticket, entry)
+              if (issue) return call.error(issue, errors[issue])
+              if (network.aborted || !allowed(target.card)) return call.error("blocked", errors.blocked)
               revision = await state.commit(
                 card.id,
                 journal,
@@ -538,8 +542,11 @@ export function hubSkillsProfile() {
             if (last?.reverts === event) return {}
             if (last?.id !== event || last.kind === "revert" || (!last.before && !restoresAbsence(last)))
               return call.error("stale", "The installed skill changed")
-            if (last.before && (!catalog || !restorable(last.before, catalog)))
-              return call.error("invalid", "The previous skill cannot be verified")
+            if (last.before) {
+              await refreshNetwork()
+              if (network.aborted || !catalog || !restorable(last.before, catalog))
+                return call.error("invalid", "The previous skill cannot be verified")
+            }
             await state.commit(
               id,
               journal,
