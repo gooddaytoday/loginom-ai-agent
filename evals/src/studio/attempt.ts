@@ -7,12 +7,18 @@ import { archiveProfileEvidence } from "../profile-archive"
 import { copyName, copyPrompt, originalName, verifyCopy } from "./files-01"
 import { installedCli, model, modelTimeoutMs, prepareAgent, ProcessCleanupUnconfirmed, sha256, variant } from "./agent"
 import type { Account } from "./agent"
+import { scenarioLink, scenarioPrompt, scoreScenarioLink, validScenarioFixture, type GraphObservation } from "./scn-02"
 
 type Settings = { loginom: Account; package_directory: string }
-type StudioInput = { account: Account; homeFolder: string; folder: string; csv: string; requiredNames: string[] }
+type StudioInput = {
+  account: Account; homeFolder: string; folder: string; csv: string; requiredNames: string[]
+  scenario?: string; probe?: boolean
+}
 type StudioResult = {
   version?: string; edition?: string | null; removed?: boolean; requested?: boolean; folderPresent?: boolean
   files?: { name: string; bytes?: string }[]
+  graph?: GraphObservation
+  probe?: { after: GraphObservation; activity: { wizardOpened: boolean; nodeActivity: boolean } }
 }
 
 const inputName = "studio-eval-input.json"
@@ -58,12 +64,16 @@ export function readStudioResponse(action: StudioAction, code: number, output: s
   return response.result
 }
 
-export async function attempt(caseSha: string) {
-  const productSha = required("STUDIO_EVAL_PRODUCT_SHA")
+export async function attempt(caseSha: string, caseId: "FILES-01" | "SCN-02" = "FILES-01", probe = false) {
+  const productSha = probe ? null : required("STUDIO_EVAL_PRODUCT_SHA")
+  const scenario = caseId === "SCN-02" ? "scenario.lgp" : undefined
   const report = {
-    caseId: "FILES-01", area: "storage", caseSha, productSha, model, variant, modelTimeoutSeconds: modelTimeoutMs / 1000,
+    caseId, area: scenario ? "scenario-canvas" : "storage", caseSha, productSha,
+    mode: probe ? "studio-probe" : "product",
+    model: probe ? null : model, variant: probe ? null : variant, modelTimeoutSeconds: probe ? null : modelTimeoutMs / 1000,
     startedAt: new Date().toISOString(),
-    expected: { names: [originalName, copyName], bothByteIdentical: true, exactCopyPathInFinalReply: true },
+    expected: scenario ? { link: scenarioLink, wizardOpened: false, nodeActivity: false } :
+      { names: [originalName, copyName], bothByteIdentical: true, exactCopyPathInFinalReply: true },
     cli: null as { version: string; binarySha256: string } | null,
     studio: null as { version: string; edition: string | null } | null,
     fixture: null as { folder: string; bytes: number; sha256: string } | null,
@@ -71,6 +81,10 @@ export async function attempt(caseSha: string) {
       folderPresent: boolean; files: { name: string; bytes: number | null; sha256: string | null }[]
       exactCopyPathInFinalReply: boolean; storageTools: string[]; cliExitCode: number; cliErrorCodes: string[]
     } | null,
+    scenario: scenario ? {
+      before: null as GraphObservation | null, after: null as StudioResult["probe"] | null,
+      cli: null as { cliExitCode: number; cliErrorCodes: string[] } | null,
+    } : undefined,
     outcome: "ERROR" as "PASS" | "FAIL" | "ERROR",
     reasons: [] as string[],
     cleanup: { studioFolder: null as boolean | null, localAttempt: null as boolean | null },
@@ -84,8 +98,8 @@ export async function attempt(caseSha: string) {
   let archive: string | undefined
   let recovery: { localAttemptId: string; receipt: string | null } | undefined
   try {
-    const cli = await installedCli(required("STUDIO_EVAL_CLI"), productSha)
-    report.cli = { version: cli.version, binarySha256: cli.digest }
+    const cli = productSha ? await installedCli(required("STUDIO_EVAL_CLI"), productSha) : undefined
+    if (cli) report.cli = { version: cli.version, binarySha256: cli.digest }
     const settings = await Bun.file(required("STUDIO_EVAL_ACCOUNT")).json().catch(() => {
       throw Error("STUDIO_EVAL_ACCOUNT must be a readable JSON account file")
     }) as Settings
@@ -97,51 +111,74 @@ export async function attempt(caseSha: string) {
     if (!homeFolder || /[/>\\]/.test(homeFolder) || homeFolder === ".." || homeFolder === ".")
       throw Error("STUDIO_EVAL_ACCOUNT must name a single private top-level folder")
 
-    const authFile = required("STUDIO_EVAL_OAUTH")
-    const state = path.join(await realpath(homedir()), ".loginom-studio-eval")
-    await mkdir(state, { recursive: true, mode: 0o700 })
-    const info = await lstat(state)
-    if (!info.isDirectory() || info.uid !== process.getuid?.() || (info.mode & 0o077) !== 0)
-      throw Error("Studio eval state directory must be private")
-    root = await mkdtemp(path.join(state, "attempt-"))
-    const folder = `FILES-01-${crypto.randomUUID()}`
+    const folder = `${caseId}-${crypto.randomUUID()}`
     const csv = Buffer.from(`order,region,amount\r\n${crypto.randomUUID()},Киров,42.50\r\n`, "utf8")
-    const prompt = copyPrompt(folder)
     const encodedCsv = csv.toString("base64")
-    await writeFile(path.join(root, inputName), JSON.stringify({ prompt, csv: encodedCsv }), { mode: 0o600, flag: "wx" })
     const fullFolder = `/${homeFolder}/${folder}`
+    const prompt = scenario ? scenarioPrompt(`${fullFolder}/${scenario}`) : copyPrompt(folder)
     report.fixture = { folder, bytes: csv.length, sha256: sha256(csv) }
-    const agent = await prepareAgent(root, cli.executable, settings.loginom, authFile)
-    input = { account: settings.loginom, homeFolder, folder, csv: encodedCsv, requiredNames: [originalName, copyName] }
+    const original = scenario ? "ownership.csv" : originalName
+    input = { account: settings.loginom, homeFolder, folder, csv: encodedCsv,
+      requiredNames: scenario ? [original] : [original, copyName], scenario, probe }
+    let agent
+    if (cli) {
+      const authFile = required("STUDIO_EVAL_OAUTH")
+      const state = path.join(await realpath(homedir()), ".loginom-studio-eval")
+      await mkdir(state, { recursive: true, mode: 0o700 })
+      const info = await lstat(state)
+      if (!info.isDirectory() || info.uid !== process.getuid?.() || (info.mode & 0o077) !== 0)
+        throw Error("Studio eval state directory must be private")
+      root = await mkdtemp(path.join(state, "attempt-"))
+      await writeFile(path.join(root, inputName), JSON.stringify({ prompt, csv: encodedCsv }), { mode: 0o600, flag: "wx" })
+      stage = "prepare installed CLI"
+      agent = await prepareAgent(root, cli.executable, settings.loginom, authFile)
+    }
     stage = "prepare fixture"
     fixtureState.creation = "unknown"
     const prepared = await studio("prepare", input, creation => { fixtureState.creation = creation })
     if (!prepared.version) throw Error("Studio version was not captured")
     report.studio = { version: prepared.version, edition: prepared.edition ?? null }
 
-    stage = "run installed CLI"
-    const response = await agent(prompt)
-    stage = "read back independently"
-    const observed = await studio("inspect", { ...input, csv: "" })
-    if (!observed.files || typeof observed.folderPresent !== "boolean")
-      throw Error("Studio did not return a verified folder observation")
-    const files = observed.files.map(({ name, bytes }) => ({
-      name, bytes: bytes === undefined ? undefined : Buffer.from(bytes, "base64"),
-    }))
-    const reasons = verifyCopy(csv, fullFolder, files, response.reply, observed.folderPresent)
-    report.observed = {
-      folderPresent: observed.folderPresent,
-      files: files.map(({ name, bytes }) => ({
-        name: name === originalName || name === copyName ? name : "[unexpected entry]",
-        bytes: bytes?.length ?? null, sha256: bytes ? sha256(bytes) : null,
-      })),
-      exactCopyPathInFinalReply: !reasons.includes("copy path missing from final reply"),
-      storageTools: response.storageTools,
-      cliExitCode: response.cliExitCode,
-      cliErrorCodes: response.cliErrorCodes,
+    if (report.scenario) {
+      report.scenario.before = prepared.graph ?? null
+      if (!prepared.graph || !validScenarioFixture(prepared.graph)) throw Error("Studio scenario fixture was not verified")
+      if (probe) {
+        if (!prepared.probe) throw Error("Studio scenario observation was not captured")
+        report.scenario.after = prepared.probe
+        const score = scoreScenarioLink(prepared.graph, prepared.probe.after, prepared.probe.activity)
+        report.outcome = score.outcome
+        report.reasons = score.reasons
+      } else {
+        stage = "run installed CLI"
+        const response = await agent!(prompt)
+        report.scenario.cli = { cliExitCode: response.cliExitCode, cliErrorCodes: response.cliErrorCodes }
+        report.reasons.push("The private CLI Studio session was not independently observed")
+      }
+    } else {
+      stage = "run installed CLI"
+      const response = await agent!(prompt)
+      stage = "read back independently"
+      const observed = await studio("inspect", { ...input, csv: "" })
+      if (!observed.files || typeof observed.folderPresent !== "boolean")
+        throw Error("Studio did not return a verified folder observation")
+      const files = observed.files.map(({ name, bytes }) => ({
+        name, bytes: bytes === undefined ? undefined : Buffer.from(bytes, "base64"),
+      }))
+      const reasons = verifyCopy(csv, fullFolder, files, response.reply, observed.folderPresent)
+      report.observed = {
+        folderPresent: observed.folderPresent,
+        files: files.map(({ name, bytes }) => ({
+          name: name === originalName || name === copyName ? name : "[unexpected entry]",
+          bytes: bytes?.length ?? null, sha256: bytes ? sha256(bytes) : null,
+        })),
+        exactCopyPathInFinalReply: !reasons.includes("copy path missing from final reply"),
+        storageTools: response.storageTools,
+        cliExitCode: response.cliExitCode,
+        cliErrorCodes: response.cliErrorCodes,
+      }
+      report.outcome = reasons.length ? "FAIL" : "PASS"
+      report.reasons = reasons
     }
-    report.outcome = reasons.length ? "FAIL" : "PASS"
-    report.reasons = reasons
   } catch (error) {
     if (error instanceof ProcessCleanupUnconfirmed) unconfirmed = error
     report.reasons.push(`${stage}: ${safeError(error)}`)

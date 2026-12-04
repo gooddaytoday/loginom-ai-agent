@@ -1,8 +1,9 @@
 import { pathToFileURL } from "node:url"
 import { resolve } from "node:path"
+import { buildScenarioFixture, closeScenarioFixture, probeScenarioLink } from "./scn-02-ui.mjs"
 import { completeStorageInventory, verifyCleanupContents } from "./storage-inventory.mjs"
 
-const { action, account, homeFolder, folder, csv, requiredNames } = JSON.parse(await readStdin())
+const { action, account, homeFolder, folder, csv, requiredNames, scenario, probe } = JSON.parse(await readStdin())
 let browser, page, avatar, control, modalButton
 let stage = "launch"
 let result = null
@@ -193,6 +194,16 @@ try {
       await download(requiredNames[0]) !== csv)
       throw Error()
     result = { version, edition }
+    if (scenario) {
+      stage = "create scenario with Sort and Row Filter"
+      result.graph = await buildScenarioFixture(page, `${attemptPath}/${scenario}`)
+      if (probe) {
+        stage = "observe controlled scenario link"
+        result.probe = await probeScenarioLink(page, result.graph)
+      }
+      stage = "close the scenario fixture"
+      await closeScenarioFixture(page)
+    }
   } else if (action === "inspect") {
     stage = "read complete inventory of the attempt's parent folder"
     const parent = await readInventory(home, homePath)
@@ -219,7 +230,9 @@ try {
       stage = "verify ownership of the current attempt folder"
       await openFolder()
       const contents = await readInventory(`${home}>${folder}`, attemptPath)
-      if (!await verifyCleanupContents(contents, requiredNames, csv, download))
+      const fixtures = new Set(scenario ? [scenario, scenario.replace(/\.lgp$/u, ".~lgp")] : [])
+      if (contents.some(entry => fixtures.has(entry.name) && entry.type !== 0) ||
+        !await verifyCleanupContents(contents.filter(entry => !fixtures.has(entry.name)), requiredNames, csv, download))
         throw Error("STUDIO_FILE_ATTEMPT_OWNERSHIP_UNCONFIRMED")
       stage = "recheck the attempt folder in its parent"
       await breadcrumb(home).click()
