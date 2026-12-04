@@ -4,7 +4,8 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 
-const saveRecoveryBudgetMs = 90_000;
+// The nested suite took up to 99 seconds with 22 CPU stressors on mas3.
+const saveRecoveryBudgetMs = 150_000;
 
 test('the managed bridge preserves Save recovery, diagnostics and close targets', async () => {
   const env = { ...process.env };

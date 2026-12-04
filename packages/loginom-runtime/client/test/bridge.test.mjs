@@ -45,7 +45,7 @@ test('SDK subprocess retains native Wayland selection without DISPLAY and omits 
   try {
     const received = new Promise((resolve, reject) => {
       transport.onmessage = resolve; transport.onerror = reject;
-      timer = setTimeout(() => reject(Error('Environment probe timed out')), 5000);
+      timer = setTimeout(() => reject(Error('Environment probe timed out')), 10_000);
     });
     await transport.start();
     const message = await received;
@@ -145,11 +145,11 @@ test('observation usage is a separate bounded hint and never changes the authori
   assert.deepEqual(JSON.parse(actionReply(ambiguous, { observe: true }).content[1].text).root_read_arguments, []);
 });
 
-const testBudgetMs = 210_000;
-const startupBudgetMs = 20_000;
-// The native redaction corpus and MCP schema validation need separate budgets on loaded hosts.
-const journalBudgetMs = 180_000;
-const protocolBudgetMs = 135_000;
+const testBudgetMs = 460_000;
+// Round up from 1.5 times the longest run with 22 CPU stressors on mas3.
+const startupBudgetMs = 230_000;
+const journalBudgetMs = 400_000;
+const protocolBudgetMs = 270_000;
 const catalogFaults = ['initialize-one', 'list-one', 'read-one', 'list-two', 'read-two', 'list-semantic'];
 
 test('bridge child budgets fit the parent test timeout', () => {
