@@ -352,7 +352,10 @@ async function log01() {
   const read = async (name) => (await zipCommand("-p", zip, name)).toString()
   const archive = names.join("\n") + "\n" + (await zipCommand("-p", zip)).toString()
   const validation = async (files, readLog) => {
-    const logs = await Promise.all(files.filter((file) => /startup-(?:phases|failures)\.jsonl$/.test(file)).map(readLog))
+    // A failed validation journal publication can leave the per-chat phases file.
+    const logs = await Promise.all(files
+      .filter((file) => /(?:^|\/)startup-(?:phases(?:-[^/]+)?|failures)\.jsonl$/.test(file))
+      .map(readLog))
     return logs.join("\n")
   }
   const inProfile = await validation(await readdir(join(root, "validation"), { recursive: true }),
