@@ -109,7 +109,7 @@ async function captureWorkspaceStep(page, options) {
       if(Date.now()>=deadline)return refused('DEADLINE');
       // Check Files and the exact native tab in the same browser task as the click.
       target.click();
-      return {status:'ACTIVATED'};
+      return {status:'ACTIVATED',source_active:target.classList.contains('x-tab-active')||workspace.getActiveTab()?.tab?.el?.dom===target};
     }
     if(!active){
       if(continuation)return {status:'UNAVAILABLE'};
@@ -406,18 +406,29 @@ async function prepareWorkspace(page, options) {
   });
   // Cached Loginom getters, plus a read-only existence check before Open.
   // Never execute or mutate a package through native methods here.
-  const inspect = async mode => {
+  const inspect = async (mode, parameters) => {
     if (mode !== 'observe' && mode !== 'verify') stage = mode;
-    const value = await inspectPage(mode);
+    const value = await inspectPage(mode,parameters);
     if (mode === 'observe' && typeof value?.ready === 'boolean') {
-      const {blocked,hard_blocked,ready,home_ready,files_ready,files_active,files_directory_matches}=value;
-      entryReadiness={blocked,hard_blocked,ready,home_ready:home_ready===true,files_ready,files_active,files_directory_matches};
+      entryReadiness={blocked:value.blocked,hard_blocked:value.hard_blocked,ready:value.ready,home_ready:value.home_ready===true,
+        files_ready:value.files_ready,files_active:value.files_active,files_directory_matches:value.files_directory_matches};
     }
     // Each verify sample reports the current restore state; a settled restore
     // leaves no stale diagnostic on a later unrelated refusal.
     if (mode === 'verify') connectionRestore = value?.connection_restore ?? null;
     else if (value?.connection_restore) connectionRestore = value.connection_restore;
     return value;
+  };
+  const waitForCopyControl = async mode => {
+    const controlDeadline=Math.min(deadline,Date.now()+3000);
+    for(;;){
+      // Only Open can have been dispatched when its browser reply is lost.
+      if(mode==='open_submit')effectPossible=packageGesture=true;
+      const observed=await inspect(mode,{controlDeadline});
+      if(!observed.waiting)return observed;
+      if(mode==='open_submit')effectPossible=packageGesture=false;
+      await page.waitForTimeout(Math.max(0,Math.min(100,controlDeadline-Date.now())));
+    }
   };
   let connectionLost = false;
   let watchingRequestFailures = false;
@@ -426,7 +437,9 @@ async function prepareWorkspace(page, options) {
         && /^net::ERR_(?:CONNECTION_(?:REFUSED|RESET|CLOSED|ABORTED)|EMPTY_RESPONSE|INCOMPLETE_CHUNKED_ENCODING|INTERNET_DISCONNECTED|NETWORK_CHANGED)$/
           .test(request.failure()?.errorText)) connectionLost = true;
   };
-  const inspectPage = async mode => page.evaluate(async ({ mode, options, deadline, connectionLost, verifiedCopySource }) => {
+  const inspectPage = async (mode, parameters) => page.evaluate(async ({
+    mode, options, deadline, connectionLost, verifiedCopySource, firstEntryObservation, controlDeadline=deadline,
+  }) => {
     const key = '__loginomDockPreparationV1';
     let state = globalThis[key];
     if (!state || state.document !== document) state = globalThis[key] = {
@@ -558,22 +571,68 @@ async function prepareWorkspace(page, options) {
       ||mode==='reserve'&&mainForm.FMapTree.PackageNodes?.Count!==0
         &&!(mainForm.FMapTree.PackageNodes?.Count===1&&ready&&path===options.packagePath)))return {error:'RELOAD_IDENTITY_UNVERIFIED'};
     if (receipt && receipt.request !== request) return {error:'OPERATION_CONFLICT'};
-    let copySource=receipt?.copySource;
-    if(mode==='reserve'&&!copySource&&verifiedCopySource){
-      if(verifiedCopySource==='active'){
-        const observed=state.activeCopySource;
-        if(observed?.operationId!==options.operationId||observed.request!==request
-          ||observed.deadline!==deadline||observed.path!==options.copySourcePath)return {error:'WORKFLOW_LOST'};
-        copySource=observed;
-        delete state.activeCopySource;
-      }else copySource={ref:verifiedCopySource,path:options.copySourcePath};
+    // The package and tab are stable before the graph and its navigation are ready.
+    if(mode==='observe'&&firstEntryObservation&&tab&&path!==null&&path===options.copySourcePath){
+      state.activeCopySource={operationId:options.operationId,request,deadline,path,tab,packageNode,
+        ref:{document_id:state.id,tab_tid:tabTid}};
     }
-    if(copySource&&['reserve','effect','open_submit'].includes(mode)){
-      const {ref}=copySource;
+    const observed=state.activeCopySource;
+    const activeCopySource=observed?.operationId===options.operationId&&observed.request===request
+      &&observed.deadline===deadline&&observed.path===options.copySourcePath;
+    if(mode==='observe'&&activeCopySource){
+      if(tab&&tab!==observed.tab||packageNode&&packageNode!==observed.packageNode||path!==null&&path!==observed.path
+        ||ready&&card?.tab?.el?.dom!==tab)
+        return {error:'WORKFLOW_CHANGED'};
+      if(ready&&!observed.source){
+        observed.ref.navigation_path=crumbs;
+        observed.source={tab,packageNode,stepWorkflowNode:workflowNode,stepSession:{connection:serverConnection,
+          nativeSession:serverConnection?.Session,remote:serverConnection?.FRemoteSession,local:serverConnection?.FSession,
+          account:serverConnection?.UserName}};
+      }
+    }
+    if(mode==='reserve'&&verifiedCopySource==='active'&&(!activeCopySource||!observed.source))
+      return {error:'WORKFLOW_LOST'};
+    const reservationSource=verifiedCopySource==='active'?observed
+      : verifiedCopySource&&{ref:verifiedCopySource,path:options.copySourcePath};
+    const copySource=receipt?.copySource??(mode==='reserve'?reservationSource:null);
+    const menuTid='MF;MainMenuForm', pickerTid='OpenDialogForm';
+    const binding=tid=>{
+      const entries=exact(tid),element=entries.length===1?entries[0]:null;
+      const component=element?.isConnected&&globalThis.Ext?.getCmp?.(element.id);
+      return component?.el?.dom===element&&element?{element,component}:null;
+    };
+    const sameBinding=(expected,current)=>current&&expected?.element===current.element&&expected.component===current.component;
+    const clickable=(tid,root)=>{
+      const entries=exact(tid),button=entries.length===1?entries[0]:null;
+      if(!button?.isConnected||root&&!root.contains(button)||!visible(button)
+        ||button.closest('[disabled],[aria-disabled="true"],.x-item-disabled,.x-btn-disabled'))return null;
+      const box=button.getBoundingClientRect(),hit=document.elementFromPoint(box.x+box.width/2,box.y+box.height/2);
+      return hit===button||hit&&button.contains(hit)?button:null;
+    };
+    const pickerField=element=>{
+      const fields=exact(pickerTid+';edtFileName');
+      const inputs=fields.length===1&&element.contains(fields[0])?fields[0].querySelectorAll('input'):[];
+      return inputs.length===1?inputs[0]:null;
+    };
+    const refuseCopyOpen=reason=>{
+      if(receipt?.phase!=='reserved'||receipt.packageGesture||receipt.openSubmitted)return {error:reason};
+      const picker=binding(pickerTid);
+      if(mode==='open_submit'&&sameBinding(receipt.copyPicker,picker)
+        &&picker.component.hidden===false&&pickerField(picker.element)?.value===options.packagePath){
+        try { picker.component.close?.(); } catch { /* Cleanup cannot have submitted Open. */ }
+      }
+      const menu=binding(menuTid);
+      if(['effect','open_submit'].includes(mode)&&sameBinding(receipt.copyMenu,menu)&&visible(menu.element)){
+        try { menu.component.hide?.(); } catch { /* Preserve the original refusal. */ }
+      }
+      return {error:reason};
+    };
+    if(copySource&&['reserve','copy_menu','effect','open_submit'].includes(mode)){
+      const ref=copySource.ref;
       const source=copySource.source??[...state.receipts.values()].find(r=>r.phase==='verified'&&r.workflowId===ref.workflow_id);
       const sourceTabs=exact(ref.tab_tid);
       if(state.id!==ref.document_id||!source||sourceTabs.length!==1||sourceTabs[0]!==source.tab)
-        return {error:'WORKFLOW_LOST'};
+        return refuseCopyOpen('WORKFLOW_LOST');
       const session=source.stepSession;
       if(tab!==source.tab||card?.tab?.el?.dom!==tab||packageNode!==source.packageNode||path!==copySource.path
         ||workflowNode!==(source.nodeTargetWorkflowNode??source.stepWorkflowNode)
@@ -581,7 +640,7 @@ async function prepareWorkspace(page, options) {
         ||serverConnection?.Connected!==true||mainForm.FReconnecting===true||!session?.nativeSession||session.connection!==serverConnection
         ||session.nativeSession!==serverConnection.Session||session.account!==serverConnection.UserName
         ||session.remote!==serverConnection.FRemoteSession||session.local!==serverConnection.FSession)
-        return {error:'WORKFLOW_CHANGED'};
+        return refuseCopyOpen('WORKFLOW_CHANGED');
     }
     if(mode==='lookup'&&state.stepActivation){
       const activation=state.stepActivation;
@@ -609,7 +668,30 @@ async function prepareWorkspace(page, options) {
     const current = state.receipts.get(options.operationId);
     if(mode==='reserve'&&copySource){
       current.copySource=copySource;
+      if(copySource===observed)delete state.activeCopySource;
       return {guarded_open:true};
+    }
+    if(mode==='copy_menu'){
+      if(!copySource||current?.phase!=='reserved'||blockers.length||exact(menuTid).some(visible)||Date.now()>=controlDeadline)
+        return {error:'UI_BLOCKED'};
+      const button=clickable('MF;cntMain;tlbMainToolbar;btnPackagesMenu');
+      if(!button)return {waiting:true};
+      button.click();
+      current.copyMenu=binding(menuTid);
+      return current.copyMenu?{bound:true}:{error:'UI_BLOCKED'};
+    }
+    if(mode==='effect'&&copySource){
+      const menu=binding(menuTid),picker=binding(pickerTid);
+      if(!sameBinding(current.copyMenu,menu)||blockers.some(e=>e!==menu.element&&!menu.element.contains(e))
+        ||picker?.component.hidden===false||Date.now()>=controlDeadline)
+        return refuseCopyOpen('UI_BLOCKED');
+      const button=clickable(menuTid+';btnOpenPackage',menu.element);
+      if(!button)return {waiting:true};
+      button.click();
+      const opened=binding(pickerTid);
+      if(opened?.component.$className!=='bg.filedialog.view.OpenDialogForm')return refuseCopyOpen('UI_BLOCKED');
+      current.copyPicker=opened;
+      return {bound:true};
     }
     const baselineKept=()=>!!current&&current.openConnected===true&&!!current.openRemoteSession&&!!current.openLocalSession
       &&!!current.openServerSession&&typeof current.openAccount==='string'&&current.openAccount.length>0&&!!serverConnection
@@ -670,27 +752,24 @@ async function prepareWorkspace(page, options) {
       const roots=exact('OpenDialogForm'),element=roots.length===1?roots[0]:null;
       const component=element&&globalThis.Ext?.getCmp?.(element.id);
       if(!current || !element?.isConnected || component?.$className!=='bg.filedialog.view.OpenDialogForm'
-        || component.el?.dom!==element)return {error:'UI_BLOCKED'};
+        || component.el?.dom!==element||copySource&&!sameBinding(current.copyPicker,{element,component}))return {error:'UI_BLOCKED'};
       current.openDialogElement=element;current.openDialog=component;
       return {bound:true};
     }
     if(mode==='open_submit') {
       const element=current?.openDialogElement,component=element&&globalThis.Ext?.getCmp?.(element.id);
       if(!element?.isConnected||component!==current.openDialog||component.$className!=='bg.filedialog.view.OpenDialogForm'||component.el?.dom!==element
-        ||component.hidden!==false||Date.now()>=deadline)return {error:'UI_BLOCKED'};
+        ||component.hidden!==false)return {error:'UI_BLOCKED'};
       let button;
       if(copySource){
         if(current.phase!=='reserved'||current.openSubmitted)
           return {error:'OPERATION_CONFLICT',package_gesture:current.packageGesture===true};
-        const buttons=exact('OpenDialogForm;btnOpen');
-        button=buttons.length===1?buttons[0]:null;
-        if(!button?.isConnected||!element.contains(button)||!visible(button)
-          ||button.closest('[disabled],[aria-disabled="true"],.x-item-disabled,.x-btn-disabled'))return {error:'UI_BLOCKED'};
-        const box=button.getBoundingClientRect(),hit=document.elementFromPoint(box.x+box.width/2,box.y+box.height/2);
-        if(!(hit===button||hit&&button.contains(hit)))return {error:'UI_BLOCKED'};
+        if(Date.now()>=controlDeadline||pickerField(element)?.value!==options.packagePath)return refuseCopyOpen('UI_BLOCKED');
+        button=clickable(pickerTid+';btnOpen',element);
+        if(!button)return {waiting:true};
         current.phase='effect_possible';
         current.packageGesture=true;
-      }
+      }else if(Date.now()>=deadline)return {error:'UI_BLOCKED'};
       current.openSubmitted=true;
       current.openErrorBefore=globalThis.bg?.ext?.errormessage?.ErrorMsg?.FInstance?.FErrorMessageInfo??null;
       current.openErrorAbsent=openErrors.length===0;
@@ -865,16 +944,6 @@ async function prepareWorkspace(page, options) {
         window:{width:innerWidth,height:innerHeight,outer_width:outerWidth,outer_height:outerHeight,
           available_width:screen.availWidth,available_height:screen.availHeight}};
     }
-    // Native FileStorage copying can leave the source active, even without
-    // a prior preparation. Pin its identity before returning this observation.
-    const activeCopySource=mode==='observe'&&ready&&path!==null&&path===options.copySourcePath;
-    if(activeCopySource){
-      state.activeCopySource={operationId:options.operationId,request,deadline,path,
-        ref:{document_id:state.id,tab_tid:tabTid,navigation_path:crumbs},
-        source:{tab,packageNode,stepWorkflowNode:workflowNode,stepSession:{connection:serverConnection,
-          nativeSession:serverConnection?.Session,remote:serverConnection?.FRemoteSession,local:serverConnection?.FSession,
-          account:serverConnection?.UserName}}};
-    }
     // Delivery can leave Files at the upload directory. A same-session receipt
     // identifies the source independently of which tab is now active.
     let copySourceWorkflow;
@@ -901,7 +970,7 @@ async function prepareWorkspace(page, options) {
       files_active:filesActive,files_directory_matches:filesDirectoryMatches,copy_source_workflow:copySourceWorkflow,
       active_copy_source:activeCopySource,
       ...(blockingWindows?{blocking_windows:blockingWindows}:{})};
-  }, {mode, options, deadline, connectionLost, verifiedCopySource});
+  }, {mode, options, deadline, connectionLost, verifiedCopySource,...parameters});
   try {
     const current = page.url() === 'about:blank' ? null : await page.evaluate(() => ({origin:location.origin,pathname:location.pathname}));
     if (page.url() !== 'about:blank' && (current.origin !== options.origin || current.pathname !== options.pathname)) {
@@ -994,24 +1063,34 @@ async function prepareWorkspace(page, options) {
     } else {
       if (options.recoverOnly) return result('NOT_READY','RECEIPT_LOST',{authenticated:true});
       let returningToSource;
+      let firstEntryObservation=true;
       const before=await wait('workspace_entry_ready',async()=>{
-        const state=await inspect('observe');
+        const state=await inspect('observe',{firstEntryObservation});
+        firstEntryObservation=false;
         if(state.error||state.hard_blocked)return state;
-        if(state.blocked)return null;
+        const selectedSource=returningToSource&&state.tab_tid===returningToSource.workflowRef.tab_tid;
+        if(selectedSource)returningToSource.sourceSeen=true;
+        const selectionChanged=returningToSource&&state.tab_tid&&!selectedSource
+          &&(returningToSource.sourceSeen||state.tab_tid!==returningToSource.filesTab);
+        if(state.blocked&&!selectionChanged)return null;
+        if(state.active_copy_source){
+          if(!state.ready)return null;
+          verifiedCopySource='active';
+          return state;
+        }
         const workflowRef=returningToSource?.workflowRef??state.copy_source_workflow;
         if(workflowRef){
           const source=await captureStep(page,{...options,workflowRef,requiredPackagePath:options.copySourcePath,
             fromFilesTab:returningToSource?null:state.tab_tid,deadline});
+          if(selectionChanged&&source.reason!=='WORKFLOW_LOST')return {error:'WORKFLOW_CHANGED'};
           if(source.status==='NOT_READY')return {error:source.reason};
           if(source.status==='ACTIVATED'){
-            returningToSource={workflowRef,filesTab:state.tab_tid};
+            returningToSource={workflowRef,filesTab:state.tab_tid,sourceSeen:source.source_active};
             return null;
           }
-          if(returningToSource&&state.tab_tid&&state.tab_tid!==workflowRef.tab_tid&&state.tab_tid!==returningToSource.filesTab)
-            return {error:'WORKFLOW_CHANGED'};
           if(source.status!=='READY'||state.tab_tid!==workflowRef.tab_tid)return null;
           verifiedCopySource=workflowRef;
-        }else if(state.active_copy_source)verifiedCopySource='active';
+        }
         return state.ready||state.home_ready||state.files_ready
           ||options.intent==='existing_workflow'&&state.requested_tab_present ? state : null;
       });
@@ -1035,13 +1114,18 @@ async function prepareWorkspace(page, options) {
       } else if (!(options.intent==='open_package' && before.ready && before.package_path===options.packagePath)) {
       // Home-page and menu are the two pinned E2E entry points. Do not reuse the active workflow.
       stage = 'packages_menu_click';
-      await tid('MF;cntMain;tlbMainToolbar;btnPackagesMenu').click({timeout:remaining()});
+      if(reserved.guarded_open){
+        const menu=await waitForCopyControl('copy_menu');
+        if(menu.error)return result('NOT_READY',menu.error);
+      }else await tid('MF;cntMain;tlbMainToolbar;btnPackagesMenu').click({timeout:remaining()});
       const button=tid('MF;MainMenuForm;'+(options.intent==='new_draft'?'btnCreateUnsavedPackage':'btnOpenPackage'));
-      await wait('package_menu_ready',()=>button.isVisible());
-      const effect=await inspect('effect');if(effect.error)return result('NOT_READY',effect.error,{authenticated:true});
+      phase='package_menu_ready';
+      if(!reserved.guarded_open)await wait('package_menu_ready',()=>button.isVisible());
+      const effect=await (reserved.guarded_open?waitForCopyControl('effect'):inspect('effect'));
+      if(effect.error)return result('NOT_READY',effect.error,{authenticated:true});
       if(!reserved.guarded_open)effectPossible=packageGesture=true;
       stage = 'package_menu_action';
-      await button.click({timeout:remaining()});
+      if(!reserved.guarded_open)await button.click({timeout:remaining()});
       if (options.intent==='new_draft') createdDraft=true;
       else {
         const field=tid('OpenDialogForm;edtFileName').locator('input');
@@ -1054,12 +1138,7 @@ async function prepareWorkspace(page, options) {
           page.on('requestfailed', requestFailed);
           watchingRequestFailures = true;
         }
-        if(reserved.guarded_open){
-          remaining();
-          // A lost browser reply after dispatch leaves the Open uncertain.
-          effectPossible=packageGesture=true;
-        }
-        const submitted=await inspect('open_submit');
+        const submitted=await (reserved.guarded_open?waitForCopyControl('open_submit'):inspect('open_submit'));
         if(submitted.error){
           if(reserved.guarded_open)effectPossible=packageGesture=submitted.package_gesture===true;
           return result('NOT_READY',submitted.error);
