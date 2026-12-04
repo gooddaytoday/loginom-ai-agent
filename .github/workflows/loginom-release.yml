@@ -16,7 +16,7 @@ on:
       channel:
         description: Installation channel for this candidate
         type: choice
-        options: [dev, beta, prod]
+        options: [dev, beta]
         default: dev
   push:
     branches: [oc2-migration]
