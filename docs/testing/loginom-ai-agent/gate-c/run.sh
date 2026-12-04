@@ -11,7 +11,9 @@ repo=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
 driver=docs/testing/loginom-ai-agent/gate-c
 
 wait_for_load() {
-  while ! awk '$1 <= 20 {ok=1} END{exit !ok}' /proc/loadavg; do sleep 8; done
+  local cores
+  cores=$(nproc)
+  while ! awk -v cores="$cores" '$1 <= cores {ok=1} END{exit !ok}' /proc/loadavg; do sleep 8; done
   printf 'host load1: %s\n' "$(cut -d ' ' -f1 /proc/loadavg)"
 }
 
@@ -31,7 +33,10 @@ case ${1:-run} in
       printf 'Candidate DEB does not match the pinned SHA-256\n' >&2
       exit 2
     fi
-    "$lxc" launch "${GATE_C_IMAGE:-ubuntu:24.04}" "$instance" -c security.nesting=true -c user.gate-c=stand
+    launch=(launch "${GATE_C_IMAGE:-ubuntu:24.04}" "$instance" -c security.nesting=true -c user.gate-c=stand)
+    if [[ -n ${GATE_C_STORAGE:-} ]]; then launch+=(--storage "$GATE_C_STORAGE"); fi
+    if [[ -n ${GATE_C_NETWORK:-} ]]; then launch+=(--network "$GATE_C_NETWORK"); fi
+    "$lxc" "${launch[@]}"
     "$lxc" exec "$instance" -- install -d -m 0755 "$marker"
     "$lxc" exec "$instance" -- cloud-init status --wait
     wait_for_load
@@ -49,13 +54,28 @@ package=$(dpkg-deb -f agent.deb Package)
 export DEBIAN_FRONTEND=noninteractive
 sed -i 's|URIs: http://|URIs: https://|' /etc/apt/sources.list.d/ubuntu.sources
 apt-get update -o Acquire::Retries=2 -o Acquire::Languages=none -o Acquire::IndexTargets::deb::DEP-11::DefaultEnabled=false
-apt-get install -y --no-install-recommends ./agent.deb ca-certificates dbus-x11 fonts-liberation gnome-keyring libsecret-tools locales xvfb xauth
+apt-get install -y --no-install-recommends ./agent.deb ca-certificates dbus-x11 fonts-liberation gnome-keyring libsecret-tools locales xvfb xauth 2>&1 | tee install.log || {
+  test "$(systemd-detect-virt --container)" = lxc
+  test "$(dpkg-query -W -f='${db:Status-Status}' "$package")" = half-configured
+  grep -Eq '^apparmor_parser: .*Access denied\. You need policy admin privileges' install.log
+  # The guest cannot load host policy. Retry only its package configuration.
+  mkdir postinst-bin
+  printf '#!/bin/sh\nexit 1\n' > postinst-bin/apparmor_status
+  chmod 0755 postinst-bin/apparmor_status
+  PATH="$PWD/postinst-bin:$PATH" dpkg --configure "$package"
+  test -z "$(dpkg --audit)"
+  test "$(stat -c '%a:%u' /opt/*/chrome-sandbox /opt/*/resources/loginom/browsers/*/chrome-linux64/chrome-sandbox)" = "4755:0"$'\n'"4755:0"
+}
 localedef -i ru_RU -f UTF-8 ru_RU.UTF-8
 useradd --uid 1200 --create-home gate-c
 printf '%s\n' "$package" > package
-rm agent.deb
+rm agent.deb install.log
 GUEST
-    "$lxc" config device add "$instance" eth0 none
+    if [[ -n ${GATE_C_NETWORK:-} ]]; then
+      "$lxc" config device remove "$instance" eth0
+    else
+      "$lxc" config device add "$instance" eth0 none
+    fi
     "$lxc" exec "$instance" -- bash -ec '[[ $(ls /sys/class/net) == lo ]]; test "$(id -u gate-c)" = 1200; touch /var/lib/gate-c-stand/ready'
     ;;
   cleanup)

@@ -265,19 +265,35 @@ Get-FileHash -LiteralPath $ProdNsis -Algorithm SHA256
 
 Для AppImage заранее подготовить выделенный Ubuntu 24.04 LXD без установленного DEB по [инструкции драйверов](gate-c/README.md#установленный-desktop-на-linux) и LAB-3487, со своим именем `GATE_C_INSTANCE`, меткой `user.gate-c=stand`, Bun 1.4.4 и UID 1200. После установки зависимостей отключить сеть, проверить `lo`, скопировать AppImage и записать маркеры. Для DEB контейнер создаёт `prepare`. До зачёта пройти [пробу отказа и проверку диагностики](#проба-отказа-сохранения-подключения) на DEB.
 
+Для репетиции LAB-3658 на mas3 задать полный SHA сборки в `CANDIDATE_SHA`, полный SHA чистого checkout плана в `GATE_C_REHEARSAL_DRIVER_SHA` и `GATE_C_REHEARSAL_SCENARIO=1` или `10`. Каждое сочетание упаковки и сценария получает собственный каталог `desktop/rehearsal/`. На mas3 команды берут тот же файловый замок, что окно эталона и кандидата. Если он занят, команда завершится с кодом 75 до запуска гостя. Порты модели 28942 и CDP 28943 принадлежат loopback гостя. Xvfb выбирает свободный дисплей внутри гостя и держит его между клиентами (`-noreset`). Строки 2 и 7 дополнительно требуют проверки мастера, Save, гонок и матрицы закрытия по своим критериям.
+
 ```bash
 (
   set +x
   set -euo pipefail
   umask 077
-  test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+  driver_sha=${GATE_C_REHEARSAL_DRIVER_SHA:-$CANDIDATE_SHA}
+  test "$(git rev-parse HEAD)" = "$driver_sha"
   test -z "$(git status --porcelain)"
   DRIVER=docs/testing/loginom-ai-agent/gate-c
   export GATE_C_BUN="$(command -v bun)"
   export GATE_C_FIXTURE_USER GATE_C_FIXTURE_PASSWORD
   : "${GATE_C_FIXTURE_USER:?Задать пользователя фикстуры}"
   : "${GATE_C_FIXTURE_PASSWORD:?Задать пароль фикстуры}"
+  scenarios=(1 4 7 8 9 10)
   root="$EVIDENCE/desktop/fixture/$FORMAT"
+  if [[ -n ${GATE_C_REHEARSAL_DRIVER_SHA:-} ]]; then
+    case "${GATE_C_REHEARSAL_SCENARIO:-}" in
+      1|10) scenarios=("$GATE_C_REHEARSAL_SCENARIO") ;;
+      *) exit 2 ;;
+    esac
+    root="$EVIDENCE/desktop/rehearsal/$FORMAT/s${scenarios[0]}"
+  fi
+  if [[ $(hostname -s) == mas3 ]]; then
+    desktop_slot="$(getent passwd "$(id -u)" | cut -d: -f6)/.local/state/loginom-terra-desktop/.slot.lock"
+    exec 8>>"$desktop_slot"
+    flock -n 8 || { printf 'mas3 Desktop slot is busy\n' >&2; exit 75; }
+  fi
   mkdir -p "$(dirname "$root")"
   mkdir "$root"
   lxc_cmd=${GATE_C_LXC:-lxc}
@@ -324,7 +340,7 @@ GUEST
   fi
 
   passed=0
-  for scenario in 1 4 7 8 9 10; do
+  for scenario in "${scenarios[@]}"; do
     out="$root/s$scenario"
     status=0
     GATE_C_SCENARIO="$scenario" GATE_C_EVIDENCE="$out" bash "$DRIVER/run.sh" run || status=$?
@@ -332,16 +348,18 @@ GUEST
     if (( status == 0 )) &&
       grep -Fxq 0 "$out/exit-code" &&
       grep -Fxq "$CANDIDATE_SHA" "$out/candidate.sha" &&
-      grep -Fxq "$CANDIDATE_SHA" "$out/checkout.sha" &&
+      grep -Fxq "$driver_sha" "$out/checkout.sha" &&
       grep -Fxq "$expected" "$out/$FORMAT.sha256" &&
       grep -Eq '^[0-9a-f]{64}$' "$out/driver.sha256"; then
       passed=$((passed + 1))
     fi
   done
-  printf '%s: %s/6\n' "$FORMAT" "$passed"
-  test "$passed" -eq 6
-  jq -e '.completed and .exitCode == 0 and .coverage == "attachment-selection" and .modelRequests == 0' \
-    "$root/s10/evidence/10/result.json"
+  printf '%s: %s/%s\n' "$FORMAT" "$passed" "${#scenarios[@]}"
+  test "$passed" -eq "${#scenarios[@]}"
+  if [[ ${scenarios[-1]} == 10 ]]; then
+    jq -e '.completed and .exitCode == 0 and .coverage == "attachment-selection" and .modelRequests == 0' \
+      "$root/s10/evidence/10/result.json"
+  fi
 )
 ```
 
@@ -787,6 +805,7 @@ except (OSError, RuntimeError, sqlite3.Error, subprocess.SubprocessError, ValueE
 
 - `--live-chain` запускает `bh-w401` через #1796. Раннер сам выделяет новый ID `ses_…`, передаёт его в `--session` и на перезапусках в рамках той же попытки сверяет тот же чат. ID запишите из события `started`. Три попытки должны иметь три разных ID. Закрытие сегмента проверяется по `cleanup_verified` и его собственным квитанциям.
 - Для одиночных сценариев П2/П3 #1821 создаёт `<каталог хода>/model-close-*` на вызов и сам передаёт его через `LOGINOM_AI_AGENT_RUN_CHECK_ACK_DIR`. Квитанции пакета выбираются по ID чата, времени вызова и ожидаемому пути пакета. В доказательстве приложить каталог ACK конкретного вызова, статус выхода и соответствующую квитанцию закрытия. Окружение серии оставляет выбор ACK-каталога раннеру.
+- Генератор ниже обслуживает CLI на mas2. Сухой Desktop-драйвер не создаёт этих ACK. Для офлайн-репетиции совместимости генератора использовать тело Python из heredoc на отдельном checkout, в который сведены #1796 и #1821, с выходным файлом во временном каталоге. Условие о влитых PR ниже остаётся обязательным для живого CLI.
 - Эта обвязка рассчитана на живую цепочку и перечисленные кейсы П2/П3 со штатным `run` CLI. В `r1` и `r3` этот путь состоит из двух последовательных вызовов с отдельным каталогом ACK у каждого. Для дополнительного кейса штатного двухходового TUI нужен отдельный чистый профиль с разрешённым OAuth по [run-check.md](../../../scripts/node-acceptance/run-check.md). Транспорт этого TUI просматривает всю базу профиля.
 
 ```bash

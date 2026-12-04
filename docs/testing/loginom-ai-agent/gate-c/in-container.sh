@@ -43,7 +43,7 @@ run_profile() {
     export XDG_DATA_HOME="$GATE_C_ROOT/data" XDG_STATE_HOME="$GATE_C_ROOT/state" XDG_RUNTIME_DIR="$GATE_C_ROOT/runtime"
     export XDG_CURRENT_DESKTOP=GNOME
     mkdir -p "$HOME" "$TMPDIR" "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME"
-    dbus-run-session -- xvfb-run -a -s "-screen 0 1600x1000x24 -nolisten tcp" bash -ce '\''
+    dbus-run-session -- xvfb-run -a -s "-screen 0 1600x1000x24 -nolisten tcp -noreset" bash -ce '\''
       dbus-update-activation-environment DISPLAY XDG_RUNTIME_DIR
       control="$XDG_RUNTIME_DIR/keyring"
       printf "%s" "gate-c-keyring" | gnome-keyring-daemon --login --control-directory "$control"
