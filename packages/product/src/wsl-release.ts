@@ -23,6 +23,7 @@ export async function downloadWslArchive(input: {
   destination: string
   get: (name: string) => Promise<Response>
   keys?: readonly string[]
+  signal?: AbortSignal
 }) {
   const name = wslArchiveName(input.version)
   const checksum = await input.get(name + ".sha256")
@@ -45,6 +46,7 @@ export async function downloadWslArchive(input: {
       },
     }),
     createWriteStream(input.destination, { flags: "wx", mode: 0o600 }),
+    { signal: input.signal },
   )
   if (hash.digest("hex") !== digest) throw Error("WSL_CLI_CHECKSUM_MISMATCH")
   return digest

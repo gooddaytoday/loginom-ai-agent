@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 import errno
 from io import BytesIO
 import os
@@ -29,14 +30,14 @@ class SessionV2TranscriptTests(unittest.TestCase):
         self.addCleanup(database.close)
         database.executescript("""
             CREATE TABLE session_v2 (id TEXT PRIMARY KEY, parent_id TEXT,
-                time_busy INTEGER, time_idle INTEGER, idle_outcome TEXT);
+                time_busy INTEGER, time_idle INTEGER, idle_outcome TEXT, time_created INTEGER NOT NULL);
             CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, type TEXT NOT NULL,
                 seq INTEGER NOT NULL, time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL, data TEXT NOT NULL);
             CREATE TABLE session_part (message_id TEXT NOT NULL, session_id TEXT NOT NULL, ordinal INTEGER NOT NULL,
                 type TEXT NOT NULL, call_id TEXT, time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL,
                 data TEXT NOT NULL, PRIMARY KEY(message_id, ordinal));
-            INSERT INTO session_v2 VALUES ('chat', NULL, 5, 9, 'succeeded');
-            INSERT INTO session_v2 VALUES ('child', 'chat', 6, 7, 'succeeded');
+            INSERT INTO session_v2 VALUES ('chat', NULL, 5, 9, 'succeeded', 1);
+            INSERT INTO session_v2 VALUES ('child', 'chat', 6, 7, 'succeeded', 2);
         """)
         self.db = database
 
@@ -54,11 +55,14 @@ class SessionV2TranscriptTests(unittest.TestCase):
                      content=[dict(type='tool', name='invalid', id='old-call',
                                    state={'status': 'error', 'error': {'type': 'tool.error', 'message': 'old failure'}})])
         self.db.commit()
-        previous, _, _ = transcript(self.profile)
+        previous, _, _ = transcript(self.profile, 'chat')
         self.message('synthetic', 'synthetic', 3, text='Browser recovery')
         self.message('second', 'user', 4, text='Second prompt', time={'created': 5})
         self.message('child-user', 'user', 1, session='child', text='Subagent prompt')
         self.message('child-assistant', 'assistant', 2, session='child')
+        self.db.execute("INSERT INTO session_v2 VALUES ('foreign', NULL, 6, 7, 'succeeded', 3)")
+        self.db.execute("INSERT INTO session_message VALUES ('foreign-message', 'foreign', 'assistant', 1, 1, 1, 'unreadable')")
+        self.db.execute("INSERT INTO session_part VALUES ('foreign-message', 'foreign', 0, 'text', NULL, 1, 1, 'unreadable')")
         self.message('current', 'assistant', 5, time={'created': 6, 'completed': 8}, finish='stop',
                      model={'providerID': 'test', 'id': 'acceptance', 'variant': 'medium'}, content=[
                          dict(type='tool', name='loginom_dock_node_read', id='read-call',
@@ -69,10 +73,10 @@ class SessionV2TranscriptTests(unittest.TestCase):
         self.part('child-assistant', 0, 'text', session='child', text='Subagent output')
         self.db.commit()
 
-        messages, parts, activity = transcript(self.profile)
+        messages, parts, activity = transcript(self.profile, 'chat')
         user, assistants = read_turn(messages, previous[:1], 'chat')
         self.assertEqual((user['text'], assistants[0]['model']['variant']), ('Second prompt', 'medium'))
-        self.assertEqual(activity, {'chat': (5, 9, 'succeeded')})
+        self.assertEqual(activity, (1, 5, 9, 'succeeded'))
         self.assertIsNone(write_events(self.profile, assistants, parts, finished_session='chat'))
         events = [json.loads(line) for line in (self.profile / 'model.stdout').read_text().splitlines()]
         self.assertEqual([event['type'] for event in events], ['step_start', 'tool_use', 'text', 'step_finish'])
@@ -85,8 +89,8 @@ class SessionV2TranscriptTests(unittest.TestCase):
         self.part('answer', 1, 'tool', name='question', id='call', state={'status': 'running'})
         self.part('answer', 0, 'text', text='Before asking')
         self.db.commit()
-        messages, parts, _ = transcript(self.profile)
-        _, assistants = read_turn(messages, [], None)
+        messages, parts, _ = transcript(self.profile, 'chat')
+        _, assistants = read_turn(messages, [], 'chat')
         write_events(self.profile, assistants, parts)
         events = [json.loads(line) for line in (self.profile / 'model.stdout').read_text().splitlines()]
         self.assertEqual([event['type'] for event in events], ['step_start', 'text', 'interaction_required'])
@@ -96,9 +100,9 @@ class SessionV2TranscriptTests(unittest.TestCase):
         self.message('one', 'user', 1)
         self.message('two', 'user', 2)
         self.db.commit()
-        messages, _, _ = transcript(self.profile)
+        messages, _, _ = transcript(self.profile, 'chat')
         with self.assertRaisesRegex(AssertionError, 'LIVE_CHAIN_UNEXPECTED_PROMPT'):
-            read_turn(messages, [], None)
+            read_turn(messages, [], 'chat')
 
     def test_checks_attachment_bytes_for_inline_data_and_blob_references(self):
         file = self.profile / 'orders.csv'
@@ -108,6 +112,76 @@ class SessionV2TranscriptTests(unittest.TestCase):
         self.assertTrue(attachment_matches(dict(name=file.name, uri='media:' + sha), file))
         self.assertFalse(attachment_matches(dict(name=file.name, data='ZGVm'), file))
         self.assertFalse(attachment_matches(dict(name='customers.csv', data='YWJj'), file))
+
+    def test_first_turn_succeeds_with_foreign_and_previous_run_history(self):
+        self.message('foreign-user', 'user', 1, text='Same prompt', time={'created': 1})
+        self.message('foreign-answer', 'assistant', 2, time={'created': 2, 'completed': 3},
+                     content=[dict(type='text', text='Foreign answer')])
+        self.db.commit()
+        foreign_before = list(self.db.execute("SELECT * FROM session_message WHERE session_id='chat'"))
+
+        for number in (1, 2):
+            with self.subTest(run=number):
+                folder = self.profile / f'run-{number}'
+                folder.mkdir()
+                attempt = folder / 'attempt'
+                attempt.mkdir()
+                chain = LiveChain(self.profile, folder, folder, 'worker', '/worker/sample.lgp', 'p/m', '',
+                                  lambda: 99, Path(sys.executable))
+                child = Mock(pid=42)
+                child.poll.return_value = None
+
+                def start(executable, env, deadline):
+                    chain.child = child
+
+                chain.start = Mock(side_effect=start)
+                chain.verify_owner = Mock()
+                chain.pump = Mock()
+
+                def send(data):
+                    if data != b'\r':
+                        return
+                    session = chain.session_id
+                    self.db.execute("INSERT INTO session_v2 VALUES (?, NULL, 5, 9, 'succeeded', ?)", (session, number))
+                    self.message(f'user-{number}', 'user', 1, session=session, text='Same prompt', time={'created': 5})
+                    self.message(f'answer-{number}', 'assistant', 2, session=session,
+                                 time={'created': 6, 'completed': 8}, model={'providerID': 'p', 'id': 'm'},
+                                 content=[dict(type='text', text=f'Answer from run {number}')])
+                    self.db.commit()
+                    stamp = datetime.now(timezone.utc).isoformat(timespec='milliseconds').replace('+00:00', 'Z')
+                    receipt = dict(phase='saved_package_state_observed', operation_id='save', recorded_at=stamp,
+                                   state=dict(account=chain.account, package_path=chain.package))
+                    (attempt / 'execution-events.jsonl').write_text(json.dumps(receipt) + '\n')
+
+                chain.send = Mock(side_effect=send)
+                with patch('run_check_live.browser_owner', return_value=(11, '1000', attempt)):
+                    session = chain.turn(folder, 'unused', {}, None, 'Same prompt', [], time.monotonic() + 1)
+                self.assertEqual(session, chain.session_id)
+                events = [json.loads(line) for line in (folder / 'model.stdout').read_text().splitlines()]
+                self.assertEqual({event['sessionID'] for event in events}, {session})
+                self.assertEqual([event['part']['text'] for event in events if event['type'] == 'text'],
+                                 [f'Answer from run {number}'])
+
+        self.assertEqual(list(self.db.execute("SELECT * FROM session_message WHERE session_id='chat'")), foreign_before)
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM session_message WHERE session_id<>'chat'").fetchone()[0], 4)
+
+    def test_resume_rejects_a_missing_or_replaced_run_chat_before_sending(self):
+        for replacement in ('missing', 'new creation', 'child session'):
+            with self.subTest(replacement=replacement):
+                chain = LiveChain(self.profile, self.profile, self.profile, 'worker', '/worker/sample.lgp', 'p/m', '',
+                                  lambda: 99, Path(sys.executable))
+                chain.session_created = 4
+                chain.child = Mock(pid=42)
+                chain.verify_owner = Mock()
+                chain.send = Mock()
+                if replacement == 'new creation':
+                    self.db.execute('INSERT INTO session_v2 VALUES (?, NULL, NULL, NULL, NULL, 5)', (chain.session_id,))
+                if replacement == 'child session':
+                    self.db.execute("INSERT INTO session_v2 VALUES (?, 'chat', NULL, NULL, NULL, 4)", (chain.session_id,))
+                self.db.commit()
+                with self.assertRaisesRegex(AssertionError, 'LIVE_CHAIN_CHAT_CHANGED'):
+                    chain.turn(self.profile, 'unused', {}, chain.session_id, 'Prompt', [], time.monotonic() + 1)
+                chain.send.assert_not_called()
 
 
 class LiveChainTest(unittest.TestCase):
@@ -173,15 +247,16 @@ class LiveChainTest(unittest.TestCase):
             chain.verify_owner = Mock()
             chain.send = Mock()
             chain.pump = Mock()
+            session = chain.session_id
             messages = [
-                dict(id='user', sessionID='chat', type='user', text='Prompt'),
-                dict(id='assistant', sessionID='chat', type='assistant', model=dict(providerID='p', id='m'), time=dict(created=1)),
+                dict(id='user', sessionID=session, type='user', text='Prompt'),
+                dict(id='assistant', sessionID=session, type='assistant', model=dict(providerID='p', id='m'), time=dict(created=1)),
             ]
             parts = [
-                (1, 1, dict(type='text', text='Prompt', sessionID='chat', messageID='user')),
-                (2, 2, dict(type='tool', tool='question', state={'status': 'running'}, sessionID='chat', messageID='assistant')),
+                (1, 1, dict(type='text', text='Prompt', sessionID=session, messageID='user')),
+                (2, 2, dict(type='tool', tool='question', state={'status': 'running'}, sessionID=session, messageID='assistant')),
             ]
-            with patch('run_check_live.transcript', side_effect=[([], [], {}), (messages, parts, {})]):
+            with patch('run_check_live.transcript', side_effect=[([], [], None), (messages, parts, (1, 1, None, None))]):
                 with self.assertRaisesRegex(RuntimeError, 'LIVE_CHAIN_INTERACTION_REQUIRED'):
                     chain.turn(profile, 'unused', {}, None, 'Prompt', [], time.monotonic() + 10)
             event = next(event for event in map(json.loads, (profile / 'model.stdout').read_text().splitlines())
@@ -199,16 +274,17 @@ class LiveChainTest(unittest.TestCase):
                 chain.verify_owner = Mock()
                 chain.send = Mock()
                 chain.pump = Mock()
-                messages = [dict(id='user', sessionID='chat', type='user', text='Prompt', time=dict(created=1)),
-                            dict(id='answer', sessionID='chat', type='assistant', model=dict(providerID='p', id='m'),
+                session = chain.session_id
+                messages = [dict(id='user', sessionID=session, type='user', text='Prompt', time=dict(created=1)),
+                            dict(id='answer', sessionID=session, type='assistant', model=dict(providerID='p', id='m'),
                                  time=dict(created=2, completed=3), error=dict(type='provider.http', message='ECONNRESET'))]
                 refusal = dict(workspace=dict(status='NOT_READY', reason='WORKFLOW_CHANGED'))
-                parts = [(1, 2, dict(type='tool', tool='loginom_dock_prepare', id='prepare', sessionID='chat',
+                parts = [(1, 2, dict(type='tool', tool='loginom_dock_prepare', id='prepare', sessionID=session,
                     messageID='answer', state=dict(status='completed', output=json.dumps(refusal))))] if workspace_changed else []
-                with patch('run_check_live.transcript', side_effect=[([], [], {}), (messages, parts, {'chat': (1, 3, 'failed')})]), \
+                with patch('run_check_live.transcript', side_effect=[([], [], None), (messages, parts, (1, 1, 3, 'failed'))]), \
                         patch('run_check_live.browser_owner', return_value=None):
                     if workspace_changed:
-                        self.assertEqual(chain.turn(profile, 'unused', {}, None, 'Prompt', [], time.monotonic() + 1), 'chat')
+                        self.assertEqual(chain.turn(profile, 'unused', {}, None, 'Prompt', [], time.monotonic() + 1), session)
                     else:
                         with self.assertRaisesRegex(RuntimeError, 'LIVE_CHAIN_MODEL_ERROR'):
                             chain.turn(profile, 'unused', {}, None, 'Prompt', [], time.monotonic() + 1)
@@ -287,7 +363,7 @@ class LiveChainTest(unittest.TestCase):
                              Mock(side_effect=OSError('daemon unavailable')), Path(sys.executable))
             with patch('run_check_live.subprocess.Popen') as spawn:
                 with self.assertRaises(OSError):
-                    live.start('unused', None, {}, time.monotonic() + 10)
+                    live.start('unused', {}, time.monotonic() + 10)
             spawn.assert_not_called()
             self.assertIsNone(live.child)
             self.assertIsNone(live.master)
@@ -445,9 +521,9 @@ class LiveChainTest(unittest.TestCase):
                     calls.append(case)
                     self.assertIsNone(live.child)
                     if case == 'second':
-                        self.assertEqual(session, 'same-chat')
+                        self.assertEqual(session, live.session_id)
                         self.assertEqual(baseline['nodes']['node']['label'], 'After')
-                    live.start('cli', session, {'LOGINOM_AI_AGENT_CLI_PROFILE': str(profile)}, time.monotonic() + 10)
+                    live.start('cli', {'LOGINOM_AI_AGENT_CLI_PROFILE': str(profile)}, time.monotonic() + 10)
                     attempt = profile / f'loginom/runtime/generations/1/chats/chat/attempts/{case}'
                     attempt.mkdir(parents=True)
                     live.browser = (200, 'start', attempt)
@@ -459,7 +535,7 @@ class LiveChainTest(unittest.TestCase):
                         live.port_readbacks.append((stage, package, login, build, version))
                         runner.current['csv'] = 'pending native port readback'
                     runner.current['cleanup'] = 'pending live shutdown'
-                    return 'same-chat', dict(graph={}, outputs=[]), None, None
+                    return live.session_id, dict(graph={}, outputs=[]), None, None
 
                 def send(live, key):
                     if key != b'\x04':
@@ -486,7 +562,8 @@ class LiveChainTest(unittest.TestCase):
                     runner.run()
 
                 result = json.loads((root / 'results.json').read_text())['runs'][0]
-                self.assertNotIn('--session', commands[0])
+                self.assertEqual(commands[0][-2], '--session')
+                self.assertRegex(commands[0][-1], r'^ses_[0-9a-f]{32}$')
                 self.assertTrue(auth.is_file())
                 profile = root / 'second/profile'
                 self.assertEqual(profile.exists(), evidence_unmoved)
@@ -503,7 +580,7 @@ class LiveChainTest(unittest.TestCase):
                 if acknowledged:
                     port_checks = ['case-port-readback', 'case-port-sample-oracle'] if version_known else []
                     self.assertEqual(calls, ['setup', 'first', 'exit', *port_checks, 'manual-edit', 'second', 'exit'])
-                    self.assertEqual(commands[1][-2:], ['--session', 'same-chat'])
+                    self.assertEqual(commands[1][-2:], commands[0][-2:])
                     self.assertEqual(result['status'], 'EVIDENCE_UNMOVED' if evidence_unmoved else 'PASS' if version_known else 'UNKNOWN')
                     if not version_known:
                         self.assertEqual(result['failure_class'], 'CASE_PORT_SAVE_VERSION_UNKNOWN')

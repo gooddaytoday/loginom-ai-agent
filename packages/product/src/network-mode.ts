@@ -33,3 +33,30 @@ function decode(text: string): Mode | undefined {
 
   return input.network === "online" ? "online" : "device"
 }
+
+/** Observe effective settings while a network operation is in flight, including atomic file replacement. */
+export function watchChanges(isCurrent: () => Promise<boolean>, parent: AbortSignal, reason: Error) {
+  const controller = new AbortController()
+  const signal = AbortSignal.any([controller.signal, parent])
+  const check = async () => {
+    signal.throwIfAborted()
+    if (!(await isCurrent().catch(() => false))) controller.abort(reason)
+    signal.throwIfAborted()
+  }
+
+  // The paths themselves can change with the service profile. Re-read the resolver rather than holding a file handle.
+  let timer: ReturnType<typeof setTimeout>
+  const schedule = () => {
+    if (!signal.aborted) timer = setTimeout(() => void check().then(schedule, () => undefined), 200)
+  }
+  schedule()
+
+  return {
+    signal,
+    check,
+    [Symbol.dispose]() {
+      clearTimeout(timer)
+      controller.abort()
+    },
+  }
+}

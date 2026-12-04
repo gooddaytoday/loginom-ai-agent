@@ -1,9 +1,11 @@
+import type { Mode } from "./network-mode"
+
 export type UpdateChannel = "stable" | "unstable"
 export type UpdateAdminPolicy = {
   updates?: "on" | "off"
   channel?: UpdateChannel
   feedUrl?: string
-  network?: "online" | "device"
+  network?: Mode
 }
 
 export class UpdateAdminPolicyError extends Error {
@@ -38,4 +40,45 @@ export function parseUpdateAdminPolicy(value: unknown): UpdateAdminPolicy {
     }
   }
   return { updates, channel, feedUrl, network }
+}
+
+/** A device restriction in either the profile or the machine policy blocks downloads. */
+export function resolveUpdateNetwork(profile: Mode, policy: UpdateAdminPolicy): Mode {
+  return profile === "device" || policy.network === "device" ? "device" : "online"
+}
+
+export function resolveUpdateSettings(input: {
+  network?: Mode
+  policy: UpdateAdminPolicy
+  feed: string | null
+  preference: UpdateChannel | null | undefined
+}) {
+  const { policy } = input
+  const network = resolveUpdateNetwork(input.network ?? "online", policy)
+  const channel = policy.channel ?? input.preference ?? "stable"
+  const builtIn = network === "online" && policy.feedUrl === undefined
+
+  if (network !== "device" && policy.feedUrl) {
+    const base = parseUpdateFeed(policy.feedUrl)
+    const source = { kind: "policy" as const, feed: new URL(channel + "/", base).href, base: base.href }
+    return { network, channel, builtIn, source }
+  }
+
+  const source =
+    builtIn && input.feed
+      ? { kind: "generic" as const, feed: new URL(channel + "/", parseUpdateFeed(input.feed)).href }
+      : undefined
+  return { network, channel, builtIn, source }
+}
+
+/** Every destination of a machine-policy feed must stay in its HTTPS origin and directory. */
+export function policyFeedTargetAllowed(target: URL, feed: string) {
+  const base = new URL(feed)
+  return (
+    target.protocol === "https:" &&
+    target.origin === base.origin &&
+    target.pathname.startsWith(base.pathname) &&
+    !target.username &&
+    !target.password
+  )
 }
