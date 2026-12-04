@@ -2,6 +2,9 @@ import type { Rectangle } from "electron"
 
 type Display = { id: number; bounds: Rectangle; workArea: Rectangle; scaleFactor: number }
 
+// Keep the chat usable even when its Electron window has no native minimum.
+const minimumChatWidth = 480
+
 export type Snapshot = {
   app: Rectangle
   display: Display
@@ -41,7 +44,12 @@ export function layout(snapshot: Snapshot, mode: "startup" | "show", platform: N
   const minimum = loginomMinimumWidth(display, platform)
   const chatWidth = Math.min(Math.floor(area.width / 2), area.width - minimum)
 
-  if (mode === "show" && !others.length && (maximized || fullscreen) && chatWidth >= Math.max(minimumWidth, 1)) {
+  if (
+    mode === "show" &&
+    !others.length &&
+    (maximized || fullscreen) &&
+    chatWidth >= Math.max(minimumWidth, minimumChatWidth)
+  ) {
     return {
       kind: "split",
       target: display,
@@ -62,23 +70,32 @@ function loginomMinimumWidth(display: Display, platform: NodeJS.Platform) {
 
 export function chromiumBounds(
   bounds: Rectangle,
-  target: Pick<Display, "bounds" | "scaleFactor">,
+  target: Pick<Display, "scaleFactor">,
   platform: NodeJS.Platform,
   dipToScreen: (bounds: Rectangle) => Rectangle,
+  displays: readonly Pick<Display, "bounds" | "scaleFactor">[],
 ) {
   if (platform === "win32") return dipToScreen(bounds)
 
   if (platform !== "linux") return bounds
-  const scale = target.scaleFactor
-  const height = Math.round((bounds.y + bounds.height) * scale) - Math.round(bounds.y * scale)
-  // Chromium/X11 shrinks both dimensions when a normal window matches the monitor size.
-  const fillsMonitor = bounds.width === target.bounds.width && bounds.height === target.bounds.height
+  const physical = linuxPixelBounds(bounds, target.scaleFactor)
+  // Chromium/X11 shrinks both dimensions if the window size matches any monitor.
+  const matchesMonitor = displays.some((display) => {
+    const monitor = linuxPixelBounds(display.bounds, display.scaleFactor)
+    return monitor.width === physical.width && monitor.height === physical.height
+  })
 
+  return matchesMonitor ? { ...physical, height: Math.max(1, physical.height - 1) } : physical
+}
+
+function linuxPixelBounds(bounds: Rectangle, scale: number) {
+  const x = Math.round(bounds.x * scale)
+  const y = Math.round(bounds.y * scale)
   return {
-    x: Math.round(bounds.x * scale),
-    y: Math.round(bounds.y * scale),
-    width: Math.round((bounds.x + bounds.width) * scale) - Math.round(bounds.x * scale),
-    height: fillsMonitor ? Math.max(1, height - 1) : height,
+    x,
+    y,
+    width: Math.round((bounds.x + bounds.width) * scale) - x,
+    height: Math.round((bounds.y + bounds.height) * scale) - y,
   }
 }
 

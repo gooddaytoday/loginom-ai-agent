@@ -21,7 +21,7 @@ const full: Snapshot = {
   others: [],
   maximized: true,
   fullscreen: false,
-  minimumWidth: 480,
+  minimumWidth: 0,
 }
 
 test.each([
@@ -29,14 +29,18 @@ test.each([
   { width: 1280, scale: 1, startup: ["overlay", 0, 1280], show: ["overlay", 0, 1280] },
   { width: 1366, scale: 1, startup: ["overlay", 86, 1280], show: ["overlay", 86, 1280] },
   { width: 1440, scale: 1, startup: ["overlay", 160, 1280], show: ["overlay", 160, 1280] },
+  { width: 1759, scale: 1, startup: ["overlay", 479, 1280], show: ["overlay", 479, 1280] },
+  { width: 1760, scale: 1, startup: ["overlay", 480, 1280], show: ["split", 480, 1280] },
   { width: 1920, scale: 1, startup: ["overlay", 640, 1280], show: ["split", 640, 1280] },
   { width: 2560, scale: 1, startup: ["overlay", 1280, 1280], show: ["split", 1280, 1280] },
   { width: 3200, scale: 1, startup: ["beside", 1760, 1440], show: ["split", 1600, 1600] },
+  { width: 1024, scale: 1.25, startup: ["overlay", 0, 1024], show: ["overlay", 0, 1024] },
   { width: 1280, scale: 1.25, startup: ["overlay", 256, 1024], show: ["overlay", 256, 1024] },
   { width: 1366, scale: 1.25, startup: ["overlay", 342, 1024], show: ["overlay", 342, 1024] },
   { width: 1440, scale: 1.25, startup: ["overlay", 416, 1024], show: ["overlay", 416, 1024] },
   { width: 1920, scale: 1.25, startup: ["overlay", 896, 1024], show: ["split", 896, 1024] },
   { width: 2560, scale: 1.25, startup: ["beside", 1408, 1152], show: ["split", 1280, 1280] },
+  { width: 3200, scale: 1.25, startup: ["beside", 1760, 1440], show: ["split", 1600, 1600] },
 ])("places Loginom in a $width px work area at scale $scale", ({ width, scale, startup, show }) => {
   const workArea = { ...first.workArea, width }
   const display = { ...first, bounds: { ...first.bounds, width }, workArea, scaleFactor: scale }
@@ -98,13 +102,19 @@ test("Linux converts to physical bounds at 2x and 1.25x without a rounding gap",
     throw Error("Windows converter must not run on Linux")
   }
 
-  expect(chromiumBounds(bounds, { ...second, scaleFactor: 2 }, "linux", notWindows)).toEqual({
+  const double = { ...second, scaleFactor: 2 }
+  expect(chromiumBounds(bounds, double, "linux", notWindows, [double])).toEqual({
     x: 3202,
     y: -238,
     width: 1082,
     height: 1840,
   })
-  expect(chromiumBounds(bounds, second, "linux", notWindows)).toEqual({ x: 2001, y: -149, width: 677, height: 1150 })
+  expect(chromiumBounds(bounds, second, "linux", notWindows, [second])).toEqual({
+    x: 2001,
+    y: -149,
+    width: 677,
+    height: 1150,
+  })
 })
 
 test("Linux preserves the full monitor width without triggering Chromium's full-size window adjustment", () => {
@@ -114,19 +124,48 @@ test("Linux preserves the full monitor width without triggering Chromium's full-
     throw Error("Windows converter must not run on Linux")
   }
 
-  expect(chromiumBounds(bounds, target, "linux", notWindows)).toEqual({ ...bounds, height: 899 })
+  expect(chromiumBounds(bounds, target, "linux", notWindows, [target])).toEqual({ ...bounds, height: 899 })
   const workArea = { ...bounds, height: 860 }
-  expect(chromiumBounds(workArea, target, "linux", notWindows)).toEqual(workArea)
+  expect(chromiumBounds(workArea, target, "linux", notWindows, [target])).toEqual(workArea)
+})
+
+test.each([
+  { width: 1280, height: 900, scaleFactor: 1, expectedHeight: 899 },
+  { width: 1024, height: 720, scaleFactor: 1.25, expectedHeight: 899 },
+  { width: 1280, height: 900, scaleFactor: 1.25, expectedHeight: 900 },
+])("Linux compares a neighboring $width x $height DIP monitor at scale $scaleFactor", ({
+  width,
+  height,
+  scaleFactor,
+  expectedHeight,
+}) => {
+  const bounds = { x: 1920, y: 0, width: 1280, height: 900 }
+  const target = { bounds: { x: 1280, y: 0, width: 1920, height: 900 }, scaleFactor: 1 }
+  const other = { bounds: { x: 0, y: 0, width, height }, scaleFactor }
+  const notWindows = () => {
+    throw Error("Windows converter must not run on Linux")
+  }
+
+  expect(chromiumBounds(bounds, target, "linux", notWindows, [target, other])).toEqual({
+    ...bounds,
+    height: expectedHeight,
+  })
 })
 
 test("Windows uses Electron's target-monitor conversion, not a global multiplier", () => {
   const bounds = { x: 1601, y: -120, width: 540, height: 920 }
   const physical = { x: 3202, y: -150, width: 675, height: 1150 }
   expect(
-    chromiumBounds(bounds, second, "win32", (input) => {
-      expect(input).toEqual(bounds)
+    chromiumBounds(
+      bounds,
+      second,
+      "win32",
+      (input) => {
+        expect(input).toEqual(bounds)
 
-      return physical
-    }),
+        return physical
+      },
+      [],
+    ),
   ).toEqual(physical)
 })

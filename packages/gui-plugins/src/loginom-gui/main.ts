@@ -42,8 +42,9 @@ function snapshot(window: BrowserWindow) {
   }
 }
 
-function toChromium(browser: Rectangle, target: Pick<Electron.Display, "bounds" | "scaleFactor">) {
-  return chromiumBounds(browser, target, process.platform, (bounds) => screen.dipToScreenRect(null, bounds))
+function toChromium(browser: Rectangle, target: Pick<Electron.Display, "scaleFactor">) {
+  const displays = process.platform === "linux" ? screen.getAllDisplays() : []
+  return chromiumBounds(browser, target, process.platform, (bounds) => screen.dipToScreenRect(null, bounds), displays)
 }
 
 async function resize(window: BrowserWindow, bounds: Rectangle, signal: AbortSignal, restoreStarted: () => void) {
