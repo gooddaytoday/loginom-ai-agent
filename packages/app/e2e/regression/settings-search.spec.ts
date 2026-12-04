@@ -3,9 +3,9 @@ import en from "../../src/runtime/i18n/en"
 import { permissionAutoApproveEnabled } from "../../src/settings/pages"
 import { isVisibleSettingsTab } from "../../src/settings/route"
 import { clientSettings } from "../../src/settings/search-catalog"
-import { NO_PROVIDER, REMOTE_SERVER, holdRoute, project, type SeedInput } from "../utils/app"
+import { NO_PROVIDER, REMOTE_SERVER, holdRoute, mockReadyServiceWorker, project, type SeedInput } from "../utils/app"
 import { mockOpenCodeServer } from "../utils/mock-server"
-import { openSettings } from "../utils/workspace"
+import { mockWorkspace, openSettings } from "../utils/workspace"
 
 const directory = "/projects/opencode"
 
@@ -57,6 +57,58 @@ async function findShortcut(page: Page) {
   const key = await page.evaluate(() => (/Mac|iPhone|iPad|iPod/.test(navigator.platform) ? "Meta+f" : "Control+f"))
   await page.keyboard.press(key)
 }
+
+for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
+  test(`Desktop settings search reveals the current version at ${viewport.width}px`, async ({ page }, testInfo) => {
+    await page.setViewportSize(viewport)
+    const workspace = await mockWorkspace(page, { name: "Desktop Updates", sessions: [], seed: { locale: "ru" } })
+
+    const query = new URLSearchParams({
+      server: workspace.server,
+      mode: "stopped",
+      locale: "ru",
+      "updater-state": JSON.stringify({ status: "idle" }),
+    })
+
+    await page.goto(`/e2e/utils/settings-wsl.html?${query}`)
+
+    const settings = page.getByTestId("settings-screen")
+    const updates = settings.getByRole("region", { name: "Обновления", exact: true })
+    const search = settings.getByRole("combobox", { name: "Поиск", exact: true })
+    const results = settings.getByRole("listbox", { name: "Результаты настроек", exact: true })
+    const version = results.getByRole("option", { name: "Текущая версия, Общие / Обновления", exact: true })
+    await expect(updates.getByText("Текущая версия", { exact: true })).toBeVisible()
+
+    for (const term of ["версия", "Текущая версия"]) {
+      await search.fill(term)
+      await expect(version).toBeVisible()
+    }
+
+    await page.screenshot({ path: testInfo.outputPath(`settings-version-search-${viewport.width}.png`) })
+    await version.click()
+    await expect(updates.locator('[data-search-target="row"]')).toContainText("Текущая версия")
+    await expect(updates.getByText("0.5.0", { exact: true })).toBeInViewport()
+  })
+}
+
+test("Web settings search omits the current version", async ({ page }) => {
+  await mockReadyServiceWorker(page)
+  await mockWorkspace(page, { name: "Web Updates", sessions: [], seed: { locale: "ru" } })
+  await page.goto("/settings")
+
+  const settings = page.getByTestId("settings-screen")
+  const updates = settings.getByRole("region", { name: "Обновления", exact: true })
+  await expect(updates.getByText("Проверить обновления", { exact: true })).toBeVisible()
+  await expect(updates.getByText("Текущая версия", { exact: true })).toHaveCount(0)
+
+  const search = settings.getByRole("combobox", { name: "Поиск", exact: true })
+  await search.fill("Проверить обновления")
+  await expect(
+    settings.getByRole("option", { name: "Проверить обновления, Общие / Обновления", exact: true }),
+  ).toBeVisible()
+  await search.fill("Текущая версия")
+  await expect(settings.getByRole("status", { name: 'Нет результатов для "Текущая версия"' })).toBeVisible()
+})
 
 test("pointer selection, keyboard navigation, the empty state, and the local find shortcut", async ({ page }) => {
   const view = await open(page)
@@ -286,7 +338,7 @@ test("Models and Shortcuts leave focus on navigation until the user types", asyn
   await expect(view.settings.getByText("Search everything", { exact: true })).toBeVisible()
 })
 
-test("section search takes typed input, clears in place, and escapes in steps", async ({ page }) => {
+test("Projects search takes typed input and Escape clears the query before closing settings", async ({ page }) => {
   test.skip(true, "C1.2 hides the Projects page")
   const view = await open(page, { count: 8 })
   await view.settings.getByRole("tab", { name: "Projects", exact: true }).click()
@@ -307,9 +359,6 @@ test("section search takes typed input, clears in place, and escapes in steps", 
   await expect(search).toHaveValue("")
   await expect(search).toBeFocused()
   await search.press("Escape")
-  await expect(search).not.toBeFocused()
-  await expect(view.settings).toBeFocused()
-  await page.keyboard.press("Escape")
   await expect(view.settings).toBeHidden()
   await expect(page).toHaveURL("/")
 })

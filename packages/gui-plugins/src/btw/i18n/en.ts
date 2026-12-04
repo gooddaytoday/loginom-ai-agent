@@ -1,7 +1,7 @@
 export default {
   "command.title": "Ask a side question",
   "command.description": "Get a one-shot answer without adding to the conversation",
-  "command.narrow": "Side questions are available in windows wider than {{width}} px",
+  "command.narrow": "Side questions are available in windows at least {{width}} px wide",
   "tab.title": "/btw",
   "question.required": "Add a question after /btw",
   error: "Couldn’t answer that question",
