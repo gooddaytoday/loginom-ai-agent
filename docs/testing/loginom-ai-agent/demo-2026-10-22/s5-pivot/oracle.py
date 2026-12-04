@@ -15,7 +15,7 @@ def read(name):
     return list(csv.DictReader(io.StringIO((ROOT / "data" / name).read_bytes().decode("utf-8"), newline="")))
 
 
-NODE_TYPES = []
+NODE_TYPES = ['transform.cross_table']
 OUTPUT_TYPE = 'export_input'
 ORDERED = False
 COLUMNS = [('Region', 'string'), ('Office', 'real'), ('Warehouse', 'real'), ('Tech', 'real')]

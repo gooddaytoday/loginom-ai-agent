@@ -3018,6 +3018,8 @@ class Runner:
         source_dir = self.source_dir(spec, login)
         if spec.get('text_folder_masks'): prompt = prompt.replace('{{SOURCE_DIR}}', source_dir)
         expected = bind_source_dir(expected_for(spec, package), source_dir)
+        if case in ('tree-repeat', 'tree-no-repeat'):
+            expected['tree_outputs'] = [expected['proposed_tree_output']]
         if spec.get('excel_auto'):
             self.phase('fixture-oracle', [sys.executable, '-B', spec['oracle'], '--check'], folder, timeout=60)
         if spec.get('lgd_empty_variant') or spec.get('lgd_export_compression'):
