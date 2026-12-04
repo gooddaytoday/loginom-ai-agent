@@ -265,7 +265,7 @@ Get-FileHash -LiteralPath $ProdNsis -Algorithm SHA256
 
 Для AppImage заранее подготовить выделенный Ubuntu 24.04 LXD без установленного DEB по [инструкции драйверов](gate-c/README.md#установленный-desktop-на-linux) и LAB-3487, со своим именем `GATE_C_INSTANCE`, меткой `user.gate-c=stand`, Bun 1.4.4 и UID 1200. После установки зависимостей отключить сеть, проверить `lo`, скопировать AppImage и записать маркеры. Для DEB контейнер создаёт `prepare`. До зачёта пройти [пробу отказа и проверку диагностики](#проба-отказа-сохранения-подключения) на DEB.
 
-Для репетиции LAB-3658 на mas3 задать полный SHA сборки в `CANDIDATE_SHA`, полный SHA чистого checkout плана в `GATE_C_REHEARSAL_DRIVER_SHA` и `GATE_C_REHEARSAL_SCENARIO=1` или `10`. Каждое сочетание упаковки и сценария получает собственный каталог `desktop/rehearsal/`. На mas3 команды берут тот же файловый замок, что окно эталона и кандидата. Если он занят, команда завершится с кодом 75 до запуска гостя. Порты модели 28942 и CDP 28943 принадлежат loopback гостя. Xvfb выбирает свободный дисплей внутри гостя и держит его между клиентами (`-noreset`). Строки 2 и 7 дополнительно требуют проверки мастера, Save, гонок и матрицы закрытия по своим критериям.
+Для репетиции LAB-3658 на mas3 задать полный SHA сборки в `CANDIDATE_SHA`, полный SHA чистого checkout плана в `GATE_C_REHEARSAL_DRIVER_SHA` и `GATE_C_REHEARSAL_SCENARIO=1` или `10`. Каждое сочетание упаковки и сценария получает собственный каталог `desktop/rehearsal/`. На mas3 команды берут тот же файловый замок, что окно эталона и кандидата. При занятом слоте или `load1 > 12` команда завершится с кодом 75 до запуска гостя. Порты модели 28942 и CDP 28943 принадлежат loopback гостя. Xvfb выбирает свободный дисплей внутри гостя и держит его между клиентами (`-noreset`). Строки 2 и 7 дополнительно требуют проверки мастера, Save, гонок и матрицы закрытия по своим критериям.
 
 ```bash
 (
@@ -290,6 +290,8 @@ Get-FileHash -LiteralPath $ProdNsis -Algorithm SHA256
     root="$EVIDENCE/desktop/rehearsal/$FORMAT/s${scenarios[0]}"
   fi
   if [[ $(hostname -s) == mas3 ]]; then
+    awk '$1 <= 12 {ok=1} END{exit !ok}' /proc/loadavg ||
+      { printf 'mas3 load1 exceeds 12\n' >&2; exit 75; }
     desktop_slot="$(getent passwd "$(id -u)" | cut -d: -f6)/.local/state/loginom-terra-desktop/.slot.lock"
     exec 8>>"$desktop_slot"
     flock -n 8 || { printf 'mas3 Desktop slot is busy\n' >&2; exit 75; }
