@@ -388,12 +388,12 @@ for(const phase of Object.keys(guardedSteps))for(const path of ['cli','rpc'])tes
  assert.ok(guard.admit('dock_node_apply',{...r,operation_id:'next'})?.step);
 });
 
-test('inspect checks the actual native output opening before offering recovery', {
+for(const width of [1280,390])for(const edit of ['Cluster','autosync'])test(`inspect protects ${edit} in the native output wizard at ${width}px`, {
  skip:!process.env.LOGINOM_DOCK_TEST_BROWSER,
 },async t=>{
  const browser=await chromium.launch({executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER,chromiumSandbox});
  t.after(()=>browser.close());
- const page=await browser.newPage();
+ const page=await browser.newPage({viewport:{width,height:720}});
  const origin='http://loginom.test',build='7.4.2',sessionId='session';
  const r=request(),prefix=r.workflow_ref.prefix;
  r.workflow_ref={...r.workflow_ref,navigation_path:['Server','Package','Workflow'].map((label,i)=>({label,tid:prefix+';cnrNaviMode;b.s_'+i}))};
@@ -407,6 +407,7 @@ test('inspect checks the actual native output opening before offering recovery',
   +'<button id="port" data-tid="node;Output_Data-0">Output</button></div></div>'
   +'<div id="menu" class="x-menu" data-tid="mn" hidden><button data-tid="mn;mniConfigurePort">Configure</button></div>'
   +'<div id="wizard" data-tid="'+wizardTid+'" hidden><label>Cluster <input id="cluster" value="Cluster"></label>'
+  +'<button id="autosync" class="x-btn-pressed" data-tid="'+wizardTid+';DerivedDataSourceOutputSocketWizard;btnAutoSyncThroughColumns">Auto sync</button>'
   +'<button id="done">Done</button></div>',
  }));
  await page.goto(origin+'/app');
@@ -422,6 +423,8 @@ test('inspect checks the actual native output opening before offering recovery',
   const tab=document.querySelector('.x-tab-active'),graph=document.querySelector('#graph');
   const body=document.querySelector('#node'),portButton=document.querySelector('#port');
   const menu=document.querySelector('#menu'),root=document.querySelector('#wizard');
+  const autosync=document.querySelector('#autosync');
+  autosync.onclick=()=>autosync.classList.toggle('x-btn-pressed');
   const pkg=Object.assign(new PackageTreeNode(),{Package:{},HasRunningNodes:()=>false});
   const workflow=Object.assign(new WorkFlowTreeNode(),{ParentNode:pkg});
   const node={FGuid:binding.node.node_id,data:{},FLocked:false,FCell:{}};
@@ -445,6 +448,7 @@ test('inspect checks the actual native output opening before offering recovery',
   };
   document.querySelector('#done').onclick=()=>{
    graph.dataset.savedCluster=document.querySelector('#cluster').value;
+   graph.dataset.savedAutosync=String(autosync.classList.contains('x-btn-pressed'));
    root.hidden=true;graph.hidden=false;
    card.Controller.FController=nativeGraph;card.Controller.Node.data.node=workflow;
   };
@@ -480,7 +484,7 @@ test('inspect checks the actual native output opening before offering recovery',
     async observe(){
      return {prepared_node_context:await readPreparedNodeContext(page,binding),node_mapping:{
       verified:true,inventory_complete:true,source_identity_verified:true,mapping_wizard:'DerivedDataSourceOutputSocketWizard',
-      source_fields:[source],target_fields:[{source,required:true}],autosync:false,
+      source_fields:[source],target_fields:[{source,required:true}],autosync:await page.locator('#autosync.x-btn-pressed').count()===1,
      }};
     },
    },{direction:'output',port:0,fields:[{source:{kind:'configured_field',name:'Cluster'},excluded:true}]},[{...source,used:true}]):drivers.mapPorts(),
@@ -507,20 +511,25 @@ test('inspect checks the actual native output opening before offering recovery',
  await guard.finish('dock_node_apply',r,{structuredContent:stopped},admitted.step,signal);
  const inspect=observeOnly=>f.runtime.inspect({operationId:r.operation_id,signal,observeOnly});
  assert.deepEqual((await inspect(false)).output.recovery_options,['abandon_operation']);
- await page.locator('#cluster').fill('Edited Cluster');
- for(const observeOnly of [true,false]){
+ if(edit==='autosync')await page.locator('#autosync').click();
+ else await page.locator('#cluster').fill('Edited Cluster');
+ for(const observeOnly of [width===390,width!==390]){
   const {output}=await inspect(observeOnly);
   assert.deepEqual(output.recovery_options,[]);
-  assert.deepEqual(output.retained_draft_check,{status:'changed',check:'wizard_input_event'});
+  assert.deepEqual(output.retained_draft_check,{status:'changed',check:edit==='autosync'?'field_values':'wizard_input_event'});
  }
  await assert.rejects(f.runtime.recover(r.operation_id,{strategy:'abandon_operation',recoveryOperationId:'release',signal}),/save or discard.*Loginom wizard/);
- assert.equal(await page.locator('#cluster').inputValue(),'Edited Cluster');
+ const cluster=edit==='Cluster'?'Edited Cluster':'Cluster',autosync=edit!=='autosync';
+ assert.equal(await page.locator('#wizard').isVisible(),true);
+ assert.equal(await page.locator('#cluster').inputValue(),cluster);
+ assert.equal(await page.locator('#autosync.x-btn-pressed').count(),Number(autosync));
  await page.locator('#done').click();
  const resolved=await guard.finish('dock_operation_inspect',args,{structuredContent:await inspect(false)},undefined,signal);
  assert.equal(resolved.structuredContent.output.state,'resolved',JSON.stringify(resolved));
  assert.equal(resolved.structuredContent.output.cleanup_confirmed,true);
  assert.equal(resolved._meta.loginomFields.step.outcome,'released');
- assert.equal(await page.locator('#graph').getAttribute('data-saved-cluster'),'Edited Cluster');
+ assert.equal(await page.locator('#graph').getAttribute('data-saved-cluster'),cluster);
+ assert.equal(await page.locator('#graph').getAttribute('data-saved-autosync'),String(autosync));
 });
 
 test('step guard reads the original retained node window through CLI and RPC', {
@@ -543,6 +552,7 @@ test('step guard reads the original retained node window through CLI and RPC', {
   ['wizard','cli','manual_input_before_recover'],['wizard','cli','manual_input_before_close_confirmation'],
   ['wizard','cli','page_edit_before_recover'],['wizard','cli','grid_check_before_recover'],['wizard','cli','field_reorder_before_recover'],
   ['wizard','cli','page_edit_before_close_confirmation'],
+  ['wizard','cli','autosync_before_close_confirmation'],
   ['wizard','cli','page_roundtrip_before_recover'],['wizard','cli','page_roundtrip_before_close_confirmation'],
   ['wizard','cli','page_roundtrip_class_before_close_confirmation'],
   ['wizard','cli','password_before_recover'],['wizard','cli','large_grid_before_recover'],
@@ -561,10 +571,11 @@ test('step guard reads the original retained node window through CLI and RPC', {
   const uncaptured=fault==='password_before_recover'||fault==='large_grid_before_recover';
   const roundTrip=fault?.startsWith('page_roundtrip_');
   const classRoundTrip=fault==='page_roundtrip_class_before_close_confirmation';
+  const lateAutosync=fault==='autosync_before_close_confirmation';
   const beforeRecovery=fault==='manual_input_before_recover'||fault==='page_edit_before_recover'||gridCheck||reorder||uncaptured
    ||fault==='page_roundtrip_before_recover';
   const duringRecovery=fault==='manual_input_before_close_confirmation'||fault==='page_edit_before_close_confirmation'
-   ||fault==='page_roundtrip_before_close_confirmation'||classRoundTrip;
+   ||fault==='page_roundtrip_before_close_confirmation'||classRoundTrip||lateAutosync;
   const focusedCancel=fault==='focused_cancel_recovery';
   const decorateCancel=focusedCancel||fault==='manual_input_before_close_confirmation';
   const unchangedRecovery=fault==='unchanged_recovery'||focusedCancel;
@@ -584,6 +595,11 @@ test('step guard reads the original retained node window through CLI and RPC', {
    +(surface==='dialog'?'<div id="dialog" class="x-window" role="dialog">Confirmation</div>':''),
   }));
   await page.goto(origin+'/app');
+  if(lateAutosync)await page.locator('#wizard').evaluate(root=>{
+   const button=document.createElement('button');
+   button.dataset.tid=root.dataset.tid+';DerivedDataSourceOutputSocketWizard;btnAutoSyncThroughColumns';
+   button.className='x-btn-pressed';button.textContent='Auto sync';root.append(button);
+  });
   if(roundTrip)await page.locator('#wizard').evaluate((root,classRoundTrip)=>{
    if(classRoundTrip)document.head.insertAdjacentHTML('beforeend','<style>.x-hidden-display{display:none}</style>');
    const hidden=classRoundTrip?'class="x-hidden-display"':'hidden';
@@ -723,7 +739,8 @@ test('step guard reads the original retained node window through CLI and RPC', {
       assert.equal(await page.locator('#condition').inputValue(),'17');
      }
      if(duringRecovery&&action.ref==='yes'){
-      if(roundTrip)await editOtherPage();
+      if(lateAutosync)await page.getByText('Auto sync').evaluate(button=>button.classList.remove('x-btn-pressed'));
+      else if(roundTrip)await editOtherPage();
       else await editCondition();
      }
      const id='apply:release'+(++releaseGestures),action_key='ui.act';
@@ -804,7 +821,8 @@ test('step guard reads the original retained node window through CLI and RPC', {
   if(beforeRecovery||duringRecovery){
    await assert.rejects(recover,/save or discard.*Loginom wizard/);
    assert.equal(await page.locator('#confirm-close').count(),duringRecovery?1:0);
-   assert.equal(await page.locator('#condition').inputValue(),gridCheck||reorder||roundTrip?'17':'42');
+   assert.equal(await page.locator('#condition').inputValue(),gridCheck||reorder||roundTrip||lateAutosync?'17':'42');
+   if(lateAutosync)assert.equal(await page.getByText('Auto sync').getAttribute('class'),'');
    if(roundTrip)assert.equal(await page.locator('#second-condition').inputValue(),'42');
    if(gridCheck)assert.equal(await page.locator('.x-grid-checkcolumn-checked').count(),1);
    if(reorder)assert.match(await page.locator('.x-grid-row').first().innerText(),/Second/);

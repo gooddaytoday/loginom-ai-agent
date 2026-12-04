@@ -152,8 +152,9 @@ async function captureWorkspaceStep(page, options) {
       const file=packageNode.PackageFileName, nodeGuid=activeNode?.FGuid;
       const watchWizard=captureDraft&&node.surface==='wizard';
       const editors='.CodeMirror,.monaco-editor,.ace_editor';
+      const autoSync='[data-tid$=";btnAutoSyncThroughColumns"]';
       const fieldSelector='input:not([type="hidden"]),textarea,select,[contenteditable],.x-form-checkbox,.x-form-radio,'+editors
-        +(node.surface==='wizard'?',.x-grid-row,.x-grid-checkcolumn':'');
+        +(node.surface==='wizard'?',.x-grid-row,.x-grid-checkcolumn,'+autoSync:'');
       const draft=()=>{
         const fields=[...new Set(roots.flatMap(root=>[...root.querySelectorAll(fieldSelector)]))].filter(field=>{
           if(!watchWizard)return visible(field);
@@ -169,6 +170,7 @@ async function captureWorkspaceStep(page, options) {
           // Loginom Ext check state lives on the owner, not in input.value or .checked.
           if(field.matches('.x-form-checkbox,.x-form-radio'))value=JSON.stringify(['ext',!!field.closest('.x-form-cb-checked')]);
           else if(field.matches('.x-grid-checkcolumn'))value=JSON.stringify(field.classList.contains('x-grid-checkcolumn-checked'));
+          else if(field.matches(autoSync))value=JSON.stringify(field.classList.contains('x-btn-pressed'));
           else if(field.matches('.CodeMirror')){
             const editor=field.CodeMirror,doc=editor?.getDoc?.();
             if(editor?.getWrapperElement?.()!==field||!doc||typeof doc.getLine!=='function')return null;
