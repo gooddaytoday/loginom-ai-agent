@@ -96,6 +96,84 @@ test.skipIf(process.platform !== "linux")("Desktop refuses to save after a silen
   }
 })
 
+test("Host rejects new requests while preparing package-window shutdown", async () => {
+  const directory = await mkdtemp(join(fixture.directory, "close-admission-"))
+  const root = join(directory, "profile")
+  const resources = join(directory, "resources")
+  const requested = join(directory, "close-requested")
+  const response = join(directory, "close-response")
+  const forceClose = join(directory, "force-close")
+  const exited = join(directory, "viewer-exited")
+  const binary = process.platform === "win32" ? "bin/node.exe" : "bin/node"
+  await mkdir(join(resources, "bin"), { recursive: true })
+  await copyFile(fixture.node, join(resources, binary), constants.COPYFILE_FICLONE)
+  if (process.platform === "darwin") await buildKeychain(join(resources, "bin"))
+  await stageKnowledgeFixture(resources)
+  await writeFile(join(resources, "resource-manifest.json"), JSON.stringify({}))
+  await writeFile(
+    join(resources, "runtime/src/managed-entry.mjs"),
+    `
+    import { existsSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+    process.on('message', message => {
+      const send = result => process.send({ id: message.id, result });
+      if (message.operation === 'start')
+        return send({ protocol: 1, generation: message.input.generation, chat: message.input.chat, ready: true });
+      if (message.operation === 'closePackageView') {
+        if (existsSync(${JSON.stringify(forceClose)})) return send('closed');
+        writeFileSync(${JSON.stringify(requested)}, '');
+        const timer = setInterval(() => {
+          if (!existsSync(${JSON.stringify(response)})) return;
+          clearInterval(timer);
+          const result = readFileSync(${JSON.stringify(response)}, 'utf8');
+          unlinkSync(${JSON.stringify(response)});
+          unlinkSync(${JSON.stringify(requested)});
+          send(result);
+        }, 5);
+      }
+      if (message.operation === 'close') {
+        writeFileSync(${JSON.stringify(exited)}, '');
+        process.send({ id: message.id, result: { closed: true } }, () => process.disconnect());
+      }
+    });
+    `,
+  )
+  const store = connectionStore(join(root, "connection"), cliCredentials(process.platform, { root, resources }))
+  await store.stage({ generation: 1, revision: 1, url: "http://example.test", username: "user", apiKey: "", password: "" })
+  await store.activate(1)
+
+  const host = await launchNodeHost({ node: fixture.node, entry: fixture.entry, root, resources, headless: false })
+  try {
+    await expect(host.request("window.openPackage", { generation: 1, path: "/user/package.lgp" })).resolves.toBe("opened")
+
+    for (const outcome of ["unavailable", "closed"] as const) {
+      const close = host.close()
+      const settled = Promise.allSettled([close])
+      try {
+        const deadline = AbortSignal.timeout(5_000)
+        while (!(await Bun.file(requested).exists())) {
+          deadline.throwIfAborted()
+          await Bun.sleep(5)
+        }
+        await expect(host.request("connection.status", {}, 1_000)).rejects.toThrow("LOGINOM_HOST_CLOSED")
+      } finally {
+        await writeFile(response, outcome)
+        await settled
+      }
+      if (outcome === "unavailable") {
+        await expect(close).rejects.toThrow("LOGINOM_PACKAGE_VIEW_CLOSE_BLOCKED")
+        await expect(host.request("connection.status", {})).resolves.toMatchObject({ generation: 1 })
+      } else {
+        await close
+        expect(await Bun.file(exited).exists()).toBe(true)
+        expect(await host.exited).toEqual({ code: 0, signal: null })
+      }
+    }
+  } finally {
+    await writeFile(forceClose, "")
+    await host.close()
+  }
+}, 20_000)
+
 test("Desktop keeps write evidence through lost replies, pending Save readback, runtime replacement and restart", async () => {
   const releaseProbe = process.env.LOGINOM_DOCK_TEST_RELEASE_OUTPUT
   const chromiumRelease = releaseProbe ? await readFile(releaseProbe, "utf8") : "null"
