@@ -1,6 +1,7 @@
 import {readPreparedNodeContext, validatePreparedNodeContext} from './node-context.mjs';
 import {captureProcessNodeFocus,restoreProcessNodeFocus} from './process-node-focus.mjs';
 import {NODE_TYPES} from './node-contracts.mjs';
+import {schemaRowCountEvent} from './schema-row-counts.mjs';
 
 const nodeTypesByIcon=Object.fromEntries(Object.values(NODE_TYPES).map(node=>[node.icon_class,node.type]));
 
@@ -127,12 +128,13 @@ export function validateNodeUiAction(action, snapshot, preparedNodeContext) {
   return action;
 }
 
-export function workspaceUiCapability(page, task, readNodeContext, captureProcessFocus, restoreProcessFocus) {
+export function workspaceUiCapability(page, task, readNodeContext, captureProcessFocus, restoreProcessFocus, schemaEvent) {
   // Dispatch time consumes the bound node budget; it cannot restart in the browser.
   const started = Date.now(), deadline = Math.min(task.deadline??Infinity,task.deadline_at??Infinity,
     started + (task.output_settlement_read?.timeout_ms??task.settlement_timeout_ms??task.opening_timeout_ms??15000));
   const trace = [], handles = [];
   const wizardMessageObservations = new WeakSet();
+  let schemaLaunch;
   let postActionRoot;
   let wizardReadback;
   const wizardReadbackErrors={
@@ -2518,7 +2520,7 @@ function readRenderedInputMapping(observation) {
       scanStage='import_definitions';
       const columnBase=base+'ColumnDefsTuning;grdSettings;grd-1;normalHeaderCt;';
       const definitionElements=importFieldBase===columnBase
-        ? [...document.querySelectorAll('[data-tid^='+JSON.stringify(columnBase)+']')].filter(e=>{
+        ? [...wizardForms[0].querySelectorAll('[data-tid^='+JSON.stringify(columnBase)+']')].filter(e=>{
           charge();return /^\d{1,4}(?:_[0-4])?$/.test(getTid(e).slice(columnBase.length));}) : all;
       if(importFieldBase===columnBase&&definitionElements.length>6000) {
         throw scanLimitError('elements','Import definition inventory exceeds 1000 fields');
@@ -4536,7 +4538,10 @@ function readRenderedInputMapping(observation) {
         }
         return fresh;
       }
-      const messages={UI_SCAN_LIMIT:`Workspace scan budget exceeded (limit: ${limit_kind}, stage: ${scan_stage}); use root discovery and a narrower observation`,
+      const scanAdvice=scan_stage==='import_definitions'
+        ? 'the wizard checks all import definitions on every page; reduce the number of source columns before retrying'
+        : 'use root discovery and a narrower observation';
+      const messages={UI_SCAN_LIMIT:`Workspace scan budget exceeded (limit: ${limit_kind}, stage: ${scan_stage}); ${scanAdvice}`,
         UI_ROOT_STALE:'Observed root is detached, hidden, inactive or expired',
         UI_PORT_MENU_VISIBLE:'A port context menu is visible',
         UI_EPOCH_UNAVAILABLE:'DOM mutation tracking is unavailable',UI_OBSERVATION_FAILED:'Browser observation failed'};
@@ -5047,6 +5052,14 @@ function readRenderedInputMapping(observation) {
         record('ui_preconditions_verified', { verb: task.action.verb, refs });
         if(fieldBatch){outcome=await applyWizardFields(current,targets);break action;}
         if(retainedGesture)await checkRetainedGesture();
+        const binding=task.prepared_node_context;
+        if(schemaEvent&&binding&&(task.schema_launch||['finish_wizard','execute_wizard','deactivate_graph_node'].includes(task.action.verb))){
+          const scope={documentId:binding.document_id,origin:task.expected_origin,build:task.expected_build};
+          if(task.schema_launch){
+            schemaLaunch={...scope,binding,operationId:task.operation_id};
+            await page.evaluate(schemaEvent,{...schemaLaunch,...task.schema_launch,kind:'launch',startedAt:Date.now()}).catch(()=>false);
+          }else await page.evaluate(schemaEvent,{...scope,kind:'settings',nodeId:binding.node.node_id}).catch(()=>false);
+        }
         timeout();phase = 'applying'; effectPossible = true;
         const first = targets[0].handle;
         const clickTarget=(clickCount,button)=>clickAt(targets[0],clickCount,button);
@@ -6020,6 +6033,8 @@ function readRenderedInputMapping(observation) {
       try { outcome.output = { ...await readUi(false,false,!wizardReadbackRefused), verification_required: true }; }
       catch { outcome.output = { observation_required: true, verification_required: true }; }
     }
+    if(schemaLaunch&&outcome.status==='SUCCEEDED'&&effectPossible&&cleanupComplete)
+      await page.evaluate(schemaEvent,{...schemaLaunch,kind:'confirmed'}).catch(()=>false);
     return { ...outcome, cleanup_complete: cleanupComplete };
   })();
 }
@@ -6073,6 +6088,7 @@ export function makeWorkspaceUiCode(options, { snapshotArgument = false, downloa
     ...(downloadToastObservation?{download_toast_observation:true}:{}) };
   // Trusted composite operations may supply their own fresh native read after
   // a bounded preparatory gesture. This is not a public tool parameter.
-  if(snapshotArgument)return `async (page, snapshot) => (${workspaceUiCapability.toString()})(page, {...${JSON.stringify(task)},snapshot}, ${readPreparedNodeContext.toString()}, ${captureProcessNodeFocus.toString()}, ${restoreProcessNodeFocus.toString()})`;
-  return `async (page) => (${workspaceUiCapability.toString()})(page, ${JSON.stringify(task)}, ${readPreparedNodeContext.toString()}, ${captureProcessNodeFocus.toString()}, ${restoreProcessNodeFocus.toString()})`;
+  const schemaEvent=task.mode==='act'&&task.prepared_node_context?schemaRowCountEvent.toString():'undefined';
+  if(snapshotArgument)return `async (page, snapshot) => (${workspaceUiCapability.toString()})(page, {...${JSON.stringify(task)},snapshot}, ${readPreparedNodeContext.toString()}, ${captureProcessNodeFocus.toString()}, ${restoreProcessNodeFocus.toString()}, ${schemaEvent})`;
+  return `async (page) => (${workspaceUiCapability.toString()})(page, ${JSON.stringify(task)}, ${readPreparedNodeContext.toString()}, ${captureProcessNodeFocus.toString()}, ${restoreProcessNodeFocus.toString()}, ${schemaEvent})`;
 }

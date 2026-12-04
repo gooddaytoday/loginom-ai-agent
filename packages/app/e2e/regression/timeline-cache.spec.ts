@@ -232,17 +232,15 @@ test("keeps verified inline paths across a workspace tab switch", async ({ page 
     held.release()
   }
 
-  // Markdown that renders again repeats its lookups: expired positives keep their styling while revalidation is
-  // pending, and negatives must discover new files. Link results last as long as the session screen, which going
-  // Home unmounts, so the text changes in place.
+  // A new completed reply reuses the session's path cache. Expired positives are still styled during the
+  // lookup, and a new lookup can discover a previously missing file.
   await page.clock.setFixedTime(new Date("2026-10-21T00:01:01Z"))
   const refresh = await holdRoute(page, /\/api\/fs\/find\?/)
 
   try {
-    await workspace.push([textEnded(sourceID, directory)])
+    await workspace.push(inlinePathReply(sourceID, directory))
     await refresh.arrived
-    await expect(part(page, sourceID)).toContainText("again")
-    await expect(source).toHaveAttribute("data-inline-code-kind", "path")
+    await expect(followupPart(page, sourceID).locator("code")).toHaveAttribute("data-inline-code-kind", "path")
   } finally {
     refresh.release()
   }
@@ -250,9 +248,8 @@ test("keeps verified inline paths across a workspace tab switch", async ({ page 
   existing.add(other)
   await tab(page, targetID).click()
   await expect(target).toBeVisible()
-  await workspace.push([textEnded(targetID, other)])
-  await expect(part(page, targetID)).toContainText("again")
-  await expect(target).toHaveAttribute("data-inline-code-kind", "path")
+  await workspace.push(inlinePathReply(targetID, other))
+  await expect(followupPart(page, targetID).locator("code")).toHaveAttribute("data-inline-code-kind", "path")
 })
 
 test("scrolls within a long answer without mounting unrelated history", async ({ page }) => {
@@ -494,7 +491,7 @@ for (const grouped of [true, false]) {
             type: "assistant",
             agent: "build",
             model: { id: "claude-opus-4-6", providerID: "opencode" },
-            time: { created: 2, completed: 3 },
+            time: id === fixture.sourceID ? { created: 2 } : { created: 2, completed: 3 },
             content: [
               {
                 type: "tool",
@@ -517,7 +514,10 @@ for (const grouped of [true, false]) {
 
     const mock = await openTabs(
       page,
-      { pageMessages: (id) => ({ items: history[id] ?? [] }) },
+      {
+        pageMessages: (id) => ({ items: history[id] ?? [] }),
+        sessionStatus: { [fixture.sourceID]: { type: "busy" } },
+      },
       {
         settings: {
           general: {
@@ -550,19 +550,27 @@ for (const grouped of [true, false]) {
     await expect(shell).toHaveCount(0)
     expect(await original!.evaluate((element) => element.isConnected)).toBe(false)
     await expect(page.locator("[data-timeline-virtual-content]")).toHaveCount(1)
+
+    const active = {
+      location: { directory: fixture.directory },
+      data: { sessionID: fixture.sourceID, assistantMessageID: `msg_assistant_${fixture.sourceID}`, ordinal: 1 },
+    }
+
     await mock.push([
       {
-        id: "evt_cached_text",
+        ...active,
+        id: "evt_cached_text_started",
         created: 4,
-        type: "session.text.ended",
-        location: { directory: fixture.directory },
+        type: "session.text.started",
         durable: { aggregateID: fixture.sourceID, seq: 0, version: 1 },
-        data: {
-          sessionID: fixture.sourceID,
-          assistantMessageID: `msg_assistant_${fixture.sourceID}`,
-          ordinal: 0,
-          text: "Updated while inactive",
-        },
+      },
+      {
+        ...active,
+        id: "evt_cached_text",
+        created: 5,
+        type: "session.text.ended",
+        durable: { aggregateID: fixture.sourceID, seq: 1, version: 1 },
+        data: { ...active.data, text: "Updated while inactive" },
       },
     ])
     // The cached source timeline applies the update while detached; the destination stays selected.
@@ -606,15 +614,34 @@ function part(page: Page, sessionID: string) {
   return page.locator(`[data-timeline-part-id="answer_${sessionID}:text:0"]`)
 }
 
-function textEnded(sessionID: string, directory: string): OpenCodeEvent {
-  return {
-    id: `evt_text_${sessionID}`,
-    created: 4,
-    type: "session.text.ended",
+function followupPart(page: Page, sessionID: string) {
+  return page.locator(`[data-timeline-part-id="followup_${sessionID}:text:0"]`)
+}
+
+function inlinePathReply(sessionID: string, directory: string): OpenCodeEvent[] {
+  const data = { sessionID, assistantMessageID: `followup_${sessionID}` }
+
+  const event = (seq: number) => ({
+    id: `evt_text_${sessionID}_${seq}`,
+    created: 4 + seq,
     location: { directory },
-    durable: { aggregateID: sessionID, seq: 0, version: 1 },
-    data: { sessionID, assistantMessageID: `answer_${sessionID}`, ordinal: 0, text: "Inspect `src/file.ts` again." },
-  }
+    durable: { aggregateID: sessionID, seq, version: 1 as const },
+  })
+
+  return [
+    {
+      ...event(0),
+      type: "session.step.started",
+      data: { ...data, agent: "build", model: { id: "test", providerID: "opencode" }, started: 4 },
+    },
+    { ...event(1), type: "session.text.started", data: { ...data, ordinal: 0 } },
+    { ...event(2), type: "session.text.ended", data: { ...data, ordinal: 0, text: "Inspect `src/file.ts` again." } },
+    {
+      ...event(3),
+      type: "session.step.ended",
+      data: { ...data, finish: "stop", cost: 0, tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } } },
+    },
+  ]
 }
 
 function tab(page: Page, sessionID: string) {

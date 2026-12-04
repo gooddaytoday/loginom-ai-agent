@@ -1,3 +1,4 @@
+import { expectTargetSize, expectTextToFit, narrowViewports } from "../utils/narrow-layout"
 import { readFile } from "node:fs/promises"
 import { expect, test, type Page } from "@playwright/test"
 import { Schema } from "effect"
@@ -41,6 +42,68 @@ const override =
 const contributors = "https://api.github.com/repos/anomalyco/opencode/contributors?anon=1&per_page=1"
 
 test.use({ serviceWorkers: "block" })
+
+for (const { locale, width, version } of [
+  { locale: "ru", width: 1440, version: undefined },
+  { locale: "ru", width: 390, version: undefined },
+  { locale: "en", width: 1440, version: undefined },
+  ...[360, 390, 1440].map((width) => ({ locale: "ru", width, version: "0.0.0-dev-202612031234-dev" })),
+  { locale: "ru", width: 360, version: "0.5.0-beta.202612031234.123456" },
+]) {
+  const expectedVersion = version ?? "0.5.0"
+
+  test(`desktop updates show the entire version ${expectedVersion} (${locale}, ${width}px)`, async ({ page }) => {
+    await page.setViewportSize({ width, height: width === 1440 ? 900 : 844 })
+    await mockWorkspace(page, { name: "Desktop Updates", sessions: [], seed: { locale } })
+
+    const query = new URLSearchParams({
+      server: SERVER,
+      mode: "stopped",
+      locale,
+      "updater-state": JSON.stringify({ status: "idle" }),
+      "updater-check-result": JSON.stringify({ status: "up-to-date" }),
+    })
+
+    if (version) query.set("updater-version", version)
+
+    await page.goto(`/e2e/utils/settings-wsl.html?${query}`)
+
+    const russian = locale === "ru"
+    const updates = page.getByRole("region", { name: russian ? "Обновления" : "Updates", exact: true })
+
+    await expect(updates.getByText(expectedVersion, { exact: true })).toBeVisible()
+    await updates.getByRole("button", { name: russian ? "Проверить сейчас" : "Check now", exact: true }).click()
+
+    const toast = page.getByTestId(/^toast-v2-/).filter({
+      hasText: russian ? "У вас последняя версия" : "You have the latest version",
+    })
+
+    const versionText = toast.getByText(expectedVersion)
+
+    await expect(versionText).toBeVisible()
+
+    const overflow = await versionText.evaluate((text) => {
+      const toast = text.closest('[data-testid^="toast-v2-"]')
+
+      if (!toast) throw new Error("Missing update toast")
+
+      const card = toast.getBoundingClientRect()
+      const label = text.getBoundingClientRect()
+      const range = document.createRange()
+      range.selectNodeContents(text)
+      const content = range.getBoundingClientRect()
+
+      return Math.max(
+        Math.max(card.left, label.left) - content.left,
+        content.right - Math.min(card.right, label.right),
+        Math.max(card.top, label.top) - content.top,
+        content.bottom - Math.min(card.bottom, label.bottom),
+      )
+    })
+
+    expect(overflow, "version text extends outside the visible toast").toBeLessThanOrEqual(1)
+  })
+}
 
 test("diagnostics flags a disconnected catalog but treats a starting Loginom Host as neutral", async ({ page }, testInfo) => {
   const checks: unknown[] = []
@@ -172,6 +235,11 @@ test("diagnostics keeps the unsent composer model for status and download and ex
   await page.getByRole("dialog").getByRole("button", { name: /Review B/ }).click()
   await expect(composer).toHaveText("Review B")
 
+  const sessionHeaders: (string | undefined)[] = []
+  await page.route((url) => url.pathname.startsWith("/api/rpc/loginom.diagnostics/"), async (route) => {
+    sessionHeaders.push(route.request().headers()["x-opencode-session"])
+    await route.fallback()
+  })
   await page.keyboard.press("Control+,")
   const screen = page.getByTestId("settings-screen")
   await screen.getByRole("tab", { name: "Диагностика", exact: true }).click({ timeout: APP_READY_TIMEOUT })
@@ -186,6 +254,7 @@ test("diagnostics keeps the unsent composer model for status and download and ex
   await settings.getByRole("button", { name: "Сохранить отчёт для администратора", exact: true }).click()
   expect(JSON.parse(await readFile(await (await downloaded).path(), "utf8"))).toEqual(report)
   expect(sent).toEqual([])
+  expect(sessionHeaders).toEqual([sessionID, sessionID, sessionID])
   expect(calls).toEqual([
     { method: "status", directory, body: { input: { sessionID, model: selected, check: false } } },
     { method: "status", directory, body: { input: { sessionID, model: selected, check: true } } },
@@ -1104,6 +1173,58 @@ test("opening settings from a conversation focuses its first field", async ({ pa
   await expect(layout.getByRole("radio", { checked: true })).toBeFocused()
 })
 
+test("Escape clears a section search and closes each settings tab when there is no query", async ({ page }, testInfo) => {
+  await page.emulateMedia({ reducedMotion: "reduce" })
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.route("https://api.github.com/**", (route) => route.fulfill({ json: [] }))
+  const { session } = await openSession(page, { name: "Settings shortcut session" })
+  const settings = page.getByTestId("settings-screen")
+  const tabs = settings.locator(".settings-nav-groups").getByRole("tab")
+
+  await page.keyboard.press("Control+,")
+  await expect(settings.getByRole("tab", { name: "Diagnostics", exact: true })).toBeVisible()
+  const tabNames = (await tabs.allTextContents()).map((name) => name.trim())
+
+  for (const name of tabNames) {
+    await test.step(name, async () => {
+      await tabs.and(settings.getByRole("tab", { name, exact: true })).click()
+      const panel = settings.getByRole("tabpanel", { name, exact: true })
+      await expect(panel).toBeVisible()
+
+      if (name === "Models" || name === "Shortcuts") {
+        const search = panel.getByRole("searchbox", { name: name === "Models" ? "Search models" : "Search shortcuts" })
+        await search.fill("missing")
+        await page.keyboard.press("Escape")
+        await expect(search).toHaveValue("")
+        await expect(search).toBeFocused()
+      }
+
+      await page.keyboard.press("Escape")
+      await expect(settings).toBeHidden()
+
+      if (name === "Models") await page.screenshot({ path: testInfo.outputPath("models-after-empty-escape.png") })
+
+      await expect(page.getByRole("heading", { name: session.title, exact: true })).toBeVisible()
+      await page.keyboard.press("Control+,")
+    })
+  }
+})
+
+test("Escape closes Models from its empty search at narrow widths", async ({ page }, testInfo) => {
+  await page.emulateMedia({ reducedMotion: "reduce" })
+  await page.setViewportSize({ width: 390, height: 844 })
+  await openSession(page, { name: "Settings shortcut session" })
+  await page.keyboard.press("Control+,")
+  const settings = page.getByTestId("settings-screen")
+  await settings.getByRole("button", { name: "General", exact: true }).click()
+  await page.getByRole("menuitemradio", { name: "Models", exact: true }).click()
+  const search = settings.getByRole("searchbox", { name: "Search models", exact: true })
+  await expect(search).toHaveValue("")
+  await search.press("Escape")
+  await expect(settings).toBeHidden()
+  await page.screenshot({ path: testInfo.outputPath("models-narrow-after-empty-escape.png") })
+})
+
 test("profile instructions retain an unsaved draft after a failed save and enforce the UTF-8 limit", async ({ page }, testInfo) => {
   const draft = "Новые инструкции"
   const serviceDirectory = "/service"
@@ -1265,6 +1386,7 @@ test("Loginom settings recover from a cold Location, a slow Host and one dropped
     plugins: () => (registered ? [loginomProductPlugin] : []),
     onRpc(request) {
       if (request.rpcID === "loginom.connection" && request.method === "probe") return fixture.onRpc?.(request)
+
       if (request.rpcID !== "loginom.connection" || request.method !== "status") return
 
       if (!registered) {
@@ -3875,6 +3997,37 @@ const consoleIntegrations = [
   { id: "opencode-go", name: "OpenCode Go", methods: [{ type: "key" }], connections: [] },
 ] satisfies IntegrationInfo[]
 
+test("providers: Escape restores focus to the same Connect button after a catalog refresh", async ({ page }) => {
+  let consoleName = "OpenCode Console"
+
+  const { settings } = await open(page, {
+    integrations: () =>
+      consoleIntegrations.map((integration) =>
+        integration.id === "opencode" ? { ...integration, name: consoleName } : integration,
+      ),
+  })
+
+  await settings.getByRole("tab", { name: "Providers", exact: true }).click()
+
+  const connect = settings
+    .locator(".settings-provider-row", { hasText: consoleName })
+    .getByRole("button", { name: "Connect", exact: true })
+
+  const original = await connect.elementHandle()
+  await connect.click()
+  const methods = page.getByRole("dialog", { name: "Connect OpenCode Console", exact: true })
+  await expect(methods.getByRole("button", { name: "OpenCode Console account", exact: true })).toBeVisible()
+
+  consoleName = "OpenCode Console (refreshed)"
+  await page.keyboard.press("Escape")
+  await expect(methods).toBeHidden()
+  await expect(settings.getByText(consoleName, { exact: true })).toBeVisible()
+  await expect.poll(() => original?.evaluate((button) => button === document.activeElement)).toBe(true)
+
+  await page.keyboard.press("Escape")
+  await expect(settings).toBeHidden()
+})
+
 test("providers: OpenCode Console signs in from its method list", async ({ page, context }) => {
   const url = "https://auth.example.test/device?user_code=ABCD-EFGH"
   await context.route("https://auth.example.test/**", (route) => route.fulfill({ body: "Sign in" }))
@@ -3900,6 +4053,218 @@ test("providers: OpenCode Console signs in from its method list", async ({ page,
   await expect(signIn.getByRole("group", { name: "Device code: ABCD-EFGH", exact: true })).toBeVisible()
   await expect(signIn.getByRole("button", { name: "Copy sign-in link", exact: true })).toBeVisible()
 })
+
+for (const outcome of ["cancelled", "denied", "pending"] as const) {
+  test(`providers: Escape closes Console OAuth and Settings after ${outcome} and lost focus`, async ({
+    page,
+    context,
+  }) => {
+    const url = "https://auth.example.test/device?user_code=ABCD-EFGH"
+    const error = outcome === "denied" ? "access_denied" : "Authorization cancelled"
+    let returned = false
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await context.route("https://auth.example.test/**", (route) => route.fulfill({ body: "Device sign-in" }))
+
+    const { settings } = await open(page, {
+      integrations: consoleIntegrations,
+      onIntegrationOAuth: () => ({ url }),
+      onIntegrationOAuthStatus: () =>
+        returned && outcome !== "pending" ? { status: "failed", message: error } : "pending",
+    })
+
+    await settings.getByRole("tab", { name: "Providers", exact: true }).click()
+
+    const connect = settings
+      .locator(".settings-provider-row", { hasText: "OpenCode Console" })
+      .getByRole("button", { name: "Connect", exact: true })
+
+    await connect.click()
+    const popup = context.waitForEvent("page")
+    await page.getByRole("button", { name: "OpenCode Console account", exact: true }).click()
+    const signInPage = await popup
+    await expect(signInPage).toHaveURL(url)
+    const dialog = page.getByRole("dialog")
+    await expect(dialog.getByRole("group", { name: "Device code: ABCD-EFGH", exact: true })).toBeVisible()
+    await signInPage.close()
+    await page.bringToFront()
+    returned = true
+
+    if (outcome !== "pending") {
+      const message =
+        outcome === "denied" ? "Access was denied in Console. Try again when you're ready to connect." : error
+
+      await expect(dialog.getByText(message, { exact: true })).toBeVisible()
+    }
+
+    // Returning from an external browser can leave the app without an active control.
+    await page.evaluate(() => {
+      if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
+    })
+    await expect(dialog).toBeFocused()
+    await page.keyboard.press("Escape")
+    await expect(dialog).toBeHidden()
+    await expect(settings).toBeVisible()
+    await page.keyboard.press("Escape")
+    await expect(settings).toBeHidden()
+  })
+}
+
+for (const catalog of ["delayed", "empty"] as const) {
+  test(`providers: Escape closes Settings after connecting an OpenRouter key when the catalog is ${catalog}`, async ({
+    page,
+  }) => {
+    let saved = false
+    let published = catalog === "empty"
+
+    const { settings } = await open(page, {
+      provider: () =>
+        saved
+          ? {
+              all: [
+                {
+                  id: "openrouter",
+                  name: "OpenRouter",
+                  models: catalog === "empty" ? {} : { test: { id: "test", name: "Test model" } },
+                },
+              ],
+              connected: published ? ["openrouter"] : [],
+              default: {},
+            }
+          : NO_PROVIDER,
+      integrations: [{ id: "openrouter", name: "OpenRouter", methods: [{ type: "key" }], connections: [] }],
+      onConnectKey: () => {
+        saved = true
+      },
+    })
+
+    await settings.getByRole("tab", { name: "Providers", exact: true }).click()
+
+    const connect = settings
+      .locator(".settings-provider-row", { hasText: "OpenRouter" })
+      .getByRole("button", { name: "Connect", exact: true })
+
+    await connect.click()
+    const dialog = page.getByRole("dialog")
+    await dialog.getByPlaceholder("API key").fill("sk-fixture")
+    await dialog.getByRole("button", { name: "Continue", exact: true }).click()
+
+    if (catalog === "delayed") {
+      await expect(dialog.getByText("Test model", { exact: true })).toBeVisible()
+      const refresh = await holdRoute(page, /\/api\/provider(\?|$)/, { method: "GET" })
+
+      try {
+        await page.keyboard.press("Escape")
+        await expect(dialog).toBeHidden()
+        await refresh.arrived
+        await expect(connect).toBeFocused()
+        published = true
+      } finally {
+        refresh.release()
+      }
+    } else {
+      await expect(page.getByText("OpenRouter connected", { exact: true })).toBeVisible()
+      await expect(dialog).toBeHidden()
+    }
+
+    const row = settings.getByRole("group", { name: "OpenRouter", exact: true })
+    await expect(row).toBeVisible()
+    await expect(connect).toHaveCount(0)
+    await expect(row).toBeFocused()
+    await page.keyboard.press("Escape")
+    await expect(settings).toBeHidden()
+  })
+}
+
+for (const platform of ["Web", "Desktop"] as const) {
+  for (const width of [1440, 390]) {
+    test(`providers: two Escapes close Console OAuth and Settings in ${platform} (${width}px)`, async ({
+      page,
+      context,
+    }, testInfo) => {
+      const url = "https://auth.example.test/device?user_code=ABCD-EFGH"
+      let authorized = false
+      await page.setViewportSize({ width, height: 900 })
+      await context.route("https://auth.example.test/**", (route) => route.fulfill({ body: "Device sign-in" }))
+
+      const workspace = await mockWorkspace(page, {
+        name: "Settings demo",
+        directory,
+        provider: () =>
+          authorized
+            ? {
+                all: [
+                  { id: "opencode", integrationID: "opencode", name: "Workspace / OpenCode", models: {} },
+                  { id: "console-google", integrationID: "opencode", name: "Workspace / Google", models: {} },
+                ],
+                connected: ["opencode", "console-google"],
+                default: {},
+              }
+            : NO_PROVIDER,
+        integrations: () =>
+          consoleIntegrations.map((integration) =>
+            integration.id === "opencode" && authorized
+              ? {
+                  ...integration,
+                  connections: [{ type: "credential", id: "cred_console", label: "Workspace", method: "oauth" }],
+                }
+              : integration,
+          ),
+        onIntegrationOAuth: () => ({ url }),
+        onIntegrationOAuthStatus: () => (authorized ? "complete" : "pending"),
+      })
+
+      await page.goto(
+        platform === "Desktop"
+          ? `/e2e/utils/settings-wsl.html?${new URLSearchParams({ server: workspace.server, mode: "ready", path: "/" })}`
+          : "/",
+      )
+
+      if (width === 390) await page.getByRole("button", { name: "Tabs", exact: true }).click()
+      await page.getByRole("button", { name: "Settings", exact: true }).click()
+
+      const settings = page.getByTestId("settings-screen")
+
+      if (width === 390) {
+        await settings.getByRole("button", { name: "General", exact: true }).click()
+        await page.getByRole("menuitemradio", { name: "Providers", exact: true }).click()
+      } else {
+        await settings.getByRole("tab", { name: "Providers", exact: true }).click()
+      }
+
+      const connect = settings
+        .locator(".settings-provider-row", { hasText: "OpenCode Console" })
+        .getByRole("button", { name: "Connect", exact: true })
+
+      await connect.click()
+      const methods = page.getByRole("dialog", { name: "Connect OpenCode Console", exact: true })
+      const popup = context.waitForEvent("page")
+      await methods.getByRole("button", { name: "OpenCode Console account", exact: true }).click()
+      const signInPage = await popup
+      await expect(signInPage).toHaveURL(url)
+
+      const signIn = page.getByRole("dialog", { name: "Connecting to OpenCode Console", exact: true })
+      await expect(signIn.getByRole("group", { name: "Device code: ABCD-EFGH", exact: true })).toBeVisible()
+      await signInPage.close()
+      authorized = true
+
+      const dialog = page.getByRole("dialog")
+      await expect(dialog.getByText("OpenCode connected", { exact: true })).toBeVisible()
+      await page.screenshot({ path: testInfo.outputPath("console-oauth-complete.png") })
+      await page.keyboard.press("Escape")
+      await expect(dialog).toBeHidden()
+
+      const connected = settings.locator('[data-component="connected-providers-section"]')
+      const row = connected.locator('[data-provider-id="opencode"]')
+      await expect(row.getByText("OpenCode Console", { exact: true })).toBeVisible()
+      await expect(connect).toHaveCount(0)
+      await expect(row).toBeFocused()
+      await page.screenshot({ path: testInfo.outputPath("console-connected-focus.png") })
+
+      await page.keyboard.press("Escape")
+      await expect(settings).toBeHidden()
+    })
+  }
+}
 
 for (const width of [1280, 480]) {
   test(`providers: Desktop completes device sign-in without a Console return link (${width}px)`, async ({
@@ -4372,6 +4737,25 @@ test("providers: the Russian dialog lists other providers and warns when saving 
   await expect.poll(() => notice.evaluate((element) => element.getBoundingClientRect().top)).toBeLessThan(160)
 })
 
+test("providers: Escape cancels custom server removal before closing Settings", async ({ page }) => {
+  const providerID = `loginom-model-server-${"1".repeat(64)}`
+
+  const { settings } = await open(page, {
+    provider: { all: [{ id: providerID, name: "Local server", models: {} }], connected: [providerID], default: {} },
+  })
+
+  await settings.getByRole("tab", { name: "Providers", exact: true }).click()
+  const row = settings.locator(".settings-provider-row", { hasText: "Local server" })
+  await row.getByRole("button", { name: "Remove server", exact: true }).click()
+  const confirmation = page.getByRole("dialog", { name: "Remove server", exact: true })
+  await expect(confirmation).toBeVisible()
+  await page.keyboard.press("Escape")
+  await expect(confirmation).toBeHidden()
+  await expect(row).toBeVisible()
+  await page.keyboard.press("Escape")
+  await expect(settings).toBeHidden()
+})
+
 test("providers: a partial custom server removal explains the failure and can be retried", async ({ page }) => {
   const providerID = `loginom-model-server-${"1".repeat(64)}`
   let attempts = 0
@@ -4491,8 +4875,16 @@ test("providers: the connect dialog lists connected providers and manages their 
   await expect(list.getByRole("radio")).toHaveText(["Home", "Work"])
   await expect(page.getByRole("dialog", { name: "OpenAI", exact: true })).toBeVisible()
 
-  await list.getByRole("button", { name: "Work options", exact: true }).click()
-  await page.getByRole("menuitem", { name: "Remove", exact: true }).click()
+  const workOptions = list.getByRole("button", { name: "Work options", exact: true })
+  const removeWork = page.getByRole("menuitem", { name: "Remove", exact: true })
+  await workOptions.click()
+  await expect(removeWork).toBeVisible()
+  await page.keyboard.press("Escape")
+  await expect(removeWork).toBeHidden()
+  await expect(page.getByRole("dialog", { name: "OpenAI", exact: true })).toBeVisible()
+  await expect(workOptions).toBeFocused()
+  await workOptions.click()
+  await removeWork.click()
   await expect(dialog.getByText("Remove Work?", { exact: true })).toBeVisible()
 
   const removed = page.waitForRequest(
@@ -4506,6 +4898,40 @@ test("providers: the connect dialog lists connected providers and manages their 
   await expect(dialog.getByPlaceholder("API key")).toBeVisible()
   await dialog.getByRole("button", { name: "Navigate back", exact: true }).click()
   await expect(list).toBeVisible()
+})
+
+test("providers: Escape closes Work options first after the open menu loses focus", async ({ page }) => {
+  const account = { type: "credential", id: "cred_work", label: "Work", method: "key" } satisfies ConnectionInfo
+  await mockWorkspace(page, {
+    name: "Settings demo",
+    integrations: [{ id: "openai", name: "OpenAI", methods: [{ type: "key" }], connections: [account] }],
+  })
+
+  await page.goto("/settings?tab=providers")
+  const settings = page.getByTestId("settings-screen")
+  const showMore = settings.getByRole("button", { name: "Show more providers", exact: true })
+  await showMore.click()
+  await page.getByRole("dialog").locator('[data-provider-id="openai"]').click()
+
+  const dialog = page.getByRole("dialog", { name: "OpenAI", exact: true })
+  const workOptions = dialog.getByRole("button", { name: "Work options", exact: true })
+  await workOptions.click()
+  const menu = page.getByRole("menu")
+  await expect(menu).toBeFocused()
+  await menu.blur()
+  await expect(page.locator("body")).toBeFocused()
+  await expect(menu).toBeVisible()
+
+  await page.keyboard.press("Escape")
+  await expect(menu).toBeHidden()
+  await expect(dialog).toBeVisible()
+  await expect(workOptions).toBeFocused()
+
+  await page.keyboard.press("Escape")
+  await expect(dialog).toBeHidden()
+  await expect(showMore).toBeFocused()
+  await page.keyboard.press("Escape")
+  await expect(settings).toBeHidden()
 })
 
 test("providers: adding an account starts a lone method once", async ({ page, context }) => {
@@ -4729,6 +5155,37 @@ test("providers: the account options rename and remove the active account", asyn
   await settings.getByRole("button", { name: "Shared options", exact: true }).click()
   await page.getByRole("menuitem", { name: "Remove", exact: true }).click()
   await expect.poll(() => removed).toEqual(["cred_work"])
+})
+
+test("providers: Escape closes Settings after removing the last OpenRouter account", async ({ page }) => {
+  const account = { type: "credential", id: "cred_openrouter", label: "Work", method: "key" } satisfies ConnectionInfo
+  let removed = false
+
+  const { settings } = await open(page, {
+    provider: () =>
+      removed
+        ? NO_PROVIDER
+        : { all: [{ id: "openrouter", name: "OpenRouter", models: {} }], connected: ["openrouter"], default: {} },
+    integrations: () => [
+      { id: "openrouter", name: "OpenRouter", methods: [{ type: "key" }], connections: removed ? [] : [account] },
+    ],
+  })
+
+  page.on("request", (request) => {
+    if (request.method() === "DELETE" && new URL(request.url()).pathname === "/api/credential/cred_openrouter")
+      removed = true
+  })
+
+  await settings.getByRole("tab", { name: "Providers", exact: true }).click()
+  const row = settings.getByRole("group", { name: "OpenRouter", exact: true, includeHidden: true })
+  await row.getByRole("button", { name: "Work options", exact: true }).click()
+  const menu = page.getByRole("menu")
+  await menu.getByRole("menuitem", { name: "Remove", exact: true }).click()
+  await expect(menu).toBeHidden()
+  await expect(row).toHaveCount(0)
+  expect(removed).toBe(true)
+  await page.keyboard.press("Escape")
+  await expect(settings).toBeHidden()
 })
 
 test("providers: a disconnect that finds no stored credentials keeps the provider connected", async ({ page }) => {
@@ -5256,5 +5713,28 @@ for (const viewport of [
         .poll(() => main.evaluate((element) => element.scrollWidth - element.clientWidth))
         .toBeLessThanOrEqual(1)
     }
+  })
+}
+
+for (const viewport of narrowViewports) {
+  test(`narrow layout: interface mode names fit at ${viewport.width}px`, async ({ page }) => {
+    await page.setViewportSize(viewport)
+    await mockWorkspace(page, { name: "Interface modes", seed: { locale: "ru" } })
+    await page.goto("/settings")
+    const modes = page.getByRole("group", { name: "Вид интерфейса", exact: true })
+    await modes.scrollIntoViewIfNeeded()
+
+    for (const name of ["Вкладки сверху", "Вкладки сбоку"]) {
+      await expectTextToFit(modes.getByText(name, { exact: true }))
+    }
+  })
+
+  test(`narrow layout: more providers has a full-size target at ${viewport.width}px`, async ({ page }) => {
+    await page.setViewportSize(viewport)
+    await mockWorkspace(page, { name: "Providers", seed: { locale: "ru" } })
+    await page.goto("/settings?tab=providers")
+    const more = page.getByRole("button", { name: "Показать больше провайдеров", exact: true })
+    await more.scrollIntoViewIfNeeded()
+    await expectTargetSize(more)
   })
 }

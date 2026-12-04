@@ -1,5 +1,6 @@
 import { Tabs } from "@opencode/ui/tabs"
 import { useDialog } from "@opencode/ui/context/dialog"
+import { makeEventListener } from "@solid-primitives/event-listener"
 import { createEffect, createMemo, For, on, onCleanup, onMount, Show, Switch, Match, type Accessor } from "solid-js"
 import { createStore } from "solid-js/store"
 import { useLanguage } from "@/runtime/i18n/language"
@@ -67,21 +68,44 @@ export function SettingsScreen() {
   const global = useGlobal()
   let root: HTMLDivElement | undefined
 
+  const onEscape = (event: KeyboardEvent) => {
+    if (event.key !== "Escape" || event.defaultPrevented || dialog.active) return
+
+    event.preventDefault()
+    surface.search.escape()
+  }
+
   onMount(() => {
-    const fields = root?.querySelectorAll<HTMLElement>(
+    const screen = root
+
+    if (!screen) return
+
+    const fields = screen.querySelectorAll<HTMLElement>(
       '[role="tabpanel"] :is(input:not([type="hidden"], [type="radio"]), input[type="radio"]:checked, textarea, select, [role="combobox"], [role="switch"], [role="checkbox"])' +
         ':not(:disabled, [readonly], [aria-disabled="true"], [tabindex="-1"])',
     )
 
     const field =
-      surface.route().type === "session" && fields
+      surface.route().type === "session"
         ? Array.from(fields).find((element) => element.getClientRects().length > 0)
         : undefined
 
-    const target = field ?? root
+    const target = field ?? screen
 
-    target?.focus({ preventScroll: true })
-    onCleanup(surface.search.attach(root!))
+    target.focus({ preventScroll: true })
+    onCleanup(surface.search.attach(screen))
+    onCleanup(dialog.setFocusFallback(screen))
+    makeEventListener(window, "keydown", (event) => {
+      if (event.target === document.body) onEscape(event)
+    })
+
+    // A catalog update can remove the focused row after a dialog or menu has already closed.
+    const observer = new MutationObserver(() => {
+      if (document.activeElement === document.body && !dialog.active) screen.focus({ preventScroll: true })
+    })
+
+    observer.observe(screen, { childList: true, subtree: true })
+    onCleanup(() => observer.disconnect())
   })
   createEffect(() => surface.search.sync(surface.view()))
   createEffect(
@@ -141,11 +165,7 @@ export function SettingsScreen() {
       data-testid="settings-screen"
       class="settings-screen"
       tabIndex={-1}
-      onKeyDown={(event) => {
-        if (event.key !== "Escape" || event.defaultPrevented || dialog.active) return
-        event.preventDefault()
-        surface.search.escape()
-      }}
+      onKeyDown={onEscape}
     >
       <Switch>
         <Match when={surface.view().type === "root"}>

@@ -7,6 +7,7 @@ import type {
   SessionMessageGetOutput,
 } from "@opencode/client/promise"
 import type { ClientApi } from "@opencode/protocol/client"
+import { RpcInternalError } from "@opencode/protocol/errors"
 import { HttpApi, HttpApiEndpoint, HttpApiGroup, HttpApiSchema } from "effect/http-api"
 import { Patch as ConfigPatch } from "@opencode/schema/config"
 import { PersistentPty } from "@opencode/schema/persistent-pty"
@@ -258,6 +259,13 @@ const Group = HttpApiGroup.make("mock")
   .add(HttpApiEndpoint.get("projectList", "/api/project", { success: Json }))
   .add(HttpApiEndpoint.get("experimentalProjectList", "/api/experimental/project", { success: Json }))
   .add(
+    HttpApiEndpoint.delete("experimentalProjectForget", "/api/experimental/project/:projectID", {
+      params: { projectID: Schema.String },
+      success: NoContent,
+      error: Unsupported,
+    }),
+  )
+  .add(
     HttpApiEndpoint.patch("projectUpdate", "/api/project/:projectID", {
       params: { projectID: Schema.String },
       payload: JsonPayload,
@@ -407,7 +415,7 @@ const Group = HttpApiGroup.make("mock")
       params: { rpcID: Schema.String, method: Schema.String },
       payload: JsonPayload,
       success: Json,
-      error: [Unsupported, MockRpcError, MockServiceUnavailable.pipe(HttpApiSchema.status(503))],
+      error: [Unsupported, MockRpcError, RpcInternalError, MockServiceUnavailable.pipe(HttpApiSchema.status(503))],
     }),
   )
   .add(
@@ -419,6 +427,8 @@ const Group = HttpApiGroup.make("mock")
         Unsupported,
         MockServiceUnavailable.pipe(HttpApiSchema.status(503)),
         MockRpcError,
+        RpcInternalError,
+        MockSessionNotFound.pipe(HttpApiSchema.status(404)),
       ],
     }),
   )
@@ -447,7 +457,11 @@ const Group = HttpApiGroup.make("mock")
       params: SessionParams,
       payload: Schema.Struct({ confirmedSessionIDs: Schema.Array(Schema.String) }),
       success: NoContent,
-      error: [MockInboxConflict, MockNotFound.pipe(HttpApiSchema.status(404))],
+      error: [
+        MockInboxConflict,
+        MockNotFound.pipe(HttpApiSchema.status(404)),
+        MockServiceUnavailable.pipe(HttpApiSchema.status(503)),
+      ],
     }),
   )
   .add(

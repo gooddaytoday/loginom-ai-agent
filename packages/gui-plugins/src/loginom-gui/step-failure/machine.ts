@@ -2,6 +2,7 @@ import {
   attemptsIn,
   facts,
   failedRead,
+  interruptedWriteWithContents,
   isPoll,
   isRead,
   receiptPending,
@@ -9,16 +10,18 @@ import {
   succeeded,
   unresolvedWrite,
   type Attempt as StepAttempt,
-  type Failure,
+  type Failure as StepFailure,
   type OriginCall as StepOrigin,
-  type WriteFailure,
+  type WriteFailure as StepWriteFailure,
 } from "@loginom-ai-agent/loginom-agent/step-attempts"
-import type { Step } from "@loginom-ai-agent/loginom-host/step-state"
+import { AcceptedFileConflict, type ConfirmedWriteAcceptance, type Step } from "@loginom-ai-agent/loginom-host/step-state"
 import type { SessionMessageAssistantTool, SessionMessageInfo } from "@opencode/client/promise"
 import type { SessionMessage } from "@opencode/schema/session-message"
 import { Option, Schema } from "effect"
 
-export type { Failure }
+type WriteFailure = StepWriteFailure & ({ reaccept?: undefined } | { reaccept: string; conflictAt: number })
+
+export type Failure = Extract<StepFailure, { kind: "read" }> | WriteFailure
 
 export type Retry = { id: string; status: "pending" | "failed" }
 
@@ -37,7 +40,7 @@ type RecoveryUser = Pick<Extract<SessionMessageInfo, { type: "user" }>, "type" |
 export type RecoveryMessage =
   | RecoveryUser
   | Pick<Extract<SessionMessageInfo, { type: "assistant" }>, "type" | "id" | "content" | "time" | "finish">
-  | Pick<Extract<SessionMessageInfo, { type: "idle" }>, "type" | "id">
+  | Pick<Extract<SessionMessageInfo, { type: "idle" }>, "type" | "id" | "interruption">
 
 export type RetryOrigin = { callID: string; messageID?: string; before: number }
 
@@ -51,16 +54,67 @@ type History = {
 
 const retrySource = Schema.decodeUnknownOption(Schema.NonEmptyString)
 
-function recordWrite(writes: Map<string, WriteFailure>, attempt: Attempt, failure?: WriteFailure) {
+const fileConflict = Schema.decodeUnknownOption(AcceptedFileConflict)
+
+export function failureKey(failure: Failure) {
+  return JSON.stringify([failure.kind, failure.messageID, failure.id, failure.kind === "write" && failure.operationId])
+}
+
+function conflictFailure({ result, messageID }: Attempt): WriteFailure | undefined {
+  if (result.state.status !== "error" || result.state.metadata?.loginomHostError !== "LOGINOM_ACCEPTED_FILE_CHANGED")
+    return
+
+  const conflict = Option.getOrUndefined(fileConflict(result.state.metadata.loginomFileConflict))
+
+  if (!conflict) return
+
+  return {
+    kind: "write",
+    id: result.id,
+    messageID,
+    tool: result.name,
+    operationId: result.id,
+    contents: conflict.contents,
+    reaccept: conflict.writeID,
+    conflictAt: result.time.completed ?? result.time.created,
+  }
+}
+
+function recordWrite(
+  writes: Map<string, WriteFailure>,
+  attempt: Attempt,
+  confirmations: readonly (typeof ConfirmedWriteAcceptance.Type)[],
+  failure?: WriteFailure,
+) {
+  // Before the journal recorded reacceptance call IDs, a later Save proved which accepted revision it used.
+  for (const confirmation of confirmations) {
+    if ("otherSession" in confirmation ||
+      confirmation.messageID !== attempt.messageID || confirmation.callID !== attempt.call.id) continue
+
+    for (const [key, previous] of writes) {
+      if (previous.reaccept === confirmation.writeID && previous.conflictAt <= confirmation.acceptedAt)
+        writes.delete(key)
+    }
+  }
+
   if (failure) {
-    writes.set(failure.operationId, failure)
+    if (failure.reaccept) {
+      for (const [operationId, previous] of writes) {
+        if (previous.reaccept === failure.reaccept) writes.delete(operationId)
+      }
+    }
+
+    const key = failure.reaccept ? failureKey(failure) : failure.operationId
+    writes.delete(key)
+    writes.set(key, failure)
 
     return
   }
 
   const value = facts(attempt.result)
 
-  if (value?.state !== "settled" || !(succeeded(attempt.result) || value.status === "NOT_APPLIED")) return
+  if (value?.state !== "settled" ||
+    !(succeeded(attempt.result) || value.status === "NOT_APPLIED" || value.step?.outcome === "released")) return
 
   const unknown = writes.get(value.operationId)
 
@@ -75,19 +129,21 @@ function recoverTurn(
   writes: Map<string, WriteFailure>,
   roots: Map<string, OriginCall>,
   older: ReadonlyMap<string, OriginCall> | undefined,
+  confirmations: readonly (typeof ConfirmedWriteAcceptance.Type)[],
   latest = false,
 ): TurnRecovery {
   const source = Option.getOrUndefined(retrySource(user?.metadata?.loginomRetry))
   const original = source ? sources.get(source) : undefined
   const { attempts, read } = attemptsIn<SessionMessageAssistantTool>(turn, roots)
   let write: WriteFailure | undefined
+  const restarted = turn.some((message) => message.type === "idle" && message.interruption?.reason === "restart")
 
   for (const attempt of attempts) {
-    write = unresolvedWrite(attempt)
+    write = conflictFailure(attempt) ?? unresolvedWrite(attempt) ?? (restarted ? interruptedWriteWithContents(attempt) : undefined)
 
     if (write) sources.set(write.id, { failure: write, messageID: attempt.messageID, call: attempt.call })
 
-    recordWrite(writes, attempt, write)
+    recordWrite(writes, attempt, confirmations, write)
   }
 
   const readFailure: Failure | undefined = read && {
@@ -118,7 +174,7 @@ function recoverTurn(
   const result = matched?.result
 
   if (result && succeeded(result)) {
-    if (original?.failure.kind === "write") writes.delete(original.failure.operationId)
+    if (original?.failure.kind === "write") writes.delete(original.failure.reaccept ? failureKey(original.failure) : original.failure.operationId)
 
     return { confirmed: result.id, current }
   }
@@ -158,6 +214,8 @@ export function recoveryHistory(
   messages: readonly SessionMessageInfo[],
   older?: ReadonlyMap<string, OriginCall>,
   preceding: readonly RecoveryMessage[] = [],
+  accepted: (failure: WriteFailure) => boolean = () => false,
+  confirmations: readonly (typeof ConfirmedWriteAcceptance.Type)[] = [],
 ): History {
   const confirmed = new Set<string>()
   const attempted = new Set<string>()
@@ -184,38 +242,66 @@ export function recoveryHistory(
 
     if (source) attempted.add(source)
 
-    const turn = recoverTurn(user, transcript.slice(start, index), sources, writes, roots, older)
+    const turn = recoverTurn(user, transcript.slice(start, index), sources, writes, roots, older, confirmations)
 
     if (turn.confirmed) confirmed.add(turn.confirmed)
 
     if (turn.missing) missing.push(turn.missing)
+
+    for (const [key, failure] of writes) {
+      if (failure.contents && accepted(failure)) writes.delete(key)
+    }
+
     user = message
     start = index + 1
   }
 
-  const latest = recoverTurn(user, transcript.slice(start), sources, writes, roots, older, true)
+  const latest = recoverTurn(user, transcript.slice(start), sources, writes, roots, older, confirmations, true)
 
   if (latest.confirmed) confirmed.add(latest.confirmed)
 
   if (latest.missing) missing.push(latest.missing)
 
-  return { current: latest.current, confirmed, attempted, writes: [...writes.values()], missing }
+  const closedElsewhere = (failure: Failure) =>
+    failure.kind === "write" && failure.reaccept !== undefined && confirmations.some((proof) =>
+      "otherSession" in proof && proof.writeID === failure.reaccept && failure.conflictAt <= proof.acceptedAt)
+
+  return {
+    current: latest.current && !closedElsewhere(latest.current.failure) ? latest.current : undefined,
+    confirmed,
+    attempted,
+    writes: [...writes.values()].filter((failure) => !closedElsewhere(failure)),
+    missing,
+  }
 }
 
 export function currentRecovery(history: History, state: (failure: Failure) => State): Recovery | undefined {
-  const unresolved = history.writes.find((failure) => {
+  const unresolved = history.writes.findLast((failure) => {
     const check = checkedOperation(failure, state(failure))
 
-    return check?.kind !== "applied" && check?.kind !== "not_applied" && failure.step?.outcome !== "not_applied"
+    return (
+      check?.kind !== "applied" &&
+      check?.kind !== "not_applied" &&
+      check?.kind !== "released" &&
+      check?.kind !== "resolved_by_user" &&
+      check?.kind !== "missing" &&
+      failure.step?.outcome !== "not_applied"
+    )
   })
 
   if (!unresolved) {
-    if (history.current) return history.current
+    if (
+      history.current &&
+      checkedOperation(history.current.failure, state(history.current.failure))?.kind !== "missing"
+    )
+      return history.current
 
     const failed = history.writes.findLast((failure) => {
       if (history.attempted.has(failure.id)) return false
 
       const check = checkedOperation(failure, state(failure))
+
+      if (check?.kind === "resolved_by_user") return !failure.reaccept && !!check.acceptWriteID
 
       return check?.kind !== "applied" && (check?.kind === "not_applied" || failure.step?.outcome === "not_applied")
     })
@@ -225,13 +311,14 @@ export function currentRecovery(history: History, state: (failure: Failure) => S
 
   const current = history.current
 
-  if (current?.failure.kind === "write" && current.failure.operationId === unresolved.operationId) return current
+  if (current && failureKey(current.failure) === failureKey(unresolved)) return current
 
   return { failure: unresolved }
 }
 
 export type Check = { operationId: string } & (
-  | { kind: "applied" | "unknown"; step?: typeof Step.Type }
+  | { kind: "applied" | "released" | "missing"; step?: typeof Step.Type }
+  | { kind: "unknown" | "resolved_by_user"; step?: typeof Step.Type; acceptWriteID?: string }
   | { kind: "not_applied"; retryAvailable: boolean; step?: typeof Step.Type }
 )
 
@@ -301,5 +388,14 @@ export function canRetry(failure: Failure, state: State, retry?: Retry) {
 }
 
 export function needsCheck(failure: Failure, state: State, retry?: Retry) {
-  return failure.kind === "write" && retry?.status !== "failed" && !canRetry(failure, state, retry)
+  const check = checkedOperation(failure, state)?.kind
+
+  return (
+    failure.kind === "write" &&
+    !failure.reaccept &&
+    check !== "released" &&
+    check !== "resolved_by_user" &&
+    retry?.status !== "failed" &&
+    !canRetry(failure, state, retry)
+  )
 }

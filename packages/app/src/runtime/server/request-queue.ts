@@ -106,9 +106,19 @@ export function createRequestQueue(input: {
   const fetch: typeof globalThis.fetch = Object.assign(
     async (resource: RequestInfo | URL, init?: RequestInit) => {
       const request = new Request(resource, init)
+      const url = new URL(request.url)
       const longRequest = request.headers.get(LONG_REQUEST_HEADER) === "1"
       request.headers.delete(LONG_REQUEST_HEADER)
-      const kind = classifyRequest(request.method, new URL(request.url))
+
+      // Apply the file reader's opt-in to Fetch itself, before the browser consults its cache.
+      const uncachedRead =
+        request.method === "GET" &&
+        url.pathname.includes("/api/fs/read/") &&
+        request.headers.get("cache-control") === "no-store"
+
+      if (uncachedRead) request.headers.delete("cache-control")
+
+      const kind = classifyRequest(request.method, url)
 
       if (kind.bypass) return base(request)
 
@@ -144,7 +154,10 @@ export function createRequestQueue(input: {
         kind.setup || longRequest ? setupHeadersTimeoutMs : headersTimeoutMs,
       )
 
-      return base(new Request(request, { signal: controller.signal })).finally(() => {
+      return base(new Request(request, {
+        signal: controller.signal,
+        cache: uncachedRead ? "no-store" : request.cache,
+      })).finally(() => {
         clearTimeout(timer)
         request.signal.removeEventListener("abort", abort)
         controllers.delete(id)

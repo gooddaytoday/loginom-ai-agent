@@ -34,7 +34,9 @@ export interface TooltipProps extends ComponentProps<typeof Root> {
   appearance?: "standard" | "compact" | "large"
   class?: string
   contentClass?: string
+  contentId?: string
   contentStyle?: JSX.CSSProperties
+  focusWithin?: boolean
   inactive?: boolean
   forceOpen?: boolean
   triggerTabIndex?: number
@@ -43,6 +45,7 @@ export interface TooltipProps extends ComponentProps<typeof Root> {
 type TriggerHandlers = {
   onPointerEnter?: (event: PointerEvent) => void
   onFocus?: (event: FocusEvent) => void
+  onBlur?: (event: FocusEvent) => void
 }
 
 // Expanded panels still need tooltips; only an open popup suppresses its trigger's tooltip.
@@ -66,7 +69,9 @@ function ActiveTooltip(props: TooltipProps) {
     "appearance",
     "class",
     "contentClass",
+    "contentId",
     "contentStyle",
+    "focusWithin",
     "inactive",
     "forceOpen",
     "triggerTabIndex",
@@ -96,6 +101,22 @@ function ActiveTooltip(props: TooltipProps) {
 
       if (effect === "replay" && source instanceof FocusEvent) handlers?.onFocus?.(source)
     }
+  }
+
+  const onFocusIn: JSX.FocusEventHandler<HTMLDivElement, FocusEvent> = (event) => {
+    if (!local.focusWithin || !(event.target instanceof HTMLElement) || !event.target.matches(":focus-visible")) return
+
+    // The trigger's wrapper does not receive focus when the keyboard reaches a control inside it.
+    if (selectTooltipMounted(untrack(tooltip))) return handlers?.onFocus?.(event)
+
+    dispatch(FOCUSED, event)
+  }
+
+  const onFocusOut: JSX.FocusEventHandler<HTMLDivElement, FocusEvent> = (event) => {
+    if (!local.focusWithin || (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)))
+      return
+
+    handlers?.onBlur?.(event)
   }
 
   // Kobalte's own pointerleave handler runs after this one and only starts the skip-delay window for neighbouring
@@ -189,6 +210,8 @@ function ActiveTooltip(props: TooltipProps) {
           if (event.pointerType !== "touch") dispatch(POINTER_ENTERED, event)
         }}
         onFocus={(event) => dispatch(FOCUSED, event)}
+        onFocusIn={onFocusIn}
+        onFocusOut={onFocusOut}
       >
         {local.children}
       </div>
@@ -214,6 +237,7 @@ function ActiveTooltip(props: TooltipProps) {
           />
           <Portal>
             <Content
+              id={local.contentId}
               // A modal dialog hides what's outside it from assistive tech, and this tip is portaled outside it.
               data-kb-top-layer=""
               ref={(el) => {

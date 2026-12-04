@@ -1,3 +1,4 @@
+import { AcceptedFileConflict } from "./step-state"
 import { stepOperationIdPattern } from "./step-operation-id"
 import { CopyRollbackPath } from "./package-copy"
 import { Schema } from "effect"
@@ -22,6 +23,8 @@ const codes = new Set([
   "LOGINOM_RECOVERY_REQUIRED",
   "LOGINOM_CALL_UNCERTAIN",
   "LOGINOM_WRITE_NOT_DISPATCHED",
+  "LOGINOM_ACCEPTED_FILE_CHANGED",
+  "LOGINOM_ACCEPTED_FILE_UNAVAILABLE",
   "LOGINOM_WRITE_JOURNAL_INVALID",
   "LOGINOM_CALL_BUSY",
   "LOGINOM_CANDIDATE_INVALID",
@@ -118,13 +121,15 @@ const reasons: Record<string, string> = {
   LOGINOM_FILE_NOT_FOUND: "Файл не найден. Укажите существующий путь.",
   LOGINOM_FILE_NOT_REGULAR: "Нужен обычный файл, а не каталог или специальный файл.",
   LOGINOM_FILE_ACCESS_DENIED: "Доступ к файлу запрещён. Не повторяйте чтение обходным путём.",
+  LOGINOM_ACCEPTED_FILE_CHANGED: "Файл изменился после принятия. Снова примите текущее содержимое в карточке операции.",
+  LOGINOM_ACCEPTED_FILE_UNAVAILABLE: "Не удалось сверить текущее содержимое файла. Проверьте доступ к файлу и повторите действие.",
   LOGINOM_FILE_CHANGED: "Файл изменился. Заново выберите и подтвердите актуальный файл.",
   LOGINOM_UPLOAD_GRANT_NOT_FOUND: "Вызовите dock_action_describe и скопируйте из одной записи input_artifacts точные значения artifact_id и upload.grant_id. Передайте их как artifact_id и upload_grant_id.",
   LOGINOM_UPLOAD_CANCELLED: "Загрузка отменена.",
   LOGINOM_UPLOAD_UNCERTAIN: "Остановка или уборка загрузки не подтверждена. Не отправляйте файл повторно.",
 }
 
-// Private IPC carries only these fields. Only a validated copy staging path may cross this boundary.
+// Private IPC carries only allowlisted details.
 export function hostFailure(value: unknown) {
   const error = hostError(value)
   const source = value && typeof value === "object" && "details" in value ? value.details : undefined
@@ -140,6 +145,10 @@ export function hostFailure(value: unknown) {
   }
   const reason = reasons[error]
   if (!reason) return { error }
+  if (error === "LOGINOM_ACCEPTED_FILE_CHANGED" && Schema.is(Schema.Struct({ fileConflict: AcceptedFileConflict }))(source)) {
+    const { writeID, contents } = source.fileConflict
+    return { error, details: { reason, fileConflict: { writeID, contents } } }
+  }
   if (error === "LOGINOM_COPY_ROLLBACK_PATH_OCCUPIED" && Schema.is(CopyRollbackPath)(source))
     return { error, details: { reason, path: source.path } }
   const details: { reason: string; actual?: number; limit?: number; hint?: string } = { reason }
@@ -165,7 +174,9 @@ export function uncertainCall(operationId?: string) {
 
 export function hostErrorText(value: unknown) {
   const failure = hostFailure(value)
-  return failure.error + (failure.details ? ": " + JSON.stringify(failure.details) : "")
+  const details = failure.details
+  if (!details) return failure.error
+  return failure.error + ": " + JSON.stringify("fileConflict" in details ? { reason: details.reason } : details)
 }
 
 export function fileError(value: unknown) {

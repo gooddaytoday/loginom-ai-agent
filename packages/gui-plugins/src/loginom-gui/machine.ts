@@ -17,7 +17,59 @@ import {
 } from "@loginom-ai-agent/loginom-host/settings-rpc"
 import type { SessionMessageInfo } from "@opencode/client/promise"
 import { Schema } from "effect"
+import type { PackageSelection } from "./contract"
 import type { Package } from "./package-model"
+
+type LocalPackageSelection = Extract<PackageSelection, { kind: "file" }>
+
+export type PackageRestoreState =
+  | { kind: "idle" }
+  | { kind: "restoring"; attempt: AbortController }
+  | { kind: "restored"; selection: LocalPackageSelection }
+  | { kind: "unavailable" }
+
+export const initialPackageRestore = { kind: "idle" } as const
+
+export type PackageRestoreEvent =
+  | { type: "start"; attempt: AbortController }
+  | { type: "settled"; attempt: AbortController; file: File | undefined }
+  | { type: "unavailable" | "reset" | "disposed" }
+
+export function transitionPackageRestore(state: PackageRestoreState, event: PackageRestoreEvent): PackageRestoreState {
+  switch (event.type) {
+    case "start":
+      return { kind: "restoring", attempt: event.attempt }
+    case "settled":
+      if (state.kind !== "restoring" || state.attempt !== event.attempt) return state
+
+      return event.file?.size
+        ? { kind: "restored", selection: { kind: "file", file: event.file } }
+        : { kind: "unavailable" }
+    case "unavailable":
+      return { kind: "unavailable" }
+    case "reset":
+    case "disposed":
+      return initialPackageRestore
+  }
+}
+
+type PackageRestoreView = {
+  selection?: LocalPackageSelection
+  emptyHint: "packages.localOpening" | "packages.localUnavailable" | "packages.noSelection"
+}
+
+export function packageRestoreView(state: PackageRestoreState): PackageRestoreView {
+  switch (state.kind) {
+    case "restoring":
+      return { emptyHint: "packages.localOpening" }
+    case "unavailable":
+      return { emptyHint: "packages.localUnavailable" }
+    case "restored":
+      return { emptyHint: "packages.noSelection", selection: state.selection }
+    case "idle":
+      return { emptyHint: "packages.noSelection" }
+  }
+}
 
 export type VariablesSnapshot = Omit<PackageVariablesSnapshot, "source"> & { source: "saved" | "window" }
 
@@ -730,5 +782,140 @@ export function permissionTransition(
       return { ...state, type: event }
     case "not_grantable":
       return { type: "ready", locked: true }
+  }
+}
+
+type SidebarActionMessage =
+  | "actionCrossProject"
+  | "actionProjectMovePending"
+  | "actionUnavailable"
+  | "actionBusy"
+  | "actionFilesBusy"
+  | "actionFilesRestoreFailed"
+  | "actionMoveUncertain"
+  | "actionFailed"
+
+export type SidebarActionIssue =
+  | SidebarActionMessage
+  | { type: "projectPartial"; reason: SidebarActionMessage; removed: number; remaining?: number }
+
+export type SidebarActionPrompt =
+  | { type: "rename" | "moveNew" | "deleteConversation"; id: string; title: string }
+  | { type: "deleteProject"; id: string; title: string }
+
+export type SidebarAction =
+  | { type: "rename"; id: string; title: string }
+  | {
+      type: "move"
+      id: string
+      target: { type: "project"; id: string } | { type: "new"; name: string } | { type: "loose" }
+    }
+  | { type: "deleteConversation"; id: string; files: boolean }
+  | { type: "deleteProject"; id: string }
+
+type SidebarDialog = {
+  readonly prompt: SidebarActionPrompt
+  readonly count?: number
+  readonly issue?: SidebarActionIssue
+}
+
+export type SidebarActionState =
+  | { type: "closed"; attempt: number }
+  | { type: "counting" | "editing"; attempt: number; dialog: SidebarDialog }
+  | { type: "working"; attempt: number; dialog?: SidebarDialog }
+
+export type SidebarActionEvent =
+  | { type: "ask"; prompt: SidebarActionPrompt }
+  | { type: "cancel" }
+  | { type: "submit"; value: string; files: boolean }
+  | { type: "run"; action: SidebarAction }
+  | { type: "counted"; attempt: number; count?: number; issue?: SidebarActionIssue }
+  | { type: "completed"; attempt: number; issue?: SidebarActionIssue }
+
+type SidebarActionEffect =
+  | { type: "count"; attempt: number; id: string }
+  | { type: "execute"; attempt: number; action: SidebarAction }
+  | { type: "notify"; issue: SidebarActionIssue }
+
+type SidebarActionTransition = { state: SidebarActionState; effects: readonly SidebarActionEffect[] }
+
+export const initialSidebarAction: SidebarActionState = { type: "closed", attempt: 0 }
+
+function promptedAction(prompt: SidebarActionPrompt, value: string, files: boolean): SidebarAction | undefined {
+  switch (prompt.type) {
+    case "rename":
+      return value ? { type: "rename", id: prompt.id, title: value } : undefined
+    case "moveNew":
+      return value ? { type: "move", id: prompt.id, target: { type: "new", name: value } } : undefined
+    case "deleteConversation":
+      return { type: "deleteConversation", id: prompt.id, files }
+    case "deleteProject":
+      return { type: "deleteProject", id: prompt.id }
+  }
+}
+
+export function transitionSidebarAction(state: SidebarActionState, event: SidebarActionEvent): SidebarActionTransition {
+  const keep = { state, effects: [] }
+  const attempt = state.attempt + 1
+
+  switch (event.type) {
+    case "ask": {
+      if (state.type === "working") return keep
+
+      const dialog = { prompt: event.prompt }
+      if (event.prompt.type !== "deleteConversation")
+        return { state: { type: "editing", attempt, dialog }, effects: [] }
+
+      return {
+        state: { type: "counting", attempt, dialog },
+        effects: [{ type: "count", attempt, id: event.prompt.id }],
+      }
+    }
+    case "cancel":
+      if (state.type === "working") return keep
+      return { state: { type: "closed", attempt }, effects: [] }
+    case "submit": {
+      if (state.type !== "editing") return keep
+
+      const action = promptedAction(
+        state.dialog.prompt,
+        event.value.trim(),
+        event.files && state.dialog.count !== undefined,
+      )
+
+      if (!action) return keep
+
+      return {
+        state: { type: "working", attempt, dialog: { ...state.dialog, issue: undefined } },
+        effects: [{ type: "execute", attempt, action }],
+      }
+    }
+    case "run":
+      if (state.type !== "closed") return keep
+      return { state: { type: "working", attempt }, effects: [{ type: "execute", attempt, action: event.action }] }
+    case "counted":
+      if (state.type !== "counting" || event.attempt !== state.attempt) return keep
+      return {
+        state: {
+          type: "editing",
+          attempt: state.attempt,
+          dialog: { ...state.dialog, count: event.count, issue: event.issue },
+        },
+        effects: [],
+      }
+    case "completed":
+      if (state.type !== "working" || event.attempt !== state.attempt) return keep
+
+      if (state.dialog && event.issue) {
+        return {
+          state: { type: "editing", attempt: state.attempt, dialog: { ...state.dialog, issue: event.issue } },
+          effects: [],
+        }
+      }
+
+      return {
+        state: { type: "closed", attempt },
+        effects: event.issue ? [{ type: "notify", issue: event.issue }] : [],
+      }
   }
 }

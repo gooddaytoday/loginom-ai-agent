@@ -1,7 +1,7 @@
 import { createMemo, lazy, onCleanup, Suspense } from "solid-js"
 import { Icon } from "@opencode/ui/icon"
-import { Command, createKeyed, type PanelTab, type Plugin } from "@opencode/plugin/gui"
-import { BuiltinPanel, onIdle } from "@opencode/plugin/gui/builtin"
+import { createKeyed, type PanelTab, type Plugin } from "@opencode/plugin/gui"
+import { BuiltinCommand, BuiltinPanel, onIdle, SESSION_DESKTOP_MIN_WIDTH } from "@opencode/plugin/gui/builtin"
 import type Btw from "./index"
 import type { BtwTabView } from "./machine"
 import { createBtw } from "./model"
@@ -37,14 +37,15 @@ const setup: Plugin.Setup<typeof Btw> = (ctx) => {
   )
 
   ctx.add(
-    Command,
-    (): Command => ({
+    BuiltinCommand,
+    (): BuiltinCommand => ({
       id: "ask",
       title: ctx.t("command.title"),
       description: ctx.t("command.description"),
       group: ctx.t("command.category.session"),
       section: "session",
       slash: { name: "btw", arguments: true },
+      slashDisabledReason: layout.narrow() ? ctx.t("command.narrow", { width: SESSION_DESKTOP_MIN_WIDTH }) : undefined,
       hidden: true,
       // Offered only while a session is open in a desktop-width window.
       enabled: !layout.narrow() && mounted(),

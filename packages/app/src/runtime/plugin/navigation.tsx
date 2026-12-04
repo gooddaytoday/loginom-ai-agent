@@ -14,7 +14,9 @@ import { setSidebarConversationActivity } from "@/shell/sidebar-peek"
 import { useLayout } from "@/shell/state/layout"
 import { createProjectSessionActions } from "@/shell/tabs/project-sessions"
 import { useTabs, type DraftTab, type Tab } from "@/shell/tabs/tabs"
+import { notifySessionTabsRemoved } from "@/shell/titlebar/session-events"
 import { mergeSidebarSessions } from "@/shell/titlebar/sidebar-sessions"
+import { useSettingsSurface } from "@/settings/surface"
 import { projectSettingsKey, useSettings } from "@/settings/model"
 import { pathKey } from "@/workspaces/path-key"
 import { forgetWorkspace } from "./forget-workspace"
@@ -192,7 +194,12 @@ export function useNavigationProjectPage(directory: () => string | undefined) {
   )
 }
 
-export function PluginNavigation(props: { connection: ServerConnection.Sidecar; tab?: Tab; onNavigate?: () => void }) {
+export function PluginNavigation(props: {
+  connection: ServerConnection.Sidecar
+  tab?: Tab
+  onNavigate?: () => void
+  onOpenSession?: (id: string, open: () => void) => void
+}) {
   const item = useShellNavigation()
   const global = useGlobal()
   const language = useLanguage()
@@ -201,6 +208,7 @@ export function PluginNavigation(props: { connection: ServerConnection.Sidecar; 
   const tabs = useTabs()
   const actions = createProjectSessionActions()
   const openProjectPage = useOpenNavigationProject()
+  const settingsSurface = useSettingsSurface()
   const key = () => ServerConnection.key(props.connection)
   const ctx = () => global.serverCtx(key())
   const [projectSessions, setProjectSessions] = createSignal(new Map<string, SessionInfo[]>())
@@ -325,23 +333,41 @@ export function PluginNavigation(props: { connection: ServerConnection.Sidecar; 
                 input.signal.throwIfAborted()
                 current.sync.project.update(project)
                 current.projects.touch(project.canonical)
-                openProject(project.canonical)
+                if (input.open !== false) openProject(project.canonical)
               },
-              async forgetProject(directory) {
+              async forgetProject(directory, options) {
                 const current = ctx()
 
-                return current ? forgetNavigationWorkspace(current, directory, false) : false
+                if (!current || !(await forgetNavigationWorkspace(current, directory, options?.hiddenOnly ?? false)))
+                  return false
+
+                if (options?.withdraw) await current.sync.project.forget(directory)
+                return true
               },
               openProject,
+              openProjectSettings(directory) {
+                props.onNavigate?.()
+                settingsSurface.openProject({ server: key(), project: directory })
+              },
+              async removeSessions(ids, callbacks) {
+                return (await ctx()?.removeSessions(ids, callbacks)) ?? false
+              },
+              sessionRemoved(id, directory) {
+                ctx()?.data.session.forget(id)
+                notifySessionTabsRemoved({ server: key(), directory, sessionIDs: [id] })
+              },
               openSession(id) {
                 const session = sessions().find((item) => item.id === id)
 
                 if (!session) return
-                actions.openProjectSession(
-                  props.connection,
-                  ctx()?.projects.forSession(session)?.worktree ?? session.location.directory,
-                  session,
-                )
+
+                const connection = props.connection
+                const directory = ctx()?.projects.forSession(session)?.worktree ?? session.location.directory
+                const open = () => actions.openProjectSession(connection, directory, session)
+
+                if (props.onOpenSession) return props.onOpenSession(id, open)
+
+                open()
                 props.onNavigate?.()
               },
               announce(status, label) {

@@ -2103,6 +2103,22 @@ def records(path):
         except ValueError: continue
 
 
+def node_journal_refused(path):
+    with path.open(encoding='utf-8', errors='replace') as lines:
+        for line in lines:
+            if 'node_phase_refused' not in line and ('"completed"' not in line or '"node.' not in line):
+                continue
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if event.get('phase') == 'node_phase_refused' or (
+                    event.get('phase') == 'completed' and (event.get('action_key') or '').startswith('node.')
+                    and (event.get('outcome') or {}).get('status') in ('FAILED', 'NOT_APPLIED', 'AMBIGUOUS')):
+                return True
+    return False
+
+
 def validate_manual_edit(edit, case):
     fields = {
         'create': {'type'}, 'rename': {'node', 'label'}, 'move': {'node', 'position'},
@@ -3667,12 +3683,27 @@ class Runner:
             check_case_excel_artifact(replies, profile, folder, artifact, expected['outputs'][0])
         if port_output:
             candidates = []
-            for _, reply in replies:
+            parts = {line: event.get('part', {}) for line, event in events}
+            # Wait/status receipts keep the operation ID but omit the original read options.
+            zero_row_operations = set()
+            for line, reply in replies:
+                part = parts[line]
+                if (part.get('tool') in ('loginom_dock_node_apply', 'loginom_dock_node_read')
+                        and not reply.get('request_rejected')
+                        and (reply.get('state') == 'running' or reply.get('status') == 'SUCCEEDED')):
+                    request = part['state'].get('input') or {}
+                    operation = reply.get('operation_id')
+                    sample_rows = (request.get('read') or {}).get('sample_rows')
+                    if operation and request.get('operation_id') == operation and sample_rows == 0 and sample_rows is not False:
+                        zero_row_operations.add(operation)
                 for owner, port in ports(reply):
                     node_id = owner.get('node', {}).get('node_id')
                     node = observed['nodes'].get(node_id)
                     if node and port_path(owner, port) and owner.get('status') == 'SUCCEEDED':
-                        candidates.append(dict(node_id=node_id, type=node['type'], label=node['label'], port=port.get('port'), data=port))
+                        candidate = dict(node_id=node_id, type=node['type'], label=node['label'], port=port.get('port'), data=port)
+                        if owner.get('operation_id') in zero_row_operations:
+                            candidate['requested_sample_rows'] = 0
+                        candidates.append(candidate)
             write(folder / 'case-port-evidence.json', candidates)
             live_turn = live and live.child is not None
             before_next_turn = live_turn and folder.name != self.current.get('scenario')
@@ -4304,12 +4335,22 @@ class Runner:
             live.port_checkpoints.clear()
             live.save_history.clear()
 
-    def preserve_live_evidence(self, profile, folder):
+    def preserve_live_evidence(self, profile, folder, *, journals_only=False, keep_profile=False):
         runtime = profile / 'loginom/runtime'
-        destination = folder / 'live-evidence'
-        evidence = {path for pattern in ('execution-events.jsonl', '*-cleanup.json', 'runtime-close-*.json')
-                    for path in runtime.rglob(pattern) if not path.is_symlink() and path.is_file()}
-        if not evidence:
+        destination = folder / ('private-receipts' if journals_only else 'live-evidence')
+        key = 'private_receipts' if journals_only else 'live_evidence'
+        patterns = ('execution-events.jsonl',) if journals_only else (
+            'execution-events.jsonl', '*-cleanup.json', 'runtime-close-*.json')
+        evidence = {path for pattern in patterns for path in runtime.rglob(pattern)
+                    if not path.is_symlink() and path.is_file()}
+        if journals_only:
+            if not evidence or (self.current['status'] not in ('FAIL', 'UNKNOWN')
+                                and not any(node_journal_refused(path) for path in evidence)):
+                return
+            if keep_profile:
+                self.current[key] = str(runtime)
+                return
+        elif not evidence:
             destination.rmdir()
             return
         keep_dirs = {parent for path in evidence for parent in path.parents}
@@ -4325,6 +4366,9 @@ class Runner:
                         shutil.rmtree(entry)
 
         try:
+            if journals_only:
+                runtime.chmod(0o700)
+                destination.mkdir(mode=0o700)
             prune(runtime)
             runtime.rename(destination)
         except InterruptedError:
@@ -4335,9 +4379,10 @@ class Runner:
                                 live_evidence=str(runtime), live_evidence_error=str(error))
             self.current.setdefault('failure_class', EVIDENCE_UNMOVED)
             prune(profile)
-            destination.rmdir()
+            if destination.is_dir():
+                destination.rmdir()
         else:
-            self.current['live_evidence'] = str(destination)
+            self.current[key] = str(destination)
 
     def run(self):
         try:
@@ -4538,15 +4583,17 @@ class Runner:
                             reason = ('LIVE_CHAIN_CANCELLED' if getattr(self, 'cancel_requested', False)
                                       else 'CASE_PORT_READBACK_SKIPPED')
                             self.finish_pending_port_readbacks(r, reason)
-                        if auth:
+                        if auth or not live_chain:
                             try:
-                                safe_to_remove_profile = not live_chain
+                                safe_to_remove_profile = False
                                 try:
-                                    if live_chain and (folder / 'live-evidence').is_dir():
+                                    if not live_chain:
+                                        self.preserve_live_evidence(profile, folder, journals_only=True, keep_profile=not auth)
+                                    elif (folder / 'live-evidence').is_dir():
                                         self.preserve_live_evidence(profile, folder)
                                     safe_to_remove_profile = not r.get('live_evidence_error')
                                 finally:
-                                    if profile.exists():
+                                    if auth and profile.exists():
                                         try:
                                             auth_path.unlink(missing_ok=True)
                                         finally:
@@ -4560,7 +4607,7 @@ class Runner:
                                 r['oauth_cleanup_error'] = str(error)
                                 if r['status'] not in ('FAIL', EVIDENCE_UNMOVED): self.failure(r, error, folder)
                             else:
-                                if not r.get('live_evidence_error'):
+                                if auth and not r.get('live_evidence_error'):
                                     r.pop('profile', None)
                     if r.get('dataset'):
                         try: self.cleanup_d87(folder, login, build)
@@ -4603,6 +4650,9 @@ def main():
             report = read(args.directory / 'results.json')
             if report.get('finished'):
                 print(summary(report), end='')
+                for run in report['runs']:
+                    if run.get('private_receipts'):
+                        print(f"Приватный журнал {run['scenario']}: {run['private_receipts']}")
                 return 0 if all(r['status'] in ['PASS', D76_STATUS] or (r['status'] == 'NOT_RUN' and r.get('reason') == 'PREPARE_ONLY' and r.get('preparation_only') is True) for r in report['runs']) else 1
             if time.monotonic() >= end:
                 ready = sum(r['status'] in ['PASS', D76_STATUS, 'FAIL', 'UNKNOWN', EVIDENCE_UNMOVED, 'NOT_RUN'] for r in report['runs'])

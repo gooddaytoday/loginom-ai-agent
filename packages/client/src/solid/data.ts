@@ -467,6 +467,13 @@ export function createData(config: CreateDataInput) {
     if (pending?.size === 0) pendingFragmentDeltas.delete(sessionID)
   }
 
+  function discardSettledFragmentDeltas(ref: { sessionID: string; assistantMessageID: string }) {
+    const key = `session.message:${ref.sessionID}`
+    // An open snapshot can still need these deltas after the step closes.
+    if (settling.has(key) || sync.pending(key)) return
+    discardFragmentDeltas(ref.sessionID, ref.assistantMessageID)
+  }
+
   const omitFiles = () =>
     typeof config.omitToolFileData === "function" ? config.omitToolFileData() : config.omitToolFileData === true
   const stored = (message: SessionMessageInfo) => (omitFiles() ? omitMessageFileData(message) : message)
@@ -1245,7 +1252,7 @@ export function createData(config: CreateDataInput) {
         })
         return
       case "session.step.ended": {
-        discardFragmentDeltas(event.data.sessionID, event.data.assistantMessageID)
+        discardSettledFragmentDeltas(event.data)
         message.editAssistant(event.data.sessionID, event.data.assistantMessageID, (assistant) => {
           assistant.time.completed = event.created
           assistant.finish = event.data.finish
@@ -1258,7 +1265,7 @@ export function createData(config: CreateDataInput) {
         return
       }
       case "session.step.failed":
-        discardFragmentDeltas(event.data.sessionID, event.data.assistantMessageID)
+        discardSettledFragmentDeltas(event.data)
         // A budget refusal means the cached usage limits are out of date, which is what the refusal sends people to.
         if (
           event.location &&
@@ -2095,7 +2102,7 @@ export function createData(config: CreateDataInput) {
           )
         },
         sync(sessionID: string) {
-          return sync.run(`session.message:${sessionID}`, async () => {
+          const request = sync.run(`session.message:${sessionID}`, async () => {
             const started = deletionEpoch
             const known = new Set(messageIndex.get(sessionID)?.keys())
             const response = await api()
@@ -2144,6 +2151,15 @@ export function createData(config: CreateDataInput) {
               publishTranscript(sessionID, messages, fetched)
               setStore("session", "messageCursor", sessionID, response.cursor.next ?? undefined)
             })
+          })
+          return request.catch((error: unknown) => {
+            // The failed request has settled, and any replacement can still use the deltas.
+            pendingFragmentDeltas.get(sessionID)?.forEach((_, id) => {
+              const assistant = result.session.message.get(sessionID, id)
+              if (assistant?.type === "assistant" && assistant.time.completed !== undefined)
+                discardSettledFragmentDeltas({ sessionID, assistantMessageID: id })
+            })
+            throw error
           })
         },
         more(sessionID: string) {

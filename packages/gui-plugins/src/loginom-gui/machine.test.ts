@@ -1,7 +1,19 @@
 import { expect, test } from "bun:test"
 import type { Status } from "@loginom-ai-agent/loginom-host/settings-rpc"
 import type { RemotePackageSelection } from "./contract"
-import { initial, initialVariables, transition, transitionVariables, view, type VariablesSnapshot } from "./machine"
+import {
+  initial,
+  initialPackageRestore,
+  initialSidebarAction,
+  initialVariables,
+  packageRestoreView,
+  transition,
+  transitionPackageRestore,
+  transitionSidebarAction,
+  transitionVariables,
+  view,
+  type VariablesSnapshot,
+} from "./machine"
 
 const fresh = {
   revision: 0,
@@ -50,6 +62,38 @@ test("the connection indicator follows Loginom reachability while the host stays
 })
 
 const validation = { ok: true, value: { validationId: "checked", expiresAt: 5000 } } as const
+
+test("local package restoration only publishes the current read", () => {
+  const first = new AbortController()
+  const second = new AbortController()
+  const file = new File(["package"], "current.lgp")
+  const restoring = transitionPackageRestore(initialPackageRestore, { type: "start", attempt: first })
+  expect(packageRestoreView(restoring)).toEqual({ emptyHint: "packages.localOpening" })
+
+  const restarted = transitionPackageRestore(restoring, { type: "start", attempt: second })
+  const stale = { type: "settled", attempt: first, file } as const
+  expect(transitionPackageRestore(restarted, stale)).toBe(restarted)
+
+  const restored = transitionPackageRestore(restarted, { type: "settled", attempt: second, file })
+  expect(packageRestoreView(restored).selection).toEqual({ kind: "file", file })
+
+  for (const type of ["reset", "disposed"] as const) {
+    const cleared = transitionPackageRestore(restarted, { type })
+    expect(packageRestoreView(cleared)).toEqual({ emptyHint: "packages.noSelection" })
+    expect(transitionPackageRestore(cleared, { type: "settled", attempt: second, file })).toBe(cleared)
+  }
+})
+
+test("a failed or empty local package read asks for a new selection", () => {
+  const attempt = new AbortController()
+  const restoring = transitionPackageRestore(initialPackageRestore, { type: "start", attempt })
+  const missing = { emptyHint: "packages.localUnavailable" } as const
+  expect(packageRestoreView(transitionPackageRestore(initialPackageRestore, { type: "unavailable" }))).toEqual(missing)
+
+  for (const file of [undefined, new File([], "empty.lgp")]) {
+    expect(packageRestoreView(transitionPackageRestore(restoring, { type: "settled", attempt, file }))).toEqual(missing)
+  }
+})
 
 test("closing and reopening package variables discards the previous reply", () => {
   const entry = {
@@ -523,4 +567,56 @@ test("the last task count disappears when status polling runs out of time", () =
 
   expect(expired.effects).toEqual([])
   expect(view(expired.state)).toMatchObject({ waitingTasks: 0, retry: true })
+})
+
+test("ignores an obsolete file count after another conversation is selected", () => {
+  const first = transitionSidebarAction(initialSidebarAction, {
+    type: "ask",
+    prompt: { type: "deleteConversation", id: "first", title: "Первый" },
+  })
+  const second = transitionSidebarAction(first.state, {
+    type: "ask",
+    prompt: { type: "deleteConversation", id: "second", title: "Второй" },
+  })
+  const late = transitionSidebarAction(second.state, { type: "counted", attempt: first.state.attempt, count: 12 })
+
+  expect(late.state).toEqual(second.state)
+  expect(transitionSidebarAction(late.state, { type: "submit", value: "", files: true }).effects).toEqual([])
+  const ready = transitionSidebarAction(second.state, { type: "counted", attempt: second.state.attempt, count: 1 })
+  const saving = transitionSidebarAction(ready.state, { type: "submit", value: "", files: true })
+
+  expect(saving.effects).toEqual([
+    {
+      type: "execute",
+      attempt: saving.state.attempt,
+      action: { type: "deleteConversation", id: "second", files: true },
+    },
+  ])
+  expect(transitionSidebarAction(saving.state, { type: "submit", value: "", files: true }).effects).toEqual([])
+  expect(transitionSidebarAction(saving.state, { type: "cancel" }).state).toEqual(saving.state)
+  expect(transitionSidebarAction(saving.state, { type: "completed", attempt: saving.state.attempt }).state.type).toBe(
+    "closed",
+  )
+})
+
+test("presents a failed project move in the form or as a notification", () => {
+  const prompt = { type: "moveNew", id: "chat", title: "Отчёт" } as const
+  const editing = transitionSidebarAction(initialSidebarAction, { type: "ask", prompt }).state
+  const saving = transitionSidebarAction(editing, { type: "submit", value: "План", files: false }).state
+  const failed = transitionSidebarAction(saving, {
+    type: "completed",
+    attempt: saving.attempt,
+    issue: "actionUnavailable",
+  })
+
+  expect(failed.state).toMatchObject({ type: "editing", dialog: { prompt, issue: "actionUnavailable" } })
+
+  const moving = transitionSidebarAction(initialSidebarAction, {
+    type: "run",
+    action: { type: "move", id: "chat", target: { type: "project", id: "reports" } },
+  }).state
+
+  expect(
+    transitionSidebarAction(moving, { type: "completed", attempt: moving.attempt, issue: "actionFilesBusy" }),
+  ).toMatchObject({ state: { type: "closed" }, effects: [{ type: "notify", issue: "actionFilesBusy" }] })
 })

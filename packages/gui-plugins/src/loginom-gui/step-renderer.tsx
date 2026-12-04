@@ -95,7 +95,7 @@ export function registerSteps(
           <Button
             variant="ghost"
             size="small"
-            class="whitespace-nowrap px-1.5 aria-pressed:bg-v2-overlay-simple-overlay-hover aria-pressed:text-v2-text-text-base"
+            class="whitespace-nowrap px-1.5 aria-pressed:bg-v2-overlay-simple-overlay-hover aria-pressed:text-v2-text-text-base max-[26rem]:group-has-[[data-slot=session-title-ancestors]]/session-location:px-1"
             aria-pressed={timeline.detail() === mode}
             onClick={() => timeline.setDetail(mode)}
           >
@@ -435,7 +435,7 @@ function Step(
         <Show when={!detailed() && details().length > 0}>
           <button
             type="button"
-            class="shrink-0 rounded px-1 leading-5 hover:bg-v2-overlay-simple-overlay-hover"
+            class="shrink-0 rounded px-1 leading-5 hover:bg-v2-overlay-simple-overlay-hover max-sm:min-h-6 max-sm:min-w-6"
             aria-label={ctx.t("detail.more")}
             aria-controls={id}
             aria-expanded={open()}

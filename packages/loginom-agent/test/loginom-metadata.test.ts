@@ -172,6 +172,18 @@ test("Dock attaches a safe host code when the host refuses a call before produci
   })
 })
 
+test("Dock passes the accepted write reference to the conflict card without adding it to tool text", () => {
+  const writeID = "7e0cba6c-6ae5-4db4-b482-c9d42a0160f7"
+  const fileConflict = { writeID, contents: "save" }
+  const code = "LOGINOM_ACCEPTED_FILE_CHANGED"
+  const error = dockHostFailure({ error: code, details: { fileConflict: { ...fileConflict, path: "/fixture/package.lgp" } } }, 4)
+
+  expect(error.metadata).toEqual({ generation: 4, isError: true, loginomHostError: code, loginomFileConflict: fileConflict })
+  expect(error.message).not.toContain(writeID)
+  expect(dockHostFailure({ error: code, details: { fileConflict: { ...fileConflict, writeID: "invalid" } } }, 4)
+    .metadata).not.toHaveProperty("loginomFileConflict")
+})
+
 test("v1 drops invalid or oversized native error fields without discarding the receipt", () => {
   const failure = { ...feed, status: "FAILED" } as const
   const error = {
@@ -513,6 +525,31 @@ test.each(["operation", "next-operation"])("Dock attributes manual edits to thei
       operationId: feed.operationId,
       state: "settled",
       step,
+    },
+  })
+})
+
+test("Dock reports manual edits from a successful reply without attributing them to a different write step", async () => {
+  const step = {
+    outcome: "check_required",
+    retryAvailable: false,
+    reason: "unknown_write",
+    persistence: "unknown",
+    save: null,
+  }
+  const manualEdits = { edits: [{ kind: "node_renamed", guid: node.guid, from: node.label, to: "Продажи" }], omitted: 0 }
+  const value = reply({ ...receipt, operation_id: "next-operation" }, { ...feed, operationId: "next-operation" })
+  const loginomFields = { operationId: feed.operationId, state: "settled", step, manualEdits, verificationStale: true }
+  const result = await dockToolResult(
+    { ...value, _meta: { ...value._meta, loginomFields } },
+    4,
+    { toolCallId: "call" },
+  )
+  expect(result).toEqual({
+    content: `Учёл ваши правки в Loginom: переименовали «Фильтр» → «Продажи».\n\n${value.content[0].text}`,
+    metadata: {
+      generation: 4,
+      loginom: { v: 1, operationId: feed.operationId, state: "settled", step },
     },
   })
 })

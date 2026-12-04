@@ -13,6 +13,7 @@ import {
   on,
   onCleanup,
   untrack,
+  useContext,
   type Accessor,
 } from "solid-js"
 import { createStore } from "solid-js/store"
@@ -24,6 +25,7 @@ import { useSettings } from "@/settings/model"
 import type { SessionModel } from "@/session/model"
 import { SESSION_PANEL_WIDTH_MIN } from "@/session/session-panel-width"
 import { useLayout } from "@/shell/state/layout"
+import { ToastHeaderContext } from "@/shell/notifications/toast"
 import { SessionPanelFrame } from "@/session/session-frame"
 import { PluginLinks, PluginSlot } from "@/runtime/plugin/render"
 import { createPanelSidebar, createRegion, MobilePanel } from "@/runtime/plugin/panels"
@@ -45,7 +47,7 @@ import { TimelineSearchBar } from "./timeline/search-bar"
 import { createTimelineQuote, TimelineQuote } from "./timeline/quote"
 import { createTimelineQuoteHighlight } from "./timeline/quote-highlight"
 import { ActiveSessionComposerRegion, createActiveSessionRegion } from "./composer/region"
-import { SessionIdentityHeader, SessionLocation } from "./session-identity-header"
+import { SessionAncestorTrail, SessionIdentityHeader, SessionLocation } from "./session-identity-header"
 import { SessionHeaderDrag, windowDragEnabled } from "./header/drag-area"
 import { usePlatform } from "@/runtime/platform/platform"
 import { useServer } from "@/runtime/server/current"
@@ -79,6 +81,7 @@ function SessionScreenContent(props: {
   bindPrompt: (prompt: { quotable: () => boolean; focus: () => void; focused: () => boolean }) => void
 }) {
   const session = props.session
+  const toastHeader = useContext(ToastHeaderContext)
   const language = useLanguage()
   const attachment = usePluginAttachment()
   const settings = useSettings()
@@ -380,29 +383,44 @@ function SessionScreenContent(props: {
         identity={session.layout.tabKey}
       />
       <TimelineQuote controller={quote} />
-      <Show when={!isDesktop() && !!session.identity.params.id && !bottomMobileTabs()}>{mobileTabs()}</Show>
-      {/* Narrow screens keep the location and header actions above the conversation. */}
-      <Show when={!isDesktop() && !!session.identity.params.id && mobileView() === "session"}>
-        <div
-          data-slot="session-location-bar"
-          class="flex h-9 shrink-0 items-center gap-2 border-b border-v2-border-border-base px-2"
-        >
-          <SessionLocation
-            project={location.project()}
-            directory={location.directory()}
-            compact={!!session.data.info()?.parentID}
-            context={{
-              get session() {
-                return props.view()
-              },
-              screen: props.screen,
-            }}
-          />
-          <div class="ms-auto flex shrink-0 items-center gap-2">
-            <PluginSlot at="session.header.mobile" input={mobileHeader} />
-          </div>
+      <Show when={!isDesktop() && !!session.identity.params.id}>
+        <div ref={toastHeader} class="min-w-0 shrink-0">
+          <Show when={!bottomMobileTabs()}>{mobileTabs()}</Show>
+          {/* Narrow screens keep the location and header actions above the conversation. */}
+          <Show when={mobileView() === "session"}>
+            <div
+              data-slot="session-location-bar"
+              class="group/session-location flex h-9 shrink-0 items-center border-b border-v2-border-border-base px-2"
+            >
+              <SessionLocation
+                project={location.project()}
+                directory={location.directory()}
+                compact={session.data.isChild()}
+                trailing={session.data.isChild()}
+                context={{
+                  get session() {
+                    return props.view()
+                  },
+                  screen: props.screen,
+                }}
+              />
+              <Show when={session.data.parentID()}>
+                {(id) => (
+                  <SessionAncestorTrail
+                    sessionID={session.identity.sessionID() ?? ""}
+                    parentID={id()}
+                    parentTitle={session.data.parent()?.title}
+                    trailing={false}
+                  />
+                )}
+              </Show>
+              <div class="ms-auto flex shrink-0 items-center gap-2 ps-2">
+                <PluginSlot at="session.header.mobile" input={mobileHeader} />
+              </div>
+            </div>
+            <PluginSlot at="session.header.below" input={mobileHeader} />
+          </Show>
         </div>
-        <PluginSlot at="session.header.below" input={mobileHeader} />
       </Show>
       {/* Surface query errors without suspending session metadata while messages load. */}
       <Show when={timeline.resource.error}>

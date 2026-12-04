@@ -1,15 +1,28 @@
 import { usePlugin, type MountedSession, type Plugin } from "@opencode/plugin/gui"
 import { Button } from "@opencode/ui/button"
+import { useI18n } from "@opencode/ui/context/i18n"
 import { Icon } from "@opencode/ui/icon"
+import { Tooltip } from "@opencode/ui/tooltip"
 import { createMemo, createSignal, For, onCleanup, onMount, Show, type Accessor, type JSX } from "solid-js"
 import { linkKey, schemaNodeChanges, workflowAt } from "../compare-schemas"
 import { FactsTable, PackageChangesCard } from "../package-changes"
+import type { ReplacementRequests } from "../package-changes-replacements"
 import { nodeRows } from "../package-changes-data"
 import type { PackageSelection } from "../contract"
 import type { PackageCopy } from "../copy"
 import { profileDirectory } from "../profile-service"
 import { guid, PackageSchema, type Node, type Port } from "./contract"
-import { buildDiagram, cardHeight, cardWidth, componentKey, componentName, nativePortKey, type Diagram } from "./graph"
+import {
+  buildDiagram,
+  cardHeight,
+  cardWidth,
+  componentKey,
+  componentName,
+  linkLabelAnchor,
+  nativePortKey,
+  type Diagram,
+  type LinkLabelAnchor,
+} from "./graph"
 import { settings } from "./settings"
 import type definition from "../index"
 import { locateSavedNode, type Event, type State } from "./machine"
@@ -126,6 +139,49 @@ function PackagePath(props: { value?: PackageCopy; t: Translate; copy?: () => vo
   )
 }
 
+function LinkCount(props: {
+  anchor?: LinkLabelAnchor
+  endpoints: string
+  number: string
+  description: string
+  time: string
+}) {
+  const [tapped, setTapped] = createSignal(false)
+  const compact = () => props.anchor?.compact ?? true
+
+  const tooltip = () => `${props.description} · ${props.time}`
+
+  return (
+    <div
+      class="loginom-schema-link-count"
+      classList={{ "is-inline": !!props.anchor }}
+      style={props.anchor && { left: `${props.anchor.x}px`, top: `${props.anchor.y}px` }}
+    >
+      <Tooltip
+        value={tooltip()}
+        contentClass="loginom-schema-link-count-tooltip"
+        placement={props.anchor?.compact ? "top" : "bottom"}
+        gutter={props.anchor?.compact ? cardHeight / 2 - 12 : 4}
+        forceOpen={tapped() || undefined}
+      >
+        <button
+          type="button"
+          aria-label={props.description}
+          classList={{ "is-compact": compact() }}
+          style={props.anchor && { width: `${props.anchor.width}px` }}
+          onClick={() => setTapped(!tapped())}
+          onBlur={() => setTapped(false)}
+          onKeyDown={(event) => {
+            if (event.key === "Escape") setTapped(false)
+          }}
+        >
+          {props.anchor ? (compact() ? "…" : props.number) : `${props.endpoints} · …`}
+        </button>
+      </Tooltip>
+    </div>
+  )
+}
+
 function WorkflowView(props: {
   state: Ready
   dispatch: (event: Event) => void
@@ -135,6 +191,13 @@ function WorkflowView(props: {
   copyPackage?: () => void
   copyText?: (text: string) => void
 }) {
+  const i18n = useI18n()
+  const numberFormat = createMemo(() => new Intl.NumberFormat(i18n.locale()))
+
+  const timeFormat = createMemo(
+    () => new Intl.DateTimeFormat(i18n.locale(), { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }),
+  )
+
   let details: HTMLDivElement | undefined
 
   const snapshot = () => props.state.snapshot
@@ -214,6 +277,7 @@ function WorkflowView(props: {
 
     return new Map(current ? nodeRows(current, props.t).map((row) => [guid(row.guid) ?? row.guid, row]) : [])
   })
+
   const marks = createMemo(() => {
     const pair = diff()
 
@@ -245,6 +309,46 @@ function WorkflowView(props: {
   const currentEdges = createMemo(() => new Set(workflowAt(diff()?.after.workflows ?? [], path())?.links.map(linkKey)))
 
   const [overflow, setOverflow] = createSignal(false)
+  const [narrow, setNarrow] = createSignal(false)
+
+  const counts = createMemo(() => {
+    const current = diagram()
+
+    if (!current || comparison()?.mode === "before") return []
+
+    const occupied: LinkLabelAnchor[] = []
+
+    return current.links.flatMap((link) => {
+      const count = link.link.last_execution_row_count
+      const started = link.link.last_execution_started_at
+
+      if (count === undefined || started === undefined || link.source.port.port.kind !== "data" || link.target.port.port.kind !== "data")
+        return []
+
+      if (showingChanges() && !currentEdges().has(linkKey(link.link))) return []
+
+      const number = numberFormat().format(count)
+      const width = narrow() && number.length > 1 ? undefined : Math.max(24, number.length * 8 + 12)
+      const anchor = linkLabelAnchor(current, link, width, occupied)
+
+      if (anchor) occupied.push(anchor)
+
+      const from = nodeLabel(link.source.entry.node, props.t)
+      const to = nodeLabel(link.target.entry.node, props.t)
+
+      return [
+        {
+          anchor,
+          endpoints: `${from} → ${to}`,
+          number,
+          description: props.t("schema.linkRows", { from, to, number }),
+          time: props.t("schema.runTime", { time: timeFormat().format(started) }),
+        },
+      ]
+    })
+  })
+
+  const fallbackCounts = createMemo(() => counts().filter((count) => !count.anchor))
 
   return (
     <>
@@ -338,7 +442,11 @@ function WorkflowView(props: {
               )}
               tabIndex={0}
               ref={(element) => {
-                const observer = new ResizeObserver(() => setOverflow(element.scrollWidth > element.clientWidth))
+                const observer = new ResizeObserver(() => {
+                  setOverflow(element.scrollWidth > element.clientWidth)
+                  setNarrow(element.clientWidth < 400)
+                })
+
                 observer.observe(element)
                 onCleanup(() => observer.disconnect())
                 queueMicrotask(() => {
@@ -360,7 +468,7 @@ function WorkflowView(props: {
                     {(link) => {
                       const from = link.source.port
                       const to = link.target.port
-                      const bend = Math.max(32, Math.min(90, Math.abs(to.x - from.x) / 2))
+                      const { bend } = link.curve
 
                       return (
                         <path
@@ -374,6 +482,7 @@ function WorkflowView(props: {
                     }}
                   </For>
                 </svg>
+                <For each={counts().filter((count) => count.anchor)}>{(count) => <LinkCount {...count} />}</For>
                 <For each={current.nodes}>
                   {(item) => {
                     const index = "index" in item ? item.index : undefined
@@ -473,6 +582,11 @@ function WorkflowView(props: {
                   }}
                 </For>
               </div>
+              <Show when={fallbackCounts().length > 0}>
+                <div class="loginom-schema-link-count-fallback">
+                  <For each={fallbackCounts()}>{(count) => <LinkCount {...count} />}</For>
+                </div>
+              </Show>
             </div>
             <p class="loginom-schema-section loginom-schema-muted">
               {props.t("legend")} {overflow() && props.t("scroll")}
@@ -550,7 +664,7 @@ type DiagramProps = {
   packageCopy?: Accessor<PackageCopy | undefined>
   copyPackage?: () => void
   copyText?: (text: string) => void
-  comparisonSession?: MountedSession
+  comparisonActions?: { session: MountedSession; replacements: ReplacementRequests }
 }
 
 function SchemaDiagram(props: DiagramProps) {
@@ -601,13 +715,14 @@ function SchemaDiagram(props: DiagramProps) {
       </Show>
       <Show when={props.back && props.state().status !== "closed"}>
         <footer class="loginom-schema-section" classList={{ "loginom-schema-actions": !!ready()?.comparison }}>
-          <Show when={props.comparisonSession}>
-            {(session) => (
+          <Show when={props.comparisonActions}>
+            {(actions) => (
               <Show when={ready()?.comparison?.changes} keyed>
                 {(changes) => (
                   <PackageChangesCard
                     changes={changes}
-                    session={session()}
+                    session={actions().session}
+                    replacements={actions().replacements}
                     actionsOnly
                     onSaved={() => props.dispatch({ type: "mode", mode: "after" })}
                   />

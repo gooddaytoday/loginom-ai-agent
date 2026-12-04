@@ -382,6 +382,9 @@ function ModelDrawer(props: {
   const language = useLanguage()
   const [drawer, setDrawer] = createSignal(createModelDrawerState())
   let closeTimer: ReturnType<typeof setTimeout> | undefined
+  let trigger: HTMLDivElement | undefined
+  let content: HTMLDivElement | undefined
+  const triggerButton = () => trigger?.querySelector("button") ?? undefined
 
   const dispatch = (event: ModelDrawerEvent) => {
     const next = transitionModelDrawer(untrack(drawer), event)
@@ -396,10 +399,14 @@ function ModelDrawer(props: {
 
       if (effect.type === "cancel-close-timeout") return clearTimeout(closeTimer)
 
-      if (effect.action === "manage") return props.onManage()
+      if (effect.action === "select") return queueMicrotask(props.onClose)
 
-      if (effect.action === "connect") return props.onConnect?.()
-      queueMicrotask(props.onClose)
+      queueMicrotask(() => {
+        // The next dialog captures focus after the drawer has released its trap.
+        triggerButton()?.focus({ preventScroll: true })
+        if (effect.action === "manage") return props.onManage()
+        props.onConnect?.()
+      })
     })
   }
 
@@ -407,9 +414,6 @@ function ModelDrawer(props: {
     clearTimeout(closeTimer)
     dispatch({ type: "disposed" })
   })
-
-  let trigger: HTMLDivElement | undefined
-  let content: HTMLDivElement | undefined
 
   return (
     <>
@@ -430,7 +434,7 @@ function ModelDrawer(props: {
             open={selectDrawerOpen(drawer())}
             onOpenChange={(open) => dispatch({ type: open ? "opened" : "dismissed" })}
             initialFocus={() => content}
-            returnFocus={() => trigger?.querySelector("button") ?? undefined}
+            returnFocus={triggerButton}
             onFinalFocus={(event) => {
               if (!selectDrawerRestoreTrigger(drawer())) event.preventDefault()
             }}

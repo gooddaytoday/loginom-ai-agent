@@ -1,7 +1,8 @@
+import { SESSION_DESKTOP_MIN_WIDTH } from "@opencode/plugin/gui/builtin"
 import type { SessionMessageInfo } from "@opencode/client/promise"
-import { openLoginomWindowFixture } from "../utils/loginom-windows"
+import { idleLoginomHeaderRpc, openLoginomWindowFixture } from "../utils/loginom-windows"
 import { expect, test, type Page } from "@playwright/test"
-import { REMOTE_SERVER, seed, sessionHref, T0 } from "../utils/app"
+import { holdRoute, NO_PROVIDER, project, REMOTE_SERVER, seed, SERVER, sessionHref, T0 } from "../utils/app"
 import { fixture, mockStressTimeline } from "../utils/session-fixture"
 import { reviewTabs } from "../utils/side-panel"
 import { chooseUserMessageAction, openUserMessageMenu, userMessage, userText } from "../utils/timeline"
@@ -9,6 +10,60 @@ import { expectAppVisible, expectSessionTitle } from "../utils/waits"
 import { mockRemoteServer, mockWorkspace, openSession } from "../utils/workspace"
 
 const tabs = (page: Page) => page.locator('[data-slot="titlebar-tabs"] a')
+
+test("Escape closes Delete session while the source menu still has focus", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  const workspace = await mockWorkspace(page, { name: "Delete confirmation", provider: NO_PROVIDER })
+  const [session] = workspace.sessions
+
+  const desktop = new URLSearchParams({
+    server: workspace.server,
+    mode: "ready",
+    path: sessionHref(session.id, "sidecar"),
+  })
+
+  await page.goto(`/e2e/utils/settings-wsl.html?${desktop}`)
+  await expectSessionTitle(page, session.title)
+  const editor = page.locator('[data-component="composer-editor"]')
+  await expect(editor).toBeEditable()
+  await editor.focus()
+  await page.keyboard.press("ControlOrMeta+Shift+P")
+  const palette = page.getByRole("dialog").filter({ has: page.getByRole("combobox") })
+  await expect(palette.getByRole("combobox")).toBeFocused()
+  await page.keyboard.press("Escape")
+  await expect(palette).toBeHidden()
+  await expect(editor).toBeFocused()
+
+  await page.getByRole("button", { name: "More options", exact: true }).click()
+  const menu = page.getByRole("menu")
+  await expect(menu).toBeFocused()
+
+  // Send Escape at mount, before deferred autofocus can move it to Cancel.
+  const menuHadFocus = await menu.getByRole("menuitem", { name: "Delete…", exact: true }).evaluate((item) => {
+    const menu = item.closest('[role="menu"]')
+
+    return new Promise<boolean>((resolve) => {
+      const observer = new MutationObserver(() => {
+        const dialog = document.querySelector('[role="dialog"]')
+
+        if (!dialog || dialog.textContent?.includes("Delete session") !== true) return
+        observer.disconnect()
+        const active = document.activeElement
+
+        if (!active || !menu?.contains(active)) return resolve(false)
+        active.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }))
+        resolve(true)
+      })
+
+      observer.observe(document.body, { childList: true, subtree: true })
+      item.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, button: 0, pointerType: "mouse" }))
+    })
+  })
+
+  expect(menuHadFocus).toBe(true)
+  await expect(page.getByRole("dialog", { name: "Delete session", exact: true })).toBeHidden()
+  await expectSessionTitle(page, session.title)
+})
 
 for (const direction of ["ltr", "rtl"] as const) {
   test(`session header groups controls and exposes session details in ${direction}`, async ({ page }) => {
@@ -217,7 +272,12 @@ for (const direction of ["ltr", "rtl"] as const) {
   })
 }
 
-test("the web session header leaves window dragging to the browser", async ({ page }) => {
+test("the web session header leaves window dragging to the browser", async ({ page, viewport }) => {
+  test.skip(
+    (viewport?.width ?? 1280) < SESSION_DESKTOP_MIN_WIDTH,
+    "Checks the desktop conversation header's drag region",
+  )
+
   await mockStressTimeline(page)
   await seed(page, { tabs: [fixture.targetID] })
   await page.goto(sessionHref(fixture.targetID))
@@ -262,17 +322,17 @@ test.describe("location", () => {
     await expect(project).toHaveText("Location")
     await expect(worktreeName).toHaveText("quiet-falcon")
 
-    // Allow room for the Loginom timeline detail switch while testing the collapse order.
-    const worktreeHiddenWidth = 780
-    const projectHiddenWidth = 710
-    const titleTruncatedWidth = 575
+    // The timeline detail switch and the 130 px Files and steps button (#1674) shift the collapse thresholds.
+    const worktreeHiddenWidth = 920
+    const projectHiddenWidth = 850
+    const titleTruncatedWidth = 625
 
     // Keep the viewport fixed: a pane can narrow a session independently of the window.
     for (const state of [
       { width: 1000, project: true, worktree: true, usage: true, truncated: false },
       { width: worktreeHiddenWidth, project: true, worktree: false, usage: true, truncated: false },
       { width: projectHiddenWidth, project: false, worktree: false, usage: true, truncated: false },
-      { width: 650, project: false, worktree: false, usage: false, truncated: false },
+      { width: 700, project: false, worktree: false, usage: false, truncated: false },
       { width: titleTruncatedWidth, project: false, worktree: false, usage: false, truncated: true },
       { width: worktreeHiddenWidth, project: true, worktree: false, usage: true, truncated: false },
       { width: 1000, project: true, worktree: true, usage: true, truncated: false },
@@ -423,6 +483,149 @@ test.describe("location", () => {
     await expect(card).toBeHidden()
     await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(worktree)
   })
+
+  test("Loginom shows the worktree in the wide conversation header", async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: "reduce" })
+    await page.setViewportSize({ width: 1920, height: 900 })
+    await mockWorkspace(page, {
+      ...workspace,
+      onRpc: idleLoginomHeaderRpc,
+      seed: {
+        settings: { appearance: { sidebarOpen: false } },
+        storage: { "opencode.e2e.loginom-navigation": "1" },
+      },
+    })
+
+    const desktop = new URLSearchParams({
+      server: SERVER,
+      mode: "stopped",
+      path: sessionHref(workspace.sessions[0].id, "sidecar"),
+      loginomWindow: "taskbar",
+    })
+
+    await page.goto(`/e2e/utils/settings-wsl.html?${desktop}`)
+
+    const row = page.locator("[data-session-title] .session-header-layout")
+    await expect(page.locator('[data-slot="vertical-tabs-sidebar"]')).toHaveAttribute("data-state", "closed")
+    await expect(page.getByRole("button", { name: "Toggle review", exact: true })).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    )
+    await expect(row.getByRole("heading", { name: "Location session", exact: true })).toBeVisible()
+    await expect(row.locator('[data-slot="session-location-project"]')).toBeVisible()
+    const worktreeName = row.locator('[data-slot="session-location-worktree"]')
+    await expect(worktreeName).toHaveText("quiet-falcon")
+    await expect(worktreeName).toBeVisible()
+    await expect(worktreeName).toBeInViewport({ ratio: 1 })
+    await page.screenshot({ path: test.info().outputPath("worktree-desktop-1920.png") })
+  })
+
+  for (const platform of ["web", "desktop"] as const) {
+    test(`keeps the nested conversation project visible beside Files and steps on ${platform}`, async ({ page }, testInfo) => {
+      await page.emulateMedia({ reducedMotion: "reduce" })
+      await page.setViewportSize({ width: 1200, height: 900 })
+      const name = "Quarterly sales and operations reports"
+      const title = "Reconcile the imported account totals for the quarterly report"
+      const id = "ses_nested_analysis"
+
+      const workspace = {
+        name,
+        sessions: [
+          { id: "ses_root_analysis", title: "Investigate the differences in the quarterly sales numbers" },
+          { id: "ses_child_analysis", parentID: "ses_root_analysis", title: "Verify the imported regional transactions" },
+          { id, parentID: "ses_child_analysis", title },
+        ],
+        onRpc: idleLoginomHeaderRpc,
+        seed: {
+          tabs: ["ses_root_analysis"],
+          settings: { appearance: { sidebarOpen: true } },
+          storage: { "opencode.e2e.loginom-navigation": "1" },
+        },
+      }
+
+      await mockWorkspace(page, workspace)
+
+      if (platform === "desktop") {
+        const desktop = new URLSearchParams({
+          server: SERVER,
+          mode: "stopped",
+          path: sessionHref(id, "sidecar"),
+          loginomWindow: "taskbar",
+        })
+
+        await page.goto(`/e2e/utils/settings-wsl.html?${desktop}`)
+      } else {
+        await page.goto(sessionHref(id))
+      }
+
+      const header = page.locator("[data-session-title]")
+      const project = header.locator('[data-slot="session-location-project"]')
+      const location = header.locator('[data-slot="session-location-trigger"]')
+      const trigger = header.getByRole("button", { name: "Files and steps", exact: true })
+      await expect(header.getByRole("heading", { name: title, exact: true })).toBeVisible()
+      await expect(header.getByRole("button", { name: "Verify the imported regional transactions" })).toBeVisible()
+      await expect(trigger).toHaveAttribute("aria-expanded", "false")
+
+      for (const width of [1200, 1024, 1280, 1440]) {
+        await page.setViewportSize({ width, height: 900 })
+
+        for (const expanded of [false, true]) {
+          await test.step(`${width}px, panel ${expanded ? "open" : "closed"}`, async () => {
+            if (expanded) {
+              await trigger.click()
+              await expect(page.getByRole("region", { name: "Files and steps", exact: true })).toBeVisible()
+            }
+
+            await expect(trigger).toHaveAttribute("aria-expanded", String(expanded))
+            await page.screenshot({
+              path: testInfo.outputPath(`nested-header-${width}-${expanded ? "open" : "closed"}.png`),
+            })
+            await expect(project).toHaveText(name)
+            await expect(project).toBeVisible()
+            await expect(project).toBeInViewport({ ratio: 1 })
+            // A positive box can still show only padding or an ellipsis.
+            await expect
+              .poll(() =>
+                project.evaluate((element) => {
+                  const style = getComputedStyle(element)
+
+                  return element.clientWidth - parseFloat(style.paddingInlineStart) - parseFloat(style.paddingInlineEnd)
+                }),
+              )
+              .toBeGreaterThanOrEqual(24)
+
+            if (width === 1024 && expanded) {
+              const control = platform === "desktop" ? project : location
+              const tooltip = page.getByRole("tooltip").filter({ hasText: name })
+              await expect.poll(() => project.evaluate((element) => element.scrollWidth > element.clientWidth)).toBe(true)
+              await page.mouse.move(0, 0)
+              await control.focus()
+              await page.keyboard.press("Shift+Tab")
+              await expect(control).not.toBeFocused()
+              await expect(tooltip).toBeHidden()
+              await page.keyboard.press("Tab")
+              await expect(control).toBeFocused()
+              await expect(tooltip).toBeVisible()
+              await expect(control).toHaveAccessibleName(name)
+              await expect(control).toHaveAccessibleDescription(name)
+              await page.screenshot({ path: testInfo.outputPath("nested-project-tooltip-tab.png") })
+              await page.keyboard.press("Tab")
+              await expect(tooltip).toBeHidden()
+            }
+
+            if (await project.evaluate((element) => element.scrollWidth > element.clientWidth)) {
+              const control = platform === "desktop" ? project : location
+              await control.hover()
+              await expect(page.getByRole("tooltip").filter({ hasText: name })).toBeVisible()
+              await page.mouse.move(0, 0)
+            }
+
+            if (expanded) await trigger.click()
+          })
+        }
+      }
+    })
+  }
 
   test("names another server only in the card, not the breadcrumb", async ({ page }) => {
     await mockWorkspace(page, { name: "Location", sessions: [] })
@@ -610,6 +813,11 @@ test.describe("location", () => {
 })
 
 test.describe("rename", () => {
+  test.skip(
+    ({ viewport }) => (viewport?.width ?? 1280) < SESSION_DESKTOP_MIN_WIDTH,
+    "These scenarios use the inline heading editor and permanent desktop tab strip",
+  )
+
   const heading = (page: Page, name: string) => page.getByRole("heading", { name, exact: true })
   // Rename requests (`PATCH /api/session/:id`); the mock stores the new title for later reads.
   const renames: { sessionID: string; body: unknown }[] = []
@@ -784,26 +992,90 @@ test.describe("revert", () => {
     expect(settles).toEqual(["/interrupt", "/wait", "/revert/stage"])
   })
 
-  test("Undo on the Reverted toast clears the revert and puts the draft back before the staged event arrives", async ({
-    page,
-  }) => {
-    const { session, editor } = await openSession(page, workspace)
-    const prompt = page.getByRole("textbox", { name: "Prompt" })
-    await editor.pressSequentially("Unsent draft")
-    const message = page.locator('[data-message-id="msg_second"]')
-    await chooseUserMessageAction(page, message, "Undo")
-    await expect(prompt).toHaveText("Second prompt")
+  for (const viewport of [
+    { width: 1440, height: 900 },
+    { width: 390, height: 844 },
+  ]) {
+    test(`Undo on the Reverted toast restores the draft during its entrance at ${viewport.width}px`, async ({
+      page,
+    }) => {
+      await page.setViewportSize(viewport)
+      const { session, editor } = await openSession(page, workspace)
+      const prompt = page.getByRole("textbox", { name: "Prompt" })
+      await editor.pressSequentially("Unsent draft")
 
-    const cleared = page.waitForRequest(
-      (request) =>
-        request.method() === "DELETE" && new URL(request.url()).pathname === `/api/session/${session.id}/revert`,
-    )
+      // Seek the real entrance between pointer down and up so the press does not depend on frame timing.
+      await page.evaluate(() => {
+        const pauseEntrance = (event: TransitionEvent) => {
+          const toast = event.target
 
-    // The mock server never sends session.revert.staged, so Undo must not depend on it.
-    await page.getByRole("button", { name: "Undo", exact: true }).click()
-    await cleared
-    await expect(prompt).toHaveText("Unsent draft")
-  })
+          if (!(toast instanceof HTMLElement) || !toast.matches('[data-sonner-toast][data-mounted="true"]')) return
+
+          if (toast.querySelector("[data-title]")?.textContent !== "Reverted") return
+
+          document.removeEventListener("transitionrun", pauseEntrance)
+
+          for (const animation of toast.getAnimations()) {
+            const duration = Number(animation.effect?.getComputedTiming().duration)
+
+            if (!Number.isFinite(duration)) continue
+
+            animation.pause()
+            animation.currentTime = duration * 0.3
+          }
+        }
+
+        document.addEventListener("transitionrun", pauseEntrance)
+      })
+
+      const message = page.locator('[data-message-id="msg_second"]')
+      await chooseUserMessageAction(page, message, "Undo")
+      await expect(prompt).toHaveText("Second prompt")
+
+      const toast = page.locator('[data-sonner-toast][data-mounted="true"]').filter({
+        has: page.getByText("Reverted", { exact: true }),
+      })
+
+      await expect(toast).toBeVisible()
+      await expect
+        .poll(() =>
+          toast.evaluate((element) => element.getAnimations().some((animation) => animation.playState === "paused")),
+        )
+        .toBe(true)
+
+      const undo = toast.getByRole("button", { name: "Undo", exact: true })
+
+      const point = await undo.evaluate((button) => {
+        const rect = button.getBoundingClientRect()
+
+        return { x: rect.x + rect.width / 2, y: rect.y + 4 }
+      })
+
+      // The mock server never sends session.revert.staged, so Undo must work before that event.
+      const cleared: string[] = []
+      page.on("request", (request) => {
+        const path = new URL(request.url()).pathname
+
+        if (request.method() === "DELETE" && path === `/api/session/${session.id}/revert`) cleared.push(path)
+      })
+
+      await page.mouse.move(point.x, point.y)
+      await page.mouse.down()
+      await toast.evaluate(async (element) => {
+        for (const animation of element.getAnimations()) {
+          const duration = Number(animation.effect?.getComputedTiming().duration)
+
+          if (animation.playState === "paused" && Number.isFinite(duration)) animation.currentTime = duration * 0.6
+        }
+
+        await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+      })
+      await page.mouse.up()
+
+      await expect(prompt).toHaveText("Unsent draft")
+      await expect.poll(() => cleared).toEqual([`/api/session/${session.id}/revert`])
+    })
+  }
 
   test("a second /undo before the staged event rewinds one prompt further, and /redo retires the toast", async ({
     page,
@@ -845,7 +1117,17 @@ test.describe("revert", () => {
     await expect(undoToast).toHaveCount(0)
   })
 
-  test("Undo after switching tabs restages the earlier revert in the Session it came from", async ({ page }) => {
+  test("Undo after switching tabs restages the earlier revert in the Session it came from", async ({
+    page,
+    viewport,
+  }) => {
+    const narrow = (viewport?.width ?? 1280) < SESSION_DESKTOP_MIN_WIDTH
+    const switchTab = async (title: string) => {
+      if (narrow) await page.locator('[data-slot="mobile-tabs-trigger"]').click()
+      const links = narrow ? page.locator('[data-slot="mobile-tabs-drawer"] [data-titlebar-tab-link]') : tabs(page)
+      await links.filter({ hasText: title }).click()
+    }
+
     const staged: { sessionID: string; messageID: string }[] = []
     const cleared: string[] = []
 
@@ -868,7 +1150,7 @@ test.describe("revert", () => {
     await chooseUserMessageAction(page, message, "Undo")
     await expect(prompt).toHaveText("First prompt")
 
-    await tabs(page).filter({ hasText: "Rewind other" }).click()
+    await switchTab("Rewind other")
     await expectSessionTitle(page, "Rewind other")
 
     const restaged = page.waitForResponse(
@@ -885,7 +1167,7 @@ test.describe("revert", () => {
     ])
     expect(cleared).toEqual([])
 
-    await tabs(page).filter({ hasText: "Rewind source" }).click()
+    await switchTab("Rewind source")
     await expectSessionTitle(page, "Rewind source")
     await expect(prompt).toHaveText("Draft in source")
   })
@@ -930,10 +1212,11 @@ test.describe("revert", () => {
   })
 })
 
-for (const width of [1280, 390]) {
+for (const width of [360, 390, 1440]) {
   test(`Loginom copies the confirmed path from the working package row at ${width}px`, async ({ page, context }, testInfo) => {
     await context.grantPermissions(["clipboard-read", "clipboard-write"])
-    await page.setViewportSize({ width, height: width === 390 ? 844 : 900 })
+    await page.setViewportSize({ width, height: width === 360 ? 740 : width === 390 ? 844 : 900 })
+    await page.emulateMedia({ reducedMotion: "reduce" })
     const loginom = await openLoginomWindowFixture(page, 1, { canCopy: true })
     const row = page.getByRole("status", { name: "Рабочий пакет", exact: true })
     const copy = row.getByRole("button", { name: "Скопировать путь", exact: true })
@@ -945,6 +1228,21 @@ for (const width of [1280, 390]) {
     await expect(row.getByText("Путь последнего сохранения", { exact: true })).toBeVisible()
     await copy.click()
     await expect.poll(clipboard).toBe("/demo/Продажи.lgp")
+
+    const toast = page.locator("[data-sonner-toast]").filter({ hasText: "Скопировано" })
+    await toast.getByRole("button", { name: "Закрыть", exact: true }).click({ trial: true })
+    const header = width < 768
+      ? page.getByRole("tablist", { name: "Вид разговора", exact: true })
+      : page.getByRole("button", { name: "Файлы и шаги", exact: true })
+    const [notice, navigation, workingPackage] = await Promise.all([
+      toast.boundingBox(), header.boundingBox(), row.boundingBox(),
+    ])
+
+    if (!notice || !navigation || !workingPackage) throw new Error("Missing session control or notification bounds")
+
+    expect.soft(notice.y).toBeGreaterThanOrEqual(navigation.y + navigation.height)
+    expect.soft(notice.y).toBeGreaterThanOrEqual(workingPackage.y + workingPackage.height)
+    await page.screenshot({ path: testInfo.outputPath(`working-package-toast-${width}.png`), animations: "disabled" })
 
     await loginom.save(newPath)
     await copy.click()
@@ -965,7 +1263,9 @@ for (const width of [1280, 390]) {
     expect(await clipboard()).toBe(newPath)
     await expect(copy).toHaveCount(0)
   })
+}
 
+for (const width of [1280, 390]) {
   test(`Loginom package state and window menu at ${width}px`, async ({ page }, testInfo) => {
     await page.setViewportSize({ width, height: width === 390 ? 844 : 900 })
     await page.clock.install()
@@ -1192,6 +1492,138 @@ test("Loginom package state stays in the header at the newest message of a long 
   await expect(row.getByText("не сохранено", { exact: true })).toBeVisible()
 })
 
+for (const { width, focused } of [
+  { width: 1440, focused: "menu" },
+  { width: 390, focused: "menu" },
+  { width: 390, focused: "path submenu" },
+  { width: 390, focused: "trigger" },
+  { width: 390, focused: "composer" },
+]) {
+  test(`the session location preserves focus after the project loads at ${width}px from the ${focused}`, async ({ page }) => {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 900 })
+    await seed(page, { storage: { "opencode.e2e.loginom-navigation": "1" } })
+    const projectResponse = Promise.withResolvers<Awaited<ReturnType<typeof holdRoute>>>()
+    await openLoginomWindowFixture(page, 1, {
+      beforeOpen: async () => projectResponse.resolve(await holdRoute(page, /\/api\/project(\?|$)/, { method: "GET" })),
+    })
+
+    const location = page.locator(width === 390 ? '[data-slot="session-location-bar"]' : "[data-session-title]")
+    const trigger = location.locator('[data-slot="session-location-trigger"]')
+    const name = fixture.project.name
+    const projectButton = location.locator('button[data-slot="session-location-project"]')
+    const error = page.getByText("Что-то пошло не так", { exact: true })
+    const transcript = page.getByText("Соберём отчёт по продажам.", { exact: true })
+    const openMenu = page.locator('[data-slot="session-location-card"]')
+    const expectedFocus = focused === "composer" ? page.locator('[data-component="composer-editor"]') : trigger
+    const hold = await projectResponse.promise
+
+    try {
+      await hold.arrived
+      await expectAppVisible(transcript)
+      await expect(trigger).toBeVisible()
+      await expect(projectButton).toHaveCount(0)
+
+      if (focused === "menu" || focused === "path submenu") {
+        await trigger.press("ArrowDown")
+        await expect(openMenu.getByRole("menuitem").and(page.locator(":focus"))).toBeVisible()
+
+        if (focused === "path submenu") {
+          await openMenu.locator('[data-slot="session-location-path"]').press("ArrowRight")
+          await expect(page.getByRole("menuitem", { name: "Скопировать путь", exact: true })).toBeFocused()
+        }
+      } else {
+        await expectedFocus.focus()
+        await expect(expectedFocus).toBeFocused()
+      }
+    } finally {
+      hold.release()
+    }
+
+    await expect(projectButton.or(error)).toBeVisible()
+    expect(await error.allTextContents()).toEqual([])
+    await expect(projectButton).toHaveAccessibleName(name)
+    await expect(transcript).toBeVisible()
+    await expect(openMenu).toBeHidden()
+    await expect(expectedFocus).toBeFocused()
+    await trigger.press("ArrowDown")
+    await page.getByRole("menu", { name, exact: true }).getByRole("menuitem", { name, exact: true }).click()
+    await expect(page.getByRole("tab", { name: "Разговоры", exact: true })).toBeVisible()
+  })
+}
+
+for (const width of [1440, 390]) {
+  test(`project archival restores focus from the workspace submenu at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 900 })
+    const checkout = "reports-checkout"
+    const directory = `C:/OpenCode/${checkout}`
+    const sessionID = "ses_reports"
+    const name = "Отчёты"
+    const reports = project({ id: "proj_reports", name, directory })
+    const { push } = await mockWorkspace(page, {
+      name,
+      directory,
+      project: reports,
+      sessions: [{ id: sessionID }],
+      onRpc: idleLoginomHeaderRpc,
+      seed: { locale: "ru", storage: { "opencode.e2e.loginom-navigation": "1" } },
+    })
+    const desktop = new URLSearchParams({
+      server: SERVER,
+      mode: "stopped",
+      path: sessionHref(sessionID, "sidecar"),
+      loginomWindow: "taskbar",
+    })
+    await page.goto(`/e2e/utils/settings-wsl.html?${desktop}`)
+
+    const location = page.locator(width === 390 ? '[data-slot="session-location-bar"]' : "[data-session-title]")
+    const projectButton = location.locator('button[data-slot="session-location-project"]')
+    const menuButton = location.locator('[data-slot="session-location-trigger"]')
+    const menu = page.getByRole("menu", { name, exact: true })
+    const workspace = menu.getByRole("menuitem", { name: "Локальный репозиторий", exact: true })
+    const newWorkspace = page.getByRole("menuitem", { name: "Новое рабочее пространство", exact: true })
+    await expect(projectButton).toHaveAccessibleName(name)
+    await menuButton.press("ArrowDown")
+    await workspace.press("ArrowRight")
+    await expect(newWorkspace).toBeFocused()
+
+    await push([
+      {
+        type: "project.updated",
+        id: "evt_reports_archived",
+        created: T0 + 1,
+        data: { ...reports, time: { ...reports.time, archived: T0 + 1 } },
+      },
+    ])
+
+    await expect(menu).toBeHidden()
+    await expect(newWorkspace).toBeHidden()
+    await expect(location.getByRole("button", { name: checkout, exact: true })).toBeFocused()
+  })
+}
+
+test("the saved project conversation survives five reloads at 390px", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await seed(page, { storage: { "opencode.e2e.loginom-navigation": "1" } })
+  await openLoginomWindowFixture(page)
+
+  const transcript = page.getByText("Соберём отчёт по продажам.", { exact: true })
+  const location = page.locator('[data-slot="session-location-bar"]')
+  const projectButton = location.locator('button[data-slot="session-location-project"]')
+  const trigger = location.locator('[data-slot="session-location-trigger"]')
+  const error = page.getByText("Что-то пошло не так", { exact: true })
+  await expectAppVisible(transcript)
+
+  for (let reload = 1; reload <= 5; reload++) {
+    await test.step(`reload ${reload}`, async () => {
+      await page.reload()
+      await expect(projectButton.or(error)).toBeVisible()
+      expect(await error.allTextContents()).toEqual([])
+      await expect(transcript).toBeVisible()
+      await expect(trigger).toBeVisible()
+    })
+  }
+})
+
 // Every way into a project opens the built-in navigation's project page, not Home filtered by the project.
 for (const entry of ["header", "sidebar pencil"] as const) {
   test(`the Loginom ${entry} opens the project page`, async ({ page }) => {
@@ -1221,4 +1653,78 @@ for (const entry of ["header", "sidebar pencil"] as const) {
     await expect(page.getByRole("tab", { name: "Разговоры", exact: true })).toBeVisible()
     await expect(page.getByRole("tab", { name: "Источники", exact: true })).toBeVisible()
   })
+}
+
+async function openLoginomNavigation(page: Page, viewport: { width: number; height: number }) {
+  await page.setViewportSize(viewport)
+  await seed(page, {
+    usedProjects: { local: [fixture.project.id] },
+    storage: { "opencode.e2e.loginom-navigation": "1" },
+  })
+  await openLoginomWindowFixture(page)
+  await expect(page.getByText("Соберём отчёт по продажам.", { exact: true })).toBeVisible({ timeout: 30_000 })
+
+  const tabsButton = page.getByRole("button", { name: "Вкладки", exact: true })
+
+  if (viewport.width === 390) await tabsButton.click()
+
+  const sidebar = page.getByRole("navigation", { name: "Навигация по разговорам" })
+  const reports = sidebar.getByRole("button", { name: fixture.project.name, exact: true })
+  await expect(reports).toBeVisible()
+
+  if ((await reports.getAttribute("aria-expanded")) !== "true") await reports.click()
+
+  await expect(sidebar.getByTitle("Продажи по регионам", { exact: true })).toBeVisible()
+
+  return {
+    sidebar,
+    tabsButton,
+    actions: sidebar.getByRole("button", { name: "Действия — Продажи по регионам", exact: true }),
+  }
+}
+
+for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
+  test(`Loginom navigation opens rename and delete dialogs at ${viewport.width}px`, async ({ page }) => {
+    const { sidebar, tabsButton, actions } = await openLoginomNavigation(page, viewport)
+    await actions.click()
+    await page.getByRole("menuitem", { name: "Переименовать", exact: true }).click()
+    const rename = page.getByRole("dialog", { name: "Переименовать", exact: true })
+    await expect(rename.getByRole("textbox")).toBeFocused()
+    await rename.getByRole("button", { name: "Отмена", exact: true }).click()
+    await expect(rename).toBeHidden()
+
+    await actions.click()
+    await page.getByRole("menuitem", { name: "Закрепить", exact: true }).click()
+
+    if (viewport.width === 390) {
+      await expect(sidebar).toBeHidden()
+      await tabsButton.click()
+    }
+
+    const pinned = sidebar.getByRole("region", { name: "Закреплённые", exact: true })
+    await expect(pinned.getByTitle("Продажи по регионам", { exact: true })).toBeVisible()
+    await pinned.getByRole("button", { name: /^Действия — / }).click()
+    await expect(page.getByRole("menuitem", { name: "Удалить", exact: true })).toBeVisible()
+    await page.screenshot({ path: test.info().outputPath(`sidebar-actions-${viewport.width}.png`), animations: "disabled" })
+    await page.getByRole("menuitem", { name: "Удалить", exact: true }).click()
+    const confirm = page.getByRole("dialog", { name: "Удалить", exact: true })
+    await expect(confirm.getByRole("button", { name: "Удалить", exact: true })).toBeEnabled()
+    await confirm.getByRole("button", { name: "Отмена", exact: true }).click()
+    await expect(confirm).toBeHidden()
+  })
+
+  for (const action of ["Переименовать", "Удалить"]) {
+    test(`Loginom sidebar restores conversation focus after cancelling ${action} at ${viewport.width}px`, async ({
+      page,
+    }) => {
+      const { actions } = await openLoginomNavigation(page, viewport)
+      await actions.click()
+      await page.getByRole("menuitem", { name: action, exact: true }).click()
+
+      const dialog = page.getByRole("dialog", { name: action, exact: true })
+      await dialog.getByRole("button", { name: "Отмена", exact: true }).click()
+      await expect(dialog).toBeHidden()
+      await expect(actions).toBeFocused()
+    })
+  }
 }

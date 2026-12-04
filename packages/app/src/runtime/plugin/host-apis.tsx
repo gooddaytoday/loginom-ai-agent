@@ -39,6 +39,7 @@ import {
 } from "@opencode/plugin/gui"
 import {
   BuiltinPanel,
+  SESSION_DESKTOP_MIN_WIDTH,
   type BuiltinComposerNote,
   type BuiltinLayout,
   type BuiltinStoreFrom,
@@ -149,7 +150,7 @@ export function createHostApis() {
   const dialog = useDialog()
   const language = useLanguage()
   // The session screen's breakpoint, negated, so no fractional width is both narrow and desktop.
-  const desktop = createMediaQuery("(min-width: 768px)")
+  const desktop = createMediaQuery(`(min-width: ${SESSION_DESKTOP_MIN_WIDTH}px)`)
   const narrow = () => !desktop()
   const systemDark = createMediaQuery("(prefers-color-scheme: dark)")
   // A plain signal: the interface holds live functions and SDK clients, which a store would wrap in proxies.
@@ -341,6 +342,7 @@ export function createHostApis() {
             reveal: (path, options) => platform.revealPath?.(path, options) ?? Promise.resolve(false),
             installed: (app) => platform.checkAppExists?.(app) ?? Promise.resolve(false),
             forceFocus: (enabled) => platform.setForceFocus?.(enabled) ?? Promise.resolve(),
+            pathForFile: (file) => platform.getPathForFile?.(file) || undefined,
             async pick(options) {
               if (options?.directory) {
                 const picked = await platform.openDirectoryPickerDialog({
@@ -556,7 +558,7 @@ export function createPluginAttachment(apis: HostApis) {
   const platform = usePlatform()
   const theme = useTheme()
   const menu = createSessionPanelMenu()
-  const desktop = createMediaQuery("(min-width: 768px)")
+  const desktop = createMediaQuery(`(min-width: ${SESSION_DESKTOP_MIN_WIDTH}px)`)
   const narrow = () => !desktop()
   // The mounted session screen, from its first render, and its object for the session it routes once it has mounted;
   // one screen is mounted at a time.

@@ -1,4 +1,4 @@
-import { MemoryRouter, createMemoryHistory } from "@solidjs/router"
+import { HashRouter, MemoryRouter, createMemoryHistory } from "@solidjs/router"
 import { createSignal, Show } from "solid-js"
 import { render } from "solid-js/web"
 import { AppBaseProviders, AppInterface, preloadRoute } from "../../src/app"
@@ -21,22 +21,27 @@ export function mount(input: {
   direction: Direction
   held?: boolean
   desktopReveal?: boolean
+  desktopFiles?: string
   omitWindowPlugin?: string
 }) {
   const root = document.getElementById("root")
 
   if (!root) throw new Error("Missing fixture root")
   const history = createMemoryHistory()
-  history.set({ value: input.route, replace: true, scroll: false })
+
+  if (!input.desktopFiles) history.set({ value: input.route, replace: true, scroll: false })
   const server: ServerConnection.Http = { type: "http", http: { url: input.server } }
   const web = createWebPlatform("test").platform
 
-  const platform: Platform = input.desktopReveal
+  const files = input.desktopFiles
+
+  const platform: Platform = input.desktopReveal || files
     ? {
         ...web,
         platform: "desktop",
         windowID: "app-direction-test",
         openDirectoryPickerDialog: async () => null,
+        getPathForFile: files ? (file) => `${files}/${file.name}` : undefined,
         async revealPath(path, options) {
           const response = await fetch("/e2e/reveal-path", {
             method: "POST",
@@ -83,7 +88,7 @@ export function mount(input: {
       <AppInterface
         servers={[server]}
         canonicalLocalServer={ServerConnection.key(server)}
-        router={(props) => <MemoryRouter {...props} history={history} />}
+        router={files ? HashRouter : (props) => <MemoryRouter {...props} history={history} />}
       >
         <Show when={input.held && !finished()}>
           <StartupGate />

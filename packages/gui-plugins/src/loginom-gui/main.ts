@@ -236,8 +236,30 @@ const setup: Plugin.MainSetup = (ctx) => {
       return result.filePath
     },
   })
+  const folders = managedFolders(app.getPath("documents"), app.getPath("userData"))
   ctx.provide(ManagedFolders, {
-    ...managedFolders(app.getPath("documents"), app.getPath("userData")),
+    ...folders,
+    claimSidebarChange(_, caller) {
+      const window = ctx.windows.get(caller.window)
+      if (!window || window.isDestroyed() || caller.signal.aborted) return null
+
+      const contents = window.webContents
+
+      return folders.claimSidebarChange((release) => {
+        // The acquiring call returns immediately. Watch the owning document until the operation ends.
+        contents.once("destroyed", release)
+        contents.once("render-process-gone", release)
+        contents.once("did-navigate", release)
+        caller.signal.addEventListener("abort", release, { once: true })
+
+        return () => {
+          contents.off("destroyed", release)
+          contents.off("render-process-gone", release)
+          contents.off("did-navigate", release)
+          caller.signal.removeEventListener("abort", release)
+        }
+      })
+    },
     projectSources,
     readProjectInstructions,
     saveProjectInstructions,

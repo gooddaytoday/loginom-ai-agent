@@ -20,13 +20,12 @@ import {
   TerminalPolicyRpc,
   type Status,
 } from "@loginom-ai-agent/loginom-host/settings-rpc"
-import { ResumeWriteCheck, ResumeWriteResult, StepCheckRequest, StepCheckResult } from "@loginom-ai-agent/loginom-host/step-state"
-import { WriteOutcomeInput, WriteOutcomeResult } from "@loginom-ai-agent/loginom-host/write-outcomes"
+import { AcceptedFileConflict, ResumeWriteCheck, ResumeWriteResult, WriteAcceptances, WriteOutcomeAccept, WriteOutcomeInput, WriteOutcomeResult, StepCheckRequest, StepCheckResult } from "@loginom-ai-agent/loginom-host/step-state"
 import { Plugin } from "@opencode/plugin"
 import type { SessionActivePrompt, SessionContext } from "@opencode/plugin/promise/session"
 import type { Permission } from "@opencode/schema/permission"
 import { Session } from "@opencode/schema/session"
-import type { SessionMessage } from "@opencode/schema/session-message"
+import { SessionMessage } from "@opencode/schema/session-message"
 import { Tool } from "@opencode/schema/tool"
 import { Global } from "@opencode/util/global"
 import { Predicate, Schema } from "effect"
@@ -119,15 +118,29 @@ const preflight = {
   events: {},
 } as const
 
+const invalidSessionErrors = { invalid_session: Schema.toStandardSchemaV1(Schema.Struct({})) }
+
 const writeOutcome = {
   id: "loginom.write-outcome",
   methods: {
     check: {
       input: Schema.toStandardSchemaV1(WriteOutcomeInput),
+      errors: invalidSessionErrors,
       output: Schema.toStandardSchemaV1(WriteOutcomeResult),
+    },
+    accept: {
+      input: Schema.toStandardSchemaV1(WriteOutcomeAccept),
+      errors: invalidSessionErrors,
+      output: Schema.toStandardSchemaV1(WriteOutcomeResult),
+    },
+    acceptedCalls: {
+      input: Schema.toStandardSchemaV1(ResumeWriteCheck),
+      errors: invalidSessionErrors,
+      output: Schema.toStandardSchemaV1(WriteAcceptances),
     },
     checkBeforeContinue: {
       input: Schema.toStandardSchemaV1(ResumeWriteCheck),
+      errors: invalidSessionErrors,
       output: Schema.toStandardSchemaV1(ResumeWriteResult),
     },
   },
@@ -139,7 +152,7 @@ const loginomStep = {
   methods: {
     checkState: {
       input: Schema.toStandardSchemaV1(StepCheckRequest),
-      errors: { invalid_session: Schema.toStandardSchemaV1(Schema.Struct({})) },
+      errors: invalidSessionErrors,
       output: Schema.toStandardSchemaV1(StepCheckResult),
     },
   },
@@ -174,6 +187,8 @@ export function usesSessionRpcLocation(rpcID: string, method: string) {
     (rpcID === packageStateRpc.id && method === "snapshot") ||
     (rpcID === packageAccessRpc.id && method === "recheck") ||
     (rpcID === loginomStep.id && method === "checkState") ||
+    (rpcID === writeOutcome.id && (method === "check" || method === "accept" || method === "acceptedCalls" || method === "checkBeforeContinue")) ||
+    (rpcID === DiagnosticsRpc.id && (method === "status" || method === "report")) ||
     (rpcID === LoginomWorkRpc.id && method === "busy")
   )
 }
@@ -932,7 +947,29 @@ export default (
       },
     })
     const settingsRpc = await ctx.rpc.register(ConnectionSettingsRpc, loginomSettings)
-    await ctx.rpc.register(DiagnosticsRpc, await diagnostics(ctx.model, connection, ctx))
+    const diagnosticsHandlers = await diagnostics(ctx.model, connection, ctx)
+    const ownsDiagnosticSession = (sessionID?: string) =>
+      sessionID === undefined || ownsSession(sessionID).catch(() => false)
+    await ctx.rpc.register({
+      ...DiagnosticsRpc,
+      methods: {
+        status: { ...DiagnosticsRpc.methods.status, errors: invalidSessionErrors },
+        report: { ...DiagnosticsRpc.methods.report, errors: invalidSessionErrors },
+      },
+    }, {
+      status: async (input, call) => {
+        if (!(await ownsDiagnosticSession(input.sessionID)))
+          return call.error("invalid_session", "The conversation is unavailable in this location", {})
+        call.signal.throwIfAborted()
+        return diagnosticsHandlers.status(input, call)
+      },
+      report: async (input, call) => {
+        if (!(await ownsDiagnosticSession(input.sessionID)))
+          return call.error("invalid_session", "The conversation is unavailable in this location", {})
+        call.signal.throwIfAborted()
+        return diagnosticsHandlers.report(input, call)
+      },
+    })
     const network = ServiceHost.networkSettings()
     if (network) await ctx.rpc.register(NetworkSettingsRpc, network)
     await ctx.rpc.register(InstructionsDefinition, {
@@ -953,14 +990,17 @@ export default (
       save: async (sessionID) => !await rules({ sessionID }, "loginom_dock_action_run") &&
         !await rules({ sessionID }, "loginom_package_copy"),
     })
-    await ctx.rpc.register(LoginomWorkRpc, {
-      busy: async ({ sessionID }, call) => {
-        const { location } = await ctx.session.get({ sessionID })
-        if (location.directory !== ctx.location.directory) throw Error("LOGINOM_SCOPE_DENIED")
-        call.signal.throwIfAborted()
-        return { busy: await LoginomHost.busy(sessionID) }
+    await ctx.rpc.register(
+      { ...LoginomWorkRpc, methods: { busy: { ...LoginomWorkRpc.methods.busy, errors: invalidSessionErrors } } },
+      {
+        busy: async ({ sessionID }, call) => {
+          if (!(await ownsSession(sessionID).catch(() => false)))
+            return call.error("invalid_session", "The conversation is unavailable in this location", {})
+          call.signal.throwIfAborted()
+          return { busy: await LoginomHost.busy(sessionID) }
+        },
       },
-    })
+    )
     await ctx.rpc.register(packageAccessRpc, {
       recheck: async (input) => {
         if (!(await ownsSession(input.sessionID).catch(() => false))) throw new Error("LOGINOM_SCOPE_DENIED")
@@ -1018,14 +1058,47 @@ export default (
     })
     await ctx.rpc.register(writeOutcome, {
       check: async (input, call) => {
+        if (!(await ownsSession(input.sessionID).catch(() => false)))
+          return call.error("invalid_session", "The conversation is unavailable in this location", {})
         await bound(input.sessionID)
-        await ctx.session.get({ sessionID: input.sessionID })
         call.signal.throwIfAborted()
         return ServiceHost.checkWriteOutcome(input, call.signal)
       },
-      checkBeforeContinue: async (input, call) => {
+      accept: async (input, call) => {
+        if (!(await ownsSession(input.sessionID).catch(() => false)))
+          return call.error("invalid_session", "The conversation is unavailable in this location", {})
         await bound(input.sessionID)
-        await ctx.session.get({ sessionID: input.sessionID })
+        call.signal.throwIfAborted()
+        if (input.conflict) {
+          const { messageID, callID } = input.conflict
+          const messageRef = { sessionID: input.sessionID, messageID }
+          if (!Schema.is(Schema.Struct({ sessionID: Session.ID, messageID: SessionMessage.ID }))(messageRef))
+            return WriteOutcomeResult.make({ status: "unknown" })
+
+          const message = await options.readMessage(messageRef).catch(() => undefined)
+          const tool = message?.type === "assistant" && message.content.find((part) =>
+            part.type === "tool" && part.id === callID)
+          const metadata = tool && tool.type === "tool" && tool.state.status === "error" && tool.state.metadata
+          const conflict = metadata && metadata.loginomFileConflict
+
+          if (!metadata || metadata.loginomHostError !== "LOGINOM_ACCEPTED_FILE_CHANGED" ||
+            !Schema.is(AcceptedFileConflict)(conflict) || conflict.writeID !== input.writeID) return WriteOutcomeResult.make({ status: "unknown" })
+
+          call.signal.throwIfAborted()
+        }
+        return ServiceHost.acceptWriteOutcome(input, call.signal)
+      },
+      acceptedCalls: async (input, call) => {
+        if (!(await ownsSession(input.sessionID).catch(() => false)))
+          return call.error("invalid_session", "The conversation is unavailable in this location", {})
+        await bound(input.sessionID)
+        call.signal.throwIfAborted()
+        return ServiceHost.acceptedWriteCalls(input, call.signal)
+      },
+      checkBeforeContinue: async (input, call) => {
+        if (!(await ownsSession(input.sessionID).catch(() => false)))
+          return call.error("invalid_session", "The conversation is unavailable in this location", {})
+        await bound(input.sessionID)
         call.signal.throwIfAborted()
         return ServiceHost.checkBeforeContinue(input, call.signal)
       },
@@ -1035,6 +1108,7 @@ export default (
         (await ownsSession(input.sessionID)) ? options.readMessage(input) : undefined, value),
     })
     const quitAttemptInput = Schema.Struct({ attempt: Schema.String.check(Schema.isUUID()) })
+    const discardRemovedInput = Schema.Struct({ ticket: Schema.String.check(Schema.isUUID()) })
     const packageActionInput = Schema.Struct({
       sessionID: Schema.String,
       path: Schema.NullOr(Schema.String),
@@ -1050,9 +1124,12 @@ export default (
         targetId: Schema.optional(targetId),
       }),
     ])
-    const actOnPackage = async (session: PackageConversation,
-      path: string | null, decision: "clean" | "save" | "discard", close: boolean, targetId?: string) => {
-      const result = await ServiceHost.packageAction({ sessionID: session.id, path, decision, close, targetId })
+    const actOnPackage = async ({
+      record = true,
+      ...input
+    }: Parameters<typeof ServiceHost.packageAction>[0] & { record?: boolean }) => {
+      const { sessionID, decision, close } = input
+      const result = await ServiceHost.packageAction(input)
         .then(Schema.decodeUnknownPromise(PackageActionReply))
         .catch((error: unknown): typeof PackageActionReply.Type => {
           if (decision !== "save") return { status: "blocked" }
@@ -1061,15 +1138,15 @@ export default (
         })
       const saved = decision === "save" && result.lastSave ? { decision, path: result.lastSave.path } : undefined
       const lastClose = close && result.status === "closed" ? saved ?? (decision === "discard" ? { decision } : undefined) : undefined
-      if (close && (result.lastSave || lastClose)) {
-        const current = await ctx.session.get({ sessionID: session.id })
+      if (record && close && (result.lastSave || lastClose)) {
+        const current = await ctx.session.get({ sessionID })
         const loginom = current.metadata?.loginom
-        await ctx.session.update({ sessionID: session.id, metadata: {
+        await ctx.session.update({ sessionID, metadata: {
           ...current.metadata,
           loginom: {
             ...(loginom && typeof loginom === "object" && !Array.isArray(loginom) ? loginom : {}),
             ...(result.lastSave ? { lastSave: result.lastSave } : {}),
-            ...(lastClose ? { lastClose: { ...lastClose, sessionID: session.id } } : {}),
+            ...(lastClose ? { lastClose: { ...lastClose, sessionID } } : {}),
           },
         } })
       }
@@ -1080,6 +1157,17 @@ export default (
         ...(loginom && { metadata: { loginom } }),
       }
     }
+    const preparePackageRemovalInput = Schema.Struct({
+      ...savePackageInput.fields,
+      decision: Schema.optional(Schema.Literals(["clean", "discard"])),
+    })
+    const pendingPackageCloses = new Map<string, {
+      sessionID: string
+      path: string | null
+      targetId: string
+      decision: "clean" | "discard"
+      expiresAt: number
+    }>()
     await ctx.rpc.register(packageStateRpc, {
       snapshot: async ({ sessionID }, call) => {
         if (!(await ownsSession(sessionID).catch(() => false)))
@@ -1112,14 +1200,52 @@ export default (
         const input = Schema.decodeUnknownSync(savePackageInput)(value)
         const session = await packageConversation(input.sessionID, input.workspaceID)
         if (!session) return call.error("invalid_session", "The conversation is unavailable in this location", {})
-        return actOnPackage(session, input.path, "save", false, input.targetId)
+        return actOnPackage({
+          sessionID: session.id, path: input.path, decision: "save", close: false, targetId: input.targetId,
+        })
+      },
+      prepareDiscard: async (value, call) => {
+        const input = Schema.decodeUnknownSync(preparePackageRemovalInput)(value)
+        const session = await packageConversation(input.sessionID, input.workspaceID)
+        if (!session) return call.error("invalid_session", "The conversation is unavailable in this location", {})
+        call.signal.throwIfAborted()
+
+        const now = Date.now()
+        for (const [ticket, pending] of pendingPackageCloses) {
+          if (pending.expiresAt > now) break
+          pendingPackageCloses.delete(ticket)
+        }
+        if (pendingPackageCloses.size >= 1024) throw new Error("Too many pending package closes")
+
+        const ticket = crypto.randomUUID()
+        pendingPackageCloses.set(ticket, {
+          sessionID: session.id,
+          path: input.path,
+          targetId: input.targetId,
+          decision: input.decision ?? "discard",
+          expiresAt: now + 300_000,
+        })
+        return ticket
+      },
+      discardRemoved: async (value, call) => {
+        const { ticket } = Schema.decodeUnknownSync(discardRemovedInput)(value)
+        const pending = pendingPackageCloses.get(ticket)
+        if (!pending || pending.expiresAt <= Date.now()) return { status: "blocked" }
+        if (await readSession(pending.sessionID)) return { status: "blocked" }
+        call.signal.throwIfAborted()
+        if (pending.expiresAt <= Date.now() || !pendingPackageCloses.delete(ticket)) return { status: "blocked" }
+
+        const { sessionID, path, targetId, decision } = pending
+        return actOnPackage({ sessionID, path, targetId, decision, close: true, record: false })
       },
       close: async (value, call) => {
         const input = Schema.decodeUnknownSync(closePackageInput)(value)
         const session = await packageConversation(input.sessionID, input.workspaceID)
         if (!session) return call.error("invalid_session", "The conversation is unavailable in this location", {})
         if (input.decision === "cancel") return { status: "cancelled" }
-        return actOnPackage(session, input.path, input.decision, true, input.targetId)
+        return actOnPackage({
+          sessionID: session.id, path: input.path, decision: input.decision, close: true, targetId: input.targetId,
+        })
       },
     })
     await ctx.rpc.register(permission, {
