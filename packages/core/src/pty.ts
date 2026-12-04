@@ -1,11 +1,13 @@
 export * as Pty from "./pty.js"
 
+import { HostNetwork } from "./host-network.js"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import type { Disp, Proc } from "#pty"
 import { Context, Effect, Layer, Schema, Types } from "effect"
 import { Pty } from "@opencode/schema/pty"
 import { Bus } from "./bus.js"
 import { Location } from "./location.js"
+import { TerminalPolicy } from "./terminal-policy.js"
 import { ShellSelect } from "./shell/select.js"
 import { lazy } from "./util/lazy.js"
 
@@ -81,7 +83,7 @@ export class ExitedError extends Schema.TaggedError<ExitedError>()("Pty.ExitedEr
 export interface Interface {
   readonly list: () => Effect.Effect<Info[]>
   readonly get: (id: ID) => Effect.Effect<Info, NotFoundError>
-  readonly create: (input: CreateInput) => Effect.Effect<Info>
+  readonly create: (input: CreateInput) => Effect.Effect<Info, TerminalPolicy.DisabledError>
   readonly update: (id: ID, input: UpdateInput) => Effect.Effect<Info, NotFoundError>
   readonly remove: (id: ID) => Effect.Effect<void, NotFoundError>
   readonly write: (id: ID, data: string) => Effect.Effect<void, NotFoundError>
@@ -96,6 +98,7 @@ const layer = Layer.effect(
     const bus = yield* Bus.Service
     const location = yield* Location.Service
     const shell = yield* ShellSelect.Service
+    const terminalPolicy = yield* TerminalPolicy.Service
     const context = yield* Effect.context()
     const runFork = Effect.runForkWith(context)
     const sessions = new Map<ID, Active>()
@@ -181,6 +184,9 @@ const layer = Layer.effect(
       }
       yield* Effect.logInfo("creating session", { id, cmd: command, args, cwd })
       const { spawn } = yield* Effect.promise(() => pty())
+      const online = yield* Effect.promise(HostNetwork.onlineSignal)
+      yield* terminalPolicy.assertAllowed
+      if (online?.aborted) return yield* new TerminalPolicy.DisabledError()
       const proc = yield* Effect.sync(() => spawn(command, args, { name: "xterm-256color", cwd, env }))
       const info: Info = {
         id,
@@ -237,6 +243,12 @@ const layer = Layer.effect(
           )
         }),
       )
+      if (online) {
+        const remove = () => runFork(removeSession(id))
+        online.addEventListener("abort", remove, { once: true })
+        const detach = () => online.removeEventListener("abort", remove)
+        session.listeners.push({ dispose: detach }, proc.onExit(detach))
+      }
       yield* bus.publish(Pty.Event.Created, { info })
       return info
     })
@@ -307,5 +319,5 @@ const layer = Layer.effect(
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [Bus.node, Location.node, ShellSelect.node],
+  deps: [Bus.node, Location.node, ShellSelect.node, TerminalPolicy.node],
 })

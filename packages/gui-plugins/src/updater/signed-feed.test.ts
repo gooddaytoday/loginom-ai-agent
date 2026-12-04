@@ -69,9 +69,9 @@ test.each([
   },
   { name: "updates off makes no requests", policy: { updates: "off" } },
   { name: "device mode disables even the policy feed", network: "device", policy: { feedUrl: override } },
-  { name: "retired organization value leaves the default feed usable", network: "organization", path: "/updates/stable", offered: nextVersion },
+  { name: "unsupported organization profile mode makes no requests", network: "organization" },
   {
-    name: "the reserved profile value leaves the machine feed usable",
+    name: "intranet with a machine feed and updates on uses only that feed",
     network: "intranet",
     githubStatus: 200,
     policy: { updates: "on", channel: "unstable", feedUrl: override },
@@ -90,9 +90,8 @@ test.each([
     error: "POLICY_INVALID",
   },
   {
-    name: "reserved machine intranet policy with a feed fails closed",
+    name: "intranet machine feed requires updates on",
     policy: { network: "intranet", feedUrl: override },
-    error: "POLICY_INVALID",
   },
   {
     name: "device profile prevents using the online machine feed",
@@ -194,7 +193,7 @@ test.each([
     const check = async () => {
       const settings = readUpdateSettings({
         policyPath,
-        network: await NetworkMode.read(root),
+        network: await NetworkMode.read(root, { kind: "absent", file: policyPath }),
         s3Path,
         feed: githubStatus ? null : feed,
         preference,
@@ -417,8 +416,8 @@ test("the updater reads the configured service profile and policy on each operat
     writeFileSync(file, '{ "network": "device" }')
     expect(await check()).toMatchObject({ blocked: "device", enabled: false, sources: [] })
     writeFileSync(file, '{ "network": "intranet" }')
-    expect((await check()).sources.map((source) => source.kind)).toEqual(["github", "s3"])
-    writeFileSync(policyPath, JSON.stringify({ feedUrl: override }))
+    expect(await check()).toMatchObject({ blocked: "policy", enabled: false, sources: [] })
+    writeFileSync(policyPath, JSON.stringify({ updates: "on", feedUrl: override }))
     expect(await check()).toMatchObject({
       enabled: true,
       sources: [{ kind: "policy", feed: override + "stable/", base: override }],

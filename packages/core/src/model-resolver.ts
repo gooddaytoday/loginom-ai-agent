@@ -1,3 +1,4 @@
+import { HostNetwork } from "./host-network.js"
 export * as ModelResolver from "./model-resolver.js"
 
 import { makeLocationNode } from "@opencode/util/effect/app-node"
@@ -12,7 +13,7 @@ import {
   type ProviderPackage,
 } from "@opencode/ai/effect"
 import { Auth, mergeTransport } from "@opencode/ai/route"
-import { Context, Effect, Layer, Schema, Struct } from "effect"
+import { Context, Effect, Layer, Schema, Stream, Struct } from "effect"
 import { AISDK } from "./aisdk.js"
 import { Credential } from "./credential.js"
 import { Integration } from "./integration.js"
@@ -428,6 +429,14 @@ const tokenSettings = (specifier: string, token: string) => {
   return { apiKey: token }
 }
 
+const blocked = (model: RuntimeInfo) =>
+  new ModelConfigurationError({
+    providerID: model.providerID,
+    modelID: model.id,
+    package: model.package ?? "unknown",
+    detail: "Model destination is blocked by the network mode",
+  })
+
 const unsupported = (model: RuntimeInfo) =>
   new UnsupportedPackageError({
     providerID: model.providerID,
@@ -484,15 +493,21 @@ export const layer = Layer.effect(
     }
     const prepare = Effect.fn("ModelResolver.prepare")(function* (selected: Info, variant?: VariantID) {
       const provider = yield* providers.get(selected.providerID)
-      const connection = yield* integrations.connection.active(
-        provider?.integrationID ?? Integration.ID.make(selected.providerID),
-      )
-      const credential = connection ? yield* integrations.connection.resolve(connection) : undefined
       const selectedVariant = yield* withVariant(selected, variant)
       const runtimeInfo: RuntimeInfo = {
         ...selectedVariant,
         settings: Provider.mergeOverlay(provider?.settings, Provider.modelSettings(selectedVariant.settings)),
       }
+      const network = yield* Effect.promise(HostNetwork.networkSnapshot)
+      const endpoint = runtimeInfo.settings?.baseURL
+      const url = typeof endpoint === "string" ? URL.parse(endpoint) : null
+      if (network && url && !HostNetwork.allowsDestination(network, url)) return yield* blocked(runtimeInfo)
+      const connection = yield* integrations.connection.active(
+        provider?.integrationID ?? Integration.ID.make(selected.providerID),
+      )
+      if (network && network.mode !== "online" && connection?.type === "credential" && connection.method !== "key")
+        return yield* blocked(runtimeInfo)
+      const credential = connection ? yield* integrations.connection.resolve(connection) : undefined
       return { provider, credential, runtimeInfo }
     })
     const load = Effect.fn("ModelResolver.resolveModel")(function* (selected: Info, variant?: VariantID) {
@@ -507,15 +522,27 @@ export const layer = Layer.effect(
           : model
       const route = authenticated.route
       const transportFetch = transportFetches.map((resolve) => resolve(runtimeInfo)).find((fetch) => fetch !== undefined)
-      const runtime = transportFetch
-        ? LanguageModel.update(authenticated, {
-            route: {
-              ...route,
-              prepareTransport: (body, request, options) =>
-                route.prepareTransport(body, { ...request, fetch: transportFetch }, options),
-            },
-          })
-        : authenticated
+      const guardedFetch = transportFetch && Object.assign(HostNetwork.protectModelFetch(transportFetch), {
+        preconnect: transportFetch.preconnect,
+      })
+      const runtime = LanguageModel.update(authenticated, {
+        route: {
+          ...route,
+          prepareTransport: (body, request, options) =>
+            Effect.promise(HostNetwork.networkSnapshot).pipe(Effect.flatMap((network) =>
+              route.prepareTransport(
+                body,
+                guardedFetch ? { ...request, fetch: guardedFetch } : request,
+                network && network.mode !== "online" ? { ...options, webSocket: undefined } : options,
+              ),
+            )),
+          streamPrepared: (prepared, request, transport, options) =>
+            Stream.unwrap(Effect.promise(HostNetwork.networkSnapshot).pipe(Effect.map((network) => {
+              const stream = route.streamPrepared(prepared, request, transport, options)
+              return network ? stream.pipe(Stream.interruptWhen(HostNetwork.networkClosed(network.outbound))) : stream
+            }))),
+        },
+      })
       return {
         model: runtime,
         ref: Ref.make({

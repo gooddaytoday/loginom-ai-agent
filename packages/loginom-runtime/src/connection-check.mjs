@@ -1,4 +1,5 @@
 import { createRequire } from "node:module"
+import { createServer } from "node:net"
 import { mkdir } from "node:fs/promises"
 import { join } from "node:path"
 import { browserDownloadScript } from "../client/lib/browser-downloads.mjs"
@@ -441,9 +442,33 @@ function loginFailure(error, candidate, phase, duration, elapsed) {
   }
 }
 
+// A deny-only proxy keeps redirects, subresources and WebSockets inside
+// the same admission as the initial Loginom URL.
+async function denyProxy() {
+  const server = createServer(socket => socket.destroy())
+  await new Promise((resolve, reject) => {
+    server.once("error", reject)
+    server.listen(0, "127.0.0.1", resolve)
+  })
+  return server
+}
+
+function validationBypass(origins) {
+  const rules = ["<-loopback>", "localhost", "[::1]", "127.0.0.0/8"]
+  for (const origin of origins) {
+    const url = URL.parse(origin)
+    if (!url || url.origin !== origin || !/^[a-z0-9._-]+$|^\[[a-f0-9:]+\]$/u.test(url.hostname)) continue
+    const secure = url.protocol === "https:"
+    if (!secure && url.protocol !== "http:") continue
+    const address = `${url.hostname}:${url.port || (secure ? 443 : 80)}`
+    rules.push(`${url.protocol}//${address}`, `${secure ? "wss" : "ws"}://${address}`)
+  }
+  return rules.join(";")
+}
+
 export async function loginBrowser({ browserPath, profile, candidate, httpCachePath, headless = false, keepOpen = false, signal, onContextCreated, onWindowPage, downloadsPath, desktopWindow, windowBounds,
   deadline = Date.now() + 150_000, onRetry, onPhase, validationLogout = false, readAuthenticated, reportSessionLimit = false,
-  cleanupAbandonedLogin = false }) {
+  cleanupAbandonedLogin = false, allowedOrigins }) {
   signal?.throwIfAborted()
   const phase = onPhase ?? (async () => {})
   const dependenciesStarted = performance.now()
@@ -462,6 +487,7 @@ export async function loginBrowser({ browserPath, profile, candidate, httpCacheP
   // Retry observers run only after confirmed browser close; phase observers
   // run during startup and must never be routed through that callback.
   const themeState = { reloaded: false }
+  await using blocked = allowedOrigins && await denyProxy()
   for (let attempt = 0; attempt < 2; attempt++) {
   signal?.throwIfAborted()
   if (Date.now() >= deadline) throw Error("LOGINOM_LOGIN_UNAVAILABLE")
@@ -484,8 +510,12 @@ export async function loginBrowser({ browserPath, profile, candidate, httpCacheP
       // browser state and diagnostics inside the disposable session profile.
       env: { ...browserEnvironment(profile), ...browserDownloadEnvironment(downloadsPath && profile) },
       args: [
-        // Browser traffic is always direct; backend proxy policy is independent.
-        "--no-proxy-server",
+        ...(blocked ? [
+          `--proxy-server=http://127.0.0.1:${blocked.address().port}`,
+          `--proxy-bypass-list=${validationBypass(allowedOrigins)}`,
+          "--dns-prefetch-disable",
+          "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+        ] : ["--no-proxy-server"]),
         ...browserLoggingArguments(profile),
         ...(httpCachePath && !keepOpen ? [`--disk-cache-dir=${httpCachePath}`, "--disk-cache-size=16777216"] : []),
         ...launch.args,
@@ -519,7 +549,8 @@ export async function loginBrowser({ browserPath, profile, candidate, httpCacheP
   const loginDeadline = guardedLogin ? deadline - loginLogoutTimeout : deadline
   // After submission the browser owns a possibly admitted server session.
   // Drain the login response and let the guarded logout run before closing it.
-  const cancel = () => { if (!submitted) void close().catch(() => undefined) }
+  const revoked = () => signal?.reason?.message === "LOGINOM_NETWORK_REVOKED"
+  const cancel = () => { if (!submitted || revoked()) void close().catch(() => undefined) }
   signal?.addEventListener("abort", cancel, { once: true })
   const timer = setTimeout(cancel, Math.max(1, deadline - Date.now()))
   try {
@@ -558,8 +589,10 @@ export async function loginBrowser({ browserPath, profile, candidate, httpCacheP
       if (readAuthenticated) result = await readAuthenticated(page, loginDeadline)
       retained = keepOpen
     } finally {
-      if (submitted && !rejected && (validationLogout || cleanupAbandonedLogin && !retained))
+      if (submitted && !rejected && (validationLogout || cleanupAbandonedLogin && !retained)) {
+        if (revoked()) throw Error("LOGINOM_LOGOUT_UNCONFIRMED")
         await logoutLoginom(page, candidate, deadline, { onPhase: phase, requireEmpty: cleanupAbandonedLogin })
+      }
     }
     if (!keepOpen) {
       await close()

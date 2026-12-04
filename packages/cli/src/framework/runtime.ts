@@ -81,33 +81,39 @@ export function handlers<const Root extends Spec.Any>(root: Root, handlers: Hand
   return result
 }
 
-export function run(commands: Spec.Any, handlers: ReadonlyArray<LazyHandler>, options: { readonly version: string }) {
-  return Command.run(provide(commands, handlers).pipe(Command.withGlobalFlags([PrintLogs])), options) as Effect.Effect<
-    void,
-    unknown,
-    Command.Environment
-  >
+type WrapHandler = <A, E, R>(command: Spec.Any, effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>
+
+export function run(
+  commands: Spec.Any,
+  handlers: ReadonlyArray<LazyHandler>,
+  options: { readonly version: string; readonly wrapHandler?: WrapHandler },
+) {
+  return Command.run(
+    provide(commands, handlers, options.wrapHandler).pipe(Command.withGlobalFlags([PrintLogs])),
+    options,
+  ) as Effect.Effect<void, unknown, Command.Environment>
 }
 
-function provide(node: Spec.Any, handlers: ReadonlyArray<LazyHandler>): ProvidedCommand {
+function provide(node: Spec.Any, handlers: ReadonlyArray<LazyHandler>, wrap?: WrapHandler): ProvidedCommand {
   const handler = handlers.find((handler) => handler.spec === node.spec)
   const spec = handler
     ? node.spec.pipe(
-        Command.withHandler((input) =>
-          Effect.gen(function* () {
+        Command.withHandler((input) => {
+          const effect = Effect.gen(function* () {
             if (yield* PrintLogs) process.env.LOGINOM_AI_AGENT_PRINT_LOGS = "1"
             const module = yield* Effect.promise(handler.load)
             return yield* module.default(input)
-          }),
-        ),
+          })
+          return wrap ? wrap(node, effect) : effect
+        }),
       )
     : node.spec
   if (!Object.keys(node.commands).length) return spec as ProvidedCommand
   const children = Object.values(node.commands)
   return spec.pipe(
     Command.withSubcommands([
-      ...children.map((child) => provide(child, handlers)),
-      ...children.flatMap((child) => child.aliases.map((alias) => provide(alias, handlers))),
+      ...children.map((child) => provide(child, handlers, wrap)),
+      ...children.flatMap((child) => child.aliases.map((alias) => provide(alias, handlers, wrap))),
     ]),
   ) as ProvidedCommand
 }

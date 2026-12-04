@@ -55,12 +55,18 @@ export async function diagnostics(
 
   async function snapshot(input: DiagnosticsInput & { check: boolean }, signal: AbortSignal) {
     const profile = ServiceHost.diagnosticsProfile()
-    const policyFile = policyPath()
-    const [saved, { model, keys }, policy] = await Promise.all([
+    const [saved, { model, keys }, network] = await Promise.all([
       connection.status(),
       modelStatus(input, signal),
-      policyStatus(policyFile),
+      profile?.liveNetwork?.snapshot(),
     ])
+    const policyFile = network?.policy.file ?? policyPath()
+    const issue = network?.policy.kind === "invalid" ? network.policy.reason : undefined
+    const policy: DiagnosticsStatus["policy"] = issue
+      ? { state: "invalid", issue: issue === "format" ? "syntax" : issue === "read" ? "unreadable" : issue }
+      : network
+        ? { state: network.policy.kind === "valid" ? "present" : "absent" }
+        : await policyStatus(policyFile)
     const status = saved.ok && "value" in saved ? saved.value : undefined
     async function loginom() {
       if (saved.ok && "state" in saved) return saved.state
@@ -86,9 +92,14 @@ export async function diagnostics(
       model,
       policy,
       policyFile,
-      network: profile?.network ?? null,
+      network: network?.mode ?? profile?.network ?? null,
     }
-    return { status: diagnosticsStatus, keys }
+    const policyDetails = network?.policy.kind === "invalid"
+      ? { file: policyFile, reason: network.policy.reason }
+      : network?.policy.kind === "valid"
+        ? { file: policyFile }
+        : undefined
+    return { status: diagnosticsStatus, keys, policyDetails }
   }
   return {
     async status(input, { signal }) {
@@ -101,7 +112,7 @@ export async function diagnostics(
       return { ...status, help, catalog: { bundled: catalog.length > 0, source: "notConnected" } }
     },
     async report(input, { signal }) {
-      const { status, keys } = await snapshot({ ...input, check: false }, signal)
+      const { status, keys, policyDetails } = await snapshot({ ...input, check: false }, signal)
       const profile = ServiceHost.diagnosticsProfile()
       const secrets = await profileSecrets({
         loginom: profile?.root,
@@ -114,6 +125,7 @@ export async function diagnostics(
       return administratorReport({
         ...status,
         policy: status.policy.state,
+        policyDetails,
         address: secrets.status === "ok" ? status.address : "",
         model: secrets.status === "ok" ? (status.model?.id ?? null) : null,
         knownSecrets: secrets.secrets,

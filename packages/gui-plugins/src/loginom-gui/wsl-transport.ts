@@ -36,7 +36,7 @@ async function fetchWslRelease(input: ReleaseInput, active: Set<DownloadWatch>, 
   const selected = await input.readSettings()
   const { sources } = selected
 
-  if (!sources.length) throw Error("WSL_CLI_RELEASE_UNAVAILABLE")
+  if (selected.network !== "online" || !sources.length) throw Error("WSL_CLI_RELEASE_UNAVAILABLE")
 
   const transport = session.fromPartition(partition, { cache: false })
   const proxy = updateProxy(process.env, input.systemProxyEnabled)

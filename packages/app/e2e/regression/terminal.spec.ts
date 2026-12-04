@@ -131,6 +131,51 @@ test("a new terminal opens focused, takes control, and streams input and output"
   await expect.poll(() => terminalText(page, terminalScreen(page, id))).toBe("hi")
 })
 
+for (const width of [1440, 390]) {
+  test(`F6 reopens the manual terminal after a live network restriction (${width}px)`, async ({ page }) => {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 900 })
+    const { editor, persistentPty } = await openSession(page, { name: "Live network", persistentPty: {} })
+    const endpoint = /\/api\/experimental\/session\/[^/]+\/terminal(?:[?]|$)/
+    let closed = false
+    await page.route(endpoint, async (route) => {
+      if (!closed || route.request().method() !== "POST") return route.fallback()
+      await route.fulfill({
+        status: 403,
+        json: { _tag: "ForbiddenError", message: "Терминал недоступен в закрытом контуре." },
+      })
+    })
+    const tab = page.getByRole("tab", { name: "Terminal 1", exact: true })
+    const open = async () => {
+      await editor.focus()
+      await page.keyboard.press("Control+Alt+T")
+    }
+
+    await open()
+    await expect(tab).toBeVisible()
+    await expect.poll(() => persistentPty.sockets.length).toBe(1)
+    const first = persistentPty.created[0]!
+
+    closed = true
+    persistentPty.remove(first.id)
+    await expect(tab).toHaveCount(0)
+    const create = width === 390
+      ? () => page.locator("#terminal-panel").getByRole("button", { name: "New terminal", exact: true }).click()
+      : open
+    await create()
+    const denial = page.getByRole("listitem").filter({ hasText: "Терминал недоступен в закрытом контуре." })
+    await expect(denial).toBeVisible()
+    expect(persistentPty.created).toHaveLength(1)
+
+    await denial.getByRole("button", { name: "Dismiss", exact: true }).click()
+    await expect(denial).toBeHidden()
+    closed = false
+    await create()
+    await expect(tab).toBeVisible()
+    await expect.poll(() => persistentPty.created.length).toBe(2)
+    expect(persistentPty.created[1]?.id).not.toBe(first.id)
+  })
+}
+
 test("the New terminal shortcut creates the next numbered terminal", async ({ page }) => {
   const { persistentPty, editor } = await openSession(page, {
     name: "Terminals",

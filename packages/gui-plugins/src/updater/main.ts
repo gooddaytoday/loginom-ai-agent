@@ -1,5 +1,5 @@
 import { dialog } from "electron"
-import { Effect, Exit, Schema, Scope } from "effect"
+import { Effect, Exit, Schedule, Schema, Scope, Semaphore } from "effect"
 import { Product } from "@loginom-ai-agent/product"
 import { builtinMainContext } from "@opencode/plugin/gui/builtin"
 import { MenubarItem, type Plugin } from "@opencode/plugin/gui/main"
@@ -52,7 +52,8 @@ const setup: Plugin.MainSetup = async (ctx) => {
 
         if (ctx.signal.aborted) return undefined
 
-        const read = async () => {
+        const admission = Semaphore.makeUnsafe(1)
+        const read = async () => Effect.runPromise(admission.withPermit(Effect.promise(async () => {
           const previous = settings
           const wasInvalid = invalid
 
@@ -60,7 +61,7 @@ const setup: Plugin.MainSetup = async (ctx) => {
             settings = await readDesktopUpdateSettings({ channel, preference: preference.value })
             invalid = false
           } catch {
-            ctx.log.write("error", "updater administrator policy or product feed rejected")
+            if (!wasInvalid) ctx.log.write("error", "updater administrator policy or product feed rejected")
             settings = undefined
             invalid = true
           }
@@ -70,7 +71,11 @@ const setup: Plugin.MainSetup = async (ctx) => {
             publish.changed()
 
           return settings
-        }
+        })))
+
+        runFork(
+          Effect.promise(read).pipe(Effect.delay("1 second"), Effect.repeat(Schedule.spaced("1 second")), Effect.forkIn(scope)),
+        )
 
         return runPromise(module.make(read, channel, () => proxy.value).pipe(Scope.provide(scope)))
       })()
@@ -102,6 +107,7 @@ const setup: Plugin.MainSetup = async (ctx) => {
       return {
         status: "disabled",
         reason: invalid ? "invalid" : settings?.blocked ?? "unavailable",
+        managed: managed(settings),
         ...(invalid ? { network: "device" as const } : settings && { network: settings.network }),
       }
 
@@ -110,7 +116,7 @@ const setup: Plugin.MainSetup = async (ctx) => {
       network: settings?.network ?? "online",
       delivery: platform?.externalInstall ? "manual" : "automatic",
       managed: managed(settings),
-      publicNotes: settings?.enabled === true && !managed(settings),
+      publicNotes: settings?.enabled === true && !settings.sources.some((source) => source.kind === "policy"),
     }
   }
 
@@ -199,7 +205,7 @@ const setup: Plugin.MainSetup = async (ctx) => {
 }
 
 function managed(settings: Awaited<ReturnType<typeof readDesktopUpdateSettings>> | undefined) {
-  return settings?.sources.some((source) => source.kind === "policy") ?? false
+  return settings?.managed ?? false
 }
 
 function promise<A>(evaluate: () => Promise<A>) {

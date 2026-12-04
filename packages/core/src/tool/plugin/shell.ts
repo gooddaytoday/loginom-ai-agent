@@ -305,12 +305,14 @@ export const Plugin = {
       // it asks with its whole text.
       const commands =
         parsed.commands.length > 0 ? parsed.commands : [{ resource: invocation.command, save: invocation.command }]
-      yield* permission.assert({
+      const request = {
         action: name,
         resources: commands.map((command) => command.resource),
         save: commands.map((command) => command.save),
+        metadata: { input: { command: invocation.command } },
         ...Permission.invocation(context),
-      })
+      }
+      yield* permission.assert(request)
       // Approval can outlive the directory, so validate immediately before spawning.
       const workdir = yield* Environment.typeFollowing(environment.files, target.absolute).pipe(
         Effect.catchTag("Environment.NotFound", () =>
@@ -319,6 +321,8 @@ export const Plugin = {
       )
       if (workdir !== "directory")
         return yield* Effect.fail(new Error(`Working directory is not a directory: ${target.absolute}`))
+      // A pending approval may predate a managed policy change.
+      yield* permission.assertNotDenied(request)
       return timeout
     })
 

@@ -147,7 +147,7 @@ test("UPDATE-01: the updater session refuses requests and redirects outside a ma
     make(
       async () => ({
         channel: "stable",
-        feed: source.kind === "policy" ? source.feed : undefined,
+        managed: source.kind === "policy",
         network: "online",
         blocked: undefined,
         enabled: true,

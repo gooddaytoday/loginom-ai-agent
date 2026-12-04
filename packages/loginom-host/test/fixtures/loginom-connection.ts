@@ -1,10 +1,12 @@
+import { createHash } from "node:crypto"
 import { once } from "node:events"
 import { constants } from "node:fs"
-import { cp, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises"
+import { appendFile, cp, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises"
+import { randomUUID } from "node:crypto"
 import { createServer, type ServerResponse } from "node:http"
 import { tmpdir } from "node:os"
 import { basename, dirname, join, posix, resolve } from "node:path"
-import { text } from "node:stream/consumers"
+import { buffer, text } from "node:stream/consumers"
 import release from "../../../product/loginom-release.json"
 import { writeHelp } from "../../../loginom-runtime/client/test/support/help-fixture.mjs"
 
@@ -12,6 +14,8 @@ const browser =
   process.env.LOGINOM_DOCK_TEST_BROWSER ||
   (process.env.PLAYWRIGHT_BROWSERS_PATH &&
     join(process.env.PLAYWRIGHT_BROWSERS_PATH, `chromium-${release.chromiumRevision}`, "chrome-linux64", "chrome"))
+const explicitBrowser = process.env.LOGINOM_DOCK_TEST_BROWSER
+let explicitBrowserDigest: Promise<string> | undefined
 export const hasConnectionFixture = process.platform === "linux" && process.arch === "x64" && Boolean(browser)
 
 export async function loginomConnectionFixture(
@@ -26,9 +30,21 @@ export async function loginomConnectionFixture(
     await mkdir(join(resources, "bin"), { recursive: true })
     const copy = { mode: constants.COPYFILE_FICLONE }
     await cp(node, join(resources, "bin/node"), { ...copy, dereference: true })
-    await cp(dirname(browser), join(resources, "browsers"), { ...copy, recursive: true })
+    const sandbox = join(dirname(browser), "chrome-sandbox")
+    const sandboxMode = await stat(sandbox).catch(() => undefined)
+    const installedSandbox = sandboxMode?.uid === 0 && (sandboxMode.mode & 0o4000) !== 0
+    await cp(dirname(browser), join(resources, "browsers"), {
+      ...copy,
+      recursive: true,
+      filter: (source) => !installedSandbox || source !== sandbox,
+    })
+    // A non-root copy loses ownership of the installed SUID helper.
+    if (installedSandbox) await symlink(sandbox, join(resources, "browsers", "chrome-sandbox"))
     await symlink(resolve(import.meta.dir, "../../../loginom-runtime"), join(resources, "runtime"))
     await writeHelp(join(resources, "help"))
+    const browserDigest = explicitBrowser
+      ? await (explicitBrowserDigest ??= readFile(explicitBrowser).then((bytes) => createHash("sha256").update(bytes).digest("hex")))
+      : release.browserSha256
     await writeFile(
       join(resources, "resource-manifest.json"),
       JSON.stringify({
@@ -40,7 +56,7 @@ export async function loginomConnectionFixture(
         actionManifestSha256: release.actionManifestSha256,
         files: [
           { path: "bin/node", sha256: release.nodeSha256 },
-          { path: browserFile, sha256: release.browserSha256 },
+          { path: browserFile, sha256: browserDigest },
         ],
       }),
     )
@@ -63,12 +79,15 @@ export async function loginomConnectionFixture(
 }
 
 export async function serveLoginomConnection(options: {
+  hostname?: string
   packages?: Readonly<Record<string, { file: string; name: string }>>
+  uploadDirectory?: string
+  version?: string | null
   onOpen?: (path: string) => void
   beforeNavigationReply?: () => Promise<void>
-  beforeLoginReply?: (username: string) => Promise<void>
+  beforeLoginReply?: (username: string, response: ServerResponse) => Promise<void>
 } = {}) {
-  const packages = options.packages && new Map(Object.entries(options.packages))
+  const packages = options.packages || options.uploadDirectory ? new Map(Object.entries(options.packages ?? {})) : undefined
   const directories = new Set(["/common", "/first-user", "/second-user", ...Array.from(packages?.keys() ?? [], posix.dirname)])
   const moves: { source: string; target: string; response: "sent" | "dropped" }[] = []
   const mutations: ("copy" | "move")[] = []
@@ -91,7 +110,7 @@ export async function serveLoginomConnection(options: {
     if (request.method === "GET" && path === "/app/") {
       const reply = () => response
         .writeHead(200, { "Content-Type": "text/html" })
-        .end(loginPage.replace("/* package support */", packages ? packagesScript : ""))
+        .end(loginPage.replace("/* package support */", packages ? packagesScript(options.version) : ""))
       if (options.beforeNavigationReply) {
         void options.beforeNavigationReply().then(reply, () => response.destroy())
         return
@@ -108,7 +127,7 @@ export async function serveLoginomConnection(options: {
             fields.get("password") !== "fixture-password"
           )
             return response.writeHead(403).end()
-          await options.beforeLoginReply?.(username)
+          await options.beforeLoginReply?.(username, response)
           logins.push({
             username,
             cookie: `fixture-auth=${logins.length + 1}`,
@@ -166,6 +185,25 @@ export async function serveLoginomConnection(options: {
       const file = ownerPath(searchParams.get("path"))
       if (file && file === unreadable && request.method !== "POST") return response.writeHead(503).end()
       const pkg = file && packages.get(file)
+      const uploadDirectory = options.uploadDirectory
+      if (uploadDirectory && file && posix.dirname(file) === `/${owner}` && /\/\.loginom-agent-[\w-]+\.part$/u.test(file)) {
+        if (request.method === "POST" && operation === "stage") {
+          if (pkg) return response.writeHead(409).end()
+          const staged = join(uploadDirectory, randomUUID())
+          void writeFile(staged, "", { flag: "wx" }).then(() => {
+            packages.set(file, { file: staged, name: posix.basename(file) })
+            response.writeHead(204).end()
+          }, () => response.writeHead(500).end())
+          return
+        }
+        if (pkg && (request.method === "PUT" || request.method === "DELETE")) {
+          const finish = request.method === "PUT"
+            ? buffer(request).then((bytes) => appendFile(pkg.file, bytes))
+            : rm(pkg.file).then(() => packages.delete(file))
+          void finish.then(() => response.writeHead(204).end(), () => response.writeHead(500).end())
+          return
+        }
+      }
       if (!file || !pkg) return response.writeHead(404).end()
       if (request.method === "POST") {
         const target = ownerPath(searchParams.get("target"))
@@ -222,17 +260,18 @@ export async function serveLoginomConnection(options: {
     }
   }
   try {
-    server.listen(0, "127.0.0.1")
+    server.listen(0, options.hostname ?? "127.0.0.1")
     await once(server, "listening")
     const address = server.address()
     if (!address || typeof address === "string") throw Error("Missing fixture server address")
     return {
-      url: `http://127.0.0.1:${address.port}/app/`,
+      url: `http://${address.address}:${address.port}/app/`,
       requests,
       logins,
       sessions,
       moves,
       mutations,
+      packageFile: (path: string) => packages?.get(path)?.file,
       disconnectNextMove() {
         dropNextMoveReply = true
       },
@@ -303,7 +342,7 @@ const loginPage = `<!doctype html>
 
 // A Loginom workspace and its native Open dialog. The browser sees the
 // package only after the authenticated server returns its metadata.
-const packagesScript = `
+const packagesScript = (version: string | null = "7.4.2") => `
   function addPackageControls() {
     const control = (parent, tid, label, tag = "button") => {
       const element = document.createElement(tag);
@@ -333,7 +372,7 @@ const packagesScript = `
     class PackageTreeNode {}
     const active = { Controller: { Node: { data: {} } } };
     const main = window.bg.app.Application.FInstance.FMainForm;
-    Object.assign(window.bg.app, { Version: "7.4.2", PackageTreeNode });
+    Object.assign(window.bg.app, { Version: ${JSON.stringify(version)}, PackageTreeNode });
     const fileInfoList = {
       GetDirectoryItems: () => [],
       async GetFileInfoItemsEx(folder) {
@@ -351,6 +390,16 @@ const packagesScript = `
     };
     const storage = {
       FileInfoList: fileInfoList,
+      async CreateFile(path) {
+        const url = "/package?" + new URLSearchParams({ path, operation: "stage" });
+        if (!(await fetch(url, { method: "POST" })).ok) return null;
+        return {
+          async WriteBuffer(bytes) {
+            if (!(await fetch(url, { method: "PUT", body: bytes })).ok) throw Error("Unable to stage bytes");
+          },
+        };
+      },
+      DeleteFile: (path) => fetch(downloadURL(path), { method: "DELETE" }).then(response => response.ok),
       async FileExists(path) {
         const response = await fetch(downloadURL(path), { method: "HEAD" });
         if (!response.ok && response.status !== 404) throw Error("File state unavailable");
@@ -362,6 +411,7 @@ const packagesScript = `
       MoveFile: (path, target) => mutate("move", path, target),
       async GetFileInfo(path) {
         const response = await fetch(downloadURL(path), { method: "HEAD" });
+        if (!response.ok && response.status !== 404) throw Error("File state unavailable");
         return response.ok ? {
           Size: Number(response.headers.get("Content-Length")),
           Time: new Date(response.headers.get("X-Loginom-Fixture-Mtime") ?? ""),

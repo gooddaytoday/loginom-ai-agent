@@ -1,3 +1,4 @@
+import { networkRevoked } from "@loginom-ai-agent/product/loopback"
 import { fork } from "node:child_process"
 import { randomUUID } from "node:crypto"
 import { appendFile, mkdir, rename, rm, writeFile } from "node:fs/promises"
@@ -35,6 +36,7 @@ export type Launch = {
   // Host-owned HTTP cache only; browser profiles and authentication remain fresh.
   validationHttpCache?: boolean
   validationLogout?: boolean
+  validationOrigins?: readonly string[]
   headless?: boolean
   desktopWindow?: boolean
   windowBounds?: WindowBounds
@@ -374,7 +376,8 @@ async function superviseProcess(
       }) : undefined
       // The audit leaves time for reply and exit. Both stay eligible through the shared cutoff.
       const deadline = Date.now() + closeTimeout - (guardedClose ? closeReplyAllowance : 0)
-      const received = request("close", { deadline }, closeTimeout)
+      const revoked = signal?.reason instanceof Error && signal.reason.message === networkRevoked
+      const received = request("close", { deadline, ...(input.validationChat && revoked && { networkRevoked: true }) }, closeTimeout)
         .then((result) => ({ result, error: null }), (error: unknown) => ({ result: undefined,
           error: error instanceof Error && ["LOGINOM_RUNTIME_TIMEOUT", "LOGINOM_RUNTIME_DISCONNECTED",
             "LOGINOM_RUNTIME_CLEANUP_FAILED", "LOGINOM_PACKAGE_VIEW_CLOSE_BLOCKED"].includes(error.message) ? error.message : "LOGINOM_RUNTIME_FAILED" }))

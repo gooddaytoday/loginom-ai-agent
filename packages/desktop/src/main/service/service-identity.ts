@@ -2,6 +2,8 @@ import { existsSync } from "node:fs"
 import { mkdir, rename, rm, writeFile } from "node:fs/promises"
 import { homedir } from "node:os"
 import path from "node:path"
+import { NetworkMode } from "@loginom-ai-agent/product/network-mode"
+import type { MachinePolicy } from "@loginom-ai-agent/product/policy"
 import { productChannel, productSlug } from "@loginom-ai-agent/product"
 
 // Fork seam (catalog CAT-13, U5): Desktop looks for its background service in the registration file the CLI writes
@@ -40,6 +42,14 @@ export function serviceFile() {
   const state = process.env.XDG_STATE_HOME || path.join(homedir(), ".local", "state")
 
   return path.join(state, directory, `service-${identity}.json`)
+}
+
+export async function serviceNetworkSnapshot(policy: MachinePolicy.Result): Promise<NetworkMode.Snapshot> {
+  const configHome = process.env.XDG_CONFIG_HOME || path.join(homedir(), ".config")
+  const config = process.env.LOGINOM_AI_AGENT_CONFIG_DIR ?? path.join(configHome, directory)
+  const mode = await NetworkMode.readService(config, `service-${identity}.json`, policy)
+
+  return { mode, policy }
 }
 
 /**

@@ -301,6 +301,7 @@ test.each([undefined, false, true].flatMap((policy) => [false, true].map((headle
       expect(
         await host.request("connection.check", {
           revision: 1,
+          networkMode: "online",
           url: "http://example.test/app",
           username: "user",
           password: { operation: "preserve" },

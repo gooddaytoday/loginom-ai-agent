@@ -25,3 +25,5 @@ export type {
   SystemProxySummary,
 } from "./types"
 export { serviceProxyStatus } from "./service-status"
+export { liveServiceProxy, type LiveServiceProxy } from "./live-service"
+export { requestProxy } from "./request"

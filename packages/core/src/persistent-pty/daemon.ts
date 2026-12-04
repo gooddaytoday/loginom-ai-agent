@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process"
-import { readFile } from "node:fs/promises"
+import { access, readFile } from "node:fs/promises"
 import net from "node:net"
 import path from "node:path"
 import { Cause, Data, Duration, Effect, Schema, Semaphore } from "effect"
@@ -180,13 +180,19 @@ export type DaemonAttachment = {
  * own `error` reply.
  */
 export class DaemonError extends Data.TaggedError("PersistentPty.DaemonError")<{
-  readonly kind: "connect" | "response" | "registration" | "protocol" | "spawn" | "request"
+  readonly kind: "connect" | "response" | "registration" | "protocol" | "spawn" | "request" | "policy"
   readonly message: string
   readonly pid?: number
 }> {}
 
+const admit = (allowed: Effect.Effect<boolean> | undefined) =>
+  allowed?.pipe(
+    Effect.flatMap((ok) => ok ? Effect.void : Effect.fail(new DaemonError({ kind: "policy", message: "Terminal disabled" }))),
+  ) ?? Effect.void
+
 export interface DaemonTransport {
-  readonly request: (value: object, start?: boolean) => Effect.Effect<WireResponse, DaemonError>
+  readonly inheritedTerminalIDs: readonly number[]
+  readonly request: (value: object, start?: boolean, allowed?: Effect.Effect<boolean>) => Effect.Effect<WireResponse, DaemonError>
   readonly requestIfRunning: (value: object) => Effect.Effect<WireResponse | undefined, DaemonError>
   /** Waits on its own connection, with no timeout, until the pipe process exits. Never starts the daemon. */
   readonly wait: (id: number) => Effect.Effect<Exited, DaemonError>
@@ -199,7 +205,7 @@ export const makeDaemonTransport = Effect.fn("PersistentPty.makeDaemonTransport"
   root: string,
   initialID: string,
   binary: () => Promise<string> = () => Promise.resolve(process.env.LOGINOM_AI_AGENT_PTY_BIN || "loginom-ai-agent-pty"),
-  inherited?: Handoff,
+  inherited?: Handoff & { readonly listTerminals?: boolean },
 ) {
   const startup = Semaphore.makeUnsafe(1)
   // Each daemon owns the runtime directory `<root>/<id>`.
@@ -267,8 +273,9 @@ export const makeDaemonTransport = Effect.fn("PersistentPty.makeDaemonTransport"
     return decoded
   })
 
-  const spawnDaemon = Effect.fn("PersistentPty.daemon.spawn")(function* () {
+  const spawnDaemon = Effect.fn("PersistentPty.daemon.spawn")(function* (allowed?: Effect.Effect<boolean>) {
     const executable = yield* Effect.tryPromise({ try: binary, catch: (cause) => failure("spawn", cause) })
+    yield* admit(allowed)
     const child = yield* Effect.tryPromise({
       try: () =>
         new Promise<ReturnType<typeof spawn>>((resolve, reject) => {
@@ -321,14 +328,14 @@ export const makeDaemonTransport = Effect.fn("PersistentPty.makeDaemonTransport"
 
   // An unreachable daemon, or one left by another release, can still hold this directory's lock, so retry once in a
   // fresh directory. A binary that cannot be spawned, or that speaks another protocol, fails the same way again.
-  const start = () =>
-    spawnDaemon().pipe(
+  const start = (allowed?: Effect.Effect<boolean>) =>
+    spawnDaemon(allowed).pipe(
       Effect.catch((error) =>
         Effect.gen(function* () {
-          if (error.kind === "spawn" || error === incompatible) return yield* Effect.fail(error)
+          if (error.kind === "spawn" || error.kind === "policy" || error === incompatible) return yield* Effect.fail(error)
           yield* Effect.logWarning("Starting opencode-pty in a fresh runtime directory", { cause: error.message })
           abandon()
-          return yield* spawnDaemon()
+          return yield* spawnDaemon(allowed)
         }),
       ),
     )
@@ -340,7 +347,7 @@ export const makeDaemonTransport = Effect.fn("PersistentPty.makeDaemonTransport"
     id = crypto.randomUUID()
   }
 
-  const connect = Effect.fn("PersistentPty.daemon.connect")(function* (shouldStart: boolean) {
+  const connect = Effect.fn("PersistentPty.daemon.connect")(function* (shouldStart: boolean, allowed?: Effect.Effect<boolean>) {
     if (closed) return yield* Effect.fail(new DaemonError({ kind: "connect", message: "PTY owner scope is closed" }))
     if (registration) return registration
     return yield* startup.withPermit(
@@ -349,7 +356,7 @@ export const makeDaemonTransport = Effect.fn("PersistentPty.makeDaemonTransport"
         const found = yield* discover().pipe(
           Effect.catch((error) => {
             // Starting the same incompatible binary again would only fail again.
-            if (shouldStart && error.kind === "connect") return incompatible ? Effect.fail(incompatible) : start()
+            if (shouldStart && error.kind === "connect") return incompatible ? Effect.fail(incompatible) : start(allowed)
             return Effect.fail(error)
           }),
         )
@@ -361,9 +368,13 @@ export const makeDaemonTransport = Effect.fn("PersistentPty.makeDaemonTransport"
   })
 
   // Runs against the live registration and forgets it when the daemon rejects it as stale.
-  const withRegistration = <A>(shouldStart: boolean, run: (current: Registration) => Effect.Effect<A, DaemonError>) =>
+  const withRegistration = <A>(
+    shouldStart: boolean,
+    run: (current: Registration) => Effect.Effect<A, DaemonError>,
+    allowed?: Effect.Effect<boolean>,
+  ) =>
     Effect.gen(function* () {
-      const current = yield* connect(shouldStart)
+      const current = yield* connect(shouldStart, allowed)
       return yield* run(current).pipe(
         Effect.catch((error) => {
           if (error.kind === "registration" && registration === current) registration = undefined
@@ -372,18 +383,18 @@ export const makeDaemonTransport = Effect.fn("PersistentPty.makeDaemonTransport"
       )
     })
 
-  const attempt = Effect.fn("PersistentPty.daemon.request-attempt")((value: object, shouldStart: boolean) =>
-    withRegistration(shouldStart, (current) => oneShot(current, value)),
-  )
-
-  const request = Effect.fn("PersistentPty.daemon.request")(function* (value: object, shouldStart = false) {
-    return yield* attempt(value, shouldStart).pipe(
+  const request = Effect.fn("PersistentPty.daemon.request")(function* (
+    value: object,
+    shouldStart = false,
+    allowed?: Effect.Effect<boolean>,
+  ) {
+    const attempt = withRegistration(shouldStart, (current) => oneShot(current, value, allowed), allowed)
+    return yield* attempt.pipe(
       Effect.catch((error) => {
-        if (error.kind === "registration") return attempt(value, shouldStart)
+        if (error.kind === "registration") return attempt
         if (error.kind !== "connect") return Effect.fail(error)
         registration = undefined
-        if (!shouldStart) return Effect.fail(error)
-        return attempt(value, true)
+        return shouldStart ? attempt : Effect.fail(error)
       }),
     )
   })
@@ -455,11 +466,11 @@ export const makeDaemonTransport = Effect.fn("PersistentPty.makeDaemonTransport"
     return yield* attempt.pipe(Effect.catch((error) => (error.kind === "registration" ? attempt : Effect.fail(error))))
   })
 
-  // A replacement must own its inherited daemon before the server becomes ready. Terminals are
-  // best-effort: any failure abandons the old daemon so the restart itself always succeeds.
+  // A replacement must own its inherited daemon before the server becomes ready.
+  let inheritedTerminalIDs: readonly number[] = []
   if (inherited) {
     let found: Registration | undefined
-    yield* Effect.gen(function* () {
+    const adopted = yield* Effect.gen(function* () {
       if (inherited.expiresAt <= Date.now())
         return yield* Effect.fail(new DaemonError({ kind: "registration", message: "PTY restart handoff expired" }))
       id = path.basename(inherited.directory)
@@ -467,6 +478,7 @@ export const makeDaemonTransport = Effect.fn("PersistentPty.makeDaemonTransport"
       if (found.instance_id !== inherited.instanceID)
         return yield* Effect.fail(new DaemonError({ kind: "registration", message: "PTY restart daemon changed" }))
       yield* claim(found, inherited.ticket)
+      return found
     }).pipe(
       Effect.catchCause((cause) =>
         Effect.gen(function* () {
@@ -479,9 +491,50 @@ export const makeDaemonTransport = Effect.fn("PersistentPty.makeDaemonTransport"
         }),
       ),
     )
+    if (adopted && inherited.listTerminals) {
+      inheritedTerminalIDs = yield* oneShot(adopted, { op: "list", mode: "pty" }).pipe(
+        Effect.flatMap((response) =>
+          response.type === "processes"
+            ? Effect.succeed(response.processes.map(({ id }) => id))
+            : Effect.fail(new DaemonError({ kind: "protocol", message: "Expected inherited PTY list" })),
+        ),
+        Effect.catch((error) =>
+          Effect.gen(function* () {
+            yield* Effect.logWarning("Discarding inherited daemon whose PTYs could not be listed", {
+              cause: error.message,
+            })
+            // Claiming consumed the handoff ticket, so closing the owner socket stops this daemon.
+            abandon()
+            const file = path.join(inherited.directory, "service.json")
+            const cleanedUp = Effect.tryPromise({
+              try: () =>
+                access(file).then(
+                  () => false,
+                  (cause: unknown) => {
+                    if (cause instanceof Error && "code" in cause && cause.code === "ENOENT") return true
+                    throw cause
+                  },
+                ),
+              catch: (cause) => failure("connect", cause),
+            })
+            // The daemon removes its registration after shutting down its processes.
+            yield* Effect.gen(function* () {
+              while (!(yield* cleanedUp)) yield* Effect.sleep(50)
+            }).pipe(
+              Effect.timeoutOrElse({
+                duration: Duration.seconds(6),
+                orElse: () =>
+                  Effect.fail(new DaemonError({ kind: "connect", message: "Inherited PTY daemon did not stop" })),
+              }),
+            )
+            return []
+          }),
+        ),
+      )
+    }
   }
 
-  return { request, requestIfRunning, wait, shutdown, handoff, subscribe } satisfies DaemonTransport
+  return { inheritedTerminalIDs, request, requestIfRunning, wait, shutdown, handoff, subscribe } satisfies DaemonTransport
 })
 
 async function openOwner(registration: Registration, ticket: string | undefined, signal: AbortSignal) {
@@ -521,7 +574,11 @@ async function openOwner(registration: Registration, ticket: string | undefined,
   }
 }
 
-const oneShot = Effect.fn("PersistentPty.daemon.oneShot")(function* (registration: Registration, request: object) {
+const oneShot = Effect.fn("PersistentPty.daemon.oneShot")(function* (
+  registration: Registration,
+  request: object,
+  allowed?: Effect.Effect<boolean>,
+) {
   const payload = yield* Effect.try({
     try: () => encode({ token: registration.token, request }),
     catch: (cause) => failure("protocol", cause),
@@ -539,6 +596,8 @@ const oneShot = Effect.fn("PersistentPty.daemon.oneShot")(function* (registratio
     }),
     (socket) =>
       Effect.gen(function* () {
+        // The socket and any reconnection must already be ready before admitting this frame.
+        yield* admit(allowed)
         yield* Effect.try({
           try: () => {
             dispatched = true

@@ -1,4 +1,4 @@
-import { policyPath } from "@loginom-ai-agent/loginom-host/admin-policy"
+import { MachinePolicy } from "@loginom-ai-agent/product/policy"
 import { Product, productSlug } from "@loginom-ai-agent/product"
 import { NetworkMode, type Mode } from "@loginom-ai-agent/product/network-mode"
 import { readFileSync } from "node:fs"
@@ -34,14 +34,20 @@ const serviceConfig = Schema.decodeUnknownSync(
   Schema.fromJsonString(Schema.Struct({ env: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)) })),
 )
 
-/** Match the config used by the bundled CLI, including an override saved for Desktop's service. */
+/** Read the profile mode even when the machine selects a mode, so a device-only profile blocks downloads. */
 export async function desktopUpdateNetwork(config: string, state: string) {
-  try {
-    const saved = serviceConfig(await readFile(join(state, "service-desktop.json"), "utf8"))
+  const name = "service-desktop.json"
 
-    return NetworkMode.read(saved.env?.LOGINOM_AI_AGENT_CONFIG_DIR ?? config)
+  try {
+    const saved = await readFile(join(config, name), "utf8").catch((error) => {
+      if (error instanceof Error && "code" in error && error.code === "ENOENT") return readFile(join(state, name), "utf8")
+      throw error
+    })
+
+    return NetworkMode.read(serviceConfig(saved).env?.LOGINOM_AI_AGENT_CONFIG_DIR ?? config, { kind: "absent", file: name })
   } catch (error) {
-    if (error instanceof Error && "code" in error && error.code === "ENOENT") return NetworkMode.read(config)
+    if (error instanceof Error && "code" in error && error.code === "ENOENT")
+      return NetworkMode.read(config, { kind: "absent", file: name })
 
     return "device"
   }
@@ -57,7 +63,7 @@ export async function readDesktopUpdateSettings(input: {
   const state = join(process.env.XDG_STATE_HOME || join(homedir(), ".local", "state"), slug)
 
   return readUpdateSettings({
-    policyPath: policyPath(),
+    policy: await MachinePolicy.read(),
     s3Path: join(process.resourcesPath, "updates-s3.json"),
     feed: Product.updateFeed,
     github: Product.updateGithub,
@@ -83,7 +89,7 @@ export function watchDesktopDownloads(
     const current = await read()
 
     return current !== undefined &&
-      (!automatic || current.enabled) &&
+      (automatic ? current.enabled && current.network === selected.network : current.network === "online") &&
       (source ? allowed(current, source) : selected.sources.some((candidate) => allowed(current, candidate)))
   }, signal, Error("LOGINOM_UPDATE_SOURCES_CHANGED"))
 
@@ -98,20 +104,25 @@ export function watchDesktopDownloads(
 }
 
 export function readUpdateSettings(input: {
-  policyPath: string
   network?: Mode
   s3Path: string
   feed: string | null
   github: typeof Product.updateGithub
   preference: UpdateChannel | null | undefined
-}) {
+} & ({ policy: MachinePolicy.Result } | { policyPath: string })) {
   let policy: UpdateAdminPolicy = {}
 
-  try {
-    policy = parseUpdateAdminPolicy(JSON.parse(readFileSync(input.policyPath, "utf8")))
-  } catch (error) {
-    if (!(error instanceof Error && "code" in error && error.code === "ENOENT"))
-      throw Error("LOGINOM_UPDATE_POLICY_INVALID")
+  if ("policy" in input) {
+    if (input.policy.kind === "invalid") throw Error("LOGINOM_UPDATE_POLICY_INVALID")
+
+    if (input.policy.kind === "valid") policy = input.policy.fields
+  } else {
+    try {
+      policy = parseUpdateAdminPolicy(JSON.parse(readFileSync(input.policyPath, "utf8")))
+    } catch (error) {
+      if (!(error instanceof Error && "code" in error && error.code === "ENOENT"))
+        throw Error("LOGINOM_UPDATE_POLICY_INVALID")
+    }
   }
 
   const { channel, network, builtIn, source } = resolveUpdateSettings({ ...input, policy })
@@ -151,10 +162,11 @@ export function readUpdateSettings(input: {
     network,
     enabled,
     sources,
+    managed: MachinePolicy.updateManaged(policy),
     blocked:
       network === "device"
         ? ("device" as const)
-        : policy.updates === "off"
+        : policy.updates === "off" || (network === "intranet" && !enabled)
           ? ("policy" as const)
           : enabled
             ? undefined

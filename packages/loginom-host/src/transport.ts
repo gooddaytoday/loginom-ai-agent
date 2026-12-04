@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto"
+import { networkRevoked } from "@loginom-ai-agent/product/loopback"
 import { hostException } from "./errors"
 
 export type Port = {
@@ -71,7 +72,10 @@ export function transport(port: Port) {
           reject(reason)
           if (!signal) return
           try {
-            port.postMessage({ cancel: id })
+            port.postMessage({
+              cancel: id,
+              ...(reason instanceof Error && reason.message === networkRevoked && { networkRevoked: true }),
+            })
           } catch {
             close()
           }
