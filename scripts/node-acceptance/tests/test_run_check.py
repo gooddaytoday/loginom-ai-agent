@@ -150,7 +150,13 @@ for(const change of [d=>{d.schema.pop();d.sample.forEach(r=>r.pop());},
                     self.assertIn('--format', command)
                     self.assertFalse((folder/'two-turn.json').exists())
 
+    def test_read_turn_journal_rejects_an_earlier_read_as_execute_source(self):
+        self.check_read_turn_journal(wrong_source=True)
+
     def test_read_turn_journal_rejects_relaunch_or_changed_execution(self):
+        self.check_read_turn_journal()
+
+    def check_read_turn_journal(self, wrong_source=False):
         for kind in ['read-no-rerun', 'read-wait-running']:
             with self.subTest(kind=kind), tempfile.TemporaryDirectory() as directory:
                 root=Path(directory); profile=root/'profile'; profile.mkdir()
@@ -163,14 +169,30 @@ for(const change of [d=>{d.schema.pop();d.sample.forEach(r=>r.pop());},
                     return dict(phase=phase,recorded_at=f'1970-01-01T00:00:0{at}Z',session_id='runtime',**kw)
                 target='programming.javascript' if kind.endswith('running') else 'transform.filter_data'
                 original=event('node_apply_prepared',1,operation_id='original',request=dict(target=dict(type=target),finish='execute'))
-                read=event('node_apply_prepared',4,operation_id='read',request=dict(target=dict(type=target),finish='done',mode='read_existing_output'))
-                completed=event('node_checkpoint',5,operation_id='read',result=dict(status='SUCCEEDED',node=node,execution=dict(execution_id='doc:root:1')))
-                baseline=event('node_checkpoint',2,operation_id='original',result=dict(status='SUCCEEDED',node=node,execution=dict(execution_id='doc:root:1')))
+                read=event('node_apply_prepared',4,operation_id='read',request=dict(target=dict(type=target),finish='done',mode='read_existing_output',
+                           parameters=dict(source_operation_id='original')))
+                completed=event('node_checkpoint',5,operation_id='read',result=dict(status='SUCCEEDED',node=node,execution=dict(status='completed',execution_id='doc:root:1')))
+                baseline=event('node_checkpoint',2,operation_id='original',result=dict(status='SUCCEEDED',node=node,execution=dict(status='completed',execution_id='doc:root:1')))
                 pending=event('node_observation_sample',4,operation_id='original',state=dict(node_processes=dict(verified=True,root_id='root',node_context=dict(verified=True,**node),processes=[dict(process_id='1',progress_state=dict(verified=True,source='native_progress_record',state='running'))])))
                 events=[original,baseline,read,pending,completed]
                 journal=profile/'execution-events.jsonl'
                 def save(): journal.write_text(''.join(json.dumps(e)+'\n' for e in events))
                 save(); self.assertEqual(runner.check_read_turns(profile,root,kind),'doc:root:1')
+                if wrong_source:
+                    prior = copy.deepcopy(read)
+                    prior.update(operation_id='prior-read', recorded_at='1970-01-01T00:00:02.500Z')
+                    prior_result = copy.deepcopy(completed)
+                    prior_result.update(operation_id='prior-read', recorded_at='1970-01-01T00:00:02.600Z')
+                    events[2:2] = [prior, prior_result]
+                    save()
+                    self.assertEqual(runner.check_read_turns(profile,root,kind),'doc:root:1')
+                    read['request']['parameters']['source_operation_id'] = 'prior-read'
+                    (root/'read-turn-proof.json').unlink()
+                    save()
+                    with self.assertRaisesRegex(AssertionError, 'READ_SOURCE_OPERATION_CHANGED'):
+                        runner.check_read_turns(profile,root,kind)
+                    self.assertFalse((root/'read-turn-proof.json').exists())
+                    continue
                 read['request']['finish']='execute'; save()
                 with self.assertRaisesRegex(AssertionError,'EXECUTE_REQUEST'): runner.check_read_turns(profile,root,kind)
                 read['request']['finish']='done'

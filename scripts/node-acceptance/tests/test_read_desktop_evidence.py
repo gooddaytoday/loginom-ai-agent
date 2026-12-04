@@ -1,4 +1,5 @@
 import copy
+from hashlib import sha256
 import json
 from pathlib import Path
 import subprocess
@@ -17,14 +18,24 @@ class DesktopReadEvidenceTests(unittest.TestCase):
     def test_retained_read_checks_real_warm_and_cold_values(self):
         self.check_case('read-no-rerun')
 
-    def check_case(self, kind):
+    def test_refuses_journal_from_another_chat(self):
+        for kind in ('read-no-rerun', 'read-wait-running'):
+            with self.subTest(kind=kind):
+                self.check_case(kind, 'foreign-chat')
+
+    def test_refuses_csv_without_a_second_acquisition(self):
+        for kind in ('read-no-rerun', 'read-wait-running'):
+            with self.subTest(kind=kind):
+                self.check_case(kind, 'one-acquisition')
+
+    def check_case(self, kind, regression=None):
         waiting = kind == 'read-wait-running'
         target = 'programming.javascript' if waiting else 'transform.filter_data'
         owner = dict(document_id='doc', workflow_id='flow', node_id='node')
         execution = dict(status='completed', execution_id='doc:root:1')
         model = dict(providerID='openai', modelID='gpt-6.1-terra', variant='high')
         messages = []
-        for n, created, completed in [(1, 1000, 4000), (2, 5000, 12000)]:
+        for n, created, completed in [(1, 1000, 4000), (2, 5000, 24000)]:
             messages.extend([
                 dict(info=dict(sessionID='chat', id=f'u{n}', role='user', time=dict(created=created), model=model),
                      parts=[]),
@@ -33,8 +44,8 @@ class DesktopReadEvidenceTests(unittest.TestCase):
                      parts=[dict(sessionID='chat', messageID=f'a{n}', type='text')]),
             ])
 
-        def event(phase, t, op, **details):
-            return dict(phase=phase, recorded_at=f'1970-01-01T00:00:{t:02d}Z', session_id='runtime',
+        def event(phase, t, op, *, runtime='runtime', **details):
+            return dict(phase=phase, recorded_at=f'1970-01-01T00:00:{t:02d}Z', session_id=runtime,
                         operation_id=op, **details)
 
         process = dict(process_id='1.1', owner=dict(verified=True, source='native_process_model_identity', node_id='node'),
@@ -65,24 +76,137 @@ class DesktopReadEvidenceTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            export, journal, warm, cold = (root/name for name in ['chat.json', 'journal.jsonl', 'warm.csv', 'cold.csv'])
+            export, cold_export, warm, cold = (root/name for name in ['chat.json', 'cold-chat.json', 'warm.csv', 'cold.csv'])
             export.write_text(json.dumps(dict(info=dict(id='chat'), messages=messages)))
+            cold_messages = copy.deepcopy(messages[:2])
+            for item in cold_messages:
+                item['info']['sessionID'] = 'cold-chat'
+                for part in item['parts']:
+                    part['sessionID'] = 'cold-chat'
+            cold_messages[0]['info']['time']['created'] = 29000
+            cold_messages[1]['info']['time']['completed'] = 45000
+            cold_export.write_text(json.dumps(dict(info=dict(id='cold-chat'), messages=cold_messages)))
+
+            def journal_path(chat, runtime):
+                folder = root/'runtime'/'generations'/'1'/'chats'/sha256(chat.encode()).hexdigest()/'attempts'/'one'
+                folder.mkdir(parents=True)
+                (folder/'session.json').write_text(json.dumps(dict(
+                    sessionId=runtime, profile=str(folder/'browser-profile'), artifacts=str(folder/'artifacts'))))
+                return folder/'execution-events.jsonl'
+
+            journal, cold_journal = journal_path('chat', 'runtime'), journal_path('cold-chat', 'cold-runtime')
             csv = 'RowID;Amount\n1;2\n2;4\n3;6\n'
             warm.write_text(csv)
             cold.write_text(csv)
+            package = '/owned/package.lgp'
+            cold_owner = dict(owner, document_id='cold-doc', workflow_id='cold-flow')
+            cold_execution = dict(status='completed', execution_id='cold-doc:root:1')
+            cold_base = [
+                event('prepare', 30, 'open', runtime='cold-runtime', event='workspace_prepared', state=dict(
+                    status='READY', target_verified=True, authenticated=True, document_id='cold-doc',
+                    workflow_ref=dict(workflow_id='cold-flow'), session_id='cold-runtime', loginom_account='test-user',
+                    created_draft=False, replayed=False, effect_possible=True, package_ref=dict(path=package, persisted=True),
+                    trace=[dict(condition='open_package_dialog', satisfied=True)])),
+                event('node_apply_prepared', 31, 'cold-execute', runtime='cold-runtime',
+                      request=dict(target=dict(type=target, kind='existing', ref=cold_owner), finish='execute',
+                                   inputs=[], mappings=[], parameters={})),
+                event('node_checkpoint', 32, 'cold-execute', runtime='cold-runtime', result=dict(
+                    status='SUCCEEDED', node=cold_owner, execution=cold_execution,
+                    output=dict(execution_id=cold_execution['execution_id'], ports=[port]))),
+            ]
 
-            def verify(rows):
-                journal.write_text(''.join(json.dumps(e) + '\n' for e in rows))
+            def acquisition(data, *, replay=False):
+                runtime = 'cold-runtime' if replay else 'runtime'
+                t = 34 if replay else 12
+                context = cold_owner if replay else owner
+                node = dict(context, node_id='export-node')
+                op = 'cold-export' if replay else 'warm-export'
+                execution_id = f"{context['document_id']}:root:2"
+                destination = '/owned/result.csv'
+                binding = dict(node, session_id=runtime, execution_id=execution_id, destination=destination)
+                proof = dict(artifact_id=op+'-artifact', destination=destination, execution_id=execution_id,
+                             verification_id=op+'-download', sha256=sha256(data).hexdigest(), bytes=len(data),
+                             freshness_basis='native_absence_check_and_completed_execution')
+                graph = dict(complete=True, document_id=context['document_id'],
+                             workflow_ref=dict(workflow_id=context['workflow_id']),
+                             links=[dict(source=context['node_id'], output=0, target='export-node', input=0)])
+                return [
+                    event('node_apply_prepared', t, op, runtime=runtime, request=dict(
+                        target=dict(type='exports.text', kind='existing' if replay else 'new', ref=node),
+                        finish='execute', inputs=[], mappings=[], parameters={})),
+                    event('node_target_checkpoint', t+1, op, runtime=runtime, internal_provenance='node_target_v1',
+                          target_state=dict(completed=True, baseline=graph, final_graph=graph)),
+                    event('export_file_download_completed', t+2, op, runtime=runtime, id=proof['verification_id'],
+                          outcome=dict(action_key='artifact.download', operation_id=proof['verification_id'],
+                                       status='SUCCEEDED', cleanup_complete=True, output=dict(
+                                           download_completed=True, artifact_id=proof['artifact_id'],
+                                           destination=destination, output_binding=dict(binding, directory='/owned')))),
+                    event('export_file_bytes_verified', t+3, op, runtime=runtime, binding=binding, result=proof),
+                    event('export_file_read_completed', t+4, op, runtime=runtime, workflow_return_verified=True, result=proof),
+                    event('node_checkpoint', t+5, op, runtime=runtime, result=dict(
+                        status='SUCCEEDED', cleanup_complete=True, node=node,
+                        execution=dict(status='completed', execution_id=execution_id), output=dict(file_artifacts=[proof]))),
+                ]
+
+            saves = [
+                event('completed', 21, 'save', action_key='package.save_as', outcome=dict(
+                    action_key='package.save_as', status='SUCCEEDED', cleanup_complete=True,
+                    output=dict(save_completed=True, package_ref=dict(path=package)))),
+                event('saved_package_state_observed', 22, 'save', state=dict(
+                    session_id='runtime', document_id='doc', account='test-user', package_path=package, modified=False,
+                    observation='after_confirmed_save', read_only=True)),
+            ]
+            warm_receipts = acquisition(csv.encode())
+            cold_receipts = acquisition(csv.encode(), replay=True)
+
+            def verify(rows, warm_file=warm, cold_file=cold, *, cold_rows=None, warm_rows=None, save_rows=None):
+                def write_events(path, events):
+                    path.write_text(''.join(json.dumps(e)+'\n' for e in events))
+
+                write_events(journal, rows + (warm_receipts if warm_rows is None else warm_rows)
+                             + (saves if save_rows is None else save_rows))
+                write_events(cold_journal, cold_base + cold_receipts if cold_rows is None else cold_rows)
                 return subprocess.run([sys.executable, '-B', ROOT/'read-desktop-evidence.py', kind, export, journal,
-                                       'source', warm, cold], capture_output=True, text=True)
+                                       'source', warm_file, cold_file, '--cold-export', cold_export,
+                                       '--cold-journal', cold_journal], capture_output=True, text=True)
 
+            if regression == 'foreign-chat':
+                for chat_export, chat in [(export, 'chat'), (cold_export, 'cold-chat')]:
+                    original = chat_export.read_text()
+                    chat_export.write_text(original.replace(json.dumps(chat), '"foreign"'))
+                    verdict = verify(events)
+                    self.assertNotEqual(verdict.returncode, 0, 'foreign chat reproduced the same journal verdict')
+                    self.assertIn('DESKTOP_JOURNAL_CHAT_CHANGED', verdict.stderr)
+                    chat_export.write_text(original)
+                return
+            if regression == 'one-acquisition':
+                wrong_open = copy.deepcopy(cold_base)
+                wrong_open[0]['state']['package_ref']['path'] = '/owned/other.lgp'
+                wrong_link = copy.deepcopy(cold_receipts)
+                wrong_link[1]['target_state']['baseline']['links'][0]['output'] = 1
+                for verdict, error in [
+                    (verify(events, cold_file=warm), 'DESKTOP_COLD_ACQUISITION_REUSED'),
+                    (verify(events, cold_rows=cold_base), 'DESKTOP_CSV_ACQUISITION_UNPROVED'),
+                    (verify(events, cold_rows=cold_base[1:] + cold_receipts), 'DESKTOP_COLD_OPEN_UNPROVED'),
+                    (verify(events, cold_rows=wrong_open + cold_receipts), 'DESKTOP_COLD_OPEN_UNPROVED'),
+                    (verify(events, cold_rows=cold_base + wrong_link), 'DESKTOP_CSV_ACQUISITION_UNPROVED'),
+                    (verify(events, save_rows=[]), 'DESKTOP_OWN_SAVE_UNPROVED'),
+                ]:
+                    self.assertNotEqual(verdict.returncode, 0, error)
+                    self.assertIn(error, verdict.stderr)
+                return
             good = verify(events)
             self.assertEqual(good.returncode, 0, good.stderr)
             self.assertEqual(json.loads(good.stdout)['status'], 'PASS')
             for path in [warm, cold]:
                 with self.subTest(actual=path.name):
-                    path.write_text(csv.replace('3;6', '3;42'))
+                    wrong = csv.replace('3;6', '3;42').encode()
+                    path.write_bytes(wrong)
                     bad = verify(events)
+                    self.assertNotEqual(bad.returncode, 0)
+                    self.assertIn('DESKTOP_CSV_ACQUISITION_UNPROVED', bad.stderr)
+                    bad = (verify(events, warm_rows=acquisition(wrong)) if path == warm
+                           else verify(events, cold_rows=cold_base+acquisition(wrong, replay=True)))
                     self.assertNotEqual(bad.returncode, 0)
                     self.assertIn('CSV_VALUES_OR_ORDER', bad.stderr)
                     path.write_text(csv)

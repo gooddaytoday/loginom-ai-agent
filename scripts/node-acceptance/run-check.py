@@ -1293,9 +1293,12 @@ def check_read_turns(profile, folder, kind):
     assert len({t['cli_pid'] for t in turns}) == 1 and len({t['sessionID'] for t in turns if t['sessionID']}) == 1, 'READ_TURN_SESSION_CHANGED'
     boundary = turns[2]['at']
     events = [(str(log), line, event) for log in profile.rglob('execution-events.jsonl') for line, event in records(log)]
+    def at(event):
+        return datetime.fromisoformat(event['recorded_at'].replace('Z', '+00:00')).timestamp()
     def after(event):
-        return datetime.fromisoformat(event['recorded_at'].replace('Z', '+00:00')).timestamp() >= boundary
-    requests = {e['operation_id']: e['request'] for _, _, e in events if e.get('phase') == 'node_apply_prepared'}
+        return at(event) >= boundary
+    prepared = {e['operation_id']: e for _, _, e in events if e.get('phase') == 'node_apply_prepared'}
+    requests = {key: event['request'] for key, event in prepared.items()}
     reads = [(path, line, e) for path, line, e in events if e.get('phase') == 'node_checkpoint' and after(e)
              and requests.get(e['operation_id'], {}).get('mode') == 'read_existing_output'
              and e.get('result', {}).get('status') == 'SUCCEEDED']
@@ -1311,12 +1314,25 @@ def check_read_turns(profile, folder, kind):
                    and e.get('action', {}).get('verb') == 'execute_graph_node' for _, _, e in events), 'READ_SECOND_TURN_EXECUTE'
     runtime_ids = {e['session_id'] for _, _, e in events if e.get('operation_id') in target_operations}
     assert len(runtime_ids) == 1, 'READ_RUNTIME_CHANGED'
-    proof = dict(kind=kind, execution_id=execution, node=node, journal=path, line=line, turns=turns)
-    if kind == 'read-no-rerun':
-        assert any(not after(e) and e.get('phase') == 'node_checkpoint'
-                   and e.get('result', {}).get('execution', {}).get('execution_id') == execution
-                   and e['result'].get('status') == 'SUCCEEDED' for _, _, e in events), 'READ_EXECUTION_CHANGED'
-    else:
+    source_ids = {op for op in target_operations if requests[op].get('finish') == 'execute'
+                  and requests[op].get('mode') != 'read_existing_output'
+                  and turns[0]['at'] <= at(prepared[op]) < boundary}
+    sources = [(source_path, source_line, e) for source_path, source_line, e in events
+               if e.get('phase') == 'node_checkpoint' and e.get('operation_id') in source_ids
+               and at(prepared[e['operation_id']]) <= at(e) <= at(prepared[read['operation_id']])
+               and (kind == 'read-wait-running' or not after(e))
+               and e['result'].get('status') == 'SUCCEEDED'
+               and e['result'].get('execution', {}).get('status') == 'completed'
+               and e['result'].get('execution', {}).get('execution_id') == execution
+               and all(e['result'].get('node', {}).get(key) == node[key] for key in ('document_id', 'workflow_id', 'node_id'))]
+    assert len(sources) == 1, 'READ_EXECUTION_CHANGED'
+    source_path, source_line, original = sources[0]
+    source = original['operation_id']
+    assert all(requests[e['operation_id']].get('parameters', {}).get('source_operation_id') == source
+               and after(prepared[e['operation_id']]) for _, _, e in reads), 'READ_SOURCE_OPERATION_CHANGED'
+    proof = dict(kind=kind, execution_id=execution, node=node, journal=path, line=line, turns=turns,
+                 source_operation_id=source, source_journal=source_path, source_line=source_line)
+    if kind == 'read-wait-running':
         assert turns[2].get('native_execution', {}).get('execution_id') == execution, 'READ_NATIVE_EXECUTION_CHANGED'
         def snapshots(value):
             if isinstance(value, dict):
@@ -1326,7 +1342,7 @@ def check_read_turns(profile, folder, kind):
                 for child in value: yield from snapshots(child)
         pending = []
         for p, n, e in events:
-            if not after(e) or e.get('operation_id') not in target_operations: continue
+            if not after(e) or e.get('operation_id') != source: continue
             for snapshot in snapshots(e):
                 ctx = snapshot.get('node_context', {})
                 if not ctx.get('verified') or any(ctx.get(k) != node[k] for k in ['document_id', 'workflow_id', 'node_id']): continue

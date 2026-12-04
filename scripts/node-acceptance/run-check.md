@@ -298,7 +298,9 @@ including intermediate tool-call replies, to their parent turn and session.
 Both verifiers use the last assistant message's own parts to confirm completion.
 A local tool call requiring continuation keeps the turn open even when its
 message has `finish=stop`.
-Use the other two for the turn boundary and execution journal line references.
+Use the other two for the turn boundary and journal lines for the original
+Execute and the independent second-turn Read. The Read must cite the original
+Execute's operation ID and retain its execution ID.
 
 **Desktop.** In the installed GUI from the same candidate SHA, open a new chat,
 select the OpenAI model ID `gpt-6.1-terra`, and choose **High** in the prompt's
@@ -320,8 +322,12 @@ and process group in the sample and subsequent Read. A launch-time sample
 alone leaves the wait case open.
 
 After both replies, use **Export session** (`/export`) in the chat to save
-its JSON privately. In the same chat, **Collect diagnostics…** can collect the
-session-scoped runtime journal for the receipt. The GUI variant label is useful
+its JSON privately. In the same chat, **Collect diagnostics…** can capture the
+session-scoped diagnostic archive. For verification, use the original private
+journal and its adjacent `session.json`. Desktop names the chat directory
+`runtime/generations/<generation>/chats/<sha256(chat-id)>/attempts/<attempt>`.
+Use the active attempt for the exported chat directly in the admitted profile.
+The GUI variant label is useful
 for documenting the selection. Verify the actual model and turn ownership from
 the exported session:
 
@@ -348,32 +354,38 @@ for turn, (user, assistants) in enumerate(turns, 1):
 PY
 ```
 
-For each Desktop case, archive the downloaded CSV locally as the warm artifact
-and record the confirmed Save of the exact owned server `.lgp`. Close the
-Desktop chat and confirm package close and logout before the cold step.
+For each Desktop case, download the warm output card to a private result
+directory. Preserve the final Save and `saved_package_state_observed` entries
+for the exact owned server `.lgp`. Confirm package close and logout before
+the cold step. The independent reviewer performs the following replay.
 
-1. In a fresh native Studio browser session on the measured build, sign in
-   with the admitted independent pair. In **Files**, archive the owned warm
-   server CSV under another name so its destination is free. Reopen the exact
-   saved `.lgp` from Save and record the path and workflow. Select the saved
-   Filter or JavaScript node identified in the warm Read. Execute it with its
-   saved settings. For the Filter, execute its saved input Import first if
-   needed. Wait for native success and open **Quick View** on port 0. Record
-   the complete three-row table and both integer field types.
-2. Execute the saved Text Export connected to that port, using its saved
-   destination and format. Download the newly produced file as the cold CSV
-   and keep the warm file. Close the cold package without saving and confirm
-   logout. Record the cold timestamps, LGP path and node identity separately
-   from the two chat turns.
-3. Use the original local GUI export, that attempt's `execution-events.jsonl`,
-   the source operation ID from turn one and both actual downloaded CSVs.
-   The checker verifies the two turns, runtime evidence, the typed second-turn
-   port and both files against the frozen expectation. Save the private receipt
+1. In the owned **Files** directory, move the warm server CSV to a fresh name
+   so its original destination is free. Open a separate new Desktop chat on
+   the measured build, with the same admitted Studio account and Terra/High.
+   Use one auxiliary replay request, separate from the two approved prompts.
+   Ask for a real `dock_prepare` Open of the exact saved `.lgp`, then execution
+   of the existing Filter or JavaScript node and its existing Text Export.
+   Retain the native Open receipt and leave the saved package unchanged.
+2. Use `dock_node_apply` on the existing saved target with empty settings,
+   inputs and mappings. Request all three rows from port 0 with exact numbers.
+   Execute the saved Text Export connected to that port with empty settings,
+   inputs, mappings and read ports. Wait for the output card and download it
+   separately as the cold CSV. Use fresh operation IDs. Close the cold package
+   without saving and confirm logout. Save the cold chat's `/export` and locate
+   its private journal in the same product directory layout.
+3. Give the verifier the two GUI exports, both original attempt journals,
+   the source operation ID from turn one and the two downloaded files.
+   It checks the SHA-256 chat directory and runtime identity for each
+   journal, the saved path and actual cold Open, the retained node/port
+   and native Export graph link, and each file against its own native
+   download and bytes-verified receipt. Identical CSV contents are valid
+   when two independent acquisitions are proved. Save the private receipt
    outside the chat workspace.
 
 ```sh
 python3 -B scripts/node-acceptance/read-desktop-evidence.py "$CASE" "$DESKTOP_EXPORT" \
-  "$DESKTOP_JOURNAL" "$SOURCE_OPERATION_ID" "$WARM_CSV" "$COLD_CSV" > "$DESKTOP_RECEIPT"
+  "$DESKTOP_JOURNAL" "$SOURCE_OPERATION_ID" "$WARM_CSV" "$COLD_CSV" \
+  --cold-export "$COLD_CHAT_EXPORT" --cold-journal "$COLD_JOURNAL" > "$DESKTOP_RECEIPT"
 ```
 
 Set `CASE` to `read-no-rerun` or `read-wait-running` and use the checkout's
@@ -381,7 +393,8 @@ supported Node binary on PATH or pass `--node`. Run the independent
 `python3 -B scripts/node-acceptance/read-output-oracle.py` from the checkout
 to validate the frozen data. For CLI, the `start --cold` invocation above
 runs the stock actual output, Save, cold and cleanup checks on the campaign
-build. The Desktop cold replay uses the native Studio GUI on the measured build.
+build. The separate Desktop replay records native Studio receipts on the
+measured build.
 
 For the handoff, report per-turn model tuples and parent links using stable
 aliases for the session, user and assistant messages, execution, node and
