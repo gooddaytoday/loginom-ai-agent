@@ -445,8 +445,10 @@ test.describe("touch", () => {
 
     test("dismisses a touch context menu by tapping outside", async ({ page }) => {
       const drawer = page.locator('[data-slot="mobile-tabs-drawer"]')
+      const trigger = page.getByRole("button", { name: "Tabs", exact: true })
       const tab = drawer.locator('[data-slot="tab-link"]').filter({ hasText: fixture.expected.sourceTitle })
-      const homeBox = await drawer.getByRole("button", { name: "Home", exact: true }).boundingBox()
+      const home = drawer.getByRole("button", { name: "Home", exact: true })
+      const homeBox = await home.boundingBox()
       const box = await tab.boundingBox()
       expect(homeBox).not.toBeNull()
       expect(box).not.toBeNull()
@@ -462,6 +464,10 @@ test.describe("touch", () => {
       await page.touchscreen.tap(homeBox!.x + homeBox!.width / 2, homeBox!.y + homeBox!.height / 2)
       await expect(rename).toBeHidden()
       await expect(drawer).toBeVisible()
+      expect(await trigger.getAttribute("aria-expanded")).toBe("true")
+
+      await home.tap()
+      await expect(drawer).toBeHidden()
     })
   })
 })

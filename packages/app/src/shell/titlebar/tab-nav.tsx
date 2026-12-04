@@ -646,6 +646,10 @@ export function TabNavItem(
         }}
       />
       <Menu.Context.Portal>
+        <Show when={selectTabMenuOpen(renameState()) && tabRoot.closest('[data-slot="mobile-tabs-drawer"]')}>
+          {/* Let the menu dismiss without activating a drawer control or dismissing the drawer. */}
+          <div aria-hidden="true" class="fixed inset-0 z-50" on:pointerup={(event) => event.preventDefault()} />
+        </Show>
         <Menu.Context.Content
           onCloseAutoFocus={(event) => {
             // The title, not the trigger, takes focus while renaming.
