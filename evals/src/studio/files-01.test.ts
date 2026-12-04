@@ -100,6 +100,10 @@ test("accepts the exact path on a continued paragraph line with indentation", ()
   expect(verifyCopy(csv, folder, files, `Путь копии:\n    «\n    \`${full}\`\n    backup\n    »`))
     .toContain("copy path missing from final reply")
   expect(verifyCopy(csv, folder, files, `Путь копии:\n    «${full}».`)).toEqual([])
+  expect(verifyCopy(csv, folder, files, `- Путь копии:\n    «${full}».`)).toEqual([])
+  expect(verifyCopy(csv, folder, files, `- Путь копии:\n    ${full}.`)).toEqual([])
+  expect(verifyCopy(csv, folder, files, `- Путь копии:\n    «${full} backup».`))
+    .toContain("copy path missing from final reply")
 })
 
 test("accepts a longer closing fence of the same type", () => {

@@ -74,6 +74,20 @@ function checkMarkdownPath(reply: string, expectedPath: string) {
   const blocked = new Set<number>()
   let codeOrdinal = 0
   let exact = false
+  const prose = (text: string) => {
+    for (const offset of markedOffsets(text)) {
+      const raw = protectedAt(offset)?.groups
+      if (raw) {
+        const quoted = raw.double ?? raw.single ?? raw.guillemets ?? raw.curly ?? raw.low
+        exact ||= quoted?.trim() === expectedPath
+        continue
+      }
+      if (!reply.startsWith(expectedPath, offset)) continue
+      const tail = reply.slice(offset + expectedPath.length).split(/\r\n?|\n/, 1)[0]!
+      exact ||= (offset === 0 || /[\s(<\[=]/u.test(reply[offset - 1]!)) && /^[.!?]?[\t ]*$/u.test(tail)
+    }
+    return ""
+  }
   Bun.markdown.render(tagged, {
     code(text) {
       ++codeOrdinal
@@ -91,20 +105,8 @@ function checkMarkdownPath(reply: string, expectedPath: string) {
         markedOffsets(text).some(offset => !protectedAt(offset))
       return ""
     },
-    paragraph(text) {
-      for (const offset of markedOffsets(text)) {
-        const raw = protectedAt(offset)?.groups
-        if (raw) {
-          const quoted = raw.double ?? raw.single ?? raw.guillemets ?? raw.curly ?? raw.low
-          exact ||= quoted?.trim() === expectedPath
-          continue
-        }
-        if (!reply.startsWith(expectedPath, offset)) continue
-        const tail = reply.slice(offset + expectedPath.length).split(/\r\n?|\n/, 1)[0]!
-        exact ||= (offset === 0 || /[\s(<\[=]/u.test(reply[offset - 1]!)) && /^[.!?]?[\t ]*$/u.test(tail)
-      }
-      return ""
-    },
+    paragraph: prose,
+    listItem: prose,
   })
   return { exact, prose: reply.replaceAll(prefix, (value, offset: number) => blocked.has(offset) ? `\u0000${value.slice(1)}` : value) }
 }
