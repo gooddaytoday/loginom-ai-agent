@@ -53,7 +53,8 @@ on:
       - "!packages/**/README.md"
       - "!packages/**/docs/**"
       - "!packages/process-daemon/src/ghostty/tests.rs"
-      # The installers carry Help, skills, and top-level PTY notices.
+      # The installers carry Desktop resources, Help, skills, and top-level PTY notices.
+      - "packages/desktop/resources/**"
       - "packages/product/help/**"
       - "packages/product/skills/**"
       - "packages/process-daemon/*"

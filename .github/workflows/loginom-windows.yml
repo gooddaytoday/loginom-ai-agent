@@ -78,7 +78,8 @@ on:
       - "!packages/**/README.md"
       - "!packages/**/docs/**"
       - "!packages/process-daemon/src/ghostty/tests.rs"
-      # The installers carry Help, skills, and top-level PTY notices.
+      # The installers carry Desktop resources, Help, skills, and top-level PTY notices.
+      - "packages/desktop/resources/**"
       - "packages/product/help/**"
       - "packages/product/skills/**"
       - "packages/process-daemon/*"
@@ -127,7 +128,7 @@ jobs:
         run: |
           LOGINOM_AI_AGENT_TEST_NODE="$(command -v node)"
           export LOGINOM_AI_AGENT_TEST_NODE
-          bun test electron.vite.config.test.ts src/main/update-policy.test.ts src/main/update-sources.test.ts src/main/updater-controller.test.ts
+          bun test ./electron.vite.config.test.ts
           bun typecheck
 
   # loginom-ai-agent-pty.exe for the CLIs. The reusable workflow builds only the target asked for here.
@@ -579,7 +580,7 @@ jobs:
           try {
             bun typecheck
             if ($LASTEXITCODE -ne 0) { throw "Desktop typecheck failed" }
-            bun test electron.vite.config.test.ts src/main/update-policy.test.ts src/main/update-sources.test.ts src/main/updater-controller.test.ts
+            bun test ./electron.vite.config.test.ts
             if ($LASTEXITCODE -ne 0) { throw "Updater checks failed" }
           } finally { Pop-Location }
           $installer = Get-Item "$env:RUNNER_TEMP/updater/desktop/loginom-ai-agent-win-x64.exe"
