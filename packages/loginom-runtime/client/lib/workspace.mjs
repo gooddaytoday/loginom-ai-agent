@@ -595,7 +595,7 @@ async function prepareWorkspace(page, options) {
     const reservationSource=verifiedCopySource==='active'?observed
       : verifiedCopySource&&{ref:verifiedCopySource,path:options.copySourcePath};
     const copySource=receipt?.copySource??(mode==='reserve'?reservationSource:null);
-    const menuTid='MF;MainMenuForm', pickerTid='OpenDialogForm';
+    const toolbarTid='MF;cntMain;tlbMainToolbar;btnPackagesMenu',menuTid='MF;MainMenuForm',pickerTid='OpenDialogForm';
     const binding=tid=>{
       const entries=exact(tid),element=entries.length===1?entries[0]:null;
       const component=element?.isConnected&&globalThis.Ext?.getCmp?.(element.id);
@@ -611,6 +611,40 @@ async function prepareWorkspace(page, options) {
       }
       return opening;
     };
+    const sameOpening=(expected,current)=>sameBinding(expected,current)&&expected.tracksHide&&!expected.closed;
+    const pickerShown=picker=>picker?.component.$className==='bg.filedialog.view.OpenDialogForm'&&picker.component.hidden===false;
+    // Keep observing the one dispatched opener even if its browser reply is lost.
+    const openCopySurface=(record,key,tid,shown,button)=>{
+      const competingControls='[data-tid='+JSON.stringify(toolbarTid)+'],[data-tid$=";btnOpenPackage"]';
+      const competingOpen=event=>{
+        if(!event.isTrusted)return;
+        if(event.type==='click'&&event.target?.closest?.(competingControls)
+          ||event.type==='keydown'&&(event.key==='Escape'||(event.ctrlKey||event.metaKey)&&event.key?.toLowerCase()==='o'))stop();
+      };
+      const stop=()=>{
+        observing=false;
+        observer.disconnect();
+        clearTimeout(timer);
+        document.removeEventListener('click',competingOpen,true);
+        document.removeEventListener('keydown',competingOpen,true);
+      };
+      let observing=true;
+      const capture=()=>{
+        if(!observing)return;
+        if(Date.now()>=deadline){stop();return;}
+        const opening=binding(tid);
+        if(!shown(opening))return;
+        record[key]=trackOpening(opening);
+        stop();
+      };
+      const observer=new MutationObserver(capture);
+      observer.observe(document.documentElement,{subtree:true,childList:true,attributes:true,attributeFilter:['class','style','hidden','data-tid']});
+      const timer=setTimeout(stop,Math.max(0,deadline-Date.now()));
+      document.addEventListener('click',competingOpen,true);
+      document.addEventListener('keydown',competingOpen,true);
+      button.click();
+      capture();
+    };
     const clickable=(tid,root)=>{
       const entries=exact(tid),button=entries.length===1?entries[0]:null;
       if(!button?.isConnected||root&&!root.contains(button)||!visible(button)
@@ -625,18 +659,13 @@ async function prepareWorkspace(page, options) {
     };
     const picker=copySource||mode==='open_dialog'?binding(pickerTid):null;
     const menu=copySource&&['effect','copy_menu','copy_recover'].includes(mode)?binding(menuTid):null;
-    const pickerActive=picker?.component.$className==='bg.filedialog.view.OpenDialogForm'&&picker.component.hidden===false;
+    const pickerActive=pickerShown(picker);
     const beforeOpen=receipt?.phase==='reserved'&&!receipt.packageGesture&&!receipt.openSubmitted;
-    // A confirmed opener may render its exact native surface in a later browser task.
-    if(mode==='effect'&&beforeOpen&&receipt.copyMenuRequested&&!receipt.copyMenu&&visible(menu?.element))
-      receipt.copyMenu=trackOpening(menu);
-    if(mode==='open_dialog'&&beforeOpen&&receipt.copyPickerRequested&&!receipt.copyPicker&&pickerActive)
-      receipt.copyPicker=trackOpening(picker);
     const dismiss=(component,method)=>{
       try { component[method]?.(); } catch { /* Cleanup cannot change the original refusal. */ }
     };
     const closeCopyPicker=()=>{
-      if(!beforeOpen||!pickerActive||!sameBinding(receipt.copyPicker,picker)||receipt.copyPicker.closed)return;
+      if(!beforeOpen||!pickerActive||!sameOpening(receipt.copyPicker,picker))return;
       receipt.openDialogElement=picker.element;
       receipt.openDialog=picker.component;
       dismiss(picker.component,'close');
@@ -649,7 +678,7 @@ async function prepareWorkspace(page, options) {
         receipt.copyRefusal??={reason,until:Math.min(controlDeadline,Date.now()+3000)};
         if(Date.now()<receipt.copyRefusal.until)return {waiting:true};
       }
-      if(mode==='effect'&&sameBinding(receipt.copyMenu,menu)&&visible(menu.element))dismiss(menu.component,'hide');
+      if(mode==='effect'&&sameOpening(receipt.copyMenu,menu)&&visible(menu.element))dismiss(menu.component,'hide');
       if(mode==='open_dialog'||mode==='open_submit')closeCopyPicker();
       return {error:reason};
     };
@@ -676,7 +705,7 @@ async function prepareWorkspace(page, options) {
       }
       return {waiting:true};
     }
-    if(copySource&&['reserve','copy_menu','effect','open_dialog','open_submit'].includes(mode)){
+    if(copySource&&['reserve','copy_menu','effect','open_dialog','copy_fill','open_submit'].includes(mode)){
       if((mode==='effect'||mode==='open_dialog')&&receipt.copyRefusal)return refuseCopyOpen(receipt.copyRefusal.reason);
       const ref=copySource.ref;
       const source=copySource.source??[...state.receipts.values()].find(r=>r.phase==='verified'&&r.workflowId===ref.workflow_id);
@@ -725,32 +754,28 @@ async function prepareWorkspace(page, options) {
       if(Date.now()>=deadline)return {error:'DEADLINE'};
       if(!copySource||!beforeOpen||hardBlocked||exact(menuTid).some(visible))return {error:'UI_BLOCKED'};
       if(blockers.length)return {waiting:true};
-      const button=clickable('MF;cntMain;tlbMainToolbar;btnPackagesMenu');
+      const button=clickable(toolbarTid);
       if(!button)return {waiting:true};
       current.copyRefusal=null;
       current.copyMenuRequested=true;
       current.copyPickerRequested=false;
       current.copyPicker=null;
-      button.click();
-      const opened=binding(menuTid);
-      current.copyMenu=visible(opened?.element)?trackOpening(opened):null;
+      current.copyMenu=null;
+      openCopySurface(current,'copyMenu',menuTid,opening=>visible(opening?.element),button);
       return {bound:true};
     }
     if(mode==='effect'&&copySource){
       if(Date.now()>=deadline)return refuseCopyOpen('DEADLINE');
       const foreignBlockers=blockers.filter(e=>e!==menu?.element&&!menu?.element.contains(e));
       if(!beforeOpen||!current.copyMenuRequested||current.copyPickerRequested
-        ||current.copyMenu&&menu&&!sameBinding(current.copyMenu,menu)
+        ||current.copyMenu?.closed||current.copyMenu&&menu&&!sameOpening(current.copyMenu,menu)
         ||foreignBlockers.some(e=>!e.matches('.bg-mask-message,.x-mask-msg'))||pickerActive)
         return refuseCopyOpen('UI_BLOCKED');
-      if(foreignBlockers.length||!menu)return {waiting:true};
+      if(foreignBlockers.length||!sameOpening(current.copyMenu,menu))return {waiting:true};
       const button=clickable(menuTid+';btnOpenPackage',menu.element);
       if(!button)return {waiting:true};
       current.copyPickerRequested=true;
-      button.click();
-      const opened=binding(pickerTid);
-      if(opened?.component.$className==='bg.filedialog.view.OpenDialogForm'&&opened.component.hidden===false)
-        current.copyPicker=trackOpening(opened);
+      openCopySurface(current,'copyPicker',pickerTid,pickerShown,button);
       return {bound:true};
     }
     const baselineKept=()=>!!current&&current.openConnected===true&&!!current.openRemoteSession&&!!current.openLocalSession
@@ -811,12 +836,33 @@ async function prepareWorkspace(page, options) {
     if(mode==='open_dialog') {
       if(copySource){
         if(Date.now()>=deadline)return refuseCopyOpen('DEADLINE');
-        if(!beforeOpen||!current.copyPickerRequested||current.copyPicker&&picker&&!sameBinding(current.copyPicker,picker))
+        if(!beforeOpen||!current.copyPickerRequested||current.copyPicker?.closed
+          ||current.copyPicker&&picker&&!sameOpening(current.copyPicker,picker))
           return refuseCopyOpen('UI_BLOCKED');
-        if(!pickerActive||!visible(pickerField(picker.element)))return {waiting:true};
+        if(!pickerActive||!sameOpening(current.copyPicker,picker)||!visible(pickerField(picker.element)))return {waiting:true};
       }
       if(!current||picker?.component.$className!=='bg.filedialog.view.OpenDialogForm')return {error:'UI_BLOCKED'};
       current.openDialogElement=picker.element;current.openDialog=picker.component;
+      return {bound:true};
+    }
+    if(mode==='copy_fill'){
+      if(!beforeOpen||!pickerActive||!sameOpening(current.copyPicker,picker))return {error:'UI_BLOCKED'};
+      if(Date.now()>=deadline)return {error:'DEADLINE'};
+      const field=pickerField(picker.element);
+      if(!visible(field)||field.disabled||field.readOnly)return {waiting:true};
+      const stillOwnsField=()=>{
+        const opening=binding(pickerTid);
+        return pickerShown(opening)&&sameOpening(current.copyPicker,opening)&&pickerField(opening.element)===field;
+      };
+      // Playwright's locator can resolve to a reopened picker after an awaited check.
+      field.focus();
+      if(document.activeElement!==field||!stillOwnsField())return {error:'UI_BLOCKED'};
+      field.value=options.packagePath;
+      field.dispatchEvent(new Event('input',{bubbles:true}));
+      if(!stillOwnsField())return {error:'UI_BLOCKED'};
+      field.dispatchEvent(new Event('change',{bubbles:true}));
+      if(!stillOwnsField())return {error:'UI_BLOCKED'};
+      field.blur();
       return {bound:true};
     }
     if(mode==='open_submit') {
@@ -826,6 +872,7 @@ async function prepareWorkspace(page, options) {
       if(copySource){
         if(current.phase!=='reserved'||current.openSubmitted)
           return {error:'OPERATION_CONFLICT',package_gesture:current.packageGesture===true};
+        if(!sameOpening(current.copyPicker,picker))return {error:'UI_BLOCKED'};
         if(Date.now()>=deadline)return refuseCopyOpen('DEADLINE');
         if(Date.now()>=controlDeadline||pickerField(element)?.value!==options.packagePath)return refuseCopyOpen('UI_BLOCKED');
       }
@@ -1208,11 +1255,13 @@ async function prepareWorkspace(page, options) {
         if(picker.error)return result('NOT_READY',picker.error);
         stage = 'package_filename_fill';
         try {
-          await field.fill(options.packagePath,{timeout:remaining()});
           if(reserved.guarded_open){
-            stage='package_filename_commit';
-            await field.press('Tab',{timeout:remaining()});
-          }
+            const filled=await waitForCopyControl('copy_fill');
+            if(filled.error){
+              await inspectPage('copy_cancel').catch(()=>null);
+              return result('NOT_READY',filled.error);
+            }
+          }else await field.fill(options.packagePath,{timeout:remaining()});
         } catch(error) {
           if(reserved.guarded_open)await inspectPage('copy_cancel').catch(()=>null);
           throw error;
