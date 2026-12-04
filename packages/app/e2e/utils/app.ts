@@ -92,6 +92,19 @@ export async function seed(page: Page, input: SeedInput) {
   )
 }
 
+// Make Web Updates available without filling the service worker cache in a settings test.
+export async function mockReadyServiceWorker(page: Page) {
+  await page.addInitScript(() => {
+    const registration = Object.assign(new EventTarget(), {
+      async update() {
+        return this
+      },
+    })
+
+    Object.defineProperty(navigator.serviceWorker, "ready", { value: Promise.resolve(registration) })
+  })
+}
+
 function storageEntries(input: SeedInput): [string, string, boolean][] {
   const server = {
     ...(input.usedProjects ? { usedProjectIDs: input.usedProjects } : {}),

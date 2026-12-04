@@ -24,13 +24,16 @@ test("keeps a narrow /btw draft until it can be sent as a side question", async 
   await editor.fill("/btw вопрос")
   await editor.press("Enter")
   await expect(editor).toHaveText("/btw вопрос")
-  const hint = page.getByText("Побочный вопрос доступен в окне шире 767 px", { exact: true })
+  const hint = page.getByText("Команда /btw доступна при ширине окна от 768 пикселей", { exact: true })
   await expect(hint).toBeVisible()
   expect(prompts).toEqual([])
   expect(generations).toEqual([])
   await page.screenshot({ path: testInfo.outputPath("btw-390.png") })
 
-  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.setViewportSize({ width: 767, height: 900 })
+  await expect(hint).toBeVisible()
+
+  await page.setViewportSize({ width: 768, height: 900 })
   await expect(hint).toBeHidden()
   await expect(editor).toHaveText("/btw вопрос")
   await editor.press("Enter")
@@ -40,6 +43,8 @@ test("keeps a narrow /btw draft until it can be sent as a side question", async 
   expect(prompts).toEqual([])
   expect(generations).toHaveLength(1)
   expect(generations[0]).toContain("вопрос")
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await expect(panel).toBeVisible()
   await page.screenshot({ path: testInfo.outputPath("btw-1440.png") })
 })
 
