@@ -60,6 +60,10 @@ type ProcessLaunch = Pick<Launch, "node" | "entry" | "stateDir" | "startupLogDir
 export type KnowledgeLaunch = ProcessLaunch & { helpRoot: string }
 
 export class RuntimeStartupError extends Error {
+  static cancelledBeforeSpawn(signal: AbortSignal) {
+    return new RuntimeStartupError(signal.reason, true, true)
+  }
+
   constructor(
     cause: unknown,
     readonly cleanupConfirmed: boolean,
@@ -246,11 +250,11 @@ async function superviseProcess(
   pickerProfiles: readonly string[] = [],
   onWindow?: (value: unknown) => void,
 ) {
-  signal?.throwIfAborted()
+  if (signal?.aborted) throw RuntimeStartupError.cancelledBeforeSpawn(signal)
   if (![input.node, input.entry, input.stateDir].every(isAbsolute)) throw new Error("LOGINOM_ABSOLUTE_PATH_REQUIRED")
   await mkdir(input.stateDir, { recursive: true, mode: 0o700 })
   const startupFailures = join(input.startupLogDir ?? input.stateDir, "startup-failures.jsonl")
-  signal?.throwIfAborted()
+  if (signal?.aborted) throw RuntimeStartupError.cancelledBeforeSpawn(signal)
   const child = fork(input.entry, [], {
     execPath: input.node,
     execArgv: ["--use-system-ca"],

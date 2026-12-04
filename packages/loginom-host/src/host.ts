@@ -481,14 +481,14 @@ export async function createLoginomHost(options: {
     const packageFolder = typeof purpose === "object" ? purpose.packageFolder : undefined
     const packageStorage = packageFolder !== undefined || purpose === "packageScan"
     const startupDeadline = deadline ?? Date.now() + (validation ? 210_000 : 120_000)
-    signal?.throwIfAborted()
+    if (signal?.aborted) throw RuntimeStartupError.cancelledBeforeSpawn(signal)
     const timeout = AbortSignal.timeout(Math.max(1, startupDeadline - Date.now()))
     const waiting = signal ? AbortSignal.any([signal, timeout]) : timeout
     const cancelled: { reject?: (error: unknown) => void } = {}
     const cancel = () =>
       cancelled.reject?.(
         signal?.aborted
-          ? signal.reason
+          ? RuntimeStartupError.cancelledBeforeSpawn(signal)
           : Error("LOGINOM_RUNTIME_TIMEOUT", {
               cause: Object.assign(Error("Resource prewarm did not finish before the startup deadline"), {
                 code: "LOGINOM_RESOURCE_PREWARM_PENDING",
@@ -563,7 +563,7 @@ export async function createLoginomHost(options: {
       }) + "\n",
       { mode: 0o600 },
     ).catch(() => undefined)
-    signal?.throwIfAborted()
+    if (signal?.aborted) throw RuntimeStartupError.cancelledBeforeSpawn(signal)
     if (Date.now() >= startupDeadline)
       return failLaunch(
         "resources.wait",
