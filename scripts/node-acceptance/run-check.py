@@ -7,7 +7,6 @@ from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 import fcntl
 import hashlib
-import importlib.util
 import io
 import json
 import math
@@ -25,13 +24,9 @@ import time
 from uuid import uuid4
 from zipfile import ZipFile
 
-# The offline Node tests also load this script by filename from the repo root.
-_receipt_spec = importlib.util.spec_from_file_location('run_check_receipts', Path(__file__).with_name('run_check_receipts.py'))
-receipts = importlib.util.module_from_spec(_receipt_spec)
-_receipt_spec.loader.exec_module(receipts)
-
 REPO = Path(__file__).resolve().parents[2]
 DATA = REPO / 'docs/testing/loginom-ai-agent'
+ACK_DIR_ENV = 'LOGINOM_AI_AGENT_RUN_CHECK_ACK_DIR'
 SCENARIOS = {
     'C1': dict(model_timeout=2700),
     '5-REST': dict(model_timeout=2700),
@@ -2544,6 +2539,40 @@ def check_tree(port, expected):
             assert actual.get('is_null') is (kind == 'null') and (kind != 'null' or actual.get('precision') == 'exact_null'), 'TREE_NULL'
 
 
+def receipt_start_mtime(profile):
+    runtime = profile / 'loginom/runtime'
+    # File creation and receipts must use the same filesystem's clock, even
+    # when the shared CLI profile and the run's ACK directory are on separate mounts.
+    for directory in (runtime / 'generations', runtime, profile):
+        if directory.is_dir():
+            break
+    with NamedTemporaryFile(dir=directory, prefix='.receipt-start-') as marker:
+        return os.fstat(marker.fileno()).st_mtime_ns
+
+
+def current_runtime_paths(profile, name, session, started_ns):
+    generations = profile / 'loginom/runtime/generations'
+    if generations.is_dir():
+        # Loginom Host stores the SHA-256 of the chat ID in managed paths.
+        chat = hashlib.sha256(session.encode()).hexdigest()
+        paths = (*generations.glob(f'*/chats/{chat}/attempts/*/{name}'),
+                 *generations.glob(f'*/chats/{chat}/{name}'))
+    else:
+        paths = profile.rglob(name)
+    return [path for path in paths if path.stat().st_mtime_ns >= started_ns]
+
+
+def invocation_close_acks(directory):
+    return [read(path) for path in directory.glob('runtime-close-*.json')]
+
+
+def cleanup_confirmed(receipts, package):
+    return bool(receipts) and all(receipt.get('status') == 'SUCCEEDED'
+        and receipt.get('package_closed') is True and receipt.get('logged_out') is True
+        and receipt.get('package_path') == package
+        and not receipt.get('unsaved_changes_discarded') for receipt in receipts)
+
+
 class PackageCloseUnconfirmed(AssertionError):
     pass
 
@@ -2553,7 +2582,7 @@ class CasePortReadbackMismatch(AssertionError):
 
 
 def require_cli_close(cleanups, acks, package):
-    if not receipts.cleanup_confirmed(cleanups, package):
+    if not cleanup_confirmed(cleanups, package):
         raise PackageCloseUnconfirmed('MANUAL_EDIT_CLI_PACKAGE_CLOSE_UNCONFIRMED')
     if len(acks) < len(cleanups) or not all(a.get('closed_ack') is True for a in acks):
         raise PackageCloseUnconfirmed('MANUAL_EDIT_CLI_CLOSE_ACK_MISSING')
@@ -3185,7 +3214,6 @@ class Runner:
                 attachments.append(target)
         (folder / 'task.md').write_text(prompt)
         env = dict(self.env, LOGINOM_AI_AGENT_CLI_PROFILE=str(profile), LOGINOM_AI_AGENT_DISABLE_PROJECT_CONFIG='1', LOGINOM_AI_AGENT_DISABLE_CLAUDE_CODE='1', LOGINOM_AI_AGENT_PURE='1')
-        started_ns = time.time_ns()
         graph_start = datetime.now(timezone.utc).isoformat(timespec='milliseconds').replace('+00:00', 'Z')
         cleanup_name = 'package-cleanup.json' if spec.get('two_turn') else 'saved-package-cleanup.json'
 
@@ -3196,20 +3224,20 @@ class Runner:
 
             def mark_start():
                 nonlocal cleanup_started_ns
-                cleanup_started_ns = time.time_ns()
+                cleanup_started_ns = receipt_start_mtime(profile)
 
-            status = self.phase(name, args, folder, env=dict(env, **{receipts.ACK_DIR_ENV: str(ack_dir)}),
+            status = self.phase(name, args, folder, env=dict(env, **{ACK_DIR_ENV: str(ack_dir)}),
                                 cwd=workspace, on_start=mark_start, **options)
             return status, (cleanup_started_ns, ack_dir)
 
         def current_cleanups(invocation):
             cleanup_started_ns, _ = invocation
-            return [read(path) for path in receipts.current_runtime_paths(profile, cleanup_name, session, cleanup_started_ns)]
+            return [read(path) for path in current_runtime_paths(profile, cleanup_name, session, cleanup_started_ns)]
 
         def check_cli_close(invocation, package, *, cleanup_error='MAIN_CLEANUP_UNCONFIRMED', known_ack=False):
             cleanups = current_cleanups(invocation)
-            assert receipts.cleanup_confirmed(cleanups, package), cleanup_error
-            acks = receipts.invocation_close_acks(invocation[1])
+            assert cleanup_confirmed(cleanups, package), cleanup_error
+            acks = invocation_close_acks(invocation[1])
             assert len(acks) >= len(cleanups) and all(a.get('closed_ack') is True or known_ack
                 and a.get('closed_ack') is False and a.get('request_error') == 'LOGINOM_RUNTIME_TIMEOUT'
                 and a.get('exit_code') == 0 and a.get('exit_signal') is None for a in acks), 'RUNTIME_CLOSE_ACK_MISSING'
@@ -3220,6 +3248,7 @@ class Runner:
             self.current['cleanup'] = 'pending live shutdown'
             timeout = spec.get('model_timeout', 1800)
             with self.timed_phase('model', folder, spacing=live.child is None):
+                started_ns = receipt_start_mtime(profile) if spec.get('reopened_cleanup') else None
                 deadline = time.monotonic() + max(0, min(timeout, self.deadline - time.time()))
                 session = live.turn(folder, command[0], env, session, prompt, attachments, deadline)
         elif spec.get('two_turn'):
@@ -3248,6 +3277,8 @@ class Runner:
             exit_status, invocation = cli_phase('model', command + ['--', prompt],
                                                 timeout=spec.get('model_timeout', 1800),
                                                 **({'check_exit': False} if port_output else {}))
+        if not live:
+            started_ns, _ = invocation
         if getattr(self, 'auth_source', None):
             try:
                 (profile / 'data/auth.json').unlink(missing_ok=True)
@@ -3279,7 +3310,7 @@ class Runner:
             self.current['cli_exit'] = dict(code='CLI_TOOL_FAILED', location=f'{folder / "model.stdout"}:{cli_error}')
             # A nonzero CLI exit remains a failed turn. Later checks may prove
             # the requested work and its saved, closed package are usable.
-            require_cli_close(current_cleanups(invocation), receipts.invocation_close_acks(invocation[1]), package)
+            require_cli_close(current_cleanups(invocation), invocation_close_acks(invocation[1]), package)
         replies = model_replies(events, session)
         if spec.get('attach_all') and 'graph' in expected:
             self.current['graph'] = 'FAIL'
@@ -3654,7 +3685,7 @@ class Runner:
             # #986: the final cleanup must bind the package reopened by Save As.
             assert any(save_confirmed(spec, o, package) and o.get('action_key') == 'package.save_as'
                        and o.get('output', {}).get('reopened') is True for _, o in replies), 'SAVE_AS_REOPEN_MISSING'
-            bindings = [event for log in receipts.current_runtime_paths(profile, 'execution-events.jsonl', session, started_ns)
+            bindings = [event for log in current_runtime_paths(profile, 'execution-events.jsonl', session, started_ns)
                         for _, event in records(log) if event.get('recorded_at', '') >= graph_start
                         and event.get('phase') == 'reopened_package_cleanup_binding']
             assert any(b.get('accepted') is True and b.get('package_path') == package for b in bindings), 'REOPENED_CLEANUP_BINDING_MISSING'
@@ -3757,7 +3788,7 @@ class Runner:
                     version = saved_file_version(live.turn_saved)
                 else:
                     from run_check_live import package_save_states
-                    journals = sorted((event for log in receipts.current_runtime_paths(profile, 'execution-events.jsonl', session, started_ns)
+                    journals = sorted((event for log in current_runtime_paths(profile, 'execution-events.jsonl', session, started_ns)
                                        for _, event in records(log) if event.get('phase') == 'saved_package_state_observed'),
                                       key=lambda event: event.get('recorded_at', ''))
                     saves = [save for save in package_save_states(journals, graph_start,
@@ -4107,7 +4138,7 @@ class Runner:
         else:
             cleanups = [read(path) for path in set(profile.rglob('saved-package-cleanup.json')) - before]
             ack_dirs = list(stage.glob('model-close-*'))
-            acks = receipts.invocation_close_acks(ack_dirs[0]) if len(ack_dirs) == 1 else []
+            acks = invocation_close_acks(ack_dirs[0]) if len(ack_dirs) == 1 else []
             require_cli_close(cleanups, acks, package)
         output = stage / 'manual'
         output.mkdir()

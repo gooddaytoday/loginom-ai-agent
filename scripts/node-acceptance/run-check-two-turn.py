@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import pty
+from runpy import run_path
 import select
 import signal
 import sqlite3
@@ -18,7 +19,7 @@ import sys
 import termios
 import time
 
-from run_check_receipts import ACK_DIR_ENV, cleanup_confirmed, current_runtime_paths, invocation_close_acks
+runner = run_path(str(Path(__file__).with_name('run-check.py')))
 
 
 def transcript(profile):
@@ -74,9 +75,9 @@ def pending_execution(profile):
 def shutdown_signature(profile, ack_dir, exit_code, complete, session, package, started_ns):
     """Owner waiver 2026-11-16: only the known late ACK, after real cleanup."""
     if exit_code != 1 or not complete or not session: return None
-    cleanups = [json.loads(p.read_text()) for p in current_runtime_paths(profile, 'package-cleanup.json', session, started_ns)]
-    acks = invocation_close_acks(ack_dir)
-    if not cleanup_confirmed(cleanups, package) or not all(
+    cleanups = [runner['read'](p) for p in runner['current_runtime_paths'](profile, 'package-cleanup.json', session, started_ns)]
+    acks = runner['invocation_close_acks'](ack_dir)
+    if not runner['cleanup_confirmed'](cleanups, package) or not all(
         c.get('unsaved_changes_discarded') is False for c in cleanups): return None
     def known(a):
         return a.get('closed_ack') is False and a.get('request_error') == 'LOGINOM_RUNTIME_TIMEOUT' and a.get('exit_code') == 0 and a.get('exit_signal') is None
@@ -89,7 +90,7 @@ def run(config):
     folder, profile = Path(config['folder']), Path(config['profile'])
     master, slave = pty.openpty()
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 40, 140, 0, 0))
-    started_ns = time.time_ns()
+    started_ns = runner['receipt_start_mtime'](profile)
     child = subprocess.Popen([config['executable'], config['workspace'], '--headless', '--model', config['model'],
                               '--dangerously-skip-permissions', '--prompt', config['prompts'][0]],
                              stdin=slave, stdout=slave, stderr=slave, start_new_session=True,
@@ -185,7 +186,7 @@ def run(config):
             print(json.dumps(dict(type='tool_use' if part['type'] == 'tool' else 'text',
                                   sessionID=part['sessionID'], part=part), ensure_ascii=False), flush=True)
     if error: raise error
-    ack_dir = os.environ.get(ACK_DIR_ENV)
+    ack_dir = os.environ.get(runner['ACK_DIR_ENV'])
     signature = shutdown_signature(profile, Path(ack_dir), child.returncode, completed_turn(messages, 2),
                                    session, config['package'], started_ns) if ack_dir else None
     if signature: (folder / 'shutdown-signature.json').write_text(json.dumps(signature) + '\n')

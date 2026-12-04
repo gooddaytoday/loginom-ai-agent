@@ -27,10 +27,19 @@ spec.loader.exec_module(runner)
 
 def start_model_phase(kwargs):
     kwargs['on_start']()
-    return Path(kwargs['env'][runner.receipts.ACK_DIR_ENV])
+    return Path(kwargs['env'][runner.ACK_DIR_ENV])
 
 
 class RunCheckTests(unittest.TestCase):
+    def test_copied_runner_shows_help_without_sibling_modules(self):
+        with tempfile.TemporaryDirectory() as directory:
+            copy = Path(directory) / 'run-check.py'
+            shutil.copyfile(runner.__file__, copy)
+            result = subprocess.run([sys.executable, '-I', copy, '--help'], cwd=directory,
+                                    capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('{start,wait,_worker}', result.stdout)
+
     def test_enrich_cold_columns_by_name_is_scoped_and_strict(self):
         expected = runner.expected_for(runner.scenario('enrich-data-left'), '/test/enrich.lgp')
         before = copy.deepcopy(expected)
@@ -232,7 +241,7 @@ while b'\x04' not in data: data+=os.read(sys.stdin.fileno(),4096)
             package='/test/run.lgp'
             ack_dir = profile / 'ack'
             ack_dir.mkdir()
-            started_ns=time.time_ns()
+            started_ns=runner.receipt_start_mtime(profile)
             cleanup=dict(status='SUCCEEDED',package_path=package,package_closed=True,logged_out=True,unsaved_changes_discarded=False)
             def signature(exit_code, complete):
                 return transport.shutdown_signature(profile,ack_dir,exit_code,complete,'chat',package,started_ns)
@@ -882,6 +891,27 @@ while b'\x04' not in data: data+=os.read(sys.stdin.fileno(),4096)
                 result, _, _ = self.refusal_run(Path(directory), fault, on_phase=add_receipt)
                 self.assertEqual(result['status'], 'PASS' if error is None else 'FAIL', result)
                 self.assertEqual(result.get('failure_class'), error, result)
+
+    def test_cleanup_uses_filesystem_time_when_wall_clock_is_ahead(self):
+        chat = hashlib.sha256(b'session').hexdigest()
+
+        def attempts(profile):
+            return profile / 'loginom/runtime/generations/1/chats' / chat / 'attempts'
+
+        def add_history(phase, profile, _env):
+            if phase == 'setup':
+                old = attempts(profile) / 'old/saved-package-cleanup.json'
+                old.parent.mkdir(parents=True)
+                runner.write(old, dict(status='BLOCKED'))
+                os.utime(old, (1, 1))
+
+        wall_ns = time.time_ns() + 60_000_000_000
+        with tempfile.TemporaryDirectory() as directory, patch.object(runner.time, 'time_ns', return_value=wall_ns):
+            result, _, _ = self.refusal_run(Path(directory), on_phase=add_history)
+            fresh = attempts(Path(result['profile'])) / 'current/saved-package-cleanup.json'
+            self.assertLess(fresh.stat().st_mtime_ns, wall_ns)
+        self.assertEqual(result['status'], 'PASS', result)
+        self.assertEqual(result['cleanup'], 'main PASS')
 
     def test_foreign_success_cannot_replace_missing_ack(self):
         self.check_foreign_ack('ack', True, 'RUNTIME_CLOSE_ACK_MISSING')
