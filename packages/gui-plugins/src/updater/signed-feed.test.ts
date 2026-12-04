@@ -71,7 +71,7 @@ test.each([
   { name: "device mode disables even the policy feed", network: "device", policy: { feedUrl: override } },
   { name: "retired organization value leaves the default feed usable", network: "organization", path: "/updates/stable", offered: nextVersion },
   {
-    name: "the reserved profile value leaves the machine feed usable",
+    name: "a profile restricted to the intranet uses the machine feed",
     network: "intranet",
     githubStatus: 200,
     policy: { updates: "on", channel: "unstable", feedUrl: override },
@@ -90,14 +90,28 @@ test.each([
     error: "POLICY_INVALID",
   },
   {
-    name: "reserved machine intranet policy with a feed fails closed",
+    name: "machine intranet policy overrides a device profile and offers the signed update from its feed only",
+    network: "device",
+    githubStatus: 200,
     policy: { network: "intranet", feedUrl: override },
+    path: "/alternate/stable",
+    offered: nextVersion,
+  },
+  {
+    name: "machine intranet policy without a feed blocks built-in sources",
+    policy: { network: "intranet" },
+  },
+  {
+    name: "machine intranet policy with an invalid feed blocks built-in sources",
+    policy: { network: "intranet", feedUrl: "http://admin.example.test/feed" },
     error: "POLICY_INVALID",
   },
   {
-    name: "device profile prevents using the online machine feed",
-    network: "device",
-    policy: { network: "online", feedUrl: override },
+    name: "machine online policy overrides an intranet profile and uses the built-in feed",
+    network: "intranet",
+    policy: { network: "online" },
+    path: "/updates/stable",
+    offered: nextVersion,
   },
   { name: "the imported preference is used", preference: "unstable", path: "/updates/unstable", offered: nextVersion },
   {
@@ -417,7 +431,7 @@ test("the updater reads the configured service profile and policy on each operat
     writeFileSync(file, '{ "network": "device" }')
     expect(await check()).toMatchObject({ blocked: "device", enabled: false, sources: [] })
     writeFileSync(file, '{ "network": "intranet" }')
-    expect((await check()).sources.map((source) => source.kind)).toEqual(["github", "s3"])
+    expect(await check()).toMatchObject({ network: "intranet", enabled: false, sources: [] })
     writeFileSync(policyPath, JSON.stringify({ feedUrl: override }))
     expect(await check()).toMatchObject({
       enabled: true,

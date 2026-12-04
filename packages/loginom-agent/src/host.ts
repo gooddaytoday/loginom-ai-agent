@@ -23,7 +23,8 @@ import type { UploadInput } from "@loginom-ai-agent/loginom-host/package-upload"
 import { WriteAcceptances, ResumeWriteCheck, ResumeWriteResult, WriteOutcomeAccept, WriteOutcomeInput, WriteOutcomeResult, StepCheckRequest, StepCheckResult } from "@loginom-ai-agent/loginom-host/step-state"
 import type { Port } from "@loginom-ai-agent/loginom-host/transport"
 import { WindowList } from "@loginom-ai-agent/loginom-host/windows"
-import { NetworkMode } from "@loginom-ai-agent/product/network-mode"
+import { effectiveNetwork } from "@loginom-ai-agent/loginom-host/admin-policy"
+import type { Mode } from "@loginom-ai-agent/product/network-mode"
 import type { RpcHandlers } from "@opencode/plugin/promise/rpc"
 import { Option, Schema } from "effect"
 import { PackageSnapshot } from "./package-state-contract"
@@ -38,7 +39,7 @@ export type Connection = {
 type Started = {
   readonly root: string
   readonly resources?: string
-  readonly network?: NetworkMode.Mode
+  readonly network?: Mode
   readonly networkSettings?: RpcHandlers<typeof NetworkSettingsRpc>
   ready: Promise<Connection | undefined>
   startup?: "starting" | "ready" | { reason: string }
@@ -80,7 +81,7 @@ export async function start(input: {
   networkSettings?: RpcHandlers<typeof NetworkSettingsRpc>
   resources?: string
   browserRecovery?: boolean
-  network?: NetworkMode.Mode
+  network?: Mode
   connect?: () => Promise<Connection>
 }) {
   if (state.current && !state.current.closing) throw Error("LOGINOM_HOST_ALREADY_STARTED")
@@ -150,7 +151,7 @@ export function storageRoot() {
 
 export async function networkMode(config: string) {
   const current = state.current
-  return (current?.closing ? undefined : current?.network) ?? NetworkMode.read(config)
+  return (current?.closing ? undefined : current?.network) ?? effectiveNetwork(config)
 }
 
 /** Read the conversation's existing runtime without taking a run lease. */

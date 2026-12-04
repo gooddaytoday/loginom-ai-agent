@@ -1,4 +1,5 @@
-import { parseUpdateAdminPolicy, UpdateAdminPolicyError } from "@loginom-ai-agent/product/update-policy"
+import { NetworkMode } from "@loginom-ai-agent/product/network-mode"
+import { parseUpdateAdminPolicy, resolveUpdateNetwork, UpdateAdminPolicyError } from "@loginom-ai-agent/product/update-policy"
 import { readFile } from "node:fs/promises"
 import { win32 } from "node:path"
 import type { DiagnosticsStatus } from "./diagnostics-rpc"
@@ -16,6 +17,14 @@ export async function readAdminPolicy(file: string, signal?: AbortSignal) {
     if (error instanceof Error && "code" in error && error.code === "ENOENT") return undefined
     throw error
   }
+}
+
+export async function effectiveNetwork(config: string, file = policyPath()) {
+  const [profile, policy] = await Promise.all([
+    NetworkMode.read(config),
+    readAdminPolicy(file).then((policy) => policy ?? {}, () => undefined),
+  ])
+  return resolveUpdateNetwork(profile, policy)
 }
 
 export async function policyStatus(file: string): Promise<DiagnosticsStatus["policy"]> {
