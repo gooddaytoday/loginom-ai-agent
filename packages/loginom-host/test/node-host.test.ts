@@ -273,6 +273,7 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
         if (input.action === 'save-version') return reply({failure:{code:'state_check_required',data:{}}});
         if (input.action === 'check-save') return reply({output:input.revision.startsWith('a')
           ? {kind:'saved',path:'/fixture/packages/version.lgp',name:'version.lgp',recordID:'c'.repeat(64)} : {kind:'draft'}});
+        if (input.action === 'open') return reply({output:{path:input.path}});
         if (input.action === 'discard') {
           if (discardRequested) return reply({output:{}});
           discardRequested = true;
@@ -618,6 +619,35 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
     expect(await copy({ action: "save-version", revision: unappliedReview })).toEqual(uncertainCopy)
     expect(await copy({ action: "check-save", revision: unappliedReview, copyPath })).toEqual({ output: { kind: "draft" } })
     expect(await check()).toMatchObject({ status: "not_applied" })
+    const manualReview = "ab".repeat(32)
+    const manualFingerprint = "ef".repeat(32)
+    const manualSave = { revision: manualReview, fingerprint: manualFingerprint }
+    const manualSession = "ses_manual_copy"
+    const manualCopy = (request: object) => host.request("packageCopy", { run: "manual", ...request })
+    await prepare("manual", manualSession)
+    expect(await manualCopy({ action: "save-version", ...manualSave })).toEqual(uncertainCopy)
+    const manualWrite = await check(manualSession)
+    expect(manualWrite).toMatchObject({ status: "unknown" })
+    const postSaveJournal = packageCopyJournal(join(root, "runtime"), connection, createHash("sha256").update(manualSession).digest("hex"))
+    await mkdir(dirname(postSaveJournal), { recursive: true })
+    await writeFile(postSaveJournal, JSON.stringify({
+      copy: { path: copyPath, original: target, review: manualReview, version: sourcePath },
+      backups: {}, versions: { [sourcePath]: { original: target, hash, sourceHash: hash, review: manualReview, fingerprint } },
+    }))
+    await host.close()
+    host = await launch()
+    await host.request("connection.ready", {})
+    await host.request("acquire", { run: "manual", session: manualSession })
+    expect(await host.request("package-copy.status", { sessionID: manualSession, copyPath, revision: manualReview }))
+      .toEqual({ kind: "pending", action: "save-version", fingerprint: manualFingerprint })
+    expect(await manualCopy({ action: "check-save", revision: manualReview, copyPath })).toEqual(uncertainCopy)
+    expect(await manualCopy({ action: "check-save", ...manualSave, fingerprint: hash, copyPath })).toEqual(uncertainCopy)
+    expect(await manualCopy({ action: "check-save", ...manualSave, copyPath }))
+      .toEqual({ output: { kind: "saved", path: sourcePath, name: "version.lgp", recordID: "c".repeat(64) } })
+    expect(await check(manualSession)).toMatchObject({ ...Schema.decodeUnknownSync(Schema.Struct({ writeID: Schema.String }))(manualWrite), status: "applied" })
+    await host.request("release", { run: "manual" })
+    await prepare("one", "chat")
+    await seedCards(connection)
     const discard = { action: "discard", revision: unappliedReview }
     expect(await copy(discard)).toEqual(uncertainCopy)
     expect(await copy(discard)).toEqual({ output: {} })
@@ -640,6 +670,9 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
     await writeFile(rollbackReady, "available")
     expect(await call("one", "dock_workspace_observe")).toMatchObject({ path: target })
     expect(await check()).toEqual(interruptedSave)
+    expect(await copy({ action: "open", path: copyPath })).toEqual({ output: { path: copyPath } })
+    expect(await host.request("loginom.write-outcome.check", { sessionID: "chat", writeID: interruptedSave.writeID }))
+      .toMatchObject({ status: "not_applied" })
     expect(await write("different-write-after-rollback")).toMatchObject({ saved: true })
     expect(await check("chat", "different-write-after-rollback")).toMatchObject({ status: "applied" })
     expect(await host.request("loginom.write-outcome.check", { sessionID: "chat", writeID: interruptedSave.writeID }))
@@ -705,7 +738,8 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
       copy_for_edit: true, operation_id: "blocked-copy-prepare" })).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
     expect((await readFile(copyEffects, "utf8")).trim().split("\n")).toEqual([
       "replace-original", "replace-original",
-      "save-version", "check-save", "save-version", "check-save", "discard", "discard", "save-version",
+      "save-version", "check-save", "save-version", "check-save", "save-version", "check-save",
+      "discard", "discard", "save-version", "open",
     ])
     await writeFile(reconnect, "online")
     await host.request("connection.ready", {})

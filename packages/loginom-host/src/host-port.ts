@@ -14,6 +14,7 @@ import { NodeOutputReceipt } from "./node-output"
 import { ReadExports } from "./node-read-exports"
 import { PackageRecheck } from "./package-access"
 import { CopyReply, CopyRequest, CopySaveCheck, CopyStatusRequest } from "./package-copy"
+import { packageCopySaveKey } from "../../loginom-runtime/src/package-copy-source.mjs"
 import { CheckedCopy } from "./package-check-rpc"
 import { Schema } from "effect"
 import { prepareTool } from "../../loginom-runtime/client/lib/skill.mjs"
@@ -509,6 +510,28 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
             reply({ id: data.id, result: notApplied }, lease.generation)
             return
           }
+          const mutation = request.action === "check-save"
+            ? { action: "save-version" as const, revision: request.revision, fingerprint: request.fingerprint }
+            : request
+          const target = mutation.action === "open"
+            ? undefined
+            : await service.copyWriteTarget(lease.generation, run.chat, mutation)
+          if (target && mutation.action !== "save-version") {
+            for (const path of target.paths) {
+              if (cancelled || state.closed || run.released) break
+              const closed = await service.closeOwnedPackageView(lease.generation, path)
+              if (closed === "closed") continue
+              reply({ id: data.id, result: { failure: { code: "package_busy", data: {
+                packagePath: path, ...(closed === "busy" ? { kind: "other_loginom_session" }
+                  : { kind: "read_only", lockMarker: "unknown" }),
+              } } } }, lease.generation)
+              return
+            }
+          }
+          if (cancelled || state.closed || run.released) {
+            reply({ id: data.id, result: notApplied }, lease.generation)
+            return
+          }
           const runtime = await service.runtime(lease.generation, run.chat, run.sessionID)
           if (cancelled) {
             reply({ id: data.id, result: notApplied }, lease.generation)
@@ -523,21 +546,21 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
             reply({ id: data.id, result: notApplied }, lease.generation)
             return
           }
-          const mutation = request.action === "check-save"
-            ? { action: "save-version" as const, revision: request.revision }
-            : request
           let legacyID: string | undefined
-          if (writes && mutation.action !== "open") {
+          if (writes && target) {
             try {
-              const { legacyRecord, ...target } = await service.copyWriteTarget(lease.generation, run.chat, mutation)
+              const { legacyRecord, ...writeTarget } = target
               // Older Host receipts omitted the ID of an older Runtime record.
               const key = JSON.stringify(["packageCopy", mutation], (field, value) =>
                 legacyRecord && field === "recordID" ? undefined : value)
-              const copyRetryKey = createHash("sha256").update(key).digest("hex")
+              const copySave = mutation.action === "save-version" && "revision" in mutation
+                ? { revision: mutation.revision, fingerprint: mutation.fingerprint } : undefined
+              const copyRetryKey = copySave ? packageCopySaveKey(copySave) : createHash("sha256").update(key).digest("hex")
               write = await writes.begin({
                 chat: run.chat, server: service.writeServer(lease.generation), generation: lease.generation,
                 turn: data.id, call: data.id, effect: "package", operation: `packageCopy.${mutation.action}`,
-                copyRetryKey, ...target,
+                copyRetryKey, ...writeTarget,
+                ...(copySave && { copySave }),
                 receipt: { owner: randomUUID(), operationID: null, fresh: false },
                 baseline: { document: null, workflow: null, packagePath: null, savedDigest: null, draft: false },
               })
@@ -546,7 +569,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
               reply({ id: data.id, result: { failure: { code: "state_check_required", data: {} } } }, lease.generation)
               return
             }
-          } else if (!writes) {
+          } else if (!writes && target) {
             legacyID = await service.journal.begin(run.chat, lease.generation)
             run.active.add(legacyID)
           }

@@ -154,10 +154,14 @@ export async function launchNodeHost(
       const now = Date.now()
       const deadline = now + (timing.teardown ?? (gracefulTimeout + 30_000))
       const gracefulDeadline = Math.min(deadline, now + (timing.close ?? gracefulTimeout))
+      const result = await client
+        .request("close", {}, Math.max(0, gracefulDeadline - Date.now()))
+        .catch(() => undefined)
+      if (result && typeof result === "object" && "packageViewBlocked" in result && result.packageViewBlocked === true) {
+        state.closing = undefined
+        throw Error("LOGINOM_PACKAGE_VIEW_CLOSE_BLOCKED")
+      }
       try {
-        const result = await client
-          .request("close", {}, Math.max(0, gracefulDeadline - Date.now()))
-          .catch(() => undefined)
         const graceful = await waitForExit(gracefulDeadline - Date.now())
         if (state.noProcess) return
         const outcome =

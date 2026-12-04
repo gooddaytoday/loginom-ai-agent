@@ -472,6 +472,7 @@ for (const viewport of [
     })
 
     const calls: Schema.Json[] = []
+    const viewerCalls: Schema.Json[] = []
     let status: "ready" | "unconfigured" | "recoverable-error" | "error" = "ready"
     let statusUnavailable = false
     let generation = 1
@@ -510,11 +511,13 @@ for (const viewport of [
       },
     })
 
-    await page.route(/\/api\/rpc\/loginom\.(?:connection|packages|package-upload|package-variables|package)\//, async (route) => {
+    await page.route(/\/api\/rpc\/loginom\.(?:connection|packages|package-upload|package-variables|package|window)\//, async (route) => {
       const url = new URL(route.request().url())
       expect(url.searchParams.get("location[directory]")).toBe(directory)
       const method = url.pathname.split("/").at(-1)
       const answer = (output: Schema.Json) => route.fulfill({ json: { output } })
+
+      if (url.pathname.includes("/loginom.window/") && method !== "openPackage") return route.fallback()
 
       if (method === "status") {
         await holdStatus
@@ -544,7 +547,7 @@ for (const viewport of [
 
       const { input } = payload(route.request().postDataJSON())
 
-      if (method !== "storedSchema") calls.push(input)
+      if (method !== "storedSchema" && method !== "openPackage") calls.push(input)
 
       const { generation: openedGeneration } = Schema.decodeUnknownSync(Schema.Struct({ generation: Schema.Number }))(input)
 
@@ -553,6 +556,12 @@ for (const viewport of [
           status: 400,
           json: RpcError.make({ type: "connection_changed", message: "Connection changed" }),
         })
+      }
+
+      if (method === "openPackage") {
+        viewerCalls.push(input)
+
+        return answer("opened")
       }
 
       if (method === "storedSchema") {
@@ -686,6 +695,8 @@ for (const viewport of [
     await page.getByRole("button", { name: "Схема пакета" }).click()
     await expect(page).toHaveURL(/\/page\/loginom-gui\/packages$/)
     await expect(page.getByRole("heading", { name: "Архив.lgp" })).toBeVisible()
+    await page.getByRole("button", { name: "Посмотреть в Loginom" }).click()
+    await expect.poll(() => viewerCalls).toEqual([{ path: archive.path, generation }])
     const graph = page.getByRole("region", { name: "Схема пакета" })
 
     await expect(page.getByText("Не удалось загрузить схему пакета.")).toBeVisible()

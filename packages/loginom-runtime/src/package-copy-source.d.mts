@@ -14,6 +14,8 @@ export function copyRevision(copy: { revision?: string; original: string; path: 
 export function packageCopyPaths(state: unknown, request: CopyWriteRequest): unknown[]
 export function legacyCopyTarget(state: unknown, request: CopyWriteRequest): boolean
 export function readPackageCopyStatus(file: string, card: { copyPath: string; revision: string }): Promise<unknown>
+export function packageCopySaveKey(selection: { revision: string; fingerprint?: string }): string
+export function legacyPackageSaveFingerprint(state: unknown, card: { copyPath: string; revision: string }, versionPath: string): string | undefined
 export function replacementSource(copy: { path: string; version?: string; discarded?: boolean }): string | undefined
 
 type Copy = { original: string; path: string; version?: string; discarded?: boolean }
