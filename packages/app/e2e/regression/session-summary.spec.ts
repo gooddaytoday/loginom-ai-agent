@@ -823,9 +823,16 @@ test("Extensions lists open on hover, hold course into the open list, and follow
   const manage = list("MCP").getByRole("button", { name: "Manage MCP servers", exact: true })
   await expect(manage).toBeVisible()
   const into = (await manage.boundingBox())!
+  // Give the gesture a fixed cadence even when Chromium takes longer to acknowledge a mouse command.
+  const time = Date.UTC(2026, 0, 1)
+  await page.clock.install({ time })
+  await page.clock.pauseAt(time + 10_000)
   await page.mouse.move(plugins.x + 72, plugins.y + 13, { steps: 3 })
+  await page.clock.runFor(30)
   await page.mouse.move(plugins.x + 70, plugins.y + 17)
+  await page.clock.runFor(90)
   await page.mouse.move(into.x + into.width - 8, into.y + into.height / 2, { steps: 3 })
+  await page.clock.resume()
   await expect(row("MCP")).toHaveAttribute("aria-expanded", "true")
   await expect(row("Plugins")).toHaveAttribute("aria-expanded", "false")
   await expect(list("MCP")).toBeVisible()
