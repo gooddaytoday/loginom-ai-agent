@@ -1,12 +1,11 @@
 export * as UpdateNotifier from "./update-notifier"
 
 import { addAbortListener } from "node:events"
+import { isDeepStrictEqual } from "node:util"
 import fs from "node:fs/promises"
 import path from "node:path"
-import { isDeepStrictEqual } from "node:util"
 import { policyPath } from "@loginom-ai-agent/loginom-host/admin-policy"
 import { Product } from "@loginom-ai-agent/product"
-import { parseUpdateAdminPolicy } from "@loginom-ai-agent/product/update-policy"
 import { verifyUpdateSignature } from "@loginom-ai-agent/product/update-signature"
 import { LOGINOM_AI_AGENT_VERSION } from "./version"
 import { NetworkMode } from "./network-mode"
@@ -70,12 +69,9 @@ export async function notify(input: {
     const current = input.current ?? LOGINOM_AI_AGENT_VERSION
     if (!releaseVersion(current)) return
     const platform = input.platform ?? process.platform
-    const file = input.policyFile ?? policyPath(platform, env)
-    const policy = parseUpdateAdminPolicy(await readSettings(file, signal))
+    const policy = await readSettings(input.policyFile ?? policyPath(platform, env), signal)
     if (policy.updates === "off") return
-    // Loginom AI Agent (B2.8): «Только этот компьютер» checks for no updates.
     const network = await NetworkMode.read(input.config)
-    if (network === "device" || policy.network === "device") return
     const config = await readSettings(path.join(input.config, "updates.json"), signal)
     const channel = policy.channel ?? config.channel ?? "stable"
     if (channel !== "stable" && channel !== "unstable") return
@@ -86,10 +82,15 @@ export async function notify(input: {
     const previous = await readSettings(marker, signal).catch(() => ({ checkedAt: undefined }))
     const now = input.now ?? Date.now()
     if (typeof previous.checkedAt === "number" && now - previous.checkedAt < day) return
+    const { parseUpdateAdminPolicy } = await import("@loginom-ai-agent/product/update-policy")
+    const selectedPolicy = parseUpdateAdminPolicy(policy)
+    if (network === "device" || selectedPolicy.network === "device") return
+
+    const file = input.policyFile ?? policyPath(platform, env)
     const changed = Error("LOGINOM_UPDATE_SOURCES_CHANGED")
     using watch = NetworkMode.watchChanges(async () => {
       const current = parseUpdateAdminPolicy(await readSettings(file, signal))
-      return isDeepStrictEqual(current, policy) && (await NetworkMode.read(input.config)) === network
+      return isDeepStrictEqual(current, selectedPolicy) && (await NetworkMode.read(input.config)) === network
     }, signal, changed)
 
     const get = async (name: string, limit: number) => {
@@ -129,11 +130,12 @@ export async function notify(input: {
       return
     const url = new URL(download.url, base)
     if (url.protocol !== "https:" || url.username || url.password) return
-    await watch.check()
+    signal.throwIfAborted()
     const warning =
       Bun.semver.order(current, manifest.minSupportedVersion) < 0
         ? "ВНИМАНИЕ: Эта версия больше не поддерживается сервером — обновитесь. "
         : ""
+    await watch.check()
     const line = `${warning}Доступна версия ${manifest.version} — скачать: ${url.href}\n`
     if (input.write) return input.write(line)
     // The CLI ends its streams before it exits; a notice that comes after that is dropped.
