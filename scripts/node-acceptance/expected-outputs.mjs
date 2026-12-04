@@ -106,7 +106,7 @@ export function parseExpectedOutputs(expected,{maxRows=100}={}){
  })};
 }
 export function selectColdOutputReads(graph,outputs,{exportInput,savedNode,nodeIds=[]}={}){
- for(const {export_source} of outputs)if(export_source)verifyExportSource(graph,exportInput,export_source);
+ for(const output of outputs)if(output.export_source)verifyExportSource(graph,exportInput,output);
  // Without a prescribed node/port, only reading all exposed tabular outputs
  // can establish both presence and uniqueness. Read failures remain failures.
  const content=outputs.some(o=>o.output_node_type==='table_content');
@@ -124,15 +124,16 @@ export function selectColdOutputReads(graph,outputs,{exportInput,savedNode,nodeI
   return {node,ports:ports.map(port=>({port,content_candidate:!requested.includes(port)}))};
  });
 }
-function verifyExportSource(graph,exportInput,expected){
+function verifyExportSource(graph,exportInput,{export_source:expected,ordered}){
  const error='COLD_EXPORT_SOURCE_MISMATCH';
  need(exportInput,error);
  let {node,output_port:port}=exportInput;
  const seen=new Set();
- // Allow only field projection or renaming between the calculation and export.
+ // Sorting is transparent only when the oracle compares rows in any order.
  while(node.type!==expected.type){
   const id=node.ref.node_id;
-  need(node.type==='transform.reform_columns'&&port===0&&!seen.has(id),error);
+  const allowed=node.type==='transform.reform_columns'||!ordered&&node.type==='transform.sorting';
+  need(allowed&&port===0&&!seen.has(id),error);
   seen.add(id);
   const incoming=graph.links.filter(link=>link.target===id);
   need(incoming.length===1&&incoming[0].input===0,error);

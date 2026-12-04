@@ -21,11 +21,12 @@ for(const [name,file,type,port] of [
   const node=(node_id,type,outputs)=>({ref:{node_id},type,outputs});
   const calculation=node('calculation',type,type==='integration.rest_request'?[0,1]:[0]);
   const reform=node('fields','transform.reform_columns',[0]);
+  const sort=node('sort','transform.sorting',[0]);
   const imported=node('ready-table','imports.text',[0]);
   const sink=node('csv','exports.text',[]);
   const edge=(source,output,target)=>({source,output,target,input:0});
-  const graph={complete:true,nodes:[calculation,reform,imported,sink],links:[]};
-  const check=(links,csv=want.columns.map(c=>c.name))=>{
+  const graph={complete:true,nodes:[calculation,reform,sort,imported,sink],links:[]};
+  const check=(links,csv=want.columns.map(c=>c.name),rows=want.rows)=>{
    const saved={...graph,links};
    const exportInput=resolveExportInput(saved,{destination,destinations:[{node_id:'csv',destination}]});
    const reads=selectColdOutputReads(saved,outputs,{exportInput});
@@ -33,8 +34,8 @@ for(const [name,file,type,port] of [
     node:node.ref,type:node.type,output_port:port,
     data:{
      schema:want.columns.map(c=>({...c,label:c.name})),
-     row_count:want.rows.length,sample_complete:true,precision:{numbers_verified:true},
-     sample:want.rows.map(row=>want.columns.map(c=>({
+     row_count:rows.length,sample_complete:true,precision:{numbers_verified:true},
+     sample:rows.map(row=>want.columns.map(c=>({
       type:c.type,is_null:false,value:c.type==='integer'?String(row[c.name]):row[c.name],
      }))),
     },
@@ -42,6 +43,7 @@ for(const [name,file,type,port] of [
    return matchExpectedOutputs(actual,outputs,{exportInput,exportCsv:{header:'names',columns:csv}})[0];
   };
   const linked=[edge('calculation',port,'fields'),edge('fields',0,'csv')];
+  const sorted=[linked[0],edge('fields',0,'sort'),edge('sort',0,'csv')];
   await t.test('accepts the saved calculation through field projection',()=>{
    assert.equal(check(linked).node.node_id,'fields');
   });
@@ -56,6 +58,15 @@ for(const [name,file,type,port] of [
    });
    await t.test('rejects reversed CSV columns',()=>{
     assert.throws(()=>check(linked,want.columns.map(c=>c.name).reverse()),/COLD_OUTPUT_NOT_UNIQUELY_MATCHED/);
+   });
+   await t.test('accepts a sorted pivot while matching all rows and columns',()=>{
+    assert.equal(check(sorted,undefined,[...want.rows].reverse()).node.node_id,'sort');
+   });
+   await t.test('rejects a sorted table from an unrelated import',()=>{
+    assert.throws(()=>check([edge('ready-table',0,'sort'),sorted[2]]),/COLD_EXPORT_SOURCE_MISMATCH/);
+   });
+   await t.test('rejects a second source into the sorted pivot',()=>{
+    assert.throws(()=>check([...sorted,edge('ready-table',0,'sort')]),/COLD_EXPORT_SOURCE_MISMATCH/);
    });
   }else{
    await t.test('rejects the REST response port as the diagnostics source',()=>{

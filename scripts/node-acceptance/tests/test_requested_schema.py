@@ -2,6 +2,7 @@
 import csv
 import json
 from pathlib import Path
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -14,9 +15,22 @@ ROOT = Path(__file__).resolve().parents[3] / 'docs/testing/loginom-ai-agent/stab
 class RequestedSchemaOracle(unittest.TestCase):
     def test_s5_oracle_preserves_canonical_label_policy_and_values(self):
         scenario = ROOT.parent / 'demo-2026-10-22/s5-pivot'
-        result = subprocess.run([sys.executable, '-B', str(scenario / 'oracle.py')], capture_output=True)
+        result = subprocess.run([sys.executable, '-B', str(scenario / 'oracle.py'), '--demo'], capture_output=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout), json.loads((scenario / 'expected-demo.json').read_text()))
+
+    def test_s5_p2_requires_the_pivot_but_wording_variants_require_only_the_result(self):
+        runner = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'run-check.py'))
+        package = '/fixture/variant.lgp'
+        demo = runner['expected_for'](runner['scenario']('s5'), package)
+        pivot = demo['outputs'][0]
+        self.assertEqual(pivot['export_source'], dict(type='transform.cross_table', port=0))
+        for name in ('v1s5', 'v2s5', 'v3s5'):
+            with self.subTest(case=name):
+                variant = runner['expected_for'](runner['scenario'](name), package)
+                self.assertEqual(variant['nodes'], [])
+                self.assertEqual(variant['outputs'][0],
+                                 {key: value for key, value in pivot.items() if key != 'export_source'})
 
     def test_s8_oracle_preserves_required_labels_and_independent_values(self):
         scenario = ROOT.parent / 'demo-2026-10-22/s8-rename'

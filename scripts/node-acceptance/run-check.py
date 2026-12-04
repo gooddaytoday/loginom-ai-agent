@@ -1218,8 +1218,11 @@ def scenario(name, case_root=None, *, cases=None):
             scenario(base)['data'] if base and not (src / 'data').is_dir() else src / 'data')
     # These business requests prescribe CSV display labels; native names remain
     # independent (in particular s8 binds its export by export_destination).
-    return dict(source=src, prompt=prompt, data=data, base=base,
+    spec = dict(source=src, prompt=prompt, data=data, base=base,
                 csv_header='labels' if name in ['s8', 'q6', 'p24'] else 'names')
+    if name == 's5':
+        spec['expected_name'] = 'expected-demo.json'
+    return spec
 
 
 def sorting_stages(case):
