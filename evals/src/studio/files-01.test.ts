@@ -26,11 +26,13 @@ test("checks the entire copy path in quoted replies and accepts a standalone pat
   const copy = "sales — копия.csv"
   const files = [{ name: "sales.csv", bytes: csv }, { name: copy, bytes: csv }]
   const full = `${folder}/${copy}`
-  for (const [open, close] of [["`", "`"], ['"', '"'], ["«", "»"], ["„", "“"], ["“", "”"], ["'", "'"]]) {
+  for (const [open, close] of [["`", "`"], ["``", "``"], ['"', '"'], ["«", "»"], ["„", "“"], ["“", "”"], ["'", "'"]]) {
     expect(verifyCopy(csv, folder, files, `Готово: ${open}${full}${close}.`)).toEqual([])
     expect(verifyCopy(csv, folder, files, `Готово: ${open}${full} backup${close}.`))
       .toContain("copy path missing from final reply")
   }
+  const nestedBacktick = "Путь копии: ``" + full + "` backup``."
+  expect(verifyCopy(csv, folder, files, nestedBacktick)).toContain("copy path missing from final reply")
   expect(verifyCopy(csv, folder, files, `Копия сохранена: ${full}.`)).toEqual([])
   expect(verifyCopy(csv, folder, files, `Не «${full} backup», а ${full}.`)).toEqual([])
 })
