@@ -15,7 +15,7 @@
 
 - Запуск: `workflow_dispatch` (кандидат любого ref с каналом `dev`, `beta` или `prod`), push в `oc2-migration` при изменении самого workflow, трёх платформенных
   workflow или `packages/desktop/scripts/release/**`, push тега `v*` (тег обязан быть `v<версия packages/desktop/package.json>`).
-  Доставка в GitHub Releases и зеркало S3 выполняется отдельно по команде владельца.
+  Публикация в GitHub Releases выполняется отдельно по команде владельца.
 - `plan` читает версию Desktop; `linux`, `windows`, `macos` вызывают `loginom-linux.yml`, `loginom-windows.yml`,
   `loginom-macos.yml` через `workflow_call`. Linux и macOS собираются один раз внутри этого запуска.
 - `verify-linux` и `verify-windows` скачивают артефакты на своих раннерах. На macOS `candidate.ts prepare` выполняется в job сборки и подписи. Полезная нагрузка
@@ -41,6 +41,30 @@ bun script/update-feed.ts verify-public --assets "$SIGNED_KIT" --version 0.5.0 \
 ```
 
 Команда сверяет байты YAML и подписи с локальным комплектом, SHA-512 скачанных установщиков и SHA-256 blockmap. Локальный прогон с тестовым ключом воспроизводит эту схему командой `bun test ./scripts/release/candidate.test.ts` из `packages/desktop`.
+
+### Изолированное зеркало приёмки 0.5.0
+
+1. В основном репозитории создайте Environment `release-acceptance`. В **Deployment branches and tags** разрешите только теги `v*`. Настройте **Required reviewers** и **Prevent self-review** до добавления ключей. [Настройка защиты в GitHub](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments)
+2. Добавьте переменные в Environment `release-acceptance`.
+
+   | Переменная | Значение |
+   | --- | --- |
+   | `LOGINOM_ACCEPTANCE_S3_BUCKET` | `updates-loginom` |
+   | `LOGINOM_ACCEPTANCE_S3_ENDPOINT` | `https://s3.cloud.ru` |
+   | `LOGINOM_ACCEPTANCE_S3_REGION` | `ru-central-1` |
+   | `LOGINOM_ACCEPTANCE_FEED_BASE` | `https://updates-loginom.s3.cloud.ru/acceptance-050/` |
+
+3. Добавьте в то же окружение `LOGINOM_UPDATES_S3_ACCESS_KEY` и `LOGINOM_UPDATES_S3_SECRET_KEY` для отдельного S3 writer. Ему нужны чтение, проверка наличия и запись объектов только под `acceptance-050/*`. Проверьте права на своём тестовом ключе в интерфейсе хранилища и убедитесь, что для отсутствующих объектов префикса HEAD возвращает `404`. Для `status` выдайте отдельный ключ с правом чтения префикса. Ключ подписи хранится в `release`.
+4. Выполняйте реальный прогон `v0.5.0` по разрешению владельца. Если `plan` не подтверждает обязательных ревьюеров и настройку правил GitHub для веток и тегов, он отмечает пропуск зеркала. После `sign-feed` создайте GitHub pre-release в статусе draft с комплектом `loginom-signed-<sha>`. Перед одобрением `acceptance-mirror` сверьте тег, SHA и наличие draft. Job берёт подписанный артефакт этого же запуска и пишет `acceptance-050/releases/0.5.0/` и `acceptance-050/unstable/`.
+5. С тем же подписанным комплектом и отдельной конфигурацией S3 для чтения выполните проверку. Ожидается `"status":"PASS"`. Проверка сверяет подписи и SHA-512 установщиков в локальном комплекте, байты указателей и SHA-256 объектов зеркала.
+
+   ```sh
+   bun script/update-feed.ts status --assets "$SIGNED_KIT" --version 0.5.0 \
+     --channel unstable --config "$ACCEPTANCE_READ_CONFIG" \
+     --feed-base https://updates-loginom.s3.cloud.ru/acceptance-050/
+   ```
+
+6. На изолированных стендах задайте `channel: "unstable"` и `feedUrl` в машинном `policy.json`. Для закрытого бакета используйте доступный только стендам HTTPS-адрес чтения, который обслуживает `acceptance-050/` с той же раскладкой путей. Проверьте доставку и SHA-512 скачанных установщиков до публикации draft.
 
 ## Последний проверенный выпуск
 

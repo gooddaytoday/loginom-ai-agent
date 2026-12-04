@@ -5,7 +5,7 @@ import { join, resolve } from "node:path"
 import { trackedSnapshot } from "./tracked"
 
 // B5.2b: the release candidate workflow. Nothing runs it before CI, so what it calls, what it waits for, the artifact
-// names it downloads and the G5 steps are guarded here. Publication is stage G and is not in this file.
+// names it downloads, G5 steps and the acceptance mirror are guarded here.
 const { read } = trackedSnapshot(resolve(import.meta.dir, "../../.."))
 const workflow = read(".github/workflows/loginom-release.yml")
 const doc: any = (Bun as any).YAML.parse(workflow)
@@ -416,7 +416,92 @@ describe("loginom-release workflow", () => {
     expect(upload.with.name).toBe("loginom-signed-${{ github.sha }}")
   })
 
-  test("publishes nothing", () => {
+  test("acceptance mirroring requires a release tag and downloads its signed kit", () => {
+    const tag =
+      "github.repository == 'gooddaytoday/loginom-ai-agent' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')"
+    const job = doc.jobs["acceptance-mirror"]
+    expect(job.needs).toEqual(["plan", "sign-feed"])
+    expect(job.environment).toBe("release-acceptance")
+    expect(job.if).toBe(`${tag} && needs.plan.outputs.acceptance == 'true'`)
+    expect(doc.jobs.plan.outputs.acceptance).toBe("${{ steps.acceptance.outputs.enabled }}")
+    const protection = doc.jobs.plan.steps.find((step: { id?: string }) => step.id === "acceptance")
+    expect(protection.if).toBe(tag)
+    const download = job.steps.find((step: { uses?: string }) => step.uses?.startsWith("actions/download-artifact@"))
+    expect(download.with).toEqual({ name: "loginom-signed-${{ github.sha }}", path: "${{ runner.temp }}/signed" })
+  })
+
+  test.skipIf(process.platform === "win32")("the plan skips the mirror when GitHub cannot confirm its protection", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "loginom-acceptance-plan-"))
+    try {
+      const step = doc.jobs.plan.steps.find((step: { id?: string }) => step.id === "acceptance")
+      const output = join(directory, "output")
+      const plan = (protectedEnvironment: string, apiExit: string) =>
+        Bun.spawnSync(["bash", "-e", "-c", `gh() { printf '%s\\n' "$PROTECTED"; return "$API_EXIT"; }\n${step.run}`], {
+          env: {
+            PATH: process.env.PATH,
+            GITHUB_REPOSITORY: "gooddaytoday/loginom-ai-agent",
+            GITHUB_OUTPUT: output,
+            PROTECTED: protectedEnvironment,
+            API_EXIT: apiExit,
+          },
+        })
+      for (const result of [plan("false", "0"), plan("", "1")]) {
+        expect(result.exitCode).toBe(0)
+        expect(result.stdout.toString()).toContain("::notice::Acceptance mirror skipped")
+      }
+      expect(await Bun.file(output).exists()).toBe(false)
+      expect(plan("true", "0").exitCode).toBe(0)
+      expect(await Bun.file(output).text()).toBe("enabled=true\n")
+    } finally {
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
+  test.skipIf(process.platform === "win32")("acceptance mirror runs only for the isolated S3 destination", () => {
+    const step = doc.jobs["acceptance-mirror"].steps.find((step: { run?: string }) => step.run)
+    const base = "https://updates-loginom.s3.cloud.ru/acceptance-050/"
+    const run = (overrides: NodeJS.ProcessEnv = {}) =>
+      Bun.spawnSync(["bash", "-e", "-c", `bun() { printf '%s\\n' "$@"; }\n${step.run}`], {
+        env: {
+          PATH: process.env.PATH,
+          VERSION: "0.5.0",
+          RUNNER_TEMP: "/runner temp",
+          LOGINOM_UPDATES_S3_BUCKET: "updates-loginom",
+          LOGINOM_UPDATES_S3_ENDPOINT: "https://s3.cloud.ru",
+          FEED_BASE: base,
+          ...overrides,
+        },
+      })
+    for (const overrides of [
+      { FEED_BASE: "" },
+      { FEED_BASE: "https://updates-loginom.s3.cloud.ru/" },
+      { FEED_BASE: "https://updates-loginom.s3.cloud.ru/stable/" },
+      { FEED_BASE: "https://updates-loginom.s3.cloud.ru/unstable/" },
+      { FEED_BASE: "https://other-bucket.s3.cloud.ru/acceptance-050/" },
+      { LOGINOM_UPDATES_S3_BUCKET: "other-bucket" },
+      { LOGINOM_UPDATES_S3_ENDPOINT: "https://s3.example.test" },
+    ]) {
+      const result = run(overrides)
+      expect(result.exitCode).toBe(1)
+      expect(result.stdout.toString()).toMatch(/^::error::[^\n]+\n$/)
+    }
+    const result = run()
+    expect(result.exitCode).toBe(0)
+    expect(result.stdout.toString().trim().split("\n")).toEqual([
+      "script/update-feed.ts",
+      "mirror-release",
+      "--assets",
+      "/runner temp/signed",
+      "--version",
+      "0.5.0",
+      "--channel",
+      "unstable",
+      "--feed-base",
+      base,
+    ])
+  })
+
+  test("does not publish a GitHub release", () => {
     expect(doc.permissions).toEqual({ contents: "read" })
     expect(workflow).not.toMatch(/gh release|contents: write|draft|gh-release/)
   })
