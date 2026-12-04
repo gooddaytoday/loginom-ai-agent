@@ -37,6 +37,7 @@ export default function Picker(props: {
   select: (selection: PackageSelection) => void
   showPage?: () => void
   close: () => void
+  onUploadInterrupted: () => void
   connectionCard: () => JSX.Element
   connectionVersion?: number
 }) {
@@ -70,7 +71,7 @@ export default function Picker(props: {
 
     if (state.kind !== "uploading") return
     state.attempt.abort()
-    ctx.toast.show({ variant: "error", title: ctx.t("packages.uploadUncertain") })
+    props.onUploadInterrupted()
   })
 
   const server = createMemo(() => profileService(ctx))

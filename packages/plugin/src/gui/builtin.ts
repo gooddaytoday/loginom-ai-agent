@@ -799,6 +799,8 @@ export const ComposerFileType = Registry.define<ComposerFileType>("composer-file
 export interface ComposerSlotInput {
   /** Opaque identity of this composer draft, stable across editor remounts and suitable as a WeakMap key. */
   readonly draft: object
+  /** Returns focus to this composer's editor if it is still mounted. */
+  focus(): void
   /** Whether the composer is starting a new session rather than continuing an existing one. */
   readonly isNewSession: boolean
   /** The id of the server that runs the draft (`ServerRef.id`); the `files` paths are on it, also for a new session. */
