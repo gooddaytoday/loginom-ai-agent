@@ -1,20 +1,25 @@
 import assert from "node:assert/strict"
-import { expect, type Page } from "../../../../packages/app/node_modules/@playwright/test"
+import { expect, type Page } from "@playwright/test"
 import { gateMessageContents } from "../../../../packages/app/e2e/utils/gate-scenarios"
 import type { serveLoginomConnection } from "../../../../packages/loginom-host/test/fixtures/loginom-connection"
+import type { fixtureCredentials } from "./fixture-credentials"
 
 interface Run {
   page: Page
-  screenshot: (name: string) => Promise<void>
+  resize: (width: number) => Promise<void>
+  screenshot: (name: string, widths?: readonly number[]) => Promise<void>
   check: (name: string, action: () => Promise<void>) => Promise<void>
   api: (route: string, body?: unknown) => Promise<Response>
   rpc: (method: string, input?: unknown) => Promise<unknown>
   loginom: Awaited<ReturnType<typeof serveLoginomConnection>>
+  credentials: ReturnType<typeof fixtureCredentials>
+  phase: (name: string) => void
   packagePath: string
   modelName: string
   modelServers: { allowed: string; denied: string }
   mode: string
   discoveries: string[]
+  policyProbes: { address: string; outcome: "denied" | "allowed"; requests: number }[]
   modelRequests: (prompt: string) => unknown[]
   setFault: (value: "unavailable" | undefined) => void
 }
@@ -42,7 +47,7 @@ async function turn(run: Run, prompt: string) {
 
 async function sidebar(page: Page) {
   const tabs = page.locator('[data-slot="mobile-tabs-trigger"]')
-  if (await tabs.isVisible()) await tabs.click()
+  if (await tabs.isVisible() && (await tabs.getAttribute("aria-expanded")) !== "true") await tabs.click()
 }
 
 async function leaveSettings(page: Page) {
@@ -73,8 +78,8 @@ async function settings(page: Page, name: string) {
 }
 
 async function connect(run: Run) {
-  const { GATE_C_FIXTURE_USER: user, GATE_C_FIXTURE_PASSWORD: password } = process.env
-  assert(user && password, "Set the Loginom fixture credentials")
+  const { user, password } = run.credentials
+  run.phase("Проверка подключения Loginom")
   const panel = await settings(run.page, "Loginom")
   await expect(panel.getByText("Не подключён", { exact: true })).toBeVisible(timeout)
   await panel.getByRole("textbox", { name: "Адрес", exact: true }).fill(run.loginom.url)
@@ -85,9 +90,11 @@ async function connect(run: Run) {
   await panel.getByLabel("Пароль", { exact: true }).fill(password)
   await panel.getByRole("button", { name: "Проверить", exact: true }).click()
   await expect(panel.getByText("Проверено, ещё не сохранено", { exact: true })).toBeVisible(timeout)
+  run.phase("Сохранение подключения Loginom")
   await panel.getByRole("button", { name: "Сохранить", exact: true }).click()
   await expect(panel.getByText("Подключён как " + user + " · папка /" + user, { exact: true })).toBeVisible(timeout)
   assert(run.loginom.logins.some((login) => login.username === user))
+  run.phase("Работа с Desktop")
 }
 
 async function catalog(page: Page) {
@@ -138,7 +145,10 @@ async function scenario4(run: Run) {
   await expect(input).toHaveValue(rules)
   await leaveSettings(page)
   await expect(timeline(page).getByText(first, { exact: true })).toBeVisible(timeout)
-  for (const [kind, prompt] of [["existing", "Продолжи в этом разговоре."], ["new", "Начни новый разговор по правилам."]]) {
+  for (const [kind, prompt] of [
+    ["existing", "Продолжи в этом разговоре."],
+    ["new", "Начни новый разговор по правилам."],
+  ] satisfies [string, string][]) {
     await check("Правила в запросе и метка · " + kind, async () => {
       if (kind === "new") {
         await newConversation(page)
@@ -245,36 +255,57 @@ async function scenario8(run: Run) {
 }
 
 async function scenario9(run: Run) {
-  const { page, check, screenshot, mode, discoveries } = run
+  const { page, check, screenshot, mode, discoveries, policyProbes } = run
   const restricted = mode !== "control"
+  const canOpenWizard = mode === "control" || mode === "exception"
   await connect(run)
-  await newConversation(page)
-  await check("В каталоге моделей соблюдается машинная политика", async () => {
-    await model(page).click(timeout)
-    const picker = page.getByRole("dialog", { name: "Выбрать модель", exact: true })
-    await expect(picker.getByText(run.modelName, { exact: true }).first()).toBeVisible(timeout)
-    const external = picker.getByText("Контрольная внешняя модель", { exact: true })
-    if (restricted) await expect(external).toHaveCount(0)
-    else await expect(external.first()).toBeVisible(timeout)
-    await screenshot("model-picker")
-    await page.keyboard.press("Escape")
-    await turn(run, "Ответь разрешённой моделью.")
-  })
-  await check("Провайдеры и мастер учитывают доступность своего сервера", async () => {
-    const panel = await settings(page, "Провайдеры")
-    await panel.getByRole("button", { name: "Показать больше провайдеров", exact: true }).click(timeout)
-    const picker = page.getByRole("dialog", { name: "Подключить провайдера", exact: true })
-    await expect(picker).toBeVisible(timeout)
-    const custom = picker.getByText("Свой сервер (OpenAI-совместимый)", { exact: true })
-    if (mode !== "control" && mode !== "exception") await expect(custom).toHaveCount(0)
-    await screenshot("providers")
-    if (mode === "control" || mode === "exception") {
-      await custom.click(timeout)
-      const form = page.getByRole("dialog", { name: "Свой сервер (OpenAI-совместимый)", exact: true })
-      await expect(form.getByLabel("Адрес", { exact: true })).toBeVisible(timeout)
-      await screenshot("provider-wizard")
+  const modelPicker = page.getByRole("dialog", { name: "Выбрать модель", exact: true })
+  const providers = page.getByRole("dialog", { name: "Подключить провайдера", exact: true })
+  const wizardName = "Свой сервер (OpenAI-совместимый)"
+  for (const width of [1280, 390]) {
+    await run.resize(width)
+    await newConversation(page)
+    await check("Выбор модели и разрешённый запрос · " + width, async () => {
+      await model(page).click(timeout)
+      await expect(modelPicker.getByText(run.modelName, { exact: true }).first()).toBeVisible(timeout)
+      const external = modelPicker.getByText("Контрольная внешняя модель", { exact: true })
+      if (restricted) await expect(external).toHaveCount(0)
+      else await expect(external.first()).toBeVisible(timeout)
+      await screenshot("model-picker", [width])
+      await page.keyboard.press("Escape")
+      await turn(run, "Ответь разрешённой моделью. Ширина " + width + ".")
+    })
+    for (const entry of ["model", "settings"]) {
+      await check("Мастер своего сервера · " + entry + " · " + width, async () => {
+        if (entry === "model") {
+          await model(page).click(timeout)
+          await button(page, "Подключить модель…").and(modelPicker.getByRole("button")).click(timeout)
+        } else {
+          const panel = await settings(page, "Провайдеры")
+          await panel.getByRole("button", { name: "Показать больше провайдеров", exact: true }).click(timeout)
+        }
+        await expect(providers).toBeVisible(timeout)
+        const custom = providers.getByText(wizardName, { exact: true })
+        if (canOpenWizard) await expect(custom).toBeVisible(timeout)
+        else await expect(custom).toHaveCount(0)
+        await screenshot(entry + "-providers", [width])
+        if (canOpenWizard) {
+          await custom.click(timeout)
+          const form = page.getByRole("dialog", { name: wizardName, exact: true })
+          await form.getByLabel("Адрес", { exact: true }).fill(run.modelServers.allowed, timeout)
+          await form.getByRole("button", { name: "Найти модели", exact: true }).click(timeout)
+          await expect(form.getByRole("radio", { name: "test-model", exact: true })).toBeChecked(timeout)
+          await screenshot(entry + "-wizard", [width])
+          await page.keyboard.press("Escape")
+          await expect(form).toBeHidden(timeout)
+        }
+        if (await providers.isVisible()) await page.keyboard.press("Escape")
+        await expect(providers).toBeHidden(timeout)
+        if (await modelPicker.isVisible()) await page.keyboard.press("Escape")
+        await expect(modelPicker).toBeHidden(timeout)
+      })
     }
-  })
+  }
   if (!restricted) return
   await check("Запрещённые запросы не сохраняют учётные данные", async () => {
     const key = "fixture-value"
@@ -289,17 +320,24 @@ async function scenario9(run: Run) {
     assert(credentials.ok)
     assert.deepEqual((await credentials.json()).data, [])
   })
-  await check("Запрещённый адрес не достигает сервера моделей", async () => {
-    const before = discoveries.length
-    assert.deepEqual(await run.rpc("loginom.model-server/discover", { address: run.modelServers.denied }), {
-      ok: false, issue: "modelServerDenied",
-    })
-    assert.equal(discoveries.length, before)
+  await check("Discovery соблюдает пересечение правил и точечное исключение", async () => {
+    const deny = async (address: string) => {
+      const before = discoveries.length
+      assert.deepEqual(await run.rpc("loginom.model-server/discover", { address }), {
+        ok: false, issue: "modelServerDenied",
+      })
+      assert.equal(discoveries.length, before)
+      policyProbes.push({ address, outcome: "denied", requests: 0 })
+    }
+    await deny(run.modelServers.denied)
+    if (mode === "overlap") await deny(run.modelServers.allowed)
     if (mode !== "exception") return
+    const before = discoveries.length
     assert.deepEqual(await run.rpc("loginom.model-server/discover", { address: run.modelServers.allowed }), {
       ok: true, value: ["test-model"],
     })
     assert.deepEqual(discoveries.slice(before), [new URL(run.modelServers.allowed).pathname + "/models"])
+    policyProbes.push({ address: run.modelServers.allowed, outcome: "allowed", requests: 1 })
   })
 }
 
@@ -307,8 +345,7 @@ async function scenario10(run: Run) {
   const { page, check, screenshot } = run
   await connect(run)
   await newConversation(page)
-  await turn(run, "Начнём собирать сценарий вместе с Loginom.")
-  await check("Пакет из Loginom появился в разговоре", async () => {
+  await check("Выбор вложения в Desktop", async () => {
     await packagePicker(page)
     const file = run.packagePath.split("/").at(-1) ?? ""
     const picker = page.getByRole("dialog", { name: "Из Loginom", exact: true })
@@ -317,7 +354,9 @@ async function scenario10(run: Run) {
     await expect(picker).toBeHidden(timeout)
     await expect(exact(page, file).first()).toBeVisible(timeout)
     assert(run.loginom.requests.some((request) => request.path === "/package-list"))
-    await screenshot("working-package")
+    await expect(exact(page, "Скачайте пакет из Loginom и прикрепите локальный файл .lgp, чтобы проверить его."))
+      .toBeVisible(timeout)
+    await screenshot("attachment-selection")
   })
 }
 

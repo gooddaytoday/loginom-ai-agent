@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { chromium, expect } from "../../../../packages/app/node_modules/@playwright/test"
+import { chromium, expect } from "@playwright/test"
 
 const endpoint = process.env.GATE_C_TERRA_CDP
 assert(endpoint, "Set GATE_C_TERRA_CDP to the local Desktop debugging origin")
@@ -9,7 +9,7 @@ const ready = { timeout: 30_000 }
 let stage = "подключение к окну Desktop"
 
 try {
-  const browser = await chromium.connectOverCDP(endpoint, ready)
+  const browser = await chromium.connectOverCDP(endpoint, { ...ready, noDefaults: true })
   const page = browser.contexts().flatMap((context) => context.pages()).find((target) => target.url().startsWith("oc://renderer/"))
   assert(page, "Окно установленного Desktop не найдено")
   const tabs = page.locator('[data-slot="mobile-tabs-trigger"]')

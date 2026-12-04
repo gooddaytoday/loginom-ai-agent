@@ -1,13 +1,13 @@
 import assert from "node:assert/strict"
 import { createHash } from "node:crypto"
-import { closeSync, openSync } from "node:fs"
 import { mkdir, writeFile } from "node:fs/promises"
 import path from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
-import { chromium, expect } from "../../../../packages/app/node_modules/@playwright/test"
+import { chromium, expect } from "@playwright/test"
 import { serveLoginomConnection } from "../../../../packages/loginom-host/test/fixtures/loginom-connection"
 import { gateMessageContents } from "../../../../packages/app/e2e/utils/gate-scenarios"
 import { scenarios } from "./scenarios"
+import { fixtureCredentials } from "./fixture-credentials"
 
 const modelName = "Модель фикстуры"
 const fixtureModel = "test-model"
@@ -54,19 +54,22 @@ if (process.argv[2] === "policy") {
 }
 
 const { GATE_C_ROOT: root, GATE_C_DESKTOP: executable, GATE_C_EVIDENCE: output, GATE_C_SCENARIO: scenario } = process.env
-assert(root && executable && output && scenario)
+const credentials = fixtureCredentials()
+if (process.argv[2] === "validate-fixture") process.exit(0)
+assert(root && executable && output && scenario && Object.hasOwn(scenarios, scenario))
+assert(["control", "deny", "overlap", "exception"].includes(mode))
+const coverage = scenario === "10" ? "attachment-selection" : "fixture"
 assert.equal(process.getuid?.(), 1200)
 const slug = path.basename(executable)
 const evidence = path.join(output, scenario === "9" ? mode : scenario)
 await mkdir(evidence, { recursive: false })
 const checks: string[] = []
 const fixtureFile = path.resolve(import.meta.dir, "../../../../packages/loginom-host/test/fixtures/package-docs/demo.lgp")
-const user = process.env.GATE_C_FIXTURE_USER
-assert(user && /^[\w-]+$/.test(user), "Expected a fixture user")
-const packagePath = "/" + user + "/Продажи.lgp"
+const packagePath = "/" + credentials.user + "/Продажи.lgp"
 const loginom = await serveLoginomConnection({ packages: { [packagePath]: { file: fixtureFile, name: "Продажи" } } })
 const modelBodies: unknown[] = []
 const discoveries: string[] = []
+const policyProbes: { address: string; outcome: "denied" | "allowed"; requests: number }[] = []
 let fault: "unavailable" | undefined
 const model = Bun.serve({
   hostname: loopback,
@@ -104,12 +107,12 @@ const provider = {
   settings: { baseURL: base + "/v1", apiKey: "fixture" },
   models: { [fixtureModel]: { name: modelName, type: "chat" } },
 }
-const log = openSync(path.join(evidence, "desktop.log"), "w")
 let app: ReturnType<typeof Bun.spawn> | undefined
 let closeDesktop: (() => Promise<unknown>) | undefined
 let captureFailure: (() => Promise<unknown>) | undefined
 let completed = false
 let stage = "model preflight"
+let failedStage: string | undefined
 try {
   const preflight = await fetch(base + "/v1/models")
   assert.equal(preflight.status, 200)
@@ -128,6 +131,7 @@ try {
     cwd: root,
     env: {
       ...process.env,
+      GATE_C_FIXTURE_PASSWORD: undefined,
       LANGUAGE: "ru",
       LANG: "ru_RU.UTF-8",
       LOGINOM_AI_AGENT_DISABLE_MODELS_FETCH: "1",
@@ -144,10 +148,9 @@ try {
         },
       }),
     },
-    stdout: log,
-    stderr: log,
+    stdout: "ignore",
+    stderr: "ignore",
   })
-  closeSync(log)
   const child = app
   let debuggerURL: string | undefined
   await expect.poll(async () => {
@@ -162,7 +165,7 @@ try {
   }, { timeout: 90_000 }).toBe(true)
   assert(debuggerURL && new URL(debuggerURL).hostname === loopback)
   stage = "CDP connection"
-  const browser = await chromium.connectOverCDP(debuggerURL)
+  const browser = await chromium.connectOverCDP(debuggerURL, { noDefaults: true })
   const cdp = await browser.newBrowserCDPSession()
   closeDesktop = () => cdp.send("Browser.close")
   const context = browser.contexts()[0]
@@ -177,7 +180,7 @@ try {
   await resize(1280)
   stage = "Desktop service registration"
   const state = process.env.XDG_STATE_HOME
-  assert(state?.startsWith(root + path.sep))
+  assert(state && state.startsWith(root + path.sep))
   const registration = Bun.file(path.join(state, slug, "service-desktop.json"))
   const registrationState: { service?: { url: string; password: string } } = {}
   await expect.poll(async () => {
@@ -202,33 +205,45 @@ try {
     assert(response.ok, method + " returned HTTP " + response.status)
     return (await response.json()).output
   }
-  const screenshot = async (name: string) => {
-    for (const width of [1280, 390]) {
+  const screenshot = async (name: string, widths: readonly number[] = [1280, 390], failure = false) => {
+    const previous = page.viewportSize()?.width ?? 1280
+    for (const width of widths) {
       await resize(width)
-      await page.screenshot({ path: path.join(evidence, name + "-" + width + ".png"), animations: "disabled" })
+      await page.screenshot({
+        path: path.join(evidence, name + "-" + width + ".png"),
+        animations: "disabled",
+        ...(failure && { mask: [page.locator("input, textarea, [contenteditable=true]")], maskColor: "#000000" }),
+      })
     }
-    await resize(1280)
+    await resize(previous)
   }
-  captureFailure = () => screenshot("failed-" + (checks.length + 1))
+  captureFailure = () => screenshot("failed-" + (checks.length + 1), [1280, 390], true)
   const check = async (name: string, action: () => Promise<void>) => {
+    const previous = stage
+    stage = name
     console.log("CHECK " + name)
     await action()
     checks.push(name)
     console.log("PASS " + name)
+    stage = previous
   }
   stage = "scenario " + scenario
   const implementation = scenarios[scenario]
   assert(implementation, "Unknown scenario")
   await implementation({
-    page, screenshot, check, api, rpc, loginom, packagePath, modelName, modelServers, mode, discoveries,
+    page, resize, screenshot, check, api, rpc, loginom, credentials, packagePath, modelName, modelServers, mode, discoveries, policyProbes,
+    phase: (name) => { stage = name },
     modelRequests: (prompt: string) => modelBodies.filter((body) => gateMessageContents(body, "user").includes(prompt)),
     setFault: (value) => { fault = value },
   })
-  assert(modelBodies.length > 0, "Desktop never reached " + modelID)
+  if (coverage === "attachment-selection") assert.equal(modelBodies.length, 0)
+  else assert(modelBodies.length > 0, "Desktop never reached " + modelID)
   completed = true
-  console.log("PASS " + scenario + " / " + mode)
-} catch (error) {
-  console.error("FAIL " + stage, error)
+  console.log("PASS " + scenario + " / " + mode + " / " + coverage)
+} catch {
+  // Playwright failures can contain raw form values in call logs and accessibility snapshots.
+  failedStage = stage
+  console.error("FAIL " + stage)
   process.exitCode = 1
   await captureFailure?.().catch(() => undefined)
 } finally {
@@ -244,7 +259,8 @@ try {
   await model.stop(true)
   await loginom.close()
   await writeFile(path.join(evidence, "result.json"), JSON.stringify({
-    scenario, mode, completed, checks, uid: process.getuid?.(), model: modelID, modelRequests: modelBodies.length,
+    scenario, mode, completed, checks, failedStage, coverage,
+    uid: process.getuid?.(), model: modelID, modelRequests: modelBodies.length, policyProbes,
     loginomRequests: loginom.requests.length, exitCode: process.exitCode ?? 0,
   }, null, 2) + "\n")
 }

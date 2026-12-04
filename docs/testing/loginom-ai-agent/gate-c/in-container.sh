@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+set +x
 set -euo pipefail
 
 . /etc/os-release
@@ -17,6 +18,7 @@ stat -c 'chrome-sandbox mode=%a owner=%u' "$(dirname "$GATE_C_DESKTOP")/chrome-s
 [[ $(bun --version) == 1.4.4 ]]
 
 driver=$(dirname "$0")/installed.js
+bun --no-env-file "$driver" validate-fixture
 run_profile() {
   runuser -u gate-c -- bash -c '
     set -euo pipefail
@@ -33,14 +35,14 @@ run_profile() {
     dbus-run-session -- xvfb-run -a -s "-screen 0 1600x1000x24 -nolisten tcp" bash -ce '\''
       dbus-update-activation-environment DISPLAY XDG_RUNTIME_DIR
       control="$XDG_RUNTIME_DIR/keyring"
-      printf "%s" "$GATE_C_FIXTURE_PASSWORD" | gnome-keyring-daemon --login --control-directory "$control"
+      printf "%s" "gate-c-keyring" | gnome-keyring-daemon --login --control-directory "$control"
       gnome-keyring-daemon --start --components=secrets --control-directory "$control"
       gdbus call --session --timeout 15 --dest org.freedesktop.secrets --object-path /org/freedesktop/secrets \
         --method org.freedesktop.Secret.Service.SetAlias default /org/freedesktop/secrets/collection/login
       printf "%s" "fixture-canary" | timeout 10 secret-tool store --label="Gate C fixture" suite gate-c
       test "$(timeout 10 secret-tool lookup suite gate-c)" = fixture-canary
       secret-tool clear suite gate-c
-      exec bun "$1"
+      exec bun --no-env-file "$1"
     '\'' bash "$1"
   ' bash "$driver"
 }

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+set +x
 set -euo pipefail
 
 : "${GATE_C_INSTANCE:?Name for the dedicated LXD container}"
@@ -18,12 +19,18 @@ case ${1:-run} in
   prepare)
     : "${GATE_C_DEB:?Path to candidate DEB}"
     : "${GATE_C_CANDIDATE_SHA:?Full source SHA of the candidate DEB}"
+    : "${GATE_C_DEB_SHA256:?Expected DEB SHA-256 from the candidate manifest}"
     : "${GATE_C_BUN:?Path to Bun 1.4.4 binary}"
     test -r "$GATE_C_DEB"
     [[ $("$GATE_C_BUN" --version) == 1.4.4 ]]
     sha=$(git -C "$repo" rev-parse --verify "$GATE_C_CANDIDATE_SHA^{commit}")
     [[ $sha == "$GATE_C_CANDIDATE_SHA" ]]
     wait_for_load
+    if [[ ! $GATE_C_DEB_SHA256 =~ ^[0-9a-f]{64}$ ]] ||
+      [[ $(sha256sum < "$GATE_C_DEB" | cut -d ' ' -f1) != "$GATE_C_DEB_SHA256" ]]; then
+      printf 'Candidate DEB does not match the pinned SHA-256\n' >&2
+      exit 2
+    fi
     "$lxc" launch "${GATE_C_IMAGE:-ubuntu:24.04}" "$instance" -c security.nesting=true -c user.gate-c=stand
     "$lxc" exec "$instance" -- install -d -m 0755 "$marker"
     "$lxc" exec "$instance" -- cloud-init status --wait
@@ -31,7 +38,7 @@ case ${1:-run} in
     "$lxc" file push "$GATE_C_DEB" "$instance$marker/agent.deb"
     "$lxc" file push --mode 0755 "$GATE_C_BUN" "$instance/usr/local/bin/bun"
     wait_for_load
-    "$lxc" exec "$instance" -- bash -se -- "$sha" "$(sha256sum < "$GATE_C_DEB" | cut -d ' ' -f1)" <<'GUEST'
+    "$lxc" exec "$instance" -- bash -se -- "$sha" "$GATE_C_DEB_SHA256" <<'GUEST'
 set -euo pipefail
 root=/var/lib/gate-c-stand
 cd "$root"
@@ -62,9 +69,11 @@ GUEST
     esac
     : "${GATE_C_BUN:?Path to Bun 1.4.4 binary}"
     : "${GATE_C_EVIDENCE:?New evidence directory}"
-    : "${GATE_C_FIXTURE_USER:?Loginom fixture user}"
-    : "${GATE_C_FIXTURE_PASSWORD:?Loginom fixture password}"
     [[ $("$GATE_C_BUN" --version) == 1.4.4 ]]
+    (cd "$repo" && "$GATE_C_BUN" --no-env-file -e '
+      import { fixtureCredentials } from "./docs/testing/loginom-ai-agent/gate-c/fixture-credentials"
+      fixtureCredentials()
+    ')
     "$lxc" exec "$instance" -- test -f "$marker/ready"
     wait_for_load
     out=$(realpath -m "$GATE_C_EVIDENCE")
@@ -78,10 +87,10 @@ GUEST
     trap cleanup EXIT
 
     fixture=packages/loginom-host/test/fixtures/package-docs/demo.lgp
-    mkdir -p "$stage/$driver" "$stage/$(dirname "$fixture")" "$stage/node_modules" "$stage/packages/app/node_modules/@playwright"
+    mkdir -p "$stage/$driver" "$stage/$(dirname "$fixture")" "$stage/node_modules/@playwright"
     cp "$repo/$driver/in-container.sh" "$stage/$driver/"
     cp "$repo/$fixture" "$stage/$fixture"
-    (cd "$repo" && "$GATE_C_BUN" build "$driver/installed.ts" --target=bun --external '*/@playwright/test' --outfile "$stage/$driver/installed.js")
+    (cd "$repo" && "$GATE_C_BUN" build "$driver/installed.ts" --target=bun --external @playwright/test --outfile "$stage/$driver/installed.js")
     mapfile -t playwright < <(cd "$repo/packages/app" && "$GATE_C_BUN" -e '
       const test = require.resolve("@playwright/test/package.json")
       const playwright = require.resolve("playwright/package.json", { paths: [test] })
@@ -89,7 +98,7 @@ GUEST
       for (const filename of [test, playwright, core]) console.log(require("node:path").dirname(filename))
     ')
     [[ ${#playwright[@]} == 3 ]]
-    cp -a "${playwright[0]}" "$stage/packages/app/node_modules/@playwright/"
+    cp -a "${playwright[0]}" "$stage/node_modules/@playwright/"
     cp -a "${playwright[@]:1}" "$stage/node_modules/"
     guest=$("$lxc" exec "$instance" -- mktemp -d /var/tmp/gate-c.XXXXXX)
     "$lxc" exec "$instance" -- install -d -o 1200 -g 1200 -m 0700 "$guest/evidence"
@@ -97,7 +106,11 @@ GUEST
     "$lxc" exec "$instance" -- chmod 0755 "$guest"
     "$lxc" exec "$instance" -- runuser -u gate-c -- test -r "$guest/$driver/installed.js"
     "$lxc" file pull "$instance$marker/candidate.sha" "$instance$marker/deb.sha256" "$out/"
-    git -C "$repo" rev-parse HEAD > "$out/checkout.sha"
+    if [[ -z $(git -C "$repo" status --porcelain) ]]; then
+      git -C "$repo" rev-parse HEAD > "$out/checkout.sha"
+    fi
+    "$lxc" exec "$instance" -- sha256sum "$guest/$driver/installed.js" | cut -d ' ' -f1 > "$out/driver.sha256"
+    cmp -s "$out/driver.sha256" <(sha256sum < "$stage/$driver/installed.js" | cut -d ' ' -f1)
     wait_for_load
     status=0
     "$lxc" exec "$instance" -T \
