@@ -28,7 +28,7 @@ export function verifyCopy(
     /^ {0,3}(?<fence>(?<marker>[`~])\k<marker>{2,})(?!\k<marker>)(?:(?<=~)[^\r\n]*|[^`\r\n]*)(?:\r?\n|(?![\s\S]))(?<block>[\s\S]*?)(?<closing>^ {0,3}\k<fence>\k<marker>*[\t ]*(?=\r?$)|(?![\s\S]))/.source,
     /(?:(?<![\s\S])|(?<=\n[\t ]*\r?\n))(?<indented>(?: {4}| {0,3}\t)[^\r\n]*(?:\r?\n(?:[\t ]*\r?\n)*(?: {4}| {0,3}\t)[^\r\n]*)*)/.source,
     /(?<!`)(?<ticks>`+)(?!`)(?<inline>(?:(?!\r?\n[\t ]*\r?\n)[\s\S])+?)(?<!`)\k<ticks>(?!`)/.source,
-    /"(?<double>[^"]+)"|(?<![\p{L}\p{N}])'(?<single>[^']+)'(?![\p{L}\p{N}])|«(?<guillemets>[^»]+)»|“(?<curly>[^”]+)”|„(?<low>[^“]+)“/.source,
+    /"(?<double>[^"]+)"|(?<![\p{L}\p{N}])'(?<single>[^']+)'(?![\p{L}\p{N}])|«(?<guillemets>[^»]+)»|“(?<curly>[^”]+)”|„(?<low>[^“]+)“/u.source,
   ].join("|"), "gmu")
   let formattedPathMatches = false
   const prose = reply.replace(literals, (_segment, ...captures: unknown[]) => {
