@@ -922,8 +922,8 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
   let loginomBuild = null;
   let saveGraph;
   let saveStage = 'preflight';
-  const saveMutation = ['packageSaveAs', 'packageSaveCheckpoint'].includes(task.handler)
-    && (!task.mode || task.mode === 'apply');
+  const savingPackage = ['packageSaveAs', 'packageSaveCheckpoint'].includes(task.handler);
+  const saveMutation = savingPackage && (!task.mode || task.mode === 'apply');
   let graphBinding=task.checkpoint?.graph_binding??null;
   const record = (event, detail = {}) => trace.push({ at_ms: Date.now() - started, event, ...detail });
   const remaining = () => Math.max(0, deadline - Date.now());
@@ -1994,13 +1994,19 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
     ]);
     return { file_picker: filePicker, message, error, busy_mask: masks.length > 0 };
   };
-  const captureSaveDeadline = async lastStage => {
+  const readSaveReconnectPrompt = async () => {
+    const title = page.locator('[data-tid="msgbox;p.h;p.t"]');
+    return await title.count() === 1 && await title.isVisible()
+      && (await title.innerText()).trim() === 'Восстановление сессии';
+  };
+  const captureSaveDeadline = async (lastStage, checkReconnect = false) => {
     let timer;
-    const dialogState = await Promise.race([
-      readSaveDialogState().catch(() => null),
-      new Promise(resolve => { timer = setTimeout(resolve, 1000, null); }),
+    const expired = new Promise(resolve => { timer = setTimeout(resolve, 1000, null); });
+    const [dialogState, reconnect] = await Promise.all([
+      Promise.race([readSaveDialogState().catch(() => null), expired]),
+      checkReconnect && Promise.race([readSaveReconnectPrompt().catch(() => false), expired]),
     ]).finally(() => clearTimeout(timer));
-    return { last_stage: lastStage, dialog_state: dialogState };
+    return { details: { last_stage: lastStage, dialog_state: dialogState }, reconnect: reconnect === true };
   };
   const verifyOpenCheckpoint = async (before, continuationsBefore) => {
     saveStage = 'readback';
@@ -2436,7 +2442,7 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
       packageSaveAs: { prepare: packageCheckpoint, apply: runPackageSaveAs,
         reconcile: reconcilePackageSave },
     };
-    let outcome, saveDeadline;
+    let outcome, saveTimeout;
     try {
       const handler = handlers[task.handler];
       if (!handler) throw new Error('Unknown local capability handler');
@@ -2456,40 +2462,42 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
     } catch (error) {
       record('action_failed', { phase, effect_possible: effectPossible, message: safeMessage(error) });
       outcome = result(effectPossible || task.mode === 'reconcile' ? 'AMBIGUOUS' : 'FAILED', {}, { code: 'CAPABILITY_ERROR', message: safeMessage(error) });
-      if (saveMutation && !remaining()) saveDeadline = await captureSaveDeadline(saveStage);
+      if (saveMutation && !remaining()) {
+        saveTimeout = await captureSaveDeadline(saveStage,
+          transientDialog && trace.some(entry => entry.event === 'save_requested'));
+      }
     } finally {
       const cleanup = async (name, operation) => {
-        try { await operation(); record('cleanup_completed', { resource: name }); }
+        try { if (await operation() !== false) record('cleanup_completed', { resource: name }); }
         catch (error) {
           const cleanupError = { code: 'CLEANUP_FAILED', message: safeMessage(error) };
           record('cleanup_failed', { resource: name, ...cleanupError });
           // Keep Loginom's Save refusal visible even when dismissing its dialog
           // exhausts the deadline. Neither observation is a save receipt.
-          outcome = ['packageSaveAs', 'packageSaveCheckpoint'].includes(task.handler) && outcome.error
+          outcome = savingPackage && outcome.error
             ? { ...outcome, status: 'AMBIGUOUS', output: { ...outcome.output, cleanup_error: { resource: name, ...cleanupError } } }
             : result('AMBIGUOUS', {}, cleanupError);
-          if (saveMutation && !saveDeadline && !remaining()) saveDeadline = await captureSaveDeadline('cleanup');
+          if (saveMutation && !saveTimeout && !remaining()) saveTimeout = await captureSaveDeadline('cleanup');
         }
       };
       if (mouseHeld) await cleanup('mouse', () => page.mouse.up());
       if (transientEditor) await cleanup('rename_editor', async () => {
         if (await transientEditor.isVisible()) await transientEditor.press('Escape', { timeout: 3000 });
       });
-      // The dialog may still be processing a Save. Escape cannot establish its outcome or cleanup.
-      if (transientDialog && saveDeadline) record('cleanup_deferred', { resource: 'transient_dialog', reason: 'save_deadline' });
-      else if (transientDialog) await cleanup('transient_dialog', async () => {
-        const title = page.locator('[data-tid="msgbox;p.h;p.t"]');
-        if (['packageSaveAs', 'packageSaveCheckpoint'].includes(task.handler)
-            && await title.count() === 1 && await title.isVisible()
-            && (await title.innerText()).trim() === 'Восстановление сессии') {
+      if (transientDialog) await cleanup('transient_dialog', async () => {
+        if (saveTimeout ? saveTimeout.reconnect : savingPackage && await readSaveReconnectPrompt()) {
           // Escape answers No to this native prompt and logs out the account.
           // Leave it to the original-session guard on the next inspection.
           outcome.output.connection_recovery_pending = true;
           record('cleanup_deferred', { resource: 'connection_recovery' });
-          return;
+          return false;
+        }
+        if (saveTimeout) {
+          record('cleanup_deferred', { resource: 'transient_dialog', reason: 'save_deadline' });
+          return false;
         }
         await page.keyboard.press('Escape');
-        if (['packageSaveAs', 'packageSaveCheckpoint'].includes(task.handler)) {
+        if (savingPackage) {
           await poll(async () => !(await resolve('file_dialog.file_name', {}, { cardinality: 'zeroOrOne', stable: false }))
             && !(await resolve('message.text', {}, { cardinality: 'zeroOrOne', stable: false }))
             && !(await resolve('packages.save_as', {}, { cardinality: 'zeroOrOne', stable: false })));
@@ -2498,7 +2506,7 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
       if (restoreViewport) await cleanup('viewport', restoreViewport);
     }
     outcome.cleanup_complete = !trace.some(entry => ['cleanup_failed', 'cleanup_deferred'].includes(entry.event));
-    if (saveDeadline) outcome.output.save_deadline = saveDeadline;
+    if (saveTimeout) outcome.output.save_deadline = saveTimeout.details;
     if (saveGraph !== undefined && task.receipt_namespace) outcome.private_save_graph = saveGraph;
     return outcome;
   })();
@@ -2861,10 +2869,13 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     }
     const mutation = ['apply', 'recover_link'].includes(mode);
     const saveReconciliation = mode === 'reconcile' && isSaveAction(operation.action.action_key);
+    if (saveReconciliation) operation.saveReceipt ??= structuredClone(operation.outcome);
     const unappliedSaveRead = saveReconciliation && saveTimedOut(operation) && operation.outcome.effect_possible === false;
     // This budget is for fresh cleanup evidence after the Save deadline.
     const cleanupReadDeadline = unappliedSaveRead ? now() + 10000 : undefined;
-    if (saveReconciliation) operation.saveReceipt ??= structuredClone(operation.outcome);
+    // The original write deadline stays fixed. Reconnect and readback use the normal reconciliation budget.
+    const reconnectAfterDeadline = saveReconciliation && saveTimedOut(operation)
+      && operation.saveReceipt.output?.connection_recovery_pending === true;
     const receipt = mutation ? receiptOptions(operation, receiptId ?? operation.id, operation.action.action_key,
       fingerprint(mode, [operation.action.action_key, operation.parameters, operation.checkpoint])) : {};
     // Recovery receipts retain the original action identity; their storage ID is
@@ -2879,7 +2890,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       ...(operation.sharedPackageDestination && {sharedPackageDestination:operation.sharedPackageDestination}),
       ...receipt, ...(mutation ? { deadline_at: mode === 'apply' ? operation.deadline : now() + operation.action.timeout_ms }
         : unappliedSaveRead ? { deadline_at: cleanupReadDeadline }
-        : operation.parentDeadline !== undefined ? { deadline_at: operation.deadline } : {}),
+        : !reconnectAfterDeadline && operation.parentDeadline !== undefined ? { deadline_at: operation.deadline } : {}),
     }), { timeout: unappliedSaveRead ? 15000 : operation.parentDeadline !== undefined && ['prepare', 'apply'].includes(mode)
       ? Math.max(1, Math.min(operation.action.timeout_ms, operation.deadline - now())) + 5000
       : operation.action.timeout_ms + 5000, ...options,
@@ -3275,7 +3286,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       }
       if(operation.cleanupConfirmed===false && operation.verification?.byteOutcome?.output?.bytes_verified===true)
         return failed(operation,'TRANSFER_FINALIZATION_PENDING','Verified bytes are retained; transfer cleanup has not completed');
-      if (operation.cleanupConfirmed === false && saveTimedOut(operation)) {
+      if (operation.cleanupConfirmed === false && saveTimedOut(operation) && !saveConnectionPending(operation)) {
         if (checkUnappliedSave && operation.outcome.effect_possible === false) {
           const outcome = await invoke(operation, 'reconcile', { signal });
           signal?.throwIfAborted();
@@ -3300,8 +3311,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       // Recovery refuses every strategy for uploads; never advise restore_control.
       if (operation.cleanupConfirmed === false && operation.action.capability === 'artifact.upload')
         return failed(operation, 'CLEANUP_RECEIPT_MISSING', UNCONFIRMED_UPLOAD_CLEANUP);
-      if (operation.cleanupConfirmed === false && !(['package.save_as','package.save_checkpoint'].includes(operation.action.action_key)
-          && operation.outcome?.output?.connection_recovery_pending === true)) return failed(operation, 'CLEANUP_RECEIPT_MISSING',
+      if (operation.cleanupConfirmed === false && !saveConnectionPending(operation)) return failed(operation, 'CLEANUP_RECEIPT_MISSING',
         'The browser call finished but cleanup is unconfirmed. Inspect and restore_control before further mutations.');
       if (['ui.act','artifact.upload'].includes(operation.action.capability)) {
         await remember(operation, 'reconciled', operation.outcome);
@@ -3543,7 +3553,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     &&['package.save_as','package.save_checkpoint'].includes(operation?.action.action_key)
     &&operation.outcome?.output?.connection_recovery_pending===true;
   const saveTimedOut = operation => {
-    const stage = operation.outcome?.output?.save_deadline?.last_stage;
+    const stage = (operation.saveReceipt ?? operation.outcome)?.output?.save_deadline?.last_stage;
     return isSaveAction(operation.action.action_key) && !!stage && stage !== 'cleanup';
   };
   const dockRecoveryAdvice = operation => {
@@ -3564,7 +3574,9 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     base.unshift({ tool: 'dock_operation_inspect', arguments: { operation_id: operation.id },
       required_fields: [], requires: [], provides: ['completion_receipt', 'cleanup_state'] });
     if(saveConnectionPending(operation))return {recovery_options:[],next_steps:[{...base[0],
-      instruction:'The original Save awaits native session recovery. Repeat dock_operation_inspect with this SAME operation_id; each inspection waits up to 10 seconds for the original reconnect. Continue inspecting while connection recovery is pending within the original operation deadline. Do not repeat Save, use workspace observation or stop after the first reconnect timeout. Save completion and cleanup must be reconciled from the original receipt.'}]};
+      instruction:'The original Save awaits native session recovery. Repeat dock_operation_inspect with this SAME operation_id; each inspection waits up to 10 seconds for the original reconnect. '
+        +(saveTimedOut(operation)?'The Save deadline has elapsed. Inspection verifies the result of the original request after reconnect. ':'Continue inspecting while connection recovery is pending within the original operation deadline. ')
+        +'Do not repeat Save, use workspace observation or stop after the first reconnect timeout. Save completion and cleanup must be reconciled from the original receipt.'}]};
     if(operation.action.capability==='node.apply'&&operation.nodeApply?.pending?.phase==='open'
       &&typeof operation.nodeApplyDrivers?.verifyPendingOpen==='function'&&!operation.transportUncertain){
       // Release stays available if the opening proof is refused on resume.

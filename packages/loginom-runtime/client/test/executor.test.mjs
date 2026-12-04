@@ -303,9 +303,11 @@ test('a retained preparation cannot mask a settled node worker using the same ID
 });
 
 for(const action of ['package.save_checkpoint','package.save_as'])
-for(const fault of ['none','retry-restore','recover-owner','recover-awaiting','reopened','stale-navigation','path','graph','guid','type','account','document','native-session','dirty','first-reconcile-link','second-reconcile-link','navigation-return-link','inspect-large-graph','inspect-private-label','journal-caption'])
+for(const fault of ['none','retry-restore','recover-owner','recover-awaiting','reopened','stale-navigation','path','graph','guid','type','account','document','native-session','dirty','deadline','deadline-native-session','deadline-dirty','first-reconcile-link','second-reconcile-link','navigation-return-link','inspect-large-graph','inspect-private-label','journal-caption'])
 test(action+' reconciles a lost Save As response without repeating Save: '+fault,async t=>{
- const page=await restSavePage([fault==='dirty'],false),binding={...page.storageBinding,loginom_build:build};
+ const dirty=fault.endsWith('dirty'),foreignSession=fault.endsWith('native-session');
+ const page=await restSavePage([dirty],false),binding={...page.storageBinding,loginom_build:build};
+ const deadlineAt=fault.startsWith('deadline')?page.clock+10000:undefined;
  if(fault==='journal-caption')addSaveJournalCaption(page);
  const checkDelivery=['inspect-large-graph','inspect-private-label'].includes(fault);
  const linkRace=checkDelivery||['first-reconcile-link','second-reconcile-link','navigation-return-link'].includes(fault);
@@ -353,6 +355,7 @@ test(action+' reconciles a lost Save As response without repeating Save: '+fault
    // the connection prompt replaces the file dialog before the action reads it.
    page.conflict=true;page.conflictText='Обнаружен разрыв связи. Восстановить сессию?';
    connection.Connected=false;form.FReconnecting=true;
+   if(deadlineAt!==undefined)page.clock=deadlineAt;
   }
  };
  const press=page.keyboard.press.bind(page.keyboard);let cancelledRecovery=0,restores=0;
@@ -377,8 +380,9 @@ test(action+' reconciles a lost Save As response without repeating Save: '+fault
   return locator(query);
  };
  page.waitForFunction=async fn=>assert.equal(await page.evaluate(fn),true);
- const stopped=await engine.run(action,{path,conflict_policy:'fail'},{operationId:'lost-save'});
+ const stopped=await engine.run(action,{path,conflict_policy:'fail'},{operationId:'lost-save',deadlineAt});
  assert.equal(stopped.status,'AMBIGUOUS',JSON.stringify(stopped));
+ if(deadlineAt!==undefined)assert.equal(stopped.output.save_deadline?.last_stage,'wait_save_result');
  assert.deepEqual(updates,[true]);
  assert.equal(tracker.snapshot().operationId,'lost-save');
  assert.equal(cancelledRecovery,0,'cleanup must not cancel the native recovery prompt and log out');
@@ -392,7 +396,7 @@ test(action+' reconciles a lost Save As response without repeating Save: '+fault
  if(fault==='type')page.model.FDiagram.FNodes.FCollection[0].FIconCls='foreign-type';
  if(fault==='account')connection.UserName='foreign-account';
  if(fault==='document')page.context.__loginomDockPreparationV1.id='foreign-document';
- if(fault==='native-session')connection.FSession={};
+ if(foreignSession)connection.FSession={};
  if(fault==='retry-restore'){
   const waiting=await engine.inspect({operationId:'lost-save'});
   assert.equal(waiting.output.state,'pending');assert.equal(page.saveWrites,1);
@@ -483,7 +487,7 @@ test(action+' reconciles a lost Save As response without repeating Save: '+fault
   return;
  }
  const mismatch=['path','graph','guid','type'].includes(fault);
- const protectedIdentity=['account','document','native-session','dirty'].includes(fault);
+ const protectedIdentity=['account','document'].includes(fault)||foreignSession||dirty;
  if(mismatch||protectedIdentity){
   assert.equal(inspected.output.state,protectedIdentity?'pending':'resolved',JSON.stringify(inspected));
   assert.equal(inspected.output.outcome.status,protectedIdentity?'AMBIGUOUS':'NOT_APPLIED');
@@ -495,7 +499,14 @@ test(action+' reconciles a lost Save As response without repeating Save: '+fault
    const repeated=await engine.run(action,{path,conflict_policy:'fail'},{operationId:'lost-save'});
    assert.equal(repeated.status,'NOT_APPLIED');assert.equal(repeated.effect_possible,true);assert.equal(page.saveWrites,1);
   }
-  if(fault==='dirty'){
+  if(deadlineAt!==undefined&&foreignSession){
+   assert.match(inspected.output.outcome.error.message,/original session recovery unverified \(owner\)/);
+   assert.equal(restores,0);
+   assert.equal(connection.Connected,false);
+  }
+  if(dirty){
+   assert.equal(inspected.output.outcome.error.code,'SAVE_RESULT_UNVERIFIED');
+   assert.equal(restores,1);
    connection.Session.IsPackageModified=async()=>false;
    const settled=await engine.inspect({operationId:'lost-save'});
    assert.equal(settled.output.state,'resolved',JSON.stringify(settled));
@@ -519,8 +530,12 @@ test(action+' reconciles a lost Save As response without repeating Save: '+fault
   form.Items.Workspace.getActiveTab().Controller.Node.data.node.ParentNode);
  if(fault==='none')assert.equal(prepared.nodeTargetPortIdentities?.get(nativePort)?.tid,portIdentity.tid);
  if(fault==='reopened')assert.equal(prepared.nodeTargetPortIdentities,undefined);
- const repeated=await engine.run(action,{path,conflict_policy:'fail'},{operationId:'lost-save'});
+ const repeated=deadlineAt===undefined
+  ?await engine.run(action,{path,conflict_policy:'fail'},{operationId:'lost-save'})
+  :(await engine.inspect({operationId:'lost-save'})).output.outcome;
  assert.equal(repeated.status,'SUCCEEDED');assert.equal(page.saveWrites,1);
+ assert.equal(inspected.output.cleanup_confirmed,true);
+ assert.equal(cancelledRecovery,0);
  if(fault==='stale-navigation'){
   const continuation=inspected.output.outcome.trace.find(e=>e.event==='save_continuations_observed').continuations[0];
   const nodeBinding={document_id:'doc',workflow_ref:continuation.workflow_ref,node:{document_id:'doc',workflow_id:'workflow',node_id:'reference'}};
