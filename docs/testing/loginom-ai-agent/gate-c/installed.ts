@@ -3,13 +3,15 @@ import { createHash } from "node:crypto"
 import { closeSync, openSync } from "node:fs"
 import { mkdir, writeFile } from "node:fs/promises"
 import path from "node:path"
+import { setTimeout as sleep } from "node:timers/promises"
 import { chromium, expect } from "../../../../packages/app/node_modules/@playwright/test"
 import { serveLoginomConnection } from "../../../../packages/loginom-host/test/fixtures/loginom-connection"
 import { gateMessageContents } from "../../../../packages/app/e2e/utils/gate-scenarios"
 import { scenarios } from "./scenarios"
 
 const modelName = "Модель фикстуры"
-const modelID = "test/fixture"
+const fixtureModel = "test-model"
+const modelID = "test/" + fixtureModel
 const loopback = "127.0.0.1"
 const policyPath = "/etc/loginom-ai-agent/loginom-ai-agent.json"
 
@@ -27,7 +29,8 @@ const base = "http://" + loopback + ":28942"
 const modelServers = addresses(base)
 if (process.argv[2] === "policy") {
   assert.equal(process.getuid?.(), 0)
-  assert(await Bun.file("/.dockerenv").exists(), "Machine policy is written only in Docker")
+  assert.equal((await Bun.file("/run/systemd/container").text()).trim(), "lxc")
+  assert(await Bun.file("/var/lib/gate-c-stand/ready").exists(), "Expected a prepared Gate C container")
   assert(["deny", "overlap", "exception"].includes(mode))
   const policies = [
     { action: "integration.use", resource: "*", effect: "deny" },
@@ -52,7 +55,7 @@ if (process.argv[2] === "policy") {
 
 const { GATE_C_ROOT: root, GATE_C_DESKTOP: executable, GATE_C_EVIDENCE: output, GATE_C_SCENARIO: scenario } = process.env
 assert(root && executable && output && scenario)
-assert(process.getuid?.() !== 0)
+assert.equal(process.getuid?.(), 1200)
 const slug = path.basename(executable)
 const evidence = path.join(output, scenario === "9" ? mode : scenario)
 await mkdir(evidence, { recursive: false })
@@ -72,18 +75,18 @@ const model = Bun.serve({
     const { pathname } = new URL(request.url)
     if (request.method === "GET" && pathname.endsWith("/models")) {
       discoveries.push(pathname)
-      return Response.json({ object: "list", data: [{ id: "fixture", object: "model" }] })
+      return Response.json({ object: "list", data: [{ id: fixtureModel, object: "model" }] })
     }
     if (request.method !== "POST" || pathname !== "/v1/chat/completions") return new Response(null, { status: 404 })
     const body: unknown = await request.json()
-    if (typeof body !== "object" || !body || !("model" in body) || body.model !== "fixture") {
+    if (typeof body !== "object" || !body || !("model" in body) || body.model !== fixtureModel) {
       return Response.json({ error: "Expected fixture model" }, { status: 400 })
     }
     modelBodies.push(body)
     if (fault === "unavailable") {
-      return Response.json({ error: { message: "Gate C fixture unavailable", type: "server_error" } }, { status: 503 })
+      return Response.json({ error: { message: "Gate C fixture unavailable", type: "invalid_request_error" } }, { status: 400 })
     }
-    const delta = { id: "gate-c", object: "chat.completion.chunk", created: 1, model: "fixture" }
+    const delta = { id: "gate-c", object: "chat.completion.chunk", created: 1, model: fixtureModel }
     const events = [
       { ...delta, choices: [{ index: 0, delta: { role: "assistant", content: "Ответ фикстуры." }, finish_reason: null }] },
       { ...delta, choices: [{ index: 0, delta: {}, finish_reason: "stop" }] },
@@ -99,30 +102,36 @@ const provider = {
   name: modelName,
   package: "@opencode/ai/providers/openai-compatible",
   settings: { baseURL: base + "/v1", apiKey: "fixture" },
-  models: { fixture: { name: modelName, type: "chat" } },
+  models: { [fixtureModel]: { name: modelName, type: "chat" } },
 }
 const log = openSync(path.join(evidence, "desktop.log"), "w")
 let app: ReturnType<typeof Bun.spawn> | undefined
+let closeDesktop: (() => Promise<unknown>) | undefined
+let captureFailure: (() => Promise<unknown>) | undefined
+let completed = false
+let stage = "model preflight"
 try {
   const preflight = await fetch(base + "/v1/models")
   assert.equal(preflight.status, 200)
-  assert.deepEqual((await preflight.json()).data.map((entry: { id: string }) => entry.id), ["fixture"])
+  assert.deepEqual((await preflight.json()).data.map((entry: { id: string }) => entry.id), [fixtureModel])
   const completion = await fetch(base + "/v1/chat/completions", {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ model: "fixture", messages: [{ role: "user", content: "Проверка фикстуры" }] }),
+    body: JSON.stringify({ model: fixtureModel, messages: [{ role: "user", content: "Проверка фикстуры" }] }),
   })
   assert.equal(completion.status, 200)
   assert((await completion.text()).includes("data: [DONE]"))
   modelBodies.length = 0
   discoveries.length = 0
-  app = Bun.spawn([executable, "--remote-debugging-port=" + new URL(debug).port, "--lang=ru"], {
+  stage = "Desktop startup"
+  app = Bun.spawn([executable, "--remote-debugging-port=" + new URL(debug).port, "--lang=ru", "--disable-background-networking"], {
     cwd: root,
     env: {
       ...process.env,
       LANGUAGE: "ru",
       LANG: "ru_RU.UTF-8",
       LOGINOM_AI_AGENT_DISABLE_MODELS_FETCH: "1",
+      LOGINOM_AI_AGENT_DISABLE_FREE_MODELS: "1",
       LOGINOM_AI_AGENT_CONFIG_PROJECT_DISABLE: "1",
       LOGINOM_AI_AGENT_CONFIG_CONTENT: JSON.stringify({
         model: modelID,
@@ -140,11 +149,22 @@ try {
   })
   closeSync(log)
   const child = app
+  let debuggerURL: string | undefined
   await expect.poll(async () => {
     assert.equal(child.exitCode, null, "Desktop exited before CDP was ready")
-    return (await fetch(debug + "/json/version", { signal: AbortSignal.timeout(1000) }).catch(() => undefined))?.ok
+    const response = await fetch(debug + "/json/version", { signal: AbortSignal.timeout(1000) }).catch(() => undefined)
+    if (!response?.ok) return false
+    const data: unknown = await response.json().catch(() => undefined)
+    if (!data || typeof data !== "object" || !("webSocketDebuggerUrl" in data)) return false
+    if (typeof data.webSocketDebuggerUrl !== "string") return false
+    debuggerURL = data.webSocketDebuggerUrl
+    return true
   }, { timeout: 90_000 }).toBe(true)
-  const browser = await chromium.connectOverCDP(debug)
+  assert(debuggerURL && new URL(debuggerURL).hostname === loopback)
+  stage = "CDP connection"
+  const browser = await chromium.connectOverCDP(debuggerURL)
+  const cdp = await browser.newBrowserCDPSession()
+  closeDesktop = () => cdp.send("Browser.close")
   const context = browser.contexts()[0]
   assert(context, "Expected the packaged Desktop browser context")
   await expect.poll(() => context.pages().some((page) => page.url().includes("index.html")), { timeout: 90_000 }).toBe(true)
@@ -155,13 +175,20 @@ try {
     await expect.poll(() => page.evaluate(() => window.innerWidth)).toBe(width)
   }
   await resize(1280)
+  stage = "Desktop service registration"
   const state = process.env.XDG_STATE_HOME
   assert(state?.startsWith(root + path.sep))
   const registration = Bun.file(path.join(state, slug, "service-desktop.json"))
-  await expect.poll(() => registration.exists(), { timeout: 90_000 }).toBe(true)
-  const service: unknown = await registration.json()
-  assert(service && typeof service === "object" && "url" in service && typeof service.url === "string")
-  assert("password" in service && typeof service.password === "string")
+  const registrationState: { service?: { url: string; password: string } } = {}
+  await expect.poll(async () => {
+    const data: unknown = await registration.json().catch(() => undefined)
+    if (!data || typeof data !== "object" || !("url" in data) || typeof data.url !== "string") return false
+    if (!("password" in data) || typeof data.password !== "string") return false
+    registrationState.service = { url: data.url, password: data.password }
+    return true
+  }, { timeout: 90_000 }).toBe(true)
+  const { service } = registrationState
+  assert(service)
   const serviceURL = new URL(service.url)
   assert.equal(serviceURL.hostname, loopback)
   const authorization = "Basic " + Buffer.from("loginom-ai-agent:" + service.password).toString("base64")
@@ -182,16 +209,14 @@ try {
     }
     await resize(1280)
   }
+  captureFailure = () => screenshot("failed-" + (checks.length + 1))
   const check = async (name: string, action: () => Promise<void>) => {
-    try {
-      await action()
-    } catch (error) {
-      await screenshot("failed-" + (checks.length + 1)).catch(() => undefined)
-      throw error
-    }
+    console.log("CHECK " + name)
+    await action()
     checks.push(name)
     console.log("PASS " + name)
   }
+  stage = "scenario " + scenario
   const implementation = scenarios[scenario]
   assert(implementation, "Unknown scenario")
   await implementation({
@@ -199,19 +224,27 @@ try {
     modelRequests: (prompt: string) => modelBodies.filter((body) => gateMessageContents(body, "user").includes(prompt)),
     setFault: (value) => { fault = value },
   })
-  assert(modelBodies.length > 0, "Desktop never reached test/fixture")
+  assert(modelBodies.length > 0, "Desktop never reached " + modelID)
+  completed = true
   console.log("PASS " + scenario + " / " + mode)
 } catch (error) {
-  console.error(error)
+  console.error("FAIL " + stage, error)
   process.exitCode = 1
+  await captureFailure?.().catch(() => undefined)
 } finally {
+  if (app && app.exitCode === null) {
+    if (closeDesktop) await Promise.race([closeDesktop().catch(() => undefined), sleep(2000, undefined, { ref: false })])
+    else app.kill()
+    await Promise.race([app.exited, sleep(10_000, undefined, { ref: false })])
+    if (app.exitCode === null) {
+      app.kill("SIGKILL")
+      await app.exited
+    }
+  }
   await model.stop(true)
   await loginom.close()
-  if (app && app.exitCode === null) {
-    app.kill()
-    await app.exited
-  }
   await writeFile(path.join(evidence, "result.json"), JSON.stringify({
-    scenario, mode, checks, model: modelID, modelRequests: modelBodies.length, exitCode: process.exitCode ?? 0,
+    scenario, mode, completed, checks, uid: process.getuid?.(), model: modelID, modelRequests: modelBodies.length,
+    loginomRequests: loginom.requests.length, exitCode: process.exitCode ?? 0,
   }, null, 2) + "\n")
 }
