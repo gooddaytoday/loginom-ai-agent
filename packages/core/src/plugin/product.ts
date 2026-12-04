@@ -6,6 +6,7 @@ import createLoginomAgent, {
   checkNodeDraftDelivery,
   Dashboard,
   instructionsKey,
+  hubSkillsProfile,
   isModelServerID,
   modelServerIDFamily,
   modelServerFetch,
@@ -31,6 +32,7 @@ import { Config } from "../config.js"
 import { ConfigEntryObserver } from "../config/plugin/entry-observer.js"
 import { ConfigManaged } from "../config/managed.js"
 import { Credential } from "../credential.js"
+import { Flag } from "../flag.js"
 import { Formatter } from "../formatter.js"
 import { Instructions } from "../instructions/index.js"
 import type { KV } from "../kv.js"
@@ -156,8 +158,10 @@ export const plugins: readonly InternalPlugin[] = [
             Effect.flatMap((sessionID) => sessions.fork({ sessionID, temporary: true })),
             Effect.map((copy) => copy.id),
           )),
+          hubImportEnabled: yield* Flag.enabled("hub_import"),
           readMessage: (input) => Effect.runPromise(sessions.message(input)),
           bindOwnSkills: policy.ownSkills,
+          bindHubSkills: policy.hubSkills,
           registerSkills: (apply) => run(skills.transform(apply)).then(() => undefined),
           skillPolicy,
         }, copiedAssistants)
@@ -249,7 +253,12 @@ export const ids: readonly string[] = plugins.map((plugin) => plugin.id)
 // An embedded server without that Host reads its profile when this global layer starts.
 export class Policy extends Context.Service<
   Policy,
-  { readonly packagesAllowed: boolean; readonly terminalDisabled: boolean; readonly ownSkills: ReturnType<typeof ownSkillsProfile> }
+  {
+    readonly packagesAllowed: boolean
+    readonly terminalDisabled: boolean
+    readonly ownSkills: ReturnType<typeof ownSkillsProfile>
+    readonly hubSkills: ReturnType<typeof hubSkillsProfile>
+  }
 >()("@opencode/PluginProduct/Policy") {}
 
 export function configured(allowed = true) {
@@ -260,7 +269,12 @@ export function configured(allowed = true) {
       Effect.gen(function* () {
         const global = yield* Global.Service
         const network = yield* Effect.promise(() => ServiceHost.networkMode(global.config))
-        return Policy.of({ packagesAllowed: allowed, terminalDisabled: network !== "online", ownSkills: ownSkillsProfile() })
+        return Policy.of({
+          packagesAllowed: allowed,
+          terminalDisabled: network !== "online",
+          ownSkills: ownSkillsProfile(),
+          hubSkills: hubSkillsProfile(),
+        })
       }),
     ),
     deps: [Global.node],

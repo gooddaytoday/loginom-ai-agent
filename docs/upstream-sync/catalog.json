@@ -21,7 +21,9 @@
         "packages/ui/src/i18n/ru.ts",
         "packages/app/e2e/utils/loginom-gate.ts",
         "packages/app/e2e/regression/loginom-catalog.spec.ts",
+        "packages/app/e2e/utils/hub-catalog.ts",
         "packages/app/e2e/user-story/loginom-gate-b.gate.ts",
+        "packages/server/test/fixture/loginom-hub-server.ts",
         "packages/server/test/fixture/loginom-gate-server.ts",
         "packages/server/test/fixture/loginom-gate-graph.ts",
         "packages/server/test/fixture/loginom-gate-runtime.ts",
@@ -30,10 +32,13 @@
       "note": "The product registers reference files through the internal skill service and applies the location policy. The composer records trial attachments in prompt metadata, and the transcript shows delivered skill attachments. The model request uses the trial instructions for the active prompt, and compaction leaves them out of replayable history. The public plugin contracts keep their existing shapes.",
       "notes": {
         "packages/app/e2e/user-story/loginom-gate-b.gate.ts": "LAB-2925: reconcile interrupted Save and a graph conflict through the package-state button, then retry only the confirmed unapplied graph step. LAB-3012: verify the Save, post-reopen run, and table receipts below the reply at desktop and narrow widths. LAB-2926: verify the last completed step and require a confirmed write check before admitting a new prompt. LAB-3081: assert the localized catalog and skill editor copy in the Russian browser scenario. LAB-2986: expect the accepted Russian wording for a stopped agent. LAB-3016: exercise edits, version changes, deletion, blocked export and the skill file round trip, including editing a skill saved from a conversation. LAB-3162: exercise the catalogue conversation picker and compare the source messages before and after the draft and trial. LAB-3162: Check visible and archived lists while the copied draft prompt is paused.",
-        "packages/core/src/plugin/product.ts": "LAB-3125: Evaluate custom model server setup availability over the full model server ID family using the integration connection policy. LAB-3162: Provide the catalogue RPC with the temporary fork operation. LAB-3254: Use the live product network restriction for terminal policy and shell permission.",
+        "packages/core/src/plugin/product.ts": "LAB-3125: Evaluate custom model server setup availability over the full model server ID family using the integration connection policy. LAB-3162: Provide the catalogue RPC with the temporary fork operation. LAB-3254: Use the live product network restriction for terminal policy and shell permission. LAB-3060: scope Hub preview tickets and installation reload listeners to the server so every active Location shares the installed profile. LAB-3160: read the common Hub import flag when activating a Location, with RPC registration limited to local and dev channels.",
         "packages/app/e2e/utils/loginom-gate.ts": "LAB-2926: request fixture restart and reopen the same conversation. LAB-3162: expose the fixture session transcript through the normal messages API. LAB-3162: Read session inventories from the running fixture.",
         "packages/app/src/composer/model.ts": "LAB-3365: preserve the draft when a typed slash command reports that it is disabled.",
         "packages/app/src/composer/composer.tsx": "LAB-3365: show the disabled command's reason below the editor.",
+        "packages/app/e2e/regression/loginom-catalog.spec.ts": "LAB-3015: exercise the profile Hub RPC against locally served signed metadata and check the catalog at both viewport sizes. LAB-3060: verify skill preview, consent, installation, revocation from another Location and the English fallback pending language review. LAB-3160: exercise signed offline import, consent, the rollout gate and signed deadlines for both current and older archives at desktop and narrow widths. LAB-2986: verify availability on bundled cards and the label of the review submission for own skills.",
+        "packages/app/e2e/utils/hub-catalog.ts": "LAB-3160: route offline import through the test service using archives signed with a fixture trust root.",
+        "packages/server/test/fixture/loginom-hub-server.ts": "LAB-3160: serve signed offline fixtures for expiry, rollback, rollout and installation, and an incompatible signed skill for online and offline preview. Exercise the import gate with release channels and flag overrides.",
         "packages/session-ui/src/message/current-message.tsx": "LAB-2985: expose the timeline's localized tool title through the existing message entry point.",
         "packages/ui/src/i18n/en.ts": "LAB-2985: explain the fork action in the message menu. LAB-3010 uses the shared fork description from PR #1674.",
         "packages/ui/src/i18n/ru.ts": "LAB-2985: use the prototype's fork label and explanation from decision В-125. LAB-3010 counts skills separately from instructions.",
@@ -42,8 +47,7 @@
         "packages/server/test/fixture/loginom-gate-server.ts": "LAB-2926: run the production restart sweep with an unsettled write and require the application-side check before the loopback model can answer. LAB-3162: check that the catalogue draft receives the selected conversation and the separate trial receives the edited instructions.",
         "packages/server/test/fixture/loginom-gate-scenarios.ts": "LAB-2925: drive the graph retry through the failed-step prompt sent by the recovery button. LAB-3012: request Save As and a fresh run and table read of the reopened result in scenario 10. LAB-2926: save the package and interrupt the next write after dispatch. LAB-3162: reuse the conversation skill turn in the catalogue scenario.",
         "packages/app/src/runtime/i18n/ru.ts": "LAB-2986: name the agent that stopped and use the accepted wording for the fork command. LAB-3010 clarifies the fork draft boundary and uses the prototype wording for the command. LAB-3292: give Russian instructions for recovering from a failed database migration.",
-        "packages/app/src/runtime/i18n/en.ts": "LAB-3292: add the Desktop database migration recovery copy.",
-        "packages/app/e2e/regression/loginom-catalog.spec.ts": "LAB-2986: verify availability on bundled cards and the label of the review submission for own skills."
+        "packages/app/src/runtime/i18n/en.ts": "LAB-3292: add the Desktop database migration recovery copy."
       }
     },
     {
@@ -91,7 +95,7 @@
       "id": "CAT-01",
       "title": "Manifests and lockfile",
       "paths": ["bun.lock", "**/package.json"],
-      "note": "Keep @types/mime-types in packages/util/package.json for filtered installs that typecheck util source. LAB-2354: Host depends on the Runtime workspace for filtered installs, and Runtime declares yaml as a production dependency for the shared bundled-skill verifier. LAB-2456: Product declares jsonc-parser for the shared profile network-mode reader. LAB-2676: app declares a development-only protocol dependency for its e2e mocks. LAB-2918: the Studio dashboard shell uses the shared Desktop channel URI mapping and a build-only compressor to fit its size budget. LAB-3125: export policy-backed provider setup observation from the private GUI plugins package. LAB-2985: export the shared todo reader from session-ui."
+      "note": "Keep @types/mime-types in packages/util/package.json for filtered installs that typecheck util source. LAB-2354: Host depends on the Runtime workspace for filtered installs, and Runtime declares yaml as a production dependency for the shared bundled-skill verifier. LAB-2456: Product declares jsonc-parser for the shared profile network-mode reader. LAB-2676: app declares a development-only protocol dependency for its e2e mocks. LAB-2918: the Studio dashboard shell uses the shared Desktop channel URI mapping and a build-only compressor to fit its size budget. LAB-3125: export policy-backed provider setup observation from the private GUI plugins package. LAB-2985: export the shared todo reader from session-ui. LAB-3015: lock the product Hub TUF client and catalog schema dependencies."
     },
     {
       "id": "CAT-02",
@@ -719,6 +723,7 @@
         "packages/session-ui/src/timeline/worked-row.tsx"
       ],
       "notes": {
+        "packages/schema/src/config/flag.ts": "LAB-3160: register hub_import in the common feature flag registry.",
         "packages/app/src/session/timeline/message-timeline.tsx": "LAB-2217: select special rows by kind so ordinary assistant rows stay mounted when history supplies their parent.",
         "packages/session-ui/src/timeline-next/row.tsx": "LAB-2217: keep assistant content constructed once per row key and use resultOnly to control visibility.",
         "packages/session-ui/src/timeline/session-timeline-row.tsx": "LAB-2217: keep assistant content constructed once per row key and use resultOnly to control visibility."
