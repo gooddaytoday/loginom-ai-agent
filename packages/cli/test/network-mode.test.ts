@@ -6,6 +6,7 @@ import path from "node:path"
 import { MachinePolicy } from "@loginom-ai-agent/product/policy"
 import { ModelServerRpc } from "@loginom-ai-agent/loginom-host/model-server-rpc"
 import { Definition } from "@loginom-ai-agent/loginom-host/network-settings-rpc"
+import { TerminalPolicyRpc } from "@loginom-ai-agent/loginom-host/settings-rpc"
 import { withRegistrationLock } from "@opencode/client/effect/service"
 import { Effect } from "effect"
 import { OpenCode } from "@opencode/client/promise"
@@ -935,6 +936,52 @@ describe("product defaults of the server", () => {
     }, { LOGINOM_AI_AGENT_DISABLE_MODELS_FETCH: "true" })
     expect(closed.requests).toEqual([])
   }, 60_000)
+
+  for (const kind of ["legacy", "persistent"] as const) {
+    test.skipIf(process.platform === "win32" || (kind === "persistent" && !process.env.LOGINOM_AI_AGENT_PTY_BIN))(
+      `tightening a live contour closes an open PTY (${kind})`, async () => {
+        const model = scriptedModel([])
+        using _server = model.server
+        const { root, project, profile } = await productRoot(model.url, { model: "test/test-model", network: "device" })
+        roots.push(root)
+        const result = await serve(root, async (call, client) => {
+          await active(call, project)
+          const location = { directory: project }
+          const settings = client.rpc(Definition)
+          const terminal = () => client.rpc(TerminalPolicyRpc).terminalPolicy({}, { location })
+          expect(await terminal()).toEqual({ disabled: true, source: "network" })
+
+          const sessionID = (await call("POST", "/api/session", { location })).data.id
+          const spec = { cwd: project, command: "/bin/cat", args: [], title: "Live network", env: {} }
+          const open = async () => kind === "legacy"
+            ? (await client.pty.create({ location, ...spec })).data
+            : client.experimental.persistentPty.create({ sessionID, ...spec })
+          const list = async (signal?: AbortSignal) => kind === "legacy"
+            ? (await client.pty.list({ location }, { signal })).data
+            : client.experimental.persistentPty.list({ sessionID }, { signal })
+
+          for (const mode of ["device", "intranet"] as const) {
+            expect(await settings.saveMode({ mode: "online" }, { location })).toBe("saved")
+            expect(await terminal()).toEqual({ disabled: false })
+
+            const pty = await open()
+            expect(pty.status).toBe("running")
+            expect((await list()).map(({ id }) => id)).toEqual([pty.id])
+
+            expect(await settings.saveMode({ mode }, { location })).toBe("saved")
+            expect(await terminal()).toEqual({ disabled: true, source: "network" })
+            const deadline = AbortSignal.timeout(10_000)
+            while ((await list(deadline)).length > 0) {
+              deadline.throwIfAborted()
+              await Bun.sleep(25)
+            }
+          }
+        }, { LOGINOM_AI_AGENT_CONFIG_DIR: profile.config, LOGINOM_AI_AGENT_DISABLE_MODELS_FETCH: "true" })
+        expect(result.requests).toEqual([])
+        expect(model.hits.count).toBe(0)
+      }, 60_000,
+    )
+  }
 
   test("«Только этот компьютер» repeats S6 without a request off loopback", async () => {
     const root = await temporary("cli-network-device-")

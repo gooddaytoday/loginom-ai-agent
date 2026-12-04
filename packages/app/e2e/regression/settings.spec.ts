@@ -2237,6 +2237,53 @@ for (const width of [1440, 390]) {
 }
 
 for (const width of [1440, 390]) {
+  for (const { locale, toggle, reason } of [
+    { locale: "en", toggle: "Allow the agent to use the terminal", reason: "The terminal is disabled in a closed network." },
+    { locale: "ru", toggle: "Разрешить агенту терминал", reason: "Терминал недоступен в закрытом контуре." },
+  ] as const) {
+    test(`F6 permissions refresh after a live network change (${locale}, ${width}px)`, async ({ page }, info) => {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 })
+      let closed = false
+      await mockWorkspace(page, {
+        name: "Live terminal permissions",
+        directory,
+        seed: { locale },
+        configEntries: [
+          {
+            type: "document",
+            path: "/profile/loginom-ai-agent.jsonc",
+            profile: true,
+            info: { permissions: [{ action: "shell", resource: "*", effect: "ask" }] },
+          },
+        ],
+        onRpc: ({ rpcID, method }) => {
+          if (rpcID === "loginom.permission" && method === "terminalPolicy")
+            return { output: closed ? { disabled: true, source: "network" } : { disabled: false } }
+        },
+      })
+      await page.goto("/settings?tab=permissions")
+      const terminal = page.getByTestId("settings-screen").getByRole("switch", { name: toggle })
+      await expect(terminal).toBeEnabled()
+      await expect(terminal).toBeChecked()
+
+      closed = true
+      await page.evaluate(() => window.dispatchEvent(new Event("focus")))
+      await expect(terminal).toBeDisabled()
+      await expect(terminal).not.toBeChecked()
+      await expect(terminal).toHaveAccessibleDescription(reason)
+      await terminal.scrollIntoViewIfNeeded()
+      await page.screenshot({ path: info.outputPath(`f6-live-${locale}-${width}.png`), animations: "disabled" })
+
+      closed = false
+      await page.evaluate(() => window.dispatchEvent(new Event("focus")))
+      await expect(terminal).toBeEnabled()
+      await expect(terminal).toBeChecked()
+      await expect(terminal).not.toHaveAccessibleDescription(reason)
+    })
+  }
+}
+
+for (const width of [1440, 390]) {
   for (const mode of ["online", "intranet", "device"] as const) {
     test(`F6 permissions show the terminal and administrator locks in ${mode} (${width}px)`, async ({ page }, info) => {
       await page.setViewportSize({ width, height: width === 390 ? 844 : 900 })
