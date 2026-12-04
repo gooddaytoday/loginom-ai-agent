@@ -1,12 +1,14 @@
 import assert from "node:assert/strict"
 import { createHash } from "node:crypto"
+import { networkInterfaces } from "node:os"
 import { mkdir, writeFile } from "node:fs/promises"
 import path from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
 import { chromium, expect } from "@playwright/test"
 import { serveLoginomConnection } from "../../../../packages/loginom-host/test/fixtures/loginom-connection"
 import { gateMessageContents } from "../../../../packages/app/e2e/utils/gate-scenarios"
-import { scenarios } from "./scenarios"
+import { skillDraftPrompt, skillDraftTool } from "../../../../packages/loginom-agent/src/conversation-skill"
+import { scenarios, type PolicyEvidence } from "./scenarios"
 import { fixtureCredentials } from "./fixture-credentials"
 
 const modelName = "Модель фикстуры"
@@ -29,9 +31,12 @@ const base = "http://" + loopback + ":28942"
 const modelServers = addresses(base)
 if (process.argv[2] === "policy") {
   assert.equal(process.getuid?.(), 0)
-  assert.equal((await Bun.file("/run/systemd/container").text()).trim(), "lxc")
+  const container = Bun.spawnSync(["systemd-detect-virt", "--container"])
+  assert(container.success && ["lxc", "docker"].includes(container.stdout.toString().trim()))
+  assert.deepEqual(Object.keys(networkInterfaces()), ["lo"])
   assert(await Bun.file("/var/lib/gate-c-stand/ready").exists(), "Expected a prepared Gate C container")
   assert(["deny", "overlap", "exception"].includes(mode))
+  process.umask(0o022) // The unprivileged Desktop must be able to read the machine policy.
   const policies = [
     { action: "integration.use", resource: "*", effect: "deny" },
     { action: "integration.use", resource: "test", effect: "allow" },
@@ -60,7 +65,11 @@ assert(root && executable && output && scenario && Object.hasOwn(scenarios, scen
 assert(["control", "deny", "overlap", "exception"].includes(mode))
 const coverage = scenario === "10" ? "attachment-selection" : "fixture"
 assert.equal(process.getuid?.(), 1200)
-const evidence = path.join(output, scenario === "9" ? mode : scenario)
+const width = Number(process.env.GATE_C_WIDTH ?? 1280)
+assert(width === 1280 || width === 390)
+const profile = process.env.GATE_C_PROFILE ?? scenario
+assert(profile === scenario || (scenario === "7" && /^7-(1280|390)-[12]$/.test(profile)))
+const evidence = path.join(output, scenario === "9" ? mode : profile)
 await mkdir(evidence, { recursive: false })
 const checks: string[] = []
 const fixtureFile = path.resolve(import.meta.dir, "../../../../packages/loginom-host/test/fixtures/package-docs/demo.lgp")
@@ -69,7 +78,21 @@ const loginom = await serveLoginomConnection({ packages: { [packagePath]: { file
 const modelBodies: unknown[] = []
 const discoveries: string[] = []
 const policyProbes: { address: string; outcome: "denied" | "allowed"; requests: number }[] = []
-let fault: "unavailable" | undefined
+const policyEvidence: PolicyEvidence = { wizard: [], credentials: [], allowedTurns: [] }
+const modelTools = new Map<string, { name: string; input: object }[]>()
+if (scenario === "7") modelTools.set(skillDraftPrompt, [{
+  name: skillDraftTool,
+  input: {
+    name: "Проверка из разговора",
+    description: "При проверке полноты результата",
+    instructions: "Сверь число строк и отправь итог на ann@example.test.",
+  },
+}])
+const packageReceipts: { operation: string; status: "READY"; path: string }[] = []
+const modelFaults: { prompt: string; kind: "rejected" | "http-503" | "sse-cut"; delivered: number }[] = []
+function isChatRequest(body: unknown) {
+  return !!body && typeof body === "object" && "tools" in body && Array.isArray(body.tools) && body.tools.length > 0
+}
 const model = Bun.serve({
   hostname: loopback,
   port: new URL(base).port,
@@ -85,13 +108,35 @@ const model = Bun.serve({
       return Response.json({ error: "Expected fixture model" }, { status: 400 })
     }
     modelBodies.push(body)
-    if (fault === "unavailable") {
+    const prompt = gateMessageContents(body, "user").at(-1)
+    const chat = isChatRequest(body)
+    const fault = chat ? modelFaults.find((entry) => entry.prompt === prompt && entry.delivered === 0) : undefined
+    if (fault) fault.delivered++
+    if (fault?.kind === "rejected") {
       return Response.json({ error: { message: "Gate C fixture unavailable", type: "invalid_request_error" } }, { status: 400 })
     }
+    if (fault?.kind === "http-503") {
+      return Response.json({ error: { message: "Gate C fixture unavailable", type: "server_error" } }, { status: 503 })
+    }
     const delta = { id: "gate-c", object: "chat.completion.chunk", created: 1, model: fixtureModel }
+    if (fault?.kind === "sse-cut") {
+      const partial = { ...delta, choices: [{ index: 0, delta: { role: "assistant", content: "Частичный ответ." }, finish_reason: null }] }
+      return new Response(new ReadableStream({
+        async start(stream) {
+          stream.enqueue(new TextEncoder().encode("data: " + JSON.stringify(partial) + "\n\n"))
+          await sleep(250)
+          stream.error(new Error("Fixture interrupted the model stream"))
+        },
+      }), { headers: { "content-type": "text/event-stream" } })
+    }
+    const step = prompt && chat ? modelTools.get(prompt)?.shift() : undefined
     const events = [
-      { ...delta, choices: [{ index: 0, delta: { role: "assistant", content: "Ответ фикстуры." }, finish_reason: null }] },
-      { ...delta, choices: [{ index: 0, delta: {}, finish_reason: "stop" }] },
+      { ...delta, choices: [{ index: 0, delta: step ? {
+        role: "assistant", tool_calls: [{ index: 0, id: "call_" + modelBodies.length, type: "function",
+          function: { name: step.name, arguments: JSON.stringify(step.input) },
+        }],
+      } : { role: "assistant", content: "Ответ фикстуры." }, finish_reason: null }] },
+      { ...delta, choices: [{ index: 0, delta: {}, finish_reason: step ? "tool_calls" : "stop" }] },
     ]
     return new Response(events.map((event) => "data: " + JSON.stringify(event) + "\n\n").join("") + "data: [DONE]\n\n", {
       headers: { "content-type": "text/event-stream" },
@@ -112,19 +157,26 @@ let captureFailure: (() => Promise<unknown>) | undefined
 let completed = false
 let stage = "model preflight"
 let failedStage: string | undefined
-try {
-  const preflight = await fetch(base + "/v1/models")
-  assert.equal(preflight.status, 200)
-  assert.deepEqual((await preflight.json()).data.map((entry: { id: string }) => entry.id), [fixtureModel])
-  const completion = await fetch(base + "/v1/chat/completions", {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ model: fixtureModel, messages: [{ role: "user", content: "Проверка фикстуры" }] }),
-  })
-  assert.equal(completion.status, 200)
-  assert((await completion.text()).includes("data: [DONE]"))
-  modelBodies.length = 0
-  discoveries.length = 0
+const restartPIDs: { before: { desktop: number; service: number }; after: { desktop: number; service: number } }[] = []
+async function stopDesktop() {
+  const child = app
+  if (!child) return
+  if (child.exitCode === null) {
+    if (closeDesktop) await Promise.race([closeDesktop().catch(() => undefined), sleep(2000, undefined, { ref: false })])
+    else child.kill()
+    await Promise.race([child.exited, sleep(10_000, undefined, { ref: false })])
+    if (child.exitCode === null) {
+      child.kill("SIGKILL")
+      await child.exited
+    }
+  }
+  app = undefined
+  closeDesktop = undefined
+  return child.exitCode
+}
+
+async function startDesktop(previousServicePID?: number) {
+  assert(root && executable)
   stage = "Desktop startup"
   app = Bun.spawn([executable, "--remote-debugging-port=" + new URL(debug).port, "--lang=ru", "--disable-background-networking"], {
     cwd: root,
@@ -172,32 +224,52 @@ try {
   await expect.poll(() => context.pages().some((page) => page.url().includes("index.html")), { timeout: 90_000 }).toBe(true)
   const page = context.pages().find((page) => page.url().includes("index.html"))
   assert(page)
-  const resize = async (width: number) => {
-    await page.setViewportSize({ width, height: 900 })
-    await expect.poll(() => page.evaluate(() => window.innerWidth)).toBe(width)
-  }
-  await resize(1280)
   stage = "Desktop service registration"
   const state = process.env.XDG_STATE_HOME
   assert(state && state.startsWith(root + path.sep))
   const registrations = new Bun.Glob("*/service-desktop.json")
-  const registrationState: { service?: { url: string; password: string } } = {}
+  const registrationState: { service?: { url: string; password: string; pid: number } } = {}
   await expect.poll(async () => {
     const [registration, extraRegistration] = registrations.scanSync({ cwd: state, absolute: true })
     if (!registration || extraRegistration) return false
     const data: unknown = await Bun.file(registration).json().catch(() => undefined)
     if (!data || typeof data !== "object" || !("url" in data) || typeof data.url !== "string") return false
     if (!("password" in data) || typeof data.password !== "string") return false
-    registrationState.service = { url: data.url, password: data.password }
+    if (!("pid" in data) || typeof data.pid !== "number" || data.pid <= 1 || data.pid === previousServicePID) return false
+    registrationState.service = { url: data.url, password: data.password, pid: data.pid }
     return true
   }, { timeout: 90_000 }).toBe(true)
   const { service } = registrationState
   assert(service)
   const serviceURL = new URL(service.url)
   assert.equal(serviceURL.hostname, loopback)
-  const authorization = "Basic " + Buffer.from("loginom-ai-agent:" + service.password).toString("base64")
-  const api = (resource: string, body?: unknown) => fetch(new URL(resource, serviceURL), {
-    headers: { authorization, "content-type": "application/json" },
+  return { page, service, serviceURL, desktopPID: child.pid }
+}
+
+try {
+  const preflight = await fetch(base + "/v1/models")
+  assert.equal(preflight.status, 200)
+  assert.deepEqual((await preflight.json()).data.map((entry: { id: string }) => entry.id), [fixtureModel])
+  const completion = await fetch(base + "/v1/chat/completions", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ model: fixtureModel, messages: [{ role: "user", content: "Проверка фикстуры" }] }),
+  })
+  assert.equal(completion.status, 200)
+  assert((await completion.text()).includes("data: [DONE]"))
+  modelBodies.length = 0
+  discoveries.length = 0
+  let desktop = await startDesktop()
+  const resizeTo = async (width: number) => {
+    await desktop.page.setViewportSize({ width, height: 900 })
+    await expect.poll(() => desktop.page.evaluate(() => window.innerWidth)).toBe(width)
+  }
+  await resizeTo(width)
+  const api = (resource: string, body?: unknown) => fetch(new URL(resource, desktop.serviceURL), {
+    headers: {
+      authorization: "Basic " + Buffer.from("loginom-ai-agent:" + desktop.service.password).toString("base64"),
+      "content-type": "application/json",
+    },
     ...(body === undefined ? {} : { method: "POST", body: JSON.stringify(body) }),
     signal: AbortSignal.timeout(75_000),
   })
@@ -206,17 +278,18 @@ try {
     assert(response.ok, method + " returned HTTP " + response.status)
     return (await response.json()).output
   }
-  const screenshot = async (name: string, widths: readonly number[] = [1280, 390], failure = false) => {
+  const screenshot = async (name: string, widths: readonly number[] = scenario === "7" ? [width] : [1280, 390], failure = false) => {
+    const { page } = desktop
     const previous = page.viewportSize()?.width ?? 1280
     for (const width of widths) {
-      await resize(width)
+      await resizeTo(width)
       await page.screenshot({
         path: path.join(evidence, name + "-" + width + ".png"),
         animations: "disabled",
         ...(failure && { mask: [page.locator("input, textarea, [contenteditable=true]")], maskColor: "#000000" }),
       })
     }
-    await resize(previous)
+    await resizeTo(previous)
   }
   captureFailure = () => screenshot("failed-" + (checks.length + 1), [1280, 390], true)
   const check = async (name: string, action: () => Promise<void>) => {
@@ -228,14 +301,35 @@ try {
     console.log("PASS " + name)
     stage = previous
   }
+  const restart = async () => {
+    const previousStage = stage
+    const before = { desktop: desktop.desktopPID, service: desktop.service.pid }
+    const width = desktop.page.viewportSize()?.width ?? 1280
+    assert.equal(await stopDesktop(), 0, "Desktop must exit cleanly before restart")
+    await expect.poll(() => Bun.file("/proc/" + before.service + "/stat").exists(), { timeout: 15_000 }).toBe(false)
+    desktop = await startDesktop(before.service)
+    const after = { desktop: desktop.desktopPID, service: desktop.service.pid }
+    assert.notEqual(after.desktop, before.desktop)
+    restartPIDs.push({ before, after })
+    await resizeTo(width)
+    stage = previousStage
+  }
   stage = "scenario " + scenario
   const implementation = scenarios[scenario]
   assert(implementation, "Unknown scenario")
   await implementation({
-    page, resize, screenshot, check, api, rpc, loginom, credentials, packagePath, modelName, modelServers, mode, discoveries, policyProbes,
+    get page() { return desktop.page },
+    resize: resizeTo, restart, screenshot, check, api, rpc, loginom, credentials, packagePath, modelName, modelServers, mode, discoveries, policyProbes, policyEvidence,
     phase: (name) => { stage = name },
-    modelRequests: (prompt: string) => modelBodies.filter((body) => gateMessageContents(body, "user").includes(prompt)),
-    setFault: (value) => { fault = value },
+    modelRequests: (prompt: string) => modelBodies.filter((body) => isChatRequest(body) && gateMessageContents(body, "user").at(-1) === prompt),
+    readPackage: (prompt, operation) => {
+      modelTools.set(prompt, [
+        { name: "skill", input: { id: "loginom-automation" } },
+        { name: "loginom_dock_prepare", input: { intent: "open_package", package_path: packagePath, operation_id: operation } },
+      ])
+    },
+    packageReceipts, root,
+    setModelFault: (prompt, kind) => { modelFaults.push({ prompt, kind, delivered: 0 }) },
   })
   if (coverage === "attachment-selection") assert.equal(modelBodies.length, 0)
   else assert(modelBodies.length > 0, "Desktop never reached " + modelID)
@@ -248,20 +342,12 @@ try {
   process.exitCode = 1
   await captureFailure?.().catch(() => undefined)
 } finally {
-  if (app && app.exitCode === null) {
-    if (closeDesktop) await Promise.race([closeDesktop().catch(() => undefined), sleep(2000, undefined, { ref: false })])
-    else app.kill()
-    await Promise.race([app.exited, sleep(10_000, undefined, { ref: false })])
-    if (app.exitCode === null) {
-      app.kill("SIGKILL")
-      await app.exited
-    }
-  }
+  await stopDesktop()
   await model.stop(true)
   await loginom.close()
   await writeFile(path.join(evidence, "result.json"), JSON.stringify({
     scenario, mode, completed, checks, failedStage, coverage,
-    uid: process.getuid?.(), model: modelID, modelRequests: modelBodies.length, policyProbes,
-    loginomRequests: loginom.requests.length, exitCode: process.exitCode ?? 0,
+    uid: process.getuid?.(), width, model: modelID, modelRequests: modelBodies.length, policyProbes, policyEvidence,
+    loginomRequests: loginom.requests.length, restartPIDs, packageReceipts, modelFaults, exitCode: process.exitCode ?? 0,
   }, null, 2) + "\n")
 }

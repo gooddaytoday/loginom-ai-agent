@@ -1,12 +1,21 @@
 import assert from "node:assert/strict"
+import { mkdir, writeFile } from "node:fs/promises"
+import path from "node:path"
 import { expect, type Page } from "@playwright/test"
-import { gateMessageContents } from "../../../../packages/app/e2e/utils/gate-scenarios"
+import { gateMessageContents, gateToolReceipts } from "../../../../packages/app/e2e/utils/gate-scenarios"
 import type { serveLoginomConnection } from "../../../../packages/loginom-host/test/fixtures/loginom-connection"
 import type { fixtureCredentials } from "./fixture-credentials"
+
+export interface PolicyEvidence {
+  wizard: { entry: "model" | "settings"; width: number; visible: boolean }[]
+  credentials: { route: string; status: number; issue: string }[]
+  allowedTurns: { width: number; requests: number }[]
+}
 
 interface Run {
   page: Page
   resize: (width: number) => Promise<void>
+  restart: () => Promise<void>
   screenshot: (name: string, widths?: readonly number[]) => Promise<void>
   check: (name: string, action: () => Promise<void>) => Promise<void>
   api: (route: string, body?: unknown) => Promise<Response>
@@ -14,14 +23,18 @@ interface Run {
   loginom: Awaited<ReturnType<typeof serveLoginomConnection>>
   credentials: ReturnType<typeof fixtureCredentials>
   phase: (name: string) => void
+  root: string
   packagePath: string
   modelName: string
   modelServers: { allowed: string; denied: string }
   mode: string
   discoveries: string[]
   policyProbes: { address: string; outcome: "denied" | "allowed"; requests: number }[]
+  policyEvidence: PolicyEvidence
   modelRequests: (prompt: string) => unknown[]
-  setFault: (value: "unavailable" | undefined) => void
+  readPackage: (prompt: string, operation: string) => void
+  packageReceipts: { operation: string; status: "READY"; path: string }[]
+  setModelFault: (prompt: string, kind: "rejected" | "http-503" | "sse-cut") => void
 }
 
 const editor = (page: Page) => page.locator('[data-component="composer-editor"]:visible')
@@ -35,13 +48,23 @@ const timeout = { timeout: 90_000 }
 async function send(page: Page, prompt: string) {
   await expect(editor(page)).toBeEditable(timeout)
   await editor(page).fill(prompt)
+  await expect(editor(page)).toHaveText(prompt, timeout)
   await page.locator('[data-action="composer-submit"]:visible').click(timeout)
 }
 
-async function turn(run: Run, prompt: string) {
-  const previous = await answer(run.page).count()
+async function turn(run: Run, prompt: string, approveLoginom = false) {
   await send(run.page, prompt)
-  await expect(answer(run.page)).toHaveCount(previous + 1, timeout)
+  const userMessage = timeline(run.page).locator("[data-message-id]").filter({ has: exact(run.page, prompt) }).last()
+  const reply = userMessage.locator("xpath=following::*[@data-message-id]").getByText("Ответ фикстуры.", { exact: true })
+  if (approveLoginom) {
+    const approve = button(run.page, "Разрешить один раз").last()
+    await expect.poll(async () => {
+      if (await approve.isVisible()) await approve.click()
+      return reply.first().isVisible()
+    }, timeout).toBe(true)
+  } else {
+    await expect(reply.first()).toBeVisible(timeout)
+  }
   assert(run.modelRequests(prompt).length > 0, "The user turn was not observed by test/test-model")
 }
 
@@ -52,14 +75,19 @@ async function sidebar(page: Page) {
 
 async function leaveSettings(page: Page) {
   const back = button(page, "Назад в приложение")
-  if (await back.isVisible()) await back.click(timeout)
+  if (await back.isVisible()) {
+    await back.click(timeout)
+    await expect(page.getByTestId("settings-screen")).toBeHidden(timeout)
+  }
 }
 
 async function newConversation(page: Page) {
   await leaveSettings(page)
   await sidebar(page)
   await button(page, "Новый разговор").first().click(timeout)
+  await expect(timeline(page)).toBeHidden(timeout)
   await expect(editor(page)).toBeEditable(timeout)
+  await expect(editor(page)).toHaveText("", timeout)
 }
 
 async function settings(page: Page, name: string) {
@@ -130,92 +158,175 @@ async function scenario1(run: Run) {
 }
 
 async function scenario4(run: Run) {
-  const { page, check, screenshot } = run
+  const { check, screenshot } = run
   const rules = "Узлы называй по смыслу, по-русски. Перед расчётом выручки проверь пустые значения."
   const first = "Начни разговор о продажах."
   await connect(run)
-  await newConversation(page)
-  await turn(run, first)
-  assert(!gateMessageContents(run.modelRequests(first).at(-1), "system").join("\n").includes(rules))
-  const panel = await settings(page, "Инструкции")
-  const input = panel.getByRole("textbox", { name: "Инструкции", exact: true })
-  await input.fill(rules)
-  await panel.getByRole("button", { name: "Сохранить", exact: true }).click()
-  await expect(panel.getByRole("status")).toHaveText("")
-  await expect(input).toHaveValue(rules)
-  await leaveSettings(page)
-  await expect(timeline(page).getByText(first, { exact: true })).toBeVisible(timeout)
-  for (const [kind, prompt] of [
-    ["existing", "Продолжи в этом разговоре."],
-    ["new", "Начни новый разговор по правилам."],
-  ] satisfies [string, string][]) {
-    await check("Правила в запросе и метка · " + kind, async () => {
-      if (kind === "new") {
-        await newConversation(page)
-        await expect(timeline(page).getByText(first, { exact: true })).toHaveCount(0)
-      }
-      await turn(run, prompt)
-      const request = run.modelRequests(prompt).at(-1)
-      expect(gateMessageContents(request, "system").join("\n")).toContain(rules)
-      const summary = button(page, /^Работал .+ · учёл ваши инструкции$/).last()
-      await expect(summary).toBeVisible(timeout)
-      await summary.click()
-      await expect(exact(page, "Учёл ваши инструкции").last()).toBeVisible(timeout)
-      await screenshot("rules-" + kind)
-    })
+  await newConversation(run.page)
+  await check("До сохранения правил · 0/1", async () => {
+    await turn(run, first)
+    expect(gateMessageContents(run.modelRequests(first).at(-1), "system").join("\n")).not.toContain(rules)
+    await expect(button(run.page, /^Работал .+ · учёл ваши инструкции$/)).toHaveCount(0)
+  })
+  await check("Холодный рестарт Desktop и службы с сохранёнными правилами", async () => {
+    const panel = await settings(run.page, "Инструкции")
+    const instructions = panel.getByRole("textbox", { name: "Инструкции", exact: true })
+    await instructions.fill(rules)
+    await panel.getByRole("button", { name: "Сохранить", exact: true }).click()
+    await expect(panel.getByRole("status")).toHaveText("")
+    await expect(instructions).toHaveValue(rules)
+    await leaveSettings(run.page)
+    await run.restart()
+    run.phase("Старый разговор после холодного рестарта")
+    const original = timeline(run.page).getByText(first, { exact: true })
+    const row = run.page.locator('[data-component="home-session-row"]')
+      .filter({ has: exact(run.page, "Ответ фикстуры.") })
+    await expect.poll(async () => (await original.isVisible()) || (await row.isVisible()), timeout).toBe(true)
+    if (!(await original.isVisible())) {
+      await row.click(timeout)
+    }
+    await expect(original).toBeVisible(timeout)
+  })
+  const page = run.page
+  for (const kind of ["existing", "new"]) {
+    if (kind === "new") {
+      await newConversation(page)
+      await expect(timeline(page).getByText(first, { exact: true })).toHaveCount(0)
+    }
+    for (const index of [1, 2, 3]) {
+      await check("Правила в запросе · " + kind + " · " + index, async () => {
+        const readsPackage = index === 3
+        const operation = "gate-rules-" + kind
+        const prompt = readsPackage ? "Открой Продажи.lgp для проверки · " + kind : "Продолжи разговор · " + kind + " · " + index
+        if (readsPackage) run.readPackage(prompt, operation)
+        await turn(run, prompt, readsPackage)
+        const requests = run.modelRequests(prompt)
+        for (const request of requests) expect(gateMessageContents(request, "system").join("\n")).toContain(rules)
+        if (!readsPackage) return
+        expect(requests.flatMap(gateToolReceipts)).toContainEqual(expect.objectContaining({
+          prepared: true,
+          workspace: expect.objectContaining({
+            operation_id: operation, status: "READY",
+            package_ref: expect.objectContaining({ path: run.packagePath, persisted: true }),
+          }),
+        }))
+        run.packageReceipts.push({ operation, status: "READY", path: run.packagePath })
+        const summary = button(page, /^Работал .+ · учёл ваши инструкции$/).last()
+        await expect(summary).toBeVisible(timeout)
+        await summary.click()
+        for (const width of [1280, 390]) {
+          await run.resize(width)
+          const label = exact(page, "Учёл ваши инструкции").last()
+          await expect(label).toBeVisible(timeout)
+          await label.scrollIntoViewIfNeeded()
+          await screenshot("rules-" + kind, [width])
+        }
+        await run.resize(1280)
+      })
+    }
   }
 }
 
 async function scenario7(run: Run) {
-  const { page, check, screenshot } = run
+  const { check, screenshot } = run
   const name = "Проверка строк"
-  const card = (title: string) => page.getByRole("article").filter({ has: page.getByRole("heading", { name: title, exact: true }) })
+  const description = "При проверке полноты"
+  const instructions = "Сопоставь число строк источника и результата."
+  const imported = "Проверка входного порта"
+  const folderSkill = "Проверка по справке"
+  const conversationSkill = "Проверка из разговора"
+  const card = (title: string) => run.page.getByRole("article").filter({
+    has: run.page.getByRole("heading", { name: title, exact: true }),
+  })
   const mySkills = async () => {
-    await catalog(page)
-    await page.getByRole("group", { name: "Разделы каталога" }).getByRole("button", { name: "Мои", exact: true }).click(timeout)
+    await catalog(run.page)
+    await run.page.getByRole("group", { name: "Разделы каталога" }).getByRole("button", { name: "Мои", exact: true }).click(timeout)
+  }
+  const fillDraft = async (title: string, when = description) => {
+    await button(run.page, "Создать своё").click(timeout)
+    await run.page.getByLabel("Название", { exact: true }).fill(title)
+    await run.page.getByLabel("Когда агент его применяет", { exact: true }).fill(when)
+    await run.page.getByLabel("Что делать", { exact: true }).fill(instructions)
+  }
+  const openTrial = async (title: string) => {
+    await expect(editor(run.page).locator('[data-mention="skill"]')).toHaveText("@" + title, timeout)
+    await expect(run.page.getByRole("status").filter({ hasText: "Проба навыка «" + title + "»" })).toBeVisible(timeout)
   }
   await connect(run)
-  await leaveSettings(page)
-  await button(page, "Главная").click(timeout)
-  const project = page.locator('[data-component="home-project-row"]').filter({ has: exact(page, "Проект по умолчанию") })
+  run.phase("Выбор проекта по умолчанию")
+  await leaveSettings(run.page)
+  await sidebar(run.page)
+  await button(run.page, "Главная").click(timeout)
+  const project = run.page.locator('[data-component="home-project-row"]').filter({ has: exact(run.page, "Проект по умолчанию") })
+  const projectDropdown = run.page.locator('[data-component="home-projects-dropdown"]')
+  if (await projectDropdown.isVisible()) await projectDropdown.click(timeout)
   await expect(project).toBeVisible(timeout)
   if (await project.getAttribute("aria-current") !== "page") await project.click(timeout)
-  await expect(project).toHaveAttribute("aria-current", "page", timeout)
-  await check("Каталог и условия комплектного действия", async () => {
+  if (await projectDropdown.isVisible()) await expect(projectDropdown).toContainText("Проект по умолчанию", timeout)
+  else await expect(project).toHaveAttribute("aria-current", "page", timeout)
+
+  await check("1 · Каталог и права комплектного действия", async () => {
+    const { page } = run
     await catalog(page)
     await expect(page.getByRole("article").getByRole("heading")).toHaveText([
       "Построить сценарий Loginom", "Документировать", "Создать дашборд", "Проверить",
     ], timeout)
+    const tier = page.getByRole("group", { name: "Кто подготовил" })
+    await tier.getByRole("button", { name: "Сообщество", exact: true }).click()
+    await expect(page.getByRole("article")).toHaveCount(0, timeout)
+    await tier.getByRole("button", { name: "Loginom", exact: true }).click()
     await card("Документировать").getByRole("button", { name: "Запустить", exact: true }).click()
     const detail = page.getByRole("dialog", { name: "Документировать", exact: true })
     await expect(detail.getByRole("heading", { name: "Что будет разрешено" })).toBeVisible(timeout)
+    await expect(detail.getByText("Прочитать локальный пакет и создать документ встроенным генератором.", { exact: true })).toBeVisible(timeout)
+    await screenshot("07-catalog")
     await detail.getByRole("button", { name: "Закрыть", exact: true }).last().click()
-    await screenshot("catalog")
   })
-  await check("Создание, проба, включение и выключение своего навыка", async () => {
-    await button(page, "Создать своё").click(timeout)
-    await page.getByLabel("Название", { exact: true }).fill(name)
-    await page.getByLabel("Когда агент его применяет", { exact: true }).fill("При проверке полноты")
-    await page.getByLabel("Что делать", { exact: true }).fill("Сопоставь число строк источника и результата.")
+  await check("2 · Черновик с нуля, автор и отправка на проверку", async () => {
+    const { page } = run
+    await fillDraft(name)
+    await screenshot("07-new-skill")
     await button(page, "Сохранить черновик").click(timeout)
     await expect(card(name).getByText("Черновик", { exact: true })).toBeVisible(timeout)
+    await expect(card(name).getByRole("button", { name: "Отправить на проверку", exact: true })).toBeDisabled()
+    await expect(card(name).getByText("Скоро", { exact: true })).toBeVisible(timeout)
+    await screenshot("07-saved-draft")
+    await page.getByRole("group", { name: "Разделы каталога" }).getByRole("button", { name: "Каталог", exact: true }).click()
+    await page.getByRole("group", { name: "Кто подготовил" }).getByRole("button", { name: "Свои", exact: true }).click()
+    await expect(page.getByRole("article").getByRole("heading")).toHaveText([name], timeout)
+  })
+  await check("3 · Проба навыка в новом разговоре", async () => {
+    const { page } = run
     await card(name).getByRole("button", { name: "Попробовать", exact: true }).click()
-    await expect(editor(page).locator('[data-mention="skill"]')).toHaveText("@" + name, timeout)
-    await screenshot("trial")
+    await openTrial(name)
+    await screenshot("07-skill-trial")
     await page.locator('[data-action="composer-submit"]:visible').click(timeout)
     await expect(answer(page)).toBeVisible(timeout)
-    await mySkills()
-    await card(name).getByRole("button", { name: "Включить", exact: true }).click()
-    await expect(card(name).getByText("Включён", { exact: true })).toBeVisible(timeout)
-    await card(name).getByRole("button", { name: "Выключить", exact: true }).click()
-    await expect(card(name).getByText("Выключен", { exact: true })).toBeVisible(timeout)
-    await page.reload()
-    await mySkills()
-    await expect(card(name).getByText("Выключен", { exact: true })).toBeVisible(timeout)
-    await screenshot("skill-disabled")
+    await expect(exact(page, "Применил навык «" + name + "»")).toBeVisible(timeout)
   })
-  await check("Импорт SKILL.md как своего черновика", async () => {
-    const imported = "Проверка входного порта"
+  await check("4 · Обычный ход после пробы не получает её инструкции", async () => {
+    const prompt = "Почему небо голубое?"
+    await turn(run, prompt)
+    const request = run.modelRequests(prompt).at(-1)
+    expect(gateMessageContents(request, "user").concat(gateMessageContents(request, "system")).join("\n")).not.toContain(instructions)
+    await screenshot("07-skill-trial-follow-up")
+  })
+  await check("5 · Включение, выключение и список навыков в новых разговорах", async () => {
+    for (const enabled of [true, false]) {
+      await mySkills()
+      await card(name).getByRole("button", { name: enabled ? "Включить" : "Выключить", exact: true }).click()
+      await expect(card(name).getByText(enabled ? "Включён" : "Выключен", { exact: true })).toBeVisible(timeout)
+      await screenshot(enabled ? "07-enabled" : "07-disabled")
+      await newConversation(run.page)
+      const prompt = "Проверь доступность навыков · " + (enabled ? "включён" : "выключен")
+      await turn(run, prompt)
+      const guidance = gateMessageContents(run.modelRequests(prompt).at(-1), "system").join("\n")
+      assert.equal(guidance.includes(description), enabled)
+    }
+  })
+  await check("6 · Импорт SKILL.md и папки со справкой", async () => {
+    const { page } = run
+    await mySkills()
     await button(page, "Создать своё").click(timeout)
     await button(page, "Из файла").click(timeout)
     await page.getByLabel("Выбрать SKILL.md", { exact: true }).setInputFiles({
@@ -225,7 +336,54 @@ async function scenario7(run: Run) {
     await expect(page.getByLabel("Что делать", { exact: true })).toHaveValue("Сверь имена полей.")
     await button(page, "Сохранить черновик").click(timeout)
     await expect(card(imported).getByText("Не проверен Loginom", { exact: true })).toBeVisible(timeout)
-    await screenshot("import")
+
+    const folder = path.join(run.root, "skill-fixture")
+    await mkdir(path.join(folder, "references"), { recursive: true })
+    await writeFile(path.join(folder, "SKILL.md"), "---\nname: " + folderSkill + "\ndescription: При проверке справки\n---\nСверь поля по references/rules.md.")
+    await writeFile(path.join(folder, "references", "rules.md"), "Для каждого узла сверь имена полей.")
+    await writeFile(path.join(folder, "run.sh"), "exit 0\n")
+    await button(page, "Создать своё").click(timeout)
+    await button(page, "Из файла").click(timeout)
+    await page.getByLabel("Выбрать папку с навыком", { exact: true }).setInputFiles(folder)
+    await expect(exact(page, "references/rules.md")).toBeVisible(timeout)
+    await expect(exact(page, "Пропущенные файлы: run.sh")).toBeVisible(timeout)
+    await screenshot("07-skill-import")
+    await button(page, "Сохранить черновик").click(timeout)
+    await card(folderSkill).getByRole("button", { name: "Попробовать", exact: true }).click()
+    const consent = page.getByRole("dialog", { name: folderSkill })
+    await expect(consent).toContainText("Loginom этот навык не проверял")
+    await consent.getByRole("button", { name: "Понимаю, продолжить", exact: true }).click()
+    await openTrial(folderSkill)
+  })
+  await check("7 · Включение и проба прямо из формы", async () => {
+    const { page } = run
+    await mySkills()
+    await fillDraft("Включение из формы", "При сверке результатов")
+    await button(page, "Включить").click(timeout)
+    await expect(card("Включение из формы").getByText("Включён", { exact: true })).toBeVisible(timeout)
+    await fillDraft("Проба из формы")
+    await button(page, "Попробовать").click(timeout)
+    await openTrial("Проба из формы")
+    await page.locator('[data-action="composer-submit"]:visible').click(timeout)
+    await expect(answer(page)).toBeVisible(timeout)
+  })
+  await check("8 · Из разговора, удаление личных данных и холодное чтение", async () => {
+    const { page } = run
+    await button(page, "Сохранить как навык").click(timeout)
+    await expect(page.getByRole("heading", { name: "Новый навык", exact: true })).toBeVisible(timeout)
+    const personal = page.getByRole("listitem").filter({ has: exact(page, "ann@example.test") })
+    await personal.getByRole("button", { name: "Убрать", exact: true }).click(timeout)
+    await expect(page.getByLabel("Что делать", { exact: true })).not.toHaveValue(/ann@example\.test/)
+    await screenshot("07b-redacted")
+    await button(page, "Сохранить черновик").click(timeout)
+    await expect(card(conversationSkill).getByText("Из разговора", { exact: true })).toBeVisible(timeout)
+    await run.restart()
+    await mySkills()
+    for (const title of [conversationSkill, imported, folderSkill]) {
+      await expect(card(title).getByText("Черновик", { exact: true })).toBeVisible(timeout)
+    }
+    await expect(card(name).getByText("Выключен", { exact: true })).toBeVisible(timeout)
+    await screenshot("07b-own-catalog")
   })
 }
 
@@ -235,16 +393,25 @@ async function scenario8(run: Run) {
   await newConversation(page)
   await turn(run, "Проверка перед сбоем.")
   await check("Сбой подставной модели и следующий успешный ход", async () => {
-    run.setFault("unavailable")
     const prompt = "Ответь во время сбоя модели."
+    run.setModelFault(prompt, "rejected")
     await send(page, prompt)
     await expect.poll(() => run.modelRequests(prompt).length, timeout).toBeGreaterThan(0)
     await expect(timeline(page).getByRole("status").getByText("Агент остановился: запрос отклонён", { exact: true }))
       .toBeVisible(timeout)
     await screenshot("model-fault")
-    run.setFault(undefined)
     await turn(run, "Ответь после восстановления модели.")
   })
+  for (const kind of ["http-503", "sse-cut"] as const) {
+    await check("Сбой потока модели · " + kind, async () => {
+      const prompt = "Подготовь ответ во время сбоя · " + kind
+      run.setModelFault(prompt, kind)
+      await turn(run, prompt)
+      expect(run.modelRequests(prompt).length).toBeGreaterThanOrEqual(2)
+      await turn(run, "Ответь в том же разговоре после сбоя · " + kind)
+      await screenshot("model-" + kind + "-recovered")
+    })
+  }
   await check("При отключении Loginom список пакетов не показывает готовность", async () => {
     await run.loginom.close()
     await packagePicker(page)
@@ -255,7 +422,7 @@ async function scenario8(run: Run) {
 }
 
 async function scenario9(run: Run) {
-  const { page, check, screenshot, mode, discoveries, policyProbes } = run
+  const { page, check, screenshot, mode, discoveries, policyProbes, policyEvidence } = run
   const restricted = mode !== "control"
   const canOpenWizard = mode === "control" || mode === "exception"
   await connect(run)
@@ -273,9 +440,11 @@ async function scenario9(run: Run) {
       else await expect(external.first()).toBeVisible(timeout)
       await screenshot("model-picker", [width])
       await page.keyboard.press("Escape")
-      await turn(run, "Ответь разрешённой моделью. Ширина " + width + ".")
+      const prompt = "Ответь разрешённой моделью. Ширина " + width + "."
+      await turn(run, prompt)
+      policyEvidence.allowedTurns.push({ width, requests: run.modelRequests(prompt).length })
     })
-    for (const entry of ["model", "settings"]) {
+    for (const entry of ["model", "settings"] as const) {
       await check("Мастер своего сервера · " + entry + " · " + width, async () => {
         if (entry === "model") {
           await model(page).click(timeout)
@@ -288,6 +457,7 @@ async function scenario9(run: Run) {
         const custom = providers.getByText(wizardName, { exact: true })
         if (canOpenWizard) await expect(custom).toBeVisible(timeout)
         else await expect(custom).toHaveCount(0)
+        policyEvidence.wizard.push({ entry, width, visible: await custom.isVisible() })
         await screenshot(entry + "-providers", [width])
         if (canOpenWizard) {
           await custom.click(timeout)
@@ -309,13 +479,18 @@ async function scenario9(run: Run) {
   if (!restricted) return
   await check("Запрещённые запросы не сохраняют учётные данные", async () => {
     const key = "fixture-value"
-    for (const response of [
-      await run.api("/api/integration/anthropic/connect/key", { key }),
-      await run.api("/api/credential", { integrationID: "anthropic", label: "Fixture", value: { type: "key", key } }),
-    ]) {
+    const before = discoveries.length
+    for (const [route, body] of [
+      ["/api/integration/anthropic/connect/key", { key }],
+      ["/api/credential", { integrationID: "anthropic", label: "Fixture", value: { type: "key", key } }],
+    ] as const) {
+      const response = await run.api(route, body)
       assert.equal(response.status, 400)
-      assert.equal((await response.json()).kind, "integration_policy")
+      const { kind } = await response.json()
+      assert.equal(kind, "integration_policy")
+      policyEvidence.credentials.push({ route, status: response.status, issue: kind })
     }
+    assert.equal(discoveries.length, before)
     const credentials = await run.api("/api/credential")
     assert(credentials.ok)
     assert.deepEqual((await credentials.json()).data, [])
