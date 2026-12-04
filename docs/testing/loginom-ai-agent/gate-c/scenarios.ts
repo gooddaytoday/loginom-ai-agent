@@ -170,12 +170,14 @@ async function selectTrialFolder(page: Page) {
   const window = folderWindow()
   if (!window) return
   assert.match(window, /^\d+$/, "Expected one native folder picker")
-  assert.equal(x("windowfocus", "--sync", window, "key", "--clearmodifiers", "ctrl+l").exitCode, 0)
-  assert.equal(x("type", "--clearmodifiers", directory).exitCode, 0)
+  // Switch GTK from Recent to the filesystem before entering the directory.
+  assert.equal(x(
+    "windowfocus", "--sync", window, "sleep", "0.3", "key", "--clearmodifiers", "alt+Home",
+    "sleep", "0.5", "key", "--clearmodifiers", "ctrl+l",
+    "sleep", "0.25", "type", "--clearmodifiers", "--delay", "20", directory,
+  ).exitCode, 0)
+  await sleep(250)
   assert.equal(x("key", "Return").exitCode, 0)
-  // GTK may navigate to the entered folder before accepting it.
-  await sleep(500)
-  if (folderWindow() === window) assert.equal(x("key", "Return").exitCode, 0)
 }
 
 async function scenario7(run: Run) {
