@@ -289,6 +289,48 @@ for (const newTimeline of [false, true]) {
   for (const width of [1440, 390]) {
     const viewport = `${newTimeline ? "new" : "original"} timeline at ${width}px`
 
+    test(`focus after actions: Escape dismisses a comparison link tooltip before leaving in the ${viewport}`, async ({
+      page,
+    }, testInfo) => {
+      const { card, sessionID } = await setupPackageChanges(page, {
+        review: "changes",
+        schemaLinkCounts: true,
+        width,
+        newTimeline,
+      })
+
+      const opener = card.getByRole("button", { name: "Посмотреть на схеме", exact: true })
+      await opener.press("Enter")
+      const heading = page.getByRole("heading", { name: "Изменения в «Продажи.lgp»", exact: true })
+      const graph = page.getByRole("region", { name: "Схема пакета с изменениями" })
+      const count = graph.getByRole("button", { name: /^Число строк на связи Импорт продаж → Фильтр по дате:/ })
+      const tooltip = page.getByRole("tooltip", { name: /^Число строк на связи Импорт продаж → Фильтр по дате:/ })
+
+      await count.click()
+      await expect(tooltip).toBeVisible()
+      await expect(count).toBeFocused()
+      await page.keyboard.press("Escape")
+      await expect(heading).toBeVisible()
+      await expect(tooltip).toBeHidden()
+      await expect(count).toBeFocused()
+
+      await page.screenshot({ path: testInfo.outputPath(`comparison-link-escape-${width}.png`), animations: "disabled" })
+
+      const mode = page.getByRole("button", { name: "С изменениями", exact: true })
+      await mode.focus()
+      await mode.hover()
+      await count.hover()
+      await expect(tooltip).toBeVisible()
+      await page.keyboard.press("Escape")
+      await expect(heading).toBeVisible()
+      await expect(tooltip).toBeHidden()
+      await expect(mode).toBeFocused()
+
+      await page.keyboard.press("Escape")
+      await expect(page).toHaveURL(sessionHref(sessionID))
+      await expect(opener).toBeFocused()
+    })
+
     test(`focus after actions: enters the named comparison and returns to its opener in the ${viewport}`, async ({
       page,
     }, testInfo) => {
