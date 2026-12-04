@@ -31,4 +31,12 @@ export default {
   "releaseNotes.action.next": "Далее",
   "releaseNotes.action.hideFuture": "Больше не показывать",
   "releaseNotes.media.alt": "Предварительный просмотр выпуска",
+  "action.reload": "Перезагрузить и обновить",
+  "action.reloading": "Перезагружаем…",
+  "web.ready.title": "Обновление готово",
+  "web.ready.message": "Доступна новая версия Loginom AI Agent. Перезагрузите приложение, чтобы обновить все открытые окна.",
+  "web.reload": "Перезагрузить",
+  "web.reset.title": "Загрузить с сервера заново",
+  "web.reset.description": "Удалите сохранённую копию приложения и загрузите текущую версию с сервера.",
+  "web.reset.action": "Загрузить с сервера заново",
 }

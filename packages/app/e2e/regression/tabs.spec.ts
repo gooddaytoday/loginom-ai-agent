@@ -240,7 +240,7 @@ for (const viewport of [
     const graph = page.getByRole("region", { name: "Схема пакета" })
 
     await plus.click()
-    await page.getByRole("menuitem", { name: "Пакет из Loginom…" }).click()
+    await page.getByRole("menuitem", { name: "Выбрать пакет из Loginom…", exact: true }).click()
     const picker = page.getByRole("dialog", { name: "Из Loginom" })
     await picker.locator('input[accept=".lgp"]').setInputFiles(fileURLToPath(attachedPackages.get("reference.lgp")!))
     await expect(page.getByRole("button", { name: "Убрать пакет reference.lgp" })).toBeVisible()
@@ -771,7 +771,7 @@ for (const viewport of [
       .locator('[data-action="composer-attach"], [data-action="composer-attach-file"]')
       .filter({ visible: true })
       .click()
-    await page.getByRole("menuitem", { name: "Пакет из Loginom…" }).click()
+    await page.getByRole("menuitem", { name: "Выбрать пакет из Loginom…", exact: true }).click()
     const picker = page.getByRole("dialog", { name: "Из Loginom" })
     const rows = picker.getByRole("group", { name: "Содержимое папки" }).getByRole("button")
     await expect(rows).toHaveText(["Архив", /Продажи\.lgp/, /Баланс\.lgp/])
@@ -902,7 +902,7 @@ for (const viewport of [
     await page.setViewportSize(viewport)
     const packageActions = page.getByRole("heading", { name: "Что сделать с пакетом" })
 
-    await packageActions.locator("..").getByRole("link", { name: "Ещё действия в каталоге" }).click()
+    await packageActions.locator("..").getByRole("link", { name: "Открыть действия в каталоге" }).click()
     await expect(page).toHaveURL(/\/page\/loginom-gui\/catalog$/)
     await page.goBack()
     await expect(page.getByRole("heading", { name: "Архив.lgp" })).toBeVisible()
@@ -1150,7 +1150,7 @@ for (const viewport of [
     status = "unconfigured"
     await page.getByRole("button", { name: "Из Loginom" }).click()
     await expect(connection).toBeVisible()
-    await expect(picker.getByRole("button", { name: "Файл .lgp с компьютера" })).toBeVisible()
+    await expect(picker.getByRole("button", { name: "Выбрать файл .lgp с компьютера", exact: true })).toBeVisible()
     await expect(picker.getByRole("textbox")).toHaveCount(0)
     await expect(picker.getByRole("region", { name: "Недавние" })).toHaveCount(0)
   }

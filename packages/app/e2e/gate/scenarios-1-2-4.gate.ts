@@ -162,7 +162,7 @@ test("Сценарий 2. Описать пакет для коллеги", asyn
       await page.getByRole("button", { name: "Выбрать пакет", exact: true }).click()
       await page
         .getByRole("dialog", { name: "Документировать: какой пакет?", exact: true })
-        .getByRole("button", { name: "Файл .lgp с компьютера", exact: true })
+        .getByRole("button", { name: "Выбрать файл .lgp с компьютера", exact: true })
         .click()
       await page.getByLabel("Локальный пакет (.lgp)", { exact: true }).fill(path.join(directory, packageName))
       await page.getByRole("button", { name: "Далее", exact: true }).click()

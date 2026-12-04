@@ -1,7 +1,9 @@
 import type { JsonValue, SessionMessageInfo } from "@opencode/client/promise"
 import { ToolRenderer, type ToolProjectionCall, type ToolRendererProps } from "@opencode/plugin/gui/builtin"
 import type { ToolRenderContribution, ToolRenderers, ToolSeparation } from "@opencode/session-ui/context"
+import { Predicate } from "effect"
 import { createMemo, For, mergeProps } from "solid-js"
+import { useLanguage } from "@/runtime/i18n/language"
 import { usePluginHost, type Item } from "@/runtime/plugin/host"
 import { Contribution } from "@/runtime/plugin/render"
 
@@ -12,6 +14,24 @@ type RendererEntry = {
   project?: ToolRenderer["project"]
 }
 
+function localizedGroup(group: JsonValue | undefined, locale: string, legacySummary?: string) {
+  if (!Predicate.isObject(group) || Array.isArray(group)) return
+
+  const translations = group.translations
+
+  if (Predicate.isObject(translations) && !Array.isArray(translations)) {
+    const summary = translations[locale]
+
+    if (Predicate.isString(summary) && summary) return summary === group.summary ? undefined : { ...group, summary }
+  }
+
+  if (!legacySummary || !Predicate.isString(group.formID) || !group.formID) return
+
+  if (!Predicate.isString(group.summary) || !group.summary || group.summary === legacySummary) return
+
+  return { ...group, summary: legacySummary }
+}
+
 const projectionKey = (messageID: string, callID: string) => JSON.stringify([messageID, callID])
 
 export function createToolRenderers(
@@ -19,6 +39,7 @@ export function createToolRenderers(
   sessionKey?: () => string | undefined,
 ): ToolRenderers {
   const host = usePluginHost()
+  const language = useLanguage()
   const wrapped = new WeakMap<Item<ToolRenderer>, ToolRenderContribution>()
 
   const items = createMemo(() => {
@@ -109,15 +130,23 @@ export function createToolRenderers(
       : undefined
 
     const project = (messages: SessionMessageInfo[]) => {
-      if (!hasProjection) return messages
+      const locale = language.locale()
+      const legacyRepeatSummary = locale === "en" ? language.t("session.timeline.legacyRepeatSummary") : undefined
 
+      const localize = (tool: string, group: JsonValue | undefined) =>
+        localizedGroup(group, locale, tool.startsWith("loginom_") ? legacyRepeatSummary : undefined)
+
+      const groups = new Map<string, NonNullable<ReturnType<typeof localizedGroup>>>()
       const byRenderer = new Map<RendererEntry, ToolProjectionCall[]>()
 
       for (const message of messages) {
         if (message.type !== "assistant") continue
 
         for (const call of message.content) {
-          if (call.type !== "tool" || (call.state.status !== "completed" && call.state.status !== "error")) continue
+          if (call.type !== "tool" || call.state.status === "streaming") continue
+          const group = localize(call.name, call.state.metadata?.timelineGroup)
+          if (group) groups.set(projectionKey(message.id, call.id), group)
+          if (!hasProjection || call.state.status === "running") continue
 
           const entry = find(call.name, call.state.status, call.state.metadata ?? {})
 
@@ -147,21 +176,23 @@ export function createToolRenderers(
         }
       }
 
-      if (!display.size) return messages
+      if (!display.size && !groups.size) return messages
 
       return messages.map((message): SessionMessageInfo => {
         if (message.type !== "assistant") return message
 
         const content = message.content.flatMap((part): typeof message.content => {
-          if (part.type !== "tool") return [part]
+          if (part.type !== "tool" || part.state.status === "streaming") return [part]
 
-          const edit = display.get(projectionKey(message.id, part.id))
-
+          const key = projectionKey(message.id, part.id)
+          const edit = display.get(key)
           if (edit === null) return []
 
-          if (edit === undefined || (part.state.status !== "completed" && part.state.status !== "error")) return [part]
+          const group = edit?.timelineGroup === undefined ? groups.get(key) : localize(part.name, edit.timelineGroup)
+          if (edit === undefined && group === undefined) return [part]
 
-          return [{ ...part, state: { ...part.state, metadata: { ...part.state.metadata, ...edit } } }]
+          const metadata = { ...part.state.metadata, ...edit, ...(group && { timelineGroup: group }) }
+          return [{ ...part, state: { ...part.state, metadata } }]
         })
 
         return content.length === message.content.length && content.every((part, index) => part === message.content[index])

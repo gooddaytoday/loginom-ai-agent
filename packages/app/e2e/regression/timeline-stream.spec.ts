@@ -539,7 +539,7 @@ test.describe("application verification", () => {
         },
         {
           link: failedRun,
-          title: /EXECUTION_REFUSED/,
+          title: "Не удалось выполнить узел в Loginom · Нет доступа к выполнению · попытка 1",
           step: nodeStep({ kind: "execute", failed: true }),
         },
       ]
@@ -833,8 +833,8 @@ test.describe("static projection", () => {
     await group.getByRole("button").click()
     const loaded = group.locator('[data-component="tool-loaded-item"]')
     await expect(loaded).toHaveCount(2)
-    await expect(loaded.nth(0)).toHaveAttribute("aria-label", "Loaded ocpr, effect, ui-pr-screenshots skills")
-    await expect(loaded.nth(1)).toHaveAttribute("aria-label", "Loaded opencode skill")
+    await expect(loaded.nth(0)).toHaveAttribute("aria-label", "Loaded skills: ocpr, effect, ui-pr-screenshots")
+    await expect(loaded.nth(1)).toHaveAttribute("aria-label", "Loaded skill: opencode")
   })
 
   test("leaves tools expanded by settings outside the collapsed stack", async ({ page }) => {
@@ -4256,6 +4256,44 @@ test("delivers the persisted Save comparison and host fields to the Loginom time
   await expect(card).toContainText("запуск сохранённой версии (не было запроса)")
 })
 
+for (const [locale, action, detail, copy] of [
+  ["ru", "Не удалось выполнить узел в Loginom", "В источнике отсутствует столбец «Дата»", "Скопировать текст ошибки"],
+  ["en", "Could not run the node in Loginom", "The source has no Date column", "Copy error text"],
+] as const) {
+  for (const width of [1440, 390]) {
+    test(`copies the Loginom step failure explanation at ${width}px (${locale})`, async ({ page, context }, info) => {
+      await context.grantPermissions(["clipboard-read", "clipboard-write"])
+      const code = "NODE_EXECUTION_FAILED"
+      await setupTimeline(page, {
+        locale,
+        viewport: { width, height: 900 },
+        settings: { newTimeline: width === 390 },
+        messages: [
+          userMessage(),
+          assistantMessage([
+            toolPart("prt_copy_step_failure", "loginom_dock_node_wait", "error", {}, {
+              metadata: {
+                loginom: {
+                  ...receipts.failure,
+                  error: { code, message: `${code} — ${detail}`, source: "loginom" },
+                },
+              },
+            }),
+          ]),
+        ],
+      })
+
+      const button = page.getByRole("button", { name: copy, exact: true })
+      const attempt = locale === "ru" ? "попытка 1" : "attempt 1"
+      await expect(page.getByText(`${action} · ${detail} · ${attempt}`, { exact: true })).toBeVisible()
+      await expect(page.getByText(code)).toHaveCount(0)
+      await button.click()
+      await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(`${action} · ${detail}\n${code}`)
+      await page.screenshot({ path: info.outputPath(`step-failure-${locale}-${width}.png`), animations: "disabled" })
+    })
+  }
+}
+
 for (const width of [1280, 390]) {
   test(`Loginom shows live, completed and failed steps in both detail modes at ${width}px`, async ({
     page,
@@ -4375,7 +4413,7 @@ for (const width of [1280, 390]) {
     await expect(running.locator('[data-component="spinner"]')).toBeVisible()
     await expect(
       failure.getByText(
-        "Не удалось выполнить узел в Loginom · NODE_EXECUTION_FAILED — Loginom не ответил · попытка 1",
+        "Не удалось выполнить узел в Loginom · Loginom не ответил · попытка 1",
         {
           exact: true,
         },
@@ -4496,7 +4534,7 @@ test("Loginom shows aborted steps as stopped and preserves tool failures", async
     await expect(page.getByText("Загрузил «Demo.lgp» в /user", { exact: true })).toBeVisible()
 
     await expect(failure).toContainText(
-      "Не удалось выполнить узел в Loginom · NODE_EXECUTION_FAILED — Loginom не ответил · попытка 1",
+      "Не удалось выполнить узел в Loginom · Loginom не ответил · попытка 1",
     )
     await expect(failure.getByText("Шаг остановлен", { exact: true })).toHaveCount(0)
     await expect(page.getByText("Tool execution interrupted")).toHaveCount(0)
@@ -5297,7 +5335,17 @@ for (const width of [1280, 390]) {
       messages: [
         userMessage([userText("Проверь и запусти сценарий продаж.")]),
         assistantMessage([
-          toolPart("prt_node_failure", tool, "error", {}, { metadata: { loginom: receipts.nativeNodeFailure } }),
+          toolPart("prt_node_failure", tool, "error", {}, {
+            metadata: {
+              loginom: {
+                ...receipts.nativeNodeFailure,
+                error: {
+                  ...receipts.nativeNodeFailure.error,
+                  message: "NODE_EXECUTION_FAILED — В источнике отсутствует столбец «Дата»",
+                },
+              },
+            },
+          }),
           toolPart("prt_launch_message", tool, "error", {}, { metadata: { loginom: receipts.nativeLaunchMessage } }),
           toolPart("prt_host_failure", tool, "error", {}, receipts.hostFailure),
           toolPart(
@@ -5332,7 +5380,7 @@ for (const width of [1280, 390]) {
         "Не удалось выполнить узел в Loginom · Не удалось сверить состояние схемы Loginom · попытка 1",
       ],
       ["prt_unbound_failure", "Узел не выполнился: Поле «Выручка» не найдено"],
-      ["prt_host_failure", "Хост Loginom уже выполняет другой запрос"],
+      ["prt_host_failure", "Служба подключения к Loginom уже обрабатывает другой запрос"],
       ["prt_launch_message", "Loginom сообщил после запуска: Нет доступа к источнику"],
       ["prt_node_failure", "Узел не выполнился: В источнике отсутствует столбец «Дата»"],
     ] as const) {
@@ -5347,6 +5395,7 @@ for (const width of [1280, 390]) {
         }, { message: `Mount failure row ${id} by scrolling up` })
         .toBe(true)
 
+      await expect(row).not.toContainText("NODE_EXECUTION_FAILED")
       const message = row.getByText(text, { exact: true })
       await expect(message).toBeVisible()
       await message.scrollIntoViewIfNeeded()
