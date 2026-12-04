@@ -589,8 +589,10 @@ async function setup(page: Page, events?: () => OpenCodeEvent[], nestedDepth: 0 
   // matching a subagent session that has not been loaded into the list cache yet.
   await page.route(
     new RegExp(`^${RegExp.escape(SERVER)}/api/session(?:\\?|$)`),
-    (route) =>
-      route.fulfill({
+    (route) => {
+      if (route.request().method() !== "GET") return route.fallback()
+
+      return route.fulfill({
         status: 200,
         contentType: "application/json",
         headers: { "access-control-allow-origin": "*" },
@@ -608,7 +610,8 @@ async function setup(page: Page, events?: () => OpenCodeEvent[], nestedDepth: 0 
           ],
           cursor: {},
         } satisfies MockResponse<"sessionList">),
-      }),
+      })
+    },
   )
 }
 
