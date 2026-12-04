@@ -6,6 +6,8 @@ import {pathToFileURL} from 'node:url';
 import {randomUUID} from 'node:crypto';
 import {withDiagnosticSession} from '../../../../../scripts/node-acceptance/diagnostic-session.mjs';
 import {verifyStaticSourceBytes} from '../../../../../scripts/node-acceptance/static-source-proof.mjs';
+const compatibility={loginom_build:'7.4.2',platform:'linux',browser:'chromium'};
+const build=compatibility.loginom_build;
 const args=parseArgs({options:Object.fromEntries(['config','resources','saved','expected','output'].map(k=>[k,{type:'string'}])),strict:true}).values;
 const need=(v,m)=>{if(!v)throw Error(m);};
 const root=resolve(args.resources),output=resolve(args.output),load=name=>import(pathToFileURL(join(root,'runtime',name)).href);
@@ -50,13 +52,13 @@ const record=async event=>{const saved=await journal(event);
 };
 const {context}=await loginBrowser({browserPath:resources.browserPath,profile:join(output,'browser'),candidate:{url:config.loginom_url,username:account,password:config.workflow_profile.password},headless:false,keepOpen:true});
 const page=context.pages()[0],execute=code=>new Function('page',`return (${code})(page)`)(page);
-const identity={sessionId:session,account,packagePath:saved.path,loginomUrl:config.loginom_url,loginomBuild:'7.4.2'};
+const identity={sessionId:session,account,packagePath:saved.path,loginomUrl:config.loginom_url,loginomBuild:build};
 let report={status:'FAIL',all_values_compared:false};
 try{
  await withDiagnosticSession({context,execute,directory:output,identity,makeCleanupCode:makePackageCleanupCode},async({bindPrepared})=>{
-  const prepared=await bindPrepared(await execute(makeWorkspacePrepareCode({loginomUrl:page.url(),compatibility:{loginom_build:'7.4.2',platform:'linux',browser:'chromium'},sessionId:session,operationId:'txt-cold-open',intent:'open_package',packagePath:saved.path})));
+  const prepared=await bindPrepared(await execute(makeWorkspacePrepareCode({loginomUrl:page.url(),compatibility,sessionId:session,operationId:'txt-cold-open',intent:'open_package',packagePath:saved.path})));
   need(!prepared.workflow_ref.navigation_path.some(x=>x.label.endsWith('(только чтение)')),'SAVED_PACKAGE_READONLY');
-  const adapter=createNodeTargetBrowserAdapter({execute,origin,build:'7.4.2'});
+  const adapter=createNodeTargetBrowserAdapter({execute,origin,build});
   const graph=await adapter.observe({document_id:prepared.document_id,workflow_ref:prepared.workflow_ref},Date.now()+30000);
   await writeFile(join(output,'graph.json'),JSON.stringify(graph,null,2));
   const imports=graph.nodes.filter(n=>n.type==='imports.text'&&n.label==='Продажи TXT'),exports=graph.nodes.filter(n=>n.type==='exports.text'&&n.label==='Полный экспорт TXT');
@@ -73,7 +75,7 @@ try{
    need(original?.node?.node_id===node.ref.node_id&&original.cleanup_complete===true&&['SUCCEEDED','FAILED'].includes(original.status),'ORIGINAL_NODE_OWNERSHIP_OR_CLEANUP_UNCONFIRMED');
   }
   need(graph.links.length===1&&graph.links[0].source===source.ref.node_id&&graph.links[0].target===target.ref.node_id&&graph.links[0].input===0&&graph.links[0].output===0,'PERSISTED_LINK_DIFFERS');
-  const channel=createNodeProcedure({operation:{id:'txt-cold-settings',action:{action_key:'acceptance.txt_settings',revision:'1'},deadline:Date.now()+540000},execute,record,targetOrigin:origin,targetBuild:'7.4.2',maxSteps:4096,preparedNodeContext:{document_id:prepared.document_id,workflow_ref:prepared.workflow_ref,node:source.ref},wrapMutation:(code,r)=>withBrowserReceipt(`(${code})(page)`,{receipt_namespace:session,receipt_id:r.id,receipt_signature:r.signature,operation_id:r.id})});
+  const channel=createNodeProcedure({operation:{id:'txt-cold-settings',action:{action_key:'acceptance.txt_settings',revision:'1'},deadline:Date.now()+540000},execute,record,targetOrigin:origin,targetBuild:build,maxSteps:4096,preparedNodeContext:{document_id:prepared.document_id,workflow_ref:prepared.workflow_ref,node:source.ref},wrapMutation:(code,r)=>withBrowserReceipt(`(${code})(page)`,{receipt_namespace:session,receipt_id:r.id,receipt_signature:r.signature,operation_id:r.id})});
   let s=await channel.observe({condition:'saved source selection',ready:s=>s.prepared_node_context?.surface==='graph'});
   await selectPreparedGraphNode(channel,s,'select saved TXT source',{refreshReplacedBody:true});await openPreparedWizard(channel);
   let settings,format,fields;
@@ -99,16 +101,16 @@ try{
   }
   const catalog=JSON.parse(await readFile(join(root,'runtime/executor/catalog/actions.json'),'utf8')),selectors=JSON.parse(await readFile(join(root,'runtime/executor/catalog/selectors.json'),'utf8'));
   const store=await createArtifactStore({directory:join(output,'artifacts'),sessionId:session,storageDirectories});
-  const runtime=createActionRuntime({pinned:{actions:new Map(catalog.actions.map(a=>[a.action_key,a])),selectors:new Map(selectors.selectors.map(s=>[s.symbol,s])),pins:{}},execute,onRecord:record,targetOrigin:origin,targetBuild:'7.4.2',allowCandidate:true,artifactStore:store,...createCandidateNodeSupport({targetOrigin:origin,targetBuild:'7.4.2',storageDirectories})});
+  const runtime=createActionRuntime({pinned:{actions:new Map(catalog.actions.map(a=>[a.action_key,a])),selectors:new Map(selectors.selectors.map(s=>[s.symbol,s])),pins:{}},execute,onRecord:record,targetOrigin:origin,targetBuild:build,allowCandidate:true,artifactStore:store,...createCandidateNodeSupport({targetOrigin:origin,targetBuild:build,storageDirectories})});
   const sources={imports:[{node_id:source.ref.node_id,configuration:{source:settings,format,output_mapping:{fields}}}]};
-  const proofs=await verifyStaticSourceBytes({load,runtime,execute,sources,allowed:[{...expected.source,columns:expected.columns.map(({data_kind,...f})=>f)}],account,origin,output});
+  const proofs=await verifyStaticSourceBytes({load,runtime,execute,sources,allowed:[{...expected.source,columns:expected.columns.map(({data_kind,...f})=>f)}],account,origin,build,output});
   const returned=await adapter.activateWorkflow({document_id:prepared.document_id,workflow_ref:prepared.workflow_ref},{deadline:Date.now()+30000,receipt_id:'txt-cold-return'});
   need(returned.status==='SUCCEEDED'&&returned.verified&&returned.cleanup_complete,'SOURCE_READ_RETURN_UNCONFIRMED');
   const importDriver=createNodeExecutionProcedure(channel,source.ref);
   await importDriver.prepare();await importDriver.launchGraph();await importDriver.identify();
   const importExecution=await importDriver.waitCompleted({});
   need(importExecution.status==='completed'&&importExecution.verified&&importExecution.owner_verified,'FRESH_COLD_IMPORT_UNCONFIRMED');
-  const exportChannel=createNodeProcedure({operation:{id:'txt-cold-export-settings',action:{action_key:'acceptance.txt_export_settings',revision:'1'},deadline:Date.now()+540000},execute,record,targetOrigin:origin,targetBuild:'7.4.2',maxSteps:4096,preparedNodeContext:{document_id:prepared.document_id,workflow_ref:prepared.workflow_ref,node:target.ref},wrapMutation:(code,r)=>withBrowserReceipt(`(${code})(page)`,{receipt_namespace:session,receipt_id:r.id,receipt_signature:r.signature,operation_id:r.id})});
+  const exportChannel=createNodeProcedure({operation:{id:'txt-cold-export-settings',action:{action_key:'acceptance.txt_export_settings',revision:'1'},deadline:Date.now()+540000},execute,record,targetOrigin:origin,targetBuild:build,maxSteps:4096,preparedNodeContext:{document_id:prepared.document_id,workflow_ref:prepared.workflow_ref,node:target.ref},wrapMutation:(code,r)=>withBrowserReceipt(`(${code})(page)`,{receipt_namespace:session,receipt_id:r.id,receipt_signature:r.signature,operation_id:r.id})});
   const selected=await exportChannel.observe({condition:'saved export selection',ready:s=>s.prepared_node_context?.surface==='graph'});
   await selectPreparedGraphNode(exportChannel,selected,'select saved TXT export',{refreshReplacedBody:true});await openPreparedWizard(exportChannel);
   await exportChannel.observe({condition:'saved export params',ready:s=>s.wizard?.stage==='text_export_params'});
