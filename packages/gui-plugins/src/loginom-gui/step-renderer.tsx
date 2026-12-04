@@ -199,15 +199,16 @@ function StepActions(props: { node: StepNode; openNode: OpenNode; sessionKey?: s
     if (copy()?.lastSave) return ctx.t("copy.lastSave")
   }
 
-  const showNode = () => {
+  const showNode = (event: MouseEvent & { currentTarget: HTMLButtonElement }) => {
     const session = ctx.sessions.current()
 
-    if (session && (!props.sessionKey || session.key === props.sessionKey)) props.openNode(session, props.node)
+    if (session && (!props.sessionKey || session.key === props.sessionKey))
+      props.openNode(session, props.node, undefined, event.currentTarget)
   }
 
   return (
     <>
-      <Button type="button" size="small" variant="ghost" onClick={showNode}>
+      <Button type="button" size="small" variant="ghost" data-loginom-schema-opener onClick={showNode}>
         {ctx.t("showOnSchema")}
       </Button>
       <Show when={props.showMenu}>

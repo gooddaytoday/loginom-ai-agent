@@ -2,8 +2,9 @@ import { ConnectionSettingsRpc } from "@loginom-ai-agent/loginom-host/settings-r
 import { createKeyed, usePlugin, type MountedSession } from "@opencode/plugin/gui"
 import { SessionMessage } from "@opencode/schema/session-message"
 import { Button } from "@opencode/ui/button"
+import { actionCardFocusClass, holdActionFocus } from "@opencode/ui/focus"
 import { Icon } from "@opencode/ui/icon"
-import { createSignal, onCleanup, Show } from "solid-js"
+import { createSignal, createUniqueId, onCleanup, Show } from "solid-js"
 import { copyErrorText } from "../copy"
 import type definition from "../index"
 import { WriteOutcomeRpc } from "./contracts"
@@ -141,10 +142,14 @@ export default function Block(props: {
     connection() === "ready" &&
     props.session.server.connected
 
+  const titleID = createUniqueId()
+  let card: HTMLElement | undefined
+
   const check = async (writeID?: string) => {
     const operationId = operation()
 
     if (!operationId || !(writeID ? canAccept() : canCheck())) return
+    const finishFocus = holdActionFocus(card)
     dispatch({ type: "check" })
     const sessionID = props.session.id
     const signal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(40_000)])
@@ -197,6 +202,17 @@ export default function Block(props: {
     }
 
     dispatch({ type: "checked", result })
+    finishFocus()
+  }
+
+  const checkConnection = async (button: HTMLButtonElement) => {
+    const finishFocus = holdActionFocus(card, button)
+
+    try {
+      await refresh()
+    } finally {
+      finishFocus()
+    }
   }
 
   const retry = async () => {
@@ -204,39 +220,45 @@ export default function Block(props: {
 
     if (props.busy || connection() !== "ready" || !canRetry(failure, props.state, props.retry)) return
 
-    if (
-      !(await refresh()) ||
-      props.failure.id !== failure.id ||
-      props.busy ||
-      !canRetry(failure, props.state, props.retry)
-    )
-      return
+    const finishFocus = holdActionFocus(card)
 
-    const requestID = props.state.kind === "retry-send-failed" ? props.state.requestID : SessionMessage.ID.create()
-    dispatch({ type: "retry", requestID })
+    try {
+      if (
+        !(await refresh()) ||
+        props.failure.id !== failure.id ||
+        props.busy ||
+        !canRetry(failure, props.state, props.retry)
+      )
+        return
 
-    const ok = await props.session.server.client.session
-      .prompt(
-        {
-          sessionID: props.session.id,
-          id: requestID,
-          text: `Retry only the failed Loginom step (${failure.tool}, call ${failure.id}). Verify the original target first. Do not replay preceding steps.`,
-          metadata: {
-            loginomRetry: failure.id,
-            loginomRetryMessage: failure.messageID,
-            displayText: ctx.t("failure.retrySent"),
-            comments: [],
-            attachments: [],
+      const requestID = props.state.kind === "retry-send-failed" ? props.state.requestID : SessionMessage.ID.create()
+      dispatch({ type: "retry", requestID })
+
+      const ok = await props.session.server.client.session
+        .prompt(
+          {
+            sessionID: props.session.id,
+            id: requestID,
+            text: `Retry only the failed Loginom step (${failure.tool}, call ${failure.id}). Verify the original target first. Do not replay preceding steps.`,
+            metadata: {
+              loginomRetry: failure.id,
+              loginomRetryMessage: failure.messageID,
+              displayText: ctx.t("failure.retrySent"),
+              comments: [],
+              attachments: [],
+            },
           },
-        },
-        { signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(15_000)]) },
-      )
-      .then(
-        () => true,
-        () => false,
-      )
+          { signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(15_000)]) },
+        )
+        .then(
+          () => true,
+          () => false,
+        )
 
-    if (!lifetime.signal.aborted) dispatch({ type: "retried", ok, requestID })
+      if (!lifetime.signal.aborted) dispatch({ type: "retried", ok, requestID })
+    } finally {
+      finishFocus()
+    }
   }
 
   const readMessage = () =>
@@ -269,10 +291,13 @@ export default function Block(props: {
   return (
     <Show when={props.failure.kind === "write" || !props.busy || waiting() || props.retry !== undefined}>
       <section
-        class="flex flex-col gap-2 rounded-lg border border-v2-border-border-muted p-4 text-13-regular text-v2-text-text-base"
-        role="status"
+        ref={card}
+        tabIndex={-1}
+        class={`flex flex-col gap-2 rounded-lg border border-v2-border-border-muted p-4 text-13-regular text-v2-text-text-base ${actionCardFocusClass}`}
+        role="group"
+        aria-labelledby={titleID}
       >
-        <h2 class="flex items-center gap-2 text-14-medium">
+        <h2 id={titleID} class="flex items-center gap-2 text-14-medium">
           <Icon
             name={resolved() ? "circle-check" : "outline-hexagonal-warning"}
             size="small"
@@ -292,57 +317,62 @@ export default function Block(props: {
                       : "failure.title",
           )}
         </h2>
-        <Show when={props.failure.kind === "read"}>
-          <p>{ctx.t(readMessage())}</p>
-        </Show>
-        <Show when={props.failure.kind === "write"}>
-          <p>
-            {ctx.t(
-              applied()
-                ? "failure.applied"
-                : released()
-                  ? releasedMessage()
-                  : accepted()
-                    ? copy()
-                      ? "failure.copyAccepted"
-                      : "failure.accepted"
-                    : reaccept()
-                      ? "failure.fileChanged"
-                      : acceptWriteID()
-                        ? copy()
-                          ? "failure.copyAcceptExplanation"
-                          : "failure.acceptExplanation"
-                        : checked()?.kind === "not_applied"
-                          ? "failure.notApplied"
-                          : checked()?.kind === "unknown"
-                            ? "failure.unknown"
-                            : "failure.write",
-            )}
-          </p>
-          <Show when={!accepted() && !acceptWriteID()}>
+        <div role="status" class="flex flex-col gap-2">
+          <Show when={props.failure.kind === "read"}>
+            <p>{ctx.t(readMessage())}</p>
+          </Show>
+          <Show when={props.failure.kind === "write"}>
             <p>
-              {saved()
-                ? ctx.t("failure.saved", { label: saved() ?? "" })
-                : ctx.t(unsaved() ? "failure.unsaved" : "failure.unconfirmed")}
+              {ctx.t(
+                applied()
+                  ? "failure.applied"
+                  : released()
+                    ? releasedMessage()
+                    : accepted()
+                      ? copy()
+                        ? "failure.copyAccepted"
+                        : "failure.accepted"
+                      : reaccept()
+                        ? "failure.fileChanged"
+                        : acceptWriteID()
+                          ? copy()
+                            ? "failure.copyAcceptExplanation"
+                            : "failure.acceptExplanation"
+                          : checked()?.kind === "not_applied"
+                            ? "failure.notApplied"
+                            : checked()?.kind === "unknown"
+                              ? "failure.unknown"
+                              : "failure.write",
+              )}
             </p>
+            <Show when={!accepted() && !acceptWriteID()}>
+              <p>
+                {saved()
+                  ? ctx.t("failure.saved", { label: saved() ?? "" })
+                  : ctx.t(unsaved() ? "failure.unsaved" : "failure.unconfirmed")}
+              </p>
+            </Show>
           </Show>
-        </Show>
+          <Show when={!applied() && !released()}>
+            <p class="text-v2-text-text-faint">{connectionLabel()}</p>
+            <Show when={waiting()}>
+              <p>{ctx.t("failure.retryPending")}</p>
+            </Show>
+            <Show when={props.state.kind === "retry-send-failed" && props.retry?.id !== props.state.requestID}>
+              <p>{ctx.t("failure.retryFailed")}</p>
+            </Show>
+            <Show when={!waiting() && props.retry?.status === "failed"}>
+              <p>{ctx.t("failure.retryUnconfirmed")}</p>
+            </Show>
+          </Show>
+        </div>
         <Show when={!applied() && !released()}>
-          <p class="text-v2-text-text-faint">{connectionLabel()}</p>
-          <Show when={waiting()}>
-            <p>{ctx.t("failure.retryPending")}</p>
-          </Show>
-          <Show when={props.state.kind === "retry-send-failed" && props.retry?.id !== props.state.requestID}>
-            <p>{ctx.t("failure.retryFailed")}</p>
-          </Show>
-          <Show when={!waiting() && props.retry?.status === "failed"}>
-            <p>{ctx.t("failure.retryUnconfirmed")}</p>
-          </Show>
           <div class="flex flex-wrap items-center gap-2">
             <Show when={acceptWriteID()}>
               {(writeID) => (
                 <Button
                   type="button"
+                  data-primary-action={accepted() ? undefined : ""}
                   variant={accepted() ? "outline" : "submit"}
                   disabled={!canAccept()}
                   onClick={() => void check(writeID())}
@@ -352,13 +382,14 @@ export default function Block(props: {
               )}
             </Show>
             <Show when={pendingCheck() && !acceptWriteID()}>
-              <Button type="button" variant="submit" disabled={!canCheck()} onClick={() => void check()}>
+              <Button type="button" variant="submit" data-primary-action disabled={!canCheck()} onClick={() => void check()}>
                 {ctx.t(props.state.kind === "checking" ? "failure.checking" : "failure.check")}
               </Button>
             </Show>
             <Show when={!acceptWriteID() && !accepted()}>
               <Button
                 type="button"
+                data-primary-action={pendingCheck() ? undefined : ""}
                 variant={pendingCheck() ? "outline" : "submit"}
                 disabled={props.busy || connection() !== "ready" || !canRetry(props.failure, props.state, props.retry)}
                 onClick={() => void retry()}
@@ -370,7 +401,7 @@ export default function Block(props: {
               type="button"
               variant="outline"
               disabled={connection() === "checking" || !props.session.server.connected}
-              onClick={() => void refresh()}
+              onClick={(event: MouseEvent & { currentTarget: HTMLButtonElement }) => void checkConnection(event.currentTarget)}
             >
               {ctx.t("failure.checkConnection")}
             </Button>
