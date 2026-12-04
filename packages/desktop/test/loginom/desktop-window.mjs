@@ -516,6 +516,7 @@ async function checkQuit(t, exercise) {
     await exercise({ app, page, home, profile, service, close: () => window.evaluate((win) => win.close()) })
     await expect.poll(() => desktop.exitCode, { timeout: 20_000 }).toBe(0)
     expect(alive(service)).toBe(false)
+
     return profile
   } finally {
     if (desktop.exitCode === null && desktop.signalCode === null) desktop.kill("SIGTERM")
@@ -527,15 +528,18 @@ test("LIFE-01: closing Desktop without packages stops its service without transp
     expect(await transportErrors(profile)).toEqual([])
     await close()
   })
+
   expect(await transportErrors(profile)).toEqual([])
 })
 
 async function transportErrors(profile) {
   const matches = []
+
   for await (const file of glob("desktop/logs/*/{main,renderer}.log", { cwd: profile })) {
     const lines = (await readFile(join(profile, file), "utf8")).split("\n")
     matches.push(...lines.filter((line) => /"level":"error".*ClientError: Transport\b/.test(line)))
   }
+
   return matches
 }
 
