@@ -95,7 +95,8 @@ async function dispatch(message: unknown) {
       // Close is also valid after a rejected or still pending start. Exclude
       // this close request from its own drain.
       state.preparingClose = true
-      void Promise.resolve(state.host?.preparePackageViewShutdown()).then(async (ready) => {
+      const prepared = state.host?.preparePackageViewShutdown() ?? true
+      const finish = async (ready: boolean) => {
         if (ready === false) {
           state.preparingClose = false
           reply({ id: message.id, result: { closed: false, packageViewBlocked: true } })
@@ -103,9 +104,9 @@ async function dispatch(message: unknown) {
         }
         await stop()
         reply({ id: message.id, result: { closed: true } }, true)
-      }).catch(
-        () => reply({ id: message.id, error: "LOGINOM_HOST_CLEANUP_FAILED" }, true),
-      )
+      }
+      const closing = prepared === true ? finish(true) : prepared.then(finish)
+      void closing.catch(() => reply({ id: message.id, error: "LOGINOM_HOST_CLEANUP_FAILED" }, true))
       return
     }
     if (state.preparingClose || state.closed) throw new Error("LOGINOM_HOST_CLOSED")
