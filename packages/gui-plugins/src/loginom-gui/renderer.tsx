@@ -127,7 +127,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   ctx.add(TimelineInstructionSource, "api/loginom-profile")
 
   const failure = registerStepFailure(ctx)
-  registerTurnInterruption(ctx)
+  registerTurnInterruption(ctx, failure)
   const protection = createStepProtection(() => ctx.sessions.current())
   const replacements = createReplacementRequests()
   const packageSchema = setupPackageSchema(ctx, replacements)

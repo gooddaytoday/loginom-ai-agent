@@ -643,8 +643,9 @@ async function handle(message) {
         if (controller.signal.aborted || state.closing) throw new PackageCopyError("not_applied")
         if (state.bridge.hasUnconfirmedNodeOutputCleanup() && !await state.bridge.recheckNodeOutputCleanup())
           throw new PackageCopyError("not_applied")
-        const output = await state.bridge.packageCopy(action, input, controller.signal)
-        send({ id:message.id, result:{ output } })
+        let changedPath
+        const output = await state.bridge.packageCopy(action, input, controller.signal, path => { changedPath = path })
+        send({ id:message.id, result:{ output, ...(changedPath && { changedPath }) } })
       } catch (error) {
         send({ id:message.id, result:{ failure:error instanceof PackageCopyError
           ? {code:error.code, data:error.data} : {code:"state_check_required", data:{}} } })

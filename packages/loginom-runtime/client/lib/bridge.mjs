@@ -1598,13 +1598,13 @@ export async function createBridge(config, session, { browserTransport: managedB
           return window;
         }
       },
-      async packageCopy(action, input, signal) {
+      async packageCopy(action, input, signal, onFileChanged) {
         if (!copies || !actionRuntime || shutdownStarted || recovery.unsettled() || actionRuntime.hasUnsettledWork())
           throw notApplied();
         const active = session.metadata.workspacePreparation?.state?.package_ref?.path;
         const closing = action === 'undo-save' && input.path === active
           || action === 'discard' && await copies.draftFor(active);
-        const result = await copies.execute(action, input, signal);
+        const result = await copies.execute(action, input, signal, undefined, onFileChanged);
         if(closing||action==='restore-previous'&&active&&result.path===active)await resetSchemaCounts(signal);
         if (action === 'open') {
           if (active && active !== result.path && (await copyStorage.workspace(active))?.modified) throw notApplied();

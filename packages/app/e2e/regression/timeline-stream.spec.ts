@@ -5038,7 +5038,9 @@ for (const width of [1280, 390]) {
     await page.screenshot({ path: testInfo.outputPath(`loginom-protected-entry-${width}.png`), animations: "disabled" })
   })
 
-  test(`Loginom restores the warning after an ambiguous Save at ${width}px`, async ({ page }, testInfo) => {
+  const saveWidth = width === 1280 ? 1440 : width
+
+  test(`Loginom restores the warning after an ambiguous Save at ${saveWidth}px`, async ({ page }, testInfo) => {
     const callID = "prt_ambiguous_save"
     const otherCallID = "prt_ambiguous_save_other_window"
     const tool = "loginom_dock_action_run"
@@ -5050,7 +5052,7 @@ for (const width of [1280, 390]) {
 
     await setupTimeline(page, {
       locale: "ru",
-      viewport: { width, height: 900 },
+      viewport: { width: saveWidth, height: 900 },
       settings: { newTimeline: width === 1280 },
       onRpc({ rpcID, method }) {
         if (rpcID === "loginom.work" && method === "busy") return { output: { busy } }
@@ -5060,25 +5062,28 @@ for (const width of [1280, 390]) {
         assistantMessage([
           toolPart(callID, tool, "error", args, { metadata }),
           toolPart(otherCallID, tool, "error", args, {
-            metadata: { ...metadata, loginom: { ...receipt, busy: otherWindow } },
+            error: "LOGINOM_CALL_UNCERTAIN",
+            metadata: { ...metadata, loginomHostError: "LOGINOM_CALL_UNCERTAIN", loginom: { ...receipt, busy: otherWindow } },
           }),
         ]),
       ],
     })
 
     const standardError = { name: /^Шаг Loginom/ }
+    const localizedError = "Не удалось подтвердить, что Loginom применил изменения"
     const warning = page.getByText("Агент работает в окне Loginom — не меняйте схему до конца шага", { exact: true })
     const step = page.locator(`[data-timeline-part-id="${callID}"]`)
     const otherStep = page.locator(`[data-timeline-part-id="${otherCallID}"]`)
 
     await expect(step).toBeVisible()
-    await expect(otherStep.getByRole("button", standardError)).toBeVisible()
+    await expect(otherStep.getByText(localizedError, { exact: true })).toBeVisible()
+    await expect(otherStep.getByText("LOGINOM_CALL_UNCERTAIN", { exact: true })).toHaveCount(0)
     await expect(page.getByText("Агент работает в окне", { exact: true }).first()).toBeVisible()
     await expect(step.locator(warning)).toBeVisible()
     await expect(step.getByText("Не удалось сохранить пакет в Loginom", { exact: true })).toBeVisible()
     await expect(otherStep.locator(warning)).toHaveCount(0)
     await expect(warning).toHaveCount(1)
-    await page.screenshot({ path: testInfo.outputPath(`loginom-ambiguous-save-entry-${width}.png`), animations: "disabled" })
+    await page.screenshot({ path: testInfo.outputPath(`loginom-ambiguous-save-entry-${saveWidth}.png`), animations: "disabled" })
 
     busy = { ...busy, active: false }
     await expect(warning).toHaveCount(0)
