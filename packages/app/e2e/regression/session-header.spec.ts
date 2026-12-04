@@ -1,7 +1,8 @@
+import { SESSION_DESKTOP_MIN_WIDTH } from "@opencode/plugin/gui/builtin"
 import type { SessionMessageInfo } from "@opencode/client/promise"
 import { idleLoginomHeaderRpc, openLoginomWindowFixture } from "../utils/loginom-windows"
 import { expect, test, type Page } from "@playwright/test"
-import { holdRoute, NO_PROVIDER, REMOTE_SERVER, seed, SERVER, sessionHref, T0 } from "../utils/app"
+import { holdRoute, NO_PROVIDER, project, REMOTE_SERVER, seed, SERVER, sessionHref, T0 } from "../utils/app"
 import { fixture, mockStressTimeline } from "../utils/session-fixture"
 import { reviewTabs } from "../utils/side-panel"
 import { chooseUserMessageAction, openUserMessageMenu, userMessage, userText } from "../utils/timeline"
@@ -271,7 +272,12 @@ for (const direction of ["ltr", "rtl"] as const) {
   })
 }
 
-test("the web session header leaves window dragging to the browser", async ({ page }) => {
+test("the web session header leaves window dragging to the browser", async ({ page, viewport }) => {
+  test.skip(
+    (viewport?.width ?? 1280) < SESSION_DESKTOP_MIN_WIDTH,
+    "Checks the desktop conversation header's drag region",
+  )
+
   await mockStressTimeline(page)
   await seed(page, { tabs: [fixture.targetID] })
   await page.goto(sessionHref(fixture.targetID))
@@ -807,6 +813,11 @@ test.describe("location", () => {
 })
 
 test.describe("rename", () => {
+  test.skip(
+    ({ viewport }) => (viewport?.width ?? 1280) < SESSION_DESKTOP_MIN_WIDTH,
+    "These scenarios use the inline heading editor and permanent desktop tab strip",
+  )
+
   const heading = (page: Page, name: string) => page.getByRole("heading", { name, exact: true })
   // Rename requests (`PATCH /api/session/:id`); the mock stores the new title for later reads.
   const renames: { sessionID: string; body: unknown }[] = []
@@ -981,26 +992,90 @@ test.describe("revert", () => {
     expect(settles).toEqual(["/interrupt", "/wait", "/revert/stage"])
   })
 
-  test("Undo on the Reverted toast clears the revert and puts the draft back before the staged event arrives", async ({
-    page,
-  }) => {
-    const { session, editor } = await openSession(page, workspace)
-    const prompt = page.getByRole("textbox", { name: "Prompt" })
-    await editor.pressSequentially("Unsent draft")
-    const message = page.locator('[data-message-id="msg_second"]')
-    await chooseUserMessageAction(page, message, "Undo")
-    await expect(prompt).toHaveText("Second prompt")
+  for (const viewport of [
+    { width: 1440, height: 900 },
+    { width: 390, height: 844 },
+  ]) {
+    test(`Undo on the Reverted toast restores the draft during its entrance at ${viewport.width}px`, async ({
+      page,
+    }) => {
+      await page.setViewportSize(viewport)
+      const { session, editor } = await openSession(page, workspace)
+      const prompt = page.getByRole("textbox", { name: "Prompt" })
+      await editor.pressSequentially("Unsent draft")
 
-    const cleared = page.waitForRequest(
-      (request) =>
-        request.method() === "DELETE" && new URL(request.url()).pathname === `/api/session/${session.id}/revert`,
-    )
+      // Seek the real entrance between pointer down and up so the press does not depend on frame timing.
+      await page.evaluate(() => {
+        const pauseEntrance = (event: TransitionEvent) => {
+          const toast = event.target
 
-    // The mock server never sends session.revert.staged, so Undo must not depend on it.
-    await page.getByRole("button", { name: "Undo", exact: true }).click()
-    await cleared
-    await expect(prompt).toHaveText("Unsent draft")
-  })
+          if (!(toast instanceof HTMLElement) || !toast.matches('[data-sonner-toast][data-mounted="true"]')) return
+
+          if (toast.querySelector("[data-title]")?.textContent !== "Reverted") return
+
+          document.removeEventListener("transitionrun", pauseEntrance)
+
+          for (const animation of toast.getAnimations()) {
+            const duration = Number(animation.effect?.getComputedTiming().duration)
+
+            if (!Number.isFinite(duration)) continue
+
+            animation.pause()
+            animation.currentTime = duration * 0.3
+          }
+        }
+
+        document.addEventListener("transitionrun", pauseEntrance)
+      })
+
+      const message = page.locator('[data-message-id="msg_second"]')
+      await chooseUserMessageAction(page, message, "Undo")
+      await expect(prompt).toHaveText("Second prompt")
+
+      const toast = page.locator('[data-sonner-toast][data-mounted="true"]').filter({
+        has: page.getByText("Reverted", { exact: true }),
+      })
+
+      await expect(toast).toBeVisible()
+      await expect
+        .poll(() =>
+          toast.evaluate((element) => element.getAnimations().some((animation) => animation.playState === "paused")),
+        )
+        .toBe(true)
+
+      const undo = toast.getByRole("button", { name: "Undo", exact: true })
+
+      const point = await undo.evaluate((button) => {
+        const rect = button.getBoundingClientRect()
+
+        return { x: rect.x + rect.width / 2, y: rect.y + 4 }
+      })
+
+      // The mock server never sends session.revert.staged, so Undo must work before that event.
+      const cleared: string[] = []
+      page.on("request", (request) => {
+        const path = new URL(request.url()).pathname
+
+        if (request.method() === "DELETE" && path === `/api/session/${session.id}/revert`) cleared.push(path)
+      })
+
+      await page.mouse.move(point.x, point.y)
+      await page.mouse.down()
+      await toast.evaluate(async (element) => {
+        for (const animation of element.getAnimations()) {
+          const duration = Number(animation.effect?.getComputedTiming().duration)
+
+          if (animation.playState === "paused" && Number.isFinite(duration)) animation.currentTime = duration * 0.6
+        }
+
+        await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+      })
+      await page.mouse.up()
+
+      await expect(prompt).toHaveText("Unsent draft")
+      await expect.poll(() => cleared).toEqual([`/api/session/${session.id}/revert`])
+    })
+  }
 
   test("a second /undo before the staged event rewinds one prompt further, and /redo retires the toast", async ({
     page,
@@ -1042,7 +1117,17 @@ test.describe("revert", () => {
     await expect(undoToast).toHaveCount(0)
   })
 
-  test("Undo after switching tabs restages the earlier revert in the Session it came from", async ({ page }) => {
+  test("Undo after switching tabs restages the earlier revert in the Session it came from", async ({
+    page,
+    viewport,
+  }) => {
+    const narrow = (viewport?.width ?? 1280) < SESSION_DESKTOP_MIN_WIDTH
+    const switchTab = async (title: string) => {
+      if (narrow) await page.locator('[data-slot="mobile-tabs-trigger"]').click()
+      const links = narrow ? page.locator('[data-slot="mobile-tabs-drawer"] [data-titlebar-tab-link]') : tabs(page)
+      await links.filter({ hasText: title }).click()
+    }
+
     const staged: { sessionID: string; messageID: string }[] = []
     const cleared: string[] = []
 
@@ -1065,7 +1150,7 @@ test.describe("revert", () => {
     await chooseUserMessageAction(page, message, "Undo")
     await expect(prompt).toHaveText("First prompt")
 
-    await tabs(page).filter({ hasText: "Rewind other" }).click()
+    await switchTab("Rewind other")
     await expectSessionTitle(page, "Rewind other")
 
     const restaged = page.waitForResponse(
@@ -1082,7 +1167,7 @@ test.describe("revert", () => {
     ])
     expect(cleared).toEqual([])
 
-    await tabs(page).filter({ hasText: "Rewind source" }).click()
+    await switchTab("Rewind source")
     await expectSessionTitle(page, "Rewind source")
     await expect(prompt).toHaveText("Draft in source")
   })
@@ -1463,6 +1548,56 @@ for (const { width, focused } of [
     await trigger.press("ArrowDown")
     await page.getByRole("menu", { name, exact: true }).getByRole("menuitem", { name, exact: true }).click()
     await expect(page.getByRole("tab", { name: "Разговоры", exact: true })).toBeVisible()
+  })
+}
+
+for (const width of [1440, 390]) {
+  test(`project archival restores focus from the workspace submenu at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 900 })
+    const checkout = "reports-checkout"
+    const directory = `C:/OpenCode/${checkout}`
+    const sessionID = "ses_reports"
+    const name = "Отчёты"
+    const reports = project({ id: "proj_reports", name, directory })
+    const { push } = await mockWorkspace(page, {
+      name,
+      directory,
+      project: reports,
+      sessions: [{ id: sessionID }],
+      onRpc: idleLoginomHeaderRpc,
+      seed: { locale: "ru", storage: { "opencode.e2e.loginom-navigation": "1" } },
+    })
+    const desktop = new URLSearchParams({
+      server: SERVER,
+      mode: "stopped",
+      path: sessionHref(sessionID, "sidecar"),
+      loginomWindow: "taskbar",
+    })
+    await page.goto(`/e2e/utils/settings-wsl.html?${desktop}`)
+
+    const location = page.locator(width === 390 ? '[data-slot="session-location-bar"]' : "[data-session-title]")
+    const projectButton = location.locator('button[data-slot="session-location-project"]')
+    const menuButton = location.locator('[data-slot="session-location-trigger"]')
+    const menu = page.getByRole("menu", { name, exact: true })
+    const workspace = menu.getByRole("menuitem", { name: "Локальный репозиторий", exact: true })
+    const newWorkspace = page.getByRole("menuitem", { name: "Новое рабочее пространство", exact: true })
+    await expect(projectButton).toHaveAccessibleName(name)
+    await menuButton.press("ArrowDown")
+    await workspace.press("ArrowRight")
+    await expect(newWorkspace).toBeFocused()
+
+    await push([
+      {
+        type: "project.updated",
+        id: "evt_reports_archived",
+        created: T0 + 1,
+        data: { ...reports, time: { ...reports.time, archived: T0 + 1 } },
+      },
+    ])
+
+    await expect(menu).toBeHidden()
+    await expect(newWorkspace).toBeHidden()
+    await expect(location.getByRole("button", { name: checkout, exact: true })).toBeFocused()
   })
 }
 
