@@ -185,7 +185,7 @@ export function createStepRetry({workspace,observe,receipt,rebound,checkContinua
       const advice=step.name==='dock_node_apply'&&inspected===undefined&&name==='dock_operation_inspect'
         ?replyReceipt(reply,id)?.output?.next_steps:undefined;
       if(released||name==='dock_operation_inspect'&&(step.retainedDraftChanged||step.releasedReceipt===current&&current
-        ||offersResume(reply,id)||advice?.some(next=>next.tool==='dock_operation_inspect'))){
+        ||isEditedDraft?.(id)||offersResume(reply,id)||advice?.some(next=>next.tool==='dock_operation_inspect'))){
         await check(id,signal);
         if(name==='dock_operation_inspect'&&step.outcome==='released'&&inspectReleasedDraft)
           reply=await inspectReleasedDraft(id,signal).catch(()=>reply);
