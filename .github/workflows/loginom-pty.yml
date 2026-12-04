@@ -56,7 +56,9 @@ jobs:
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
+          # Cargo needs the root ignore file to fingerprint the crate in a partial clone.
           sparse-checkout: |
+            /.gitignore
             packages/process-daemon
             .github/actions/setup-rust-pty
             .github/workflows/loginom-pty.yml
