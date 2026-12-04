@@ -108,6 +108,7 @@ async function scenario1(run: Run) {
     await expect(button(page, "Новый разговор").first().or(editor(page).first()).first()).toBeVisible(timeout)
     if (!(await editor(page).isVisible())) await newConversation(page)
     await expect(model(page)).toContainText(run.modelName, timeout)
+    await expect(page.locator('[data-component="startup-splash"], [data-component="first-launch-splash"]')).toBeHidden(timeout)
     await screenshot("first-launch")
   })
   await check("Вход в Loginom из настроек Desktop", async () => {
@@ -166,7 +167,7 @@ async function scenario7(run: Run) {
   await connect(run)
   await leaveSettings(page)
   await button(page, "Главная").click(timeout)
-  const project = page.locator('[data-component="home-project-row"]').and(button(page, "Проект по умолчанию"))
+  const project = page.locator('[data-component="home-project-row"]').filter({ has: exact(page, "Проект по умолчанию") })
   await expect(project).toBeVisible(timeout)
   if (await project.getAttribute("aria-current") !== "page") await project.click(timeout)
   await expect(project).toHaveAttribute("aria-current", "page", timeout)
