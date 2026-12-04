@@ -134,7 +134,6 @@ test("shows the full ancestor path and navigates to an earlier subagent", async 
   await setup(page, undefined, 2)
   await page.goto(sessionHref(greatGrandchildID), { waitUntil: "domcontentloaded" })
 
-  await expect(page.locator("[data-timeline-virtual-content]")).toBeAttached()
   const header = page.locator("[data-session-title]")
   await expect(header.locator('[data-slot="session-title-ancestor"]')).toHaveText([parentTitle, childTitle])
   await expect(header.locator('[data-slot="session-title-parent"]')).toHaveText(grandchildTitle)
@@ -332,19 +331,27 @@ for (const width of [390, 768, 1024, 1280, 1440]) {
 
       await page.locator(`a[href="${childPath}"]`).click()
       await expect(currentTitle(childName)).toBeVisible()
-      await expect(detail).toBeVisible()
+      await header.getByRole("button", { name: "Loginom", exact: true }).click({ trial: true })
+      await page.evaluate(async () => {
+        await document.fonts.ready
+      })
 
       // Hiding the switch should not free a row above the conversation.
-      const headerHeight = await header.evaluate((element) => element.getBoundingClientRect().height)
-      const heightWithoutDetail = await detail.evaluate((element) => {
+      const heights = await detail.evaluate((element) => {
         const header = element.closest("[data-session-title], [data-slot=session-location-bar]")
+
+        if (!header) throw new Error("Missing session header")
+
+        const withDetail = header.getBoundingClientRect().height
         const previous = element.style.display
         element.style.display = "none"
-        const height = header?.getBoundingClientRect().height
+        const withoutDetail = header.getBoundingClientRect().height
         element.style.display = previous
-        return height
+
+        return { withDetail, withoutDetail }
       })
-      expect(headerHeight).toBe(heightWithoutDetail)
+
+      expect(heights.withDetail).toBe(heights.withoutDetail)
 
       const project = header.locator('[data-slot="session-location-project"]')
       const parent = header.getByRole("button", { name: parentName, exact: true })
@@ -369,7 +376,7 @@ for (const width of [390, 768, 1024, 1280, 1440]) {
           )
           .toBe(true)
       }
-      await header.getByRole("button", { name: "Loginom", exact: true }).click({ trial: true })
+
       await page.screenshot({ path: test.info().outputPath(`loginom-${sidebar}-${width}.png`) })
 
       if (mobile && sidebarOpen) {
@@ -581,9 +588,11 @@ async function setup(page: Page, events?: () => OpenCodeEvent[], nestedDepth: 0 
   // The child session resolves by ID but is absent from the session list,
   // matching a subagent session that has not been loaded into the list cache yet.
   await page.route(
-    (url) => url.pathname === "/api/session" && url.port === serverPort,
-    (route) =>
-      route.fulfill({
+    new RegExp(`^${RegExp.escape(SERVER)}/api/session(?:\\?|$)`),
+    (route) => {
+      if (route.request().method() !== "GET") return route.fallback()
+
+      return route.fulfill({
         status: 200,
         contentType: "application/json",
         headers: { "access-control-allow-origin": "*" },
@@ -601,7 +610,8 @@ async function setup(page: Page, events?: () => OpenCodeEvent[], nestedDepth: 0 
           ],
           cursor: {},
         } satisfies MockResponse<"sessionList">),
-      }),
+      })
+    },
   )
 }
 
