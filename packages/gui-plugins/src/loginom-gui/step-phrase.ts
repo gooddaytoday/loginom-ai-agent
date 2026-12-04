@@ -96,10 +96,11 @@ export function nativeFailure(facts?: Facts) {
   )
     return
 
-  if (error.attribution === "after_launch") return { kind: "post_launch_message", message: error.message } as const
+  const message = errorMessage(error)
 
-  if (error.attribution === "verified_node")
-    return { kind: "node_failed", message: error.message, node: error.node } as const
+  if (error.attribution === "after_launch") return { kind: "post_launch_message", message } as const
+
+  if (error.attribution === "verified_node") return { kind: "node_failed", message, node: error.node } as const
 }
 
 export function verifiedFailureNode(failure: ReturnType<typeof nativeFailure>): StepNode | undefined {
@@ -255,15 +256,21 @@ export function failureCode(code?: string) {
   if (code && /^[A-Z][A-Z0-9_.:-]{0,79}$/.test(code)) return code
 }
 
+function errorMessage(error: NonNullable<Facts["error"]>) {
+  const message = error.message.trim()
+  const code = failureCode(error.code)
+
+  if (!code || !message.includes(code)) return message
+
+  return message.replaceAll(code, "").trim().replace(/^[\s:—–-]+/, "")
+}
+
 function errorSummary(error: NonNullable<Facts["error"]>) {
-  const firstLine = error.message.trim().split(/\r?\n/, 1)[0]?.trim()
+  const firstLine = errorMessage(error).split(/\r?\n/, 1)[0]?.trim()
 
   if (!firstLine || firstLine.startsWith("{") || firstLine.startsWith("[")) return
 
-  const code = failureCode(error.code)
-  const summary = code ? firstLine.replaceAll(code, "").trim().replace(/^[\s:—–-]+/, "") : firstLine
-
-  if (summary) return [...summary].slice(0, 240).join("")
+  return [...firstLine].slice(0, 240).join("")
 }
 
 function localizedFailureReason(copy: Copy, facts?: Facts) {

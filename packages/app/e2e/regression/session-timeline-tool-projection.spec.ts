@@ -3672,8 +3672,8 @@ test("Loginom r6 renders and copies the localized file conflict", async ({ page,
     has: page.getByRole("button", { name: "Принять текущее содержимое заново", exact: true }),
   })
 
-  const explanation = "Проверьте файл и нажмите „Принять текущее содержимое заново“, чтобы продолжить работу с пакетом."
-  await expect.soft(card.getByRole("heading", { name: "Файл изменился", exact: true })).toBeVisible()
+  const explanation = "Проверьте файл и снова примите его содержимое перед следующим сохранением."
+  await expect.soft(card.getByRole("heading", { name: "Файл изменился после подтверждения", exact: true })).toBeVisible()
   await expect.soft(card.getByText(explanation, { exact: true })).toBeVisible()
   await card.getByRole("button", { name: "Скопировать текст ошибки", exact: true }).click()
   await expect.poll(() => page.evaluate(() => navigator.clipboard.readText()))
@@ -3864,7 +3864,7 @@ for (const [newTimeline, width] of [[false, 1440], [false, 390], [true, 1440], [
 
     expect((await accepted).ok()).toBe(true)
     const interruption = page.locator("section").filter({ has: page.getByRole("heading", { name: "Ход прерван" }) })
-    await expect(interruption.getByText(/^Сначала проверьте, прошло ли сохранение/)).toHaveCount(0)
+    await expect(interruption.getByText(/^Проверьте, сохранился ли пакет/)).toHaveCount(0)
 
     const proceed = interruption.getByRole("button", { name: "Продолжить", exact: true })
     await expect(proceed).toBeEnabled()
@@ -3910,12 +3910,12 @@ for (const { width, copy, saveAs = false, newTimeline = width === 390 } of [
       const conflictCall = { sessionID, messageID: "msg_new_save_conflict", callID: "prt_new_save_conflict" }
 
       const blocked = copy
-        ? "Исход подготовки копии неизвестен. Текущее содержимое копии и исходника, если он есть, станет исходным для дальнейших изменений."
-        : "Исход сохранения неизвестен. Текущее содержимое файла станет исходным для дальнейших изменений."
+        ? "Не удалось подтвердить подготовку копии. Дальнейшие изменения будут опираться на текущее содержимое копии и исходного пакета, если он доступен."
+        : "Не удалось подтвердить сохранение. Дальнейшие изменения будут опираться на текущее содержимое файла."
 
       const resolved = copy
         ? "Исход подготовки копии неизвестен. Содержимое копии и исходника, если он есть, принято для дальнейших изменений."
-        : "Исход сохранения неизвестен. Текущее содержимое файла принято для дальнейших изменений."
+        : "Сохранение не подтверждено. Для дальнейшей работы принято текущее содержимое файла."
 
       const prompt = Schema.decodeUnknownSync(
         Schema.Struct({
@@ -4047,8 +4047,8 @@ for (const { width, copy, saveAs = false, newTimeline = width === 390 } of [
 
       const instruction = interruption.getByText(
         copy
-          ? "Сначала проверьте, удалось ли подготовить копию. Если это выяснить не удастся, нажмите „Принять текущее содержимое“."
-          : "Сначала проверьте, прошло ли сохранение. Если это выяснить не удастся, нажмите „Принять текущее содержимое“.",
+          ? "Проверьте, удалось ли подготовить копию. Если результат неизвестен, нажмите «Принять текущее содержимое», чтобы продолжить."
+          : "Проверьте, сохранился ли пакет. Если результат неизвестен, нажмите «Принять текущее содержимое», чтобы продолжить.",
         { exact: true },
       )
 
@@ -4179,7 +4179,7 @@ for (const { width, copy, saveAs = false, newTimeline = width === 390 } of [
         await page.reload()
         await expect(check).toHaveCount(0)
         await expect(acceptAgain).toBeEnabled()
-        await expect(page.getByRole("heading", { name: "Файл изменился", exact: true })).toBeVisible()
+        await expect(page.getByRole("heading", { name: "Файл изменился после подтверждения", exact: true })).toBeVisible()
         await page.screenshot({ path: testInfo.outputPath("save-conflict-" + width + ".png"), animations: "disabled" })
         await acceptAgain.click()
         await expect(acceptedHeading).toBeVisible()
@@ -4531,7 +4531,7 @@ test("Loginom: checks an uncertain Save by its operation ID", async ({ page }) =
   await expect(retry).toBeDisabled()
   await check.click()
   await expect(page.getByRole("heading", { name: "Шаг применён" })).toBeVisible()
-  await expect(page.getByText("Сохранено до шага «Импорт».")).toBeVisible()
+  await expect(page.getByText("Последний сохранённый шаг — «Импорт».")).toBeVisible()
   await expect(retry).toHaveCount(0)
   expect(checks).toBe(1)
 })
@@ -4778,7 +4778,7 @@ test("Loginom: refreshed history updates the save on the mounted failure", async
   history[1] = assistantMessage([failed(true)])
   await timeline.send(status("idle"))
 
-  await expect(page.getByText("Сохранено до шага «Импорт данных».")).toBeVisible()
+  await expect(page.getByText("Последний сохранённый шаг — «Импорт данных».")).toBeVisible()
   await expect(unconfirmed).toHaveCount(0)
   expect(await original?.evaluate((element) => element.isConnected)).toBe(true)
 })

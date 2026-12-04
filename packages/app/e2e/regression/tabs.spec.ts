@@ -734,7 +734,7 @@ for (const viewport of [
     await page.setViewportSize(viewport)
     const packageActions = page.getByRole("heading", { name: "Что сделать с пакетом" })
 
-    await packageActions.locator("..").getByRole("link", { name: "Ещё действия в каталоге" }).click()
+    await packageActions.locator("..").getByRole("link", { name: "Открыть действия в каталоге" }).click()
     await expect(page).toHaveURL(/\/page\/loginom-gui\/catalog$/)
     await page.goBack()
     await expect(page.getByRole("heading", { name: "Архив.lgp" })).toBeVisible()

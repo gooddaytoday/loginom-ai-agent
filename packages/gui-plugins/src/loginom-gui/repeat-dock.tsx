@@ -3,9 +3,11 @@ import type { QuestionRendererProps } from "@opencode/plugin/gui/builtin"
 import { DockPrompt } from "@opencode/session-ui/dock-prompt"
 import { Button } from "@opencode/ui/button"
 import { TextInput } from "@opencode/ui/text-input"
+import { Option, Schema } from "effect"
 import { createUniqueId } from "solid-js"
-
 import type definition from "./index"
+
+const decodeMessage = Schema.decodeUnknownOption(Schema.NonEmptyString)
 
 export function LoginomRepeatDock(props: QuestionRendererProps) {
   const ctx = usePlugin<typeof definition>()
@@ -21,7 +23,7 @@ export function LoginomRepeatDock(props: QuestionRendererProps) {
           </div>
           <div data-slot="question-details">
             <div data-slot="question-text">
-              {ctx.t("repeat.message")}
+              {Option.getOrElse(decodeMessage(props.request.metadata?.message), () => ctx.t("repeat.message"))}
             </div>
           </div>
         </>

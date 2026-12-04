@@ -464,6 +464,7 @@
     {
       "id": "CAT-14",
       "title": "Built-in GUI renderers and timeline controls (C3.0, C3.18, C3.18b, S10-9), provider setup (C2.6), and session header slots (S10-6/S10-10)",
+      "note": "LAB-3579: assert the reviewed package action and recovery labels in tabs and the timeline. Feed a native failure with a code prefix to the timeline and check that its explanation is visible without the code.",
       "paths": [
         "packages/app/e2e/regression/session-timeline-tool-projection.spec.ts",
         "packages/app/e2e/utils/loginom-write-recovery-backend.ts",
@@ -701,7 +702,7 @@
         "packages/app/src/composer/model.ts": "LAB-2220: name the server that runs the draft in the composer slot input, so an attached .lgp is read where it was uploaded.",
         "packages/plugin/src/gui/builtin.ts": "LAB-2220: `ComposerSlotInput.server` (file classified in CAT-28).",
         "packages/app/e2e/regression/tabs.spec.ts": "LAB-2592 uses the Search button introduced in PR #1461, stubs the optional header RPCs for the tab request test after PR #1533, and waits for the server to record the Recent session view. LAB-2695 verifies that leaving a conversation cancels an attached package read even when the conversation is reopened. LAB-2648: verify Ctrl+N on reload while the restored session route is still loading. LAB-2676: Check the generated session rows against the typed seed. LAB-2793: attach both fixtures in one file picker and observe cancellation of the stale package read before the new diagram opens.",
-        "packages/app/e2e/regression/composer.spec.ts": "LAB-2619: remove ignored legacy defaults from model-limit fixtures. Each scenario already sets its session model. LAB-2621: release a held model catalog after the Go limit appears and verify that the tray stays open until selection changes. LAB-2676: Check the queued prompt fixture against the inbox item type. LAB-3372: Verify that the draft model and Loginom connection are visible and reachable at both narrow widths. LAB-3414 uses the narrow drawer for model selection and conversation navigation, checks the available slash commands, and checks the desktop model popover and narrow drawer focus returns at their respective widths. Load the catalog before the agents to reproduce the Go tray reset and verify both ways of switching models. Check that the warning fits and every tray action is on-screen in English and Russian at 390 px."
+        "packages/app/e2e/regression/composer.spec.ts": "LAB-2619: remove ignored legacy defaults from model-limit fixtures. Each scenario already sets its session model. LAB-2621: release a held model catalog after the Go limit appears and verify that the tray stays open until selection changes. LAB-2676: Check the queued prompt fixture against the inbox item type. LAB-3372: Verify that the draft model and Loginom connection are visible and reachable at both narrow widths. LAB-3414 uses the narrow drawer for model selection and conversation navigation, checks the available slash commands, and checks the desktop model popover and narrow drawer focus returns at their respective widths. Load the catalog before the agents to reproduce the Go tray reset and verify both ways of switching models. Check that the warning fits and every tray action is on-screen in English and Russian at 390 px. LAB-3579: Expect the reviewed package picker entry in the Russian desktop and English touch composer."
       }
     },
     {
@@ -803,7 +804,7 @@
         "packages/app/e2e/utils/direction.ts"
       ],
       "notes": {
-        "packages/app/e2e/regression/new-session.spec.ts": "LAB-2675: mock an idle Loginom package header during the worktree layout handoff. LAB-2767: opt into the connection chip and verify that it stays in the composer through worktree creation. LAB-2835: wait for the lazy session route to render before checking the pending worktree screen.",
+        "packages/app/e2e/regression/new-session.spec.ts": "LAB-2675: mock an idle Loginom package header during the worktree layout handoff. LAB-2767: opt into the connection chip and verify that it stays in the composer through worktree creation. LAB-2835: wait for the lazy session route to render before checking the pending worktree screen. LAB-3579: Expect the reviewed English package picker entry in the touch draft.",
         "packages/app/src/session/preparing-composer.tsx": "LAB-2767: use the composer slot during worktree creation so moving the connection chip out of the header cannot shift the conversation."
       }
     },
