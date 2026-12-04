@@ -167,6 +167,8 @@
       "id": "CAT-05",
       "title": "Session, tools, attachments, permissions, server",
       "paths": [
+        "packages/client/src/solid/connection.ts",
+        "packages/client/test/solid-connection.test.ts",
         "packages/core/src/permission.ts", "packages/core/src/plugin/host.ts", "packages/core/src/session/message-updater.ts",
         "packages/core/src/config/plugin/policy.ts", "packages/core/test/fixture/policy.ts",
         "packages/core/test/config/reload.test.ts", "packages/core/src/provider.ts",
@@ -194,6 +196,8 @@
         "packages/plugin/src/promise/adapter.ts", "packages/plugin/README.md"
       ],
       "notes": {
+        "packages/client/src/solid/connection.ts": "LAB-3517: deliver queued events from the previous stream before a new connection starts snapshot reads for forms and permissions.",
+        "packages/client/test/solid-connection.test.ts": "LAB-3517: verify that fresh HTTP snapshots clear forms answered or cancelled while the SSE stream was offline.",
         "packages/core/test/fixture/policy.ts": "LAB-2842: complete the permission domain in the policy test fixture. LAB-2840: supply the provider transform to the standalone policy fixture.",
         "packages/core/test/plugin/host.ts": "LAB-2842: complete the permission domain in the plugin host test fixture.",
         "packages/core/test/plugin/plan.test.ts": "LAB-2842: complete the permission domain in the plan test fixture.",
