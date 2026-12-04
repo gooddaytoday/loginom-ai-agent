@@ -23,9 +23,20 @@ const decodeDetails = Schema.decodeUnknownOption(
 )
 
 const decodeInput = Schema.decodeUnknownOption(Schema.Record(Schema.String, Schema.Unknown))
+
 const decodeUpload = Schema.decodeUnknownOption(
   Schema.Struct({ file: Schema.NonEmptyString, destination: Schema.NonEmptyString }),
 )
+
+const decodeCopy = Schema.decodeUnknownOption(
+  Schema.Struct({
+    Пакет: Schema.NonEmptyString,
+    Папка: Schema.NonEmptyString,
+    Копия: Schema.optionalKey(Schema.NonEmptyString),
+  }),
+)
+
+const decodeExports = Schema.decodeUnknownOption(Schema.NonEmptyArray(Schema.String))
 
 const isString = Schema.is(Schema.String)
 
@@ -63,12 +74,14 @@ export default function PermissionPrompt(props: PermissionDockInput) {
   const { name, folder } = packageLocation(path)
   const save = scope === "scopeSave" && request.action !== "dashboard_publish"
   const copying = scope === "scopePackageCopy"
+  const copy = copying ? Option.getOrUndefined(decodeCopy(request.metadata?.input)) : undefined
+  const exports = scope === "scopeExport" ? Option.getOrUndefined(decodeExports(request.metadata?.loginomExports)) : undefined
   const uploadingPackage = isPackageUpload(request)
   const descriptionKey = permissionDescription(request)
   const uploading = descriptionKey === "permissionUploadData"
   const upload = uploading ? Option.getOrUndefined(decodeUpload(request.metadata?.input)) : undefined
   const legacyUpload = uploadingPackage ? details?.upload : undefined
-  const showTable = !uploading && (save || path)
+  const showTable = !copy && !uploading && (save || path)
 
   const savingPackage =
     request.action === "loginom_dock_action_run" &&
@@ -92,14 +105,15 @@ export default function PermissionPrompt(props: PermissionDockInput) {
 
   const file = upload?.file ?? legacyUpload?.name
   const label = file ?? name
+
   const description = uploadingPackage && file
     ? ctx.t("permissionUpload", { name: file })
     : label
       ? `${operation} «${label}»`
       : operation
 
-  const input = uploading ? [] : Option.getOrElse(Option.map(decodeInput(request.metadata?.input), Object.entries), () => [])
-  const resources = uploading || copying ? [] : request.resources.filter((resource) => !save || resource !== "*")
+  const input = uploading || copy ? [] : Option.getOrElse(Option.map(decodeInput(request.metadata?.input), Object.entries), () => [])
+  const resources = uploading || copying || exports ? [] : request.resources.filter((resource) => !save || resource !== "*")
   const decodeFailure = Schema.is(Schema.Struct({ type: Schema.Literal("not_grantable") }))
 
   function receipt(decision: keyof typeof traces) {
@@ -176,7 +190,7 @@ export default function PermissionPrompt(props: PermissionDockInput) {
     if (!signal.aborted && !lifetimeSignal.aborted) props.confirm()
   }
 
-  const availableScope = () => (state().locked ? undefined : scope)
+  const availableScope = () => (state().locked || exports ? undefined : scope)
   const scopeID = `permission-scope-${request.id}`
 
   const argumentsView = () => (
@@ -213,7 +227,35 @@ export default function PermissionPrompt(props: PermissionDockInput) {
       kind="permission"
       header={
         <>
-          <strong class="block px-3 py-2 text-sm">{copying && request.message ? request.message : ctx.t("permissionTitle", { action: description })}</strong>
+          <strong class="block px-3 py-2 text-sm">{(copying || exports) && request.message ? request.message : ctx.t("permissionTitle", { action: description })}</strong>
+          <Show when={exports}>
+            {(nodes) => (
+              <ul class="mx-3 mb-2 max-h-[20vh] list-disc overflow-auto break-words ps-4 text-sm" data-scrollable>
+                <For each={nodes()}>{(label) => <li>{label}</li>}</For>
+              </ul>
+            )}
+          </Show>
+          <Show when={copy}>
+            {(target) => (
+              <dl class="mx-3 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-sm">
+                <dt class="font-medium">{ctx.t("permissionPackage")}</dt>
+                <dd class="break-all">{target().Пакет}</dd>
+                <dt class="font-medium">{ctx.t("permissionFolder")}</dt>
+                <dd class="break-words">{target().Папка}</dd>
+                <Show when={target().Копия}>
+                  {(name) => (
+                    <>
+                      <dt class="font-medium">{ctx.t("permissionCopyName")}</dt>
+                      <dd class="min-w-0 break-words">
+                        <span>{name()}</span>
+                        <small class="block text-text-weak">{ctx.t("permissionCopyNameNumber")}</small>
+                      </dd>
+                    </>
+                  )}
+                </Show>
+              </dl>
+            )}
+          </Show>
           <Show when={upload} fallback={
             <Show when={legacyUpload}>
               {(target) => (
@@ -238,7 +280,7 @@ export default function PermissionPrompt(props: PermissionDockInput) {
               </div>
             )}
           </Show>
-          <Show when={!copying && request.message}>
+          <Show when={!copying && !exports && request.message}>
             <p class="m-0 max-h-[12vh] overflow-auto px-3 text-sm" data-scrollable>
               {request.message}
             </p>

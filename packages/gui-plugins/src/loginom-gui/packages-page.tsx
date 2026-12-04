@@ -1,10 +1,12 @@
 import { usePlugin } from "@opencode/plugin/gui"
 import { For, Match, Show, Switch } from "solid-js"
+import { checkAction, stageDEntriesEnabled, upcomingPackageActions } from "./catalog"
 import type { PackageAction, PackageSelection } from "./contract"
 import type definition from "./index"
 import type { watchPackageVariables } from "./package-selection"
 import { PackageVariables } from "./package-variables"
 import { SelectedPackageDiagram } from "./package-schema/page"
+import { PackageViewButton } from "./package-view"
 
 export default function Packages(props: {
   selected?: PackageSelection
@@ -17,8 +19,10 @@ export default function Packages(props: {
 }) {
   const ctx = usePlugin<typeof definition>()
   const ui = ctx.ui
+  const stageD = stageDEntriesEnabled(ctx.app.channel)
   const local = () => props.selected?.kind === "file" ? props.selected : undefined
   const remote = () => props.selected?.kind === "loginom" ? props.selected : undefined
+  const actions = () => remote() ? props.actions : props.actions.filter((action) => action.id === checkAction.id)
 
   const diagram = (entry: PackageSelection) => (
     <SelectedPackageDiagram
@@ -63,12 +67,17 @@ export default function Packages(props: {
           <Match when={remote()} keyed>
             {(entry) => (
               <section class="rounded-xl border border-border-weak-base p-4">
-                <div class="flex items-start gap-3">
+                <div class="flex flex-wrap items-start gap-3">
                   <ui.Icon name="file-document" />
                   <div class="min-w-0 break-all">
                     <h2 class="text-16-medium">{entry.package.name}</h2>
                     <p class="text-12-regular text-text-weak">{entry.package.path}</p>
                   </div>
+                  <PackageViewButton
+                    server={ctx.servers.get(entry.connection.server)}
+                    path={entry.package.path}
+                    generation={entry.connection.generation}
+                  />
                 </div>
                 <div class="mt-4">
                   {diagram(entry)}
@@ -77,27 +86,43 @@ export default function Packages(props: {
             )}
           </Match>
         </Switch>
-        <section class="flex flex-col gap-2">
+        <section class="flex flex-col gap-2" aria-label={ctx.t("packages.actions")}>
           <h2 class="text-16-medium">{ctx.t("packages.actions")}</h2>
-          <Show when={remote()}>
-            {(entry) => (
-              <div class="grid gap-2 sm:grid-cols-2">
-                <For each={props.actions} fallback={<p class="text-text-weak">{ctx.t("packages.noActions")}</p>}>
-                  {(action) => (
-                    <button
-                      type="button"
-                      class="rounded-lg border border-border-weak-base p-3 text-start hover:bg-surface-base-hover"
-                      onClick={() => props.run(action, entry())}
-                    >
-                      <span class="block text-13-medium">{action.title}</span>
-                      <Show when={action.description}>
-                        <span class="text-12-regular text-text-weak">{action.description}</span>
-                      </Show>
-                    </button>
-                  )}
-                </For>
-              </div>
-            )}
+          <Show when={stageD ? props.selected : remote()}>
+            <div class="grid gap-2 sm:grid-cols-2">
+              <For each={actions()} fallback={<Show when={remote()}><p class="text-text-weak">{ctx.t("packages.noActions")}</p></Show>}>
+                {(action) => (
+                  <button
+                    type="button"
+                    class="rounded-lg border border-border-weak-base p-3 text-start hover:bg-surface-base-hover"
+                    onClick={() => {
+                      const entry = props.selected
+
+                      if (entry?.kind === "loginom") props.run(action, entry)
+
+                      if (entry?.kind === "file") action.run(entry)
+                    }}
+                  >
+                    <span class="block text-13-medium">{action.title}</span>
+                    <Show when={action.description}>
+                      <span class="text-12-regular text-text-weak">{action.description}</span>
+                    </Show>
+                  </button>
+                )}
+              </For>
+              <For each={stageD ? upcomingPackageActions : []}>
+                {(action) => (
+                  <button
+                    type="button"
+                    class="rounded-lg border border-border-weak-base p-3 text-start disabled:opacity-70"
+                    disabled
+                  >
+                    <span class="block text-13-medium">{ctx.t(action.packageLabel)}</span>
+                    <span class="text-12-regular text-text-weak">{ctx.t("catalog.soon")}</span>
+                  </button>
+                )}
+              </For>
+            </div>
           </Show>
           <a class="w-fit text-13-medium underline" href={`/page/${encodeURIComponent(ctx.id)}/catalog`}>
             {ctx.t("packages.moreActions")}

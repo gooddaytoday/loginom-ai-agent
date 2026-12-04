@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test"
 import { openConversationDiagram, openLoginomSchemaConversation, packageFinding } from "../utils/loginom-schema"
 import { sessionHref } from "../utils/app"
-import { setupPackageChanges } from "../utils/loginom-package-changes"
+import { packageChangesState, setupPackageChanges } from "../utils/loginom-package-changes"
 
 for (const width of [1280, 390]) {
   test(`a finding opens the saved Loginom diagram and returns to the conversation at ${width}px`, async ({
@@ -283,19 +283,26 @@ test("selecting a node on a short phone brings its details into view", async ({ 
   await page.screenshot({ path: testInfo.outputPath("loginom-schema-390-inspector.png") })
 })
 
-for (const width of [1280, 390]) {
+for (const width of [1440, 390]) {
   test(`opens both diagram modes from a published Save review at ${width}px`, async ({ page }, testInfo) => {
-    const { card, calls, sessionID, version, revision, savedRecordID } = await setupPackageChanges(page, {
+    const { card, calls, sessionID, version, revision, savedRecordID, statusReads } = await setupPackageChanges(page, {
       review: "changes",
       schemaLinkCounts: true,
       width,
     })
 
+    await page.setViewportSize({ width, height: 1080 })
     const recorded = "Настройки и связи"
     const group = "Выручка по регионам"
     const input = /^Вход «Входной источник данных» /
     const secrets = /demoUser|examplePass|stubQuery|stubFragment/
-    await card.getByRole("button", { name: /^Изменённые узлы/ }).click()
+    const disclosure = card.getByRole("button", { name: /^Изменённые узлы/ })
+    const verify = card.getByRole("region", { name: "Проверено приложением" })
+    await expect(verify.getByText("На выходе «Соответствуют условию»: 120 строк в исходнике, 108 в копии.")).toBeVisible()
+    await expect(disclosure).toHaveAttribute("aria-expanded", "false")
+    await card.scrollIntoViewIfNeeded()
+    await page.screenshot({ path: testInfo.outputPath(`d4a-card-collapsed-${width}.png`), animations: "disabled" })
+    await disclosure.click()
     const row = card.getByRole("listitem").filter({ has: page.getByText(group, { exact: true }) })
     await row.getByText(recorded, { exact: true }).click()
 
@@ -304,6 +311,8 @@ for (const width of [1280, 390]) {
       : ["← «Фильтр по дате»", "← «Проверка пустых значений»"]
 
     await expect(row.getByRole("row", { name: input }).getByRole("cell")).toHaveText(beforeAfter, { useInnerText: true })
+    await card.scrollIntoViewIfNeeded()
+    await page.screenshot({ path: testInfo.outputPath(`d4a-card-expanded-${width}.png`), animations: "disabled" })
     await card.getByRole("button", { name: "Посмотреть на схеме" }).click()
 
     const schema = page.getByRole("main").filter({ has: page.getByRole("heading", { name: "Изменения в «Продажи.lgp»" }) })
@@ -322,7 +331,7 @@ for (const width of [1280, 390]) {
     await changed.getByRole("button", { name: group }).click()
     const table = schema.getByRole("table", { name: recorded })
     await expect(table.getByRole("row", { name: input }).getByRole("cell")).toHaveText(beforeAfter, { useInnerText: true })
-    await page.screenshot({ path: testInfo.outputPath(`loginom-schema-diff-${width}.png`), animations: "disabled" })
+    await page.screenshot({ path: testInfo.outputPath(`d4a-schema-${width}.png`), animations: "disabled" })
 
     await asBefore.click()
     await expect(asBefore).toHaveAttribute("aria-pressed", "true")
@@ -334,33 +343,99 @@ for (const width of [1280, 390]) {
     await expect(schema.getByText("продажи.csv|https://example.test/sales.csv", { exact: true })).toBeVisible()
     await expect(page.getByText(secrets)).toHaveCount(0)
 
-    if (width === 1280) {
-      await schema.getByRole("button", { name: "Сохранить новой версией" }).click()
-      await expect(schema.getByRole("region", { name: "Изменения пакета" }).getByRole("status")).toContainText(
-        "Продажи — v2.lgp",
-      )
-      await expect(withChanges).toHaveAttribute("aria-pressed", "true")
-      await expect(changed.getByRole("button", { name: "Импорт продаж", exact: true })).toHaveAttribute("aria-pressed", "true")
-    }
-
+    await schema.getByRole("button", { name: "Сохранить новой версией" }).click()
+    await expect(schema.getByRole("region", { name: "Изменения пакета" }).getByRole("status")).toContainText(version)
+    await expect(withChanges).toHaveAttribute("aria-pressed", "true")
+    await expect(changed.getByRole("button", { name: "Импорт продаж", exact: true })).toHaveAttribute("aria-pressed", "true")
     await schema.getByRole("button", { name: "Вернуться к разговору" }).click()
     await expect(page).toHaveURL(sessionHref(sessionID))
     await expect(card).toBeVisible()
+    await expect(card.getByRole("status")).toHaveText(`Сохранено новой версией: Продажи — v2.lgp ${version}`)
+    await card.scrollIntoViewIfNeeded()
+    await page.screenshot({ path: testInfo.outputPath(`d4a-version-${width}.png`), animations: "disabled" })
+    await card.getByRole("button", { name: "Отменить сохранение" }).click()
+    await expect(card.getByRole("button", { name: "Сохранить новой версией" })).toBeEnabled()
+    expect(calls).toEqual([
+      { method: "save-version", input: { sessionID, revision } },
+      { method: "undo-save", input: { sessionID, path: version, recordID: savedRecordID } },
+    ])
+    expect(statusReads()).toBe(3)
+  })
 
-    if (width === 1280) {
-      await card.getByRole("button", { name: "Отменить сохранение" }).click()
-      await expect(card.getByRole("button", { name: "Сохранить новой версией" })).toBeEnabled()
-      expect(calls.filter(({ method }) => method === "save-version" || method === "undo-save")).toEqual([
-        { method: "save-version", input: { sessionID, revision } },
-        { method: "undo-save", input: { sessionID, path: version, recordID: savedRecordID } },
-      ])
-    }
+  test(`checks a lost publication reply across the diagram and conversation at ${width}px`, async ({ page }, testInfo) => {
+    const state = packageChangesState()
+
+    const { card, calls, copy, revision, sessionID, statusReads, version } =
+      await setupPackageChanges(page, { review: "changes", width, interrupted: "saved", state })
+
+    await page.setViewportSize({ width, height: 1080 })
+    await card.getByRole("button", { name: "Сохранить новой версией" }).click()
+    const check = () => page.getByRole("button", { name: "Проверить сохранение" })
+    await expect(check()).toBeEnabled()
+    await card.scrollIntoViewIfNeeded()
+    await page.screenshot({ path: testInfo.outputPath(`d4a-check-save-${width}.png`), animations: "disabled" })
+    await card.getByRole("button", { name: "Посмотреть на схеме" }).click()
+    await expect(page.getByRole("heading", { name: "Изменения в «Продажи.lgp»" })).toBeVisible()
+    await expect(page.getByRole("alert")).toContainText("Не удалось подтвердить результат")
+    await expect(page.getByRole("button", { name: "Сохранить новой версией" })).toHaveCount(0)
+    await check().click()
+    await expect(page.getByRole("region", { name: "Изменения пакета" }).getByRole("status")).toContainText(version)
+    await page.getByRole("button", { name: "Вернуться к разговору" }).click()
+    await expect(card.getByRole("status")).toContainText(version)
+    expect(calls).toEqual([
+      { method: "save-version", input: { sessionID, revision } },
+      { method: "check-save", input: { sessionID, revision, copyPath: copy } },
+    ])
+    expect(state.publications).toBe(1)
+    expect(statusReads()).toBeGreaterThanOrEqual(3)
+  })
+
+  test(`retries a replacement interrupted before dispatch and recovers after dispatch at ${width}px`, async ({ page }) => {
+    const { card, calls, copy, interruptLatestReview, interruptReplacementReply, revision, sessionID } =
+      await setupPackageChanges(page, { review: "changes", width })
+
+    const save = card.getByRole("button", { name: "Сохранить новой версией" })
+    const replace = card.getByRole("button", { name: "Заменить исходный…" })
+
+    const confirm = page.getByRole("dialog", { name: "Заменить исходный пакет?" })
+      .getByRole("button", { name: "Заменить", exact: true })
+
+    const diagram = card.getByRole("button", { name: "Посмотреть на схеме" })
+    const back = page.getByRole("button", { name: "Вернуться к разговору" })
+
+    await replace.click()
+    await interruptLatestReview()
+    await confirm.click()
+    await expect(save).toBeEnabled()
+    await expect(replace).toBeEnabled()
+    await expect(card.getByRole("alert")).toHaveText("Не удалось подготовить запись. Повторите действие.")
+    expect(calls).toEqual([])
+
+    await diagram.click()
+    await back.click()
+    await expect(save).toBeEnabled()
+    await expect(replace).toBeEnabled()
+    await replace.click()
+    await interruptReplacementReply()
+    await confirm.click()
+    await expect(card.getByRole("alert")).toHaveText("Замена исходного пакета не подтверждена.")
+    expect(calls).toEqual([{
+      method: "replace-original",
+      input: { sessionID, sourcePath: copy, fingerprint: revision, confirmed: true },
+    }])
+
+    await diagram.click()
+    await back.click()
+    await expect(card.getByRole("button", { name: "Завершить замену" })).toBeEnabled()
+    await expect(save).toHaveCount(0)
+    await expect(replace).toHaveCount(0)
+    expect(calls).toHaveLength(1)
   })
 }
 
 test("a confirmed empty Save result appears in the summary while the archived links show no counts", async ({ page }) => {
   const { card } = await setupPackageChanges(page, { review: "empty-copy" })
-  await expect(card.getByText("По результатам запуска в Loginom: в копии 0 строк, в исходном пакете — 120.")).toBeVisible()
+  await expect(card.getByText("На одном и том же выходе: 120 строк в исходнике, 0 в копии.")).toBeVisible()
   await card.getByRole("button", { name: "Посмотреть на схеме" }).click()
   const changed = page.getByRole("region", { name: "Схема пакета с изменениями" })
   await expect(changed.getByRole("button", { name: "Импорт продаж", exact: true })).toBeVisible()
@@ -393,6 +468,100 @@ for (const width of [1280, 390]) {
     const importer = prior.getByRole("button", { name: "Импорт продаж" })
     await expect(importer).toBeVisible()
     await expect(importer).not.toHaveAccessibleDescription("Изменён")
+  })
+}
+
+test("returning from the diagram reads a version undone in another tab", async ({ page, context }) => {
+  const state = packageChangesState()
+  const first = await setupPackageChanges(page, { review: "changes", state })
+  await first.card.getByRole("button", { name: "Сохранить новой версией" }).click()
+  await expect(first.card.getByRole("status")).toContainText(first.version)
+  await first.card.getByRole("button", { name: "Посмотреть на схеме" }).click()
+  await expect(page.getByRole("heading", { name: "Изменения в «Продажи.lgp»" })).toBeVisible()
+
+  const otherTab = await context.newPage()
+  const second = await setupPackageChanges(otherTab, { review: "changes", state })
+  await expect(second.card.getByRole("status")).toContainText(first.version)
+  await second.card.getByRole("button", { name: "Отменить сохранение" }).click()
+  await expect(second.card.getByRole("status")).toHaveText(first.copy)
+  await page.bringToFront()
+
+  await page.getByRole("button", { name: "Вернуться к разговору" }).click()
+  await expect(first.card.getByRole("status")).toHaveText(first.copy)
+  await expect(first.card.getByRole("button", { name: "Сохранить новой версией" })).toBeEnabled()
+  await expect(first.card.getByRole("button", { name: "Открыть", exact: true })).toHaveCount(0)
+  expect(first.calls).toEqual([{ method: "save-version", input: { sessionID: first.sessionID, revision: first.revision } }])
+})
+
+test("returning before the save reply checks for an undo in another tab once the reply arrives", async ({ page, context }) => {
+  const state = packageChangesState()
+  const saveReply = Promise.withResolvers<void>()
+  const first = await setupPackageChanges(page, { review: "changes", state, saveReply: saveReply.promise })
+  const save = first.card.getByRole("button", { name: "Сохранить новой версией" })
+
+  try {
+    await save.click()
+    await expect.poll(() => state.publications).toBe(1)
+    await first.card.getByRole("button", { name: "Посмотреть на схеме" }).click()
+    await expect(page.getByRole("heading", { name: "Изменения в «Продажи.lgp»" })).toBeVisible()
+
+    const second = await setupPackageChanges(await context.newPage(), { review: "changes", state })
+    await expect(second.card.getByRole("status")).toContainText(first.version)
+    await second.card.getByRole("button", { name: "Отменить сохранение" }).click()
+    await expect(second.card.getByRole("status")).toHaveText(first.copy)
+    await page.bringToFront()
+
+    await page.getByRole("button", { name: "Вернуться к разговору" }).click()
+    await expect(save).toBeDisabled()
+    await expect.poll(first.statusReads).toBeGreaterThanOrEqual(3)
+  } finally {
+    saveReply.resolve()
+  }
+
+  await expect(first.card.getByRole("status")).toHaveText(first.copy)
+  await expect(save).toBeEnabled()
+  await expect(first.card.getByRole("button", { name: "Открыть", exact: true })).toHaveCount(0)
+  expect(state.publications).toBe(1)
+  expect(first.statusReads()).toBeGreaterThanOrEqual(4)
+})
+
+for (const width of [1440, 390]) {
+  test(`returning before the open reply checks for an undo in another tab at ${width}px`, async ({ page, context }) => {
+    const state = packageChangesState()
+    const openReply = Promise.withResolvers<void>()
+    const first = await setupPackageChanges(page, { review: "changes", width, state, openPackageReply: openReply.promise })
+    const save = first.card.getByRole("button", { name: "Сохранить новой версией" })
+    const open = first.card.getByRole("button", { name: "Открыть", exact: true })
+
+    try {
+      await save.click()
+      await expect(first.card.getByRole("status")).toContainText(first.version)
+      await open.click()
+      await expect.poll(() => first.calls.at(-1)).toEqual({
+        method: "open", input: { sessionID: first.sessionID, path: first.version },
+      })
+      await first.card.getByRole("button", { name: "Посмотреть на схеме" }).click()
+      await expect(page.getByRole("heading", { name: "Изменения в «Продажи.lgp»" })).toBeVisible()
+
+      const second = await setupPackageChanges(await context.newPage(), { review: "changes", width, state })
+      await expect(second.card.getByRole("status")).toContainText(first.version)
+      await second.card.getByRole("button", { name: "Отменить сохранение" }).click()
+      await expect(second.card.getByRole("status")).toHaveText(first.copy)
+      await page.bringToFront()
+
+      await page.getByRole("button", { name: "Вернуться к разговору" }).click()
+      await expect(first.card.getByRole("status")).toHaveText(first.copy)
+      await expect(open).toHaveCount(0)
+      await expect(save).toBeDisabled()
+    } finally {
+      openReply.resolve()
+    }
+
+    await expect(first.card.getByRole("status")).toHaveText(first.copy)
+    await expect(save).toBeEnabled()
+    await expect(open).toHaveCount(0)
+    await expect(first.card.getByText("Не удалось открыть пакет в Loginom.", { exact: true })).toHaveCount(0)
+    expect(state.publications).toBe(1)
   })
 }
 

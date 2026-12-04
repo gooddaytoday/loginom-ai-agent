@@ -15,6 +15,7 @@ type Request = { method: string; input: Record<string, unknown> & { run: string 
 export function scriptedHost(
   options: {
     catalog?: (generation: number) => Tool[]
+    planReadExports?: (request: Record<string, unknown>) => unknown
     call?: (request: Record<string, unknown>, progress: (value: unknown) => void) => unknown
     admit?: (files: { name: string }[]) => unknown
     interrupt?: () => void
@@ -36,7 +37,8 @@ export function scriptedHost(
   const send = (data: unknown) => listeners.forEach((listener) => listener({ data }))
 
   const handle = async (request: Request & { id: string }) => {
-    log.push({ method: request.method, input: request.input })
+    const planReadExports = request.method === "call" && request.input.planReadExports === true
+    log.push({ method: planReadExports ? "planReadExports" : request.method, input: request.input })
     const reply = (result: unknown) => send({ id: request.id, result, generation: state.generation })
     const fail = (error: string) => send({ id: request.id, error })
     const input = request.input
@@ -120,6 +122,7 @@ export function scriptedHost(
     if (request.method === "call") {
       if (input.name === "dock_prepare") run.prepared = true
       try {
+        if (planReadExports) return reply((await options.planReadExports?.(input)) ?? [])
         return reply(
           (await options.call?.(input, (progress) => send({ id: request.id, progress }))) ?? { content: [{ type: "text", text: JSON.stringify({ called: input.name }) }] },
         )

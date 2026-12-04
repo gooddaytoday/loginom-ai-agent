@@ -51,6 +51,7 @@ const Record = Schema.Struct({
   acceptedTargets: Schema.optional(Schema.Array(AcceptedTarget)),
   acceptedPublication: Schema.optional(Schema.String),
   checkedTargets: Schema.optional(Schema.Array(Schema.Struct({ path, acceptance: id, acceptedAt: Schema.Number }))),
+  copySave: Schema.optionalKey(Schema.Struct({ revision: digest, fingerprint: Schema.optionalKey(digest) })),
   createdAt: Schema.Number,
   settledAt: Schema.optional(Schema.Number),
 })
