@@ -478,28 +478,67 @@ for (const direction of ["ltr", "rtl"] as const) {
 
 test("session details stays open when review finishes opening", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
-  await openSession(page, { name: "ReviewFocus" })
+  const { editor } = await openSession(page, { name: "ReviewFocus" })
 
   const review = page.getByRole("button", { name: "Toggle review", exact: true })
   const trigger = page.getByRole("button", { name: "Session details", exact: true })
   const details = page.getByRole("dialog", { name: "Session details", exact: true })
+  const panel = page.locator('[data-slot="session-side-panel-content"]')
 
   await expect(trigger).toBeEnabled()
-  await page.clock.install()
-  await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000))
+  await editor.focus()
+  const time = Date.UTC(2026, 0, 1)
+  await page.clock.install({ time })
+  await page.clock.pauseAt(time + 10_000)
   await review.click()
 
-  // Skip frames until 1 ms before Review's motion fallback. The click queues its autofocus
-  // for the same virtual tick as the earlier Review focus.
-  await page.clock.fastForward(1499)
-  await trigger.evaluate((button) => {
-    setTimeout(() => {
-      button.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, pointerType: "mouse" }))
-      button.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }))
+  // Keep the panel in motion until the moving Details button can receive a real click.
+  await expect
+    .poll(async () => {
+      await page.clock.runFor(16)
+      return trigger.evaluate((button) => {
+        const panel = document.querySelector<HTMLElement>('[data-slot="session-side-panel-content"]')
+        const rect = button.getBoundingClientRect()
+        return (
+          !!panel?.style.opacity &&
+          button.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2))
+        )
+      })
     })
-  })
-  await page.clock.runFor(2)
+    .toBe(true)
 
+  // Keep the click's deferred autofocus pending while Review lands.
+  const deferred = await page.evaluateHandle(() => {
+    const browser: Window = window
+    const original = browser.setTimeout
+    const pending: (() => void)[] = []
+    browser.setTimeout = (handler, delay, ...args: unknown[]) => {
+      if (typeof handler !== "function" || (delay ?? 0) !== 0) return original(handler, delay, ...args)
+      return original(() => {
+        pending.push(() => handler(...args))
+      }, delay)
+    }
+
+    return {
+      restore: () => {
+        browser.setTimeout = original
+      },
+      release: () => {
+        for (const run of pending) run()
+      },
+    }
+  })
+  await trigger.click()
+  await deferred.evaluate((timers) => timers.restore())
+  await expect(trigger).toHaveAttribute("aria-expanded", "true")
+  await expect(details).toBeVisible()
+  await expect(editor).toBeFocused()
+  await page.clock.resume()
+
+  await expect.poll(() => panel.evaluate((element) => element.style.opacity)).toBe("")
+  await expect(details).toBeVisible()
+  await expect(editor).toBeFocused()
+  await deferred.evaluate((timers) => timers.release())
   await expect(details).toBeFocused()
   await expect(details.getByRole("button", { name: "MCP", exact: true })).toBeVisible()
 })
@@ -777,7 +816,9 @@ test("MCP rows toggle once per action and keep sign-in, errors, and management a
 })
 
 test("Extensions lists open on hover, hold course into the open list, and follow the keyboard", async ({ page }) => {
-  await mockStressTimeline(page, {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await openSession(page, {
+    name: "ExtensionsHover",
     mcp: [{ name: "figma", status: { status: "connected" } }],
     plugins: [
       {
@@ -788,7 +829,6 @@ test("Extensions lists open on hover, hold course into the open list, and follow
       },
     ],
   })
-  await page.goto(sessionHref(fixture.targetID))
   await page.getByRole("button", { name: "Session details", exact: true }).click()
   const summary = page.getByRole("dialog", { name: "Session details", exact: true })
   const row = (name: string) => summary.getByRole("button", { name, exact: true })
@@ -804,18 +844,56 @@ test("Extensions lists open on hover, hold course into the open list, and follow
   await row("MCP").hover()
   await expect(list("MCP")).toBeVisible()
 
-  // A diagonal move from MCP into its list crosses the Plugins row without switching to it.
   const from = (await row("MCP").boundingBox())!
-  const into = (await list("MCP").boundingBox())!
-  await page.mouse.move(into.x + into.width - 24, from.y + from.height * 3, { steps: 12 })
-  await expect(row("MCP")).toHaveAttribute("aria-expanded", "true")
-  await expect(row("Plugins")).toHaveAttribute("aria-expanded", "false")
-  await expect(list("MCP")).toBeVisible()
-
-  // A pointer that comes to rest on Plugins while still heading for the list switches to Plugins.
-  await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2)
   const plugins = (await row("Plugins").boundingBox())!
-  await page.mouse.move(plugins.x + 12, plugins.y + plugins.height / 2, { steps: 6 })
+  const manage = list("MCP").getByRole("button", { name: "Manage MCP servers", exact: true })
+  await expect(manage).toBeVisible()
+  const into = (await manage.boundingBox())!
+  const enterMcpFlyout = async () => {
+    await page.clock.runFor(90)
+    await page.mouse.move(into.x + into.width - 8, into.y + into.height / 2, { steps: 3 })
+    await expect(row("MCP")).toHaveAttribute("aria-expanded", "true")
+    await expect(row("Plugins")).toHaveAttribute("aria-expanded", "false")
+    await expect(manage.and(page.locator(":hover"))).toBeVisible()
+  }
+  const leaveAtBoundary = async (offset: number) => {
+    await row("MCP").hover()
+    await page.mouse.move(plugins.x + 70, from.y + from.height - 1, { steps: 3 })
+    await page.clock.runFor(30)
+    await page.mouse.move(plugins.x + 70 + offset, plugins.y + 1)
+  }
+
+  // Give the gesture a fixed cadence even when Chromium takes longer to acknowledge a mouse command.
+  const time = Date.UTC(2026, 0, 1)
+  await page.clock.install({ time })
+  await page.clock.pauseAt(time + 10_000)
+
+  // Cross Plugins and correct the approach before reaching the near edge of the MCP action.
+  await page.mouse.move(plugins.x + 72, plugins.y + 13, { steps: 3 })
+  await page.clock.runFor(30)
+  await page.mouse.move(plugins.x + 70, plugins.y + 17)
+  await enterMcpFlyout()
+
+  // At the row boundary, a vertical step and a one-pixel step towards the flyout both keep MCP open.
+  for (const offset of [0, -1]) {
+    await leaveAtBoundary(offset)
+    await enterMcpFlyout()
+  }
+
+  // A vertical step after moving away from the flyout switches rows immediately.
+  await row("MCP").hover()
+  await page.mouse.move(plugins.x + 68, from.y + from.height - 1, { steps: 3 })
+  await page.mouse.move(plugins.x + 70, from.y + from.height - 1)
+  await page.mouse.move(plugins.x + 70, plugins.y + 1)
+  await expect(row("Plugins")).toHaveAttribute("aria-expanded", "true")
+
+  // Coming to rest inside the grace area hands over to Plugins at the original deadline.
+  await leaveAtBoundary(0)
+  await page.clock.runFor(299)
+  await expect(row("MCP")).toHaveAttribute("aria-expanded", "true")
+  await page.clock.runFor(1)
+  await expect(row("Plugins")).toHaveAttribute("aria-expanded", "true")
+  await page.clock.resume()
   await expect(list("Plugins")).toBeVisible()
 
   // The keyboard opens a list into its first control and closes it back to its row; Escape closes only the list.
