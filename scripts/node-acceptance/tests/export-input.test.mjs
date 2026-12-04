@@ -165,7 +165,7 @@ test('export input follows the immediate renamed table and connected port after 
 for (const [fixture, stages, required] of [
  ['s1-revenue', ['transform.calculator','transform.group_data','transform.sorting'], [0,1,2]],
  ['s3-reconcile', ['transform.join_data','transform.calculator','transform.filter_data'], [0,2]],
- ['s5-pivot', ['transform.cross_table','transform.reform_columns'], [0]],
+ ['s5-pivot', ['transform.cross_table','transform.reform_columns','transform.sorting'], [0]],
 ]) test(fixture+' binds correct CSV data and column order to one saved calculation path',async()=>{
  const file=new URL('../../../docs/testing/loginom-ai-agent/demo-2026-10-22/'+fixture+'/expected-demo.json',import.meta.url);
  const expected=JSON.parse(await readFile(file,'utf8'));
@@ -182,13 +182,13 @@ for (const [fixture, stages, required] of [
   source:stagesAndExport[i].ref.node_id,output:0,target:target.ref.node_id,input:0,
  }));
  const saved={complete:true,nodes:stagesAndExport,links};
- const check=(savedGraph,columns=names)=>{
+ const check=(savedGraph,columns=names,want=outputs)=>{
   const destinations=savedGraph.nodes.filter(n=>n.type==='exports.text').map(n=>({
    node_id:n.ref.node_id,destination:n.ref.node_id==='export'?destination:'/own/other.csv',
   }));
   const exportInput=resolveExportInput(savedGraph,{destination,destinations});
-  const [read]=selectColdOutputReads(savedGraph,outputs,{exportInput});
-  return matchExpectedOutputs([{node:read.node.ref,type:read.node.type,output_port:read.ports[0].port,data}],outputs,
+  const [read]=selectColdOutputReads(savedGraph,want,{exportInput});
+  return matchExpectedOutputs([{node:read.node.ref,type:read.node.type,output_port:read.ports[0].port,data}],want,
    {exportInput,exportCsv:{columns,header:'names'}});
  };
  const unrelated={complete:true,
@@ -196,6 +196,21 @@ for (const [fixture, stages, required] of [
   links:[...links.slice(0,-1),{...links.at(-1),target:'other-export'},{...links.at(-1),source:'prepared'}],
  };
  assert.throws(()=>check(unrelated),/COLD_EXPORT_SOURCE_PATH_MISSING/);
+ if(fixture==='s5-pivot'){
+  const [pivot]=stagesAndExport;
+  const sink=stagesAndExport.at(-1);
+  const toExport={source:'stage-0',output:0,target:'export',input:0};
+  const direct={complete:true,nodes:[pivot,sink],links:[toExport]};
+  const sideBranch={complete:true,nodes:[pivot,node('prepared','imports.text'),node('join','transform.join_data'),sink],
+   links:[{source:'prepared',output:0,target:'join',input:0},{...toExport,target:'join',input:1},{...toExport,source:'join'}]};
+  assert.throws(()=>check(sideBranch),/COLD_EXPORT_SOURCE_PATH_MISSING/);
+  assert.deepEqual(check(direct)[0].export_source_path.links,[toExport]);
+  const projection={complete:true,nodes:[pivot,stagesAndExport[1],sink],links:[links[0],{...toExport,source:'stage-1'}]};
+  assert.deepEqual(check(projection)[0].export_source_path.links,projection.links);
+  assert.throws(()=>check(saved,names,[{...outputs[0],ordered:true}]),/COLD_EXPORT_SOURCE_PATH_MISSING/);
+  const wrongPort={...direct,nodes:[{...pivot,outputs:[0,1]},sink],links:[{...toExport,output:1}]};
+  assert.throws(()=>check(wrongPort),/COLD_EXPORT_SOURCE_PATH_MISSING/);
+ }
  assert.throws(()=>check(saved,names.toReversed()),/COLD_OUTPUT_NOT_UNIQUELY_MATCHED/);
  if (required.length>1) {
   const wrongOrder=structuredClone(stagesAndExport);

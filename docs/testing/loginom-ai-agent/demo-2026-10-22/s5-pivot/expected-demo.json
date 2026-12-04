@@ -8,9 +8,10 @@
   "outputs": [
     {
       "output_node_type": "export_input",
-      "export_source_path": [
-        "transform.cross_table"
-      ],
+      "export_source_path": {
+        "type": "transform.cross_table",
+        "port": 0
+      },
       "column_order": "exact",
       "ordered": false,
       "columns": [

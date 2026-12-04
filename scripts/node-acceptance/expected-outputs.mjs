@@ -50,8 +50,11 @@ export function parseExpectedOutputs(expected,{maxRows=100}={}){
    'EXPECTED_CONTENT_OPTIONS_INVALID');
   if(Object.hasOwn(output,'export_source_path')){
    const path=output.export_source_path;
-   need(output.output_node_type==='export_input'&&Array.isArray(path)&&path.length>0&&path.length<=32
-    &&path.every(type=>typeof type==='string'&&type.trim().length>0),'EXPECTED_EXPORT_SOURCE_PATH_INVALID');
+   const valid=Array.isArray(path)
+    ?path.length>0&&path.length<=32&&path.every(type=>typeof type==='string'&&type.trim().length>0)
+    :path&&Object.keys(path).length===2&&typeof path.type==='string'&&path.type.trim().length>0
+     &&Number.isSafeInteger(path.port)&&path.port>=0;
+   need(output.output_node_type==='export_input'&&valid,'EXPECTED_EXPORT_SOURCE_PATH_INVALID');
   }
   if(Object.hasOwn(output,'export_destination'))need(output.output_node_type==='export_input'
    &&typeof output.export_destination==='string'&&/^\/(?:[^/\\\x00-\x1f]+\/)*[^/\\\x00-\x1f]+$/.test(output.export_destination)
@@ -146,10 +149,37 @@ export function resolveExportInput(graph,{destination,destinations,type='exports
   ...(input_fields?{input_fields}:{})};
 }
 
-function verifyExportSourcePath({graph,link:exportLink},required){
- const error='COLD_EXPORT_SOURCE_PATH_MISSING: '+required.join(' -> ');
+function exportPathProof(nodes,links){
+ return {links,nodes:[...links.map(link=>link.source),links.at(-1).target]
+  .map(node_id=>({node_id,type:nodes.get(node_id).type}))};
+}
+
+function verifyExactExportSourcePath({graph,nodes,link,source,ordered,error}){
+ const seen=new Set(), links=[];
+ while(true){
+  const node=nodes.get(link.source);
+  need(node?.outputs?.includes(link.output)&&node.output_kinds?.[link.output]!=='tree'&&!seen.has(link.source),error);
+  seen.add(link.source);
+  links.push(link);
+  if(node.type===source.type){
+   need(link.output===source.port,error);
+   return exportPathProof(nodes,links.reverse());
+  }
+  // These unary nodes project or reorder existing cells without providing another source.
+  const transparent=node.type==='transform.reform_columns'||ordered===false&&node.type==='transform.sorting';
+  need(transparent&&link.output===0,error);
+  const inputs=graph.links.filter(input=>input.target===link.source);
+  need(inputs.length===1&&inputs[0].input===0,error);
+  link=inputs[0];
+ }
+}
+
+function verifyExportSourcePath({graph,link:exportLink},required,ordered){
+ const chain=Array.isArray(required);
+ const error='COLD_EXPORT_SOURCE_PATH_MISSING: '+(chain?required.join(' -> '):required.type+':'+required.port);
  need(graph?.complete===true&&exportLink,error);
  const nodes=new Map(graph.nodes.map(node=>[node.ref.node_id,node]));
+ if(!chain)return verifyExactExportSourcePath({graph,nodes,link:exportLink,source:required,ordered,error});
  const incoming=new Map();
  for(const link of graph.links){
   // The graph keeps variables and foreign links separate. Exclude tree ports too.
@@ -169,11 +199,7 @@ function verifyExportSourcePath({graph,link:exportLink},required){
   if(seen.has(key))continue;
   seen.add(key);
   const next=nodes.get(id)?.type===required[remaining-1]?remaining-1:remaining;
-  if(next===0){
-   const ordered=links.toReversed();
-   return {links:ordered,nodes:[...ordered.map(link=>link.source),exportLink.target]
-    .map(node_id=>({node_id,type:nodes.get(node_id).type}))};
-  }
+  if(next===0)return exportPathProof(nodes,links.toReversed());
   for(const link of incoming.get(id)??[]){
    if(!links.some(downstream=>downstream.target===link.source))pending.push({links:[...links,link],remaining:next});
   }
@@ -354,7 +380,7 @@ export function matchExpectedOutputs(actual,outputs,{allowExtraPortReads=false,e
   const key=candidates.length===1?JSON.stringify([candidates[0].node.node_id,matchedPort]):undefined;
   need(candidates.length===1&&!used.has(key)&&(!content||matchesExpectedOutput(candidates[0].data,want)),
    'COLD_OUTPUT_NOT_UNIQUELY_MATCHED');
-  const sourcePath=want.export_source_path?verifyExportSourcePath(exportInput,want.export_source_path):undefined;
+  const sourcePath=want.export_source_path?verifyExportSourcePath(exportInput,want.export_source_path,want.ordered):undefined;
   used.add(key);
   matches.push({expected_index:index,node:candidates[0].node,output_port:matchedPort,execution:candidates[0].execution,
    ...(sourcePath?{export_source_path:sourcePath}:{})});
