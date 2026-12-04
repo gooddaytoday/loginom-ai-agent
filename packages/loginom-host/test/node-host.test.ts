@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, test } from "bun:test"
-import { access, copyFile, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises"
+import { access, copyFile, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises"
 import { createHash } from "node:crypto"
 import { dirname, join } from "node:path"
 import { tmpdir } from "node:os"
@@ -173,6 +173,9 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
   const readbackClosed = join(directory, "readback-closed")
   const unsizedReadback = join(directory, "unsized-readback")
   const replaceDuringReadback = join(directory, "replace-during-readback")
+  const readbackClosing = join(directory, "readback-closing")
+  const finishReadbackClose = join(directory, "finish-readback-close")
+  const holdClose = join(directory, "hold-readback-close")
   await Promise.all(Object.values(savedCopies).map(file => writeFile(file, "previous saved copy")))
   await Promise.all(copyPreparations.map(({ sourceFile }) => writeFile(sourceFile, expectedCopy)))
   await writeFile(entry, `
@@ -223,6 +226,7 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
     const digest = packagePath => savedCopies[packagePath]
       ? createHash('sha256').update(readFileSync(savedCopies[packagePath])).digest('hex') : undefined;
     let path, directory, copyJournal, validation, blockedReadback, interruptedSave = false, interruptedBegin = false, discardRequested = false, readCleanupPending = false;
+    let closingReadback = false;
     const step = (operationId, outcome, reason) => ({outcome, ...(reason ? {reason} : {}),
       retryAvailable:outcome === 'not_applied', persistence:outcome === 'completed' ? 'saved_through' : 'unknown',
       save:outcome === 'completed' ? {operationId,path,throughStep:{operationId,label:'Test save'}} : null});
@@ -249,9 +253,22 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
         reply({protocol:1, generation:input.generation, chat:input.chat, ready:true, checked:validation === true});
       }
       if (operation === 'close') {
-        if (blockedReadback) writeFileSync(${JSON.stringify(readbackClosed)}, '');
-        return process.send({id,result:{closed:true}},()=>process.disconnect());
+        const acknowledge = () => process.send({id,result:{closed:true}},()=>process.disconnect());
+        if (!blockedReadback) return acknowledge();
+        if (!existsSync(${JSON.stringify(holdClose)})) {
+          writeFileSync(${JSON.stringify(readbackClosed)}, '');
+          return acknowledge();
+        }
+        closingReadback = true;
+        writeFileSync(${JSON.stringify(readbackClosing)}, '');
+        const wait = setInterval(() => {
+          if (!existsSync(${JSON.stringify(finishReadbackClose)})) return;
+          clearInterval(wait);
+          acknowledge();
+        }, 10);
+        return;
       }
+      if (operation === 'interrupt' && closingReadback) return process.send({id,error:'LOGINOM_RUNTIME_CLOSING'});
       if (operation === 'interrupt') reply({interrupted:true});
       if (operation === 'list') reply({prepared:true,tools:['dock_action_run','dock_workspace_observe','dock_node_apply','dock_node_wait','dock_node_stop','dock_node_cancel','dock_operation_recover','dock_operation_inspect'].map(name=>({name,inputSchema:{type:'object'}}))});
       if (operation === 'write-outcome.prepare') {
@@ -1180,9 +1197,25 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
       expect(await write("accepted-next-again-" + id, run)).toMatchObject({ saved: true })
       await host.request("release", { run })
     }
+    await rm(readbackStarted)
+    await rm(readbackClosed)
+    await writeFile(holdClose, "")
+    await writeFile(holdReadback, "")
+    const shutdownController = new AbortController()
+    const shutdownReadback = host.request("loginom.write-outcome.checkBeforeContinue", { sessionID: "restart-replaced-chat" }, 10_000, shutdownController.signal)
+      .catch((error: unknown) => error)
+    await waitForReadbackMarker(readbackStarted)
+    shutdownController.abort(Error("Check cancelled"))
+    expect(await shutdownReadback).toMatchObject({ message: "Check cancelled" })
+    await waitForReadbackMarker(readbackClosing)
+    // Keep the Runtime's Close in flight until the Host has begun its own shutdown.
+    void host.close()
+    await expect(host.request("connection.status", {})).rejects.toThrow("LOGINOM_HOST_CLOSED")
   } finally {
+    await writeFile(finishReadbackClose, "")
     await host.close()
   }
+  expect(await host.exited).toEqual({ code: 0, signal: null })
 }, 55_000)
 
 test.each(["rejected", "invalid"])(
@@ -1546,6 +1579,115 @@ test("package recheck finds another conversation and reports incomplete observat
   } finally {
     LoginomHost.disconnect()
     await host.close()
+  }
+}, 15_000)
+
+test.each(["before-fork", "acknowledged", "rejected", "exit-without-ack", "ack-without-exit"])("Host shutdown before Runtime ready: %s", async (mode) => {
+  const directory = await mkdtemp(join(fixture.directory, "runtime-starting-"))
+  const resources = join(directory, "resources")
+  const root = join(directory, "profile")
+  const runtime = join(root, "runtime")
+  const runtimeEntry = join(resources, "runtime/src/managed-entry.mjs")
+  const started = join(directory, "runtime-pid")
+  const beforeFork = mode === "before-fork"
+  const acknowledged = mode === "acknowledged"
+  const staysAlive = mode === "ack-without-exit"
+  const clean = beforeFork || acknowledged
+  const mkdirEntered = join(directory, "mkdir-entered")
+  const forked = join(directory, "runtime-forked")
+  const entry = beforeFork ? join(directory, "hold-runtime-mkdir.mjs") : fixture.entry
+  if (beforeFork) await writeFile(entry, `
+    import fs from 'node:fs/promises';
+    import { writeFileSync } from 'node:fs';
+    import children from 'node:child_process';
+    import { syncBuiltinESMExports } from 'node:module';
+
+    const closing = Promise.withResolvers();
+    process.prependListener('message', message => {
+      if (message.method === 'close') closing.resolve();
+    });
+    const mkdir = fs.mkdir;
+    fs.mkdir = async (path, ...args) => {
+      if (path === ${JSON.stringify(runtime)}) {
+        writeFileSync(${JSON.stringify(mkdirEntered)}, '');
+        await closing.promise;
+      }
+      return mkdir(path, ...args);
+    };
+    const fork = children.fork;
+    children.fork = (path, ...args) => {
+      if (path === ${JSON.stringify(runtimeEntry)}) writeFileSync(${JSON.stringify(forked)}, '');
+      return fork(path, ...args);
+    };
+    syncBuiltinESMExports();
+    await import(${JSON.stringify(pathToFileURL(fixture.entry).href)});
+  `)
+  await stageKnowledgeFixture(resources)
+  await mkdir(join(resources, "bin"))
+  await symlink(fixture.node, join(resources, "bin", process.platform === "win32" ? "node.exe" : "node"))
+  await writeFile(join(resources, "resource-manifest.json"), "{}")
+  await writeFile(runtimeEntry, `
+    import { writeFileSync } from 'node:fs';
+    const mode = ${JSON.stringify(mode)};
+    let start;
+    process.on('message', ({ id, operation, input }) => {
+      if (operation === 'start') {
+        start = { id, result: { protocol: 1, generation: input.generation, chat: input.chat, ready: true } };
+        writeFileSync(${JSON.stringify(started)}, String(process.pid));
+      }
+      if (operation !== 'close') return;
+      if (mode === 'exit-without-ack') return process.disconnect();
+      if (mode === 'ack-without-exit') return process.send({ id, result: { closed: true } });
+      if (mode === 'acknowledged') process.send(start);
+      const reply = mode === 'rejected' ? { error: 'LOGINOM_RUNTIME_CLEANUP_FAILED' } : { result: { closed: true } };
+      process.send({ id, ...reply }, () => process.disconnect());
+    });
+  `)
+  if (process.platform === "darwin") await buildKeychain(join(resources, "bin"))
+  const store = connectionStore(join(root, "connection"), cliCredentials(process.platform, { root, resources }))
+  await store.stage({ generation: 1, revision: 1, url: "http://example.test", username: "user", apiKey: "", password: "" })
+  await store.activate(1)
+  const host = await launchNodeHost({ node: fixture.node, entry, root, resources, headless: true })
+  try {
+    const session = "ses_starting"
+    await host.request("connection.ready", {})
+    await host.request("acquire", { run: session, session })
+    await host.request("scope", {
+      run: session, mode: "bind", scope: { taskMessageID: "msg_original", profile: "loginom-automation" },
+    })
+    const pending = host.request("call", {
+      run: session, name: "dock_prepare", args: {}, userMessage: "msg_original",
+    }).catch((error: unknown) => error)
+    const timeout = AbortSignal.timeout(5_000)
+    while (!(await Bun.file(beforeFork ? mkdirEntered : started).exists())) {
+      timeout.throwIfAborted()
+      await Bun.sleep(5)
+    }
+
+    const result = await host.close().catch((error: unknown) => error)
+    await expect(pending).resolves.toMatchObject({ message: "LOGINOM_HOST_CLOSED" })
+    if (beforeFork) {
+      expect(await Bun.file(forked).exists()).toBe(false)
+    } else {
+      const pid = Number(await readFile(started, "utf8"))
+      expect(() => process.kill(pid, 0)).toThrow()
+      const receipt = (await readdir(runtime)).find((name) => name.startsWith(`runtime-close-${pid}-`))
+      if (!receipt) throw Error("Missing Runtime close receipt")
+      expect(JSON.parse(await readFile(join(runtime, receipt), "utf8"))).toMatchObject({
+        pid,
+        closed_ack: acknowledged || staysAlive,
+        exit_code: staysAlive ? null : 0,
+        exit_signal: staysAlive ? "SIGKILL" : null,
+        request_error: mode === "rejected" ? "LOGINOM_RUNTIME_CLEANUP_FAILED"
+          : mode === "exit-without-ack" ? "LOGINOM_RUNTIME_DISCONNECTED" : null,
+      })
+    }
+    expect({ result, exit: await host.exited }).toEqual({
+      result: clean ? undefined : new Error("LOGINOM_HOST_CLEANUP_FAILED"),
+      exit: { code: clean ? 0 : 1, signal: null },
+    })
+  } finally {
+    await host.close().catch(() => undefined)
   }
 }, 15_000)
 

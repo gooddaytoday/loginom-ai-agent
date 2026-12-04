@@ -268,7 +268,7 @@ export interface MockServerConfig {
   // Records POST /api/session/:id/command (204). Without it, commands answer 501 MockUnsupported.
   onCommand?: (input: { sessionID: string; body: unknown }) => void
   fileList?: (path: string) => readonly FileEntry[] | Promise<readonly FileEntry[]>
-  fileContent?: (path: string) => MockFileContent | Promise<MockFileContent>
+  fileContent?: (path: string, location: { directory: string | null }) => MockFileContent | Promise<MockFileContent>
   // Paths become directory entries.
   findFiles?: (input: {
     query: string
@@ -1039,8 +1039,10 @@ function mockHandlers(
       })
       .handleRaw("fsRead", (ctx) =>
         Effect.gen(function* () {
-          const path = decodeURIComponent(new URL(ctx.request.url, "http://localhost").pathname.slice(13))
-          const value = yield* Effect.promise(() => Promise.resolve(config.fileContent?.(path)))
+          const url = new URL(ctx.request.url, "http://localhost")
+          const path = decodeURIComponent(url.pathname.slice(13))
+          const location = { directory: url.searchParams.get("location[directory]") }
+          const value = yield* Effect.promise(() => Promise.resolve(config.fileContent?.(path, location)))
 
           // Like the server, every read is a sandboxed download; media keeps its type so elements can play it.
           const options = {

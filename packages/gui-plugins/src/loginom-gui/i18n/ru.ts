@@ -942,6 +942,7 @@ export default {
   "packages.uploadFailed": "Не удалось подтвердить загрузку копии в Loginom.",
   "packages.uploadUncertain":
     "Не удалось подтвердить загрузку или удаление временного файла. Перед повтором проверьте «Мою папку» в Loginom.",
+  "packages.dismissUploadWarning": "Закрыть предупреждение о загрузке",
   "packages.nameTaken": "В «Моей папке» уже есть пакет с таким именем. Переименуйте файл на компьютере.",
   "packages.noSelection": "Откройте пакет из Loginom или загрузите копию с компьютера.",
   "packages.localOpening": "Открываем пакет с компьютера…",

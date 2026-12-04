@@ -298,6 +298,7 @@ export function createComposerModel(
     const name = parseSlashCommand(draftText())?.name
 
     if (!name) return
+
     return command.options.find((item) => item.slash === name && item.disabled && item.slashDisabledReason)
       ?.slashDisabledReason
   })
