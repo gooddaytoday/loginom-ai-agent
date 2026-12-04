@@ -6,7 +6,7 @@ import { useDialog } from "@opencode/ui/context/dialog"
 import { prefersReducedMotion } from "@opencode/ui/motion"
 import { Titlebar } from "@/shell/titlebar/titlebar"
 import { usePlatform } from "@/runtime/platform/platform"
-import { ToastRegion } from "@/shell/notifications/toast"
+import { createToastHeaderClearance, ToastHeaderContext, ToastRegion } from "@/shell/notifications/toast"
 import { createTipToasts } from "@/tips/model"
 import { UploadToastHost } from "@/composer/attachments/uploads"
 import { useSettingsSurface } from "@/settings/surface"
@@ -47,6 +47,7 @@ export default function Layout(props: ParentProps) {
   const tabs = useTabs()
   const mobile = createMediaQuery("(max-width: 767px)")
 
+  const toastHeader = createToastHeaderClearance()
   createTipToasts()
 
   const [state, setState] = createStore<{
@@ -322,7 +323,9 @@ export default function Layout(props: ParentProps) {
             <PluginSlot at="window.header.end" input={{}} />
           </div>
           <PluginServerCover>
-            <Suspense>{props.children}</Suspense>
+            <ToastHeaderContext.Provider value={toastHeader.observe}>
+              <Suspense>{props.children}</Suspense>
+            </ToastHeaderContext.Provider>
           </PluginServerCover>
         </main>
         <CollapsedSidebarToggle />
@@ -331,7 +334,7 @@ export default function Layout(props: ParentProps) {
           Last in order, so it stays below a bottom titlebar (also order-last, but earlier in the DOM). */}
       <div data-slot="composer-touch-bar-mount" class="order-last shrink-0" />
       <PluginSlot at="window.bottom" input={{}} />
-      <ToastRegion />
+      <ToastRegion settingsOpen={settings.active()} headerBottom={toastHeader.bottom()} />
       <UploadToastHost />
     </div>
   )

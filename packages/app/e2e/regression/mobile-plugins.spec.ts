@@ -1,3 +1,4 @@
+import { expectTargetSize, expectTextToFit, narrowViewports } from "../utils/narrow-layout"
 import { expect, test, type Page, type Request } from "@playwright/test"
 import { sessionHref } from "../utils/app"
 import { fixture, mockStressTimeline } from "../utils/session-fixture"
@@ -313,3 +314,37 @@ test("summary drawer dismisses by backdrop, Escape, and drag", async ({ page }) 
     await expect(more).toBeFocused()
   }
 })
+
+for (const viewport of narrowViewports) {
+  test(`narrow layout: All files has extra target height at ${viewport.width}px`, async ({ page }) => {
+    await page.setViewportSize(viewport)
+    await mockStressTimeline(page)
+    await page.goto(sessionHref(fixture.targetID))
+    await openFiles(page)
+    const files = page.locator('[data-slot="session-mobile-files"]')
+    await expectTargetSize(files.getByRole("button", { name: "All files", exact: true }), 28)
+  })
+}
+
+for (const viewport of narrowViewports) {
+  test(`narrow layout: the long CSV name fits in the tab and file heading at ${viewport.width}px`, async ({ page }) => {
+    await page.setViewportSize(viewport)
+    const name = "Продажи по регионам за предыдущий квартал с детализацией по категориям.csv"
+    await mockStressTimeline(page, {
+      fileList: (path) => path ? [] : [fileNode(fixture.directory, name)],
+      fileContent: () => "Категория,Регион,Продажи\nПродукты,Москва,500000",
+    })
+    await page.goto(sessionHref(fixture.targetID))
+    await openFiles(page)
+    const files = page.locator('[data-slot="session-mobile-files"]')
+    await files.getByRole("treeitem", { name, exact: true }).click()
+    await expect(files.getByRole("columnheader", { name: /^Категория/ })).toBeVisible()
+    const tab = files.getByRole("tab", { name, exact: true })
+    const heading = files.locator('[data-slot="artifact-filename"]')
+    await expect(heading).toHaveText(name)
+    await expectTextToFit(tab.getByText(name, { exact: true }))
+    await expectTextToFit(heading)
+    await expect(tab).toBeInViewport({ ratio: 1 })
+    await expect(heading).toBeInViewport({ ratio: 1 })
+  })
+}

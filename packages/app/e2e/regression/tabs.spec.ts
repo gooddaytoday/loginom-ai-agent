@@ -1,3 +1,4 @@
+import { expectTargetSize, narrowViewports } from "../utils/narrow-layout"
 import { permissionAutoApproveEnabled } from "../../src/settings/pages"
 import { readFile } from "node:fs/promises"
 import { expect, test, type Page } from "@playwright/test"
@@ -21,7 +22,7 @@ import {
 } from "../utils/app"
 import { openFileLauncher, reviewTabs } from "../utils/side-panel"
 import { mockServers, type MockSession } from "../utils/mock-server"
-import { idleLoginomHeaderRpc } from "../utils/loginom-windows"
+import { idleLoginomHeaderRpc, openLoginomWindowFixture } from "../utils/loginom-windows"
 import { fixture, mockStressTimeline } from "../utils/session-fixture"
 import { fileNode, mockWorkspace, newSessionLocation, openSession } from "../utils/workspace"
 import { expectSessionTitle } from "../utils/waits"
@@ -3446,4 +3447,17 @@ async function mockGaveUpPermission(page: Page, tabLayout: "horizontal" | "inbox
     release: () => released.resolve(),
     attempts: () => attempts.count,
   }
+}
+
+for (const viewport of narrowViewports) {
+  test(`narrow layout: the sidebar project link has a full-size target at ${viewport.width}px`, async ({ page }) => {
+    await page.setViewportSize(viewport)
+    await seed(page, { usedProjects: { local: [fixture.project.id] }, storage: { "opencode.e2e.loginom-navigation": "1" } })
+    await openLoginomWindowFixture(page)
+    await page.getByRole("button", { name: "Вкладки", exact: true }).click()
+    const sidebar = page.getByRole("navigation", { name: "Навигация по разговорам" })
+    const project = sidebar.getByRole("button", { name: fixture.project.name, exact: true })
+    await project.hover()
+    await expectTargetSize(sidebar.getByRole("button", { name: "Открыть страницу проекта", exact: true }))
+  })
 }

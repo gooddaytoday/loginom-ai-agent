@@ -42,7 +42,7 @@ const row =
   "flex min-w-0 min-h-7 w-full items-center gap-2 rounded-md px-2 text-start text-sm hover:bg-v2-overlay-simple-overlay-hover focus-visible:bg-v2-overlay-simple-overlay-hover"
 
 const projectActions =
-  "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100"
+  "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100 max-sm:size-6 max-sm:shrink-0"
 
 function newest(items: readonly SidebarConversation[]) {
   return items.toSorted((left, right) => right.created - left.created || right.id.localeCompare(left.id))

@@ -57,7 +57,14 @@ const endpoint = Schema.Struct({
 
 const graph = Schema.Struct({
   nodes: Schema.Array(node),
-  links: Schema.Array(Schema.Struct({ source: endpoint, target: endpoint })),
+  links: Schema.Array(
+    Schema.Struct({
+      source: endpoint,
+      target: endpoint,
+      last_execution_row_count: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+      last_execution_started_at: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 8.64e15 }))),
+    }),
+  ),
 })
 
 export type Graph = typeof graph.Type
@@ -112,7 +119,9 @@ const savedSnapshot = Schema.Struct({
 })
 
 const captured = Schema.Struct({ ...savedSnapshot.fields, packagePath: Schema.NonEmptyString })
+
 export const SchemaPair = Schema.Struct({ before: captured, after: captured })
+
 export type SchemaPair = typeof SchemaPair.Type
 
 const snapshot = Schema.Union([
