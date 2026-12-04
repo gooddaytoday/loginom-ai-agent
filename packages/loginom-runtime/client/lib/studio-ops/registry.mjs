@@ -1,7 +1,8 @@
 import {storageCopyOp} from './storage-copy.mjs';
 import {moduleScenarioOp} from './module-scenario.mjs';
+import {scenarioLinkOp} from './scenario-link.mjs';
 
-export const STUDIO_OPS = Object.freeze([storageCopyOp, moduleScenarioOp]);
+export const STUDIO_OPS = Object.freeze([storageCopyOp, moduleScenarioOp, scenarioLinkOp]);
 const byTool = new Map(STUDIO_OPS.map(op => [op.tool.name, op]));
 export const findStudioOp = name => byTool.get(name) ?? null;
 

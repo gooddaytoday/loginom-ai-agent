@@ -1,0 +1,199 @@
+import {readNodeTargetLinkValidation} from '../executor.mjs';
+import {NODE_TYPES} from '../node-contracts.mjs';
+import {samePlacementGraph} from '../node-placement.mjs';
+import {readGraph} from '../node-target-browser.mjs';
+
+const id = {type:'string', pattern:'^[A-Za-z0-9_.:-]{1,128}$'};
+const identity = {document_id:id, workflow_id:id, source_node_id:id, target_node_id:id};
+const input = {operation_id:id, ...identity};
+const output = {...identity, output_port:{const:0}, input_port:{const:0}};
+const objectShape = properties => ({type:'object', additionalProperties:false, properties, required:Object.keys(properties)});
+
+export const scenarioLinkOp = {
+  tool:{
+    name:'dock_scenario_link',
+    description:'Connect existing table output 0 to a free table input 0 in the active prepared scenario. Use document_id and workflow_id from dock_prepare and exact source_node_id and target_node_id from dock_workspace_observe. Use this for a link alone, including before configuration. Re-read the graph after the action. Inspect the original operation_id if the outcome is uncertain.',
+    inputSchema:objectShape(input),
+    annotations:{readOnlyHint:false, destructiveHint:false, idempotentHint:true, openWorldHint:false},
+  },
+  action:{action_key:'scenario.link', revision:'1', capability:'scenario.link', timeout_ms:30_000, output_schema:objectShape(output)},
+  enabled:({userProfile})=>userProfile,
+  connectionGuard:'in-receipt',
+  prepare(request,{studioWorkspace}) {
+    const {metadata,loginomUrl} = studioWorkspace;
+    const prepared = metadata.workspacePreparation;
+    const state = prepared?.state;
+    if (!metadata.workspaceReady || state?.status!=='READY' || state.document_id!==request.document_id
+      || state.workflow_ref?.workflow_id!==request.workflow_id || metadata.workflowRef?.workflow_id!==request.workflow_id
+      || !state.loginom_account || state.package_ref?.read_only!==false)
+      throw Error('The active writable workflow must match the identities from dock_prepare');
+    if (request.source_node_id===request.target_node_id) throw Error('Use two distinct existing nodes');
+    const {operation_id,...parameters} = request;
+    const url = new URL(loginomUrl);
+    const checkpoint = {sourceOperation:prepared.operation_id, sessionId:metadata.sessionId,
+      account:state.loginom_account, origin:url.origin, pathname:url.pathname, build:state.target.loginom_build,
+      request:{document_id:request.document_id, workflow_ref:state.workflow_ref}};
+    return {parameters,checkpoint,browserTask:{...checkpoint,parameters}};
+  },
+  browserCode: task => `(${connectScenarioPorts.toString()})(page,${JSON.stringify(task)},${readGraph.toString()},${samePlacementGraph.toString()},${readNodeTargetLinkValidation.toString()},${inspectScenarioPorts.toString()},${JSON.stringify(NODE_TYPES)})`,
+  validateReceipt(operation,outcome) {
+    if (outcome.status==='SUCCEEDED' && Object.entries(operation.parameters).some(([key,value])=>outcome.output[key]!==value))
+      throw Error('The verified link differs from the admitted endpoints');
+  },
+  uncertainCode:'SCENARIO_LINK_UNCONFIRMED',
+  inspectInstruction:'Read the active scenario graph again and inspect the original operation before making another link change.',
+};
+
+async function connectScenarioPorts(page,task,readGraph,sameGraph,readValidation,inspectPorts,types) {
+  let effectPossible=false, held=false;
+  const {source_node_id:source,target_node_id:target}=task.parameters;
+  const remaining=()=>{
+    const ms=task.deadline-Date.now();
+    if (ms<=0) throw Error('The link verification deadline elapsed');
+    return ms;
+  };
+  const read=async()=>{
+    const snapshot=()=>readGraph(page,{...task,types,read_bindings:true,track_link_guids:true});
+    try { return await snapshot(); } catch (error) {
+      if (!String(error.message).includes('Graph is blocked')) throw error;
+      // Studio can mask the diagram while committing the single link.
+      // Wait for that readback without repeating the gesture.
+      await page.waitForFunction(()=>![...document.querySelectorAll('[role="dialog"],.bg-mask-message,.x-mask-msg')]
+        .some(e=>e.getBoundingClientRect().width>0 && e.getBoundingClientRect().height>0 && getComputedStyle(e).visibility!=='hidden'),
+      null,{timeout:remaining()});
+      return snapshot();
+    }
+  };
+  const result=(status,error=null)=>({
+    status, action_key:'scenario.link', action_revision:'1', operation_id:task.operationId,
+    phase:status==='SUCCEEDED'?'verified':effectPossible?'unverified':'preconditions',
+    effect_possible:effectPossible, cleanup_complete:status!=='AMBIGUOUS', error, trace:[],
+    output:status==='SUCCEEDED'?{...task.parameters,output_port:0,input_port:0}:{},
+  });
+  try {
+    remaining();
+    const before=await read();
+    if (!before.interaction_ready) throw Error('The active diagram is busy');
+    const endpoint=(id,ports)=>{
+      const node=before.nodes.find(node=>node.ref.node_id===id);
+      const binding=before.native_bindings.find(binding=>binding.node_id===id);
+      const kinds=ports==='outputs'?'output_kinds':'input_kinds';
+      if (!node || node.locked || binding?.[ports]?.[0]!==0 || (binding[kinds]?.[0]??'data')!=='data')
+        throw Error('Both existing table ports 0 must be observable and unlocked');
+      return {id,tid:binding.label};
+    };
+    const nodes=[endpoint(source,'outputs'),endpoint(target,'inputs')];
+    const inspect=geometry=>page.evaluate(inspectPorts,{task,nodes,geometry});
+    const exact=({source:s,output,target:t,input})=>s===source && output===0 && t===target && input===0;
+    const original=before.links.filter(exact);
+    const current=await inspect(!original.length);
+    if (original.length===1 && original[0].native_link_guid && current.incoming.length===1
+      && current.incoming[0]===original[0].native_link_guid) return result('SUCCEEDED');
+    if (original.length || current.incoming.length) throw Error('Table input 0 is already occupied');
+
+    await page.mouse.move(current.source.x,current.source.y);
+    const stable=await read();
+    if (!sameGraph(before,stable)) throw Error('The diagram changed before the link gesture');
+    const points=await inspect(true);
+    if (points.incoming.length || points.source.x!==current.source.x || points.source.y!==current.source.y)
+      throw Error('The ports changed before the link gesture');
+    const context={request:task.request,dom_epoch:stable.dom_epoch,nodes};
+    const parameters={source_port:{kind:'data',index:0},target_port:{kind:'data',index:0}};
+    remaining();
+    effectPossible=true;
+    held=true;
+    await page.mouse.down();
+    await page.mouse.move(points.target.x,points.target.y,{steps:16});
+    let validation;
+    do {
+      remaining();
+      validation=await readValidation(page,context,parameters);
+      if (validation.state==='rejected') throw Error('Studio rejected the table ports');
+      if (validation.state==='pending') await page.waitForTimeout(Math.min(50,remaining()));
+    } while (validation.state==='pending');
+    if ((await inspect(false)).incoming.length) throw Error('Table input 0 changed during the link gesture');
+    if (!validation.target_ready || validation.point.x!==points.target.x || validation.point.y!==points.target.y)
+      await page.mouse.move(validation.point.x,validation.point.y);
+    validation=await readValidation(page,context,parameters);
+    if (validation.state!=='ready' || !validation.target_ready) throw Error('The exact table target is not ready');
+    remaining();
+    await page.mouse.up();
+    held=false;
+
+    for (;;) {
+      remaining();
+      const after=await read();
+      const added=after.links.filter(exact);
+      if (!sameGraph(before,{...after,links:after.links.filter(link=>!exact(link))}))
+        throw Error('An unrelated part of the diagram changed');
+      const native=await inspect(false);
+      if (added.length===1 && added[0].native_link_guid && native.incoming.length===1 && native.incoming[0]===added[0].native_link_guid)
+        return result('SUCCEEDED');
+      await page.waitForTimeout(Math.min(80,remaining()));
+    }
+  } catch (error) {
+    if (held) {
+      try { await page.keyboard.press('Escape'); } finally { await page.mouse.up(); }
+    }
+    return result(effectPossible?'AMBIGUOUS':'NOT_APPLIED',{
+      code:effectPossible?'SCENARIO_LINK_UNCONFIRMED':'SCENARIO_LINK_PREFLIGHT', message:String(error.message).slice(0,240),
+    });
+  }
+}
+
+function inspectScenarioPorts({task,nodes,geometry}) {
+  const {request}=task, prep=globalThis.__loginomDockPreparationV1, app=globalThis.bg?.app;
+  const receipt=prep?.receipts?.get(task.sourceOperation), owner=receipt?.stepSession;
+  const main=app?.Application?.FInstance?.FMainForm, conn=main?.FMapTree?.FServerConnection;
+  const tab=main?.Items?.Workspace?.getActiveTab(), model=tab?.Controller?.FController;
+  const diagram=model?.FDiagram, graph=diagram?.FmxGraph;
+  const prefix=request.workflow_ref.prefix;
+  if (Date.now()>=task.deadline || location.origin!==task.origin || location.pathname!==task.pathname
+    || app?.Version!==task.build || prep?.document!==document || prep.id!==request.document_id
+    || prep.stepActivation || [...prep.receipts.values()].some(entry=>entry.restore?.pending || entry.restore?.replaced)
+    || prep.connectionGuard?.get(task.sessionId)?.pending
+    || receipt?.phase!=='verified' || receipt.workflowId!==request.workflow_ref.workflow_id
+    || JSON.parse(receipt.request).session!==task.sessionId
+    || !owner || conn?.Connected!==true || !conn.Session || main.FReconnecting===true
+    || owner.connection!==conn || owner.nativeSession!==conn.Session || owner.remote!==conn.FRemoteSession
+    || owner.local!==conn.FSession || owner.account!==task.account || conn.UserName!==task.account
+    || receipt.packageNode?.ReadOnly!==false || tab?.Controller?.Node?.data?.node!==receipt.stepWorkflowNode
+    || !(model instanceof app.ModelForm) || graph?.container?.getAttribute('data-tid')!==prefix+';ModelForm;cmpDiagram')
+    throw Error('The original writable Studio diagram is unavailable');
+  const visible=e=>e.getBoundingClientRect().width>0 && e.getBoundingClientRect().height>0 && getComputedStyle(e).visibility!=='hidden';
+  if ([...document.querySelectorAll('[role="dialog"],.x-window,.bg-mask-message,.x-mask-msg,[data-tid$=";WizrdMCF"]')].some(e=>
+    visible(e) && !(receipt.openDialog?.hidden===true && receipt.openDialog?.el?.dom===receipt.openDialogElement
+      && receipt.openDialogElement?.contains(e))))
+    throw Error('Close the Studio dialog before linking table ports');
+  const bind=(endpoint,kind,direction)=>{
+    const tid=prefix+';Graph;'+endpoint.tid+';'+direction+'_Data-0';
+    const owners=diagram.FNodes.FCollection.filter(node=>node.FGuid===endpoint.id);
+    const node=owners[0];
+    const drawings=[...graph.container.querySelectorAll('[data-tid='+JSON.stringify(tid)+']')];
+    const matches=owners.length===1 && node.FLocked!==true ? node.FPorts.flatMap(group=>group.FCollection).filter(port=>{
+      if (port.parent!==node || port.FCell?.parent!==node.FCell || port.FType!==kind || port.FSubType!==1) return false;
+      if (graph.view.getState(port.FCell)?.shape?.node===drawings[0]) return true;
+      // Hover can replace a port's SVG. The complete graph reader verifies
+      // the alternate drawing against the original native cell.
+      const cached=receipt.nodeTargetPortIdentities?.get(port);
+      return cached?.tid===tid && cached.graph===graph && cached.node===node && cached.cell===port.FCell
+        && cached.guid===port.FGuid && cached.data===port.data;
+    }) : [];
+    if (matches.length!==1 || drawings.length!==1)
+      throw Error(direction+' table port ownership is unconfirmed ('+owners.length+' nodes, '+matches.length+' ports, '+drawings.length+' drawings)');
+    return {cell:matches[0].FCell, drawing:drawings[0]};
+  };
+  const source=bind(nodes[0],1,'Output'), target=bind(nodes[1],0,'Input');
+  const incoming=(target.cell.edges??[]).map(cell=>{
+    const links=diagram.FLinks.FCollection.filter(link=>link.FCell===cell);
+    if (links.length!==1 || !links[0].FGuid || cell.target!==target.cell) throw Error('The input link identity is unavailable');
+    return cell.source===source.cell && source.cell.edges?.includes(cell) ? links[0].FGuid : null;
+  });
+  const point=({drawing})=>{
+    const box=drawing.getBoundingClientRect(), x=box.x+box.width/2, y=box.y+box.height/2;
+    const hit=document.elementFromPoint(x,y);
+    if (!visible(drawing) || !hit || !drawing.contains(hit)) throw Error('Both table ports must be visible and reachable');
+    return {x,y};
+  };
+  return {incoming,...(geometry?{source:point(source),target:point(target)}:{})};
+}
