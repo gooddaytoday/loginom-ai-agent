@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test"
+import { expect, jest, test } from "bun:test"
 import { createServer } from "node:http"
 import { runtimeEnvironment } from "../src/supervisor"
 import { desktopServiceProxy, serviceProxyStatus } from "../src/system-proxy"
@@ -129,6 +129,59 @@ test("Desktop exposes unreachable without going direct", async () => {
   expect(proxy.environment.HTTPS_PROXY).toBe("http://proxy.example:8080")
 })
 
+test("Desktop applies a WinINET proxy returned after the old 10-second deadline", async () => {
+  jest.useFakeTimers()
+  try {
+    const detection = desktopServiceProxy({
+      platform: "win32",
+      environment: {},
+      read: async () => {
+        await new Promise<void>((resolve) => setTimeout(resolve, 12_000))
+        return { windows }
+      },
+      chromium: async () => "PROXY proxy.example:8080",
+      probe: async () => "http",
+    })
+    jest.advanceTimersByTime(12_000)
+    expect(await detection).toMatchObject({
+      state: "applied",
+      environment: { HTTPS_PROXY: "http://proxy.example:8080" },
+      timingsMs: { read: expect.any(Number), chromium: expect.any(Number), probe: expect.any(Number) },
+    })
+  } finally {
+    jest.useRealTimers()
+  }
+})
+
+test("a WinINET read timeout refuses service startup and a new attempt can apply the proxy", async () => {
+  const pending = Promise.withResolvers<never>()
+  let attempts = 0
+  const input = {
+    platform: "win32",
+    environment: {},
+    deadlineMs: 25,
+    read: async () => (++attempts === 1 ? pending.promise : { windows }),
+  } satisfies Parameters<typeof desktopServiceProxy>[0]
+
+  await expect(desktopServiceProxy(input)).rejects.toThrow("Detecting the system proxy timed out.")
+  expect(await desktopServiceProxy(input)).toMatchObject({
+    state: "applied",
+    environment: { HTTPS_PROXY: "http://proxy.example:8080" },
+  })
+})
+
+test("Desktop can start directly if WinINET and Chromium report no proxy", async () => {
+  const result = await desktopServiceProxy({
+    platform: "win32",
+    environment: {},
+    read: async () => ({ windows: { ...windows, autoDetect: true, proxy: "" } }),
+    chromium: async () => "DIRECT",
+  })
+  expect(result.state).toBe("direct")
+  expect(serviceProxyStatus(result.environment)).toEqual({ source: "none", hosts: [] })
+  expect(result.environment.HTTPS_PROXY).toBeUndefined()
+})
+
 test("Desktop does not resolve system routes when the imported preference is off", async () => {
   const result = await desktopServiceProxy({
     enabled: false,
@@ -175,7 +228,8 @@ test.each(["deadline", "quit"] as const)(
     await entered.promise
     if (stop === "quit") controller.abort()
     try {
-      expect(await detection).toMatchObject({ state: "failed", notices: ["timeout"] })
+      if (stop === "deadline") await expect(detection).rejects.toThrow("Detecting the system proxy timed out.")
+      else expect(await detection).toMatchObject({ state: "failed", notices: ["timeout"] })
     } finally {
       pending.resolve("DIRECT")
     }

@@ -41,8 +41,8 @@
         "packages/server/test/fixture/loginom-gate-runtime.ts": "LAB-2925: tie the graph check and retry receipts to their own node operations and report retry availability after confirming the conflicting write had no effect and cleanup completed. LAB-3012: project the verified Save As and post-reopen node receipts in scenario 10. LAB-2926: model a lost Save reply and inspect the retained receipt during continuation.",
         "packages/server/test/fixture/loginom-gate-server.ts": "LAB-2926: run the production restart sweep with an unsettled write and require the application-side check before the loopback model can answer.",
         "packages/server/test/fixture/loginom-gate-scenarios.ts": "LAB-2925: drive the graph retry through the failed-step prompt sent by the recovery button. LAB-3012: request Save As and a fresh run and table read of the reopened result in scenario 10. LAB-2926: save the package and interrupt the next write after dispatch.",
-        "packages/app/src/runtime/i18n/ru.ts": "LAB-2986: name the agent that stopped and use the accepted wording for the fork command. LAB-3010 clarifies the fork draft boundary and uses the prototype wording for the command. LAB-3292: give Russian instructions for recovering from a failed database migration.",
-        "packages/app/src/runtime/i18n/en.ts": "LAB-3292: add the Desktop database migration recovery copy.",
+        "packages/app/src/runtime/i18n/ru.ts": "LAB-2986: name the agent that stopped and use the accepted wording for the fork command. LAB-3010 clarifies the fork draft boundary and uses the prototype wording for the command. LAB-3292: give Russian instructions for recovering from a failed database migration. LAB-3816: describe a Windows proxy timeout on the startup error page.",
+        "packages/app/src/runtime/i18n/en.ts": "LAB-3292: add the Desktop database migration recovery copy. LAB-3816: describe a Windows proxy timeout on the startup error page.",
         "packages/app/e2e/regression/loginom-catalog.spec.ts": "LAB-2986: verify availability on bundled cards and the label of the review submission for own skills."
       }
     },
@@ -652,7 +652,8 @@
         "packages/desktop/src/main/lifecycle/index.ts": "LAB-2869: close the renderer windows before stopping the service on quit so they release their event streams and pending requests.",
         "packages/desktop/src/main/loginom/quit-packages.ts": "LAB-2856: retry inventory while the Location RPC registers. After approval of incomplete inventory, keep the final quit barrier for every Runtime outside the unreadable conversations.",
         "packages/app/src/runtime/i18n/desktop-native.ts": "LAB-2856: add the quit-without-checking label, with Russian copy in CAT-25.",
-        "packages/desktop/test/loginom/desktop-window.mjs": "LAB-2856: verify that closing the last window stops the service and exercise both quit dialogs. LAB-3202: send clicks from the Electron main process because the quit dialog closes on selection. LAB-3236: distinguish a running service from an exited process awaiting reaping on Linux. LAB-3292: exercise the recovery actions, both localized guide links, complete Desktop restart, a documented retry after restoring 0.4, split database files and unreadable SQLite in a built app."
+        "packages/desktop/test/loginom/desktop-window.mjs": "LAB-2856: verify that closing the last window stops the service and exercise both quit dialogs. LAB-3202: send clicks from the Electron main process because the quit dialog closes on selection. LAB-3236: distinguish a running service from an exited process awaiting reaping on Linux. LAB-3292: exercise the recovery actions, both localized guide links, complete Desktop restart, a documented retry after restoring 0.4, split database files and unreadable SQLite in a built app.",
+        "packages/desktop/test/system-proxy.fixture.ts": "LAB-3816: check that startup refuses a Windows proxy timeout and a subsequent connection applies the proxy."
       }
     },
     {
@@ -661,8 +662,11 @@
       "note": "Plugin inventory is ready without waiting for the bundled CLI; setup still resolves the CLI before starting a main plugin (LAB-2276).",
       "paths": ["packages/desktop/**"],
       "notes": {
-        "packages/desktop/src/main/ipc-handlers/app.ts": "LAB-3292: send the typed migration failure and its data folder to the renderer.",
-        "packages/desktop/src/shared/ipc-rpc/app.ts": "LAB-3292: describe the migration failure in the startup RPC.",
+        "packages/desktop/src/main/ipc-handlers/app.ts": "LAB-3292: send the typed migration failure and its data folder to the renderer. LAB-3816: send the proxy timeout through the startup RPC.",
+        "packages/desktop/src/shared/ipc-rpc/app.ts": "LAB-3292: describe the migration failure in the startup RPC. LAB-3816: add the proxy timeout to the startup RPC error contract.",
+        "packages/desktop/src/main/loginom/system-proxy.ts": "LAB-3816: log proxy stage durations, fail startup on a Windows proxy timeout and allow a fresh attempt.",
+        "packages/desktop/src/main/loginom/system-proxy.test.ts": "LAB-3816: run the Windows startup timeout and retry fixture.",
+        "packages/desktop/src/renderer/startup/initialization.ts": "LAB-3816: identify the startup RPC proxy timeout for the shared error page.",
         "packages/desktop/src/renderer/desktop-app.tsx": "LAB-3292: show the migration recovery screen for the reported startup failure.",
         "packages/desktop/src/renderer/startup/legacy-migration-recovery.tsx": "LAB-3292: explain the verified, split or unreadable database state and link to the localized guide for safe rollback and retry.",
         "packages/desktop/src/main/constants.ts": "LAB-2918: select the URI scheme for the desktop channel and platform.",
@@ -1038,6 +1042,7 @@
         "packages/gui-plugins/src/details/{server-panel.tsx,flyout-machine.ts,flyout-machine.test.ts}"
       ],
       "notes": {
+        "packages/app/src/shell/errors/description.ts": "LAB-3816: select the localized Windows proxy timeout description on the existing error page.",
         "packages/ui/src/components/scroll-view.css": "LAB-3494: show keyboard focus on a scroll viewport used as a fallback region.",
         "packages/app/src/composer/editor/editor.css": "LAB-3372: Wrap the toolbar in narrow new conversations so the model and Loginom connection stay visible.",
         "packages/app/src/settings/general/interface-mode.css": "LAB-3372: Wrap option labels inside narrow Settings cards so both tab layouts are distinguishable.",

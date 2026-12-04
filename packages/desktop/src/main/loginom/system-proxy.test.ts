@@ -1,7 +1,15 @@
 import { expect, test } from "bun:test"
 import { fileURLToPath } from "node:url"
 
-test.each(["legacy off", "unreachable", "socks-only", "timeout", "failed", "failed update handoff"])(
+test.each([
+  "legacy off",
+  "unreachable",
+  "socks-only",
+  "timeout",
+  "failed",
+  "failed update handoff",
+  "Windows timeout and retry",
+])(
   "Desktop system proxy: %s",
   async (scenario) => {
     const fixture = fileURLToPath(new URL("../../../test/system-proxy.fixture.ts", import.meta.url))

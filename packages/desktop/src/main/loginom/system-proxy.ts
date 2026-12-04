@@ -1,4 +1,9 @@
-import { desktopServiceProxy, MODEL_PROXY_URLS, probeProxyUrl } from "@loginom-ai-agent/loginom-host/system-proxy"
+import {
+  DesktopProxyTimeout,
+  desktopServiceProxy,
+  MODEL_PROXY_URLS,
+  probeProxyUrl,
+} from "@loginom-ai-agent/loginom-host/system-proxy"
 import { Product } from "@loginom-ai-agent/product"
 import { SystemProxy, type SystemProxySetting } from "@opencode/gui-plugins/loginom-gui/contract"
 import { withWslProxy } from "@opencode/gui-plugins/main"
@@ -13,7 +18,7 @@ import { createStorage } from "../plugin/storage"
 import type { StateStore } from "../storage/state"
 import { getStore } from "../storage/store"
 
-type Detection = Awaited<ReturnType<typeof desktopServiceProxy>>
+type Detection = Awaited<ReturnType<typeof desktopServiceProxy>> | DesktopProxyTimeout
 
 export function desktopProxyPreference(state: StateStore) {
   return systemProxyPreference(createStorage(state, getStore, "updater", true))
@@ -37,7 +42,9 @@ export const startSystemProxy = Effect.fn("Desktop.startSystemProxy")(function* 
     const controller = new AbortController()
 
     const pending = Promise.try(() => resolve(preference.value, controller.signal))
-      .catch(async (): Promise<Detection> => {
+      .catch(async (error: unknown): Promise<Detection> => {
+        if (error instanceof DesktopProxyTimeout) return error
+
         const fallback = await desktopServiceProxy({ enabled: false, environment: process.env })
 
         return { ...fallback, state: "failed", notices: ["internal"] }
@@ -110,10 +117,19 @@ export const startSystemProxy = Effect.fn("Desktop.startSystemProxy")(function* 
 
         if (detection.controller.signal.aborted || isQuitting(appState())) throw stopped()
 
+        // Keep the failure visible in settings until a new connection attempt resolves the proxy again.
+        if (proxy instanceof DesktopProxyTimeout && current === detection) current = undefined
+
         return proxy
       }).pipe(
-        Effect.tap(({ state, notices }) => Effect.logInfo("background service proxy", { state, notices })),
-        Effect.map((proxy) => ({ ...environment, ...proxy.environment })),
+        Effect.tap(({ state, notices, timingsMs }) =>
+          Effect.logInfo("background service proxy", { state, notices, timingsMs }),
+        ),
+        Effect.flatMap((proxy) =>
+          proxy instanceof DesktopProxyTimeout
+            ? Effect.fail(proxy)
+            : Effect.succeed({ ...environment, ...proxy.environment }),
+        ),
       )
     },
   }
@@ -159,6 +175,6 @@ function resolveProxy(enabled: boolean, signal: AbortSignal) {
     signal,
     chromium: (url) => session.defaultSession.resolveProxy(url),
     urls,
-    probe: (url, abort) => probeProxyUrl(url, 1000, abort),
+    probe: (url, abort) => probeProxyUrl(url, undefined, abort),
   })
 }

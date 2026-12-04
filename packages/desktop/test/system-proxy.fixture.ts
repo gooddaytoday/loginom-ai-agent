@@ -7,7 +7,7 @@ import { desktopServiceProxy } from "@loginom-ai-agent/loginom-host/system-proxy
 import { builtins } from "@opencode/gui-plugins/main"
 import { systemProxyPreference } from "@opencode/gui-plugins/updater/proxy-preference"
 import { Scope } from "@opencode/plugin/gui/host"
-import { Effect, Layer, ManagedRuntime } from "effect"
+import { Cause, Effect, Layer, ManagedRuntime } from "effect"
 import { RpcServer } from "effect/rpc"
 import { PluginRpcs } from "../src/shared/ipc-rpc/plugins"
 import { call, sender, serverPort, success } from "../src/main/ipc-test-wire"
@@ -69,6 +69,7 @@ const { getStore } = await import("../src/main/storage/store")
 const scenario = process.argv[2]
 
 const restart = scenario === "failed update handoff"
+const windowsRetry = scenario === "Windows timeout and retry"
 
 const legacyOff = scenario === "legacy off"
 
@@ -115,9 +116,10 @@ try {
           if (scenario === "failed")
             return desktopServiceProxy({ enabled, signal, environment: {}, read: () => Promise.reject(new Error()) })
 
-          if (scenario === "timeout" || (restart && attempts.length === 1))
+          if (scenario === "timeout" || ((restart || windowsRetry) && attempts.length === 1))
             return desktopServiceProxy(
               {
+                platform: windowsRetry ? "win32" : "linux",
                 enabled,
                 signal,
                 environment: {},
@@ -127,7 +129,7 @@ try {
                   return new Promise(() => undefined)
                 },
               },
-              scenario === "timeout" ? 10 : 10_000,
+              scenario === "timeout" || windowsRetry ? 10 : 10_000,
             )
 
           return desktopServiceProxy({
@@ -140,7 +142,7 @@ try {
           })
         })
 
-        if (restart) {
+        if (restart || windowsRetry) {
           const enteringEnsure = Promise.withResolvers<void>()
 
           const machine = yield* BackgroundServiceMachine.make({
@@ -159,20 +161,30 @@ try {
           })
 
           yield* Effect.promise(() => Promise.all([enteringEnsure.promise, awaitingDetection.promise]))
-          const keep = Scope.make("updater", { timeout: 1_000, log: () => undefined })
-          const failure = new Error("fixture handoff failed")
-          yield* Effect.promise(async () => {
-            await expect(
-              lifecycle.restart(keep, () => {
-                expect(attempts[0]?.aborted).toBe(true)
-                expect(launches).toEqual([])
-                throw failure
-              }),
-            ).rejects.toBe(failure)
-          })
+          if (windowsRetry) {
+            const first = yield* Effect.exit(machine.connection)
+            expect(first).toMatchObject({ _tag: "Failure" })
+            if (first._tag === "Failure")
+              expect(Cause.squash(first.cause)).toMatchObject({ message: "Detecting the system proxy timed out." })
+            expect(proxy.setting()).toEqual({ enabled: true, status: "timeout" })
+            expect(launches).toEqual([])
+          } else {
+            const keep = Scope.make("updater", { timeout: 1_000, log: () => undefined })
+            const failure = new Error("fixture handoff failed")
+            yield* Effect.promise(async () => {
+              await expect(
+                lifecycle.restart(keep, () => {
+                  expect(attempts[0]?.aborted).toBe(true)
+                  expect(launches).toEqual([])
+                  throw failure
+                }),
+              ).rejects.toBe(failure)
+            })
+          }
           yield* machine.connection
           expect(attempts).toHaveLength(2)
           expect(launches).toEqual([expect.objectContaining({ HTTPS_PROXY: "http://proxy.invalid:8080" })])
+          expect(proxy.setting()).toEqual({ enabled: true, status: "none" })
 
           return
         }
