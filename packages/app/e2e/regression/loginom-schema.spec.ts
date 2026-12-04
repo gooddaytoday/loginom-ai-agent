@@ -284,12 +284,14 @@ test("selecting a node on a short phone brings its details into view", async ({ 
 })
 
 for (const width of [1440, 390]) {
-  test(`focus after actions: Escape from the comparison diagram returns to its opener at ${width}px`, async ({
+  test(`focus after actions: enters the named comparison and returns to its opener at ${width}px`, async ({
     page,
   }, testInfo) => {
     const { card, sessionID } = await setupPackageChanges(page, { review: "changes", width })
     const opener = card.getByRole("button", { name: "Посмотреть на схеме", exact: true })
     await opener.press("Enter")
+    const comparison = page.getByRole("main", { name: "Изменения в «Продажи.lgp»", exact: true })
+    await expect(comparison).toBeFocused()
     await expect(page.getByRole("region", { name: "Схема пакета с изменениями" })).toBeVisible()
 
     const status = Promise.withResolvers<void>()

@@ -297,6 +297,11 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], replacements
     },
     render() {
       const visit = () => visitAt(router.path())
+      const comparisonTitle = () => {
+        const changes = visit()?.comparison?.changes
+
+        if (changes) return ctx.t("schema.changesTitle", { name: changes.packageName })
+      }
 
       const comparisonActions = () => {
         const session = visit()?.comparison?.session
@@ -392,6 +397,7 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], replacements
       return (
         <main
           class="loginom-schema-page"
+          aria-label={comparisonTitle()}
           tabIndex={-1}
           ref={(element) => {
             onMount(() => {
