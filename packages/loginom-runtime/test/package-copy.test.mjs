@@ -215,6 +215,25 @@ test('the card rehydrates actual save, replacement, and restore outcomes from th
   assert.equal(files.get(original), 'original package');
 });
 
+test('a manual Save requires the new fingerprint while publication stays attached to the original card', async t => {
+  const {server, review, status, files, copy, storage, journal} = await fixture(t);
+  const {revision} = await review();
+  storage.workspace = async () => null;
+  files.set(copy, 'manual Save');
+  const {copy: {reviewID}} = JSON.parse(await readFile(journal, 'utf8'));
+  const fingerprint = replacementFingerprint({
+    originalPath:original, copyPath:copy, originalHash:await storage.digest(original),
+    copyHash:await storage.digest(copy), reviewID,
+  });
+  await assert.rejects(server.execute('save-version', {revision}), {code:'copy_changed'});
+  files.set(copy, 'a later manual Save');
+  await assert.rejects(server.execute('save-version', {revision, fingerprint}), {code:'copy_changed'});
+  files.set(copy, 'manual Save');
+  const saved = await server.execute('save-version', {revision, fingerprint});
+  assert.equal(files.get(saved.path), 'manual Save');
+  assert.deepEqual(await status(revision), {kind:'saved', ...saved});
+});
+
 test('viewing can resolve the reviewed version and draft but is limited to this conversation', async t => {
   const {server, review, copy, files} = await fixture(t);
   const {revision} = await review();
@@ -472,16 +491,24 @@ test('lost response after publish is reconciled from storage and never dispatche
   assert.equal(events.filter(event => event.action === 'save-version' && event.phase === 'package_copy_admitted').length, 1);
 });
 
-test('checking an interrupted reviewed save confirms the existing version without publishing again', async t => {
+for (const manual of [false, true]) test(`checking an interrupted reviewed save confirms the existing version without publishing again: ${manual ? 'manual Save' : 'original review'}`, async t => {
   const [originalBytes, copyBytes] = await Promise.all([
     'observed-purchase-cohort-retention-business',
     'retail-customer-readiness-business',
   ].map(task => readFile(new URL(`../../../evals/tasks/analytic-business/${task}/reference.lgp`, import.meta.url))));
   const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
   const originalHash = sha256(originalBytes);
-  const copyHash = sha256(copyBytes);
-  const {files, native, runtime, server, events, review, status, storage, copy} = await fixture(t, {originalBytes, copyBytes});
+  const {files, native, runtime, server, events, review, status, storage, copy, journal} = await fixture(t, {originalBytes, copyBytes});
   const {revision} = await review();
+  const content = manual ? 'manual Save before publication' : copyBytes;
+  const copyHash = sha256(content);
+  files.set(copy, content);
+  const {copy: {reviewID}} = JSON.parse(await readFile(journal, 'utf8'));
+  const fingerprint = manual ? replacementFingerprint({
+    originalPath:original, copyPath:copy, originalHash:await storage.digest(original),
+    copyHash:await storage.digest(copy), reviewID,
+  }) : undefined;
+  const selection = {revision, ...(fingerprint && {fingerprint})};
   const move = native.MoveFile.bind(native);
   const digest = storage.digest;
   native.MoveFile = (source, target, ...options) => {
@@ -492,28 +519,34 @@ test('checking an interrupted reviewed save confirms the existing version withou
     }
     return result;
   };
-  await assert.rejects(server.execute('save-version', {revision}), {code:'state_check_required'});
+  await assert.rejects(server.execute('save-version', selection), {code:'state_check_required'});
   const published = files.raw(firstVersion);
-  const endSignature = end.subarray(0, 4);
   assert.ok(published);
-  assert.equal(published.lastIndexOf(endSignature), copyBytes.lastIndexOf(endSignature));
-  const commentLengthOffset = copyBytes.lastIndexOf(endSignature) + 20;
-  assert.deepEqual(published.subarray(0, commentLengthOffset), copyBytes.subarray(0, commentLengthOffset));
-  assert.notDeepEqual(published.subarray(commentLengthOffset), copyBytes.subarray(commentLengthOffset));
-  assert.equal(published.readUInt16LE(commentLengthOffset), published.length - commentLengthOffset - 2);
-  t.diagnostic(`SHA-256 original ${originalHash}, copy ${copyHash}, publication ${sha256(published)}`);
-  assert.deepEqual(await status(revision), {kind:'pending',action:'save-version'});
+  if (manual) {
+    assert.equal(files.get(firstVersion), content);
+  } else {
+    const endSignature = end.subarray(0, 4);
+    assert.equal(published.lastIndexOf(endSignature), copyBytes.lastIndexOf(endSignature));
+    const commentLengthOffset = copyBytes.lastIndexOf(endSignature) + 20;
+    assert.deepEqual(published.subarray(0, commentLengthOffset), copyBytes.subarray(0, commentLengthOffset));
+    assert.notDeepEqual(published.subarray(commentLengthOffset), copyBytes.subarray(commentLengthOffset));
+    assert.equal(published.readUInt16LE(commentLengthOffset), published.length - commentLengthOffset - 2);
+    t.diagnostic(`SHA-256 original ${originalHash}, copy ${copyHash}, publication ${sha256(published)}`);
+  }
+  assert.deepEqual(await status(revision), {kind:'pending',action:'save-version', ...(fingerprint && {fingerprint})});
 
   storage.digest = digest;
   const reopened = runtime();
-  const input = {revision, copyPath:copy};
+  const input = {...selection, copyPath:copy};
   await assert.rejects(reopened.execute('check-save', {...input, revision:'3'.repeat(64)}), {code:'copy_changed'});
+  if (manual) await assert.rejects(reopened.execute('check-save', {revision, copyPath:copy}), {code:'copy_changed'});
   const saved = await reopened.execute('check-save', input);
   assert.equal(saved.kind, 'saved');
   assert.equal(saved.path, firstVersion);
   assert.match(saved.fingerprint, /^[a-f0-9]{64}$/);
   assert.deepEqual(await status(revision), saved);
   assert.deepEqual(await reopened.execute('check-save', input), saved);
+  if (manual) await assert.rejects(reopened.execute('check-save', {revision, copyPath:copy}), {code:'copy_changed'});
   assert.equal(events.filter(event => event.action === 'save-version' && event.phase === 'package_copy_admitted').length, 1);
   assert.deepEqual([...files.keys()].filter(path => / — v\d+\.lgp$/.test(path)), [firstVersion]);
   assert.deepEqual(files.raw(firstVersion), published);
@@ -1143,7 +1176,7 @@ async function interruptedUpload(t, interruptAt, written = 0, priorState) {
   return {...state, part, payload, revision};
 }
 
-test('the next edit action rolls back a staged version and preserves published files', async t => {
+for (const action of ['guard', 'open']) test(`the next ${action} rolls back a staged version and preserves published files`, async t => {
   const state = await fixture(t);
   const {files, server, storage, copy, events, runtime, status} = state;
   const version = await server.execute('save-version');
@@ -1156,7 +1189,8 @@ test('the next edit action rolls back a staged version and preserves published f
   const copyHash = await storage.digest(copy);
 
   const restarted = runtime();
-  assert.equal(await restarted.guard(copy), copy);
+  if (action === 'open') assert.deepEqual(await restarted.execute('open', {path:copy}), {path:copy});
+  else assert.equal(await restarted.guard(copy), copy);
   assert.equal(files.has(part), false);
   for (const [path, hash] of [[original, originalHash], [version.path, versionHash], [copy, copyHash], [foreignPart, foreignHash]])
     assert.equal(await storage.digest(path), hash);

@@ -346,7 +346,7 @@ for (const width of [1440, 390]) {
     await schema.getByRole("button", { name: "Сохранить новой версией" }).click()
     await expect(schema.getByRole("region", { name: "Изменения пакета" }).getByRole("status")).toContainText(version)
     await expect(withChanges).toHaveAttribute("aria-pressed", "true")
-    await expect(changed.getByRole("button", { name: "Импорт продаж" })).toHaveAttribute("aria-pressed", "true")
+    await expect(changed.getByRole("button", { name: "Импорт продаж", exact: true })).toHaveAttribute("aria-pressed", "true")
     await schema.getByRole("button", { name: "Вернуться к разговору" }).click()
     await expect(page).toHaveURL(sessionHref(sessionID))
     await expect(card).toBeVisible()
@@ -435,7 +435,7 @@ for (const width of [1440, 390]) {
 
 test("a confirmed empty Save result appears in the summary while the archived links show no counts", async ({ page }) => {
   const { card } = await setupPackageChanges(page, { review: "empty-copy" })
-  await expect(card.getByText("По результатам запуска в Loginom: в копии 0 строк, в исходном пакете — 120.")).toBeVisible()
+  await expect(card.getByText("На одном и том же выходе: 120 строк в исходнике, 0 в копии.")).toBeVisible()
   await card.getByRole("button", { name: "Посмотреть на схеме" }).click()
   const changed = page.getByRole("region", { name: "Схема пакета с изменениями" })
   await expect(changed.getByRole("button", { name: "Импорт продаж", exact: true })).toBeVisible()
@@ -550,8 +550,9 @@ for (const width of [1440, 390]) {
       await page.bringToFront()
 
       await page.getByRole("button", { name: "Вернуться к разговору" }).click()
-      await expect(open).toBeDisabled()
-      await expect.poll(first.statusReads).toBeGreaterThanOrEqual(3)
+      await expect(first.card.getByRole("status")).toHaveText(first.copy)
+      await expect(open).toHaveCount(0)
+      await expect(save).toBeDisabled()
     } finally {
       openReply.resolve()
     }
@@ -561,7 +562,6 @@ for (const width of [1440, 390]) {
     await expect(open).toHaveCount(0)
     await expect(first.card.getByText("Не удалось открыть пакет в Loginom.", { exact: true })).toHaveCount(0)
     expect(state.publications).toBe(1)
-    expect(first.statusReads()).toBeGreaterThanOrEqual(4)
   })
 }
 
