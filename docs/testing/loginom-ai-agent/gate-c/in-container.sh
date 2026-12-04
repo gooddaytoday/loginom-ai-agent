@@ -4,17 +4,28 @@ set -euo pipefail
 
 . /etc/os-release
 printf 'stand=%s (%s)\n' "$PRETTY_NAME" "$(systemd-detect-virt --container)"
-package=$(cat /var/lib/gate-c-stand/package)
-dpkg-query -W -f='${Package}\t${Version}\t${db:Status-Abbrev}\n' "$package"
-[[ $(dpkg-query -W -f='${db:Status-Status}' "$package") == installed ]]
 interfaces=$(ls /sys/class/net)
 [[ $interfaces == lo ]]
 printf 'interfaces=%s\n' "$interfaces"
 cat /proc/self/attr/current
 export GATE_C_DESKTOP
-GATE_C_DESKTOP=$(dpkg-query -L "$package" | grep -E '^/opt/.*/loginom-ai-agent(-dev|-beta)?$')
-test -x "$GATE_C_DESKTOP"
-stat -c 'chrome-sandbox mode=%a owner=%u' "$(dirname "$GATE_C_DESKTOP")/chrome-sandbox"
+if [[ -n ${GATE_C_DESKTOP:-} ]]; then
+  [[ $GATE_C_DESKTOP = /* && $GATE_C_DESKTOP = *.AppImage ]]
+  test -x "$GATE_C_DESKTOP"
+  if [[ $(sha256sum < "$GATE_C_DESKTOP" | cut -d ' ' -f1) != "$(cat /var/lib/gate-c-stand/appimage.sha256)" ]]; then
+    printf 'Candidate AppImage does not match the pinned SHA-256\n' >&2
+    exit 2
+  fi
+  export APPIMAGE_EXTRACT_AND_RUN=1
+  printf 'AppImage extract-and-run: %s\n' "$GATE_C_DESKTOP"
+else
+  package=$(cat /var/lib/gate-c-stand/package)
+  dpkg-query -W -f='${Package}\t${Version}\t${db:Status-Abbrev}\n' "$package"
+  [[ $(dpkg-query -W -f='${db:Status-Status}' "$package") == installed ]]
+  GATE_C_DESKTOP=$(dpkg-query -L "$package" | grep -E '^/opt/.*/loginom-ai-agent(-dev|-beta)?$')
+  test -x "$GATE_C_DESKTOP"
+  stat -c 'chrome-sandbox mode=%a owner=%u' "$(dirname "$GATE_C_DESKTOP")/chrome-sandbox"
+fi
 [[ $(bun --version) == 1.4.4 ]]
 
 driver=$(dirname "$0")/installed.js

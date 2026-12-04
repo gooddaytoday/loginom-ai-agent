@@ -592,6 +592,7 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement; width: n
             ])
 
             const [mobileTabsState, setMobileTabsState] = createSignal(INITIAL_MOBILE_TABS_STATE)
+            let mobileTabsTrigger: HTMLButtonElement | undefined
             let closeTimer: ReturnType<typeof setTimeout> | undefined
 
             const dispatchMobileTabs = (event: MobileTabsEvent) => {
@@ -719,6 +720,7 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement; width: n
                   fallback={
                     <MobileDrawer
                       open={selectMobileTabsOpen(mobileTabsState())}
+                      returnFocus={() => mobileTabsTrigger}
                       side={managedConnection() ? "left" : "bottom"}
                       onOpenChange={(open) => dispatchMobileTabs({ type: "drawer.changed", open })}
                       onContentPresentChange={(present) => dispatchMobileTabs({ type: "content.present", present })}
@@ -730,7 +732,8 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement; width: n
                     >
                       <MobileDrawerTrigger
                         data-slot="mobile-tabs-trigger"
-                        class="flex h-7 min-w-0 flex-1 items-center gap-2 rounded-[6px] px-2 text-[13px] leading-4 text-v2-text-text-base focus-visible:outline-none [app-region:no-drag]"
+                        ref={mobileTabsTrigger}
+                        class="flex h-7 min-w-0 flex-1 items-center gap-2 rounded-[6px] px-2 text-[13px] leading-4 text-v2-text-text-base focus-visible:outline-2 focus-visible:outline-v2-border-border-focus [app-region:no-drag]"
                         aria-label={language.t("titlebar.tabs")}
                       >
                         <Show when={currentTab()} fallback={<Icon name="grid-plus" class="shrink-0" />}>

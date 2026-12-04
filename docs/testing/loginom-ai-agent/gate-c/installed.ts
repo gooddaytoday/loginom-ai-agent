@@ -60,7 +60,6 @@ assert(root && executable && output && scenario && Object.hasOwn(scenarios, scen
 assert(["control", "deny", "overlap", "exception"].includes(mode))
 const coverage = scenario === "10" ? "attachment-selection" : "fixture"
 assert.equal(process.getuid?.(), 1200)
-const slug = path.basename(executable)
 const evidence = path.join(output, scenario === "9" ? mode : scenario)
 await mkdir(evidence, { recursive: false })
 const checks: string[] = []
@@ -181,10 +180,12 @@ try {
   stage = "Desktop service registration"
   const state = process.env.XDG_STATE_HOME
   assert(state && state.startsWith(root + path.sep))
-  const registration = Bun.file(path.join(state, slug, "service-desktop.json"))
+  const registrations = new Bun.Glob("*/service-desktop.json")
   const registrationState: { service?: { url: string; password: string } } = {}
   await expect.poll(async () => {
-    const data: unknown = await registration.json().catch(() => undefined)
+    const [registration, extraRegistration] = registrations.scanSync({ cwd: state, absolute: true })
+    if (!registration || extraRegistration) return false
+    const data: unknown = await Bun.file(registration).json().catch(() => undefined)
     if (!data || typeof data !== "object" || !("url" in data) || typeof data.url !== "string") return false
     if (!("password" in data) || typeof data.password !== "string") return false
     registrationState.service = { url: data.url, password: data.password }
