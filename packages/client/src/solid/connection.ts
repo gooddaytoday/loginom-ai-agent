@@ -62,15 +62,18 @@ export function createClientConnection(initialApi: OpenCodeClient, options: Clie
     if (history.length > connectionHistoryLimit) history.shift()
   }
 
+  function flush() {
+    if (flushTimer === undefined) return
+    clearTimeout(flushTimer)
+    flushTimer = undefined
+    const events = pending
+    pending = []
+    batch(() => events.forEach(options.onEvent))
+  }
+
   function publish(event: OpenCodeEvent) {
     pending.push(event)
-    if (flushTimer) return
-    flushTimer = setTimeout(() => {
-      flushTimer = undefined
-      const events = pending
-      pending = []
-      batch(() => events.forEach(options.onEvent))
-    }, options.flushInterval ?? 10)
+    if (flushTimer === undefined) flushTimer = setTimeout(flush, options.flushInterval ?? 10)
   }
 
   async function connect(signal: AbortSignal, attempt: number) {
@@ -105,6 +108,10 @@ export function createClientConnection(initialApi: OpenCodeClient, options: Clie
         }
       if (first.value.type !== "server.connected")
         return { error: new Error("Event stream did not start with server.connected"), connectedAt }
+
+      // Deliver the previous stream's events before consumers start reading fresh snapshots.
+      flush()
+      if (signal.aborted) return { error: undefined, connectedAt }
 
       clearTimeout(timeout)
       record("connected", attempt)
