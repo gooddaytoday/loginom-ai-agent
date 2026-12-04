@@ -284,6 +284,15 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   const [savedPath, setSavedPath] = createSignal(desktop ? savedLocalPackagePath() : undefined)
   const [actions, setActions] = createSignal<readonly PackageAction[]>([])
 
+  function rememberPackage(input: RemotePackageSelection, action?: string) {
+    history.update((draft) => {
+      const usage = { package: input.package, usedAt: Date.now() }
+      const recent = action ? { ...usage, action } : usage
+      const account = input.connection.key
+      draft.accounts[account] = remember(draft.accounts[account] ?? [], recent)
+    })
+  }
+
   function selectPackage(entry?: PackageSelection, localPath?: string) {
     const path = desktop && entry?.kind === "file" ? localPath ?? desktop.pathForFile?.(entry.file) : undefined
 
@@ -324,18 +333,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
           close={dialog.close}
           showPage={options.showPage}
           select={(input) => {
-            if (input.kind === "loginom") {
-              history.update((draft) => {
-                const usage = {
-                  package: input.package,
-                  usedAt: Date.now(),
-                }
-
-                const recent = options.action ? { ...usage, action: options.action.title } : usage
-                const account = input.connection.key
-                draft.accounts[account] = remember(draft.accounts[account] ?? [], recent)
-              })
-            }
+            if (input.kind === "loginom") rememberPackage(input, options.action?.title)
 
             dialog.close()
             options.action?.run(input)
@@ -429,7 +427,13 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     },
     render: () => (
       <Suspense>
-        <Catalog />
+        <Catalog
+          openPackage={(selection) => {
+            rememberPackage(selection)
+            selectPackage(selection)
+            builtinContext(ctx).router.openPage("packages")
+          }}
+        />
       </Suspense>
     ),
   })

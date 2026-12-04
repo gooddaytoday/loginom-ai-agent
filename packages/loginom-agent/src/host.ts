@@ -11,7 +11,7 @@ import { join } from "node:path"
 import { LoginomHost } from "@loginom-ai-agent/loginom-host/adapter"
 import { type DashboardRead, PublicationSource } from "@loginom-ai-agent/loginom-host/dashboard"
 import { hostError } from "@loginom-ai-agent/loginom-host/errors"
-import type { Loginom } from "@loginom-ai-agent/loginom-host/loginom"
+import { Loginom } from "@loginom-ai-agent/loginom-host/loginom"
 import type { PackageWorkflow } from "@loginom-ai-agent/loginom-host/package-schema"
 import type { Definition as NetworkSettingsRpc } from "@loginom-ai-agent/loginom-host/network-settings-rpc"
 import { launchNodeHost, NodeHostStartupError } from "@loginom-ai-agent/loginom-host/node-client"
@@ -63,6 +63,7 @@ const decodeView = Schema.decodeUnknownOption(Schema.Struct({
   generation: Schema.Number,
   state: Schema.optional(Schema.String),
   failure: Schema.optional(Schema.String),
+  browser: Schema.optional(Loginom.BrowserStatus),
 }))
 const decodePublication = Schema.decodeUnknownOption(Schema.NullOr(PublicationSource), { onExcessProperty: "error" })
 const decodePackageSnapshot = Schema.decodeUnknownSync(PackageSnapshot, { onExcessProperty: "error" })
@@ -297,6 +298,12 @@ async function connectionView() {
   const view = Option.getOrUndefined(decodeView(await request("connection.status", {})))
   if (!view) throw new Error("LOGINOM_REPLY_INVALID")
   return view
+}
+
+export async function packageLoginomVersion(generation: number) {
+  const view = await connectionView()
+  if (view.generation === generation && view.state === "ready" && view.browser?.state === "verified")
+    return view.browser.version
 }
 
 export const packageFolders = {

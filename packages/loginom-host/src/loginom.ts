@@ -27,7 +27,8 @@ export const BrowserFailure = Schema.Literals([
   "LOGINOM_LOGOUT_UNCONFIRMED",
 ])
 export const BrowserStatus = Schema.Union([
-  Schema.Struct({ state: Schema.Literals(["unknown", "verified"]) }),
+  Schema.Struct({ state: Schema.Literal("unknown") }),
+  Schema.Struct({ state: Schema.Literal("verified"), version: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(110))) }),
   Schema.Struct({ state: Schema.Literal("failed"), failure: BrowserFailure }),
 ]).annotate({ identifier: "Loginom.BrowserStatus" })
 export type BrowserStatus = typeof BrowserStatus.Type
