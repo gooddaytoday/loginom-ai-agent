@@ -394,7 +394,7 @@
       ],
       "notes": {
         "packages/app/src/composer/editor/editor.tsx": "LAB-2621: read history mode on resize without creating an unowned Solid computation. LAB-3372: Identify the toolbar and sizing element so a narrow new conversation can wrap its controls. LAB-3366: Return focus to the add-menu trigger before launching a contributed action.",
-        "packages/app/e2e/regression/session-queue.spec.ts": "LAB-3611: Open Loginom packages through the Tabs drawer at narrow widths, dismiss the revert toast between actions, and verify pending steer text at each layout."
+        "packages/app/e2e/regression/session-queue.spec.ts": "LAB-3611: Open Loginom packages through the Tabs drawer at narrow widths, dismiss the revert toast between actions, and verify pending steer text at each layout. Keep opening the package after the warning covered on desktop."
       }
     },
     {
@@ -1116,7 +1116,7 @@
         "packages/app/src/session/header/fit.ts": "LAB-2764: size only the project label within the location menu trigger as collapsible, measure the worktree label beside the managed project action, and measure the available width of a separate actions track. LAB-3325: Measure only labels that participate in location collapse.",
         "packages/app/src/session/session-identity-header.css": "LAB-2764: share the available width between project, ancestor trail, and active title. Fit the identity and controls in two tracks within the same height when a nested header narrows. LAB-3325: Share the two-row layout with nested conversations without a project-page action, and allow their project names to truncate.",
         "packages/app/e2e/regression/session-websearch-dock.spec.ts": "LAB-2676: Check the non-empty web-search form fields.",
-        "packages/app/e2e/regression/session-summary.spec.ts": "LAB-2676: Check the plugin, MCP, and configuration data returned to the summary. LAB-2820: Expect the Conversation diagram entry in the project menu. LAB-3401: Replay opening Session details just before Review settles and verify the popover keeps focus. LAB-3437: Land Review with Details autofocus pending, and exercise diagonal and vertical corrections on the way into the MCP flyout. LAB-3611: Exercise shared Details behavior through the narrow drawer and keep desktop shortcut and side-tab checks on a wide viewport.",
+        "packages/app/e2e/regression/session-summary.spec.ts": "LAB-2676: Check the plugin, MCP, and configuration data returned to the summary. LAB-2820: Expect the Conversation diagram entry in the project menu. LAB-3401: Replay opening Session details just before Review settles and verify the popover keeps focus. LAB-3437: Land Review with Details autofocus pending, and exercise diagonal and vertical corrections on the way into the MCP flyout. LAB-3611: Exercise shared Details behavior through the narrow drawer and keep desktop shortcut and side-tab checks on a wide viewport. Open Shortcuts through the app and keep subagent Escape coverage on desktop pending LAB-3660.",
         "packages/gui-plugins/src/details/server-panel.tsx": "LAB-3437: Capture the pointer grace triangle at row departure and preserve the last nonzero horizontal direction across vertical moves.",
         "packages/gui-plugins/src/details/flyout-machine.ts": "LAB-3437: Give each departure one 300 ms grace period and switch to the row under the pointer at expiration.",
         "packages/gui-plugins/src/details/flyout-machine.test.ts": "LAB-3437: Cover handoff to the last row crossed within one grace period.",

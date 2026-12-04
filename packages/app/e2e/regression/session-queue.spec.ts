@@ -1195,9 +1195,9 @@ for (const { submission, recovery, extra } of [
     const warning = page.getByText("The Loginom package changed, closed, or could not be verified before delivery.")
     const rows = view.rows.locator('[data-action="session-queue-edit"]')
 
+    const narrow = isNarrow(page)
     const openPackage = async () => {
       const titlebar = page.locator('[data-slot="titlebar-v2"]')
-      const narrow = isNarrow(page)
       if (narrow) await titlebar.getByRole("button", { name: "Tabs", exact: true }).click()
 
       const tabs = narrow ? page.getByRole("dialog", { name: "Tabs", exact: true }) : titlebar
@@ -1264,12 +1264,14 @@ for (const { submission, recovery, extra } of [
 
     if (extra === "file") expect(mock.edits[0].files).toEqual([file])
 
-    // Put the independent chip in the draft before the warning can cover the package controls on a narrow screen.
-    if (extra === "chip") {
+    const addIndependentChip = async () => {
       await openPackage()
       await page.getByRole("button", { name: "Изменить узел с агентом", exact: true }).click()
       await expect(chip).toHaveCount(1)
     }
+
+    // The warning can cover the package controls on a narrow screen.
+    if (extra === "chip" && narrow) await addIndependentChip()
 
     const [rejected] = mock.rows.splice(0, 1)
 
@@ -1278,7 +1280,9 @@ for (const { submission, recovery, extra } of [
     await expect(rows).toHaveText([next])
     await expect(userRow(page, rejected.id)).toHaveCount(0)
     await expect(view.input).toHaveText(independent)
-    await expect(chip).toHaveCount(extra === "chip" ? 1 : 0)
+    await expect(chip).toHaveCount(extra === "chip" && narrow ? 1 : 0)
+
+    if (extra === "chip" && !narrow) await addIndependentChip()
 
     if (recovery === "the warning") {
       const restore = page.getByRole("button", { name: "Restore rejected prompt", exact: true })

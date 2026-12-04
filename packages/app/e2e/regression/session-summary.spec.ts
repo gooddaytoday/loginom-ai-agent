@@ -82,7 +82,8 @@ for (const custom of [false, true]) {
     // The override moved, so storage keeps only its new id and Shortcuts lists no row titled with the old one.
     const keybinds = () => page.evaluate(() => JSON.parse(localStorage.getItem("settings.v3") ?? "null")?.keybinds)
     await expect.poll(keybinds).toEqual({ "details.toggle": "alt+f8" })
-    await page.goto("/settings")
+    await page.keyboard.press("ControlOrMeta+,")
+    await expect(page).toHaveURL("/settings")
     const settings = page.getByTestId("settings-screen")
     await settings.getByRole("tab", { name: "Shortcuts", exact: true }).click()
     await expect(settings.getByText("Toggle session details", { exact: true })).toBeVisible()
@@ -250,6 +251,8 @@ test("a session in a worktree subfolder names its worktree and lists cached work
 })
 
 test("a subagent shows its details but cannot move to another worktree", async ({ page }) => {
+  // LAB-3660: Keep Escape covered on desktop while the narrow drawer can send the subagent to its parent.
+  await page.setViewportSize({ width: 1440, height: 900 })
   const root = "C:/OpenCode/SmokeWorktrees"
 
   await mockStressTimeline(page, {
@@ -267,6 +270,7 @@ test("a subagent shows its details but cannot move to another worktree", async (
   await expect(summary).not.toContainText("feature")
   await page.keyboard.press("Escape")
   await expect(summary).toBeHidden()
+  await expect(page).toHaveURL(sessionHref(fixture.targetID))
   await expect(page.getByRole("button", { name: "More options", exact: true })).toHaveCount(0)
   await page.locator('[data-slot="session-location-trigger"]').click()
   const location = page.locator('[data-slot="session-location-card"]')
