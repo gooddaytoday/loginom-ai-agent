@@ -203,6 +203,9 @@ export function createActiveSessionRegion(input: {
     }
 
     if (event.key === "Escape" && input.session.data.isChild()) {
+      // The drawer dismisses on document keydown even when focus has left its controls.
+      if (document.querySelector('[data-slot="mobile-drawer-content"][data-open]')) return
+
       event.preventDefault()
       openParent()
 
