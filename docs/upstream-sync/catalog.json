@@ -224,11 +224,14 @@
       "title": "Explicit one-time permission requests (C3.23)",
       "paths": [
         "packages/app/src/session/requests/auto-approve.ts", "packages/app/src/session/requests/auto-approve-machine.ts",
-        "packages/app/src/session/requests/model.ts"
+        "packages/app/src/session/requests/model.ts", "packages/client/src/solid/data.ts",
+        "packages/client/test/solid-data.test.ts"
       ],
       "notes": {
         "packages/app/src/session/requests/auto-approve.ts": "C3.2 (В-31): terminal requests require explicit approval. C3.23: requests marked requireUserDecision also remain available for manual review.",
-        "packages/app/src/session/requests/model.ts": "C3.23: honor the same manual-review policy when finding the pending request."
+        "packages/app/src/session/requests/model.ts": "C3.23: honor the same manual-review policy when finding the pending request.",
+        "packages/client/src/solid/data.ts": "LAB-3527: merge permission requests and replies by ID into in-flight permission list responses.",
+        "packages/client/test/solid-data.test.ts": "LAB-3527: verify that delayed permission snapshots neither discard new requests nor restore answered ones."
       }
     },
     {

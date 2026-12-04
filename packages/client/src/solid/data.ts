@@ -477,6 +477,7 @@ export function createData(config: CreateDataInput) {
   const omitFiles = () =>
     typeof config.omitToolFileData === "function" ? config.omitToolFileData() : config.omitToolFileData === true
   const stored = (message: SessionMessageInfo) => (omitFiles() ? omitMessageFileData(message) : message)
+  const permissionUpdates = new Map<string, Map<string, PermissionRequest | undefined>>()
   const sync = createSync()
   let activeUpdates: Map<string, DataSessionStatus | undefined> | undefined
   const pendingUpdates = new Map<string, Map<string, PendingUpdate>>()
@@ -499,6 +500,7 @@ export function createData(config: CreateDataInput) {
   }
 
   function removePermission(sessionID: string, requestID: string) {
+    permissionUpdates.get(sessionID)?.set(requestID, undefined)
     const requests = store.session.permission[sessionID]
     if (!requests?.some((request) => request.id === requestID)) return
     setStore(
@@ -1562,13 +1564,14 @@ export function createData(config: CreateDataInput) {
         })
         if (event.data.inputID) compacting.get(event.data.sessionID)?.observed.add(event.data.inputID)
         return
-      case "permission.asked":
-        if (store.session.permission[event.data.sessionID]?.some((request) => request.id === event.data.id)) return
-        setStore("session", "permission", event.data.sessionID, [
-          ...(store.session.permission[event.data.sessionID] ?? []),
-          event.data,
-        ])
+      case "permission.asked": {
+        const request = event.data
+        permissionUpdates.get(request.sessionID)?.set(request.id, request)
+        const requests = store.session.permission[request.sessionID] ?? []
+        if (requests.some((item) => item.id === request.id)) return
+        setStore("session", "permission", request.sessionID, [...requests, request])
         return
+      }
       case "permission.replied":
         removePermission(event.data.sessionID, event.data.requestID)
         return
@@ -2248,9 +2251,20 @@ export function createData(config: CreateDataInput) {
         sync(sessionID: string) {
           return sync.run(`session.permission:${sessionID}`, async () => {
             const started = deletionEpoch
-            const list = await api().permission.list({ sessionID }).catch(evictMissing)
-            if ((deletedAt.get(sessionID) ?? 0) > started) return
-            setStore("session", "permission", sessionID, list)
+            const updates = new Map<string, PermissionRequest | undefined>()
+            permissionUpdates.set(sessionID, updates)
+            try {
+              const list = await api().permission.list({ sessionID }).catch(evictMissing)
+              if ((deletedAt.get(sessionID) ?? 0) > started) return
+              const requests = new Map(list.map((request) => [request.id, request]))
+              updates.forEach((request, id) => {
+                if (request) requests.set(id, request)
+                else requests.delete(id)
+              })
+              setStore("session", "permission", sessionID, [...requests.values()])
+            } finally {
+              permissionUpdates.delete(sessionID)
+            }
           })
         },
         invalidate(sessionID: string) {

@@ -7,6 +7,7 @@ import {
   OpenCode,
   type ModelInfo,
   type OpenCodeEvent,
+  type PermissionRequest,
   type Project,
   type SessionInfo,
   type SessionMessageAssistant,
@@ -2504,6 +2505,67 @@ function activityFixture(read: () => Response | Promise<Response>, sessions: Ses
     dispose,
   }))
 }
+
+const permission: PermissionRequest = {
+  id: "per_report",
+  sessionID: "ses_report",
+  action: "write",
+  resources: ["report.pdf"],
+}
+
+test.each([
+  { type: "permission.asked", data: permission },
+  {
+    type: "permission.replied",
+    data: { sessionID: permission.sessionID, requestID: permission.id, reply: "once" },
+  },
+] satisfies Pick<Extract<OpenCodeEvent, { type: `permission.${string}` }>, "type" | "data">[])(
+  "preserves $type when an older permission list arrives",
+  async (event) => {
+    const other = { ...permission, id: "per_other", resources: ["report.docx"] }
+    const asked = event.type === "permission.asked"
+    const started = Promise.withResolvers<void>()
+    const snapshot = Promise.withResolvers<Response>()
+    const listeners = new Set<Parameters<CreateDataInput["event"]["listen"]>[0]>()
+    const api = OpenCode.make({
+      baseUrl: "http://opencode.local",
+      fetch: () => {
+        started.resolve()
+        return snapshot.promise
+      },
+    })
+    const setup = createRoot((dispose) => ({
+      data: createData({
+        api: () => api,
+        directory: "/project",
+        event: {
+          on: () => () => {},
+          listen(handler) {
+            listeners.add(handler)
+            return () => listeners.delete(handler)
+          },
+        },
+      }),
+      dispose,
+    }))
+
+    try {
+      const reading = setup.data.session.permission.sync(permission.sessionID)
+      await started.promise
+      const details = { ...event, id: "evt_permission", created: 1, location: { directory: "/project" } }
+      listeners.forEach((listener) => listener({ name: details.type, details }))
+
+      snapshot.resolve(Response.json({ data: asked ? [other] : [other, permission] }))
+      await reading
+
+      expect(unwrap(setup.data.session.permission.list(permission.sessionID))).toEqual(
+        asked ? [other, permission] : [other],
+      )
+    } finally {
+      setup.dispose()
+    }
+  },
+)
 
 async function wait(check: () => boolean) {
   const started = Date.now()
