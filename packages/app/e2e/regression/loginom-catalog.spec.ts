@@ -38,9 +38,9 @@ test("the catalog filters bundled actions and skills and resets filters when swi
     "Документировать",
     "Проверить",
     "Улучшить",
-    "Regression Studio",
-    "Scenario Tournament",
-    "Migration Bridge",
+    "Проверить на эталоне",
+    "Сравнить версии",
+    "Собрать пакет из SQL",
   ])
   await search.fill("Word")
   await expect(cards.getByRole("heading")).toHaveText(["Документировать"])
@@ -140,7 +140,7 @@ for (const viewport of [
     await expect(cards).toHaveCount(8)
     rpc.length = 0
 
-    for (const name of ["Regression Studio", "Scenario Tournament", "Migration Bridge"]) {
+    for (const name of ["Проверить на эталоне", "Сравнить версии", "Собрать пакет из SQL"]) {
       const card = cards.filter({ has: page.getByRole("heading", { name, exact: true }) })
       await expect(card.getByText("Скоро", { exact: true })).toBeVisible()
       const run = card.getByRole("button", { name: "Запустить", exact: true })
@@ -165,7 +165,7 @@ for (const viewport of [
 
     if (viewport.width === 390) {
       await page.setViewportSize({ width: 390, height: 980 })
-      await page.getByRole("heading", { name: "Migration Bridge", exact: true }).scrollIntoViewIfNeeded()
+      await page.getByRole("heading", { name: "Собрать пакет из SQL", exact: true }).scrollIntoViewIfNeeded()
       await page.screenshot({ path: info.outputPath("catalog-390-bottom.png"), animations: "disabled" })
     }
 
