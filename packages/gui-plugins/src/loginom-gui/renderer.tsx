@@ -424,7 +424,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
             class="pointer-events-auto shrink-0"
             onClick={() => {
               updateUploadWarning({ type: "cleared", ownerPath: ctx.router.path() })
-              input.focus()
+              input.focusEditor()
             }}
           />
         </div>

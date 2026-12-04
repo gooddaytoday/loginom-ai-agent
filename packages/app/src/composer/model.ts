@@ -639,7 +639,6 @@ export function createComposerModel(
     customFile: (file) => referenceMime(file.filename) === file.mime,
     input: {
       draft: prompt.identity,
-      focus: () => controller.restoreFocus(),
       isNewSession: adapter.kind === "new-session",
       server: server.key,
       get files() {
