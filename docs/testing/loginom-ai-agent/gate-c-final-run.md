@@ -783,7 +783,7 @@ except (OSError, RuntimeError, sqlite3.Error, subprocess.SubprocessError, ValueE
 
 Из checkout кандидата с Bun 1.4.4 и Node 24.19.0 в `PATH`. `CLI_ARCHIVE` — Linux TAR.GZ, `CLI_ARCHIVE_SHA256` — его SHA-256 из проверенного манифеста, `CLI_BUILD` — новый абсолютный каталог распаковки. `W401_CASES` — приватный каталог из LAB-2289 с цепочкой до `bh-w401`, входными CSV и ожиданиями. `CLI_EXECUTOR_PAIR` и `CLI_REVIEWER_PAIR` — разные каталоги с `worker.json` и `reviewer.json` по [run-check.md](../../../scripts/node-acceptance/run-check.md) и [RUNBOOK](../../node-development/RUNBOOK.md). Запускатель выбирает `PAIR` по роли. У независимого прогона `worker.json` содержит запись проверяющего в Loginom.
 
-Временная обвязка ниже передаёт штатному раннеру общий авторизованный профиль на месте и удерживает FD 9 у worker. `start` работает на переднем плане до выхода worker. Лимит ожидания worker в `start` — 5400 с. При тайм-ауте, SIGINT или SIGTERM worker получает SIGTERM для штатного закрытия, затем даётся до 150 с на завершение. При SIGHUP `start` продолжает ждать worker в пределах того же лимита, чтобы записать результат и остановить службу под замком. После этого оставшийся worker принудительно завершается по его PID. Раннер кандидата применяет собственные оракулы, обработку квитанций и два механизма изоляции.
+Временная обвязка ниже передаёт штатному раннеру общий авторизованный профиль на месте и удерживает FD 9 у worker. Запускатель ждёт `start` через `wait`. При SIGINT или SIGTERM в PID запускателя он передаёт SIGTERM процессу `start` и ждёт его завершения. Лимит ожидания worker в `start` — 5400 с. При отмене или тайм-ауте `start` отправляет worker SIGTERM для штатного закрытия и ждёт до 150 с, затем принудительно завершает оставшийся worker по его PID. При SIGHUP `start` продолжает ждать worker в пределах лимита 5400 с. Запускатель записывает коды и останавливает CLI под замком. Раннер кандидата применяет собственные оракулы, обработку квитанций и два механизма изоляции.
 
 - `--live-chain` запускает `bh-w401` через #1796. Раннер сам выделяет новый ID `ses_…`, передаёт его в `--session` и на перезапусках в рамках той же попытки сверяет тот же чат. ID запишите из события `started`. Три попытки должны иметь три разных ID. Закрытие сегмента проверяется по `cleanup_verified` и его собственным квитанциям.
 - Для одиночных сценариев П2/П3 #1821 создаёт `<каталог хода>/model-close-*` на вызов и сам передаёт его через `LOGINOM_AI_AGENT_RUN_CHECK_ACK_DIR`. Квитанции пакета выбираются по ID чата, времени вызова и ожидаемому пути пакета. В доказательстве приложить каталог ACK конкретного вызова, статус выхода и соответствующую квитанцию закрытия. Окружение серии оставляет выбор ACK-каталога раннеру.
@@ -843,9 +843,12 @@ edits = [
     write(out / 'worker.json', {'pid': child.pid})
     print(out)
     return 0""",
-     """def interrupt_start(signum, frame):
-        raise KeyboardInterrupt
+     """cancelled = False
+    def interrupt_start(signum, frame):
+        nonlocal cancelled
+        cancelled = True
 
+    signal.signal(signal.SIGINT, interrupt_start)
     signal.signal(signal.SIGTERM, interrupt_start)
     signal.signal(signal.SIGHUP, signal.SIG_IGN)
     child = None
@@ -857,16 +860,20 @@ edits = [
                 start_new_session=True, pass_fds=(9,),
             )
         write(out / 'worker.json', {'pid': child.pid})
-        return child.wait(timeout=5400)
-    except subprocess.TimeoutExpired:
-        print('Worker exceeded the 5400 s wait limit', file=sys.stderr)
-        return 124
-    except KeyboardInterrupt:
+        deadline = time.monotonic() + 5400
+        while not cancelled:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                print('Worker exceeded the 5400 s wait limit', file=sys.stderr)
+                return 124
+            try:
+                status = child.wait(timeout=min(remaining, 0.25))
+            except subprocess.TimeoutExpired:
+                continue
+            return 130 if cancelled else status
         return 130
     finally:
         if child is not None and child.poll() is None:
-            signal.signal(signal.SIGINT, signal.SIG_IGN)
-            signal.signal(signal.SIGTERM, signal.SIG_IGN)
             child.terminate()
             try:
                 child.wait(timeout=150)
@@ -936,13 +943,28 @@ finish_terra_case() (
 )
 run_terra_case() {
   local out="$1" start_log="$1.start.log" start_rc=0 io_rc=0 wait_rc
+  local start_pid= wait_interrupted=0 cancel_start=0
   shift
   terra_ready && writer_free && test ! -e "$out" && test ! -L "$out" || return 3
   mkdir -p "$(dirname "$out")" || return 3
-  trap 'window_interrupted=1' HUP INT TERM
-  python3 -E -B "$RUNNER" start --head "$CANDIDATE_SHA" --build "$CLI_BUILD" \
-    --pair "$PAIR" --cold --host-load-max "$LIVE_LOAD_MAX" --out "$out" "$@" \
-    </dev/null >> "$start_log" 2>&1 || start_rc=$?
+  trap 'window_interrupted=1; wait_interrupted=1' HUP
+  trap 'window_interrupted=1; wait_interrupted=1; cancel_start=1
+        [[ -z $start_pid ]] || kill -TERM "$start_pid" 2>/dev/null || :' INT TERM
+  (
+    trap '' HUP
+    exec python3 -E -B "$RUNNER" start --head "$CANDIDATE_SHA" --build "$CLI_BUILD" \
+      --pair "$PAIR" --cold --host-load-max "$LIVE_LOAD_MAX" --out "$out" "$@"
+  ) </dev/null >> "$start_log" 2>&1 &
+  start_pid=$!
+  if (( cancel_start )); then kill -TERM "$start_pid" 2>/dev/null || :; fi
+  # A trapped signal interrupts Bash wait before the child has exited.
+  while true; do
+    wait_interrupted=0
+    start_rc=0
+    wait "$start_pid" || start_rc=$?
+    (( wait_interrupted && start_rc > 128 )) || break
+  done
+  start_pid=
   mkdir -p "$out" || io_rc=3
   mv -T -- "$start_log" "$out/start.log" || io_rc=3
   printf '%s\n' "$start_rc" > "$out/start.exit" || io_rc=3
@@ -967,6 +989,9 @@ reconcile_terra_case() {
   trap 'window_interrupted=1' HUP INT TERM
   if [[ ! -s $out/start.exit && ! -L $out/start.exit ]]; then
     printf 'unknown\n' > "$out/start.exit" || io_rc=3
+  fi
+  if [[ -f $out.start.log && ! -e $out/start.log && ! -L $out/start.log ]]; then
+    mv -T -- "$out.start.log" "$out/start.log" || io_rc=3
   fi
   finish_terra_case "$out" || io_rc=3
   trap 'exit 3' HUP INT TERM
@@ -1083,7 +1108,7 @@ done
 
 Отмена на приглашении `ready` или при выборе кейса закрывает окно и освобождает замок. При обрыве терминала во время попытки запускатель дожидается worker под замком, сохраняет результат и останавливает CLI. Следующее окно получает замок после завершения этого участка. При возобновлении `chain` сверяет прежние коды и доказательства, учитывает только подтверждённые PASS с разными ID чата и запускает только свободные номера. Если предыдущий запускатель успел оставить отчёт worker, повторно открыть тот же этап и сверить тот же номер. Под замком запускатель проверяет SHA и сценарий, дополняет отсутствующие `wait.log` и `wait.exit` штатным `wait` и останавливает службу. Для П2/П3 сверка запускается при вводе уже записанного номера. Затем вводить следующий свободный номер у нужной роли. Незавершённый каталог остаётся доказательством отказа. Если по журналам доказано, что модельная попытка не началась, записать причину, а перед повторным использованием номера переместить каталог под замком в соседний уникальный каталог `.infra-<окно>`. Например, после завершения окна и проверки остановки CLI выполнить `flock -x ~/.terra-slot.lock mv -T --no-clobber -- "$OUT" "$INFRA_OUT"` и проверить, что исходный путь свободен. `OUT` — путь инфраструктурной попытки, `INFRA_OUT` — новый путь её доказательств. Зачётные попытки сохраняют свои номера.
 
-Для каждого запуска сохранить `results.json`, `summary.md`, `start.log` и `start.exit` (код worker или запуска, `unknown` если прежний запускатель его не сохранил), `wait.exit` и `wait.log` (чтение отчёта после выхода worker), `stop.exit` (0 после подтверждённой остановки CLI), Save/ACK, свидетельство версии файла и протокол холодной проверки. Код 2 у `wait` означает, что worker оставил незавершённый результат. Для цепочки приложить очищенный `live-turns.jsonl` и `chat.id`. Из общего профиля брать только очищенные квитанции и журналы по ID текущего пакета и чата. Сырые каталоги остаются закрытыми. Для файлов узлов записать хеш ID чата, окно запуска и связь имени каталога `model-close-*` со стадией. Сверить отрицательные результаты, включая тип `BLOCKED`, с финальным `results.json`. Строку 7 закрывает полный сценарий в установленном Desktop на mas3. У серии CLI на mas2 отдельные доказательства.
+Для каждого запуска сохранить `results.json`, `summary.md`, `start.log` и `start.exit` (код worker или запуска, `unknown` если прежний запускатель его не сохранил), `wait.exit` и `wait.log` (чтение отчёта после выхода worker), `stop.exit` (0 после подтверждённой остановки CLI), Save/ACK, свидетельство версии файла и протокол холодной проверки. При восстановлении попытки с отчётом worker временный `*.start.log` переносится внутрь каталога попытки как `start.log`, если этот файл ещё не записан. Код 2 у `wait` означает, что worker оставил незавершённый результат. Для цепочки приложить очищенный `live-turns.jsonl` и `chat.id`. Из общего профиля брать только очищенные квитанции и журналы по ID текущего пакета и чата. Сырые каталоги остаются закрытыми. Для файлов узлов записать хеш ID чата, окно запуска и связь имени каталога `model-close-*` со стадией. Сверить отрицательные результаты, включая тип `BLOCKED`, с финальным `results.json`. Строку 7 закрывает полный сценарий в установленном Desktop на mas3. У серии CLI на mas2 отдельные доказательства.
 
 Для всех перечисленных кейсов П2/П3 запускатель задаёт `medium` как в LAB-2818. Для каждого узла и роли повторять явной командой с номером 2 или 3 до порога или пока он достижим. Зачёт требует подтверждения холодной дочитки свежего пакета, совпадения графа и данных, `package_closed=true` и `logged_out=true`. Целевые XLSX/CSV проверять независимым оракулом. Код 1 означает итоговый незачёт, инфраструктурный старт без модельной попытки отмечается отдельно с основанием. Для `partition-random` сверить `describe` до действий, оба порта и остаток восьми строк в исходнике, с неизменными заданием и ожиданиями. Повторное уточнение разобрать по правилу допуска строки 44. Для `r3` при `DEADLINE` приложить `entry_readiness`, для `r1` — `retained_draft_check` при отказе восстановления.
 
