@@ -37,6 +37,7 @@ type Data = {
   readonly runtime: WslRuntimeCheck | null
   readonly installed: readonly WslInstalledDistro[]
   readonly online: readonly WslOnlineDistro[]
+  readonly onlineBlocked?: boolean
   readonly distroProbes: Readonly<Record<string, WslDistroProbe>>
   readonly opencodeChecks: Readonly<Record<string, WslOpencodeCheck>>
   readonly pendingRestart: boolean
@@ -66,12 +67,13 @@ export type WslMachineEvent =
   | { readonly type: "remove"; readonly id: string; readonly attempt: string }
   | { readonly type: "close" }
   | { readonly type: "runtime.probed"; readonly attempt: string; readonly runtime: WslRuntimeCheck }
-  | { readonly type: "runtime.installed"; readonly attempt: string; readonly runtime: WslRuntimeCheck }
+  | { readonly type: "runtime.installed"; readonly attempt: string; readonly runtime: WslRuntimeCheck; readonly restartRequired?: boolean }
   | {
       readonly type: "distros.listed"
       readonly attempt: string
       readonly installed: readonly WslInstalledDistro[]
       readonly online: readonly WslOnlineDistro[]
+      readonly onlineBlocked?: boolean
     }
   | { readonly type: "host.failed"; readonly attempt: string; readonly message: string }
   | {
@@ -92,7 +94,8 @@ export type WslMachineEvent =
       readonly attempt: string
       readonly installed: readonly WslInstalledDistro[]
       readonly online: readonly WslOnlineDistro[]
-      readonly probe: WslDistroProbe
+      readonly onlineBlocked?: boolean
+      readonly probe?: WslDistroProbe
     }
   | {
       readonly type: "cli.installed"
@@ -205,11 +208,18 @@ export function transitionWslMachine(state: WslMachineState, event: WslMachineEv
   }
 
   if (event.type === "runtime.installed") {
-    return hostSettled(state, event.attempt, { runtime: event.runtime, pendingRestart: !event.runtime.available })
+    return hostSettled(state, event.attempt, {
+      runtime: event.runtime,
+      pendingRestart: event.restartRequired === true || !event.runtime.available,
+    })
   }
 
   if (event.type === "distros.listed") {
-    return hostSettled(state, event.attempt, { installed: event.installed, online: event.online })
+    return hostSettled(state, event.attempt, {
+      installed: event.installed,
+      online: event.online,
+      onlineBlocked: event.onlineBlocked,
+    })
   }
 
   if (event.type === "host.failed") return hostFailed(state, event.attempt, event.message)
@@ -259,6 +269,7 @@ export function toServersState(state: WslMachineState): WslServersState {
     runtime: state.runtime,
     installed: state.installed,
     online: state.online,
+    onlineBlocked: state.onlineBlocked ?? false,
     distroProbes: state.distroProbes,
     opencodeChecks: state.opencodeChecks,
     pendingRestart: state.pendingRestart,
@@ -305,6 +316,7 @@ function close(state: OpenState): WslMachineTransition {
       runtime: state.runtime,
       installed: state.installed,
       online: state.online,
+      onlineBlocked: state.onlineBlocked,
       distroProbes: state.distroProbes,
       opencodeChecks: state.opencodeChecks,
       pendingRestart: state.pendingRestart,
@@ -383,16 +395,7 @@ function installDistro(state: OpenState, distro: string, attempt: string) {
   return next(put(state, distro, { status: "installing", attempt }), [{ type: "install-distro", distro, attempt }])
 }
 
-function distroInstalled(
-  state: OpenState,
-  event: {
-    distro: string
-    attempt: string
-    installed: readonly WslInstalledDistro[]
-    online: readonly WslOnlineDistro[]
-    probe: WslDistroProbe
-  },
-) {
+function distroInstalled(state: OpenState, event: Extract<WslMachineEvent, { type: "distro.installed" }>) {
   const current = distroOf(state, event.distro)
 
   if (current.status !== "installing" || current.attempt !== event.attempt) return next(state)
@@ -401,7 +404,8 @@ function distroInstalled(
     ...state,
     installed: event.installed,
     online: event.online,
-    distroProbes: { ...state.distroProbes, [event.distro]: event.probe },
+    onlineBlocked: event.onlineBlocked,
+    distroProbes: event.probe ? { ...state.distroProbes, [event.distro]: event.probe } : state.distroProbes,
   }
 
   return next(put(installed, event.distro, idleDistro()), [resolve(event.attempt)])

@@ -10,7 +10,11 @@ export function updaterAction(state: UpdaterState | undefined, windowState?: Win
 
   if (windowState?.status === "checking" && action.run === "check") return { label: "action.checking" as const }
 
-  if (windowState?.status === "installing" && action.run === "install") return { label: "action.installing" as const }
+  if (windowState?.status === "installing" && action.run === "install") {
+    if (state?.status === "download-required") return { label: "action.downloading" as const }
+
+    return { label: "action.installing" as const }
+  }
 
   return action
 }
@@ -30,8 +34,40 @@ function mainAction(state: UpdaterState | undefined) {
     case "installing":
       return { label: "action.installing" as const }
     case "disabled":
-      return { label: "action.checkNow" as const }
+      return { label: "action.unavailable" as const }
     default:
       return { label: "action.checkNow" as const, run: "check" as const }
+  }
+}
+
+export function updateStatus(state: UpdaterState | undefined) {
+  switch (state?.status) {
+    case "disabled":
+      return { key: `check.blocked.${state.reason ?? "unavailable"}` as const }
+    case "error":
+      return { key: updateErrorKey(state.message) }
+    case "ready":
+      return { key: "check.ready" as const, version: state.version }
+    case "download-required":
+      return { key: "check.manual" as const, version: state.version }
+    case "up-to-date":
+      return { key: "check.latest" as const }
+    default:
+      return { key: "check.description" as const }
+  }
+}
+
+export function updateErrorKey(message: string | undefined) {
+  switch (message) {
+    case "LOGINOM_UPDATE_SIGNATURE_INVALID":
+      return "check.signature"
+    case "LOGINOM_UPDATE_INSTALLER_HASH_INVALID":
+      return "check.hash"
+    case "LOGINOM_UPDATE_INSTALLER_CHANGED":
+      return "check.changed"
+    case "LOGINOM_UPDATE_SOURCES_CHANGED":
+      return "check.sourceChanged"
+    default:
+      return "check.failed"
   }
 }
