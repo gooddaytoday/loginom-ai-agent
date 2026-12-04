@@ -7,6 +7,8 @@ import {DOWNLOAD_LOCAL_STORAGE_UNAVAILABLE} from './browser-downloads.mjs';
 const requireValue=(value,message)=>{if(!value)throw Error(message);};
 const hash=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const one=(values,message)=>{requireValue(values.length===1,message);return values[0];};
+// Leave 15 s to record the receipt and reply before the managed MCP request expires.
+const synchronousReadinessBudget=90000;
 const requireDownloadStorage=error=>{
  if(error?.code===DOWNLOAD_LOCAL_STORAGE_UNAVAILABLE)throw Object.assign(Error(error.message),{code:error.code});
 };
@@ -45,8 +47,10 @@ export function createArtifactDelivery({runtime,artifactStore,record,admit,admit
   const duringShutdown=shutdownDeadline!==undefined;
   const deadline=shutdownDeadline??job.deadline;
   const preUploadResume=!!resumeId&&job.preUploadResume===true;
-  const check=()=>{signal?.throwIfAborted();requireValue(now()<deadline,'Artifact delivery deadline elapsed');};
-  const privateDeadline=job.packageUpload||job.largeUpload||duringShutdown?{signal,deadlineAt:deadline}:{};
+  const readinessDeadline=job.packageUpload||job.largeUpload||duringShutdown
+   ?deadline:Math.min(deadline,now()+synchronousReadinessBudget);
+  const navigationBounds={signal,deadlineAt:readinessDeadline};
+  const check=(limit=deadline)=>{signal?.throwIfAborted();requireValue(now()<limit,'Artifact delivery deadline elapsed');};
   // The executor's settled refusal for an upload whose own cleanup is
   // unconfirmed. After verification started, an unreleased temporary file of
   // the comparison can still settle, so that state is never terminal here.
@@ -56,11 +60,11 @@ export function createArtifactDelivery({runtime,artifactStore,record,admit,admit
   // The next_step instruction follows this run's latest inspection only.
   job.uploadCleanupBlocked=false;
   const readPages=async(options,bounds)=>{
-   check();const r=await runtime.observe({...options,...bounds});
+   check(bounds.deadlineAt);const r=await runtime.observe({...options,...bounds});
    if(r.status!=='SUCCEEDED')throw Object.assign(Error('Delivery observation failed: '+(r.error?.code??r.status)),{code:r.error?.code});
    const output=structuredClone(r.output);let cursor=output.page?.next_cursor,pages=0;
    while(cursor) {
-    check();requireValue(++pages<=32,'Delivery observation page limit exceeded');
+    check(bounds.deadlineAt);requireValue(++pages<=32,'Delivery observation page limit exceeded');
     const next=await runtime.observe({cursor,...bounds});
     requireValue(next.status==='SUCCEEDED'&&next.output.observation_id===output.observation_id
       &&JSON.stringify(next.output.dom_epoch)===JSON.stringify(output.dom_epoch),'Delivery observation changed during pagination');
@@ -68,22 +72,22 @@ export function createArtifactDelivery({runtime,artifactStore,record,admit,admit
    }
    return output;
   };
-  const observe=async(options,bounds=privateDeadline)=>{
+  const observe=async(options,bounds=navigationBounds)=>{
    for(let attempt=0;attempt<3;attempt++) {
     try{return await readPages(options,bounds);}
     catch(error){
      if(attempt===2||!String(error.message).startsWith('Workspace changed between observation pages;'))throw error;
      // Only an invalidated read is repeated. No old references escape this call.
-     check();await new Promise(resolve=>setTimeout(resolve,100));
+     check(bounds.deadlineAt);await new Promise(resolve=>setTimeout(resolve,Math.min(100,bounds.deadlineAt-now())));
     }
    }
   };
   const roots=bounds=>observe({scope:'roots',whole:true},bounds);
   const click=async(s,element,verb='click',extra={},allowStaleFolder=false)=>{
-   check();const id=job.id+':nav'+(job.navigationStep=(job.navigationStep??0)+1);
+   check(readinessDeadline);const id=job.id+':nav'+(job.navigationStep=(job.navigationStep??0)+1);
    const previousEffect=effectPossible,previousUncertain=job.navigationUncertain===true;
    job.navigationUncertain=true;
-   effectPossible=true;const r=await runtime.uiAct({verb,ref:element.ref,...extra},{operationId:id,observationId:s.observation_id,signal,...privateDeadline});
+   effectPossible=true;const r=await runtime.uiAct({verb,ref:element.ref,...extra},{operationId:id,observationId:s.observation_id,...navigationBounds});
    // Only a matched, cleaned-up precondition refusal permits a fresh folder lookup.
    // Never reuse its ref/observation or repeat an uncertain child operation.
    // The proven no-effect gesture leaves navigation certain, so the pre-upload
@@ -117,26 +121,28 @@ export function createArtifactDelivery({runtime,artifactStore,record,admit,admit
    }
   };
   const ready=async(condition,read,predicate,{timeout=15000,samples=80}={})=>{
-   const readyDeadline=Math.min(deadline,now()+timeout);
+   const readyDeadline=Math.min(readinessDeadline,now()+timeout);
+   const bounds={signal,deadlineAt:readyDeadline};
    for(let sample=0;sample<samples&&now()<readyDeadline;sample++) {
-    const s=await read(readyDeadline);
+    let s;
+    try{s=await read(bounds);}
+    catch(error){if(now()<readyDeadline||signal?.aborted)throw error;break;}
     if(now()>=readyDeadline)break;
     if(s&&!(s.ui.masks??[]).length&&!(s.ui.dialogs??[]).length&&predicate(s))return s;
-    await new Promise(resolve=>setTimeout(resolve,100));
+    await new Promise(resolve=>setTimeout(resolve,Math.min(100,readyDeadline-now())));
    }
    throw Error('Delivery readiness timeout: '+condition);
   };
   const directory=expected=>{
    const beforeUpload=job.phase==='destination';
    // A confirmed Files gesture can precede mounting the table or settling its breadcrumbs.
-   return ready('storage navigation loaded',async readyDeadline=>{
-    const bounds=beforeUpload?{signal,deadlineAt:readyDeadline}:privateDeadline;
+   return ready('storage navigation loaded',async bounds=>{
     const r=await roots(bounds),prefix=r.workflow_ref?.prefix;
     const bars=r.ui.elements.filter(e=>e.tid===prefix+';NavigationBar;NavigationPanel');
     requireValue(bars.length<=1,'Storage navigation is ambiguous');
     // Home can temporarily expose its own navigation panel during Files opening.
     const storage=r.ui.elements.some(e=>e.tid===prefix+';FileStorageForm;pnlFileStorage;tbl');
-    return storage&&bars.length&&now()<readyDeadline?detail(r,bars[0],bounds):null;
+    return storage&&bars.length&&now()<bounds.deadlineAt?detail(r,bars[0],bounds):null;
    },s=>s.file_storage?.status==='observed'&&(expected===undefined||s.file_storage.directory===expected),
    beforeUpload?{timeout:30000,samples:300}:undefined);
   };
@@ -196,16 +202,16 @@ export function createArtifactDelivery({runtime,artifactStore,record,admit,admit
     // Global all-scope scans can fall back to roots on a populated graph.
     // Read the already observed toolbar directly to retain complete controls.
     let toolbarTab;
-    const readToolbar=async root=>{
+    const readToolbar=async(root,bounds)=>{
      const sameOwner=s=>s.dom_epoch?.document===r.dom_epoch.document
        &&JSON.stringify(s.workflow_ref)===JSON.stringify(r.workflow_ref);
      requireValue(sameOwner(root),'Delivery toolbar owner changed');
      const toolbar=one(root.ui.elements.filter(e=>e.tid==='MF;cntMain;tlbMainToolbar'),'Main toolbar root unavailable');
-     const full=await detail(root,toolbar);
+     const full=await detail(root,toolbar,bounds);
      // Initial roots can precede creation of the first native tab. Confirm
      // its newly observed owner with fresh roots before authorizing Files.
      if(r.workflow_ref===null&&full.workflow_ref!=null){
-      const fresh=await roots();
+      const fresh=await roots(bounds);
       requireValue(fresh.dom_epoch?.document===r.dom_epoch.document
         &&JSON.stringify(fresh.workflow_ref)===JSON.stringify(full.workflow_ref),'Delivery toolbar owner changed');
       r=fresh;
@@ -225,7 +231,7 @@ export function createArtifactDelivery({runtime,artifactStore,record,admit,admit
      let full=await readToolbar(attempt===0?r:await roots());
      // Preparation can return while the toolbar is still outside the viewport.
      // Wait for a fresh owned hit point; never send the known offscreen click.
-     if(!reachable(full))full=await ready('Files workspace control reachable',async()=>readToolbar(await roots()),reachable);
+     if(!reachable(full))full=await ready('Files workspace control reachable',async bounds=>readToolbar(await roots(bounds),bounds),reachable);
      const files=one(full.ui.elements.filter(e=>e.tid==='MF;cntMain;tlbMainToolbar;btnFilestorage'&&e.allowed_actions.includes('click')),'Files workspace control unavailable');
      // Reuse folder navigation's matched, no-effect stale-epoch proof.
      // An uncertain click never reaches a second attempt.
@@ -257,7 +263,7 @@ export function createArtifactDelivery({runtime,artifactStore,record,admit,admit
     }
    }
    requireValue(s.file_storage?.directory===artifact.upload.directory,'Authorized destination mismatch');
-   check();if(!job.packageUpload)runtime.preflightDeliveredArtifact(artifact,s);job.phase='upload';submitted=true;effectPossible=true;job.uploadStarted=true;
+   check(readinessDeadline);if(!job.packageUpload)runtime.preflightDeliveredArtifact(artifact,s);job.phase='upload';submitted=true;effectPossible=true;job.uploadStarted=true;
    if(job.largeUpload){
     job.status='authorizing';await acknowledge(job,'large_upload_source_check');
     const completed=await runtime.uploadLargeArtifact({artifactId:artifact.artifact_id,grantId:artifact.upload.grant_id,observationId:s.observation_id,operationId:job.uploadId,deliveryOperationId:job.id,deadline:job.deadline,signal,

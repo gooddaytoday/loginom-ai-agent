@@ -4142,6 +4142,18 @@ function readRenderedInputMapping(observation) {
         fileStorage.segment_counts={buttons:buttons.length,labels:labels.length};
         const segments=[];let valid=labels.length>0 && labels.length<=32 && labels.length===buttons.length
           && buttons.every(button => labels.filter(label => {charge();return button.contains(label);}).length===1);
+        // A narrow window moves trailing crumbs into the toolbar overflow, which
+        // hides their buttons with display:none, as for node breadcrumbs. Only
+        // that native hiding of a trailing run keeps the caption as a segment.
+        const shown=e=>{const s=getComputedStyle(e);return s.display!=='none'&&s.visibility==='visible'&&s.opacity!=='0'&&!e.hasAttribute('hidden');};
+        const overflowCrumb=label=>{
+          const button=buttons.find(b=>b.contains(label)),s=getComputedStyle(button);
+          if(s.display!=='none'||s.visibility!=='visible'||s.opacity==='0'||button.hasAttribute('hidden'))return false;
+          for(let e=label;e!==button;e=e.parentElement){charge();if(!shown(e))return false;}
+          for(let e=button.parentElement;e!==bar;e=e.parentElement){charge();if(!shown(e))return false;}
+          return true;
+        };
+        let overflowSegments=0;
         for (const label of labels.slice(0,32)) {
           if (sensitive(label)) {fileStorage.reason='navigation_segment_sensitive';valid=false;break;}
           const reader=document.createTreeWalker(label,4);let node,value='';
@@ -4152,7 +4164,10 @@ function readRenderedInputMapping(observation) {
           // GetCurrentPath skips empty breadcrumb labels (navigation controls
           // without a directory name). An empty path itself is never accepted.
           if (!value.trim()) continue;
-          if (!visible(label)) {fileStorage.reason='navigation_segment_hidden';valid=false;break;}
+          const isVisible=visible(label);
+          const overflow=!isVisible && overflowCrumb(label);
+          if (!overflow && (!isVisible || overflowSegments>0)) {fileStorage.reason='navigation_segment_hidden';valid=false;break;}
+          if (overflow) overflowSegments++;
           if (value.length>200 || value!==value.trim() || /[\\/\x00-\x1f\x7f]/.test(value) || value==='.' || value==='..') {fileStorage.reason='navigation_segment_invalid';valid=false;break;}
           segments.push(value);
         }
@@ -4161,7 +4176,8 @@ function readRenderedInputMapping(observation) {
           // Remove only the first known root, never a same-named real directory.
           if (segments[0]==='Файлы') fileStorage={status:'observed',directory:'/'+segments.slice(1).join('/'),
             display_path:'/'+segments.join('/'),navigation_root:segments[0],
-            navigation_identity:identityOf(bar),source:'visible_breadcrumbs',listing_complete:false};
+            navigation_identity:identityOf(bar),source:'visible_breadcrumbs',listing_complete:false,
+            ...(overflowSegments?{overflow_segments:overflowSegments}:{})};
           else fileStorage.reason='navigation_root_unrecognized';
         }
       }
