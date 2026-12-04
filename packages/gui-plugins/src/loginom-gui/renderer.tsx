@@ -266,7 +266,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   const [documented, setDocumented] = createSignal<PackageInput>()
 
   createKeyed(ctx.use(PackagePicker), (picker) => {
-    if (stageDEntriesEnabled(ctx.app.channel)) {
+    if (stageDEntriesEnabled()) {
       onCleanup(picker.register({
         id: checkAction.id,
         get title() {

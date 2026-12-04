@@ -973,6 +973,7 @@ export default {
   "packages.copyInfo": "A copy goes into My folder in Loginom. The file on this computer stays unchanged.",
   "packages.copy": "Upload a copy and open",
   "packages.copying": "Uploading a copy…",
+  "packages.downloadCopy": "Download .lgp copy",
   "packages.cancel": "Cancel",
   "packages.uploadFailed": "Could not confirm that the copy was uploaded to Loginom.",
   "packages.uploadUncertain":
@@ -1117,6 +1118,8 @@ export default {
   "catalog.item.scenario-tournament.description": "Compare the results and speed of two versions of a scenario.",
   "catalog.item.migration-bridge.title": "Migration Bridge",
   "catalog.item.migration-bridge.description": "Build a Loginom scenario from a SQL query and check it on test data.",
+  "catalog.item.data-enrichment.title": "External data enrichment",
+  "catalog.item.data-enrichment.description": "Enrich a table with data from an external service.",
   "catalog.item.loginom-automation.title": "Build a Loginom scenario",
   "catalog.item.loginom-automation.draft": "Help me build a Loginom scenario.",
   "catalog.item.loginom-automation.description":
@@ -1174,6 +1177,7 @@ export default {
   "changes.undo": "Undo save",
   "changes.confirmTitle": "Replace the original package?",
   "changes.confirmDetail": "The original “{{name}}” will be replaced. A backup will be saved first.",
+  "changes.dependencyReport": "Dependent packages report",
   "changes.confirmReplace": "Replace",
   "changes.replaced": "Original replaced. Backup: {{path}}",
   "changes.restore": "Restore previous version",

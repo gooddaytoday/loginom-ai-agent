@@ -24,14 +24,14 @@ test("the catalog filters bundled actions and skills and resets filters when swi
   const types = page.getByRole("group", { name: "Тип", exact: true })
 
   await expect(page.getByRole("heading", { name: "Каталог", exact: true })).toBeVisible()
-  await expect(cards).toHaveCount(8)
+  await expect(cards).toHaveCount(9)
   await expect(cards.getByText("Доступно", { exact: true })).toHaveCount(5)
   await expect(page.getByRole("button", { name: "Создать своё" })).toBeEnabled()
 
   await tiers.getByRole("button", { name: "Сообщество" }).click()
   await expect(page.getByRole("status")).toHaveText("Ничего не нашлось")
   await tiers.getByRole("button", { name: "Loginom", exact: true }).click()
-  await expect(cards).toHaveCount(8)
+  await expect(cards).toHaveCount(9)
   await types.getByRole("button", { name: "Действия" }).click()
   await expect(page.getByText("Действие выполняет шаги с пакетом", { exact: false })).toBeVisible()
   await expect(cards.getByRole("heading")).toHaveText([
@@ -137,7 +137,7 @@ for (const viewport of [
     await page.goto("/page/loginom-gui/catalog")
     await inventory
     const cards = page.getByRole("article")
-    await expect(cards).toHaveCount(8)
+    await expect(cards).toHaveCount(9)
     rpc.length = 0
 
     for (const name of ["Regression Studio", "Scenario Tournament", "Migration Bridge"]) {
@@ -148,11 +148,20 @@ for (const viewport of [
       await run.evaluate((button: HTMLButtonElement) => button.click())
     }
 
+    const types = page.getByRole("group", { name: "Тип", exact: true })
+    await types.getByRole("button", { name: "Подключения", exact: true }).click()
+    await expect(cards.getByRole("heading")).toHaveText(["Внешнее обогащение данных"])
+    await expect(cards.getByText("Скоро", { exact: true })).toBeVisible()
+    const connect = cards.getByRole("button", { name: "Подключить", exact: true })
+    await expect(connect).toBeDisabled()
+    await connect.evaluate((button: HTMLButtonElement) => button.click())
+    await page.screenshot({ path: info.outputPath(`connector-${viewport.width}.png`), animations: "disabled" })
+
     await expect(page.getByRole("dialog")).toHaveCount(0)
     await expect(page).toHaveURL(/\/page\/loginom-gui\/catalog$/)
     expect(rpc).toEqual([])
     expect(prompts).toEqual([])
-    const actions = page.getByRole("group", { name: "Тип", exact: true }).getByRole("button", { name: "Действия" })
+    const actions = types.getByRole("button", { name: "Действия" })
     await actions.click()
     await expect(cards).toHaveCount(6)
 
