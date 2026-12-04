@@ -5,7 +5,8 @@ import { Collapsible } from "@opencode/ui/collapsible"
 import { Option } from "effect"
 import { For, Match, Show, Switch, batch, createMemo, createRoot, createSignal, getOwner, onCleanup, onMount, runWithOwner } from "solid-js"
 import type definition from "./index"
-import { canRecover, initial, loadedOutcome, transition, type Action, type Outcome, type Replacement } from "./package-changes-machine"
+import { canRecover, loadedOutcome, type Action, type Outcome, type Replacement } from "./package-changes-machine"
+import { createPackageChangeActions, type PackageChangeActions } from "./package-changes-model"
 import { comparisonRows, nodeRows, packageChangeDiagram, type ChangesWithSchema, type PackageChanges } from "./package-changes-data"
 import type { FactRow } from "./package-changes-facts"
 import type { JournalCheck, ReplacementRequests } from "./package-changes-replacements"
@@ -76,17 +77,17 @@ async function readCopyOutcome(
 export function PackageChangesCard(props: {
   changes: PackageChanges
   session: MountedSession
+  actions?: PackageChangeActions
   replacements: ReplacementRequests
   actionsOnly?: boolean
   onSaved?: () => void
-  openSchema?: (session: MountedSession, changes: ChangesWithSchema) => void
+  openSchema?: (session: MountedSession, changes: ChangesWithSchema, actions: PackageChangeActions) => void
 }) {
   const ctx = usePlugin<typeof definition>()
   const cardOwner = getOwner()
   const card = () => props.changes
-  const [state, setState] = createSignal(initial)
-  const send = (event: Parameters<typeof transition>[1]) => setState((value) => transition(value, event))
-
+  const actions = props.actions ?? createPackageChangeActions()
+  const { state, send, setState } = actions
   const session = () => {
     if (props.actionsOnly) {
       const owner = props.session
@@ -100,26 +101,35 @@ export function PackageChangesCard(props: {
 
     const current = ctx.sessions.current()
 
-    if (current?.key === props.session.key && !current.pending) return current
+    if (current?.key === props.session.key && !current.pending &&
+        current.directory === props.session.directory && current.server.client === props.session.server.client)
+      return current
   }
 
   const editing = () => props.session.server.data.session.status(props.session.id) === "running"
   const controller = new AbortController()
   let closeConfirmation: (() => void) | undefined
   let readGeneration = 0
+  const [checkedOutcome, setCheckedOutcome] = createSignal<Outcome>()
   const [journal, setJournal] = createSignal<"checking" | "fresh" | "failed">("checking")
   const replacementRequest = createMemo(() => props.replacements.request(props.session, card()))
   const pendingReplacement = () => replacementRequest() !== undefined
 
   onCleanup(() => {
     controller.abort()
+    if (closeConfirmation && state().kind === "confirming") send({ kind: "cancel" })
     closeConfirmation?.()
   })
 
   createKeyed(() => replacementRequest()?.check(), (checked) => void readStatus(checked))
 
   onMount(() => {
-    if (!replacementRequest()?.check()) void readStatus()
+    const mountedState = state()
+
+    if (mountedState.kind === "working" || mountedState.kind === "opening") send({ kind: "refresh" })
+    if (mountedState.kind !== "loading" && !replacementRequest()?.check()) void readStatus()
+
+    createKeyed(() => state().kind === "loading" && !replacementRequest()?.check(), () => void readStatus())
 
     const refresh = () => {
       if (document.visibilityState === "visible") void readStatus()
@@ -145,13 +155,20 @@ export function PackageChangesCard(props: {
     if (controller.signal.aborted || generation !== readGeneration) return
 
     const current = state()
-    const confirmed = current.outcome.kind === "replaced" || current.outcome.kind === "restored"
+    const previous = checkedOutcome()
+    const confirmed = previous?.kind === "replaced" || previous?.kind === "restored" ? previous : undefined
     const failed = outcome.kind === "unavailable"
-    const next = failed && confirmed ? current.outcome : outcome
+    const next = failed && confirmed ? confirmed : outcome
     const unchanged = JSON.stringify(next) === JSON.stringify(current.outcome)
 
     batch(() => {
       setJournal(failed ? "failed" : "fresh")
+      setCheckedOutcome(next)
+
+      // An interrupted Save, Undo or Discard can still be awaiting admission.
+      if (!check && !replacementOutcome(next) &&
+          (current.outcome.kind === "pendingSave" || current.outcome.kind === "pendingUndo" ||
+            current.outcome.kind === "pendingDiscard")) return
 
       if (current.kind === "working" &&
           (current.action !== "replace" && current.action !== "restore" || unchanged && !failed)) return
@@ -176,7 +193,15 @@ export function PackageChangesCard(props: {
   const counts = createMemo(() => card().summary ?? nodeCounts(rows()))
   const comparison = createMemo(() => comparisonRows(card().comparison))
   const diagram = createMemo(() => props.openSchema && packageChangeDiagram(card()))
-  const outcome = () => state().outcome
+  const replacementOutcome = (value: Outcome) =>
+    value.kind === "replaced" || value.kind === "restored" || value.kind === "pendingReplace" || value.kind === "pendingRestore"
+
+  const outcome = (): Outcome => {
+    const checked = checkedOutcome()
+    if (checked && replacementOutcome(checked)) return checked
+    const current = state().outcome
+    return replacementOutcome(current) ? { kind: "unavailable" } : current
+  }
 
   const saved = () => {
     const value = outcome()
@@ -218,12 +243,12 @@ export function PackageChangesCard(props: {
     try {
       const reply = await current.server.client.rpc(packageCopy).open({ sessionID: current.id, path }, {
         location: { directory: current.directory },
-        signal: controller.signal,
+        signal: ctx.signal,
       })
 
-      if (!controller.signal.aborted) send({ kind: "opened", ok: decodeRestored(reply).path === path })
+      send({ kind: "opened", ok: decodeRestored(reply).path === path })
     } catch {
-      if (!controller.signal.aborted) send({ kind: "opened", ok: false })
+      send({ kind: "opened", ok: false })
     }
   }
 
@@ -233,6 +258,7 @@ export function PackageChangesCard(props: {
     if (!current || !ready() || disabled(action)) return
 
     let actionState = send({ kind: "start", action })
+    let dispatched = false
 
     try {
       if (actionState.kind === "confirming") {
@@ -273,7 +299,7 @@ export function PackageChangesCard(props: {
       const mutatesCopy = action === "save" || (action === "replace" && actionState.outcome.kind === "draft") ||
         (action === "discard" && !(actionState.outcome.kind === "pendingDiscard" && actionState.outcome.recorded))
 
-      if (editing()) {
+      if (controller.signal.aborted || editing()) {
         send({ kind: "cancel" })
 
         return
@@ -281,9 +307,10 @@ export function PackageChangesCard(props: {
 
       const latest = mutatesCopy ? await latestReview(client, sessionID, controller.signal) : undefined
 
-      if (controller.signal.aborted || state() !== actionState) return
+      const active = state()
+      if (active.kind !== "working" || active.action !== action) return
 
-      if (editing() || pendingReplacement() || journal() !== "fresh") {
+      if (controller.signal.aborted || editing() || pendingReplacement() || journal() !== "fresh") {
         send({ kind: "cancel" })
 
         return
@@ -301,6 +328,7 @@ export function PackageChangesCard(props: {
 
       const rpc = client.rpc(packageCopy)
       const options = { location: { directory: current.directory } }
+      dispatched = true
 
       if (action === "replace" || action === "restore") {
         const from = actionState.outcome
@@ -351,20 +379,23 @@ export function PackageChangesCard(props: {
         }
       })()
 
-      if (controller.signal.aborted) return
+      if (ctx.signal.aborted) return
       send({ kind: "success", outcome: result })
 
-      if ((action === "save" || action === "checkSave") && result.kind === "saved") props.onSaved?.()
+      if (!controller.signal.aborted && (action === "save" || action === "checkSave") && result.kind === "saved")
+        props.onSaved?.()
     } catch (error) {
-      if (controller.signal.aborted) return
+      if (ctx.signal.aborted) return
 
-      if (state().kind === "confirming") {
-        send({ kind: "cancel" })
+      if (!dispatched) {
+        const cancelled = state().kind === "confirming" || controller.signal.aborted
+        send(cancelled ? { kind: "cancel" } : { kind: "failure", failure: "preflight" })
 
         return
       }
 
-      send({ kind: "failure", failure: rpcFailure(Option.getOrUndefined(decodeRpcError(error))) })
+      const failure = rpcFailure(Option.getOrUndefined(decodeRpcError(error)), action)
+      send({ kind: "failure", failure })
     }
   }
 
@@ -392,7 +423,7 @@ export function PackageChangesCard(props: {
       case "stale":
         return ctx.t("changes.error.stale")
       case "unavailable":
-        return ctx.t(state().kind === "loading" ? "changes.loading" : "changes.unavailable")
+        return ctx.t(journal() === "checking" ? "changes.loading" : "changes.unavailable")
       case "pendingDiscard":
         return ctx.t("changes.pendingDiscard")
       case "pendingSave":
@@ -442,6 +473,9 @@ export function PackageChangesCard(props: {
       </Show>
       <p role={recoveryWarning() ? "alert" : "status"} class="break-words text-text-weak">
         {status()}
+        <Show when={saved()}>
+          {(version) => <>{" "}<span class="block [overflow-wrap:anywhere]">{version().path}</span></>}
+        </Show>
       </p>
       <Show when={journal() === "failed"}>
         <Button size="small" class="justify-self-start" onClick={() => void readStatus()}>
@@ -451,18 +485,26 @@ export function PackageChangesCard(props: {
       <Show when={!props.actionsOnly && outcome().kind !== "discarded"}>
         <Show when={comparison()}>
           {(values) => (
-            <p class="text-text-weak">
-              {values().original === values().copy
-                ? ctx.t("changes.sameRows", { rows: String(values().copy) })
-                : ctx.t("changes.differentRows", { before: String(values().original), after: String(values().copy) })}
-            </p>
+            <section aria-label={ctx.t("verified.title")} class="grid gap-1 text-text-weak">
+              <strong class="text-text-strong">{ctx.t("verified.title")}</strong>
+              <p>
+                {ctx.t(values().outputName ? "changes.rowsAtOutput" : "changes.rowsAtSameOutput", {
+                  output: values().outputName ?? "",
+                  before: values().original,
+                  after: values().copy,
+                })}
+              </p>
+              <p>{ctx.t("changes.rowsCaveat")}</p>
+            </section>
           )}
         </Show>
       </Show>
       <Show when={recoveryWarning() ? undefined : failure()}>
         {(issue) => (
           <p role="alert" class="text-text-danger-base">
-            {ctx.t(`changes.error.${issue()}`)}
+            {ctx.t(`changes.error.${issue()}`, {
+              folder: card().originalPath.slice(0, Math.max(1, card().originalPath.lastIndexOf("/"))),
+            })}
           </p>
         )}
       </Show>
@@ -493,17 +535,16 @@ export function PackageChangesCard(props: {
               </Button>
             </Match>
           </Switch>
-          <Show when={!props.actionsOnly && (diagram() || webUrl(card().schemaUrl))}>
-            <Button size="small" onClick={() => {
+          <Show when={diagram()}>
+            {(schemaDiff) => (
+              <Button size="small" disabled={!session()} onClick={() => {
                 const current = session()
-                const schemaDiff = diagram()
-                const url = webUrl(card().schemaUrl)
 
-                if (current && schemaDiff) props.openSchema?.(current, { ...card(), schemaDiff })
-                else if (url) ctx.system.openExternal(url)
+                if (current) props.openSchema?.(current, { ...card(), schemaDiff: schemaDiff() }, actions)
               }}>
                 {ctx.t("changes.schema")}
-            </Button>
+              </Button>
+            )}
           </Show>
           <Show when={["draft", "saved", "replaced", "restored"].includes(outcome().kind)}>
             <Button size="small" disabled={!session() || !ready()} onClick={() => void openPackage(viewedPackage())}>
@@ -676,11 +717,4 @@ export function FactsTable(props: { facts: FactRow[]; component?: string }) {
       </tbody>
     </table>
   )
-}
-
-function webUrl(value: string | undefined) {
-  if (!value) return
-  const url = URL.parse(value)
-
-  if (url && (url.protocol === "https:" || url.protocol === "http:") && !url.username && !url.password) return url.href
 }
