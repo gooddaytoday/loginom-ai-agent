@@ -58,10 +58,14 @@ jobs:
   linux:
     needs: plan
     uses: ./.github/workflows/loginom-linux.yml
+    with:
+      version: ${{ needs.plan.outputs.version }}
 
   windows:
     needs: plan
     uses: ./.github/workflows/loginom-windows.yml
+    with:
+      version: ${{ needs.plan.outputs.version }}
 
   macos:
     needs: plan

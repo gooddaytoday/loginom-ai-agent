@@ -3,6 +3,10 @@ name: Loginom Windows candidate
 on:
   # Run with `gh workflow run loginom-windows.yml --ref oc2-migration`; release workflows call it through workflow_call.
   workflow_call:
+    inputs:
+      version:
+        description: Candidate version from the release plan
+        type: string
   workflow_dispatch:
     inputs:
       con08-fixture:
@@ -156,6 +160,7 @@ jobs:
       CSC_IDENTITY_AUTO_DISCOVERY: "false"
       FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
       LOGINOM_AI_AGENT_CHANNEL: dev
+      LOGINOM_AI_AGENT_VERSION: ${{ inputs.version }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
 
