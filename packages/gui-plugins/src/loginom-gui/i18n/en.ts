@@ -621,7 +621,7 @@ export default {
   "window.starting": "Loginom is starting. Try again in a moment.",
   "window.taskbar": "Windows did not bring Loginom forward. Select it from the taskbar.",
   "windows.menu": "Loginom",
-  "windows.heading": "Application windows",
+  "windows.heading": "Open Loginom windows",
   "windows.empty": "No open Loginom windows",
   "windows.show": "Show window",
   "windows.close": "Close",

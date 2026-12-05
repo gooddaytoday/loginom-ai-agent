@@ -14,6 +14,7 @@ import { ReadFolder, StoredPackage } from "./package-folder"
 import { ReadReferences } from "./package-references-contract"
 import { UploadInput } from "./package-upload"
 import { WindowChat, WindowPlacement } from "./browser-window"
+import { WindowIdentity } from "./window-identity"
 import { writeStep } from "./connection/write-outcomes"
 import { type WriteCallRef, ResumeWriteCheck, StepOperationId, WriteOutcomeAccept, WriteOutcomeInput, WriteOutcomeResult } from "./step-state"
 import { PackageRecheck } from "./package-access"
@@ -232,6 +233,9 @@ async function dispatch(message: unknown) {
       reply({ id: message.id, result: await state.host.packageAction({
         sessionID: input.sessionID, decision: input.decision, path: input.path, close: input.close,
         targetId: "targetId" in input && typeof input.targetId === "string" ? input.targetId : undefined,
+        identity: "identity" in input && input.identity !== undefined
+          ? Schema.decodeUnknownSync(WindowIdentity)(input.identity)
+          : undefined,
       }) })
       return
     }

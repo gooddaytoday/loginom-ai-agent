@@ -269,10 +269,14 @@ function observe(session: MountedSession, busy: () => boolean) {
         async close(decision: CloseDecision | "clean") {
           if (!(await sameWindow(window, signal)) || client !== session.server.client) return
 
-          return client.rpc(packageStateRpc).close(
-            { sessionID, path, decision, ...(targetId && { targetId }) },
-            { location, signal },
-          ).then(decodeCloseReply)
+          const target = { sessionID, path, identity: { generation: window.generation, openedAt: window.openedAt } }
+          const rpc = client.rpc(packageStateRpc)
+          const options = { location, signal }
+
+          if (decision === "clean")
+            return rpc.close({ ...target, decision, ...(targetId && { targetId }) }, options).then(decodeCloseReply)
+
+          if (targetId) return rpc.close({ ...target, decision, targetId }, options).then(decodeCloseReply)
         },
       }
     },

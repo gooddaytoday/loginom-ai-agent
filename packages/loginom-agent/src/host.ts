@@ -23,6 +23,7 @@ import type { UploadInput } from "@loginom-ai-agent/loginom-host/package-upload"
 import { WriteAcceptances, ResumeWriteCheck, ResumeWriteResult, WriteOutcomeAccept, WriteOutcomeInput, WriteOutcomeResult, StepCheckRequest, StepCheckResult } from "@loginom-ai-agent/loginom-host/step-state"
 import type { Port } from "@loginom-ai-agent/loginom-host/transport"
 import { WindowList } from "@loginom-ai-agent/loginom-host/windows"
+import type { WindowIdentity } from "@loginom-ai-agent/loginom-host/window-identity"
 import { NetworkMode } from "@loginom-ai-agent/product/network-mode"
 import type { RpcHandlers } from "@opencode/plugin/promise/rpc"
 import { Option, Schema } from "effect"
@@ -236,7 +237,14 @@ export async function packageInventory() {
   return sessions.length ? request("package.inventory", sessions) : []
 }
 
-export function packageAction(input: { sessionID: string; path: string | null; decision: "save" | "discard" | "clean"; close: boolean; targetId?: string }) {
+export function packageAction(input: {
+  sessionID: string
+  path: string | null
+  decision: "save" | "discard" | "clean"
+  close: boolean
+  targetId?: string
+  identity?: WindowIdentity
+}) {
   return request("package.action", input)
 }
 

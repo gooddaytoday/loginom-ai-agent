@@ -52,6 +52,7 @@ async function fixture(desktopWindow = false) {
     import { appendFileSync, readFileSync } from 'node:fs';
     let work = { activeWork: false, unsettledWork: false, dispatching: false };
     let chat;
+    let emptyWindow = false;
     let quit = { allowed: true, acknowledge: true, locked: false };
     process.on('disconnect', () => process.exit(0));
     process.on('message', message => {
@@ -90,8 +91,11 @@ async function fixture(desktopWindow = false) {
         send(quit.locked);
       }
       if (message.operation === 'packageAction')
-        send({ status: message.input?.decision === 'discard' && message.input?.path === '/user/package.lgp'
-          && message.input?.targetId === 'open-package' && message.input?.close ? 'closed' : 'blocked' });
+        send({ status: message.input?.close && (
+          message.input.decision === 'clean' && message.input.path === null && emptyWindow ||
+          message.input.decision === 'discard' && message.input.path === '/user/package.lgp'
+            && message.input.targetId === 'open-package'
+        ) ? 'closed' : 'blocked' });
       if (message.operation === 'fixture.state') { work = message.input; send(true); }
       if (message.operation === 'fixture.exit') {
         process.send({ id: message.id, result: true }, () => process.disconnect());
@@ -103,6 +107,7 @@ async function fixture(desktopWindow = false) {
         process.send({ windowSnapshot: { openedAt: 123, state: 'open',
           package: { name: 'Sales', path: '/user/Sales.lgp' } } });
       if (message.operation === 'fixture.window') {
+        emptyWindow = message.input?.package === null;
         process.send({ windowSnapshot: message.input });
         send(true);
       }
@@ -159,6 +164,34 @@ test("package inventory reads only existing conversation runtimes, and explicit 
     await reopened.request("fixture.exit")
     await reopened.exited
     expect(await f.host.packageInventory([sessionID])).toEqual([{ sessionID, state: null }])
+  } finally {
+    await f.close()
+  }
+})
+
+test("closing an empty Loginom window preserves a replacement in the same conversation", async () => {
+  const f = await fixture(true)
+  const sessionID = SessionID.make("ses_empty_window")
+  const chat = createHash("sha256").update(sessionID).digest("hex")
+  const closeInput = { sessionID, path: null, decision: "clean" as const, close: true }
+  const first = { generation: 1, openedAt: 1 }
+  const replacement = { generation: 1, openedAt: 2 }
+  const window = (openedAt: number) => ({ openedAt, state: "open" as const, package: null })
+  try {
+    const original = await f.host.runtime(1, chat, sessionID)
+    await original.request("fixture.window", window(first.openedAt))
+    expect(await f.host.listWindows()).toEqual([{ sessionID, ...first, ...window(first.openedAt) }])
+    expect(await f.host.packageAction(closeInput)).toEqual({ status: "closed" })
+
+    const current = await f.host.runtime(1, chat, sessionID)
+    await current.request("fixture.window", window(replacement.openedAt))
+    const request = { ...closeInput, identity: first }
+    expect(await f.host.packageAction(request)).toEqual({ status: "blocked" })
+    expect(await f.host.packageAction({ ...request, identity: { ...replacement, generation: 2 } }))
+      .toEqual({ status: "blocked" })
+    expect(await f.host.listWindows()).toEqual([{ sessionID, ...replacement, ...window(replacement.openedAt) }])
+    expect(await f.host.packageAction({ ...request, identity: replacement })).toEqual({ status: "closed" })
+    expect(await f.host.listWindows()).toEqual([])
   } finally {
     await f.close()
   }

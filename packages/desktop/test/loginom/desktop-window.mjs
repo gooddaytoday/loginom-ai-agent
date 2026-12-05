@@ -790,6 +790,7 @@ async function checkLoginomWindowClose(t, width, outcome) {
 
   const path = "/test/fixture.lgp"
   const targetId = "fixture-target"
+  const identity = { generation: 1, openedAt: 1 }
   const stored = join(profile, "fixture.lgp")
   const editedAt = Date.UTC(2026, 11, 5, 14)
   await writeFile(stored, "saved version")
@@ -801,7 +802,7 @@ async function checkLoginomWindowClose(t, width, outcome) {
 
   await page.route("**/api/rpc/loginom.windows/list**", (route) => route.fulfill({
     json: { output: open ? [{
-      sessionID: conversation.id, generation: 1, openedAt: 1, state: "open",
+      sessionID: conversation.id, ...identity, state: "open",
       package: { name: "fixture.lgp", path },
     }] : [] },
   }))
@@ -814,7 +815,9 @@ async function checkLoginomWindowClose(t, width, outcome) {
   await page.route("**/api/rpc/loginom.package-state/close**", async (route) => {
     const { input } = route.request().postDataJSON()
     calls.push(input)
-    if (input.sessionID !== conversation.id || input.path !== path || input.targetId !== targetId || outcome === "refused") {
+    if (input.sessionID !== conversation.id || input.path !== path || input.targetId !== targetId
+      || input.identity?.generation !== identity.generation || input.identity?.openedAt !== identity.openedAt
+      || outcome === "refused") {
       await route.fulfill({ json: { output: { status: "not_attempted" } } })
       return
     }
@@ -872,7 +875,7 @@ async function checkLoginomWindowClose(t, width, outcome) {
     await expectWindow(menu.getByText("не сохранено", { exact: false })).toBeVisible()
   }
   const decision = outcome === "refused" ? "save" : outcome
-  expect(calls).toEqual(outcome === "cancel" ? [] : [{ sessionID: conversation.id, path, targetId, decision }])
+  expect(calls).toEqual(outcome === "cancel" ? [] : [{ sessionID: conversation.id, path, targetId, identity, decision }])
   expect(await readFile(stored, "utf8")).toBe(outcome === "save" ? "unsaved edit" : "saved version")
 }
 
