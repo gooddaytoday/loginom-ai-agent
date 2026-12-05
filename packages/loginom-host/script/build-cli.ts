@@ -12,6 +12,8 @@ import { buildCliInstaller } from "./build-cli-installer"
 import { collectBuildNotices } from "./collect-build-notices"
 import { writeCliManifest, verifyCliManifest } from "../src/cli-manifest"
 import { cliSourceSnapshot } from "./cli-source-snapshot"
+import { assertCliVersion } from "./assert-cli-version"
+import { Product } from "@loginom-ai-agent/product"
 import release from "../../product/loginom-release.json"
 import bunNotice from "../licenses/bun/source.json"
 import bunNativeNotices from "../licenses/bun/native/sources.json"
@@ -80,6 +82,8 @@ if (baseline && process.env.LOGINOM_CLI_BASELINE_CHILD !== "1") {
 }
 const sourceEntries = new Map<string, string>()
 const source = await cliSourceSnapshot(repo, sourceEntries)
+const expectedVersion = process.env.LOGINOM_AI_AGENT_VERSION
+const channel = process.env.LOGINOM_AI_AGENT_CHANNEL ?? "dev"
 const work = await mkdtemp(join(dirname(destination), ".cli-build-"))
 try {
   // The product CLI of OpenCode 2 (B2.7a2). Its build names one target explicitly: `--single --baseline` alone would
@@ -89,17 +93,24 @@ try {
     .cwd(join(repo, "packages/cli"))
     .env({
       ...process.env,
-      LOGINOM_AI_AGENT_CHANNEL: process.env.LOGINOM_AI_AGENT_CHANNEL ?? "dev",
+      LOGINOM_AI_AGENT_CHANNEL: channel,
       LOGINOM_AI_AGENT_TARGET: target,
     })
   const artifact = join(work, `native/cli-${target}`)
   const resources = join(artifact, "resources/loginom")
+  const pkg = await Bun.file(join(artifact, "package.json")).json()
+  if (typeof pkg.version !== "string" || !/^[a-zA-Z0-9.+-]+$/.test(pkg.version))
+    throw new Error("LOGINOM_ARCHIVE_VERSION_INVALID")
+  if (expectedVersion && pkg.version !== expectedVersion)
+    throw new Error(`CLI package version ${pkg.version} does not match candidate version ${expectedVersion}`)
+  const binary = join(artifact, "bin", Product.cliExecutable + (process.platform === "win32" ? ".exe" : ""))
   if (process.platform === "darwin") {
     // Bun supplies its JSC runtime entitlements. Retain them while signing our
     // compiled executable, and never re-sign vendor Node or Chromium resources.
-    await $`/usr/bin/codesign --force --sign - --timestamp=none --identifier com.loginom.aiagent.cli --preserve-metadata=entitlements ${join(artifact, "bin/loginom-ai-agent-cli")}`
-    await $`/usr/bin/codesign --verify --strict ${join(artifact, "bin/loginom-ai-agent-cli")}`
+    await $`/usr/bin/codesign --force --sign - --timestamp=none --identifier com.loginom.aiagent.cli --preserve-metadata=entitlements ${binary}`
+    await $`/usr/bin/codesign --verify --strict ${binary}`
   }
+  await assertCliVersion(binary, pkg.version)
   await buildPhase("cli-resource-staging", () =>
     stageResources({
       destination: resources,
@@ -174,11 +185,10 @@ try {
       before: source, after: finalSource,
     }))
   }
-  const pkg = await Bun.file(join(artifact, "package.json")).json()
   await buildPhase("cli-manifest", () =>
     writeCliManifest(artifact, {
       version: pkg.version,
-      channel: process.env.LOGINOM_AI_AGENT_CHANNEL ?? "dev",
+      channel,
       browserRecovery: process.env.LOGINOM_AI_AGENT_BROWSER_RECOVERY === "1",
       platform: process.platform,
       arch: process.arch,
@@ -201,8 +211,6 @@ try {
       JSON.stringify({ artifact: destination, archive: null, checksum: null, version: pkg.version, ...source }),
     )
   } else {
-    if (typeof pkg.version !== "string" || !/^[a-zA-Z0-9.+-]+$/.test(pkg.version))
-      throw new Error("LOGINOM_ARCHIVE_VERSION_INVALID")
     const name = `loginom-ai-agent-cli-${pkg.version}-${process.platform}-${process.arch}.${process.platform === "win32" ? "zip" : "tar.gz"}`
     const archive = join(dirname(destination), name)
     const checksum = archive + ".sha256"

@@ -30,7 +30,7 @@ export type AddServerPrimaryButton = {
   disabled: boolean
   action: "install-opencode" | "add" | null
   loading: boolean
-  width: string | null
+  minWidth: string | null
 }
 
 export type AddServerRuntimeState = "loading" | "pendingRestart" | "checking" | "unavailable" | "ready"
@@ -231,7 +231,7 @@ function addServerPrimaryButton(input: {
       disabled: true,
       action: null,
       loading: probingSelected,
-      width: null,
+      minWidth: null,
     }
   }
 
@@ -248,7 +248,7 @@ function addServerPrimaryButton(input: {
       disabled: input.busy,
       action: "install-opencode",
       loading: installingOpencode,
-      width: update ? "138px" : "129px",
+      minWidth: update ? "138px" : "129px",
     }
   }
 
@@ -258,7 +258,7 @@ function addServerPrimaryButton(input: {
     disabled: input.busy,
     action: "add",
     loading: input.adding,
-    width: null,
+    minWidth: null,
   }
 }
 
@@ -281,7 +281,7 @@ function addServerSelectedDistroSettled(state: WslServersState | undefined, sele
 
 function addServerInstallableDistros(installedDistros: WslInstalledDistro[], onlineDistros: WslOnlineDistro[]) {
   const installed = new Set(installedDistros.map((item) => item.name))
-  const hasVersionedUbuntu = onlineDistros.some((item) => /^Ubuntu-\d/.test(item.name))
+  const hasVersionedUbuntu = onlineDistros.some((item) => /^Ubuntu-\d/.test(item.name) && item.install !== "wsl-update")
 
   return onlineDistros
     .filter((item) => !installed.has(item.name))
@@ -297,9 +297,9 @@ function addServerFilteredInstallableDistros(installableDistros: WslOnlineDistro
 }
 
 function addServerCatalogTarget(target: string | null, distros: WslOnlineDistro[]) {
-  if (target && distros.some((item) => item.name === target)) return target
+  if (target && distros.some((item) => item.name === target && item.install !== "wsl-update")) return target
 
-  return distros[0]?.name ?? null
+  return distros.find((item) => item.install !== "wsl-update")?.name ?? null
 }
 
 function addableProbePlan(input: {

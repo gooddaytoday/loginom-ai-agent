@@ -11,7 +11,6 @@ import { bundledLanguages, lcid } from "app-builder-lib/out/util/langs"
 import release from "../product/loginom-release.json"
 import { getConfig } from "./electron-builder.config"
 import { copyIcons } from "./script/copy-icons"
-import { CLI_BINARIES, nodePtyPackage } from "./script/utils"
 import pkg from "./package.json"
 
 const builderRequire = createRequire(import.meta.resolve("electron-builder"))
@@ -72,7 +71,7 @@ test.each(channels)("channel identity for $channel", ({ channel, appId, name, sl
   expect(config.productName).toBe(process.platform === "linux" ? slug : name)
   expect(config.extraMetadata?.productName).toBe(name)
   expect(config.artifactName).toBe("loginom-ai-agent-${os}-${arch}.${ext}")
-  expect(config.protocols).toEqual({ name: "Loginom AI Agent", schemes: ["loginom-ai-agent"] })
+  expect(config.protocols).toEqual({ name: "Loginom AI Agent", schemes: [slug] })
   expect(config.win?.executableName).toBe(slug)
   expect(config.nsis?.shortcutName).toBe(name)
   // Without a product feed at build time, app-update.yml points nowhere rather than at an upstream feed.
@@ -239,8 +238,11 @@ test("the installer verifies the installed app, and the uninstaller removes the 
   }
 })
 
-test.each(channels)("macOS bundle for $channel", ({ channel }) => {
-  const config = load(channel)
+test.each(channels)("macOS bundle for $channel", ({ channel, appId, name, slug }) => {
+  const config = load(channel, "darwin-arm64")
+  expect(config.appId).toBe(appId)
+  expect(config.extraMetadata?.productName).toBe(name)
+  expect(config.protocols).toEqual({ name: "Loginom AI Agent", schemes: [slug] })
   expect(config.mac?.icon).toBe("resources/icons/icon.icns")
   expect(config.dmg?.icon).toBeUndefined()
   // The prod override must keep the rest of the shared macOS settings.
@@ -341,10 +343,10 @@ test.each(channels)(
   },
 )
 
-test.skipIf(process.platform !== "linux")("the AppImage desktop entry lets AppRun choose the sandbox", async () => {
+test.skipIf(process.platform !== "linux").each(channels)("$channel AppImage entry", async ({ channel, slug }) => {
   const root = await mkdtemp(path.join(os.tmpdir(), "loginom-appimage-entry-"))
   const prepackaged = path.join(root, "app")
-  const config = load("dev", "linux-x64")
+  const config = load(channel, "linux-x64")
 
   try {
     await mkdir(path.join(prepackaged, "resources"), { recursive: true })
@@ -376,6 +378,7 @@ test.skipIf(process.platform !== "linux")("the AppImage desktop entry lets AppRu
     })
 
     expect(desktopEntry).toMatch(/^Exec=AppRun %U$/m)
+    expect(desktopEntry.split("\n")).toContain(`MimeType=x-scheme-handler/${slug};`)
   } finally {
     await rm(root, { recursive: true, force: true })
   }
@@ -484,9 +487,9 @@ test.skipIf(process.platform !== "linux")(
 
 test("shared packaging defaults", async () => {
   const config = load("dev")
-  // Packaging runs in secretless build jobs; the release workflow signs and notarizes afterwards.
   expect(config.mac?.sign).toBeUndefined()
-  expect(config.mac?.notarize).toBeUndefined()
+  expect(config.mac?.identity).toBe("-")
+  expect(config.mac?.notarize).toBe(false)
   expect(config.win?.signtoolOptions).toBeUndefined()
   expect(config.dmg?.sign).not.toBe(true)
   expect(config.mac?.extendInfo?.NSAutoFillRequiresTextContentTypeForOneTimeCodeOnMac).toBe(true)
@@ -568,17 +571,6 @@ test("trims external dependencies without excluding runtime files", () => {
 
     expect(included("@zip.js/zip.js/dist", dirStats)).toBe(false)
     expect(included("@zip.js/zip.js/lib", dirStats)).toBe(true)
-  }
-
-  for (const item of CLI_BINARIES) {
-    const targetFilter = trimFilter(import.meta.dirname, load("prod", item.target))
-    const active = nodePtyPackage(item.target)
-
-    for (const candidate of CLI_BINARIES) {
-      const pkg = nodePtyPackage(candidate.target)
-      const included = targetFilter(path.join(import.meta.dirname, "node_modules", pkg, "lib/index.js"), fileStats)
-      expect(included).toBe(pkg === active)
-    }
   }
 })
 

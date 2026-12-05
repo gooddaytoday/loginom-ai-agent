@@ -36,6 +36,8 @@ export async function installProductCli(
     const digest = await download(destination, downloadSignal).catch((cause: unknown) => {
       const code = cause instanceof Error ? cause.message : ""
       logFailure(/^(?:WSL_CLI|LOGINOM_UPDATE)_[A-Z0-9_]+$/.test(code) ? code : "WSL_CLI_DOWNLOAD_FAILED")
+
+      if (code === "LOGINOM_UPDATE_SOURCES_CHANGED") throw Error(t("error.releasePolicyChanged"))
       throw Error(t(code === "WSL_CLI_RELEASE_UNAVAILABLE" ? "error.releaseUnavailable" : "error.releaseVerification"))
     })
 

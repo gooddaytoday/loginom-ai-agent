@@ -3,14 +3,20 @@ import { dirname, join, resolve } from "node:path"
 import { readdir, writeFile } from "node:fs/promises"
 import { fileURLToPath } from "node:url"
 import { $ } from "bun"
+import { Schema } from "effect"
 import { Product, desktopScheme, productName, productSlug } from "@loginom-ai-agent/product"
-import { decodeManifest, fileHash, hash } from "./manifest"
+import { decodeManifest, fileHash, hash, WindowsSigning } from "./manifest"
+import { macSigning } from "./mac-signing"
+import { verifyDesktopMetadata } from "./verify-identity"
 import pins from "../../../product/loginom-release.json"
 
 const args = parseArgs({
   args: process.argv.slice(2),
   options: Object.fromEntries(
-    ["target", "version", "channel", "dist", "resources", "output"].map((key) => [key, { type: "string" as const }]),
+    ["target", "version", "channel", "dist", "resources", "output", "windows-signing"].map((key) => [
+      key,
+      { type: "string" as const },
+    ]),
   ),
   strict: true,
 }).values
@@ -27,6 +33,13 @@ if (
   )
 const platform = args.target === "darwin-arm64" ? "darwin" : args.target === "linux-x64" ? "linux" : "win32"
 const mac = platform === "darwin"
+const policyFile = args["windows-signing"]
+if ((platform === "win32") !== !!policyFile) throw Error("Windows manifests require --windows-signing <file>")
+const signing = policyFile
+  ? Schema.decodeUnknownSync(WindowsSigning, { onExcessProperty: "error" })(await Bun.file(policyFile).json())
+  : mac
+    ? macSigning()
+    : { status: "unsigned", identity: null, notarized: false }
 const channel = args.channel as "dev" | "beta" | "prod"
 const target = args.target as "linux-x64" | "win32-x64" | "darwin-arm64"
 const root = resolve(import.meta.dir, "../../../..")
@@ -36,6 +49,8 @@ if (dirty) throw Error("Commit the complete build inputs before writing the rele
 const resources = resolve(args.resources)
 const staged = await Bun.file(join(resources, "resource-manifest.json")).json()
 if (staged.target !== target) throw Error("RELEASE_RESOURCES_TARGET_MISMATCH")
+const application = dirname(resources)
+await verifyDesktopMetadata(join(application, "app.asar"), { channel, version: args.version, platform })
 const catalog = await Bun.file(join(resources, "runtime/client/node_modules/playwright-core/browsers.json")).json()
 const electron = resolve(
   dirname(fileURLToPath(import.meta.resolve("electron"))),
@@ -53,6 +68,7 @@ const artifacts = await Promise.all(
     .filter(
       (name) =>
         name.endsWith("-source.tar.gz") ||
+        name.endsWith(".blockmap") ||
         (mac
           ? name.endsWith(".dmg") || name.endsWith(".zip")
           : target === "linux-x64"
@@ -62,7 +78,9 @@ const artifacts = await Promise.all(
     .sort()
     .map(async (file) => ({
       file,
-      kind: file.endsWith(".deb")
+      kind: file.endsWith(".blockmap")
+        ? "updater-metadata"
+        : file.endsWith(".deb")
         ? "deb"
         : file.endsWith(".AppImage")
           ? "appimage"
@@ -137,7 +155,7 @@ const manifest = decodeManifest({
     name: productName(channel),
     appId: Product.channels[channel],
     executable: productSlug(channel),
-    uriScheme: desktopScheme(channel, platform),
+    uriScheme: desktopScheme(channel),
   },
   paths: mac
     ? {
@@ -183,8 +201,8 @@ const manifest = decodeManifest({
           secretStore: "electron-safeStorage-dpapi-current-user",
         },
   connection: { schemaVersion: 1, generationProtocol: 1 },
-  updater: { feed: Product.updateFeed, channel, previousVersion: null },
-  signing: { status: mac ? "ad-hoc" : "unsigned", identity: mac ? "-" : null, notarized: false },
+  updater: { feed: Product.updateFeed, channel, previousVersion: channel === "prod" ? "0.4.5" : null },
+  signing,
   installation: {
     scope: target === "linux-x64" ? "machine" : "user",
     uninstallPolicy: mac
@@ -222,4 +240,6 @@ const manifest = decodeManifest({
 const body = JSON.stringify(manifest, null, 2) + "\n"
 await writeFile(args.output, body)
 await writeFile(args.output + ".sha256", hash(body) + "\n")
-console.log(`Wrote ${args.output}: ${artifacts.length} hashed artifacts; ${manifest.signing.status}`)
+const signingReport = manifest.signing.status === "none" ? manifest.signing.note : `signing: ${manifest.signing.status}`
+console.log(`Wrote ${args.output}: ${artifacts.length} hashed artifacts; ${signingReport}`)
+if (mac && process.env.GITHUB_STEP_SUMMARY) await Bun.write(process.env.GITHUB_STEP_SUMMARY, signingReport + "\n")

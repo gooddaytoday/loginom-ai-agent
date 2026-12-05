@@ -6,6 +6,22 @@ name: Loginom Linux
 
 on:
   workflow_call:
+    inputs:
+      version:
+        description: Version selected by the release plan
+        type: string
+      channel:
+        description: Installation channel (dev, beta or prod)
+        type: string
+        default: dev
+      feed:
+        description: Validated built-in feed URL for a tagged release
+        type: string
+    secrets:
+      LOGINOM_RELEASE_UPDATES_S3_READ_ACCESS_KEY:
+        required: false
+      LOGINOM_RELEASE_UPDATES_S3_READ_SECRET_KEY:
+        required: false
   workflow_dispatch:
 
 permissions:
@@ -34,11 +50,14 @@ jobs:
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 120
+    environment: ${{ github.event_name == 'push' && github.ref_type == 'tag' && inputs.feed && 'release' || '' }}
     defaults:
       run:
         shell: bash
     env:
-      LOGINOM_AI_AGENT_CHANNEL: dev
+      LOGINOM_AI_AGENT_CHANNEL: ${{ inputs.channel || 'dev' }}
+      LOGINOM_AI_AGENT_VERSION: ${{ inputs.version }}
+      LOGINOM_AI_AGENT_UPDATE_FEED: ${{ github.event_name == 'push' && github.ref_type == 'tag' && inputs.feed || '' }}
       CSC_IDENTITY_AUTO_DISCOVERY: "false"
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
@@ -70,6 +89,11 @@ jobs:
           "$RUNNER_TEMP/pty/loginom-ai-agent-pty" --version
           echo "LOGINOM_AI_AGENT_PTY_BIN=$RUNNER_TEMP/pty/loginom-ai-agent-pty" >> "$GITHUB_ENV"
 
+      - name: Resolve the candidate version
+        if: env.LOGINOM_AI_AGENT_VERSION == ''
+        run: |
+          version="$(bun script/set-version.ts --check)"
+          echo "LOGINOM_AI_AGENT_VERSION=$version" >> "$GITHUB_ENV"
       - name: Build the product CLI
         run: |
           mkdir -p "$RUNNER_TEMP/cli"
@@ -87,7 +111,8 @@ jobs:
           mkdir -p "$extracted" "$RUNNER_TEMP/cli-smoke/home"
           tar --same-permissions -xzf "${archives[0]}" -C "$extracted"
           cli="$extracted/bin/loginom-ai-agent-cli"
-          expected="${cli##*/} v$(jq -er .metadata.version "$extracted/cli-manifest.json")"
+          test "$(jq -er .metadata.version "$extracted/cli-manifest.json")" = "$LOGINOM_AI_AGENT_VERSION"
+          expected="${cli##*/} v$LOGINOM_AI_AGENT_VERSION"
           actual="$(HOME="$RUNNER_TEMP/cli-smoke/home" XDG_CONFIG_HOME="$RUNNER_TEMP/cli-smoke/home/config" XDG_DATA_HOME="$RUNNER_TEMP/cli-smoke/home/data" XDG_STATE_HOME="$RUNNER_TEMP/cli-smoke/home/state" XDG_CACHE_HOME="$RUNNER_TEMP/cli-smoke/home/cache" "$cli" --version)"
           echo "loginom-ai-agent-cli --version: $actual (manifest $expected)"
           test "$actual" = "$expected"
@@ -116,6 +141,13 @@ jobs:
         env:
           # electron-vite bundles the whole backend into the main process; give V8 room for that bundle.
           NODE_OPTIONS: --max-old-space-size=6144
+          LOGINOM_AI_AGENT_UPDATE_GITHUB_API: ${{ env.LOGINOM_AI_AGENT_UPDATE_FEED != '' && vars.LOGINOM_RELEASE_UPDATE_GITHUB_API || '' }}
+          LOGINOM_AI_AGENT_UPDATE_GITHUB_DOWNLOAD: ${{ env.LOGINOM_AI_AGENT_UPDATE_FEED != '' && vars.LOGINOM_RELEASE_UPDATE_GITHUB_DOWNLOAD || '' }}
+          LOGINOM_UPDATES_S3_ENDPOINT: ${{ env.LOGINOM_AI_AGENT_UPDATE_FEED != '' && vars.LOGINOM_RELEASE_UPDATES_S3_ENDPOINT || '' }}
+          LOGINOM_UPDATES_S3_REGION: ${{ env.LOGINOM_AI_AGENT_UPDATE_FEED != '' && vars.LOGINOM_RELEASE_UPDATES_S3_REGION || '' }}
+          LOGINOM_UPDATES_S3_BUCKET: ${{ env.LOGINOM_AI_AGENT_UPDATE_FEED != '' && vars.LOGINOM_RELEASE_UPDATES_S3_BUCKET || '' }}
+          LOGINOM_UPDATES_S3_READ_ACCESS_KEY: ${{ env.LOGINOM_AI_AGENT_UPDATE_FEED != '' && secrets.LOGINOM_RELEASE_UPDATES_S3_READ_ACCESS_KEY || '' }}
+          LOGINOM_UPDATES_S3_READ_SECRET_KEY: ${{ env.LOGINOM_AI_AGENT_UPDATE_FEED != '' && secrets.LOGINOM_RELEASE_UPDATES_S3_READ_SECRET_KEY || '' }}
         run: bun run build
 
       - name: Desktop tests under a virtual display
@@ -155,7 +187,7 @@ jobs:
           mkdir -p "$out/cli" "$out/desktop"
           cp "$RUNNER_TEMP"/cli/loginom-ai-agent-cli-*-linux-x64.tar.gz "$RUNNER_TEMP"/cli/loginom-ai-agent-cli-*-linux-x64.tar.gz.sha256 "$out/cli/"
           cp "$RUNNER_TEMP/cli/loginom-ai-agent-cli-linux-x64/cli-manifest.json" "$out/cli/"
-          cp dist/desktop/*.AppImage dist/desktop/*.deb dist/desktop/*.rpm "$out/desktop/"
+          cp dist/desktop/*.AppImage dist/desktop/*.deb dist/desktop/*.rpm dist/desktop/latest-linux.yml "$out/desktop/"
           for dir in cli desktop; do
             (
               cd "$out/$dir"
