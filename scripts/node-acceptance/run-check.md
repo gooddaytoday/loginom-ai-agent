@@ -246,12 +246,15 @@ interactive CLI process for both prompts, one chat, and one runtime. The package
 stays open between prompts. The transcript database is read without modification;
 its actual tool parts feed the stock CSV/Save/cold/cleanup checks. No oracle or
 expected file reaches the model. Ordinary scenarios keep `run --format json`.
-`turns.jsonl` records submitted/completed boundaries, the same CLI PID and session;
+`turns.jsonl` records diagnostic TUI timestamps, the same CLI PID and session.
+The verified SQLite user messages in `turn-model-proof.json` supply `time.created`
+(Unix milliseconds) for the start of both turns. The original Execute must start
+in the first turn. Acceptance requires both message timestamps in that chat.
 `read-turn-proof.json` names the execution_id and exact journal lines. A second
 turn must contain a separate successful current-output read, with no new Execute
 request for that node. The no-rerun case must retain the first turn's execution_id.
 The wait case must observe native pending progress for the requested node's owned
-child in the original root and group, between submitting the second prompt and
+child in the original root and group, between acceptance of the second user message and
 the original Execute's successful checkpoint. It then reads that completed
 execution. After the first model reply, its second prompt is held until a fresh
 native process record proves the requested node is running; merely starting an
@@ -300,7 +303,7 @@ Both verifiers use the last assistant message's own parts to confirm completion.
 A local tool call requiring continuation keeps the turn open even when its
 message has `finish=stop`. Each assistant message must follow its own user
 message in the recorded order and complete by the final reply of its own turn.
-Use the other two for the turn boundary and journal lines for the original
+Use its accepted message timestamps with the journal lines for the original
 Execute and the independent second-turn Read. The Read must cite the original
 Execute's operation ID and retain its execution ID.
 

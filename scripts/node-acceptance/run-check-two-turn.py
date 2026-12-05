@@ -240,7 +240,8 @@ def run(config):
     if signature: (folder / 'shutdown-signature.json').write_text(json.dumps(signature) + '\n')
     assert child.returncode == 0 or signature, 'TWO_TURN_INCOMPLETE'
     proof = dict(sessionID=session, turns=[
-        dict(turn=n, user=model_evidence(user), assistants=[model_evidence(m) for m in assistants])
+        dict(turn=n, user=dict(model_evidence(user), time={'created': user['time']['created']}),
+             assistants=[model_evidence(m) for m in assistants])
         for n, (user, assistants) in enumerate(turns, 1)
     ])
     (folder / 'turn-model-proof.json').write_text(json.dumps(proof) + '\n')

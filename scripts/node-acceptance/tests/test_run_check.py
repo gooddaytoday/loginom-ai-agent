@@ -1,6 +1,7 @@
 import copy
-from contextlib import redirect_stdout
+from contextlib import closing, redirect_stdout
 import csv
+from datetime import datetime, timezone
 import importlib.util
 import io
 import json
@@ -9,6 +10,7 @@ from pathlib import Path
 import re
 import shutil
 import signal
+import sqlite3
 import subprocess
 import sys
 import types
@@ -170,6 +172,8 @@ for(const change of [d=>{d.schema.pop();d.sample.forEach(r=>r.pop());},
                        [(1,'submitted',1),(1,'completed',2),(2,'submitted',5),(2,'completed',10)]]
                 if waiting: turns[2]['native_execution']=dict(execution_id='doc:root:1')
                 (root/'turns.jsonl').write_text(''.join(json.dumps(t)+'\n' for t in turns))
+                runner.write(root/'turn-model-proof.json', dict(sessionID='chat', turns=[
+                    dict(turn=n, user=dict(time=dict(created=t))) for n, t in [(1, 1000), (2, 5000)]]))
                 node=dict(document_id='doc',workflow_id='wf',node_id='node')
                 def event(phase, at, **kw):
                     return dict(phase=phase,recorded_at=f'1970-01-01T00:00:0{at}Z',session_id='runtime',**kw)
@@ -309,6 +313,7 @@ db=sqlite3.connect(profile/'data/loginom-ai-agent.db')
 db.execute('create table message(id text,session_id text,data text,time_created integer)')
 db.execute('create table part(id text,session_id text,message_id text,data text,time_created integer)')
 def turn(n):
+ created=time.time_ns()//1_000_000
  def model(role):
   provider, name=fixture['model'].split('/',1)
   fields=dict(providerID=provider,modelID=name)
@@ -318,23 +323,28 @@ def turn(n):
    if change[2] is None: del fields[change[1]]
    else: fields[change[1]]=change[2]
   return fields
- db.execute('insert into message values(?,?,?,?)',(f'u{n}','chat',json.dumps(dict(role='user',model=model('user'),time=dict(created=n*3))),n*3))
+ db.execute('insert into message values(?,?,?,?)',(f'u{n}','chat',json.dumps(dict(role='user',model=model('user'),time=dict(created=created))),created))
  tool_stop=n==1 and fixture['tool_stop']
- tool=dict(role='assistant',parentID=f'u{n}',finish='stop' if tool_stop else 'tool-calls',time=dict(created=n*3+1,completed=n*3+1),**model('assistant'))
- db.execute('insert into message values(?,?,?,?)',(f't{n}','chat',json.dumps(tool),n*3+1))
+ tool=dict(role='assistant',parentID=f'u{n}',finish='stop' if tool_stop else 'tool-calls',time=dict(created=created+1,completed=created+1),**model('assistant'))
+ db.execute('insert into message values(?,?,?,?)',(f't{n}','chat',json.dumps(tool),created+1))
  db.execute('insert into part values(?,?,?,?,?)',(f'p{n}','chat',f't{n}',json.dumps(dict(type='tool',state=dict(status='completed',output=json.dumps(dict(execution=dict(execution_id=f'native-{n}')))))),n))
  if tool_stop:
   db.commit()
   assert not select.select([sys.stdin],[],[],.7)[0], 'second prompt arrived before the final first reply'
- final=dict(role='assistant',parentID=f'u{n}',finish='stop',time=dict(created=n*3+2,completed=n*3+2),**model('final'))
- db.execute('insert into message values(?,?,?,?)',(f'a{n}','chat',json.dumps(final),n*3+2))
+ finished=max(time.time_ns()//1_000_000,created+2)
+ final=dict(role='assistant',parentID=f'u{n}',finish='stop',time=dict(created=finished,completed=finished),**model('final'))
+ db.execute('insert into message values(?,?,?,?)',(f'a{n}','chat',json.dumps(final),finished))
  db.execute('insert into part values(?,?,?,?,?)',(f'f{n}','chat',f'a{n}',json.dumps(dict(type='text',text='final reply')),n))
  db.commit()
 turn(1)
 if sys.argv[-1]=='read-wait-running':
  assert not select.select([sys.stdin],[],[],.4)[0], 'second prompt arrived before native execution'
  p=pathlib.Path(os.environ['LOGINOM_AI_AGENT_CLI_PROFILE'])/'execution-events.jsonl'
- pending=dict(verified=True,root_id='root',node_context=dict(verified=True,document_id='doc',node_id='node'),processes=[dict(process_id='1.1',owner=dict(verified=True,source='native_process_model_identity',node_id='node'),progress_state=dict(verified=True,source='native_progress_record',state='running'))])
+ progress=dict(verified=True,source='native_progress_record',state='running',terminal=False)
+ group=dict(process_id='1',parent_id=None,record_id='group',progress_state=progress)
+ child=dict(process_id='1.1',parent_id='1',record_id='child',progress_state=progress,
+            owner=dict(verified=True,source='native_process_model_identity',node_id='node'))
+ pending=dict(verified=True,inventory_complete=True,root_id='root',node_context=dict(verified=True,surface='graph',document_id='doc',workflow_id='wf',node_id='node'),processes=[group,child])
  events=[dict(phase='node_apply_prepared',operation_id='js',request=dict(target=dict(type='programming.javascript'))),dict(operation_id='js',recorded_at=datetime.datetime.now(datetime.timezone.utc).isoformat(),outcome=dict(output=dict(node_processes=pending)))]
  p.write_text(''.join(json.dumps(e)+'\n' for e in events))
 data=b''
@@ -365,14 +375,69 @@ while b'\x04' not in data: data+=os.read(sys.stdin.fileno(),4096)
             self.assertEqual(turns[3]['execution_ids'],['native-1','native-2'])
             proof = runner.read(root/'turn-model-proof.json')
             self.assertEqual(proof['sessionID'], turns[3]['sessionID'])
+            with closing(sqlite3.connect(profile/'data/loginom-ai-agent.db')) as db:
+                accepted = [json.loads(data)['time']['created'] for data, in db.execute(
+                    "select data from message where id in ('u1','u2') and session_id = 'chat' order by time_created")]
             provider, name = model.split('/', 1)
             fields = dict(providerID=provider, modelID=name, variant=variant or None)
             self.assertEqual(proof['turns'], [
-                dict(turn=n, user=dict(id=f'u{n}', **fields), assistants=[
+                dict(turn=n, user=dict(id=f'u{n}', time=dict(created=accepted[n-1]), **fields), assistants=[
                     dict(id=f'{prefix}{n}', parentID=f'u{n}', **fields) for prefix in ['t', 'a']
                 ]) for n in [1, 2]
             ])
-            if kind=='read-wait-running': self.assertEqual(turns[2]['native_execution']['execution_id'],'doc:root:1')
+            if kind=='read-wait-running':
+                self.assertEqual(turns[2]['native_execution']['execution_id'],'doc:root:1')
+                self.check_pty_wait_window(profile, root, turns, accepted)
+
+    def check_pty_wait_window(self, profile, root, turns, accepted):
+        start, boundary = (stamp/1000 for stamp in accepted)
+        self.assertLess(turns[2]['at'], boundary)
+        journal = profile/'execution-events.jsonl'
+        prepared, launch = [event for _, event in runner.records(journal)]
+        prepared['request']['finish'] = 'execute'
+        node = dict(document_id='doc', workflow_id='wf', node_id='node')
+        result = dict(status='SUCCEEDED', node=node, execution=dict(status='completed', execution_id='doc:root:1'))
+
+        def dated(event, at):
+            return dict(event, session_id='runtime', recorded_at=datetime.fromtimestamp(at, timezone.utc).isoformat())
+
+        def save(source_at, sample_at):
+            sample = dict(launch, phase='node_observation_sample')
+            events = [dated(prepared, source_at), dated(sample, sample_at),
+                      dated(dict(phase='node_checkpoint', operation_id='js', result=result), boundary+.1),
+                      dated(dict(phase='node_apply_prepared', operation_id='read', request=dict(target=prepared['request']['target'],
+                                 finish='done', mode='read_existing_output', parameters=dict(source_operation_id='js'))), boundary+.15),
+                      dated(dict(phase='node_checkpoint', operation_id='read', result=result), boundary+.2)]
+            if sample_at < boundary:
+                terminal = copy.deepcopy(sample)
+                terminal['outcome']['output']['node_processes']['processes'][1]['progress_state'].update(state='completed', terminal=True)
+                events.insert(2, dated(terminal, (sample_at + boundary)/2))
+            journal.write_text(''.join(json.dumps(event)+'\n' for event in events))
+
+        source = (start + turns[2]['at'])/2
+        save(source, boundary+.05)
+        self.assertEqual(runner.check_read_turns(profile,root,'read-wait-running'),'doc:root:1')
+        for source_at, sample_at, error in [
+            (source, (turns[2]['at'] + boundary)/2, 'READ_SAME_EXECUTION_PENDING_NOT_OBSERVED'),
+            ((turns[0]['at'] + start)/2, boundary+.05, 'READ_EXECUTION_CHANGED'),
+        ]:
+            with self.subTest(error=error):
+                save(source_at, sample_at)
+                with self.assertRaisesRegex(AssertionError, error):
+                    runner.check_read_turns(profile,root,'read-wait-running')
+        save(source, boundary+.05)
+        proof_path = root/'turn-model-proof.json'
+        proof = runner.read(proof_path)
+        for turn in (0, 1):
+            with self.subTest(missing_user_time=turn+1):
+                incomplete = copy.deepcopy(proof)
+                del incomplete['turns'][turn]['user']['time']
+                runner.write(proof_path, incomplete)
+                with self.assertRaisesRegex(AssertionError, 'READ_TURN_ACCEPTANCE_UNPROVED'):
+                    runner.check_read_turns(profile,root,'read-wait-running')
+        runner.write(proof_path, dict(proof, sessionID='foreign'))
+        with self.assertRaisesRegex(AssertionError, 'READ_TURN_SESSION_CHANGED'):
+            runner.check_read_turns(profile,root,'read-wait-running')
 
     def test_two_turn_known_ack_signature_requires_complete_cleanup_and_actual_exit(self):
         spec=importlib.util.spec_from_file_location('read_transport',runner.REPO/'scripts/node-acceptance/run-check-two-turn.py')
@@ -392,7 +457,6 @@ while b'\x04' not in data: data+=os.read(sys.stdin.fileno(),4096)
                 put(a=dict(ack,**patch));self.assertIsNone(transport.shutdown_signature(profile,1,True))
 
     def test_transcript_polling_closes_database_descriptors(self):
-        import sqlite3
         spec=importlib.util.spec_from_file_location('read_transport',runner.REPO/'scripts/node-acceptance/run-check-two-turn.py')
         transport=importlib.util.module_from_spec(spec);spec.loader.exec_module(transport)
         with tempfile.TemporaryDirectory() as directory:

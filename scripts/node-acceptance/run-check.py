@@ -1290,8 +1290,17 @@ for(const stage of JSON.parse(readFileSync(0,'utf8')))
 def check_read_turns(profile, folder, kind):
     turns = [event for _, event in records(folder / 'turns.jsonl')]
     assert [(t['turn'], t['event']) for t in turns] == [(1, 'submitted'), (1, 'completed'), (2, 'submitted'), (2, 'completed')], 'READ_TURN_BOUNDARIES'
-    assert len({t['cli_pid'] for t in turns}) == 1 and len({t['sessionID'] for t in turns if t['sessionID']}) == 1, 'READ_TURN_SESSION_CHANGED'
-    boundary = turns[2]['at']
+    sessions = {t['sessionID'] for t in turns if t['sessionID']}
+    assert len({t['cli_pid'] for t in turns}) == 1 and len(sessions) == 1, 'READ_TURN_SESSION_CHANGED'
+    model_path = folder / 'turn-model-proof.json'
+    assert model_path.is_file(), 'READ_TURN_ACCEPTANCE_UNPROVED'
+    model = read(model_path)
+    assert sessions == {model.get('sessionID')}, 'READ_TURN_SESSION_CHANGED'
+    accepted = model.get('turns', [])
+    assert [t.get('turn') for t in accepted] == [1, 2], 'READ_TURN_ACCEPTANCE_UNPROVED'
+    created = [t.get('user', {}).get('time', {}).get('created') for t in accepted]
+    assert all(type(stamp) is int for stamp in created) and 0 < created[0] < created[1], 'READ_TURN_ACCEPTANCE_UNPROVED'
+    start, boundary = (stamp / 1000 for stamp in created)
     events = [(str(log), line, event) for log in profile.rglob('execution-events.jsonl') for line, event in records(log)]
     def at(event):
         return datetime.fromisoformat(event['recorded_at'].replace('Z', '+00:00')).timestamp()
@@ -1305,8 +1314,8 @@ def check_read_turns(profile, folder, kind):
     target_type = 'programming.javascript' if kind == 'read-wait-running' else 'transform.filter_data'
     reads = [(p, n, e) for p, n, e in reads if requests[e['operation_id']]['target']['type'] == target_type]
     assert reads, 'READ_SECOND_TURN_SNAPSHOT_MISSING'
-    path, line, read = reads[-1]
-    node, execution = read['result']['node'], read['result']['execution']['execution_id']
+    path, line, read_event = reads[-1]
+    node, execution = read_event['result']['node'], read_event['result']['execution']['execution_id']
     target_operations = {op for op, request in requests.items() if request['target']['type'] == target_type}
     assert not any(after(e) and e.get('operation_id') in target_operations and e.get('phase') == 'node_apply_prepared'
                    and e['request'].get('finish') == 'execute' for _, _, e in events), 'READ_SECOND_TURN_EXECUTE_REQUEST'
@@ -1316,10 +1325,10 @@ def check_read_turns(profile, folder, kind):
     assert len(runtime_ids) == 1, 'READ_RUNTIME_CHANGED'
     source_ids = {op for op in target_operations if requests[op].get('finish') == 'execute'
                   and requests[op].get('mode') != 'read_existing_output'
-                  and turns[0]['at'] <= at(prepared[op]) < boundary}
+                  and start <= at(prepared[op]) < boundary}
     sources = [(source_path, source_line, e) for source_path, source_line, e in events
                if e.get('phase') == 'node_checkpoint' and e.get('operation_id') in source_ids
-               and at(prepared[e['operation_id']]) <= at(e) <= at(prepared[read['operation_id']])
+               and at(prepared[e['operation_id']]) <= at(e) <= at(prepared[read_event['operation_id']])
                and (kind == 'read-wait-running' or not after(e))
                and e['result'].get('status') == 'SUCCEEDED'
                and e['result'].get('execution', {}).get('status') == 'completed'
