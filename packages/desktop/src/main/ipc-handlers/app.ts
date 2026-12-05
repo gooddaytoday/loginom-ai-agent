@@ -1,8 +1,10 @@
 import { BrowserWindow } from "electron"
 import { dirname } from "node:path"
+import { DesktopProxyTimeout } from "@loginom-ai-agent/loginom-host/system-proxy"
 import { parseDesktopNativeBundle } from "@opencode/app/i18n/desktop-native"
 import { Effect } from "effect"
 import { AppRpcs } from "../../shared/ipc-rpc"
+import { AppAwaitInitialization, systemProxyTimeoutCode } from "../../shared/ipc-rpc/app"
 import { checkAppExists, resolveAppPath } from "../files/apps"
 import { setForceFocus } from "../native/debug"
 import { DesktopLogging, scoped } from "../native/logging"
@@ -28,11 +30,15 @@ export const appHandlers = AppRpcs.toLayer(
       AppAwaitInitialization: () =>
         background.connection.pipe(
           Effect.map(SidecarCredentials.ready),
-          Effect.catchDefect((error) =>
-            error instanceof LegacyMigrationStartupError
-              ? Effect.fail({ ...error.failure, directory: dirname(error.failure.source) })
-              : Effect.die(error),
-          ),
+          Effect.catchDefect((error) => {
+            const failure: typeof AppAwaitInitialization.errorSchema.Type | undefined =
+              error instanceof DesktopProxyTimeout
+                ? systemProxyTimeoutCode
+                : error instanceof LegacyMigrationStartupError
+                  ? { ...error.failure, directory: dirname(error.failure.source) }
+                  : undefined
+            return failure === undefined ? Effect.die(error) : Effect.fail(failure)
+          }),
         ),
       AppReconnectService: () => background.reconnect.pipe(Effect.map(SidecarCredentials.ready)),
       AppReadyDeepLinks: (_request, context) =>

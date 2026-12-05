@@ -1,9 +1,13 @@
+import { systemProxyTimeoutCode } from "../../shared/ipc-rpc/app"
 import type { ElectronAPI } from "../api-types"
 
 type SidecarData = Awaited<ReturnType<ElectronAPI["awaitInitialization"]>>
 
 /** Marks a startup failure so the error page describes it as the local server failing to start. */
 export function localServerStartupError(cause: unknown) {
+  if (cause === systemProxyTimeoutCode)
+    return Object.assign(new Error("Detecting the system proxy timed out."), { systemProxyTimeout: true })
+
   const failure = cause instanceof Error ? cause : new Error(String(cause))
   Object.defineProperty(failure, "localServerStartup", { value: true })
 

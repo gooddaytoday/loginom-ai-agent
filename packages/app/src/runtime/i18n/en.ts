@@ -571,6 +571,7 @@ export const dict = {
   "error.page.description": "An error occurred while loading the application.",
   "error.page.description.status": "The server returned an HTTP {{status}} response.",
   "error.page.description.localServerStartup": "An error occurred while starting the local server.",
+  "error.page.description.systemProxyTimeout": "Detecting the system proxy timed out. Check the Windows proxy settings and restart.",
   "desktop.migrationFailure.title": "Could not transfer data from the previous version",
   "desktop.migrationFailure.unreadable": "Could not read the database file",
   "desktop.migrationFailure.preserved": "The data from the previous version is unchanged.",

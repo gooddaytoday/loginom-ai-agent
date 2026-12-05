@@ -25,6 +25,12 @@ export type ChromiumResolution = { url: string; resolution: string }
 
 export type ProxyProbe = (url: string, signal?: AbortSignal) => Promise<"http" | "other" | "closed" | "timeout">
 
+export const CHROMIUM_PROXY_TIMEOUT_MS = 3000
+
+export type ProxyStage = "read" | "chromium" | "probe"
+
+type StartStage = (stage: ProxyStage) => () => void
+
 export type ResolveSystemProxyInput = {
   platform?: NodeJS.Platform
   enabled?: boolean
@@ -44,15 +50,18 @@ export type ResolveSystemProxyInput = {
   read?: () => Promise<SystemProxySnapshot | undefined>
 }
 
-export async function resolveSystemProxy(input: ResolveSystemProxyInput = {}): Promise<SystemProxyResult> {
+export async function resolveSystemProxy(
+  input: ResolveSystemProxyInput = {},
+  startStage?: StartStage,
+): Promise<SystemProxyResult> {
   try {
-    return await resolveSystemProxyUnsafe(input)
+    return await resolveSystemProxyUnsafe(input, startStage)
   } catch {
     return failedResult("internal")
   }
 }
 
-async function resolveSystemProxyUnsafe(input: ResolveSystemProxyInput): Promise<SystemProxyResult> {
+async function resolveSystemProxyUnsafe(input: ResolveSystemProxyInput, startStage?: StartStage): Promise<SystemProxyResult> {
   if (input.signal?.aborted) return failedResult("timeout")
   const platform = input.platform ?? process.platform
   const environment = input.environment ?? {}
@@ -77,7 +86,15 @@ async function resolveSystemProxyUnsafe(input: ResolveSystemProxyInput): Promise
       notices: [],
     }
 
-  const loaded = await loadSettings(input)
+  const measure = async <T>(stage: ProxyStage, work: () => Promise<T>) => {
+    const finish = startStage?.(stage)
+    try {
+      return await work()
+    } finally {
+      finish?.()
+    }
+  }
+  const loaded = await measure("read", () => loadSettings(input))
   if (input.signal?.aborted) return failedResult("timeout")
   if (loaded.ok === false) return failedResult(loaded.code)
   if (loaded.settings?.invalid && !input.chromium) return failedResult("internal")
@@ -96,7 +113,7 @@ async function resolveSystemProxyUnsafe(input: ResolveSystemProxyInput): Promise
   } else if (pac?.socks && !settings.http && !settings.https) settings.socks = pac.socks
   else if (pac?.ambiguous && !settings.http && !settings.https) settings.issues.push({ code: "automatic-unsupported" })
 
-  const chromium = await chromiumView(input)
+  const chromium = await (input.chromium ? measure("chromium", () => chromiumView(input)) : chromiumView(input))
   if (input.signal?.aborted) return failedResult("timeout")
   if (chromium.failed) settings.issues.push({ code: "internal" })
   if (chromium.timedOut && !settings.http && !settings.https) settings.issues.push({ code: "timeout" })
@@ -111,7 +128,9 @@ async function resolveSystemProxyUnsafe(input: ResolveSystemProxyInput): Promise
   }
 
   if (!settings.http && !settings.https && settings.socks) {
-    const mixed = input.probe ? await probeSafe(input.probe, settings.socks, input.signal) : "other"
+    const probe = input.probe
+    const mixed = probe ? await measure("probe", () => probeSafe(probe, settings.socks, input.signal)) : "other"
+    if (input.signal?.aborted) return failedResult("timeout")
     if (mixed === "http") {
       settings.http = settings.socks
       settings.https = settings.socks
@@ -162,7 +181,8 @@ async function resolveSystemProxyUnsafe(input: ResolveSystemProxyInput): Promise
   if (input.probe) {
     const probe = input.probe
     const routes = [...new Set([settings.http, settings.https].filter(Boolean))]
-    const statuses = await Promise.all(routes.map((route) => probeSafe(probe, route, input.signal)))
+    const statuses = await measure("probe", () => Promise.all(routes.map((route) => probeSafe(probe, route, input.signal))))
+    if (input.signal?.aborted) return failedResult("timeout")
     const closed = routes.find((_, index) => statuses[index] === "closed" || statuses[index] === "timeout")
     if (closed) notices.push({ code: "unreachable", detail: proxyHostPort(closed) })
   }
@@ -350,7 +370,7 @@ async function chromiumRows(input: ResolveSystemProxyInput) {
         resolution: await resolveProxy(url),
       })),
     ),
-    input.chromiumTimeoutMs ?? 3000,
+    input.chromiumTimeoutMs ?? CHROMIUM_PROXY_TIMEOUT_MS,
     input.signal,
   )
   if (waited.ok === false) return undefined

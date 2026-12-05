@@ -521,6 +521,7 @@ export const dict = {
   "error.page.title": "Что-то пошло не так",
   "error.page.description": "Произошла ошибка при загрузке приложения.",
   "error.page.description.localServerStartup": "Произошла ошибка при запуске локального сервера.",
+  "error.page.description.systemProxyTimeout": "Истекло время определения системного прокси. Проверьте настройки прокси Windows и перезапустите приложение.",
   "desktop.migrationFailure.title": "Не удалось перенести данные из прежней версии",
   "desktop.migrationFailure.unreadable": "Не удалось прочитать файл базы данных",
   "desktop.migrationFailure.preserved": "Данные прежней версии не изменены.",

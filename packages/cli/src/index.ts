@@ -1,6 +1,7 @@
 #!/usr/bin/env bun
 
 import { ensurePluginRuntime } from "@opencode/plugin/runtime"
+import { serviceNoProxy } from "@loginom-ai-agent/loginom-host/system-proxy"
 import { NodeRuntime, NodeServices } from "@effect/platform-node"
 import { Cause, Effect, Schema } from "effect"
 import { LegacyMigrationFailure } from "@opencode/schema/legacy-migration-failure"
@@ -21,15 +22,7 @@ import { CpuProfile } from "./cpu-profile"
 import { desktopServiceLogger } from "./desktop-service-logging"
 import { ShutdownDeadline } from "./shutdown-deadline"
 
-// Keep requests to the local service off any proxy. Bun reads lowercase `no_proxy` alone whenever it is set, so both
-// spellings get the same merged list.
-const noProxy = [
-  ...new Set(
-    [process.env.NO_PROXY, process.env.no_proxy, "127.0.0.1,localhost,::1"].flatMap((value) =>
-      (value ?? "").split(",").flatMap((entry) => entry.trim() || []),
-    ),
-  ),
-].join(",")
+const noProxy = serviceNoProxy(process.env)
 
 process.env.NO_PROXY = noProxy
 process.env.no_proxy = noProxy
