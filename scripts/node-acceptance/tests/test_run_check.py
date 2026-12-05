@@ -37,6 +37,29 @@ def write_close_ack(path, evidence):
     runner.write(path, dict(evidence, attempt_id=attempt_id))
 
 
+def run_terra_window(root, *args, commands, **overrides):
+    runbook = (runner.DATA / 'gate-c-final-run.md').read_text()
+    window = runbook.split('### Окно CLI Terra', 1)[1].split('```bash\n', 1)[1].split('```', 1)[0]
+    script, bash_env = root / 'window.sh', root / 'host.sh'
+    script.write_text(window)
+    # Give the documented launcher a disposable passwd home and a fixture build.
+    bash_env.write_text("""hostname() { printf 'mas2\\n'; }
+id() { if [[ $1 == -un ]]; then printf 'user\\n'; else printf '1000\\n'; fi; }
+getent() { printf 'user:x:1000:1000::%s:/bin/bash\\n' "$HOME"; }
+bun() { return 0; }
+""")
+    env = dict(PATH=os.environ['PATH'], HOME=root, BASH_ENV=bash_env, EVIDENCE=root, CLI_BUILD=root)
+    env.update(overrides)
+    master, slave = pty.openpty()
+    try:
+        os.write(master, commands.encode())
+        return subprocess.run(['bash', script, *args], stdin=slave, capture_output=True,
+                              text=True, timeout=10, cwd=runner.REPO, env=env)
+    finally:
+        os.close(slave)
+        os.close(master)
+
+
 class RunCheckTests(unittest.TestCase):
     def test_copied_runner_shows_help_without_sibling_modules(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -4442,37 +4465,62 @@ matchExpectedOutputs([{node,type:'transform.reform_columns',output_port:0,data}]
         self.assertEqual(missing.exception.code, 2)
 
     def test_terra_window_uses_default_and_explicit_slot_paths(self):
-        runbook = (runner.DATA / 'gate-c-final-run.md').read_text()
-        window = runbook.split('### Окно CLI Terra', 1)[1].split('```bash\n', 1)[1].split('```', 1)[0]
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            script, bash_env = root / 'window.sh', root / 'host.sh'
-            script.write_text(window)
-            # Run the documented launcher with an isolated passwd home.
-            bash_env.write_text("""hostname() { printf 'mas2\\n'; }
-id() { if [[ $1 == -un ]]; then printf 'user\\n'; else printf '1000\\n'; fi; }
-getent() { printf 'user:x:1000:1000::%s:/bin/bash\\n' "$HOME"; }
-""")
             for profile, lock, overrides in [
                 (root / '.local/state/loginom-terra-live/profile', root / '.terra-slot.lock', {}),
                 (root / 'profile-b', root / '.terra-slot-b.lock',
                  {'TERRA_PROFILE': str(root / 'profile-b'), 'TERRA_LOCK': str(root / '.terra-slot-b.lock')}),
             ]:
                 with self.subTest(overrides=overrides):
-                    master, slave = pty.openpty()
-                    try:
-                        os.write(master, b'cancel\n')
-                        result = subprocess.run(['bash', script, 'chain'], stdin=slave, capture_output=True,
-                                                text=True, timeout=10, env=dict(
-                                                    PATH=os.environ['PATH'], HOME=directory, BASH_ENV=str(bash_env),
-                                                    EVIDENCE=directory, CLI_BUILD=directory, **overrides))
-                    finally:
-                        os.close(slave)
-                        os.close(master)
+                    result = run_terra_window(root, 'chain', commands='cancel\n', **overrides)
                     self.assertEqual(result.returncode, 3, result.stderr)
                     self.assertIn(f'Профиль Terra {profile}, замок {lock}', result.stdout)
                     self.assertTrue(lock.is_file())
                     self.assertFalse(profile.exists())
+
+    def test_p2_window_uses_separate_pairs_and_rejects_the_other_role_when_fixed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for role in ['executor', 'reviewer']:
+                pair = root / role
+                pair.mkdir()
+                runner.write(pair / 'worker.json', {'username': role})
+                runner.write(pair / 'reviewer.json', {'username': f'{role}-observer'})
+            for fixed_role in [None, 'executor', 'reviewer']:
+                with self.subTest(fixed_role=fixed_role):
+                    window = root / f'window-{fixed_role or "legacy"}'
+                    config = window / '.local/state/loginom-terra-live/profile/config'
+                    config.mkdir(parents=True)
+                    model = 'openai/gpt-6.1-terra'
+                    runner.write(config / 'loginom-ai-agent.json', dict(model=model, agents={'title': {'model': model}}))
+                    cli = window / 'bin/loginom-ai-agent-cli'
+                    cli.parent.mkdir()
+                    cli.write_text('#!/bin/sh\ntest "$*" = "service stop"\n')
+                    cli.chmod(0o700)
+                    shim = window / 'live/run-check-shared.py'
+                    shim.parent.mkdir()
+                    shim.write_text("""import json, sys
+from pathlib import Path
+if sys.argv[1] == 'start':
+    out = Path(sys.argv[sys.argv.index('--out') + 1])
+    pair = Path(sys.argv[sys.argv.index('--pair') + 1])
+    out.mkdir()
+    worker = json.loads((pair / 'worker.json').read_text())['username']
+    (out / 'results.json').write_text(json.dumps({'finished': 1, 'worker': worker}))
+else:
+    assert sys.argv[1] == 'wait'
+""")
+                    pair_env = (dict(LOGINOM_PAIR=root / fixed_role) if fixed_role else
+                                dict(CLI_EXECUTOR_PAIR=root / 'executor', CLI_REVIEWER_PAIR=root / 'reviewer'))
+                    args = ['p2', 'reviewer'] if fixed_role == 'reviewer' else ['p2']
+                    result = run_terra_window(window, *args, commands='ready\nexecutor r1 1\nreviewer r1 1\ndone\n',
+                                              CANDIDATE_SHA=runner.git('rev-parse', 'HEAD'), **pair_env)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    observed = {path.parent.name: runner.read(path)['worker']
+                                for path in window.glob('live/p2/r1/*/results.json')}
+                    expected = {f'{role}-1': role for role in ([fixed_role] if fixed_role else ['executor', 'reviewer'])}
+                    self.assertEqual(observed, expected)
 
     def test_table_failure_details_and_no_raw_logs(self):
         text = runner.summary({'head': 'a' * 40, 'tree': 'b' * 40, 'runs': [
