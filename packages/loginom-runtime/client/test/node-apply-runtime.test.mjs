@@ -16,7 +16,11 @@ import {inspectPendingWizardOpen} from '../lib/node-wizard-open.mjs';
 import {preflightCalculatorSource} from '../lib/calculator-preflight.mjs';
 import {preflightFilterSource} from '../lib/filter-node.mjs';
 import {preflightReplacementSource} from '../lib/replacement-preflight.mjs';
-import {validateReplacementParameters} from '../lib/replacement-parameters.mjs';
+import {preflightUnion} from '../lib/union-preflight.mjs';
+import {preflightColUnion} from '../lib/col-union-preflight.mjs';
+import {preflightEnrich} from '../lib/enrich-preflight.mjs';
+import {preflightJoin} from '../lib/join-node.mjs';
+import {preflightUngroup} from '../lib/ungroup-node.mjs';
 import {prepareImportBinding,settleImportBindingBeforeTarget} from '../lib/import-bindings.mjs';
 import {actions} from './support/executor-fixture.mjs';
 import {chromiumSandbox} from './support/chromium-fixture.mjs';
@@ -2194,15 +2198,30 @@ test('invalid filter output leaves the direct link intact and releases the node 
  f.runtime.assertPreparationAllowed();
 });
 
-test('invalid replacement output preserves the pending target after input 0 deactivates the node',async()=>{
+const prefixes={enabled:false,name:'',label:''};
+for(const [type,mode,preflight,parameters,sourceLabel] of [
+ ['replace_columns','external',preflightReplacementSource,{output_mode:'replace',rules:[
+  {field:{kind:'input_field',name:'Code'},type:'string',case_sensitive:true,other:{mode:'keep'},
+   external:{port:1,value:'Value',replacement:'Replacement',information:[],unused:[]}}]},'replacement_input_1'],
+ ['union_data','append_all',preflightUnion,{prefixes,tables:[{port:1,fields:[{source:'Code',main:'Code'}]}]},'union_input_1'],
+ ['col_union_data','positional',preflightColUnion,{},'col_union_input_1'],
+ ['enrich_data','left',preflightEnrich,{enrichment:{prefixes,tables:[{port:1,keys:[{main:'Code',lookup:'Code'}]}]}},'enrich_input_1'],
+ ['join_data','inner',preflightJoin,{keys:[{left:'Code',right:'Code'}],case_sensitive:true,include_joined_keys:false}],
+ ['ungroup_data','shares',preflightUngroup,{ungroup:{keys:[{total:'Group',support:'Group'}],value_field:'Total',item_field:'Item',
+  share_field:'Share',rounding:{format:'none'},balance:'none'}}],
+])for(const wasActive of type==='union_data'?[true,false]:[true])test(type+(wasActive
+ ?' preflight keeps the target pending after input 0 deactivates the node'
+ :' preflight releases the target after cancelling input 0 on an inactive node'),async()=>{
+ const nodeType='transform.'+type;
  const source={document_id:'doc',workflow_id:'wf',node_id:'import'};
- const target={document_id:'doc',workflow_id:'wf',node_id:'replacement'};
+ const target={document_id:'doc',workflow_id:'wf',node_id:'transform'};
  const rootTid=workflow.prefix+';WizrdMCF';
  const port={index:0,native_index:0,active:true,port_guid:'import-output',tid:workflow.prefix+';Graph;Import;Output_Data-0'};
- const field={name:'Code',label:'Code',type:'string'};
+ const field={name:'Code',label:'Code',type:'string',record_id:'code'};
  const graphContext=node=>({...node,verified:true,surface:'graph',locked:false});
- let active=true,inputPort,mutation;
- const f=fixture({wrapDrivers:({operation},drivers)=>({...drivers,beforeTarget:ctx=>preflightReplacementSource({operation,
+ let active=wasActive,inputPort,mutation;
+ const config={targetOrigin:'http://localhost',targetBuild:'7.4.2'};
+ const f=fixture({wrapDrivers:({operation},drivers)=>({...drivers,beforeTarget:ctx=>preflight({operation,
   onRecord:async event=>structuredClone(event),
   receiptOptions:(id,actionKey,signature)=>{
    mutation={operation_id:id,action_key:actionKey};
@@ -2214,10 +2233,12 @@ test('invalid replacement output preserves the pending target after input 0 deac
     const receipt={...mutation,status:'SUCCEEDED',effect_possible:true,cleanup_complete:true};
     mutation=undefined;
     if(receipt.action_key==='node.input_port.open.internal'){
-     assert.equal(active,true);
+     assert.equal(active,wasActive);
      active=false;
-     inputPort={direction:'input',port:0,native_index:0,port_guid:'replacement-input',opening_operation_id:receipt.operation_id};
-     return {...receipt,output:{...inputPort,...target,verified:true,surface:'wizard'},trace:[{event:'input_port_deactivation_issued'}]};
+     inputPort={direction:'input',port:0,native_index:0,port_guid:'transform-input',opening_operation_id:receipt.operation_id};
+     const trace=wasActive?[{event:'input_port_deactivation_issued'}]:[];
+     trace.push({event:'input_port_wizard_verified'});
+     return {...receipt,output:{...inputPort,...target,verified:true,surface:'wizard'},trace};
     }
     assert.equal(receipt.action_key,'ui.act');
     assert.ok(inputPort);
@@ -2225,8 +2246,9 @@ test('invalid replacement output preserves the pending target after input 0 deac
     inputPort=undefined;
     return {...receipt,output:{}};
    }
-   if(code.includes('async function readNodeMapping'))return {verified:true,inventory_complete:true,source_identity_verified:true,
-    mapping_wizard:'TuneDataSourceMappingWizard',node_context:wizardContext,source_fields:[field],target_fields:[{...field,source:{name:field.name}}]};
+   if(code.startsWith('async page => (async function readGraph'))return structuredClone(f.graph);
+   if(code.includes('async function readNodeMapping'))return {verified:true,inventory_complete:sourceLabel!==undefined,source_identity_verified:true,
+    mapping_wizard:'TuneDataSourceMappingWizard',node_context:wizardContext,source_fields:[field],target_fields:[{...field,source:field}]};
    if(code.includes('readOutputContext'))return {verified:true,node_context:graphContext(source),ports:[port]};
    const owner=code.includes(JSON.stringify(source))?source:target;
    const wizard=inputPort?{status:'observed',stage:'input_mapping',root_tid:rootTid,root_ref:'ui-wizard'}:{status:'absent'};
@@ -2234,28 +2256,30 @@ test('invalid replacement output preserves the pending target after input 0 deac
    return {status:'SUCCEEDED',output:{origin:'http://localhost',loginom_build:'7.4.2',workflow_ref:workflow,
     dom_epoch:{document:'doc'},scan:{complete:true},wizard,prepared_node_context:inputPort?wizardContext:graphContext(owner),
     ui:{masks:[],dialogs:[],truncated:{elements:false,masks:false,dialogs:false},elements}}};
-  }},ctx,{targetOrigin:'http://localhost',targetBuild:'7.4.2'})})});
- f.handlers.set('transform.replace_columns',{...f.handler,modes:['external'],validate:validateReplacementParameters});
- f.graph.nodes.push({ref:source,type:'imports.text',inputs:[],outputs:[0],locked:false},
-  {ref:target,type:'transform.replace_columns',inputs:[0,1],outputs:[0],locked:false});
- f.graph.links.push(...[0,1].map(input=>({source:source.node_id,target:target.node_id,input,output:0})));
+  }},ctx,config)})});
+ const {validate}=createCandidateNodeSupport(config).nodeApplyHandlers.get(nodeType);
+ f.handlers.set(nodeType,{...f.handler,modes:[mode],validate});
+ f.graph.nodes.push({ref:source,type:'imports.text',inputs:[],outputs:[0,1],locked:false},
+  {ref:target,type:nodeType,inputs:[0,1],outputs:[0],locked:false});
+ const replaceExisting=type==='replace_columns';
+ const connected=replaceExisting||!sourceLabel?[0,1]:[0];
+ f.graph.links.push(...connected.map(input=>({source:source.node_id,target:target.node_id,input,output:0})));
  f.adapter.verifyWorkflow=async()=>({status:'SUCCEEDED',verified:true,document_id:'doc',workflow_ref:workflow,effect_possible:false,cleanup_complete:true});
  f.adapter.activateWorkflow=f.adapter.verifyWorkflow;
  const before=structuredClone(f.graph);
 
- const result=await f.runtime.runNodeApply({...request(),target:{kind:'existing',type:'transform.replace_columns',ref:target},mode:'external',
-  inputs:[{source,output:1,input:1,replace_existing:true}],parameters:{output_mode:'replace',rules:[
-   {field:{kind:'input_field',name:'Code'},type:'string',case_sensitive:true,other:{mode:'keep'},
-    external:{port:1,value:'Value',replacement:'Replacement',information:[],unused:[]}}]}});
- assert.equal(active,false);
+ const inputs=sourceLabel?[{source,output:1,input:1,...(replaceExisting?{replace_existing:true}:{})}]:[];
+ const result=await f.runtime.runNodeApply({...request(),target:{kind:'existing',type:nodeType,ref:target},mode,inputs,parameters});
+ assert.equal(active,false,JSON.stringify(result.error));
  assert.equal(inputPort,undefined);
  assert.deepEqual(f.graph,before);
- assert.match(result.error?.message,/Exact upstream replacement_input_1 port required/);
- assert.equal(result.status,'AMBIGUOUS');
- assert.equal(result.effect_possible,true);
- assert.equal(result.cleanup_complete,false);
- assert.equal(result.output.pending_phase,'target');
- assert.throws(()=>f.runtime.assertPreparationAllowed(),/uncertain/);
+ assert.match(result.error?.message,sourceLabel?new RegExp('Exact upstream '+sourceLabel+' port required'):/Complete native mapping source identity required/);
+ assert.equal(result.status,wasActive?'AMBIGUOUS':'NOT_APPLIED');
+ assert.equal(result.effect_possible,wasActive);
+ assert.equal(result.cleanup_complete,!wasActive);
+ assert.equal(result.output.pending_phase,wasActive?'target':null);
+ if(wasActive)assert.throws(()=>f.runtime.assertPreparationAllowed(),/uncertain/);
+ else f.runtime.assertPreparationAllowed();
 });
 
 test('fresh reopened graph is bound before source schema preflight',async()=>{

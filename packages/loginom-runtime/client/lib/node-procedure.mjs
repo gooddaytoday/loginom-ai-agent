@@ -133,6 +133,10 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
   const entry = (phase, details) => record({ operation_id: operation.id,
     action_key: operation.action.action_key, action_revision: operation.action.revision,
     phase, internal_provenance: 'client_node_procedure_v1', ...details });
+  const noteTargetPreflightEffect = () => {
+    const state=operation.nodeApply;
+    if(state?.pending?.phase==='target')state.target_preflight_effect_possible=true;
+  };
   const allowedDialog=(d,dialog)=>dialog && d.identity?.anchor_tid===dialog.table.table_tid+';ModalWindow_Browse'+(dialog.kind==='format'?'Format':'Filter');
   const allowedOutputEditor=(dialog,state)=>['output_mapping','input_mapping'].includes(state.wizard?.stage)
     &&state.wizard.column_parameters?.status==='observed'&&state.wizard.column_parameters.portal_bound===true
@@ -519,6 +523,8 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
       catch(error){operation.transportUncertain=true;operation.cleanupConfirmed=false;throw error;}
       if(result.operation_id!==id||result.action_key!==actionKey){operation.transportUncertain=true;operation.cleanupConfirmed=false;throw Error('Port opening receipt identity differs');}
       operation.cleanupConfirmed=result.cleanup_complete===true;operation.nodeEffectPossible ||= result.effect_possible===true;
+      // The port wizard can leave the node inactive after its draft is discarded.
+      if(result.trace?.some(event=>event.event===direction+'_port_deactivation_issued'))noteTargetPreflightEffect();
       const completed=await entry('node_step_completed',{step,internal_operation_id:id,outcome:structuredClone(result)});
       if(completed?.outcome?.operation_id!==id||JSON.stringify(completed.outcome)!==JSON.stringify(result))throw Error('Port opening outcome was not durably preserved');
       const owner=result.output;
@@ -1420,6 +1426,9 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
       }
       operation.cleanupConfirmed = result.cleanup_complete === true;
       operation.nodeEffectPossible ||= result.effect_possible === true;
+      if(result.effect_possible===true
+        &&['confirm_wizard_deactivation','finish_wizard','execute_wizard','deactivate_graph_node','execute_graph_node'].includes(action.verb))
+        noteTargetPreflightEffect();
       const completed=await entry('node_step_completed', { step, internal_operation_id: id, outcome: structuredClone(result) });
       if (result.status !== 'SUCCEEDED' || !operation.cleanupConfirmed) {
         throw new NodeProcedureStepError(result);

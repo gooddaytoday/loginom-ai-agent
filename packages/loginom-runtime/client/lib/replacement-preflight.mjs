@@ -16,30 +16,19 @@ async function preflightExternalReplacement(options,ctx,config){
  const request=options.operation.parameters;
  if(request.finish==='close'||!request.parameters.rules)return {verified:true,not_applicable:true};
  const schemas=[],proofs=[];
- let effectPossible=false;
- try{
-  for(const port of [0,1]){
-   if(request.target.kind==='new'||request.inputs.some(i=>i.input===port))proofs.push(await preflightTabularSource(options,ctx,config,{required:true,existingSource:true,inputPort:port,label:'replacement_input_'+port,resolve:(_,fields)=>{schemas[port]=fields;}}));
-   else{
-    const {operation,execute,onRecord,now,receiptOptions}=options;
-    const channel=createNodeProcedure({operation,execute,record:onRecord,now,maxSteps:256,...config,signal:ctx.signal,preparedNodeContext:{document_id:request.document_id,workflow_ref:request.workflow_ref,node:request.target.ref},wrapMutation:(code,r)=>withBrowserReceipt('('+code+')(page)',{...receiptOptions(r.id,r.action_key,r.signature),operation_id:r.id})});
-    const opening=await channel.openInputPort(port);
-    effectPossible ||= opening.effect_possible===true;
-    const state=await channel.observe({condition:'external replacement unchanged input preflight',readMappings:true,ready:s=>s.node_mapping?.verified&&s.node_mapping.node_context.input_port?.port===port});
-    let error;try{schemas[port]=effective(request.mappings.find(m=>m.direction==='input'&&m.port===port)??{direction:'input',port},state.node_mapping);}catch(e){error=e;}
-    const closed=await closePreparedWizard(channel);proofs.push({port,native_mapping:state.node_mapping,closed});if(error)throw error;
-   }
+ for(const port of [0,1]){
+  if(request.target.kind==='new'||request.inputs.some(i=>i.input===port))proofs.push(await preflightTabularSource(options,ctx,config,{required:true,existingSource:true,inputPort:port,label:'replacement_input_'+port,resolve:(_,fields)=>{schemas[port]=fields;}}));
+  else{
+   const {operation,execute,onRecord,now,receiptOptions}=options;
+   const channel=createNodeProcedure({operation,execute,record:onRecord,now,maxSteps:256,...config,signal:ctx.signal,preparedNodeContext:{document_id:request.document_id,workflow_ref:request.workflow_ref,node:request.target.ref},wrapMutation:(code,r)=>withBrowserReceipt('('+code+')(page)',{...receiptOptions(r.id,r.action_key,r.signature),operation_id:r.id})});
+   await channel.openInputPort(port);
+   const state=await channel.observe({condition:'external replacement unchanged input preflight',readMappings:true,ready:s=>s.node_mapping?.verified&&s.node_mapping.node_context.input_port?.port===port});
+   let error;try{schemas[port]=effective(request.mappings.find(m=>m.direction==='input'&&m.port===port)??{direction:'input',port},state.node_mapping);}catch(e){error=e;}
+   const closed=await closePreparedWizard(channel);proofs.push({port,native_mapping:state.node_mapping,closed});if(error)throw error;
   }
- }catch(error){
-  // Closing a port wizard discards its draft but can leave the node deactivated.
-  if(effectPossible&&error.nodePhaseRefusal?.status==='NOT_APPLIED')delete error.nodePhaseRefusal;
-  throw error;
  }
- try{resolveExternalReplacementParameters(request.parameters,schemas);}catch(error){
-  if(!effectPossible)error.nodePhaseRefusal={phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true};
-  throw error;
- }
- return {verified:true,proofs,effect_possible:effectPossible};
+ try{resolveExternalReplacementParameters(request.parameters,schemas);}catch(error){error.nodePhaseRefusal={phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true};throw error;}
+ return {verified:true,proofs};
 }
 export async function configureExternalReplacementInputs(channel,mappings,ctx,request,finishWizard){
  const observations=[];

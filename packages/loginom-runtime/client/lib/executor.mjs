@@ -5931,6 +5931,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       const operation=pending;
       if(operation?.id!==id||running||nodeJobs.busy||operation.transportUncertain)return false;
       const target=operation.targetPhase,effect=target?.pending,state=operation.nodeApply;
+      if(state?.target_preflight_effect_possible===true)return false;
       // The workflow activation can have an acknowledged UI effect. Here the
       // target stopped before preparing any graph gesture, with its cleanup proved.
       const preCreateConflict=operation.outcome?.error?.code==='NODE_GRAPH_CONFLICT'
