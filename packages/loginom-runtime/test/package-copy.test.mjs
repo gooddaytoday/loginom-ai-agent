@@ -271,8 +271,9 @@ for (const bytes of ['new edit in the second tab', edited]) {
     await server.execute('undo-save', {path:tabB.path, recordID:tabB.recordID});
 
     files.set(copy, bytes);
-    const next = await review();
-    const version = await server.execute('save-version', {revision:next.revision});
+    const revision = (await review())?.revision ?? first.revision;
+    assert.equal(revision === first.revision, bytes === edited);
+    const version = await server.execute('save-version', {revision});
     assert.equal(version.path, tabA.path);
 
     const reopened = runtime();
@@ -285,7 +286,7 @@ for (const bytes of ['new edit in the second tab', edited]) {
     assert.equal(files.get(version.path), bytes);
     assert.equal(files.get(original), 'original package');
     assert.equal(files.has(backupPath), false);
-    assert.deepEqual(await status(next.revision), {kind:'saved', ...version});
+    assert.deepEqual(await status(revision), {kind:'saved', ...version});
     await reopened.execute('undo-save', {path:version.path, recordID:version.recordID});
     assert.equal(files.has(version.path), false);
   });
