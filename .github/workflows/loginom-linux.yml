@@ -6,6 +6,10 @@ name: Loginom Linux
 
 on:
   workflow_call:
+    inputs:
+      version:
+        description: Candidate version from the release plan
+        type: string
   workflow_dispatch:
 
 permissions:
@@ -39,6 +43,7 @@ jobs:
         shell: bash
     env:
       LOGINOM_AI_AGENT_CHANNEL: dev
+      LOGINOM_AI_AGENT_VERSION: ${{ inputs.version }}
       CSC_IDENTITY_AUTO_DISCOVERY: "false"
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1

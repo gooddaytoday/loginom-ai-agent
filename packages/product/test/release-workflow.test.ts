@@ -31,8 +31,10 @@ describe("loginom-release workflow", () => {
       ["windows", "./.github/workflows/loginom-windows.yml"],
       ["macos", "./.github/workflows/loginom-macos.yml"],
     ])
-    for (const [name] of calls) expect([doc.jobs[name].needs].flat()).toContain("plan")
-    expect(doc.jobs.macos.with.version).toBe("${{ needs.plan.outputs.version }}")
+    for (const [name] of calls) {
+      expect([doc.jobs[name].needs].flat()).toContain("plan")
+      expect(doc.jobs[name].with?.version).toBe("${{ needs.plan.outputs.version }}")
+    }
     expect(doc.jobs.plan.steps.at(-1).run).toContain('"$GITHUB_REF_NAME" != "v$version"')
   })
 
