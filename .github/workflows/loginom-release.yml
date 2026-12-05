@@ -33,3 +33,12 @@ jobs:
         run: |
           file="$RUNNER_TEMP/work/cli-installed/lsof-before-uninstall.log"
           if [[ -f "$file" ]]; then cat "$file"; fi
+      - name: Check that the installer still refuses to remove a live payload
+        working-directory: packages/loginom-host
+        run: |
+          root=$(mktemp -d "$RUNNER_TEMP/g12-busy.XXXXXX")
+          export TMPDIR="$root" HOME="$root/home"
+          export XDG_CONFIG_HOME="$root/config" XDG_DATA_HOME="$root/data"
+          export XDG_CACHE_HOME="$root/cache" XDG_STATE_HOME="$root/state" XDG_RUNTIME_DIR="$root/runtime"
+          mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME" "$XDG_STATE_HOME" "$XDG_RUNTIME_DIR"
+          bun run test test/cli-install.test.ts
