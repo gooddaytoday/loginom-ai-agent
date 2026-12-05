@@ -307,14 +307,16 @@ const run = (page, key, parameters, options = {}) => page.execute(makeCapability
 function runtime(page, options = {}) { return createActionRuntime({ pinned: { actions, selectors, pins: {}, compatibility: { loginom_build: build } }, allowCandidate: true,serverSourceCache:true,
   execute: code => page.execute(code), now: () => page.clock, targetOrigin: 'https://loginom.invalid', ...options }); }
 
-async function saveCheckpoint(page, path, operationId, { loseReply = false } = {}) {
+/** @param {{ loseReply?: boolean, deadlineAt?: number }} [options] */
+async function saveCheckpoint(page, path, operationId, options = {}) {
+  const { loseReply = false, deadlineAt } = options;
   const engine = runtime(page, { execute: async code => {
     const result = await page.execute(code);
     if (loseReply && result.action_key === 'package.save_checkpoint' && result.status === 'SUCCEEDED' && page.storage.has(path))
       throw Error('Lost Save response');
     return result;
   } });
-  const outcome = await engine.run('package.save_checkpoint', { path, conflict_policy: 'fail' }, { operationId });
+  const outcome = await engine.run('package.save_checkpoint', { path, conflict_policy: 'fail' }, { operationId, deadlineAt });
   return {
     outcome,
     inspect: () => engine.inspect({ operationId }),

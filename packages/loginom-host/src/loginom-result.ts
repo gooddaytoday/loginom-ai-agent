@@ -42,13 +42,12 @@ const decodeRecovery = Schema.decodeUnknownOption(
   }),
 )
 // Synchronous actions return their outcome directly, without the node job's state envelope.
-const decodeUncertainAction = Schema.decodeUnknownOption(
+const decodeActionOutcome = Schema.decodeUnknownOption(
   Schema.Struct({
+    ...recoveryOutcome.fields,
     operation_id: StepOperationId,
     action_key: Schema.NonEmptyString,
     state: Schema.optional(Schema.Undefined),
-    status: Schema.Literal("AMBIGUOUS"),
-    effect_possible: Schema.Literal(true),
   }),
 )
 const confirmedActionFields = {
@@ -114,9 +113,17 @@ export function loginomOperationRecovery(
   state: ReturnType<typeof loginomResultState>,
 ): typeof LoginomOperationRecovery.Type | undefined {
   for (const value of replyReceipts(result)) {
-    const uncertainAction = decodeUncertainAction(value)
-    if (Option.isSome(uncertainAction))
-      return { operationId: uncertainAction.value.operation_id, required: true }
+    const action = Option.getOrUndefined(decodeActionOutcome(value))
+    // A Save can leave its dialog open even when the write was never submitted.
+    if (
+      action &&
+      ((action.status === "AMBIGUOUS" && action.effect_possible === true) ||
+        (action.status === "FAILED" &&
+          (action.action_key === "package.save_checkpoint" || action.action_key === "package.save_as") &&
+          action.cleanup_complete === false &&
+          !action.request_rejected))
+    )
+      return { operationId: action.operation_id, required: true }
     if (state === "completed") {
       const confirmed = Option.getOrUndefined(decodeConfirmedRecovery(value))
       if (confirmed) {

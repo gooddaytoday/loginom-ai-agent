@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, mock, spyOn, test } from "bun:test"
-import { OpenCode, type EventSubscribeOutput } from "@opencode/client/promise"
+import { OpenCode, type EventSubscribeOutput, type SessionMessageAssistantTool } from "@opencode/client/promise"
 import { Tool } from "@opencode/schema/tool"
 import { dockToolResult } from "../../../loginom-agent/src/dock"
 import { actionReply } from "../../../loginom-runtime/client/lib/action-reply.mjs"
@@ -731,6 +731,174 @@ describe("the run of the product", () => {
     delete process.env.LOGINOM_AI_AGENT_CLI_ROOT
     process.exitCode = 0
   })
+
+  test.each(["live events", "stored messages"] as const)(
+    "Save filename timeout requires recovery via %s",
+    async (source) => {
+      process.env.LOGINOM_AI_AGENT_CLI_ROOT = "/profile"
+      const page = linkPage()
+      const type = page.keyboard.type
+      const deadlineAt = page.clock + 10000
+      page.keyboard.type = async (value: string) => {
+        await type(value)
+        page.clock = deadlineAt
+      }
+      const path = "/user/data/packages/unsent.lgp"
+      const save = { operation_id: "save-final", action_key: "package.save_checkpoint" }
+      const { outcome: receipt, hasUnsettledWork } = await saveCheckpoint(page, path, save.operation_id, { deadlineAt })
+      expect(receipt).toMatchObject({
+        ...save,
+        status: "FAILED",
+        effect_possible: false,
+        cleanup_complete: false,
+        output: { save_deadline: { last_stage: "stage_filename", dialog_state: { file_picker: true } } },
+      })
+      expect(page.storage.has(path)).toBe(false)
+      expect(hasUnsettledWork()).toBe(true)
+      const failedSave = await dockToolResult(
+        actionReply(compactActionResult(receipt), { userProfile: true }),
+        1,
+      ).catch((error: unknown) => {
+        if (!(error instanceof Tool.Error)) throw error
+        return error
+      })
+      if (!(failedSave instanceof Tool.Error)) throw new Error("Expected the Save tool to fail")
+
+      const upload = { operation_id: "upload-modes" }
+      const calls = [
+        {
+          id: "resume",
+          name: "loginom_dock_artifact_delivery_resume",
+          state: { status: "error", input: upload, error: { type: "unknown", message: "LOGINOM_CALL_UNCERTAIN" } },
+        },
+        {
+          id: "status",
+          name: "loginom_dock_artifact_delivery_status",
+          state: {
+            status: "completed",
+            input: upload,
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify({
+                  ...upload,
+                  state: "settled",
+                  status: "SUCCEEDED",
+                  cleanup_complete: true,
+                }),
+              },
+            ],
+          },
+        },
+        {
+          id: "save",
+          name: "loginom_dock_action_run",
+          state: {
+            status: "error",
+            input: save,
+            error: { type: "unknown", message: failedSave.message },
+            metadata: JSON.parse(JSON.stringify(failedSave.metadata)),
+          },
+        },
+      ] satisfies Pick<SessionMessageAssistantTool, "id" | "name" | "state">[]
+      const sdk = OpenCode.make({
+        baseUrl: "https://opencode.test",
+        fetch: Object.assign(
+          async () => {
+            throw new Error("Unexpected request from the offline CLI run")
+          },
+          { preconnect() {} },
+        ),
+      })
+      const live = source === "live events"
+      const prompted = Promise.withResolvers<string>()
+      const consumed = Promise.withResolvers<void>()
+      const sessionID = "ses_1"
+      const assistantMessageID = "msg_reply"
+      spyOn(sdk.event, "subscribe").mockImplementation(async function* ({ signal } = {}) {
+        yield { id: "evt_connected", type: "server.connected", data: {} }
+        const inboxID = await prompted.promise
+        let seq = 0
+        const event = <V extends 1 | 2>(version: V) => ({
+          id: `evt_${++seq}`,
+          created: seq,
+          durable: { aggregateID: sessionID, seq, version },
+        })
+        yield { ...event(1), type: "session.inbox.delivered", data: { sessionID, inboxID } }
+        for (const { id, name, state } of live ? calls : []) {
+          const data = { sessionID, assistantMessageID, id }
+          yield { ...event(1), type: "session.tool.input.started", data: { ...data, name } }
+          yield { ...event(1), type: "session.tool.called", data: { ...data, input: state.input, executed: true } }
+          if (state.status === "error") {
+            yield {
+              ...event(2),
+              type: "session.tool.failed",
+              data: { ...data, error: state.error, metadata: state.metadata, executed: true },
+            }
+          } else {
+            yield {
+              ...event(2),
+              type: "session.tool.success",
+              data: { ...data, content: state.content, executed: true },
+            }
+          }
+        }
+        consumed.resolve()
+        if (!signal?.aborted)
+          await new Promise<void>((resolve) => signal?.addEventListener("abort", () => resolve(), { once: true }))
+      } as typeof sdk.event.subscribe)
+      spyOn(sdk.session, "prompt").mockImplementation(async ({ id }) => {
+        if (!id) throw new Error("Expected the CLI to assign a prompt ID")
+        prompted.resolve(id)
+        return { id, time: { created: 1 } } as never
+      })
+      spyOn(sdk.experimental.session, "wait").mockImplementation(() => consumed.promise)
+      spyOn(sdk.permission, "list").mockImplementation((async () => []) as never)
+      spyOn(sdk.session.form, "list").mockImplementation((async () => []) as never)
+      spyOn(sdk.experimental.job, "list").mockImplementation((async () => []) as never)
+      spyOn(sdk.session.inbox, "list").mockImplementation((async () => []) as never)
+      spyOn(sdk.session, "active").mockImplementation((async () => ({})) as never)
+      spyOn(sdk.message, "list").mockImplementation(
+        async () =>
+          ({
+            data: [
+              { id: "msg_idle", type: "idle", outcome: "succeeded", time: { created: 5 } },
+              ...(!live
+                ? [
+                    {
+                      id: assistantMessageID,
+                      type: "assistant",
+                      time: { created: 2 },
+                      content: calls.map((call) => ({ ...call, type: "tool", time: { created: 2 } })),
+                    },
+                  ]
+                : []),
+              { id: await prompted.promise, type: "user", time: { created: 1 } },
+            ],
+            cursor: {},
+          }) as never,
+      )
+      const stdout: string[] = []
+      spyOn(process.stdout, "write").mockImplementation((chunk) => stdout.push(String(chunk)) > 0)
+      process.exitCode = 0
+      await runNonInteractivePrompt({
+        client: sdk,
+        sessionID,
+        location: { directory: "/work" },
+        message: "Save package",
+        files: [],
+        thinking: false,
+        format: "json",
+        auto: false,
+        standalone: false,
+        signal: new AbortController().signal,
+        renderTool: async () => {},
+        renderToolError: async () => {},
+      })
+      expect(process.exitCode).toBe(4)
+      expect(stdout.map((line) => JSON.parse(line).error?.name).filter(Boolean)).toEqual(["LOGINOM_RECOVERY_REQUIRED"])
+    },
+  )
 
   test("a subagent's permission request the run declines ends it with CLI_PERMISSION_REJECTED", async () => {
     process.env.LOGINOM_AI_AGENT_CLI_ROOT = "/profile"
