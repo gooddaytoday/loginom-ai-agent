@@ -149,16 +149,27 @@ fi
 
 Подготовить чистый Windows-снимок для сборки на lg-pc, доставку вести с mas4 через `winstand`. До сборки проверить свободное место на томах checkout, временных файлов, кэшей и `$ProdOut`. Освободить место для распакованного Desktop, сжатого архива NSIS и итогового выхода одновременно. В репетиции старт с **7,32 ГиБ** свободного места закончился `ENOSPC` в первой упаковке. [LAB-4008]
 
-- Доставить checkout `CANDIDATE_SHA` или архив неглубокого Git-репозитория на этом SHA. Распаковать PortableGit 2.56.1.2 командой `7za x -y -o<git-dir> PortableGit.7z` с `7za.exe` из `7zip-bin@5.2.0`. Положить `unzip.exe` из MSYS2 в `usr/bin` PortableGit и добавить Git в `PATH`. Клонировать исходники с `git -c core.longpaths=true clone --no-checkout` и сделать checkout точного SHA.
+- Доставить checkout `CANDIDATE_SHA` или архив неглубокого Git-репозитория на этом SHA. Распаковать PortableGit 2.56.1.2 командой `7za x -y -o<git-dir> PortableGit.7z` с `7za.exe` из `7zip-bin@5.2.0`. Положить `unzip.exe` из MSYS2 в `PortableGit\usr\bin`. До клонирования добавить в `PATH` текущего PowerShell и `PortableGit\cmd` с `git.exe`, и `PortableGit\usr\bin` с `unzip.exe`. Проверить пути обеих команд через `Get-Command git, unzip -CommandType Application -ErrorAction Stop`. Клонировать исходники с `git -c core.longpaths=true clone --no-checkout` и сделать checkout точного SHA.
 - Доставить Windows x64 Bun **1.4.4**, полный Node **24.19.0** с npm, Chrome for Testing **154.0.8037.0** в `browsers/chromium-1246/chrome-win64` и закреплённый архив ripgrep **15.1.0** для кэша `~/.cache/loginom-bootstrap/ripgrep`. Сверить версии и контрольные суммы по пинам checkout и порядку [setup-loginom-inputs](../../../.github/actions/setup-loginom-inputs/action.yml). В каталоге Bun создать hard link `bunx.exe` на `bun.exe` и добавить каталоги Bun и Node в `PATH` сеанса.
 - Доставить `loginom-ai-agent-pty-x86_64-pc-windows-msvc` из CI кандидата, сверить `SHA256SUMS` и передать путь к `loginom-ai-agent-pty.exe` в `$PinnedPty`. При `ERR_DLOPEN_FAILED` у Electron проверить наличие `vcruntime140.dll` рядом с Node. При недоступности `static.crates.io` на lg-pc подготовить кэш `.crate` на mas4 со сверкой по `Cargo.lock`. [LAB-4008]
 
-На Windows из checkout того же SHA задать абсолютные пути к новому выходу, Bun, Node, каталогу Chromium и проверенному артефакту PTY. После сборки указать в `$ProdNsis` путь к NSIS из `$ProdOut`.
+На Windows из checkout того же SHA задать абсолютные пути к новому выходу, Bun, Node, каталогу Chromium и проверенному артефакту PTY. В `$CandidateVersion` взять версию выпуска из записи о фиксации кандидата, как в репетиции с `0.5.0`. Перед зачётом приложить версии EXE и `latest.yml` вместе с SHA-256 установщика.
 
 ```powershell
+$ErrorActionPreference = 'Stop'
 if ((git rev-parse HEAD) -ne $CandidateSha) { throw 'Candidate SHA mismatch' }
+if ([string]::IsNullOrWhiteSpace($CandidateVersion)) { throw 'Set the candidate release version' }
+$env:LOGINOM_AI_AGENT_VERSION = $CandidateVersion
 ./script/build-windows.ps1 -Product Desktop -Channel prod -OutputDirectory $ProdOut `
   -BunPath $Bun -NodeSource $PinnedNode -BrowserSource $PinnedBrowsers -PtyBinary $PinnedPty
+$ProdNsis = Join-Path $ProdOut 'desktop/loginom-ai-agent-win-x64.exe'
+$exeVersion = (Get-Item -LiteralPath $ProdNsis).VersionInfo.ProductVersion
+$manifest = Get-Content -Raw -LiteralPath 'packages/desktop/dist/latest.yml'
+$manifestVersion = [regex]::Match($manifest, '(?m)^version:[ \t]*([^\s]+)').Groups[1].Value
+if ($exeVersion -cne $CandidateVersion -or $manifestVersion -cne $CandidateVersion) {
+  throw "Expected $CandidateVersion, EXE is '$exeVersion', latest.yml is '$manifestVersion'"
+}
+Write-Output "EXE ProductVersion=$exeVersion, latest.yml version=$manifestVersion"
 Get-FileHash -LiteralPath $ProdNsis -Algorithm SHA256
 ```
 
