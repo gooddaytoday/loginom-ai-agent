@@ -116,6 +116,23 @@ describe("desktop startup", () => {
     expect(selectFirstLaunch(result.state)).toBe(true)
   })
 
+  test("keeps the first-launch splash during catalog retries and shows the startup error on exhaustion", () => {
+    const before = replay([...mounted, { type: "tabs.ready" }], start({ firstLaunch: true }).state)
+    const retry = replay([{ type: "onboarding.catalog-retrying" }, { type: "hydration.timed-out" }], before.state)
+
+    expect(retry.effects).toEqual([[cancel, { type: "start-timer", timer: "onboarding", timeoutMs: 45_000 }], []])
+    expect(selectStartupRevealed(retry.state)).toBe(false)
+
+    const error = new Error("Location plugins did not finish activating")
+    const failed = transitionStartup(retry.state, { type: "startup.failed", error })
+    expect(selectStartupFailure(failed.state)?.error).toBe(error)
+    expect(selectOverlayMounted(failed.state)).toBe(false)
+    expect(failed.effects).toEqual([cancel])
+
+    const elapsed = transitionStartup(retry.state, { type: "onboarding.timed-out" })
+    expect(selectStartupRevealed(elapsed.state)).toBe(true)
+  })
+
   test("removes the overlay when its transition never ends", () => {
     const fading = replay([...mounted, { type: "tabs.ready" }])
     const result = replay([{ type: "fade.timed-out" }, { type: "overlay.transition-ended" }], fading.state)
