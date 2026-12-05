@@ -9,12 +9,18 @@ function fixture(){
  const stores=records.map(items=>({$className:'Ext.data.Store',getProxy:()=>({$className:'bg.ext.CollectionProxy'}),getData:()=>({items}),getCount:()=>items.length,getTotalCount:()=>items.length}));
  for(const [i,k] of ['grdUngroupColumns','grdSupportColumns'].entries())add(k,{getStore:()=>stores[i],getSelectionModel:()=>({getSelection:()=>[]})});
  const owner={constructor:{name:'UngroupDataWizard'},FWizardForm:form,FColumnsStore:stores[0],FSupportColumnsStore:stores[1],FMissingLinks:false};
- components[root.id]={el:{dom:root},'@@TestCmpController':owner};components[wizard.id]={el:{dom:wizard},Controller:form};
+ components[root.id]={el:{dom:root},GetController:()=>owner};components[wizard.id]={el:{dom:wizard},Controller:form};
  const filters=['txtUngroupFilterField','txtSupportFilterField'].map(k=>add(k,{getValue:()=>''}));
  const props=[];for(const k of ['pedUngroupMethod','pedRoundFormat','pedRoundParam','pedBalanceMethod']){props.push(add(k,{isDisabled:()=>false,Controller:{FLastViewMode:0,FLastValue:0,FLastVariable:null,FInitializing:false}}));add(k+';ValueControl',{getValue:()=>0});}
  const context={Ext:{getCmp:id=>components[id]},document:{querySelectorAll:q=>all.filter(e=>e.tid===JSON.parse(q.slice(10,-1)))}};
- return {records,stores,owner,filters,props,read:()=>vm.runInNewContext('('+readUngroupBrowser.toString()+')("MF;TF")',context)};
+ return {records,stores,owner,root:components[root.id],filters,props,read:()=>vm.runInNewContext('('+readUngroupBrowser.toString()+')("MF;TF")',context)};
 }
+test('ungroup reads the TID controller only while it belongs to the active wizard',()=>{
+ const f=fixture();
+ assert.equal(f.read().verified,true);
+ f.root.GetController=()=>({...f.owner,FWizardForm:{}});
+ assert.equal(f.read().reason,'ungroup_owner_or_pending');
+});
 test('ungroup reads two owned complete schemas, reciprocal links, roles and policies',()=>{
  const c=fixture().read();assert.equal(c.verified,true);assert.equal(c.method,'shares');
  assert.deepEqual(JSON.parse(JSON.stringify(c.ungroup)),{keys:[{total:'Group',support:'Group'}],value_fields:['Total'],item_fields:['Item'],share_fields:['Share'],order_fields:[[],[]],rounding:{format:'none'},balance:'none'});
