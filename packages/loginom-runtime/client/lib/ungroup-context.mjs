@@ -3,23 +3,33 @@ export function makeUngroupContextCode(binding){validatePreparedNodeContext(bind
 export async function readUngroupContext(page,binding,readNode=readPreparedNodeContext,readBrowser=readUngroupBrowser){
  const before=await readNode(page,binding);
  if(!before.verified||before.surface!=='wizard'||before.input_port||before.output_port)return {verified:false,reason:'ungroup_node_surface'};
- const result=await page.evaluate(readBrowser,binding.workflow_ref.prefix),after=await readNode(page,binding);
+ // The active wizard can switch between evaluations even when its TID stays the same.
+ const result=await readNode(page,binding,`(b,inspect)=>{
+  const {nodeContext,model,root}=inspect(b,true);
+  if(nodeContext?.surface!=='wizard'||nodeContext.input_port||nodeContext.output_port)return {verified:false,reason:'ungroup_node_surface'};
+  return (${readBrowser.toString()})(b.workflow_ref.prefix,model,root);
+ }`);
+ const after=await readNode(page,binding);
  if(JSON.stringify(before)!==JSON.stringify(after))return {verified:false,reason:'ungroup_node_changed'};
  return {...result,node_context:after};
 }
 // Only complete local stores and property-editor caches; never engine/FLinks RPC proxies.
-export function readUngroupBrowser(prefix){
+export function readUngroupBrowser(prefix,wizard,wizardRoot){
  const fail=reason=>({verified:false,reason}),base=prefix+';WizrdMCF;UngroupDataWizard';
  const exact=t=>[...document.querySelectorAll('[data-tid='+JSON.stringify(t)+']')];
  const seasonRoots=exact(base+'-1');
+ const seasonal=seasonRoots.length===1&&seasonRoots[0].checkVisibility({checkVisibilityCSS:true});
+ const wizardView=globalThis.Ext?.getCmp?.(wizardRoot.id);
+ if(wizardView?.el?.dom!==wizardRoot||wizardView.Controller!==wizard||wizard.FView!==wizardView)
+  return fail(seasonal?'ungroup_seasonality_owner':'ungroup_owner_or_pending');
  // Seasonality page: the same property-editor cache proof as page 0.
- if(seasonRoots.length===1&&seasonRoots[0].checkVisibility({checkVisibilityCSS:true})){
-  const ws=exact(prefix+';WizrdMCF'),wizard=ws.length===1&&globalThis.Ext?.getCmp?.(ws[0].id)?.Controller;
-  if(!wizard)return fail('ungroup_seasonality_owner');
+ if(seasonal){
+  if(!wizardRoot.contains(seasonRoots[0]))return fail('ungroup_seasonality_owner');
   const values={},disabled={};
   for(const key of ['pedSeasonalityPeriod','pedSeasonalityMultiplier','pedNumSeasonalIndexes','pedMaxRareDensity','pedAbsentPeriodFraction','pedNoveltyPeriodFraction','pedMaxDepthPeriodFraction','pedAbsentDataPoints','pedMaxDepthDataPoints']){
    const es=exact(base+'-1;'+key+';ValueControl'),ps=exact(base+'-1;'+key);
-   const c=es.length===1&&seasonRoots[0].contains(es[0])&&globalThis.Ext?.getCmp?.(es[0].id),owner=ps.length===1&&globalThis.Ext?.getCmp?.(ps[0].id),p=owner?.Controller,value=c?.getValue?.();
+   const c=es.length===1&&seasonRoots[0].contains(es[0])&&globalThis.Ext?.getCmp?.(es[0].id),value=c?.getValue?.();
+   const owner=ps.length===1&&seasonRoots[0].contains(ps[0])&&globalThis.Ext?.getCmp?.(ps[0].id),p=owner?.Controller;
    if(c?.el?.dom!==es[0]||owner?.el?.dom!==ps[0]||!p||p.FInitializing||p.FLastViewMode!==0||p.FLastVariable!=null||typeof value!=='number'||!Number.isFinite(value)||typeof owner.isDisabled!=='function')return fail('ungroup_seasonality_option_or_variable');
    disabled[key]=owner.isDisabled();
    if(!disabled[key]&&p.FLastValue!==value)return fail('ungroup_seasonality_pending');
@@ -29,10 +39,10 @@ export function readUngroupBrowser(prefix){
  }
  const roots=exact(base);
  if(roots.length!==1||!roots[0].checkVisibility({checkVisibilityCSS:true}))return fail('ungroup_root');
+ if(!wizardRoot.contains(roots[0]))return fail('ungroup_owner_or_pending');
  const cmp=k=>{const es=exact(base+(k?';'+k:''));if(es.length!==1||!roots[0].contains(es[0]))return null;const c=globalThis.Ext?.getCmp?.(es[0].id);return c?.el?.dom===es[0]?c:null;};
- const owner=cmp('')?.GetController?.(),ws=exact(prefix+';WizrdMCF');
- const wizard=ws.length===1&&globalThis.Ext?.getCmp?.(ws[0].id)?.Controller;
- if(owner?.constructor?.name!=='UngroupDataWizard'||!wizard||owner.FWizardForm!==wizard||owner.FMissingLinks!==false)return fail('ungroup_owner_or_pending');
+ const owner=cmp('')?.GetController?.();
+ if(owner?.constructor?.name!=='UngroupDataWizard'||owner.FWizardForm!==wizard||owner.FMissingLinks!==false)return fail('ungroup_owner_or_pending');
  const fields=[],records=[];
  for(const [port,grid] of ['grdUngroupColumns','grdSupportColumns'].entries()){
   const s=cmp(grid)?.getStore?.(),data=s?.getData?.(),rs=data?.items,source=data?.getSource?.()?.items;

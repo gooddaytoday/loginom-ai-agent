@@ -43,9 +43,10 @@ function savedSeasonal(balanceDisabled){
  for(const [i,k] of ['grdUngroupColumns','grdSupportColumns'].entries())add(k,{getStore:()=>stores[i],getSelectionModel:()=>({getSelection:()=>[]})});
  for(const k of ['txtUngroupFilterField','txtSupportFilterField'])add(k,{getValue:()=>''});
  cs[page0.id]={el:{dom:page0},GetController:()=>({constructor:{name:'UngroupDataWizard'},FWizardForm:form,FColumnsStore:stores[0],FSupportColumnsStore:stores[1],FMissingLinks:false})};cs[wizard.id]={el:{dom:wizard},Controller:form};
+ form.FView=cs[wizard.id];
  for(const [k,v] of Object.entries({pedUngroupMethod:2,pedRoundFormat:0,pedRoundParam:0,pedBalanceMethod:2})){
   add(k,{isDisabled:()=>k==='pedBalanceMethod'&&balanceDisabled,Controller:{FLastViewMode:0,FLastValue:v,FLastVariable:null,FInitializing:false}});add(k+';ValueControl',{getValue:()=>v});}
- return vm.runInNewContext('('+readUngroupBrowser.toString()+')('+JSON.stringify('MF;TF')+')',{Ext:{getCmp:id=>cs[id]},document:{querySelectorAll:q=>all.filter(e=>e.tid===JSON.parse(q.slice(10,-1)))}});
+ return vm.runInNewContext('('+readUngroupBrowser.toString()+')("MF;TF",form,wizard)',{form,wizard,Ext:{getCmp:id=>cs[id]},document:{querySelectorAll:q=>all.filter(e=>e.tid===JSON.parse(q.slice(10,-1)))}});
 }
 test('reopened seasonal node: disabled balance is not applied policy; enabled balance is still checked',async()=>{
  const picker=page+'pedBalanceMethod;ValueControl;trg_picker',run=async(c,p,balanceDisabled,actions=[])=>{
