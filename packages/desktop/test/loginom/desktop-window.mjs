@@ -756,6 +756,126 @@ test("the conversation command reaches Loginom through the Desktop window IPC", 
   ])
 })
 
+for (const width of [1280, 390]) {
+  for (const outcome of ["save", "discard", "cancel", "refused"]) {
+    test(`Loginom window close: ${outcome} at ${width}px`, (t) => checkLoginomWindowClose(t, width, outcome))
+  }
+}
+
+async function checkLoginomWindowClose(t, width, outcome) {
+  const { app, page, home, profile } = await launch(t, {
+    prepareProfile: (directory) => writeFile(
+      join(directory, "desktop", "opencode.global.dat"),
+      JSON.stringify({ language: { locale: "ru" } }),
+    ),
+  })
+  const browserWindow = await app.browserWindow(page)
+  await browserWindow.evaluate((window, width) => {
+    window.setMinimumSize(width, 600)
+    window.setContentSize(width, 740)
+  }, width)
+  await expectWindow.poll(() => page.evaluate(() => innerWidth)).toBe(width)
+
+  const info = page.waitForRequest((request) => new URL(request.url()).pathname === "/api/info")
+  await page.reload()
+  const request = await info
+  const authorization = await request.headerValue("authorization")
+  const title = "Проверка закрытия"
+  const response = await page.request.post(new URL("/api/session", request.url()).href, {
+    headers: authorization ? { authorization } : {},
+    data: { title, agent: "build", location: { directory: home } },
+  })
+  expect(response.ok(), `session fixture returned ${response.status()}`).toBe(true)
+  const { data: conversation } = await response.json()
+
+  const path = "/test/fixture.lgp"
+  const targetId = "fixture-target"
+  const stored = join(profile, "fixture.lgp")
+  const editedAt = Date.UTC(2026, 11, 5, 14)
+  await writeFile(stored, "saved version")
+  let open = true
+  let modified = true
+  const calls = []
+  const confirmSave = Promise.withResolvers()
+  t.after(() => confirmSave.resolve())
+
+  await page.route("**/api/rpc/loginom.windows/list**", (route) => route.fulfill({
+    json: { output: open ? [{
+      sessionID: conversation.id, generation: 1, openedAt: 1, state: "open",
+      package: { name: "fixture.lgp", path },
+    }] : [] },
+  }))
+  await page.route("**/api/rpc/loginom.package-state/snapshot**", (route) => route.fulfill({
+    json: { output: {
+      open, modified, path: open ? path : null, modifiedDetectedAt: modified ? editedAt : null,
+      lastSave: null, targetId: open ? targetId : null, staleForSeconds: null,
+    } },
+  }))
+  await page.route("**/api/rpc/loginom.package-state/close**", async (route) => {
+    const { input } = route.request().postDataJSON()
+    calls.push(input)
+    if (input.sessionID !== conversation.id || input.path !== path || input.targetId !== targetId || outcome === "refused") {
+      await route.fulfill({ json: { output: { status: "not_attempted" } } })
+      return
+    }
+    if (input.decision === "save") {
+      await confirmSave.promise
+      await writeFile(stored, "unsaved edit")
+    }
+    open = false
+    modified = false
+    await route.fulfill({ json: { output: {
+      status: "closed",
+      ...(input.decision === "save" && { lastSave: { path, confirmedAt: 2 } }),
+    } } })
+  })
+
+  await page.getByRole("button", { name: title }).click()
+  const currentConversation = width === 390
+    ? page.getByRole("button", { name: "Вкладки", exact: true })
+    : page.getByRole("heading", { name: title })
+  await expectWindow(currentConversation).toContainText(title)
+  const windows = page.getByRole("button", { name: "Loginom", exact: true })
+  await windows.click()
+  const menu = page.getByRole("menu")
+  await expectWindow(menu.getByText("Окна приложения", { exact: true })).toBeVisible()
+  await expectWindow(menu.getByText(path, { exact: true })).toBeVisible()
+  await menu.getByRole("menuitem", { name: `Закрыть окно Loginom для разговора «${title}»` }).click({ timeout: 5000 })
+
+  const dialog = page.getByRole("dialog", { name: "Закрыть окно Loginom?" })
+  await expectWindow(dialog.getByText(`Пакет «fixture.lgp» в разговоре «${title}» не сохранён.`)).toBeVisible()
+  const button = {
+    save: "Сохранить в Loginom",
+    discard: "Закрыть без сохранения",
+    cancel: "Отмена",
+    refused: "Сохранить в Loginom",
+  }[outcome]
+  if (outcome === "save" && process.env.LOGINOM_AI_AGENT_DESKTOP_TEST_SCREENSHOTS)
+    await page.screenshot({ path: join(process.env.LOGINOM_AI_AGENT_DESKTOP_TEST_SCREENSHOTS, `loginom-close-${width}.png`) })
+  await dialog.getByRole("button", { name: button }).click()
+  if (outcome === "save") {
+    await expectWindow.poll(() => calls.length).toBe(1)
+    await expectWindow(dialog.getByRole("status")).toBeVisible()
+    expect(await readFile(stored, "utf8")).toBe("saved version")
+    confirmSave.resolve()
+  }
+  await expectWindow(dialog).toBeHidden()
+  if (outcome === "refused") {
+    await expectWindow(page.getByText("Окно Loginom остаётся открытым.", { exact: true })).toBeVisible()
+    await page.keyboard.press("Escape")
+  }
+  await expectWindow(currentConversation).toContainText(title)
+  await windows.click()
+  if (outcome === "save" || outcome === "discard") {
+    await expectWindow(menu.getByText("Открытых окон Loginom нет")).toBeVisible()
+  } else {
+    await expectWindow(menu.getByText("не сохранено", { exact: false })).toBeVisible()
+  }
+  const decision = outcome === "refused" ? "save" : outcome
+  expect(calls).toEqual(outcome === "cancel" ? [] : [{ sessionID: conversation.id, path, targetId, decision }])
+  expect(await readFile(stored, "utf8")).toBe(outcome === "save" ? "unsaved edit" : "saved version")
+}
+
 test("plugin inventory is available even when the local CLI cannot start", async (t) => {
   const { page } = await launch(t, { missingCli: true })
   await page.addInitScript(() => {

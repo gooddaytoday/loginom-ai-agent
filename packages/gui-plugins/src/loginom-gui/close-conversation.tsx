@@ -39,6 +39,10 @@ type PackageClose = {
   prepareDeferredClose: (decision: "discard" | "clean") => Promise<() => Promise<typeof PackageActionReply.Type>>
 }
 
+type WindowPackage = Pick<PackageClose, "title" | "path" | "modified"> & {
+  close: (decision: CloseDecision | "clean") => Promise<typeof PackageActionReply.Type | undefined>
+}
+
 const setup: Plugin.Setup<typeof definition> = (ctx) => {
   const activeRequests = new Set<string>()
 
@@ -117,6 +121,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
             : Promise.resolve({ status: "blocked" }),
         async prepareDeferredClose(decision) {
           if (server.client !== client) throw new Error("Conversation server changed")
+
           const ticket = await rpc.prepareDiscard(
             { ...input, path, targetId, ...(decision === "clean" && { decision }) },
             options,
@@ -185,6 +190,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
 
     function selectedPackages(group: readonly SessionCloseTarget[]) {
       const selected = new Set(group.map(key))
+
       return packages.filter((item) => selected.has(key(item.target)))
     }
 
@@ -202,12 +208,15 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
             package: item.path === null ? ctx.t("close.untitledPackage") : packageName(item.path),
           })
         : ctx.t(reply?.status === "needs_destination" ? "close.needsDestination" : "close.keptOpen")
+
       if (removal) pendingPrompt?.close()
+
       const alert = ctx.dialogs.alert({
         title: ctx.t(decision === "save" ? "close.saveFailed" : "close.failed"),
         description,
       })
       // Keep the sidebar confirmation hidden until the error is dismissed.
+
       if (removal) await alert
 
       return false
@@ -218,15 +227,19 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
         for (const item of selectedPackages(group)) {
           if (signal.aborted) return false
           const decision = decisions.get(item) ?? "clean"
+
           if (removal && decision !== "save") {
             const finish = await item.prepareDeferredClose(decision).catch(() => undefined)
+
             if (signal.aborted) return false
+
             if (!finish) return accepted(item, decision)
             deferred.set(item, { decision, finish })
             continue
           }
 
           const reply = await item.close(decision).catch(() => undefined)
+
           if (signal.aborted || !(await accepted(item, decision, reply))) return false
         }
 
@@ -237,9 +250,11 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
 
         for (const item of selectedPackages(group)) {
           const cleanup = deferred.get(item)
+
           if (!cleanup) continue
           deferred.delete(item)
           const reply = await cleanup.finish().catch(() => undefined)
+
           if (!(await accepted(item, cleanup.decision, reply, true))) complete = false
         }
 
@@ -254,6 +269,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     },
     async prepare(input) {
       const decisions = await prepare(input, false)
+
       return decisions ? () => decisions.beforeRemove(input.targets) : decisions
     },
     prepareRemoval: (input) => prepare(input, true),
@@ -290,13 +306,48 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   })
 }
 
-function failure(ctx: Context): false {
-  ctx.toast.show({ variant: "error", title: ctx.t("close.stateFailed"), description: ctx.t("close.keptOpen") })
+export async function confirmWindowClose(ctx: Context, input: WindowPackage | undefined, signal: AbortSignal) {
+  if (signal.aborted) return false
+
+  if (!input) return failure(ctx, "window")
+
+  const prompt = input.modified ? ask(ctx, input, signal, true, "window") : undefined
+  const decision = prompt ? await prompt.answer : "clean"
+
+  if (signal.aborted || !decision) return false
+
+  const reply = await input.close(decision).catch(() => undefined)
+  prompt?.close()
+
+  if (signal.aborted) return false
+
+  if (acceptsCloseReply(reply, decision, input.path)) return true
+
+  await ctx.dialogs.alert({
+    title: ctx.t(decision === "save" ? "close.saveFailed" : "close.failed"),
+    description: ctx.t(reply?.status === "needs_destination" ? "close.needsDestination" : "close.windowKeptOpen"),
+  })
 
   return false
 }
 
-function ask(ctx: Context, input: PackageClose, signal: AbortSignal, last: boolean) {
+function failure(ctx: Context, kind: "conversation" | "window" = "conversation"): false {
+  ctx.toast.show({
+    variant: "error",
+    title: ctx.t("close.stateFailed"),
+    description: ctx.t(kind === "window" ? "close.windowKeptOpen" : "close.keptOpen"),
+  })
+
+  return false
+}
+
+function ask(
+  ctx: Context,
+  input: Pick<PackageClose, "title" | "path">,
+  signal: AbortSignal,
+  last: boolean,
+  kind: "conversation" | "window" = "conversation",
+) {
   const answer = Promise.withResolvers<CloseDecision | undefined>()
   const cancel = () => answer.resolve(undefined)
 
@@ -328,7 +379,7 @@ function ask(ctx: Context, input: PackageClose, signal: AbortSignal, last: boole
       >
         <DialogHeader hideClose>
           <DialogTitleGroup
-            title={ctx.t("close.title")}
+            title={ctx.t(kind === "window" ? "close.windowTitle" : "close.title")}
             description={ctx.t("close.message", {
               package: input.path === null ? ctx.t("close.untitledPackage") : packageName(input.path),
               conversation: input.title,

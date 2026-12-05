@@ -1,5 +1,5 @@
 import { packageAccessRpc } from "@loginom-ai-agent/loginom-agent/package-access"
-import { PackageSnapshot, packageStateRpc } from "@loginom-ai-agent/loginom-agent/package-state-contract"
+import { PackageActionReply, PackageSnapshot, packageStateRpc } from "@loginom-ai-agent/loginom-agent/package-state-contract"
 import { packageVariablesRpc } from "@loginom-ai-agent/loginom-agent/package-variables"
 import { PackageAccess, PackageRecheck } from "@loginom-ai-agent/loginom-host/package-access"
 import { StoredPackage } from "@loginom-ai-agent/loginom-host/package-folder"
@@ -11,6 +11,8 @@ import { Menu } from "@opencode/ui/menu"
 import { getFilename } from "@opencode/util/path"
 import { Effect, Schema } from "effect"
 import { createMemo, createSignal, For, onCleanup, Show } from "solid-js"
+import { confirmWindowClose } from "./close-conversation"
+import type { CloseDecision } from "./close/machine"
 import { LoginomWindow, type WindowFeedback } from "./contract"
 import { copyText, reportUnavailableCopy, samePackage } from "./copy"
 import type definition from "./index"
@@ -25,6 +27,8 @@ import { showWindowFeedback } from "./window-renderer"
 import { windowTarget } from "./window-request"
 
 const decodeSnapshot = Schema.decodeUnknownSync(PackageSnapshot)
+
+const decodeCloseReply = Schema.decodeUnknownPromise(PackageActionReply)
 
 const decodeAccess = Schema.decodeUnknownSync(PackageAccess)
 
@@ -110,6 +114,25 @@ function observe(session: MountedSession, busy: () => boolean) {
       )
       .then(decodeWindows)
       .catch(() => undefined)
+  }
+
+  async function sameWindow(window: ListedWindow, signal: AbortSignal) {
+    const latest = await list(signal)
+
+    if (signal.aborted) return false
+
+    if (
+      latest?.some(
+        (entry) =>
+          entry.sessionID === window.sessionID &&
+          entry.generation === window.generation &&
+          entry.openedAt === window.openedAt,
+      )
+    ) return true
+
+    refresh((value) => value + 1)
+
+    return false
   }
 
   const listed = createLatest(
@@ -200,6 +223,7 @@ function observe(session: MountedSession, busy: () => boolean) {
       )
     },
     windows,
+    refreshWindows: () => refresh((value) => value + 1),
     async peerSaveStatus(window: ListedWindow, signal: AbortSignal) {
       if (!window.package) return
 
@@ -215,6 +239,43 @@ function observe(session: MountedSession, busy: () => boolean) {
       if (snapshot?.open && snapshot.staleForSeconds === null && snapshot.path === window.package.path)
         return savedState(snapshot)
     },
+    async packageToClose(window: ListedWindow, title: string, signal: AbortSignal) {
+      const { sessionID } = window
+      const client = session.server.client
+      const readSignal = AbortSignal.any([signal, AbortSignal.timeout(8_000)])
+      const location = await locationFor(sessionID, readSignal)
+
+      if (!location || readSignal.aborted || client !== session.server.client) return
+
+      const state = await readSnapshot(sessionID, request(readSignal, sessionID, location))
+
+      if (
+        !state ||
+        state.staleForSeconds !== null ||
+        state.open !== (window.package !== null) ||
+        state.path !== (window.package?.path ?? null)
+      ) return
+
+      const { path, modified, targetId } = state
+
+      if (state.open && (modified === null || !targetId)) return
+
+      if (!(await sameWindow(window, readSignal)) || client !== session.server.client) return
+
+      return {
+        title,
+        path,
+        modified: state.open && modified === true,
+        async close(decision: CloseDecision | "clean") {
+          if (!(await sameWindow(window, signal)) || client !== session.server.client) return
+
+          return client.rpc(packageStateRpc).close(
+            { sessionID, path, decision, ...(targetId && { targetId }) },
+            { location, signal },
+          ).then(decodeCloseReply)
+        },
+      }
+    },
     async targetFor(window: ListedWindow) {
       const signal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(8_000)])
       const location = await locationFor(window.sessionID, signal)
@@ -222,20 +283,7 @@ function observe(session: MountedSession, busy: () => boolean) {
 
       if (!input) return
 
-      const latest = await list(signal)
-
-      if (
-        !latest?.some(
-          (entry) =>
-            entry.sessionID === window.sessionID &&
-            entry.generation === window.generation &&
-            entry.openedAt === window.openedAt,
-        )
-      ) {
-        refresh((value) => value + 1)
-
-        return
-      }
+      if (!(await sameWindow(window, signal))) return
 
       if (!lifetime.signal.aborted)
         return {
@@ -254,6 +302,7 @@ export function registerPackageWindows(
   openNode: ReturnType<typeof setupPackageSchema>["openNode"],
 ) {
   const [observation, setObservation] = createSignal<ReturnType<typeof observe>>()
+  const [closing, setClosing] = createSignal(false)
   const ipc = ctx.use(LoginomWindow)
   createKeyed(
     () => {
@@ -536,6 +585,25 @@ export function registerPackageWindows(
       if (!observer.signal.aborted) showWindowFeedback(ctx, result)
     }
 
+    async function close(window: ListedWindow, title: string) {
+      const observer = current()
+
+      if (!observer || !canShow() || closing()) return
+
+      const attempt = new AbortController()
+      const signal = AbortSignal.any([ctx.signal, observer.signal, attempt.signal])
+      setClosing(true)
+
+      try {
+        const target = await observer.packageToClose(window, title, signal)
+
+        if (await confirmWindowClose(ctx, target, signal)) observer.refreshWindows()
+      } finally {
+        attempt.abort()
+        setClosing(false)
+      }
+    }
+
     return (
       <Show when={current()?.windows()}>
         {(windows) => (
@@ -613,44 +681,56 @@ export function registerPackageWindows(
                         return peerStatus() ?? "package.unknown"
                       }
 
+                      const title = () => input.session.server.data.session.get(window.sessionID)?.title || window.sessionID
+
                       return (
-                        <Menu.Item class="min-w-0" disabled={!canShow()} onSelect={() => void show(window)}>
-                          <span class="flex min-w-0 flex-col items-start py-1">
-                            <strong class="max-w-full truncate">
-                              {input.session.server.data.session.get(window.sessionID)?.title || window.sessionID}
-                            </strong>
-                            <span class="max-w-full break-words text-v2-text-text-muted">
-                              {window.package
-                                ? window.package.name ||
-                                  (window.package.path ? getFilename(window.package.path) : ctx.t("package.untitled"))
-                                : ctx.t("package.none")}
-                              {" · "}
-                              {ctx.t(`windows.${window.state}`)}
-                              <Show when={status()}>
-                                {(value) => (
-                                  <>
-                                    {" · "}
-                                    {ctx.t(value())}
-                                  </>
-                                )}
-                              </Show>
-                              <Show when={ownSnapshot() && current()?.readOnly()}>
+                        <div role="presentation" class="flex items-start">
+                          <Menu.Item class="min-w-0 flex-1" disabled={!canShow()} onSelect={() => void show(window)}>
+                            <span class="flex min-w-0 flex-col items-start py-1">
+                              <strong class="max-w-full truncate">{title()}</strong>
+                              <span class="max-w-full break-words text-v2-text-text-muted">
+                                {window.package
+                                  ? window.package.name ||
+                                    (window.package.path ? getFilename(window.package.path) : ctx.t("package.untitled"))
+                                  : ctx.t("package.none")}
                                 {" · "}
-                                {ctx.t("package.readOnly")}
+                                {ctx.t(`windows.${window.state}`)}
+                                <Show when={status()}>
+                                  {(value) => (
+                                    <>
+                                      {" · "}
+                                      {ctx.t(value())}
+                                    </>
+                                  )}
+                                </Show>
+                                <Show when={ownSnapshot() && current()?.readOnly()}>
+                                  {" · "}
+                                  {ctx.t("package.readOnly")}
+                                </Show>
+                                <Show when={window.sessionID === input.session.id && current()?.busy()}>
+                                  {" · "}
+                                  {ctx.t("package.busy")}
+                                </Show>
+                              </span>
+                              <Show when={window.package?.path}>
+                                {(path) => <span class="max-w-full break-all text-v2-text-text-muted">{path()}</span>}
                               </Show>
-                              <Show when={window.sessionID === input.session.id && current()?.busy()}>
-                                {" · "}
-                                {ctx.t("package.busy")}
+                              <Show when={canShow()}>
+                                <span>{ctx.t("windows.show")}</span>
                               </Show>
                             </span>
-                            <Show when={window.package?.path}>
-                              {(path) => <span class="max-w-full break-all text-v2-text-text-muted">{path()}</span>}
-                            </Show>
-                            <Show when={canShow()}>
-                              <span>{ctx.t("windows.show")}</span>
-                            </Show>
-                          </span>
-                        </Menu.Item>
+                          </Menu.Item>
+                          <Show when={canShow()}>
+                            <Menu.Item
+                              class="shrink-0"
+                              aria-label={ctx.t("windows.closeFor", { conversation: title() })}
+                              disabled={closing()}
+                              onSelect={() => void close(window, title())}
+                            >
+                              {ctx.t("windows.close")}
+                            </Menu.Item>
+                          </Show>
+                        </div>
                       )
                     }}
                   </For>
