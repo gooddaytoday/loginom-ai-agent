@@ -3319,7 +3319,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     if(operation)operation.retainedDraftChanged??=check;
   };
   const draftReceiptKey=reference=>receiptNamespace+'/'+reference.id;
-  const readRetainedDraft=(key,signal,state,actionKey)=>{
+  const readRetainedDraft=(key,signal,state,actionKey,deadline)=>{
     const inputOpening=actionKey==='node.input_port.open.internal';
     const outputOpening=actionKey==='node.output_port.open.internal';
     const binding=state?.node?{document_id:state.request.document_id,workflow_ref:state.request.workflow_ref,node:state.node}:null;
@@ -3337,14 +3337,16 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       return {status:'SUCCEEDED',action_key:'workspace.step',action_revision:'1',
         phase:'observed',effect_possible:false,error:null,trace:[],output:{draft}};
     }`;
-    return execute(code,{timeout:6000,signal}).catch(()=>null);
+    const timeout=Math.min(6000,deadline-now());
+    if(timeout<=0)throw Error('Original deadline elapsed before checking the retained Loginom draft');
+    return execute(code,{timeout,signal}).catch(()=>null);
   };
-  const checkDraftBeforeRelease=async(operation,signal)=>{
+  const checkDraftBeforeRelease=async(operation,signal,deadline=Infinity)=>{
     const reference=operation.inputOpeningRelease?.reference??operation.lastReceipt;
     const actionKey=reference?.action_key;
     if(!operation.retainedDraftChanged&&retainedWorkspace&&['ui.act','node.input_port.open.internal','node.output_port.open.internal'].includes(actionKey)){
       const key=draftReceiptKey(reference);
-      const checked=await readRetainedDraft(key,signal,operation.nodeApply,actionKey);
+      const checked=await readRetainedDraft(key,signal,operation.nodeApply,actionKey,deadline);
       signal?.throwIfAborted();
       const draft=checked?.output?.draft;
       if(checked?.status!=='SUCCEEDED'||draft===undefined)throw Error('The retained Loginom draft could not be checked before release');
@@ -5471,7 +5473,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         let result;
         try{result=await applyNode({request,operation,handlers:nodeApplyHandlers,drivers:operation.nodeApplyDrivers,
           record:onRecord,signal,stopSignal,now,resume,deadlineAt:admissionDeadline,admissionUncertainty,
-          nextReceiptSequence:receiptSequence?.next,checkDraftBeforeRelease:()=>checkDraftBeforeRelease(operation,signal)});}
+          nextReceiptSequence:receiptSequence?.next,checkDraftBeforeRelease:deadline=>checkDraftBeforeRelease(operation,signal,deadline)});}
         catch(error){
           // Keep the claimed ID even if the first phase could not be started.
           // A reused ID must never silently acquire a different request.

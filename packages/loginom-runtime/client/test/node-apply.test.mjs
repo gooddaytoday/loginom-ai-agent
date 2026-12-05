@@ -49,10 +49,13 @@ function fixture({badPhase,badResult,failJournal,failAfter,signal}={}){
  const run=(r=request(),extra={})=>applyNode({request:r,operation,handlers,drivers,record,signal,now:()=>time,...extra});
  return {run,calls,records,operation,handlers,drivers,setTime:v=>{time=v}};
 }
-for(const draftVerified of [true,false])test('required Enrich output field retains a correction after proved release, verified draft='+draftVerified,async()=>{
+for(const variant of ['verified draft','unconfirmed draft','no snapshot','expired before snapshot','expired during snapshot'])
+test('required Enrich output field retains a correction after proved release: '+variant,async()=>{
  const f=fixture(),p=request(),node={document_id:'doc',workflow_id:'workflow',node_id:'node1'};
  p.target={kind:'existing',type:'transform.enrich_data',ref:node};p.mode='left';
  p.parameters={enrichment:{tables:[{port:1,keys:[{main:'Cluster',lookup:'Cluster'}]}]}};
+ p.budgets.configure_ms=p.budgets.total_ms;
+ const deadline=1+p.budgets.total_ms;
  const sources=['X','Y','PointCount','Cluster'].map((name,index)=>({name,label:name,type:'integer',used:true,
   required:name==='Cluster',record_id:'source-'+index,field_id:index}));
  p.mappings=[{direction:'output',port:0,fields:sources.map(({name})=>({source:{kind:'configured_field',name},
@@ -63,24 +66,35 @@ for(const draftVerified of [true,false])test('required Enrich output field retai
  f.drivers.finish=async mode=>({verified:true,cleanup_complete:true,mode,settings_applied:true,execution_started:false});
  f.drivers.finishGraph=async()=>assert.fail('Refused output mapping must not launch execution');
  const mapPorts=f.drivers.mapPorts;
- f.drivers.mapPorts=(mappings,ctx)=>mappings.length?resolveConfiguredOutputMapping(mappings[0],sources,native):mapPorts(mappings,ctx);
- let released=0;
- f.drivers.releasePending=async()=>{
-  released++;
+ f.drivers.mapPorts=(mappings,ctx)=>{
+  if(!mappings.length)return mapPorts(mappings,ctx);
+  if(variant==='expired before snapshot')f.setTime(deadline);
+  return resolveConfiguredOutputMapping(mappings[0],sources,native);
+ };
+ let checked=0;
+ const releases=[];
+ f.drivers.releasePending=async(_state,{deadline:releaseDeadline}={})=>{
+  releases.push({deadline:releaseDeadline,key:f.operation.releaseDraftKey});
   return {verified:true,cleanup_complete:true,node_context:node,cleanup:{wizard_closed:true}};
  };
  const result=await f.run(p,{checkDraftBeforeRelease:async()=>{
-  if(!draftVerified)throw Error('The retained wizard draft could not be checked');
+  checked++;
+  if(variant==='unconfirmed draft')throw Error('The retained wizard draft could not be checked');
+  if(variant==='no snapshot')return undefined;
+  if(variant==='expired during snapshot')f.setTime(deadline);
   return 'unchanged-draft';
  }});
+ const draftVerified=variant==='verified draft';
  assert.equal(result.error.code,'NODE_OUTPUT_FIELD_REQUIRED');
  assert.match(result.error.message,/Cluster/);
  assert.equal(result.cleanup_complete,draftVerified);
  assert.equal(result.status,draftVerified?'FAILED':'AMBIGUOUS');
  assert.equal(result.pending_phase,draftVerified?null:'output_mapping');
- assert.equal(released,draftVerified?1:0);
+ assert.equal(checked,variant==='expired before snapshot'?0:1);
+ assert.deepEqual(releases,draftVerified?[{deadline,key:'unchanged-draft'}]:[]);
  const settled=draftVerified?result:await releaseNodeApply({operation:f.operation,handlers:f.handlers,drivers:f.drivers,
   record:async event=>structuredClone(event)});
+ if(!draftVerified)assert.deepEqual(releases,[{deadline:undefined,key:undefined}]);
  const reply=compactNodeResult({operation_id:p.operation_id,state:'settled',outcome:{status:settled.status,output:settled}});
  assert.equal(settled.error.code,'NODE_OUTPUT_FIELD_REQUIRED');
  assert.deepEqual(settled.node,node);

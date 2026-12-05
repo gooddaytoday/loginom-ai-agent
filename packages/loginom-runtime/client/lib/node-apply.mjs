@@ -730,10 +730,15 @@ export async function applyNode({request, operation, handlers, drivers, record,
     }
     if(request.target.type==='transform.enrich_data'&&state.pending?.phase==='output_mapping'&&error.code==='NODE_OUTPUT_FIELD_REQUIRED'){
       state.output_mapping_refusal={code:error.code,message:`Required output source ${JSON.stringify(error.outputSource)}. ${error.message}`.slice(0,1000)};
-      if(checkDraftBeforeRelease&&!operation.transportUncertain&&!signal?.aborted){
+      const deadline=Math.min(state.deadline,state.pending.deadline);
+      if(checkDraftBeforeRelease&&!operation.transportUncertain&&!signal?.aborted&&now()<deadline){
         try{
-          operation.releaseDraftKey=await checkDraftBeforeRelease();
-          return await releaseNodeApply({operation,handlers,drivers,record,signal});
+          const draftKey=await checkDraftBeforeRelease(deadline);
+          if(typeof draftKey==='string'&&draftKey.length>0&&now()<deadline){
+            signal?.throwIfAborted();
+            operation.releaseDraftKey=draftKey;
+            return await releaseNodeApply({operation,handlers,drivers,record,signal,deadline});
+          }
         }catch { /* The original phase stays pending when draft or release proof is unavailable. */ }
         finally {delete operation.releaseDraftKey;}
       }
@@ -800,7 +805,7 @@ export async function applyNode({request, operation, handlers, drivers, record,
  * release proof clears the phase; verified phases keep their facts, while an
  * unverified commit or launch is reported as unknown rather than inferred.
  */
-export async function releaseNodeApply({operation,handlers,drivers,record,signal,releaseBeforeTarget,failure,editedDraft=false,cancelledRead=false}) {
+export async function releaseNodeApply({operation,handlers,drivers,record,signal,deadline,releaseBeforeTarget,failure,editedDraft=false,cancelledRead=false}) {
   const state=operation.nodeApply,pending=state?.pending??(!state?.node&&state?.target_reconciled?{phase:'target'}:null),request=state?.request;
   requireValue(!cancelledRead||pending?.phase==='read'&&request?.mode===NODE_READ_MODE
     &&request.target.type==='programming.javascript','Only a stopped JavaScript output reread can complete as cancelled');
@@ -834,7 +839,7 @@ export async function releaseNodeApply({operation,handlers,drivers,record,signal
   requireValue(pending&&state.node&&!state.result&&typeof drivers?.releasePending==='function',
     'Release proof unavailable: no stopped phase of a known node with a release verifier');
   const {handler}=validateNodeApplyRequest(request,handlers);
-  const proof=await drivers.releasePending(state,{signal});
+  const proof=await drivers.releasePending(state,{signal,deadline});
   requireValue(proof?.verified===true&&proof.cleanup_complete===true
     &&['document_id','workflow_id','node_id'].every(k=>proof.node_context?.[k]===state.node[k]),'Release proof differs from the stopped node');
   const nodeRemoved=editedDraft&&proof.node_removed===true;
