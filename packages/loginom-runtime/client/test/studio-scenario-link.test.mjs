@@ -131,8 +131,8 @@ for (const [observation,failures] of [
   assert.deepEqual(gestures,['down','up']);
 });
 
-for (const direction of ['enter','leave']) {
-  test('a graph navigation receipt admits a table link after '+direction, async ()=>{
+for (const direction of ['enter','leave']) for (const windowState of ['hidden picker','open picker','foreign window']) {
+  test('linking after '+direction+' on a package opened through the file picker ('+windowState+')', async ()=>{
     const browser = nestedWorkspacePage({tablePorts:true});
     const op = findStudioOp('dock_scenario_link');
     const loginomUrl = 'https://app.loginom.ai/app/';
@@ -158,16 +158,34 @@ for (const direction of ['enter','leave']) {
       const stale = await preparedRuntime(entered).runStudioOp(op,linkRequest(entered));
       assert.equal(stale.status,'NOT_APPLIED');
       assert.deepEqual(browser.gestures,[]);
+      assert.deepEqual(browser.moves,[]);
     }
 
     const read = () => readGraph(browser.page,{request:{document_id:state.document_id,workflow_ref:state.workflow_ref},
       types:{},origin:new URL(loginomUrl).origin,build:'7.4.2',track_link_guids:true});
-    const before = await read();
+    const before = structuredClone(await read());
+    assert.equal(before.links.length,1);
+    if (windowState==='open picker') browser.pickerComponent.hidden=false;
+    if (windowState==='foreign window') browser.windows.push({...browser.windows[0],id:'foreign'});
+    const clicks = browser.clicks();
     const result = await preparedRuntime(state).runStudioOp(op,linkRequest(state));
+    const after = structuredClone(await read());
+    assert.equal(browser.clicks(),clicks);
+    if (windowState!=='hidden picker') {
+      assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+      assert.match(result.error.message,/Close the Studio dialog/);
+      assert.equal(result.effect_possible,false);
+      assert.deepEqual(browser.moves,[]);
+      assert.deepEqual(browser.gestures,[]);
+      assert.deepEqual(after,before);
+      return;
+    }
+
     assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
-    const after = await read();
-    assert.deepEqual(structuredClone(after.nodes),structuredClone(before.nodes));
-    assert.deepEqual(structuredClone(after.links),[{...edge,native_link_guid:direction==='enter'?'link-inner':'link-outer'}]);
+    const added = {...edge,native_link_guid:direction==='enter'?'link-inner':'link-outer'};
+    assert.deepEqual(after.links.filter(link=>link.native_link_guid===added.native_link_guid),[added]);
+    assert.deepEqual({...after,links:after.links.filter(link=>link.native_link_guid!==added.native_link_guid)},before);
+    assert.deepEqual(structuredClone(browser.moves),[[20,20],[60,20,{steps:16}]]);
     assert.deepEqual(browser.gestures,['down','up']);
   });
 }

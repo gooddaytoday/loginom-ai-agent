@@ -168,9 +168,15 @@ function inspectScenarioPorts({task,nodes,geometry}) {
     || !(model instanceof app.ModelForm) || graph?.container?.getAttribute('data-tid')!==prefix+';ModelForm;cmpDiagram')
     throw Error('The original writable Studio diagram is unavailable');
   const visible=e=>e.getBoundingClientRect().width>0 && e.getBoundingClientRect().height>0 && getComputedStyle(e).visibility!=='hidden';
-  if ([...document.querySelectorAll('[role="dialog"],.x-window,.bg-mask-message,.x-mask-msg,[data-tid$=";WizrdMCF"]')].some(e=>
-    visible(e) && !(receipt.openDialog?.hidden===true && receipt.openDialog?.el?.dom===receipt.openDialogElement
-      && receipt.openDialogElement?.contains(e))))
+  const activeBlocker=e=>{
+    if (!visible(e)) return false;
+    // The superseded package-open receipt still owns the retained picker.
+    const picker=e.closest('[data-tid="OpenDialogForm"]');
+    const component=picker && globalThis.Ext?.getCmp?.(picker.id);
+    return !(component?.$className==='bg.filedialog.view.OpenDialogForm' && component.el?.dom===picker && component.hidden===true
+      && [...prep.receipts.values()].some(r=>r.openDialogElement===picker && r.openDialog===component));
+  };
+  if ([...document.querySelectorAll('[role="dialog"],.x-window,.bg-mask-message,.x-mask-msg,[data-tid$=";WizrdMCF"]')].some(activeBlocker))
     throw Error('Close the Studio dialog before linking table ports');
   const bind=(endpoint,kind,direction)=>{
     const tid=prefix+';Graph;'+endpoint.tid+';'+direction+'_Data-0';

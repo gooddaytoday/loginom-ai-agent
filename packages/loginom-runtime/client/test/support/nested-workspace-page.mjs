@@ -32,18 +32,28 @@ export function nestedWorkspacePage({loseReply=false,foreignOwner=false,block=fa
   const tablePortsFor = () => [
     {node:add('sorting','Сортировка','bg-vendor-icon-sorting'),direction:'Output',x:10},
     {node:add('filter','Фильтр строк','bg-vendor-icon-filterdata'),direction:'Input',x:50},
+    {node:add('other-filter','Другой фильтр','bg-vendor-icon-filterdata'),direction:'Input',x:90},
   ].map(({node,direction,x},i)=>{
     const nodeTid=states.get(node.FCell).shape.node.tid;
     const drawing={...element(nodeTid+';'+direction+'_Data-0'),contains:e=>e===drawing,
       getBoundingClientRect:()=>({x,y:10,width:20,height:20})};
     const cell={id:'port-'+i,parent:node.FCell,visible:true,edges:[]};
-    const port={FCell:cell,FGuid:'native-'+i,FType:1-i,FSubType:1,parent:node,data:{}};
+    const port={FCell:cell,FGuid:'native-'+i,FType:direction==='Output'?1:0,FSubType:1,parent:node,data:{}};
     node.FPorts.push({FCollection:[port]});
     states.set(cell,{shape:{node:drawing}});
     return {node,drawing,cell};
   });
   const outerPorts=tablePorts?tablePortsFor():[],innerPorts=tablePorts?tablePortsFor():[];
-  const outerLinks=[],innerLinks=[],gestures=[];
+  const addLink=([{node:sourceNode,cell:source},{node:targetNode,cell:target}],guid)=>{
+    const cell={source,target};
+    source.edges.push(cell);target.edges.push(cell);
+    const tid=prefix+';Graph;'+sourceNode.FLabel.FRawValue+'|Output_Data-0|'+targetNode.FLabel.FRawValue+'|Input_Data-0';
+    states.set(cell,{shape:{node:element(tid)}});
+    return {FGuid:guid,FCell:cell};
+  };
+  const outerLinks=tablePorts?[addLink([outerPorts[0],outerPorts[2]],'preserved-outer')]:[];
+  const innerLinks=tablePorts?[addLink([innerPorts[0],innerPorts[2]],'preserved-inner')]:[];
+  const gestures=[],moves=[];
   const ports=()=>current===outer?outerPorts:innerPorts;
   const links=()=>current===outer?outerLinks:innerLinks;
   const drawings=()=>[...ports().map(port=>port.drawing),...links().map(link=>states.get(link.FCell).shape.node)];
@@ -66,17 +76,31 @@ export function nestedWorkspacePage({loseReply=false,foreignOwner=false,block=fa
   const crumbsNow=()=>crumbs.map((v,i)=>element(prefix+';cnrNaviMode;b.s_'+crumbs.slice(0,i+1).join('>'),v));
   const all=()=>[tab,root,selection,...(current===outer?(entryVisible?[enter]:[]):[leave]),...crumbsNow(),...drawings(),...model.FDiagram.FNodes.FCollection.flatMap(n=>[states.get(n.FCell).shape.node,states.get(n.FLabel.FCell).text.node])];
   const mask={...element('mask'),matches:()=>true};
-  const document={querySelectorAll:q=>q.startsWith('[data-tid^=')?crumbsNow():q.startsWith('[role=')?(masked||block?[mask]:[]):all().filter(e=>q==='[data-tid='+JSON.stringify(e.tid)+']'),
+  const picker={...element('OpenDialogForm'),id:'picker',
+    closest(selector){return selector==='[data-tid="OpenDialogForm"]'?this:null;},
+    contains(e){return e===this;},
+    getBoundingClientRect:()=>({x:283,y:-2327,width:730,height:500})};
+  const pickerComponent={$className:'bg.filedialog.view.OpenDialogForm',hidden:true,el:{dom:picker}};
+  const windows=tablePorts?[picker]:[];
+  const document={querySelectorAll(q){
+    if(q.startsWith('[data-tid^='))return crumbsNow();
+    if(q.startsWith('[role='))return [
+      ...(q.includes('.bg-mask-message')&&(masked||block)?[mask]:[]),
+      ...(q.includes('.x-window')?windows:[]),
+    ];
+    return all().filter(e=>q==='[data-tid='+JSON.stringify(e.tid)+']');
+  },
     elementFromPoint:x=>ports().find(({drawing})=>drawing.getBoundingClientRect().x+10===x)?.drawing};
   const ref={workflow_id:'outer',tab_tid:tabTid,prefix,navigation_path:crumbsNow().map(e=>({tid:e.tid,label:e.textContent}))};
-  const receipt={phase:'verified',workflowId:'outer',packageNode:pkg,tab,nodeTargetWorkflowNode:outer,crumbs:ref.navigation_path};
+  const receipt={phase:'verified',workflowId:'outer',packageNode:pkg,tab,nodeTargetWorkflowNode:outer,crumbs:ref.navigation_path,
+    ...(tablePorts?{request:JSON.stringify({session:'session',intent:'open_package'}),openDialog:pickerComponent,openDialogElement:picker}:{})};
   const preparation={id:'doc',document,receipts:new Map([['initial',receipt]])};
   const app={Version:'7.4.2',PackageTreeNode,WorkFlowTreeNode,ModelForm};
   const workspace={getActiveTab:()=>({Controller:{Node:{data:{get node(){return current===outer&&crumbs.length===6?owner:current;}}},FController:model}})};
   const connection={UserName:'worker',Connected:true,Session:{}};
   app.Application={FInstance:{FMainForm:{Items:{Workspace:workspace},FMapTree:{FServerConnection:connection}}}};
   const context=vm.createContext({document,location:{origin:'https://app.loginom.ai',pathname:'/app/'},getComputedStyle:()=>({visibility:'visible'}),
-    __loginomDockPreparationV1:preparation,bg:{app}});
+    __loginomDockPreparationV1:preparation,bg:{app},Ext:{getCmp:id=>id===picker.id?pickerComponent:undefined}});
   const page={evaluate:(fn,args)=>{
       let value;
       // Playwright rethrows a page error as "page.evaluate: Error: <message>\n    at ...".
@@ -100,7 +124,7 @@ export function nestedWorkspacePage({loseReply=false,foreignOwner=false,block=fa
     receipt.stepSession={connection,nativeSession:connection.Session,account:connection.UserName};
     Object.assign(model,{FCreateDraggedNodeStarted:false,FDraggingOverGraph:false});
     page.mouse={
-      move:async()=>{},
+      move:async(...point)=>{moves.push(point);},
       down:async()=>{
         gestures.push('down');
         const [{cell:source},{cell:target}]=ports();
@@ -113,14 +137,10 @@ export function nestedWorkspacePage({loseReply=false,foreignOwner=false,block=fa
         if(!graph.isMouseDown)return;
         graph.isMouseDown=false;
         gestures.push('up');
-        const [{cell:source},{cell:target}]=ports();
-        const cell={source,target};
-        source.edges.push(cell);target.edges.push(cell);
-        links().push({FGuid:'link-'+(current===outer?'outer':'inner'),FCell:cell});
-        states.set(cell,{shape:{node:element(prefix+';Graph;Сортировка|Output_Data-0|Фильтр строк|Input_Data-0')}});
+        links().push(addLink(ports(),'link-'+(current===outer?'outer':'inner')));
       },
     };
   }
-  return {page,ref,receipt,preparation,gestures,execute:code=>vm.runInNewContext('('+code+')')(page),
+  return {page,ref,receipt,preparation,gestures,moves,pickerComponent,windows,execute:code=>vm.runInNewContext('('+code+')')(page),
     unmask:()=>{masked=false;},clicks:()=>clicks,selections:()=>selections};
 }
