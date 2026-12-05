@@ -10,6 +10,7 @@ import {planNodeRead,NODE_READ_MODE} from './node-read-contract.mjs';
 import {resolveArtifactUploadConflict} from './artifact-upload-conflict.mjs';
 import {makeArtifactDiscoveryDownloadCode,verifiedDiscoveryReference,completePackageUpload,waitArtifactDiscoveryReady,makeLargeUploadCode,guardUploadDebugDialog} from './artifact-discovery.mjs';
 import {createArtifactDelivery} from './artifact-delivery.mjs';
+import {awaitDeliveryAudit} from './artifact-delivery-timeout.mjs';
 import {findNativeStorageRow} from './text-export-output.mjs';
 import { prepareNodeTarget, inspectNodeTarget, releaseNodeTarget, verifyPendingWorkflowReceipt, proveReloadedNode, sameDomainGraph, sameObservedNodeGraph, normalizeGraphRefusal } from './node-target.mjs';
 import {isRecoverableInputOpening,settledRecoverableInputOpening,NODE_RELEASE_BUDGET_MS} from './node-pending-release.mjs';
@@ -4888,7 +4889,9 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         }
         operation.cleanupConfirmed=!operation.transportUncertain && outcome.cleanup_complete===true;
         operation.outcome=outcome;
-        await remember(operation,'completed',outcome);
+        const recordCompletion=()=>remember(operation,'completed',outcome);
+        if(operation.transportUncertain&&deadlineAt!==undefined)await awaitDeliveryAudit(recordCompletion,deadlineAt,now);
+        else await recordCompletion();
         if(!operation.transportUncertain && (outcome.status==='NOT_APPLIED'||decideConflicts&&outcome.status==='FAILED'&&outcome.output.conflict_rejected===true) && operation.cleanupConfirmed) {
           await lease.release();pending=null;
         }

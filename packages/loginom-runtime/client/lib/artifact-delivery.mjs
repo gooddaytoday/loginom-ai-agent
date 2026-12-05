@@ -4,7 +4,7 @@ import {createHash} from 'node:crypto';
 import {referenceUploadBudget} from './file-reference.mjs';
 import {operationFailureDiagnostic} from './browser-failure.mjs';
 import {DOWNLOAD_LOCAL_STORAGE_UNAVAILABLE} from './browser-downloads.mjs';
-import {artifactDeliveryRequestTimeout} from './artifact-delivery-timeout.mjs';
+import {artifactDeliveryRequestTimeout,awaitDeliveryAudit} from './artifact-delivery-timeout.mjs';
 const requireValue=(value,message)=>{if(!value)throw Error(message);};
 const hash=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const one=(values,message)=>{requireValue(values.length===1,message);return values[0];};
@@ -294,7 +294,13 @@ export function createArtifactDelivery({runtime,artifactStore,record,admit,admit
    preparationExpired=synchronous&&job.uploadStarted===undefined&&upload.error?.code==='UPLOAD_DEADLINE';
    const recordUpload=()=>acknowledge(job,'artifact_delivery_upload_receipt',{upload});
    if(preparationExpired)deferAudit(recordUpload);
-   else {markUploadStarted();await recordUpload();}
+   else {
+    markUploadStarted();
+    if(synchronous&&upload.error?.code==='BROWSER_CALL_UNCERTAIN'){
+     const recorded=await awaitDeliveryAudit(recordUpload,transferDeadline,now);
+     requireValue(recorded,'Artifact delivery deadline elapsed');
+    }else await recordUpload();
+   }
    if(upload.error?.code==='BROWSER_CALL_UNCERTAIN') {
     check(transferDeadline);inspected=await inspectUpload();
     job.uploadCleanupBlocked=cleanupBlocked(inspected);

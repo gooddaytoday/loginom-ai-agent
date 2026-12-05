@@ -279,7 +279,13 @@ for(const slow of ['upload','original receipt','staging'])test('managed delivery
  assert.equal(runtime.artifactDeliveryStatus('delivery').upload_operation_id,'delivery:upload');
  assert.ok(records.some(event=>event.phase==='artifact_delivery_upload_receipt'));
 });
-for(const slow of ['local copy','verification of the copy','preparation journal','transport diagnostics']){
+const stalledUploadRecords={
+ 'transport diagnostics':'artifact_upload_transport_failed',
+ 'executor completion':'completed',
+ 'delivery upload receipt':'artifact_delivery_upload_receipt',
+ 'executor completion after a 99 s transport failure':'completed',
+};
+for(const slow of ['local copy','verification of the copy','preparation journal',...Object.keys(stalledUploadRecords)]){
  test('managed delivery replies during stalled '+slow,async t=>{
   const {mkdtemp,writeFile,access,unlink,rm}=await import('node:fs/promises');
   const {join}=await import('node:path');
@@ -289,9 +295,11 @@ for(const slow of ['local copy','verification of the copy','preparation journal'
   const directory=await mkdtemp(join(tmpdir(),'late-upload-'));
   t.after(()=>rm(directory,{recursive:true,force:true}));
   const path=join(directory,artifact.name);
-  const started=Promise.withResolvers(),finished=Promise.withResolvers();
+  const started=Promise.withResolvers(),finished=Promise.withResolvers(),uploadReceipt=Promise.withResolvers();
+  const uploadId=request.operation_id+':upload',writtenPhases=[];
   let uploads=0,releases=0,journal=Promise.resolve();
-  const diagnostics=slow==='transport diagnostics';
+  const stalledRecord=stalledUploadRecords[slow];
+  const earlyFailure=slow==='executor completion after a 99 s transport failure';
   const stall=ms=>new Promise(resolve=>{setTimeout(resolve,ms);started.resolve();});
   const runtime=await managedUploadRuntime({
    artifactStore:{getUploadGrant:()=>artifact,stageUpload:async()=>{
@@ -305,9 +313,14 @@ for(const slow of ['local copy','verification of the copy','preparation journal'
    onRecord:event=>{
     const written=journal.then(async()=>{
      if(slow==='preparation journal'&&event.phase==='prepared')await stall(22000);
-     if(diagnostics&&event.phase==='artifact_upload_transport_failed'){
+     if(stalledRecord===event.phase&&[request.operation_id,uploadId].includes(event.operation_id)){
       await stall(6000);
       finished.resolve();
+     }
+     if(event.operation_id===uploadId&&event.phase==='completed')writtenPhases.push(event.phase);
+     if(event.operation_id===request.operation_id&&event.phase==='artifact_delivery_upload_receipt'){
+      writtenPhases.push(event.phase);
+      uploadReceipt.resolve(event.upload);
      }
      return event;
     });
@@ -317,35 +330,45 @@ for(const slow of ['local copy','verification of the copy','preparation journal'
    execute:async(code,{timeout},run)=>{
     if(!code.includes('async function browserArtifactUpload('))return run();
     uploads++;
-    t.mock.timers.tick(timeout);
+    t.mock.timers.tick(timeout-(earlyFailure?1000:0));
     throw Error('Browser transport timed out');
    }
   });
   const reply=callManagedDelivery(t,runtime.deliverArtifact,request,84000);
   await started.promise;
-  if(!diagnostics)t.mock.timers.tick(15000);
+  if(!stalledRecord)t.mock.timers.tick(15000);
+  if(earlyFailure)t.mock.timers.tick(1000);
   const flush=new Promise(resolve=>setImmediate(()=>resolve(null)));
   const early=await Promise.race([reply,flush]);
   // Ensure the red test reaches the actual MCP timeout even when no work
   // is bounded before it.
-  if(!early)t.mock.timers.tick(diagnostics?6000:7000);
+  if(!early)t.mock.timers.tick(stalledRecord?6000:7000);
   const {receipt,timeout}=early??await reply;
   assert.ok(Date.now()<=timeout-5000);
   assert.equal(receipt.state,'settled');
-  assert.equal(receipt.status,diagnostics?'AMBIGUOUS':'NOT_APPLIED');
-  assert.equal(receipt.output.upload_submitted_or_unknown,diagnostics);
-  assert.equal(uploads,diagnostics?1:0);
-  if(diagnostics){
+  assert.equal(receipt.status,stalledRecord?'AMBIGUOUS':'NOT_APPLIED');
+  assert.equal(receipt.output.upload_submitted_or_unknown,!!stalledRecord);
+  assert.equal(uploads,stalledRecord?1:0);
+  if(stalledRecord){
    assert.equal(receipt.error.code,'ARTIFACT_DELIVERY_INCOMPLETE');
    assert.equal(receipt.next_step.original_operation_id,request.operation_id);
+   assert.equal(receipt.output.upload_operation_id,uploadId);
+   assert.equal(receipt.output.inspection_required,true);
+   assert.equal(runtime.hasUnsettledWork(),true);
   }else{
    assert.equal(receipt.output.code,'UPLOAD_DEADLINE');
    assert.notEqual(receipt.output.inspection_required,true);
    assert.equal(receipt.cleanup_complete,false);
   }
-  t.mock.timers.tick(diagnostics?6000:7000);
+  t.mock.timers.tick(stalledRecord?6000:7000);
   await finished.promise;
-  if(!diagnostics){
+  if(stalledRecord){
+   const recorded=await uploadReceipt.promise;
+   assert.equal(recorded.operation_id,uploadId);
+   assert.equal(recorded.error.code,'BROWSER_CALL_UNCERTAIN');
+   assert.deepEqual(writtenPhases,['completed','artifact_delivery_upload_receipt']);
+   assert.equal(releases,0);
+  }else{
    assert.equal(releases,1);
    await assert.rejects(access(path),{code:'ENOENT'});
    assert.equal(runtime.artifactDeliveryStatus('delivery').outcome.cleanup_complete,true);
