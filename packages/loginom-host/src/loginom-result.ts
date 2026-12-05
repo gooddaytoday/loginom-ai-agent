@@ -60,20 +60,35 @@ const cleanedOutcomeFields = {
   cleanup_complete: Schema.Literal(true),
   request_rejected: Schema.optional(Schema.Literal(false)),
 }
+const observedAbandonment = Schema.Literal("abandoned_after_observation")
+// Abandonment releases the workspace while keeping the original effect unverified.
+const abandonedOutcome = Schema.Struct({
+  ...cleanedOutcomeFields,
+  status: Schema.Literal("AMBIGUOUS"),
+  resolution: observedAbandonment,
+  goal_verified: Schema.Literal(false),
+})
 const decodeConfirmedRecovery = Schema.decodeUnknownOption(
   Schema.Union([
     Schema.Struct({
       ...confirmedActionFields,
       action_key: Schema.Literal("operation.recover"),
       phase: Schema.Literal("resolved"),
-      output: Schema.Struct({
-        resolution: Schema.Literal("released_after_proof"),
-        original_outcome: Schema.Struct({
-          ...cleanedOutcomeFields,
-          action_key: Schema.Literal("node.apply"),
-          status: Schema.Literal("FAILED"),
+      output: Schema.Union([
+        Schema.Struct({
+          resolution: Schema.Literal("released_after_proof"),
+          original_outcome: Schema.Struct({
+            ...cleanedOutcomeFields,
+            action_key: Schema.Literal("node.apply"),
+            status: Schema.Literal("FAILED"),
+          }),
         }),
-      }),
+        Schema.Struct({
+          resolution: observedAbandonment,
+          goal_verified: Schema.Literal(false),
+          original_outcome: abandonedOutcome,
+        }),
+      ]),
     }),
     Schema.Struct({
       ...confirmedActionFields,
@@ -81,10 +96,13 @@ const decodeConfirmedRecovery = Schema.decodeUnknownOption(
       output: Schema.Struct({
         state: Schema.Literal("resolved"),
         cleanup_confirmed: Schema.Literal(true),
-        outcome: Schema.Struct({
-          ...cleanedOutcomeFields,
-          status: Schema.Literals(["SUCCEEDED", "FAILED", "NOT_APPLIED"]),
-        }),
+        outcome: Schema.Union([
+          Schema.Struct({
+            ...cleanedOutcomeFields,
+            status: Schema.Literals(["SUCCEEDED", "FAILED", "NOT_APPLIED"]),
+          }),
+          abandonedOutcome,
+        ]),
       }),
     }),
   ]),
