@@ -12,8 +12,7 @@ const updateAssets = [
 ]
 const macUpdateAssets = ["latest-mac.yml", "loginom-ai-agent-mac-arm64.zip.blockmap"]
 
-test("0.4.0 release notes require all platforms, matching provenance, checksums and passing reports", async () => {
-  const tag = "v0.4.0"
+test.each(["v0.4.0", "v0.5.0"])("%s release notes require all platforms, matching provenance, checksums and passing reports", async (tag) => {
   const root = resolve(import.meta.dir, "../../../..")
   const dir = await mkdtemp(join(tmpdir(), "loginom-release-notes-"))
   const repository = join(dir, "git")
@@ -73,13 +72,18 @@ test("0.4.0 release notes require all platforms, matching provenance, checksums 
     expect((await run()).exitCode).toBe(0)
     const notes = await Bun.file(join(dir, "notes.md")).text()
     expect(notes).toContain("Pre-release")
-    const manual =
-      "Users of 0.3.9 or 0.3.10 on any platform must install 0.4.0 manually over the existing installation; these versions have their update feed disabled. Keep the existing profile; do not uninstall or delete application data first."
-    expect(notes).toContain(manual)
-    expect(notes).not.toContain("Windows 0.3.9 users")
-    expect(notes).toContain("Recommended screen resolution: 1280×800 or higher.")
-    expect(notes).toContain("New (preview): node dashboards opened from Loginom Studio")
-    expect(notes).toContain("silently drops connections, a session can wait up to about 970 s")
+    if (tag === "v0.4.0") {
+      const manual =
+        "Users of 0.3.9 or 0.3.10 on any platform must install 0.4.0 manually over the existing installation; these versions have their update feed disabled. Keep the existing profile; do not uninstall or delete application data first."
+      expect(notes).toContain(manual)
+      expect(notes).not.toContain("Windows 0.3.9 users")
+      expect(notes).toContain("Recommended screen resolution: 1280×800 or higher.")
+      expect(notes).toContain("New (preview): node dashboards opened from Loginom Studio")
+      expect(notes).toContain("silently drops connections, a session can wait up to about 970 s")
+    } else {
+      expect(notes).toContain("Updates to 0.5.0 are available from 0.4.4 and 0.4.5")
+      expect(notes).toContain("Users of earlier 0.4.x versions must install 0.5.0 manually")
+    }
     for (const name of [...updateAssets, ...macUpdateAssets]) {
       expect(await Bun.file(join(dir, "notes.md")).text()).toContain(name)
       expect(await Bun.file(join(dir, "SHA256SUMS.txt")).text()).toContain(`${digest}  ${name}\n`)

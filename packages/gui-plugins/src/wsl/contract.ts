@@ -51,6 +51,7 @@ export const WslRuntimeCheck = Schema.Struct({
   available: Schema.Boolean,
   version: Schema.NullOr(Schema.String),
   error: Schema.NullOr(Schema.String),
+  downloadsBlocked: Schema.optionalKey(Schema.Boolean),
 })
 
 export type WslRuntimeCheck = typeof WslRuntimeCheck.Type
@@ -63,7 +64,11 @@ export const WslInstalledDistro = Schema.Struct({
 
 export type WslInstalledDistro = typeof WslInstalledDistro.Type
 
-export const WslOnlineDistro = Schema.Struct({ name: Schema.String, label: Schema.String })
+export const WslOnlineDistro = Schema.Struct({
+  name: Schema.String,
+  label: Schema.String,
+  install: Schema.optionalKey(Schema.Literals(["wsl", "appx", "wsl-update"])),
+})
 
 export type WslOnlineDistro = typeof WslOnlineDistro.Type
 
@@ -96,6 +101,7 @@ export const WslServersState = Schema.Struct({
   runtime: Schema.NullOr(WslRuntimeCheck),
   installed: Schema.Array(WslInstalledDistro),
   online: Schema.Array(WslOnlineDistro),
+  onlineBlocked: Schema.optionalKey(Schema.Boolean),
   distroProbes: Schema.Record(Schema.String, WslDistroProbe),
   opencodeChecks: Schema.Record(Schema.String, WslOpencodeCheck),
   pendingRestart: Schema.Boolean,

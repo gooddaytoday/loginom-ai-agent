@@ -27,7 +27,7 @@ afterAll(async () => {
 })
 
 describe("network mode in the global config", () => {
-  test("is online without a value and device for any other value or a broken file", async () => {
+  test("defaults to online, ignores retired modes, and protects device settings and broken files", async () => {
     const config = await temporary("cli-network-read-")
     const write = (name: string, text: string) => Bun.write(path.join(config, name), text)
     expect(await NetworkMode.read(config)).toBe("online")
@@ -37,9 +37,14 @@ describe("network mode in the global config", () => {
     expect(await NetworkMode.read(config)).toBe("device")
     await write("loginom-ai-agent.jsonc", `{\n  // «Интернет»\n  "network": "online",\n}\n`)
     expect(await NetworkMode.read(config)).toBe("online")
-    await write("loginom-ai-agent.jsonc", JSON.stringify({ network: "intranet" }))
-    expect(await NetworkMode.read(config)).toBe("device")
-    await write("loginom-ai-agent.json", JSON.stringify({ network: "online" }))
+    for (const network of ["intranet", "organization"]) {
+      await write("loginom-ai-agent.json", JSON.stringify({ network: "online" }))
+      await write("loginom-ai-agent.jsonc", JSON.stringify({ network }))
+      expect(await NetworkMode.read(config)).toBe("online")
+      await write("loginom-ai-agent.json", JSON.stringify({ network: "device" }))
+      expect(await NetworkMode.read(config)).toBe("device")
+    }
+
     await write("loginom-ai-agent.jsonc", `{ "network": "online"`)
     expect(await NetworkMode.read(config)).toBe("device")
   })

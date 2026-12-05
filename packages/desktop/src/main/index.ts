@@ -2,6 +2,7 @@
 import { marks } from "./lifecycle/marks"
 import { app } from "electron"
 import { acquireApplicationLock, configureApplication } from "./lifecycle/configure"
+import { captureOpenUrl, captureSecondInstance } from "./lifecycle/deep-link"
 import { LoginomResources } from "./loginom/resources"
 import { join } from "node:path"
 import { markCrashSession, monitorMainCrashes } from "./native/crash-logging"
@@ -29,6 +30,10 @@ if (process.argv.includes("--verify-resources"))
     },
   )
 else if (acquireApplicationLock()) {
+  // Buffer incoming links while the first window opens and before the lifecycle module loads.
+  app.on("second-instance", captureSecondInstance)
+
+  if (process.platform === "darwin") app.on("open-url", captureOpenUrl)
   app.once("quit", monitorMainCrashes(writeCrash))
   const logs = logFiles()
   const endSession = markCrashSession(logs.root, logs.run, join(app.getPath("userData"), "Crashpad"), writeCrash)

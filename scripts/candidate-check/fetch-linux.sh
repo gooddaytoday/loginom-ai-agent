@@ -2,7 +2,7 @@
 # B6.2-S: download the CI artifacts of one candidate SHA, check their SHA256SUMS and unpack the Linux CLI.
 #   fetch-linux.sh <sha> <out-dir> [owner/repo]
 # DRY=1 only prints the runs and artifacts found. Needs `gh` with read access to the fork. Writes only under <out-dir>.
-# The Windows artifact (loginom-windows-unsigned-<run id>) is downloaded the same way and copied to the stand by hand.
+# The Windows artifact (loginom-windows-<run id>) is downloaded the same way and copied to the stand by hand.
 set -eu
 sha=$1
 out=$2

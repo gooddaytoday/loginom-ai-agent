@@ -2,6 +2,8 @@ import { Show } from "solid-js"
 import { usePlugin } from "@opencode/plugin/gui"
 import type definition from "./index"
 import type en from "./i18n/en"
+import type { UpdaterState } from "@opencode/plugin/gui/updater"
+import { updateStatus } from "./action"
 
 /** The one update action the row offers: its label, and whether it runs now. */
 export type UpdatesAction = { readonly label: keyof typeof en; readonly run?: string }
@@ -9,12 +11,19 @@ export type UpdatesAction = { readonly label: keyof typeof en; readonly run?: st
 export default function UpdatesSection(props: {
   action: () => UpdatesAction
   run: () => void
+  state?: () => UpdaterState | undefined
   /** Web only: drop the saved copy of the app and load the server's build. */
   reset?: () => void
 }) {
   const ctx = usePlugin<typeof definition>()
   const ui = ctx.ui
   const releaseNotes = ctx.stores.releaseNotes
+
+  const description = () => {
+    const status = updateStatus(props.state?.())
+
+    return ctx.t(status.key, status.version === undefined ? undefined : { version: status.version })
+  }
 
   return (
     <ui.SettingsSection title={ctx.t("section.title")}>
@@ -41,7 +50,7 @@ export default function UpdatesSection(props: {
         />
       </ui.SettingsRow>
 
-      <ui.SettingsRow id="settings-check-updates" title={ctx.t("check.title")} description={ctx.t("check.description")}>
+      <ui.SettingsRow id="settings-check-updates" title={ctx.t("check.title")} description={description()}>
         <ui.Button disabled={!props.action().run} onClick={() => props.run()}>
           {ctx.t(props.action().label)}
         </ui.Button>
