@@ -175,7 +175,8 @@ export function placeBrowserWindow(page, rect, { baseline, confirmed, attempted,
       }
     };
     const x11 = isX11Window(page);
-    const canMaximize = x11 || (process.platform === 'win32' && page.viewportSize?.() === null);
+    const windows = process.platform === 'win32' && page.viewportSize?.() === null;
+    const canMaximize = x11 || windows;
     const minimumWidth = Math.min(rect.width, 1280);
     const viewport = async (pollingSignal = signal) => (await send('Runtime.evaluate', {
       expression: '({width:innerWidth,scale:devicePixelRatio,x:screen.availLeft,y:screen.availTop,' +
@@ -189,7 +190,21 @@ export function placeBrowserWindow(page, rect, { baseline, confirmed, attempted,
       const view = await viewport(pollingSignal);
       return fillsWorkArea(view) && view.width >= minimumWidth;
     };
+    const inWorkArea = view => view?.scale === 1 &&
+      view.x <= rect.x && view.x + view.workWidth >= rect.x + rect.width &&
+      view.y <= rect.y && view.y + view.workHeight >= rect.y + rect.height;
+    const minimumOuterWidth = (observed, view) => minimumWidth + Math.max(0, observed.width - view.width);
+    const windowsBounds = (observed, view) => {
+      if (!inWorkArea(view)) return slot;
+      const width = Math.min(view.workWidth, Math.max(rect.width, minimumOuterWidth(observed, view)));
+      return {...slot, left:Math.min(rect.x, view.x + view.workWidth - width), width};
+    };
+    let windowsView;
     const placement = async observed => {
+      if (windows) {
+        windowsView = await viewport().catch(() => undefined);
+        return windowsBounds(observed, windowsView);
+      }
       if (!x11) return slot;
       const native = await x11Window(page, signal);
       if (!native) {
@@ -202,11 +217,9 @@ export function placeBrowserWindow(page, rect, { baseline, confirmed, attempted,
         let width = rect.width - left - right;
         let x = rect.x + left;
         const view = await viewport().catch(() => undefined);
-        if (view?.scale === 1 && view.x <= rect.x && view.x + view.workWidth >= rect.x + rect.width &&
-            view.y <= rect.y && view.y + view.workHeight >= rect.y + rect.height) {
-          const minimumClient = minimumWidth + Math.max(0, observed.width - view.width);
+        if (inWorkArea(view)) {
           // Use room outside the planned slot if the frame consumes more than the reserved width.
-          width = Math.min(Math.max(width, minimumClient), view.workWidth - left - right);
+          width = Math.min(Math.max(width, minimumOuterWidth(observed, view)), view.workWidth - left - right);
           x = Math.min(x, view.x + view.workWidth - right - width);
         }
         return {left:x, top:rect.y + top, width:Math.max(1, width), height:Math.max(1, rect.height - top - bottom)};
@@ -225,17 +238,23 @@ export function placeBrowserWindow(page, rect, { baseline, confirmed, attempted,
       }
       return slot;
     };
-    const confirm = async observed => {
+    const confirm = async (observed, measured) => {
       if (!canMaximize) return observed;
-      const view = await viewport();
-      if (!fillsWorkArea(view) || view.width >= minimumWidth) return observed;
+      const view = measured ?? await viewport();
+      if (view?.width >= minimumWidth) return observed;
+      const maximize = fillsWorkArea(view);
+      // The measured frame can change when Chromium moves to the target monitor.
+      const adjusted = windows && !maximize ? windowsBounds(observed, view) : slot;
+      if (!maximize && (!windows || adjusted.width <= observed.width)) return observed;
       const current = await readBounds();
       if (!current) return 'layout-unavailable';
       if (!matches(current, observed, 0)) return 'moved';
       if (mayPlace && !mayPlace()) return 'unchanged';
-      onAttempt?.({...slot, windowState:'maximized'});
-      await send('Browser.setWindowBounds', {windowId, bounds:{windowState:'maximized'}});
-      return waitForBounds(fitsMaximized, deadline(signal, 350));
+      onAttempt?.({...adjusted, windowState:maximize ? 'maximized' : 'normal'});
+      await send('Browser.setWindowBounds', {windowId, bounds:maximize ? {windowState:'maximized'} : adjusted});
+      return waitForBounds(maximize ? fitsMaximized : async (next, pollingSignal) =>
+        next && matches(next, {...adjusted, windowState:'normal'}) &&
+        (await viewport(pollingSignal)).width >= minimumWidth, deadline(signal, 350));
     };
     const maximized = canMaximize && await fitsMaximized(bounds);
     const recovered = !confirmed && attempted && (attempted.windowState === 'maximized'
@@ -253,7 +272,7 @@ export function placeBrowserWindow(page, rect, { baseline, confirmed, attempted,
     let normal = bounds;
     let requested = bounds.windowState === 'normal' ? await placement(bounds) : slot;
     const matchesPlacement = observed => matches(observed, {...requested, windowState:'normal'});
-    if (matchesPlacement(bounds)) return confirm(bounds);
+    if (matchesPlacement(bounds)) return confirm(bounds, windowsView);
     if (confirmed || recovered) return 'unchanged';
     if (resume || bounds.windowState !== 'normal') {
       signal.throwIfAborted();
@@ -265,10 +284,10 @@ export function placeBrowserWindow(page, rect, { baseline, confirmed, attempted,
       if (typeof restored === 'string') return restored;
       normal = restored;
       requested = await placement(restored);
-      if (matchesPlacement(restored)) return confirm(restored);
+      if (matchesPlacement(restored)) return confirm(restored, windowsView);
     }
-    // Looking up a native frame takes time. Respect a move or newly started work during the lookup.
-    if (x11) {
+    // Measuring the frame takes time. Respect a move or newly started work during the lookup.
+    if (x11 || windows) {
       const current = await readBounds();
       if (!current) return 'layout-unavailable';
       if (!matches(current, normal, 0)) return 'moved';

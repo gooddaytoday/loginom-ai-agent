@@ -599,7 +599,9 @@ test("X11 positioning keeps the title bar on screen and preserves the 1280 CSS p
   }
 })
 
-function decoratedWindow(t, { platform = "linux", width = 1288, height = 900, initial, frame = [12, 12, 31, 16] }) {
+function decoratedWindow(t, {
+  platform = "linux", width = 1288, height = 900, initial, frame = [12, 12, 31, 16], windowsFrame = 16,
+}) {
   t.mock.property(process, "platform", platform)
   t.mock.property(process, "env", { ...process.env, DISPLAY: ":74", WAYLAND_DISPLAY: "" })
   let manager = "live"
@@ -624,11 +626,12 @@ function decoratedWindow(t, { platform = "linux", width = 1288, height = 900, in
       if (method === "Browser.getWindowForTarget") return { windowId: 25, bounds }
       if (method === "Browser.getWindowBounds") return { bounds }
       if (method === "SystemInfo.getProcessInfo") return { processInfo: [{ type: "browser", id: 42 }] }
-      if (method === "Runtime.evaluate") return {
-        result: { value: {
+      if (method === "Runtime.evaluate") {
+        const chromeWidth = typeof windowsFrame === "function" ? windowsFrame(bounds) : windowsFrame
+        return { result: { value: {
           x: 0, y: 0, workWidth: width, workHeight: height, scale: 1,
-          width: bounds.windowState === "maximized" ? width : bounds.width - (platform === "win32" ? 16 : 0),
-        } },
+          width: bounds.windowState === "maximized" ? width : bounds.width - (platform === "win32" ? chromeWidth : 0),
+        } } }
       }
       assert.equal(method, "Browser.setWindowBounds")
       if (params.bounds.windowState === "maximized") {
@@ -673,6 +676,37 @@ test("Windows maximizes the 1280px work area if the normal viewport is 1264px", 
   const attempted = { ...normal, windowState: "maximized" }
   assert.deepEqual(await placeBrowserWindow(win.page, rect, { baseline: normal, attempted }), placed)
   assert.equal(win.xpropCalls(), 0)
+})
+
+for (const { name, width, left, outerWidth, windowsFrame, expectedLeft } of [
+  { name: "overlay", width: 1600, left: 320, outerWidth: 1280, windowsFrame: 16, expectedLeft: 304 },
+  { name: "beside", width: 2560, left: 1150, outerWidth: 1280, windowsFrame: 16, expectedLeft: 1150 },
+  { name: "overlay with a wider frame", width: 1600, left: 304, outerWidth: 1296, windowsFrame: 24, expectedLeft: 296 },
+]) {
+  test("Windows keeps an ordinary Loginom window usable in " + name, async (t) => {
+    const rect = { x: left, y: 0, width: outerWidth, height: 900 }
+    const normal = { windowState: "normal", left, top: 0, width: outerWidth, height: 900 }
+    const win = decoratedWindow(t, { platform: "win32", width, initial: normal, windowsFrame })
+
+    const placed = await prepareBrowserWindow(win.page, rect)
+    assert.deepEqual(placed, { ...normal, left: expectedLeft, width: 1280 + windowsFrame })
+    assert.deepEqual(await placeBrowserWindow(win.page, rect, { baseline: placed }), placed)
+    assert.deepEqual(await placeBrowserWindow(win.page, rect, { baseline: placed, confirmed: placed }), placed)
+    assert.equal(win.xpropCalls(), 0)
+  })
+}
+
+test("Windows corrects the normal viewport when the frame changes during placement", async (t) => {
+  const rect = { x: 1150, y: 0, width: 1296, height: 900 }
+  const win = decoratedWindow(t, {
+    platform: "win32",
+    width: 2560,
+    initial: { windowState: "normal", left: 0, top: 0, width: 1296, height: 900 },
+    windowsFrame: bounds => bounds.left < rect.x ? 16 : 24,
+  })
+  const placed = await prepareBrowserWindow(win.page, rect)
+  assert.deepEqual(placed, { windowState: "normal", left: 1150, top: 0, width: 1304, height: 900 })
+  assert.deepEqual(await placeBrowserWindow(win.page, rect, { baseline: placed }), placed)
 })
 
 test("a missing or invalid EWMH owner makes retained X11 frames unusable", async (t) => {
