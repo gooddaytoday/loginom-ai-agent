@@ -1,6 +1,7 @@
 import test from "node:test"
 import assert from "node:assert/strict"
 import { createRequire } from "node:module"
+import { linkPage, runtime } from "../client/test/support/executor-fixture.mjs"
 import { runtimeCallTimeout } from "../src/call-timeout.mjs"
 
 const require = createRequire(new URL("../client/package.json", import.meta.url))
@@ -37,6 +38,62 @@ test("browser recovery control covers handoff and composed verification; its bro
   assert.equal(runtimeCallTimeout("dock_browser_recovery", { action: "finish" }), 300_000)
   assert.equal(runtimeCallTimeout("browser_click", { target: "e1" }), 105_000)
 })
+
+for (const action_key of ["package.save_as", "package.save_checkpoint"]) {
+  test(`${action_key} returns a receipt for a Save confirmed after 110 seconds`, { timeout: 5000 }, async (t) => {
+    const page = linkPage()
+    const saveStarted = Promise.withResolvers()
+    const click = page.click.bind(page)
+    const delay = 110_000
+    let submissions = 0
+    page.click = async (item) => {
+      if (item.symbol === "file_dialog.confirm" && page.dialog === "save") {
+        submissions++
+        const complete = new Promise((resolve) => setTimeout(resolve, delay))
+        saveStarted.resolve()
+        await complete
+        page.clock += delay
+      }
+      await click(item)
+    }
+    const engine = runtime(page)
+    const client = new Client({ name: "save-owner", version: "1" })
+    const server = new Server({ name: "save-runtime", version: "1" }, { capabilities: { tools: {} } })
+    server.setRequestHandler(CallToolRequestSchema, async ({ params }, { signal }) => {
+      const { action_key, parameters, operation_id: operationId } = params.arguments
+      const receipt = params.name === "dock_action_run"
+        ? await engine.run(action_key, parameters, { operationId, signal })
+        : await engine.inspect({ operationId, signal })
+      return { content: [{ type: "text", text: JSON.stringify(receipt) }] }
+    })
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
+    await server.connect(serverTransport)
+    await client.connect(clientTransport)
+    t.after(async () => { await client.close(); await server.close() })
+    t.mock.timers.enable({ apis: ["setTimeout", "Date"] })
+    const call = (name, args) => client.callTool({ name, arguments: args }, undefined,
+      { timeout: runtimeCallTimeout(name, args) })
+    const operation_id = "slow-save"
+    const path = "/user/data/packages/slow-save.lgp"
+    const response = call("dock_action_run", { action_key, operation_id, parameters: { path, conflict_policy: "fail" } })
+      .then(reply => ({ reply }), error => ({ error: error.message }))
+    await Promise.race([saveStarted.promise, response])
+    t.mock.timers.tick(delay)
+    const { reply, error } = await response
+    assert.equal(error, undefined)
+    const receipt = JSON.parse(reply.content[0].text)
+    assert.equal(receipt.status, "SUCCEEDED", JSON.stringify(receipt))
+    assert.equal(receipt.operation_id, operation_id)
+    assert.equal(receipt.output.package_ref.path, path)
+
+    const inspected = await call("dock_operation_inspect", { operation_id })
+    const { output } = JSON.parse(inspected.content[0].text)
+    assert.equal(output.state, "resolved")
+    assert.equal(output.cleanup_confirmed, true)
+    assert.deepEqual(output.outcome, receipt)
+    assert.equal(submissions, 1)
+  })
+}
 
 for (const [elapsed, workspace] of [
   [115_000, { status: "READY", created_draft: true }],

@@ -175,6 +175,31 @@ test('ownership refuses unrecognized native file attributes and changes while re
   await assert.rejects(storage.verifiedVersion(original),/File version changed while reading/);
 });
 
+test('comparing the same saved files keeps the previous card usable', async t => {
+  const {copy, review, server, status} = await fixture(t);
+  const previous = await review();
+  const repeated = await server.execute('review', {path:copy, deadlineAt:Date.now()+10_000});
+  assert.equal(repeated.revision, previous.revision);
+  assert.deepEqual(await status(previous.revision), {kind:'draft'});
+  const saved = await server.execute('save-version', {revision:previous.revision});
+  assert.deepEqual(await status(previous.revision), {kind:'saved', ...saved});
+});
+
+test('after undo, comparing unchanged files leaves the same card able to publish again', async t => {
+  const {copy, review, server, status} = await fixture(t);
+  const previous = await review();
+  const first = await server.execute('save-version', {revision:previous.revision});
+  await server.execute('undo-save', {path:first.path, recordID:first.recordID});
+
+  assert.equal(await server.execute('review', {path:copy, deadlineAt:Date.now()+10_000}), null);
+  assert.deepEqual(await status(previous.revision), {kind:'draft'});
+  const published = await server.execute('save-version', {revision:previous.revision});
+  assert.equal(published.path, first.path);
+  assert.notEqual(published.recordID, first.recordID);
+  await assert.rejects(server.execute('undo-save', {path:first.path, recordID:first.recordID}), {code:'copy_changed'});
+  assert.deepEqual(await status(previous.revision), {kind:'saved', ...published});
+});
+
 test('the confirmed revision refuses another client’s save or dirty edit without writing the original', async t => {
   const {files, copy, server, runtime, events, review} = await fixture(t);
   const report = await review();
@@ -246,8 +271,9 @@ for (const bytes of ['new edit in the second tab', edited]) {
     await server.execute('undo-save', {path:tabB.path, recordID:tabB.recordID});
 
     files.set(copy, bytes);
-    const next = await review();
-    const version = await server.execute('save-version', {revision:next.revision});
+    const revision = (await review())?.revision ?? first.revision;
+    assert.equal(revision === first.revision, bytes === edited);
+    const version = await server.execute('save-version', {revision});
     assert.equal(version.path, tabA.path);
 
     const reopened = runtime();
@@ -260,7 +286,7 @@ for (const bytes of ['new edit in the second tab', edited]) {
     assert.equal(files.get(version.path), bytes);
     assert.equal(files.get(original), 'original package');
     assert.equal(files.has(backupPath), false);
-    assert.deepEqual(await status(next.revision), {kind:'saved', ...version});
+    assert.deepEqual(await status(revision), {kind:'saved', ...version});
     await reopened.execute('undo-save', {path:version.path, recordID:version.recordID});
     assert.equal(files.has(version.path), false);
   });
@@ -1062,6 +1088,9 @@ test('an older review cannot acquire a later publication from the same draft', a
   const earlier = await review();
   const prior = await server.execute('save-version', {revision:earlier.revision});
   await server.execute('undo-save', {path:prior.path, recordID:prior.recordID});
+  files.set(earlier.copyPath, 'an intervening change to the draft');
+  assert.notEqual((await review()).copyHash, earlier.copyHash);
+  files.set(earlier.copyPath, edited);
   const later = await review();
   const published = await server.execute('save-version', {revision:later.revision});
 

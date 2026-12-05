@@ -454,7 +454,7 @@ export function PackageChangesCard(props: {
       case "discarded":
         return ctx.t("changes.discarded")
       case "stale":
-        return ctx.t("changes.error.stale")
+        return ctx.t("changes.stale")
       case "unavailable":
         return ctx.t(state().kind === "loading" ? "changes.loading" : "changes.unavailable")
       case "pendingDiscard":
