@@ -1,4 +1,4 @@
-import { createMemo, For, type JSX, onCleanup, Show, splitProps } from "solid-js"
+import { createEffect, createMemo, For, type JSX, onCleanup, Show, splitProps } from "solid-js"
 import { createStore } from "solid-js/store"
 import { createResizeObserver } from "@solid-primitives/resize-observer"
 import { Popover } from "@kobalte/core/popover"
@@ -602,10 +602,13 @@ function HomeProjectRow(
   const serverUnreachable = () => isServerFailed(props.serverHealth(props.server))
 
   const contextMenuID = () => projectContextMenuID(props.server, props.project.worktree)
-  onCleanup(() => {
+  // The parent server branch can already be disposed when the row is removed.
+  createEffect(() => {
     const id = contextMenuID()
 
-    if (props.contextMenuOpen(id)) props.onSetContextMenuOpen(id, false)
+    onCleanup(() => {
+      if (props.contextMenuOpen(id)) props.onSetContextMenuOpen(id, false)
+    })
   })
 
   return (

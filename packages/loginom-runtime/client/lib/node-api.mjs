@@ -352,7 +352,7 @@ export function validateNodeApplyEnvelope(args) {
  }
  return args;
 }
-export async function dispatchNodeApi(runtime,name,args,{signal,scanReceipt,continuation}={}) {
+export async function dispatchNodeApi(runtime,name,args,{signal,scanReceipt,continuation,requestStartedAt}={}) {
  const definition=runtime.tools.find(tool=>tool.name===name);
  if(!definition||!isNodeApiTool(name))throw Error('Node operation tool is unavailable in this session');
  if(name==='dock_node_read'){
@@ -373,9 +373,9 @@ export async function dispatchNodeApi(runtime,name,args,{signal,scanReceipt,cont
   case 'dock_node_cancel':return runtime.cancelNodeApply(args.operation_id);
   case 'dock_node_stop':return runtime.stopNodeApply(args.operation_id);
   case 'dock_node_delete':return runtime.deleteNode(args,{signal});
-  case 'dock_artifact_deliver':return runtime.deliverArtifact(args,{signal});
+  case 'dock_artifact_deliver':return runtime.deliverArtifact(args,{signal,requestStartedAt});
   case 'dock_artifact_delivery_cancel':return runtime.cancelArtifactDelivery(args.operation_id);
   case 'dock_artifact_delivery_status':return runtime.artifactDeliveryStatus(args.operation_id);
-  case 'dock_artifact_delivery_resume':return runtime.resumeArtifactDelivery(args,{signal});
+  case 'dock_artifact_delivery_resume':return runtime.resumeArtifactDelivery(args,{signal,requestStartedAt});
  }
 }

@@ -3,6 +3,7 @@ import { showToast } from "@opencode/ui/toast"
 import { createEffect, createSignal, onCleanup, untrack } from "solid-js"
 import type { ElectronAPI } from "../api-types"
 import type { StartupEvent } from "../startup/machine"
+import { syncOnboardingCatalogs } from "./catalog"
 import {
   createOnboardingState,
   selectOnboardingWaiting,
@@ -89,10 +90,14 @@ export function DesktopFirstLaunchOnboarding(props: {
 
           if (!ctx) return
 
+          const location = { directory }
+
           return Promise.all([
             ctx.projects.add(directory),
-            ctx.data.location.provider.sync({ directory }),
-            ctx.data.location.model.sync({ directory }),
+            syncOnboardingCatalogs(
+              [() => ctx.data.location.provider.sync(location), () => ctx.data.location.model.sync(location)],
+              () => props.dispatch({ type: "onboarding.catalog-retrying" }),
+            ),
           ])
         }).then(
           () => dispatch({ type: "seed.succeeded", revealed: revealed(), canOpenDraft: canOpenDraft() }),
