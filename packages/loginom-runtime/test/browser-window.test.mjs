@@ -600,12 +600,13 @@ test("X11 positioning keeps the title bar on screen and preserves the 1280 CSS p
 })
 
 function decoratedWindow(t, {
-  platform = "linux", width = 1288, height = 900, initial, frame = [12, 12, 31, 16], windowsFrame = 16,
+  platform = "linux", width = 1288, height = 900, initial, frame = [12, 12, 31, 16], windowsFrame = 16, settle,
 }) {
   t.mock.property(process, "platform", platform)
   t.mock.property(process, "env", { ...process.env, DISPLAY: ":74", WAYLAND_DISPLAY: "" })
   let manager = "live"
   let bounds = initial
+  let settling
   let xpropCalls = 0
   t.mock.method(childProcess, "execFile", (_file, args, _options, finish) => {
     xpropCalls++
@@ -624,7 +625,14 @@ function decoratedWindow(t, {
   const chrome = {
     async send(method, params) {
       if (method === "Browser.getWindowForTarget") return { windowId: 25, bounds }
-      if (method === "Browser.getWindowBounds") return { bounds }
+      if (method === "Browser.getWindowBounds") {
+        const observed = bounds
+        if (settling) {
+          bounds = settling
+          settling = undefined
+        }
+        return { bounds: observed }
+      }
       if (method === "SystemInfo.getProcessInfo") return { processInfo: [{ type: "browser", id: 42 }] }
       if (method === "Runtime.evaluate") {
         const chromeWidth = typeof windowsFrame === "function" ? windowsFrame(bounds) : windowsFrame
@@ -640,6 +648,7 @@ function decoratedWindow(t, {
           : { windowState: "maximized", left: 0, top: 19, width, height: height - 19 }
       } else {
         bounds = { ...bounds, ...params.bounds }
+        settling = settle?.(bounds)
       }
     },
     async detach() {},
@@ -721,12 +730,31 @@ test("a missing or invalid EWMH owner makes retained X11 frames unusable", async
   }
 })
 
-test("a previously preserved X11 placement is discarded after the window manager disappears", async (t) => {
-  const rect = { x: 312, y: 0, width: 1288, height: 900 }
-  const normal = { windowState: "normal", left: 312, top: 20, width: 1288, height: 875 }
-  const win = decoratedWindow(t, { width: 1600, frame: null, initial: normal })
-  assert.deepEqual(await prepareBrowserWindow(win.page, rect), normal)
-  win.setManager("absent")
-  assert.deepEqual(await placeBrowserWindow(win.page, rect, { baseline: normal }),
-    { windowState: "normal", left: 312, top: 0, width: 1288, height: 900 })
+for (const { mode, width, x } of [
+  { mode: "beside", width: 2560, x: 1272 },
+  { mode: "overlay", width: 1600, x: 312 },
+]) {
+  test("X11 startup and Show use the " + mode + " slot when the live WM reports no frame", async (t) => {
+    const rect = { x, y: 0, width: 1288, height: 900 }
+    const initial = { windowState: "normal", left: 4, top: 21, width: 1288, height: 875 }
+    const win = decoratedWindow(t, { width, frame: null, initial })
+    const expected = { windowState: "normal", left: x, top: 0, width: 1288, height: 900 }
+
+    const startup = await prepareBrowserWindow(win.page, rect)
+    const shown = await placeBrowserWindow(win.page, rect, { baseline: startup })
+    assert.deepEqual({ startup, shown, actual: win.bounds() }, { startup: expected, shown: expected, actual: expected })
+  })
+}
+
+test("X11 Show accepts a settled startup placement when the live WM reports no frame", async (t) => {
+  const rect = { x: 1272, y: 0, width: 1288, height: 900 }
+  const win = decoratedWindow(t, {
+    width: 2560, frame: null,
+    initial: { windowState: "normal", left: 4, top: 21, width: 1288, height: 875 },
+    settle: requested => ({ ...requested, top: -1 }),
+  })
+
+  const startup = await prepareBrowserWindow(win.page, rect)
+  const shown = await placeBrowserWindow(win.page, rect, { baseline: startup })
+  assert.deepEqual(shown, { windowState: "normal", left: 1272, top: -1, width: 1288, height: 900 })
 })
