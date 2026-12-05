@@ -86,11 +86,19 @@ class DesktopReadEvidenceTests(unittest.TestCase):
             return dict(phase=phase, recorded_at=f'1970-01-01T00:00:{t:02d}Z', session_id=runtime,
                         operation_id=op, **details)
 
-        process = dict(process_id='1.1', owner=dict(verified=True, source='native_process_model_identity', node_id='node'),
-                       progress_state=dict(verified=True, source='native_progress_record', state='running'))
-        snapshot = dict(verified=True, root_id='root', node_context=dict(verified=True, **owner), processes=[process])
-        observed = event('node_observation_sample', 7, 'source', readiness=dict(condition='new node execution completed'),
-                         outcome=dict(output=dict(node_processes=snapshot)))
+        progress = dict(verified=True, source='native_progress_record', state='running', terminal=False)
+        group = dict(process_id='1', record_id='rg', parent_id=None, progress_state=progress)
+        process = dict(process_id='1.1', record_id='rp', parent_id='1', progress_state=progress,
+                       owner=dict(verified=True, source='native_process_model_identity', node_id='node'))
+        snapshot = dict(verified=True, inventory_complete=True, root_id='root',
+                        node_context=dict(verified=True, surface='graph', **owner), processes=[group, process])
+        procedure = dict(internal_provenance='client_node_procedure_v1', action_key='node.apply', action_revision='1')
+        condition = 'new node execution completed'
+        anchor = event('node_observation_timeout', 6, 'source', step=10, internal_operation_id='source:n10',
+                       condition=condition, effect_possible=False, attempts=8, **procedure)
+        observed = event('node_observation_sample', 7, 'source', step=11, internal_operation_id='source:n11',
+                         sample=0, attempts=1, readiness=dict(condition=condition, policy='semantic_condition_v2', satisfied=False),
+                         outcome=dict(status='SUCCEEDED', output=dict(node_processes=snapshot)), **procedure)
         events = [
             event('node_apply_prepared', 2, 'source', request=dict(target=dict(type=target), finish='execute')),
             event('node_checkpoint', 8 if waiting else 3, 'source',
@@ -100,10 +108,8 @@ class DesktopReadEvidenceTests(unittest.TestCase):
                 parameters=dict(source_operation_id='source', execution_policy='existing'))),
         ]
         if waiting:
-            events.insert(1, event('node_observation_sample', 3, 'source',
-                                   readiness=dict(condition='new node execution completed'),
-                                   outcome=observed['outcome']))
-            events.append(observed)
+            events.extend([dict(observed, step=10, internal_operation_id='source:n10', recorded_at='1970-01-01T00:00:03Z'),
+                           anchor, observed])
         port = dict(port=0, row_count=3, sample_complete=True, fresh=True, precision=dict(numbers_verified=True),
                     schema=[dict(name=name, type='integer', label=name) for name in ['RowID', 'Amount']],
                     sample=[[dict(type='integer', value=str(v), is_null=False) for v in (i, i*2)] for i in [1, 2, 3]])
@@ -271,6 +277,11 @@ class DesktopReadEvidenceTests(unittest.TestCase):
             self.assertEqual(evidence['status'], 'PASS')
             self.assertEqual([a['id'] for a in evidence['turns'][0]['assistants']], ['tool', 'a1'])
             self.assertEqual([a['id'] for a in evidence['turns'][1]['assistants']], ['tool-2', 'a2'])
+            if waiting:
+                pending = evidence['pending_observation']
+                self.assertEqual((pending['after_phase'], pending['after_step'], pending['sample_step']),
+                                 ('node_observation_timeout', 'source:n10', 'source:n11'))
+                self.assertEqual(pending['progress']['state'], 'running')
             for path in [warm, cold]:
                 with self.subTest(actual=path.name):
                     wrong = csv.replace('3;6', '3;42').encode()
@@ -289,6 +300,14 @@ class DesktopReadEvidenceTests(unittest.TestCase):
             self.assertNotEqual(bad.returncode, 0)
             self.assertIn('COLD_OUTPUT_NOT_UNIQUELY_MATCHED', bad.stderr)
             if waiting:
+                # The published sample was captured before turn two. Only its queued write moved past turn two.
+                for change in (dict(recorded_at='1970-01-01T00:00:04Z'),
+                               dict(operation_id='foreign', internal_operation_id='foreign:n10'),
+                               dict(step=9, internal_operation_id='source:n9')):
+                    with self.subTest(anchor=change):
+                        bad = verify([dict(e, **change) if e is anchor else e for e in events])
+                        self.assertNotEqual(bad.returncode, 0, 'unproved lower bound accepted')
+                        self.assertIn('DESKTOP_FRESH_PENDING_OBSERVATION_MISSING', bad.stderr)
                 # The launch snapshot is still present. Only the dedicated
                 # second-turn sample may prove that this native worker was pending.
                 for change in [dict(recorded_at='1970-01-01T00:00:04Z'), dict(operation_id='foreign'),
@@ -299,6 +318,6 @@ class DesktopReadEvidenceTests(unittest.TestCase):
                         self.assertIn('DESKTOP_FRESH_PENDING_OBSERVATION_MISSING', bad.stderr)
                 terminal = dict(process, progress_state=dict(process['progress_state'], state='completed'))
                 bad = verify([e if e is not observed else dict(
-                    e, outcome=dict(output=dict(node_processes=dict(snapshot, processes=[terminal])))) for e in events])
+                    e, outcome=dict(output=dict(node_processes=dict(snapshot, processes=[group, terminal])))) for e in events])
                 self.assertNotEqual(bad.returncode, 0)
                 self.assertIn('DESKTOP_FRESH_PENDING_OBSERVATION_MISSING', bad.stderr)

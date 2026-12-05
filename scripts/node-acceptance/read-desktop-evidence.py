@@ -170,31 +170,14 @@ def verify(kind, session_export, journal, source, downloaded, cold_csv, node, co
     assert original_checkpoints, 'DESKTOP_ORIGINAL_EXECUTION_CHANGED'
     checkpoint_line, checkpoint = original_checkpoints[-1]
     lines = dict(source=source_line, original_checkpoint=checkpoint_line, read=read_line)
+    wait_evidence = {}
     if kind == 'read-wait-running':
-        # A new observation window samples the original worker again even when its state is unchanged.
-        pending = []
-        for line, event in window:
-            if not (source_line < line < checkpoint_line and event.get('operation_id') == source
-                    and event.get('phase') == 'node_observation_sample'
-                    and event.get('readiness', {}).get('condition') == 'new node execution completed'
-                    and event['session_id'] == original['session_id']):
-                continue
-            snapshot = event.get('outcome', {}).get('output', {}).get('node_processes', {})
-            context = snapshot.get('node_context', {})
-            if not (snapshot.get('verified') is True and context.get('verified') is True and
-                    all(context.get(key) == owner[key] for key in OWNER_KEYS)):
-                continue
-            for process in snapshot.get('processes', []):
-                progress = process.get('progress_state', {})
-                native_owner = process.get('owner', {})
-                if (native_owner.get('verified') is True and native_owner.get('source') == 'native_process_model_identity'
-                        and native_owner.get('node_id') == owner['node_id']
-                        and progress.get('verified') is True and progress.get('source') == 'native_progress_record'
-                        and progress.get('state') in ('not_started', 'running', 'not_responding')
-                        and execution == f"{owner['document_id']}:{snapshot['root_id']}:{process['process_id'].split('.')[0]}"):
-                    pending.append(line)
+        pending = runner['pending_read_observations'](
+            ((line, event) for line, event in window if line > source_line),
+            (checkpoint_line, checkpoint), owner, execution, boundary)
         assert pending, 'DESKTOP_FRESH_PENDING_OBSERVATION_MISSING'
-        lines['pending'] = pending[0]
+        lines['pending'] = pending[0]['line']
+        wait_evidence['pending_observation'] = pending[0]
     else:
         assert at(checkpoint) < boundary, 'DESKTOP_RETAINED_EXECUTION_NOT_COMPLETED_BEFORE_READ'
 
@@ -288,7 +271,7 @@ for (const ports of actual) matchExpectedOutputs(ports, expected)
         runner['check_csv'](path, expected['outputs'][0], null_marker=expected['null_marker'])
     return dict(status='PASS', case=kind, lines=lines, sessionID=session, source_operation_id=source,
                 read_operation_id=read['operation_id'], execution_id=execution, node=owner,
-                warm=warm, cold=cold, package=package, cold_sessionID=cold_session,
+                warm=warm, cold=cold, package=package, cold_sessionID=cold_session, **wait_evidence,
                 turns=[dict(user=transport['model_evidence'](user),
                             assistants=[transport['model_evidence'](m) for m in assistants])
                        for user, assistants in turns])

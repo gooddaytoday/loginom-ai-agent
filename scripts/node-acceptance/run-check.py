@@ -1287,6 +1287,87 @@ for(const stage of JSON.parse(readFileSync(0,'utf8')))
     assert result.returncode == 0, 'TEXT_FOLDER_PORT_VALUES: ' + result.stderr[:2000]
 
 
+def journal_time(event):
+    return datetime.fromisoformat(event['recorded_at'].replace('Z', '+00:00')).timestamp()
+
+
+def pending_read_observations(events, checkpoint, node, execution, boundary):
+    """Use a predecessor's durable acknowledgement to bound a native capture."""
+    checkpoint_line, original = checkpoint
+    completed_at = journal_time(original)
+    source = original['operation_id']
+    condition = 'new node execution completed'
+    samples, timeouts = {}, {}
+    pending = []
+    for line, event in events:
+        step = event.get('step')
+        if not (line < checkpoint_line and event.get('operation_id') == source
+                and event['session_id'] == original['session_id']
+                and event.get('internal_provenance') == 'client_node_procedure_v1'
+                and event.get('action_key') == 'node.apply' and type(step) is int and step > 0
+                and event.get('internal_operation_id') == f'{source}:n{step}'):
+            continue
+        if (event.get('phase') == 'node_observation_timeout' and event.get('condition') == condition
+                and event.get('effect_possible') is False):
+            timeouts[step] = (line, event)
+            continue
+        readiness = event.get('readiness', {})
+        sample, attempts = event.get('sample'), event.get('attempts')
+        if not (event.get('phase') == 'node_observation_sample' and readiness.get('condition') == condition
+                and readiness.get('policy') == 'semantic_condition_v2' and readiness.get('satisfied') is False
+                and type(sample) is int and type(attempts) is int and 0 <= sample < attempts
+                and event.get('outcome', {}).get('status') == 'SUCCEEDED'):
+            continue
+        previous = samples.get(step)
+        samples[step] = (line, event)
+        predecessors = [timeouts.get(step - 1)]
+        # Within one observe call each new attempt follows the preceding sample's ACK.
+        # A timed-out observe is awaited before waitCompleted starts its next window.
+        if previous and previous[1]['sample'] < sample and previous[1]['attempts'] < attempts:
+            predecessors.append(previous)
+        written_at = journal_time(event)
+        anchor = next((p for p in predecessors if p and p[0] < line
+                       and p[1].get('action_revision') == event.get('action_revision')
+                       and boundary <= journal_time(p[1]) <= written_at < completed_at), None)
+        if anchor is None:
+            continue
+        snapshot = event['outcome'].get('output', {}).get('node_processes', {})
+        ctx = snapshot.get('node_context', {})
+        if not (snapshot.get('verified') is True and snapshot.get('inventory_complete') is True
+                and ctx.get('verified') is True and ctx.get('surface') == 'graph'
+                and all(ctx.get(k) == node[k] for k in ('document_id', 'workflow_id', 'node_id'))):
+            continue
+        processes = snapshot['processes']
+        groups = [row for row in processes if row.get('parent_id') is None and row.get('record_id')
+                  and execution == f"{node['document_id']}:{snapshot['root_id']}:{row['process_id']}"]
+        if len(groups) != 1: continue
+        group = groups[0]
+        group_id = group['process_id']
+        children = [row for row in processes if row.get('parent_id') == group_id and row.get('record_id')
+                    and row['process_id'].rpartition('.')[0] == group_id
+                    and row.get('owner', {}).get('verified') is True
+                    and row['owner'].get('source') == 'native_process_model_identity'
+                    and row['owner'].get('node_id') == node['node_id']]
+        if len(children) != 1: continue
+        child = children[0]
+        progress = child.get('progress_state', {})
+        group_progress = group.get('progress_state', {})
+        if (progress.get('verified') is True and progress.get('source') == 'native_progress_record'
+                and progress.get('terminal') is False
+                and (progress.get('state') in ('running', 'not_responding')
+                     or (progress.get('state') == 'not_started' and group_progress.get('verified') is True
+                         and group_progress.get('source') == 'native_progress_record'
+                         and group_progress.get('state') == 'running'))):
+            after_line, after_event = anchor
+            pending.append(dict(line=line, process_id=child['process_id'], process_record_id=child['record_id'],
+                                root_id=snapshot['root_id'], group_record_id=group['record_id'], owner=child['owner'],
+                                progress=progress, operation_id=source, sample_step=event['internal_operation_id'],
+                                after_line=after_line, after_phase=after_event['phase'], after_step=after_event['internal_operation_id'],
+                                after_recorded_at=after_event['recorded_at'], sample_recorded_at=event['recorded_at'],
+                                turn_started_at=boundary, checkpoint_recorded_at=original['recorded_at']))
+    return pending
+
+
 def check_read_turns(profile, folder, kind):
     turns = [event for _, event in records(folder / 'turns.jsonl')]
     assert [(t['turn'], t['event']) for t in turns] == [(1, 'submitted'), (1, 'completed'), (2, 'submitted'), (2, 'completed')], 'READ_TURN_BOUNDARIES'
@@ -1302,8 +1383,7 @@ def check_read_turns(profile, folder, kind):
     assert all(type(stamp) is int for stamp in created) and 0 < created[0] < created[1], 'READ_TURN_ACCEPTANCE_UNPROVED'
     start, boundary = (stamp / 1000 for stamp in created)
     events = [(str(log), line, event) for log in profile.rglob('execution-events.jsonl') for line, event in records(log)]
-    def at(event):
-        return datetime.fromisoformat(event['recorded_at'].replace('Z', '+00:00')).timestamp()
+    at = journal_time
     def after(event):
         return at(event) >= boundary
     prepared = {e['operation_id']: e for _, _, e in events if e.get('phase') == 'node_apply_prepared'}
@@ -1343,42 +1423,10 @@ def check_read_turns(profile, folder, kind):
                  source_operation_id=source, source_journal=source_path, source_line=source_line)
     if kind == 'read-wait-running':
         assert turns[2].get('native_execution', {}).get('execution_id') == execution, 'READ_NATIVE_EXECUTION_CHANGED'
-        pending = []
-        completed_at = at(original)
-        for p, n, e in events:
-            if not (p == source_path and n < source_line and e.get('operation_id') == source
-                    and e.get('phase') == 'node_observation_sample' and boundary <= at(e) < completed_at):
-                continue
-            snapshot = e.get('outcome', {}).get('output', {}).get('node_processes', {})
-            ctx = snapshot.get('node_context', {})
-            if not (snapshot.get('verified') is True and snapshot.get('inventory_complete') is True
-                    and ctx.get('verified') is True and ctx.get('surface') == 'graph'
-                    and all(ctx.get(k) == node[k] for k in ('document_id', 'workflow_id', 'node_id'))):
-                continue
-            processes = snapshot['processes']
-            groups = [row for row in processes if row.get('parent_id') is None and row.get('record_id')
-                      and execution == f"{node['document_id']}:{snapshot['root_id']}:{row['process_id']}"]
-            if len(groups) != 1: continue
-            group = groups[0]
-            group_id = group['process_id']
-            children = [row for row in processes if row.get('parent_id') == group_id and row.get('record_id')
-                        and row['process_id'].rpartition('.')[0] == group_id
-                        and row.get('owner', {}).get('verified') is True
-                        and row['owner'].get('source') == 'native_process_model_identity'
-                        and row['owner'].get('node_id') == node['node_id']]
-            if len(children) != 1: continue
-            child = children[0]
-            progress = child.get('progress_state', {})
-            group_progress = group.get('progress_state', {})
-            if (progress.get('verified') is True and progress.get('source') == 'native_progress_record'
-                    and progress.get('terminal') is False
-                    and (progress.get('state') in ('running', 'not_responding')
-                         or (progress.get('state') == 'not_started' and group_progress.get('verified') is True
-                             and group_progress.get('source') == 'native_progress_record'
-                             and group_progress.get('state') == 'running'))):
-                pending.append(dict(journal=p, line=n, process_id=child['process_id']))
+        pending = pending_read_observations(((n, e) for p, n, e in events if p == source_path),
+                                            (source_line, original), node, execution, boundary)
         assert pending, 'READ_SAME_EXECUTION_PENDING_NOT_OBSERVED'
-        proof['pending'] = pending
+        proof['pending'] = [dict(p, journal=source_path) for p in pending]
     write(folder / 'read-turn-proof.json', proof)
     return execution
 

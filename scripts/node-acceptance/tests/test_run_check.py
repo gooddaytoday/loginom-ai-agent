@@ -159,7 +159,7 @@ for(const change of [d=>{d.schema.pop();d.sample.forEach(r=>r.pop());},
         self.check_read_turn_journal()
 
     def test_read_wait_requires_a_pending_owned_child_before_execute_completes(self):
-        for regression in ('late', 'early', 'completed-child', 'foreign-child'):
+        for regression in ('late', 'early', 'completed-child', 'foreign-child', 'delayed-write', 'foreign-anchor', 'wrong-window'):
             with self.subTest(regression=regression):
                 self.check_read_turn_journal(kinds=('read-wait-running',), bad_pending=regression)
 
@@ -190,20 +190,33 @@ for(const change of [d=>{d.schema.pop();d.sample.forEach(r=>r.pop());},
                 sibling = dict(process_id='1.2', parent_id='1', record_id='sibling', error=False, progress_state=progress.copy())
                 snapshot = dict(verified=True, inventory_complete=True, root_id='root',
                                 node_context=dict(verified=True, surface='graph', **node), processes=[group, own, sibling])
-                pending = event('node_observation_sample',6,operation_id='original',outcome=dict(output=dict(node_processes=snapshot)))
-                events = [original, pending, baseline, read, completed] if waiting else [original, baseline, read, completed]
+                procedure = dict(internal_provenance='client_node_procedure_v1', action_key='node.apply', action_revision='1')
+                condition = 'new node execution completed'
+                anchor = event('node_observation_timeout', 5, operation_id='original', step=10, internal_operation_id='original:n10',
+                               condition=condition, effect_possible=False, attempts=8, **procedure)
+                pending = event('node_observation_sample',6,operation_id='original',step=11,internal_operation_id='original:n11',
+                                sample=0, attempts=1, readiness=dict(condition=condition,policy='semantic_condition_v2',satisfied=False),
+                                outcome=dict(status='SUCCEEDED',output=dict(node_processes=snapshot)), **procedure)
+                events = [original, anchor, pending, baseline, read, completed] if waiting else [original, baseline, read, completed]
                 journal=profile/'execution-events.jsonl'
                 def save(): journal.write_text(''.join(json.dumps(e)+'\n' for e in events))
                 save(); self.assertEqual(runner.check_read_turns(profile,root,kind),'doc:root:1')
                 if bad_pending:
                     proof = runner.read(root/'read-turn-proof.json')
                     self.assertEqual([row['process_id'] for row in proof['pending']], ['1.1'])
+                    self.assertEqual(proof['pending'][0]['after_phase'], 'node_observation_timeout')
                     if bad_pending == 'late':
                         baseline['recorded_at'] = event('node_checkpoint', 3)['recorded_at']
                         pending['recorded_at'] = event('node_observation_sample', 7)['recorded_at']
-                        events[1:3] = [baseline, pending]
+                        events[1:4] = [baseline, anchor, pending]
                     if bad_pending == 'early':
                         pending['recorded_at'] = event('node_observation_sample', 4)['recorded_at']
+                    if bad_pending == 'delayed-write':
+                        anchor['recorded_at'] = event('node_observation_timeout', 4)['recorded_at']
+                    if bad_pending == 'foreign-anchor':
+                        anchor.update(operation_id='foreign', internal_operation_id='foreign:n10')
+                    if bad_pending == 'wrong-window':
+                        anchor.update(step=9, internal_operation_id='original:n9')
                     if bad_pending == 'completed-child':
                         own['progress_state'].update(state='completed', terminal=True, can_cancel=False)
                     if bad_pending == 'foreign-child':
@@ -219,7 +232,7 @@ for(const change of [d=>{d.schema.pop();d.sample.forEach(r=>r.pop());},
                     prior.update(operation_id='prior-read', recorded_at='1970-01-01T00:00:02.500Z')
                     prior_result = copy.deepcopy(completed)
                     prior_result.update(operation_id='prior-read', recorded_at='1970-01-01T00:00:02.600Z')
-                    events[2:2] = [prior, prior_result]
+                    events[1:1] = [prior, prior_result]
                     save()
                     self.assertEqual(runner.check_read_turns(profile,root,kind),'doc:root:1')
                     read['request']['parameters']['source_operation_id'] = 'prior-read'
@@ -402,21 +415,29 @@ while b'\x04' not in data: data+=os.read(sys.stdin.fileno(),4096)
             return dict(event, session_id='runtime', recorded_at=datetime.fromtimestamp(at, timezone.utc).isoformat())
 
         def save(source_at, sample_at):
-            sample = dict(launch, phase='node_observation_sample')
-            events = [dated(prepared, source_at), dated(sample, sample_at),
+            anchor = dict(launch, phase='node_observation_sample', step=11, internal_operation_id='js:n11',
+                          action_key='node.apply', action_revision='1', internal_provenance='client_node_procedure_v1',
+                          readiness=dict(condition='new node execution completed', policy='semantic_condition_v2', satisfied=False),
+                          sample=0, attempts=1, outcome=dict(launch['outcome'], status='SUCCEEDED'))
+            sample = dict(anchor, sample=1, attempts=2)
+            anchor_at = boundary + .02 if sample_at >= boundary else (turns[2]['at'] + sample_at)/2
+            events = [dated(prepared, source_at), dated(anchor, anchor_at), dated(sample, sample_at),
                       dated(dict(phase='node_checkpoint', operation_id='js', result=result), boundary+.1),
                       dated(dict(phase='node_apply_prepared', operation_id='read', request=dict(target=prepared['request']['target'],
                                  finish='done', mode='read_existing_output', parameters=dict(source_operation_id='js'))), boundary+.15),
                       dated(dict(phase='node_checkpoint', operation_id='read', result=result), boundary+.2)]
             if sample_at < boundary:
-                terminal = copy.deepcopy(sample)
+                terminal = dict(copy.deepcopy(sample), sample=2, attempts=3)
                 terminal['outcome']['output']['node_processes']['processes'][1]['progress_state'].update(state='completed', terminal=True)
-                events.insert(2, dated(terminal, (sample_at + boundary)/2))
+                events.insert(3, dated(terminal, (sample_at + boundary)/2))
             journal.write_text(''.join(json.dumps(event)+'\n' for event in events))
 
         source = (start + turns[2]['at'])/2
         save(source, boundary+.05)
         self.assertEqual(runner.check_read_turns(profile,root,'read-wait-running'),'doc:root:1')
+        [sample] = runner.read(root/'read-turn-proof.json')['pending']
+        self.assertEqual(sample['after_phase'], 'node_observation_sample')
+        self.assertEqual(sample['after_step'], sample['sample_step'])
         for source_at, sample_at, error in [
             (source, (turns[2]['at'] + boundary)/2, 'READ_SAME_EXECUTION_PENDING_NOT_OBSERVED'),
             ((turns[0]['at'] + start)/2, boundary+.05, 'READ_EXECUTION_CHANGED'),
