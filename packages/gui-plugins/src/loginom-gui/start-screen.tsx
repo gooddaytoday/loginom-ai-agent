@@ -135,7 +135,8 @@ export const registerStartScreen: Plugin.Setup<typeof definition> = (ctx) => {
                     class="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] items-center gap-x-2.5 rounded-[10px] border border-v2-border-border-base px-3 py-2.5 text-start hover:bg-v2-overlay-simple-overlay-hover"
                     onClick={() => {
                       const buildsTogether = example.title === "startBuildTogether"
-                      if (buildsTogether && showSalesDemo()) return
+
+                      if (buildsTogether && showSalesDemo() && input.hasPromptText()) return
                       input.insertPrompt(ctx.t(example.prompt), exampleOrigin)
                       setShowSalesDemo(buildsTogether)
                     }}

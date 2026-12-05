@@ -62,10 +62,11 @@ export default function NewSessionPage(props: { draftId: string }) {
   })
 
   const model = createComposerModel(composer.adapter)
+  const hasPromptText = () => model.value().trim().length > 0
   useComposerCommands({ model: composer.model })
   createEffect(
     on(
-      () => composer.ready() && !model.value().trim(),
+      () => composer.ready() && !hasPromptText(),
       (blank) => {
         if (blank && draftTab()?.promptOrigin) tabs.updateDraft(props.draftId, { promptOrigin: undefined })
       },
@@ -127,6 +128,7 @@ export default function NewSessionPage(props: { draftId: string }) {
           projectPageDirectory={projectPageDirectory()}
           below={{
             draftState: (key, init) => tabs.state(draft, `new-session-below:${key}`, init),
+            hasPromptText,
             insertPrompt: (text, origin) => {
               tabs.updateDraft(props.draftId, { promptOrigin: origin })
               model.onInput(

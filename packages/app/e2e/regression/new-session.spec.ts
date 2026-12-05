@@ -231,6 +231,14 @@ test("Build together keeps the edited draft and sample link when returning to th
   await card.click()
   await expect(sample).toBeVisible()
   await expect(draft.editor).toHaveText(edited, { timeout: 2_000 })
+
+  await draft.editor.press("ControlOrMeta+a")
+  await draft.editor.press("Backspace")
+  await expect(draft.editor).toBeEmpty()
+  await expect(sample).toBeVisible()
+
+  await card.click()
+  await expect(draft.editor).toHaveText("Импортируй файл продаж")
 })
 
 for (const viewport of [

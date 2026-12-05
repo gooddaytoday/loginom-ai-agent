@@ -1037,6 +1037,8 @@ export interface BuiltinSlotMap extends SlotMap {
      * @param init - Creates the state on first access in this draft.
      */
     draftState<T>(key: string, init: () => T): T
+    /** Whether the draft prompt contains any non-whitespace text. */
+    hasPromptText(): boolean
     /**
      * Prefills the draft and tags its origin without submitting it.
      * @param text - The replacement text, leaving attachments in place.
