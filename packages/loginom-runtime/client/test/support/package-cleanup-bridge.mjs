@@ -82,7 +82,8 @@ class ExternalClient {
         if(o.bindOpenOnly)this.f.bindBudget={timeoutMs:o.timeoutMs,timeout:options?.timeout};
         value={...value,operation_id:o.operationId,created_draft:false,ownership_verified:false,effect_possible:false,
           workflow_ref:{...value.workflow_ref,tab_tid:this.f.activeTab,prefix:'MF;TF-5',
-            navigation_path:o.workflowRef?.navigation_path??(o.bindOpenOnly?this.f.checkpointCrumbs:undefined)??value.workflow_ref.navigation_path},package_ref:{path:o.packagePath,persisted:true},
+            navigation_path:o.workflowRef?.navigation_path??(o.bindOpenOnly?this.f.checkpointCrumbs:undefined)??value.workflow_ref.navigation_path},
+          package_ref:{path:o.intent==='existing_workflow'?this.f.path:o.packagePath,persisted:true},
           ...(o.bindOpenOnly?this.f.rebind:{})};
       }
       if(this.f.drafts){
@@ -1801,10 +1802,11 @@ for(const fault of ['none','transport'])test('ambiguous reopen then confirmed ov
  }finally{await client.close();await bridge.close();await rm(directory,{recursive:true,force:true});}
 });
 
-for(const scenario of ['different graph','matching graph','separate copy','dirty after verified Save As',
+for(const scenario of ['different graph','matching graph','separate copy','separate copy after lost binding','dirty after verified Save As',
   'dirty after unverified Save As','dirty after preparing again','dirty across runtime restart'])
 test('checkpoint access for an agent-created package: '+scenario,async t=>{
-  const mismatch=scenario==='different graph', dirty=scenario.startsWith('dirty'), separate=scenario==='separate copy';
+  const mismatch=scenario==='different graph', dirty=scenario.startsWith('dirty'), separate=scenario.startsWith('separate copy');
+  const lostBinding=scenario==='separate copy after lost binding';
   const directory=await mkdtemp(join(tmpdir(),'own-save-restart-'));
   t.after(()=>rm(directory,{recursive:true,force:true}));
   const resources=await createBundledSkillFixture(t),catalog=await createActionCatalogFixture(target);
@@ -1817,7 +1819,7 @@ test('checkpoint access for an agent-created package: '+scenario,async t=>{
   const saveGraph={nodes:[],links:[],modules:[{id:moduleId,name:mismatch?'Unrelated':'Unit1',label:'Module',
     workflow:{nodes:[],serviceNodes:[],links:[],serviceLinks:[]}}]};
   const f=current={scenario:'draft-navigated',events:[],busy:false,saves:0,path,receipts:new Map(),catalog,savedFixture,saveGraph,
-    reopen:dirty,verifiedReopen:dirty,dirtyAfterSaveAs:dirty,bindingError:scenario==='dirty after unverified Save As',checkpointInPlace:separate};
+    reopen:dirty,verifiedReopen:dirty,dirtyAfterSaveAs:dirty,bindingError:lostBinding||scenario==='dirty after unverified Save As',checkpointInPlace:separate};
   const config={resources:resources.resources,actionManifestUri:catalog.manifestUri,actionManifestSha256:catalog.manifestSha256,
     mode:'executor-replay',resultProfile:'user-v1',apiKey:'test-only',endpoint:'https://dock.invalid/mcp',stateDir:directory,
     loginomUrl:'http://loginom.invalid/app',replayBootstrap:true,replayLoginUser:'test-2',closeSavedPackageOnShutdown:true};
@@ -1866,7 +1868,17 @@ test('checkpoint access for an agent-created package: '+scenario,async t=>{
     assert.equal(JSON.parse(finished.content[0].text).status,followupAllowed?'SUCCEEDED':'NOT_APPLIED',finished.content[0].text);
   }:undefined;
   const destination={path:secondPath,conflict_policy:'fail'};
-  const copyInSameRuntime=async client=>{
+  const copyInSameRuntime=async (client,reply)=>{
+    if(lostBinding){
+      assert.equal(JSON.parse(reply.content[0].text).status,'SUCCEEDED');
+      const advice=JSON.parse(reply.content.find(block=>block.text?.startsWith('{"kind":"dock_saved_package_workspace"')).text);
+      assert.equal(advice.state,'unbound');
+      assert.equal(advice.next_step.arguments.intent,'existing_workflow');
+      f.bindingError=false;
+      const prepared=JSON.parse((await client.callTool({name:advice.next_step.tool,arguments:advice.next_step.arguments})).content[0].text);
+      assert.equal(prepared.workspace?.status,'READY');
+      assert.equal(prepared.workspace.package_ref.path,path);
+    }
     const save=async(operation_id,action_key,parameters)=>{
       const reply=await client.callTool({name:'dock_action_run',arguments:{operation_id,action_key,parameters}});
       return JSON.parse(reply.content[0].text);
