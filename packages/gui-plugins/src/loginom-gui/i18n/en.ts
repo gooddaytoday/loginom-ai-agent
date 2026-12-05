@@ -653,6 +653,9 @@ export default {
   startDismiss: "Hide example tasks",
   startProject: "Project: {{name}}",
   startPlaceholder: "Describe the task: build a scenario, explore a package, or check data",
+  startBuildTogether: "Build together with Loginom",
+  startBuildTogetherDetail: "Import a sample table and add a filter to the workflow",
+  startBuildTogetherPrompt: "Import the sales file",
   startAbc: "ABC analysis of products",
   startAbcDetail: "Group products by their contribution to revenue",
   startAbcPrompt:
