@@ -1299,6 +1299,48 @@ def journal_precedes(before, after):
     return start < end or (start == end and before_path == after_path and before_line < after_line)
 
 
+def completed_tool_reply(part):
+    state = part.get('state', {})
+    if state.get('status') != 'completed':
+        return None
+    try:
+        reply = json.JSONDecoder().raw_decode(state.get('output', ''))[0]
+    except (ValueError, TypeError):
+        return None
+    return reply if isinstance(reply, dict) else None
+
+
+def retained_execute_precedes_reply(checkpoint, first_reply_ms, session, assistants, parts):
+    recorded_at = journal_time(checkpoint)
+    reply_at = first_reply_ms / 1000
+    if recorded_at != reply_at:
+        return recorded_at < reply_at
+    # The runtime acknowledges the checkpoint before returning its settled result.
+    # A local tool result in a preceding assistant message proves order at a tie.
+    preceding = {a['id'] for a in assistants[:-1]}
+    operation = checkpoint['operation_id']
+    original = checkpoint['result']
+    tools = ('loginom_dock_node_apply', 'loginom_dock_node_wait', 'loginom_dock_node_status', 'loginom_dock_node_resume')
+    for part in parts:
+        if (part.get('type') != 'tool' or part.get('tool') not in tools or part.get('sessionID') != session
+                or part.get('messageID') not in preceding or (part.get('metadata') or {}).get('providerExecuted')):
+            continue
+        state = part.get('state', {})
+        ended = state.get('time', {}).get('end')
+        if type(ended) is not int or ended > first_reply_ms or state.get('input', {}).get('operation_id') != operation:
+            continue
+        receipt = completed_tool_reply(part) or {}
+        execution = receipt.get('execution') or {}
+        owner = receipt.get('node') or {}
+        if (receipt.get('operation_id') == operation and receipt.get('action_key') == 'node.apply'
+                and receipt.get('status') == 'SUCCEEDED' and receipt.get('state') == 'settled'
+                and receipt.get('cleanup_complete') is True and execution.get('status') == 'completed'
+                and execution.get('execution_id') == original['execution']['execution_id']
+                and all(owner.get(key) == original['node'][key] for key in ('document_id', 'workflow_id', 'node_id'))):
+            return True
+    return False
+
+
 def pending_read_observations(events, checkpoint, node, execution, boundary):
     """Use a predecessor's durable acknowledgement to bound a native capture."""
     checkpoint_line, original = checkpoint
@@ -1459,7 +1501,10 @@ def check_read_turns(profile, folder, kind, *, node_binary='node'):
                and all(e['result'].get('node', {}).get(key) == node[key] for key in ('document_id', 'workflow_id', 'node_id'))]
     assert len(sources) == 1, 'READ_EXECUTION_CHANGED'
     source_path, source_line, original = sources[0]
-    assert not retained or at(original) <= first_reply / 1000, 'READ_RETAINED_EXECUTION_NOT_COMPLETED_BEFORE_REPLY'
+    if retained:
+        stdout = folder / 'model.stdout'
+        parts = (e.get('part', {}) for _, e in records(stdout) if e.get('type') == 'tool_use') if stdout.is_file() else ()
+        assert retained_execute_precedes_reply(original, first_reply, model['sessionID'], accepted[0].get('assistants', []), parts), 'READ_RETAINED_EXECUTION_NOT_COMPLETED_BEFORE_REPLY'
     assert original['result']['execution'].get('execution_id') == execution, 'READ_EXECUTION_CHANGED'
     source = original['operation_id']
     assert all(requests[e['operation_id']].get('parameters', {}).get('source_operation_id') == source
@@ -1481,11 +1526,9 @@ def check_read_turns(profile, folder, kind, *, node_binary='node'):
 def model_replies(events):
     replies = []
     for n, event in events:
-        state = event.get('part', {}).get('state', {})
-        if event.get('type') != 'tool_use' or state.get('status') != 'completed': continue
-        try: reply = json.JSONDecoder().raw_decode(state.get('output', ''))[0]
-        except (ValueError, TypeError): continue
-        if isinstance(reply, dict): replies.append((n, reply))
+        if event.get('type') != 'tool_use': continue
+        reply = completed_tool_reply(event.get('part', {}))
+        if reply is not None: replies.append((n, reply))
     return replies
 
 

@@ -20,6 +20,9 @@ class DesktopReadEvidenceTests(unittest.TestCase):
 
     def test_retained_execute_must_complete_by_first_final_reply(self):
         self.check_case('read-no-rerun', 'after-first-reply')
+        for regression in ('tied-first-reply', 'tied-with-result', 'tied-with-second-turn-result'):
+            with self.subTest(regression=regression):
+                self.check_case('read-no-rerun', regression)
 
     def test_refuses_journal_from_another_chat(self):
         for kind in ('read-no-rerun', 'read-wait-running'):
@@ -118,6 +121,17 @@ class DesktopReadEvidenceTests(unittest.TestCase):
         execute_checkpoint = events[1]
         if regression == 'after-first-reply':
             execute_checkpoint['recorded_at'] = '1970-01-01T00:00:04.500Z'
+        if regression in ('tied-first-reply', 'tied-with-result', 'tied-with-second-turn-result'):
+            execute_checkpoint['recorded_at'] = '1970-01-01T00:00:04.000Z'
+        if regression in ('tied-with-result', 'tied-with-second-turn-result'):
+            earlier = regression == 'tied-with-result'
+            message = tool if earlier else second_tool
+            ended = 4000 if earlier else 5400
+            message['info']['time']['completed'] = ended
+            receipt = dict(execute_checkpoint['result'], result_version='user-v1', operation_id='source',
+                           state='settled', action_key='node.apply', phase='node_ready', cleanup_complete=True)
+            message['parts'][0].update(tool='loginom_dock_node_wait', state=dict(status='completed',
+                input=dict(operation_id='source'), output=json.dumps(receipt), time=dict(start=message['info']['time']['created'], end=ended)))
         if waiting:
             events.extend([dict(observed, step=10, internal_operation_id='source:n10', recorded_at='1970-01-01T00:00:03Z'),
                            anchor, observed])
@@ -282,6 +296,10 @@ class DesktopReadEvidenceTests(unittest.TestCase):
                     self.assertNotEqual(verdict.returncode, 0, error)
                     self.assertIn(error, verdict.stderr)
                 return
+            if regression == 'tied-with-result':
+                valid = verify(events)
+                self.assertEqual(valid.returncode, 0, valid.stderr)
+                return
             if regression:
                 verdict = verify(events)
                 self.assertNotEqual(verdict.returncode, 0, 'incorrect ownership passed Desktop evidence')
@@ -297,6 +315,8 @@ class DesktopReadEvidenceTests(unittest.TestCase):
                     'unfinished-tool': 'DESKTOP_TWO_COMPLETED_TURNS_REQUIRED',
                     'late-tool': 'DESKTOP_TWO_COMPLETED_TURNS_REQUIRED',
                     'after-first-reply': 'DESKTOP_RETAINED_EXECUTION_NOT_COMPLETED_BEFORE_READ',
+                    'tied-first-reply': 'DESKTOP_RETAINED_EXECUTION_NOT_COMPLETED_BEFORE_READ',
+                    'tied-with-second-turn-result': 'DESKTOP_RETAINED_EXECUTION_NOT_COMPLETED_BEFORE_READ',
                 }[regression], verdict.stderr)
                 return
             good = verify(events)

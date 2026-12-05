@@ -171,6 +171,10 @@ for(const change of [d=>{d.schema.pop();d.sample.forEach(r=>r.pop());},
 
     def test_retained_execute_must_complete_by_first_final_reply(self):
         self.check_read_turn_journal(kinds=('read-no-rerun',), chronology='after-first-reply')
+        for result in ('missing', 'apply', 'wait', 'other-operation', 'other-request', 'other-execution',
+                       'other-owner', 'second-turn', 'pending', 'late-tool'):
+            with self.subTest(result=result):
+                self.check_read_turn_journal(kinds=('read-no-rerun',), chronology='tied-first-reply', retained_result=result)
 
     def test_cli_same_millisecond_uses_order_in_one_journal(self):
         for order in ('execute-then-read', 'read-then-execute', 'read-in-another-journal',
@@ -230,7 +234,7 @@ for(const change of [d=>{d.schema.pop();d.sample.forEach(r=>r.pop());},
             self.check_read_turn_journal(bad_output=output)
 
     def check_read_turn_journal(self, wrong_source=False, *, kinds=('read-no-rerun', 'read-wait-running'),
-                                bad_pending=None, bad_output=None, duplicate_execute=False, chronology=None):
+                                bad_pending=None, bad_output=None, duplicate_execute=False, chronology=None, retained_result=None):
         for kind in kinds:
             waiting = kind == 'read-wait-running'
             with self.subTest(kind=kind), tempfile.TemporaryDirectory() as directory:
@@ -240,7 +244,8 @@ for(const change of [d=>{d.schema.pop();d.sample.forEach(r=>r.pop());},
                 if waiting: turns[2]['native_execution']=dict(execution_id='doc:root:1')
                 (root/'turns.jsonl').write_text(''.join(json.dumps(t)+'\n' for t in turns))
                 runner.write(root/'turn-model-proof.json', dict(sessionID='chat', turns=[
-                    dict(turn=n, user=dict(time=dict(created=t)), final_completed=end)
+                    dict(turn=n, user=dict(id=f'u{n}', time=dict(created=t)), final_completed=end,
+                         assistants=[dict(id=f'{prefix}{n}', parentID=f'u{n}') for prefix in ('tool-', 'final-')])
                     for n, t, end in [(1, 1000, 4000), (2, 5000, 10000)]]))
                 node=dict(document_id='doc',workflow_id='wf',node_id='node')
                 def event(phase, at, **kw):
@@ -279,6 +284,26 @@ for(const change of [d=>{d.schema.pop();d.sample.forEach(r=>r.pop());},
                               'execute-then-observation': 'READ_SAME_EXECUTION_PENDING_NOT_OBSERVED'}
                     if chronology == 'after-first-reply':
                         baseline['recorded_at'] = '1970-01-01T00:00:04.500Z'
+                    elif chronology == 'tied-first-reply':
+                        baseline['recorded_at'] = '1970-01-01T00:00:04.000Z'
+                        if retained_result not in ('apply', 'wait'):
+                            errors[chronology] = errors['after-first-reply']
+                        if retained_result != 'missing':
+                            receipt = copy.deepcopy(baseline['result'])
+                            operation = 'foreign' if retained_result == 'other-operation' else 'original'
+                            receipt.update(result_version='user-v1', operation_id=operation, action_key='node.apply',
+                                           phase='node_ready', state='settled', cleanup_complete=True)
+                            if retained_result == 'other-execution': receipt['execution']['execution_id'] = 'doc:root:2'
+                            if retained_result == 'other-owner': receipt['node']['node_id'] = 'foreign'
+                            if retained_result == 'pending': receipt.update(state='running', status='PENDING')
+                            tool = 'dock_node_apply' if retained_result == 'apply' else 'dock_node_wait'
+                            args = dict(operation_id='foreign' if retained_result == 'other-request' else 'original')
+                            if retained_result == 'apply': args['finish'] = 'execute'
+                            part = dict(type='tool', tool=f'loginom_{tool}', sessionID='chat',
+                                        messageID='tool-2' if retained_result == 'second-turn' else 'tool-1',
+                                        state=dict(status='completed', input=args, output=json.dumps(receipt),
+                                                   time=dict(start=3000, end=4001 if retained_result == 'late-tool' else 4000)))
+                            (root/'model.stdout').write_text(json.dumps(dict(type='tool_use', sessionID='chat', part=part)) + '\n')
                     elif chronology in ('execute-then-read', 'read-then-execute', 'read-in-another-journal'):
                         baseline['recorded_at'] = read['recorded_at']
                         if chronology == 'read-then-execute':

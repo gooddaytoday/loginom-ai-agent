@@ -139,10 +139,10 @@ def verify(kind, session_export, journal, source, downloaded, cold_csv, node, co
     parts = [part for m in export['messages'] for part in m['parts']]
     assert transport['completed_turn'](turns, 2, parts), 'DESKTOP_TWO_COMPLETED_TURNS_REQUIRED'
     start = turns[0][0]['time']['created'] / 1000
-    first_reply = turns[0][1][-1]['time']['completed'] / 1000
+    first_reply = turns[0][1][-1]['time']['completed']
     boundary = turns[1][0]['time']['created'] / 1000
     end = turns[1][1][-1]['time']['completed'] / 1000
-    assert start <= first_reply <= boundary <= end, 'DESKTOP_TURN_ORDER'
+    assert start <= first_reply / 1000 <= boundary <= end, 'DESKTOP_TURN_ORDER'
 
     expected = runner['read'](ROOT / 'scenarios' / kind / 'expected.json')
     target = expected['outputs'][0]['output_node_type']
@@ -192,7 +192,8 @@ def verify(kind, session_export, journal, source, downloaded, cold_csv, node, co
         lines['pending'] = pending[0]['line']
         wait_evidence['pending_observation'] = pending[0]
     else:
-        assert at(checkpoint) <= first_reply and at(checkpoint) < boundary, 'DESKTOP_RETAINED_EXECUTION_NOT_COMPLETED_BEFORE_READ'
+        assert (at(checkpoint) < boundary and runner['retained_execute_precedes_reply'](
+            checkpoint, first_reply, session, turns[0][1], parts)), 'DESKTOP_RETAINED_EXECUTION_NOT_COMPLETED_BEFORE_READ'
 
     warm = csv_acquisition(window, owner, downloaded, after_line=read_line, workflow=workflow)
     saves = [(n, e) for n, e in window if n > warm['line'] and e.get('phase') == 'completed'
