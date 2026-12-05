@@ -22,38 +22,48 @@ export function readSavedPackageState(o) {
   const snapshot=()=>{
    const app=globalThis.bg?.app,f=app?.Application?.FInstance?.FMainForm,m=f?.FMapTree,prep=globalThis.__loginomDockPreparationV1;
    need(location.origin===o.origin&&app?.Version===o.loginomBuild&&prep?.document===document&&prep.id===o.documentId,'Saved package document changed');
+   const connection=m?.FServerConnection;
+   need(connection?.Connected===true&&connection.UserName===o.account,'Saved package account changed');
+   const session=connection.Session;
+   if(o.saveOwnerId!==undefined||o.checkSaveOwnerOnly){
+    const pinned=prep.saveConnectionGuard,owner=pinned?.owner;
+    need(typeof o.saveOwnerId==='string'&&pinned?.key===o.sessionId+'/'+o.saveOwnerId&&owner?.document===document&&owner.connection===connection
+     &&owner.remote===connection.FRemoteSession&&owner.session===connection.FSession
+     &&session&&session===pinned.readSession&&f.FReconnecting!==true,'Original Save native session changed');
+   }
+   if(o.checkSaveOwnerOnly)return;
    need(prep.receipts instanceof Map&&[...prep.receipts.values()].some(r=>{try{return JSON.parse(r.request).session===o.sessionId;}catch{return false;}}),'Saved package session changed');
-   need(m?.FServerConnection?.Connected===true&&m.FServerConnection.UserName===o.account,'Saved package account changed');
    const card=f.Items.Workspace.getActiveTab();let n=card?.Controller?.Node?.data?.node,pack;const seen=new Set();
    for(let i=0;n&&i<32&&!seen.has(n);i++,n=n.ParentNode){seen.add(n);if(n instanceof app.PackageTreeNode){pack=n;break;}}
    const reload=o.reloadOperationId!==undefined;
    need(pack&&normalize(pack.PackageFileName)===o.packagePath
      &&pack.ReadOnly===(reload?o.expectedReadOnly:false),'Active saved package changed');
    if(reload){
-    const receipt=prep.receipts.get(o.reloadOperationId), connection=m.FServerConnection;
+    const receipt=prep.receipts.get(o.reloadOperationId);
     need(typeof o.expectedReadOnly==='boolean'&&f.FReconnecting!==true&&m.PackageNodes.Count===1
       &&receipt?.phase==='verified'&&JSON.parse(receipt.request).session===o.sessionId
       &&receipt.packageNode===pack&&pack.Package&&receipt.openConnection===connection
-      &&receipt.openServerSession===connection.Session,'Reopened saved package identity changed');
+      &&receipt.openServerSession===session,'Reopened saved package identity changed');
    }
    let checkpointOwner;
    if(o.checkpointOwner){
-    const {tabTid,workflowIds}=o.checkpointOwner, connection=m.FServerConnection;
+    const {tabTid,workflowIds}=o.checkpointOwner;
     const tabs=document.querySelectorAll('[data-tid='+JSON.stringify(tabTid)+']');
     const tab=tabs[0];
     need(f.FReconnecting!==true&&tabs.length===1&&tab.isConnected&&tab.classList.contains('x-tab-active'),
       'Prepared checkpoint tab changed');
     checkpointOwner=[...prep.receipts.values()].find(r=>r.phase==='verified'&&workflowIds.includes(r.workflowId)
       &&r.packageNode===pack&&r.tab===tab&&r.nodeTargetWorkflowNode===card?.Controller?.Node?.data?.node
-      &&r.stepSession?.connection===connection&&r.stepSession.nativeSession===connection.Session
+      &&r.stepSession?.connection===connection&&r.stepSession.nativeSession===session
       &&JSON.parse(r.request).session===o.sessionId);
     need(checkpointOwner,'Prepared checkpoint owner changed');
    }
    const matches=Array.from({length:m.PackageNodes.Count},(_,i)=>m.PackageNodes.Items(i)).filter(p=>p===pack);
    need(matches.length===1&&pack.HasRunningNodes()===false,'Saved package inventory or execution changed');
-   return {prep,card,pack,proxy:pack.Package,connection:m.FServerConnection,session:m.FServerConnection.Session,count:m.PackageNodes.Count,checkpointOwner};
+   return {prep,card,pack,proxy:pack.Package,connection,session,count:m.PackageNodes.Count,checkpointOwner};
   };
   const before=snapshot();
+  if(o.checkSaveOwnerOnly)return;
   if(o.restNormalization){
    const saved=before.prep.savedPackageReopen;
    need(saved?.path===o.packagePath&&saved.packageNode===before.pack&&saved.connection===before.connection
