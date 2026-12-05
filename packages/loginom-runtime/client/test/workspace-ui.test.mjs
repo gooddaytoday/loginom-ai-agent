@@ -8013,6 +8013,24 @@ test('Table format page separates full cached metadata from painted editable row
  const schemaChange=(await f.page.execute({mode:'observe',table_format_page:{offset:0,limit:8}})).output;
  assert.notEqual(schemaChange.table_settings.format.page.schema_id,first.table_settings.format.page.schema_id);
 });
+test('Studio 8672 Table format verifies painted ordinals against zero-based native indexes',async()=>{
+ const f=pagedTableFixture(),studio='7.5.0-beta+build.8672';
+ f.page.app.Version=studio;
+ const cells=f.rows.map(row=>row.querySelectorAll('td[data-tid]').find(cell=>cell.attrs['data-tid'].includes(';colSourceColumnIndex_')));
+ cells.forEach((cell,i)=>{cell.ownText=String(i+1);});
+ const observe=async()=>{
+  const result=await f.page.execute({mode:'observe',expected_build:studio,table_format_page:{offset:0,limit:8}});
+  assert.equal(result.status,'SUCCEEDED');
+  return result.output.table_settings.format;
+ };
+ const format=await observe();
+ assert.equal(format.page.status,'rendered_definition_window');
+ assert.ok(format.page.schema_id);
+ assert.deepEqual(format.fields.map(field=>field.source_index),[0,1]);
+ assert.deepEqual(format.metadata_fields.map(field=>field.source_index),[0,1,2,3,4,5,6,7]);
+ cells[1].ownText='1';
+ assert.equal((await observe()).page.schema_id,undefined);
+});
 for(const mode of ['foreign_record','type_mismatch','label_mismatch','loading','duplicate_source','duplicate_name','accessor'])
  test('Table format cached page refuses '+mode,async()=>{
   const f=pagedTableFixture();
