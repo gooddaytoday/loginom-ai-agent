@@ -186,7 +186,7 @@ test("Loginom examples fill the draft without starting a conversation and can be
   await page.getByRole("button", { name: "Проект: LoginomExamples" }).click()
   await expect(page.getByRole("combobox", { name: "Поиск проектов" })).toBeFocused()
   await page.keyboard.press("Escape")
-  await expect(examples.getByRole("button")).toHaveCount(5)
+  await expect(examples.getByRole("button")).toHaveCount(6)
   await examples.getByRole("button", { name: /Задокументировать пакет/ }).click()
   await expect(draft.editor).toHaveText("Опиши пакет Loginom: что он делает и откуда берёт данные.")
   await expect(draft.editor).toBeFocused()
@@ -199,6 +199,33 @@ test("Loginom examples fill the draft without starting a conversation and can be
   await page.locator('[data-action="composer-attach"]').click()
   await page.getByRole("menuitem", { name: "Примеры задач" }).click()
   await expect(examples).toBeVisible()
+})
+
+test("Build together opens an unsent Loginom import draft and offers the local sample", async ({ page }) => {
+  const creates: unknown[] = []
+  const draft = await openDraft(page, {
+    name: "LoginomBuildTogether",
+    seed: { locale: "ru" },
+    onSessionCreate: (body) => void creates.push(body),
+  })
+
+  await page.getByRole("button", { name: /Собрать вместе с Loginom/ }).click()
+  await expect(draft.editor).toHaveText("Импортируй файл продаж")
+  await expect(draft.editor).toBeFocused()
+  await expectPath(page, draftHref(draft.draftID))
+  expect(creates).toEqual([])
+
+  const [download] = await Promise.all([
+    page.waitForEvent("download"),
+    page.getByRole("link", { name: "sales-demo.csv", exact: true }).click(),
+  ])
+  expect(download.suggestedFilename()).toBe("sales-demo.csv")
+  const stream = await download.createReadStream()
+  const csv = (await stream.toArray()).join("")
+  const [header, ...rows] = csv.trim().split("\n")
+  expect(header).toBe("date,product,region,quantity,amount")
+  expect(rows).toHaveLength(12)
+  expect(rows.filter((row) => row.startsWith("2026-"))).toHaveLength(8)
 })
 
 test("Loginom examples stay until the third conversation started without a template", async ({ page }) => {

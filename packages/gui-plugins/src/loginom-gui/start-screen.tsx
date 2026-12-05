@@ -2,13 +2,22 @@ import type { Plugin } from "@opencode/plugin/gui"
 import { BuiltinSlot, ComposerAddItem } from "@opencode/plugin/gui/builtin"
 import { Icon } from "@opencode/ui/icon"
 import { IconButton } from "@opencode/ui/icon-button"
-import { For, Show, onCleanup } from "solid-js"
+import { For, Show, createSignal, onCleanup } from "solid-js"
 import type definition from "./index"
 import { LoginomWordmark } from "./wordmark"
+import salesDemo from "./sales-demo.csv?raw"
 
 const exampleOrigin = "loginom-gui.example"
+const salesDemoDownload = "data:text/csv;charset=utf-8," + encodeURIComponent(salesDemo)
 
 const examples = [
+  {
+    title: "startBuildTogether",
+    detail: "startBuildTogetherDetail",
+    prompt: "startBuildTogetherPrompt",
+    icon: "branch",
+    color: "--v2-avatar-bg-blue",
+  },
   {
     title: "startAbc",
     detail: "startAbcDetail",
@@ -87,6 +96,7 @@ export const registerStartScreen: Plugin.Setup<typeof definition> = (ctx) => {
   ctx.add(BuiltinSlot, {
     at: "session.new.below",
     render(input) {
+      const [showSalesDemo, setShowSalesDemo] = createSignal(false)
       onCleanup(
         input.onStarted((origin) => {
           if (origin === exampleOrigin) return
@@ -118,7 +128,10 @@ export const registerStartScreen: Plugin.Setup<typeof definition> = (ctx) => {
                   <button
                     type="button"
                     class="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] items-center gap-x-2.5 rounded-[10px] border border-v2-border-border-base px-3 py-2.5 text-start hover:bg-v2-overlay-simple-overlay-hover"
-                    onClick={() => input.insertPrompt(ctx.t(example.prompt), exampleOrigin)}
+                    onClick={() => {
+                      input.insertPrompt(ctx.t(example.prompt), exampleOrigin)
+                      setShowSalesDemo(example.title === "startBuildTogether")
+                    }}
                   >
                     <span
                       class="row-span-2 grid size-8 place-items-center rounded-lg bg-[color-mix(in_srgb,var(--example-accent)_13%,transparent)] text-[color:var(--example-accent)]"
@@ -132,6 +145,11 @@ export const registerStartScreen: Plugin.Setup<typeof definition> = (ctx) => {
                 )}
               </For>
             </div>
+            <Show when={showSalesDemo()}>
+              <a class="mt-2 inline-flex text-sm underline" href={salesDemoDownload} download="sales-demo.csv">
+                sales-demo.csv
+              </a>
+            </Show>
           </section>
         </Show>
       )

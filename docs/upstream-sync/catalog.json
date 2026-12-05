@@ -850,7 +850,7 @@
         "packages/app/e2e/utils/direction.ts"
       ],
       "notes": {
-        "packages/app/e2e/regression/new-session.spec.ts": "LAB-2675: mock an idle Loginom package header during the worktree layout handoff. LAB-2767: opt into the connection chip and verify that it stays in the composer through worktree creation. LAB-2835: wait for the lazy session route to render before checking the pending worktree screen. LAB-3579: Expect the reviewed English package picker entry in the touch draft.",
+        "packages/app/e2e/regression/new-session.spec.ts": "LAB-2675: mock an idle Loginom package header during the worktree layout handoff. LAB-2767: opt into the connection chip and verify that it stays in the composer through worktree creation. LAB-2835: wait for the lazy session route to render before checking the pending worktree screen. LAB-3579: Expect the reviewed English package picker entry in the touch draft. LAB-3948: verify that the Loginom starter opens an unsent draft and downloads the bundled sample.",
         "packages/app/src/session/preparing-composer.tsx": "LAB-2767: use the composer slot during worktree creation so moving the connection chip out of the header cannot shift the conversation."
       }
     },
