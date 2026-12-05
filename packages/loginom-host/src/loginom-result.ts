@@ -41,22 +41,44 @@ const decodeRecovery = Schema.decodeUnknownOption(
     outcome: Schema.optional(Schema.NullOr(recoveryOutcome)),
   }),
 )
-const decodeNodeRelease = Schema.decodeUnknownOption(
-  Schema.Struct({
-    operation_id: StepOperationId,
-    action_key: Schema.Literal("operation.recover"),
-    phase: Schema.Literal("resolved"),
-    status: Schema.Literal("SUCCEEDED"),
-    output: Schema.Struct({
-      resolution: Schema.Literal("released_after_proof"),
-      original_outcome: Schema.Struct({
-        operation_id: StepOperationId,
-        action_key: Schema.Literal("node.apply"),
-        status: Schema.Literal("FAILED"),
-        cleanup_complete: Schema.Literal(true),
+const confirmedActionFields = {
+  operation_id: StepOperationId,
+  status: Schema.Literal("SUCCEEDED"),
+  request_rejected: Schema.optional(Schema.Literal(false)),
+}
+const cleanedOutcomeFields = {
+  operation_id: StepOperationId,
+  cleanup_complete: Schema.Literal(true),
+  request_rejected: Schema.optional(Schema.Literal(false)),
+}
+const decodeConfirmedRecovery = Schema.decodeUnknownOption(
+  Schema.Union([
+    Schema.Struct({
+      ...confirmedActionFields,
+      action_key: Schema.Literal("operation.recover"),
+      phase: Schema.Literal("resolved"),
+      output: Schema.Struct({
+        resolution: Schema.Literal("released_after_proof"),
+        original_outcome: Schema.Struct({
+          ...cleanedOutcomeFields,
+          action_key: Schema.Literal("node.apply"),
+          status: Schema.Literal("FAILED"),
+        }),
       }),
     }),
-  }),
+    Schema.Struct({
+      ...confirmedActionFields,
+      action_key: Schema.Literal("operation.inspect"),
+      output: Schema.Struct({
+        state: Schema.Literal("resolved"),
+        cleanup_confirmed: Schema.Literal(true),
+        outcome: Schema.Struct({
+          ...cleanedOutcomeFields,
+          status: Schema.Literals(["SUCCEEDED", "FAILED", "NOT_APPLIED"]),
+        }),
+      }),
+    }),
+  ]),
 )
 const isBusyNodeRefusal = Schema.is(Schema.Struct({ code: Schema.Literal("NODE_OPERATION_RUNNING") }))
 const fromJSON = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown))
@@ -83,9 +105,13 @@ export function loginomOperationRecovery(
 ): typeof LoginomOperationRecovery.Type | undefined {
   for (const value of replyReceipts(result)) {
     if (state === "completed") {
-      const release = Option.getOrUndefined(decodeNodeRelease(value))
-      if (release && release.output.original_outcome.operation_id === release.operation_id)
-        return { operationId: release.operation_id, required: false }
+      const confirmed = Option.getOrUndefined(decodeConfirmedRecovery(value))
+      if (confirmed) {
+        const original =
+          confirmed.action_key === "operation.inspect" ? confirmed.output.outcome : confirmed.output.original_outcome
+        if (original.operation_id === confirmed.operation_id)
+          return { operationId: original.operation_id, required: false }
+      }
     }
     const item = Option.getOrUndefined(decodeRecovery(value))
     if (!item) continue

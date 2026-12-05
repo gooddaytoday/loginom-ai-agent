@@ -7,7 +7,12 @@ import { dispatchNodeApi } from "../../../loginom-runtime/client/lib/node-api.mj
 import { createNodeOperationRunner } from "../../../loginom-runtime/client/lib/node-operation-runner.mjs"
 import { nodeResultReply } from "../../../loginom-runtime/client/lib/node-result-reply.mjs"
 import { compactActionResult } from "../../../loginom-runtime/client/lib/user-results.mjs"
-import { node, stoppedFinishWithRelease, workflow } from "../../../loginom-runtime/client/test/support/node-pending-release-fixture.mjs"
+import {
+  node,
+  stoppedFinishWithEditedDraft,
+  stoppedFinishWithRelease,
+  workflow,
+} from "../../../loginom-runtime/client/test/support/node-pending-release-fixture.mjs"
 import { runNonInteractivePrompt } from "../../src/run/noninteractive"
 import { RunProduct } from "../../src/run/product"
 import { Standalone } from "../../src/standalone"
@@ -519,6 +524,38 @@ describe("final state", () => {
         actionReply(compact, { userProfile: true }),
       )
     }
+
+    expect(outcome.verdict(undefined)).toEqual({
+      errors: exit === 4 ? [RunProduct.code("LOGINOM_RECOVERY_REQUIRED")] : [],
+      exit,
+    })
+  })
+
+  test.each([
+    { kind: "resolved", scenario: "inspection after manual closure", exit: 0 },
+    { kind: "pending", scenario: "inspection while the wizard is open", exit: 4 },
+    { kind: "wrong-id", scenario: "inspection with a different original ID", exit: 4 },
+    { kind: "unconfirmed", scenario: "inspection without confirmed cleanup", exit: 4 },
+    { kind: "incomplete", scenario: "inspection carrying an original outcome with incomplete cleanup", exit: 4 },
+    { kind: "ambiguous", scenario: "inspection carrying an ambiguous original outcome", exit: 4 },
+  ])("LAB-3882 review: $scenario", async ({ kind, exit }) => {
+    const f = await stoppedFinishWithEditedDraft()
+    const input = { operation_id: f.job.operation_id }
+    const outcome = RunProduct.outcome()
+    const wait = { userProfile: true, tool: "dock_node_wait" }
+    await observeDockReply(outcome, wait.tool, input, nodeResultReply(f.job, wait))
+    expect(outcome.verdict(undefined).exit).toBe(4)
+
+    if (kind !== "pending") f.closeWizard()
+    const receipt = await f.inspect()
+    expect(f.runtime.hasUnsettledWork()).toBe(kind === "pending")
+    expect(receipt.output.state).toBe(kind === "pending" ? "pending" : "resolved")
+    const compact = compactActionResult(receipt)
+    if (kind === "wrong-id") compact.output.outcome.operation_id = "other-node"
+    if (kind === "unconfirmed") compact.output.cleanup_confirmed = false
+    if (kind === "incomplete") compact.output.outcome.cleanup_complete = false
+    if (kind === "ambiguous") compact.output.outcome.status = "AMBIGUOUS"
+    await observeDockReply(outcome, "dock_operation_inspect", input, actionReply(compact, { userProfile: true }))
 
     expect(outcome.verdict(undefined)).toEqual({
       errors: exit === 4 ? [RunProduct.code("LOGINOM_RECOVERY_REQUIRED")] : [],

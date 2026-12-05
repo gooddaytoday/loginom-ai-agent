@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {createActionRuntime} from '../../lib/executor.mjs';
+import {createStepRetry} from '../../lib/step-retry.mjs';
 import {actions} from './executor-fixture.mjs';
 
 const node={document_id:'doc',workflow_id:'wf',node_id:'new'};
@@ -49,4 +50,38 @@ async function stoppedFinishWithRelease() {
  return {...f,job,recover};
 }
 
-export {node,workflow,graphOf,request,fixture,proved,stop,stoppedFinishWithRelease};
+async function stoppedFinishWithEditedDraft() {
+ const input=request(),id=input.operation_id,scope={document_id:node.document_id,workflow_ref:workflow};
+ const browserReceipt={operation_id:id+':finish',action_key:'ui.act',action_revision:'1',status:'SUCCEEDED',
+  phase:'observed',effect_possible:true,cleanup_complete:true,output:{},error:null,trace:[]};
+ const f=fixture({execute:async code=>{
+  assert.match(code,/"receipt_read":true/);
+  return {...browserReceipt,operation_id:id,action_key:'operation.receipt',output:{state:'completed',receipt:browserReceipt}};
+ }});
+ const {runtime}=f,signal=new AbortController().signal;
+ let wizardOpen=true;
+ const graph=graphOf();
+ graph.interaction_ready=true;
+ graph.nodes[0].locked=false;
+ const inspect=()=>runtime.inspect({operationId:id,signal,observeOnly:true});
+ const guard=createStepRetry({
+  workspace:()=>scope,
+  observe:async()=>wizardOpen?{status:'UNAVAILABLE'}:{...scope,status:'READY',modified:true,package_ref:{path:'/Draft.lgp'},graph},
+  busy:runtime.stepCheckBusy,unsettled:runtime.hasUnsettledWork,receipt:runtime.stepReceipt,rebound:runtime.stepReboundScope,
+  markEditedDraft:runtime.markEditedDraft,isEditedDraft:runtime.isEditedDraft,settleEditedDraft:runtime.settleEditedDraft,
+  inspectReleasedDraft:async()=>({structuredContent:await inspect()}),
+  checkContinuation:async()=>null,settleUnapplied:async()=>false,confirmedSave:()=>null,label:()=>input.target.label,
+ });
+ const admitted=guard.admit('dock_node_apply',input);
+ const job=await stop(f,'finish');
+ f.context().operation.lastReceipt={id:browserReceipt.operation_id,operation_id:browserReceipt.operation_id,
+  action_key:browserReceipt.action_key,signature:'finish-fixture'};
+ await guard.finish('dock_node_wait',{operation_id:id},{structuredContent:job},admitted.step,signal);
+ runtime.markEditedDraft(id,'wizard_input_event');
+ return {runtime,job,closeWizard(){wizardOpen=false;},async inspect(){
+  const reply=await guard.finish('dock_operation_inspect',{operation_id:id},{structuredContent:await inspect()},undefined,signal);
+  return reply.structuredContent;
+ }};
+}
+
+export {node,workflow,graphOf,request,fixture,proved,stop,stoppedFinishWithRelease,stoppedFinishWithEditedDraft};
