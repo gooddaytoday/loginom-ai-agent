@@ -175,6 +175,47 @@ for(const change of [d=>{d.schema.pop();d.sample.forEach(r=>r.pop());},
             with self.subTest(regression=regression):
                 self.check_read_turn_journal(kinds=('read-wait-running',), bad_pending=regression)
 
+    def test_pending_read_observation_requires_consistent_not_started_progress(self):
+        node = dict(document_id='doc', workflow_id='flow', node_id='node')
+        execution = 'doc:root:1'
+        condition = 'new node execution completed'
+        source = dict(session_id='runtime', operation_id='execute')
+        procedure = dict(source, internal_provenance='client_node_procedure_v1', action_key='node.apply', action_revision='1')
+        anchor = dict(procedure, phase='node_observation_timeout', recorded_at='1970-01-01T00:00:05.010Z',
+                      step=1, internal_operation_id='execute:n1', condition=condition, effect_possible=False)
+        checkpoint = (3, dict(source, recorded_at='1970-01-01T00:00:08Z'))
+        cases = {
+            'valid': (),
+            'child_error': (('child', 'error', True),),
+            'child_cancellable': (('child_progress', 'can_cancel', True),),
+            'child_terminal': (('child_progress', 'terminal', True),),
+            'group_terminal': (('group_progress', 'terminal', True),),
+            'group_not_cancellable': (('group_progress', 'can_cancel', False),),
+            'group_error': (('group', 'error', True),),
+            'combined_cursor': (('child', 'error', True), ('child_progress', 'can_cancel', True),
+                                ('group_progress', 'terminal', True)),
+        }
+        for case, changes in cases.items():
+            with self.subTest(case=case):
+                progress = dict(verified=True, source='native_progress_record', terminal=False)
+                child_progress = dict(progress, state='not_started', can_cancel=False)
+                group_progress = dict(progress, state='running', can_cancel=True)
+                group = dict(process_id='1', record_id='group', parent_id=None, children_loaded=True,
+                             error=False, progress_state=group_progress)
+                child = dict(process_id='1.1', record_id='child', parent_id='1', error=False, progress_state=child_progress,
+                             owner=dict(verified=True, source='native_process_model_identity', node_id=node['node_id']))
+                targets = dict(child=child, group=group, child_progress=child_progress, group_progress=group_progress)
+                for target, field, value in changes:
+                    targets[target][field] = value
+                snapshot = dict(verified=True, show_completed=True, inventory_complete=True, root_id='root',
+                                node_context=dict(node, verified=True, surface='graph'), processes=[group, child])
+                sample = dict(procedure, phase='node_observation_sample', recorded_at='1970-01-01T00:00:06Z',
+                              step=2, internal_operation_id='execute:n2', sample=0, attempts=1,
+                              readiness=dict(condition=condition, policy='semantic_condition_v2', satisfied=False),
+                              outcome=dict(status='SUCCEEDED', output=dict(node_processes=snapshot)))
+                result = runner.pending_read_observations([(1, anchor), (2, sample)], checkpoint, node, execution, 5)
+                self.assertEqual([row['process_id'] for row in result], [] if changes else ['1.1'])
+
     def test_second_read_receipt_requires_all_three_expected_rows(self):
         for output in ('partial', 'wrong-value'):
             self.check_read_turn_journal(bad_output=output)

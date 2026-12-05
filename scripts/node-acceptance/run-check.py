@@ -1361,9 +1361,12 @@ def pending_read_observations(events, checkpoint, node, execution, boundary):
         if (progress.get('verified') is True and progress.get('source') == 'native_progress_record'
                 and progress.get('terminal') is False
                 and (progress.get('state') in ('running', 'not_responding')
-                     or (progress.get('state') == 'not_started' and group_progress.get('verified') is True
+                     or (progress.get('state') == 'not_started'
+                         and child.get('error') is False and progress.get('can_cancel') is False
+                         and group.get('error') is False and group_progress.get('verified') is True
                          and group_progress.get('source') == 'native_progress_record'
-                         and group_progress.get('state') == 'running'))):
+                         and group_progress.get('state') == 'running' and group_progress.get('terminal') is False
+                         and group_progress.get('can_cancel') is True))):
             after_line, after_event = anchor
             pending.append(dict(line=line, process_id=child['process_id'], process_record_id=child['record_id'],
                                 root_id=snapshot['root_id'], group_record_id=group['record_id'], owner=child['owner'],
