@@ -1580,7 +1580,10 @@ for (const width of [1440, 390]) {
     })
     await page.goto(`/e2e/utils/settings-wsl.html?${desktop}`)
 
-    const location = page.locator(width === 390 ? '[data-slot="session-location-bar"]' : "[data-session-title]")
+    // The desktop loading header has no workspace submenu.
+    const location = page.locator(
+      width === 390 ? '[data-slot="session-location-bar"]' : '[data-slot="session-timeline-scroll"] [data-session-title]',
+    )
     const projectButton = location.locator('button[data-slot="session-location-project"]')
     const menuButton = location.locator('[data-slot="session-location-trigger"]')
     const menu = page.getByRole("menu", { name, exact: true })

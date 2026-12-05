@@ -27,6 +27,7 @@ import {createStorageBinding,withStorageIdentity} from '../lib/storage-policy.mj
 import {createRedactor} from '../lib/redact.mjs';
 import {makePreparedOutputPortOpenCode} from '../lib/node-port-open.mjs';
 import {configureSeparateOutputPort} from '../lib/port-mapping-procedure.mjs';
+import {configureEnrichOutput} from '../lib/enrich-mappings.mjs';
 const validateJob=new AjvJsonSchemaValidator().getValidator(nodeJobResultSchema);
 const assertJob=job=>{const result=validateJob(job);assert.equal(result.valid,true,result.errorMessage);};
 const workflow={workflow_id:'wf',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',prefix:'MF;TF-1',navigation_path:[{tid:'path',label:'Scenario'}]};
@@ -388,7 +389,7 @@ for(const phase of Object.keys(guardedSteps))for(const path of ['cli','rpc'])tes
  assert.ok(guard.admit('dock_node_apply',{...r,operation_id:'next'})?.step);
 });
 
-for(const width of [1280,390])for(const edit of ['Cluster','autosync'])test(`inspect protects ${edit} in the native output wizard at ${width}px`, {
+for(const width of [1280,390])for(const edit of ['Cluster','autosync','before close','no edit'])test(`protects ${edit} in the native output wizard at ${width}px`, {
  skip:!process.env.LOGINOM_DOCK_TEST_BROWSER,
 },async t=>{
  const browser=await chromium.launch({executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER,chromiumSandbox});
@@ -396,6 +397,8 @@ for(const width of [1280,390])for(const edit of ['Cluster','autosync'])test(`ins
  const page=await browser.newPage({viewport:{width,height:720}});
  const origin='http://loginom.test',build='7.4.2',sessionId='session';
  const r=request(),prefix=r.workflow_ref.prefix;
+ const enrich=!['Cluster','autosync'].includes(edit);
+ if(enrich){r.target.type='transform.enrich_data';r.mode='left';}
  r.workflow_ref={...r.workflow_ref,navigation_path:['Server','Package','Workflow'].map((label,i)=>({label,tid:prefix+';cnrNaviMode;b.s_'+i}))};
  const scope={document_id:r.document_id,workflow_ref:r.workflow_ref};
  const node={document_id:r.document_id,workflow_id:r.workflow_ref.workflow_id,node_id:'new'};
@@ -408,7 +411,7 @@ for(const width of [1280,390])for(const edit of ['Cluster','autosync'])test(`ins
   +'<div id="menu" class="x-menu" data-tid="mn" hidden><button data-tid="mn;mniConfigurePort">Configure</button></div>'
   +'<div id="wizard" data-tid="'+wizardTid+'" hidden><label>Cluster <input id="cluster" value="Cluster"></label>'
   +'<button id="autosync" class="x-btn-pressed" data-tid="'+wizardTid+';DerivedDataSourceOutputSocketWizard;btnAutoSyncThroughColumns">Auto sync</button>'
-  +'<button id="done">Done</button></div>',
+  +'<button id="done">Done</button><button id="cancel">Cancel</button></div>',
  }));
  await page.goto(origin+'/app');
  await page.evaluate(({binding,build,sessionId})=>{
@@ -452,6 +455,11 @@ for(const width of [1280,390])for(const edit of ['Cluster','autosync'])test(`ins
    root.hidden=true;graph.hidden=false;
    card.Controller.FController=nativeGraph;card.Controller.Node.data.node=workflow;
   };
+  document.querySelector('#cancel').onclick=()=>{
+   document.querySelector('#cluster').value='Cluster';
+   root.hidden=true;graph.hidden=false;
+   card.Controller.FController=nativeGraph;card.Controller.Node.data.node=workflow;
+  };
   const connection={Connected:true,UserName:'test',Session:{}};
   globalThis.Ext={getCmp:id=>id===menu.id?nativeMenu:undefined};
   globalThis.bg={app:{Version:build,PackageTreeNode,WorkFlowTreeNode,ModelNodeTreeNode,ModelOutputPortsTreeNode,ModelPortTreeNode,WizardTreeNode,ModelForm,
@@ -468,9 +476,12 @@ for(const width of [1280,390])for(const edit of ['Cluster','autosync'])test(`ins
  },{binding,build,sessionId});
  const runCode=code=>vm.runInNewContext('('+code+')')(page);
  const actionKey='node.output_port.open.internal',operationId='apply:n1';
+ let closeCalls=0;
  const f=fixture({execute:runCode,retainedWorkspace:{origin,pathname:'/app',sessionId,expectedBuild:build},wrapDrivers:(ctx,drivers)=>{
   const source={name:'Cluster',label:'Cluster',record_id:'source',field_id:'field',required:true};
   return {...drivers,
+   ...(enrich?{finish:async()=>({...await drivers.finish(),settings_applied:true}),
+    finishGraph:async()=>assert.fail('Refused output mapping must not finish')}:{}),
    mapPorts:(_mapping,{receipt_id})=>receipt_id==='apply:output_mapping'?configureSeparateOutputPort({
     async openOutputPort(port){
      const code=makePreparedOutputPortOpenCode(binding,{port,operation_id:operationId,origin,build,deadline:Date.now()+5000});
@@ -488,10 +499,38 @@ for(const width of [1280,390])for(const edit of ['Cluster','autosync'])test(`ins
      }};
     },
    },{direction:'output',port:0,fields:[{source:{kind:'configured_field',name:'Cluster'},excluded:true}]},[{...source,used:true}]):drivers.mapPorts(),
-   releasePending:async()=>{assert.fail('Release must leave the edited wizard open');},
+   releasePending:async state=>{
+    assert.ok(enrich,'Release must leave the edited wizard open');
+    closeCalls++;
+    const closeId='apply:n2';
+    const close=`(async()=>{
+      const guard=page[Symbol.for('loginom-dock.retained-step-gesture.v1')];
+      if(!guard||await guard()!==true)throw Error('Release draft guard refused');
+      ${edit==='before close'?"await page.locator('#cluster').fill('Manual edit');":''}
+      await page.locator('#cancel').click();
+      return {status:'SUCCEEDED',action_key:'ui.act',action_revision:'1',operation_id:${JSON.stringify(closeId)},
+        phase:'verified',effect_possible:true,cleanup_complete:true,output:{},error:null,trace:[]};
+    })()`;
+    const result=await runCode(withBrowserReceipt(close,ctx.receiptOptions(closeId,'ui.act','close-sig')));
+    assert.equal(result.status,'SUCCEEDED');
+    return {verified:true,cleanup_complete:true,node_context:state.node,cleanup:{wizard_closed:true}};
+   },
   };
  }});
  f.graph.workflow_ref=r.workflow_ref;
+ if(enrich){
+  f.handlers.set(r.target.type,{...f.handler,modes:['left'],output_wizard:'separate'});
+  f.runtime.startNodeApply(r);
+  const {outcome:stopped}=await f.runtime.waitNodeApply(r.operation_id,{timeoutMs:5000});
+  assert.equal(stopped.error.code,'NODE_OUTPUT_FIELD_REQUIRED');
+  assert.equal(await page.locator('#wizard').isVisible(),true);
+  assert.equal(closeCalls,0);
+  assert.equal(stopped.output.pending_phase,'output_mapping');
+  assert.equal(stopped.cleanup_complete,false);
+  if(edit==='before close')await page.locator('#cluster').fill('Manual edit');
+  assert.equal(await page.locator('#cluster').inputValue(),edit==='before close'?'Manual edit':'Cluster');
+  return;
+ }
  const signal=AbortSignal.timeout(10000),args={operation_id:r.operation_id};
  const guard=createStepRetry({workspace:()=>scope,observe:async()=>{
   if(!await page.locator('#graph').isVisible())return {status:'UNAVAILABLE'};
@@ -530,6 +569,43 @@ for(const width of [1280,390])for(const edit of ['Cluster','autosync'])test(`ins
  assert.equal(resolved._meta.loginomFields.step.outcome,'released');
  assert.equal(await page.locator('#graph').getAttribute('data-saved-cluster'),cluster);
  assert.equal(await page.locator('#graph').getAttribute('data-saved-autosync'),String(autosync));
+});
+
+test('standalone Enrich without a retained snapshot leaves an edited output wizard open', {
+ skip:!process.env.LOGINOM_DOCK_TEST_BROWSER,
+},async t=>{
+ const browser=await chromium.launch({executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER,chromiumSandbox});
+ t.after(()=>browser.close());
+ const page=await browser.newPage();
+ await page.setContent('<section id="wizard" hidden><input id="cluster" value="Cluster"><button id="cancel">Cancel</button></section>');
+ await page.locator('#cancel').evaluate(button=>{button.onclick=()=>{button.parentElement.hidden=true;document.querySelector('#cluster').value='Cluster';};});
+ const r=request();r.target.type='transform.enrich_data';r.mode='left';
+ const fields=['Cluster','X'].map((name,i)=>({name,label:name,type:'integer',field_id:String(i),record_id:'source-'+i,required:name==='Cluster'}));
+ r.mappings=[{direction:'output',port:0,fields:fields.map(({name})=>({source:{kind:'configured_field',name},excluded:name==='Cluster'}))}];
+ const f=fixture({wrapDrivers:(_context,drivers)=>({...drivers,
+  finish:async()=>({...await drivers.finish(),settings_applied:true}),
+  finishGraph:async()=>assert.fail('Refused output mapping must not finish'),
+  mapPorts:async(mappings)=>{
+   if(!mappings.length)return drivers.mapPorts();
+   await page.locator('#wizard').evaluate(wizard=>{wizard.hidden=false;});
+   await page.locator('#cluster').fill('Manual edit');
+   return configureEnrichOutput({observe:async()=>({wizard:{stage:'output_mapping'},node_mapping:{
+    verified:true,inventory_complete:true,source_identity_verified:true,mapping_wizard:'DerivedDataSourceOutputSocketWizard',
+    source_fields:fields,target_fields:fields.map(source=>({...source,source,required:false,data_kind:'continuous'})),
+   }})},{input_fields:[fields],mappings:[]},{},mappings[0]);
+  },
+  releasePending:async state=>{
+   await page.locator('#cancel').click();
+   return {verified:true,cleanup_complete:true,node_context:state.node,cleanup:{wizard_closed:true}};
+  },
+ })});
+ f.handlers.set(r.target.type,{...f.handler,modes:['left'],output_wizard:'separate'});
+ const result=await f.runtime.runNodeApply(r);
+ assert.equal(result.error.code,'NODE_OUTPUT_FIELD_REQUIRED');
+ assert.equal(result.output.pending_phase,'output_mapping');
+ assert.equal(result.cleanup_complete,false);
+ assert.equal(await page.locator('#wizard').isVisible(),true);
+ assert.equal(await page.locator('#cluster').inputValue(),'Manual edit');
 });
 
 test('step guard reads the original retained node window through CLI and RPC', {
