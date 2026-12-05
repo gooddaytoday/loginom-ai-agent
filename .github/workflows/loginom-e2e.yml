@@ -123,13 +123,15 @@ jobs:
 
       - name: Run Chromium shard against the production build
         if: matrix.shard
+        env:
+          PLAYWRIGHT_SHARD: ${{ matrix.shard }}
         run: >-
           docker run --rm --init --ipc=host
           --user "$(id -u):$(id -g)" --env HOME=/tmp --env CI
           --volume "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" --workdir "$PWD"
           --volume "$(command -v bun):/usr/local/bin/bun:ro"
           mcr.microsoft.com/playwright:v1.60.0-noble@sha256:9bd26ad900bb5e0f4dee75839e957a89ae89c2b7ab1e76050e559790e946b948
-          bun run test:e2e:built --project=chromium --shard=${{ matrix.shard }}
+          bun run test:e2e:built --project=chromium --shard="$PLAYWRIGHT_SHARD"
           --workers=2 --retries=0 --trace=retain-on-failure
 
       - name: Run Chromium touch scroll against the production build
