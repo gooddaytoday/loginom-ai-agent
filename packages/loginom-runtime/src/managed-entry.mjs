@@ -974,6 +974,15 @@ async function handle(message) {
       }
       return
     }
+    if (message.operation === "inspectReviewingSave") {
+      // The active call owns the controller and comparison card until it returns.
+      const signal = state.controller?.signal
+      const result = signal && !signal.aborted
+        ? await state.bridge.inspectReviewingSave(message.input?.operationId, signal)
+        : undefined
+      send({ id: message.id, result: result ?? null })
+      return
+    }
     if (message.operation !== "call" || (state.controller && !state.schemaRead) || state.packageAction || state.packageReleased)
       throw Error("LOGINOM_REQUEST_INVALID")
     if (message.input.packageArtifact !== undefined && message.input.name !== "dock_prepare")
