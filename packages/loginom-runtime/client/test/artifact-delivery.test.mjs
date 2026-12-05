@@ -375,6 +375,106 @@ for(const slow of ['local copy','verification of the copy','preparation journal'
   }
  });
 }
+for (const [mode, slowPhase, conflict=false] of [
+  ['transport timeout', null],
+  ['transport timeout', 'receipt_recovered'],
+  ['transport timeout', 'artifact_delivery_upload_reconciled'],
+  ['owned debug dialog', null],
+  ['owned debug dialog', 'upload_receipt_recovered'],
+  ['owned debug dialog', 'completed'],
+  ['owned debug dialog', 'artifact_delivery_upload_receipt'],
+  ['owned debug dialog', 'artifact_delivery_not_applied'],
+  ['transport timeout', 'receipt_recovered', true],
+]) {
+  const scenario=[mode,slowPhase??'fast journal',...(conflict?['path conflict']:[])].join(', ');
+  test('managed delivery recovers the original refusal: '+scenario, {timeout: 5000}, async t=>{
+    const {artifact}=fixture();
+    artifact.upload={...artifact.upload,directory:'/user',destination:'/user/input.csv'};
+    if(conflict)artifact.upload.overwrite='reject';
+    const uploadId=request.operation_id+':upload';
+    const blocked=Promise.withResolvers();
+    const events=[];
+    const terminalPhase=conflict?'artifact_delivery_rejected':'artifact_delivery_not_applied';
+    const expectedPhases=mode==='owned debug dialog'
+      ? ['upload_receipt_recovered','completed','artifact_delivery_upload_receipt',terminalPhase]
+      : ['completed','artifact_delivery_upload_receipt','receipt_recovered','artifact_delivery_upload_reconciled',terminalPhase];
+    let submissions=0, reads=0, releases=0, journal=Promise.resolve();
+    const code=conflict?'UPLOAD_PATH_CONFLICT':'UPLOAD_DESTINATION_UNAVAILABLE';
+    const refusal={
+      operation_id:uploadId,action_key:'artifact.upload',action_revision:'1',
+      status:conflict?'FAILED':'NOT_APPLIED',phase:'preconditions',effect_possible:false,cleanup_complete:true,
+      output:{upload_submitted:false,...(conflict?{conflict_rejected:true}:{})},error:{code,message:code},trace:[]
+    };
+    const runtime=await managedUploadRuntime({
+      artifactStore:{getUploadGrant:()=>artifact,stageUpload:async()=>({
+        path:'/fixture/staged.csv',verify:async()=>{},release:async()=>{releases++;}
+      })},
+      onRecord:event=>{
+        const written=journal.then(async()=>{
+          if(event.phase===slowPhase){
+            await new Promise(resolve=>{setTimeout(resolve,6500);blocked.resolve();});
+          }
+          if(expectedPhases.includes(event.phase)||event.phase==='artifact_upload_transport_failed')events.push(event.phase);
+          return event;
+        });
+        journal=written.catch(()=>{});
+        return written;
+      },
+      execute:async(code,{timeout},run)=>{
+        if(code.includes('async function browserArtifactUpload(')){
+          submissions++;
+          if(mode==='owned debug dialog'){
+            t.mock.timers.tick(timeout-1100);
+            setImmediate(()=>t.mock.timers.tick(100));
+            throw Object.assign(Error('Owned upload dialog interrupted the reply'),{code:'UPLOAD_DEBUG_DIALOG'});
+          }
+          t.mock.timers.tick(timeout);
+          throw Error('Browser transport timed out');
+        }
+        if(code.includes('"receipt_read":true')){
+          reads++;
+          return {
+            operation_id:uploadId,action_key:'operation.inspect',action_revision:'1',
+            status:'SUCCEEDED',phase:'observed',effect_possible:false,
+            output:{state:'completed',receipt:refusal},error:null,trace:[]
+          };
+        }
+        return run();
+      }
+    });
+    const gateWait=mode==='owned debug dialog'?84000:64000;
+    const reply=callManagedDelivery(t,runtime.deliverArtifact,request,gateWait);
+    if(slowPhase){
+      // Drive the actual SDK timeout on a broken implementation so the test
+      // reports a missing receipt without waiting on the real clock.
+      void reply.catch(()=>{});
+      await Promise.race([blocked.promise,reply]);
+      t.mock.timers.tick(1000);
+      if(!await Promise.race([reply.then(()=>true),new Promise(resolve=>setImmediate(resolve,false))])){
+        t.mock.timers.tick(5000);
+      }
+    }
+    const {receipt,timeout}=await reply;
+    assert.equal(Date.now(),slowPhase?100000:99000);
+    assert.equal(timeout,105000);
+    assert.equal(receipt.operation_id,request.operation_id);
+    assert.equal(receipt.output.upload_operation_id,uploadId);
+    assert.equal(receipt.status,refusal.status);
+    assert.equal(receipt.output.code,code);
+    assert.equal(receipt.cleanup_complete,true);
+    if(!conflict)assert.equal(receipt.output.upload_submitted_or_unknown,false);
+    assert.equal(submissions,1);
+    assert.equal(reads,1);
+    assert.equal(releases,1);
+    if(slowPhase){
+      assert.deepEqual(events,expectedPhases.slice(0,expectedPhases.indexOf(slowPhase)));
+      t.mock.timers.tick(5500);
+    }
+    await new Promise(setImmediate);
+    await journal;
+    assert.deepEqual(events,[...expectedPhases,'artifact_upload_transport_failed']);
+  });
+}
 test('an expired pre-upload checkpoint resumes successfully without repeating an upload',async()=>{
  let clock=0,failed=false;
  const f=fixture(undefined,'/',{now:()=>clock}),observe=f.runtime.observe;

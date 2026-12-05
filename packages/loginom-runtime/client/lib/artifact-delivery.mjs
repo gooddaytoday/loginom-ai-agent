@@ -54,6 +54,12 @@ export function createArtifactDelivery({runtime,artifactStore,record,admit,admit
   const readinessDeadline=synchronous?Math.min(deadline,requestStartedAt+synchronousReadinessBudget):deadline;
   const transferDeadline=Math.min(deadline,replyDeadline??Infinity);
   const inspectUpload=()=>runtime.inspect({operationId:job.uploadId,deadlineAt:replyDeadline});
+  // Keep the journal ordered even when a proven refusal can reply before the
+  // append finishes. The transfer cutoff still gates any new browser work.
+  const recordUpload=(phase,details)=>{
+   const write=()=>acknowledge(job,phase,details);
+   return synchronous?awaitDeliveryAudit(write,transferDeadline,now):write();
+  };
   const deferredAudit=[];
   const deferAudit=write=>deferredAudit.push(write);
   const markUploadStarted=()=>{submitted=true;effectPossible=true;job.uploadStarted=true;};
@@ -292,14 +298,10 @@ export function createArtifactDelivery({runtime,artifactStore,record,admit,admit
        if(job.outcome?.code==='UPLOAD_DEADLINE')job.outcome.cleanup_complete=true;
       }});
    preparationExpired=synchronous&&job.uploadStarted===undefined&&upload.error?.code==='UPLOAD_DEADLINE';
-   const recordUpload=()=>acknowledge(job,'artifact_delivery_upload_receipt',{upload});
-   if(preparationExpired)deferAudit(recordUpload);
+   if(preparationExpired)deferAudit(()=>acknowledge(job,'artifact_delivery_upload_receipt',{upload}));
    else {
     markUploadStarted();
-    if(synchronous&&upload.error?.code==='BROWSER_CALL_UNCERTAIN'){
-     const recorded=await awaitDeliveryAudit(recordUpload,transferDeadline,now);
-     requireValue(recorded,'Artifact delivery deadline elapsed');
-    }else await recordUpload();
+    await recordUpload('artifact_delivery_upload_receipt',{upload});
    }
    if(upload.error?.code==='BROWSER_CALL_UNCERTAIN') {
     check(transferDeadline);inspected=await inspectUpload();
@@ -307,7 +309,7 @@ export function createArtifactDelivery({runtime,artifactStore,record,admit,admit
     requireValue(inspected.output?.operation_id===job.uploadId&&inspected.output?.cleanup_confirmed===true
       &&inspected.output?.outcome?.operation_id===job.uploadId,job.uploadCleanupBlocked?UPLOAD_CLEANUP_BLOCKER:'Original upload receipt remains uncertain');
     upload=inspected.output.outcome;
-    await acknowledge(job,'artifact_delivery_upload_reconciled',{inspection:inspected});
+    await recordUpload('artifact_delivery_upload_reconciled',{inspection:inspected});
    }
 
    }
@@ -321,8 +323,8 @@ export function createArtifactDelivery({runtime,artifactStore,record,admit,admit
     submitted=false;effectPossible=false;job.uploadStarted=false;
     const refused={status:'NOT_APPLIED',effect_possible:false,upload_submitted_or_unknown:false,
       upload_operation_id:job.uploadId,cleanup_complete:upload.cleanup_complete===true||preparationCleaned,code:upload.error?.code??'UPLOAD_NOT_APPLIED'};
-    const recordRefusal=()=>acknowledge(job,'artifact_delivery_not_applied',{result:refused});
-    if(preparationExpired)deferAudit(recordRefusal);else await recordRefusal();
+    if(preparationExpired)deferAudit(()=>acknowledge(job,'artifact_delivery_not_applied',{result:refused}));
+    else await recordUpload('artifact_delivery_not_applied',{result:refused});
     job.outcome=refused;job.phase='not_applied';job.state='settled';job.error=null;
     return snapshot(job);
    }
@@ -417,7 +419,7 @@ export function createArtifactDelivery({runtime,artifactStore,record,admit,admit
    if(job.conflictRejected&&(!job.verificationStarted||job.verificationState==='settled')){
     const refused={status:'FAILED',code:'UPLOAD_PATH_CONFLICT',destination:artifact.upload.destination,
       upload_operation_id:job.uploadId,upload_completion_verified:false,cleanup_complete:true};
-    await acknowledge(job,'artifact_delivery_rejected',{result:refused});job.outcome=refused;job.phase='rejected';job.state='settled';job.error=null;
+    await recordUpload('artifact_delivery_rejected',{result:refused});job.outcome=refused;job.phase='rejected';job.state='settled';job.error=null;
     return snapshot(job);
    }
    if(job.verificationStarted)job.verificationState='uncertain';
