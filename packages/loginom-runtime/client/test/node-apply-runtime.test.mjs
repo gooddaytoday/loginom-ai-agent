@@ -14,6 +14,7 @@ import {AjvJsonSchemaValidator} from '@modelcontextprotocol/sdk/validation/ajv';
 import {nodeJobResultSchema,nodeApplyResultSchema} from '../lib/node-result-schema.mjs';
 import {inspectPendingWizardOpen} from '../lib/node-wizard-open.mjs';
 import {preflightCalculatorSource} from '../lib/calculator-preflight.mjs';
+import {preflightFilterSource} from '../lib/filter-node.mjs';
 import {prepareImportBinding,settleImportBindingBeforeTarget} from '../lib/import-bindings.mjs';
 import {actions} from './support/executor-fixture.mjs';
 import {chromiumSandbox} from './support/chromium-fixture.mjs';
@@ -2159,6 +2160,36 @@ for(const fault of ['denied_port','lost_observation'])test('Calculator source pr
   assert.equal(refused.status,'AMBIGUOUS');assert.equal(refused.output.pending_phase,'target');
   assert.throws(()=>f.runtime.assertPreparationAllowed());
  }
+});
+
+test('invalid filter output leaves the direct link intact and releases the node gate',async()=>{
+ const source={document_id:'doc',workflow_id:'wf',node_id:'import'};
+ const target={document_id:'doc',workflow_id:'wf',node_id:'result'};
+ const port={index:0,native_index:0,active:true,port_guid:'import-output',tid:'MF;TF-1;Graph;Import;Output_Data-0'};
+ const context={...source,verified:true,surface:'graph',locked:false};
+ const state={origin:'http://localhost',loginom_build:'7.4.2',workflow_ref:workflow,dom_epoch:{document:'doc'},scan:{complete:true},
+  wizard:{status:'absent'},prepared_node_context:context,ui:{masks:[],dialogs:[],truncated:{elements:false,masks:false,dialogs:false},elements:[]}};
+ const f=fixture({wrapDrivers:({operation},drivers)=>({...drivers,beforeTarget:ctx=>preflightFilterSource({operation,
+  onRecord:async event=>structuredClone(event),receiptOptions:()=>assert.fail('The rejected port cannot authorize a preview gesture'),
+  execute:async code=>code.includes('readOutputContext')
+   ?{verified:true,node_context:context,ports:[port],execution_freshness_verified:false}
+   :{status:'SUCCEEDED',output:structuredClone(state)}},ctx,{targetOrigin:'http://localhost',targetBuild:'7.4.2'})})});
+ f.handlers.set('transform.filter_data',{...f.handler,modes:['conditions']});
+ f.graph.nodes.push({ref:source,type:'imports.text',inputs:[],outputs:[0]},
+  {ref:target,type:'transform.calculator',inputs:[0],outputs:[0]});
+ f.graph.links.push({source:source.node_id,target:target.node_id,input:0,output:0});
+ f.adapter.verifyWorkflow=async()=>({status:'SUCCEEDED',verified:true,document_id:'doc',workflow_ref:workflow,effect_possible:false,cleanup_complete:true});
+ f.adapter.activateWorkflow=f.adapter.verifyWorkflow;
+ const graphBefore=structuredClone(f.graph);
+ const result=await f.runtime.runNodeApply({...request(),target:{kind:'new',type:'transform.filter_data',label:'Filter'},mode:'conditions',
+  inputs:[{source,output:1,input:0}],parameters:{groups:[[{field:{kind:'input_field',name:'date'},type:'string',operator:'starts_with',value:'2026-',case_sensitive:true}]]}});
+ assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+ assert.equal(result.effect_possible,false);
+ assert.equal(result.cleanup_complete,true);
+ assert.match(result.error.message,/Exact upstream filter port required/);
+ assert.equal(result.output.node,null);
+ assert.deepEqual(f.graph,graphBefore);
+ f.runtime.assertPreparationAllowed();
 });
 
 test('fresh reopened graph is bound before source schema preflight',async()=>{
