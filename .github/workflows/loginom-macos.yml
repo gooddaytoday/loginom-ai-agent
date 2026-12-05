@@ -53,10 +53,16 @@ on:
       - "!packages/**/README.md"
       - "!packages/**/docs/**"
       - "!packages/process-daemon/src/ghostty/tests.rs"
-      # The installers carry Desktop resources, Help, skills, and top-level PTY notices.
+      # Packaging copies these resource trees recursively.
+      - "packages/dashboard/template/**"
       - "packages/desktop/resources/**"
+      - "packages/loginom-runtime/client/lib/**"
+      - "packages/loginom-runtime/examples/memory-plugin-shared/lib/**"
+      - "packages/loginom-runtime/executor/**"
+      - "packages/loginom-runtime/src/**"
       - "packages/product/help/**"
       - "packages/product/skills/**"
+      # PTY notices are staged from the package root.
       - "packages/process-daemon/*"
       - "!packages/process-daemon/AGENTS.md"
       - "!packages/process-daemon/PLAN.md"
