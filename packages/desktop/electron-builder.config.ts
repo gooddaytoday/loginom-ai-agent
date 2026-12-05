@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process"
 import { existsSync } from "node:fs"
-import { copyFile, readdir, stat } from "node:fs/promises"
+import { copyFile, stat } from "node:fs/promises"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { promisify } from "node:util"
@@ -10,8 +10,11 @@ import { Product, desktopScheme, productName, productSlug } from "@loginom-ai-ag
 import { NativeArch } from "../../script/native-arch"
 import { DESKTOP_NATIVE_ENGLISH } from "@opencode/app/i18n/desktop-native"
 import release from "../product/loginom-release.json"
+import { builderIdentity, macSigning } from "./scripts/release/mac-signing"
+import { signMac } from "./script/sign-macos"
 import { linuxPermissions } from "./scripts/linux-permissions"
-import { CLI_BINARIES, getCurrentCli, nodePtyPackage, versionFile } from "./script/utils"
+import { windowsSigner, windowsSigning } from "./scripts/release/windows-signing"
+import { getCurrentCli, versionFile } from "./script/utils"
 
 const packageDir = path.dirname(fileURLToPath(import.meta.url))
 
@@ -68,8 +71,11 @@ function resolveChannel() {
 
 const getBase = (channel: keyof typeof Product.channels): Configuration => {
   const target = getCurrentCli()
+  const windowsPolicy = target.os === "win32" ? windowsSigning() : undefined
   const appId = Product.channels[channel]
   const desktopName = `${appId}.desktop`
+  const macPolicy = target.os === "darwin" ? macSigning() : undefined
+  const developerId = macPolicy?.status === "developer-id" ? macPolicy : undefined
 
   return {
     appId,
@@ -89,10 +95,8 @@ const getBase = (channel: keyof typeof Product.channels): Configuration => {
     // The package name keeps the 0.4 per-user install directory discoverable during migration.
     extraMetadata: {
       name: `${Product.namespace}/desktop`,
-      ...(target.os === "win32" && {
-        // Prod still uses the cache that 0.4 installed. The preview installers share the name only for migration.
-        updaterCacheDirName: channel === "prod" ? "@loginom-ai-agentdesktop-updater" : `${productSlug(channel)}-updater`,
-      }),
+      // Keep the 0.4 prod cache and give preview packages their own download directories.
+      updaterCacheDirName: channel === "prod" ? "@loginom-ai-agentdesktop-updater" : `${productSlug(channel)}-updater`,
       productName: productName(channel),
       desktopName,
       // Release builds take their version from LOGINOM_AI_AGENT_VERSION instead of rewriting package.json;
@@ -107,10 +111,6 @@ const getBase = (channel: keyof typeof Product.channels): Configuration => {
       // Loginom AI Agent: the Loginom resources and optional updater S3 read key ship next to app.asar.
       "!resources/loginom{,/**/*}",
       "!resources/updates-s3.json",
-      // Keep only the target platform's node-pty prebuild when cross-packaging with --cpu=*.
-      ...CLI_BINARIES.filter((item) => item.os !== target.os || item.cpu !== target.cpu).map(
-        (item) => `!**/node_modules/@lydell/node-pty-${item.os}-${item.cpu}{,/**/*}`,
-      ),
       // Log export imports Zip.js as ESM. Keep index.js and lib, including its inline worker.
       "!**/node_modules/@zip.js/zip.js/dist{,/**/*}",
       "!**/node_modules/@zip.js/zip.js/{index.cjs,index.min.js,index-fflate.js,deno.json,eslint.config.mjs}",
@@ -139,13 +139,12 @@ const getBase = (channel: keyof typeof Product.channels): Configuration => {
       // Dock, which 0.4 got by skipping setDockIcon when packaged.
       { from: "resources/icons", to: "icons", filter: ["**/*", "!dock.png"] },
     ],
-    // Loginom AI Agent (B4.5b): the service and the Host run in the bundled CLI and Node. Main-process native
-    // dependencies are N-API platform packages that the lockfile already selected, so nothing is rebuilt for Electron.
+    // Loginom AI Agent (B4.5b): the service, Host and terminals run through the bundled CLI.
     npmRebuild: false,
     afterPack: async (context) => {
       const arch = Arch[context.arch]
 
-      // The --arm64 flag picks Electron while LOGINOM_AI_AGENT_TARGET picks the CLI and node-pty, so they can disagree.
+      // The --arm64 flag picks Electron while LOGINOM_AI_AGENT_TARGET picks the CLI, so they can disagree.
       if (arch !== "x64" && arch !== "arm64") throw new Error(`Unsupported desktop architecture: ${arch}`)
 
       if (arch !== target.cpu) throw new Error(`Packaging ${arch} Electron with the ${target.target} CLI`)
@@ -188,31 +187,6 @@ const getBase = (channel: keyof typeof Product.channels): Configuration => {
           path.join(resources, `loginom/browsers/chromium-${release.chromiumRevision}/chrome-linux64/chrome-sandbox`),
         ])
       }
-
-      if (context.electronPlatformName !== "win32") return
-
-      const prebuilds = path.join(
-        resources,
-        "app.asar.unpacked/node_modules",
-        nodePtyPackage(target.target),
-        "prebuilds",
-        `${target.os}-${target.cpu}`,
-      )
-
-      const addon = path.join(prebuilds, "conpty.node")
-
-      if ((await stat(addon)).size === 0) throw new Error(`Bundled node-pty must be a non-empty file: ${addon}`)
-      const entries = await readdir(prebuilds, { recursive: true, withFileTypes: true })
-
-      await Promise.all(
-        entries
-          .filter((entry) => entry.isFile())
-          .map(async (entry) => {
-            const file = path.join(entry.parentPath, entry.name)
-
-            if (await NativeArch.isNative(file)) await NativeArch.verify(file, arch)
-          }),
-      )
     },
     mac: {
       category: "public.app-category.developer-tools",
@@ -230,30 +204,45 @@ const getBase = (channel: keyof typeof Product.channels): Configuration => {
       },
       // Loginom AI Agent (B4.5b): macOS 14 and later, as in 0.4.
       minimumSystemVersion: "14.0",
-      // Loginom AI Agent (B4.5b): the 0.4 signing settings. They apply when electron-builder signs the app itself.
+      identity: developerId ? builderIdentity(developerId.identity) : "-",
+      notarize: !!developerId,
+      ...(developerId && { sign: signMac, type: "distribution" }),
       hardenedRuntime: true,
       entitlements: "resources/entitlements.plist",
       entitlementsInherit: "resources/entitlements.plist",
-      // Preserve upstream signatures and the staged resource-manifest hashes.
-      signIgnore: [
-        "/Contents/Resources/loginom/bin/",
-        "/Contents/Resources/loginom/browsers/",
-        "/Contents/Resources/loginom/ripgrep/",
-        // The dashboard kit's npm packages ship signed esbuild and rollup binaries.
-        "/Contents/Resources/loginom/dashboard/",
-      ],
+      // The 0.4.5 ad-hoc path preserves upstream signatures and staged resource hashes.
+      signIgnore: developerId
+        ? []
+        : [
+            "/Contents/Resources/loginom/bin/",
+            "/Contents/Resources/loginom/browsers/",
+            "/Contents/Resources/loginom/ripgrep/",
+            // The dashboard kit's npm packages ship signed esbuild and rollup binaries.
+            "/Contents/Resources/loginom/dashboard/",
+          ],
       // macOS packages are arm64, as in 0.4. pack.ts's --dir builds take their architecture from the CLI target.
       target: [
         { target: "dmg", arch: ["arm64"] },
         { target: "zip", arch: ["arm64"] },
       ],
     },
-    protocols: { name: Product.name, schemes: [desktopScheme(channel, target.os)] },
+    // A stapled DMG has different bytes. The ZIP still supplies the update metadata.
+    dmg: developerId ? { sign: true, writeUpdateInfo: false } : { sign: false },
+    protocols: { name: Product.name, schemes: [desktopScheme(channel)] },
     win: {
       icon: `resources/icons/icon.ico`,
       executableName: productSlug(channel),
       target: ["nsis"],
-      verifyUpdateCodeSignature: false,
+      signExecutable: windowsPolicy?.status === "authenticode",
+      verifyUpdateCodeSignature: windowsPolicy?.status === "authenticode",
+      ...(windowsPolicy?.status === "authenticode" && {
+        forceCodeSigning: true,
+        signtoolOptions: {
+          publisherName: windowsPolicy.identity,
+          signingHashAlgorithms: ["sha256"],
+          sign: windowsSigner(productSlug(channel)),
+        },
+      }),
     },
     nsis: {
       include: path.join(packageDir, "resources", "windows", "installer.nsh"),

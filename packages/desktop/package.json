@@ -1,7 +1,7 @@
 {
   "name": "@opencode/desktop",
   "private": true,
-  "version": "2.3.0",
+  "version": "0.5.0",
   "type": "module",
   "license": "MIT",
   "homepage": "https://loginom.ru/",
@@ -12,7 +12,7 @@
     "typecheck": "bun check --no-script -b",
     "typecheck:tsc": "tsc -b",
     "test": "bun test --timeout 30000",
-    "test:electron": "node --test test/loginom/desktop-window.mjs",
+    "test:electron": "node --test test/loginom/desktop-window.mjs test/loginom/update-policy.mjs",
     "dev": "bun run script/dev.ts",
     "migration": "bun run script/migration.ts",
     "build": "bun run script/build.ts",
@@ -30,10 +30,10 @@
   "devDependencies": {
     "@brendonovich/vite-plugin-opencode": "0.1.3",
     "@effect/platform-node": "catalog:",
+    "@electron/asar": "3.4.1",
     "@hona/strobe": "catalog:",
     "@loginom-ai-agent/loginom-host": "workspace:*",
     "@loginom-ai-agent/product": "workspace:*",
-    "@lydell/node-pty": "catalog:",
     "@opencode/app": "workspace:*",
     "@opencode/gui-plugins": "workspace:*",
     "@opencode/plugin": "workspace:*",
@@ -58,13 +58,5 @@
     "solid-js": "catalog:",
     "typescript": "catalog:",
     "vite": "8.2.4"
-  },
-  "optionalDependencies": {
-    "@lydell/node-pty-darwin-arm64": "1.2.0-beta.12",
-    "@lydell/node-pty-darwin-x64": "1.2.0-beta.12",
-    "@lydell/node-pty-linux-arm64": "1.2.0-beta.12",
-    "@lydell/node-pty-linux-x64": "1.2.0-beta.12",
-    "@lydell/node-pty-win32-arm64": "1.2.0-beta.12",
-    "@lydell/node-pty-win32-x64": "1.2.0-beta.12"
   }
 }

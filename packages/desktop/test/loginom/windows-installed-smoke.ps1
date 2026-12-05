@@ -10,6 +10,8 @@ param(
     [Parameter(Mandatory=$true)][string]$ExpectedVersion,
     [ValidateSet('prod','beta','dev')][string]$Channel = 'prod',
     [ValidatePattern('^[a-fA-F0-9]{64}$')][string]$ExpectedSha256,
+    [string]$ReleaseManifest,
+    [string]$BunPath = 'bun',
     [ValidateRange(20,1800)][int]$TimeoutSeconds = 300,
     [ValidateRange(1,20)][int]$Runs = 3,
     [ValidateSet('Window','Renderer')][string]$CloseMethod = 'Window',
@@ -370,6 +372,9 @@ function Launch([int]$Run, [int]$Previous) {
         $answer = Probe @('service', $registration, $resources, $workspace, [string]$TimeoutSeconds)
         $observation.service.port = [int]$answer.port
         $observation.service.version = $answer.version
+        if ($service.version -cne $ExpectedVersion -or $answer.version -cne $ExpectedVersion) {
+            throw "Desktop service version mismatch. Expected $ExpectedVersion, registration $($service.version), health $($answer.version)"
+        }
         $observation.sessions = [ordered]@{ count=[int]$answer.sessions; assistantMessages=[int]$answer.assistantMessages }
         $observation.skills = $answer.skills.actual
         $mainLog = Wait-For {
@@ -457,6 +462,14 @@ try {
     if (-not $supported) { throw 'Windows 11 x64 or an explicitly allowed Windows Server is required' }
     Check 'ordinary-user' ($AllowAdministrator -or -not $report.user.administrator) "The installing account is not an elevated administrator; allowAdministrator=$AllowAdministrator administrator=$($report.user.administrator)"
     $Installer = (Resolve-Path -LiteralPath $Installer).Path
+    if ($ReleaseManifest) {
+        $kit = Get-Content -LiteralPath $ReleaseManifest -Raw | ConvertFrom-Json
+        $artifact = @($kit.artifacts | Where-Object { $_.kind -eq 'nsis' -and $_.file -ceq (Split-Path -Leaf $Installer) })
+        if ($artifact.Count -ne 1 -or $artifact[0].sha256 -notmatch '^[a-f0-9]{64}$' -or
+            $kit.version -cne $ExpectedVersion -or $kit.channel -cne $Channel) { throw 'NSIS installer does not match the release manifest' }
+        if ($ExpectedSha256 -and $ExpectedSha256 -ne $artifact[0].sha256) { throw 'Conflicting installer SHA256' }
+        $ExpectedSha256 = $artifact[0].sha256
+    }
     $hash = (Get-FileHash -LiteralPath $Installer -Algorithm SHA256).Hash.ToLowerInvariant()
     $report.sha256 = $hash
     $report.signature = (Get-AuthenticodeSignature -LiteralPath $Installer).Status.ToString()
@@ -493,6 +506,13 @@ try {
     Check 'installed-apps' ($entries.Count -eq 1 -and $entries[0].DisplayVersion -eq $ExpectedVersion) ($report.registration | ConvertTo-Json -Compress)
     Check 'installed-apps-names' (-not (($report.registration | ConvertTo-Json -Compress) -match 'opencode')) 'No OpenCode in the installed-apps entry'
     $uninstaller = Get-ChildItem -LiteralPath $install -Filter 'Uninstall *.exe' | Select-Object -First 1 -ExpandProperty FullName
+    if ($ReleaseManifest) {
+        if (-not $uninstaller) { throw 'Installed NSIS uninstaller is missing' }
+        $verifier = Join-Path $PSScriptRoot '..\..\scripts\release\verify-artifact.ts'
+        & $BunPath $verifier --manifest $ReleaseManifest --artifact $Installer --unpacked $install --uninstaller $uninstaller --report (Join-Path $RunRoot 'installed-kit.json')
+        Check 'installed-release-kit' ($LASTEXITCODE -eq 0) 'Authenticode and installed resources against the Windows release manifest'
+        if ($LASTEXITCODE -ne 0) { throw 'Installed Windows release kit verification failed' }
+    }
     Check 'install-path' ((Test-Path -LiteralPath $exe) -and $entries.Count -eq 1 -and $entries[0].UninstallString.Contains($install)) $exe
     $version = (Get-Item -LiteralPath $exe).VersionInfo
     $report.executable = [ordered]@{ productName=$version.ProductName; fileDescription=$version.FileDescription; companyName=$version.CompanyName; productVersion=$version.ProductVersion }

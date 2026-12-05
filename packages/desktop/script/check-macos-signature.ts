@@ -4,18 +4,21 @@ import { cp, mkdir, mkdtemp } from "node:fs/promises"
 import { randomBytes } from "node:crypto"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
+import { Product } from "@loginom-ai-agent/product"
+import { macSigning } from "../scripts/release/mac-signing"
+import { verifyMacApplicationSignature } from "../scripts/release/verify-macos"
+import { resolveChannel } from "./utils"
 import { verifyResources } from "../../loginom-runtime/src/resources.mjs"
 
-// B5.1l: checks a packed, ad-hoc signed macOS app (CI only, writes only to a temporary directory):
-// 1. the signature is valid, 2. the staged resources still match resource-manifest.json after signing (electron-builder
-// skips them, `mac.signIgnore`), 3. the Keychain helper reads an entry written before a re-sign, as after an update.
+// Check the signature, seal and staged resource hashes. The temporary Keychain probe checks the helper's current identity.
 if (process.platform !== "darwin") throw Error("MACOS_REQUIRED")
 const app = process.argv[2] && resolve(process.argv[2])
 if (!app?.endsWith(".app")) throw Error("Required: <path to the .app>")
 const resources = join(app, "Contents/Resources/loginom")
 
-await $`/usr/bin/codesign --verify --deep --strict --verbose=2 ${app}`
-console.log("codesign: app verified")
+const signing = macSigning()
+await verifyMacApplicationSignature(app, signing, Product.channels[resolveChannel()])
+console.log(signing.status === "none" ? signing.note : "signing: developer-id")
 
 const pins = await Bun.file(resolve(import.meta.dir, "../../product/loginom-release.json")).json()
 await verifyResources(resources, {
@@ -51,6 +54,8 @@ const read = async () => {
 if (!(await read())) throw Error("KEYCHAIN_CONTROL_READ_FAILED")
 const before = await cdhash()
 console.log(`keychain helper: control read ok, cdhash ${before}`)
+
+if (signing.status === "developer-id") process.exit(0)
 
 // Same code and the identifier build-keychain.ts uses: ad-hoc signing is deterministic, so the hash must not change
 // and the entry must stay readable. Only a changed hash is a real loss of access.
