@@ -7,6 +7,8 @@ import path from "node:path"
 import { Uint8ArrayReader, Uint8ArrayWriter, ZipReader } from "@zip.js/zip.js"
 import { cliCredentials } from "@loginom-ai-agent/loginom-host/connection/cli-credentials"
 import { connectionStore } from "@loginom-ai-agent/loginom-host/connection/connection-store"
+import { buildDiagnosticsArchive } from "@loginom-ai-agent/loginom-host/diagnostics-export"
+import { writeOutcomes } from "@loginom-ai-agent/loginom-host/write-outcomes"
 import { createLoginomHost } from "../../../../loginom-host/src/host"
 import { chatId } from "../../../../loginom-host/src/host-port"
 import { stageKnowledgeFixture, waitForKnowledge } from "../../../../loginom-host/test/fixtures/knowledge"
@@ -190,6 +192,106 @@ for (const { retired, invalidObject } of [
   })
 }
 
+test("a persisted unknown write correlates with its chat in diagnostics ZIPs", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "desktop-debug-write-"))
+  roots.push(root)
+  const data = path.join(root, "data")
+  const loginom = path.join(data, "loginom")
+  const runtime = path.join(loginom, "runtime")
+  const journal = path.join(loginom, "write-outcomes")
+  const chat = "ses_con07"
+  const otherChat = "ses_other"
+  const operationId = "Alex.Example.1984-05-01"
+  const otherOperation = "fixture-other-operation"
+  const redactedOperation = "fixture-known-secret-as-operation"
+  const first = await recordUnknownWrite(journal, chat, operationId, 1)
+  const other = await recordUnknownWrite(journal, otherChat, otherOperation, 2)
+  const third = await recordUnknownWrite(journal, chat, redactedOperation, 3)
+  const withoutOperation = await recordUnknownWrite(journal, chat, null, 4)
+  const ready = `runtime/generations/1/chats/${chatId(chat)}/attempts/ready/execution-events.jsonl`
+  put(path.join(loginom, ready), '{"event":"workspace_prepared","state":{"status":"READY"}}\n')
+  const logs = path.join(root, "logs")
+  const cookie = "fixture-con07-cookie"
+  put(path.join(logs, "main.log"), `Cookie: session=${cookie}\n`)
+  const password = "fixture-con07-password"
+
+  const buildInput = {
+    data, dockHome: path.join(root, "dock"), extra: [password, redactedOperation],
+    logs: [{ dir: logs, prefix: "desktop" }], attachDumps: false, manifest: {},
+  }
+
+  const expectReceipt = async (zip: Uint8Array, scoped: boolean) => {
+    const files = await unpack(zip)
+    const archive = [...files].flatMap(([name, value]) => [name, new TextDecoder().decode(value)]).join("\n")
+    for (const value of [
+      operationId, otherOperation, redactedOperation, first.id, other.id, third.id, withoutOperation.id,
+      password, cookie, "/fixture/1.lgp", "fixture-private-turn", "fixture-private-call",
+    ]) expect(archive.includes(value)).toBe(false)
+    expect(JSON.parse(new TextDecoder().decode(files.get(ready)))).toMatchObject({ state: { status: "READY" } })
+    const expected = (scoped ? [first, third, withoutOperation] : [first, other, third, withoutOperation]).map((record) => ({
+      chat: record.chat, operation_ref: createHash("sha256").update(record.id).digest("hex"), status: "unknown",
+    }))
+    const projections = writeProjections(files)
+    expect(projections).toHaveLength(expected.length)
+    expect(projections).toEqual(expect.arrayContaining(expected))
+    expect(archive.includes(chatId(otherChat))).toBe(!scoped)
+  }
+
+  await expectReceipt((await DebugArchive.build(buildInput)).zip, false)
+  expect((await writeOutcomes(journal)).pending(chatId(chat)).some((record) => record.receipt.operationID === operationId)).toBe(true)
+  await expectReceipt((await DebugArchive.build(buildInput)).zip, false)
+  await expectReceipt((await buildDiagnosticsArchive({
+    runtime, writeOutcomes: journal, sessionID: chat,
+    knownSecrets: [redactedOperation], secretsRetiredAt: undefined,
+  })).zip, true)
+})
+
+test.skipIf(process.platform !== "linux")("a password change keeps the unknown write correlation across cold starts", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "desktop-debug-write-rotation-"))
+  roots.push(root)
+  Object.assign(process.env, (await secretTool(path.join(root, "keyring"))).environment)
+  const data = path.join(root, "data")
+  const loginom = path.join(data, "loginom")
+  const journal = path.join(loginom, "write-outcomes")
+  const logs = path.join(root, "logs")
+  const store = connectionStore(path.join(loginom, "connection"), cliCredentials("linux", {
+    root: loginom, resources: root, desktop: true,
+  }))
+  const previous = "fixture-previous-password"
+  const current = "fixture-current-password"
+  const save = async (generation: number, password: string) => {
+    await store.stage({ generation, revision: generation, url: "https://app.loginom.ai", username: "user", apiKey: "", password })
+    await store.activate(generation)
+  }
+  await save(1, previous)
+  const chat = "ses_con07"
+  const receipt = await recordUnknownWrite(journal, chat, previous, 1)
+  put(path.join(logs, "old.log"), `fixture login with ${previous}\n`)
+
+  const buildInput = {
+    data, resources: root, dockHome: path.join(root, "dock"), extra: [],
+    logs: [{ dir: logs, prefix: "desktop" }], attachDumps: false, manifest: {},
+  }
+  const before = await DebugArchive.build(buildInput)
+  await save(2, current)
+  expect((await store.retired()).at).toBeGreaterThan(0)
+  const reopened = await writeOutcomes(journal)
+  expect(reopened.find(chatId(chat), undefined, previous)).toMatchObject({ id: receipt.id, status: "unknown" })
+  const after = await DebugArchive.build(buildInput)
+  const afterFiles = await unpack(after.zip)
+  const afterProjections = writeProjections(afterFiles)
+  expect(afterProjections).toHaveLength(1)
+  expect(afterProjections).toEqual(writeProjections(await unpack(before.zip)))
+  expect(afterProjections).toEqual([{
+    chat: chatId(chat), operation_ref: createHash("sha256").update(receipt.id).digest("hex"), status: "unknown",
+  }])
+  expect(after.manifest.files).toContainEqual(
+    expect.objectContaining({ name: "desktop/old.log", status: "omitted", reason: "retired-secret" }),
+  )
+  const archive = [...afterFiles].flatMap(([name, bytes]) => [name, new TextDecoder().decode(bytes)]).join("\n")
+  for (const value of [previous, current, receipt.id]) expect(archive.includes(value)).toBe(false)
+})
+
 test("the archive file limit retains Host startup journals ahead of Desktop logs", async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "desktop-debug-priority-"))
   roots.push(root)
@@ -207,6 +309,25 @@ test("the archive file limit retains Host startup journals ahead of Desktop logs
   expect(files.size).toBe(201)
   expect(manifest.files.filter((file) => file.reason === "file-count")).toHaveLength(2)
 })
+
+async function recordUnknownWrite(journal: string, session: string, operationID: string | null, index: number) {
+  const writes = await writeOutcomes(journal)
+  const packagePath = `/fixture/${index}.lgp`
+  const record = await writes.begin({
+    chat: chatId(session), generation: 1, server: "a".repeat(64),
+    effect: "package", operation: "dock_prepare", paths: [packagePath],
+    turn: "fixture-private-turn", call: "fixture-private-call",
+    receipt: { operationID, owner: "6dacdbbe-d355-4e8f-aad9-c2308483e481", fresh: operationID !== null },
+    baseline: { document: null, workflow: null, packagePath, savedDigest: null, draft: false },
+  })
+  await writes.dispatch(record)
+  return record
+}
+
+function writeProjections(files: Map<string, Uint8Array>) {
+  return [...files].filter(([name]) => /^write-outcomes\/unknown-\d+\.json$/.test(name))
+    .map(([, bytes]) => JSON.parse(new TextDecoder().decode(bytes)))
+}
 
 function put(file: string, text: string) {
   mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })

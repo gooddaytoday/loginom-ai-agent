@@ -16,6 +16,7 @@ assert(requested.length && requested.every((name) => methods.includes(name)), `S
 await mkdir(evidence, { recursive: true })
 const packagePath = "/first-user/scenario.lgp"
 const operationId = "con07-copy-with-lost-reply"
+const con07Password = "fixture-con07-second-password"
 const provider = oracleProvider({ directory: evidence, apiKey: "fixture-key" })
 const model = { providerID: "test", id: "test-model" }
 const modelURL = new URL(provider.config.provider.test.options.baseURL)
@@ -395,25 +396,61 @@ async function con07() {
   const receipt = (await receipts()).find((value) => value.receipt.operationID === operationId)
   assert.equal(receipt?.status, "unknown")
   await showResult()
+  currentStep = "CON-07 correlate with chat history before restart"
+  const operationRef = await historyOperationRef()
   await screenshot("con07-history")
+  await checkArchive("before restart")
   await settings()
-  await setCandidate("second-user")
+  await setCandidate("second-user", fixture.url, con07Password)
   await button("Save", "Сохранить").click()
   await poll(async () => (await connection()).generation, 2)
   await restart()
   assert.equal((await active()).generation, 2)
   assert((await receipts()).some((value) => value.id === receipt.id && value.status === "unknown"))
-  const { data: history } = await call(`/api/session/${session.id}/message`)
-  const tool = history.flatMap((message) => message.type === "assistant" ? message.content : [])
-    .find((part) => part.type === "tool" && part.name === "loginom_dock_prepare")
-  assert.equal(tool?.state.status, "error")
-  assert.equal(tool.state.metadata?.loginom?.operationId, operationId)
-  assert.equal(tool.state.metadata?.loginom?.step?.outcome, "check_required")
+  currentStep = "CON-07 correlate with chat history after restart"
+  assert.equal(await historyOperationRef(), operationRef)
   assert.deepEqual(fixture.mutations, ["copy", "move"], "The copy must not be reissued on a generation change or restart")
   await showConversation()
   await showResult()
   await screenshot("con07-after-restart")
-  console.log("CON-07 evidence: copy=1 move=1, reply truncated, receipt=unknown before and after restart, generation=2")
+  await checkArchive("after restart", true)
+  assert.deepEqual(fixture.mutations, ["copy", "move"])
+  console.log("CON-07 evidence: copy=1 move=1, reply truncated, generation=2, receipt=unknown in both ZIPs")
+
+  async function historyOperationRef() {
+    const { data: history } = await call(`/api/session/${session.id}/message`)
+    const tool = history.flatMap((message) => message.type === "assistant" ? message.content : [])
+      .find((part) => part.type === "tool" && part.name === "loginom_dock_prepare")
+    assert.equal(tool?.state.status, "error")
+    assert.equal(tool.state.metadata?.loginom?.operationId, operationId)
+    assert.equal(tool.state.metadata?.loginom?.step?.outcome, "check_required")
+    const ref = tool.state.metadata?.loginomOperationRef
+    assert.match(ref ?? "", /^[a-f0-9]{64}$/, "The failed call history must carry the ZIP correlation reference")
+    return ref
+  }
+
+  async function checkArchive(stage, passwordChanged = false) {
+    currentStep = `CON-07 export ${stage}`
+    const zip = await exportDiagnostics(application, page, join(profile, "HOME"))
+    const names = (await zipCommand("-Z1", zip)).toString().trim().split("\n")
+    const contents = (await zipCommand("-p", zip)).toString()
+    const projections = await Promise.all(names.filter((name) => /^write-outcomes\/unknown-\d+\.json$/.test(name))
+      .map(async (name) => JSON.parse((await zipCommand("-p", zip, name)).toString())))
+    const chat = createHash("sha256").update(session.id).digest("hex")
+    assert.deepEqual(projections, [{ chat, operation_ref: operationRef, status: "unknown" }])
+    const manifest = JSON.parse((await zipCommand("-p", zip, "manifest.json")).toString())
+    assert.equal(manifest.knownSecrets, "ok")
+    if (passwordChanged) assert(manifest.files.some((file) => file.reason === "retired-secret"))
+    const secrets = ["fixture-password", con07Password, "fixture-key", ...fixture.logins.map((login) => login.cookie)]
+    const variants = new Set(secrets.flatMap((secret) => [secret, encodeURIComponent(secret), Buffer.from(secret).toString("base64")]))
+    const archive = names.join("\n") + "\n" + contents
+    const findings = [...variants].filter((value) => archive.includes(value)).length
+    assert.equal(findings, 0)
+    for (const value of [receipt.id, operationId, ...receipt.paths]) {
+      assert(!archive.includes(value), "CON-07 archive contains a private receipt value")
+    }
+    console.log(`CON-07 export ${stage}: operation_ref=${operationRef} chat=${chat} status=unknown secret matches=${findings}`)
+  }
 
   async function showConversation() {
     await page.getByRole("button", { name: /^(Back to app|Назад в приложение)$/ }).click()
@@ -543,6 +580,9 @@ try {
       fixture = await serveLoginomConnection({
         ...(name === "con04" && {
           acceptPassword: (username, password) => password === (username === "first-user" ? expectedPassword : "fixture-password"),
+        }),
+        ...(name === "con07" && {
+          acceptPassword: (username, password) => password === (username === "first-user" ? "fixture-password" : con07Password),
         }),
         ...((name === "con07" || name === "log01") && { packages: {
           [packagePath]: {

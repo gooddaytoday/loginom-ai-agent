@@ -19,6 +19,7 @@ import {
 import { stepOperationIdPattern } from "@loginom-ai-agent/loginom-host/step-operation-id"
 import type { DockProgress } from "@loginom-ai-agent/loginom-host/step-progress"
 import { StepFields, uncertainStep } from "@loginom-ai-agent/loginom-host/step-state"
+import { WriteOperationRef } from "@loginom-ai-agent/loginom-host/write-operation-ref"
 import { SessionV1 } from "@loginom-ai-agent/loginom-host/session-v1"
 import { localPackageUploadPermission, serverPackageCopyPermission } from "@loginom-ai-agent/product/permissions"
 import type { Plugin } from "@opencode/plugin"
@@ -463,7 +464,12 @@ export function dockHostFailure(
 ) {
   const message = hostErrorText(cause)
   const { error: code, details } = hostFailure(cause)
-  const metadata = { ...(generation === undefined ? {} : { generation }), isError: true }
+  const operationRef = details && "operationRef" in details ? details.operationRef : undefined
+  const metadata = {
+    ...(generation === undefined ? {} : { generation }),
+    ...(operationRef && { loginomOperationRef: operationRef }),
+    isError: true,
+  }
 
   const reportedId = details && "operationId" in details ? details.operationId : undefined
   const operationId = reportedId ?? (code === "LOGINOM_CALL_UNCERTAIN" ? copyOperationId : undefined)
@@ -536,7 +542,12 @@ export async function dockToolResult(
     },
     copyCheck ?? Option.getOrUndefined(decodeStep(result._meta?.loginomFields)),
   )
-  const metadata = { generation, ...(loginom ? { loginom } : {}) }
+  const operationRef = result._meta?.loginomOperationRef
+  const metadata = {
+    generation,
+    ...(loginom ? { loginom } : {}),
+    ...(Schema.is(WriteOperationRef)(operationRef) && { loginomOperationRef: operationRef }),
+  }
   if (state === "failed")
     throw new Tool.Error({
       message: copyCheck
