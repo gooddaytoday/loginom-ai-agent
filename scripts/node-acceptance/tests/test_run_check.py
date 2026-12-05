@@ -7,6 +7,7 @@ import io
 import json
 import os
 from pathlib import Path
+import pty
 import re
 import shutil
 import signal
@@ -4429,6 +4430,49 @@ matchExpectedOutputs([{node,type:'transform.reform_columns',output_port:0,data}]
         self.assertFalse(runner.load_ready((7, 8.01, 0), 8))
         self.assertFalse(runner.load_ready((float('nan'), 0, 0), 8))
         with self.assertRaises(SystemExit): runner.arguments(['wait', '/run', '--timeout', '-1'])
+
+    def test_pair_flag_keeps_precedence_over_the_environment(self):
+        start = ['start', '--head', 'HEAD', '--scenarios', 's1']
+        with patch.dict(os.environ, {'LOGINOM_PAIR': '/slot-pair'}):
+            self.assertEqual(runner.arguments(start).pair, Path('/slot-pair'))
+            self.assertEqual(runner.arguments(start + ['--pair', '/role-pair']).pair, Path('/role-pair'))
+        with patch.dict(os.environ, {'LOGINOM_PAIR': ''}), redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit) as missing:
+                runner.arguments(start)
+        self.assertEqual(missing.exception.code, 2)
+
+    def test_terra_window_uses_default_and_explicit_slot_paths(self):
+        runbook = (runner.DATA / 'gate-c-final-run.md').read_text()
+        window = runbook.split('### Окно CLI Terra', 1)[1].split('```bash\n', 1)[1].split('```', 1)[0]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            script, bash_env = root / 'window.sh', root / 'host.sh'
+            script.write_text(window)
+            # Run the documented launcher with an isolated passwd home.
+            bash_env.write_text("""hostname() { printf 'mas2\\n'; }
+id() { if [[ $1 == -un ]]; then printf 'user\\n'; else printf '1000\\n'; fi; }
+getent() { printf 'user:x:1000:1000::%s:/bin/bash\\n' "$HOME"; }
+""")
+            for profile, lock, overrides in [
+                (root / '.local/state/loginom-terra-live/profile', root / '.terra-slot.lock', {}),
+                (root / 'profile-b', root / '.terra-slot-b.lock',
+                 {'TERRA_PROFILE': str(root / 'profile-b'), 'TERRA_LOCK': str(root / '.terra-slot-b.lock')}),
+            ]:
+                with self.subTest(overrides=overrides):
+                    master, slave = pty.openpty()
+                    try:
+                        os.write(master, b'cancel\n')
+                        result = subprocess.run(['bash', script, 'chain'], stdin=slave, capture_output=True,
+                                                text=True, timeout=10, env=dict(
+                                                    PATH=os.environ['PATH'], HOME=directory, BASH_ENV=str(bash_env),
+                                                    EVIDENCE=directory, CLI_BUILD=directory, **overrides))
+                    finally:
+                        os.close(slave)
+                        os.close(master)
+                    self.assertEqual(result.returncode, 3, result.stderr)
+                    self.assertIn(f'Профиль Terra {profile}, замок {lock}', result.stdout)
+                    self.assertTrue(lock.is_file())
+                    self.assertFalse(profile.exists())
 
     def test_table_failure_details_and_no_raw_logs(self):
         text = runner.summary({'head': 'a' * 40, 'tree': 'b' * 40, 'runs': [
