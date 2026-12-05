@@ -49,13 +49,10 @@ function fixture({badPhase,badResult,failJournal,failAfter,signal}={}){
  const run=(r=request(),extra={})=>applyNode({request:r,operation,handlers,drivers,record,signal,now:()=>time,...extra});
  return {run,calls,records,operation,handlers,drivers,setTime:v=>{time=v}};
 }
-for(const variant of ['verified draft','unconfirmed draft','no snapshot','expired before snapshot','expired during snapshot'])
-test('required Enrich output field retains a correction after proved release: '+variant,async()=>{
+test('required Enrich output field waits for explicit release and guides column projection',async()=>{
  const f=fixture(),p=request(),node={document_id:'doc',workflow_id:'workflow',node_id:'node1'};
  p.target={kind:'existing',type:'transform.enrich_data',ref:node};p.mode='left';
  p.parameters={enrichment:{tables:[{port:1,keys:[{main:'Cluster',lookup:'Cluster'}]}]}};
- p.budgets.configure_ms=p.budgets.total_ms;
- const deadline=1+p.budgets.total_ms;
  const sources=['X','Y','PointCount','Cluster'].map((name,index)=>({name,label:name,type:'integer',used:true,
   required:name==='Cluster',record_id:'source-'+index,field_id:index}));
  p.mappings=[{direction:'output',port:0,fields:sources.map(({name})=>({source:{kind:'configured_field',name},
@@ -66,42 +63,35 @@ test('required Enrich output field retains a correction after proved release: '+
  f.drivers.finish=async mode=>({verified:true,cleanup_complete:true,mode,settings_applied:true,execution_started:false});
  f.drivers.finishGraph=async()=>assert.fail('Refused output mapping must not launch execution');
  const mapPorts=f.drivers.mapPorts;
- f.drivers.mapPorts=(mappings,ctx)=>{
-  if(!mappings.length)return mapPorts(mappings,ctx);
-  if(variant==='expired before snapshot')f.setTime(deadline);
-  return resolveConfiguredOutputMapping(mappings[0],sources,native);
- };
- let checked=0;
- const releases=[];
- f.drivers.releasePending=async(_state,{deadline:releaseDeadline}={})=>{
-  releases.push({deadline:releaseDeadline,key:f.operation.releaseDraftKey});
+ f.drivers.mapPorts=(mappings,ctx)=>mappings.length?resolveConfiguredOutputMapping(mappings[0],sources,native):mapPorts(mappings,ctx);
+ let releases=0;
+ f.drivers.releasePending=async()=>{
+  releases++;
   return {verified:true,cleanup_complete:true,node_context:node,cleanup:{wizard_closed:true}};
  };
- const result=await f.run(p,{checkDraftBeforeRelease:async()=>{
-  checked++;
-  if(variant==='unconfirmed draft')throw Error('The retained wizard draft could not be checked');
-  if(variant==='no snapshot')return undefined;
-  if(variant==='expired during snapshot')f.setTime(deadline);
-  return 'unchanged-draft';
- }});
- const draftVerified=variant==='verified draft';
+ const result=await f.run(p);
  assert.equal(result.error.code,'NODE_OUTPUT_FIELD_REQUIRED');
  assert.match(result.error.message,/Cluster/);
- assert.equal(result.cleanup_complete,draftVerified);
- assert.equal(result.status,draftVerified?'FAILED':'AMBIGUOUS');
- assert.equal(result.pending_phase,draftVerified?null:'output_mapping');
- assert.equal(checked,variant==='expired before snapshot'?0:1);
- assert.deepEqual(releases,draftVerified?[{deadline,key:'unchanged-draft'}]:[]);
- const settled=draftVerified?result:await releaseNodeApply({operation:f.operation,handlers:f.handlers,drivers:f.drivers,
+ assert.equal(result.cleanup_complete,false);
+ assert.equal(result.status,'AMBIGUOUS');
+ assert.equal(result.pending_phase,'output_mapping');
+ assert.equal(releases,0);
+ const replyFor=outcome=>compactNodeResult({operation_id:p.operation_id,state:'settled',
+  outcome:{status:outcome.status,error:outcome.error,output:outcome}});
+ const refused=replyFor(result);
+ assert.equal(refused.next_step.tool,'dock_operation_inspect');
+ assert.deepEqual(refused.next_step.arguments,{operation_id:p.operation_id});
+ assert.match(refused.next_step.instruction,/manual edits.*abandon_operation.*transform\.reform_columns/);
+ const settled=await releaseNodeApply({operation:f.operation,handlers:f.handlers,drivers:f.drivers,
   record:async event=>structuredClone(event)});
- if(!draftVerified)assert.deepEqual(releases,[{deadline:undefined,key:undefined}]);
- const reply=compactNodeResult({operation_id:p.operation_id,state:'settled',outcome:{status:settled.status,output:settled}});
+ assert.equal(releases,1);
  assert.equal(settled.error.code,'NODE_OUTPUT_FIELD_REQUIRED');
  assert.deepEqual(settled.node,node);
  assert.equal(settled.execution.status,'not_requested');
  assert.equal(settled.package_saved,false);
- assert.equal(reply.next_step.tool,'dock_node_apply');
- assert.match(reply.next_step.instruction,/mappings:\[\].*transform\.reform_columns.*parameters\.changes/);
+ const released=replyFor(settled);
+ assert.equal(released.next_step.tool,'dock_node_apply');
+ assert.match(released.next_step.instruction,/mappings:\[\].*transform\.reform_columns.*parameters\.changes/);
 });
 test('verified relink receipt survives node checkpoint and compact model delivery',async()=>{
  const f=fixture(),prepare=f.drivers.prepareTarget,r=request();r.finish='done';r.read.ports=[];

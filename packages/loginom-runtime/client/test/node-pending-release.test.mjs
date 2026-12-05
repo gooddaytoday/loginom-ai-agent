@@ -15,7 +15,6 @@ import {nodeJobResultSchema} from '../lib/node-result-schema.mjs';
 import {runRestStep} from '../lib/rest-step.mjs';
 import {runExportNext} from '../lib/text-export-procedure.mjs';
 import {createNodeProcedure,NodeProcedureStepError} from '../lib/node-procedure.mjs';
-import {createEnrichNodeSupport} from '../lib/enrich-node.mjs';
 import {actions} from './support/executor-fixture.mjs';
 import {portOpeningFixture} from './support/port-opening-fixture.mjs';
 
@@ -49,20 +48,6 @@ const stopped=({graph=graphOf,receipt={state:'completed',receipt:{cleanup_comple
  nodeApply:{pending:{phase:'configure'},node,request:{document_id:'doc',workflow_ref:workflow}},
  nodeTargetAdapter:{observe:async()=>graph()},receipt});
 const release=(operation,channel,restoreRead)=>releasePendingNode({operation,channel,restoreRead,readReceipt:async()=>operation.receipt});
-
-test('bounded Enrich release stops when the original deadline expires during receipt lookup',async()=>{
- const operation=stopped();operation.id='apply';operation.action={action_key:'node.apply',revision:'1'};
- operation.nodeApply.pending.phase='output_mapping';operation.nodeApply.request.target={type:'transform.enrich_data'};
- const deadline=20;let clock=1,observations=0;
- const driver=createEnrichNodeSupport({targetOrigin:'http://example.test',targetBuild:'7.4.2'}).nodeApplyDriverFactory({
-  operation,now:()=>clock,onRecord:async event=>event,
-  readReceipt:async()=>{clock=deadline;return operation.receipt;},
-  execute:async()=>{observations++;throw Error('Release observed the browser after the deadline');},
- });
- await assert.rejects(driver.releasePending(operation.nodeApply,{deadline}),/could not be observed for release/);
- assert.equal(observations,0);
- assert.equal(operation.nodeApply.pending.phase,'output_mapping');
-});
 
 for(const type of ['exports.text','exports.excel','exports.lgd'])
 for(const fault of ['none','transport','pending','receipt','action','phase','trace','owner','opening','port-guid','graph','close-lost'])

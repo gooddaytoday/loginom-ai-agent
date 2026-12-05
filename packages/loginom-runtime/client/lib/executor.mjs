@@ -2582,8 +2582,9 @@ function browserReceipt(page, task, perform, verifyRetained, captureDraft) {
             message:'The checked Loginom window or draft changed before continuation'}};
       }else{
         if(guard)page[guardKey]=guard;
-        try{entry.outcome=await (captureDraft?captureDraft(page,task.retained_workspace,key,perform):perform());}
+        try{entry.outcome=await perform();}
         finally{if(guard)delete page[guardKey];}
+        if(captureDraft)await captureDraft(page,task.retained_workspace,entry.outcome,key).catch(()=>{});
       }
       entry.state='completed';
       return entry.outcome;
@@ -2813,7 +2814,6 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     operation.lastReceipt = { id, signature, action_key: key, operation_id: id };
     return { receipt_namespace: receiptNamespace, receipt_id: id, receipt_signature: signature,
       ...(retainedWorkspace&&['ui.act','node.input_port.open.internal','node.output_port.open.internal'].includes(key)&&state?.node&&!operation.releaseDraftKey?{retained_workspace:{...retainedWorkspace,
-        watchOutputOpening:key==='node.output_port.open.internal'&&state.request.target.type==='transform.enrich_data',
         binding:{document_id:state.request.document_id,workflow_ref:state.request.workflow_ref,node:state.node}}}:{}),
       ...(operation.releaseDraftKey&&key==='ui.act'?{release_draft:{ticket:operation.releaseDraftKey,action_key:key}}:{}),
       ...(operation.retainedContinuation?{retained_step:{ticket:operation.retainedContinuation.ticket,action_key:key}}:{}) };
@@ -3426,12 +3426,12 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     if(operation)operation.retainedDraftChanged??=check;
   };
   const draftReceiptKey=reference=>receiptNamespace+'/'+reference.id;
-  const readRetainedDraft=(key,signal,state,actionKey,{deadline,outputOpeningOnly})=>{
+  const readRetainedDraft=(key,signal,state,actionKey)=>{
     const inputOpening=actionKey==='node.input_port.open.internal';
     const outputOpening=actionKey==='node.output_port.open.internal';
     const binding=state?.node?{document_id:state.request.document_id,workflow_ref:state.request.workflow_ref,node:state.node}:null;
     const code=`async page=>{
-      let draft=await page.evaluate(${verifyRetainedDraft.toString()},${JSON.stringify({key,outputOpeningOnly})});
+      let draft=await page.evaluate(${verifyRetainedDraft.toString()},${JSON.stringify({key})});
       const binding=${JSON.stringify(binding)};
       if(binding&&(draft===false||draft==='window_identity'&&${inputOpening})){
         const node=await (${readPreparedNodeContext.toString()})(page,binding);
@@ -3444,17 +3444,14 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       return {status:'SUCCEEDED',action_key:'workspace.step',action_revision:'1',
         phase:'observed',effect_possible:false,error:null,trace:[],output:{draft}};
     }`;
-    const timeout=Math.min(6000,deadline-now());
-    if(timeout<=0)throw Error('Original deadline elapsed before checking the retained Loginom draft');
-    return execute(code,{timeout,signal}).catch(()=>null);
+    return execute(code,{timeout:6000,signal}).catch(()=>null);
   };
-  const checkDraftBeforeRelease=async(operation,signal,{deadline=Infinity,outputOpeningOnly=false}={})=>{
+  const checkDraftBeforeRelease=async(operation,signal)=>{
     const reference=operation.inputOpeningRelease?.reference??operation.lastReceipt;
     const actionKey=reference?.action_key;
-    if(outputOpeningOnly&&actionKey!=='node.output_port.open.internal')return;
     if(!operation.retainedDraftChanged&&retainedWorkspace&&['ui.act','node.input_port.open.internal','node.output_port.open.internal'].includes(actionKey)){
       const key=draftReceiptKey(reference);
-      const checked=await readRetainedDraft(key,signal,operation.nodeApply,actionKey,{deadline,outputOpeningOnly});
+      const checked=await readRetainedDraft(key,signal,operation.nodeApply,actionKey);
       signal?.throwIfAborted();
       const draft=checked?.output?.draft;
       if(checked?.status!=='SUCCEEDED'||draft===undefined)throw Error('The retained Loginom draft could not be checked before release');
@@ -5486,7 +5483,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
               return {operation_id:id,package_path:outcome.output.package_ref.path};
             },
             receiptOptions:(id,key,signature)=>receiptOptions(operation,id,key,signature),
-            readReceipt:(reference,{signal,deadline}={})=>readReceipt(operation,reference,signal,deadline),
+            readReceipt:reference=>readReceipt(operation,reference),
             nodeHistory,
             uploadHistory:()=>({complete:true,records:[...operations.values()].map((o,sequence)=>({o,sequence})).filter(({o})=>o.action.capability==='artifact.upload')
               .map(({o,sequence})=>structuredClone({sequence,operation_id:o.id,destination:o.parameters.destination,artifact:o.checkpoint.artifact,outcome:o.outcome,cleanup_confirmed:o.cleanupConfirmed===true,transport_uncertain:o.transportUncertain===true}))}),
@@ -5610,8 +5607,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         let result;
         try{result=await applyNode({request,operation,handlers:nodeApplyHandlers,drivers:operation.nodeApplyDrivers,
           record:onRecord,signal,stopSignal,now,resume,deadlineAt:admissionDeadline,admissionUncertainty,
-          nextReceiptSequence:receiptSequence?.next,
-          checkDraftBeforeRelease:deadline=>checkDraftBeforeRelease(operation,signal,{deadline,outputOpeningOnly:true})});}
+          nextReceiptSequence:receiptSequence?.next});}
         catch(error){
           // Keep the claimed ID even if the first phase could not be started.
           // A reused ID must never silently acquire a different request.
