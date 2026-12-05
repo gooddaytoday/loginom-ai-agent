@@ -490,7 +490,13 @@ async function verifyBrowser(resources: string, node: string) {
     const { chromium } = require("playwright-core")
     const { verifyResources } = await import(pathToFileURL(join(resources, "runtime/src/resources.mjs")).href)
     const { browserPath } = await verifyResources(resources)
-    const browser = await chromium.launch({ executablePath: browserPath, headless: true, chromiumSandbox: true })
+    const browser = await chromium.launch({
+      executablePath: browserPath,
+      headless: true,
+      chromiumSandbox: true,
+      // On macOS, usernoted can keep the Alerts helper's resources mapped after browser.close().
+      args: process.platform === "darwin" ? ["--disable-features=SystemNotifications"] : [],
+    })
     try {
       const page = await browser.newPage()
       await page.setContent("<title>G12 installed Chromium</title>")

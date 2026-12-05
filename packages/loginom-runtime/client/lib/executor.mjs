@@ -923,6 +923,9 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
   let workflow = task.checkpoint?.workflow_ref ?? null;
   let loginomBuild = null;
   let saveGraph;
+  let saveStage = 'preflight';
+  const savingPackage = ['packageSaveAs', 'packageSaveCheckpoint'].includes(task.handler);
+  const saveMutation = savingPackage && (!task.mode || task.mode === 'apply');
   let graphBinding=task.checkpoint?.graph_binding??null;
   const record = (event, detail = {}) => trace.push({ at_ms: Date.now() - started, event, ...detail });
   const remaining = () => Math.max(0, deadline - Date.now());
@@ -1982,7 +1985,39 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
     if (definition?.strategy !== 'data_tid' || definition.match !== 'exact') throw Error('Native Save selector unavailable');
     return tid('', definition.value);
   };
+  const readSaveDialogState = async () => {
+    const visibleSelector = async symbol => {
+      const { match, value } = task.selectors[symbol];
+      return (await visible(tid(match === 'suffix' ? '$' : '', value))).length > 0;
+    };
+    const [filePicker, message, error, masks] = await Promise.all([
+      visibleSelector('file_dialog.file_name'), visibleSelector('message.text'),
+      visibleSelector('message.error'), visible(page.locator('.bg-mask-message')),
+    ]);
+    return { file_picker: filePicker, message, error, busy_mask: masks.length > 0 };
+  };
+  const saveWindowIsQuiet = async () => {
+    const blockers = '[role="dialog"],.x-window,.bg-dialog,.x-message-box,.x-mask-msg,[data-tid$=";WizrdMCF"]';
+    return !Object.values(await readSaveDialogState()).some(Boolean)
+      && !(await resolve('packages.save_as', {}, { cardinality: 'zeroOrOne', stable: false }))
+      && !(await visible(page.locator(blockers))).length;
+  };
+  const readSaveReconnectPrompt = async () => {
+    const title = page.locator('[data-tid="msgbox;p.h;p.t"]');
+    return await title.count() === 1 && await title.isVisible()
+      && (await title.innerText()).trim() === 'Восстановление сессии';
+  };
+  const captureSaveDeadline = async (lastStage, checkReconnect = false) => {
+    let timer;
+    const expired = new Promise(resolve => { timer = setTimeout(resolve, 1000, null); });
+    const [dialogState, reconnect] = await Promise.all([
+      Promise.race([readSaveDialogState().catch(() => null), expired]),
+      checkReconnect && Promise.race([readSaveReconnectPrompt().catch(() => false), expired]),
+    ]).finally(() => clearTimeout(timer));
+    return { details: { last_stage: lastStage, dialog_state: dialogState }, reconnect: reconnect === true };
+  };
   const verifyOpenCheckpoint = async (before, continuationsBefore) => {
+    saveStage = 'readback';
     const prefix = await ensureReady();
     const actualPath = normalizeStoredPath((await packageIdentity()).path);
     const graph = await graphSnapshot(prefix);
@@ -2021,12 +2056,14 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
       checkpointOwner:{tabTid:before.workflow_ref.tab_tid, workflowIds},
     })).modified;
     await read();
+    saveStage = 'open_save_menu';
     const button = nativeSaveButton();
     transientDialog = true;
     if (!await button.isVisible() && !await resolve('packages.save_as', {}, {cardinality:'zeroOrOne', stable:false})) {
       const menu = await resolve('packages.menu');
       await interact(timeout => menu.click({timeout}));
     }
+    saveStage = 'verify_before_save';
     const staged = await packageCheckpoint();
     if (!same(staged, before)) throw Error('Package changed after save preflight');
     if (await button.count() !== 1 || !await button.isVisible() || !await button.isEnabled())
@@ -2034,8 +2071,10 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
     await captureSaveGraph();
     await read();
     if (task.quit_package) await packageIdentity(task.quit_package);
+    saveStage = 'submit_save';
     await interact(timeout => button.click({timeout}), true);
     record('save_requested', {path:before.path, mode:'current'});
+    saveStage = 'wait_save_result';
     const assertNoSaveDialog = async () => {
       for (const selector of ['message.text', 'message.error', 'file_dialog.file_name']) {
         if (await resolve(selector, {}, {cardinality:'zeroOrOne', stable:false}))
@@ -2047,6 +2086,7 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
       return !await button.isVisible();
     });
     await waitForNoMask(60000);
+    saveStage = 'readback';
     const cleanDeadline = Math.min(deadline, Date.now()+5000);
     if (await read(cleanDeadline, Math.min(deadline, cleanDeadline+500)) !== false)
       throw Error('Native Save did not clear the modified state');
@@ -2075,6 +2115,7 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
       ||before.package_identity.native_nodes.some(n=>typeof n[0]!=='string'||!n[0])
       ||new Set(before.package_identity.native_nodes.map(n=>n[0])).size!==before.package_identity.native_nodes.length))
       throw Error('Saved workflow native identities unavailable before Save');
+    saveStage = 'arrange_package';
     let arrangement = { status: 'skipped', reason: 'ownership_unconfirmed' };
     try {
       const admission = await page.evaluate(binding => {
@@ -2122,6 +2163,7 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
       }
     } catch { arrangement.reason = 'arrangement_unconfirmed'; }
     record('package_arrangement', { ...arrangement, warning: true });
+    ensureDeadline();
     const click = async (symbol, effect = false) => interact(timeout => resolve(symbol).then(item => item.click({ timeout })), effect);
     const submit = async symbol => {
       if (!task.quit_package) return click(symbol, true);
@@ -2130,19 +2172,26 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
       return interact(timeout => control.click({ timeout }), true);
     };
     transientDialog = true;
+    saveStage = 'open_save_menu';
     if (!(await resolve('packages.save_as', {}, { cardinality: 'zeroOrOne' }))) await click('packages.menu');
+    saveStage = 'open_save_dialog';
     await click('packages.save_as');
+    saveStage = 'wait_save_dialog';
     const input = await poll(() => resolve('file_dialog.file_name', {}, { cardinality: 'zeroOrOne', stable: false }));
+    saveStage = 'stage_filename';
     await writeFileName(input, before.path);
     // Keep the original graph; inspect it after staging the dialog, beyond the
     // layout repaint, and before the gesture that writes the package.
+    saveStage = 'verify_before_save';
     const staged = await packageCheckpoint();
     if (staged.package_identity.running)
       throw new Error('Cannot save the package while a process is running or its nodes are locked. No save request was sent.');
     if (!same(staged, before)) throw Error('Package changed after save preflight');
     await captureSaveGraph();
+    saveStage = 'submit_save';
     await submit('file_dialog.confirm');
     record('save_requested', { path: before.path });
+    saveStage = 'wait_save_result';
     const expectedConflict = '"' + before.path + '" уже существует. Вы хотите заменить его?';
     const saved = await poll(async () => {
       const message = await resolve('message.text', {}, { cardinality: 'zeroOrOne', stable: false });
@@ -2159,6 +2208,7 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
       return !dialog && !masks.length ? 'saved' : null;
     });
     if (saved === 'conflict') {
+      saveStage = 'confirm_overwrite';
       const message = await resolve('message.text', {}, { stable: false });
       if ((await message.innerText()).trim() !== expectedConflict) throw new Error('Save confirmation changed before answer');
       const yes = await resolve('message.yes', {}, { stable: false });
@@ -2177,6 +2227,7 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
         return result('NOT_APPLIED', { path: before.path, conflict: true });
       }
     }
+    saveStage = 'wait_save_result';
     await waitForNoMask(60000);
     await poll(async () => !(await resolve('file_dialog.file_name', {}, { cardinality: 'zeroOrOne', stable: false })));
     const errorMessage = await resolve('message.error', {}, { cardinality: 'zeroOrOne', stable: false });
@@ -2190,6 +2241,7 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
     record('save_flow_completed', { path: before.path });
     const normalizationStarted = Date.now();
     if (keepOpen && !normalizeRest) return verifyOpenCheckpoint(before, continuationsBefore);
+    saveStage = 'close_saved_package';
     transientDialog = false;
     await click('packages.menu');
     await poll(() => resolve('packages.close', {}, { cardinality: 'zeroOrOne', stable: false }));
@@ -2207,6 +2259,7 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
       return await tid('', closedTabTid).count() === 0;
     });
     record('saved_package_closed');
+    saveStage = 'reopen_saved_package';
     const previousTab=await resolve('workspace.active_tab', {}, {cardinality:'zeroOrOne',stable:false});
     const previousTabTid=previousTab?await previousTab.getAttribute('data-tid'):null;
     // Closing the package can remove its tab before the old Packages menu
@@ -2239,6 +2292,7 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
     });
     await waitForNoMask(60000);
     transientDialog = false;
+    saveStage = 'readback';
     const verified = await verifyReopenedPackage(before);
     // Keep the native relationship even if graph verification or normalization
     // subsequently remains ambiguous. It authorizes no action until another Save.
@@ -2246,6 +2300,7 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
     catch { record('saved_reopen_binding_refused'); }
     if (verified.status !== 'SUCCEEDED' || !continuationsBefore.length || !normalizeRest&&!task.storage_binding) return verified;
     let modifiedBefore = null, modifiedAfter = null, additionalSave = false;
+    if (normalizeRest) saveStage = 'normalize_reopened_package';
     if(normalizeRest)try {
       const binding = task.storage_binding;
       if (!binding) throw Error('REST package normalization requires its prepared session storage identity');
@@ -2283,6 +2338,7 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
     // Only our verified Save roundtrip may replace native objects behind an
     // issued logical workflow. Node GUID/type and complete graph checks above
     // preserve source ownership; subsequent operations still observe fresh links.
+    saveStage = 'readback';
     const continuations=await bindSavedContinuations(before,continuationsBefore,'rebind',
       {restNormalization:normalizeRest,redrawDeadline:additionalSave?Math.min(deadline,Date.now()+5000):0});
     record('save_continuations_observed',{continuations,reopened:true,native_identity_verified:true});
@@ -2293,19 +2349,28 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
   const reconcilePackageSave = async () => {
     const before = task.checkpoint, receipt = task.save_receipt, binding = task.storage_binding;
     effectPossible = receipt?.effect_possible === true;
+    const expiredStage = receipt?.output?.save_deadline?.last_stage;
+    const expired = !!expiredStage && expiredStage !== 'cleanup';
+    if (receipt?.effect_possible === false && expired) {
+      if (!await saveWindowIsQuiet() || !same(await packageCheckpoint(), before) || !await saveWindowIsQuiet())
+        return result('AMBIGUOUS');
+      ensureDeadline();
+      phase = 'verified';
+      record('save_cleanup_verified');
+      return result('NOT_APPLIED', receipt.output, receipt.error);
+    }
     if (!binding || receipt?.status !== 'AMBIGUOUS' || receipt.effect_possible !== true
         || !receipt.trace?.some(e => e.event === 'save_requested' && e.path === before?.path)
         || !before?.continuations?.length || !Array.isArray(before.package_identity.native_nodes)
         || before.package_identity.native_nodes.some(n => typeof n[0] !== 'string' || !n[0])
         || new Set(before.package_identity.native_nodes.map(n => n[0])).size !== before.package_identity.native_nodes.length)
       return result('AMBIGUOUS', {}, { code: 'SAVE_RECEIPT_MISSING', message: 'The original Save request and native workflow proof are required; no Save was repeated' });
-    await page.evaluate(b => {
-      const prep = globalThis.__loginomDockPreparationV1, app = globalThis.bg?.app;
-      const c = app?.Application?.FInstance?.FMainForm?.FMapTree?.FServerConnection;
-      if (location.origin !== b.origin || app?.Version !== b.loginom_build || prep?.document !== document
-          || prep.id !== b.document_id || c?.Connected !== true || c.UserName !== b.loginom_account)
-        throw Error('Saved workflow document/account changed');
-    }, binding);
+    const readOptions = { sessionId: binding.session_id, documentId: binding.document_id, account: binding.loginom_account,
+      packagePath: before.path, origin: binding.origin, loginomBuild: binding.loginom_build, saveOwnerId: task.save_owner_id };
+    const verifySaveOwner = () => page.evaluate(readSavedState, { ...readOptions, checkSaveOwnerOnly: true });
+    await verifySaveOwner();
+    const unsettledUI = () => result('AMBIGUOUS', {}, { code: 'SAVE_UI_UNSETTLED', message: 'The original Save UI is still open; no Save was repeated' });
+    if (expired && !await saveWindowIsQuiet()) return unsettledUI();
     // Only this admitted Save may replace the tab/native objects. Reuse the
     // normal Save As proof before rebinding any previously issued identities.
     workflow = null; graphBinding = null;
@@ -2315,6 +2380,7 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
     record('save_result_observed', { requested_path: before.path, actual_path: normalizeStoredPath(actual.path),
       path_matches: pathMatches, graph_matches: graphMatches });
     if (!pathMatches || !graphMatches) {
+      await verifySaveOwner();
       phase = 'verified';
       return result('NOT_APPLIED', { reason: 'Saved destination or graph does not match the original request' },
         { code: 'SAVE_RESULT_MISMATCH', message: 'The saved result does not match the original request. Do not repeat this Save.' });
@@ -2322,12 +2388,13 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
     if (await resolve('file_dialog.file_name', {}, { cardinality: 'zeroOrOne', stable: false })
         || await resolve('message.text', {}, { cardinality: 'zeroOrOne', stable: false })
         || await resolve('message.error', {}, { cardinality: 'zeroOrOne', stable: false }))
-      return result('AMBIGUOUS', {}, { code: 'SAVE_UI_UNSETTLED', message: 'The original Save UI is still open; no Save was repeated' });
-    const state = await page.evaluate(readSavedState, { sessionId: binding.session_id, documentId: binding.document_id,
-      account: binding.loginom_account, packagePath: before.path, origin: binding.origin, loginomBuild });
+      return unsettledUI();
+    const state = await page.evaluate(readSavedState, readOptions);
     if (state.modified !== false)
       return result('AMBIGUOUS', {}, { code: 'SAVE_RESULT_UNVERIFIED', message: 'The package still has unsaved changes; no Save was repeated' });
     if (!same(await graphSnapshot(prefix), before.graph)) throw Error('Saved graph changed during reconciliation');
+    if (expired && !await saveWindowIsQuiet()) return unsettledUI();
+    await verifySaveOwner();
     const reopened = workflow.tab_tid !== before.workflow_ref.tab_tid;
     let continuations = await bindSavedContinuations(before, before.continuations, 'reconcile', {deferNavigationChange:!reopened});
     if (!reopened && continuations.some(c => !same(c.previous_workflow_ref.navigation_path, c.workflow_ref.navigation_path))) {
@@ -2339,6 +2406,7 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
       await verifyRefreshedSavedGraph(before);
       continuations = await bindSavedContinuations(before, before.continuations, 'reconcile');
     }
+    await verifySaveOwner();
     record('save_continuations_observed', { continuations, reopened, native_identity_verified: true });
     phase = 'verified'; effectPossible = true;
     record('postcondition_verified', { proof: 'save_receipt_and_unmodified_native_package', package_path: before.path, reopened });
@@ -2379,7 +2447,7 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
       packageSaveAs: { prepare: packageCheckpoint, apply: runPackageSaveAs,
         reconcile: reconcilePackageSave },
     };
-    let outcome;
+    let outcome, saveTimeout;
     try {
       const handler = handlers[task.handler];
       if (!handler) throw new Error('Unknown local capability handler');
@@ -2399,17 +2467,22 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
     } catch (error) {
       record('action_failed', { phase, effect_possible: effectPossible, message: safeMessage(error) });
       outcome = result(effectPossible || task.mode === 'reconcile' ? 'AMBIGUOUS' : 'FAILED', {}, { code: 'CAPABILITY_ERROR', message: safeMessage(error) });
+      if (saveMutation && !remaining()) {
+        saveTimeout = await captureSaveDeadline(saveStage,
+          transientDialog && trace.some(entry => entry.event === 'save_requested'));
+      }
     } finally {
       const cleanup = async (name, operation) => {
-        try { await operation(); record('cleanup_completed', { resource: name }); }
+        try { if (await operation() !== false) record('cleanup_completed', { resource: name }); }
         catch (error) {
           const cleanupError = { code: 'CLEANUP_FAILED', message: safeMessage(error) };
           record('cleanup_failed', { resource: name, ...cleanupError });
           // Keep Loginom's Save refusal visible even when dismissing its dialog
           // exhausts the deadline. Neither observation is a save receipt.
-          outcome = ['packageSaveAs', 'packageSaveCheckpoint'].includes(task.handler) && outcome.error
+          outcome = savingPackage && outcome.error
             ? { ...outcome, status: 'AMBIGUOUS', output: { ...outcome.output, cleanup_error: { resource: name, ...cleanupError } } }
             : result('AMBIGUOUS', {}, cleanupError);
+          if (saveMutation && !saveTimeout && !remaining()) saveTimeout = await captureSaveDeadline('cleanup');
         }
       };
       if (mouseHeld) await cleanup('mouse', () => page.mouse.up());
@@ -2417,18 +2490,19 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
         if (await transientEditor.isVisible()) await transientEditor.press('Escape', { timeout: 3000 });
       });
       if (transientDialog) await cleanup('transient_dialog', async () => {
-        const title = page.locator('[data-tid="msgbox;p.h;p.t"]');
-        if (['packageSaveAs', 'packageSaveCheckpoint'].includes(task.handler)
-            && await title.count() === 1 && await title.isVisible()
-            && (await title.innerText()).trim() === 'Восстановление сессии') {
+        if (saveTimeout ? saveTimeout.reconnect : savingPackage && await readSaveReconnectPrompt()) {
           // Escape answers No to this native prompt and logs out the account.
           // Leave it to the original-session guard on the next inspection.
           outcome.output.connection_recovery_pending = true;
           record('cleanup_deferred', { resource: 'connection_recovery' });
-          return;
+          return false;
+        }
+        if (saveTimeout) {
+          record('cleanup_deferred', { resource: 'transient_dialog', reason: 'save_deadline' });
+          return false;
         }
         await page.keyboard.press('Escape');
-        if (['packageSaveAs', 'packageSaveCheckpoint'].includes(task.handler)) {
+        if (savingPackage) {
           await poll(async () => !(await resolve('file_dialog.file_name', {}, { cardinality: 'zeroOrOne', stable: false }))
             && !(await resolve('message.text', {}, { cardinality: 'zeroOrOne', stable: false }))
             && !(await resolve('packages.save_as', {}, { cardinality: 'zeroOrOne', stable: false })));
@@ -2437,6 +2511,7 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
       if (restoreViewport) await cleanup('viewport', restoreViewport);
     }
     outcome.cleanup_complete = !trace.some(entry => ['cleanup_failed', 'cleanup_deferred'].includes(entry.event));
+    if (saveTimeout) outcome.output.save_deadline = saveTimeout.details;
     if (saveGraph !== undefined && task.receipt_namespace) outcome.private_save_graph = saveGraph;
     return outcome;
   })();
@@ -2743,6 +2818,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       ...(operation.releaseDraftKey&&key==='ui.act'?{release_draft:{ticket:operation.releaseDraftKey,action_key:key}}:{}),
       ...(operation.retainedContinuation?{retained_step:{ticket:operation.retainedContinuation.ticket,action_key:key}}:{}) };
   };
+  const saveStorageSession = (operation, mode) => ({ mode, saveId: receiptNamespace + '/' + operation.id });
   const invoke = async (operation, mode, { receiptId, stopSignal, ...options } = {}) => {
     if (operation.action.capability === 'node.configure_text_import.v1') {
       const result = (status, phase, output, error = null) => ({ status, phase, output, error,
@@ -2798,8 +2874,15 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       }
     }
     const mutation = ['apply', 'recover_link'].includes(mode);
-    const saveReconciliation = mode === 'reconcile' && ['package.save_as', 'package.save_checkpoint'].includes(operation.action.action_key);
+    const saveReconciliation = mode === 'reconcile' && isSaveAction(operation.action.action_key);
     if (saveReconciliation) operation.saveReceipt ??= structuredClone(operation.outcome);
+    const unappliedSaveRead = saveReconciliation && saveTimedOut(operation) && operation.outcome.effect_possible === false;
+    // This budget is for fresh cleanup evidence after the Save deadline.
+    const cleanupReadDeadline = unappliedSaveRead ? now() + 10000 : undefined;
+    // The original write deadline stays fixed. Reconnect and readback use the normal reconciliation budget.
+    const submittedAfterDeadline = saveReconciliation && submittedSaveTimedOut(operation);
+    const storageSession = unappliedSaveRead ? 'save-cleanup-read' : saveStorageSession(operation,
+      submittedAfterDeadline ? 'save-reconcile-original' : 'save-reconcile');
     const receipt = mutation ? receiptOptions(operation, receiptId ?? operation.id, operation.action.action_key,
       fingerprint(mode, [operation.action.action_key, operation.parameters, operation.checkpoint])) : {};
     // Recovery receipts retain the original action identity; their storage ID is
@@ -2807,16 +2890,19 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     if (mutation) operation.lastReceipt.operation_id = operation.id;
     const outcome = await execute(makeCapabilityCode(operation.action, pinned.selectors, operation.parameters, {
       operation_id: operation.id, mode, checkpoint: operation.checkpoint, expected_build: targetBuild,
-      ...(['prepare', 'apply'].includes(mode) && operation.quitPackage ? { quit_package: operation.quitPackage } : {}),
-      ...(saveReconciliation ? { save_receipt: operation.saveReceipt } : {}),
+      ...((['prepare', 'apply'].includes(mode) || unappliedSaveRead) && operation.quitPackage ? { quit_package: operation.quitPackage } : {}),
+      ...(saveReconciliation ? { save_receipt: operation.saveReceipt, save_owner_id: storageSession.saveId } : {}),
       ...(operation.action.effect?.destination_policy==='session_storage'||['package.save_as','package.save_checkpoint'].includes(operation.action.action_key)
         ?{storage_binding:getStorageBinding()}:{}),
       ...(operation.sharedPackageDestination && {sharedPackageDestination:operation.sharedPackageDestination}),
       ...receipt, ...(mutation ? { deadline_at: mode === 'apply' ? operation.deadline : now() + operation.action.timeout_ms }
-        : operation.parentDeadline !== undefined ? { deadline_at: operation.deadline } : {}),
-    }), { timeout: operation.parentDeadline !== undefined && ['prepare', 'apply'].includes(mode)
+        : unappliedSaveRead ? { deadline_at: cleanupReadDeadline }
+        : !submittedAfterDeadline && operation.parentDeadline !== undefined ? { deadline_at: operation.deadline } : {}),
+    }), { timeout: unappliedSaveRead ? 15000 : operation.parentDeadline !== undefined && ['prepare', 'apply'].includes(mode)
       ? Math.max(1, Math.min(operation.action.timeout_ms, operation.deadline - now())) + 5000
-      : operation.action.timeout_ms + 5000, ...options, ...(saveReconciliation ? { storageSession: 'save-reconcile' } : {}) });
+      : operation.action.timeout_ms + 5000, ...options,
+      ...(saveReconciliation ? { storageSession } : mode === 'apply' && isSaveAction(operation.action.action_key)
+        ? { storageSession: saveStorageSession(operation, 'save-apply') } : {}) });
     assertActionOutcome(outcome);
     if (outcome.action_key !== operation.action.action_key || outcome.action_revision !== operation.action.revision) {
       throw new Error('Dock capability outcome identity does not match the pinned action');
@@ -2862,7 +2948,8 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     const timeout = Math.min(filterReconnectPending(operation) ? 20000 : 10000, (deadlineAt ?? Infinity) - now());
     if(timeout<1)throw Error('Browser receipt deadline elapsed');
     const value = await execute(code, { timeout, ...(signal?{signal}:{}),
-      ...(['package.save_as','package.save_checkpoint'].includes(operation.action.action_key) ? { storageSession: 'save-reconcile' } : {}) });
+      ...(isSaveAction(operation.action.action_key)
+        ? { storageSession: saveStorageSession(operation, now() >= operation.deadline ? 'save-reconcile-original' : 'save-reconcile') } : {}) });
     assertActionOutcome(value);
     const state = value.output;
     if (state?.state === 'completed') {
@@ -3176,7 +3263,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     if(result.status!=='AMBIGUOUS'&&result.cleanup_complete===true)settlePending(operation);
     return outcome;
   };
-  const reconcilePending = async (signal,deadlineAt) => {
+  const reconcilePending = async (signal, { deadlineAt, inspectSave = false } = {}) => {
     const operation = pending;
     if(operation.action.capability==='node.apply')return inspectApply(operation,signal);
     if(operation.action.capability==='node.target.internal'){try{return await inspectTarget(operation);}catch(error){return failed(operation,'RECONCILIATION_FAILED',String(error.message));}}
@@ -3187,12 +3274,12 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       const verification=operation.verification;
       if(operation.action.capability==='artifact.upload' && verification && !verification.settled) {
         if(running)return failed(operation,'OPERATION_STILL_PENDING','The verification request is still running');
-        const state=verification.raw ? {state:'completed',receipt:verification.raw} : await readReceipt(operation,undefined,undefined,deadlineAt);
+        const state=verification.raw ? {state:'completed',receipt:verification.raw} : await readReceipt(operation,undefined,signal,deadlineAt);
         if(state.state!=='completed')return failed(operation,'OPERATION_STILL_PENDING','The download receipt has not confirmed browser completion');
         await finishArtifactVerification(operation,verification,state.receipt);
       }
       if (operation.transportUncertain) {
-        const state = await readReceipt(operation,undefined,undefined,deadlineAt);
+        const state = await readReceipt(operation,undefined,signal,deadlineAt);
         if (state?.state !== 'completed') return failed(operation, 'OPERATION_STILL_PENDING',
           `Browser receipt is ${state?.state ?? 'unavailable'}; only observation is available until actual completion is established`);
         operation.transportUncertain = false;
@@ -3211,6 +3298,27 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       }
       if(operation.cleanupConfirmed===false && operation.verification?.byteOutcome?.output?.bytes_verified===true)
         return failed(operation,'TRANSFER_FINALIZATION_PENDING','Verified bytes are retained; transfer cleanup has not completed');
+      if (operation.cleanupConfirmed === false && saveTimedOut(operation)) {
+        const submitted = submittedSaveTimedOut(operation);
+        const unapplied = operation.outcome.effect_possible === false;
+        if (!(inspectSave && (submitted || unapplied) || submitted && saveConnectionPending(operation)))
+          return operation.outcome;
+        const outcome = await invoke(operation, 'reconcile', { signal });
+        signal?.throwIfAborted();
+        if (outcome.cleanup_complete === true && (submitted ? outcome.status === 'SUCCEEDED'
+          : outcome.status === 'NOT_APPLIED' && outcome.effect_possible === false)) {
+          await remember(operation, 'reconciled', outcome);
+          operation.outcome = outcome;
+          operation.cleanupConfirmed = true;
+          settlePending(operation);
+          return outcome;
+        }
+        if (!submitted) return operation.outcome;
+        const unresolved = { ...outcome, status: 'AMBIGUOUS', effect_possible: true, cleanup_complete: false,
+          output: { ...outcome.output, save_deadline: operation.saveReceipt.output.save_deadline } };
+        await remember(operation, 'reconciled', unresolved);
+        return unresolved;
+      }
       if (['package.save_as', 'package.save_checkpoint'].includes(operation.action.action_key)
           && operation.outcome?.error && operation.outcome.output?.cleanup_error)
         return { ...operation.outcome, cleanup_complete: operation.cleanupConfirmed === true };
@@ -3223,8 +3331,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       // Recovery refuses every strategy for uploads; never advise restore_control.
       if (operation.cleanupConfirmed === false && operation.action.capability === 'artifact.upload')
         return failed(operation, 'CLEANUP_RECEIPT_MISSING', UNCONFIRMED_UPLOAD_CLEANUP);
-      if (operation.cleanupConfirmed === false && !(['package.save_as','package.save_checkpoint'].includes(operation.action.action_key)
-          && operation.outcome?.output?.connection_recovery_pending === true)) return failed(operation, 'CLEANUP_RECEIPT_MISSING',
+      if (operation.cleanupConfirmed === false && !saveConnectionPending(operation)) return failed(operation, 'CLEANUP_RECEIPT_MISSING',
         'The browser call finished but cleanup is unconfirmed. Inspect and restore_control before further mutations.');
       if (['ui.act','artifact.upload'].includes(operation.action.capability)) {
         await remember(operation, 'reconciled', operation.outcome);
@@ -3478,10 +3585,20 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
   const saveConnectionPending=operation=>!operation?.transportUncertain
     &&['package.save_as','package.save_checkpoint'].includes(operation?.action.action_key)
     &&operation.outcome?.output?.connection_recovery_pending===true;
+  const saveTimedOut = operation => {
+    const stage = (operation.saveReceipt ?? operation.outcome)?.output?.save_deadline?.last_stage;
+    return isSaveAction(operation.action.action_key) && !!stage && stage !== 'cleanup';
+  };
+  const submittedSaveTimedOut = operation => {
+    const receipt = operation.saveReceipt ?? operation.outcome;
+    return saveTimedOut(operation) && receipt.status === 'AMBIGUOUS' && receipt.effect_possible === true
+      && receipt.trace.some(entry => entry.event === 'save_requested' && entry.path === operation.checkpoint?.path);
+  };
   const dockRecoveryAdvice = operation => {
     const base = [{ tool: 'dock_workspace_observe', arguments: {}, required_fields: [],
       requires: [], provides: ['observation_id', 'fresh_ui_refs'] }];
     if (!operation || pending !== operation) return { recovery_options: [], next_steps: base };
+    if (running && isSaveAction(operation.action.action_key)) return { recovery_options: [], next_steps: base };
     if(operation.retainedDraftChanged)return {recovery_options:[],next_steps:[],internal_resume_available:false,
       retained_draft_check:{status:'changed',check:operation.retainedDraftChanged},
       next_step:{instruction:editedDraftAdvice}};
@@ -3495,8 +3612,12 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     }
     base.unshift({ tool: 'dock_operation_inspect', arguments: { operation_id: operation.id },
       required_fields: [], requires: [], provides: ['completion_receipt', 'cleanup_state'] });
+    if(!operation.cleanupConfirmed && submittedSaveTimedOut(operation))return {recovery_options:[],next_steps:[{...base[0],
+      instruction:'The Save deadline expired after submission. Inspect this SAME operation_id to check the original session and read back its result. Inspection can wait up to 10 seconds for native reconnect. Do not repeat Save or dismiss its dialog.'}]};
     if(saveConnectionPending(operation))return {recovery_options:[],next_steps:[{...base[0],
-      instruction:'The original Save awaits native session recovery. Repeat dock_operation_inspect with this SAME operation_id; each inspection waits up to 10 seconds for the original reconnect. Continue inspecting while connection recovery is pending within the original operation deadline. Do not repeat Save, use workspace observation or stop after the first reconnect timeout. Save completion and cleanup must be reconciled from the original receipt.'}]};
+      instruction:'The original Save awaits native session recovery. Repeat dock_operation_inspect with this SAME operation_id; each inspection waits up to 10 seconds for the original reconnect. '
+        +(saveTimedOut(operation)?'The Save deadline has elapsed. Inspection verifies the result of the original request after reconnect. ':'Continue inspecting while connection recovery is pending within the original operation deadline. ')
+        +'Do not repeat Save, use workspace observation or stop after the first reconnect timeout. Save completion and cleanup must be reconciled from the original receipt.'}]};
     if(operation.action.capability==='node.apply'&&operation.nodeApply?.pending?.phase==='open'
       &&typeof operation.nodeApplyDrivers?.verifyPendingOpen==='function'&&!operation.transportUncertain){
       // Release stays available if the opening proof is refused on resume.
@@ -3546,6 +3667,11 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         requires:['fresh_observed_authorized_csv_ref','confirmed_browser_completion'],provides:['server_copy_byte_verification']});
       return {recovery_options:[],next_steps:base};
     }
+    if (!operation.cleanupConfirmed && saveTimedOut(operation)) return { recovery_options: [], next_steps: [base[0], {
+      ...base[1], instruction: operation.outcome.effect_possible === false
+        ? 'Save stopped before a possible effect. Inspect the same operation once the original workflow is clear of dialogs and menus. Inspection can verify cleanup and release the operation.'
+        : 'The Save deadline expired and browser cleanup is unconfirmed. Observe the current workspace and check the original Save outcome. Do not repeat Save or dismiss its dialog.',
+    }] };
     const strategies = operation.storageDownloadNavigation && !operation.cleanupConfirmed ? []
       : operation.cleanupConfirmed === false ? ['restore_control']
       : ['abandon_operation', ...(operation.action.capability === 'ui.act' ? ['accept_observed_state'] : []),
@@ -3848,10 +3974,18 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     }
     if (operationId && !operation) throw new Error('Operation is not known in this session');
     if (!operation || pending !== operation) return view(operation);
+    if (isSaveAction(operation.action.action_key)) {
+      if (observeOnly || running) return view(operation);
+      running = true;
+      let outcome;
+      try { outcome = await reconcilePending(signal, { deadlineAt, inspectSave: true }); }
+      finally { running = false; }
+      return view(operation, outcome);
+    }
     // The browser receipt can settle transport while the host write is still pending.
     if(observeOnly&&operation.transportUncertain&&!running&&!leased&&!nodeJobs.busy)
       await inspectInputPortOpening(operation,signal);
-    const outcome=observeOnly?undefined:await reconcilePending(signal,deadlineAt);
+    const outcome=observeOnly?undefined:await reconcilePending(signal,{ deadlineAt });
     if(!retainedWorkspace||pending!==operation||operation.action.capability!=='node.apply'||operation.transportUncertain
       ||operation.releaseRefused?.identityChanged||operation.retainedDraftChanged)return view(operation,outcome);
     if(running||leased||nodeJobs.busy)
@@ -4554,6 +4688,8 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
           return returned;
         }
         if (operation.transportUncertain) throw new Error('The browser operation has not confirmed completion; inspect before recovery');
+        if (strategy === 'restore_control' && saveTimedOut(operation))
+          throw new Error('Save deadline expired; inspect the original Save and observe the workspace');
         if (strategy !== 'restore_control' && !operation.cleanupConfirmed) throw new Error('Restore browser control before repairing the graph');
         if (strategy === 'accept_observed_state' || strategy === 'abandon_operation') {
           const snapshot = observations.get(observationId);
