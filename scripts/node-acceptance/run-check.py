@@ -2484,12 +2484,11 @@ def check_lgd_export_case(replies, case, destination, initial_destination):
         replaced = [(n, o, r) for n, o, r in final if r.get('destination_check', {}).get('existed') is True
                     and r['destination_check'].get('decision') == 'replace' and r['destination_check'].get('overwrite') == 'replace']
         confirmed = [refusal for reject, refusal in rejected
-                     if any(a < reject < b and ra.get('node') == rb.get('node')
-                            and (refusal.get('node') is None or refusal['node'] == ra.get('node'))
+                     if any(a < reject < b and ra.get('node') and ra['node'] == rb.get('node') == refusal.get('node')
                             and files(oa, destination)[0]['sha256'] != files(ob, destination)[0]['sha256']
                             for a, oa, ra in first for b, ob, rb in replaced)]
         assert confirmed, 'LGD_REPLACE_CHAIN_MISSING'
-        return {op for refusal in confirmed if isinstance(op := refusal.get('operation_id'), str) and op}
+        return {op: refusal['node'] for refusal in confirmed if isinstance(op := refusal.get('operation_id'), str) and op}
     elif case == 'variable':
         first = [(n, o, r) for n, o, r in successful if r.get('destination') == initial_destination and files(o, initial_destination)]
         binding = {'destination': {'variable': 'LgdPath'}}
@@ -2498,7 +2497,7 @@ def check_lgd_export_case(replies, case, destination, initial_destination):
                    for a, _, ra in first for b, _, rb in final), 'LGD_VARIABLE_REEVALUATION_MISSING'
     else:
         raise AssertionError('LGD_EXPORT_CASE_UNKNOWN')
-    return set()
+    return {}
 
 
 def check_lgd_checksum_switch(replies, filename):
@@ -2605,14 +2604,38 @@ def current_runtime_paths(profile, name, session, started_ns):
     return [path for path in paths if path.stat().st_mtime_ns >= started_ns]
 
 
-def check_export_conflicts(profile, session, started_ns, model_started_at, expected_operations=()):
+def check_export_conflicts(profile, session, started_ns, model_started_at, expected_operations, *, lgd_destination=None):
     journals = current_runtime_paths(profile, 'execution-events.jsonl', session, started_ns)
     # A live chain can append to a journal that also holds earlier turns.
-    conflicts = {event.get('operation_id') for journal in journals for _, event in records(journal)
-                 if event.get('phase') == 'node_phase_refused'
-                 and (event.get('receipt') or {}).get('verification') == 'text_export_conflict_rejected'
-                 and event.get('recorded_at', '') >= model_started_at}
+    conflicts = set()
+    for journal in journals:
+        requests, native_destinations = {}, {}
+        for _, event in records(journal):
+            if event.get('recorded_at', '') < model_started_at:
+                continue
+            operation, phase = event.get('operation_id'), event.get('phase')
+            if operation in expected_operations:
+                if phase == 'node_apply_prepared':
+                    requests[operation] = event['request']
+                elif phase == 'lgd_export_native_read':
+                    configuration = event['configuration']
+                    # The first native read can precede a change to the path.
+                    native_destinations[operation] = (
+                        configuration['values']['destination']['value'] if configuration.get('verified') is True else None)
+            receipt = event.get('receipt') or {}
+            if phase != 'node_phase_refused' or receipt.get('verification') != 'text_export_conflict_rejected':
+                continue
+            conflicts.add(operation)
+            if lgd_destination is not None and operation in expected_operations:
+                request = requests.get(operation, {})
+                target = request.get('target', {})
+                settings = request.get('parameters', {}).get('lgd_export', {})
+                assert (target.get('kind') == 'existing' and target.get('type') == 'exports.lgd'
+                        and target.get('ref') == receipt.get('before_node') == expected_operations[operation]
+                        and settings.get('destination', lgd_destination) == lgd_destination
+                        and native_destinations.get(operation) == lgd_destination), 'TEXT_EXPORT_CONFLICT_REJECTED'
     assert len(conflicts) <= 1 and conflicts.issubset(expected_operations), 'TEXT_EXPORT_CONFLICT_REJECTED'
+    assert lgd_destination is None or conflicts, 'LGD_REJECT_PROOF_MISSING'
 
 
 def close_record(path):
@@ -3491,7 +3514,7 @@ class Runner:
             offset = events[-1][0] + 1
             events += [(n + offset, event) for n, event in extra]
             replies = model_replies(events, session)
-        expected_conflicts = ()
+        expected_conflicts = {}
         if spec.get('lgd_case'):
             for n, event in events:
                 state = event.get('part', {}).get('state', {})
@@ -3501,7 +3524,8 @@ class Runner:
                 if isinstance(value, dict): replies.append((n, value))
             replies.sort(key=lambda item: item[0])
             expected_conflicts = check_lgd_export_case(replies, spec['lgd_case'], lgd_destination, lgd_initial_destination)
-        check_export_conflicts(profile, session, started_ns, graph_start, expected_conflicts)
+        check_export_conflicts(profile, session, started_ns, graph_start, expected_conflicts,
+                               lgd_destination=lgd_destination if spec.get('lgd_case') == 'overwrite' else None)
         if spec.get('corr_ranks'):
             evidence = [event for log in profile.rglob('execution-events.jsonl') for _, event in records(log)]
             evidence.sort(key=lambda event: event.get('recorded_at', ''))
