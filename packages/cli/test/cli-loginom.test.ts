@@ -700,17 +700,52 @@ describe.skipIf(process.platform !== "linux")("loginom commands with the real No
     expect(await fs.readdir(profile)).not.toContain(".writer")
   }, 120_000)
 
-  test("run --server succeeds when the running server has no final recovery method", async () => {
+  test("run --server preserves ordinary success and uncertain Save on a legacy server", async () => {
     const root = await temporary()
+    const save = {
+      name: "loginom_dock_action_run",
+      input: { action_key: "package.save_checkpoint", operation_id: "save-uncertain" },
+    }
     const llm = model([
       { text: "Ответ старого сервера." },
+      { tools: [save] },
+      { text: "Сохранение не подтверждено." },
       { text: "Ответ нового сервера." },
       { text: "Ответ до сбоя Host." },
     ])
+    const resources = await fakeHost(
+      root,
+      `
+      process.on("disconnect", () => process.exit(0));
+      process.on("message", m => {
+        const reply = result => process.send({ id: m.id, result });
+        if (m.method === "start") return reply({ protocol: 1, ready: true, pid: process.pid });
+        if (m.method === "connection.status") return reply({ revision: 1, generation: 1, state: "ready" });
+        if (m.method === "connection.ready") return reply(true);
+        if (m.method === "acquire") return reply({ generation: 1 });
+        if (m.method === "scope") return reply(m.input.scope);
+        if (m.method === "tools") return reply({ tools: [
+          { name: "dock_action_run", inputSchema: { type: "object", properties: {
+            action_key: { type: "string" }, operation_id: { type: "string" },
+          }, required: ["action_key", "operation_id"] } },
+        ] });
+        if (m.method === "call" && m.input.name === "dock_action_run" && m.input.args.action_key === "package.save_checkpoint")
+          return process.send({ id: m.id, error: "LOGINOM_CALL_UNCERTAIN" });
+        if (m.method === "work.recovery") return reply({ unsettledWork: false });
+        if (m.method === "close") return process.send({ id: m.id, result: { closed: true } }, () => process.exit(0));
+        reply(true);
+      });
+    `,
+      { bundledSkills: true },
+    )
     const profile = path.join(root, "profile")
     await productProfile(profile, llm.url)
     const auth = { LOGINOM_AI_AGENT_PASSWORD: "fixture-server-password" }
-    const owner = isolatedEnv(root, { ...auth, LOGINOM_AI_AGENT_CLI_PROFILE: profile })
+    const owner = isolatedEnv(root, {
+      ...auth,
+      LOGINOM_AI_AGENT_CLI_PROFILE: profile,
+      LOGINOM_AI_AGENT_RESOURCES: resources,
+    })
     const clientRoot = await temporary()
     const fixture = {
       env: isolatedEnv(clientRoot, { ...auth, LOGINOM_AI_AGENT_CLI_PROFILE: path.join(clientRoot, "profile") }),
@@ -753,28 +788,33 @@ describe.skipIf(process.platform !== "linux")("loginom commands with the real No
                 { status: 500 },
               )
           }
-          return fetch(new Request(new URL(target.pathname + target.search, url), request))
+          const proxied = new Request(new URL(target.pathname + target.search, url), request)
+          proxied.headers.set("accept-encoding", "identity")
+          return fetch(proxied)
         },
       })
-      const args = [
-        "--server",
-        endpoint.url.href,
-        "--format",
-        "json",
-        "--dir",
-        root,
-        "--model",
-        "test/test-model",
+      const args = ["--server", endpoint.url.href, "--format", "json", "--dir", root, "--model", "test/test-model"]
+      const old = await run(fixture, [...args, "--", "Привет"])
+      const uncertain = await run(fixture, [
+        ...args,
+        "--command",
+        "loginom-automation",
+        "--dangerously-skip-permissions",
         "--",
-        "Привет",
-      ]
-      const old = await run(fixture, args)
+        "Сохрани пакет.",
+      ])
+      const saveResult = uncertain.events.find((event) => event.type === "tool_use" && event.part.tool === save.name)
+      if (!saveResult) throw new Error(uncertain.stdout + uncertain.stderr)
+      expect(saveResult.part.state).toMatchObject({
+        status: "error",
+        error: expect.stringContaining("LOGINOM_CALL_UNCERTAIN"),
+      })
       recovery = "ready"
-      const modern = await run(fixture, args)
+      const modern = await run(fixture, [...args, "--", "Привет"])
       recovery = "failed"
-      const failed = await run(fixture, args)
+      const failed = await run(fixture, [...args, "--", "Привет"])
       expect(
-        [old, modern, failed].map((turn) => ({
+        [old, uncertain, modern, failed].map((turn) => ({
           stderr: turn.stderr,
           code: turn.code,
           answer: turn.events.filter((event) => event.type === "text").at(-1)?.part.text,
@@ -782,10 +822,11 @@ describe.skipIf(process.platform !== "linux")("loginom commands with the real No
         })),
       ).toEqual([
         { code: 0, answer: "Ответ старого сервера.", errors: [], stderr: "" },
+        { code: 4, answer: "Сохранение не подтверждено.", errors: ["LOGINOM_RECOVERY_REQUIRED"], stderr: "" },
         { code: 0, answer: "Ответ нового сервера.", errors: [], stderr: "" },
         { code: 1, answer: "Ответ до сбоя Host.", errors: ["LOGINOM_RUNTIME_UNAVAILABLE"], stderr: "" },
       ])
-      expect(checks).toBe(3)
+      expect(checks).toBe(4)
     } finally {
       server.kill("SIGTERM")
       await server.exited
@@ -1131,12 +1172,18 @@ async function setupFixture(browser?: "LOGINOM_LOGIN_UNAVAILABLE", skills = fals
 }
 
 // Resources with the pinned Node and a Host entry of the test's own.
-async function fakeHost(root: string, entry: string) {
+async function fakeHost(root: string, entry: string, options?: { bundledSkills?: boolean }) {
   const resources = path.join(root, "resources")
   await fs.mkdir(path.join(resources, "bin"), { recursive: true })
   await fs.mkdir(path.join(resources, "host"))
-  await fs.symlink(node(), path.join(resources, "bin", "node"))
+  const executable = path.join(resources, "bin", "node")
+  if (options?.bundledSkills) await fs.copyFile(node(), executable)
+  else await fs.symlink(node(), executable)
   await fs.writeFile(path.join(resources, "host", "node-host.mjs"), entry)
+  if (options?.bundledSkills) {
+    const files = await copyProductSkillsFixture(resources)
+    await fs.writeFile(path.join(resources, "resource-manifest.json"), JSON.stringify({ protocol: 1, files }))
+  }
   return resources
 }
 

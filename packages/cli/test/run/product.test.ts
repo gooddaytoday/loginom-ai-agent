@@ -946,6 +946,22 @@ describe("the run of the product", () => {
     expect(await replay([], "stored messages", null)).toEqual({ exit: 1, errors: ["LOGINOM_RUNTIME_UNAVAILABLE"] })
   })
 
+  test("a null HTTP recovery reply preserves a known Loginom configuration failure", async () => {
+    using server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => Response.json(null) })
+    const outcome = RunProduct.outcome()
+    outcome.observe(part("loginom_dock_prepare", { intent: "existing_workflow" }, true, "LOGINOM_CONFIG_REQUIRED"))
+    const input = {
+      client: OpenCode.make({ baseUrl: server.url.href }),
+      sessionID: "ses_1",
+      location: { directory: "/work" },
+      signal: new AbortController().signal,
+    }
+    expect(await RunProduct.finish(input, outcome, undefined)).toEqual({
+      exit: 2,
+      errors: [RunProduct.code("LOGINOM_CONFIG_REQUIRED")],
+    })
+  })
+
   test.each([
     { _tag: "RpcError", type: "rpc.method_not_found", message: "Recovery unavailable on this version" },
     { _tag: "RpcInternalError", type: "rpc.internal", message: "Host disconnected" },

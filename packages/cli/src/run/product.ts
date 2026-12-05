@@ -295,7 +295,7 @@ const connection = new Set([
   "LOGINOM_BROWSER_START_FAILED",
 ])
 
-// Keep historical Dock errors available to the cancellation report.
+// Legacy servers and cancellation reports use the Dock errors the CLI observed.
 const recoveryError = /^LOGINOM_(CALL_UNCERTAIN|RECOVERY_REQUIRED)\b/
 const decodeRunRecoveryStatus = Schema.decodeUnknownOption(RunRecoveryStatus)
 
@@ -311,13 +311,13 @@ export async function finish(
       { signal: AbortSignal.any([signal, AbortSignal.timeout(8_000)]), headers: { "x-opencode-session": sessionID } },
     )
     .then(
-      (reply) => Option.getOrUndefined(decodeRunRecoveryStatus(reply.output)),
+      (reply) => Option.getOrUndefined(decodeRunRecoveryStatus(reply?.output)),
       (error: unknown) =>
         isRpcError(error) && error.type === "rpc.method_not_found" ? ("unsupported" as const) : undefined,
     )
   if (signal.aborted) return { exit: 130, errors: result.cancelled() }
-  // An older server can complete the turn without offering a recovery status.
-  if (recovery === "unsupported") return result.verdict(failure)
+  // Older servers only expose recovery through the tool results.
+  if (recovery === "unsupported") return result.verdict(failure, result.reportedUncertainty)
   const verdict = result.verdict(failure, recovery?.unsettledWork)
   if (recovery || verdict.exit !== 0) return verdict
   return result.verdict(code("LOGINOM_RUNTIME_UNAVAILABLE"))
@@ -373,6 +373,9 @@ export function outcome() {
     /** Whether a call failed and nothing corrected it. */
     failed,
     connectionFailure,
+    get reportedUncertainty() {
+      return reportedUncertainty
+    },
     /** The errors the run ends with, in 0.4's order, and their exit code; `failure` is the session's own. */
     verdict(failure: RunError | undefined, recovering = false) {
       const reported = [...(rejected ? [code("CLI_PERMISSION_REJECTED")] : []), ...(failure ? [failure] : [])]
