@@ -11,6 +11,7 @@ import {compareSavedPackageGraph, makeSavedPackageGraphCode, makeSavedPackageRel
 const join = '4527f5b0-c77f-4fcc-91be-fccae0406581';
 const sortingNode = '4abeb776-ab7c-48ba-ba43-0858d760c9e1';
 const extraNode = '39cf4420-a2c9-4455-8868-ea2605be1ae7';
+const serviceNode = '6620f9de-e585-39c7-88a9-35255088ebb7';
 const output = '4ba0e2c2-69ad-3a32-bbdc-75714efe7a51';
 const input = '9dc72a3f-56bf-3bfc-84ec-f979daf4da6b';
 const before = {
@@ -22,7 +23,7 @@ const mtime = '2026-11-27T15:00:00.000Z';
 const responseFor = value => ({content:[{type:'text',text:`### Result\n${JSON.stringify(value)}\n### Ran Playwright code`}]});
 const readResponse = bytes => responseFor({fileExists:true,mtime,size:bytes.length,base64:bytes.toString('base64')});
 
-async function fixture({label='Слияние', fixedOrder=true, linked=true, joinId=join, extra=false}={}) {
+async function fixture({label='Слияние', fixedOrder=true, linked=true, joinId=join, extra=false, service=false}={}) {
   const columns = order => order.map(name => `<Item Name="${name}"/>`).join('');
   const archive = new ZipWriter(new Uint8ArrayWriter(), {useWebWorkers:false});
   await archive.add('Unit_0/Unit.xml', new TextReader(`<Unit xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><WorkFlow>
@@ -31,6 +32,7 @@ async function fixture({label='Слияние', fixedOrder=true, linked=true, jo
       <OutputSockets><Item Name="DataSource"><Socket><DataSource SyncThroughColumns="${!fixedOrder}"><ColumnDefs>${fixedOrder ? columns(['Region', 'Revenue']) : ''}</ColumnDefs></DataSource></Socket></Item></OutputSockets>
       <Engine xsi:type="TBGSortingEngine"><SortingColumns>${columns(['Region', 'Revenue'])}</SortingColumns></Engine></Component>
     </Item>${extra ? `<Item Guid="${extraNode}" DisplayName="Новый узел"/>` : ''}</Nodes><Links>${linked ? `<Item><SourcePort NodeGuid="${joinId}" PortGuid="${output}"/><TargetPort NodeGuid="${sortingNode}" PortGuid="${input}"/></Item>` : ''}</Links>
+    ${service ? `<ServiceNodes><Item Guid="${serviceNode}" Name="VariablesNode" DisplayName="Переменные сценария"/></ServiceNodes>` : ''}
     </WorkFlow></Unit>`));
   return readResponse(Buffer.from(await archive.close()));
 }
@@ -204,6 +206,17 @@ test('the same labels, links and field order produce no discrepancy', async () =
   assert.deepEqual(report.changes, []);
   assert.deepEqual(report.unchecked_sorting, []);
   assert.match(savedGraphMessage(report), /расхождений нет/);
+});
+
+test('Save recognizes scenario variables serialized only in ServiceNodes', async () => {
+  const graph = {...before, nodes:[...before.nodes, {id:serviceNode,label:'Переменные сценария'}]};
+  const file = parseSavedPackageRead(await fixture({service:true}));
+  const {graphs, evidence} = await readSavedPackageFacts({file,before:graph});
+  const report = {status:'compared', ...await compareSavedPackageGraph({graphs,before:graph})};
+
+  assert.deepEqual(report.changes, []);
+  assert.match(savedGraphMessage(report), /расхождений нет/);
+  assert.equal(evidence.workflowGuidMatch,true);
 });
 
 test('an unverified archive cannot be reported as an unchanged graph', async () => {

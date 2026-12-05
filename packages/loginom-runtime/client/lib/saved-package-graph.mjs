@@ -569,6 +569,13 @@ async function savedGraphs(bytes, expectedModules) {
   }, 'Saved package XML inventory outside bound');
 }
 
+function savedDiagramNodes({root, nodes}, expected) {
+  // A native diagram can include service nodes that LGP stores separately.
+  const visibleServiceNodes = items(child(root, 'ServiceNodes')).map(readSavedNode)
+    .filter(node => expected.has(node.guid.toLowerCase()));
+  return [...nodes, ...visibleServiceNodes];
+}
+
 export async function readSavedPackageFacts({file, before}) {
   const {fileExists, mtime, bytes} = file;
   if (!bytes) return {fileExists};
@@ -578,11 +585,12 @@ export async function readSavedPackageFacts({file, before}) {
   let workflowGuidMatch = null;
   if (before) try {
     const expected = new Set(before.nodes.map(node => guid(node.id)));
-    const candidates = graphs.map(({nodes}) => ({count:nodes.length, ids:new Set(nodes.map(node => guid(node.guid)))}));
+    const candidates = graphs.map(graph => ({graph, ids:new Set(graph.nodes.map(node => guid(node.guid)))}));
     const matching = candidates.length === 1 ? candidates : candidates.filter(({ids}) => [...expected].some(id => ids.has(id)));
-    if (expected.size === before.nodes.length && matching.length === 1 && matching[0].count === matching[0].ids.size) {
-      const [{ids}] = matching;
-      workflowGuidMatch = expected.size === ids.size && [...expected].every(id => ids.has(id));
+    if (expected.size === before.nodes.length && matching.length === 1) {
+      const nodes = savedDiagramNodes(matching[0].graph, expected);
+      const ids = new Set(nodes.map(node => guid(node.guid)));
+      if (nodes.length === ids.size) workflowGuidMatch = expected.size === ids.size && [...expected].every(id => ids.has(id));
     }
   } catch {}
   return {fileExists, graphs, packageGraphMatch, evidence:{kind:'savedFileRead', scope:'package',
@@ -603,7 +611,8 @@ export async function compareSavedPackageGraph({bytes, graphs, before, intendedL
   if (!expected.size || expected.size !== before.nodes.length) throw Error('Pre-save node identity unavailable');
   const matching = (graphs ?? (await savedGraphs(bytes)).graphs).filter(({nodes}) => nodes.some(node => expected.has(guid(node.guid))));
   if (matching.length !== 1) throw Error('Saved workflow identity unavailable');
-  const {nodes, links} = matching[0];
+  const {links} = matching[0];
+  const nodes = savedDiagramNodes(matching[0], expected);
   const observed = new Map(nodes.map(node => [guid(node.guid), node]));
   if (observed.size !== nodes.length) throw Error('Duplicate saved node GUID');
   const changes = [], uncheckedSorting = [];
