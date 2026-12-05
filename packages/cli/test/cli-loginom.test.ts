@@ -700,6 +700,98 @@ describe.skipIf(process.platform !== "linux")("loginom commands with the real No
     expect(await fs.readdir(profile)).not.toContain(".writer")
   }, 120_000)
 
+  test("run --server succeeds when the running server has no final recovery method", async () => {
+    const root = await temporary()
+    const llm = model([
+      { text: "Ответ старого сервера." },
+      { text: "Ответ нового сервера." },
+      { text: "Ответ до сбоя Host." },
+    ])
+    const profile = path.join(root, "profile")
+    await productProfile(profile, llm.url)
+    const auth = { LOGINOM_AI_AGENT_PASSWORD: "fixture-server-password" }
+    const owner = isolatedEnv(root, { ...auth, LOGINOM_AI_AGENT_CLI_PROFILE: profile })
+    const clientRoot = await temporary()
+    const fixture = {
+      env: isolatedEnv(clientRoot, { ...auth, LOGINOM_AI_AGENT_CLI_PROFILE: path.join(clientRoot, "profile") }),
+    }
+    const server = Bun.spawn([process.execPath, "src/loginom-cli.ts", "serve", "--port", "0"], {
+      cwd: cli,
+      env: owner,
+      stdout: "pipe",
+      stderr: "pipe",
+    })
+    try {
+      const url = await listening(server)
+      if (!url) throw new Error(`server did not start: ${await new Response(server.stderr).text()}`)
+      let recovery: "missing" | "ready" | "failed" = "missing"
+      let checks = 0
+      // Reproduce the older server's typed rejection of this method at the HTTP boundary.
+      using endpoint = Bun.serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        fetch(request) {
+          const target = new URL(request.url)
+          if (target.pathname === "/api/rpc/loginom.work/recovery") {
+            checks++
+            if (recovery === "missing")
+              return Response.json(
+                {
+                  _tag: "RpcError",
+                  type: "rpc.method_not_found",
+                  message: "Unknown RPC method: loginom.work.recovery",
+                },
+                { status: 400 },
+              )
+            if (recovery === "failed")
+              return Response.json(
+                {
+                  _tag: "RpcInternalError",
+                  type: "rpc.internal",
+                  message: "Host disconnected",
+                },
+                { status: 500 },
+              )
+          }
+          return fetch(new Request(new URL(target.pathname + target.search, url), request))
+        },
+      })
+      const args = [
+        "--server",
+        endpoint.url.href,
+        "--format",
+        "json",
+        "--dir",
+        root,
+        "--model",
+        "test/test-model",
+        "--",
+        "Привет",
+      ]
+      const old = await run(fixture, args)
+      recovery = "ready"
+      const modern = await run(fixture, args)
+      recovery = "failed"
+      const failed = await run(fixture, args)
+      expect(
+        [old, modern, failed].map((turn) => ({
+          stderr: turn.stderr,
+          code: turn.code,
+          answer: turn.events.filter((event) => event.type === "text").at(-1)?.part.text,
+          errors: turn.events.filter((event) => event.type === "error").map((event) => event.error.name),
+        })),
+      ).toEqual([
+        { code: 0, answer: "Ответ старого сервера.", errors: [], stderr: "" },
+        { code: 0, answer: "Ответ нового сервера.", errors: [], stderr: "" },
+        { code: 1, answer: "Ответ до сбоя Host.", errors: ["LOGINOM_RUNTIME_UNAVAILABLE"], stderr: "" },
+      ])
+      expect(checks).toBe(3)
+    } finally {
+      server.kill("SIGTERM")
+      await server.exited
+    }
+  }, 30_000)
+
   // 0.4 `standalone-preflight` «strict recovery still blocks an ordinary request before the model…».
   test("strict recovery refuses run before the model and keeps its record", async () => {
     const fixture = await setupFixture()

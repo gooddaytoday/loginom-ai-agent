@@ -305,13 +305,22 @@ export async function finish(
   failure: RunError | undefined,
 ) {
   const { sessionID, location, signal } = input
-  const recovery = await input.client.rpc.call(
-    { rpcID: LoginomWorkRpc.id, method: "recovery", input: { sessionID }, location },
-    { signal: AbortSignal.any([signal, AbortSignal.timeout(8_000)]), headers: { "x-opencode-session": sessionID } },
-  ).then((reply) => Option.getOrUndefined(decodeRunRecoveryStatus(reply.output)), () => undefined)
+  const recovery = await input.client.rpc
+    .call(
+      { rpcID: LoginomWorkRpc.id, method: "recovery", input: { sessionID }, location },
+      { signal: AbortSignal.any([signal, AbortSignal.timeout(8_000)]), headers: { "x-opencode-session": sessionID } },
+    )
+    .then(
+      (reply) => Option.getOrUndefined(decodeRunRecoveryStatus(reply.output)),
+      (error: unknown) =>
+        isRpcError(error) && error.type === "rpc.method_not_found" ? ("unsupported" as const) : undefined,
+    )
   if (signal.aborted) return { exit: 130, errors: result.cancelled() }
-  if (!recovery) return result.verdict(failure ?? code("LOGINOM_RUNTIME_UNAVAILABLE"), false)
-  return result.verdict(failure, recovery.unsettledWork)
+  // An older server can complete the turn without offering a recovery status.
+  if (recovery === "unsupported") return result.verdict(failure)
+  const verdict = result.verdict(failure, recovery?.unsettledWork)
+  if (recovery || verdict.exit !== 0) return verdict
+  return result.verdict(code("LOGINOM_RUNTIME_UNAVAILABLE"))
 }
 
 /** Follows the tool calls of a run. Correlation is explicit: a different successful call does not repair a failure. */

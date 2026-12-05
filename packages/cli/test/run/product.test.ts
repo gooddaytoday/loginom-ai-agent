@@ -946,6 +946,26 @@ describe("the run of the product", () => {
     expect(await replay([], "stored messages", null)).toEqual({ exit: 1, errors: ["LOGINOM_RUNTIME_UNAVAILABLE"] })
   })
 
+  test.each([
+    { _tag: "RpcError", type: "rpc.method_not_found", message: "Recovery unavailable on this version" },
+    { _tag: "RpcInternalError", type: "rpc.internal", message: "Host disconnected" },
+  ])("final RPC failure $type preserves a known Loginom configuration failure", async (failure) => {
+    const sdk = OpenCode.make({ baseUrl: "https://opencode.test" })
+    spyOn(sdk.rpc, "call").mockRejectedValue(failure)
+    const outcome = RunProduct.outcome()
+    outcome.observe(part("loginom_dock_prepare", { intent: "existing_workflow" }, true, "LOGINOM_CONFIG_REQUIRED"))
+    const input = {
+      client: sdk,
+      sessionID: "ses_1",
+      location: { directory: "/work" },
+      signal: new AbortController().signal,
+    }
+    expect(await RunProduct.finish(input, outcome, undefined)).toEqual({
+      exit: 2,
+      errors: [RunProduct.code("LOGINOM_CONFIG_REQUIRED")],
+    })
+  })
+
   test.each(
     (["live events", "stored messages"] as const).flatMap((source) =>
       (["package.save_checkpoint", "package.save_as"] as const).flatMap((actionKey) =>
