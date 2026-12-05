@@ -55,6 +55,21 @@ test.each([
   expect(shown.browser.height).toBe(workArea.height)
 })
 
+test.each([
+  { width: 1280, kind: "overlay", left: 0, outerWidth: 1280 },
+  { width: 1600, kind: "overlay", left: 304, outerWidth: 1296 },
+  { width: 2560, kind: "beside", left: 1150, outerWidth: 1296 },
+])("Windows reserves space for the frame on a $width px screen", ({ width, kind, left, outerWidth }) => {
+  const workArea = { ...first.workArea, width }
+  const display = { ...first, bounds: { ...first.bounds, width }, workArea }
+  const app = { ...workArea, width: 1150 }
+  for (const mode of ["startup", "show"] as const) {
+    const plan = layout({ ...full, display, app, maximized: false }, mode, "win32")
+    expect(plan.kind).toBe(kind)
+    expect(plan.browser).toEqual({ ...workArea, x: left, width: outerWidth })
+  }
+})
+
 test("explicit Show leaves room for 1280 CSS px without shrinking the chat below its minimum", () => {
   const workArea = { ...first.workArea, width: 1920 }
   const display = { ...first, bounds: { ...first.bounds, width: 1920 }, workArea }
@@ -78,7 +93,7 @@ test("both modes use the target monitor scale and skip an undersized neighboring
     expect(layout({ ...full, others: [second] }, mode, "win32")).toEqual({
       kind: "beside",
       target: second,
-      browser: { ...second.workArea, width: 1024 },
+      browser: { ...second.workArea, width: 1037 },
     })
     const narrow = { ...second, scaleFactor: 1 }
     expect(layout({ ...full, others: [narrow] }, mode, "linux")).toEqual({
