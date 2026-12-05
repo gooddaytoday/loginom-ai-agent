@@ -4157,7 +4157,11 @@ test("delivers the persisted Save comparison and host fields to the Loginom time
     new URL("../../../../evals/fixtures/calibration/sales-by-category/reference.lgp", import.meta.url),
   )
 
-  const before = { nodes: [{ id: nodeId, label: "Сортировка" }], links: [] }
+  const before = {
+    workflowPath: ["27cb94a9-f6e9-35ff-80b7-bc7d01ba6aa7"],
+    nodes: [{ id: nodeId, label: "Сортировка" }],
+    links: [],
+  }
   const { graphs } = await readSavedPackageFacts({ file: { fileExists: true, bytes }, before })
   const graph = await compareSavedPackageGraph({ bytes, graphs, before })
 
