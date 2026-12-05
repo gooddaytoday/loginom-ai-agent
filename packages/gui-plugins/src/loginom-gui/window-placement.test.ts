@@ -1,18 +1,18 @@
 import { expect, test } from "bun:test"
 import { windowFeedback, windowPlacement } from "./window-placement"
 
-const area = { x: 0, y: 0, width: 1600, height: 900 }
+const area = { x: 0, y: 0, width: 2800, height: 900 }
 
 const restored = { x: 60, y: 80, width: 950, height: 700 }
 
-const left = { ...area, width: 800 }
+const left = { ...area, width: 1400 }
 
-const right = { ...left, x: 800 }
+const right = { ...left, x: 1400 }
 
 const full = {
   app: area,
   restored,
-  display: { id: 1, workArea: area, scaleFactor: 1 },
+  display: { id: 1, bounds: area, workArea: area, scaleFactor: 1 },
   others: [],
   maximized: true,
   fullscreen: false,
@@ -24,7 +24,7 @@ test.each([false, true])(
   async (unmaximized) => {
     const placement = windowPlacement()
     let desktop = full
-    let browser = { ...area, x: 880, width: 720 }
+    let browser = { ...area, x: 1520, width: 1280 }
 
     const options: Parameters<typeof placement.show>[0] = {
       sessionID: "conversation",
