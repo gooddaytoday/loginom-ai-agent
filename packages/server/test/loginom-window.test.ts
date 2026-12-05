@@ -38,6 +38,7 @@ it.live("shows and places only conversations in the requested Location", () =>
             ...(await host.connect()),
             async request(method, input) {
               calls.push({ method, input })
+              if (method === "window.openPackage") return "session-limit"
               return method === "window.place" ? "moved" : "starting"
             },
           }),
@@ -120,8 +121,24 @@ it.live("shows and places only conversations in the requested Location", () =>
       { method: "window.place", input: { sessionID: own.id, bounds } },
       { method: "window.show", input: { sessionID: own.id } },
     ])
+    const openPackage = (path: string, generation: number) => Effect.promise(async () => {
+      const url = new URL("/api/rpc/loginom.window/openPackage", server.url)
+      url.searchParams.set("location[directory]", directory)
+      const response = await fetch(url, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ input: { path, generation } }),
+      })
+      return { status: response.status, body: await response.json() }
+    })
+    const path = "/analyst/Копии агента/Продажи — правка агента.lgp"
+    expect((yield* openPackage("/user/../other.lgp", 7)).body).toMatchObject({ type: "rpc.invalid_input" })
+    expect((yield* openPackage(path, 0)).body).toMatchObject({ type: "rpc.invalid_input" })
+    expect(yield* openPackage(path, 7)).toEqual({ status: 200, body: { output: "session-limit" } })
+    expect(calls.slice(4)).toEqual([{ method: "window.openPackage", input: { path, generation: 7 } }])
     yield* Effect.promise(() => ServiceHost.close())
     expect(yield* call("show", own.id, location)).toEqual({ status: 200, body: { output: "no-window" } })
+    expect(yield* openPackage(path, 7)).toEqual({ status: 200, body: { output: "unavailable" } })
   }),
 )
 

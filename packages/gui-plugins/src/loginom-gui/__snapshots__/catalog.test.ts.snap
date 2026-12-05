@@ -97,9 +97,9 @@ exports[`loginom-dashboard: catalog permissions and compatibility against the sh
 exports[`package-linter: catalog permissions and compatibility against the shipped skill 1`] = `
 {
   "en": {
-    "can": "Read a local .lgp package and save a report beside it.",
+    "can": "Read the selected package and report findings linked to the diagram.",
     "cannot": "Change the scenario or run its calculations.",
-    "compatibility": "Requires a local .lgp package, Python 3.9–3.11 and lxml.",
+    "compatibility": "Works with local .lgp files and saved packages in Loginom.",
   },
   "frontmatter": [
     "{",
@@ -113,11 +113,12 @@ exports[`package-linter: catalog permissions and compatibility against the shipp
     "}",
   ],
   "ru": {
-    "can": "Прочитать локальный пакет .lgp и сохранить рядом отчёт.",
+    "can": "Прочитать выбранный пакет и составить отчёт с переходом к замечаниям на схеме.",
     "cannot": "Изменить сценарий или выполнить вычисления в нём.",
-    "compatibility": "Нужны локальный пакет .lgp, Python 3.9–3.11 и lxml.",
+    "compatibility": "Работает с локальными .lgp и сохранёнными пакетами в Loginom.",
   },
   "rules": [
+    "Когда мастер «Проверить» предоставляет \`package_check\`, сначала прочитай снимок через этот инструмент, затем передай находки ему же. Он связывает замечания с настоящими GUID и открывает прочитанную версию на схеме. Для этой проверки не запускаются скрипты и не создаётся файл отчёта. Процедура оценки с баллами и Markdown-файлом ниже относится к отдельному запросу на оценку качества.",
     "Используй обычные builtin bash/read/edit/write/skill с разрешениями среды. До D01 (inspect), чтения .lgp и создания отчёта выполни preflight из обязательного [Product runtime contract](references/product-runtime.md). Пути ниже разрешай от абсолютного skill base directory. Оценка качества — самостоятельная задача package-linter в профиле default. Не активируй package-docs или loginom-automation для оценки качества и её отчёта; управление активным сценарием не нужно. Правила среды выше навыка; при конфликте сообщи о нём.",
     "Результат — один \`<имя>_lint.md\` рядом с исходником. Python 3.9–3.11 и lxml; другие навыки и сервер не нужны. Используй [фиксированные правила и формулы](references/rubric.md), а при заполнении промежуточного файла — [формат решений](references/assessment.md).",
   ],
