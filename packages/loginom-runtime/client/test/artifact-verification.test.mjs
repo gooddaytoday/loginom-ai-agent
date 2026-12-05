@@ -39,7 +39,8 @@ async function fixture({submissionFailure=false,name='sales.csv',bytes=Buffer.fr
   const rt=runtime(page,{artifactStore:store,...(browserDownloads?{cacheDirectory:join(directory,'server-cache')}:{}),onRecord:async record=>{
     if(page.failJournalPhase===record.phase){page.failJournalPhase=null;throw new Error('journal unavailable');}
     events.push(record);
-  },execute:async code=>{
+  },execute:async (code,options)=>{
+    if(code.includes('async function browserArtifactDownload('))await page.beforeDownload?.(options);
     if(conflict&&code.includes('async function browserArtifactUpload'))return {
       status:'FAILED',action_key:'artifact.upload',action_revision:'1',operation_id:'upload',phase:'submitted',
       effect_possible:true,cleanup_complete:true,error:{code:'UPLOAD_PATH_CONFLICT',message:'UPLOAD_PATH_CONFLICT'},trace:[],
@@ -294,6 +295,17 @@ test('same-sized wrong downloaded content fails SHA without repeating upload',as
   } finally {await f.cleanup();}
 });
 
+test('verification can finish through a browser transport with only 14 s left',async t=>{
+ const f=await fixture();t.after(f.cleanup);
+ const request=await f.request();
+ f.page.beforeDownload=options=>{
+  if(options.timeout>14000)throw Error('Browser transport exceeds the remaining MCP budget');
+ };
+ const result=await f.rt.verifyArtifact({...request,deadlineAt:f.page.clock+14000});
+ assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+ assert.equal(result.output.sha256,f.artifact.sha256);
+ assert.deepEqual(f.counts,{uploads:1,downloads:1,verifications:1});
+});
 test('lost download response is recovered and hashed from the existing private copy',async()=>{
   const f=await fixture();
   try {

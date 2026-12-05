@@ -1,3 +1,5 @@
+import { artifactDeliveryRequestTimeout } from "../client/lib/artifact-delivery-timeout.mjs"
+
 // Synchronous source/context reads include owned opening and cleanup. Cursor
 // continuations carry no public budget; the reader retains its original deadline.
 export function runtimeCallTimeout(name, args) {
@@ -5,6 +7,7 @@ export function runtimeCallTimeout(name, args) {
   // separate 15 s geometry read. Let those bounded replies reach the owner;
   // this IPC allowance does not extend the browser's preparation deadline.
   if (name === "dock_prepare") return 155_000
+  if (name === "dock_artifact_deliver" || name === "dock_artifact_delivery_resume") return artifactDeliveryRequestTimeout
   // Recovery start waits for the original executor stop and finish composes
   // release-proof (up to 90 s) with result readers; both stay bounded here.
   if (name === "dock_browser_recovery") return 300_000
