@@ -395,6 +395,31 @@ export async function createBridge(config, session, { browserTransport: managedB
         arguments: { code: makeSavedPackageStateCode(options) } }, undefined, { timeout: 15000 });
       return parseSavedPackageState(response, options);
     };
+    const readSaveGraph = async (admission, operationId, prepared, savedState) => {
+      const identity={save_operation_id:operationId,package_path:admission.path};
+      try {
+        const before=actionRuntime.savedGraphBefore(operationId);
+        if(!savedState||prepared?.document_id!==admission.document_id) throw Error('Saved graph binding unavailable');
+        if(config.storageDirectories)requireStorageDestination(admission.path,config.storageDirectories,'packages');
+        const workflow=prepared.workflow_ref;
+        const intendedLabels=actionRuntime.saveNodeLabels(prepared.document_id,workflow.workflow_id);
+        admission.savedFile={fileExists:null};
+        const file=await readSavedFile({origin:new URL(config.loginomUrl).origin,build:session.metadata.targetIdentity.loginom_build,
+          path:admission.path,tabTid:workflow.tab_tid,documentId:prepared.document_id,sessionId:session.metadata.sessionId,
+          account:savedState.account,afterSave:true},operationId);
+        const {graphs,evidence,fileExists,packageGraphMatch}=await readSavedPackageFacts({file,before});
+        admission.savedFile={fileExists,evidence,packageGraphMatch};
+        if(!graphs||!before) throw Error('Saved graph comparison unavailable');
+        if(evidence?.file) {
+          await recordExecution({phase:'saved_package_node_settings_observed',operation_id:operationId,
+            file_version:evidence.file,nodes:savedNodeSettings(graphs)}).catch(()=>{});
+        }
+        const graph=await compareSavedPackageGraph({bytes:file.bytes,graphs,before,intendedLabels});
+        admission.savedGraph={...identity,status:'compared',...graph};
+      } catch {
+        admission.savedGraph={...identity,status:'unavailable'};
+      }
+    };
     const recoveryExecutor = actionRuntime && {
       browserRecoveryBasis(operationId) {
         const save = saveRecoveries.get(operationId);
@@ -588,6 +613,13 @@ export async function createBridge(config, session, { browserTransport: managedB
         && saveAdmissions.get(lastConfirmedSave?.operation_id)?.followupPreparation === prepared) return 'created';
       if (await ownsCreatedPackage(prepared)) return 'created';
     }
+    const recordCreatedPackage = async (path, operationId, version) => {
+      const recorded=await copies.rememberCreatedPackage(path,version).catch(()=> 'write_failed');
+      if(recorded!==true) await recordExecution({phase:'created_package_ownership_not_recorded',
+        operation_id:operationId,reason:recorded==='write_failed'?'journal_write_failed'
+          :version?'file_version_unverified':'save_unverified'}).catch(()=>{});
+      return recorded===true;
+    };
     const callTool = async (request, extra, privatePackage=null, scanReceipt=undefined, projectSave, copyAction=false, quitSave) => {
       const requestStartedAt=Date.now();
       if (shutdownStarted) throw new McpError(ErrorCode.InvalidRequest, 'Dock shutdown has started');
@@ -806,6 +838,20 @@ export async function createBridge(config, session, { browserTransport: managedB
                 if (edit && path === edit.path) preparedCopy = {request:requestedPreparation,draft:edit};
                 else if (path !== boundCopyPreparation?.package_path || !isDeepStrictEqual(requestedPreparation, boundCopyPreparation))
                   preparedCopy = undefined;
+                const operationId=lastSavedPackage?.operation_id;
+                const admission=saveAdmissions.get(operationId);
+                const binding=admission?.pendingReadback;
+                if (preparationRequest.intent === 'existing_workflow' && binding && admission.sequence > packageSaveFloor
+                    && state.document_id === admission.document_id && state.loginom_account === binding.account
+                    && state.workflow_ref.workflow_id === admission.workflow_id && state.workflow_ref.tab_tid === binding.tabTid
+                    && path === admission.path && state.package_ref.persisted === true && state.package_ref.read_only !== true) {
+                  const savedState=await readSavedState(admission).catch(()=>null);
+                  if (savedState?.modified === false) {
+                    await readSaveGraph(admission,operationId,state,savedState);
+                    const version=admission.savedFile?.packageGraphMatch===true && admission.savedFile.evidence?.file;
+                    if (version && await recordCreatedPackage(path,operationId,version)) delete admission.pendingReadback;
+                  }
+                }
               }
               if (localPackageUpload && state.status === 'READY' && state.package_ref?.path === localPackageUpload.destination)
                 uploadedPackages.add(localPackageUpload.destination);
@@ -1068,7 +1114,10 @@ export async function createBridge(config, session, { browserTransport: managedB
                 tracksCreatedPackage = active === destination && await ownsCreatedPackage(prepared);
               } else {
                 const access = await packageEditAccess(prepared,args.action_key==='package.save_checkpoint');
-                if (!access || (active && destination !== active)) {
+                const separateCopy = access === 'created' && args.action_key === 'package.save_as'
+                  && args.parameters?.conflict_policy === 'fail'
+                  && packageCopyPath(destination) && destination.startsWith(packageCopy.root + '/');
+                if (!access || (active && destination !== active && !separateCopy)) {
                   const message = 'Save requires the owned agent copy. Use the package card to replace an original.';
                   if (access === 'draft') return actionReply({status:'NOT_APPLIED',action_key:'request.validate',action_revision:'1',
                     operation_id:null,phase:'request_rejected',request_rejected:true,effect_possible:false,cleanup_complete:true,
@@ -1165,7 +1214,11 @@ export async function createBridge(config, session, { browserTransport: managedB
             const verifiedReopen = savedOutcome.trace?.find(e => e.event === 'save_continuations_observed'
               && e.native_identity_verified === true
               && (savedOutcome.output?.reopened === true && e.reopened === true || e.recovered_reopen === true));
-            if (newlyConfirmed && verifiedReopen) {
+            const firstCheckpoint = savedOutcome.action_key === 'package.save_checkpoint'
+              && admission?.tracksCreatedPackage && savedOutcome.cleanup_complete === true
+              && savedOutcome.output?.reopened === false && savedOutcome.output.workflow_preserved === true
+              && session.metadata.workspacePreparation?.state?.package_ref?.persisted === false;
+            if (newlyConfirmed && (verifiedReopen || firstCheckpoint)) {
               const beforeBinding = Object.fromEntries(['workspacePreparation','workspaceReady','targetIdentity','workflowRef']
                 .map(key => [key,session.metadata[key]]));
               const previous = beforeBinding.workspacePreparation?.state;
@@ -1181,17 +1234,17 @@ export async function createBridge(config, session, { browserTransport: managedB
                     const code = makeWorkspacePrepareCode({loginomUrl:config.loginomUrl,compatibility:pinnedActions.compatibility,
                       sessionId:session.metadata.sessionId,operationId:bindingRequest.operation_id,intent:'open_package',
                       packagePath:bindingRequest.package_path,bindOpenOnly:true,timeoutMs:5000,
-                      saveOperationId:savedOutcome.operation_id,workflowRef});
+                      ...(verifiedReopen ? {saveOperationId:savedOutcome.operation_id,workflowRef} : {})});
                     const state = parseWorkspacePreparation(await browser.callTool({name:'browser_run_code_unsafe',arguments:{code}},undefined,{timeout:6000,signal:extra.signal}));
                     if(state.status!=='READY'||state.effect_possible!==false||state.document_id!==previous.document_id
                       ||state.loginom_account!==previous.loginom_account||state.package_ref?.path!==bindingRequest.package_path
                       ||!isDeepStrictEqual(state.workflow_ref,continuation.workflow_ref))
-                      throw Error('Save succeeded, but its reopened workspace could not be bound');
+                      throw Error('Save succeeded, but its workspace could not be bound');
                     return state;
                   },assertTarget:target=>assertCatalogTarget(pinnedActions,target),record:recordExecution,save:()=>session.save(catalog)});
                 if(userProfile)userWorkflows.remember({...normalizedWorkspace,previous_workflow_ref:previous.workflow_ref});
                 if (quitSave?.close && lastConfirmedSave?.operation_id === operationId
-                    && verifiedReopen.continuations?.some(({document_id, workflow_ref}) =>
+                    && verifiedReopen?.continuations?.some(({document_id, workflow_ref}) =>
                       document_id === normalizedWorkspace.document_id
                       && workflow_ref.workflow_id === normalizedWorkspace.workflow_ref.workflow_id
                       && workflow_ref.tab_tid === normalizedWorkspace.workflow_ref.tab_tid)) {
@@ -1208,6 +1261,8 @@ export async function createBridge(config, session, { browserTransport: managedB
                 Object.assign(session.metadata,beforeBinding);
                 try { await session.save(catalog); } catch {}
                 normalizedWorkspace = null;
+                if (continuation && admission.tracksCreatedPackage && savedOutcome.cleanup_complete === true)
+                  admission.pendingReadback={account:previous.loginom_account,tabTid:continuation.workflow_ref.tab_tid};
                 workspaceBindingAdvice = {kind:'dock_saved_package_workspace',state:'unbound',package_ref:savedOutcome.output.package_ref,
                   instruction:'Save succeeded. Do not repeat Save. Use dock_prepare existing_workflow to bind the saved workflow before continuing.',
                   next_step:{tool:'dock_prepare',arguments:{intent:'existing_workflow',operation_id:'rest-save-prepare-'+randomUUID(),
@@ -1229,12 +1284,8 @@ export async function createBridge(config, session, { browserTransport: managedB
               // modified. Report this while the model can still checkpoint it,
               // rather than discovering it only during isolated shutdown.
               try{
-                const prepared=session.metadata.workspacePreparation?.state;
-                const options={sessionId:session.metadata.sessionId,documentId:prepared?.document_id,
-                  account:prepared?.loginom_account??config.replayLoginUser,packagePath:savedOutcome.output.package_ref.path,
-                  loginomUrl:config.loginomUrl,loginomBuild:session.metadata.targetIdentity.loginom_build};
-                const response=await browser.callTool({name:'browser_run_code_unsafe',arguments:{code:makeSavedPackageStateCode(options)}},undefined,{timeout:15000});
-                const state=parseSavedPackageState(response,options),advice=savedPackageStateAdvice(state,savedOutcome);
+                const state=await readSavedState({path:savedOutcome.output.package_ref.path});
+                const advice=savedPackageStateAdvice(state,savedOutcome);
                 savedState=state;
                 await recordExecution({phase:'saved_package_state_observed',operation_id:savedOutcome.operation_id,state,advice});
                 reply.content.push({type:'text',text:JSON.stringify(advice)});
@@ -1251,31 +1302,8 @@ export async function createBridge(config, session, { browserTransport: managedB
               }
               if(admission && savedOutcome.operation_id===lastSavedPackage?.operation_id) {
                 if(!admission.savedGraph) {
-                  const prepared=session.metadata.workspacePreparation?.state;
-                  const identity={save_operation_id:savedOutcome.operation_id,package_path:admission.path};
-                  try {
-                    const before=actionRuntime.savedGraphBefore(savedOutcome.operation_id);
-                    if(!savedState||workspaceBindingAdvice||prepared?.document_id!==admission.document_id
-                      ||savedOutcome.cleanup_complete!==true) throw Error('Saved graph binding unavailable');
-                    if(config.storageDirectories)requireStorageDestination(admission.path,config.storageDirectories,'packages');
-                    const workflow=normalizedWorkspace?.workflow_ref??prepared.workflow_ref;
-                    const intendedLabels=actionRuntime.saveNodeLabels(prepared.document_id,workflow.workflow_id);
-                    admission.savedFile={fileExists:null};
-                    const file=await readSavedFile({origin:new URL(config.loginomUrl).origin,build:session.metadata.targetIdentity.loginom_build,
-                      path:admission.path,tabTid:workflow.tab_tid,documentId:prepared.document_id,sessionId:session.metadata.sessionId,
-                      account:savedState.account,afterSave:true},savedOutcome.operation_id);
-                    const {graphs,evidence,fileExists,packageGraphMatch}=await readSavedPackageFacts({file,before});
-                    admission.savedFile={fileExists,evidence,packageGraphMatch};
-                    if(!graphs||!before) throw Error('Saved graph comparison unavailable');
-                    if(evidence?.file) {
-                      await recordExecution({phase:'saved_package_node_settings_observed',operation_id:savedOutcome.operation_id,
-                        file_version:evidence.file,nodes:savedNodeSettings(graphs)}).catch(()=>{});
-                    }
-                    const graph=await compareSavedPackageGraph({bytes:file.bytes,graphs,before,intendedLabels});
-                    admission.savedGraph={...identity,status:'compared',...graph};
-                  } catch {
-                    admission.savedGraph={...identity,status:'unavailable'};
-                  }
+                  await readSaveGraph(admission,savedOutcome.operation_id,session.metadata.workspacePreparation?.state,
+                    !workspaceBindingAdvice && savedOutcome.cleanup_complete===true ? savedState : undefined);
                 } else if (savedFileRead) {
                   await savedFileReleased();
                 }
@@ -1287,10 +1315,7 @@ export async function createBridge(config, session, { browserTransport: managedB
                     admission.followupPreparation = normalizedWorkspace;
                   const version = savedState?.modified === false && admission.savedFile?.packageGraphMatch === true
                     ? admission.savedFile.evidence?.file : undefined;
-                  const recorded = await copies.rememberCreatedPackage(admission.path,version).catch(() => 'write_failed');
-                  if (recorded !== true) await recordExecution({phase:'created_package_ownership_not_recorded',
-                    operation_id:savedOutcome.operation_id,reason:recorded === 'write_failed' ? 'journal_write_failed'
-                      : version ? 'file_version_unverified' : 'save_unverified'}).catch(()=>{});
+                  await recordCreatedPackage(admission.path,savedOutcome.operation_id,version);
                 }
                 reply.content.push({type:'text',text:admission.savedFile?.fileExists===false
                   ?'Перечитывание: в доступном каталоге файл по указанному пути не найден. Квитанция Save остаётся; не повторяйте Save без проверки.'
