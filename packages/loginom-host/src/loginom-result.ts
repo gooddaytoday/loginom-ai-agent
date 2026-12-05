@@ -41,6 +41,16 @@ const decodeRecovery = Schema.decodeUnknownOption(
     outcome: Schema.optional(Schema.NullOr(recoveryOutcome)),
   }),
 )
+// Synchronous actions return their outcome directly, without the node job's state envelope.
+const decodeUncertainAction = Schema.decodeUnknownOption(
+  Schema.Struct({
+    operation_id: StepOperationId,
+    action_key: Schema.NonEmptyString,
+    state: Schema.optional(Schema.Undefined),
+    status: Schema.Literal("AMBIGUOUS"),
+    effect_possible: Schema.Literal(true),
+  }),
+)
 const confirmedActionFields = {
   operation_id: StepOperationId,
   status: Schema.Literal("SUCCEEDED"),
@@ -104,6 +114,9 @@ export function loginomOperationRecovery(
   state: ReturnType<typeof loginomResultState>,
 ): typeof LoginomOperationRecovery.Type | undefined {
   for (const value of replyReceipts(result)) {
+    const uncertainAction = decodeUncertainAction(value)
+    if (Option.isSome(uncertainAction))
+      return { operationId: uncertainAction.value.operation_id, required: true }
     if (state === "completed") {
       const confirmed = Option.getOrUndefined(decodeConfirmedRecovery(value))
       if (confirmed) {

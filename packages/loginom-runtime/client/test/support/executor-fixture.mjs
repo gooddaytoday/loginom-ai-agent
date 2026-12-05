@@ -307,5 +307,20 @@ const run = (page, key, parameters, options = {}) => page.execute(makeCapability
 function runtime(page, options = {}) { return createActionRuntime({ pinned: { actions, selectors, pins: {}, compatibility: { loginom_build: build } }, allowCandidate: true,serverSourceCache:true,
   execute: code => page.execute(code), now: () => page.clock, targetOrigin: 'https://loginom.invalid', ...options }); }
 
+async function saveCheckpoint(page, path, operationId, { loseReply = false } = {}) {
+  const engine = runtime(page, { execute: async code => {
+    const result = await page.execute(code);
+    if (loseReply && result.action_key === 'package.save_checkpoint' && result.status === 'SUCCEEDED' && page.storage.has(path))
+      throw Error('Lost Save response');
+    return result;
+  } });
+  const outcome = await engine.run('package.save_checkpoint', { path, conflict_policy: 'fail' }, { operationId });
+  return {
+    outcome,
+    inspect: () => engine.inspect({ operationId }),
+    hasUnsettledWork: engine.hasUnsettledWork,
+    savedGraphBefore: () => engine.savedGraphBefore(operationId),
+  };
+}
 
-export { actions, selectors, build, clone, Page, Locator, nodeParameters, linkPage, linkParameters, run, runtime };
+export { actions, selectors, build, clone, Page, Locator, nodeParameters, linkPage, linkParameters, run, runtime, saveCheckpoint };

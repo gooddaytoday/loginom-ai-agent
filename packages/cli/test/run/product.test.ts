@@ -7,6 +7,7 @@ import { dispatchNodeApi } from "../../../loginom-runtime/client/lib/node-api.mj
 import { createNodeOperationRunner } from "../../../loginom-runtime/client/lib/node-operation-runner.mjs"
 import { nodeResultReply } from "../../../loginom-runtime/client/lib/node-result-reply.mjs"
 import { compactActionResult } from "../../../loginom-runtime/client/lib/user-results.mjs"
+import { linkPage, saveCheckpoint } from "../../../loginom-runtime/client/test/support/executor-fixture.mjs"
 import {
   node,
   stoppedFinishWithEditedDraft,
@@ -561,6 +562,57 @@ describe("final state", () => {
       errors: exit === 4 ? [RunProduct.code("LOGINOM_RECOVERY_REQUIRED")] : [],
       exit,
     })
+  })
+
+  test.each([
+    { scenario: "a lost Save reply opens a separate recovery", loseReply: true, exit: 4 },
+    { scenario: "an acknowledged Save leaves the run successful", loseReply: false, exit: 0 },
+  ])("LAB-3893 review: $scenario", async ({ loseReply, exit }) => {
+    const outcome = RunProduct.outcome()
+    const upload = { operation_id: "upload-modes" }
+    outcome.observe(part("loginom_dock_artifact_delivery_resume", upload, true, "LOGINOM_CALL_UNCERTAIN"))
+    expect(outcome.verdict(undefined).exit).toBe(4)
+    outcome.observe(
+      dockReceipt("loginom_dock_artifact_delivery_status", upload, {
+        ...upload,
+        state: "settled",
+        status: "SUCCEEDED",
+        cleanup_complete: true,
+      }),
+    )
+    expect(outcome.verdict(undefined).exit).toBe(0)
+
+    const page = linkPage()
+    const path = "/user/data/packages/recovery-save.lgp"
+    const save = { operation_id: "save-final", action_key: "package.save_checkpoint" }
+    const checkpoint = await saveCheckpoint(page, path, save.operation_id, { loseReply })
+    expect(page.storage.has(path)).toBe(true)
+    expect(checkpoint.hasUnsettledWork()).toBe(loseReply)
+    if (loseReply) {
+      expect(checkpoint.outcome).toMatchObject({
+        ...save,
+        status: "AMBIGUOUS",
+        effect_possible: true,
+        error: { code: "BROWSER_CALL_UNCERTAIN" },
+      })
+    } else {
+      expect(checkpoint.outcome.status).toBe("SUCCEEDED")
+    }
+    const reply = (receipt: Parameters<typeof compactActionResult>[0]) =>
+      actionReply(compactActionResult(receipt), { userProfile: true })
+    await observeDockReply(outcome, "dock_action_run", save, reply(checkpoint.outcome))
+    expect(outcome.verdict(undefined)).toEqual({
+      errors: loseReply ? [RunProduct.code("LOGINOM_RECOVERY_REQUIRED")] : [],
+      exit,
+    })
+
+    if (loseReply) {
+      const inspected = await checkpoint.inspect()
+      expect(checkpoint.hasUnsettledWork()).toBe(false)
+      expect(inspected.output).toMatchObject({ state: "resolved", cleanup_confirmed: true })
+      await observeDockReply(outcome, "dock_operation_inspect", { operation_id: save.operation_id }, reply(inspected))
+      expect(outcome.verdict(undefined)).toEqual({ errors: [], exit: 0 })
+    }
   })
 
   test("another tool's recovery code is not a Loginom recovery", () => {
