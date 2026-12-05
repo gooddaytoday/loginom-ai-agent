@@ -791,6 +791,7 @@
         "packages/app/e2e/utils/mock-api.ts": "LAB-3214: model checked session removal returning 503 and successful project forgetting.",
         "packages/app/e2e/utils/mock-server.ts": "LAB-3214: apply successful deletes to fixture inventories and simulate a checked deletion outage.",
         "packages/gui-plugins/src/loginom-gui/sidebar-actions.tsx": "LAB-3214: keep an open action dialog interactive when the mobile drawer closes. LAB-3413: open conversation rename and delete dialogs after the menu restores focus to its trigger.",
+        "packages/gui-plugins/src/loginom-gui/layout.ts": "LAB-3803: reserve 1280 CSS pixels for Loginom, including the normal Chromium frame allowance on X11, and require at least 480 DIP for the chat when splitting. Avoid shrinking the viewport on X11 when the physical window size would match any monitor.",
         "packages/gui-plugins/src/loginom-gui/local-package.ts": "LAB-3385: retain only the selected .lgp path in window session storage and reread it without caching, preserving literal POSIX backslashes.",
         "packages/gui-plugins/src/loginom-gui/local-package.test.ts": "LAB-3385: cover POSIX paths and Windows drive, drive-root and UNC paths at the file read boundary.",
         "packages/gui-plugins/src/loginom-gui/machine.ts": "LAB-3385: model local package restoration phases separately from diagram loading and ignore stale file reads.",
