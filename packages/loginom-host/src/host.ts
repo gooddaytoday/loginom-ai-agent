@@ -1796,7 +1796,8 @@ export async function createLoginomHost(options: {
     },
     async runRecovery(sessionID: string) {
       const chat = chatId(sessionID)
-      if (journal.pendingFor(chat)) return true
+      const hasUnsettledWrites = () => journal.pendingFor(chat) || !!writes?.unsettled(chat).length
+      if (hasUnsettledWrites()) return true
       const owners = [...generations.values()].flatMap(({ children }) => {
         const child = children.get(chat)
         return child ? [{ children, child }] : []
@@ -1807,7 +1808,7 @@ export async function createLoginomHost(options: {
         if (children.get(chat) !== child) throw Error("LOGINOM_RUNTIME_UNAVAILABLE")
         return work
       }))
-      if (journal.pendingFor(chat) || states.some((state) => state.status === "fulfilled" && state.value.unsettledWork))
+      if (hasUnsettledWrites() || states.some((state) => state.status === "fulfilled" && state.value.unsettledWork))
         return true
       if (states.some((state) => state.status === "rejected") || lost.has(chat) || (!owners.length && stale.has(chat)))
         throw Error("LOGINOM_RUNTIME_UNAVAILABLE")

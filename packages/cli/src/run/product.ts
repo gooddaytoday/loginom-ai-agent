@@ -11,6 +11,7 @@ import { EOL } from "node:os"
 import path from "node:path"
 import { createInterface } from "node:readline"
 import { dashboardPrompt } from "@loginom-ai-agent/dashboard/contract/prompt"
+import { LoginomMetadata } from "@loginom-ai-agent/loginom-agent/loginom-metadata"
 import { LoginomWorkRpc, RunRecoveryStatus } from "@loginom-ai-agent/loginom-agent/work-contract"
 import {
   isRpcError,
@@ -297,6 +298,18 @@ const connection = new Set([
 
 // When the final status is unavailable, preserve uncertainty the CLI already observed.
 const recoveryError = /^LOGINOM_(CALL_UNCERTAIN|RECOVERY_REQUIRED)\b/
+const SaveAction = Schema.Literals(["package.save_checkpoint", "package.save_as"])
+const isSaveAction = Schema.is(SaveAction)
+const decodeLoginomReceipt = Schema.decodeUnknownOption(LoginomMetadata)
+const decodeAmbiguousSave = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      action_key: SaveAction,
+      operation_id: Schema.NonEmptyString,
+      status: Schema.Literal("AMBIGUOUS"),
+    }),
+  ),
+)
 const decodeRunRecoveryStatus = Schema.decodeUnknownOption(RunRecoveryStatus)
 
 export async function finish(
@@ -323,6 +336,17 @@ export async function finish(
   return result.verdict(code("LOGINOM_RUNTIME_UNAVAILABLE"))
 }
 
+function reportsUncertainty(part: Part) {
+  if (part.state.status !== "error") return false
+  if (recoveryError.test(part.state.error)) return true
+  const { action_key, operation_id } = part.state.input
+  if (part.tool !== "loginom_dock_action_run" || !isSaveAction(action_key)) return false
+  const receipt = Option.getOrUndefined(decodeLoginomReceipt(part.state.metadata?.loginom))
+  if (receipt?.status === "AMBIGUOUS" && (receipt.kind === "save" || receipt.operationId === operation_id)) return true
+  // Save receipts can arrive without projected metadata. Dock puts the JSON receipt before any advice.
+  return Option.isSome(decodeAmbiguousSave(part.state.error.split("\n\n", 1)[0]))
+}
+
 /** Follows the tool calls of a run. Correlation is explicit: a different successful call does not repair a failure. */
 export function outcome() {
   const unresolved = new Map<string, Part>()
@@ -335,8 +359,7 @@ export function outcome() {
     observe(part: Part) {
       if (part.state.status !== "completed" && part.state.status !== "error") return
       if (part.state.status === "error" && denied(part)) rejected = true
-      if (part.tool.startsWith("loginom_") && part.state.status === "error" && recoveryError.test(part.state.error))
-        reportedUncertainty = true
+      if (part.tool.startsWith("loginom_") && reportsUncertainty(part)) reportedUncertainty = true
       if (part.tool === "loginom_dock_prepare") {
         const key = JSON.stringify(canonical(part.state.input))
         if (part.state.status === "error") {
