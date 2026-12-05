@@ -1,9 +1,10 @@
-import { createDecipheriv, createHash, randomBytes } from "node:crypto"
+import { createDecipheriv, createHash, randomBytes, randomUUID } from "node:crypto"
 import { mkdir, readFile, readdir, realpath, stat, writeFile } from "node:fs/promises"
-import { basename, dirname, join, relative } from "node:path"
 import { lookup } from "node:dns/promises"
+import { basename, dirname, join, relative } from "node:path"
 import { _electron, expect } from "../../packages/app/node_modules/@playwright/test/index.mjs"
 import { verifyAttachments } from "../live-profiles/attachments.mjs"
+import { exportDiagnostics, zipCommand } from "./diagnostics-linux.mjs"
 
 const [root, executablePath, ...args] = process.argv.slice(2)
 const marker = `sec01-${randomBytes(24).toString("hex")}`
@@ -13,6 +14,7 @@ const needles = [marker, legacyMarker, retiredMarker].flatMap((value) => [
   Buffer.from(value),
   Buffer.from(value, "utf16le"),
   Buffer.from(Buffer.from(value).toString("base64")),
+  Buffer.from(encodeURIComponent(value)),
 ])
 const snapshot = process.env.LOGINOM_AI_AGENT_B33_SNAPSHOT
 const old = snapshot && JSON.parse(await readFile(join(snapshot, "old.json"), "utf8"))
@@ -56,13 +58,13 @@ const network = Bun.serve({
     }
     if (path === "/app/") return new Response(loginPage(), { headers: { "content-type": "text/html" } })
     if (path === "/v1/models") return Response.json({ data: [{ id: "fixture" }] })
-    if (snapshot && path === "/v1/chat/completions" && request.method === "POST") {
+    if (path === "/v1/chat/completions" && request.method === "POST") {
       const body = await request.json()
       if (body.model !== "fixture") return new Response(null, { status: 400 })
       modelCalls.push(request.headers.get("authorization"))
       const chunk = (delta, finish_reason) =>
         `data: ${JSON.stringify({
-          id: "b33",
+          id: "fixture",
           object: "chat.completion.chunk",
           created: 0,
           model: "fixture",
@@ -81,14 +83,22 @@ const replies = []
 const matches = []
 const seen = new Set()
 let replyCount = 0
+let lastStatus
 let desktop
 let planted
 let step = "starting Desktop"
 try {
   const modelList = await fetch(`${network.url.origin}/v1/models`).then((response) => response.json())
   require(modelList.data[0]?.id === "fixture", "local model fixture is unavailable")
+  const completion = await fetch(`${network.url.origin}/v1/chat/completions`, {
+    method: "POST",
+    body: JSON.stringify({ model: "fixture" }),
+  })
+  require(completion.ok && (await completion.text()).includes("data: [DONE]"), "fixture model POST failed")
+  modelCalls.length = 0
   if (snapshot) await profileMigration()
-  else await secureStorage()
+  else if (process.env.SEC01_MODE === "unavailable") await withoutService()
+  else await protectedStorage()
 } catch (error) {
   console.error(`${snapshot ? "B3.3" : "SEC-01"} FAIL: ${step}: ${withoutCanary(error.message).slice(0, 900)}`)
   for (const path of new Set(matches)) {
@@ -96,19 +106,16 @@ try {
   }
   process.exitCode = 1
 } finally {
-  await desktop?.close().catch(() => {})
+  await closeDesktop().catch(() => {})
   network.stop(true)
 }
 
-async function secureStorage() {
+async function protectedStorage() {
   let page = await launch()
   step = "opening Loginom settings"
   let form = await settings(page)
   step = "saving and checking the fixture login"
-  await form.getByRole("textbox", { name: /^(Address|Адрес)$/ }).fill(`${network.url.origin}/app/`)
-  await form.getByRole("textbox", { name: /^(Username|Пользователь)$/ }).fill(username)
-  await form.getByText(/^(No password required|Пароль не нужен)$/).click()
-  await form.locator('input[type="password"]').fill(marker)
+  await enterCredentials(form)
   await save(form, marker)
   await recordReplies()
   for (const method of ["status", "check", "save"]) require(seen.has(method), `no successful ${method} RPC response`)
@@ -124,13 +131,12 @@ async function secureStorage() {
   console.log("SEC-01: clean profile — connection files 0600, password decrypts with Secret Service: OK")
 
   step = "checking a cold restart of the clean profile"
-  await desktop.close()
+  await closeDesktop()
   page = await launch()
   form = await settings(page)
   await checkStored(form, marker)
   await recordReplies()
-  await desktop.close()
-  desktop = undefined
+  await closeDesktop()
   console.log("SEC-01: cold restart — saved password works without re-entry: OK")
 
   step = "upgrading the old profile"
@@ -164,7 +170,7 @@ async function secureStorage() {
 
   step = "checking a cold restart after migration and resave"
   await recordReplies()
-  await desktop.close()
+  await closeDesktop()
   page = await launch()
   form = await settings(page)
   await checkStored(form, marker)
@@ -172,8 +178,7 @@ async function secureStorage() {
 
   step = "exporting and scanning LOG-01 diagnostics"
   const logManifest = await exportLogs(page)
-  await desktop.close()
-  desktop = undefined
+  await closeDesktop()
   await recordReplies()
   const scanned = await scanFiles(root)
   require(!matches.length, "plaintext found")
@@ -182,10 +187,103 @@ async function secureStorage() {
   )
   require(logManifest.knownSecrets !== undefined, "LOG-01 manifest missing knownSecrets (requires LOG-01 export)")
   require(logManifest.knownSecrets === "ok", "LOG-01 export did not confirm access to profile secrets")
-  require(logManifest.files.some(
-    (file) => file.name === "server-1/sec01-before-upgrade.log" && file.reason === "retired-secret",
-  ), "LOG-01 exported a log begun before the secrets were erased")
+  require(
+    logManifest.files.some((file) => file.name === "server-1/sec01-before-upgrade.log" && file.reason === "retired-secret"),
+    "LOG-01 exported a log begun before the secrets were erased",
+  )
   console.log("SEC-01: LOG-01 manifest confirms access to profile secrets: OK")
+
+  step = "restoring a damaged protected record"
+  const original = await readFile(active[0], "utf8")
+  const damaged = JSON.parse(original)
+  const envelope = JSON.parse(damaged.secrets.payload)
+  const digest = Buffer.from(envelope.tag, "base64")
+  digest[0] ^= 1
+  damaged.secrets.payload = JSON.stringify({ ...envelope, tag: digest.toString("base64") })
+  await writeFile(active[0], JSON.stringify(damaged))
+  const before = signIns.length
+  page = await launch()
+  await settings(page, false)
+  const status = await recoveryStatus()
+  require(!status.hasPassword && status.failed && !status.secretServiceKeyMissing, "corruption did not reject the saved password")
+  require(signIns.length === before, "corrupted credential was sent to Loginom")
+  await closeDesktop()
+  await writeFile(active[0], original)
+  console.log("SEC-01: corrupt ciphertext — recoverable-error, no saved password or sign-in: OK")
+
+  step = "restoring a profile after key loss"
+  const pending = join(directory, "pending.json")
+  const staged = join(generations, "4.json")
+  const temporary = staged + "." + randomUUID() + ".tmp"
+  await seedLegacy(pending, 4, retiredMarker)
+  await seedLegacy(staged, 4, retiredMarker)
+  await seedLegacy(temporary, 4, retiredMarker)
+  await command("secret-tool", "clear", "application", "loginom-ai-agent", "desktop-profile", profile)
+  page = await launch()
+  form = await settings(page)
+  const lost = await recoveryStatus()
+  require(!lost.hasPassword && lost.secretServiceKeyMissing, "missing key did not request password re-entry")
+  await expect(form.getByRole("status")).toContainText(/Enter your password again|Введите пароль заново/i)
+  require(signIns.length === before, "credential without a key was sent to Loginom")
+  require(!(await Bun.file(pending).exists()) && !(await Bun.file(temporary).exists()), "abandoned credentials remain")
+  await verifyRetired(staged)
+  await expect(form.locator('input[type="password"]')).toHaveValue("")
+  await form.locator('input[type="password"]').fill(marker)
+  await save(form, marker, active[0], 5)
+  await verifyRecord(active[0], marker)
+  await closeDesktop()
+  await recordReplies()
+  await scanFiles(root)
+  require(!matches.length, "plaintext found after key loss recovery")
+  console.log("SEC-01: missing key — recoverable-error, abandoned credentials cleared, generation 5 encrypted with a new key: OK")
+}
+
+async function withoutService() {
+  step = "attempting a save without Secret Service"
+  require(!process.env.DBUS_SESSION_BUS_ADDRESS, "expected no session bus address")
+  const page = await launch()
+  const form = await settings(page)
+  await enterCredentials(form)
+  const saveReply = page.waitForResponse((response) =>
+    new URL(response.url()).pathname === "/api/rpc/loginom.connection/save" && response.request().method() === "POST",
+  )
+  await form.getByRole("button", { name: /^(Save|Сохранить)$/ }).click()
+  const { output } = await (await saveReply).json()
+  require(output?.ok === false && output.issue === "secretServiceUnavailable", "save did not report Secret Service unavailable")
+  await expect(form.getByText(/Secure password storage is unavailable|Безопасное хранилище паролей недоступно/i).first()).toBeVisible()
+  await closeDesktop()
+  await recordReplies()
+  const files = await scanFiles(root)
+  require(!files.some((file) => /\/loginom\/connection\/(?:connection|pending|generations\/\d+)\.json$/.test(file)),
+    "connection record was created without Secret Service")
+  require(!matches.length, "plaintext found without Secret Service")
+  console.log("SEC-01: no Secret Service — secretServiceUnavailable, 0 records, 0 plaintext matches: OK")
+}
+
+async function enterCredentials(form) {
+  await form.getByRole("textbox", { name: /^(Address|Адрес)$/ }).fill(`${network.url.origin}/app/`)
+  await form.getByRole("textbox", { name: /^(Username|Пользователь)$/ }).fill(username)
+  const password = form.locator('input[type="password"]')
+  if (!(await password.isEditable())) await form.getByText(/^(No password required|Пароль не нужен)$/).click()
+  await password.fill(marker)
+}
+
+async function recoveryStatus() {
+  await expect.poll(async () => {
+    await recordReplies()
+    return lastStatus?.state
+  }, { timeout: 90_000 }).toBe("recoverable-error")
+  return lastStatus
+}
+
+async function closeDesktop() {
+  if (!desktop) return
+  const instance = desktop
+  instance.on("window", (dialog) => {
+    void dialog.locator('button[value="quitUnchecked"]').click({ timeout: 15_000 }).catch(() => {})
+  })
+  await instance.close()
+  desktop = undefined
 }
 
 async function profileMigration() {
@@ -266,8 +364,7 @@ async function profileMigration() {
 
   step = "checking Loginom after a cold restart"
   await recordReplies()
-  await desktop.close()
-  desktop = undefined
+  await closeDesktop()
   await expect
     .poll(
       () =>
@@ -293,8 +390,7 @@ async function profileMigration() {
     })
   }
   await recordReplies()
-  await desktop.close()
-  desktop = undefined
+  await closeDesktop()
 
   step = "checking the migrated connection record"
   const store = join(process.env.XDG_DATA_HOME, "loginom-ai-agent-dev", "loginom", "connection", "connection.json")
@@ -376,8 +472,13 @@ async function verifyRecord(active, password) {
   const files = await scanFiles(dirname(active))
   const secrets = JSON.parse(await readFile(active, "utf8")).secrets
   require(secrets?.protection === "secret-service", "not an OS-protected record")
+  for (const dir of [dirname(active), join(dirname(active), "generations")]) {
+    const info = await stat(dir)
+    require((info.mode & 0o777) === 0o700 && info.uid === process.getuid(), `not private: ${relative(root, dir)}`)
+  }
   for (const file of files.filter((name) => name.endsWith(".json"))) {
-    require(((await stat(file)).mode & 0o777) === 0o600, `not 0600: ${relative(root, file)}`)
+    const info = await stat(file)
+    require((info.mode & 0o777) === 0o600 && info.uid === process.getuid(), `not private: ${relative(root, file)}`)
   }
   const profile = createHash("sha256")
     .update(await realpath(join(dirname(active), "..")))
@@ -397,30 +498,22 @@ async function verifyRecord(active, password) {
 
 async function exportLogs(page) {
   await page.keyboard.press("Escape")
-  await page.keyboard.press("Control+Shift+P")
-  const palette = page.getByRole("dialog").filter({ has: page.getByRole("combobox") })
-  const locale = await page.locator("html").getAttribute("lang")
-  await palette.getByRole("combobox").fill(locale?.startsWith("ru") ? "Экспортировать журналы" : "Export logs")
-  await palette.getByRole("option", { name: /^(Export logs|Экспортировать журналы)/ }).click()
-  const downloads = await desktop.evaluate(({ app }) => app.getPath("downloads"))
-  require(!relative(root, downloads).startsWith(".."), "Desktop downloads escaped the isolated profile")
-  const archives = () => readdir(downloads).then((files) => files.filter((file) => /-debug-.*\.zip$/.test(file)))
-  await expect.poll(async () => (await archives()).length, { timeout: 60_000 }).toBe(1)
-  const zip = join(downloads, (await archives())[0])
-  await expect.poll(async () => await validZip(zip), { timeout: 30_000 }).toBe(true)
-  const members = await command("unzip", "-Z1", zip)
+  const zip = await exportDiagnostics(desktop, page, root)
+  const members = await zipCommand("-Z1", zip)
   const entries = members.toString().split("\n")
   require(entries.some((entry) => /^(desktop|server[^/]*)\/.+\.log$/.test(entry)), "no logs in diagnostics")
   require(entries.includes("manifest.json"), "no diagnostics manifest")
   scan("diagnostics member names", members)
-  scan("uncompressed diagnostics", await command("unzip", "-p", zip))
-  return JSON.parse(await command("unzip", "-p", zip, "manifest.json"))
+  scan("uncompressed diagnostics", await zipCommand("-p", zip))
+  return JSON.parse(await zipCommand("-p", zip, "manifest.json"))
 }
 
 async function launch() {
+  lastStatus = undefined
   desktop = await _electron.launch({
     executablePath,
-    args: [...args, ...(snapshot ? ["--no-sandbox"] : []), "--lang=en-US", "--disable-background-networking"],
+    chromiumSandbox: !snapshot,
+    args: [...args, "--lang=en-US", "--disable-background-networking"],
     env: {
       ...process.env,
       LOGINOM_AI_AGENT_DISABLE_MODELS_FETCH: "1",
@@ -444,6 +537,7 @@ async function launch() {
     },
     timeout: 60_000,
   })
+  require(desktop.process().spawnargs.includes("--no-sandbox") === Boolean(snapshot), "unexpected Chromium sandbox mode")
   for (const stream of ["stdout", "stderr"]) {
     desktop.process()[stream]?.on("data", (chunk) => scan(`Desktop ${stream}`, chunk))
   }
@@ -464,11 +558,15 @@ async function launch() {
   return page
 }
 
-async function settings(page) {
+async function settings(page, editable = true) {
   await expect(page.getByRole("button", { name: /^(Home|Главная)$/ })).toBeVisible({ timeout: 90_000 })
   await page.keyboard.press("Control+,")
   await page.getByRole("tab", { name: "Loginom", exact: true }).click()
   const form = page.getByRole("tabpanel", { name: "Loginom", exact: true })
+  if (!editable) {
+    await expect(form).toBeVisible()
+    return form
+  }
   const address = form.getByRole("textbox", { name: /^(Address|Адрес)$/ })
   const reload = form.getByRole("button", { name: /^(Reload connection|Обновить подключение)$/ })
   await expect
@@ -495,7 +593,11 @@ async function recordReplies() {
     }
     replyCount++
     scan(path, body)
-    if (method && JSON.parse(body).output?.ok === true) seen.add(method)
+    if (method) {
+      const output = JSON.parse(body).output
+      if (output?.ok === true) seen.add(method)
+      if (method === "status" && output?.value) lastStatus = output.value
+    }
   }
 }
 
@@ -537,13 +639,6 @@ async function command(program, ...args) {
   const bytes = Buffer.from(await new Response(child.stdout).arrayBuffer())
   require((await child.exited) === 0, `${program} failed`)
   return bytes
-}
-
-async function validZip(file) {
-  return command("unzip", "-tq", file).then(
-    () => true,
-    () => false,
-  )
 }
 
 function loginPage() {
