@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, mock, spyOn, test } from "bun:test"
 import { OpenCode, type EventSubscribeOutput } from "@opencode/client/promise"
+import { Tool } from "@opencode/schema/tool"
+import { dockToolResult } from "../../../loginom-agent/src/dock"
+import { createNodeOperationRunner } from "../../../loginom-runtime/client/lib/node-operation-runner.mjs"
+import { nodeResultReply } from "../../../loginom-runtime/client/lib/node-result-reply.mjs"
 import { runNonInteractivePrompt } from "../../src/run/noninteractive"
 import { RunProduct } from "../../src/run/product"
 import { Standalone } from "../../src/standalone"
@@ -356,6 +360,91 @@ describe("final state", () => {
       errors: exit === 4 ? [RunProduct.code("LOGINOM_RECOVERY_REQUIRED")] : [],
     })
   })
+
+  test("LAB-3846 review: a later unsettled node still requires recovery after the upload settles", async () => {
+    const outcome = RunProduct.outcome()
+    const upload = { operation_id: "upload-modes" }
+    outcome.observe(part("loginom_dock_artifact_delivery_resume", upload, true, "LOGINOM_CALL_UNCERTAIN"))
+    outcome.observe(
+      dockReceipt("loginom_dock_artifact_delivery_status", upload, {
+        ...upload,
+        state: "settled",
+        status: "SUCCEEDED",
+        cleanup_complete: true,
+      }),
+    )
+    expect(outcome.verdict(undefined).exit).toBe(0)
+
+    const input = { operation_id: "configure-node" }
+    const nodes = createNodeOperationRunner({
+      validate: () => 1,
+      progress: () => undefined,
+      admitResume: () => {},
+      run: async () => ({
+        status: "AMBIGUOUS",
+        effect_possible: true,
+        cleanup_complete: false,
+        error: { code: "NODE_APPLY_STOPPED", message: "Node cleanup was unconfirmed" },
+      }),
+    })
+    nodes.start(input)
+    const observeNodeWait = async (recoveryRequired: boolean) => {
+      const receipt = await nodes.wait(input.operation_id)
+      expect(receipt.state).toBe("settled")
+      expect(nodes.unsettled).toBe(recoveryRequired)
+      const options = { userProfile: true, tool: "dock_node_wait" }
+      const failure = await dockToolResult(nodeResultReply(receipt, options), 1).catch((cause: unknown) => cause)
+      if (!(failure instanceof Tool.Error)) throw new Error("Expected the Dock failure", { cause: failure })
+      outcome.observe({
+        id: "node-wait",
+        sessionID: "session",
+        tool: "loginom_dock_node_wait",
+        state: { status: "error", input, error: failure.message, metadata: failure.metadata },
+      })
+    }
+
+    await observeNodeWait(true)
+    expect(outcome.verdict(undefined)).toEqual({ errors: [RunProduct.code("LOGINOM_RECOVERY_REQUIRED")], exit: 4 })
+    nodes.settle(input.operation_id, { status: "FAILED", effect_possible: true, cleanup_complete: true })
+    await observeNodeWait(false)
+    expect(outcome.verdict(undefined)).toEqual({ errors: [], exit: 0 })
+  })
+
+  test.each([
+    { cleanupComplete: true, exit: 0 },
+    { cleanupComplete: false, exit: 4 },
+  ])(
+    "LAB-3846 review: upload confirmation with a manual-edit notice and cleanup_complete=$cleanupComplete",
+    async ({ cleanupComplete, exit }) => {
+      const outcome = RunProduct.outcome()
+      const input = { operation_id: "upload-modes" }
+      outcome.observe(part("loginom_dock_artifact_delivery_resume", input, true, "LOGINOM_CALL_UNCERTAIN"))
+      const receipt = { ...input, state: "settled", status: "SUCCEEDED", cleanup_complete: cleanupComplete }
+      const reply = await dockToolResult({ content: [{ type: "text", text: JSON.stringify(receipt) }] }, 1, {
+        toolCallId: "upload-status",
+        host: {
+          manualEdits: { edits: [{ kind: "node_renamed", guid: "import", from: "Импорт", to: "Продажи" }], omitted: 0 },
+        },
+      })
+      if (typeof reply.content !== "string") throw new Error("Expected the Dock text receipt")
+      expect(reply.content).toStartWith("Учёл ваши правки в Loginom")
+      outcome.observe({
+        id: "status",
+        sessionID: "session",
+        tool: "loginom_dock_artifact_delivery_status",
+        state: {
+          status: "completed",
+          input,
+          content: [{ type: "text", text: reply.content }],
+          metadata: reply.metadata,
+        },
+      })
+      expect(outcome.verdict(undefined)).toEqual({
+        errors: cleanupComplete ? [] : [RunProduct.code("LOGINOM_RECOVERY_REQUIRED")],
+        exit,
+      })
+    },
+  )
 
   test("another tool's recovery code is not a Loginom recovery", () => {
     const outcome = RunProduct.outcome()

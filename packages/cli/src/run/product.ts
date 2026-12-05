@@ -11,7 +11,7 @@ import { EOL } from "node:os"
 import path from "node:path"
 import { createInterface } from "node:readline"
 import { dashboardPrompt } from "@loginom-ai-agent/dashboard/contract/prompt"
-import { LoginomReceiptIdentity } from "@loginom-ai-agent/loginom-host/loginom-result"
+import { LoginomOperationRecovery, LoginomReceiptIdentity } from "@loginom-ai-agent/loginom-host/loginom-result"
 import { StepOperationId } from "@loginom-ai-agent/loginom-host/step-state"
 import {
   isRpcError,
@@ -302,6 +302,7 @@ const connection = new Set([
 // 0.4 asked its own Host after the run; on OpenCode 2 the Host belongs to the server, and the stream is what the CLI sees.
 const recoveryError = /^LOGINOM_(CALL_UNCERTAIN|RECOVERY_REQUIRED)\b/
 const decodeReceiptIdentity = Schema.decodeUnknownOption(LoginomReceiptIdentity)
+const decodeOperationRecovery = Schema.decodeUnknownOption(LoginomOperationRecovery)
 const isOperationID = Schema.is(StepOperationId)
 const decodeSettledReceipt = Schema.decodeUnknownOption(
   Schema.fromJsonString(
@@ -338,17 +339,21 @@ export function outcome() {
           )
         }
       }
-      if (
-        needsRecovery() &&
-        part.tool.startsWith("loginom_dock_") &&
-        part.state.status === "completed" &&
-        !part.state.metadata?.isError &&
-        !part.state.metadata?.loginomPending
-      ) {
-        // The first text block carries the Dock receipt, including for delivery status replies without feed metadata.
-        const first = part.state.content?.[0]
-        const receipt = first?.type === "text" ? decodeSettledReceipt(first.text) : Option.none()
-        if (Option.isSome(receipt)) pendingRecovery.delete(receipt.value.operation_id)
+      if (part.tool.startsWith("loginom_dock_")) {
+        const recovery = Option.getOrUndefined(decodeOperationRecovery(part.state.metadata?.loginomRecovery))
+        if (recovery?.required) pendingRecovery.add(recovery.operationId)
+        else if (recovery) pendingRecovery.delete(recovery.operationId)
+        else if (
+          needsRecovery() &&
+          part.state.status === "completed" &&
+          !part.state.metadata?.isError &&
+          !part.state.metadata?.loginomPending
+        ) {
+          // Retain support for plain receipts from a server without Dock recovery metadata.
+          const first = part.state.content?.[0]
+          const receipt = first?.type === "text" ? decodeSettledReceipt(first.text) : Option.none()
+          if (Option.isSome(receipt)) pendingRecovery.delete(receipt.value.operation_id)
+        }
       }
       if (part.tool === "loginom_dock_prepare") {
         const key = JSON.stringify(canonical(part.state.input))

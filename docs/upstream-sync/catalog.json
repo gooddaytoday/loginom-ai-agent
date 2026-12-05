@@ -1232,8 +1232,10 @@
       ],
       "notes": {
         "packages/cli/src/run/noninteractive.ts": "LAB-3846: pass completed tool content to the product verdict.",
-        "packages/cli/src/run/product.ts": "LAB-3846: correlate a verified settled Dock receipt with the open recovery for the same operation ID.",
-        "packages/cli/test/run/product.test.ts": "LAB-3846: replay the CLI verdict for a confirmed, open, and unrelated upload from LAB-3753.",
+        "packages/cli/src/run/product.ts": "LAB-3846: correlate Dock's recovery status with each operation ID in the final CLI verdict.",
+        "packages/cli/test/run/product.test.ts": "LAB-3846: replay the LAB-3753 upload and check both unsettled node receipts and confirmations with manual-edit notices.",
+        "packages/loginom-agent/src/dock.ts": "LAB-3846: carry operation recovery metadata for both Dock successes and errors before adding human-readable notices.",
+        "packages/loginom-host/src/loginom-result.ts": "LAB-3846: derive operation recovery status from the original Dock receipt and cleanup facts.",
         "packages/loginom-host/src/host.ts": "LAB-3543: accept startup cancellation during Host shutdown before Runtime is spawned or once Runtime close and exit are confirmed.",
         "packages/loginom-host/src/supervisor.ts": "LAB-3543: classify cancellation before fork as requiring no process cleanup, and preserve the cleanup result after fork.",
         "packages/loginom-host/test/node-host.test.ts": "LAB-3543: check Host exit when shutdown cancels startup before fork or before readiness, including rejected or incomplete Runtime close.",

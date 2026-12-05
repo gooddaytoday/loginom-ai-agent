@@ -14,6 +14,11 @@ export const LoginomReceiptIdentity = Schema.Struct({
   state: Schema.Literals(["running", "settled"]),
 })
 
+export const LoginomOperationRecovery = Schema.Struct({
+  operationId: StepOperationId,
+  required: Schema.Boolean,
+})
+
 const receipt = Schema.Struct({
   operation_id: Schema.NonEmptyString,
   status: Schema.optional(Schema.String),
@@ -21,6 +26,20 @@ const receipt = Schema.Struct({
   error: Schema.optional(Schema.Unknown),
   outcome: Schema.optional(Schema.NullOr(Schema.Struct({ status: Schema.optional(Schema.String) }))),
 })
+const recoveryOutcome = Schema.Struct({
+  status: receipt.fields.status,
+  effect_possible: Schema.optional(Schema.Boolean),
+  cleanup_complete: Schema.optional(Schema.Boolean),
+  request_rejected: Schema.optional(Schema.Boolean),
+})
+const decodeRecovery = Schema.decodeUnknownOption(
+  Schema.Struct({
+    ...recoveryOutcome.fields,
+    operation_id: StepOperationId,
+    state: Schema.Literal("settled"),
+    outcome: Schema.optional(Schema.NullOr(recoveryOutcome)),
+  }),
+)
 const fromJSON = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown))
 const decode = Schema.decodeUnknownOption(receipt)
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -36,6 +55,27 @@ export function loginomReceiptId(result: typeof DockReply.Type) {
   for (const value of replyReceipts(result)) {
     const item = decode(value)
     if (Option.isSome(item) && Schema.is(StepOperationId)(item.value.operation_id)) return item.value.operation_id
+  }
+}
+
+export function loginomOperationRecovery(
+  result: typeof DockReply.Type,
+  state: ReturnType<typeof loginomResultState>,
+): typeof LoginomOperationRecovery.Type | undefined {
+  for (const value of replyReceipts(result)) {
+    const item = Option.getOrUndefined(decodeRecovery(value))
+    if (!item) continue
+    const outcome = item.outcome ?? item
+    // Match the retained node job's recovery condition after its worker has settled.
+    if (outcome.status === "AMBIGUOUS" || (outcome.effect_possible === true && outcome.cleanup_complete !== true))
+      return { operationId: item.operation_id, required: true }
+    if (item.request_rejected || outcome.request_rejected || outcome.cleanup_complete !== true) continue
+    if (
+      outcome.status === "FAILED" ||
+      outcome.status === "NOT_APPLIED" ||
+      (outcome.status === "SUCCEEDED" && state === "completed")
+    )
+      return { operationId: item.operation_id, required: false }
   }
 }
 
