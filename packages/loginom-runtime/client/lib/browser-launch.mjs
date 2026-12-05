@@ -1,5 +1,8 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { join } from 'node:path';
+
+const require = createRequire(import.meta.url);
 
 export async function prepareBrowserProfile(profile, downloadsPath) {
   const directory = join(profile, 'Default');
@@ -33,7 +36,7 @@ export async function chromiumFeatureOptions(args, platform = process.platform) 
   if (platform !== 'darwin') return { args };
 
   // Read the installed Playwright's own defaults so a pin update keeps its full feature list.
-  const { server } = await import('playwright-core/lib/coreBundle');
+  const { server } = require('playwright-core/lib/coreBundle');
   const defaults = await server.createPlaywright({ sdkLanguage: 'javascript' }).chromium.defaultArgs({}, false, '');
   const prefix = '--disable-features=';
   const defaultFlags = defaults.filter(arg => arg.startsWith(prefix));
