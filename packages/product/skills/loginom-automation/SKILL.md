@@ -70,6 +70,7 @@ Suggest the next step in the reply. Simple delivery requires no profile, scan, o
 | --- | --- |
 | Storage | [Copy a file](references/studio/storage.md) |
 | Packages and modules | [Open a module's scenario](references/studio/modules.md) |
+| Scenario canvas | [Connect existing table ports](references/studio/scenario-canvas.md) |
 
 Use exact Studio labels in the references and in observed identities. In the Russian UI, «Сценарий» is the scenario view, «Модуль1» is an example module label, «Контроль» labels the Control group, and «Переменные сценария» labels scenario variables. Use these labels as observed when referring to the UI in any reply language.
 
@@ -236,8 +237,9 @@ For node insertion and input replacement, see the [graph reference](references/c
 
 Do not bypass a runtime refusal through Playwright, raw UI, the clipboard, DOM/JavaScript, or the server.
 Use `loginom_dock_browser_recovery` only when Dock returns it in `next_step`.
-Create nodes and connections through `loginom_dock_node_apply`. Run one node operation at a time
-in one browser, even for independent nodes. Wait for terminal status
+Create or configure nodes and their input links through `loginom_dock_node_apply`. For a link
+alone between existing table ports, use the [scenario canvas operation](references/studio/scenario-canvas.md).
+Run one node operation at a time in one browser, even for independent nodes. Wait for terminal status
 through `loginom_dock_node_wait`.
 
 `LOGINOM_FILE_CHANGED` requires a new attachment. `LOGINOM_FILE_NOT_FOUND` requires restoring the
