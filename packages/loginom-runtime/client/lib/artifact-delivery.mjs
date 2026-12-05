@@ -54,6 +54,9 @@ export function createArtifactDelivery({runtime,artifactStore,record,admit,admit
   const readinessDeadline=synchronous?Math.min(deadline,requestStartedAt+synchronousReadinessBudget):deadline;
   const transferDeadline=Math.min(deadline,replyDeadline??Infinity);
   const inspectUpload=()=>runtime.inspect({operationId:job.uploadId,deadlineAt:replyDeadline});
+  const deferredAudit=[];
+  const deferAudit=write=>deferredAudit.push(write);
+  const markUploadStarted=()=>{submitted=true;effectPossible=true;job.uploadStarted=true;};
   const navigationBounds={signal,deadlineAt:readinessDeadline};
   const check=(limit=deadline)=>{signal?.throwIfAborted();requireValue(now()<limit,'Artifact delivery deadline elapsed');};
   // The executor's settled refusal for an upload whose own cleanup is
@@ -167,7 +170,7 @@ export function createArtifactDelivery({runtime,artifactStore,record,admit,admit
     ready:(read,predicate)=>ready('authorized storage entry '+name,read,predicate),act:click,guard:check});
   };
   try {
-   let upload,inspected;
+   let upload,inspected,preparationExpired=false,preparationCleaned=false;
    if(!resumeId||preUploadResume)check();job.phase='preflight';
    if(job.packageUpload)requireValue(/\.lgp$/i.test(artifact.name)&&artifact.upload.overwrite==='reject','Private package upload requires an admitted .lgp with reject policy');
    else runtime.preflightDeliveredArtifact(artifact);
@@ -268,7 +271,8 @@ export function createArtifactDelivery({runtime,artifactStore,record,admit,admit
     }
    }
    requireValue(s.file_storage?.directory===artifact.upload.directory,'Authorized destination mismatch');
-   check(readinessDeadline);if(!job.packageUpload)runtime.preflightDeliveredArtifact(artifact,s);job.phase='upload';submitted=true;effectPossible=true;job.uploadStarted=true;
+   check(readinessDeadline);if(!job.packageUpload)runtime.preflightDeliveredArtifact(artifact,s);job.phase='upload';
+   if(!synchronous)markUploadStarted();
    if(job.largeUpload){
     job.status='authorizing';await acknowledge(job,'large_upload_source_check');
     const completed=await runtime.uploadLargeArtifact({artifactId:artifact.artifact_id,grantId:artifact.upload.grant_id,observationId:s.observation_id,operationId:job.uploadId,deliveryOperationId:job.id,deadline:job.deadline,signal,
@@ -281,8 +285,16 @@ export function createArtifactDelivery({runtime,artifactStore,record,admit,admit
    job.binding={document:s.dom_epoch?.document,workflow_ref:s.workflow_ref,active_tab_ref:s.active_tab_ref};
    const uploadOptions={artifactId:artifact.artifact_id,grantId:artifact.upload.grant_id,
     observationId:s.observation_id,operationId:job.uploadId,deliveryOperationId:job.id,signal};
-   upload=job.packageUpload?await runtime.uploadPackageArtifact({...uploadOptions,deadline:job.deadline}):await runtime.uploadDeliveredArtifact({...uploadOptions,deadlineAt:transferDeadline});
-   await acknowledge(job,'artifact_delivery_upload_receipt',{upload});
+   upload=job.packageUpload?await runtime.uploadPackageArtifact({...uploadOptions,deadline:job.deadline})
+    :await runtime.uploadDeliveredArtifact({...uploadOptions,deadlineAt:transferDeadline,onDispatched:markUploadStarted,deferAudit,
+      onPreparationCleanup:()=>{
+       preparationCleaned=true;
+       if(job.outcome?.code==='UPLOAD_DEADLINE')job.outcome.cleanup_complete=true;
+      }});
+   preparationExpired=synchronous&&job.uploadStarted===undefined&&upload.error?.code==='UPLOAD_DEADLINE';
+   const recordUpload=()=>acknowledge(job,'artifact_delivery_upload_receipt',{upload});
+   if(preparationExpired)deferAudit(recordUpload);
+   else {markUploadStarted();await recordUpload();}
    if(upload.error?.code==='BROWSER_CALL_UNCERTAIN') {
     check(transferDeadline);inspected=await inspectUpload();
     job.uploadCleanupBlocked=cleanupBlocked(inspected);
@@ -296,14 +308,16 @@ export function createArtifactDelivery({runtime,artifactStore,record,admit,admit
    // The same matched refusal can arrive directly, through inspection, or on
    // explicit resume. None authorizes a second submission or byte download.
    if(upload.operation_id===job.uploadId&&upload.action_key==='artifact.upload'
-     &&upload.status==='NOT_APPLIED'&&upload.effect_possible===false&&upload.cleanup_complete===true
+     &&upload.status==='NOT_APPLIED'&&upload.effect_possible===false&&(upload.cleanup_complete===true||preparationExpired)
      &&upload.phase==='preconditions'&&upload.output?.upload_submitted!==true
      &&upload.error?.code!=='BROWSER_CALL_UNCERTAIN'&&Array.isArray(upload.trace)
      &&!upload.trace.some(e=>['upload_preconditions_verified','upload_input_submitted'].includes(e.event))) {
     submitted=false;effectPossible=false;job.uploadStarted=false;
     const refused={status:'NOT_APPLIED',effect_possible:false,upload_submitted_or_unknown:false,
-      upload_operation_id:job.uploadId,cleanup_complete:true,code:upload.error?.code??'UPLOAD_NOT_APPLIED'};
-    await acknowledge(job,'artifact_delivery_not_applied',{result:refused});job.outcome=refused;job.phase='not_applied';job.state='settled';job.error=null;
+      upload_operation_id:job.uploadId,cleanup_complete:upload.cleanup_complete===true||preparationCleaned,code:upload.error?.code??'UPLOAD_NOT_APPLIED'};
+    const recordRefusal=()=>acknowledge(job,'artifact_delivery_not_applied',{result:refused});
+    if(preparationExpired)deferAudit(recordRefusal);else await recordRefusal();
+    job.outcome=refused;job.phase='not_applied';job.state='settled';job.error=null;
     return snapshot(job);
    }
    requireValue(upload.status!=='NOT_APPLIED','Upload refusal requires inspection');
@@ -427,7 +441,14 @@ export function createArtifactDelivery({runtime,artifactStore,record,admit,admit
        : 'Continue verification of the original upload with a new resume_id within its original deadline; do not upload again.'}}:{}),
     ...(navigationResumable?{cleanup_complete:true,next_step:{tool:'dock_artifact_delivery_resume',original_operation_id:job.id,
      instruction:'Continue this delivery with its original operation_id, a new resume_id and budget_ms. The admitted attachment is retained; no upload has started.'}}:{})};
-  } finally {job.state='settled';active=null;}
+  } finally {
+   job.state='settled';active=null;
+   // Enqueue after the delivery records so diagnostics cannot hold the same
+   // serialized journal open ahead of the tool receipt.
+   if(deferredAudit.length)setImmediate(async()=>{
+    for(const write of deferredAudit)try{await write();}catch{}
+   });
+  }
   return snapshot(job);
  }
  return Object.freeze({

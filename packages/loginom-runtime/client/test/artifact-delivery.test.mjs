@@ -207,7 +207,7 @@ for(const {uploadMs,verifyMs} of [{uploadMs:24000,verifyMs:0},{uploadMs:18000,ve
   }
  });
 }
-for(const slow of ['upload','original receipt','staging'])test('managed delivery bounds a late '+slow,async t=>{
+async function managedUploadRuntime({artifactStore,onRecord,execute}){
  const vm=await import('node:vm');
  const {createActionRuntime}=await import('../lib/executor.mjs');
  const {Page,origin,build}=await import('./support/workspace-ui-fixture.mjs');
@@ -218,6 +218,11 @@ for(const slow of ['upload','original receipt','staging'])test('managed delivery
   const button=page.add('div',prefix+';cnrNaviMode;b.s-'+index,'',undefined,nav);
   page.add('span',null,name,undefined,button).attrs.class='x-btn-inner-default-toolbar-small';
  }
+ return createActionRuntime({pinned:{actions:new Map(),selectors:new Map(),pins:{}},allowCandidate:true,
+  targetOrigin:origin,targetBuild:build,now:()=>Date.now(),artifactStore,onRecord,
+  execute:(code,options)=>execute(code,options,()=>vm.runInContext(`(${code})`,page.context)(page))});
+}
+for(const slow of ['upload','original receipt','staging'])test('managed delivery bounds a late '+slow,async t=>{
  const {artifact}=fixture();
  artifact.upload={...artifact.upload,directory:'/user',destination:'/user/input.csv'};
  const uploads=[],receipts=[],records=[];let released=0;
@@ -225,15 +230,14 @@ for(const slow of ['upload','original receipt','staging'])test('managed delivery
   t.mock.timers.tick(Math.min(timeout,delay));
   if(timeout<delay)throw Error('Browser transport timed out');
  };
- const runtime=createActionRuntime({pinned:{actions:new Map(),selectors:new Map(),pins:{}},allowCandidate:true,
-  targetOrigin:origin,targetBuild:build,now:()=>Date.now(),
+ const runtime=await managedUploadRuntime({
   artifactStore:{getUploadGrant:()=>artifact,stageUpload:async()=>({
    path:'/fixture/staged.csv',
    verify:async()=>{if(slow==='staging')t.mock.timers.tick(15000);},
    release:async()=>{released++;}
   })},
   onRecord:async event=>{records.push(event);return event;},
-  execute:async(code,{timeout})=>{
+  execute:async(code,{timeout},run)=>{
    if(code.includes('async function browserArtifactUpload(')){
     uploads.push(Date.now());
     if(slow==='upload')advance(timeout,24000);
@@ -249,7 +253,7 @@ for(const slow of ['upload','original receipt','staging'])test('managed delivery
     advance(timeout,9000);
     throw Error('Original upload receipt was unavailable');
    }
-   return vm.runInContext(`(${code})`,page.context)(page);
+   return run();
   }});
  const {receipt,timeout}=await callManagedDelivery(t,runtime.deliverArtifact,request,84000);
  assert.equal(receipt.state,'settled');
@@ -275,6 +279,79 @@ for(const slow of ['upload','original receipt','staging'])test('managed delivery
  assert.equal(runtime.artifactDeliveryStatus('delivery').upload_operation_id,'delivery:upload');
  assert.ok(records.some(event=>event.phase==='artifact_delivery_upload_receipt'));
 });
+for(const slow of ['local copy','verification of the copy','preparation journal','transport diagnostics']){
+ test('managed delivery replies during stalled '+slow,async t=>{
+  const {mkdtemp,writeFile,access,unlink,rm}=await import('node:fs/promises');
+  const {join}=await import('node:path');
+  const {tmpdir}=await import('node:os');
+  const {artifact}=fixture();
+  artifact.upload={...artifact.upload,directory:'/user',destination:'/user/input.csv'};
+  const directory=await mkdtemp(join(tmpdir(),'late-upload-'));
+  t.after(()=>rm(directory,{recursive:true,force:true}));
+  const path=join(directory,artifact.name);
+  const started=Promise.withResolvers(),finished=Promise.withResolvers();
+  let uploads=0,releases=0,journal=Promise.resolve();
+  const diagnostics=slow==='transport diagnostics';
+  const stall=ms=>new Promise(resolve=>{setTimeout(resolve,ms);started.resolve();});
+  const runtime=await managedUploadRuntime({
+   artifactStore:{getUploadGrant:()=>artifact,stageUpload:async()=>{
+    await writeFile(path,'abc');
+    if(slow==='local copy')await stall(22000);
+    return {path,verify:async()=>{if(slow==='verification of the copy')await stall(22000);},
+     release:async()=>{releases++;await unlink(path);finished.resolve();}};
+   }},
+   // The production execution journal serializes appends, including terminal
+   // records. Removing only the await on an early diagnostic still blocks.
+   onRecord:event=>{
+    const written=journal.then(async()=>{
+     if(slow==='preparation journal'&&event.phase==='prepared')await stall(22000);
+     if(diagnostics&&event.phase==='artifact_upload_transport_failed'){
+      await stall(6000);
+      finished.resolve();
+     }
+     return event;
+    });
+    journal=written.catch(()=>{});
+    return written;
+   },
+   execute:async(code,{timeout},run)=>{
+    if(!code.includes('async function browserArtifactUpload('))return run();
+    uploads++;
+    t.mock.timers.tick(timeout);
+    throw Error('Browser transport timed out');
+   }
+  });
+  const reply=callManagedDelivery(t,runtime.deliverArtifact,request,84000);
+  await started.promise;
+  if(!diagnostics)t.mock.timers.tick(15000);
+  const flush=new Promise(resolve=>setImmediate(()=>resolve(null)));
+  const early=await Promise.race([reply,flush]);
+  // Ensure the red test reaches the actual MCP timeout even when no work
+  // is bounded before it.
+  if(!early)t.mock.timers.tick(diagnostics?6000:7000);
+  const {receipt,timeout}=early??await reply;
+  assert.ok(Date.now()<=timeout-5000);
+  assert.equal(receipt.state,'settled');
+  assert.equal(receipt.status,diagnostics?'AMBIGUOUS':'NOT_APPLIED');
+  assert.equal(receipt.output.upload_submitted_or_unknown,diagnostics);
+  assert.equal(uploads,diagnostics?1:0);
+  if(diagnostics){
+   assert.equal(receipt.error.code,'ARTIFACT_DELIVERY_INCOMPLETE');
+   assert.equal(receipt.next_step.original_operation_id,request.operation_id);
+  }else{
+   assert.equal(receipt.output.code,'UPLOAD_DEADLINE');
+   assert.notEqual(receipt.output.inspection_required,true);
+   assert.equal(receipt.cleanup_complete,false);
+  }
+  t.mock.timers.tick(diagnostics?6000:7000);
+  await finished.promise;
+  if(!diagnostics){
+   assert.equal(releases,1);
+   await assert.rejects(access(path),{code:'ENOENT'});
+   assert.equal(runtime.artifactDeliveryStatus('delivery').outcome.cleanup_complete,true);
+  }
+ });
+}
 test('an expired pre-upload checkpoint resumes successfully without repeating an upload',async()=>{
  let clock=0,failed=false;
  const f=fixture(undefined,'/',{now:()=>clock}),observe=f.runtime.observe;

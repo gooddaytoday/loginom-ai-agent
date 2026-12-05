@@ -2840,7 +2840,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         Object.assign(event, { expected_graph: maskSavedGraphCaptions(event.expected_graph, maskSaveCaption),
           actual_graph: maskSavedGraphCaptions(event.actual_graph, maskSaveCaption) });
   };
-  const remember = async (operation, phase, outcome) => {
+  const remember = async (operation, phase, outcome, options) => {
     const record = { operation_id: operation.id, action_key: operation.action.action_key, action_revision: operation.action.revision,
       phase, parameters: structuredClone(operation.parameters), checkpoint: structuredClone(operation.checkpoint ?? null),
       deadline_at: operation.deadline ?? null, ...(outcome ? { outcome: structuredClone(outcome) } : {}) };
@@ -2852,7 +2852,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       }
       if (record.outcome) maskSaveOutcomeCaptions(record.outcome, maskSaveCaption);
     }
-    return onRecord(record);
+    return onRecord(record, options);
   };
   const readReceipt = async (operation,reference=operation.lastReceipt,signal,deadlineAt) => {
     if (!reference) return { state: 'missing' };
@@ -4777,7 +4777,8 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         return outcome;
       } finally { running = false; }
     },
-    async upload({artifactId,grantId,observationId,operationId,signal,decideConflicts=false,deliveryOperationId,packageCompletion=false,largeUpload=false,deadline,deadlineAt,uploadLease}={}) {
+    async upload({artifactId,grantId,observationId,operationId,signal,decideConflicts=false,deliveryOperationId,packageCompletion=false,largeUpload=false,deadline,deadlineAt,uploadLease,
+      onDispatched,onPreparationCleanup,deferAudit}={}) {
       signal?.throwIfAborted();checkId(operationId);
       if(!allowCandidate || !artifactStore)throw new Error('Artifact upload is available only in an authorized candidate session');
       const artifact=artifactStore.getUploadGrant(artifactId,grantId);
@@ -4800,18 +4801,49 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       try {
         // Leave the native operation time to close its dialog and return a receipt.
         const browserDeadline=deadlineAt===undefined?undefined:deadlineAt-1000;
-        const lease=uploadLease??await artifactStore.stageUpload(artifactId);
-        const operation={id:operationId,signature,uploadLease:lease,action:{action_key:'artifact.upload',revision:'1',capability:'artifact.upload'},
+        const operation={id:operationId,signature,action:{action_key:'artifact.upload',revision:'1',capability:'artifact.upload'},
           deliveryOperationId,parameters:{artifact_id:artifactId,upload_grant_id:grantId,observation_id:observationId,destination:artifact.upload.destination,overwrite:artifact.upload.overwrite},
-          checkpoint:{workflow_ref:snapshot.workflow_ref,file_storage:snapshot.file_storage,storage_root_ref:snapshot.observation_root?.ref ?? null,artifact},
-          deadline:packageCompletion||largeUpload?deadline:Math.min(now()+30000,deadlineAt??Infinity)};
-        try {await lease.verify();signal?.throwIfAborted();await remember(operation,'prepared');signal?.throwIfAborted();}
-        catch(error){await lease.release();throw error;}
-        if(browserDeadline!==undefined&&now()>=browserDeadline){
-          await lease.release();
-          return {...failed(operation,'UPLOAD_DEADLINE','Artifact upload deadline elapsed before submission','NOT_APPLIED'),
-            phase:'preconditions',effect_possible:false,cleanup_complete:true};
-        }
+          checkpoint:{workflow_ref:snapshot.workflow_ref,file_storage:snapshot.file_storage,storage_root_ref:snapshot.observation_root?.ref ?? null,artifact}};
+        const expired=Error('Artifact upload deadline elapsed before submission');
+        const preparation=browserDeadline===undefined?undefined:new AbortController();
+        const checkPreparation=()=>{
+          preparation?.signal.throwIfAborted();
+          if(now()>=(browserDeadline??Infinity))throw expired;
+          signal?.throwIfAborted();
+        };
+        let timer,cleanupComplete=false;
+        const timeout=preparation&&new Promise((_,reject)=>{
+          timer=setTimeout(()=>{reject(expired);preparation.abort(expired);},Math.max(0,browserDeadline-now()));
+        });
+        // A filesystem operation can finish after the client gets its refusal.
+        // Keep ownership of any late lease here until it can be safely released.
+        const prepare=async()=>{
+          let lease=uploadLease;
+          try {
+            checkPreparation();
+            lease??=await artifactStore.stageUpload(artifactId);
+            checkPreparation();
+            operation.deadline=packageCompletion||largeUpload?deadline:Math.min(now()+30000,deadlineAt??Infinity);
+            await lease.verify();
+            checkPreparation();
+            await remember(operation,'prepared',undefined,preparation&&{signal:preparation.signal});
+            checkPreparation();
+            return lease;
+          } catch(error) {
+            await lease?.release();
+            cleanupComplete=true;
+            if(error===expired||preparation?.signal.aborted){onPreparationCleanup?.();throw expired;}
+            throw error;
+          }
+        };
+        let lease;
+        try {lease=await (timeout?Promise.race([prepare(),timeout]):prepare());}
+        catch(error){
+          if(error!==expired)throw error;
+          return {...failed(operation,'UPLOAD_DEADLINE',expired.message,'NOT_APPLIED'),
+            phase:'preconditions',effect_possible:false,cleanup_complete:cleanupComplete};
+        } finally {clearTimeout(timer);}
+        operation.uploadLease=lease;
         operations.set(operationId,operation);pending=operation;observations.clear();
         let outcome;
         try {
@@ -4824,6 +4856,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
                 expected_build:targetBuild,expected_origin:targetOrigin,deadline_at:deadline})},${submission},${waitArtifactDiscoveryReady.toString()})`
             : submission;
           const timeout=packageCompletion?deadline-now():Math.min(35000,(deadlineAt??Infinity)-now());
+          onDispatched?.();
           const raw=assertActionOutcome(await execute(dispatched,{timeout:Math.max(1,timeout)}));
           if(packageCompletion){
             if(raw.action_key!=='artifact.package_completion'||raw.operation_id!==operationId||raw.action_revision!=='1')throw Error('Package completion receipt identity mismatch');
@@ -4833,7 +4866,10 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
           if(outcome.operation_id!==operationId || outcome.action_key!=='artifact.upload' || outcome.action_revision!=='1')
             throw new Error('Upload receipt identity mismatch');
         } catch(error) {
-          try{await onRecord({phase:'artifact_upload_transport_failed',operation_id:operationId,cause:operationFailureDiagnostic(error,{uploadCause:true})});}catch{}
+          const diagnostic=()=>onRecord({phase:'artifact_upload_transport_failed',operation_id:operationId,
+            cause:operationFailureDiagnostic(error,{uploadCause:true})});
+          if(deferAudit)deferAudit(diagnostic);
+          else try{await diagnostic();}catch{}
           // MCP can return early when the owned toast confirm appears. The
           // exact-dialog guard dismisses it; read the original receipt only.
           // Never resend the upload or give it a new deadline.
