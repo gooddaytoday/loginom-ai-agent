@@ -159,9 +159,10 @@ async function browserArtifactUpload(page,task,observe,resolveConflict,guardDial
       },task);
       if(!admissible)return outcome('NOT_APPLIED','UPLOAD_SENDER_NOT_IDLE');
     }
-    trace.push({event:'upload_preconditions_verified',destination:task.artifact.upload.destination});
-    const inputTimeout=remaining(15000);
+    remaining(15000);
     await guardDialog(page,task,'install');
+    const inputTimeout=remaining(15000);
+    trace.push({event:'upload_preconditions_verified',destination:task.artifact.upload.destination});
     phase='submitting';effect=true;
     await input.setInputFiles(task.upload_path,{timeout:inputTimeout});
     phase='submitted';trace.push({event:'upload_input_submitted'});
@@ -2853,12 +2854,14 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     }
     return onRecord(record);
   };
-  const readReceipt = async (operation,reference=operation.lastReceipt,signal) => {
+  const readReceipt = async (operation,reference=operation.lastReceipt,signal,deadlineAt) => {
     if (!reference) return { state: 'missing' };
     const code = `async (page) => (${browserReceipt.toString()})(page, ${JSON.stringify({ receipt_namespace: receiptNamespace,
       receipt_id: reference.id, receipt_signature: reference.signature, receipt_read: true, operation_id: operation.id })})`;
     // Leave time for the original Loginom reconnect guard to return its verdict.
-    const value = await execute(code, { timeout: filterReconnectPending(operation) ? 20000 : 10000, ...(signal?{signal}:{}),
+    const timeout = Math.min(filterReconnectPending(operation) ? 20000 : 10000, (deadlineAt ?? Infinity) - now());
+    if(timeout<1)throw Error('Browser receipt deadline elapsed');
+    const value = await execute(code, { timeout, ...(signal?{signal}:{}),
       ...(['package.save_as','package.save_checkpoint'].includes(operation.action.action_key) ? { storageSession: 'save-reconcile' } : {}) });
     assertActionOutcome(value);
     const state = value.output;
@@ -3173,7 +3176,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     if(result.status!=='AMBIGUOUS'&&result.cleanup_complete===true)settlePending(operation);
     return outcome;
   };
-  const reconcilePending = async signal => {
+  const reconcilePending = async (signal,deadlineAt) => {
     const operation = pending;
     if(operation.action.capability==='node.apply')return inspectApply(operation,signal);
     if(operation.action.capability==='node.target.internal'){try{return await inspectTarget(operation);}catch(error){return failed(operation,'RECONCILIATION_FAILED',String(error.message));}}
@@ -3184,12 +3187,12 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       const verification=operation.verification;
       if(operation.action.capability==='artifact.upload' && verification && !verification.settled) {
         if(running)return failed(operation,'OPERATION_STILL_PENDING','The verification request is still running');
-        const state=verification.raw ? {state:'completed',receipt:verification.raw} : await readReceipt(operation);
+        const state=verification.raw ? {state:'completed',receipt:verification.raw} : await readReceipt(operation,undefined,undefined,deadlineAt);
         if(state.state!=='completed')return failed(operation,'OPERATION_STILL_PENDING','The download receipt has not confirmed browser completion');
         await finishArtifactVerification(operation,verification,state.receipt);
       }
       if (operation.transportUncertain) {
-        const state = await readReceipt(operation);
+        const state = await readReceipt(operation,undefined,undefined,deadlineAt);
         if (state?.state !== 'completed') return failed(operation, 'OPERATION_STILL_PENDING',
           `Browser receipt is ${state?.state ?? 'unavailable'}; only observation is available until actual completion is established`);
         operation.transportUncertain = false;
@@ -3831,7 +3834,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         observation_error: 'Observation could not fit a page; request a narrower workspace scope and inspect the operation.' } };
     }
   };
-  const inspect = async ({ operationId, signal, observeOnly } = {}) => {
+  const inspect = async ({ operationId, signal, observeOnly, deadlineAt } = {}) => {
     signal?.throwIfAborted();
     const operation = operationId ? operations.get(operationId) : pending;
     if(operationId&&!operation&&!auxiliary.has(operationId)&&!nodeJobs.has(operationId)&&!sourceReads.has(operationId)){
@@ -3845,7 +3848,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     // The browser receipt can settle transport while the host write is still pending.
     if(observeOnly&&operation.transportUncertain&&!running&&!leased&&!nodeJobs.busy)
       await inspectInputPortOpening(operation,signal);
-    const outcome=observeOnly?undefined:await reconcilePending(signal);
+    const outcome=observeOnly?undefined:await reconcilePending(signal,deadlineAt);
     if(!retainedWorkspace||pending!==operation||operation.action.capability!=='node.apply'||operation.transportUncertain
       ||operation.releaseRefused?.identityChanged||operation.retainedDraftChanged)return view(operation,outcome);
     if(running||leased||nodeJobs.busy)
@@ -4774,7 +4777,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         return outcome;
       } finally { running = false; }
     },
-    async upload({artifactId,grantId,observationId,operationId,signal,decideConflicts=false,deliveryOperationId,packageCompletion=false,largeUpload=false,deadline,uploadLease}={}) {
+    async upload({artifactId,grantId,observationId,operationId,signal,decideConflicts=false,deliveryOperationId,packageCompletion=false,largeUpload=false,deadline,deadlineAt,uploadLease}={}) {
       signal?.throwIfAborted();checkId(operationId);
       if(!allowCandidate || !artifactStore)throw new Error('Artifact upload is available only in an authorized candidate session');
       const artifact=artifactStore.getUploadGrant(artifactId,grantId);
@@ -4795,24 +4798,33 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         throw new Error('Observe the exact authorized Loginom storage directory before uploading. Open the main Файлы (Files) workspace and enter the directory from the upload grant; require file_storage.status=observed and an exact directory match. The import file-selection dialog cannot receive this upload: cancel that dialog through its observed control, then open Files and observe again. No file was staged or submitted.');
       running=true;
       try {
+        // Leave the native operation time to close its dialog and return a receipt.
+        const browserDeadline=deadlineAt===undefined?undefined:deadlineAt-1000;
         const lease=uploadLease??await artifactStore.stageUpload(artifactId);
         const operation={id:operationId,signature,uploadLease:lease,action:{action_key:'artifact.upload',revision:'1',capability:'artifact.upload'},
           deliveryOperationId,parameters:{artifact_id:artifactId,upload_grant_id:grantId,observation_id:observationId,destination:artifact.upload.destination,overwrite:artifact.upload.overwrite},
-          checkpoint:{workflow_ref:snapshot.workflow_ref,file_storage:snapshot.file_storage,storage_root_ref:snapshot.observation_root?.ref ?? null,artifact},deadline:packageCompletion||largeUpload?deadline:now()+30000};
+          checkpoint:{workflow_ref:snapshot.workflow_ref,file_storage:snapshot.file_storage,storage_root_ref:snapshot.observation_root?.ref ?? null,artifact},
+          deadline:packageCompletion||largeUpload?deadline:Math.min(now()+30000,deadlineAt??Infinity)};
         try {await lease.verify();signal?.throwIfAborted();await remember(operation,'prepared');signal?.throwIfAborted();}
         catch(error){await lease.release();throw error;}
+        if(browserDeadline!==undefined&&now()>=browserDeadline){
+          await lease.release();
+          return {...failed(operation,'UPLOAD_DEADLINE','Artifact upload deadline elapsed before submission','NOT_APPLIED'),
+            phase:'preconditions',effect_possible:false,cleanup_complete:true};
+        }
         operations.set(operationId,operation);pending=operation;observations.clear();
         let outcome;
         try {
           const receipt=receiptOptions(operation,operationId,'artifact.upload',signature);
           const code=makeArtifactUploadCode({operation_id:operationId,artifact,upload_path:lease.path,snapshot,decide_conflicts:decideConflicts,...(largeUpload?{large_upload:true}:{}),
-            expected_build:targetBuild,expected_origin:targetOrigin,...(packageCompletion||largeUpload?{deadline_at:deadline}:{})});
+            expected_build:targetBuild,expected_origin:targetOrigin,deadline_at:packageCompletion||largeUpload?deadline:browserDeadline});
           const submission=withBrowserReceipt(`(${code})(page)`,receipt);
           const dispatched=packageCompletion
             ? `async page=>(${completePackageUpload.toString()})(page,${JSON.stringify({operation_id:operationId,artifact,snapshot,binding:packageBinding,
                 expected_build:targetBuild,expected_origin:targetOrigin,deadline_at:deadline})},${submission},${waitArtifactDiscoveryReady.toString()})`
             : submission;
-          const raw=assertActionOutcome(await execute(dispatched,{timeout:packageCompletion?Math.max(1,deadline-now()):35000}));
+          const timeout=packageCompletion?deadline-now():Math.min(35000,(deadlineAt??Infinity)-now());
+          const raw=assertActionOutcome(await execute(dispatched,{timeout:Math.max(1,timeout)}));
           if(packageCompletion){
             if(raw.action_key!=='artifact.package_completion'||raw.operation_id!==operationId||raw.action_revision!=='1')throw Error('Package completion receipt identity mismatch');
             operation.packageCompletion=structuredClone(raw);
@@ -4826,10 +4838,11 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
           // exact-dialog guard dismisses it; read the original receipt only.
           // Never resend the upload or give it a new deadline.
           if(error.code==='UPLOAD_DEBUG_DIALOG'){
+            const receiptDeadline=deadlineAt===undefined?undefined:operation.deadline;
             for(let attempt=0;attempt<20&&now()<operation.deadline;attempt++){
-              await new Promise(resolve=>setTimeout(resolve,100));
+              await new Promise(resolve=>setTimeout(resolve,Math.min(100,(receiptDeadline??Infinity)-now())));
               try{
-                const state=await readReceipt(operation);
+                const state=await readReceipt(operation,undefined,undefined,receiptDeadline);
                 if(state.state==='completed'){outcome=state.receipt;await remember(operation,'upload_receipt_recovered',outcome);break;}
                 if(state.state!=='running')break;
               }catch(recoveryError){if(recoveryError.code!=='UPLOAD_DEBUG_DIALOG')break;}
@@ -4973,7 +4986,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       pending=null;observations.clear();return result;
     },
     canVerifyCancelledDelivery,
-    async verifyArtifact({operationId,verificationId,observationId,fileRef,signal,discover=false,compareExisting=false,onDispatched,shutdownDeadline,acknowledgeShutdown}={}) {
+    async verifyArtifact({operationId,verificationId,observationId,fileRef,signal,discover=false,compareExisting=false,onDispatched,deadlineAt,shutdownDeadline,acknowledgeShutdown}={}) {
       signal?.throwIfAborted();checkId(operationId);checkId(verificationId);
       if(!allowCandidate || !artifactStore)throw new Error('Artifact verification is available only in a candidate session');
       const signature=fingerprint(discover?'artifact.verify.discovery':'artifact.verify',[operationId,observationId,fileRef,compareExisting]);
@@ -5028,12 +5041,15 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         const storageFailure=downloadDirectory&&await checkDownloadStorage(downloadDirectory);
         if(storageFailure)return refuse(storageFailure);
         signal?.throwIfAborted();
+        // Let the browser return its original receipt before the inner call expires.
+        const browserDeadline=deadlineAt===undefined?Infinity:deadlineAt-1000;
+        if(now()>=browserDeadline)throw Error('Artifact verification deadline elapsed');
         let lease;
         try{lease=await artifactStore.stageDownload(operation.parameters.artifact_id);}
         catch(error){const failure=downloadStorageFailure(error);if(failure)return refuse(failure);throw error;}
-        Object.assign(attempt,{lease,deadline:shutdownDeadline??now()+60000});
+        Object.assign(attempt,{lease,deadline:shutdownDeadline??Math.min(now()+60000,browserDeadline)});
         try {signal?.throwIfAborted();await remember(attempt,'download_prepared');signal?.throwIfAborted();
-          if(duringShutdown&&now()>=attempt.deadline)throw Error('Artifact verification deadline elapsed');}
+          if((duringShutdown||deadlineAt!==undefined)&&now()>=attempt.deadline)throw Error('Artifact verification deadline elapsed');}
         catch(error){await lease.release();throw error;}
         let code;
         try {signal?.throwIfAborted();code=buildDownload({...options,download_path:lease.path,deadline_at:attempt.deadline});}
@@ -5044,7 +5060,8 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         try {
           const dispatched=withBrowserReceipt(`(${code})(page)`,receipt);
           onDispatched?.();
-          raw=await execute(dispatched,{timeout:duringShutdown?Math.max(1,shutdownDeadline-now()):65000});
+          const timeout=duringShutdown?shutdownDeadline-now():Math.min(65000,(deadlineAt??Infinity)-now());
+          raw=await execute(dispatched,{timeout:Math.max(1,timeout)});
         } catch(error) {
           try{await onRecord({phase:'artifact_download_transport_failed',operation_id:verificationId,
             cause:operationFailureDiagnostic(error,{downloadCause:true,redactor})});}catch{}

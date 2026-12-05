@@ -407,7 +407,7 @@ export function make(options: ClientOptions) {
 
   const responseError = async (response: Response, descriptor: RequestDescriptor): Promise<never> => {
     if (descriptor.declaredStatuses.includes(response.status))
-      throw declared((await json(response)) as DeclaredErrorBody)
+      throw declared((await json(response)) as DeclaredErrorBody, response.status)
     try {
       await response.body?.cancel()
     } catch {}
@@ -2958,9 +2958,10 @@ type DeclaredErrorBody = {
 }
 
 /** Throw declared error bodies as Errors. The body's fields stay on the error, so narrowing on `_tag` or `name` still works. */
-function declared(body: DeclaredErrorBody) {
+function declared(body: DeclaredErrorBody, status: number) {
   const error = Object.assign(new Error(body.message ?? body.data?.message), body)
   if (body._tag) error.name = body._tag
+  Object.defineProperty(error, "httpStatus", { value: status, enumerable: false })
   return error
 }
 
