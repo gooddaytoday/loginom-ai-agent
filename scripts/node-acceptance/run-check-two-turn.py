@@ -32,19 +32,31 @@ def transcript(profile):
 
 
 def verified_turns(messages, session, provider, model, variant):
-    turns = {m['id']: (m, []) for m in messages if m.get('role') == 'user'}
+    turns = {}
+    user, previous = None, -1
     for message in messages:
         assert message['sessionID'] == session, 'TWO_TURN_CHAT_CHANGED'
-        if message.get('role') == 'user':
+        role = message.get('role')
+        if role not in ('user', 'assistant'): continue
+        stamp = message.get('time', {})
+        created = stamp.get('created')
+        assert type(created) is int and created >= previous, 'TWO_TURN_MESSAGE_ORDER'
+        previous = created
+        if role == 'user':
+            if user is not None:
+                assert all(a['time'].get('completed') is not None and a['time']['completed'] <= created
+                           for a in turns[user][1]), 'TWO_TURN_ASSISTANT_OVERLAP'
+            user = message['id']
+            assert user not in turns, 'TWO_TURN_MESSAGE_ORDER'
+            turns[user] = (message, [])
             actual = message.get('model') or {}
-        elif message.get('role') == 'assistant':
-            if message.get('error'): raise RuntimeError('TWO_TURN_MODEL_ERROR')
-            parent = message.get('parentID')
-            assert parent in turns, 'TWO_TURN_ASSISTANT_PARENT_MISSING'
-            turns[parent][1].append(message)
-            actual = message
         else:
-            continue
+            if message.get('error'): raise RuntimeError('TWO_TURN_MODEL_ERROR')
+            assert user is not None and message.get('parentID') == user, 'TWO_TURN_ASSISTANT_PARENT_MISSING'
+            completed = stamp.get('completed')
+            assert completed is None or type(completed) is int and completed >= created, 'TWO_TURN_MESSAGE_ORDER'
+            turns[user][1].append(message)
+            actual = message
         assert (actual.get('providerID') == provider and actual.get('modelID') == model
                 and (not variant or actual.get('variant') == variant)), 'TWO_TURN_MODEL_VARIANT_CHANGED'
     return list(turns.values())

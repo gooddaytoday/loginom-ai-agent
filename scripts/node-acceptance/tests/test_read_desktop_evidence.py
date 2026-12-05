@@ -28,10 +28,23 @@ class DesktopReadEvidenceTests(unittest.TestCase):
             with self.subTest(kind=kind):
                 self.check_case(kind, 'one-acquisition')
 
+    def test_requires_save_tab_and_same_studio_connection(self):
+        for kind in ('read-no-rerun', 'read-wait-running'):
+            for regression in ('foreign-save-tab', 'foreign-export-tab', 'foreign-open-tab', 'foreign-host', 'foreign-base-path'):
+                with self.subTest(kind=kind, regression=regression):
+                    self.check_case(kind, regression)
+
+    def test_requires_each_reply_to_follow_its_own_user_message(self):
+        for kind in ('read-no-rerun', 'read-wait-running'):
+            for regression in ('future-parent', 'reply-out-of-order', 'reply-spans-turns'):
+                with self.subTest(kind=kind, regression=regression):
+                    self.check_case(kind, regression)
+
     def check_case(self, kind, regression=None):
         waiting = kind == 'read-wait-running'
         target = 'programming.javascript' if waiting else 'transform.filter_data'
         owner = dict(document_id='doc', workflow_id='flow', node_id='node')
+        workflow = dict(workflow_id='flow', tab_tid='MF;cntMain;cntWorkspace;Workspace;t.br;tb-1', prefix='MF;TF-1')
         execution = dict(status='completed', execution_id='doc:root:1')
         model = dict(providerID='openai', modelID='gpt-6.1-terra', variant='high')
         messages = []
@@ -40,9 +53,20 @@ class DesktopReadEvidenceTests(unittest.TestCase):
                 dict(info=dict(sessionID='chat', id=f'u{n}', role='user', time=dict(created=created), model=model),
                      parts=[]),
                 dict(info=dict(sessionID='chat', id=f'a{n}', role='assistant', parentID=f'u{n}', finish='stop',
-                               time=dict(completed=completed), **model),
+                               time=dict(created=created+500, completed=completed), **model),
                      parts=[dict(sessionID='chat', messageID=f'a{n}', type='text')]),
             ])
+        tool = dict(info=dict(sessionID='chat', id='tool', role='assistant', parentID='u1', finish='stop',
+                              time=dict(created=1200, completed=1400), **model),
+                    parts=[dict(sessionID='chat', messageID='tool', type='tool', state=dict(status='completed'))])
+        messages.insert(1, tool)
+        if regression == 'future-parent':
+            tool['info']['parentID'] = 'u2'
+        if regression == 'reply-out-of-order':
+            tool['info']['parentID'] = 'u2'
+            messages.insert(3, messages.pop(1))
+        if regression == 'reply-spans-turns':
+            tool['info']['time']['completed'] = 5500
 
         def event(phase, t, op, *, runtime='runtime', **details):
             return dict(phase=phase, recorded_at=f'1970-01-01T00:00:{t:02d}Z', session_id=runtime,
@@ -58,7 +82,7 @@ class DesktopReadEvidenceTests(unittest.TestCase):
             event('node_checkpoint', 8 if waiting else 3, 'source',
                   result=dict(status='SUCCEEDED', node=owner, execution=execution)),
             event('node_apply_prepared', 9, 'read', request=dict(
-                target=dict(type=target), mode='read_existing_output', finish='done',
+                target=dict(type=target), mode='read_existing_output', finish='done', workflow_ref=workflow,
                 parameters=dict(source_operation_id='source', execution_policy='existing'))),
         ]
         if waiting:
@@ -78,37 +102,41 @@ class DesktopReadEvidenceTests(unittest.TestCase):
             root = Path(directory)
             export, cold_export, warm, cold = (root/name for name in ['chat.json', 'cold-chat.json', 'warm.csv', 'cold.csv'])
             export.write_text(json.dumps(dict(info=dict(id='chat'), messages=messages)))
-            cold_messages = copy.deepcopy(messages[:2])
+            cold_messages = copy.deepcopy([m for m in messages if m['info']['id'] in ('u1', 'a1')])
             for item in cold_messages:
                 item['info']['sessionID'] = 'cold-chat'
                 for part in item['parts']:
                     part['sessionID'] = 'cold-chat'
             cold_messages[0]['info']['time']['created'] = 29000
+            cold_messages[1]['info']['time']['created'] = 30000
             cold_messages[1]['info']['time']['completed'] = 45000
             cold_export.write_text(json.dumps(dict(info=dict(id='cold-chat'), messages=cold_messages)))
 
-            def journal_path(chat, runtime):
+            def journal_path(chat, runtime, url='https://studio.example.test/studio'):
                 folder = root/'runtime'/'generations'/'1'/'chats'/sha256(chat.encode()).hexdigest()/'attempts'/'one'
                 folder.mkdir(parents=True)
                 (folder/'session.json').write_text(json.dumps(dict(
-                    sessionId=runtime, profile=str(folder/'browser-profile'), artifacts=str(folder/'artifacts'))))
+                    sessionId=runtime, loginomUrl=url, profile=str(folder/'browser-profile'), artifacts=str(folder/'artifacts'))))
                 return folder/'execution-events.jsonl'
 
-            journal, cold_journal = journal_path('chat', 'runtime'), journal_path('cold-chat', 'cold-runtime')
+            cold_url = {'foreign-host': 'https://other.example.test/studio',
+                        'foreign-base-path': 'https://studio.example.test/other'}.get(regression, 'https://studio.example.test/studio')
+            journal, cold_journal = journal_path('chat', 'runtime'), journal_path('cold-chat', 'cold-runtime', cold_url)
             csv = 'RowID;Amount\n1;2\n2;4\n3;6\n'
             warm.write_text(csv)
             cold.write_text(csv)
             package = '/owned/package.lgp'
             cold_owner = dict(owner, document_id='cold-doc', workflow_id='cold-flow')
+            cold_workflow = dict(workflow, workflow_id='cold-flow')
             cold_execution = dict(status='completed', execution_id='cold-doc:root:1')
             cold_base = [
                 event('prepare', 30, 'open', runtime='cold-runtime', event='workspace_prepared', state=dict(
                     status='READY', target_verified=True, authenticated=True, document_id='cold-doc',
-                    workflow_ref=dict(workflow_id='cold-flow'), session_id='cold-runtime', loginom_account='test-user',
+                    workflow_ref=cold_workflow, session_id='cold-runtime', loginom_account='test-user',
                     created_draft=False, replayed=False, effect_possible=True, package_ref=dict(path=package, persisted=True),
                     trace=[dict(condition='open_package_dialog', satisfied=True)])),
                 event('node_apply_prepared', 31, 'cold-execute', runtime='cold-runtime',
-                      request=dict(target=dict(type=target, kind='existing', ref=cold_owner), finish='execute',
+                      request=dict(target=dict(type=target, kind='existing', ref=cold_owner), finish='execute', workflow_ref=cold_workflow,
                                    inputs=[], mappings=[], parameters={})),
                 event('node_checkpoint', 32, 'cold-execute', runtime='cold-runtime', result=dict(
                     status='SUCCEEDED', node=cold_owner, execution=cold_execution,
@@ -119,6 +147,7 @@ class DesktopReadEvidenceTests(unittest.TestCase):
                 runtime = 'cold-runtime' if replay else 'runtime'
                 t = 34 if replay else 12
                 context = cold_owner if replay else owner
+                reference = cold_workflow if replay else workflow
                 node = dict(context, node_id='export-node')
                 op = 'cold-export' if replay else 'warm-export'
                 execution_id = f"{context['document_id']}:root:2"
@@ -128,12 +157,12 @@ class DesktopReadEvidenceTests(unittest.TestCase):
                              verification_id=op+'-download', sha256=sha256(data).hexdigest(), bytes=len(data),
                              freshness_basis='native_absence_check_and_completed_execution')
                 graph = dict(complete=True, document_id=context['document_id'],
-                             workflow_ref=dict(workflow_id=context['workflow_id']),
+                             workflow_ref=reference,
                              links=[dict(source=context['node_id'], output=0, target='export-node', input=0)])
                 return [
                     event('node_apply_prepared', t, op, runtime=runtime, request=dict(
                         target=dict(type='exports.text', kind='existing' if replay else 'new', ref=node),
-                        finish='execute', inputs=[], mappings=[], parameters={})),
+                        finish='execute', workflow_ref=reference, inputs=[], mappings=[], parameters={})),
                     event('node_target_checkpoint', t+1, op, runtime=runtime, internal_provenance='node_target_v1',
                           target_state=dict(completed=True, baseline=graph, final_graph=graph)),
                     event('export_file_download_completed', t+2, op, runtime=runtime, id=proof['verification_id'],
@@ -148,16 +177,27 @@ class DesktopReadEvidenceTests(unittest.TestCase):
                         execution=dict(status='completed', execution_id=execution_id), output=dict(file_artifacts=[proof]))),
                 ]
 
+            other_tab = dict(tab_tid=workflow['tab_tid'][:-1]+'2', prefix='MF;TF-2')
+            save_workflow = dict(workflow, **other_tab) if regression == 'foreign-save-tab' else workflow
+            checkpoint = dict(path=package, workflow_ref={k: save_workflow[k] for k in ('tab_tid', 'prefix')},
+                              continuations=[dict(document_id='doc', workflow_ref=workflow)])
+            package_ref = dict(kind='package', path=package, active_identity=package)
+            save_action = 'package.save_as' if waiting else 'package.save_checkpoint'
+            save_result = (dict(action_revision='2', phase='verified', output=dict(package_ref=package_ref, reopened=True))
+                           if waiting else dict(output=dict(save_completed=True, package_ref=package_ref)))
             saves = [
-                event('completed', 21, 'save', action_key='package.save_as', outcome=dict(
-                    action_key='package.save_as', status='SUCCEEDED', cleanup_complete=True,
-                    output=dict(save_completed=True, package_ref=dict(path=package)))),
+                event('completed', 21, 'save', action_key=save_action, checkpoint=checkpoint, outcome=dict(
+                    action_key=save_action, status='SUCCEEDED', cleanup_complete=True, **save_result)),
                 event('saved_package_state_observed', 22, 'save', state=dict(
                     session_id='runtime', document_id='doc', account='test-user', package_path=package, modified=False,
                     observation='after_confirmed_save', read_only=True)),
             ]
             warm_receipts = acquisition(csv.encode())
             cold_receipts = acquisition(csv.encode(), replay=True)
+            if regression == 'foreign-export-tab':
+                warm_receipts[0]['request']['workflow_ref'] = dict(workflow, **other_tab)
+            if regression == 'foreign-open-tab':
+                cold_base[0]['state']['workflow_ref'] = dict(cold_workflow, **other_tab)
 
             def verify(rows, warm_file=warm, cold_file=cold, *, cold_rows=None, warm_rows=None, save_rows=None):
                 def write_events(path, events):
@@ -195,9 +235,25 @@ class DesktopReadEvidenceTests(unittest.TestCase):
                     self.assertNotEqual(verdict.returncode, 0, error)
                     self.assertIn(error, verdict.stderr)
                 return
+            if regression:
+                verdict = verify(events)
+                self.assertNotEqual(verdict.returncode, 0, 'incorrect ownership passed Desktop evidence')
+                self.assertIn({
+                    'foreign-save-tab': 'DESKTOP_OWN_SAVE_UNPROVED',
+                    'foreign-export-tab': 'DESKTOP_CSV_ACQUISITION_UNPROVED',
+                    'foreign-open-tab': 'DESKTOP_COLD_OPEN_UNPROVED',
+                    'foreign-host': 'DESKTOP_COLD_CONNECTION_CHANGED',
+                    'foreign-base-path': 'DESKTOP_COLD_CONNECTION_CHANGED',
+                    'future-parent': 'TWO_TURN_ASSISTANT_PARENT_MISSING',
+                    'reply-out-of-order': 'TWO_TURN_MESSAGE_ORDER',
+                    'reply-spans-turns': 'TWO_TURN_ASSISTANT_OVERLAP',
+                }[regression], verdict.stderr)
+                return
             good = verify(events)
             self.assertEqual(good.returncode, 0, good.stderr)
-            self.assertEqual(json.loads(good.stdout)['status'], 'PASS')
+            evidence = json.loads(good.stdout)
+            self.assertEqual(evidence['status'], 'PASS')
+            self.assertEqual([a['id'] for a in evidence['turns'][0]['assistants']], ['tool', 'a1'])
             for path in [warm, cold]:
                 with self.subTest(actual=path.name):
                     wrong = csv.replace('3;6', '3;42').encode()

@@ -239,7 +239,7 @@ for(const change of [d=>{d.schema.pop();d.sample.forEach(r=>r.pop());},
                                               state=dict(status='error', metadata=dict(interrupted=True)) if mode == 'interrupted'
                                               else dict(status='completed')))
                         messages.append(dict(info=dict(role='assistant', id=assistant, sessionID='chat', parentID=user,
-                                                       finish='stop', time=dict(completed=turn), **model), parts=parts))
+                                                       finish='stop', time=dict(created=turn, completed=turn), **model), parts=parts))
                     runner.write(path, dict(info=dict(id='chat'), messages=messages))
                     result = subprocess.run([sys.executable, '-B', '-', path], input=command, cwd=runner.REPO,
                                             capture_output=True, text=True)
@@ -286,15 +286,15 @@ def turn(n):
    if change[2] is None: del fields[change[1]]
    else: fields[change[1]]=change[2]
   return fields
- db.execute('insert into message values(?,?,?,?)',(f'u{n}','chat',json.dumps(dict(role='user',model=model('user'))),n*3))
+ db.execute('insert into message values(?,?,?,?)',(f'u{n}','chat',json.dumps(dict(role='user',model=model('user'),time=dict(created=n*3))),n*3))
  tool_stop=n==1 and fixture['tool_stop']
- tool=dict(role='assistant',parentID=f'u{n}',finish='stop' if tool_stop else 'tool-calls',time=dict(completed=time.time()),**model('assistant'))
+ tool=dict(role='assistant',parentID=f'u{n}',finish='stop' if tool_stop else 'tool-calls',time=dict(created=n*3+1,completed=n*3+1),**model('assistant'))
  db.execute('insert into message values(?,?,?,?)',(f't{n}','chat',json.dumps(tool),n*3+1))
  db.execute('insert into part values(?,?,?,?,?)',(f'p{n}','chat',f't{n}',json.dumps(dict(type='tool',state=dict(status='completed',output=json.dumps(dict(execution=dict(execution_id=f'native-{n}')))))),n))
  if tool_stop:
   db.commit()
   assert not select.select([sys.stdin],[],[],.7)[0], 'second prompt arrived before the final first reply'
- final=dict(role='assistant',parentID=f'u{n}',finish='stop',time=dict(completed=time.time()),**model('final'))
+ final=dict(role='assistant',parentID=f'u{n}',finish='stop',time=dict(created=n*3+2,completed=n*3+2),**model('final'))
  db.execute('insert into message values(?,?,?,?)',(f'a{n}','chat',json.dumps(final),n*3+2))
  db.execute('insert into part values(?,?,?,?,?)',(f'f{n}','chat',f'a{n}',json.dumps(dict(type='text',text='final reply')),n))
  db.commit()

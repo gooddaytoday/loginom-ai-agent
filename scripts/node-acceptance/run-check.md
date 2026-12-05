@@ -297,7 +297,8 @@ case stage. The first file ties both user messages and every assistant record,
 including intermediate tool-call replies, to their parent turn and session.
 Both verifiers use the last assistant message's own parts to confirm completion.
 A local tool call requiring continuation keeps the turn open even when its
-message has `finish=stop`.
+message has `finish=stop`. Each assistant message must follow its own user
+message in the recorded order, within that turn's timestamps.
 Use the other two for the turn boundary and journal lines for the original
 Execute and the independent second-turn Read. The Read must cite the original
 Execute's operation ID and retain its execution ID.
@@ -376,9 +377,10 @@ the cold step. The independent reviewer performs the following replay.
 3. Give the verifier the two GUI exports, both original attempt journals,
    the source operation ID from turn one and the two downloaded files.
    It checks the SHA-256 chat directory and runtime identity for each
-   journal, the saved path and actual cold Open, the retained node/port
-   and native Export graph link, and each file against its own native
-   download and bytes-verified receipt. Identical CSV contents are valid
+   journal, the Save checkpoint's original Read/Export tab and workflow,
+   the same configured Studio address and exact saved path in the cold Open,
+   the retained node/port and native Export graph link, and each file against
+   its own native download and bytes-verified receipt. Identical CSV contents are valid
    when two independent acquisitions are proved. Save the private receipt
    outside the chat workspace.
 

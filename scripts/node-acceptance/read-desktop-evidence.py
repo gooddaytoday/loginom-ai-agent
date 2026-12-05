@@ -28,19 +28,26 @@ def desktop_journal(journal, chat):
     runtime = metadata['sessionId']
     events = [(n, json.loads(line)) for n, line in enumerate(path.read_text().splitlines(), 1) if line.strip()]
     assert isinstance(runtime, str) and runtime and events and all(e.get('session_id') == runtime for _, e in events), 'DESKTOP_JOURNAL_RUNTIME_CHANGED'
-    return events, runtime
+    address = metadata.get('loginomUrl')
+    assert isinstance(address, str) and address, 'DESKTOP_CONNECTION_UNPROVED'
+    return events, runtime, address
 
 
-def workspace_matches(state, owner):
+def workflow_key(ref):
+    return tuple(ref.get(k) for k in ('workflow_id', 'tab_tid', 'prefix'))
+
+
+def workspace_matches(state, owner, workflow):
     return (state.get('status') == 'READY' and state.get('target_verified') is True
             and state.get('authenticated') is True and state.get('document_id') == owner['document_id']
-            and state.get('workflow_ref', {}).get('workflow_id') == owner['workflow_id'])
+            and workflow_key(state.get('workflow_ref', {})) == workflow)
 
 
-def csv_acquisition(events, owner, path, *, after_line, saved_export=None):
+def csv_acquisition(events, owner, path, *, after_line, workflow, saved_export=None):
     requests = {e['operation_id']: (n, e['request']) for n, e in events if n > after_line
                 and e.get('phase') == 'node_apply_prepared' and e['request']['target']['type'] == 'exports.text'
-                and e['request'].get('finish') == 'execute'}
+                and e['request'].get('finish') == 'execute'
+                and workflow_key(e['request'].get('workflow_ref', {})) == workflow}
     data = path.read_bytes()
     digest = sha256(data).hexdigest()
     matches = []
@@ -69,7 +76,7 @@ def csv_acquisition(events, owner, path, *, after_line, saved_export=None):
             continue
         def linked(graph):
             return (graph.get('complete') is True and graph.get('document_id') == owner['document_id']
-                    and graph['workflow_ref']['workflow_id'] == owner['workflow_id']
+                    and workflow_key(graph['workflow_ref']) == workflow
                     and any(edge.get('source') == owner['node_id'] and edge.get('output') == 0
                             and edge.get('target') == export_node.get('node_id') and edge.get('input') == 0
                             for edge in graph['links']))
@@ -113,7 +120,7 @@ def verify(kind, session_export, journal, source, downloaded, cold_csv, node, co
     runner = runpy.run_path(str(ROOT / 'run-check.py'))
     export = runner['read'](session_export)
     session = export['info']['id']
-    events, runtime = desktop_journal(journal, session)
+    events, runtime, address = desktop_journal(journal, session)
     turns = transport['verified_turns']([m['info'] for m in export['messages']], session,
                                        'openai', 'gpt-6.1-terra', 'high')
     parts = [part for m in export['messages'] for part in m['parts']]
@@ -150,6 +157,9 @@ def verify(kind, session_export, journal, source, downloaded, cold_csv, node, co
     read_line, read = reads[-1]
     result = read['result']
     owner, execution = result['node'], result['execution']['execution_id']
+    workflow = workflow_key(next(e['request']['workflow_ref'] for _, e in requests
+                                 if e['operation_id'] == read['operation_id']))
+    assert all(workflow) and workflow[0] == owner['workflow_id'], 'DESKTOP_READ_WORKFLOW_UNPROVED'
     assert read['session_id'] == original['session_id'] and result['execution']['status'] == 'completed', 'DESKTOP_READ_SESSION_OR_EXECUTION'
     original_checkpoints = [(line, e) for line, e in events if source_line < line < read_lines[read['operation_id']] < read_line
                             and e.get('phase') == 'node_checkpoint' and e.get('operation_id') == source
@@ -188,15 +198,19 @@ def verify(kind, session_export, journal, source, downloaded, cold_csv, node, co
     else:
         assert at(checkpoint) < boundary, 'DESKTOP_RETAINED_EXECUTION_NOT_COMPLETED_BEFORE_READ'
 
-    warm = csv_acquisition(window, owner, downloaded, after_line=read_line)
+    warm = csv_acquisition(window, owner, downloaded, after_line=read_line, workflow=workflow)
     saves = [(n, e) for n, e in window if n > warm['line'] and e.get('phase') == 'completed'
              and e.get('action_key') in ('package.save_checkpoint', 'package.save_as')]
     saved = []
     for n, e in saves:
         outcome = e.get('outcome', {})
         path = outcome.get('output', {}).get('package_ref', {}).get('path')
+        checkpoint = e.get('checkpoint', {})
         if not (isinstance(path, str) and path.startswith('/') and path.endswith('.lgp')
-                and outcome.get('cleanup_complete') is True and runner['save_confirmed']({}, outcome, path)):
+                and outcome.get('cleanup_complete') is True and runner['save_confirmed']({}, outcome, path)
+                and checkpoint.get('path') == path and workflow_key(checkpoint.get('workflow_ref', {}))[1:] == workflow[1:]
+                and any(c.get('document_id') == owner['document_id'] and workflow_key(c['workflow_ref']) == workflow
+                        for c in checkpoint.get('continuations', []))):
             continue
         for state_line, state_event in window:
             state = state_event.get('state', {})
@@ -213,8 +227,9 @@ def verify(kind, session_export, journal, source, downloaded, cold_csv, node, co
     cold_chat = runner['read'](cold_export)
     cold_session = cold_chat['info']['id']
     assert cold_session != session and not downloaded.samefile(cold_csv), 'DESKTOP_COLD_ACQUISITION_REUSED'
-    cold_events, cold_runtime = desktop_journal(cold_journal, cold_session)
+    cold_events, cold_runtime, cold_address = desktop_journal(cold_journal, cold_session)
     assert cold_runtime != runtime, 'DESKTOP_COLD_RUNTIME_REUSED'
+    assert cold_address == address, 'DESKTOP_COLD_CONNECTION_CHANGED'
     cold_turns = transport['verified_turns']([m['info'] for m in cold_chat['messages']], cold_session,
                                             'openai', 'gpt-6.1-terra', 'high')
     assert transport['completed_turn'](cold_turns, 1, [p for m in cold_chat['messages'] for p in m['parts']]), 'DESKTOP_COLD_TURN_UNPROVED'
@@ -231,8 +246,10 @@ def verify(kind, session_export, journal, source, downloaded, cold_csv, node, co
     assert len(cold_runs) == 1, 'DESKTOP_COLD_EXECUTE_UNPROVED'
     cold_run_line, cold_run = cold_runs[0]
     cold_owner = cold_run['request']['target']['ref']
+    cold_workflow = workflow_key(cold_run['request']['workflow_ref'])
+    assert all(cold_workflow) and cold_workflow[0] == cold_owner['workflow_id'], 'DESKTOP_COLD_EXECUTE_UNPROVED'
     opened = [(n, e) for n, e in cold_events if n < cold_run_line and at(e) > end
-              and e.get('event') == 'workspace_prepared' and workspace_matches(e['state'], cold_owner)
+              and e.get('event') == 'workspace_prepared' and workspace_matches(e['state'], cold_owner, cold_workflow)
               and e['state'].get('session_id') == cold_runtime and e['state'].get('loginom_account') == account
               and e['state']['document_id'] != owner['document_id'] and e['state'].get('created_draft') is False
               and e['state'].get('replayed') is False and e['state'].get('effect_possible') is True
@@ -245,7 +262,8 @@ def verify(kind, session_export, journal, source, downloaded, cold_csv, node, co
                   and e['result']['execution'].get('status') == 'completed']
     assert len(cold_reads) == 1, 'DESKTOP_COLD_EXECUTE_UNPROVED'
     cold_read_line, cold_read = cold_reads[0]
-    cold = csv_acquisition(cold_events, cold_owner, cold_csv, after_line=cold_read_line, saved_export=warm['node']['node_id'])
+    cold = csv_acquisition(cold_events, cold_owner, cold_csv, after_line=cold_read_line,
+                           workflow=cold_workflow, saved_export=warm['node']['node_id'])
     assert (cold['node']['node_id'] == warm['node']['node_id'] and cold['destination'] == warm['destination']
             and all(cold[key] != warm[key] for key in ('operation_id', 'execution_id', 'artifact_id', 'verification_id'))), 'DESKTOP_COLD_ACQUISITION_REUSED'
     lines.update(save=save_line, warm_download=warm['download_line'], cold_open=opened[0][0],
