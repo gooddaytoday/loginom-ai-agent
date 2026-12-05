@@ -207,6 +207,7 @@ test("a persisted unknown write correlates with its chat in diagnostics ZIPs", a
   const first = await recordUnknownWrite(journal, chat, operationId, 1)
   const other = await recordUnknownWrite(journal, otherChat, otherOperation, 2)
   const third = await recordUnknownWrite(journal, chat, redactedOperation, 3)
+  const withoutOperation = await recordUnknownWrite(journal, chat, null, 4)
   const ready = `runtime/generations/1/chats/${chatId(chat)}/attempts/ready/execution-events.jsonl`
   put(path.join(loginom, ready), '{"event":"workspace_prepared","state":{"status":"READY"}}\n')
   const logs = path.join(root, "logs")
@@ -223,11 +224,11 @@ test("a persisted unknown write correlates with its chat in diagnostics ZIPs", a
     const files = await unpack(zip)
     const archive = [...files].flatMap(([name, value]) => [name, new TextDecoder().decode(value)]).join("\n")
     for (const value of [
-      operationId, otherOperation, redactedOperation, first.id, other.id, third.id,
+      operationId, otherOperation, redactedOperation, first.id, other.id, third.id, withoutOperation.id,
       password, cookie, "/fixture/1.lgp", "fixture-private-turn", "fixture-private-call",
     ]) expect(archive.includes(value)).toBe(false)
     expect(JSON.parse(new TextDecoder().decode(files.get(ready)))).toMatchObject({ state: { status: "READY" } })
-    const expected = (scoped ? [first, third] : [first, other, third]).map((record) => ({
+    const expected = (scoped ? [first, third, withoutOperation] : [first, other, third, withoutOperation]).map((record) => ({
       chat: record.chat, operation_ref: createHash("sha256").update(record.id).digest("hex"), status: "unknown",
     }))
     const projections = writeProjections(files)
@@ -309,14 +310,14 @@ test("the archive file limit retains Host startup journals ahead of Desktop logs
   expect(manifest.files.filter((file) => file.reason === "file-count")).toHaveLength(2)
 })
 
-async function recordUnknownWrite(journal: string, session: string, operationID: string, index: number) {
+async function recordUnknownWrite(journal: string, session: string, operationID: string | null, index: number) {
   const writes = await writeOutcomes(journal)
   const packagePath = `/fixture/${index}.lgp`
   const record = await writes.begin({
     chat: chatId(session), generation: 1, server: "a".repeat(64),
     effect: "package", operation: "dock_prepare", paths: [packagePath],
     turn: "fixture-private-turn", call: "fixture-private-call",
-    receipt: { operationID, owner: "6dacdbbe-d355-4e8f-aad9-c2308483e481", fresh: true },
+    receipt: { operationID, owner: "6dacdbbe-d355-4e8f-aad9-c2308483e481", fresh: operationID !== null },
     baseline: { document: null, workflow: null, packagePath, savedDigest: null, draft: false },
   })
   await writes.dispatch(record)

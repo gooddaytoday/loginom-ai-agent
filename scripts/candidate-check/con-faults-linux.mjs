@@ -395,8 +395,9 @@ async function con07() {
     .filter((name) => name.endsWith(".json")).map((name) => readFile(join(root, "write-outcomes", name), "utf8").then(JSON.parse)))
   const receipt = (await receipts()).find((value) => value.receipt.operationID === operationId)
   assert.equal(receipt?.status, "unknown")
-  const operationRef = createHash("sha256").update(receipt.id).digest("hex")
   await showResult()
+  currentStep = "CON-07 correlate with chat history before restart"
+  const operationRef = await historyOperationRef()
   await screenshot("con07-history")
   await checkArchive("before restart")
   await settings()
@@ -406,12 +407,8 @@ async function con07() {
   await restart()
   assert.equal((await active()).generation, 2)
   assert((await receipts()).some((value) => value.id === receipt.id && value.status === "unknown"))
-  const { data: history } = await call(`/api/session/${session.id}/message`)
-  const tool = history.flatMap((message) => message.type === "assistant" ? message.content : [])
-    .find((part) => part.type === "tool" && part.name === "loginom_dock_prepare")
-  assert.equal(tool?.state.status, "error")
-  assert.equal(tool.state.metadata?.loginom?.operationId, operationId)
-  assert.equal(tool.state.metadata?.loginom?.step?.outcome, "check_required")
+  currentStep = "CON-07 correlate with chat history after restart"
+  assert.equal(await historyOperationRef(), operationRef)
   assert.deepEqual(fixture.mutations, ["copy", "move"], "The copy must not be reissued on a generation change or restart")
   await showConversation()
   await showResult()
@@ -419,6 +416,18 @@ async function con07() {
   await checkArchive("after restart", true)
   assert.deepEqual(fixture.mutations, ["copy", "move"])
   console.log("CON-07 evidence: copy=1 move=1, reply truncated, generation=2, receipt=unknown in both ZIPs")
+
+  async function historyOperationRef() {
+    const { data: history } = await call(`/api/session/${session.id}/message`)
+    const tool = history.flatMap((message) => message.type === "assistant" ? message.content : [])
+      .find((part) => part.type === "tool" && part.name === "loginom_dock_prepare")
+    assert.equal(tool?.state.status, "error")
+    assert.equal(tool.state.metadata?.loginom?.operationId, operationId)
+    assert.equal(tool.state.metadata?.loginom?.step?.outcome, "check_required")
+    const ref = tool.state.metadata?.loginomOperationRef
+    assert.match(ref ?? "", /^[a-f0-9]{64}$/, "The failed call history must carry the ZIP correlation reference")
+    return ref
+  }
 
   async function checkArchive(stage, passwordChanged = false) {
     currentStep = `CON-07 export ${stage}`

@@ -8,7 +8,7 @@ import { Schema } from "effect"
 import { caseVariantEdits, createCaseByteMatcher, createRedactor, trackedRedaction, type TextEdit, type TrackedRedaction } from "../../loginom-runtime/client/lib/redact.mjs"
 import { connectionStore } from "./connection/connection-store"
 import type { CredentialCodec } from "./connection/credentials"
-import { StepOperationId } from "./step-state"
+import { writeOperationRef } from "./write-operation-ref"
 
 // Shared by Desktop and the standalone CLI: no Electron, no network, read-only
 // access to the profile. Callers supply paths, provenance and known secrets.
@@ -102,7 +102,6 @@ const decodeUnknownWrite = Schema.decodeUnknownSync(Schema.fromJsonString(Schema
   id: Schema.String.check(Schema.isUUID(4)),
   chat: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/)),
   status: Schema.Literal("unknown"),
-  receipt: Schema.Struct({ operationID: StepOperationId }),
 })))
 
 type ExportedWrite = { chat: string; operation_ref: string; status: "unknown" }
@@ -251,7 +250,7 @@ function unknownWriteSources(directory: string, chat: string | undefined, count:
         name: `write-outcomes/unknown-${sources.length + 1}.json`,
         priority: 1,
         // The Host issues the write ID. The tool supplies the operation ID and can put private data in it.
-        write: { chat: hash, operation_ref: sha256(id), status },
+        write: { chat: hash, operation_ref: writeOperationRef(id), status },
       })
     } catch {
       // Receipts may be absent, unreadable, or ineligible for export.

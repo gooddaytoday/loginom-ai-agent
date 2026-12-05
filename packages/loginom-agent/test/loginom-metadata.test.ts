@@ -172,6 +172,25 @@ test("Dock attaches a safe host code when the host refuses a call before produci
   })
 })
 
+test("Dock keeps the Host's correlation reference with either form of uncertain write reply", async () => {
+  const operationRef = "a".repeat(64)
+  const error = dockHostFailure({
+    error: "LOGINOM_CALL_UNCERTAIN",
+    details: { checkWriteOutcome: true, operationId: "copy", operationRef },
+  }, 4)
+  expect(error.metadata).toMatchObject({
+    loginomOperationRef: operationRef, loginom: { operationId: "copy", step: { outcome: "check_required" } },
+  })
+
+  await expect(dockToolResult({
+    isError: true, content: [{ type: "text", text: "state_check_required" }], _meta: { loginomOperationRef: operationRef },
+  }, 4, { toolCallId: "call", copyOperationId: "copy" })).rejects.toMatchObject({
+    metadata: {
+      loginomOperationRef: operationRef, loginom: { operationId: "copy", step: { outcome: "check_required" } },
+    },
+  })
+})
+
 test("Dock passes the accepted write reference to the conflict card without adding it to tool text", () => {
   const writeID = "7e0cba6c-6ae5-4db4-b482-c9d42a0160f7"
   const fileConflict = { writeID, contents: "save" }
