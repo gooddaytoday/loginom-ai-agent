@@ -649,10 +649,11 @@ describe.skipIf(process.platform !== "linux")("loginom commands with the real No
   // reaches the private server of that run; the fake Host records what its server asked for.
   test("run --headless reaches the Host of the run's private server, and strict recovery with its variable", async () => {
     const root = await temporary()
+    const pending = path.join(root, "unsettled-work")
     const starts = path.join(root, "host-starts.jsonl")
     const resources = await fakeHost(
       root,
-      `import { appendFileSync } from "node:fs";
+      `import { appendFileSync, existsSync } from "node:fs";
       process.on("disconnect", () => process.exit(0));
       process.on("message", m => {
         if (m.method === "start") {
@@ -662,6 +663,7 @@ describe.skipIf(process.platform !== "linux")("loginom commands with the real No
         }
         if (m.method === "close") { process.send({ id: m.id, result: { closed: true } }, () => process.exit(0)); return; }
         if (m.method === "connection.status") { process.send({ id: m.id, result: { revision: 0, generation: 0, state: "unconfigured" } }); return; }
+        if (m.method === "work.recovery") { process.send({ id: m.id, result: { unsettledWork: existsSync(${JSON.stringify(pending)}) } }); return; }
         // No Loginom here: a lease or a Dock call fails at once.
         process.send({ id: m.id, error: "LOGINOM_HOST_NOT_READY" });
       });`,
@@ -684,14 +686,152 @@ describe.skipIf(process.platform !== "linux")("loginom commands with the real No
       })
       expect({ flags, code: result.code, stderr: result.stderr }).toEqual({ flags, code: 0, stderr: "" })
     }
+    await fs.writeFile(pending, "")
+    const pendingRun = await run(fixture, ["--format", "json", "--model", "test/test-model", "--", "hi"])
+    expect(pendingRun.code).toBe(4)
+    expect(pendingRun.events.find(event => event.type === "error")?.error?.name).toBe("LOGINOM_RECOVERY_REQUIRED")
     expect(await records(starts)).toEqual([
       { headless: true, strictRecovery: false },
       { headless: false, strictRecovery: false },
       { headless: false, strictRecovery: false },
       { headless: true, strictRecovery: true },
+      { headless: false, strictRecovery: false },
     ])
     expect(await fs.readdir(profile)).not.toContain(".writer")
   }, 120_000)
+
+  test("run --server preserves ordinary success and uncertain Save on a legacy server", async () => {
+    const root = await temporary()
+    const save = {
+      name: "loginom_dock_action_run",
+      input: { action_key: "package.save_checkpoint", operation_id: "save-uncertain" },
+    }
+    const llm = model([
+      { text: "Ответ старого сервера." },
+      { tools: [save] },
+      { text: "Сохранение не подтверждено." },
+      { text: "Ответ нового сервера." },
+      { text: "Ответ до сбоя Host." },
+    ])
+    const resources = await fakeHost(
+      root,
+      `
+      process.on("disconnect", () => process.exit(0));
+      process.on("message", m => {
+        const reply = result => process.send({ id: m.id, result });
+        if (m.method === "start") return reply({ protocol: 1, ready: true, pid: process.pid });
+        if (m.method === "connection.status") return reply({ revision: 1, generation: 1, state: "ready" });
+        if (m.method === "connection.ready") return reply(true);
+        if (m.method === "acquire") return reply({ generation: 1 });
+        if (m.method === "scope") return reply(m.input.scope);
+        if (m.method === "tools") return reply({ tools: [
+          { name: "dock_action_run", inputSchema: { type: "object", properties: {
+            action_key: { type: "string" }, operation_id: { type: "string" },
+          }, required: ["action_key", "operation_id"] } },
+        ] });
+        if (m.method === "call" && m.input.name === "dock_action_run" && m.input.args.action_key === "package.save_checkpoint")
+          return process.send({ id: m.id, error: "LOGINOM_CALL_UNCERTAIN" });
+        if (m.method === "work.recovery") return reply({ unsettledWork: false });
+        if (m.method === "close") return process.send({ id: m.id, result: { closed: true } }, () => process.exit(0));
+        reply(true);
+      });
+    `,
+      { bundledSkills: true },
+    )
+    const profile = path.join(root, "profile")
+    await productProfile(profile, llm.url)
+    const auth = { LOGINOM_AI_AGENT_PASSWORD: "fixture-server-password" }
+    const owner = isolatedEnv(root, {
+      ...auth,
+      LOGINOM_AI_AGENT_CLI_PROFILE: profile,
+      LOGINOM_AI_AGENT_RESOURCES: resources,
+    })
+    const clientRoot = await temporary()
+    const fixture = {
+      env: isolatedEnv(clientRoot, { ...auth, LOGINOM_AI_AGENT_CLI_PROFILE: path.join(clientRoot, "profile") }),
+    }
+    const server = Bun.spawn([process.execPath, "src/loginom-cli.ts", "serve", "--port", "0"], {
+      cwd: cli,
+      env: owner,
+      stdout: "pipe",
+      stderr: "pipe",
+    })
+    try {
+      const url = await listening(server)
+      if (!url) throw new Error(`server did not start: ${await new Response(server.stderr).text()}`)
+      let recovery: "missing" | "ready" | "failed" = "missing"
+      let checks = 0
+      // Reproduce the older server's typed rejection of this method at the HTTP boundary.
+      using endpoint = Bun.serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        fetch(request) {
+          const target = new URL(request.url)
+          if (target.pathname === "/api/rpc/loginom.work/recovery") {
+            checks++
+            if (recovery === "missing")
+              return Response.json(
+                {
+                  _tag: "RpcError",
+                  type: "rpc.method_not_found",
+                  message: "Unknown RPC method: loginom.work.recovery",
+                },
+                { status: 400 },
+              )
+            if (recovery === "failed")
+              return Response.json(
+                {
+                  _tag: "RpcInternalError",
+                  type: "rpc.internal",
+                  message: "Host disconnected",
+                },
+                { status: 500 },
+              )
+          }
+          const proxied = new Request(new URL(target.pathname + target.search, url), request)
+          proxied.headers.set("accept-encoding", "identity")
+          return fetch(proxied)
+        },
+      })
+      const args = ["--server", endpoint.url.href, "--format", "json", "--dir", root, "--model", "test/test-model"]
+      const old = await run(fixture, [...args, "--", "Привет"])
+      const uncertain = await run(fixture, [
+        ...args,
+        "--command",
+        "loginom-automation",
+        "--dangerously-skip-permissions",
+        "--",
+        "Сохрани пакет.",
+      ])
+      const saveResult = uncertain.events.find((event) => event.type === "tool_use" && event.part.tool === save.name)
+      if (!saveResult) throw new Error(uncertain.stdout + uncertain.stderr)
+      expect(saveResult.part.state).toMatchObject({
+        status: "error",
+        error: expect.stringContaining("LOGINOM_CALL_UNCERTAIN"),
+      })
+      recovery = "ready"
+      const modern = await run(fixture, [...args, "--", "Привет"])
+      recovery = "failed"
+      const failed = await run(fixture, [...args, "--", "Привет"])
+      expect(
+        [old, uncertain, modern, failed].map((turn) => ({
+          stderr: turn.stderr,
+          code: turn.code,
+          answer: turn.events.filter((event) => event.type === "text").at(-1)?.part.text,
+          errors: turn.events.filter((event) => event.type === "error").map((event) => event.error.name),
+        })),
+      ).toEqual([
+        { code: 0, answer: "Ответ старого сервера.", errors: [], stderr: "" },
+        { code: 4, answer: "Сохранение не подтверждено.", errors: ["LOGINOM_RECOVERY_REQUIRED"], stderr: "" },
+        { code: 0, answer: "Ответ нового сервера.", errors: [], stderr: "" },
+        { code: 1, answer: "Ответ до сбоя Host.", errors: ["LOGINOM_RUNTIME_UNAVAILABLE"], stderr: "" },
+      ])
+      expect(checks).toBe(4)
+    } finally {
+      server.kill("SIGTERM")
+      await server.exited
+    }
+  }, 30_000)
 
   // 0.4 `standalone-preflight` «strict recovery still blocks an ordinary request before the model…».
   test("strict recovery refuses run before the model and keeps its record", async () => {
@@ -1032,12 +1172,18 @@ async function setupFixture(browser?: "LOGINOM_LOGIN_UNAVAILABLE", skills = fals
 }
 
 // Resources with the pinned Node and a Host entry of the test's own.
-async function fakeHost(root: string, entry: string) {
+async function fakeHost(root: string, entry: string, options?: { bundledSkills?: boolean }) {
   const resources = path.join(root, "resources")
   await fs.mkdir(path.join(resources, "bin"), { recursive: true })
   await fs.mkdir(path.join(resources, "host"))
-  await fs.symlink(node(), path.join(resources, "bin", "node"))
+  const executable = path.join(resources, "bin", "node")
+  if (options?.bundledSkills) await fs.copyFile(node(), executable)
+  else await fs.symlink(node(), executable)
   await fs.writeFile(path.join(resources, "host", "node-host.mjs"), entry)
+  if (options?.bundledSkills) {
+    const files = await copyProductSkillsFixture(resources)
+    await fs.writeFile(path.join(resources, "resource-manifest.json"), JSON.stringify({ protocol: 1, files }))
+  }
   return resources
 }
 

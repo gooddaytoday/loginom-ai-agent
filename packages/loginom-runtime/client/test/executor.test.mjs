@@ -6,7 +6,7 @@ import {mkdtemp,readFile,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import { validateActionParameters } from '../lib/action-catalog.mjs';
-import { actions, selectors, build, Page, nodeParameters, linkPage, linkParameters, run, runtime } from './support/executor-fixture.mjs';
+import { actions, selectors, build, Page, nodeParameters, linkPage, linkParameters, run, runtime, savePackage } from './support/executor-fixture.mjs';
 import {createJavascriptPersistenceSaver, javascriptPersistenceSaveAction} from '../../tools/loginom-acceptance/javascript-persistence-save.mjs';
 import { compactActionResult } from '../lib/user-results.mjs';
 import {actionReply} from '../lib/bridge.mjs';
@@ -232,15 +232,9 @@ test('a lost Save response still reconciles within the inspect wire budget at 20
  page.save=()=>{writes++;save();};
  const evaluate=page.evaluate.bind(page);
  page.evaluate=(fn,arg)=>fn.name==='readSaveGraph'?Promise.resolve(graph):evaluate(fn,arg);
- const runtimeWithLostReply=runtime(page,{execute:async code=>{
-  const result=await page.execute(code);
-  if(result.action_key==='package.save_checkpoint'&&result.status==='SUCCEEDED'&&page.storage.has(path))
-   throw Error('Lost Save response');
-  return result;
- }});
- const stopped=await runtimeWithLostReply.run('package.save_checkpoint',{path,conflict_policy:'fail'},{operationId:'large-save'});
- assert.equal(stopped.status,'AMBIGUOUS');
- const inspected=await runtimeWithLostReply.inspect({operationId:'large-save'});
+ const checkpoint=await savePackage(page,path,'large-save',{loseReply:true});
+ assert.equal(checkpoint.outcome.status,'AMBIGUOUS');
+ const inspected=await checkpoint.inspect();
  assert.equal(inspected.output.state,'resolved');
  assert.equal(inspected.output.outcome.status,'SUCCEEDED');
  assert.equal(inspected.output.outcome.output.package_ref.path,path);
@@ -248,7 +242,7 @@ test('a lost Save response still reconciles within the inspect wire budget at 20
  assert.ok(Buffer.byteLength(JSON.stringify(graph))>46000);
  assert.ok(Buffer.byteLength(modelText)<46000);
  assert.doesNotMatch(JSON.stringify(inspected), new RegExp(marker));
- assert.equal(runtimeWithLostReply.savedGraphBefore('large-save')?.nodes.length,200);
+ assert.equal(checkpoint.savedGraphBefore()?.nodes.length,200);
  assert.equal(writes,1);
 });
 

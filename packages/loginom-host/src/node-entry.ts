@@ -2,6 +2,7 @@ import { createHash } from "node:crypto"
 import { EventEmitter } from "node:events"
 import { isAbsolute } from "node:path"
 import { Option, Schema } from "effect"
+import { SessionID } from "@opencode/schema/session-id"
 import { Loginom } from "./loginom"
 import { createLoginomHost } from "./host"
 import { chatId, loginomHostPort, type HostPort } from "./host-port"
@@ -310,6 +311,11 @@ async function dispatch(message: unknown) {
       } finally {
         cancellable.delete(message.id)
       }
+      return
+    }
+    if (message.method === "work.recovery") {
+      const { sessionID } = Schema.decodeUnknownSync(Schema.Struct({ sessionID: SessionID }))(input)
+      reply({ id: message.id, result: { unsettledWork: await state.host.runRecovery(sessionID) } })
       return
     }
     if (!message.method.startsWith("connection.")) {
