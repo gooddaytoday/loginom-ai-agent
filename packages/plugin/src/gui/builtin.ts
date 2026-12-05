@@ -21,6 +21,7 @@ import {
   type StoreFrom,
 } from "./core.js"
 import type {
+  ComposerModel,
   ComposerNote,
   Desktop,
   Layout,
@@ -803,6 +804,8 @@ export interface ComposerSlotInput {
   readonly isNewSession: boolean
   /** The id of the server that runs the draft (`ServerRef.id`); the `files` paths are on it, also for a new session. */
   readonly server: string
+  /** The resolved model for this composer, when available. */
+  readonly model: Pick<ComposerModel, "providerID" | "modelID"> | undefined
   /** Path attachments already available to this draft; excludes pending uploads and inline media. */
   readonly files: readonly {
     /** The attachment's identity in the draft. */
@@ -1002,6 +1005,8 @@ export interface BuiltinSlotMap extends SlotMap {
   readonly "window.header.end": Record<string, never>
   /** Content immediately below the conversation title bar. */
   readonly "session.header.below": Omit<SlotMap["session.header"], "compact">
+  /** A notice above the root settings pages, independent of the selected tab. */
+  readonly "settings.banner": Record<string, never>
   /** Content immediately above the editable prompt in normal mode. */
   readonly "composer.above": ComposerSlotInput
   /** Actions beside the session location on narrow screens, while the conversation is visible. */
@@ -1303,6 +1308,13 @@ export interface BuiltinContext extends Context {
      * @param query - Optional search parameters for this visit.
      */
     openPage(id: string, query?: URLSearchParams): void
+    /** The workspace in use, retained while visiting contributed pages. */
+    workspace(): {
+      /** Server ID for the workspace. */
+      readonly server: string
+      /** Directory in use, or undefined when the user has only selected a server. */
+      readonly directory?: string
+    } | undefined
   }
   /** The routed session's screen, with structured note attachment for built-ins. */
   readonly screen: Screen & {

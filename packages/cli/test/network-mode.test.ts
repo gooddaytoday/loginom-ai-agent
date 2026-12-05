@@ -3,14 +3,18 @@ import fs from "node:fs/promises"
 import net from "node:net"
 import os from "node:os"
 import path from "node:path"
+import { MachinePolicy } from "@loginom-ai-agent/product/policy"
+import { terminalClosedText } from "@loginom-ai-agent/product/permissions"
+import { ModelServerRpc } from "@loginom-ai-agent/loginom-host/model-server-rpc"
 import { Definition } from "@loginom-ai-agent/loginom-host/network-settings-rpc"
+import { TerminalPolicyRpc } from "@loginom-ai-agent/loginom-host/settings-rpc"
 import { withRegistrationLock } from "@opencode/client/effect/service"
 import { Effect } from "effect"
 import { OpenCode } from "@opencode/client/promise"
 import { NetworkMode } from "../src/network-mode"
 import { ServiceConfig } from "../src/services/service-config"
 import { isolatedEnv } from "./fixture/environment"
-import { scriptedModel } from "./fixture/product-run"
+import { product, productRoot, scriptedModel } from "./fixture/product-run"
 
 // Loginom AI Agent (B2.8, U4): the product's defaults reach the server the CLI starts without Desktop's environment.
 // Each case starts `serve` without the product's switches in the environment (no `LOGINOM_AI_AGENT_DISABLE_*`, no
@@ -27,28 +31,103 @@ afterAll(async () => {
 })
 
 describe("network mode in the global config", () => {
-  test("defaults to online, ignores retired modes, and protects device settings and broken files", async () => {
+  test("defaults to online, supports three modes and falls back to device for a broken file", async () => {
     const config = await temporary("cli-network-read-")
     const write = (name: string, text: string) => Bun.write(path.join(config, name), text)
-    expect(await NetworkMode.read(config)).toBe("online")
+    const absent: MachinePolicy.Result = { kind: "absent", file: path.join(config, "policy.json") }
+    expect(await NetworkMode.read(config, absent)).toBe("online")
     await write("loginom-ai-agent.json", JSON.stringify({ model: "stub/stub-model" }))
-    expect(await NetworkMode.read(config)).toBe("online")
+    expect(await NetworkMode.read(config, absent)).toBe("online")
     await write("loginom-ai-agent.json", JSON.stringify({ network: "device" }))
-    expect(await NetworkMode.read(config)).toBe("device")
+    expect(await NetworkMode.read(config, absent)).toBe("device")
     await write("loginom-ai-agent.jsonc", `{\n  // «Интернет»\n  "network": "online",\n}\n`)
-    expect(await NetworkMode.read(config)).toBe("online")
-    for (const network of ["intranet", "organization"]) {
-      await write("loginom-ai-agent.json", JSON.stringify({ network: "online" }))
-      await write("loginom-ai-agent.jsonc", JSON.stringify({ network }))
-      expect(await NetworkMode.read(config)).toBe("online")
-      await write("loginom-ai-agent.json", JSON.stringify({ network: "device" }))
-      expect(await NetworkMode.read(config)).toBe("device")
-    }
-
+    expect(await NetworkMode.read(config, absent)).toBe("online")
+    await write("loginom-ai-agent.jsonc", JSON.stringify({ network: "intranet" }))
+    expect(await NetworkMode.read(config, absent)).toBe("intranet")
+    await write("loginom-ai-agent.json", JSON.stringify({ network: "online" }))
     await write("loginom-ai-agent.jsonc", `{ "network": "online"`)
-    expect(await NetworkMode.read(config)).toBe("device")
+    expect(await NetworkMode.read(config, absent)).toBe("device")
   })
 })
+
+test.skipIf(process.platform !== "linux")("CLI run sends its model request only to an admitted destination", async () => {
+  const external = scriptedModel([{ text: "External reply" }], "0.0.0.0")
+  const local = scriptedModel([{ text: "Local reply" }])
+  using _externalServer = external.server
+  using _localServer = local.server
+  for (const [mode, url, allowed] of [
+    ["device", external.url, false],
+    ["intranet", external.url, false],
+    ["device", local.url, true],
+    ["online", external.url, true],
+  ] as const) {
+    const { root, project } = await productRoot(url, { network: mode })
+    roots.push(root)
+    const result = await product(root, ["run", "--model", "test/test-model", "--dir", project, "--format", "json", "Policy probe"], {
+      LOGINOM_AI_AGENT_DISABLE_MODELS_FETCH: "true",
+      LOGINOM_AI_AGENT_NO_UPDATE_NOTIFIER: "1",
+      NO_PROXY: "*",
+      no_proxy: "*",
+    })
+    if (allowed) {
+      expect(result.code).toBe(0)
+      expect(result.stdout).toContain(mode === "online" ? "External reply" : "Local reply")
+    } else {
+      expect(result.code).toBe(1)
+      expect(result.stdout + result.stderr).toContain("Model destination is blocked by the network mode")
+      expect(external.hits.count).toBe(0)
+    }
+  }
+  expect(external.hits.count).toBeGreaterThan(0)
+}, 60_000)
+
+test.skipIf(process.env.LOGINOM_AI_AGENT_TEST_DESTINATION_TMPFS !== "1")(
+  "CLI run applies a protected destination list and rejects an invalid machine policy",
+  async () => {
+    const file = MachinePolicy.filePath(process.platform)
+    const directory = path.dirname(file)
+    const mounts = (await fs.readFile("/proc/self/mountinfo", "utf8")).split("\n")
+    expect(mounts.some((line) => line.split(" ")[4] === directory && line.split(" - ")[1]?.startsWith("tmpfs "))).toBe(true)
+    expect(await fs.readdir(directory)).toEqual([])
+    const model = scriptedModel([{ text: "Approved model reply" }], "192.0.2.3")
+    using _server = model.server
+    const origin = new URL(model.url).origin
+    const cases = [
+      ['{"network":"device"}', false],
+      ['{', false],
+      ['{"network":"intranet"}', false],
+      [JSON.stringify({ network: "intranet", allowedDestinations: [origin] }), true],
+    ] as const
+
+    try {
+      for (const [policy, allowed] of cases) {
+        const next = path.join(directory, "next.json")
+        await fs.writeFile(next, policy, { mode: 0o644 })
+        await fs.rename(next, file)
+        const { root, project } = await productRoot(model.url)
+        roots.push(root)
+        const result = await product(root, ["run", "--model", "test/test-model", "--dir", project, "--format", "json", "Policy probe"], {
+          LOGINOM_AI_AGENT_DISABLE_MODELS_FETCH: "true",
+          LOGINOM_AI_AGENT_NO_UPDATE_NOTIFIER: "1",
+          NO_PROXY: "*",
+          no_proxy: "*",
+        })
+
+        expect(result.code).toBe(allowed ? 0 : 1)
+        if (allowed) {
+          expect(result.stdout).toContain("Approved model reply")
+          expect(model.hits.count).toBeGreaterThan(0)
+        } else {
+          expect(result.stdout + result.stderr).toContain("Model destination is blocked by the network mode")
+          expect(model.hits.count).toBe(0)
+        }
+      }
+    } finally {
+      await fs.unlink(file)
+    }
+  },
+  90_000,
+)
 
 test("settings RPC strips proxy credentials and keeps the active port until restart", async () => {
   const root = await temporary("cli-network-settings-")
@@ -78,6 +157,7 @@ test("settings RPC strips proxy credentials and keeps the active port until rest
         const status = await settings.status({}, location)
         expect(status).toEqual({
           proxy: { source: "environment", hosts: ["127.0.0.1:1"], routeFingerprint: expect.any(String) },
+          network: { mode: "online", locked: false, preference: "online" },
           port: { current, saved: current, editable: true, maximum },
         })
         if (process.platform === "win32") expect(await settings.savePort({ port: 0x8000 }, location)).toBe("invalid")
@@ -95,7 +175,8 @@ test("settings RPC strips proxy credentials and keeps the active port until rest
       root,
       async (call, client) => {
         await active(call, root)
-        const status = await client.rpc(Definition).status({}, location)
+        const settings = client.rpc(Definition)
+        const status = await settings.status({}, location)
         expect(status.port).toEqual({
           current: saved,
           saved,
@@ -105,14 +186,248 @@ test("settings RPC strips proxy credentials and keeps the active port until rest
         expect(status.proxy.hosts).toEqual(["127.0.0.1:1"])
         expect(status.proxy.routeFingerprint).toMatch(/^[a-f0-9]{64}$/)
         expect(status.proxy.routeFingerprint).not.toBe(result.value)
+        expect(await settings.saveMode({ mode: "intranet" }, location)).toBe("saved")
+        expect((await settings.status({}, location)).network).toEqual({
+          mode: "intranet",
+          preference: "intranet",
+          locked: false,
+        })
       },
       { ...env, no_proxy: "internal.example" },
+      ["--service"],
+    )
+    await serve(
+      root,
+      async (call, client) => {
+        await active(call, root)
+        const status = await client.rpc(Definition).status({}, location)
+        expect(status.network).toEqual({ mode: "intranet", preference: "intranet", locked: false })
+        expect(status.proxy.hosts).toEqual([])
+      },
+      env,
       ["--service"],
     )
   } finally {
     await close(occupied)
   }
 }, 60_000)
+
+test.skipIf(process.env.LOGINOM_AI_AGENT_TEST_POLICY_TMPFS !== "1")(
+  "a live intranet policy replaces the inherited model proxy with the system PAC",
+  async () => {
+    const file = MachinePolicy.filePath(process.platform)
+    const directory = path.dirname(file)
+    const mounts = (await fs.readFile("/proc/self/mountinfo", "utf8")).split("\n")
+    expect(mounts.some((line) => line.split(" ")[4] === directory && line.split(" - ")[1]?.startsWith("tmpfs "))).toBe(true)
+    expect(await fs.readdir(directory)).toEqual([])
+    using model = Bun.serve({
+      hostname: "0.0.0.0",
+      port: 0,
+      fetch: () => Response.json({ data: [{ id: "fixture-model" }] }),
+    })
+    const { root, project } = await productRoot(model.url.href, { network: "online" })
+    roots.push(root)
+    const hits = { inherited: 0, system: 0, pac: 0 }
+    const proxy = async (name: "inherited" | "system") => {
+      const relay = net.createServer((socket) => {
+        socket.once("data", (chunk) => {
+          hits[name]++
+          const address = model.url
+          const upstream = net.connect(Number(address.port), "127.0.0.1")
+          upstream.on("error", () => socket.destroy())
+          socket.on("error", () => upstream.destroy())
+          socket.on("close", () => upstream.destroy())
+          const request = chunk.toString("latin1")
+          if (request.startsWith("CONNECT ")) socket.write("HTTP/1.1 200 Connection Established\r\n\r\n")
+          else upstream.write(request.replace(/^(\S+) http:\/\/[^/]+/, "$1 "), "latin1")
+          socket.pipe(upstream).pipe(socket)
+        })
+      })
+      await new Promise<void>((resolve) => relay.listen(0, "127.0.0.1", resolve))
+      return { host: `127.0.0.1:${boundPort(relay)}`, [Symbol.asyncDispose]: () => close(relay) }
+    }
+    await using inherited = await proxy("inherited")
+    await using system = await proxy("system")
+    const inheritedUrl = `http://${inherited.host}`
+    using pac = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch() {
+        hits.pac++
+        return new Response(`function FindProxyForURL(url, host) { return "PROXY ${system.host}"; }`)
+      },
+    })
+    await Bun.write(path.join(root, "gsettings"), [
+      "#!/bin/sh",
+      `echo "org.gnome.system.proxy mode 'auto'"`,
+      `echo "org.gnome.system.proxy autoconfig-url '${pac.url.href}'"`,
+    ].join("\n"))
+    await fs.chmod(path.join(root, "gsettings"), 0o700)
+    try {
+      await serve(root, async (call, client, pid) => {
+        await active(call, project)
+        const location = { location: { directory: project } }
+        const status = () => client.rpc(Definition).status({}, location)
+        const discover = async () => {
+          expect(await client.rpc(ModelServerRpc).discover({ address: model.url.href }, location))
+            .toEqual({ ok: true, value: ["fixture-model"] })
+        }
+        expect((await status()).proxy.source).toBe("environment")
+        await discover()
+        expect(hits.inherited).toBeGreaterThan(0)
+        expect(hits.system).toBe(0)
+        const inheritedBefore = hits.inherited
+        await fs.writeFile(file, JSON.stringify({
+          network: "intranet", allowedDestinations: [model.url.origin],
+        }), { mode: 0o644 })
+        const current = await status()
+        expect(current.network?.mode).toBe("intranet")
+        expect(current.proxy).toEqual({
+          source: "gnome",
+          hosts: [system.host],
+          routeFingerprint: expect.stringMatching(/^[a-f0-9]{64}$/),
+        })
+        await discover()
+        expect(hits.pac).toBe(1)
+        expect(hits.system).toBeGreaterThan(0)
+        expect(hits.inherited).toBe(inheritedBefore)
+        expect(await Bun.file(`/proc/${pid}/stat`).exists()).toBe(true)
+      }, {
+        PATH: root + path.delimiter + process.env.PATH,
+        XDG_CURRENT_DESKTOP: "GNOME",
+        HTTP_PROXY: inheritedUrl, http_proxy: inheritedUrl,
+        HTTPS_PROXY: inheritedUrl, https_proxy: inheritedUrl,
+        ALL_PROXY: inheritedUrl, all_proxy: inheritedUrl,
+        LOGINOM_AI_AGENT_DISABLE_MODELS_FETCH: "true",
+      })
+    } finally {
+      await fs.rm(file, { force: true })
+    }
+  }, 60_000,
+)
+
+// Use a disposable Linux container with a dedicated tmpfs mounted at the real policy directory.
+test.skipIf(process.env.LOGINOM_AI_AGENT_TEST_POLICY_TMPFS !== "1")(
+  "a running service applies and releases a protected machine policy and cancels active operations",
+  async () => {
+    const file = MachinePolicy.filePath(process.platform)
+    const directory = path.dirname(file)
+    const mounts = (await fs.readFile("/proc/self/mountinfo", "utf8")).split("\n")
+    expect(mounts.some((line) => line.split(" ")[4] === directory && line.split(" - ")[1]?.startsWith("tmpfs "))).toBe(true)
+    expect(await fs.readdir(directory)).toEqual([])
+
+    const root = await temporary("cli-live-machine-policy-")
+    const started = Promise.withResolvers<void>()
+    const cancelled = Promise.withResolvers<void>()
+    let requests = 0
+    const catalog = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch() {
+        requests++
+        if (requests > 1) return Response.json({})
+        return new Response(new ReadableStream({
+          start(stream) {
+            stream.enqueue(new TextEncoder().encode("{"))
+            started.resolve()
+          },
+          cancel() {
+            cancelled.resolve()
+          },
+        }))
+      },
+    })
+    const deploy = async (mode: NetworkMode.Mode, permissions = 0o644) => {
+      const temporary = path.join(directory, "next.json")
+      await fs.writeFile(temporary, JSON.stringify({ network: mode }), { mode: permissions })
+      await fs.chmod(temporary, permissions)
+      await fs.rename(temporary, file)
+    }
+    const query = `location[directory]=${encodeURIComponent(root)}`
+    const location = { location: { directory: root } }
+
+    try {
+      await serve(root, async (call, client) => {
+        await active(call, root)
+        const settings = client.rpc(Definition)
+        const status = async () => (await settings.status({}, location)).network
+        const terminal = async () =>
+          (await call("POST", `/api/rpc/loginom.permission/terminalPolicy?${query}`, { input: {} })).output
+        const probe = async () =>
+          (await call("POST", `/api/rpc/loginom.model-server/catalogAvailable?${query}`, { input: {} })).output
+        const session = (await call("POST", "/api/session", { location: { directory: root } })).data.id
+        const shell = `/api/session/${session}/shell`
+        const persistent = `/api/experimental/session/${session}/terminal`
+        const pty = `/api/pty?${query}`
+
+        expect(await status()).toMatchObject({ mode: "online", locked: false })
+        expect(await terminal()).toEqual({ disabled: false })
+        await started.promise
+        const running = call("POST", shell, { command: "touch running; exec sleep 60" })
+        void running.catch(() => undefined)
+        const deadline = Date.now() + 10_000
+        while (!(await Bun.file(path.join(root, "running")).exists()) && Date.now() < deadline) await Bun.sleep(25)
+        expect(await Bun.file(path.join(root, "running")).exists()).toBe(true)
+        await call("POST", pty, { command: "/bin/sh", args: ["-c", "exec sleep 60"] })
+        await call("POST", persistent, {
+          command: "/bin/sh", args: ["-c", "exec sleep 60"], env: {}, title: "Open",
+        })
+        expect((await call("GET", persistent)).data).toHaveLength(1)
+
+        await deploy("device")
+        await Promise.race([Promise.all([cancelled.promise, running]), Bun.sleep(8_000).then(() => {
+          throw Error("The catalog request or shell did not stop")
+        })])
+        await expect(call("POST", shell, { command: "echo closed" })).rejects.toThrow("403")
+        await expect(call("POST", persistent, { args: [], env: {}, title: "Closed" })).rejects.toThrow(/403 .*ForbiddenError/)
+        await expect(call("POST", pty, { command: "/bin/sh" })).rejects.toThrow("403")
+        expect(await status()).toEqual({ mode: "device", locked: true, policyFile: file })
+        expect(await terminal()).toEqual({ disabled: true, source: "administrator" })
+        expect(await settings.saveMode({ mode: "intranet" }, location)).toBe("managed")
+        expect(await probe()).toMatchObject({ ok: true, value: false })
+        expect((await call("GET", pty)).data).toEqual([])
+        const removedBy = Date.now() + 8_000
+        while ((await call("GET", persistent)).data.length && Date.now() < removedBy) await Bun.sleep(25)
+        expect((await call("GET", persistent)).data).toEqual([])
+        expect(requests).toBe(1)
+
+        await deploy("online", 0o666)
+        expect(await status()).toMatchObject({
+          mode: "device",
+          locked: true,
+          policyError: { file, reason: "permissions" },
+        })
+        expect(await terminal()).toEqual({ disabled: true, source: "policy-error" })
+
+        const report = await call("POST", `/api/rpc/loginom.diagnostics/report?${query}`, { input: {} })
+        expect(JSON.parse(report.output)).toMatchObject({
+          network: "device",
+          policy: "invalid",
+          policyDetails: { file, reason: "permissions" },
+        })
+
+        await deploy("online")
+        expect(await status()).toEqual({ mode: "online", locked: true, policyFile: file })
+        expect(await terminal()).toEqual({ disabled: false })
+        expect(await probe()).toMatchObject({ ok: true, value: true })
+        expect(requests).toBe(2)
+        await call("POST", shell, { command: "echo reopened" })
+        await fs.unlink(file)
+        expect(await status()).toEqual({ mode: "online", locked: false, preference: "online" })
+        const outcomes = await Promise.all([
+          settings.saveMode({ mode: "intranet" }, location),
+          status(),
+        ])
+        expect(outcomes[0]).toBe("saved")
+        expect(await status()).toEqual({ mode: "intranet", locked: false, preference: "intranet" })
+      }, { LOGINOM_AI_AGENT_MODELS_URL: catalog.url.href.replace(/\/$/, "") }, ["--service", "--port", "0"])
+    } finally {
+      await catalog.stop(true)
+      await fs.rm(file, { force: true })
+    }
+  },
+  45_000,
+)
 
 test("starting the same managed service after saving a different port keeps the registered owner", async () => {
   const root = await temporary("cli-network-single-owner-")
@@ -604,7 +919,7 @@ describe("product defaults of the server", () => {
     expect(result.value).toMatchObject({ report: { model: "[redacted]" }, preview: { model: "[redacted]" } })
   }, 60_000)
 
-  test("all working directories use the server's startup terminal policy until restart", async () => {
+  test("all working directories see the live terminal policy", async () => {
     const root = await temporary("cli-terminal-mode-")
     const first = path.join(root, "first")
     const second = path.join(root, "second")
@@ -631,20 +946,151 @@ describe("product defaults of the server", () => {
     const closed = await serve(root, async (call) => {
       expect(await policy(call, first)).toEqual({ disabled: true, effect: "deny" })
       await write("online")
+      expect(await policy(call, first)).toEqual({ disabled: false, effect: "ask" })
+      expect(await policy(call, second)).toEqual({ disabled: false, effect: "ask" })
+      await write("intranet")
       expect(await policy(call, first)).toEqual({ disabled: true, effect: "deny" })
       expect(await policy(call, second)).toEqual({ disabled: true, effect: "deny" })
-    })
+    }, { LOGINOM_AI_AGENT_DISABLE_MODELS_FETCH: "true" })
     expect(closed.requests).toEqual([])
-
-    await serve(
-      root,
-      async (call) => {
-        expect(await policy(call, first)).toEqual({ disabled: false, effect: "ask" })
-        expect(await policy(call, second)).toEqual({ disabled: false, effect: "ask" })
-      },
-      { LOGINOM_AI_AGENT_DISABLE_MODELS_FETCH: "true" },
-    )
   }, 60_000)
+
+  for (const kind of ["legacy", "persistent"] as const) {
+    test.skipIf(process.platform === "win32" || (kind === "persistent" && !process.env.LOGINOM_AI_AGENT_PTY_BIN))(
+      `tightening a live contour closes an open PTY (${kind})`, async () => {
+        const model = scriptedModel([])
+        using _server = model.server
+        const { root, project, profile } = await productRoot(model.url, { model: "test/test-model", network: "device" })
+        roots.push(root)
+        const result = await serve(root, async (call, client) => {
+          await active(call, project)
+          const location = { directory: project }
+          const settings = client.rpc(Definition)
+          const terminal = () => client.rpc(TerminalPolicyRpc).terminalPolicy({}, { location })
+          expect(await terminal()).toEqual({ disabled: true, source: "network" })
+
+          const sessionID = (await call("POST", "/api/session", { location })).data.id
+          const spec = { cwd: project, command: "/bin/cat", args: [], title: "Live network", env: {} }
+          const open = async () => kind === "legacy"
+            ? (await client.pty.create({ location, ...spec })).data
+            : client.experimental.persistentPty.create({ sessionID, ...spec })
+          const list = async (signal?: AbortSignal) => kind === "legacy"
+            ? (await client.pty.list({ location }, { signal })).data
+            : client.experimental.persistentPty.list({ sessionID }, { signal })
+
+          for (const mode of ["device", "intranet"] as const) {
+            expect(await settings.saveMode({ mode: "online" }, { location })).toBe("saved")
+            expect(await terminal()).toEqual({ disabled: false })
+
+            const pty = await open()
+            expect(pty.status).toBe("running")
+            expect((await list()).map(({ id }) => id)).toEqual([pty.id])
+
+            expect(await settings.saveMode({ mode }, { location })).toBe("saved")
+            expect(await terminal()).toEqual({ disabled: true, source: "network" })
+            const deadline = AbortSignal.timeout(10_000)
+            while ((await list(deadline)).length > 0) {
+              deadline.throwIfAborted()
+              await Bun.sleep(25)
+            }
+          }
+        }, { LOGINOM_AI_AGENT_CONFIG_DIR: profile.config, LOGINOM_AI_AGENT_DISABLE_MODELS_FETCH: "true" })
+        expect(result.requests).toEqual([])
+        expect(model.hits.count).toBe(0)
+      }, 60_000,
+    )
+  }
+
+  for (const mode of ["device", "intranet"] as const) {
+    test.skipIf(process.platform === "win32" || !process.env.LOGINOM_AI_AGENT_PTY_BIN)(
+      `tightening a live contour to ${mode} closes an inherited PTY`,
+      async () => {
+        const model = scriptedModel([])
+        using _server = model.server
+        const { root, project, profile } = await productRoot(model.url, { model: "test/test-model", network: "online" })
+        roots.push(root)
+        const env = { LOGINOM_AI_AGENT_DISABLE_MODELS_FETCH: "true" }
+        await Bun.write(path.join(root, "config", "loginom-ai-agent.json"), Bun.file(path.join(profile.config, "loginom-ai-agent.json")))
+        const listener = await listen()
+        const port = boundPort(listener)
+        await close(listener)
+        await Bun.write(path.join(root, "config", "service-local.json"), JSON.stringify({ port, password }))
+        const args = ["--service"]
+        const location = { directory: project }
+        const original = await serve(root, async (call, client, pid) => {
+          await active(call, project)
+          const sessionID = (await call("POST", "/api/session", { location })).data.id
+          const terminal = await client.experimental.persistentPty.create({
+            sessionID,
+            cwd: project,
+            command: "/bin/sh",
+            args: ["-c", 'while IFS= read -r line; do printf "%s\\n" "$line" >> input; done'],
+            title: "Inherited terminal",
+            env: {},
+          })
+          const { handoff } = await client.experimental.persistentPty.handoff()
+          expect(handoff).not.toBeNull()
+          return { sessionID, terminal, handoff, pid }
+        }, env, args)
+        const { sessionID, terminal, handoff, pid } = original.value
+        const replacement = await serve(root, async (call, client, replacementPID, url) => {
+          await active(call, project)
+          expect(replacementPID).not.toBe(pid)
+          const pty = client.experimental.persistentPty
+          expect(await pty.list({ sessionID })).toMatchObject([{ id: terminal.id, pid: terminal.pid, status: "running" }])
+          expect(process.kill(terminal.pid, 0)).toBe(true)
+          const connectToken = () => pty.connectToken({ ptyID: terminal.id, "x-opencode-ticket": "1" })
+          const { ticket } = await connectToken()
+          const connect = new URL(`/api/experimental/persistent-pty/${terminal.id}/connect`, url)
+          connect.protocol = "ws:"
+          connect.searchParams.set("ticket", ticket)
+          const socket = new WebSocket(connect)
+          const attached = Promise.withResolvers<void>()
+          const ready = AbortSignal.timeout(5_000)
+          ready.addEventListener("abort", () => attached.reject(ready.reason), { once: true })
+          socket.addEventListener("message", ({ data }) => {
+            if (typeof data === "string" && data.includes('"type":"replay_complete"')) attached.resolve()
+          })
+          socket.addEventListener("close", () => attached.reject(new Error("PTY connection closed")), { once: true })
+          try {
+            await attached.promise
+            socket.send("accepted\n")
+            const input = path.join(project, "input")
+            while (!(await Bun.file(input).exists()) || (await fs.readFile(input, "utf8")) !== "accepted\n") {
+              ready.throwIfAborted()
+              await Bun.sleep(20)
+            }
+
+            expect(await client.rpc(Definition).saveMode({ mode }, { location })).toBe("saved")
+            if (socket.readyState === WebSocket.OPEN) socket.send("blocked\n")
+            expect(await client.rpc(TerminalPolicyRpc).terminalPolicy({}, { location }))
+              .toEqual({ disabled: true, source: "network" })
+            await expect(connectToken()).rejects.toThrow(terminalClosedText)
+
+            const deadline = AbortSignal.timeout(5_000)
+            let running = true
+            while (running && !deadline.aborted) {
+              try {
+                process.kill(terminal.pid, 0)
+              } catch (error) {
+                if (!(error instanceof Error && "code" in error && error.code === "ESRCH")) throw error
+                running = false
+              }
+              if (running) await Bun.sleep(20)
+            }
+            expect(await fs.readFile(input, "utf8")).toBe("accepted\n")
+            expect(running).toBe(false)
+            expect(await pty.list({ sessionID })).toEqual([])
+          } finally {
+            socket.close()
+          }
+        }, { ...env, LOGINOM_AI_AGENT_PTY_HANDOFF: JSON.stringify(handoff) }, args)
+        expect([...original.requests, ...replacement.requests]).toEqual([])
+        expect(model.hits.count).toBe(0)
+      },
+      60_000,
+    )
+  }
 
   test("«Только этот компьютер» repeats S6 without a request off loopback", async () => {
     const root = await temporary("cli-network-device-")
@@ -879,7 +1325,7 @@ type Call = ReturnType<typeof api>
 // `serve --port 0` (or `args`) in an isolated home with a recording proxy stub; `run` drives it, then the server stops.
 async function serve<A>(
   root: string,
-  run: (call: Call, client: ReturnType<typeof OpenCode.make>, pid: number) => Promise<A>,
+  run: (call: Call, client: ReturnType<typeof OpenCode.make>, pid: number, url: string) => Promise<A>,
   overrides: Record<string, string | undefined> = {},
   args = ["--port", "0"],
   windows?: { accessDeniedPort?: number },
@@ -939,7 +1385,7 @@ async function serve<A>(
       baseUrl: url,
       headers: { authorization: `Basic ${btoa(`loginom-ai-agent:${secret}`)}` },
     })
-    const value = await run(api(url, secret), client, child.pid)
+    const value = await run(api(url, secret), client, child.pid, url)
     return { value, requests }
   } finally {
     child.kill("SIGTERM")

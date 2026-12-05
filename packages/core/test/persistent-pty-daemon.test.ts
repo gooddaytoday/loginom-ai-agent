@@ -1,12 +1,48 @@
 import { expect } from "bun:test"
 import { spawn } from "node:child_process"
-import { mkdir, writeFile } from "node:fs/promises"
+import { mkdir, rename, rm, writeFile } from "node:fs/promises"
 import net from "node:net"
 import path from "node:path"
 import { Effect, Fiber } from "effect"
 import { makeDaemonTransport } from "../src/persistent-pty/daemon"
 import { frame, listen, pong, temporaryDirectory, terminal, writeRegistration } from "./fixture/persistent-pty-daemon"
 import { it } from "./lib/effect"
+
+for (const payload of [
+  { op: "create_pty" },
+  { op: "input", id: 1, attachment_id: "controller", cols: 80, rows: 24, data_base64: "YWJj" },
+]) {
+  it.live(`blocks queued ${payload.op} when policy tightens during the daemon connection`, () =>
+    Effect.gen(function* () {
+      const { root, directory } = yield* temporaryRuntime()
+      const socketPath = path.join(directory, "daemon.sock")
+      const arrived = Promise.withResolvers<void>()
+      const resume = Promise.withResolvers<void>()
+      let allowed = true
+      let dispatched = 0
+      yield* listen(socketPath, (_socket, request) => {
+        if (request.op === "ping") {
+          arrived.resolve()
+          return resume.promise.then(() => ({ ...pong, instance_id: "daemon" }))
+        }
+        if (request.op === payload.op) dispatched++
+        return { type: "ok" }
+      })
+      yield* Effect.promise(() => writeRegistration(directory, socketPath, "daemon"))
+      const daemon = yield* makeDaemonTransport(root, "daemon")
+      const send = daemon.request(payload, payload.op === "create_pty", Effect.sync(() => allowed))
+      const pending = yield* send.pipe(Effect.result, Effect.forkScoped)
+      yield* Effect.promise(() => arrived.promise)
+      allowed = false
+      resume.resolve()
+      expect(yield* Fiber.join(pending)).toMatchObject({ _tag: "Failure", failure: { kind: "policy" } })
+      expect(dispatched).toBe(0)
+      allowed = true
+      expect(yield* send).toEqual({ type: "ok" })
+      expect(dispatched).toBe(1)
+    }),
+  )
+}
 
 it.live("rediscovers a same-protocol daemon after its registration rotates", () =>
   Effect.gen(function* () {
@@ -285,6 +321,35 @@ it.live("stops a discovered inherited daemon when adoption fails", () =>
     expect(shutdowns).toBe(1)
   }),
 )
+
+if (process.platform !== "win32")
+  it.live("waits for inherited daemon cleanup when the PTY list connection fails", () =>
+    Effect.gen(function* () {
+      const { root, directory } = yield* temporaryRuntime()
+      const socketPath = path.join(directory, "daemon.sock")
+      const registration = path.join(directory, "service.json")
+      yield* listen(socketPath, () => pong, async (owner) => {
+        owner.once("close", async () => {
+          await Bun.sleep(100)
+          await rm(registration, { force: true })
+        })
+        // Existing connections survive, but the post-handoff list cannot connect.
+        await rename(socketPath, path.join(directory, "unreachable.sock"))
+      })
+      yield* Effect.promise(() => writeRegistration(directory, socketPath))
+
+      const daemon = yield* makeDaemonTransport(root, "fresh", undefined, {
+        directory,
+        instanceID: "test",
+        ticket: "ticket",
+        expiresAt: Date.now() + 60_000,
+        listTerminals: true,
+      })
+
+      expect(yield* Effect.promise(() => Bun.file(registration).exists())).toBeFalse()
+      expect(yield* daemon.requestIfRunning({ op: "list" })).toBeUndefined()
+    }),
+  )
 
 function poll(ready: () => boolean) {
   return Effect.gen(function* () {

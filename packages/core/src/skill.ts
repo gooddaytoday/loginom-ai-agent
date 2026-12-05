@@ -96,6 +96,7 @@ export const prepare = Effect.fn("Skill.prepare")(function* (
 export type Data = {
   skills: Map<ID, Types.DeepMutable<Info>>
   files: Map<ID, ReadonlyMap<string, string>>
+  aliases: Map<ID, ID>
 }
 
 export type Editor = {
@@ -104,6 +105,7 @@ export type Editor = {
   add: (skill: Info, files?: Readonly<Record<string, string>>) => void
   update: (id: string, update: (skill: Types.DeepMutable<Info>) => void) => void
   remove: (id: string) => void
+  alias: (from: string, to: string) => void
 }
 
 export interface Interface extends State.Transformable<Editor> {
@@ -121,7 +123,7 @@ const layer = Layer.effect(
 
     const state = State.create<Data, Editor>({
       name: "skill",
-      initial: () => ({ skills: new Map(), files: new Map() }),
+      initial: () => ({ skills: new Map(), files: new Map(), aliases: new Map() }),
       editor: (editor) => ({
         list: () => Array.from(editor.skills.values()),
         get: (id) => editor.skills.get(ID.make(id)),
@@ -145,6 +147,9 @@ const layer = Layer.effect(
           update(current)
           current.id = key
         },
+        alias: (from, to) => {
+          editor.aliases.set(ID.make(from), ID.make(to))
+        },
         remove: (id) => {
           const key = ID.make(id)
           editor.skills.delete(key)
@@ -154,6 +159,7 @@ const layer = Layer.effect(
       notify: State.changes(
         (data) => [
           Array.from(data.skills.values()),
+          Array.from(data.aliases),
           Array.from(data.files, ([id, entries]) => [id, Array.from(entries)]),
         ],
         () => bus.publish(Skill.Event.Updated, {}).pipe(Effect.asVoid),
@@ -164,11 +170,13 @@ const layer = Layer.effect(
       transform: state.transform,
       reload: state.reload,
       get: Effect.fn("Skill.get")(function* (id) {
-        return state.get().skills.get(id)
+        const current = state.get()
+        return current.skills.get(id) ?? current.skills.get(current.aliases.get(id) ?? id)
       }),
       files: Effect.fn("Skill.files")(function* (id) {
         const current = state.get()
-        return current.skills.has(id) ? current.files.get(id) : undefined
+        const target = current.skills.has(id) ? id : current.aliases.get(id)
+        return target && current.skills.has(target) ? current.files.get(target) : undefined
       }),
       list: Effect.fn("Skill.list")(function* () {
         return Array.from(state.get().skills.values())

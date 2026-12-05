@@ -109,8 +109,9 @@ type Source = { name: string; priority: number; entry?: DiagnosticsEntry; chat?:
 const MAX_DUMP_BYTES = 8 * 1024 * 1024
 
 export function administratorReport(input: {
-  network: "online" | "device" | null
+  network: "online" | "intranet" | "device" | null
   policy: "absent" | "present" | "invalid"
+  policyDetails?: { file: string; reason?: string }
   address: string
   model: string | null
   knownSecrets: readonly string[]
@@ -124,6 +125,9 @@ export function administratorReport(input: {
   return JSON.stringify({
     network: input.network,
     policy: input.policy,
+    ...(input.policyDetails && {
+      policyDetails: { ...input.policyDetails, file: clean(input.policyDetails.file) },
+    }),
     loginom: address && clean(address),
     model: input.model && clean(input.model),
   }, null, 2) + "\n"

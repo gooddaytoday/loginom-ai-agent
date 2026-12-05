@@ -19,12 +19,13 @@
 import { posix } from "node:path"
 import { setTimeout } from "node:timers/promises"
 import {
-  permissionEffect, permissionTable, serverPackageCopyPermission,
+  permissionEffect, permissionTable, serverPackageCopyPermission, terminalClosedText,
   settingRules, withPackageCopyRules, type Kind,
 } from "@loginom-ai-agent/product/permissions"
 import type { Plugin } from "@opencode/plugin"
 import type { ToolContext } from "@opencode/plugin/promise/tool"
 import type { Permission } from "@opencode/schema/permission"
+import { Predicate } from "effect"
 import { Wildcard } from "@opencode/util/wildcard"
 
 export type { Kind } from "@loginom-ai-agent/product/permissions"
@@ -172,6 +173,7 @@ export function questionText(metadata: Readonly<Record<string, unknown>> | undef
  */
 export function refusal(cause: unknown, copyForEdit = false) {
   if (isDecline(cause)) return copyForEdit ? declinedCopyText : declinedText
+  if (Predicate.isTagged(cause, "TerminalPolicy.DisabledError")) return terminalClosedText
   const blocked = blockedError(cause)
   if (!blocked) return
   const entry = classify(blocked.permission, blocked.resources)
@@ -211,8 +213,6 @@ function copyCheckSuggestion(entry: Pick<Entry, "action">) {
     ? " Предложите только проверку исходного пакета без правок."
     : ""
 }
-
-export const terminalClosedText = "Терминал недоступен в закрытом контуре."
 
 export const deniedText = (entry: Pick<Entry, "action" | "kind">) =>
   `LOGINOM_PERMISSION_DENIED: «${kinds[entry.kind]}» (${entry.action}) запрещено правилами разрешений, действие не ` +

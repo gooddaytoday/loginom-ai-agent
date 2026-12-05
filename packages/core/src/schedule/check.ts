@@ -6,6 +6,7 @@ import { collectStream } from "@opencode/util/process"
 import type { Schedule as ScheduleSchema } from "@opencode/schema/schedule"
 import { Array, Duration, Effect, Option, Result, Schema } from "effect"
 import { ChildProcess } from "effect/process"
+import { TerminalPolicy } from "../terminal-policy.js"
 import { Agent } from "../agent.js"
 import { CodeModeTool } from "../codemode/tool.js"
 import { Environment } from "../environment/index.js"
@@ -395,6 +396,12 @@ const authorizeShell = Effect.fnUntraced(function* (
   mode: ScheduleSchema.CheckMode,
   condition: ScheduleSchema.ShellCondition,
 ) {
+  const terminal = yield* TerminalPolicy.Service
+  yield* terminal.assertAllowed.pipe(
+    Effect.mapError(({ message }) => new Permission.BlockedError({
+      rules: [], permission: "shell", resources: [condition.run], reason: message,
+    })),
+  )
   const scanned = yield* scanShell(condition.run)
   yield* assertShellPermissions(session, scanned, {
     schedule: name,
@@ -411,6 +418,9 @@ const runShell = Effect.fnUntraced(function* (
   prevState: Schema.Json,
 ) {
   const environment = yield* Environment.Service
+  const terminal = yield* TerminalPolicy.Service
+  const available = yield* Effect.result(terminal.assertAllowed)
+  if (Result.isFailure(available)) return { ok: false as const, error: available.failure.message }
   const scannedExit = yield* Effect.result(scanShell(condition.run))
   if (Result.isFailure(scannedExit)) return { ok: false as const, error: scannedExit.failure } satisfies Outcome
   const scanned = scannedExit.success
@@ -433,6 +443,7 @@ const runShell = Effect.fnUntraced(function* (
         detached: process.platform !== "win32",
         forceKillAfter: Duration.seconds(3),
       })
+      yield* terminal.assertAllowed
       const handle = yield* environment.spawner.spawn(proc)
       const [stdout, stderr, exitCode] = yield* Effect.all(
         [

@@ -155,7 +155,7 @@ export const make = Effect.fn("Updater.platform")(function* (
         selectedSettings = settings
 
         return withDownloads(signal, settings, async (watch) => {
-          const proxy = updateProxy(process.env, systemProxyEnabled())
+          const proxy = settings.network === "intranet" ? updateProxy({}, true) : updateProxy(process.env, systemProxyEnabled())
 
           credentials = proxy.credentials
           await updateClient.netSession.setProxy(proxy.config)

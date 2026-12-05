@@ -4,6 +4,7 @@ import {
   MODEL_PROXY_URLS,
   probeProxyUrl,
 } from "@loginom-ai-agent/loginom-host/system-proxy"
+import { NetworkMode } from "@loginom-ai-agent/product/network-mode"
 import { Product } from "@loginom-ai-agent/product"
 import { SystemProxy, type SystemProxySetting } from "@opencode/gui-plugins/loginom-gui/contract"
 import { withWslProxy } from "@opencode/gui-plugins/main"
@@ -27,7 +28,8 @@ export function desktopProxyPreference(state: StateStore) {
 export const startSystemProxy = Effect.fn("Desktop.startSystemProxy")(function* (
   appState: () => State,
   preference: ReturnType<typeof desktopProxyPreference>,
-  resolve = resolveProxy,
+  network: NetworkMode.Snapshot,
+  resolve = desktopServiceProxy,
 ) {
   const shutdown = yield* Shutdown.Service
   const stopped = () => new Error("Background service proxy setup stopped")
@@ -41,11 +43,23 @@ export const startSystemProxy = Effect.fn("Desktop.startSystemProxy")(function* 
     if (current) return current
     const controller = new AbortController()
 
-    const pending = Promise.try(() => resolve(preference.value, controller.signal))
+    const pending = Promise.try(() =>
+      network.mode === "device"
+        ? resolve({ enabled: false, environment: process.env, signal: controller.signal, systemOnly: true })
+        : resolve(proxyOptions(
+            network.mode === "intranet" || preference.value,
+            controller.signal,
+            network.mode === "intranet" ? organizationProxyTargets(network.policy) : undefined,
+          )),
+    )
       .catch(async (error: unknown): Promise<Detection> => {
         if (error instanceof DesktopProxyTimeout) return error
 
-        const fallback = await desktopServiceProxy({ enabled: false, environment: process.env })
+        const fallback = await desktopServiceProxy({
+          enabled: false,
+          environment: process.env,
+          systemOnly: network.mode !== "online",
+        })
 
         return { ...fallback, state: "failed", notices: ["internal"] }
       })
@@ -83,7 +97,7 @@ export const startSystemProxy = Effect.fn("Desktop.startSystemProxy")(function* 
   if (!isQuitting(appState())) start()
 
   const setting = (): SystemProxySetting => {
-    const enabled = preference.value
+    const enabled = network.mode === "intranet" || (network.mode === "online" && preference.value)
 
     if (!enabled || !result) return { enabled, status: "none" }
 
@@ -163,18 +177,26 @@ export function withSystemProxy(entries: readonly Entry[], proxy: Effect.Success
   })
 }
 
-function resolveProxy(enabled: boolean, signal: AbortSignal) {
+function organizationProxyTargets(policy: NetworkMode.Snapshot["policy"]) {
+  const urls = NetworkMode.destinations(policy)
+  if (policy.kind === "valid" && policy.fields.updates === "on" && policy.fields.feedUrl)
+    urls.push(policy.fields.feedUrl)
+  return urls.filter((value) => !NetworkMode.isLoopback(new URL(value)))
+}
+
+function proxyOptions(enabled: boolean, signal: AbortSignal, destinations?: string[]) {
   const urls = [...MODEL_PROXY_URLS]
   const catalog = process.env.LOGINOM_AI_AGENT_MODELS_URL || "https://models.opencode.ai"
 
   for (const url of [catalog, Product.updateFeed]) if (url && URL.canParse(url)) urls.push(url)
 
-  return desktopServiceProxy({
+  return {
     enabled,
     environment: process.env,
     signal,
-    chromium: (url) => session.defaultSession.resolveProxy(url),
-    urls,
-    probe: (url, abort) => probeProxyUrl(url, undefined, abort),
-  })
+    systemOnly: destinations !== undefined,
+    chromium: (url: string) => session.defaultSession.resolveProxy(url),
+    urls: destinations ?? urls,
+    probe: (url: string, abort?: AbortSignal) => probeProxyUrl(url, undefined, abort),
+  }
 }

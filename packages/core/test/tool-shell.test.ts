@@ -34,6 +34,7 @@ import { Permission } from "@opencode/core/permission"
 import { PermissionSaved } from "@opencode/core/permission/saved"
 import { Plugin } from "@opencode/core/plugin"
 import { PluginSupervisor } from "@opencode/core/plugin/supervisor"
+import { TerminalPolicy } from "@opencode/core/terminal-policy"
 import { Shell } from "@opencode/core/shell"
 import { ShellSelect } from "@opencode/core/shell/select"
 import { ShellResult } from "@opencode/core/shell/result"
@@ -60,22 +61,17 @@ const assertions: Permission.AssertInput[] = []
 let denyAction: string | undefined
 let afterPermission = (_input: Permission.AssertInput): Effect.Effect<void> => Effect.void
 
+const assertNotDenied = (input: Permission.AssertInput) =>
+  input.action === denyAction
+    ? Effect.fail(new Permission.BlockedError({ rules: [], permission: input.action, resources: input.resources }))
+    : Effect.void
 const permission = permissionLayer({
   assert: (input) =>
     Effect.sync(() => assertions.push(input)).pipe(
       Effect.andThen(Effect.suspend(() => afterPermission(input))),
-      Effect.andThen(
-        input.action === denyAction
-          ? Effect.fail(
-              new Permission.BlockedError({
-                rules: [],
-                permission: input.action,
-                resources: input.resources,
-              }),
-            )
-          : Effect.void,
-      ),
+      Effect.andThen(assertNotDenied(input)),
     ),
+  assertNotDenied,
 })
 
 const reset = () => {
@@ -209,7 +205,7 @@ const fakeDaemonIt = testEffect(
             }),
           ),
         ),
-        deps: [Bus.node, Global.node],
+        deps: [Bus.node, Global.node, TerminalPolicy.node],
       }),
     ),
   ]),

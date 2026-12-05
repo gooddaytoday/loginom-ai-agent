@@ -1,8 +1,9 @@
-import { conversationPackageAction, localPackageUploadPermission, packagePermissionAction, serverPackageCopyPermission } from "@loginom-ai-agent/product/permissions"
+import { Product } from "@loginom-ai-agent/product"
+import { conversationPackageAction, localPackageUploadPermission, packagePermissionAction, serverPackageCopyPermission, terminalClosedText } from "@loginom-ai-agent/product/permissions"
 // Loginom AI Agent product plugin. Core runs it as a built-in server plugin: last in `post`, with a guarded and
 // reserved ID (seam U1, `packages/core/src/plugin/product.ts`). The Host itself belongs to the server process
 // (`./host`); this plugin leases it for its sessions (B2.3) and offers its Dock catalog (B2.5d).
-import { basename, extname, join, resolve } from "node:path"
+import { basename, extname, isAbsolute, join, resolve } from "node:path"
 import { LoginomHost } from "@loginom-ai-agent/loginom-host/adapter"
 import { DiagnosticsRpc } from "@loginom-ai-agent/loginom-host/diagnostics-rpc"
 import { PermissionConversation } from "@loginom-ai-agent/loginom-host/permission-rpc"
@@ -18,10 +19,12 @@ import {
   instructionsBytes,
   instructionsMaxBytes,
   TerminalPolicyRpc,
+  type TerminalPolicyStatus,
   type Status,
 } from "@loginom-ai-agent/loginom-host/settings-rpc"
 import { AcceptedFileConflict, ResumeWriteCheck, ResumeWriteResult, WriteAcceptances, WriteOutcomeAccept, WriteOutcomeInput, WriteOutcomeResult, StepCheckRequest, StepCheckResult } from "@loginom-ai-agent/loginom-host/step-state"
-import { Plugin } from "@opencode/plugin"
+import { Plugin, Skill } from "@opencode/plugin"
+import type { RpcHandlers } from "@opencode/plugin/promise/rpc"
 import type { SessionActivePrompt, SessionContext } from "@opencode/plugin/promise/session"
 import type { Permission } from "@opencode/schema/permission"
 import { Session } from "@opencode/schema/session"
@@ -46,6 +49,8 @@ import { documentationCopies } from "./documentation-copies"
 import { copiedExports, copiedExportTurn, exportReceiptsRpc, exportSummary, profileExportReceipts } from "./export-receipts"
 import { fileTools } from "./file-profile"
 import { ServiceHost } from "./host"
+import { HubCatalogBaseRpc, HubCatalogRpc } from "./hub-catalog-contract"
+import { hubSkillID, hubSkillsProfile, type HubSkillEditor } from "./hub-skills"
 import { windowsRpc } from "./windows-rpc"
 import { localFiles } from "./local-file"
 import { nodeOutputRpc, readNodeOutput, type ReadNodeOutputMessage } from "./node-output"
@@ -75,15 +80,33 @@ import {
   refusalMetadata,
   settle,
   table,
-  terminalClosedText,
   withDefaults,
 } from "./permissions"
 import { repeatGuard } from "./repeat-guard"
-import { apply, bundled, hub } from "./skills"
+import { apply, bundled, isHubSkillName } from "./skills"
 import { OwnSkillsRpc } from "./own-skills-contract"
-import { ownSkillsProfile, type OwnSkillEditor } from "./own-skills"
+import { ownSkillsProfile } from "./own-skills"
 
-export { ownSkillsProfile }
+export { hubSkillsProfile, ownSkillsProfile }
+
+const uploadPackage: RpcHandlers<typeof UploadRpc>["upload"] = async (input, call) => {
+  try {
+    const result = await ServiceHost.uploadPackage(input, call.signal)
+    if (Schema.is(Package)(result)) return result
+  } catch (error) {
+    call.signal.throwIfAborted()
+    if (error instanceof Error && error.message === "LOGINOM_GENERATION_UNAVAILABLE")
+      return call.error("connection_changed", "Loginom connection changed")
+    if (error instanceof Error && error.message === "LOGINOM_PACKAGE_UPLOAD_NAME_TAKEN")
+      return call.error("name_taken", "Package name is already in use")
+    if (error instanceof Error && error.message === "LOGINOM_SESSION_LIMIT")
+      return call.error("session_limit", "All Loginom sessions are in use")
+    if (error instanceof Error && [
+      "LOGINOM_PACKAGE_UPLOAD_UNCERTAIN", "LOGINOM_RUNTIME_CLEANUP_FAILED", "LOGINOM_LOGOUT_UNCONFIRMED",
+    ].includes(error.message)) return call.error("uncertain", "Package upload or cleanup not confirmed")
+  }
+  return call.error("unavailable", "Package upload not confirmed")
+}
 import { repeatedReadFailed, stepFacts } from "./step-attempts"
 import { LoginomWorkRpc } from "./work-contract"
 
@@ -94,6 +117,7 @@ export { registerWindowRpc } from "./browser-window"
 export { registerPackageReferencesRpc } from "./package-references"
 export { modelServerHandlers } from "./model-server"
 export { modelServerFetch } from "./model-server-network"
+export { ServiceHost } from "./host"
 export { isModelServerID, modelServerIDFamily } from "@loginom-ai-agent/loginom-host/model-server-id"
 export { ModelServerRpc } from "@loginom-ai-agent/loginom-host/model-server-rpc"
 
@@ -187,6 +211,7 @@ export function requiresSessionRpcLocation(rpcID: string, method: string) {
 
 export function usesSessionRpcLocation(rpcID: string, method: string) {
   return (
+    (rpcID === ConversationSkillRpc.id && method === "fork") ||
     (rpcID === packageStateRpc.id && method === "snapshot") ||
     (rpcID === packageAccessRpc.id && method === "recheck") ||
     (rpcID === loginomStep.id && method === "checkState") ||
@@ -206,9 +231,15 @@ export default (
   readSession: (sessionID: string) => Promise<PackageConversation | undefined>,
   options: {
     terminalDisabled: boolean
+    liveTerminalDisabled: () => Promise<boolean>
+    createSkillDraftFork: (sessionID: string) => Promise<string>
+    hubImportEnabled: boolean
+    terminalSource: () => Promise<TerminalPolicyStatus["source"]>
+    managedPermissions: () => NonNullable<TerminalPolicyStatus["managed"]>
     readMessage: ReadNodeOutputMessage
     bindOwnSkills: ReturnType<typeof ownSkillsProfile>
-    registerSkills: (apply: (editor: OwnSkillEditor) => void) => Promise<void>
+    bindHubSkills: ReturnType<typeof hubSkillsProfile>
+    registerSkills: (apply: (editor: HubSkillEditor) => void) => Promise<void>
     skillPolicy: (id: string, managedOnly: boolean) => "allow" | "deny" | undefined
   },
   copiedAssistants: (sessionID: Session.ID) => AsyncIterable<readonly SessionMessage.MediaInfo[]>,
@@ -246,14 +277,39 @@ export default (
     // Skill sources (G6): the bundled catalog owns the product's skill IDs and names, so only it grants access.
     const resources = process.env.LOGINOM_AI_AGENT_RESOURCES
     const { catalog, packageDocsReferences } = await bundled(resources)
+    const embeddedOnline = new AbortController().signal
+    const hubSkills = await options.bindHubSkills(
+      {
+        baseURL: new URL(Product.hub.url),
+        trustedRoot: resources && isAbsolute(resources) ? join(resources, "hub", "root.json") : undefined,
+        offlineRoot: resources && isAbsolute(resources) ? join(resources, "hub", "offline-root.json") : undefined,
+        agentVersion: ctx.app.version,
+        adminDenied: (card) => options.skillPolicy(hubSkillID(card), true) === "deny",
+        profile: join(Global.Path.data, "hub"),
+      },
+      async () => {
+        const signal = await ServiceHost.onlineSignal()
+        if (signal) return signal
+        const mode = await ServiceHost.networkMode(process.env.LOGINOM_AI_AGENT_CONFIG_DIR ?? Global.Path.config)
+        return mode === "online" ? embeddedOnline : AbortSignal.abort()
+      },
+      (card, online) => {
+        const id = hubSkillID(card)
+        if (options.skillPolicy(id, false) === "deny") return false
+        if (online) return true
+        return !card.needs.internet && (card.tier !== "community" || options.skillPolicy(id, true) === "allow")
+      },
+      uploadPackage,
+    )
     const ownSkills = await options.bindOwnSkills(ctx, (id) => {
       if (options.skillPolicy(id, false) === "deny") return false
       if (!id.startsWith("file.")) return true
       return !options.terminalDisabled || options.skillPolicy(id, true) === "allow"
-    })
+    }, !options.terminalDisabled)
     await options.registerSkills((editor) => {
       ownSkills.apply(editor)
-      apply(editor, catalog, hub, packageDocsReferences)
+      apply(editor, catalog, packageDocsReferences)
+      hubSkills.apply(editor)
     })
     // The delivered task, its profile and whether a user steer waits, read once per task. A read scans every answer since
     // the prompt, so reading on each step or tool call grows with the square of a long task's calls. The prompt and its
@@ -494,6 +550,10 @@ export default (
           (error: unknown) => error,
         )
     await ctx.permission.hook("evaluate", async (event) => {
+      if (event.action === "skill" && event.effect !== "deny" && !(await hubSkills.canInvoke(event.resources))) {
+        event.effect = "deny"
+        return
+      }
       const tool = event.source ? calls.get(`${event.source.messageID} ${event.source.id}`) : undefined
       if (event.action === "skill" && event.effect !== "deny" && event.source?.type === "tool" &&
         event.resources.some((id) => !ownSkills.canInvoke(id))) {
@@ -505,7 +565,7 @@ export default (
           return
         }
       }
-      if (options.terminalDisabled && event.action === "shell" && event.effect !== "deny") {
+      if (event.action === "shell" && event.effect !== "deny" && (await options.terminalSource())) {
         event.effect = "deny"
         event.message = terminalClosedText
         return
@@ -568,7 +628,7 @@ export default (
     // `package-docs` grant.
     const profiles = join(Global.Path.data, "file-profiles")
     const files = await localFiles(ctx, profiles)
-    const connection = connectionSettings(undefined, { publicStandDisabled: options.terminalDisabled })
+    const connection = connectionSettings(undefined, { publicStandDisabled: options.liveTerminalDisabled })
     const { settledStatus, ...loginomSettings } = connection
     const connectionNeeded = (value: Status) =>
       value.state === "unconfigured" || value.browserFailed || value.recoveryPending ||
@@ -739,7 +799,7 @@ export default (
       Object.keys(event.tools)
         .filter((name) => !permits(current, name))
         .forEach((name) => delete event.tools[name])
-      if (options.terminalDisabled) delete event.tools.shell
+      if (event.tools.shell && (await options.terminalSource())) delete event.tools.shell
       dock.hide(event)
     }
     await ctx.session.hook("context", async (event) => {
@@ -869,6 +929,15 @@ export default (
     // A task holds a grant only when the user attached a bundled product skill or the wizard issued it.
     await ctx.session.hook("prompt", async (event) => {
       await bound(event.sessionID)
+      // Attachments read the skill catalog directly, before any model tool or permission hook runs.
+      let reloadHub = event.prompt.skills ? !(await hubSkills.canInvoke(event.prompt.skills.map(({ id }) => id))) : false
+      for (const attachment of event.prompt.skills ?? []) {
+        if (!isHubSkillName(attachment.id)) continue
+        const canonical = hubSkills.resolve(attachment.id)
+        reloadHub ||= canonical !== attachment.id
+        if (canonical && canonical !== attachment.id) attachment.id = Skill.ID.make(canonical)
+      }
+      if (reloadHub) await ctx.skill.reload()
       if (event.metadata?.[skillDraftMarker] === true && !skillDraftAvailable())
         throw new Error("LOGINOM_SCOPE_DENIED: a dashboard session cannot prepare a skill draft")
       // An attached agent asks for a subagent, which a dashboard session does not run (0.4 refused its subtask).
@@ -1131,26 +1200,7 @@ export default (
         return call.error("unreadable_package", "The saved package could not be read in Loginom", {})
       },
     })
-    await ctx.rpc.register(UploadRpc, {
-      async upload(input, call) {
-        try {
-          const result = await ServiceHost.uploadPackage(input, call.signal)
-          if (Schema.is(Package)(result)) return result
-        } catch (error) {
-          call.signal.throwIfAborted()
-          if (error instanceof Error && error.message === "LOGINOM_GENERATION_UNAVAILABLE")
-            return call.error("connection_changed", "Loginom connection changed")
-          if (error instanceof Error && error.message === "LOGINOM_PACKAGE_UPLOAD_NAME_TAKEN")
-            return call.error("name_taken", "Package name is already in use")
-          if (error instanceof Error && error.message === "LOGINOM_SESSION_LIMIT")
-            return call.error("session_limit", "All Loginom sessions are in use")
-          if (error instanceof Error && [
-            "LOGINOM_PACKAGE_UPLOAD_UNCERTAIN", "LOGINOM_RUNTIME_CLEANUP_FAILED", "LOGINOM_LOGOUT_UNCONFIRMED",
-          ].includes(error.message)) return call.error("uncertain", "Package upload or cleanup not confirmed")
-        }
-        return call.error("unavailable", "Package upload not confirmed")
-      },
-    })
+    await ctx.rpc.register(UploadRpc, { upload: uploadPackage })
     await ctx.rpc.register(writeOutcome, {
       check: async (input, call) => {
         if (!(await ownsSession(input.sessionID).catch(() => false)))
@@ -1344,7 +1394,11 @@ export default (
       },
     })
     await ctx.rpc.register(permission, {
-      terminalPolicy: async () => ({ disabled: options.terminalDisabled }),
+      terminalPolicy: async () => {
+        const source = await options.terminalSource()
+        const managed = options.managedPermissions()
+        return { disabled: source !== undefined, ...(source && { source }), ...(managed.length && { managed }) }
+      },
       conversation: async (value, call) => {
         const input = value as {
           sessionID: string
@@ -1434,11 +1488,21 @@ export default (
         return visible.filter((row) => row !== undefined)
       },
     })
+    const hubImportChannel = ctx.app.channel === "local" || ctx.app.channel === "dev"
+    if (hubImportChannel && options.hubImportEnabled) await ctx.rpc.register(HubCatalogRpc, hubSkills.handlers)
+    else await ctx.rpc.register(HubCatalogBaseRpc, hubSkills.handlers)
     await ctx.rpc.register(OwnSkillsRpc, ownSkills.handlers)
     await ctx.rpc.register(ConversationSkillRpc, {
       available: async () => ({ available: skillDraftAvailable() }),
+      async fork({ sessionID }) {
+        if (!skillDraftAvailable() || !(await ownsSession(sessionID)))
+          throw new Error("Conversation is unavailable for skill drafting")
+
+        return { sessionID: await options.createSkillDraftFork(sessionID) }
+      },
     })
     const unsubscribeSkills = ownSkills.watch(() => ctx.skill.reload())
+    const unsubscribeHub = hubSkills.watch(() => ctx.skill.reload())
     await ctx.skill.reload()
     const unsubscribeWindows = ServiceHost.windows.onChanged(() => {
       void windows.events.emit("changed", {}).catch(() => undefined)
@@ -1450,6 +1514,7 @@ export default (
       unsubscribeApplication()
       unsubscribeWindows()
       unsubscribeSkills()
+      unsubscribeHub()
       stop.abort()
       await Promise.all([...runs.keys()].map(drop))
       await drafts.close()

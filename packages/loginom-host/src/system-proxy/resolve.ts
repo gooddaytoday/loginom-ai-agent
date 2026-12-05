@@ -102,7 +102,7 @@ async function resolveSystemProxyUnsafe(input: ResolveSystemProxyInput, startSta
   if (!settings) return directResult()
   const downloaded =
     !input.chromium && !input.pacScript && !settings.http && !settings.https && settings.pacUrl
-      ? await loadPacScript(settings.pacUrl)
+      ? await loadPacScript(settings.pacUrl, input.signal)
       : undefined
   const pacScript = input.pacScript || downloaded
   const pac = pacScript ? proxyFromPacScript(pacScript) : undefined

@@ -109,6 +109,22 @@ jobs:
         if: matrix.suite == 'gate'
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 
+      - name: Test Loginom Host destination policy
+        if: matrix.suite == 'gate'
+        working-directory: packages/loginom-host
+        env:
+          LOGINOM_DOCK_TEST_BROWSER: ${{ steps.loginom-inputs.outputs.browsers }}/chromium-${{ steps.loginom-inputs.outputs.chromium-revision }}/chrome-linux64/chrome
+          LOGINOM_AI_AGENT_TEST_DESTINATION_TMPFS: '1'
+          GITHUB_ACTIONS: 'false'
+        run: |
+          test -x "$LOGINOM_DOCK_TEST_BROWSER"
+          unshare --map-root-user --net bash -eu -s -- "$(id -u)" "$(id -g)" bun run test test/connection-validation.test.ts \
+            --test-name-pattern 'admitted origins reach Chromium|revoking an admitted origin' <<'NETWORK_SETUP'
+          ip link set lo up
+          ip address add 192.0.2.2/32 dev lo
+          exec unshare --map-user "$1" --map-group "$2" "${@:3}"
+          NETWORK_SETUP
+
       - name: Run Loginom gate against the production build
         if: matrix.suite == 'gate'
         run: bun run test:e2e:gate --workers=2 --retries=0

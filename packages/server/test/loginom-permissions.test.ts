@@ -1,6 +1,7 @@
 import fs from "node:fs/promises"
 import path from "node:path"
 import { describe, expect } from "bun:test"
+import { TerminalPolicy } from "@opencode/core/terminal-policy"
 import { Agent } from "@opencode/core/agent"
 import { Config } from "@opencode/core/config"
 import { Database } from "@opencode/core/database/database"
@@ -36,6 +37,7 @@ import {
   type Kind,
 } from "../../loginom-agent/src/permissions"
 import { resourceInventory } from "../../loginom-runtime/src/resource-inventory.mjs"
+import { MachinePolicy } from "../../product/src/policy"
 import { settingEffect, settingRules } from "../../product/src/permissions"
 import { createEmbeddedRoutes } from "../src/routes"
 import { pluginsLoaded } from "./fixture/routes"
@@ -76,6 +78,7 @@ const boot = (
   persisted?: string,
   beforeGrantWrite?: Effect.Effect<void>,
   profileConfig?: Record<string, unknown>,
+  readPolicy?: typeof MachinePolicy.read,
 ) =>
   Effect.gen(function* () {
     const dir = persisted ?? (yield* tmpdirScoped("loginom-permissions-")).path
@@ -127,6 +130,7 @@ const boot = (
           SessionRunnerModel.node.replace(
             Layer.succeed(SessionRunnerModel.Service, { resolve: () => Effect.succeed(model) }),
           ),
+          ...(readPolicy ? [TerminalPolicy.node.replace(TerminalPolicy.configured(readPolicy))] : []),
           ...(policies ? [Config.node.replace(Config.configured({ claude: false, system }))] : []),
           ...(beforeGrantWrite
             ? [
@@ -262,6 +266,7 @@ const boot = (
       )
     return {
       dir,
+      model,
       sessions,
       create,
       ask,
@@ -1067,7 +1072,7 @@ describe("loginom.product permissions (B2.6a)", () => {
         expect((yield* test.ask(id, { action: "shell", resources: [command], source })).effect).toBe("deny")
         const at = `location[directory]=${encodeURIComponent(test.dir)}`
         const policy = yield* test.call(`/api/rpc/loginom.permission/terminalPolicy?${at}`, { input: {} })
-        expect(policy).toEqual({ status: 200, body: { output: { disabled: true } } })
+        expect(policy).toEqual({ status: 200, body: { output: { disabled: true, source: "network" } } })
         yield* test.prompt(id, script({ tool: "shell", input: { command } }, { text: "end" }))
         expect(names((yield* test.requests(id))[0])).not.toContain("shell")
         expect(yield* test.open(id)).toEqual([])
@@ -1075,6 +1080,137 @@ describe("loginom.product permissions (B2.6a)", () => {
           { state: { status: "error", metadata: { permissionDenied: true } } },
         ])
         expect(yield* Effect.promise(() => Bun.file(marker).exists())).toBe(false)
+      }).pipe(Effect.scoped, Effect.provideService(Flag.Overrides, undefined)),
+    timeout,
+  )
+
+  it.live(
+    "a managed folder denial is shown as a partial restriction (F6)",
+    () =>
+      Effect.gen(function* () {
+        const test = yield* boot({}, undefined, [
+          { action: "tool.use", resource: "edit:private/*", effect: "deny" },
+          { action: "tool.use", resource: "external_directory:/private/*", effect: "deny" },
+        ])
+        const id = yield* test.create("F6 managed folder")
+        const at = `location[directory]=${encodeURIComponent(test.dir)}`
+        const terminal = yield* test.call(`/api/rpc/loginom.permission/terminalPolicy?${at}`, { input: {} })
+        expect(terminal.body).toEqual({
+          output: {
+            disabled: false,
+            managed: [{ kind: "read", effect: "mixed" }, { kind: "write", effect: "mixed" }],
+          },
+        })
+        expect((yield* test.ask(id, { action: "edit", resources: ["private/data.md"], source })).effect).toBe("deny")
+        expect((yield* test.ask(id, { action: "edit", resources: ["public/data.md"], source })).effect).toBe("ask")
+        expect((yield* test.ask(id, { action: "external_directory", resources: ["/private/*"], source })).effect).toBe("deny")
+        expect((yield* test.ask(id, { action: "external_directory", resources: ["/public/*"], source })).effect).toBe("ask")
+      }).pipe(Effect.scoped, Effect.provideService(Flag.Overrides, undefined)),
+    timeout,
+  )
+
+  it.live(
+    "relaxing a closed startup policy restores shell approval on the same service (F6)",
+    () =>
+      Effect.gen(function* () {
+        const file = "/etc/loginom-ai-agent/policy.json"
+        let policy: MachinePolicy.Result = { kind: "valid", file, fields: { network: "intranet" } }
+        const test = yield* boot(
+          { permissions: settingRules("terminal", "ask") },
+          undefined, undefined, undefined, undefined, { network: "online" },
+          () => Promise.resolve(policy),
+        )
+        const id = yield* test.create("F6 live mode")
+        const at = `location[directory]=${encodeURIComponent(test.dir)}`
+        const terminal = () => test.call(`/api/rpc/loginom.permission/terminalPolicy?${at}`, { input: {} })
+        expect((yield* terminal()).body).toEqual({ output: { disabled: true, source: "administrator" } })
+
+        const command = "echo test"
+        const request = { action: "shell", resources: [command], source }
+        expect((yield* test.ask(id, request)).effect).toBe("deny")
+        expect((yield* test.call(`/api/session/${id}/shell?${at}`, { command })).status).toBe(403)
+
+        for (const fields of [{}, { network: "online" as const }]) {
+          policy = { kind: "valid", file, fields }
+          expect((yield* terminal()).body).toEqual({ output: { disabled: false } })
+          const permission = yield* test.ask(id, request)
+          expect(permission.effect).toBe("ask")
+          expect(yield* test.reply(id, permission.id, "reject")).toBe(204)
+        }
+      }).pipe(Effect.scoped, Effect.provideService(Flag.Overrides, undefined)),
+    timeout,
+  )
+
+  it.live(
+    "a machine policy change revokes a pending shell launch and denies new launches in both closed modes (F6)",
+    () =>
+      Effect.gen(function* () {
+        const file = "/etc/loginom-ai-agent/policy.json"
+        let policy: MachinePolicy.Result = { kind: "valid", file, fields: { network: "online" } }
+        const test = yield* boot(
+          { permissions: settingRules("terminal", "ask") },
+          undefined, undefined, undefined, undefined, undefined,
+          () => Promise.resolve(policy),
+        )
+        const id = yield* test.create("F6")
+        const at = `location[directory]=${encodeURIComponent(test.dir)}`
+        const control = path.join(test.dir, "online-launches")
+        const blocked = path.join(test.dir, "closed-launches")
+        const command = `printf x >> ${JSON.stringify(blocked)}`
+        const shell = (command: string) => test.call(`/api/session/${id}/shell?${at}`, { command })
+        const status = () => test.call(`/api/rpc/loginom.permission/terminalPolicy?${at}`, { input: {} })
+
+        expect((yield* status()).body).toEqual({ output: { disabled: false } })
+        expect((yield* shell(`printf x >> ${JSON.stringify(control)}`)).status).toBe(204)
+        expect(yield* Effect.promise(() => Bun.file(control).text())).toBe("x")
+
+        const running = yield* test
+          .prompt(id, script({ tool: "shell", input: { command } }, { text: "end" }))
+          .pipe(Effect.forkScoped)
+        const pending = yield* until(() => test.open(id).pipe(Effect.map((items) => items[0])))
+        expect(pending.action).toBe("shell")
+        policy = { kind: "valid", file, fields: { network: "intranet" } }
+        // Even a reply made using the earlier prompt cannot launch this command.
+        expect(yield* test.reply(id, pending.id, "always")).toBe(204)
+        yield* Fiber.join(running)
+        expect((yield* test.saved).length).toBe(1)
+        expect(yield* test.tools(id)).toMatchObject([
+          { state: { status: "error", metadata: { permissionDenied: true } } },
+        ])
+        expect(yield* Effect.promise(() => Bun.file(blocked).exists())).toBe(false)
+
+        for (const network of ["intranet", "device"] as const) {
+          policy = { kind: "valid", file, fields: { network } }
+          const configured = yield* status()
+          expect(configured.body).toEqual({ output: { disabled: true, source: "administrator" } })
+          expect((yield* shell(command)).status).toBe(403)
+
+          const pty = { command: "/bin/sh", args: ["-c", command], cwd: test.dir, title: "F6", env: {} }
+          expect((yield* test.call(`/api/experimental/session/${id}/terminal`, pty)).status).toBe(403)
+          expect((yield* test.call(`/api/pty?${at}`, pty)).status).toBe(403)
+          const scheduled = yield* test.call("/api/experimental/schedule", {
+            sessionID: id, when: { in: "1 second" }, if: { run: command }, prompt: "never",
+          })
+          expect([scheduled.status, scheduled.body.message]).toEqual([403, "Терминал недоступен в закрытом контуре."])
+          expect(yield* test.outcome(yield* test.stored(id, command))).toBe("failed")
+
+          const primary = yield* test.create(`Agent in ${network}`)
+          const child = yield* test.sessions.create({
+            parentID: primary, title: `Subagent in ${network}`, agent: Agent.ID.make("explore"),
+            model: test.model.ref,
+          })
+          for (const sessionID of [primary, child.id]) {
+            yield* test.sessions.setPermissions({
+              sessionID, permissions: [{ action: "shell", resource: "*", effect: "allow" }],
+            })
+            yield* test.prompt(sessionID, script({ tool: "shell", input: { command } }, { text: "end" }))
+            expect(names((yield* test.requests(sessionID))[0])).not.toContain("shell")
+            expect(yield* test.open(sessionID)).toEqual([])
+            expect(yield* test.tools(sessionID)).toMatchObject([{ state: { status: "error" } }])
+          }
+          expect(yield* Effect.promise(() => Bun.file(blocked).exists())).toBe(false)
+        }
+        expect(yield* test.open(id)).toEqual([])
       }).pipe(Effect.scoped, Effect.provideService(Flag.Overrides, undefined)),
     timeout,
   )
@@ -1098,7 +1234,7 @@ describe("loginom.product permissions (B2.6a)", () => {
           )
           .pipe(Effect.forkScoped)
         const first = yield* until(() => test.open(id).pipe(Effect.map((items) => items[0])))
-        expect(first.action).toBe("shell")
+        expect(first).toMatchObject({ action: "shell", metadata: { input: { command: `touch ${marker}` } } })
         expect(names((yield* test.requests(id))[0])).toContain("shell")
         const refused = yield* test.conversation(id, first.id)
         expect(refused.status).not.toBe(200)
@@ -1520,6 +1656,14 @@ describe("loginom.product the administrator's deny (B2.6c, В-69)", () => {
             deny("loginom_dock_node_apply", "exports.excel"),
           ],
         )
+        const at = `location[directory]=${encodeURIComponent(test.dir)}`
+        const status = yield* test.call(`/api/rpc/loginom.permission/terminalPolicy?${at}`, { input: {} })
+        expect(status.body).toEqual({
+          output: {
+            disabled: false,
+            managed: ["read", "write", "save", "export", "web"].map((kind) => ({ kind, effect: "mixed" })),
+          },
+        })
         const id = yield* test.create("locked")
         expect((yield* test.ask(id, { action: "question", resources: ["*"] })).effect).toBe("deny")
         expect((yield* test.ask(id, { action: "webfetch", resources: ["https://example.com"] })).effect).toBe("deny")
@@ -1540,7 +1684,7 @@ describe("loginom.product the administrator's deny (B2.6c, В-69)", () => {
           expect([request.action, again.effect]).toEqual([request.action, "ask"])
           expect(yield* test.reply(id, again.id, "reject")).toBe(204)
         }
-        // A deny of one resource does not lock its row: the grant answers, and that resource stays denied.
+        // A partial restriction leaves a conversation grant available for its other resources.
         for (const [kind, action, asked, other, denied] of [
           ["write", "edit", "report.md", "other.md", "secret.md"],
           ["export", "loginom_dock_node_apply", "exports.text", "exports.lgd", "exports.excel"],

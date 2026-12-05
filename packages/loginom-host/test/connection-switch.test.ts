@@ -157,7 +157,7 @@ type Owner = Awaited<ReturnType<typeof launchNodeHost>>
 
 async function validate(owner: Owner, revision: number) {
   await owner.request("connection.verify-resources", {})
-  const checked = await owner.request("connection.check", { ...replacement, revision })
+  const checked = await owner.request("connection.check", { ...replacement, revision, networkMode: "online" })
   if (!checked || typeof checked !== "object" || !("validationId" in checked) || typeof checked.validationId !== "string")
     throw Error("Missing validation ID")
   return { revision, validationId: checked.validationId }

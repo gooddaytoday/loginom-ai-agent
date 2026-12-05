@@ -89,10 +89,10 @@ test("diagnostics distinguishes missing, readable and invalid administrator poli
   expect(await policyStatus(file)).toEqual({ state: "invalid", issue: "feedUrl" })
   expect(await policyStatus(dirname(file))).toEqual({ state: "invalid", issue: "unreadable" })
 })
-test("diagnostics rejects the reserved machine intranet mode in this release", async () => {
+test("diagnostics recognizes the machine intranet policy", async () => {
   const file = join(profile().root, "policy.json")
   put(file, '{"network":"intranet","feedUrl":"https://updates.example.test/feed/"}')
-  expect(await policyStatus(file)).toEqual({ state: "invalid", issue: "network" })
+  expect(await policyStatus(file)).toEqual({ state: "present" })
 })
 
 const sha = (value: string | Uint8Array) => createHash("sha256").update(value).digest("hex")
