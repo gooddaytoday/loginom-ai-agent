@@ -252,6 +252,7 @@ mock.module(new URL('../../lib/executor.mjs',import.meta.url).href,{namedExports
       }
       if(f.scenario==='failed-new-save'&&operationId==='failed-save')return {status:'NOT_APPLIED',action_key:key,operation_id:operationId,effect_possible:false,output:{}};
       f.saves++;f.path=parameters.path;
+      f.onSave?.();
       const result={status:'SUCCEEDED',action_key:key,operation_id:operationId,
         output:{package_ref:{path:parameters.path,active_identity:parameters.path}}};
       if((f.reopen&&key==='package.save_as')||f.normalized||f.verifiedReopen||f.recovered){result.output.reopened=true;f.activeTab='MF;cntMain;cntWorkspace;Workspace;t.br;tb-5';}
@@ -1802,20 +1803,25 @@ for(const fault of ['none','transport'])test('ambiguous reopen then confirmed ov
  }finally{await client.close();await bridge.close();await rm(directory,{recursive:true,force:true});}
 });
 
-for(const scenario of ['different graph','matching graph','separate copy','separate copy after lost binding','dirty after verified Save As',
+for(const scenario of ['different graph','matching graph','separate copy','separate copy after lost binding',
+  'separate copy after lost binding with replacement','dirty after verified Save As',
   'dirty after unverified Save As','dirty after preparing again','dirty across runtime restart'])
 test('checkpoint access for an agent-created package: '+scenario,async t=>{
   const mismatch=scenario==='different graph', dirty=scenario.startsWith('dirty'), separate=scenario.startsWith('separate copy');
-  const lostBinding=scenario==='separate copy after lost binding';
+  const lostBinding=scenario.startsWith('separate copy after lost binding');
+  const replacedBeforeBinding=scenario==='separate copy after lost binding with replacement';
   const directory=await mkdtemp(join(tmpdir(),'own-save-restart-'));
   t.after(()=>rm(directory,{recursive:true,force:true}));
   const resources=await createBundledSkillFixture(t),catalog=await createActionCatalogFixture(target);
   const moduleId='27cb94a9-f6e9-35ff-80b7-bc7d01ba6aa7';
-  const archive=new ZipWriter(new Uint8ArrayWriter(),{useWebWorkers:false});
-  await archive.add('PackageIndex.xml',new TextReader('<PackageIndex><Units><Item BasePath="Unit_0"><Unit XMLFile="Unit_0/Unit.xml"/><Info XMLFile="Unit_0/Info.xml"/></Item></Units></PackageIndex>'));
-  await archive.add('Unit_0/Info.xml',new TextReader(`<Info Guid="${moduleId}" Name="Unit1" DisplayName="Module"/>`));
-  await archive.add('Unit_0/Unit.xml',new TextReader('<Unit><WorkFlow><Nodes/></WorkFlow></Unit>'));
-  const savedFixture=Buffer.from(await archive.close());
+  async function packageBytes(editor) {
+    const archive=new ZipWriter(new Uint8ArrayWriter(),{useWebWorkers:false});
+    await archive.add('PackageIndex.xml',new TextReader('<PackageIndex><Units><Item BasePath="Unit_0"><Unit XMLFile="Unit_0/Unit.xml"/><Info XMLFile="Unit_0/Info.xml"/></Item></Units></PackageIndex>'));
+    await archive.add('Unit_0/Info.xml',new TextReader(`<Info Guid="${moduleId}" Name="Unit1" DisplayName="Module"/>`));
+    await archive.add('Unit_0/Unit.xml',new TextReader(`<Unit><WorkFlow><Nodes/></WorkFlow><!-- ${editor} --></Unit>`));
+    return Buffer.from(await archive.close());
+  }
+  const savedFixture=await packageBytes('agent');
   const saveGraph={nodes:[],links:[],modules:[{id:moduleId,name:mismatch?'Unrelated':'Unit1',label:'Module',
     workflow:{nodes:[],serviceNodes:[],links:[],serviceLinks:[]}}]};
   const f=current={scenario:'draft-navigated',events:[],busy:false,saves:0,path,receipts:new Map(),catalog,savedFixture,saveGraph,
@@ -1823,10 +1829,12 @@ test('checkpoint access for an agent-created package: '+scenario,async t=>{
   const config={resources:resources.resources,actionManifestUri:catalog.manifestUri,actionManifestSha256:catalog.manifestSha256,
     mode:'executor-replay',resultProfile:'user-v1',apiKey:'test-only',endpoint:'https://dock.invalid/mcp',stateDir:directory,
     loginomUrl:'http://loginom.invalid/app',replayBootstrap:true,replayLoginUser:'test-2',closeSavedPackageOnShutdown:true};
-  let serverHash=createHash('sha256').update(savedFixture).digest('hex');
+  let serverBytes=savedFixture;
+  const serverHash=()=>createHash('sha256').update(serverBytes).digest('hex');
+  if(replacedBeforeBinding) f.onSave=()=>{serverBytes=f.savedFixture=savedFixture;};
   const packageCopy={file:join(directory,'chat','package-copy.json'),root:'/test-2',storage:{
-    digest:async file=>file===path?serverHash:null,
-    verifiedVersion:async file=>file===path?{hash:serverHash,size:savedFixture.length,mtime:'2026-11-27T15:00:00.000Z'}:null,
+    digest:async file=>file===path?serverHash():null,
+    verifiedVersion:async file=>file===path?{hash:serverHash(),size:serverBytes.length,mtime:'2026-11-27T15:00:00.000Z'}:null,
   }};
   async function runRuntime(prepare,action,operationId,copy=packageCopy,afterOpen,afterSave,parameters={path}){
     const attempt=await mkdtemp(join(directory,'attempt-'));
@@ -1869,11 +1877,13 @@ test('checkpoint access for an agent-created package: '+scenario,async t=>{
   }:undefined;
   const destination={path:secondPath,conflict_policy:'fail'};
   const copyInSameRuntime=async (client,reply)=>{
+    const replacement=replacedBeforeBinding?await packageBytes('other'):null;
     if(lostBinding){
       assert.equal(JSON.parse(reply.content[0].text).status,'SUCCEEDED');
       const advice=JSON.parse(reply.content.find(block=>block.text?.startsWith('{"kind":"dock_saved_package_workspace"')).text);
       assert.equal(advice.state,'unbound');
       assert.equal(advice.next_step.arguments.intent,'existing_workflow');
+      if(replacement) serverBytes=f.savedFixture=replacement;
       f.bindingError=false;
       const prepared=JSON.parse((await client.callTool({name:advice.next_step.tool,arguments:advice.next_step.arguments})).content[0].text);
       assert.equal(prepared.workspace?.status,'READY');
@@ -1883,6 +1893,14 @@ test('checkpoint access for an agent-created package: '+scenario,async t=>{
       const reply=await client.callTool({name:'dock_action_run',arguments:{operation_id,action_key,parameters}});
       return JSON.parse(reply.content[0].text);
     };
+    if(replacement){
+      const overwrite=await save('replace-checkpoint','package.save_checkpoint',{path,conflict_policy:'replace'});
+      assert.deepEqual({status:overwrite.status,replacementPreserved:serverBytes.equals(replacement)},
+        {status:'NOT_APPLIED',replacementPreserved:true},JSON.stringify(overwrite));
+      assert.equal(overwrite.effect_possible,false);
+      assert.equal(overwrite.error?.code,'SAVED_PACKAGE_VERSION_UNVERIFIED');
+      return;
+    }
     for(const [operationId,actionKey,parameters] of [
       ['checkpoint-other-path','package.save_checkpoint',destination],
       ['overwrite-other-path','package.save_as',{path:secondPath,conflict_policy:'replace'}],
@@ -1898,6 +1916,7 @@ test('checkpoint access for an agent-created package: '+scenario,async t=>{
   const created=await runRuntime({intent:'new_draft'},separate?'package.save_checkpoint':'package.save_as','first-save',
     undefined,undefined,separate?copyInSameRuntime:finishSave);
   assert.equal(created.status,'SUCCEEDED',JSON.stringify(created));
+  if(replacedBeforeBinding) return;
   f.scenario='opened-clean';
   if(separate){
     const unaffiliated={...packageCopy,file:join(directory,'other-chat','package-copy.json')};
@@ -1921,7 +1940,7 @@ test('checkpoint access for an agent-created package: '+scenario,async t=>{
   const foreign=await runRuntime(open,'package.save_checkpoint','foreign-save',differentChat);
   assert.equal(foreign.status,'NOT_APPLIED',JSON.stringify(foreign));
   const replaced=await runRuntime(open,'package.save_checkpoint','replaced-save',packageCopy,async client=>{
-    serverHash=createHash('sha256').update('an external replacement').digest('hex');
+    serverBytes=Buffer.from('an external replacement');
     const reopened=await client.callTool({name:'dock_prepare',arguments:{...open,operation_id:'reopen-in-the-same-document'}});
     assert.equal(JSON.parse(reopened.content[0].text).workspace?.status,'READY');
   });
