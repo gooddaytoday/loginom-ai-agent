@@ -120,6 +120,7 @@ export async function setupPackageChanges(
     renames?: number
     newTimeline?: boolean
     review?: Case
+    reviewDeferred?: boolean
     wrongSchemaRevision?: boolean
     schemaLinkCounts?: boolean
     state?: ReturnType<typeof packageChangesState>
@@ -216,6 +217,9 @@ export async function setupPackageChanges(
     pair.revision = "8".repeat(64)
   }
 
+  const savedReceipt = (operationId: string) => ({
+    v: 1, operationId, state: "settled", status: "SUCCEEDED", kind: "save", evidence: [{ kind: "saved", path: copy }],
+  })
   const messages = [
     userMessage([userText("Внеси улучшения в сценарий продаж.")]),
     assistantMessage([
@@ -226,9 +230,19 @@ export async function setupPackageChanges(
         { action_key: "package.save_checkpoint", parameters: { path: copy } },
         {
           output: "",
-          metadata: review ? { loginomPackageChanges: review } : {},
+          metadata: {
+            ...(review && { loginomPackageChanges: review }),
+            ...(options.reviewDeferred && { loginom: savedReceipt("prior-save") }),
+          },
         },
       ),
+      ...(options.reviewDeferred ? [toolPart(
+        "prt_loginom_comparison_deferred",
+        "loginom_dock_action_run",
+        "completed",
+        { action_key: "package.save_checkpoint", parameters: { path: copy } },
+        { output: "", metadata: { loginom: savedReceipt("deferred-save"), loginomCopyReviewDeferred: true } },
+      )] : []),
     ]),
     assistantMessage(options.openReply === "new-text" ? [] : [
       textPart(finalPartID, options.openReply ? "" : "Внёс изменения в копию пакета.", finalMessageID),

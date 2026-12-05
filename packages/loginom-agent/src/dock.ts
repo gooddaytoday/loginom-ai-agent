@@ -571,6 +571,8 @@ export async function dockToolResult(
       ...metadata,
       ...(windowRestarted && { loginomWindowRestarted: true }),
       ...(review ? { loginomPackageChanges: { v: 1, ...feed?.packageReview, ...review } } : {}),
+      ...(feed?.packageReview && state === "completed" && result._meta?.loginomCopyReviewDeferred === true &&
+        { loginomCopyReviewDeferred: true }),
       ...(destination && { [fullExportDestination]: destination }),
       ...(feed?.missingExport ? { [missingExportReceipt]: feed.missingExport } : {}),
       ...(Array.isArray(result._meta?.outputFiles) ? { outputFiles: result._meta.outputFiles } : {}),

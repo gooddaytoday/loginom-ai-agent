@@ -1005,9 +1005,12 @@ export async function createLoginomHost(options: {
     if (identity && (await service.api.status()).generation !== generation) return "no-window"
     if (current?.children.get(chat) !== child || stale.has(chat) || lost.has(chat) || !runtime) return "no-window"
     if (runtime === "starting") return identity ? "no-window" : runtime
-    if (identity && (!("windowOpenedAt" in runtime.ready) || runtime.ready.windowOpenedAt !== identity.openedAt))
-      return "no-window"
+    if (identity && !hasWindowOpening(runtime, identity.openedAt)) return "no-window"
     return runtime.request(operation, bounds, 2700).catch(() => operation === "placeWindow" ? "layout-unavailable" : "manual")
+  }
+
+  function hasWindowOpening(runtime: Runtime, openedAt: number) {
+    return "windowOpenedAt" in runtime.ready && runtime.ready.windowOpenedAt === openedAt
   }
 
   async function checkStepState(chat: string, operationId: string, originalGeneration?: number, owner?: string): Promise<typeof StepCheckResult.Type | "owner_lost"> {
@@ -1660,17 +1663,24 @@ export async function createLoginomHost(options: {
         state: await conversationPackageState(sessionID, true),
       })))
     },
-    async packageAction(input: { sessionID: string; path: string | null; decision: "save" | "discard" | "clean"; close: boolean; targetId?: string }) {
+    async packageAction(input: {
+      sessionID: string
+      path: string | null
+      decision: "save" | "discard" | "clean"
+      close: boolean
+      targetId?: string
+      identity?: WindowIdentity
+    }) {
       if (input.decision === "discard" && !input.targetId) return { status: "blocked" }
       const chat = chatKey(input.sessionID)
       const { generation } = await service.api.status()
       const target = packageChild(generation, chat)
       const refused = { status: input.decision === "save" ? "not_attempted" : "blocked" }
-      if (packageQuit) return refused
+      if (packageQuit || (input.identity && input.identity.generation !== generation)) return refused
       if (!target) return refused
       if (lost.has(chat) || stale.has(chat)) return refused
       const child = readyRuntimes.get(target.child)
-      if (!child) return refused
+      if (!child || (input.identity && !hasWindowOpening(child, input.identity.openedAt))) return refused
       if ((await service.api.status()).generation !== generation || target.owner.children.get(chat) !== target.child
           || lost.has(chat) || stale.has(chat)) return refused
       const result = await child.request("packageAction", { path: input.path, decision: input.decision, close: input.close, targetId: input.targetId }, input.close ? 85000 : 55000)

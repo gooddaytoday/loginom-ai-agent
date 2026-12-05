@@ -44,7 +44,16 @@ export async function preflightTabularSource(options,ctx,config,{required,resolv
   wrapMutation:(code,r)=>withBrowserReceipt('('+code+')(page)',{...receiptOptions(r.id,r.action_key,r.signature),operation_id:r.id})});
  const graph=s=>s.prepared_node_context?.surface==='graph'&&s.wizard?.status==='absent';
  let s=await channel.observe({condition:'upstream graph before '+label+' validation',readOutputs:true,ready:s=>graph(s)&&s.node_outputs?.verified===true});
- const ports=s.node_outputs.ports.filter(p=>p.index===input.output);need(ports.length===1,'Exact upstream '+label+' port required');const port=ports[0];
+ const ports=s.node_outputs.ports.filter(p=>p.index===input.output);
+ if(ports.length!==1){
+  const priorEffect=operation.nodeApply?.target_preflight_effect_possible===true;
+  const error=Error('Exact upstream '+label+' port required: output '+input.output+' is not uniquely confirmed. '
+   +(priorEffect?'Inspect the pending operation before retrying.'
+    :'Verify the output of the same upstream node and retry with a NEW operation_id.'));
+  if(!priorEffect)error.nodePhaseRefusal={phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true};
+  throw error;
+ }
+ const port=ports[0];
  if(scriptSource&&s.ui.elements.filter(e=>e.tid===port.tid&&e.signature?.native_graph?.status==='script'
   &&e.signature.native_graph.icon==='bg-vendor-icon-javascript').length===1)return scriptSource({channel,binding,port,state:s});
  if(port.active===false&&inactiveSource)return inactiveSource({channel,binding,port,state:s});

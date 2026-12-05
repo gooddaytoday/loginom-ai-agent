@@ -1,5 +1,6 @@
 import { Rpc } from "@opencode/schema/rpc"
 import { PreparePackageQuit } from "@loginom-ai-agent/loginom-host/package-quit"
+import { WindowIdentity } from "@loginom-ai-agent/loginom-host/window-identity"
 import { Schema } from "effect"
 
 export const PackageCopyPath = Schema.Struct({
@@ -15,11 +16,6 @@ const path = { type: ["string", "null"] } as const
 const targetId = { type: "string", minLength: 1, maxLength: 512 } as const
 const workspaceID = { type: "string", minLength: 1 } as const
 const uuid = { type: "string", format: "uuid" } as const
-const closeInput = {
-  type: "object",
-  required: ["sessionID", "path", "decision"],
-  additionalProperties: false,
-} as const
 const quitRequest = {
   type: "object",
   properties: { attempt: uuid },
@@ -101,6 +97,19 @@ export const PackageSnapshot = Schema.Struct({
 
 const strict = { parseOptions: { onExcessProperty: "error" } } as const
 
+const closeFields = {
+  sessionID: Schema.NonEmptyString,
+  path: Schema.NullOr(Schema.String),
+  workspaceID: Schema.optionalKey(Schema.NonEmptyString),
+  identity: Schema.optionalKey(WindowIdentity),
+}
+const closeTarget = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(512))
+
+export const ClosePackageInput = Schema.Union([
+  Schema.Struct({ ...closeFields, decision: Schema.Literals(["clean", "cancel"]), targetId: Schema.optionalKey(closeTarget) }),
+  Schema.Struct({ ...closeFields, decision: Schema.Literals(["save", "discard"]), targetId: closeTarget }),
+])
+
 export const packageStateRpc = Rpc.define({
   id: "loginom.package-state",
   methods: {
@@ -154,19 +163,7 @@ export const packageStateRpc = Rpc.define({
     },
     close: {
       ...action,
-      input: {
-        anyOf: [
-          {
-            ...closeInput,
-            properties: { sessionID, path, targetId, workspaceID, decision: { enum: ["clean", "cancel"] } },
-          },
-          {
-            ...closeInput,
-            properties: { sessionID, path, targetId, workspaceID, decision: { enum: ["save", "discard"] } },
-            required: [...closeInput.required, "targetId"],
-          },
-        ],
-      },
+      input: Schema.toStandardSchemaV1(ClosePackageInput, strict),
     },
   },
   events: {},

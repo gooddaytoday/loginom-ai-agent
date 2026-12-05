@@ -17,6 +17,6 @@ test('the managed bridge preserves Save recovery, diagnostics and close targets'
       const failure = error.killed ? `timed out after ${saveRecoveryBudgetMs} ms` : `failed (${error.signal ?? error.code ?? 'unknown'})`;
       assert.fail(`Save recovery subprocess ${failure}.\nstdout:\n${error.stdout ?? ''}\nstderr:\n${error.stderr ?? ''}`);
     });
-  assert.match(result.stdout, /^# pass 33$/m, result.stdout + result.stderr);
+  assert.match(result.stdout, /^# pass 36$/m, result.stdout + result.stderr);
   assert.match(result.stdout, /^# fail 0$/m);
 });

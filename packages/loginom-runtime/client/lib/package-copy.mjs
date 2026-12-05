@@ -2,6 +2,7 @@ import { copyRecordID, copyRevision, pendingReplacement, readPackageCopyJournal,
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { mkdir, open, rename } from 'node:fs/promises';
 import { posix, dirname } from 'node:path';
+import { awaitDeliveryStep } from './artifact-delivery-timeout.mjs';
 
 export class PackageCopyError extends Error {
   constructor(code, data = {}) {
@@ -275,7 +276,8 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
       if (status.kind === 'draft') return status;
       throw copyChanged();
     }
-    const state = await reconcile(journal, {action, input}, signal);
+    // The optional review on a Save reply has no budget to reconcile other writes.
+    const state = action === 'review' && input.deadlineAt !== undefined ? journal : await reconcile(journal, {action, input}, signal);
     const operationId = action === 'save-version' ? input.operationId : undefined;
     if (operationId && state.saveVersionResults && Object.hasOwn(state.saveVersionResults, operationId))
       return state.saveVersionResults[operationId];
@@ -338,15 +340,30 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
       return {path};
     }
     if (action === 'review') {
-      if (copy?.path !== input.path || copy.discarded || copy.replacement || !copy.baseline) return null;
+      if (state.pending || copy?.path !== input.path || copy.discarded || copy.replacement || !copy.baseline) return null;
+      const {deadlineAt} = input;
+      const withinBudget = () => !signal?.aborted && Date.now() < (deadlineAt ?? Infinity);
+      const readWithinBudget = async read => {
+        if (!withinBudget()) return null;
+        const pending = Promise.resolve(read());
+        if (await awaitDeliveryStep(pending, deadlineAt, Date.now) && withinBudget()) return pending;
+        return null;
+      };
       const limit = 2 * 1024 * 1024;
-      const original = await storage.read(copy.original, limit);
-      const modified = await storage.read(copy.path, limit);
-      if (!original || !modified || original.hash !== copy.baseline || original.hash === modified.hash
-          || (await storage.workspace(copy.path))?.modified !== false) return null;
-      const reviewed = {...copy, reviewID:newCopyID()};
-      const revision = revisionOf(reviewed, original.hash, modified.hash);
-      await persist({...state, copy:{...reviewed, review:revision}});
+      const original = await readWithinBudget(() => storage.read(copy.original, limit));
+      if (original?.hash !== copy.baseline) return null;
+      const modified = await readWithinBudget(() => storage.read(copy.path, limit));
+      if (!modified || original.hash === modified.hash ||
+          (await readWithinBudget(() => storage.workspace(copy.path)))?.modified !== false || !withinBudget()) return null;
+      let revision = revisionOf(copy, original.hash, modified.hash);
+      // Undo returns the existing card to draft. It still owns the comparison
+      // and the actions for these unchanged files.
+      if (copy.review === revision && Object.values(state.versions).some(version => version.undone && version.review === revision)) return null;
+      if (copy.review !== revision) {
+        const reviewed = {...copy, reviewID:newCopyID()};
+        revision = revisionOf(reviewed, original.hash, modified.hash);
+        await persist({...state, copy:{...reviewed, review:revision}});
+      }
       return {
         originalPath:copy.original, copyPath:copy.path,
         revision, original:original.data, copy:modified.data,

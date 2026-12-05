@@ -8,6 +8,10 @@ export function runtimeCallTimeout(name, args) {
   // this IPC allowance does not extend the browser's preparation deadline.
   if (name === "dock_prepare") return 155_000
   if (name === "dock_artifact_deliver" || name === "dock_artifact_delivery_resume") return artifactDeliveryRequestTimeout
+  // Save preflight and apply each have up to 180 s plus 5 s at the browser
+  // transport. Leave time after those calls for rebinding and saved-file readback.
+  if (name === "dock_action_run"
+    && (args?.action_key === "package.save_as" || args?.action_key === "package.save_checkpoint")) return 450_000
   // Recovery start waits for the original executor stop and finish composes
   // release-proof (up to 90 s) with result readers; both stay bounded here.
   if (name === "dock_browser_recovery") return 300_000

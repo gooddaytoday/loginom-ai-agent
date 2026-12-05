@@ -17,6 +17,7 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], schema: Pack
   ctx.add(TurnResultRenderer, {
     render(props) {
       const changes = createMemo(() => {
+        let deferred = false
         for (const message of props.messages.toReversed()) {
           for (const part of message.content.toReversed()) {
             if (part.type !== "tool" || part.state.status !== "completed") continue
@@ -24,24 +25,31 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], schema: Pack
 
             if (review?.sessionID === props.session.id && review.turnID === message.id &&
                 (review.edits.length || review.summary)) {
-              return { key: JSON.stringify([props.session.key, message.id, part.id, review.revision]), review }
+              return { key: JSON.stringify([props.session.key, message.id, part.id, review.revision]), review, deferred }
             }
+            if (part.state.metadata?.loginomCopyReviewDeferred === true) deferred = true
           }
         }
+        return { deferred }
       })
 
       return (
-        <Show when={changes()?.key} keyed>
-          {(key) => (
-            <Show when={changes()?.key === key && changes()?.review}>
-              {(review) => (
-                <Suspense>
-                  <Card changes={review()} session={props.session} replacements={replacements} openSchema={schema.openChanges} />
-                </Suspense>
-              )}
-            </Show>
-          )}
-        </Show>
+        <>
+          <Show when={changes().deferred}>
+            <p role="status" class="break-words text-13-regular text-text-weak">{ctx.t("changes.reviewDeferred")}</p>
+          </Show>
+          <Show when={changes().key} keyed>
+            {(key) => (
+              <Show when={changes().key === key && changes().review}>
+                {(review) => (
+                  <Suspense>
+                    <Card changes={review()} session={props.session} replacements={replacements} openSchema={schema.openChanges} />
+                  </Suspense>
+                )}
+              </Show>
+            )}
+          </Show>
+        </>
       )
     },
   })

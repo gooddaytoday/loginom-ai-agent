@@ -14,6 +14,7 @@ import {createBundledSkillFixture} from './bundled-skill-fixture.mjs';
 import {createActionCatalogFixture} from './action-catalog-fixture.mjs';
 import {build,linkPage} from './executor-fixture.mjs';
 import { packagePublication } from '../../../src/package-copy-source.mjs';
+import { runtimeCallTimeout } from '../../../src/call-timeout.mjs';
 
 // T4 for saves: the action executor and external services are fixtures; the
 // bridge owns the save-state reread, the lease and the recovery receipt.
@@ -118,6 +119,7 @@ mock.module(new URL('../../lib/executor.mjs',import.meta.url).href,{namedExports
         if(key==='package.save_checkpoint'){
           const destination=parameters.path;
           assert.equal(f.copy.active,destination);
+          f.copy.submitSave?.();
           f.saved={status:'SUCCEEDED',action_key:key,action_revision:'1',operation_id:operationId,phase:'verified',
             effect_possible:true,cleanup_complete:true,error:null,
             trace:[{event:'save_flow_completed'},{event:'open_saved_package_observed'},
@@ -509,8 +511,9 @@ test('Save and close gives the bound draft a new destination and closes it after
   }
 });
 
-for (const reopen of ['verified','unverified','different tab','replaced again','dirty']) {
-  test('closing Save with a '+reopen+' same-path reopen',async t=>{
+for (const reopen of ['verified','unverified','different tab','replaced again','dirty','already clean']) {
+  const alreadyClean=reopen==='already clean';
+  test(alreadyClean?'Save keeps the window open if no write was confirmed':'closing Save with a '+reopen+' same-path reopen',async t=>{
     Object.assign(f,{stateReads:1,modified:false,lost:false,reopened:true,verifiedReopen:reopen!=='unverified',
       boundWorkflow:reopen==='different tab'?{...reopenedWorkflow,tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-3',
         prefix:'MF;TF-3',navigation_path:[{tid:'MF;TF-3',label:'Workflow'}]}:undefined,cleanups:[]});
@@ -533,9 +536,15 @@ for (const reopen of ['verified','unverified','different tab','replaced again','
       await client.callTool({name:'dock_prepare',arguments:{}});
       const {targetId}=await bridge.packageState(page,false,true);
       assert.ok(targetId);
+      if(alreadyClean)observed.modified=false;
       const result=await bridge.packageAction(page,{decision:'save',path,close:true,targetId});
-      assert.equal(result.lastSave?.path,path);
+      if(alreadyClean){
+        assert.deepEqual(result,{status:'clean'});
+        assert.deepEqual(f.cleanups,[]);
+        return;
+      }
       const verified=reopen==='verified';
+      assert.equal(result.lastSave?.path,path);
       assert.equal(result.status,verified?'closed':'blocked',JSON.stringify(result));
       assert.deepEqual(f.cleanups.map(({packageIdentity,tabTid})=>({packageIdentity,tabTid})),
         verified?[{packageIdentity:2,tabTid:reopenedWorkflow.tab_tid}]:[]);
@@ -734,6 +743,109 @@ test('Close of an unprepared conversation keeps a window that still holds a pack
   }finally{await bridge.close();await rm(directory,{recursive:true,force:true});}
 });
 
+for (const releaseAt of [449_999, 450_000]) {
+  test(`confirmed Save and inspection survive copy review blocked until ${releaseAt} ms`, {timeout: 6000}, async t => {
+    const directory = await mkdtemp(join(tmpdir(), 'save-review-deadline-'));
+    const original = '/test-2/packages/Plan.lgp';
+    const draft = '/test-2/packages/Копии агента/Plan.lgp';
+    const file = join(directory, 'package-copy.json');
+    const readStarted = Promise.withResolvers();
+    const releaseRead = Promise.withResolvers();
+    const reads = [];
+    const reviews = [];
+    let submissions = 0;
+    f.lost = false;
+    f.stateReads = 1;
+    f.copy = {opened: [], submitSave() { submissions++; t.mock.timers.tick(350_000); }};
+    t.after(async () => { delete f.copy; await rm(directory, {recursive:true, force:true}); });
+    const resources = await createBundledSkillFixture(t);
+    f.catalog = await createActionCatalogFixture(target);
+    await writeFile(file, JSON.stringify({copy: {original, path: draft, baseline: 'original-hash'}, versions: {}, backups: {}}));
+    const storage = {
+      async read(candidate) {
+        reads.push(candidate);
+        if (candidate === original) {
+          readStarted.resolve();
+          await releaseRead.promise;
+          return {hash: 'original-hash', data: 'b3JpZ2luYWw='};
+        }
+        return {hash: 'draft-hash', data: 'ZHJhZnQ='};
+      },
+      workspace: async () => ({modified: false}),
+    };
+    const session = {directory, metadata:{client:'test', sessionId:'own-session', clientRevision:'a'.repeat(64)}, async save(){},
+      artifactStore:{list:()=>[], async releaseUploads(){}}};
+    const bridge = await createBridge({resources:resources.resources, actionManifestUri:f.catalog.manifestUri,
+      actionManifestSha256:f.catalog.manifestSha256, mode:'executor-replay', resultProfile:'user-v1', apiKey:'test-only',
+      endpoint:'https://dock.invalid/mcp', stateDir:directory, loginomUrl:'http://loginom.invalid/app',
+      storageDirectories:{inputs:'/test-2/inputs', packages:'/test-2/packages', exports:'/test-2/exports'}}, session, {
+      browserTransport:new ExternalTransport(), packageCopy:{file, root:'/test-2/packages', storage},
+      presentCopyReview: value => reviews.push(value),
+    });
+    const client = new AgentClient({name:'save-review-deadline', version:'1'});
+    const call = (name, args) => client.callTool({name, arguments:args}, undefined, {timeout:runtimeCallTimeout(name, args)});
+    try {
+      const [a,b] = InMemoryTransport.createLinkedPair();
+      await bridge.server.connect(b);
+      await client.connect(a);
+      const prepared = await call('dock_prepare', {intent:'open_package', package_path:draft, operation_id:'prepare-copy'});
+      assert.equal(JSON.parse(prepared.content[0].text).workspace?.status, 'READY', JSON.stringify(prepared));
+      t.mock.timers.enable({apis:['Date','setTimeout'], now:0});
+      const operation_id = 'review-deadline-save';
+      let saveResult;
+      const save = call('dock_action_run', {action_key:'package.save_checkpoint', operation_id,
+        parameters:{path:draft, conflict_policy:'replace'}}).then(reply => saveResult = {reply}, error => saveResult = {error});
+      await Promise.race([readStarted.promise, save]);
+      let concurrentInspection;
+      const inspect = call('dock_operation_inspect', {operation_id}).then(reply => concurrentInspection = reply, () => undefined);
+      await new Promise(setImmediate);
+      const inspectionBeforeRelease = concurrentInspection;
+
+      t.mock.timers.tick(449_999 - Date.now());
+      await new Promise(setImmediate);
+      const saveBeforeRelease = saveResult;
+      if (releaseAt === 450_000) t.mock.timers.tick(1);
+      releaseRead.resolve();
+      const {reply, error} = await save;
+      assert.equal(error?.message, undefined);
+      const receipt = JSON.parse(reply.content[0].text);
+      assert.equal(receipt.status, 'SUCCEEDED');
+      assert.equal(receipt.phase, 'verified');
+      assert.equal(receipt.operation_id, operation_id);
+      assert.ok(inspectionBeforeRelease, 'inspect must reply while FileStorage is still reading');
+      assert.ok(saveBeforeRelease?.reply, 'Save must reply while FileStorage is still reading');
+      const initial = JSON.parse(inspectionBeforeRelease.content[0].text).output;
+      assert.equal(initial.state, 'resolved');
+      assert.equal(initial.outcome.operation_id, operation_id);
+      assert.equal(initial.outcome.status, 'SUCCEEDED');
+      assert.equal(reply._meta?.loginomCopyReviewDeferred, true);
+      const notice = reply.content.slice(1).filter(block => block.text?.includes('dock_saved_package_comparison'))
+        .map(block => JSON.parse(block.text))[0];
+      assert.equal(notice.reason, 'deadline');
+      assert.equal(notice.next_step.tool, 'dock_operation_inspect');
+      assert.deepEqual(notice.next_step.arguments, {operation_id});
+      await inspect;
+      assert.deepEqual(reads, [original]);
+      assert.deepEqual(reviews, []);
+
+      const retried = await call(notice.next_step.tool, notice.next_step.arguments);
+      const inspected = JSON.parse(retried.content[0].text).output;
+      assert.equal(inspected.state, 'resolved');
+      assert.equal(inspected.cleanup_confirmed, true);
+      assert.deepEqual(inspected.outcome, initial.outcome);
+      assert.equal(retried._meta?.loginomCopyReviewDeferred, undefined);
+      assert.deepEqual(reads, [original, original, draft]);
+      assert.equal(reviews.length, 1);
+      assert.equal(reviews[0].copyPath, draft);
+      assert.equal(submissions, 1);
+    } finally {
+      releaseRead.resolve();
+      await client.close();
+      await bridge.close();
+    }
+  });
+}
+
 test('the bridge restores the backup of a conversation-owned package after confirmed replacement',{timeout:6000},async t=>{
   f.lost=false;
   f.stateReads=1;
@@ -846,8 +958,7 @@ test('the bridge restores the backup of a conversation-owned package after confi
     assert.equal(reconciled._meta?.loginom?.verificationRequest?.original,false);
     assert.equal(reconciled._meta?.packageCopyReview,undefined);
     assert.match(review?.revision,/^[a-f0-9]{64}$/);
-    assert.notEqual(review.revision,confirmedReview.revision);
-    assert.deepEqual({...review,revision:confirmedReview.revision},confirmedReview);
+    assert.deepEqual(review,confirmedReview);
 
     const version=await bridge.packageCopy('save-version',{revision:review.revision},signal);
     const {withSavedPackage}=await import('../../lib/saved-package-reader.mjs');

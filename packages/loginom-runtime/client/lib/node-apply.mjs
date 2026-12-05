@@ -301,7 +301,9 @@ export async function applyNode({request, operation, handlers, drivers, record,
     catch(error){
       // Explicit trusted-driver proof is required: a transport exception alone
       // never clears uncertainty, even in a nominally non-mutating phase.
-      const refusal=error.nodePhaseRefusal;
+      // A child refusal cannot disprove a recorded change elsewhere in target preflight.
+      const refusal=name==='target'&&state.target_preflight_effect_possible===true&&error.nodePhaseRefusal?.effect_possible===false
+        ?undefined:error.nodePhaseRefusal;
       const treeDraft=refusal?.proof?.closed;
       if(name==='configure'&&request.target.type==='trees.to_table'&&request.target.kind==='existing'
         &&refusal?.phase===name&&refusal.verification==='tree_label_separator_disabled'&&!operation.transportUncertain
@@ -490,6 +492,7 @@ export async function applyNode({request, operation, handlers, drivers, record,
       throw new Error(value.error??'Workflow activation refused before effect');
     }
     requireValue(value?.verified===true && value.cleanup_complete===true, 'Node phase did not verify '+name);
+    if(name==='target'&&state.target_preflight_effect_possible===true)value={...value,effect_possible:true};
     verify(value);
     const receipt={phase:name,receipt_id:pending.receipt_id,status:'verified',effect_possible:value.effect_possible===true,value:structuredClone(value)};
     await acknowledge({phase:'node_phase_completed',signature,receipt});
