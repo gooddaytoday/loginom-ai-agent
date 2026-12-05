@@ -2477,15 +2477,19 @@ def check_lgd_export_case(replies, case, destination, initial_destination):
     final = [(n, o, r) for n, o, r in successful if r.get('destination') == destination and files(o, destination)]
     assert final, 'LGD_FINAL_EXPORT_MISSING'
     if case == 'overwrite':
-        rejected = [n for n, o in replies if o.get('status') == 'FAILED' and o.get('cleanup_complete') is True
-                    and 'LGD destination exists; reject policy preserved it' in o.get('error', {}).get('message', '')]
+        rejected = [(n, o) for n, o in replies if o.get('status') == 'FAILED' and o.get('cleanup_complete') is True
+                    and 'LGD destination exists; reject policy preserved it' in (o.get('error') or {}).get('message', '')]
         assert rejected, 'LGD_DEFAULT_REJECT_MISSING'
         first = [(n, o, r) for n, o, r in final if r.get('destination_check', {}).get('existed') is False]
         replaced = [(n, o, r) for n, o, r in final if r.get('destination_check', {}).get('existed') is True
                     and r['destination_check'].get('decision') == 'replace' and r['destination_check'].get('overwrite') == 'replace']
-        assert any(a < reject < b and ra.get('node') == rb.get('node')
-                   and files(oa, destination)[0]['sha256'] != files(ob, destination)[0]['sha256']
-                   for a, oa, ra in first for b, ob, rb in replaced for reject in rejected), 'LGD_REPLACE_CHAIN_MISSING'
+        confirmed = [refusal for reject, refusal in rejected
+                     if any(a < reject < b and ra.get('node') == rb.get('node')
+                            and (refusal.get('node') is None or refusal['node'] == ra.get('node'))
+                            and files(oa, destination)[0]['sha256'] != files(ob, destination)[0]['sha256']
+                            for a, oa, ra in first for b, ob, rb in replaced)]
+        assert confirmed, 'LGD_REPLACE_CHAIN_MISSING'
+        return {op for refusal in confirmed if isinstance(op := refusal.get('operation_id'), str) and op}
     elif case == 'variable':
         first = [(n, o, r) for n, o, r in successful if r.get('destination') == initial_destination and files(o, initial_destination)]
         binding = {'destination': {'variable': 'LgdPath'}}
@@ -2494,6 +2498,7 @@ def check_lgd_export_case(replies, case, destination, initial_destination):
                    for a, _, ra in first for b, _, rb in final), 'LGD_VARIABLE_REEVALUATION_MISSING'
     else:
         raise AssertionError('LGD_EXPORT_CASE_UNKNOWN')
+    return set()
 
 
 def check_lgd_checksum_switch(replies, filename):
@@ -2600,13 +2605,14 @@ def current_runtime_paths(profile, name, session, started_ns):
     return [path for path in paths if path.stat().st_mtime_ns >= started_ns]
 
 
-def check_export_conflicts(profile, session, started_ns, model_started_at):
+def check_export_conflicts(profile, session, started_ns, model_started_at, expected_operations=()):
     journals = current_runtime_paths(profile, 'execution-events.jsonl', session, started_ns)
     # A live chain can append to a journal that also holds earlier turns.
-    assert not any(event.get('phase') == 'node_phase_refused'
-                   and (event.get('receipt') or {}).get('verification') == 'text_export_conflict_rejected'
-                   and event.get('recorded_at', '') >= model_started_at
-                   for journal in journals for _, event in records(journal)), 'TEXT_EXPORT_CONFLICT_REJECTED'
+    conflicts = {event.get('operation_id') for journal in journals for _, event in records(journal)
+                 if event.get('phase') == 'node_phase_refused'
+                 and (event.get('receipt') or {}).get('verification') == 'text_export_conflict_rejected'
+                 and event.get('recorded_at', '') >= model_started_at}
+    assert len(conflicts) <= 1 and conflicts.issubset(expected_operations), 'TEXT_EXPORT_CONFLICT_REJECTED'
 
 
 def close_record(path):
@@ -3485,7 +3491,7 @@ class Runner:
             offset = events[-1][0] + 1
             events += [(n + offset, event) for n, event in extra]
             replies = model_replies(events, session)
-        check_export_conflicts(profile, session, started_ns, graph_start)
+        expected_conflicts = ()
         if spec.get('lgd_case'):
             for n, event in events:
                 state = event.get('part', {}).get('state', {})
@@ -3494,6 +3500,8 @@ class Runner:
                 except (ValueError, TypeError): continue
                 if isinstance(value, dict): replies.append((n, value))
             replies.sort(key=lambda item: item[0])
+            expected_conflicts = check_lgd_export_case(replies, spec['lgd_case'], lgd_destination, lgd_initial_destination)
+        check_export_conflicts(profile, session, started_ns, graph_start, expected_conflicts)
         if spec.get('corr_ranks'):
             evidence = [event for log in profile.rglob('execution-events.jsonl') for _, event in records(log)]
             evidence.sort(key=lambda event: event.get('recorded_at', ''))
@@ -3905,7 +3913,6 @@ class Runner:
             self.current.update(csv='— (graph only)', cold='— (graph only)')
             return session, expected, None, None
         if spec.get('lgd') == 'roundtrip':
-            if spec.get('lgd_case'): check_lgd_export_case(replies, spec['lgd_case'], lgd_destination, lgd_initial_destination)
             assert any(o.get('status') == 'SUCCEEDED' and o.get('configuration', {}).get('readback', {}).get('kind') == 'lgd_export'
                        and o.get('configuration', {}).get('readback', {}).get('destination') == lgd_destination
                        and o.get('configuration', {}).get('readback', {}).get('settings', {}).get('compression') == 2
