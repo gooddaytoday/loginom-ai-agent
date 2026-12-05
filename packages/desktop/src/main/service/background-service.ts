@@ -1,5 +1,6 @@
 import { app } from "electron"
-import { Definition } from "@loginom-ai-agent/loginom-host/network-settings-rpc"
+import { setTimeout } from "node:timers/promises"
+import { Definition, type ProxyStatus } from "@loginom-ai-agent/loginom-host/network-settings-rpc"
 import { serviceProxyStatus } from "@loginom-ai-agent/loginom-host/system-proxy"
 import type { Endpoint } from "@opencode/client/service"
 import { Cause, Context, Effect, FileSystem, Layer, Option, Path, Schema } from "effect"
@@ -143,11 +144,13 @@ const ensure = Effect.fn("BackgroundService.ensure")(function* (
 
       if (starting || process.platform !== "win32") return current
 
-      const proxy = serviceProxyStatus({ ...process.env, ...env })
+      const expected = serviceProxyStatus({ ...process.env, ...env })
 
-      if (proxy.source === "bypassed" || proxy.hosts.length === 0) return current
+      const active = await readProxyStatus(current, setup.client.headers(current)).catch((cause: unknown) => {
+        throw new Error("Could not verify the background service proxy route", { cause })
+      })
 
-      if (await usesProxy(current, setup.client.headers(current))) return current
+      if (sameProxyRoute(expected, active)) return current
 
       // An existing process keeps the environment it started with.
       replacing()
@@ -173,17 +176,35 @@ const ensure = Effect.fn("BackgroundService.ensure")(function* (
   return ready.credentials
 })
 
-async function usesProxy(service: Endpoint, headers: RequestInit["headers"]) {
-  const { OpenCode } = await import("@opencode/client")
+async function readProxyStatus(service: Endpoint, headers: RequestInit["headers"]) {
+  const { OpenCode, isRpcError } = await import("@opencode/client")
   const client = OpenCode.make({ baseUrl: serviceUrl(service).origin, headers })
+  const signal = AbortSignal.timeout(2_000)
 
-  const status = await client.rpc(Definition)
-    .status({}, { signal: AbortSignal.timeout(2_000) })
-    .catch(() => undefined)
+  // The service answers health checks before its default Location has registered plugin RPCs.
+  while (true) {
+    try {
+      const { output } = await client.rpc.call({ rpcID: Definition.id, method: "status", input: {} }, { signal })
+      const decoded = await Definition.methods.status.output["~standard"].validate(output)
 
-  const decoded = await Definition.methods.status.output["~standard"].validate(status)
+      if (decoded.issues !== undefined) throw new Error("Invalid network settings status")
 
-  return decoded.issues === undefined && decoded.value.proxy.source !== "bypassed" && decoded.value.proxy.hosts.length > 0
+      return decoded.value.proxy
+    } catch (error) {
+      if (!isRpcError(error) || error.type !== "rpc.unavailable") throw error
+
+      await setTimeout(100, undefined, { signal })
+    }
+  }
+}
+
+function sameProxyRoute(expected: ProxyStatus, active: ProxyStatus) {
+  const route = (proxy: ProxyStatus) => (proxy.source === "bypassed" ? [] : proxy.hosts)
+  const wanted = route(expected)
+  const current = route(active)
+
+  // The status reports distinct proxy hosts in HTTP, then HTTPS order.
+  return wanted.length === current.length && wanted.every((host, index) => host === current[index])
 }
 
 const prepare = Effect.fn("BackgroundService.prepare")(function* (mode: BackgroundServiceMachine.ConnectMode) {

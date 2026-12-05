@@ -74,18 +74,43 @@ const restart = scenario === "failed update handoff"
 
 const windowsRetry = scenario === "Windows timeout and retry"
 
-const reuseRoutedService = scenario === "Windows service reuse"
+const recovery = [
+  { scenario: "Windows service recovery", route: { source: "unavailable", hosts: [] }, next: "proxy" },
+  { scenario: "Windows service reuse", route: { source: "windows", hosts: ["proxy.invalid:8080"] }, next: "reuse" },
+  {
+    scenario: "Windows service changes proxy",
+    route: { source: "windows", hosts: ["old-proxy.invalid:3128"] },
+    next: "proxy",
+  },
+  {
+    scenario: "Windows service switches to direct",
+    route: { source: "windows", hosts: ["old-proxy.invalid:3128"] },
+    next: "direct",
+    direct: true,
+  },
+  { scenario: "Windows direct service reuse", route: { source: "none", hosts: [] }, next: "reuse", direct: true },
+  {
+    scenario: "Windows service proxy status loads",
+    route: { source: "windows", hosts: ["proxy.invalid:8080"] },
+    next: "reuse",
+    unavailable: "first",
+  },
+  {
+    scenario: "Windows service proxy status stays unavailable",
+    route: { source: "windows", hosts: ["proxy.invalid:8080"] },
+    next: "error",
+    unavailable: "always",
+  },
+].find((item) => item.scenario === scenario)
 
-const windowsRecovery = scenario === "Windows service recovery" || reuseRoutedService
-
-const windowsTimeout = windowsRetry || windowsRecovery
+const windowsTimeout = windowsRetry || recovery !== undefined
 
 const legacyOff = scenario === "legacy off"
 
 const windows = {
   autoDetect: false,
   autoConfigUrl: "",
-  proxy: scenario === "socks-only" ? "socks=proxy.invalid:1080" : "proxy.invalid:8080",
+  proxy: recovery?.direct ? "" : scenario === "socks-only" ? "socks=proxy.invalid:1080" : "proxy.invalid:8080",
   bypass: "",
 }
 
@@ -151,14 +176,17 @@ try {
           })
         })
 
-        if (windowsRecovery) {
+        if (recovery) {
           Object.defineProperty(process, "platform", { value: "win32" })
           process.env.XDG_STATE_HOME = profile
+
+          for (const key of Object.keys(process.env)) {
+            if (/^(all|http|https|no)_proxy$/i.test(key)) delete process.env[key]
+          }
+
           const auth = { type: "basic" as const, username: "test", password: "fixture" }
 
-          const route = reuseRoutedService
-            ? { source: "windows", hosts: ["proxy.invalid:8080"] }
-            : { source: "unavailable", hosts: [] }
+          const statusPath = "/api/rpc/loginom.network/status"
 
           const requests: string[] = []
 
@@ -169,25 +197,31 @@ try {
               const pathname = new URL(request.url).pathname
               requests.push(pathname)
 
-              if (pathname !== "/api/rpc/loginom.network/status") return new Response(null, { status: 404 })
+              if (pathname !== statusPath) return new Response(null, { status: 404 })
 
-              return Response.json({ output: { proxy: route } })
+              if (recovery.unavailable === "always" || (recovery.unavailable === "first" && requests.length === 1))
+                return new Response('{"_tag":"RpcError","type":"rpc.unavailable","message":"RPC is unavailable"}', {
+                  status: 400,
+                  headers: { "content-type": "application/json" },
+                })
+
+              return Response.json({ output: { proxy: recovery.route } })
             },
           })
 
           const previous = { url: incumbent.url.origin, auth }
           const replacement = { url: "http://127.0.0.1:2", auth }
-          let running = true
+          let stops = 0
 
           mock.module("../src/main/service/sidecar-probe", () => ({ takeSidecarProbe: async () => previous }))
           mock.module("@opencode/client/service", () => ({
             Service: {
               stop: async (options: StopOptions) => {
                 expect(options.pty).toBe("handoff")
-                running = false
+                stops++
               },
               ensure: async (options: EnsureOptions) => {
-                if (running) return previous
+                if (stops === 0) return previous
                 options.onStart?.("missing")
                 launches.push(options.env ?? {})
 
@@ -216,17 +250,34 @@ try {
             expect(first).toBeInstanceOf(DesktopProxyTimeout)
             expect(proxy.setting()).toEqual({ enabled: true, status: "timeout" })
             expect(SidecarCredentials.get()).toBeUndefined()
-            expect(running).toBe(true)
+            expect(stops).toBe(0)
             expect(requests).toEqual([])
             expect(launches).toEqual([])
 
-            const endpoint = reuseRoutedService ? previous : replacement
+            if (recovery.next === "error") {
+              const next = yield* service.connection.pipe(Effect.catchDefect(Effect.succeed))
+              expect(next).toBeInstanceOf(Error)
+              expect(SidecarCredentials.get()).toBeUndefined()
+              expect(stops).toBe(0)
+              expect(launches).toEqual([])
+              expect(requests.length).toBeGreaterThan(1)
+
+              return
+            }
+
+            const endpoint = recovery.next === "reuse" ? previous : replacement
             expect(yield* service.connection).toMatchObject({ url: endpoint.url })
             expect(SidecarCredentials.get()).toMatchObject({ url: endpoint.url })
-            expect(requests).toEqual(["/api/rpc/loginom.network/status"])
-            expect(launches).toEqual(
-              reuseRoutedService ? [] : [expect.objectContaining({ HTTPS_PROXY: "http://proxy.invalid:8080" })],
-            )
+            expect(requests).toEqual(recovery.unavailable === "first" ? [statusPath, statusPath] : [statusPath])
+            expect(stops).toBe(recovery.next === "reuse" ? 0 : 1)
+            expect(launches).toHaveLength(stops)
+
+            if (recovery.next === "proxy") expect(launches[0]?.HTTPS_PROXY).toBe("http://proxy.invalid:8080")
+
+            if (recovery.next === "direct") {
+              expect(launches[0]?.HTTPS_PROXY).toBeUndefined()
+              expect(launches[0]?.LOGINOM_AI_AGENT_RUNTIME_PROXY_SOURCE).toBe("none")
+            }
           }).pipe(Effect.provide(layer))
 
           return

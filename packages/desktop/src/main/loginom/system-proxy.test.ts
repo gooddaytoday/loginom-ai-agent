@@ -11,6 +11,11 @@ test.each([
   "Windows timeout and retry",
   "Windows service recovery",
   "Windows service reuse",
+  "Windows service changes proxy",
+  "Windows service switches to direct",
+  "Windows direct service reuse",
+  "Windows service proxy status loads",
+  "Windows service proxy status stays unavailable",
 ])(
   "Desktop system proxy: %s",
   async (scenario) => {
