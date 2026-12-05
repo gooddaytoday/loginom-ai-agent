@@ -25,7 +25,48 @@ on:
         type: boolean
         default: false
   pull_request:
-    paths: ["packages/**", "patches/**", "bun.lock", "package.json", ".github/workflows/loginom-macos.yml"]
+    paths:
+      - ".gitattributes"
+      - ".github/actions/setup-bun/**"
+      - ".github/actions/setup-loginom-inputs/**"
+      - ".github/actions/setup-rust-pty/**"
+      - ".github/workflows/loginom-macos.yml"
+      - ".github/workflows/loginom-pty.yml"
+      - "bun.lock"
+      - "bunfig.toml"
+      - "LICENSE"
+      - "package.json"
+      - "patches/**"
+      - "script/native-arch.ts"
+      - "tsconfig.json"
+      - "packages/**"
+      - "!packages/app/e2e/**"
+      - "!packages/app/test-browser/**"
+      - "!packages/*/component-tests/**"
+      - "!packages/*/playwright*.config.ts"
+      - "!packages/stories/playwright/**"
+      - "!packages/**/test/**"
+      - "!packages/**/tests/**"
+      - "!packages/**/*.test.*"
+      - "!packages/**/*.spec.*"
+      - "!packages/**/AGENTS.md"
+      - "!packages/**/README.md"
+      - "!packages/**/docs/**"
+      - "!packages/process-daemon/src/ghostty/tests.rs"
+      # Packaging copies these resource trees recursively.
+      - "packages/dashboard/template/**"
+      - "packages/desktop/resources/**"
+      - "packages/loginom-runtime/client/lib/**"
+      - "packages/loginom-runtime/examples/memory-plugin-shared/lib/**"
+      - "packages/loginom-runtime/executor/**"
+      - "packages/loginom-runtime/src/**"
+      - "packages/product/help/**"
+      - "packages/product/skills/**"
+      # PTY notices are staged from the package root.
+      - "packages/process-daemon/*"
+      - "!packages/process-daemon/AGENTS.md"
+      - "!packages/process-daemon/PLAN.md"
+      - "!packages/process-daemon/SPEC.md"
 
 permissions:
   contents: read

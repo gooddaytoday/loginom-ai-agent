@@ -295,7 +295,7 @@ const connection = new Set([
   "LOGINOM_BROWSER_START_FAILED",
 ])
 
-// Legacy servers and cancellation reports use the Dock errors the CLI observed.
+// When the final status is unavailable, preserve uncertainty the CLI already observed.
 const recoveryError = /^LOGINOM_(CALL_UNCERTAIN|RECOVERY_REQUIRED)\b/
 const decodeRunRecoveryStatus = Schema.decodeUnknownOption(RunRecoveryStatus)
 
@@ -318,7 +318,7 @@ export async function finish(
   if (signal.aborted) return { exit: 130, errors: result.cancelled() }
   // Older servers only expose recovery through the tool results.
   if (recovery === "unsupported") return result.verdict(failure, result.reportedUncertainty)
-  const verdict = result.verdict(failure, recovery?.unsettledWork)
+  const verdict = result.verdict(failure, recovery?.unsettledWork ?? result.reportedUncertainty)
   if (recovery || verdict.exit !== 0) return verdict
   return result.verdict(code("LOGINOM_RUNTIME_UNAVAILABLE"))
 }

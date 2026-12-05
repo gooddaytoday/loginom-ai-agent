@@ -700,7 +700,7 @@ describe.skipIf(process.platform !== "linux")("loginom commands with the real No
     expect(await fs.readdir(profile)).not.toContain(".writer")
   }, 120_000)
 
-  test("run --server preserves ordinary success and uncertain Save on a legacy server", async () => {
+  test("run --server reports uncertain Save when the final Host status is unavailable", async () => {
     const root = await temporary()
     const save = {
       name: "loginom_dock_action_run",
@@ -712,6 +712,8 @@ describe.skipIf(process.platform !== "linux")("loginom commands with the real No
       { text: "Сохранение не подтверждено." },
       { text: "Ответ нового сервера." },
       { text: "Ответ до сбоя Host." },
+      { tools: [save] },
+      { text: "Сохранение не подтверждено после сбоя Host." },
     ])
     const resources = await fakeHost(
       root,
@@ -795,26 +797,30 @@ describe.skipIf(process.platform !== "linux")("loginom commands with the real No
       })
       const args = ["--server", endpoint.url.href, "--format", "json", "--dir", root, "--model", "test/test-model"]
       const old = await run(fixture, [...args, "--", "Привет"])
-      const uncertain = await run(fixture, [
+      const saveArgs = [
         ...args,
         "--command",
         "loginom-automation",
         "--dangerously-skip-permissions",
         "--",
         "Сохрани пакет.",
-      ])
-      const saveResult = uncertain.events.find((event) => event.type === "tool_use" && event.part.tool === save.name)
-      if (!saveResult) throw new Error(uncertain.stdout + uncertain.stderr)
-      expect(saveResult.part.state).toMatchObject({
-        status: "error",
-        error: expect.stringContaining("LOGINOM_CALL_UNCERTAIN"),
-      })
+      ]
+      const uncertain = await run(fixture, saveArgs)
       recovery = "ready"
       const modern = await run(fixture, [...args, "--", "Привет"])
       recovery = "failed"
       const failed = await run(fixture, [...args, "--", "Привет"])
+      const uncertainAfterFailure = await run(fixture, saveArgs)
+      for (const turn of [uncertain, uncertainAfterFailure]) {
+        const saveResult = turn.events.find((event) => event.type === "tool_use" && event.part.tool === save.name)
+        if (!saveResult) throw new Error(turn.stdout + turn.stderr)
+        expect(saveResult.part.state).toMatchObject({
+          status: "error",
+          error: expect.stringContaining("LOGINOM_CALL_UNCERTAIN"),
+        })
+      }
       expect(
-        [old, uncertain, modern, failed].map((turn) => ({
+        [old, uncertain, modern, failed, uncertainAfterFailure].map((turn) => ({
           stderr: turn.stderr,
           code: turn.code,
           answer: turn.events.filter((event) => event.type === "text").at(-1)?.part.text,
@@ -825,8 +831,14 @@ describe.skipIf(process.platform !== "linux")("loginom commands with the real No
         { code: 4, answer: "Сохранение не подтверждено.", errors: ["LOGINOM_RECOVERY_REQUIRED"], stderr: "" },
         { code: 0, answer: "Ответ нового сервера.", errors: [], stderr: "" },
         { code: 1, answer: "Ответ до сбоя Host.", errors: ["LOGINOM_RUNTIME_UNAVAILABLE"], stderr: "" },
+        {
+          code: 4,
+          answer: "Сохранение не подтверждено после сбоя Host.",
+          errors: ["LOGINOM_RECOVERY_REQUIRED"],
+          stderr: "",
+        },
       ])
-      expect(checks).toBe(4)
+      expect(checks).toBe(5)
     } finally {
       server.kill("SIGTERM")
       await server.exited
