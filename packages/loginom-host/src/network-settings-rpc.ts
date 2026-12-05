@@ -14,7 +14,11 @@ export const ProxySource = Schema.Literals([
   "disabled",
   "unavailable",
 ])
-const ProxyStatus = Schema.Struct({ source: ProxySource, hosts: Schema.Array(Schema.String) })
+const ProxyStatus = Schema.Struct({
+  source: ProxySource,
+  hosts: Schema.Array(Schema.String),
+  routeFingerprint: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/))),
+})
 export type ProxyStatus = typeof ProxyStatus.Type
 
 const Status = Schema.Struct({
