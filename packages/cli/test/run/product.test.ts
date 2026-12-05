@@ -27,6 +27,15 @@ function completed(tool: string, input: Record<string, unknown>, metadata: Recor
   return { id: "part", sessionID: "session", tool, state: { status: "completed", input, metadata } }
 }
 
+function dockReceipt(tool: string, input: Record<string, unknown>, receipt: Record<string, unknown>) {
+  return {
+    id: tool,
+    sessionID: "session",
+    tool,
+    state: { status: "completed" as const, input, content: [{ type: "text" as const, text: JSON.stringify(receipt) }] },
+  }
+}
+
 describe("tool outcome", () => {
   test("a successful unrelated call cannot erase an unresolved failure", () => {
     const outcome = RunProduct.outcome()
@@ -295,6 +304,58 @@ describe("final state", () => {
       ])
     },
   )
+
+  test.each([
+    { scenario: "the same upload settles", receiptId: "upload-modes", exit: 0 },
+    { scenario: "the upload stays open", receiptId: undefined, exit: 4 },
+    { scenario: "another upload settles", receiptId: "other-upload", exit: 4 },
+  ])("LAB-3753 replay: $scenario", ({ receiptId, exit }) => {
+    const outcome = RunProduct.outcome()
+    const upload = { operation_id: "upload-modes" }
+    // Relevant tool results from partition-random attempt 1, model.stdout lines 14, 17, 20, 24 and 130.
+    outcome.observe(part("loginom_dock_artifact_deliver", upload, true, "ARTIFACT_DELIVERY_INCOMPLETE"))
+    outcome.observe(part("loginom_dock_artifact_delivery_resume", upload, true, "LOGINOM_CALL_UNCERTAIN"))
+    outcome.observe(
+      part(
+        "loginom_dock_artifact_delivery_status",
+        upload,
+        true,
+        JSON.stringify({ ...upload, state: "running", status: "NOT_APPLIED", cleanup_complete: true }),
+      ),
+    )
+    expect(outcome.verdict(undefined).exit).toBe(4)
+
+    if (receiptId)
+      outcome.observe(
+        dockReceipt(
+          "loginom_dock_artifact_delivery_status",
+          { operation_id: receiptId },
+          {
+            result_version: "user-v1",
+            operation_id: receiptId,
+            state: "settled",
+            status: "SUCCEEDED",
+            cleanup_complete: true,
+          },
+        ),
+      )
+    const save = { operation_id: "save-final", action_key: "package.save_checkpoint" }
+    outcome.observe(
+      dockReceipt("loginom_dock_action_run", save, {
+        ...save,
+        status: "SUCCEEDED",
+        phase: "verified",
+        cleanup_complete: true,
+        output: { save_completed: true },
+      }),
+    )
+
+    // This is the verdict printed at model.stdout:139 in the original run.
+    expect(outcome.verdict(undefined)).toEqual({
+      exit,
+      errors: exit === 4 ? [RunProduct.code("LOGINOM_RECOVERY_REQUIRED")] : [],
+    })
+  })
 
   test("another tool's recovery code is not a Loginom recovery", () => {
     const outcome = RunProduct.outcome()

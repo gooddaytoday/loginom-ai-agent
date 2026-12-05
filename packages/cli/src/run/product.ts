@@ -11,12 +11,15 @@ import { EOL } from "node:os"
 import path from "node:path"
 import { createInterface } from "node:readline"
 import { dashboardPrompt } from "@loginom-ai-agent/dashboard/contract/prompt"
+import { LoginomReceiptIdentity } from "@loginom-ai-agent/loginom-host/loginom-result"
+import { StepOperationId } from "@loginom-ai-agent/loginom-host/step-state"
 import {
   isRpcError,
   type JsonValue,
   type LocationRef,
   type OpenCodeClient,
   type PermissionRequest,
+  type ToolContent,
 } from "@opencode/client/promise"
 import { Option, Schema } from "effect"
 
@@ -27,7 +30,12 @@ type Part = {
   sessionID: string
   tool: string
   state:
-    | { status: "completed"; input: Record<string, unknown>; metadata?: Record<string, unknown> }
+    | {
+        status: "completed"
+        input: Record<string, unknown>
+        metadata?: Record<string, unknown>
+        content?: readonly ToolContent[]
+      }
     | {
         status: "error"
         input: Record<string, unknown>
@@ -290,23 +298,58 @@ const connection = new Set([
   "LOGINOM_BROWSER_START_FAILED",
 ])
 
-// A Dock call left in doubt, or refused because one is: the profile keeps a recovery record until `loginom recover`.
+// A Dock call left in doubt, or refused while the profile has a pending recovery.
 // 0.4 asked its own Host after the run; on OpenCode 2 the Host belongs to the server, and the stream is what the CLI sees.
-const recovery = /^LOGINOM_(CALL_UNCERTAIN|RECOVERY_REQUIRED)\b/
+const recoveryError = /^LOGINOM_(CALL_UNCERTAIN|RECOVERY_REQUIRED)\b/
+const decodeReceiptIdentity = Schema.decodeUnknownOption(LoginomReceiptIdentity)
+const isOperationID = Schema.is(StepOperationId)
+const decodeSettledReceipt = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      operation_id: StepOperationId,
+      state: Schema.Literal("settled"),
+      status: Schema.Literal("SUCCEEDED"),
+      cleanup_complete: Schema.Literal(true),
+    }),
+  ),
+)
 
 /** Follows the tool calls of a run. Correlation is explicit: a different successful call does not repair a failure. */
 export function outcome() {
   const unresolved = new Map<string, Part>()
   const connectionFailures = new Map<string, "LOGINOM_CONFIG_REQUIRED" | "LOGINOM_CONNECTION_NOT_READY">()
-  const state = { rejected: false, recovery: false }
+  // An unidentified recovery cannot be cleared by a receipt for a named operation.
+  const pendingRecovery = new Set<string | undefined>()
+  let rejected = false
   const failed = () => unresolved.size > 0
+  const needsRecovery = () => pendingRecovery.size > 0
   const connectionFailure = () => [...connectionFailures.values()].at(-1)
   return {
     observe(part: Part) {
       if (part.state.status !== "completed" && part.state.status !== "error") return
-      if (part.state.status === "error" && denied(part)) state.rejected = true
-      if (part.tool.startsWith("loginom_") && part.state.status === "error" && recovery.test(part.state.error))
-        state.recovery = true
+      if (part.state.status === "error" && denied(part)) rejected = true
+      if (part.tool.startsWith("loginom_") && part.state.status === "error") {
+        const error = recoveryError.exec(part.state.error)?.[1]
+        if (error) {
+          const identity = Option.getOrUndefined(decodeReceiptIdentity(part.state.metadata?.loginom))
+          const requested = part.state.input.operation_id
+          pendingRecovery.add(
+            identity?.operationId ?? (error === "CALL_UNCERTAIN" && isOperationID(requested) ? requested : undefined),
+          )
+        }
+      }
+      if (
+        needsRecovery() &&
+        part.tool.startsWith("loginom_dock_") &&
+        part.state.status === "completed" &&
+        !part.state.metadata?.isError &&
+        !part.state.metadata?.loginomPending
+      ) {
+        // The first text block carries the Dock receipt, including for delivery status replies without feed metadata.
+        const first = part.state.content?.[0]
+        const receipt = first?.type === "text" ? decodeSettledReceipt(first.text) : Option.none()
+        if (Option.isSome(receipt)) pendingRecovery.delete(receipt.value.operation_id)
+      }
       if (part.tool === "loginom_dock_prepare") {
         const key = JSON.stringify(canonical(part.state.input))
         if (part.state.status === "error") {
@@ -338,27 +381,28 @@ export function outcome() {
     },
     /** The run declined a permission request it cannot ask the user about. */
     reject() {
-      state.rejected = true
+      rejected = true
     },
     /** Whether a call failed and nothing corrected it. */
     failed,
     connectionFailure,
     /** The errors the run ends with, in 0.4's order, and their exit code; `failure` is the session's own. */
     verdict(failure: RunError | undefined) {
-      const reported = [...(state.rejected ? [code("CLI_PERMISSION_REJECTED")] : []), ...(failure ? [failure] : [])]
+      const reported = [...(rejected ? [code("CLI_PERMISSION_REJECTED")] : []), ...(failure ? [failure] : [])]
       const connected = connectionFailure()
+      const recovering = needsRecovery()
       const errors = [
         ...reported,
         ...(reported.length === 0 && connected ? [code(connected)] : []),
         ...(reported.length === 0 && !connected && failed() ? [code("CLI_TOOL_FAILED")] : []),
-        ...(state.recovery ? [code("LOGINOM_RECOVERY_REQUIRED")] : []),
+        ...(recovering ? [code("LOGINOM_RECOVERY_REQUIRED")] : []),
       ]
-      const exit = state.recovery ? 4 : errors[0]?.type === "LOGINOM_CONFIG_REQUIRED" ? 2 : errors.length > 0 ? 1 : 0
+      const exit = recovering ? 4 : errors[0]?.type === "LOGINOM_CONFIG_REQUIRED" ? 2 : errors.length > 0 ? 1 : 0
       return { errors, exit }
     },
     /** The errors a cancelled run ends with; its exit code is 130. */
     cancelled() {
-      return [...(state.recovery ? [code("LOGINOM_RECOVERY_REQUIRED")] : []), code("CLI_CANCELLED")]
+      return [...(needsRecovery() ? [code("LOGINOM_RECOVERY_REQUIRED")] : []), code("CLI_CANCELLED")]
     },
   }
 }

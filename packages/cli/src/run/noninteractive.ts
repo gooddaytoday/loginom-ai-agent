@@ -451,7 +451,12 @@ function renderer(input: Input, product?: ReturnType<typeof RunProduct.outcome>)
       tool: item.name,
       state:
         item.state.status === "completed"
-          ? { status: "completed", input: item.state.input, metadata: item.state.metadata }
+          ? {
+              status: "completed",
+              input: item.state.input,
+              metadata: item.state.metadata,
+              content: item.state.content,
+            }
           : {
               status: "error",
               input: item.state.input,
