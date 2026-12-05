@@ -2,12 +2,16 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import vm from 'node:vm';
 import {createHash} from 'node:crypto';
+import {readFile} from 'node:fs/promises';
 import {verifyColdPackageFile} from '../../../../scripts/node-acceptance/cold-reader-policy.mjs';
 import {TextReader, Uint8ArrayWriter, ZipWriter} from '@zip.js/zip.js';
 import {chromium} from 'playwright';
 import {chromiumSandbox} from './support/chromium-fixture.mjs';
 import {compareSavedPackageGraph, makeSavedPackageGraphCode, makeSavedPackageReleaseCode, parseSavedPackageBytes, parseSavedPackageRead, readSavedPackageFacts, readSaveGraph, savedGraphMessage, savedNodeSettings} from '../lib/saved-package-graph.mjs';
+import {child, items, withSavedPackage} from '../lib/saved-package-reader.mjs';
 
+const moduleId = '27cb94a9-f6e9-35ff-80b7-bc7d01ba6aa7';
+const otherModuleId = 'f77fb422-5c66-4a05-8bda-8115d293531c';
 const join = '4527f5b0-c77f-4fcc-91be-fccae0406581';
 const sortingNode = '4abeb776-ab7c-48ba-ba43-0858d760c9e1';
 const extraNode = '39cf4420-a2c9-4455-8868-ea2605be1ae7';
@@ -15,6 +19,7 @@ const serviceNode = '6620f9de-e585-39c7-88a9-35255088ebb7';
 const output = '4ba0e2c2-69ad-3a32-bbdc-75714efe7a51';
 const input = '9dc72a3f-56bf-3bfc-84ec-f979daf4da6b';
 const before = {
+  workflowPath:[moduleId],
   nodes:[{id:join.toUpperCase(), label:'Слияние'}, {id:sortingNode, label:'Сортировка', sorting:true,
     sortingOrder:{keys:['Region','Revenue'],fields:['Region','Revenue']}}],
   links:[[join, output, sortingNode, input]],
@@ -23,9 +28,35 @@ const mtime = '2026-11-27T15:00:00.000Z';
 const responseFor = value => ({content:[{type:'text',text:`### Result\n${JSON.stringify(value)}\n### Ran Playwright code`}]});
 const readResponse = bytes => responseFor({fileExists:true,mtime,size:bytes.length,base64:bytes.toString('base64')});
 
+function captureDiagram(diagram, {submodel, bg={}}={}) {
+  class PackageTreeNode {}
+  class ModelUnitItemTreeNode {}
+  class ModelGenericNodeTreeNode {}
+  class WorkFlowTreeNode {}
+  const session = {}, nativeSession = {};
+  const pack = Object.assign(new PackageTreeNode(), {Package:{$S:session}, HasRunningNodes:() => false});
+  const module = Object.assign(new ModelUnitItemTreeNode(), {ParentNode:pack,
+    ModelUnitItem:{$S:session, get_Guid:async () => moduleId}});
+  const workflow = unit => Object.assign(new WorkFlowTreeNode(), {ParentNode:unit, WorkFlow:{$S:session}});
+  module.WorkflowNode = workflow(module);
+  let active = module.WorkflowNode;
+  if (submodel) {
+    const owner = Object.assign(new ModelGenericNodeTreeNode(), {ParentNode:active, FGuid:submodel});
+    owner.UnitTreeNode = {ParentNode:owner};
+    active = owner.UnitTreeNode.WorkflowNode = workflow(owner.UnitTreeNode);
+  }
+  const card = {Controller:{Node:{data:{node:active}}, FController:{FDiagram:diagram, FWorkFlow:active.WorkFlow}}};
+  const form = {Items:{Workspace:{getActiveTab:() => card}}, FMapTree:{FServerConnection:{Connected:true, Session:nativeSession}}};
+  const capture = vm.runInNewContext('('+readSaveGraph.toString()+')', {setTimeout,clearTimeout,TextEncoder,
+    bg:{...bg, app:{PackageTreeNode,ModelUnitItemTreeNode,ModelGenericNodeTreeNode,WorkFlowTreeNode,
+      Application:{FInstance:{FMainForm:form}}}}});
+  return capture(2000);
+}
+
 async function fixture({label='Слияние', fixedOrder=true, linked=true, joinId=join, extra=false, service=false}={}) {
   const columns = order => order.map(name => `<Item Name="${name}"/>`).join('');
   const archive = new ZipWriter(new Uint8ArrayWriter(), {useWebWorkers:false});
+  await archive.add('Unit_0/Info.xml', new TextReader(`<Info Guid="${moduleId}" Name="Unit1"/>`));
   await archive.add('Unit_0/Unit.xml', new TextReader(`<Unit xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><WorkFlow>
     <Nodes>${joinId ? `<Item Guid="${joinId}" DisplayName="${label}"/>` : ''}<Item Guid="${sortingNode}" DisplayName="Сортировка">
       <Component><InputSockets><Item Name="DataSource"><Socket><DataSource><ColumnDefs>${columns(['Revenue', 'Region'])}</ColumnDefs></DataSource></Socket></Item></InputSockets>
@@ -126,15 +157,13 @@ test('Save compares Sorting against the native order after a manual edit', async
       : handle({get_Columns:async () => collection(liveFields)})}),
   })}}]}];
   const diagram = {FNodes:{FCollection:[node]},FLinks:{FCollection:[]}};
-  const workspace = {getActiveTab:()=>({Controller:{FController:{FDiagram:diagram}}})};
-  const snapshot = vm.runInNewContext('('+readSaveGraph.toString()+')', {setTimeout,clearTimeout,TextEncoder,
-    bg:{IBGSortingEngine:{},IBGCustomDerivedDataSource:derivedType,IBGDataSource:dataSourceType,
-      app:{Application:{FInstance:{FMainForm:{Items:{Workspace:workspace}}}}}}});
-  const original = await snapshot(2000);
+  const snapshot = () => captureDiagram(diagram,
+    {bg:{IBGSortingEngine:{},IBGCustomDerivedDataSource:derivedType,IBGDataSource:dataSourceType}});
+  const original = await snapshot();
   autosync = true;
   liveFields = ['Revenue','Region'];
   liveKeys = ['Revenue','Region'];
-  const edited = await snapshot(2000);
+  const edited = await snapshot();
   assert.equal(held.size,0);
   const sortingOnly = {joinId:null,linked:false,fixedOrder:false};
   assert.deepEqual((await compare({graph:original,...sortingOnly})).changes.map(change=>change.kind),['sorting_field_order']);
@@ -219,6 +248,47 @@ test('Save recognizes scenario variables serialized only in ServiceNodes', async
   assert.equal(evidence.workflowGuidMatch,true);
 });
 
+for (const scenario of ['lost last regular node', 'service-only workflow', 'moved to another module', 'moved out of a submodel'])
+test('Save readback for '+scenario, async () => {
+  const source = await readFile(new URL('../../../../docs/node-development/nodes/variables-datatovar/fixtures/aggregate-source.lgp',
+    import.meta.url));
+  const {info, original, emptyUnit, emptyWorkflow, regular} = await withSavedPackage(source, 64*1024, async ({xml}) => {
+    const unit = await xml('Unit_0/Unit.xml');
+    const workflow = child(unit, 'WorkFlow'), nodes = child(workflow, 'Nodes'), [node] = items(nodes);
+    const regular = {id:node.getAttribute('Guid'), label:node.getAttribute('DisplayName')};
+    const original = unit.toString();
+    workflow.removeChild(nodes);
+    return {info:(await xml('Unit_0/Info.xml')).toString(), original, emptyUnit:unit.toString(),
+      emptyWorkflow:workflow.toString(), regular};
+  });
+  const service = {id:serviceNode, label:'Переменные сценария'};
+  const serviceOnly = scenario === 'service-only workflow', nested = scenario === 'moved out of a submodel';
+  const diagramNodes = (serviceOnly ? [service] : [regular, service]).map(({id,label}) => {
+    const node = {FGuid:id};
+    node.FLabel = {parent:node, FRawValue:label};
+    return node;
+  });
+  const graph = await captureDiagram({FNodes:{FCollection:diagramNodes},FLinks:{FCollection:[]}},
+    {submodel:nested ? extraNode : undefined});
+  const archive = new ZipWriter(new Uint8ArrayWriter(), {useWebWorkers:false});
+  const add = (path, xml) => archive.add(path, new TextReader(xml));
+  await add('Unit_0/Info.xml', info);
+  const nestedWithNodeOutside = original.replace('</Nodes>',
+    `<Item Guid="${extraNode}" Name="Submodel"><Component><Engine><ModelUnit>${emptyWorkflow}</ModelUnit></Engine></Component></Item></Nodes>`);
+  await add('Unit_0/Unit.xml', nested ? nestedWithNodeOutside : emptyUnit);
+  if (scenario === 'moved to another module' || serviceOnly) {
+    await add('Unit_1/Info.xml', `<Info Guid="${otherModuleId}" Name="Unit2"/>`);
+    await add('Unit_1/Unit.xml', original);
+  }
+  const file = parseSavedPackageRead(readResponse(Buffer.from(await archive.close())));
+  const {graphs, evidence} = await readSavedPackageFacts({file,before:graph});
+  const report = await compareSavedPackageGraph({graphs,before:graph});
+  assert.deepEqual(report.saved_labels, [{node_id:service.id, label:service.label}]);
+  assert.deepEqual(report.changes, serviceOnly ? [] : [{kind:'node_missing', node_id:regular.id, before:regular.label}]);
+  assert.equal(evidence.workflowGuidMatch,serviceOnly);
+  if (!serviceOnly) assert.doesNotMatch(savedGraphMessage(report),/расхождений нет/);
+});
+
 test('an unverified archive cannot be reported as an unchanged graph', async () => {
   const bytes = Buffer.from('not a package');
   await assert.rejects(compareSavedPackageGraph({bytes,before}));
@@ -226,14 +296,18 @@ test('an unverified archive cannot be reported as an unchanged graph', async () 
   assert.match(savedGraphMessage({status:'unavailable'}), /Пакет сохранён, но/);
 });
 
-test('a saved workflow match must be unique even when the package index omits a unit', async () => {
+test('a saved module GUID must be unique even when the package index omits a unit', async () => {
   const archive = new ZipWriter(new Uint8ArrayWriter(), {useWebWorkers:false});
   await archive.add('PackageIndex.xml', new TextReader('<PackageIndex><Units><Item BasePath="Unit_0"/></Units></PackageIndex>'));
   const xml = `<Unit><WorkFlow><Nodes><Item Guid="${join}" DisplayName="Слияние"/></Nodes></WorkFlow></Unit>`;
-  await archive.add('Unit_0/Unit.xml', new TextReader(xml));
-  await archive.add('Unit_1/Unit.xml', new TextReader(xml));
-  const bytes = await archive.close();
-  await assert.rejects(compareSavedPackageGraph({bytes,before}), /Saved workflow identity unavailable/);
+  for (const path of ['Unit_0', 'Unit_1']) {
+    await archive.add(path+'/Info.xml', new TextReader(`<Info Guid="${moduleId}" Name="Unit1"/>`));
+    await archive.add(path+'/Unit.xml', new TextReader(xml));
+  }
+  const file = parseSavedPackageRead(readResponse(Buffer.from(await archive.close())));
+  const {graphs, evidence} = await readSavedPackageFacts({file,before});
+  assert.equal(evidence.workflowGuidMatch,null);
+  await assert.rejects(compareSavedPackageGraph({graphs,before}), /Saved workflow identity unavailable/);
 });
 
 test('the same package node count can have a different workflow GUID inventory', async () => {

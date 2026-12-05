@@ -9,8 +9,9 @@ const guid = value => {
 
 export async function readSaveGraph(budgetMs) {
   const bg = globalThis.bg, app = bg?.app;
-  const activeDiagram = () => app?.Application?.FInstance?.FMainForm?.Items?.Workspace?.getActiveTab()?.Controller?.FController?.FDiagram;
-  const diagram = activeDiagram();
+  const form = app?.Application?.FInstance?.FMainForm, workspace = form?.Items?.Workspace;
+  const card = workspace?.getActiveTab(), controller = card?.Controller?.FController;
+  const active = card?.Controller?.Node?.data?.node, diagram = controller?.FDiagram, workflow = controller?.FWorkFlow;
   const nodes = diagram?.FNodes?.FCollection, links = diagram?.FLinks?.FCollection;
   if (!Array.isArray(nodes) || nodes.length > 200 || !Array.isArray(links) || links.length > 500)
     throw Error('Bounded pre-save diagram unavailable');
@@ -24,8 +25,58 @@ export async function readSaveGraph(budgetMs) {
       .map(link => [link.FSourcePort.parent.FGuid, link.FSourcePort.FGuid, link.FTargetPort.parent.FGuid, link.FTargetPort.FGuid]),
   };
   const deadline = Date.now() + budgetMs;
-  const sameGraph = () => activeDiagram() === diagram && diagram.FNodes.FCollection === nodes && diagram.FLinks.FCollection === links;
+  const sameGraph = () => workspace?.getActiveTab() === card && card.Controller?.Node?.data?.node === active
+    && card.Controller?.FController === controller && controller.FDiagram === diagram && controller.FWorkFlow === workflow
+    && diagram.FNodes.FCollection === nodes && diagram.FLinks.FCollection === links;
   const live = () => sameGraph() && Date.now() < deadline;
+  const bounded = async read => {
+    let timer;
+    try {
+      const expired = new Promise(resolve => { timer = setTimeout(resolve, Math.max(0, deadline - Date.now())); });
+      return await Promise.race([read(), expired]);
+    } finally { clearTimeout(timer); }
+  };
+  const connection = form?.FMapTree?.FServerConnection, session = connection?.Session;
+  const ancestors = [];
+  let pack = active;
+  for (; app?.PackageTreeNode && pack && !(pack instanceof app.PackageTreeNode) && ancestors.length < 32; pack = pack.ParentNode)
+    ancestors.push(pack);
+  const model = app?.PackageTreeNode && pack instanceof app.PackageTreeNode ? pack.Package : undefined;
+  const ownsPackage = () => live() && model?.$S && session && pack.Package === model
+    && form.FReconnecting !== true && form.FMapTree.FServerConnection === connection
+    && connection.Connected === true && connection.Session === session && pack.HasRunningNodes?.() === false;
+  // Loginom reuses model proxies with the editor. Its weak proxy cache owns their lifetime.
+  const rpc = async read => {
+    if (!ownsPackage()) throw Error('Pre-save package read expired or lost its owner');
+    const value = await read();
+    if (value && typeof value === 'object' && value.$S !== model.$S) throw Error('Foreign package proxy');
+    if (typeof value === 'string' && value.length > 1024) throw Error('Pre-save graph text outside bound');
+    if (!ownsPackage()) throw Error('Pre-save package read expired or lost its owner');
+    return value;
+  };
+  const readWorkflowPath = async () => {
+    const module = ancestors.at(-1), item = module?.ModelUnitItem;
+    if (!workflow || workflow.$S !== model.$S || item?.$S !== model.$S
+      || !app.ModelUnitItemTreeNode || !(module instanceof app.ModelUnitItemTreeNode)
+      || !app.WorkFlowTreeNode) return;
+    let index = ancestors.findIndex(node => node instanceof app.WorkFlowTreeNode && node.WorkFlow === workflow);
+    if (index < 0) return;
+    const submodels = [];
+    for (; index < ancestors.length - 2; index += 3) {
+      const [flow, unit, owner] = ancestors.slice(index, index + 3);
+      if (!app.ModelGenericNodeTreeNode || !(owner instanceof app.ModelGenericNodeTreeNode)
+        || owner.UnitTreeNode !== unit || unit.WorkflowNode !== flow) return;
+      submodels.unshift(owner);
+    }
+    if (index !== ancestors.length - 2 || ancestors[index] !== module.WorkflowNode) return;
+    const id = await rpc(() => item.get_Guid());
+    if (module.ModelUnitItem === item
+      && ancestors.every((node, i) => node.ParentNode === (ancestors[i+1] ?? pack))) return [id, ...submodels.map(owner => owner.FGuid)];
+  };
+  if (ownsPackage()) try {
+    const path = await bounded(readWorkflowPath);
+    if (path && ownsPackage()) graph.workflowPath = path;
+  } catch { /* Without the native path, the workflow comparison is unavailable. */ }
   const readNames = async (model, readCollection) => {
     const acquired = [];
     const own = async read => {
@@ -86,32 +137,9 @@ export async function readSaveGraph(budgetMs) {
       if (live() && nodes[index] === node && node.data === model && node.FGuid === snapshot.id && (keys || fields)) snapshot.sortingOrder = order;
     }
   };
-  if (budgetMs > 0 && graph.nodes.some(node => node.sorting)) {
-    let timer;
-    try { await Promise.race([readSorting(), new Promise(resolve => { timer = setTimeout(resolve, budgetMs); })]); }
-    finally { clearTimeout(timer); }
-  }
+  if (live() && graph.nodes.some(node => node.sorting)) await bounded(readSorting);
   if (!sameGraph()) throw Error('Pre-save diagram changed');
-  const form = app?.Application?.FInstance?.FMainForm;
-  const card = form?.Items?.Workspace?.getActiveTab();
-  const connection = form?.FMapTree?.FServerConnection, session = connection?.Session;
-  if (!app?.PackageTreeNode || !bg.IBGModelGenericComponentEngine || !session || !live()) return graph;
-  let pack = card?.Controller?.Node?.data?.node;
-  for (let depth = 0; pack && !(pack instanceof app.PackageTreeNode) && depth < 32; depth++) pack = pack.ParentNode;
-  if (!(pack instanceof app.PackageTreeNode) || !pack.Package?.$S) return graph;
-  const model = pack.Package;
-  const ownsPackage = () => live() && form.Items.Workspace.getActiveTab() === card && pack.Package === model
-    && form.FReconnecting !== true && form.FMapTree.FServerConnection === connection
-    && connection.Connected === true && connection.Session === session && pack.HasRunningNodes() === false;
-  // Loginom reuses model proxies with the editor. Its weak proxy cache owns their lifetime.
-  const rpc = async read => {
-    if (!ownsPackage()) throw Error('Pre-save package read expired or lost its owner');
-    const value = await read();
-    if (value && typeof value === 'object' && value.$S !== model.$S) throw Error('Foreign package proxy');
-    if (typeof value === 'string' && value.length > 1024) throw Error('Pre-save graph text outside bound');
-    if (!ownsPackage()) throw Error('Pre-save package read expired or lost its owner');
-    return value;
-  };
+  if (!bg.IBGModelGenericComponentEngine || !ownsPackage()) return graph;
   let remaining = 760;
   const readItems = async (collection, readItem, limit) => {
     const count = await rpc(() => collection.get_Count());
@@ -167,13 +195,10 @@ export async function readSaveGraph(budgetMs) {
       return {id, name, label, workflow:await readWorkflow(await rpc(() => unit.get_WorkFlow()), 0)};
     }, 64);
   };
-  let timer;
   try {
-    const expired = new Promise(resolve => { timer = setTimeout(resolve, Math.max(0, deadline - Date.now())); });
-    const modules = await Promise.race([readModules(), expired]);
+    const modules = await bounded(readModules);
     if (ownsPackage() && modules?.length) graph.modules = modules;
   } catch { /* Leave the active workflow report available. */ }
-  finally { clearTimeout(timer); }
   return graph;
 }
 
@@ -526,10 +551,10 @@ function packageWorkflow(workflow) {
     links:links('Links'), serviceLinks:links('ServiceLinks')};
 }
 
-async function savedGraphs(bytes, expectedModules) {
+async function savedGraphs(bytes, before) {
   if (bytes.length > maxBytes) throw Error('Saved package size outside bound');
   return withSavedPackage(bytes, 8 * maxBytes, async ({xml, units}) => {
-    // Enumerate the actual entries so an incomplete index cannot hide another matching workflow.
+    // Enumerate the actual entries so an incomplete index cannot hide a duplicate module GUID.
     const paths = await units({usePackageIndex:false});
     if (!paths.length) throw Error('Saved package XML inventory outside bound');
     const graphs = [];
@@ -544,7 +569,19 @@ async function savedGraphs(bytes, expectedModules) {
       workflows.set(path, workflow);
       walk(workflow);
     }
+    if (!before) return {graphs, packageGraphMatch:false};
+    for (const [path, workflow] of workflows) {
+      workflow.module = null;
+      try {
+        const info = await xml(path+'/Info.xml');
+        if (info?.localName === 'Info') {
+          const {guid:id, name, label} = readSavedNode(info);
+          workflow.module = {id:guid(id), name, label};
+        }
+      } catch { /* The unbound workflow still contributes to cold file facts. */ }
+    }
     let packageGraphMatch = false;
+    const expectedModules = before.modules;
     if (expectedModules?.length === paths.length) try {
       const zipPath = name => name.replaceAll('\\', '/').replace(/^\/+/, '').toLowerCase();
       const indexed = new Set();
@@ -557,16 +594,29 @@ async function savedGraphs(bytes, expectedModules) {
       }
       if (indexed.size !== paths.length || paths.some(path => !indexed.has(path.toLowerCase()))) throw Error('Incomplete package index');
       const modules = [];
-      for (const [path, workflow] of workflows) {
-        const info = await xml(path+'/Info.xml');
-        if (info?.localName !== 'Info') throw Error('Missing module identity');
-        const {guid:id, name, label} = readSavedNode(info);
-        modules.push({id, name, label, workflow:packageWorkflow(workflow)});
+      for (const workflow of workflows.values()) {
+        if (!workflow.module) throw Error('Missing module identity');
+        modules.push({...workflow.module, workflow:packageWorkflow(workflow)});
       }
       packageGraphMatch = canonicalPackageGraph(modules) === canonicalPackageGraph(expectedModules);
     } catch { /* An incomplete read cannot bind the digest to the Save. */ }
     return {graphs, packageGraphMatch};
   }, 'Saved package XML inventory outside bound');
+}
+
+function savedWorkflow(graphs, path) {
+  if (!path?.length) throw Error('Pre-save workflow identity unavailable');
+  const [module, ...submodels] = path.map(guid);
+  const modules = graphs.filter(graph => graph.module !== undefined);
+  const matching = modules.filter(graph => graph.module?.id === module);
+  if (matching.length !== 1 || modules.some(graph => !graph.module)) throw Error('Saved workflow identity unavailable');
+  let workflow = matching[0];
+  for (const id of submodels) {
+    const owners = workflow.nodes.filter(node => guid(node.guid) === id);
+    if (owners.length !== 1 || !owners[0].submodel) throw Error('Saved workflow identity unavailable');
+    workflow = owners[0].submodel;
+  }
+  return workflow;
 }
 
 function savedDiagramNodes({root, nodes}, expected) {
@@ -580,15 +630,13 @@ export async function readSavedPackageFacts({file, before}) {
   const {fileExists, mtime, bytes} = file;
   if (!bytes) return {fileExists};
   let graphs, packageGraphMatch;
-  try { ({graphs, packageGraphMatch} = await savedGraphs(bytes, before?.modules)); } catch { return {fileExists}; }
+  try { ({graphs, packageGraphMatch} = await savedGraphs(bytes, before)); } catch { return {fileExists}; }
   if (mtime === undefined) return {fileExists, graphs};
   let workflowGuidMatch = null;
   if (before) try {
     const expected = new Set(before.nodes.map(node => guid(node.id)));
-    const candidates = graphs.map(graph => ({graph, ids:new Set(graph.nodes.map(node => guid(node.guid)))}));
-    const matching = candidates.length === 1 ? candidates : candidates.filter(({ids}) => [...expected].some(id => ids.has(id)));
-    if (expected.size === before.nodes.length && matching.length === 1) {
-      const nodes = savedDiagramNodes(matching[0].graph, expected);
+    if (expected.size === before.nodes.length) {
+      const nodes = savedDiagramNodes(savedWorkflow(graphs, before.workflowPath), expected);
       const ids = new Set(nodes.map(node => guid(node.guid)));
       if (nodes.length === ids.size) workflowGuidMatch = expected.size === ids.size && [...expected].every(id => ids.has(id));
     }
@@ -608,11 +656,10 @@ export function savedNodeSettings(graphs) {
 
 export async function compareSavedPackageGraph({bytes, graphs, before, intendedLabels = new Map()}) {
   const expected = new Map(before.nodes.map(node => [guid(node.id), node]));
-  if (!expected.size || expected.size !== before.nodes.length) throw Error('Pre-save node identity unavailable');
-  const matching = (graphs ?? (await savedGraphs(bytes)).graphs).filter(({nodes}) => nodes.some(node => expected.has(guid(node.guid))));
-  if (matching.length !== 1) throw Error('Saved workflow identity unavailable');
-  const {links} = matching[0];
-  const nodes = savedDiagramNodes(matching[0], expected);
+  if (expected.size !== before.nodes.length) throw Error('Pre-save node identity unavailable');
+  const workflow = savedWorkflow(graphs ?? (await savedGraphs(bytes, before)).graphs, before.workflowPath);
+  const {links} = workflow;
+  const nodes = savedDiagramNodes(workflow, expected);
   const observed = new Map(nodes.map(node => [guid(node.guid), node]));
   if (observed.size !== nodes.length) throw Error('Duplicate saved node GUID');
   const changes = [], uncheckedSorting = [];

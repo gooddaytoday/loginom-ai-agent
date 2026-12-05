@@ -230,6 +230,7 @@ mock.module(new URL('../../lib/executor.mjs',import.meta.url).href,{namedExports
     saveNodeLabels:()=>new Map(),
     stepReceipt:id=>f.receipts.get(id),stepReboundScope:()=>undefined,stepContinuationWindow:()=>undefined,stepCheckBusy:()=>false,settleUnappliedStep:async()=>false,
     savedGraphBefore:()=>f.saveGraph ?? (f.savedFixture ? {
+      workflowPath:['27cb94a9-f6e9-35ff-80b7-bc7d01ba6aa7'],
       nodes:[{id:'770a65bc-5ea0-47f2-80f8-ab900e5e43c2',label:f.previousLabel??'Сортировка',sorting:true}],links:[],
     } : undefined),
     serverDownload:async(_args,_name,{onWorkflowReturn})=>{onWorkflowReturn?.(f.storageReturn);return f.storageReceipt;},
@@ -1816,7 +1817,7 @@ test('checkpoint access for an agent-created package: '+scenario,async t=>{
   await archive.add('Unit_0/Info.xml',new TextReader(`<Info Guid="${moduleId}" Name="Unit1" DisplayName="Module"/>`));
   await archive.add('Unit_0/Unit.xml',new TextReader('<Unit><WorkFlow><Nodes/></WorkFlow></Unit>'));
   const savedFixture=Buffer.from(await archive.close());
-  const saveGraph={nodes:[],links:[],modules:[{id:moduleId,name:mismatch?'Unrelated':'Unit1',label:'Module',
+  const saveGraph={workflowPath:[moduleId],nodes:[],links:[],modules:[{id:moduleId,name:mismatch?'Unrelated':'Unit1',label:'Module',
     workflow:{nodes:[],serviceNodes:[],links:[],serviceLinks:[]}}]};
   const f=current={scenario:'draft-navigated',events:[],busy:false,saves:0,path,receipts:new Map(),catalog,savedFixture,saveGraph,
     reopen:dirty,verifiedReopen:dirty,dirtyAfterSaveAs:dirty,bindingError:lostBinding||scenario==='dirty after unverified Save As',checkpointInPlace:separate};
