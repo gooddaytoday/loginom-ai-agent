@@ -40,6 +40,12 @@ class DesktopReadEvidenceTests(unittest.TestCase):
                 with self.subTest(kind=kind, regression=regression):
                     self.check_case(kind, regression)
 
+    def test_requires_all_replies_to_complete_before_their_turn_final(self):
+        for kind in ('read-no-rerun', 'read-wait-running'):
+            for regression in ('unfinished-tool', 'late-tool'):
+                with self.subTest(kind=kind, regression=regression):
+                    self.check_case(kind, regression)
+
     def check_case(self, kind, regression=None):
         waiting = kind == 'read-wait-running'
         target = 'programming.javascript' if waiting else 'transform.filter_data'
@@ -60,6 +66,14 @@ class DesktopReadEvidenceTests(unittest.TestCase):
                               time=dict(created=1200, completed=1400), **model),
                     parts=[dict(sessionID='chat', messageID='tool', type='tool', state=dict(status='completed'))])
         messages.insert(1, tool)
+        second_tool = copy.deepcopy(tool)
+        second_tool['info'].update(id='tool-2', parentID='u2', time=dict(created=5200, completed=5400))
+        second_tool['parts'][0]['messageID'] = 'tool-2'
+        messages.insert(-1, second_tool)
+        if regression == 'unfinished-tool':
+            second_tool['info']['time'].pop('completed')
+        if regression == 'late-tool':
+            second_tool['info']['time']['completed'] = 25000
         if regression == 'future-parent':
             tool['info']['parentID'] = 'u2'
         if regression == 'reply-out-of-order':
@@ -247,6 +261,8 @@ class DesktopReadEvidenceTests(unittest.TestCase):
                     'future-parent': 'TWO_TURN_ASSISTANT_PARENT_MISSING',
                     'reply-out-of-order': 'TWO_TURN_MESSAGE_ORDER',
                     'reply-spans-turns': 'TWO_TURN_ASSISTANT_OVERLAP',
+                    'unfinished-tool': 'DESKTOP_TWO_COMPLETED_TURNS_REQUIRED',
+                    'late-tool': 'DESKTOP_TWO_COMPLETED_TURNS_REQUIRED',
                 }[regression], verdict.stderr)
                 return
             good = verify(events)
@@ -254,6 +270,7 @@ class DesktopReadEvidenceTests(unittest.TestCase):
             evidence = json.loads(good.stdout)
             self.assertEqual(evidence['status'], 'PASS')
             self.assertEqual([a['id'] for a in evidence['turns'][0]['assistants']], ['tool', 'a1'])
+            self.assertEqual([a['id'] for a in evidence['turns'][1]['assistants']], ['tool-2', 'a2'])
             for path in [warm, cold]:
                 with self.subTest(actual=path.name):
                     wrong = csv.replace('3;6', '3;42').encode()

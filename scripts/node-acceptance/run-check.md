@@ -250,9 +250,10 @@ expected file reaches the model. Ordinary scenarios keep `run --format json`.
 `read-turn-proof.json` names the execution_id and exact journal lines. A second
 turn must contain a separate successful current-output read, with no new Execute
 request for that node. The no-rerun case must retain the first turn's execution_id.
-The wait case must observe native pending progress for the same root/group during
-the second turn and then read that completed execution; a completed-only smoke
-does not pass. After the first model reply, its second prompt is held until a fresh
+The wait case must observe native pending progress for the requested node's owned
+child in the original root and group, between submitting the second prompt and
+the original Execute's successful checkpoint. It then reads that completed
+execution. After the first model reply, its second prompt is held until a fresh
 native process record proves the requested node is running; merely starting an
 asynchronous configuration job is insufficient. That native execution_id is also
 recorded on the turn boundary. Both use independent integer-row oracles and stock cold execution.
@@ -298,7 +299,7 @@ including intermediate tool-call replies, to their parent turn and session.
 Both verifiers use the last assistant message's own parts to confirm completion.
 A local tool call requiring continuation keeps the turn open even when its
 message has `finish=stop`. Each assistant message must follow its own user
-message in the recorded order, within that turn's timestamps.
+message in the recorded order and complete by the final reply of its own turn.
 Use the other two for the turn boundary and journal lines for the original
 Execute and the independent second-turn Read. The Read must cite the original
 Execute's operation ID and retain its execution ID.

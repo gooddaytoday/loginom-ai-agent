@@ -72,6 +72,9 @@ def completed_turn(turns, count, parts):
         last = assistants[-1]
         if not last.get('time', {}).get('completed') or last.get('finish') in [None, '', 'tool-calls', 'unknown']:
             return False
+        end = last['time']['completed']
+        if any(a['time'].get('completed') is None or a['time']['completed'] > end for a in assistants[:-1]):
+            return False
         related = by_message.get((last['sessionID'], last['id']))
         if not related: return False
         # Match the product prompt loop's local tool continuation rule.

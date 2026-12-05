@@ -1334,23 +1334,40 @@ def check_read_turns(profile, folder, kind):
                  source_operation_id=source, source_journal=source_path, source_line=source_line)
     if kind == 'read-wait-running':
         assert turns[2].get('native_execution', {}).get('execution_id') == execution, 'READ_NATIVE_EXECUTION_CHANGED'
-        def snapshots(value):
-            if isinstance(value, dict):
-                if value.get('verified') is True and isinstance(value.get('processes'), list): yield value
-                for child in value.values(): yield from snapshots(child)
-            elif isinstance(value, list):
-                for child in value: yield from snapshots(child)
         pending = []
+        completed_at = at(original)
         for p, n, e in events:
-            if not after(e) or e.get('operation_id') != source: continue
-            for snapshot in snapshots(e):
-                ctx = snapshot.get('node_context', {})
-                if not ctx.get('verified') or any(ctx.get(k) != node[k] for k in ['document_id', 'workflow_id', 'node_id']): continue
-                for process in snapshot['processes']:
-                    group = process.get('process_id', '').split('.')[0]
-                    progress = process.get('progress_state', {})
-                    if execution == node['document_id']+':'+str(snapshot.get('root_id'))+':'+group and progress.get('verified') is True and progress.get('source') == 'native_progress_record' and progress.get('state') in ['not_started','running','not_responding']:
-                        pending.append(dict(journal=p, line=n, process_id=process['process_id']))
+            if not (p == source_path and n < source_line and e.get('operation_id') == source
+                    and e.get('phase') == 'node_observation_sample' and boundary <= at(e) < completed_at):
+                continue
+            snapshot = e.get('outcome', {}).get('output', {}).get('node_processes', {})
+            ctx = snapshot.get('node_context', {})
+            if not (snapshot.get('verified') is True and snapshot.get('inventory_complete') is True
+                    and ctx.get('verified') is True and ctx.get('surface') == 'graph'
+                    and all(ctx.get(k) == node[k] for k in ('document_id', 'workflow_id', 'node_id'))):
+                continue
+            processes = snapshot['processes']
+            groups = [row for row in processes if row.get('parent_id') is None and row.get('record_id')
+                      and execution == f"{node['document_id']}:{snapshot['root_id']}:{row['process_id']}"]
+            if len(groups) != 1: continue
+            group = groups[0]
+            group_id = group['process_id']
+            children = [row for row in processes if row.get('parent_id') == group_id and row.get('record_id')
+                        and row['process_id'].rpartition('.')[0] == group_id
+                        and row.get('owner', {}).get('verified') is True
+                        and row['owner'].get('source') == 'native_process_model_identity'
+                        and row['owner'].get('node_id') == node['node_id']]
+            if len(children) != 1: continue
+            child = children[0]
+            progress = child.get('progress_state', {})
+            group_progress = group.get('progress_state', {})
+            if (progress.get('verified') is True and progress.get('source') == 'native_progress_record'
+                    and progress.get('terminal') is False
+                    and (progress.get('state') in ('running', 'not_responding')
+                         or (progress.get('state') == 'not_started' and group_progress.get('verified') is True
+                             and group_progress.get('source') == 'native_progress_record'
+                             and group_progress.get('state') == 'running'))):
+                pending.append(dict(journal=p, line=n, process_id=child['process_id']))
         assert pending, 'READ_SAME_EXECUTION_PENDING_NOT_OBSERVED'
         proof['pending'] = pending
     write(folder / 'read-turn-proof.json', proof)
