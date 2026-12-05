@@ -1240,7 +1240,12 @@
         "packages/client/src/solid/data.ts", "packages/**"
       ],
       "notes": {
-        "packages/loginom-host/src/host.ts": "LAB-3543: accept startup cancellation during Host shutdown before Runtime is spawned or once Runtime close and exit are confirmed.",
+        "packages/cli/src/run/noninteractive.ts": "LAB-3846: ask the product for the final verdict when its session and jobs have settled.",
+        "packages/cli/src/run/product.ts": "LAB-3846: use final Host recovery status, falling back to observed recovery errors only when the server does not implement the method.",
+        "packages/cli/test/cli-loginom.test.ts": "LAB-3846: verify final Host recovery status in standalone runs and ordinary success and unfinished Save recovery on older servers.",
+        "packages/cli/test/fixture/abandoned-save-as.mjs": "LAB-3846: generate Runtime receipts and final work status after an abandoned Save As.",
+        "packages/cli/test/run/product.test.ts": "LAB-3846: verify CLI outcomes against final Host work status for P3 and the recovery review scenarios.",
+        "packages/loginom-host/src/host.ts": "LAB-3543: accept startup cancellation during Host shutdown before Runtime is spawned or once Runtime close and exit are confirmed. LAB-3846: read final recovery from the existing conversation owner.",
         "packages/loginom-host/src/supervisor.ts": "LAB-3543: classify cancellation before fork as requiring no process cleanup, and preserve the cleanup result after fork.",
         "packages/loginom-host/test/node-host.test.ts": "LAB-3543: check Host exit when shutdown cancels startup before fork or before readiness, including rejected or incomplete Runtime close.",
         "packages/gui-plugins/src/browser/i18n/ru.ts": "LAB-3579: Translate browser controls, annotations and site information into Russian.",

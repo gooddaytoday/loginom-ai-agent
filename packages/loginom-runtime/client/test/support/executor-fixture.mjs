@@ -307,5 +307,22 @@ const run = (page, key, parameters, options = {}) => page.execute(makeCapability
 function runtime(page, options = {}) { return createActionRuntime({ pinned: { actions, selectors, pins: {}, compatibility: { loginom_build: build } }, allowCandidate: true,serverSourceCache:true,
   execute: code => page.execute(code), now: () => page.clock, targetOrigin: 'https://loginom.invalid', ...options }); }
 
+/** @param {{ actionKey?: 'package.save_checkpoint' | 'package.save_as', loseReply?: boolean, deadlineAt?: number }} [options] */
+async function savePackage(page, path, operationId, options = {}) {
+  const { actionKey = 'package.save_checkpoint', loseReply = false, deadlineAt } = options;
+  const engine = runtime(page, { execute: async code => {
+    const result = await page.execute(code);
+    if (loseReply && result.action_key === actionKey && result.status === 'SUCCEEDED' && page.storage.has(path))
+      throw Error('Lost Save response');
+    return result;
+  } });
+  const outcome = await engine.run(actionKey, { path, conflict_policy: 'fail' }, { operationId, deadlineAt });
+  return {
+    outcome,
+    inspect: () => engine.inspect({ operationId }),
+    hasUnsettledWork: engine.hasUnsettledWork,
+    savedGraphBefore: () => engine.savedGraphBefore(operationId),
+  };
+}
 
-export { actions, selectors, build, clone, Page, Locator, nodeParameters, linkPage, linkParameters, run, runtime };
+export { actions, selectors, build, clone, Page, Locator, nodeParameters, linkPage, linkParameters, run, runtime, savePackage };

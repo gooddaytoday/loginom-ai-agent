@@ -11,6 +11,7 @@ import { EOL } from "node:os"
 import path from "node:path"
 import { createInterface } from "node:readline"
 import { dashboardPrompt } from "@loginom-ai-agent/dashboard/contract/prompt"
+import { LoginomWorkRpc, RunRecoveryStatus } from "@loginom-ai-agent/loginom-agent/work-contract"
 import {
   isRpcError,
   type JsonValue,
@@ -27,7 +28,11 @@ type Part = {
   sessionID: string
   tool: string
   state:
-    | { status: "completed"; input: Record<string, unknown>; metadata?: Record<string, unknown> }
+    | {
+        status: "completed"
+        input: Record<string, unknown>
+        metadata?: Record<string, unknown>
+      }
     | {
         status: "error"
         input: Record<string, unknown>
@@ -290,23 +295,48 @@ const connection = new Set([
   "LOGINOM_BROWSER_START_FAILED",
 ])
 
-// A Dock call left in doubt, or refused because one is: the profile keeps a recovery record until `loginom recover`.
-// 0.4 asked its own Host after the run; on OpenCode 2 the Host belongs to the server, and the stream is what the CLI sees.
-const recovery = /^LOGINOM_(CALL_UNCERTAIN|RECOVERY_REQUIRED)\b/
+// Legacy servers and cancellation reports use the Dock errors the CLI observed.
+const recoveryError = /^LOGINOM_(CALL_UNCERTAIN|RECOVERY_REQUIRED)\b/
+const decodeRunRecoveryStatus = Schema.decodeUnknownOption(RunRecoveryStatus)
+
+export async function finish(
+  input: { client: OpenCodeClient; sessionID: string; location: LocationRef; signal: AbortSignal },
+  result: ReturnType<typeof outcome>,
+  failure: RunError | undefined,
+) {
+  const { sessionID, location, signal } = input
+  const recovery = await input.client.rpc
+    .call(
+      { rpcID: LoginomWorkRpc.id, method: "recovery", input: { sessionID }, location },
+      { signal: AbortSignal.any([signal, AbortSignal.timeout(8_000)]), headers: { "x-opencode-session": sessionID } },
+    )
+    .then(
+      (reply) => Option.getOrUndefined(decodeRunRecoveryStatus(reply?.output)),
+      (error: unknown) =>
+        isRpcError(error) && error.type === "rpc.method_not_found" ? ("unsupported" as const) : undefined,
+    )
+  if (signal.aborted) return { exit: 130, errors: result.cancelled() }
+  // Older servers only expose recovery through the tool results.
+  if (recovery === "unsupported") return result.verdict(failure, result.reportedUncertainty)
+  const verdict = result.verdict(failure, recovery?.unsettledWork)
+  if (recovery || verdict.exit !== 0) return verdict
+  return result.verdict(code("LOGINOM_RUNTIME_UNAVAILABLE"))
+}
 
 /** Follows the tool calls of a run. Correlation is explicit: a different successful call does not repair a failure. */
 export function outcome() {
   const unresolved = new Map<string, Part>()
   const connectionFailures = new Map<string, "LOGINOM_CONFIG_REQUIRED" | "LOGINOM_CONNECTION_NOT_READY">()
-  const state = { rejected: false, recovery: false }
+  let reportedUncertainty = false
+  let rejected = false
   const failed = () => unresolved.size > 0
   const connectionFailure = () => [...connectionFailures.values()].at(-1)
   return {
     observe(part: Part) {
       if (part.state.status !== "completed" && part.state.status !== "error") return
-      if (part.state.status === "error" && denied(part)) state.rejected = true
-      if (part.tool.startsWith("loginom_") && part.state.status === "error" && recovery.test(part.state.error))
-        state.recovery = true
+      if (part.state.status === "error" && denied(part)) rejected = true
+      if (part.tool.startsWith("loginom_") && part.state.status === "error" && recoveryError.test(part.state.error))
+        reportedUncertainty = true
       if (part.tool === "loginom_dock_prepare") {
         const key = JSON.stringify(canonical(part.state.input))
         if (part.state.status === "error") {
@@ -338,27 +368,30 @@ export function outcome() {
     },
     /** The run declined a permission request it cannot ask the user about. */
     reject() {
-      state.rejected = true
+      rejected = true
     },
     /** Whether a call failed and nothing corrected it. */
     failed,
     connectionFailure,
+    get reportedUncertainty() {
+      return reportedUncertainty
+    },
     /** The errors the run ends with, in 0.4's order, and their exit code; `failure` is the session's own. */
-    verdict(failure: RunError | undefined) {
-      const reported = [...(state.rejected ? [code("CLI_PERMISSION_REJECTED")] : []), ...(failure ? [failure] : [])]
+    verdict(failure: RunError | undefined, recovering = false) {
+      const reported = [...(rejected ? [code("CLI_PERMISSION_REJECTED")] : []), ...(failure ? [failure] : [])]
       const connected = connectionFailure()
       const errors = [
         ...reported,
         ...(reported.length === 0 && connected ? [code(connected)] : []),
         ...(reported.length === 0 && !connected && failed() ? [code("CLI_TOOL_FAILED")] : []),
-        ...(state.recovery ? [code("LOGINOM_RECOVERY_REQUIRED")] : []),
+        ...(recovering ? [code("LOGINOM_RECOVERY_REQUIRED")] : []),
       ]
-      const exit = state.recovery ? 4 : errors[0]?.type === "LOGINOM_CONFIG_REQUIRED" ? 2 : errors.length > 0 ? 1 : 0
+      const exit = recovering ? 4 : errors[0]?.type === "LOGINOM_CONFIG_REQUIRED" ? 2 : errors.length > 0 ? 1 : 0
       return { errors, exit }
     },
     /** The errors a cancelled run ends with; its exit code is 130. */
     cancelled() {
-      return [...(state.recovery ? [code("LOGINOM_RECOVERY_REQUIRED")] : []), code("CLI_CANCELLED")]
+      return [...(reportedUncertainty ? [code("LOGINOM_RECOVERY_REQUIRED")] : []), code("CLI_CANCELLED")]
     },
   }
 }
