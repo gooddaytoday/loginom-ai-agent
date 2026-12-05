@@ -20,23 +20,99 @@ on:
   pull_request:
     paths:
       - ".gitattributes"
+      - ".github/actions/setup-bun/**"
+      - ".github/actions/setup-loginom-inputs/**"
+      - ".github/actions/setup-rust-pty/**"
+      - ".github/workflows/loginom-pty.yml"
       - ".github/workflows/loginom-windows.yml"
       - "bun.lock"
+      - "bunfig.toml"
+      - "LICENSE"
       - "package.json"
+      - "patches/**"
       - "script/build-windows.ps1"
-      - ".github/workflows/loginom-pty.yml"
-      - ".github/actions/setup-rust-pty/**"
-      - "packages/cli/**"
-      - "packages/core/**"
-      - "packages/server/**"
-      - "packages/process-daemon/**"
+      - "script/native-arch.ts"
+      - "script/test-windows-profile.ps1"
+      - "tsconfig.json"
+      # Desktop and CLI build inputs, including their workspace dependencies.
+      - "packages/ai/**"
       - "packages/app/**"
+      - "packages/cli/**"
+      - "packages/client/**"
+      - "packages/codemode/**"
+      - "packages/core/**"
+      - "packages/dashboard/**"
       - "packages/desktop/**"
+      - "packages/gui-plugins/**"
+      - "packages/http-recorder/**"
+      - "packages/httpapi-codegen/**"
+      - "packages/latex/**"
+      - "packages/loginom-agent/**"
       - "packages/loginom-host/**"
       - "packages/loginom-runtime/**"
+      - "packages/merman/**"
+      - "packages/patchmark/**"
+      - "packages/plugin/**"
+      - "packages/plugin-browser/**"
+      - "packages/process-daemon/**"
       - "packages/product/**"
+      - "packages/protocol/**"
       - "packages/schema/**"
+      - "packages/script/**"
+      - "packages/server/**"
+      - "packages/session-ui/**"
+      - "packages/simulation/**"
+      - "packages/theme/**"
+      - "packages/tui/**"
       - "packages/ui/**"
+      - "packages/util/**"
+      - "!packages/app/e2e/**"
+      - "!packages/app/test-browser/**"
+      - "!packages/*/component-tests/**"
+      - "!packages/*/playwright*.config.ts"
+      - "!packages/**/test/**"
+      - "!packages/**/tests/**"
+      - "!packages/**/*.test.*"
+      - "!packages/**/*.spec.*"
+      - "!packages/**/AGENTS.md"
+      - "!packages/**/README.md"
+      - "!packages/**/docs/**"
+      - "!packages/process-daemon/src/ghostty/tests.rs"
+      # Packaging copies these resource trees recursively.
+      - "packages/dashboard/template/**"
+      - "packages/desktop/resources/**"
+      - "packages/loginom-runtime/client/lib/**"
+      - "packages/loginom-runtime/examples/memory-plugin-shared/lib/**"
+      - "packages/loginom-runtime/executor/**"
+      - "packages/loginom-runtime/src/**"
+      - "packages/product/help/**"
+      - "packages/product/skills/**"
+      # PTY notices are staged from the package root.
+      - "packages/process-daemon/*"
+      - "!packages/process-daemon/AGENTS.md"
+      - "!packages/process-daemon/PLAN.md"
+      - "!packages/process-daemon/SPEC.md"
+      # These files are inputs to this workflow's source and installed-package checks.
+      - "docs/testing/loginom-ai-agent/reports/2026-09-17-proxy/release-manifest.json"
+      - "packages/cli/test/profile-windows.test.ts"
+      - "packages/desktop/electron.vite.config.test.ts"
+      - "packages/desktop/electron-builder.config.test.ts"
+      - "packages/desktop/scripts/copy-icons.test.ts"
+      - "packages/desktop/scripts/release/artifact.test.ts"
+      - "packages/desktop/src/main/app-identity.test.ts"
+      - "packages/desktop/test/loginom/committed-hash-attributes.test.mjs"
+      - "packages/desktop/test/loginom/fixtures/standalone-cli/*/sales.csv"
+      - "packages/desktop/test/loginom/fixtures/standalone-cli/manifest.json"
+      - "packages/desktop/test/loginom/safe-storage-smoke.cjs"
+      - "packages/desktop/test/loginom/windows-installed-smoke*.ps1"
+      - "packages/desktop/test/loginom/windows-sidecar-smoke*.mjs"
+      - "packages/loginom-host/test/cli-credentials.test.ts"
+      - "packages/loginom-host/test/cli-install-windows.test.ts"
+      - "packages/loginom-host/test/cli-manifest.test.ts"
+      - "packages/loginom-host/test/environment.test.ts"
+      - "packages/loginom-host/test/fixtures/**"
+      - "packages/loginom-host/test/native-resource-candidates.test.ts"
+      - "packages/loginom-host/test/process.test.ts"
 
 permissions:
   contents: read
@@ -59,7 +135,7 @@ jobs:
         run: |
           LOGINOM_AI_AGENT_TEST_NODE="$(command -v node)"
           export LOGINOM_AI_AGENT_TEST_NODE
-          bun test electron.vite.config.test.ts src/main/update-policy.test.ts src/main/update-sources.test.ts src/main/updater-controller.test.ts
+          bun test ./electron.vite.config.test.ts
           bun typecheck
 
   # loginom-ai-agent-pty.exe for the CLIs. The reusable workflow builds only the target asked for here.
@@ -511,7 +587,7 @@ jobs:
           try {
             bun typecheck
             if ($LASTEXITCODE -ne 0) { throw "Desktop typecheck failed" }
-            bun test electron.vite.config.test.ts src/main/update-policy.test.ts src/main/update-sources.test.ts src/main/updater-controller.test.ts
+            bun test ./electron.vite.config.test.ts
             if ($LASTEXITCODE -ne 0) { throw "Updater checks failed" }
           } finally { Pop-Location }
           $installer = Get-Item "$env:RUNNER_TEMP/updater/desktop/loginom-ai-agent-win-x64.exe"

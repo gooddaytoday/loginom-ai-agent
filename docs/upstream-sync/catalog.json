@@ -126,8 +126,9 @@
         "packages/desktop/script/windows-installer.test.ts": "LAB-2918: execute URI cleanup with handlers owned by this executable and by a sibling executable.",
         "packages/cli/script/build.ts": "LAB-2826: exclude the Windows ia32 ffi-rs optional binding from the x64 and arm64 Bun executables. LAB-3107: bake the standalone browser recovery build flag into the CLI.",
         ".github/workflows/loginom-linux.yml": "LAB-3086: verify the standalone CLI's product name and version.",
-        ".github/workflows/loginom-macos.yml": "LAB-3086: verify the standalone CLI's product name and version.",
-        ".github/workflows/loginom-windows.yml": "LAB-3086: verify the installed standalone CLI's product name and version."
+        ".github/workflows/loginom-macos.yml": "LAB-3086: verify the standalone CLI's product name and version. LAB-3738: filter pull requests by candidate inputs, including recursively packaged resource trees and PTY notices, while skipping component tests, Playwright setup, and repository documentation.",
+        ".github/workflows/loginom-pty.yml": "LAB-3738: exclude standalone tests and documentation from the pull request trigger.",
+        ".github/workflows/loginom-windows.yml": "LAB-3086: verify the installed standalone CLI's product name and version. LAB-3738: filter pull requests by Desktop and CLI build inputs, including recursively packaged resource trees and PTY notices, and keep the workflow's check inputs, including Host fixtures and the historical release manifest. Both updater checks run the tracked Electron configuration test."
       }
     },
     {
