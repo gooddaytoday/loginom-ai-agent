@@ -2862,26 +2862,34 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
   const refusedUpload = (outcome,decideConflicts=true) => outcome?.status==='NOT_APPLIED'
     || decideConflicts&&outcome?.status==='FAILED'&&outcome.output?.conflict_rejected===true;
   const finishRefusedUpload = async (operation,deadlineAt,record) => {
-    let completion=operation.uploadRelease,removed=false;
+    const release=operation.uploadRelease??={removed:false};
+    let completion=release.completion;
     if(!completion){
       operation.cleanupConfirmed=false;
       const recorded=record();
-      const release=async()=>{
+      const remove=async()=>{
         // For synchronous delivery the browser has confirmed its refusal.
         // Remove the owned copy while the ordered journal writes drain.
         if(deadlineAt===undefined)await recorded;
-        await operation.uploadLease?.release();
-        removed=true;
-        await recorded;
-        operation.cleanupConfirmed=true;
-        operation.uploadRelease=undefined;
-        settlePending(operation);
+        release.removal??=Promise.resolve().then(()=>operation.uploadLease?.release());
+        await release.removal;
+        release.removed=true;
       };
-      completion=operation.uploadRelease=release();
+      completion=release.completion=Promise.all([recorded,remove()])
+        .then(()=>{
+          operation.cleanupConfirmed=true;
+          operation.uploadRelease=undefined;
+          settlePending(operation);
+        }).finally(()=>{
+          // A failed append can be reconciled against the retained refusal.
+          // The next inspection joins the original removal.
+          release.completion=undefined;
+        });
       void completion.catch(()=>{});
-      await recorded;
+      await recorded.catch(()=>completion);
+      if(release.removed)deadlineAt=undefined;
     }
-    if(await awaitDeliveryStep(completion,removed?undefined:deadlineAt,now))return operation.outcome;
+    if(await awaitDeliveryStep(completion,deadlineAt,now))return operation.outcome;
     return failed(operation,'OPERATION_STILL_PENDING','The local upload copy is still being removed. Inspect the original receipt.');
   };
   const readReceipt = async (operation,reference=operation.lastReceipt,signal,deadlineAt) => {
@@ -3209,13 +3217,14 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
   const reconcilePending = async (signal,deadlineAt) => {
     const operation = pending;
     const uploadDeadline=operation.action.capability==='artifact.upload'?deadlineAt:undefined;
+    const recordReconciled=()=>rememberBeforeDeadline(operation,'reconciled',operation.outcome,uploadDeadline);
     if(operation.action.capability==='node.apply')return inspectApply(operation,signal);
     if(operation.action.capability==='node.target.internal'){try{return await inspectTarget(operation);}catch(error){return failed(operation,'RECONCILIATION_FAILED',String(error.message));}}
     if (running && operation.action.capability === 'node.configure_text_import.v1') {
       return failed(operation, 'OPERATION_STILL_PENDING', 'The bounded node procedure is still running');
     }
     try {
-      if(operation.uploadRelease)return await finishRefusedUpload(operation,uploadDeadline);
+      if(operation.uploadRelease)return await finishRefusedUpload(operation,uploadDeadline,recordReconciled);
       const verification=operation.verification;
       if(operation.action.capability==='artifact.upload' && verification && !verification.settled) {
         if(running)return failed(operation,'OPERATION_STILL_PENDING','The verification request is still running');
@@ -3264,7 +3273,6 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
           && operation.outcome?.output?.connection_recovery_pending === true)) return failed(operation, 'CLEANUP_RECEIPT_MISSING',
         'The browser call finished but cleanup is unconfirmed. Inspect and restore_control before further mutations.');
       if (['ui.act','artifact.upload'].includes(operation.action.capability)) {
-        const recordReconciled=()=>rememberBeforeDeadline(operation,'reconciled',operation.outcome,uploadDeadline);
         if(operation.action.capability==='artifact.upload'&&refusedUpload(operation.outcome))
           return await finishRefusedUpload(operation,uploadDeadline,recordReconciled);
         await recordReconciled();

@@ -222,6 +222,81 @@ async function managedUploadRuntime({artifactStore,onRecord,execute}){
   targetOrigin:origin,targetBuild:build,now:()=>Date.now(),artifactStore,onRecord,
   execute:(code,options)=>execute(code,options,()=>vm.runInContext(`(${code})`,page.context)(page))});
 }
+for(const debugDialog of [false,true])test('delivery resumes after one unavailable journal append: '+(debugDialog?'recovered browser refusal':'direct browser refusal'),{timeout:10000},async t=>{
+ const {access,mkdir,mkdtemp,readFile,rename,rm,rmdir,writeFile}=await import('node:fs/promises');
+ const {join}=await import('node:path');
+ const {tmpdir}=await import('node:os');
+ const {createHash}=await import('node:crypto');
+ const {createArtifactStore}=await import('../lib/artifacts.mjs');
+ const {createExecutionJournal}=await import('../lib/execution-journal.mjs');
+ const root=await mkdtemp(join(tmpdir(),'delivery-retry-journal-'));
+ const removalGate=Promise.withResolvers();
+ t.after(async()=>{removalGate.resolve();await rm(root,{recursive:true,force:true});});
+ if(!debugDialog)removalGate.resolve();
+ const csv='id\n1\n',sourcePath=join(root,'input.csv');
+ await writeFile(sourcePath,csv);
+ const store=await createArtifactStore({directory:join(root,'store')});
+ const artifact=await store.admit({sourcePath,name:'input.csv',bytes:Buffer.byteLength(csv),
+  sha256:createHash('sha256').update(csv).digest('hex'),upload:{directory:'/user',overwrite:'replace'}});
+ const args={...request,artifact_id:artifact.artifact_id,upload_grant_id:artifact.upload.grant_id};
+ const uploadId=args.operation_id+':upload';
+ const refusal=noEffect(uploadId,{action_key:'artifact.upload',action_revision:'1',output:{upload_submitted:false},
+  error:{code:'UPLOAD_DESTINATION_UNAVAILABLE',message:'Destination unavailable'}});
+ const journal=createExecutionJournal({directory:root,metadata:{sessionId:'delivery-retry'}});
+ const journalPath=join(root,'execution-events.jsonl'),backupPath=join(root,'execution-events.backup');
+ let copy,failedWrites=0,submissions=0,reads=0,releases=0;
+ const runtime=await managedUploadRuntime({
+  artifactStore:{getUploadGrant:store.getUploadGrant,async stageUpload(id){
+   const lease=await store.stageUpload(id);
+   copy=lease.path;
+   return {...lease,async release(){releases++;await removalGate.promise;await lease.release();}};
+  }},
+  async onRecord(event,options){
+   if(debugDialog&&event.phase==='artifact_delivery_resume_started'){
+    await access(copy);
+    removalGate.resolve();
+   }
+   if(event.operation_id!==uploadId||event.phase!=='completed'||failedWrites)return journal(event,options);
+   await rename(journalPath,backupPath);
+   await mkdir(journalPath);
+   try{return await journal(event,options);}
+   catch(error){failedWrites++;throw error;}
+   finally{await rmdir(journalPath);await rename(backupPath,journalPath);}
+  },
+  async execute(code,options,run){
+   if(code.includes('async function browserArtifactUpload(')){
+    submissions++;
+    if(debugDialog)throw Object.assign(Error('Owned upload dialog interrupted the reply'),{code:'UPLOAD_DEBUG_DIALOG'});
+    return refusal;
+   }
+   if(code.includes('"receipt_read":true')){
+    reads++;
+    return {operation_id:uploadId,action_key:'operation.inspect',action_revision:'1',status:'SUCCEEDED',phase:'observed',
+     effect_possible:false,output:{state:'completed',receipt:refusal},error:null,trace:[]};
+   }
+   return run();
+  }
+ });
+ const initial=await runtime.deliverArtifact(args);
+ assert.equal(initial.outcome.status,'AMBIGUOUS');
+ assert.equal(initial.error.code,'ARTIFACT_DELIVERY_INCOMPLETE');
+ assert.equal(failedWrites,1);
+ const resumed=await runtime.resumeArtifactDelivery({operation_id:args.operation_id,resume_id:'journal-restored',budget_ms:120000});
+ const inspected=await runtime.inspect({operationId:uploadId});
+ assert.equal(resumed.operation_id,args.operation_id);
+ assert.equal(resumed.upload_operation_id,uploadId);
+ assert.equal(resumed.outcome.status,'NOT_APPLIED');
+ assert.equal(resumed.outcome.code,'UPLOAD_DESTINATION_UNAVAILABLE');
+ assert.equal(inspected.output.state,'resolved');
+ assert.equal(inspected.output.cleanup_confirmed,true);
+ assert.equal(runtime.hasUnsettledWork(),false);
+ assert.deepEqual({submissions,reads,releases},{submissions:1,reads:Number(debugDialog),releases:1});
+ await assert.rejects(access(copy),{code:'ENOENT'});
+ const rows=(await readFile(journalPath,'utf8')).trimEnd().split('\n').map(line=>JSON.parse(line));
+ const reconciled=rows.filter(row=>row.operation_id===uploadId&&row.phase==='reconciled');
+ assert.equal(reconciled.length,1);
+ assert.equal(reconciled[0].outcome.status,'NOT_APPLIED');
+});
 for(const slow of ['upload','original receipt','staging'])test('managed delivery bounds a late '+slow,async t=>{
  const {artifact}=fixture();
  artifact.upload={...artifact.upload,directory:'/user',destination:'/user/input.csv'};
