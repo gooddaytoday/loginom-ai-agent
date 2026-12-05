@@ -1,6 +1,7 @@
 import copy
 from contextlib import redirect_stderr, redirect_stdout
 import csv
+from datetime import datetime, timezone
 import hashlib
 import importlib.util
 import io
@@ -139,7 +140,7 @@ for(const change of [d=>{d.schema.pop();d.sample.forEach(r=>r.pop());},
             original = runner.expected_for(runner.scenario('rest-error-descriptions'), '/own/run.lgp')
             original['outputs'][0].pop('export_destination')
             self.assertEqual(expected, original)
-            self.assertIn('/own/' + root.name + '-' + folder.parent.name + '-service-codes.csv', (folder/'task.md').read_text())
+            self.assertRegex((folder/'task.md').read_text(), r'/own/[\w-]+-service-codes\.csv')
 
     def test_rest_content_types_keeps_plain_xml_bodies_in_two_rows(self):
         case = runner.scenario('rest-content-types')
@@ -385,12 +386,11 @@ time.sleep(float(os.environ.get('FAKE_CLOSE_DELAY', '0')))
                         instance.model(name, folder, root / 'profile', workspace, '/own/run.lgp',
                                        {'package_directory': '/own/'}, root / 'build')
                 expected = runner.read(folder / 'expected.json')
-                destinations = ['/own/' + root.name + '-' + folder.parent.name + '-' + b['filename']
+                prompt = (folder / 'task.md').read_text()
+                destinations = [re.search(r'/own/[\w-]+-' + re.escape(b['filename']), prompt)[0]
                                 for b in expected['excel_books']]
                 self.assertEqual([b['export_destination'] for b in expected['excel_books']], destinations)
                 self.assertEqual(expected['outputs'], expected['excel_books'])
-                for destination in destinations:
-                    self.assertIn(destination, (folder / 'task.md').read_text())
                 if name == 'excel-export-replace':
                     seeds = runner.read(folder / 'seed-config.json')['books']
                     self.assertEqual([b['destination'] for b in seeds], destinations)
@@ -2798,8 +2798,8 @@ close()
                         status='SUCCEEDED', package_closed=True, logged_out=True, package_path='/own/run.lgp'))
                     write_close_ack(ack_dir / 'runtime-close-model.json', dict(session_id='runtime-fixture', closed_ack=True))
                     if contract['outputs']:
-                        self.assertIn('/own/run-run-bh-sales-sales.csv', command[-1])
-                        (profile / 'run-run-bh-sales-sales.csv').write_text('Value\n1\n')
+                        destination = re.search(r'/own/([\w-]+-sales\.csv)', command[-1])[1]
+                        (profile / destination).write_text('Value\n1\n')
 
                 with patch.object(instance, 'phase', side_effect=phase):
                     instance.model(case.name, stage, profile, workspace, '/own/run.lgp',
@@ -4070,12 +4070,99 @@ matchExpectedOutputs([{node,type:'transform.reform_columns',output_port:0,data}]
     def test_download_uses_personal_destination_and_excludes_input_copy(self):
         with tempfile.TemporaryDirectory() as folder:
             profile = Path(folder)
-            for base in ['artifacts', 'artifacts/input/output-id']:
-                path = profile / base / 'smoke-4-n1-shortages.csv'
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text('SKU,Requested\nA,1\n')
-            self.assertEqual(runner.downloaded_csv(profile, '/user/smoke-4-n1-shortages.csv'), profile / 'artifacts/smoke-4-n1-shortages.csv')
-            with self.assertRaises(AssertionError): runner.downloaded_csv(profile, '/user/shortages.csv')
+            started_ns = runner.receipt_start_mtime(profile)
+            destination = '/user/smoke-4-n1-shortages.csv'
+            name = Path(destination).name
+            data = b'SKU,Requested\nA,1\n'
+            direct = profile / 'artifacts' / name
+            receipt_copy = profile / 'artifacts/input/output-id' / name
+            receipt_copy.parent.mkdir(parents=True)
+            direct.write_bytes(data)
+            receipt_copy.write_bytes(data)
+            self.assertEqual(runner.downloaded_csv(profile, destination, started_ns), direct)
+            with self.assertRaises(AssertionError):
+                runner.downloaded_csv(profile, '/user/shortages.csv', started_ns)
+
+            old = started_ns - 1_000_000_000
+            os.utime(direct, ns=(old, old))
+            receipt = dict(destination=destination, artifact_id='id', bytes=len(data), sha256=hashlib.sha256(data).hexdigest())
+            replies = [(1, dict(status='SUCCEEDED', cleanup_complete=True, output=dict(file_artifacts=[receipt])))]
+            self.assertEqual(runner.downloaded_csv(profile, destination, started_ns, replies), receipt_copy)
+            os.utime(receipt_copy, ns=(old, old))
+            with self.assertRaisesRegex(AssertionError, 'DOWNLOAD_MISSING_OR_AMBIGUOUS'):
+                runner.downloaded_csv(profile, destination, started_ns, replies)
+
+    def test_repeat_in_new_root_cannot_pass_with_an_old_csv(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            profile = root / 'shared-profile'
+            profile.mkdir()
+            destinations = []
+
+            def attempt(series, download, *, conflict_age=None):
+                out = root / series / 'executor-1'
+                out.mkdir(parents=True)
+                instance = self.make_runner(out, ('rest-get-plain',))
+                model = instance.model
+
+                def shared_model(case, folder, _profile, *args, **kwargs):
+                    return model(case, folder, profile, *args, **kwargs)
+
+                def phase(name, command, folder, **kwargs):
+                    instance.report['phase'] = name
+                    if name == 'setup':
+                        (Path(kwargs['env']['LOGINOM_AI_AGENT_CLI_PROFILE']) / 'config').mkdir(parents=True)
+                        runner.write(folder / 'setup.stdout', dict(browser=dict(state='verified')))
+                    if name == 'model':
+                        ack_dir = start_model_phase(kwargs)
+                        expected = runner.read(folder / 'expected.json')
+                        destination = expected['outputs'][0]['export_destination']
+                        self.assertIn(destination, command[-1])
+                        destinations.append(destination)
+                        if download:
+                            (profile / Path(destination).name).write_text('ErrorCode,HttpStatusCode\n0,200\n')
+                        package = expected['package_path']
+                        save = dict(status='SUCCEEDED', action_key='package.save_as', output=dict(save_completed=True))
+                        port = dict(port=1, schema=[], sample=[], freshness_basis='completed_execution_port_source')
+                        readback = dict(cleanup_complete=True, output=dict(ports=[port]))
+                        events = [dict(type='tool_use', sessionID=series,
+                            part=dict(state=dict(status='completed', output=json.dumps(reply)))) for reply in [save, readback]]
+                        (folder / 'model.stdout').write_text('\n'.join(map(json.dumps, events)))
+                        chat = hashlib.sha256(series.encode()).hexdigest()
+                        runtime = profile / 'loginom/runtime/generations/1/chats' / chat / 'attempts/fixture'
+                        runtime.mkdir(parents=True)
+                        if conflict_age is not None:
+                            at = datetime.fromtimestamp(time.time() - conflict_age, timezone.utc)
+                            refusal = dict(phase='node_phase_refused', receipt=dict(verification='text_export_conflict_rejected'),
+                                           recorded_at=at.isoformat(timespec='milliseconds').replace('+00:00', 'Z'))
+                            (runtime / 'execution-events.jsonl').write_text(json.dumps(refusal) + '\n')
+                        runner.write(runtime / 'saved-package-cleanup.json', dict(session_id='runtime-fixture', status='SUCCEEDED',
+                            package_closed=True, logged_out=True, package_path=package))
+                        write_close_ack(ack_dir / 'runtime-close-test.json', dict(session_id='runtime-fixture', closed_ack=True))
+                    if name == 'cold':
+                        (folder / 'cold').mkdir()
+                        runner.write(folder / 'cold/result.json', dict(status='PASS', settingsReapplied=False,
+                            cleanup=dict(package_closed=True, logged_out=True)))
+
+                with patch.object(instance, 'build', return_value=root / 'build'), \
+                        patch.object(instance, 'model', side_effect=shared_model), \
+                        patch.object(instance, 'phase', side_effect=phase):
+                    instance.run()
+                return runner.read(out / 'results.json')['runs'][0]
+
+            first = attempt('first', download=True)
+            self.assertEqual(first['status'], 'PASS', first)
+            old_csv = profile / Path(destinations[0]).name
+            old_time = time.time() - 30
+            os.utime(old_csv, (old_time, old_time))
+
+            second = attempt('second', download=False)
+            self.assertEqual(second['status'], 'FAIL', second)
+            self.assertNotEqual(destinations[0], destinations[1])
+            self.assertEqual(attempt('history', download=True, conflict_age=30)['status'], 'PASS')
+            conflict = attempt('conflict', download=True, conflict_age=0)
+            self.assertEqual(conflict['status'], 'FAIL', conflict)
+            self.assertEqual(conflict['failure_class'], 'TEXT_EXPORT_CONFLICT_REJECTED')
 
     def test_port_path_requires_freshness_and_cleanup(self):
         port = {'port': 0, 'schema': [], 'sample': [], 'freshness_basis': 'completed_execution_port_source'}
@@ -4171,7 +4258,8 @@ matchExpectedOutputs([{node,type:'transform.reform_columns',output_port:0,data}]
                         write_close_ack(ack_dir / 'runtime-close-test.json', {'session_id': 'runtime-fixture', 'closed_ack': True})
                         for i, cols in enumerate(columns):
                             delimiter = ',' if i == 0 else ';'
-                            (profile / ('run-repeat-' + names[i])).write_text(
+                            destination = re.search(r'/test/([\w-]+-' + re.escape(names[i]) + ')', command[-1])[1]
+                            (profile / destination).write_text(
                                 delimiter.join(c['name'] for c in cols) + '\n' +
                                 delimiter.join('999' if i == corrupt and j == 0 else str(rows[i][col['name']])
                                                for j, col in enumerate(cols)) + '\n')
@@ -4242,7 +4330,8 @@ matchExpectedOutputs([{node,type:'transform.reform_columns',output_port:0,data}]
                         write_close_ack(ack_dir / 'runtime-close-test.json', {'session_id': 'runtime-fixture', 'closed_ack': True})
                         for i, cols in enumerate(columns):
                             delimiter = ',' if i == 0 else ';'
-                            (profile / ('run-types300-' + names[i])).write_text(
+                            destination = re.search(r'/test/([\w-]+-' + re.escape(names[i]) + ')', command[-1])[1]
+                            (profile / destination).write_text(
                                 delimiter.join(c['name'] for c in cols) + '\n' +
                                 delimiter.join(str(rows[i][col['name']]) if corrupt == 'exact' else ('0' if j == 0 else '2027-01-01')
                                                for j, col in enumerate(cols)) + '\n')

@@ -2477,15 +2477,18 @@ def check_lgd_export_case(replies, case, destination, initial_destination):
     final = [(n, o, r) for n, o, r in successful if r.get('destination') == destination and files(o, destination)]
     assert final, 'LGD_FINAL_EXPORT_MISSING'
     if case == 'overwrite':
-        rejected = [n for n, o in replies if o.get('status') == 'FAILED' and o.get('cleanup_complete') is True
-                    and 'LGD destination exists; reject policy preserved it' in o.get('error', {}).get('message', '')]
+        rejected = [(n, o) for n, o in replies if o.get('status') == 'FAILED' and o.get('cleanup_complete') is True
+                    and 'LGD destination exists; reject policy preserved it' in (o.get('error') or {}).get('message', '')]
         assert rejected, 'LGD_DEFAULT_REJECT_MISSING'
         first = [(n, o, r) for n, o, r in final if r.get('destination_check', {}).get('existed') is False]
         replaced = [(n, o, r) for n, o, r in final if r.get('destination_check', {}).get('existed') is True
                     and r['destination_check'].get('decision') == 'replace' and r['destination_check'].get('overwrite') == 'replace']
-        assert any(a < reject < b and ra.get('node') == rb.get('node')
-                   and files(oa, destination)[0]['sha256'] != files(ob, destination)[0]['sha256']
-                   for a, oa, ra in first for b, ob, rb in replaced for reject in rejected), 'LGD_REPLACE_CHAIN_MISSING'
+        confirmed = [refusal for reject, refusal in rejected
+                     if any(a < reject < b and ra.get('node') and ra['node'] == rb.get('node') == refusal.get('node')
+                            and files(oa, destination)[0]['sha256'] != files(ob, destination)[0]['sha256']
+                            for a, oa, ra in first for b, ob, rb in replaced)]
+        assert confirmed, 'LGD_REPLACE_CHAIN_MISSING'
+        return {op: refusal['node'] for refusal in confirmed if isinstance(op := refusal.get('operation_id'), str) and op}
     elif case == 'variable':
         first = [(n, o, r) for n, o, r in successful if r.get('destination') == initial_destination and files(o, initial_destination)]
         binding = {'destination': {'variable': 'LgdPath'}}
@@ -2494,6 +2497,7 @@ def check_lgd_export_case(replies, case, destination, initial_destination):
                    for a, _, ra in first for b, _, rb in final), 'LGD_VARIABLE_REEVALUATION_MISSING'
     else:
         raise AssertionError('LGD_EXPORT_CASE_UNKNOWN')
+    return {}
 
 
 def check_lgd_checksum_switch(replies, filename):
@@ -2600,6 +2604,40 @@ def current_runtime_paths(profile, name, session, started_ns):
     return [path for path in paths if path.stat().st_mtime_ns >= started_ns]
 
 
+def check_export_conflicts(profile, session, started_ns, model_started_at, expected_operations, *, lgd_destination=None):
+    journals = current_runtime_paths(profile, 'execution-events.jsonl', session, started_ns)
+    # A live chain can append to a journal that also holds earlier turns.
+    conflicts = set()
+    for journal in journals:
+        requests, native_destinations = {}, {}
+        for _, event in records(journal):
+            if event.get('recorded_at', '') < model_started_at:
+                continue
+            operation, phase = event.get('operation_id'), event.get('phase')
+            if operation in expected_operations:
+                if phase == 'node_apply_prepared':
+                    requests[operation] = event['request']
+                elif phase == 'lgd_export_native_read':
+                    configuration = event['configuration']
+                    # The first native read can precede a change to the path.
+                    native_destinations[operation] = (
+                        configuration['values']['destination']['value'] if configuration.get('verified') is True else None)
+            receipt = event.get('receipt') or {}
+            if phase != 'node_phase_refused' or receipt.get('verification') != 'text_export_conflict_rejected':
+                continue
+            conflicts.add(operation)
+            if lgd_destination is not None and operation in expected_operations:
+                request = requests.get(operation, {})
+                target = request.get('target', {})
+                settings = request.get('parameters', {}).get('lgd_export', {})
+                assert (target.get('kind') == 'existing' and target.get('type') == 'exports.lgd'
+                        and target.get('ref') == receipt.get('before_node') == expected_operations[operation]
+                        and settings.get('destination', lgd_destination) == lgd_destination
+                        and native_destinations.get(operation) == lgd_destination), 'TEXT_EXPORT_CONFLICT_REJECTED'
+    assert len(conflicts) <= 1 and conflicts.issubset(expected_operations), 'TEXT_EXPORT_CONFLICT_REJECTED'
+    assert lgd_destination is None or conflicts, 'LGD_REJECT_PROOF_MISSING'
+
+
 def close_record(path):
     try:
         value = read(path)
@@ -2651,14 +2689,14 @@ def require_cli_close(cleanups, acks, package):
         raise PackageCloseUnconfirmed('MANUAL_EDIT_CLI_CLOSE_ACK_MISSING')
 
 
-def check_case_excel_artifact(replies, profile, folder, artifact, output):
+def check_case_excel_artifact(replies, profile, folder, artifact, output, started_ns):
     destination = artifact['destination']
     assert any(reply.get('status') == 'SUCCEEDED'
                and any(file.get('destination') == destination and file.get('bytes', 0) > 0
                        for file in reply.get('output', {}).get('file_artifacts', []))
                for _, reply in replies), 'CASE_EXCEL_ARTIFACT_MISSING'
     actual = folder / Path(destination).name
-    shutil.copyfile(downloaded_csv(profile, destination), actual)
+    shutil.copyfile(downloaded_csv(profile, destination, started_ns), actual)
     oracle = runpy.run_path(str(REPO / 'docs/node-development/nodes/exports-excel/acceptance/oracle.py'))
     columns = output['columns']
     default_order = 'exact' if artifact['header'] == 'none' else output.get('column_order', 'any')
@@ -2667,9 +2705,10 @@ def check_case_excel_artifact(replies, profile, folder, artifact, output):
         columns=columns, rows=[[row[col['name']] for col in columns] for row in output['rows']], row_count=len(output['rows'])))
 
 
-def downloaded_csv(profile, destination, replies=()):
+def downloaded_csv(profile, destination, started_ns, replies=()):
     name = Path(destination).name
-    files = [p for p in profile.rglob(name) if p.is_file() and 'artifacts/input/' not in p.relative_to(profile).as_posix()]
+    files = [p for p in profile.rglob(name) if p.is_file() and p.stat().st_mtime_ns >= started_ns
+             and 'artifacts/input/' not in p.relative_to(profile).as_posix()]
     if files or not replies:
         assert len(files) == 1, 'DOWNLOAD_MISSING_OR_AMBIGUOUS'
         return files[0]
@@ -2682,7 +2721,8 @@ def downloaded_csv(profile, destination, replies=()):
     assert len(receipts) == 1, 'DOWNLOAD_MISSING_OR_AMBIGUOUS'
     artifact_id, size, digest = receipts.pop()
     assert isinstance(artifact_id, str) and re.fullmatch(r'[\w-]+', artifact_id), 'DOWNLOAD_MISSING_OR_AMBIGUOUS'
-    files = [p / name for p in profile.glob(f'**/artifacts/input/output-{artifact_id}') if (p / name).is_file()]
+    files = [p / name for p in profile.glob(f'**/artifacts/input/output-{artifact_id}')
+             if (p / name).is_file() and (p / name).stat().st_mtime_ns >= started_ns]
     assert len(files) == 1 and files[0].resolve().is_relative_to(profile.resolve()), 'DOWNLOAD_MISSING_OR_AMBIGUOUS'
     assert files[0].stat().st_size == size and hashlib.sha256(files[0].read_bytes()).hexdigest() == digest, 'DOWNLOAD_RECEIPT_MISMATCH'
     return files[0]
@@ -3040,6 +3080,9 @@ class Runner:
                     cases=getattr(self, 'options', {}).get('cases')))
         src = spec['source']
         prompt = spec['prompt'].read_text().replace('{{PACKAGE_PATH}}', package)
+        export_prefix = f'{self.out.name}-{folder.parent.name}-{uuid4().hex}-'
+        if spec.get('attach_all') and folder.name != folder.parent.name:
+            export_prefix += folder.name + '-'
         if spec.get('native_server_import'):
             spec['data'] = folder / 'server-inputs'
             source = spec['data'] / spec['input_files'][0]
@@ -3063,7 +3106,7 @@ class Runner:
             self.fs_files(spec, folder, login, build, 'fs-fixtures', prepare=True)
         if spec.get('excel_mode') == 'replace': prompt = prompt.replace('existing.xlsx либо\nexisting.xls', 'existing.xlsx')
         if spec.get('lgd') == 'roundtrip':
-            lgd_destination = login['package_directory'].rstrip('/') + '/' + self.out.name + '-' + folder.parent.name + '-roundtrip.lgd'
+            lgd_destination = login['package_directory'].rstrip('/') + '/' + export_prefix + 'roundtrip.lgd'
             prompt = prompt.replace('{{EXPORT_DIRECTORY}}/roundtrip.lgd', lgd_destination)
             lgd_initial_destination = str(Path(lgd_destination).with_name(Path(lgd_destination).stem + '-first.lgd'))
             prompt = prompt.replace('{{LGD_INITIAL_DESTINATION}}', lgd_initial_destination)
@@ -3081,7 +3124,7 @@ class Runner:
             self.phase('fixture-oracle', [sys.executable, '-B', spec['oracle'], '--check'], folder, timeout=60)
         if spec.get('lgd_empty_variant') or spec.get('lgd_export_compression'):
             for fmt in expected['lgd']['formats']:
-                fmt['destination'] = login['package_directory'].rstrip('/') + '/' + self.out.name + '-' + folder.parent.name + '-' + fmt['name'] + '.lgd'
+                fmt['destination'] = login['package_directory'].rstrip('/') + '/' + export_prefix + fmt['name'] + '.lgd'
                 prompt = prompt.replace('{{EXPORT_DIRECTORY}}/' + fmt['name'] + '.lgd', fmt['destination'])
         if spec.get('tree_conversion'):
             labels = [n['label'] for n in expected['nodes'] if n.get('label')]
@@ -3138,9 +3181,6 @@ class Runner:
             if spec.get('sampling_uniform'):
                 prompt += (' Порядок файлов: общее, обучающее, тестовое множество для начала набора, затем те же три выхода для конца набора.' if spec.get('sampling_priority') else ' Порядок файлов: общее, обучающее, тестовое множество.' if len(exports) == 3 else ' Порядок файлов: первый расчёт, затем повторный расчёт того же узла.')
             if spec.get('export_count') == 3 and not spec.get('sampling_uniform') and not spec.get('import_initial') and not spec.get('binding_initial') and spec.get('grouping_mode') != 'concat': prompt += ' Порядок файлов: обработанные данные, выбросы, экстремальные значения.'
-        export_prefix = self.out.name + '-' + folder.parent.name + '-'
-        if spec.get('attach_all') and folder.name != folder.parent.name:
-            export_prefix += folder.name + '-'
         destinations = [login['package_directory'].rstrip('/') + '/' + export_prefix + name for name in exports]
         if exports:
             routes = dict(zip(exports, destinations))
@@ -3155,10 +3195,8 @@ class Runner:
         if spec.get('text_file_variable'):
             # The model computes each path from {{EXPORTS_DIR}} and the name prefix;
             # a run-unique prefix keeps the reject policy from meeting older runs.
-            prefix = self.out.name + '-' + folder.parent.name + '-'
             assert prompt.count('{{EXPORTS_DIR}}') == 1 and prompt.count('`report-`') == 1, 'TEXT_FILE_VARIABLE_TASK_PLACEHOLDERS'
-            prompt = prompt.replace('{{EXPORTS_DIR}}', login['package_directory'].rstrip('/')).replace('`report-`', '`' + prefix + 'report-`')
-            assert destinations == [login['package_directory'].rstrip('/') + '/' + prefix + name for name in exports], 'TEXT_FILE_VARIABLE_DESTINATIONS'
+            prompt = prompt.replace('{{EXPORTS_DIR}}', login['package_directory'].rstrip('/')).replace('`report-`', '`' + export_prefix + 'report-`')
         if spec.get('text_mask'):
             prompt += '\nВыгрузи и скачай первоначальную таблицу в ' + destinations[0] + '. Новая выгрузка придёт следующим сообщением.'
         if not spec.get('upload_only'):
@@ -3337,7 +3375,7 @@ class Runner:
             self.current['cleanup'] = 'pending live shutdown'
             timeout = spec.get('model_timeout', 1800)
             with self.timed_phase('model', folder, spacing=live.child is None):
-                started_ns = receipt_start_mtime(profile) if spec.get('reopened_cleanup') else None
+                started_ns = receipt_start_mtime(profile)
                 deadline = time.monotonic() + max(0, min(timeout, self.deadline - time.time()))
                 session = live.turn(folder, command[0], env, session, prompt, attachments, deadline)
         elif spec.get('two_turn'):
@@ -3461,7 +3499,7 @@ class Runner:
             check_text_mask(replies, self.text_mask_directory(login) + '/sales_*.csv')
             assert any(save_confirmed(spec, reply, package) for _, reply in replies), 'TEXT_MASK_INITIAL_SAVE_MISSING'
             check_cli_close(invocation, package, cleanup_error='TEXT_MASK_INITIAL_CLEANUP_MISSING')
-            initial_csv = downloaded_csv(profile, destinations[0])
+            initial_csv = downloaded_csv(profile, destinations[0], started_ns)
             check_csv(initial_csv, bind_source_dir(read(src / spec['lgd_initial']), source_dir)['outputs'][0], null_marker=None,
                       export_events=events, destination=destinations[0])
             books = self.text_mask_inputs(spec, folder, login, build, late=True)
@@ -3476,6 +3514,7 @@ class Runner:
             offset = events[-1][0] + 1
             events += [(n + offset, event) for n, event in extra]
             replies = model_replies(events, session)
+        expected_conflicts = {}
         if spec.get('lgd_case'):
             for n, event in events:
                 state = event.get('part', {}).get('state', {})
@@ -3484,6 +3523,9 @@ class Runner:
                 except (ValueError, TypeError): continue
                 if isinstance(value, dict): replies.append((n, value))
             replies.sort(key=lambda item: item[0])
+            expected_conflicts = check_lgd_export_case(replies, spec['lgd_case'], lgd_destination, lgd_initial_destination)
+        check_export_conflicts(profile, session, started_ns, graph_start, expected_conflicts,
+                               lgd_destination=lgd_destination if spec.get('lgd_case') == 'overwrite' else None)
         if spec.get('corr_ranks'):
             evidence = [event for log in profile.rglob('execution-events.jsonl') for _, event in records(log)]
             evidence.sort(key=lambda event: event.get('recorded_at', ''))
@@ -3828,7 +3870,7 @@ class Runner:
             self.current.update(csv='— (expected rejection)', cold='— (expected rejection)')
             return session, expected, None, None
         if artifact:
-            check_case_excel_artifact(replies, profile, folder, artifact, expected['outputs'][0])
+            check_case_excel_artifact(replies, profile, folder, artifact, expected['outputs'][0], started_ns)
         if port_output:
             candidates = []
             parts = {line: event.get('part', {}) for line, event in events}
@@ -3895,7 +3937,6 @@ class Runner:
             self.current.update(csv='— (graph only)', cold='— (graph only)')
             return session, expected, None, None
         if spec.get('lgd') == 'roundtrip':
-            if spec.get('lgd_case'): check_lgd_export_case(replies, spec['lgd_case'], lgd_destination, lgd_initial_destination)
             assert any(o.get('status') == 'SUCCEEDED' and o.get('configuration', {}).get('readback', {}).get('kind') == 'lgd_export'
                        and o.get('configuration', {}).get('readback', {}).get('destination') == lgd_destination
                        and o.get('configuration', {}).get('readback', {}).get('settings', {}).get('compression') == 2
@@ -3903,7 +3944,7 @@ class Runner:
                        and not o.get('output', {}).get('ports')
                        and any(f.get('destination') == lgd_destination and f.get('bytes', 0) > 0 for f in o.get('output', {}).get('file_artifacts', []))
                        for _, o in replies), 'LGD_SINK_FILE_EVIDENCE_MISSING'
-            lgd_file = downloaded_csv(profile, lgd_destination)
+            lgd_file = downloaded_csv(profile, lgd_destination, started_ns)
             binary = lgd_file.read_bytes()
             assert len(binary) > 20 and binary[:6] == b'BGDATA' and binary[16:20] == bytes.fromhex('04224d18'), 'LGD_LZ4_HEADER'
             shutil.copyfile(lgd_file, folder / 'roundtrip.lgd')
@@ -3921,7 +3962,7 @@ class Runner:
                            and o['configuration']['readback']['source'].get('compression') == fmt['compression_display']
                            and o['configuration']['readback']['source'].get('written_checksum') == fmt['checksum_display']
                            for _, o in replies), 'LGD_COMPRESSION_IMPORT_METADATA:' + fmt['name']
-                lgd_file = downloaded_csv(profile, destination)
+                lgd_file = downloaded_csv(profile, destination, started_ns)
                 binary = lgd_file.read_bytes()
                 assert len(binary) > 20 and binary[:6] == b'BGDATA', 'LGD_COMPRESSION_HEADER:' + fmt['name']
                 if spec.get('lgd_empty_variant'):
@@ -3932,7 +3973,7 @@ class Runner:
             assert len(destinations) == len(cases), 'TEXT_EXPORT_FILE_COUNT'
             for index, (destination, kind) in enumerate(zip(destinations, cases)):
                 actual = folder / Path(destination).name
-                shutil.copyfile(downloaded_csv(profile, destination), actual)
+                shutil.copyfile(downloaded_csv(profile, destination, started_ns), actual)
                 self.phase('oracle-' + str(index + 1), [sys.executable, '-B', src / 'oracle.py',
                     '--case', kind, '--file', actual], folder, timeout=60)
             self.current['csv'] = 'PASS (exact text bytes)'
@@ -3951,7 +3992,7 @@ class Runner:
                 assert matches, 'EXCEL_VARIABLE_EXPORT_MISSING:' + book['phase']
                 stages.append(matches[0])
                 actual = folder / book['filename']
-                shutil.copyfile(downloaded_csv(profile, book['export_destination']), actual)
+                shutil.copyfile(downloaded_csv(profile, book['export_destination'], started_ns), actual)
                 self.phase('oracle-' + book['phase'], [sys.executable, '-B', src / 'oracle.py', '--verify', book['phase'], actual], folder, timeout=60)
                 manifest.append(dict(file=str(actual), phase=book['phase']))
             assert stages[0][0] < stages[1][0] and stages[0][1]['node'] == stages[1][1]['node'], 'EXCEL_VARIABLE_SAME_NODE'
@@ -3986,7 +4027,7 @@ class Runner:
                     and o['configuration']['readback'].get('destination')==destination
                     and any(f.get('destination')==destination and f.get('bytes',0)>0 for f in o.get('output',{}).get('file_artifacts',[])) for _,o in replies), 'EXCEL_SINK_FILE_EVIDENCE_MISSING'
                 actual = folder / Path(destination).name
-                shutil.copyfile(downloaded_csv(profile,destination),actual)
+                shutil.copyfile(downloaded_csv(profile, destination, started_ns), actual)
                 self.phase('oracle', [sys.executable, '-B', src / 'modes/oracle.py', '--case', expected['excel_case'], '--file', actual], folder, timeout=60)
                 manifest.append(dict(file=str(actual), case=expected['excel_case']))
             actual = folder / 'excel-books.json'
@@ -3996,7 +4037,7 @@ class Runner:
         if spec.get('xlsx'):
             assert len(destinations) == 1, 'XLSX_SINGLE_SINK'
             actual = folder / Path(destinations[0]).name
-            shutil.copyfile(downloaded_csv(profile, destinations[0]), actual)
+            shutil.copyfile(downloaded_csv(profile, destinations[0], started_ns), actual)
             sink = dict(expected['outputs'][0], filename=actual.name)
             write(folder / 'xlsx-expected.json', sink)
             self.phase('oracle', [sys.executable, '-B', src / 'oracle.py', '--xlsx', actual, '--expected', folder / 'xlsx-expected.json'], folder, timeout=60)
@@ -4139,13 +4180,13 @@ class Runner:
             check_text_file_variable(replies, events, destinations)
             for index, destination in enumerate(destinations):
                 actual = folder / Path(destination).name
-                shutil.copyfile(downloaded_csv(profile, destination), actual)
+                shutil.copyfile(downloaded_csv(profile, destination, started_ns), actual)
                 self.phase('oracle-' + str(index + 1), [sys.executable, '-B', src / 'oracle.py', '--export', '--actual', actual], folder, timeout=60)
             self.current['file_variable'] = 'PASS'
         sampling_csvs = []
         for index, destination in enumerate(destinations):
             actual = folder / ('actual.csv' if len(destinations) == 1 else f'actual-{index + 1}.csv')
-            shutil.copyfile(downloaded_csv(profile, destination, replies), actual)
+            shutil.copyfile(downloaded_csv(profile, destination, started_ns, replies), actual)
             if spec.get('text_export_encodings'):
                 self.phase('oracle-' + str(index + 1), [sys.executable, '-B', src / 'oracle.py',
                     '--csv', actual, '--encoding', spec['text_export_encodings'][index]], folder, timeout=60)

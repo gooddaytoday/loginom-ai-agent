@@ -159,7 +159,7 @@ for fault in ['integer','null','order','binding','children']:
 });
 
 test('tree model preparation consumes export routing before the real cold output contract',()=>{
- const r=spawnSync('python3',['-B','-c',`import importlib.util,json,tempfile
+ const r=spawnSync('python3',['-B','-c',`import importlib.util,json,re,tempfile
 from pathlib import Path
 spec=importlib.util.spec_from_file_location('runner',Path('scripts/node-acceptance/run-check.py'))
 r=importlib.util.module_from_spec(spec);spec.loader.exec_module(r)
@@ -180,7 +180,7 @@ with tempfile.TemporaryDirectory() as directory:
   assert prepared['outputs'][0]['rows']==original['outputs'][0]['rows']
   assert prepared['proposed_tree_output']==original['proposed_tree_output']
   assert prepared['tree_outputs']==[original['proposed_tree_output']]
-  assert '/owned/run-'+name+'-tree-result.csv' in (folder/'task.md').read_text()
+  assert re.search(r'/owned/[\\w-]+-tree-result\\.csv', (folder/'task.md').read_text())
   assert (workspace/'documents.csv').read_bytes()==(r.scenario(name)['data']/'documents.csv').read_bytes()
   results.append(prepared)
 print(json.dumps(results))
