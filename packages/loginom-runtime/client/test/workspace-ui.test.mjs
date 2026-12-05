@@ -4,6 +4,7 @@ import vm from 'node:vm';
 import { createObservationPages } from '../lib/observation-pages.mjs';
 import { makeWorkspaceUiCode, validateUiAction, validateNodeUiAction, workspaceUiCapability, makeBlockingWindowDiagnosticCode } from '../lib/workspace-ui.mjs';
 import { assertActionOutcome } from '../lib/action-catalog.mjs';
+import { createActionRuntime } from '../lib/executor.mjs';
 import { NODE_TYPES } from '../lib/node-contracts.mjs';
 
 import {Page,Element,Document,build,origin,clone,fixtureClock,scriptGraphFixture} from './support/workspace-ui-fixture.mjs';
@@ -5116,6 +5117,57 @@ test('candidate Table format reads full small list including invisible field and
   assert.equal(s.format.selected_numeric.format_string.value,'0.00');assert.equal(s.format.selected_numeric.losslessness_verified,false);
   assert.equal(s.settings_applied,false);assert.equal(s.result_complete,false);assert.equal(s.execution_verified,false);
 });
+
+for(const [version,indexBase] of [['7.4.2',0],['7.5.0-beta+build.8672',1]])
+ test(`ordinary Observe reads the owned Table format on ${version}`,async()=>{
+  const {page,viewKey,base,rows}=candidateTableFixture();
+  page.app.Version=version;
+  for(const [i,row] of rows.entries())row.children[0].ownText=String(i+indexBase);
+  const foreign=page.add('div','MF;TF-2;ViewsForm;BrowseView-1','',{x:1020,y:210,width:240,height:80});
+  page.add('td','MF;TF-2;ViewsForm;BrowseView-1;ModalWindow_BrowseFormat;BrowseFormat;colDisplayName_Amount',
+    'Foreign Amount',{x:1030,y:220,width:180,height:24},foreign);
+  const runtime=createActionRuntime({pinned:{actions:new Map(),selectors:new Map(),compatibility:{loginom_build:version}},
+    targetOrigin:origin,execute:async code=>clone(await vm.runInContext(`(${code})`,page.context)(page))});
+  const observe=async()=>{
+   const first=await runtime.observe();
+   assert.equal(first.status,'SUCCEEDED');
+   const refs=first.output.ui.elements.filter(e=>e.table_field);
+   for(let cursor=first.output.page.next_cursor;cursor;){
+    const next=await runtime.observe({cursor});
+    assert.equal(next.status,'SUCCEEDED');
+    refs.push(...next.output.ui.elements.filter(e=>e.table_field));
+    cursor=next.output.page.next_cursor;
+   }
+   return {settings:first.output.table_settings,refs};
+  };
+  const {settings,refs}=await observe(),{format}=settings;
+  assert.equal(settings.view_key,viewKey);
+  assert.equal(format.page,undefined);
+  assert.deepEqual({indices:format.fields.map(f=>f.source_index),complete:format.fieldlist_complete,
+    selected:format.selected_numeric?.source_index,refs:refs.length},{indices:[0,1],complete:true,selected:1,refs:2});
+  assert.equal(format.selected_numeric.name_key,'Amount');
+  assert.equal(format.selected_numeric.format_string.value,'0.00');
+  assert.equal(format.selected_numeric.losslessness_verified,false);
+  assert.equal(format.source_identity_verified,false);
+  assert.equal(settings.settings_applied,false);
+  assert.deepEqual(refs.map(e=>[e.tid,e.ref,e.label,e.table_field]),format.fields.map(f=>[
+    base+'colDisplayName_'+f.name_key,f.label_ref,f.label,{view_key:viewKey,view_ref:settings.view_ref,modal_ref:settings.modal_ref,
+      name_key:f.name_key,source_index:f.source_index,type:f.type,row_ref:f.row_ref}]));
+  assert.deepEqual(refs.map(e=>e.table_field.type),['string','real']);
+
+  if(indexBase===1){
+   rows[0].children[0].ownText='0';
+   const invalidOrdinal=await observe();
+   assert.equal(invalidOrdinal.settings.format.fieldlist_complete,false);
+   assert.equal(invalidOrdinal.refs.length,0);
+   rows[0].children[0].ownText='1';
+  }
+  rows[0].attrs['data-boundview']='foreign-grid';
+  const foreignRow=await observe();
+  assert.equal(foreignRow.settings.format.fieldlist_complete,false);
+  assert.equal(foreignRow.settings.format.selected_numeric,undefined);
+  assert.equal(foreignRow.refs.length,0);
+ });
 
 test('candidate Table format refuses hidden extra rows, filtered lists, duplicate selections and clipping',async()=>{
   for(const mode of ['hidden_extra','filter','selection','clip','foreign','other_dialog','other_view','hidden_grid_payload','translated']) {

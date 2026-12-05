@@ -4221,6 +4221,8 @@ function readRenderedInputMapping(observation) {
               predicates_complete:coverage?.rows.length===0,effective_filter_verified:false,
               ...(coverage?{rendered_row_count:coverage.rows.length,grid_ref:coverage.grid_ref,container_ref:coverage.container_ref}:{})};
           } else {
+            // Studio 8672 paints one-based ordinals while its Ext store retains zero-based indexes.
+            const sourceIndexBase=globalThis.bg?.app?.Version==='7.5.0-beta+build.8672'?1:0;
             const labelCells=all.filter(e=>{charge();return (getTid(e)??'').startsWith(base+'colDisplayName_') && modal.contains(e);});
             const rows=[...new Set(labelCells.map(e=>e.closest('table')).filter(Boolean))];
             const grid=unique(base+'grdFields;tbl');
@@ -4232,15 +4234,15 @@ function readRenderedInputMapping(observation) {
               const types=Object.entries({String:'string',Integer:'integer',Float:'real',Boolean:'boolean',DateTime:'datetime',Variant:'variant'})
                 .filter(([name])=>icons.length===1 && icons[0].classList.contains('bg-TBGDataType-dt'+name));
               const eye=visibility?dom.filter(e=>{charge();return visibility.contains(e) && (e.classList.contains('bg-icon-visible')||e.classList.contains('bg-icon-invisible'));}):[];
-              const value=index?textOf(index,true):'',label=textOf(cell,true);
+              const value=index?textOf(index,true):'',ordinal=Number(value),label=textOf(cell,true);
               if(!row || !onScreen(cell) || !index || !visibility || !onScreen(index) || !onScreen(visibility) || index.closest('table')!==row || visibility.closest('table')!==row
-                || !/^\d+$/.test(value) || Number(value)>100000 || !key || key.length>=240 || label.length>=240 || types.length!==1
+                || !/^\d+$/.test(value) || ordinal<sourceIndexBase || ordinal>100000 || !key || key.length>=240 || label.length>=240 || types.length!==1
                 || !visible(icons[0]))return {status:'ambiguous'};
               // Ext hides nonselected eye icons with opacity:0. That leaves
               // schema observable, but supplies no painted visibility state.
               const visibilityObserved=eye.length===1 && onScreen(eye[0])
                 && eye[0].classList.contains('bg-icon-visible')!==eye[0].classList.contains('bg-icon-invisible');
-              return {status:'observed',name_key:key,source_index:Number(value),label,type:types[0][1],visible:visibilityObserved?eye[0].classList.contains('bg-icon-visible'):null,
+              return {status:'observed',name_key:key,source_index:ordinal-sourceIndexBase,label,type:types[0][1],visible:visibilityObserved?eye[0].classList.contains('bg-icon-visible'):null,
                 visibility_status:visibilityObserved?'observed':'unobserved',visibility_cell_ref:refOf(visibility),
                 ...(visibilityObserved?{visibility_icon_ref:refOf(eye[0])}:{}),selected:row.classList.contains('x-grid-item-selected'),row_ref:refOf(row),label_ref:refOf(cell)};
             });
@@ -4275,8 +4277,6 @@ function readRenderedInputMapping(observation) {
                 if(state.tableFormatDefinition?.signature!==signature)state.tableFormatDefinition={signature,schema_id:'table-format-'+state.epoch+'-'+(++state.sequence)};
                 const end=Math.min(metadata.length,tableFormatPage.offset+tableFormatPage.limit),visibleIndices=[];
                 metadataFields=metadata.slice(tableFormatPage.offset,end);
-                // Studio 8672 paints one-based ordinals while its Ext store retains zero-based indexes.
-                const sourceIndexBase=globalThis.bg?.app?.Version==='7.5.0-beta+build.8672'?1:0;
                 const gb=boxOf(grid),insideGrid=e=>{const b=boxOf(e);return onScreen(e)&&b.x>=gb.x-1&&b.y>=gb.y-1&&b.x+b.width<=gb.x+gb.width+1&&b.y+b.height<=gb.y+gb.height+1;};
                 for(const row of nativeRows) {
                   charge();const index=Number(row.getAttribute('data-recordindex')),f=metadata[index];
