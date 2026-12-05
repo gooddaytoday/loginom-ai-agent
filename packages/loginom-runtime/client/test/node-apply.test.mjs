@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {applyNode,validateNodeApplyRequest} from '../lib/node-apply.mjs';
+import {applyNode,releaseNodeApply,validateNodeApplyRequest} from '../lib/node-apply.mjs';
 import {createTabularTransformNodeSupport} from '../lib/calculator-node.mjs';
 import {NodeProcedureStepError} from '../lib/node-procedure.mjs';
 import {javascriptSourceSettingsDigest} from '../lib/javascript-source-admission.mjs';
@@ -15,6 +15,7 @@ import {booleanBindingSchema} from '../lib/variable-binding-parameters.mjs';
 import {validateGroupingParameters} from '../lib/grouping-parameters.mjs';
 import {validateSortingParameters} from '../lib/sorting-parameters.mjs';
 import {compactNodeResult} from '../lib/user-results.mjs';
+import {resolveConfiguredOutputMapping} from '../lib/port-mapping-procedure.mjs';
 for(const cleanup of [true,false])test('proved native error uses NODE_EXECUTION_FAILED and standard release; cleanup='+cleanup,async()=>{
  const f=fixture(),message='Количество строк (2) в обучающем наборе не должно быть меньше количества коэффициентов (4) модели';
  f.drivers.finish=async()=>{throw Object.assign(Error(message),{nodeExecutionFailure:{code:'NODE_EXECUTION_FAILED',message,native:{source:'loginom_error_toast'}}});};
@@ -48,6 +49,46 @@ function fixture({badPhase,badResult,failJournal,failAfter,signal}={}){
  const run=(r=request(),extra={})=>applyNode({request:r,operation,handlers,drivers,record,signal,now:()=>time,...extra});
  return {run,calls,records,operation,handlers,drivers,setTime:v=>{time=v}};
 }
+for(const draftVerified of [true,false])test('required Enrich output field retains a correction after proved release, verified draft='+draftVerified,async()=>{
+ const f=fixture(),p=request(),node={document_id:'doc',workflow_id:'workflow',node_id:'node1'};
+ p.target={kind:'existing',type:'transform.enrich_data',ref:node};p.mode='left';
+ p.parameters={enrichment:{tables:[{port:1,keys:[{main:'Cluster',lookup:'Cluster'}]}]}};
+ const sources=['X','Y','PointCount','Cluster'].map((name,index)=>({name,label:name,type:'integer',used:true,
+  required:name==='Cluster',record_id:'source-'+index,field_id:index}));
+ p.mappings=[{direction:'output',port:0,fields:sources.map(({name})=>({source:{kind:'configured_field',name},
+  ...(name==='Cluster'?{excluded:true}:{})}))}];
+ const native={verified:true,inventory_complete:true,source_identity_verified:true,mapping_wizard:'DerivedDataSourceOutputSocketWizard',
+  source_fields:sources,target_fields:sources.map(source=>({...source,source,required:false,data_kind:'continuous'}))};
+ f.handlers.set(p.target.type,{...f.handlers.get('imports.text'),modes:['left'],output_wizard:'separate'});
+ f.drivers.finish=async mode=>({verified:true,cleanup_complete:true,mode,settings_applied:true,execution_started:false});
+ f.drivers.finishGraph=async()=>assert.fail('Refused output mapping must not launch execution');
+ const mapPorts=f.drivers.mapPorts;
+ f.drivers.mapPorts=(mappings,ctx)=>mappings.length?resolveConfiguredOutputMapping(mappings[0],sources,native):mapPorts(mappings,ctx);
+ let released=0;
+ f.drivers.releasePending=async()=>{
+  released++;
+  return {verified:true,cleanup_complete:true,node_context:node,cleanup:{wizard_closed:true}};
+ };
+ const result=await f.run(p,{checkDraftBeforeRelease:async()=>{
+  if(!draftVerified)throw Error('The retained wizard draft could not be checked');
+  return 'unchanged-draft';
+ }});
+ assert.equal(result.error.code,'NODE_OUTPUT_FIELD_REQUIRED');
+ assert.match(result.error.message,/Cluster/);
+ assert.equal(result.cleanup_complete,draftVerified);
+ assert.equal(result.status,draftVerified?'FAILED':'AMBIGUOUS');
+ assert.equal(result.pending_phase,draftVerified?null:'output_mapping');
+ assert.equal(released,draftVerified?1:0);
+ const settled=draftVerified?result:await releaseNodeApply({operation:f.operation,handlers:f.handlers,drivers:f.drivers,
+  record:async event=>structuredClone(event)});
+ const reply=compactNodeResult({operation_id:p.operation_id,state:'settled',outcome:{status:settled.status,output:settled}});
+ assert.equal(settled.error.code,'NODE_OUTPUT_FIELD_REQUIRED');
+ assert.deepEqual(settled.node,node);
+ assert.equal(settled.execution.status,'not_requested');
+ assert.equal(settled.package_saved,false);
+ assert.equal(reply.next_step.tool,'dock_node_apply');
+ assert.match(reply.next_step.instruction,/mappings:\[\].*transform\.reform_columns.*parameters\.changes/);
+});
 test('verified relink receipt survives node checkpoint and compact model delivery',async()=>{
  const f=fixture(),prepare=f.drivers.prepareTarget,r=request();r.finish='done';r.read.ports=[];
  const removed={source:'original',output:0,target:'node1',input:0},created={source:'filter',output:1,target:'node1',input:0};

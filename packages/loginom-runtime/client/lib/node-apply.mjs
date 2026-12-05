@@ -202,7 +202,7 @@ export async function reconcileNodeWorkflow({operation,adapter,record,now=Date.n
 }
 
 export async function applyNode({request, operation, handlers, drivers, record,
-  signal, stopSignal, now=Date.now, resume=false, deadlineAt=Infinity, admissionUncertainty, nextReceiptSequence}) {
+  signal, stopSignal, now=Date.now, resume=false, deadlineAt=Infinity, admissionUncertainty, nextReceiptSequence, checkDraftBeforeRelease}) {
   request=structuredClone(request);
   const {graph,handler}=validateNodeApplyRequest(request,handlers);
   requireValue(operation.id===request.operation_id, 'node.apply operation identity differs');
@@ -728,6 +728,16 @@ export async function applyNode({request, operation, handlers, drivers, record,
       try {return await releaseNodeApply({operation,handlers,drivers,record,signal,failure:error.nodeExecutionFailure});}
       catch { /* A native error never promotes an unconfirmed cleanup to PASS. */ }
     }
+    if(request.target.type==='transform.enrich_data'&&state.pending?.phase==='output_mapping'&&error.code==='NODE_OUTPUT_FIELD_REQUIRED'){
+      state.output_mapping_refusal={code:error.code,message:`Required output source ${JSON.stringify(error.outputSource)}. ${error.message}`.slice(0,1000)};
+      if(checkDraftBeforeRelease&&!operation.transportUncertain&&!signal?.aborted){
+        try{
+          operation.releaseDraftKey=await checkDraftBeforeRelease();
+          return await releaseNodeApply({operation,handlers,drivers,record,signal});
+        }catch { /* The original phase stays pending when draft or release proof is unavailable. */ }
+        finally {delete operation.releaseDraftKey;}
+      }
+    }
     // A completed configure refusal cancels only its own uncommitted draft
     // through the same receipt/owner/quiet-graph proof as manual release.
     // Unknown browser completion and a failed cleanup remain pending.
@@ -778,11 +788,11 @@ export async function applyNode({request, operation, handlers, drivers, record,
         instruction:'Retained calculator settings were independently rechecked unchanged. Correct expressions and submit a NEW operation_id with the SAME existing target '+JSON.stringify(state.node)+'. '+(state.calculator_default_expression?'The restored node has the blank default Expr1. Correct the formula by updating target:{kind:"existing",name:"Expr1"} inside the first expression with replace:false (name/label/type may be changed). replace:true replaces an INPUT field, not the saved expression. Do not leave this blank default behind. ':'To execute/read without changing formulas use parameters:{expressions:[]}; to edit a retained expression use target:{kind:"existing",name:"existing_name"} inside that expression. ')+'Keep existing connections: inputs:[] and mappings:[]. Do not create another node.'}}:{}),
       ...(state.javascript_declared_output_required&&state.cleanup_complete&&!state.pending?{next_step:{tool:'dock_node_apply',original_operation_id:operation.id,
         instruction:'FS/Fetch scripts need declared output columns before execution. Submit a NEW operation_id: configure a NEW JavaScript node with parameters.schema_mode:"declared" and complete columns, retaining the intended source and inputs, then finish:"execute". Existing-node requests cannot change schema mode. Alternatively configure the SAME target with finish:"done", read:{ports:[],sample_rows:0,require_exact_numbers:false} and no coverage. Other import admission rules still apply.'}}:{}),
-      pending_phase:state.pending?.phase??null,error:state.javascript_wizard_refusal&&state.verified_refusal
+      pending_phase:state.pending?.phase??null,error:state.output_mapping_refusal??(state.javascript_wizard_refusal&&state.verified_refusal
         ?{code:'JAVASCRIPT_WIZARD_SOURCE_REJECTED',message:String(error.message).slice(0,1000),native:state.javascript_wizard_refusal.native}
         :error.nodeExecutionFailure??{code:treeSeparatorRefused?'REQUEST_REJECTED':state.existing_read_refusal||error.code==='NODE_GRAPH_CONFLICT'?error.code:state.javascript_declared_output_required?JAVASCRIPT_EFFECTS_REQUIRE_DECLARED_OUTPUT:/^(BINDING_PARAMETER_UNSUPPORTED|BINDING_CONFLICT|BINDING_VARIABLE_MISSING|BINDING_TYPE_MISMATCH|BINDING_NULL_UNSUPPORTED|BINDING_VALUE_INVALID|BINDING_PORT_MISMATCH|BINDING_SOURCE_UNVERIFIED|UNION_AUTO_MATCH_AMBIGUOUS|LOGINOM_IMPORT_SCHEMA_CHANGED|LOGINOM_ROW_COUNT_MISMATCH|LOGINOM_ROW_COUNT_UNAVAILABLE|LOGINOM_FILE_CHANGED|NODE_LABEL_NOT_PRESERVED):/.exec(String(error.message))?.[1]??'NODE_APPLY_STOPPED',message:String(error.message).slice(0,1000),
         ...(typeof error.receipt?.error?.code==='string'&&typeof error.receipt.error.message==='string'?{cause:{code:error.receipt.error.code.slice(0,120),
-          message:String(error.receipt.error.message??'').slice(0,240)}}:{})}};
+          message:String(error.receipt.error.message??'').slice(0,240)}}:{})})};
   }
 }
 
@@ -855,7 +865,7 @@ export async function releaseNodeApply({operation,handlers,drivers,record,signal
       ...(proof.cleanup.views_returned?[readingOnly?'The node visualizers were left during release.'
         :'The node visualizers opened for reading were left during release; a Table visualizer added by the stopped read may remain on its output port.']:[])],
     configuration,checkpoint_kind:'local_node_released',persisted_package_verified:false,pending_phase:null,released_phase:pending.phase,
-    error:failure??(cancelledRead?{code:'NODE_READ_CANCELLED',message:'The local output read was cancelled after confirmed cleanup on the same quiet graph; the completed execution is retained.'}
+    error:failure??state.output_mapping_refusal??(cancelledRead?{code:'NODE_READ_CANCELLED',message:'The local output read was cancelled after confirmed cleanup on the same quiet graph; the completed execution is retained.'}
       :{code:'NODE_OPERATION_RELEASED',message:'Phase '+pending.phase+' stopped without a verified receipt. The operation was released after Dock proved the node rests unlocked on an unchanged quiet graph; nothing of the stopped phase was repeated.'}),
     next_step:editedDraft?{original_operation_id:operation.id,
       instruction:(nodeRemoved?'The original node is no longer on the current scenario graph. Its draft cannot be saved to that node.'
@@ -869,6 +879,12 @@ export async function releaseNodeApply({operation,handlers,drivers,record,signal
       :readSource?{tool:'dock_node_read',original_operation_id:operation.id,
       instruction:(readingOnly?'This output read was released. ':'The node is configured and executed; only reading its output stopped. ')
         +'To read the output, call dock_node_read with a NEW operation_id and source_operation_id:"'+readSource+'". Saving the package and work on other nodes are allowed now.'}
+      :state.output_mapping_refusal?{tool:'dock_node_apply',original_operation_id:operation.id,
+        instruction:'Retry Enrich with a NEW operation_id, target:'+JSON.stringify({kind:'existing',type:request.target.type,ref:state.node})
+          +', inputs:[], the original mode and parameters, and finish:'+JSON.stringify(request.finish)+'. Keep the required source in any Enrich output mapping. '
+          +'For column projection alone use mappings:[], then connect Enrich output 0 to transform.reform_columns in scalar mode. '
+          +'Exclude the named field there via parameters.changes with field.kind:"input_field" and excluded:true. '
+          +'List only retained fields in the requested order in the Reform output mapping. Verify the Reform output before any requested export or package.save_checkpoint.'}
       :{tool:'dock_node_apply',original_operation_id:operation.id,
       instruction:'Configuration: '+configuration.status+'. Execution: '+execution.status+'. Do not recreate the node and do not resume this released operation. To continue with this node, submit a NEW operation_id with target:'
         +JSON.stringify({kind:'existing',type:request.target.type,ref:state.node})

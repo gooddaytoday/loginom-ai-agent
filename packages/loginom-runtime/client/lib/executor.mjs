@@ -5471,7 +5471,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         let result;
         try{result=await applyNode({request,operation,handlers:nodeApplyHandlers,drivers:operation.nodeApplyDrivers,
           record:onRecord,signal,stopSignal,now,resume,deadlineAt:admissionDeadline,admissionUncertainty,
-          nextReceiptSequence:receiptSequence?.next});}
+          nextReceiptSequence:receiptSequence?.next,checkDraftBeforeRelease:()=>checkDraftBeforeRelease(operation,signal)});}
         catch(error){
           // Keep the claimed ID even if the first phase could not be started.
           // A reused ID must never silently acquire a different request.
