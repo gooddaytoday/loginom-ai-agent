@@ -1,5 +1,5 @@
 export { parseProxyAddress, proxyHostPort } from "./address"
-export { translateBypass } from "./bypass"
+export { serviceNoProxy, translateBypass } from "./bypass"
 export { DesktopProxyTimeout, desktopServiceProxy } from "./desktop-service"
 export { explicitProxy } from "./environment"
 export { parseGnomeSettings } from "./gnome"

@@ -14,6 +14,10 @@ test.each([
   "Windows service changes proxy",
   "Windows service switches to direct",
   "Windows direct service reuse",
+  "Windows service adds a proxy exception",
+  "Windows service removes a proxy exception",
+  "Windows service keeps equivalent proxy exceptions",
+  "Windows service reports an older proxy status",
   "Windows service proxy status loads",
   "Windows service proxy status stays unavailable",
 ])(

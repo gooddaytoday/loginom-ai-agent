@@ -1,7 +1,7 @@
 import { app } from "electron"
 import { setTimeout } from "node:timers/promises"
 import { Definition, type ProxyStatus } from "@loginom-ai-agent/loginom-host/network-settings-rpc"
-import { serviceProxyStatus } from "@loginom-ai-agent/loginom-host/system-proxy"
+import { serviceNoProxy, serviceProxyStatus } from "@loginom-ai-agent/loginom-host/system-proxy"
 import type { Endpoint } from "@opencode/client/service"
 import { Cause, Context, Effect, FileSystem, Layer, Option, Path, Schema } from "effect"
 import { SidecarChanged } from "../../shared/ipc-rpc/events"
@@ -144,7 +144,8 @@ const ensure = Effect.fn("BackgroundService.ensure")(function* (
 
       if (starting || process.platform !== "win32") return current
 
-      const expected = serviceProxyStatus({ ...process.env, ...env })
+      const environment = { ...process.env, ...env }
+      const expected = serviceProxyStatus({ ...environment, no_proxy: serviceNoProxy(environment) })
 
       const active = await readProxyStatus(current, setup.client.headers(current)).catch((cause: unknown) => {
         throw new Error("Could not verify the background service proxy route", { cause })
@@ -199,12 +200,10 @@ async function readProxyStatus(service: Endpoint, headers: RequestInit["headers"
 }
 
 function sameProxyRoute(expected: ProxyStatus, active: ProxyStatus) {
-  const route = (proxy: ProxyStatus) => (proxy.source === "bypassed" ? [] : proxy.hosts)
-  const wanted = route(expected)
-  const current = route(active)
+  if (expected.routeFingerprint !== undefined) return expected.routeFingerprint === active.routeFingerprint
 
-  // The status reports distinct proxy hosts in HTTP, then HTTPS order.
-  return wanted.length === current.length && wanted.every((host, index) => host === current[index])
+  // An older status can prove direct access, but its proxy host list cannot prove that the exclusions match.
+  return active.routeFingerprint === undefined && (active.source === "bypassed" || active.hosts.length === 0)
 }
 
 const prepare = Effect.fn("BackgroundService.prepare")(function* (mode: BackgroundServiceMachine.ConnectMode) {

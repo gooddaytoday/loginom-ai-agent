@@ -4,7 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { MessageChannel } from "node:worker_threads"
 import { NodeServices } from "@effect/platform-node"
-import { DesktopProxyTimeout, desktopServiceProxy } from "@loginom-ai-agent/loginom-host/system-proxy"
+import { DesktopProxyTimeout, desktopServiceProxy, serviceProxyStatus } from "@loginom-ai-agent/loginom-host/system-proxy"
 import type { EnsureOptions, StopOptions } from "@opencode/client/service"
 import { builtins } from "@opencode/gui-plugins/main"
 import { systemProxyPreference } from "@opencode/gui-plugins/updater/proxy-preference"
@@ -90,6 +90,31 @@ const recovery = [
   },
   { scenario: "Windows direct service reuse", route: { source: "none", hosts: [] }, next: "reuse", direct: true },
   {
+    scenario: "Windows service adds a proxy exception",
+    route: { source: "windows", hosts: ["proxy.invalid:8080"] },
+    next: "proxy",
+    bypass: "excluded.example",
+  },
+  {
+    scenario: "Windows service removes a proxy exception",
+    route: { source: "windows", hosts: ["proxy.invalid:8080"] },
+    next: "proxy",
+    previousBypass: "excluded.example",
+  },
+  {
+    scenario: "Windows service keeps equivalent proxy exceptions",
+    route: { source: "windows", hosts: ["proxy.invalid:8080"] },
+    next: "reuse",
+    bypass: "excluded.example;another.example",
+    previousBypass: "another.example,excluded.example,excluded.example",
+  },
+  {
+    scenario: "Windows service reports an older proxy status",
+    route: { source: "windows", hosts: ["proxy.invalid:8080"] },
+    next: "proxy",
+    legacy: true,
+  },
+  {
     scenario: "Windows service proxy status loads",
     route: { source: "windows", hosts: ["proxy.invalid:8080"] },
     next: "reuse",
@@ -107,11 +132,13 @@ const windowsTimeout = windowsRetry || recovery !== undefined
 
 const legacyOff = scenario === "legacy off"
 
+const inheritedBypass = "inherited.example"
+
 const windows = {
   autoDetect: false,
   autoConfigUrl: "",
   proxy: recovery?.direct ? "" : scenario === "socks-only" ? "socks=proxy.invalid:1080" : "proxy.invalid:8080",
-  bypass: "",
+  bypass: recovery?.bypass ?? "",
 }
 
 const database = openDatabase(":memory:")
@@ -170,7 +197,7 @@ try {
             platform: "win32",
             enabled,
             signal,
-            environment: {},
+            environment: recovery ? { no_proxy: inheritedBypass } : {},
             windows,
             probe: async () => (scenario === "unreachable" ? "closed" : "other"),
           })
@@ -184,9 +211,22 @@ try {
             if (/^(all|http|https|no)_proxy$/i.test(key)) delete process.env[key]
           }
 
+          process.env.no_proxy = inheritedBypass
+
           const auth = { type: "basic" as const, username: "test", password: "fixture" }
 
           const statusPath = "/api/rpc/loginom.network/status"
+
+          const previousProxy = recovery.route.hosts[0]
+
+          const previousStatus = serviceProxyStatus({
+            LOGINOM_AI_AGENT_RUNTIME_PROXY_SOURCE: recovery.route.source,
+            HTTP_PROXY: previousProxy && `http://${previousProxy}`,
+            HTTPS_PROXY: previousProxy && `http://${previousProxy}`,
+            NO_PROXY: ["localhost", "127.0.0.1", "::1", "[::1]", inheritedBypass, recovery.previousBypass]
+              .filter(Boolean)
+              .join(","),
+          })
 
           const requests: string[] = []
 
@@ -205,7 +245,7 @@ try {
                   headers: { "content-type": "application/json" },
                 })
 
-              return Response.json({ output: { proxy: recovery.route } })
+              return Response.json({ output: { proxy: recovery.legacy ? recovery.route : previousStatus } })
             },
           })
 
@@ -273,6 +313,11 @@ try {
             expect(launches).toHaveLength(stops)
 
             if (recovery.next === "proxy") expect(launches[0]?.HTTPS_PROXY).toBe("http://proxy.invalid:8080")
+
+            if (recovery.next === "proxy" && (recovery.bypass || recovery.previousBypass)) {
+              const exclusions = launches[0]?.NO_PROXY?.split(",")
+              expect(exclusions?.includes("excluded.example")).toBe(Boolean(recovery.bypass))
+            }
 
             if (recovery.next === "direct") {
               expect(launches[0]?.HTTPS_PROXY).toBeUndefined()

@@ -446,7 +446,7 @@
         "packages/client/src/service.ts": "LAB-3292: let callers opt out of competing service starts.",
         "packages/client/src/effect/service.ts": "LAB-3292: honor the competing-start option in the Effect client.",
         "packages/client/src/promise/service.ts": "LAB-3292: honor the competing-start option in the Promise client.",
-        "packages/desktop/src/main/service/background-service.ts": "LAB-3292: use a single contender and decode the migration error from service stderr. LAB-3816: gate Windows adoption on proxy detection, compare the incumbent's route and retry while the Location registers its status RPC.",
+        "packages/desktop/src/main/service/background-service.ts": "LAB-3292: use a single contender and decode the migration error from service stderr. LAB-3816: gate Windows adoption on proxy detection, compare the incumbent's proxy route including exclusions, and retry while the Location registers its status RPC.",
         "packages/desktop/src/main/service/background-service-machine.ts": "LAB-3292: keep the migration failure for the lifetime of the Desktop connection.",
         "packages/client/package.json": "LAB-3228: run client tests with both the default and browser Solid store conditions.",
         "packages/cli/src/services/service-registration.ts": "LAB-2976: distinguish a live owner's registration conflict so the contender can recognize an incumbent published during startup.",
@@ -663,7 +663,7 @@
         "packages/desktop/src/main/loginom/quit-packages.ts": "LAB-2856: retry inventory while the Location RPC registers. After approval of incomplete inventory, keep the final quit barrier for every Runtime outside the unreadable conversations.",
         "packages/app/src/runtime/i18n/desktop-native.ts": "LAB-2856: add the quit-without-checking label, with Russian copy in CAT-25. LAB-3578: name the window reload action in the native menu.",
         "packages/desktop/test/loginom/desktop-window.mjs": "LAB-2856: verify that closing the last window stops the service and exercise both quit dialogs. LAB-3202: send clicks from the Electron main process because the quit dialog closes on selection. LAB-3236: distinguish a running service from an exited process awaiting reaping on Linux. LAB-3292: exercise the recovery actions, both localized guide links, complete Desktop restart, a documented retry after restoring 0.4, split database files and unreadable SQLite in a built app. LAB-3726: check Desktop logs on a normal close and on an unexpected service loss. LAB-3817: open the first-launch draft after a transient catalog timeout and offer Restart on a persistent timeout with a mounted project row.",
-        "packages/desktop/test/system-proxy.fixture.ts": "LAB-3816: verify Windows proxy timeout and retry, changed and direct routes, and adoption once a cold Location publishes proxy status."
+        "packages/desktop/test/system-proxy.fixture.ts": "LAB-3816: verify Windows proxy timeout and retry, changed and direct routes, added and removed proxy exclusions, and adoption once a cold Location publishes proxy status."
       }
     },
     {
@@ -952,7 +952,8 @@
         "packages/cli/test/fixture/service-bind.ts",
         "packages/gui-plugins/src/loginom-gui/network.tsx",
         "packages/gui-plugins/src/loginom-gui/network/**", "packages/loginom-host/src/network-settings-rpc.ts",
-        "packages/loginom-host/src/system-proxy/service-status.ts",
+        "packages/loginom-host/src/system-proxy/service-status.ts", "packages/loginom-host/src/system-proxy/bypass.ts",
+        "packages/loginom-host/src/system-proxy/index.ts", "packages/loginom-host/test/desktop-service-proxy.test.ts",
         "packages/app/e2e/utils/settings-network.fixture.tsx", "packages/app/e2e/utils/settings-network.html"
       ],
       "notes": {
@@ -960,6 +961,9 @@
         "packages/cli/src/server-process.ts": "LAB-2456: pass the startup network mode to the product Host. LAB-2976: probe again when startup detects a live registration after a missed probe. LAB-3107: forward the verified CLI browser recovery capability to the Host. LAB-3292: preserve older standalone recovery when there is no recorded automatic attempt. LAB-3296: announce migration lock waits during server startup.",
         "packages/cli/src/resources.ts": "LAB-3107: verify the bundled Chromium when granting the baked CLI browser recovery capability.",
         "packages/cli/test/cli-resources.test.ts": "LAB-3107: verify capability forwarding and refuse missing or changed Chromium files before the CLI starts the Host, even when the outer inventory matches disk.",
+        "packages/cli/test/network-mode.test.ts": "LAB-3816: verify that changing an effective exclusion changes the reported route fingerprint without exposing credentials.",
+        "packages/loginom-host/src/network-settings-rpc.ts": "LAB-3816: optionally report a proxy route fingerprint.",
+        "packages/loginom-host/src/system-proxy/service-status.ts": "LAB-3816: fingerprint the HTTP and HTTPS routes and effective exclusions without returning credentials.",
         "packages/cli/test/fixture/service-bind.ts": "LAB-2976: publish a fixture registration after a failed bind and a missed probe."
       }
     },
@@ -1257,7 +1261,7 @@
         "packages/gui-plugins/src/updater/i18n/ru.ts": "LAB-3579: Translate web update and reload controls into Russian.",
         "packages/gui-plugins/src/file/artifact-view.css": "LAB-3372: Wrap filenames in the mobile file toolbar and give its text room to grow.",
         "packages/gui-plugins/src/file/mobile.tsx": "LAB-3372: Wrap full filenames in mobile file tabs while retaining the larger All files target.",
-        "packages/cli/src/index.ts": "LAB-3292: write a typed migration failure as the final stderr line while retaining the original error.",
+        "packages/cli/src/index.ts": "LAB-3292: write a typed migration failure as the final stderr line while retaining the original error. LAB-3816: share the launch NO_PROXY normalization with Desktop.",
         "packages/client/src/service-contender.ts": "LAB-3292: allow callers to start one contender at a time.",
         "packages/client/test/service-contender-pool.test.ts": "LAB-3292: cover a single slow contender and retention of its failure.",
         "packages/core/src/tool/plugin/patch.ts": "LAB-2985: record newly created patch targets independently of the patch command and diff status.",

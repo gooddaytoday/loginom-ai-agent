@@ -22,6 +22,7 @@ test("WinINET reaches the Desktop service but not its Loginom runtime", async ()
   expect(serviceProxyStatus(proxy.environment)).toEqual({
     source: "windows",
     hosts: ["proxy.example:8080", "secure.example:8080"],
+    routeFingerprint: expect.any(String),
   })
   expect(proxy.environment.HTTPS_PROXY).toBe("http://secure.example:8080")
   expect(proxy.environment.NO_PROXY?.split(",")).toEqual(
@@ -43,19 +44,23 @@ test("proxy status attributes only the configured routes selected by the service
   expect(serviceProxyStatus({ ...system, ...configured }, configured)).toEqual({
     source: "windows",
     hosts: ["proxy.example:8080", "secure.example:8080"],
+    routeFingerprint: expect.any(String),
   })
   expect(serviceProxyStatus({ ...system, ...configured, HTTPS_PROXY: "" }, configured)).toEqual({
     source: "environment",
     hosts: ["proxy.example:8080", "fallback.example:8080"],
+    routeFingerprint: expect.any(String),
   })
   const explicit = { HTTPS_PROXY: "http://sample-user:sample-pass@explicit.example:8080" }
   expect(serviceProxyStatus({ ...system, ...explicit }, explicit)).toEqual({
     source: "environment",
     hosts: ["proxy.example:8080", "explicit.example:8080"],
+    routeFingerprint: expect.any(String),
   })
   expect(serviceProxyStatus({ ...system, ...explicit, https_proxy: system.HTTPS_PROXY }, explicit)).toEqual({
     source: "windows",
     hosts: ["proxy.example:8080", "secure.example:8080"],
+    routeFingerprint: expect.any(String),
   })
 })
 
@@ -69,11 +74,42 @@ test("proxy status reports a configured proxy as bypassed only for an effective 
   expect(serviceProxyStatus({ HTTP_PROXY, NO_PROXY: "*", no_proxy: "localhost" })).toEqual({
     source: "environment",
     hosts: ["proxy.example:8080"],
+    routeFingerprint: expect.any(String),
   })
   expect(serviceProxyStatus({ HTTP_PROXY, NO_PROXY: "localhost", no_proxy: "localhost, *" })).toEqual({
     source: "bypassed",
     hosts: ["proxy.example:8080"],
   })
+})
+
+test("the proxy fingerprint represents effective exclusions and protocol routes without credentials", () => {
+  const environment = {
+    HTTP_PROXY: "http://sample-user:sample-pass@proxy.example:8080",
+    HTTPS_PROXY: "http://secure.example:8080",
+    no_proxy: "localhost,excluded.example",
+  }
+  const { routeFingerprint } = serviceProxyStatus(environment)
+
+  expect(routeFingerprint).toMatch(/^[a-f0-9]{64}$/)
+  expect(
+    serviceProxyStatus({
+      ...environment,
+      HTTP_PROXY: "proxy.example:8080",
+      no_proxy: "excluded.example, localhost,localhost",
+      NO_PROXY: "ignored.example",
+    }).routeFingerprint,
+  ).toBe(routeFingerprint)
+  expect(serviceProxyStatus({ ...environment, no_proxy: "localhost" }).routeFingerprint).not.toBe(routeFingerprint)
+  expect(
+    serviceProxyStatus({ ...environment, no_proxy: "localhost,excluded.example,added.example" }).routeFingerprint,
+  ).not.toBe(routeFingerprint)
+  expect(
+    serviceProxyStatus({ ...environment, HTTP_PROXY: environment.HTTPS_PROXY, HTTPS_PROXY: environment.HTTP_PROXY })
+      .routeFingerprint,
+  ).not.toBe(routeFingerprint)
+  expect(serviceProxyStatus({ ...environment, HTTP_PROXY: "https://proxy.example:8080" }).routeFingerprint).not.toBe(
+    routeFingerprint,
+  )
 })
 
 test("explicit HTTPS_PROXY skips system and PAC readers and survives in the runtime", async () => {
@@ -92,6 +128,7 @@ test("explicit HTTPS_PROXY skips system and PAC readers and survives in the runt
   expect(serviceProxyStatus({ ...environment, ...proxy.environment })).toEqual({
     source: "environment",
     hosts: ["explicit.example:8080"],
+    routeFingerprint: expect.any(String),
   })
   const noProxy = [...loopback, "private.example", "another.example"].join(",")
   expect(runtimeEnvironment({ ...environment, ...proxy.environment }, "linux")).toEqual({
