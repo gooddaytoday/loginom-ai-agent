@@ -604,7 +604,7 @@ printf '%s\n' test/*.test.mjs | LC_ALL=C sort | tee "$EVIDENCE/source/client-fil
 
 ## Terra: расписание, профили и слоты
 
-Перед окном проверить место в `EVIDENCE`, доступ к Loginom и модель `openai/gpt-6.1-terra`. Записать `load1` перед каждой ручной попыткой и начинать при `load1 ≤ min(10, число ядер)`. Слоты независимы: Desktop на mas3 использует `~/.local/state/loginom-terra-desktop/.slot.lock`, CLI на mas2 — `~/.terra-slot.lock`. Ожидание слота считают отдельно.
+Перед окном проверить место в `EVIDENCE`, доступ к Loginom и модель `openai/gpt-6.1-terra`. Записать `load1` перед каждой ручной попыткой и начинать при `load1 ≤ min(10, число ядер)`. Desktop на mas3 использует `~/.local/state/loginom-terra-desktop/.slot.lock`. У CLI замок по умолчанию `~/.terra-slot.lock`, для дополнительного слота его задают через `TERRA_LOCK`. Ожидание слота считают отдельно.
 
 - **mas3.** До фиксации снять эталон официального AppImage 0.4.5. Повторить задания Desktop 1/2/10 и три задания П3 с теми же входами и оракулами. Записать версию, model ID, шаг, результаты портов/файлов, расхождения и время. При недоступной Terra на старой версии отметить сравнение `BLOCKED`. На кандидате пройти Desktop 1 → 2 → 10. У каждой сборки выделенный постоянный профиль, см. [запуск Desktop](#графическое-окно-terra-на-mas3).
 - **mas2.** Только CLI, без графических зависимостей. Порядок `bh-w401` → П3 (`exports-excel` → `partition-random` → `sampling-random`) → П2. До запуска проверить вхождение #1796, #1821, #1807 и #1797 в SHA. Цепочка — **1,5–3 ч** на три прогона, из них ориентир 39 минут модельных фаз по историческим 13 минутам. Пересчитать после первого прогона. По П3 повторять узел до 2 PASS, пока они достижимы в пределах трёх попыток. Для каждого отказа сохранить основание «наш код / стенд / модель». [Условия повтора из отчёта C](https://github.com/gooddaytoday/loginom-ai-agent/blob/3baa813f5def77546a0861f3ce4c520bc721d227/docs/testing/loginom-ai-agent/reports/2026-12-01-gate-c.md#осталось-до-итогового-кандидата)
@@ -801,13 +801,13 @@ except (OSError, RuntimeError, sqlite3.Error, subprocess.SubprocessError, ValueE
 
 ### Подготовка раннера CLI
 
-Из checkout кандидата с Bun 1.4.4 и Node 24.19.0 в `PATH`. `CLI_ARCHIVE` — Linux TAR.GZ, `CLI_ARCHIVE_SHA256` — его SHA-256 из проверенного манифеста, `CLI_BUILD` — новый абсолютный каталог распаковки. `W401_CASES` — приватный каталог из LAB-2289 с цепочкой до `bh-w401`, входными CSV и ожиданиями. `CLI_EXECUTOR_PAIR` и `CLI_REVIEWER_PAIR` — разные каталоги с `worker.json` и `reviewer.json` по [run-check.md](../../../scripts/node-acceptance/run-check.md) и [RUNBOOK](../../node-development/RUNBOOK.md). Запускатель выбирает `PAIR` по роли. У независимого прогона `worker.json` содержит запись проверяющего в Loginom.
+Из checkout кандидата с Bun 1.4.4 и Node 24.19.0 в `PATH`. `CLI_ARCHIVE` — Linux TAR.GZ, `CLI_ARCHIVE_SHA256` — его SHA-256 из проверенного манифеста, `CLI_BUILD` — новый абсолютный каталог распаковки. `W401_CASES` — приватный каталог из LAB-2289 с цепочкой до `bh-w401`, входными CSV и ожиданиями. `CLI_EXECUTOR_PAIR` и `CLI_REVIEWER_PAIR` — разные каталоги с `worker.json` и `reviewer.json` по [run-check.md](../../../scripts/node-acceptance/run-check.md) и [RUNBOOK](../../node-development/RUNBOOK.md). При заданном `LOGINOM_PAIR` окно берёт одну пару из этого каталога. Иначе запускатель выбирает пару по роли. У независимого прогона `worker.json` содержит запись проверяющего в Loginom.
 
 Временная обвязка ниже передаёт штатному раннеру общий авторизованный профиль на месте и удерживает FD 9 у worker. Запускатель ждёт `start` через `wait`. При SIGINT или SIGTERM в PID запускателя он передаёт SIGTERM процессу `start` и ждёт его завершения. Лимит ожидания worker в `start` — 5400 с. При отмене или тайм-ауте `start` отправляет worker SIGTERM для штатного закрытия и ждёт до 150 с, затем принудительно завершает оставшийся worker по его PID. При SIGHUP `start` продолжает ждать worker в пределах лимита 5400 с. Запускатель записывает коды и останавливает CLI под замком. Раннер кандидата применяет собственные оракулы, обработку квитанций и два механизма изоляции.
 
 - `--live-chain` запускает `bh-w401` через #1796. Раннер сам выделяет новый ID `ses_…`, передаёт его в `--session` и на перезапусках в рамках той же попытки сверяет тот же чат. ID запишите из события `started`. Три попытки должны иметь три разных ID. Закрытие сегмента проверяется по `cleanup_verified` и его собственным квитанциям.
 - Для одиночных сценариев П2/П3 #1821 создаёт `<каталог хода>/model-close-*` на вызов и сам передаёт его через `LOGINOM_AI_AGENT_RUN_CHECK_ACK_DIR`. Квитанции пакета выбираются по ID чата, времени вызова и ожидаемому пути пакета. В доказательстве приложить каталог ACK конкретного вызова, статус выхода и соответствующую квитанцию закрытия. Окружение серии оставляет выбор ACK-каталога раннеру.
-- Генератор ниже обслуживает CLI на mas2. Сухой Desktop-драйвер не создаёт этих ACK. Для офлайн-репетиции совместимости генератора использовать тело Python из heredoc на отдельном checkout, в который сведены #1796 и #1821, с выходным файлом во временном каталоге. Условие о влитых PR ниже остаётся обязательным для живого CLI.
+- Генератор ниже обслуживает окна CLI Terra. Сухой Desktop-драйвер не создаёт этих ACK. Для офлайн-репетиции совместимости генератора использовать тело Python из heredoc на отдельном checkout, в который сведены #1796 и #1821, с выходным файлом во временном каталоге. Условие о влитых PR ниже остаётся обязательным для живого CLI.
 - Эта обвязка рассчитана на живую цепочку и перечисленные кейсы П2/П3 со штатным `run` CLI. В `r1` и `r3` этот путь состоит из двух последовательных вызовов с отдельным каталогом ACK у каждого. Для дополнительного кейса штатного двухходового TUI нужен отдельный чистый профиль с разрешённым OAuth по [run-check.md](../../../scripts/node-acceptance/run-check.md). Транспорт этого TUI просматривает всю базу профиля.
 
 ```bash
@@ -913,26 +913,46 @@ PYTHON
 )
 ```
 
-### Окно CLI на mas2
+### Окно CLI Terra
 
-Сохранить блок как `terra-cli-window.sh`. Под пользователем `user` запустить `bash terra-cli-window.sh chain`, затем `bash terra-cli-window.sh p3` и `bash terra-cli-window.sh p2`. Каждая команда открывает один этап под замком mas2. В следующем окне можно сразу выбрать оставшийся этап и использовать тот же `EVIDENCE` на том же SHA. Перед `ready` проверить отсутствие внешнего процесса с общим профилем (`pgrep -af '[l]oginom-terra-live'` и проверка владельца `.writer`, если файл есть). Скрипт проверяет выбор Terra для чата и заголовка в конфигурации перед попыткой. Для строки 44 задать `PARTITION_DECISION` с путём к записи согласования.
+Сохранить блок как `terra-cli-window.sh`. Под пользователем `user` на mas2, mas4 или mas5 запустить `bash terra-cli-window.sh chain`, затем `bash terra-cli-window.sh p3` и `bash terra-cli-window.sh p2`. Каждая команда открывает один этап под замком выбранного слота. Для следующего этапа того же слота можно использовать тот же `EVIDENCE` на том же SHA. Перед `ready` проверить отсутствие внешнего процесса с выбранным профилем и владельца `.writer`, если файл есть. Скрипт проверяет выбор Terra для чата и заголовка в конфигурации перед попыткой. Для строки 44 задать `PARTITION_DECISION` с путём к записи согласования.
+
+По умолчанию окно использует `~/.local/state/loginom-terra-live/profile` и `~/.terra-slot.lock`. Для параллельного запуска задать абсолютные `TERRA_PROFILE` и `TERRA_LOCK` слота, отдельный `EVIDENCE` и `LOGINOM_PAIR` с выделенными аккаунтами стенда. Например, на mas2 во втором окне задать `TERRA_PROFILE="$HOME/.local/state/loginom-terra-live/profile-b"` и `TERRA_LOCK="$HOME/.terra-slot-b.lock"`. Каждый профиль авторизуется отдельно кодом устройства. Холодная проверка получает учётку выбранной пары через свою конфигурацию и запускает браузер в каталоге текущей попытки.
+
+Для П2 с `LOGINOM_PAIR` открывать отдельные окна с разными парами. Исполнитель запускает `LOGINOM_PAIR="$CLI_EXECUTOR_PAIR" bash terra-cli-window.sh p2 executor`, проверяющий — `LOGINOM_PAIR="$CLI_REVIEWER_PAIR" bash terra-cli-window.sh p2 reviewer`. Вызов `p2` с заданной парой по умолчанию открывает роль `executor`. Окно принимает только выбранную при запуске роль. Без `LOGINOM_PAIR` одно окно П2 принимает обе роли и берёт отдельную пару каждой роли.
 
 ```bash
 set -euo pipefail
 umask 077
 series=${1:?chain, p3 or p2}
 case "$series" in chain|p3|p2) ;; *) exit 2 ;; esac
-test "$(hostname -s)" = mas2
+window_role=
+if [[ $series == p2 && -n ${LOGINOM_PAIR:-} ]]; then
+  window_role=${2:-executor}
+  if [[ $window_role != executor && $window_role != reviewer ]]; then
+    printf 'Укажите p2 executor или p2 reviewer.\n' >&2
+    exit 2
+  fi
+elif (( $# > 1 )); then
+  printf 'Аргумент роли используется только для П2 с LOGINOM_PAIR.\n' >&2
+  exit 2
+fi
+case "$(hostname -s)" in mas2|mas4|mas5) ;; *) exit 2 ;; esac
 test "$(id -un)" = user
 test -t 0
 
-terra_home=~user
+terra_home=$(getent passwd "$(id -u)" | cut -d: -f6)
+export TERRA_PROFILE="${TERRA_PROFILE:-$terra_home/.local/state/loginom-terra-live/profile}"
+TERRA_LOCK="${TERRA_LOCK:-$terra_home/.terra-slot.lock}"
+[[ $TERRA_PROFILE == /* && $TERRA_LOCK == /* ]] || exit 2
+export LOGINOM_AI_AGENT_CLI_PROFILE="$TERRA_PROFILE"
 LIVE_LOAD_MAX=$(nproc)
 if (( LIVE_LOAD_MAX > 10 )); then LIVE_LOAD_MAX=10; fi
 window_interrupted=0
 trap 'exit 3' HUP INT TERM
-exec 9>"$terra_home/.terra-slot.lock"
+exec 9>>"$TERRA_LOCK"
 flock -x 9
+printf 'Профиль Terra %s, замок %s\n' "$TERRA_PROFILE" "$TERRA_LOCK"
 
 writer_free() {
   test ! -e "$LOGINOM_AI_AGENT_CLI_PROFILE/.writer" &&
@@ -1078,7 +1098,6 @@ chain_series() {
 P2_CASES='r1 r3 regex-replace excel-import-sheet s1 s3 s5 date-time-iso missing-zero text-export-cp1251 outlier-sd corr-pairs n21 tree-repeat tree-no-repeat logreg-forward rest-get-plain smoothing-hp'
 P3_CASES='exports-excel partition-random sampling-random'
 
-export LOGINOM_AI_AGENT_CLI_PROFILE="$terra_home/.local/state/loginom-terra-live/profile"
 export RUN_CHECK_MODEL=openai/gpt-6.1-terra
 unset RUN_CHECK_AUTH RUN_CHECK_VARIANT LOGINOM_AI_AGENT_RUN_CHECK_ACK_DIR
 RUNNER="$EVIDENCE/live/run-check-shared.py"
@@ -1087,7 +1106,7 @@ read -r -p 'После проверки общего профиля CLI введ
 [[ $ready == ready ]] || exit 3
 
 if [[ $series == chain ]]; then
-  PAIR="$CLI_EXECUTOR_PAIR"
+  PAIR="${LOGINOM_PAIR:-$CLI_EXECUTOR_PAIR}"
   chain_series
   exit
 fi
@@ -1097,13 +1116,17 @@ while true; do
   read -r -p "$series [роль сценарий попытка | done]: " role scenario attempt || exit 3
   (( window_interrupted == 0 )) || exit 3
   if [[ $role == "done" ]]; then break; fi
+  if [[ -n $window_role && $role != "$window_role" ]]; then
+    printf 'Роль этого окна П2 — %s. Для другой роли откройте отдельное окно с её парой.\n' "$window_role" >&2
+    continue
+  fi
   if [[ ! $attempt =~ ^[1-3]$ || " $cases " != *" $scenario "* ]]; then
     printf 'Допустимые кейсы: %s. Номер попытки 1–3.\n' "$cases" >&2
     continue
   fi
   case "$role/$series" in
-    executor/*) PAIR="$CLI_EXECUTOR_PAIR" ;;
-    reviewer/p2) PAIR="$CLI_REVIEWER_PAIR" ;;
+    executor/*) PAIR="${LOGINOM_PAIR:-$CLI_EXECUTOR_PAIR}" ;;
+    reviewer/p2) PAIR="${LOGINOM_PAIR:-$CLI_REVIEWER_PAIR}" ;;
     *) printf 'П3: executor. П2: executor или reviewer.\n' >&2; continue ;;
   esac
   if [[ $scenario == partition-random && ! -s ${PARTITION_DECISION:-} ]]; then
@@ -1125,9 +1148,9 @@ done
 
 Для зачёта `bh-w401` нужны **3/3 прогонов**, в каждом **3/3 ходов**, Save каждого хода, независимая дочитка Join 24/24 после холодного открытия, подтверждённые закрытие пакета и logout у CLI и читающего runtime. Три старта получают новые пакеты и чаты. При сравнении промежуточного порта с финальным Save сохранять доказательство совпадения GUID и настроек по правилу `intermediate-port-readback`.
 
-В приглашении П3 вводить, например, `executor exports-excel 1`. При достижении порога или исчерпании попыток перейти к следующему кейсу. После П3 ввести `done` и открыть этап `p2`, начиная с `executor r1 1`, затем `executor r3 1`, `executor regex-replace 1` и `executor excel-import-sheet 1`. Для независимого круга вводить `reviewer r1 1` и аналогичные строки. После П2 ввести `done`. При инфраструктурном коде 3 новые попытки в этом окне прекращаются после остановки службы.
+В приглашении П3 вводить, например, `executor exports-excel 1`. При достижении порога или исчерпании попыток перейти к следующему кейсу. После П3 ввести `done` и открыть этап П2. В роли исполнителя вводить `executor r1 1`, затем `executor r3 1`, `executor regex-replace 1` и `executor excel-import-sheet 1`. Для независимого круга с `LOGINOM_PAIR` открыть отдельное окно `p2 reviewer` с учётками проверяющего. В роли проверяющего вводить `reviewer r1 1` и аналогичные строки. После П2 ввести `done`. При инфраструктурном коде 3 новые попытки в этом окне прекращаются после остановки службы.
 
-Отмена на приглашении `ready` или при выборе кейса закрывает окно и освобождает замок. При обрыве терминала во время попытки запускатель дожидается worker под замком, сохраняет результат и останавливает CLI. Следующее окно получает замок после завершения этого участка. При возобновлении `chain` сверяет прежние коды и доказательства, учитывает только подтверждённые PASS с разными ID чата и запускает только свободные номера. Если предыдущий запускатель успел оставить отчёт worker, повторно открыть тот же этап и сверить тот же номер. Под замком запускатель проверяет SHA и сценарий, дополняет отсутствующие `wait.log` и `wait.exit` штатным `wait` и останавливает службу. Для П2/П3 сверка запускается при вводе уже записанного номера. Затем вводить следующий свободный номер у нужной роли. Незавершённый каталог остаётся доказательством отказа. Если по журналам доказано, что модельная попытка не началась, записать причину, а перед повторным использованием номера переместить каталог под замком в соседний уникальный каталог `.infra-<окно>`. Например, после завершения окна и проверки остановки CLI выполнить `flock -x ~/.terra-slot.lock mv -T --no-clobber -- "$OUT" "$INFRA_OUT"` и проверить, что исходный путь свободен. `OUT` — путь инфраструктурной попытки, `INFRA_OUT` — новый путь её доказательств. Зачётные попытки сохраняют свои номера.
+Отмена на приглашении `ready` или при выборе кейса закрывает окно и освобождает замок. При обрыве терминала во время попытки запускатель дожидается worker под замком, сохраняет результат и останавливает CLI. Следующее окно получает замок после завершения этого участка. При возобновлении `chain` сверяет прежние коды и доказательства, учитывает только подтверждённые PASS с разными ID чата и запускает только свободные номера. Если предыдущий запускатель успел оставить отчёт worker, повторно открыть тот же этап и сверить тот же номер. Под замком запускатель проверяет SHA и сценарий, дополняет отсутствующие `wait.log` и `wait.exit` штатным `wait` и останавливает службу. Для П2/П3 сверка запускается при вводе уже записанного номера. Затем вводить следующий свободный номер у нужной роли. Незавершённый каталог остаётся доказательством отказа. Если по журналам доказано, что модельная попытка не началась, записать причину, а перед повторным использованием номера переместить каталог под замком в соседний уникальный каталог `.infra-<окно>`. Например, после завершения окна и проверки остановки CLI выполнить `flock -x "${TERRA_LOCK:-$HOME/.terra-slot.lock}" mv -T --no-clobber -- "$OUT" "$INFRA_OUT"` и проверить, что исходный путь свободен. `OUT` — путь инфраструктурной попытки, `INFRA_OUT` — новый путь её доказательств. Зачётные попытки сохраняют свои номера.
 
 Для каждого запуска сохранить `results.json`, `summary.md`, `start.log` и `start.exit` (код worker или запуска, `unknown` если прежний запускатель его не сохранил), `wait.exit` и `wait.log` (чтение отчёта после выхода worker), `stop.exit` (0 после подтверждённой остановки CLI), Save/ACK, свидетельство версии файла и протокол холодной проверки. При восстановлении попытки с отчётом worker временный `*.start.log` переносится внутрь каталога попытки как `start.log`, если этот файл ещё не записан. Код 2 у `wait` означает, что worker оставил незавершённый результат. Для цепочки приложить очищенный `live-turns.jsonl` и `chat.id`. Из общего профиля брать только очищенные квитанции и журналы по ID текущего пакета и чата. Сырые каталоги остаются закрытыми. Для файлов узлов записать хеш ID чата, окно запуска и связь имени каталога `model-close-*` со стадией. Сверить отрицательные результаты, включая тип `BLOCKED`, с финальным `results.json`. Строку 7 закрывает полный сценарий в установленном Desktop на mas3. У серии CLI на mas2 отдельные доказательства.
 

@@ -1745,7 +1745,8 @@ def arguments(argv=None):
     start = commands.add_parser('start')
     start.add_argument('--head', required=True)
     start.add_argument('--scenarios', required=True)
-    start.add_argument('--pair', type=Path, required=True)
+    start.add_argument('--pair', type=Path, default=os.environ.get('LOGINOM_PAIR') or None,
+                       help='Directory with worker.json and reviewer.json (defaults to LOGINOM_PAIR)')
     start.add_argument('--build', type=Path)
     start.add_argument('--prepare-only', action='store_true', help='Prepare/verify the build without starting Loginom or the model')
     start.add_argument('--cases', type=Path, help='Private external task/expected/oracle/data case directory')
@@ -1762,6 +1763,8 @@ def arguments(argv=None):
     worker = commands.add_parser('_worker', help=argparse.SUPPRESS)
     worker.add_argument('directory', type=Path)
     args = parser.parse_args(argv)
+    if args.command == 'start' and args.pair is None:
+        start.error('--pair or LOGINOM_PAIR is required')
     for key in ['host_load_max', 'spacing', 'timeout']:
         value = getattr(args, key, 0)
         if not math.isfinite(value) or value < 0:

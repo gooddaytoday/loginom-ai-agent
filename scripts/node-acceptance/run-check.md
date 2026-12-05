@@ -505,11 +505,13 @@ children use the result directory's `tmp/` for `TMPDIR`, `TMP` and `TEMP`;
 task-owned `CODEX_*` settings are not inherited. On Linux, keep an explicit
 `--out` path short: Chromium creates a Unix singleton socket under `tmp/`.
 
-The pair must contain `worker.json` and `reviewer.json` with the established
+Select the pair with `--pair` or set `LOGINOM_PAIR`. An explicit `--pair` takes
+precedence. The pair must contain `worker.json` and `reviewer.json` with the established
 `loginom` and either `package_directory` or `personal_folder` fields (when both
 exist, `package_directory` wins). Unknown formats fail before detach and name
 the file, required fields and supplied keys; credential values are never printed.
-Runs use the worker account. The default is `deepseek/deepseek-flash` without a
+The model run and independent cold readback both use the selected worker account.
+Cold readback starts its own browser profile under the case output. The default model is `deepseek/deepseek-flash` without a
 variant, using `DEEPSEEK_API_KEY`. Set `RUN_CHECK_MODEL` to select another model
 and `RUN_CHECK_VARIANT` for `run` or `--live-chain`. A variant on a two-turn
 TUI case or an unreadable `RUN_CHECK_AUTH` file is rejected before detach.
