@@ -252,16 +252,20 @@ The verified SQLite user messages in `turn-model-proof.json` supply `time.create
 in the first turn. Acceptance requires both message timestamps in that chat.
 `read-turn-proof.json` names the execution_id and exact journal lines. A second
 turn must contain a separate successful current-output read, with no new Execute
-request for that node. The no-rerun case must retain the first turn's execution_id.
+request for that node. The native receipt of that Read must match all three typed
+rows on port 0 against the frozen expectation. The no-rerun case must retain the
+first turn's execution_id.
 The wait case must observe native pending progress for the requested node's owned
 child in the original root and group, between acceptance of the second user
 message and the original Execute's successful checkpoint. The verifier bounds
 the capture with a prior durable acknowledgement from the same original wait.
 It accepts a prior sample in the same internal step with lower sample and attempt
 indices, or the timeout of the immediately preceding wait step. The predecessor
-must be recorded at or after the second message's `time.created`. The native
-cycle awaits that acknowledgement before it starts a later capture. The accepted
-sample must be recorded before the original Execute's successful checkpoint.
+must be recorded strictly after the second message's `time.created`. The native
+cycle awaits that acknowledgement before it starts a later capture. A timeout
+can carry the last deduplicated sample of its own step if its indices advance
+beyond the acknowledged sample of that step. The accepted sample must be recorded
+before the original Execute's successful checkpoint.
 It then reads that completed execution. After the first model reply, the second prompt is held until a fresh
 native process record proves the requested node is running; merely starting an
 asynchronous configuration job is insufficient. That native execution_id is also
@@ -326,8 +330,9 @@ sending the first, so it can be submitted within the 90-second execution window.
 The second prompt asks the agent to wait on that original job and then read it.
 The runtime samples the worker again in its next native wait window. In the
 active attempt under `<userData>/loginom/runtime`, capture a fresh
-`node_observation_sample` for `new node execution completed` with that exact
-`operation_id`. The Desktop verifier uses the same predecessor rule as the CLI
+`node_observation_sample` for `new node execution completed` or a deduplicated
+sample carried by `node_observation_timeout` with that exact `operation_id`.
+The Desktop verifier uses the same predecessor rule as the CLI
 against the second exported user message's `time.created`. Keep the predecessor,
 the pending sample and the successful checkpoint. Confirm the same document,
 workflow, node and native root/group/child in the journal. If the journal lacks

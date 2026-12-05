@@ -24,6 +24,13 @@ runner = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(runner)
 
 
+def complete_read_port():
+    return dict(port=0, row_count=3, sample_rows=3, sample_complete=True, fresh=True,
+                precision=dict(numbers_verified=True),
+                schema=[dict(name=name, label=name, type='integer') for name in ('RowID', 'Amount')],
+                sample=[[dict(type='integer', value=str(v), is_null=False) for v in (i, i*2)] for i in (1, 2, 3)])
+
+
 class RunCheckTests(unittest.TestCase):
     def test_enrich_cold_columns_by_name_is_scoped_and_strict(self):
         expected = runner.expected_for(runner.scenario('enrich-data-left'), '/test/enrich.lgp')
@@ -159,11 +166,17 @@ for(const change of [d=>{d.schema.pop();d.sample.forEach(r=>r.pop());},
         self.check_read_turn_journal()
 
     def test_read_wait_requires_a_pending_owned_child_before_execute_completes(self):
-        for regression in ('late', 'early', 'completed-child', 'foreign-child', 'delayed-write', 'foreign-anchor', 'wrong-window'):
+        for regression in ('late', 'early', 'completed-child', 'foreign-child', 'delayed-write', 'foreign-anchor',
+                           'wrong-window', 'same-ms', 'deduplicated', 'duplicate-timeout', 'foreign-timeout'):
             with self.subTest(regression=regression):
                 self.check_read_turn_journal(kinds=('read-wait-running',), bad_pending=regression)
 
-    def check_read_turn_journal(self, wrong_source=False, *, kinds=('read-no-rerun', 'read-wait-running'), bad_pending=None):
+    def test_second_read_receipt_requires_all_three_expected_rows(self):
+        for output in ('partial', 'wrong-value'):
+            self.check_read_turn_journal(bad_output=output)
+
+    def check_read_turn_journal(self, wrong_source=False, *, kinds=('read-no-rerun', 'read-wait-running'),
+                                bad_pending=None, bad_output=None):
         for kind in kinds:
             waiting = kind == 'read-wait-running'
             with self.subTest(kind=kind), tempfile.TemporaryDirectory() as directory:
@@ -183,6 +196,8 @@ for(const change of [d=>{d.schema.pop();d.sample.forEach(r=>r.pop());},
                            parameters=dict(source_operation_id='original')))
                 completed=event('node_checkpoint',9,operation_id='read',result=dict(status='SUCCEEDED',node=node,execution=dict(status='completed',execution_id='doc:root:1')))
                 baseline=event('node_checkpoint',7 if waiting else 2,operation_id='original',result=dict(status='SUCCEEDED',node=node,execution=dict(status='completed',execution_id='doc:root:1')))
+                port = complete_read_port()
+                completed['result']['output'] = dict(execution_id='doc:root:1', ports=[port])
                 progress = dict(verified=True, source='native_progress_record', state='running', terminal=False, can_cancel=True)
                 own = dict(process_id='1.1', parent_id='1', record_id='child', error=False, progress_state=progress.copy(),
                            owner=dict(verified=True, source='native_process_model_identity', node_id='node'))
@@ -194,6 +209,7 @@ for(const change of [d=>{d.schema.pop();d.sample.forEach(r=>r.pop());},
                 condition = 'new node execution completed'
                 anchor = event('node_observation_timeout', 5, operation_id='original', step=10, internal_operation_id='original:n10',
                                condition=condition, effect_possible=False, attempts=8, **procedure)
+                anchor['recorded_at'] = '1970-01-01T00:00:05.010Z'
                 pending = event('node_observation_sample',6,operation_id='original',step=11,internal_operation_id='original:n11',
                                 sample=0, attempts=1, readiness=dict(condition=condition,policy='semantic_condition_v2',satisfied=False),
                                 outcome=dict(status='SUCCEEDED',output=dict(node_processes=snapshot)), **procedure)
@@ -201,6 +217,15 @@ for(const change of [d=>{d.schema.pop();d.sample.forEach(r=>r.pop());},
                 journal=profile/'execution-events.jsonl'
                 def save(): journal.write_text(''.join(json.dumps(e)+'\n' for e in events))
                 save(); self.assertEqual(runner.check_read_turns(profile,root,kind),'doc:root:1')
+                if bad_output:
+                    if bad_output == 'partial':
+                        port.update(sample=port['sample'][:1], sample_rows=1, sample_complete=False)
+                    else:
+                        port['sample'][-1][-1]['value'] = '42'
+                    save()
+                    with self.assertRaisesRegex(AssertionError, 'READ_SECOND_TURN_OUTPUT'):
+                        runner.check_read_turns(profile, root, kind)
+                    continue
                 if bad_pending:
                     proof = runner.read(root/'read-turn-proof.json')
                     self.assertEqual([row['process_id'] for row in proof['pending']], ['1.1'])
@@ -213,6 +238,23 @@ for(const change of [d=>{d.schema.pop();d.sample.forEach(r=>r.pop());},
                         pending['recorded_at'] = event('node_observation_sample', 4)['recorded_at']
                     if bad_pending == 'delayed-write':
                         anchor['recorded_at'] = event('node_observation_timeout', 4)['recorded_at']
+                    if bad_pending == 'same-ms':
+                        anchor['recorded_at'] = '1970-01-01T00:00:05.000Z'
+                    if bad_pending in ('deduplicated', 'duplicate-timeout', 'foreign-timeout'):
+                        anchor.update(phase='node_observation_sample', sample=0, attempts=1,
+                                      readiness=pending['readiness'], outcome=pending['outcome'])
+                        pending.update(phase='node_observation_timeout', condition=condition, effect_possible=False,
+                                       step=10, internal_operation_id='original:n10', sample=1, attempts=4)
+                        if bad_pending == 'duplicate-timeout': pending['sample'] = 0
+                        if bad_pending == 'foreign-timeout':
+                            pending['outcome'] = copy.deepcopy(pending['outcome'])
+                            pending['outcome']['output']['node_processes']['processes'][1]['owner']['node_id'] = 'another-node'
+                        if bad_pending == 'deduplicated':
+                            save()
+                            self.assertEqual(runner.check_read_turns(profile, root, kind), 'doc:root:1')
+                            [evidence] = runner.read(root/'read-turn-proof.json')['pending']
+                            self.assertEqual(evidence['sample_phase'], 'node_observation_timeout')
+                            continue
                     if bad_pending == 'foreign-anchor':
                         anchor.update(operation_id='foreign', internal_operation_id='foreign:n10')
                     if bad_pending == 'wrong-window':
@@ -410,6 +452,7 @@ while b'\x04' not in data: data+=os.read(sys.stdin.fileno(),4096)
         prepared['request']['finish'] = 'execute'
         node = dict(document_id='doc', workflow_id='wf', node_id='node')
         result = dict(status='SUCCEEDED', node=node, execution=dict(status='completed', execution_id='doc:root:1'))
+        read_result = dict(result, output=dict(execution_id='doc:root:1', ports=[complete_read_port()]))
 
         def dated(event, at):
             return dict(event, session_id='runtime', recorded_at=datetime.fromtimestamp(at, timezone.utc).isoformat())
@@ -425,7 +468,7 @@ while b'\x04' not in data: data+=os.read(sys.stdin.fileno(),4096)
                       dated(dict(phase='node_checkpoint', operation_id='js', result=result), boundary+.1),
                       dated(dict(phase='node_apply_prepared', operation_id='read', request=dict(target=prepared['request']['target'],
                                  finish='done', mode='read_existing_output', parameters=dict(source_operation_id='js'))), boundary+.15),
-                      dated(dict(phase='node_checkpoint', operation_id='read', result=result), boundary+.2)]
+                      dated(dict(phase='node_checkpoint', operation_id='read', result=read_result), boundary+.2)]
             if sample_at < boundary:
                 terminal = dict(copy.deepcopy(sample), sample=2, attempts=3)
                 terminal['outcome']['output']['node_processes']['processes'][1]['progress_state'].update(state='completed', terminal=True)

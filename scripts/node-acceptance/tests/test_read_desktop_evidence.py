@@ -302,12 +302,21 @@ class DesktopReadEvidenceTests(unittest.TestCase):
             if waiting:
                 # The published sample was captured before turn two. Only its queued write moved past turn two.
                 for change in (dict(recorded_at='1970-01-01T00:00:04Z'),
+                               dict(recorded_at='1970-01-01T00:00:05.000Z'),
                                dict(operation_id='foreign', internal_operation_id='foreign:n10'),
                                dict(step=9, internal_operation_id='source:n9')):
                     with self.subTest(anchor=change):
                         bad = verify([dict(e, **change) if e is anchor else e for e in events])
                         self.assertNotEqual(bad.returncode, 0, 'unproved lower bound accepted')
                         self.assertIn('DESKTOP_FRESH_PENDING_OBSERVATION_MISSING', bad.stderr)
+                # The last unchanged observation is stored by observe() on its timeout.
+                first = dict(observed, recorded_at=anchor['recorded_at'])
+                deduplicated = dict(observed, phase='node_observation_timeout', condition=condition,
+                                    effect_possible=False, sample=1, attempts=4)
+                dedup = verify([first if e is anchor else deduplicated if e is observed else e for e in events])
+                with self.subTest(sample='deduplicated'):
+                    self.assertEqual(dedup.returncode, 0, dedup.stderr)
+                    self.assertEqual(json.loads(dedup.stdout)['pending_observation']['sample_phase'], 'node_observation_timeout')
                 # The launch snapshot is still present. Only the dedicated
                 # second-turn sample may prove that this native worker was pending.
                 for change in [dict(recorded_at='1970-01-01T00:00:04Z'), dict(operation_id='foreign'),

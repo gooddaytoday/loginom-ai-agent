@@ -1307,28 +1307,34 @@ def pending_read_observations(events, checkpoint, node, execution, boundary):
                 and event.get('action_key') == 'node.apply' and type(step) is int and step > 0
                 and event.get('internal_operation_id') == f'{source}:n{step}'):
             continue
-        if (event.get('phase') == 'node_observation_timeout' and event.get('condition') == condition
-                and event.get('effect_possible') is False):
+        phase = event.get('phase')
+        timeout = (phase == 'node_observation_timeout' and event.get('condition') == condition
+                   and event.get('effect_possible') is False)
+        if timeout:
             timeouts[step] = (line, event)
-            continue
         readiness = event.get('readiness', {})
         sample, attempts = event.get('sample'), event.get('attempts')
-        if not (event.get('phase') == 'node_observation_sample' and readiness.get('condition') == condition
+        if not ((phase == 'node_observation_sample' or timeout) and readiness.get('condition') == condition
                 and readiness.get('policy') == 'semantic_condition_v2' and readiness.get('satisfied') is False
                 and type(sample) is int and type(attempts) is int and 0 <= sample < attempts
                 and event.get('outcome', {}).get('status') == 'SUCCEEDED'):
             continue
         previous = samples.get(step)
-        samples[step] = (line, event)
+        if not timeout:
+            samples[step] = (line, event)
         predecessors = [timeouts.get(step - 1)]
         # Within one observe call each new attempt follows the preceding sample's ACK.
         # A timed-out observe is awaited before waitCompleted starts its next window.
-        if previous and previous[1]['sample'] < sample and previous[1]['attempts'] < attempts:
+        advanced = previous and previous[1]['sample'] < sample and previous[1]['attempts'] < attempts
+        # A timeout can carry only the latest omitted poll of this same window.
+        if timeout and not advanced:
+            continue
+        if advanced:
             predecessors.append(previous)
         written_at = journal_time(event)
         anchor = next((p for p in predecessors if p and p[0] < line
                        and p[1].get('action_revision') == event.get('action_revision')
-                       and boundary <= journal_time(p[1]) <= written_at < completed_at), None)
+                       and boundary < journal_time(p[1]) <= written_at < completed_at), None)
         if anchor is None:
             continue
         snapshot = event['outcome'].get('output', {}).get('node_processes', {})
@@ -1361,14 +1367,34 @@ def pending_read_observations(events, checkpoint, node, execution, boundary):
             after_line, after_event = anchor
             pending.append(dict(line=line, process_id=child['process_id'], process_record_id=child['record_id'],
                                 root_id=snapshot['root_id'], group_record_id=group['record_id'], owner=child['owner'],
-                                progress=progress, operation_id=source, sample_step=event['internal_operation_id'],
+                                progress=progress, operation_id=source, sample_phase=phase, sample_step=event['internal_operation_id'],
                                 after_line=after_line, after_phase=after_event['phase'], after_step=after_event['internal_operation_id'],
                                 after_recorded_at=after_event['recorded_at'], sample_recorded_at=event['recorded_at'],
                                 turn_started_at=boundary, checkpoint_recorded_at=original['recorded_at']))
     return pending
 
 
-def check_read_turns(profile, folder, kind):
+def check_second_read_output(result, expected, node_binary):
+    output = result.get('output', {})
+    wanted = expected['outputs'][0]
+    count = len(wanted['rows'])
+    ports = [p for p in output.get('ports', []) if p.get('port') == wanted['output_port']]
+    assert (result['execution'].get('status') == 'completed' and output.get('execution_id') == result['execution']['execution_id']
+            and len(ports) == 1 and ports[0].get('fresh') is True and ports[0].get('sample_complete') is True
+            and ports[0].get('sample_rows') == count and len(ports[0].get('sample', [])) == count), 'READ_SECOND_TURN_OUTPUT_INCOMPLETE'
+    actual = [dict(node=result['node'], type=wanted['output_node_type'], output_port=wanted['output_port'], data=ports[0])]
+    match = subprocess.run([str(node_binary), '--input-type=module', '-e', '''
+import {readFileSync} from 'node:fs';
+import {pathToFileURL} from 'node:url';
+const {matchExpectedOutputs} = await import(pathToFileURL(process.argv[1]));
+const {actual, expected} = JSON.parse(readFileSync(0, 'utf8'));
+matchExpectedOutputs(actual, expected);
+''', str(REPO / 'scripts/node-acceptance/expected-outputs.mjs')],
+        input=json.dumps(dict(actual=actual, expected=expected['outputs'])), capture_output=True, text=True, timeout=60)
+    assert match.returncode == 0, 'READ_SECOND_TURN_OUTPUT_VALUES: ' + match.stderr[:1000]
+
+
+def check_read_turns(profile, folder, kind, *, node_binary='node'):
     turns = [event for _, event in records(folder / 'turns.jsonl')]
     assert [(t['turn'], t['event']) for t in turns] == [(1, 'submitted'), (1, 'completed'), (2, 'submitted'), (2, 'completed')], 'READ_TURN_BOUNDARIES'
     sessions = {t['sessionID'] for t in turns if t['sessionID']}
@@ -1419,6 +1445,8 @@ def check_read_turns(profile, folder, kind):
     source = original['operation_id']
     assert all(requests[e['operation_id']].get('parameters', {}).get('source_operation_id') == source
                and after(prepared[e['operation_id']]) for _, _, e in reads), 'READ_SOURCE_OPERATION_CHANGED'
+    expected = read(REPO / 'scripts/node-acceptance/scenarios' / kind / 'expected.json')
+    check_second_read_output(read_event['result'], expected, node_binary)
     proof = dict(kind=kind, execution_id=execution, node=node, journal=path, line=line, turns=turns,
                  source_operation_id=source, source_journal=source_path, source_line=source_line)
     if kind == 'read-wait-running':
@@ -2882,7 +2910,7 @@ class Runner:
         session = next(e['sessionID'] for _, e in events if e.get('sessionID'))
         replies = model_replies(events)
         if spec.get('two_turn'):
-            self.current['execution_id'] = check_read_turns(profile, folder, spec['two_turn'])
+            self.current['execution_id'] = check_read_turns(profile, folder, spec['two_turn'], node_binary=build / 'resources/loginom/bin/node')
             self.current['two-turn'] = 'PASS'
         if spec.get('fs_case') == 'paths':
             assert any(save_confirmed(spec, reply, package) for _, reply in replies), 'FS_PATH_INITIAL_SAVE_MISSING'
