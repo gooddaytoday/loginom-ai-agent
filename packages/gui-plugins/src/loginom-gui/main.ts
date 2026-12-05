@@ -42,8 +42,9 @@ function snapshot(window: BrowserWindow) {
   }
 }
 
-function toChromium(browser: Rectangle, target: Pick<Electron.Display, "id" | "scaleFactor" | "workArea">) {
-  return chromiumBounds(browser, target, process.platform, (bounds) => screen.dipToScreenRect(null, bounds))
+function toChromium(browser: Rectangle, target: Pick<Electron.Display, "scaleFactor">) {
+  const displays = process.platform === "linux" ? screen.getAllDisplays() : []
+  return chromiumBounds(browser, target, process.platform, (bounds) => screen.dipToScreenRect(null, bounds), displays)
 }
 
 async function resize(window: BrowserWindow, bounds: Rectangle, signal: AbortSignal, restoreStarted: () => void) {
@@ -123,7 +124,6 @@ const setupWindow: Plugin.MainSetup = (ctx) => {
 
     const plan = placementFor(window).startup(snapshot(window))
 
-    if (!plan) return response.writeHead(204).end()
     response
       .writeHead(200, { "content-type": "application/json" })
       .end(JSON.stringify(toChromium(plan.browser, plan.target)))
