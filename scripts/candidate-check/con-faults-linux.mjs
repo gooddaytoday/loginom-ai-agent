@@ -16,6 +16,7 @@ assert(requested.length && requested.every((name) => methods.includes(name)), `S
 await mkdir(evidence, { recursive: true })
 const packagePath = "/first-user/scenario.lgp"
 const operationId = "con07-copy-with-lost-reply"
+const con07Password = "fixture-con07-second-password"
 const provider = oracleProvider({ directory: evidence, apiKey: "fixture-key" })
 const model = { providerID: "test", id: "test-model" }
 const modelURL = new URL(provider.config.provider.test.options.baseURL)
@@ -394,11 +395,12 @@ async function con07() {
     .filter((name) => name.endsWith(".json")).map((name) => readFile(join(root, "write-outcomes", name), "utf8").then(JSON.parse)))
   const receipt = (await receipts()).find((value) => value.receipt.operationID === operationId)
   assert.equal(receipt?.status, "unknown")
+  const operationRef = createHash("sha256").update(receipt.id).digest("hex")
   await showResult()
   await screenshot("con07-history")
   await checkArchive("before restart")
   await settings()
-  await setCandidate("second-user")
+  await setCandidate("second-user", fixture.url, con07Password)
   await button("Save", "Сохранить").click()
   await poll(async () => (await connection()).generation, 2)
   await restart()
@@ -414,11 +416,11 @@ async function con07() {
   await showConversation()
   await showResult()
   await screenshot("con07-after-restart")
-  await checkArchive("after restart")
+  await checkArchive("after restart", true)
   assert.deepEqual(fixture.mutations, ["copy", "move"])
   console.log("CON-07 evidence: copy=1 move=1, reply truncated, generation=2, receipt=unknown in both ZIPs")
 
-  async function checkArchive(stage) {
+  async function checkArchive(stage, passwordChanged = false) {
     currentStep = `CON-07 export ${stage}`
     const zip = await exportDiagnostics(application, page, join(profile, "HOME"))
     const names = (await zipCommand("-Z1", zip)).toString().trim().split("\n")
@@ -426,16 +428,19 @@ async function con07() {
     const projections = await Promise.all(names.filter((name) => /^write-outcomes\/unknown-\d+\.json$/.test(name))
       .map(async (name) => JSON.parse((await zipCommand("-p", zip, name)).toString())))
     const chat = createHash("sha256").update(session.id).digest("hex")
-    assert.deepEqual(projections, [{ chat, operation_id: operationId, status: "unknown" }])
-    const secrets = ["fixture-password", "fixture-key", ...fixture.logins.map((login) => login.cookie)]
+    assert.deepEqual(projections, [{ chat, operation_ref: operationRef, status: "unknown" }])
+    const manifest = JSON.parse((await zipCommand("-p", zip, "manifest.json")).toString())
+    assert.equal(manifest.knownSecrets, "ok")
+    if (passwordChanged) assert(manifest.files.some((file) => file.reason === "retired-secret"))
+    const secrets = ["fixture-password", con07Password, "fixture-key", ...fixture.logins.map((login) => login.cookie)]
     const variants = new Set(secrets.flatMap((secret) => [secret, encodeURIComponent(secret), Buffer.from(secret).toString("base64")]))
     const archive = names.join("\n") + "\n" + contents
     const findings = [...variants].filter((value) => archive.includes(value)).length
     assert.equal(findings, 0)
-    for (const value of [receipt.id, ...receipt.paths]) {
+    for (const value of [receipt.id, operationId, ...receipt.paths]) {
       assert(!archive.includes(value), "CON-07 archive contains a private receipt value")
     }
-    console.log(`CON-07 export ${stage}: operation=${operationId} chat=${chat} status=unknown secret matches=${findings}`)
+    console.log(`CON-07 export ${stage}: operation_ref=${operationRef} chat=${chat} status=unknown secret matches=${findings}`)
   }
 
   async function showConversation() {
@@ -566,6 +571,9 @@ try {
       fixture = await serveLoginomConnection({
         ...(name === "con04" && {
           acceptPassword: (username, password) => password === (username === "first-user" ? expectedPassword : "fixture-password"),
+        }),
+        ...(name === "con07" && {
+          acceptPassword: (username, password) => password === (username === "first-user" ? "fixture-password" : con07Password),
         }),
         ...((name === "con07" || name === "log01") && { packages: {
           [packagePath]: {

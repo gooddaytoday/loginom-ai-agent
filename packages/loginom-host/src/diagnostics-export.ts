@@ -99,12 +99,13 @@ export type DiagnosticsInput = {
 )
 
 const decodeUnknownWrite = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({
+  id: Schema.String.check(Schema.isUUID(4)),
   chat: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/)),
   status: Schema.Literal("unknown"),
   receipt: Schema.Struct({ operationID: StepOperationId }),
 })))
 
-type ExportedWrite = { birth: number; json: { chat: string; operation_id: string; status: "unknown" } }
+type ExportedWrite = { chat: string; operation_ref: string; status: "unknown" }
 type Source = { name: string; priority: number; entry?: DiagnosticsEntry; chat?: unknown; write?: ExportedWrite }
 const MAX_DUMP_BYTES = 8 * 1024 * 1024
 
@@ -243,12 +244,14 @@ function unknownWriteSources(directory: string, chat: string | undefined, count:
     if (sources.length >= count) break
     try {
       const raw = readWhole(entry.path, DIAGNOSTICS_LIMITS.fileBytes)
-      const { chat: hash, status, receipt } = decodeUnknownWrite(raw.toString("utf8"))
+      const { id, chat: hash, status } = decodeUnknownWrite(raw.toString("utf8"))
+      if (entry.name !== `write-outcomes/${id}.json`) continue
       if (chat && chat !== hash) continue
       sources.push({
         name: `write-outcomes/unknown-${sources.length + 1}.json`,
         priority: 1,
-        write: { birth: entry.birth, json: { chat: hash, operation_id: receipt.operationID, status } },
+        // The Host issues the write ID. The tool supplies the operation ID and can put private data in it.
+        write: { chat: hash, operation_ref: sha256(id), status },
       })
     } catch {
       // Receipts may be absent, unreadable, or ineligible for export.
@@ -574,13 +577,13 @@ export async function buildDiagnosticsArchive(input: DiagnosticsInput) {
       record.reason = "secret-in-path"
       continue
     }
-    // A file begun before the secrets were erased may hold them; a later modification time proves nothing.
-    if (input.secretsRetiredAt !== undefined && !((source.entry?.birth ?? source.write?.birth ?? 0) > input.secretsRetiredAt)) {
+    // Older files may hold erased secrets. The write projection consists only of Host IDs and a fixed status.
+    if (!source.write && input.secretsRetiredAt !== undefined && !((source.entry?.birth ?? 0) > input.secretsRetiredAt)) {
       record.reason = "retired-secret"
       continue
     }
     const dump = input.attachDumps === true && !!source.entry && /\.dmp$/i.test(source.entry.path)
-    const write = source.write && JSON.stringify(source.write.json)
+    const write = source.write && JSON.stringify(source.write)
     const expected = write ? Buffer.byteLength(write) : dump ? source.entry!.size : Math.min(source.entry?.size ?? 0, limits.fileBytes)
     if (write && expected > limits.fileBytes) {
       record.reason = "too-large"
@@ -596,7 +599,7 @@ export async function buildDiagnosticsArchive(input: DiagnosticsInput) {
     }
     try {
       if (source.write && write) {
-        const { json } = source.write
+        const json = source.write
         record.originalSize = expected
         redactor.prime(json)
         prepared.push({ source, record, text: write, json })
