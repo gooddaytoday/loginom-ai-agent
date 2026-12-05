@@ -30,7 +30,7 @@ export function readUngroupBrowser(prefix){
  const roots=exact(base);
  if(roots.length!==1||!roots[0].checkVisibility({checkVisibilityCSS:true}))return fail('ungroup_root');
  const cmp=k=>{const es=exact(base+(k?';'+k:''));if(es.length!==1||!roots[0].contains(es[0]))return null;const c=globalThis.Ext?.getCmp?.(es[0].id);return c?.el?.dom===es[0]?c:null;};
- const owner=cmp('')?.['@@TestCmpController'],ws=exact(prefix+';WizrdMCF');
+ const owner=cmp('')?.GetController?.(),ws=exact(prefix+';WizrdMCF');
  const wizard=ws.length===1&&globalThis.Ext?.getCmp?.(ws[0].id)?.Controller;
  if(owner?.constructor?.name!=='UngroupDataWizard'||!wizard||owner.FWizardForm!==wizard||owner.FMissingLinks!==false)return fail('ungroup_owner_or_pending');
  const fields=[],records=[];
