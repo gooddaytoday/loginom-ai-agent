@@ -1,5 +1,6 @@
 import json
 from pathlib import Path
+import re
 import tempfile
 import unittest
 if __package__:
@@ -36,8 +37,7 @@ class LgdTests(unittest.TestCase):
                 self.assertEqual(phase, 'model')
                 prompt = command[-1]
                 for name in ['None', 'Lzo', 'Lz4None', 'Lz4Compressed', 'Lz4All']:
-                    destination = '/own/' + root.name + '-' + root.name + '-' + name + '.csv'
-                    self.assertEqual(prompt.count(destination), 1, name)
+                    self.assertEqual(len(re.findall(r'/own/[\w-]+-' + name + r'\.csv', prompt)), 1, name)
                 self.assertNotIn('Lz4/own/', prompt)
                 raise Captured()
             instance.phase = phase

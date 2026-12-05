@@ -966,9 +966,11 @@ class LiveChainTest(unittest.TestCase):
 
             live.turn.side_effect = turn
             login = {'username': 'test-user', 'package_directory': '/test-user'}
+            profile = folder / 'profile'
+            profile.mkdir()
             with patch.object(runner, 'timed_phase', return_value=nullcontext()):
                 with self.assertRaisesRegex(RuntimeError, 'CLI_TOOL_FAILED: .*model.stdout:1'):
-                    runner.model('bh-g101-t1', folder, folder / 'profile', workspace, '/test-user/sample.lgp',
+                    runner.model('bh-g101-t1', folder, profile, workspace, '/test-user/sample.lgp',
                                  login, folder / 'build', live=live)
 
     def test_turn_events_exclude_previous_turn_and_pending_tool(self):
