@@ -48,6 +48,7 @@ import { createBrowserRecovery, makeRecoveryPageProbeCode, parseRecoveryPageProb
 import {createPackageCopy, packageCopyPath, PackageCopyError} from './package-copy.mjs';
 import {createStepRetry,withStepFields} from './step-retry.mjs';
 import {runtimeCallTimeout} from '../../src/call-timeout.mjs';
+import {awaitDeliveryStep} from './artifact-delivery-timeout.mjs';
 
 export { actionReply };
 
@@ -520,6 +521,7 @@ export async function createBridge(config, session, { browserTransport: managedB
       storage:copyStorage, prepared:()=>session.metadata.workspacePreparation?.state,
     });
     let preparedCopy;
+    let reviewingSaveID;
     const copies = packageCopy && createPackageCopy({
       ...packageCopy,
       async record(event) {
@@ -888,6 +890,12 @@ export async function createBridge(config, session, { browserTransport: managedB
           }) }] };
         }
         if (owner === 'action') {
+          // A confirmed Save can be inspected from its receipt during the optional FileStorage review.
+          if (request.params.name === 'dock_operation_inspect' && reviewingSaveID !== undefined
+              && request.params.arguments?.operation_id === reviewingSaveID) {
+            requirePreparedWorkspace(session.metadata);
+            return deliverAction(await actionRuntime.inspect({operationId:reviewingSaveID, signal:extra.signal, observeOnly:true}));
+          }
           if(isServerDownloadTool(request.params.name)) {
             requirePreparedWorkspace(session.metadata);
             const args=request.params.arguments??{};
@@ -1316,18 +1324,24 @@ export async function createBridge(config, session, { browserTransport: managedB
               // Knowledge/journal failure cannot erase a completed browser receipt.
               reply.content.push({ type: 'text', text: 'Recovery context unavailable; keep the operation receipt and inspect the actual state.' });
             }
-            if (presentCopyReview && copies && userProfile && !copyAction && ownedConfirmation &&
-                lastConfirmedSave?.operation_id === confirmedSave.operation_id &&
+            if (presentCopyReview && copies && userProfile && !copyAction && newlyConfirmed &&
                 session.metadata.workspacePreparation?.state?.package_ref?.path === admission.path) {
               try {
-                if (outcomeVerification(confirmedSave, pinnedActions.actions.get(confirmedSave.action_key)).domain_effect.state === 'verified') {
-                  const review = await copies.execute('review', {path:admission.path}, extra.signal);
-                  if (review) {
+                // Reserve time to project and deliver the already confirmed receipt.
+                const deadlineAt = Math.min(requestStartedAt + runtimeCallTimeout(request.params.name, request.params.arguments),
+                  quitSave?.deadline ?? Infinity) - 5_000;
+                if (Date.now() < deadlineAt && !extra.signal.aborted &&
+                    outcomeVerification(confirmedSave, pinnedActions.actions.get(confirmedSave.action_key)).domain_effect.state === 'verified') {
+                  reviewingSaveID = confirmedSave.operation_id;
+                  const pending = copies.execute('review', {path:admission.path, deadlineAt}, extra.signal);
+                  const completed = await awaitDeliveryStep(pending, deadlineAt, Date.now);
+                  const review = completed ? await pending : null;
+                  if (review && Date.now() < deadlineAt && !extra.signal.aborted) {
                     const comparison = comparisons?.compare(review);
                     presentCopyReview({...review, ...(comparison && {comparison})});
                   }
                 }
-              } catch {}
+              } catch {} finally { reviewingSaveID = undefined; }
             }
             // Every own Save reply names its operation, so a busy snapshot can attach to it.
             if(userProfile&&admission?.document_id&&confirmedSave.action_key===admission.action_key
