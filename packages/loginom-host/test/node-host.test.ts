@@ -688,11 +688,16 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
     expect(await check("chat", "interrupted-copy-prepare")).toMatchObject({ status: "unknown" })
     expect(await call("one", "dock_prepare", { ...begin, operation_id: "different-copy-prepare" })).toMatchObject({ path: target })
     expect(await check("chat", "interrupted-copy-prepare")).toMatchObject({ status: "not_applied" })
-    await expect(write("committed")).rejects.toMatchObject({ message: "LOGINOM_CALL_UNCERTAIN", details: { operationId: "committed" } })
+    const lostWrite = await write("committed").catch((error: unknown) => error)
     await expect(write("blocked-first")).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
     expect(await checkBeforeContinue()).toEqual({ ready: true })
-    expect(await check("chat", "committed")).toMatchObject({ status: "applied", writeID: expect.any(String), operationId: "committed",
+    const committed = Schema.decodeUnknownSync(WriteOutcomeResult)(await check("chat", "committed"))
+    expect(committed).toMatchObject({ status: "applied", operationId: "committed",
       step: { outcome: "completed", retryAvailable: false, persistence: "saved_through", save: { path: target } } })
+    if (!committed.writeID) throw Error("Missing committed write ID")
+    expect(lostWrite).toMatchObject({ message: "LOGINOM_CALL_UNCERTAIN", details: {
+      operationId: "committed", operationRef: createHash("sha256").update(committed.writeID).digest("hex"),
+    } })
     await expect(write("rejected")).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
     expect(await host.request("checkStepState", { sessionID: "chat", operationId: "rejected" })).toMatchObject({
       state: "observed", retryAvailable: true, step: { outcome: "not_applied" },
@@ -757,6 +762,7 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
     const foreign = await write("blocked-other-chat", "peer").catch((error: unknown) => error)
     expect(foreign).toMatchObject({ message: "LOGINOM_CALL_UNCERTAIN" })
     expect(foreign).not.toHaveProperty("details.operationId")
+    expect(foreign).not.toHaveProperty("details.operationRef")
     expect(await check("another-chat")).toEqual({ status: "unknown" })
     expect(await checkBeforeContinue("another-chat")).toEqual({ ready: true })
     await prepare("other", "third-chat", "/fixture/packages/different.lgp")

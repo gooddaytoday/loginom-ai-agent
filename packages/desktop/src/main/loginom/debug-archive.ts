@@ -32,6 +32,7 @@ export async function build(input: {
 
   return buildDiagnosticsArchive({
     runtime: path.join(loginom, "runtime"),
+    writeOutcomes: path.join(loginom, "write-outcomes"),
     logs: [
       ...input.logs,
       {

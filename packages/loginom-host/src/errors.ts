@@ -1,6 +1,7 @@
 import { AcceptedFileConflict } from "./step-state"
 import { stepOperationIdPattern } from "./step-operation-id"
 import { CopyRollbackPath } from "./package-copy"
+import { writeOperationRef, WriteOperationRef } from "./write-operation-ref"
 import { Schema } from "effect"
 
 const codes = new Set([
@@ -137,10 +138,13 @@ export function hostFailure(value: unknown) {
     "checkWriteOutcome" in source && source.checkWriteOutcome === true) {
     const operationId = "operationId" in source && typeof source.operationId === "string" &&
       stepOperationIdPattern.test(source.operationId) ? source.operationId : undefined
+    const operationRef = "operationRef" in source && Schema.is(WriteOperationRef)(source.operationRef)
+      ? source.operationRef : undefined
     return { error, details: {
       checkWriteOutcome: true,
       reason: "Исход записи в целевой пакет неизвестен. Не повторяйте запись. Прочитайте текущее состояние пакета и запросите проверку исхода исходного вызова.",
       ...(operationId ? { operationId } : {}),
+      ...(operationRef ? { operationRef } : {}),
     } }
   }
   const reason = reasons[error]
@@ -168,14 +172,21 @@ export function hostException(value: unknown) {
   return Object.assign(new Error(failure.error), failure.details ? { details: failure.details } : {})
 }
 
-export function uncertainCall(operationId?: string) {
-  return hostException({ error: "LOGINOM_CALL_UNCERTAIN", details: { checkWriteOutcome: true, operationId } })
+export function uncertainCall(operationId?: string, writeID?: string) {
+  return hostException({
+    error: "LOGINOM_CALL_UNCERTAIN",
+    details: { checkWriteOutcome: true, operationId, operationRef: writeID && writeOperationRef(writeID) },
+  })
 }
 
 export function hostErrorText(value: unknown) {
   const failure = hostFailure(value)
   const details = failure.details
   if (!details) return failure.error
+  if ("operationRef" in details) {
+    const { operationRef: _, ...text } = details
+    return failure.error + ": " + JSON.stringify(text)
+  }
   return failure.error + ": " + JSON.stringify("fileConflict" in details ? { reason: details.reason } : details)
 }
 
