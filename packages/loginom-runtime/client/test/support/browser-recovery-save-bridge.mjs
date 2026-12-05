@@ -509,8 +509,9 @@ test('Save and close gives the bound draft a new destination and closes it after
   }
 });
 
-for (const reopen of ['verified','unverified','different tab','replaced again','dirty']) {
-  test('closing Save with a '+reopen+' same-path reopen',async t=>{
+for (const reopen of ['verified','unverified','different tab','replaced again','dirty','already clean']) {
+  const alreadyClean=reopen==='already clean';
+  test(alreadyClean?'Save keeps the window open if no write was confirmed':'closing Save with a '+reopen+' same-path reopen',async t=>{
     Object.assign(f,{stateReads:1,modified:false,lost:false,reopened:true,verifiedReopen:reopen!=='unverified',
       boundWorkflow:reopen==='different tab'?{...reopenedWorkflow,tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-3',
         prefix:'MF;TF-3',navigation_path:[{tid:'MF;TF-3',label:'Workflow'}]}:undefined,cleanups:[]});
@@ -533,9 +534,15 @@ for (const reopen of ['verified','unverified','different tab','replaced again','
       await client.callTool({name:'dock_prepare',arguments:{}});
       const {targetId}=await bridge.packageState(page,false,true);
       assert.ok(targetId);
+      if(alreadyClean)observed.modified=false;
       const result=await bridge.packageAction(page,{decision:'save',path,close:true,targetId});
-      assert.equal(result.lastSave?.path,path);
+      if(alreadyClean){
+        assert.deepEqual(result,{status:'clean'});
+        assert.deepEqual(f.cleanups,[]);
+        return;
+      }
       const verified=reopen==='verified';
+      assert.equal(result.lastSave?.path,path);
       assert.equal(result.status,verified?'closed':'blocked',JSON.stringify(result));
       assert.deepEqual(f.cleanups.map(({packageIdentity,tabTid})=>({packageIdentity,tabTid})),
         verified?[{packageIdentity:2,tabTid:reopenedWorkflow.tab_tid}]:[]);

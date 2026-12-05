@@ -1531,7 +1531,7 @@ export async function createBridge(config, session, { browserTransport: managedB
             if (result.status === 'saved' || receipt?.status === 'AMBIGUOUS')
               result = withLoginomMetadata(result, {receipt});
           }
-          if (!close || !['saved','clean'].includes(result.status)) return result;
+          if (!close || result.status !== 'saved') return result;
         }
         if (!close) return result;
         return browserGate(async () => {

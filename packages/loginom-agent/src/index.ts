@@ -50,7 +50,7 @@ import { windowsRpc } from "./windows-rpc"
 import { localFiles } from "./local-file"
 import { nodeOutputRpc, readNodeOutput, type ReadNodeOutputMessage } from "./node-output"
 import { packageDocs } from "./package-docs"
-import { PackageActionReply, packageStateRpc } from "./package-state-contract"
+import { ClosePackageInput, PackageActionReply, packageStateRpc } from "./package-state-contract"
 import { decodeLoginomMetadata } from "./loginom-metadata"
 import { packageAccessRpc, visiblePackageAccess } from "./package-access"
 import { registerPackageCopy } from "./package-copy"
@@ -1128,14 +1128,6 @@ export default (
     })
     const targetId = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(512))
     const savePackageInput = Schema.Struct({ ...packageActionInput.fields, targetId })
-    const closePackageInput = Schema.Union([
-      Schema.Struct({ ...savePackageInput.fields, decision: Schema.Literals(["save", "discard"]) }),
-      Schema.Struct({
-        ...packageActionInput.fields,
-        decision: Schema.Literals(["clean", "cancel"]),
-        targetId: Schema.optional(targetId),
-      }),
-    ])
     const actOnPackage = async ({
       record = true,
       ...input
@@ -1251,12 +1243,13 @@ export default (
         return actOnPackage({ sessionID, path, targetId, decision, close: true, record: false })
       },
       close: async (value, call) => {
-        const input = Schema.decodeUnknownSync(closePackageInput)(value)
+        const input = Schema.decodeUnknownSync(ClosePackageInput)(value)
         const session = await packageConversation(input.sessionID, input.workspaceID)
         if (!session) return call.error("invalid_session", "The conversation is unavailable in this location", {})
         if (input.decision === "cancel") return { status: "cancelled" }
         return actOnPackage({
           sessionID: session.id, path: input.path, decision: input.decision, close: true, targetId: input.targetId,
+          ...(input.identity && { identity: input.identity }),
         })
       },
     })

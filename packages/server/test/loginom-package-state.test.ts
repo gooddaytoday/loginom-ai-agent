@@ -244,7 +244,10 @@ it.live("serves package state only for a conversation in the requested Location"
     expect((yield* sessions.get(workspaceSession.id)).metadata).toMatchObject({
       loginom: { lastClose: { decision: "save", path: snapshot.path, sessionID: workspaceSession.id } },
     })
-    expect(yield* request("close", { sessionID: own.id, path: null, decision: "clean" })).toEqual({
+    const emptyWindow = { sessionID: own.id, path: null, decision: "clean", identity: { generation: 1, openedAt: 2 } }
+    expect(yield* request("close", { ...emptyWindow, identity: { generation: 1 } }))
+      .toMatchObject({ status: 400, body: { type: "rpc.invalid_input" } })
+    expect(yield* request("close", emptyWindow)).toEqual({
       status: 200,
       body: { output: { status: "closed" } },
     })
@@ -270,7 +273,7 @@ it.live("serves package state only for a conversation in the requested Location"
       { method: "package.action", input: { ...target, decision: "save", close: false } },
       { method: "package.action", input: { ...discard, close: true } },
       { method: "package.action", input: { ...target, decision: "save", close: true } },
-      { method: "package.action", input: { sessionID: own.id, path: null, decision: "clean", close: true, targetId: undefined } },
+      { method: "package.action", input: { ...emptyWindow, close: true, targetId: undefined } },
       { method: "package.quit.prepare", input: partial },
       { method: "package.quit.release", input: attempt },
     ])
