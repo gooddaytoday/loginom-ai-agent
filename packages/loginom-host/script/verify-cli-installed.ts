@@ -261,6 +261,19 @@ try {
     await verifyBrowser(resources, node)
     assert.deepEqual(await desktopApi(url, "GET"), desktopState)
   } finally {
+    if (process.platform === "darwin") {
+      const probe = Bun.spawnSync(["/usr/sbin/lsof", "-nP", "+D", await realpath(destination)], {
+        cwd: project,
+        env: {},
+        timeout: 30_000,
+        stdout: "pipe",
+        stderr: "pipe",
+      })
+      const evidence = `lsof before uninstall (exit ${probe.exitCode}):
+${probe.stdout.toString()}${probe.stderr.toString()}`
+      await Bun.write(join(root, "lsof-before-uninstall.log"), evidence)
+      console.error(evidence)
+    }
     await run("uninstall", installer("uninstall"))
   }
   for (const file of [destination, launcher, join(base, "current.json"), join(base, ".install-lock")])
