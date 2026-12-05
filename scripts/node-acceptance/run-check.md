@@ -246,13 +246,31 @@ interactive CLI process for both prompts, one chat, and one runtime. The package
 stays open between prompts. The transcript database is read without modification;
 its actual tool parts feed the stock CSV/Save/cold/cleanup checks. No oracle or
 expected file reaches the model. Ordinary scenarios keep `run --format json`.
-`turns.jsonl` records submitted/completed boundaries, the same CLI PID and session;
+`turns.jsonl` records diagnostic TUI timestamps, the same CLI PID and session.
+The verified SQLite user messages in `turn-model-proof.json` supply `time.created`
+(Unix milliseconds) for the start of both turns. The original Execute must start
+in the first turn. Acceptance requires both message timestamps in that chat.
 `read-turn-proof.json` names the execution_id and exact journal lines. A second
 turn must contain a separate successful current-output read, with no new Execute
-request for that node. The no-rerun case must retain the first turn's execution_id.
-The wait case must observe native pending progress for the same root/group during
-the second turn and then read that completed execution; a completed-only smoke
-does not pass. After the first model reply, its second prompt is held until a fresh
+request for that node. The native receipt of that Read must match all three typed
+rows on port 0 against the frozen expectation. The no-rerun case requires one
+completed first-turn Execute for that node and retains its execution_id.
+The single CLI CSV download must come from that Read node's port 0 after the
+verified Read and before the second final reply. `read-turn-proof.json` records
+the native download receipt and its verified bytes. After Save, the stock cold
+check independently reads the native port from the reopened LGP.
+The wait case must observe native pending progress for the requested node's owned
+child in the original root and group, between acceptance of the second user
+message and the original Execute's successful checkpoint. The verifier bounds
+the capture with a prior durable acknowledgement from the same original wait.
+It accepts a prior sample in the same internal step with lower sample and attempt
+indices, or the timeout of the immediately preceding wait step. The predecessor
+must be recorded strictly after the second message's `time.created`. The native
+cycle awaits that acknowledgement before it starts a later capture. A timeout
+can carry the last deduplicated sample of its own step if its indices advance
+beyond the acknowledged sample of that step. The accepted sample must be recorded
+before the original Execute's successful checkpoint.
+It then reads that completed execution. After the first model reply, the second prompt is held until a fresh
 native process record proves the requested node is running; merely starting an
 asynchronous configuration job is insufficient. That native execution_id is also
 recorded on the turn boundary. Both use independent integer-row oracles and stock cold execution.
@@ -261,6 +279,152 @@ attempt names to avoid collisions with previous uploads (#1157). The wait case
 uses a zero-input native JavaScript node computing three rows after 90 seconds,
 so the execution window is reproducible without a large-file upload or simulated
 process state. It neither intercepts nor modifies Loginom internals.
+
+### Studio 7.5 two-turn acceptance
+
+Use the independent pair admitted in LAB-3771. Record the exact clean checkout
+and artifact source SHA, entry point/version, measured Studio `bg.app.Version`,
+case ID and UTC run interval. Run each case in a fresh chat with its own package
+and output paths. The four IDs in the frozen coverage matrix require live results.
+
+| Case | CLI ID | Desktop ID |
+|---|---|---|
+| `read-no-rerun` | `NODE-read-retained-cli` | `NODE-read-retained-desktop` |
+| `read-wait-running` | `NODE-read-wait-cli` | `NODE-read-wait-desktop` |
+
+**CLI.** From the clean checkout of the candidate SHA, with `PAIR` and
+`RUN_CHECK_AUTH` supplied by the approved CLI pair, and `MODELS_JSON` pointing
+to the operator-verified public model catalog:
+
+```sh
+export RUN_CHECK_MODEL=openai/gpt-6.1-terra RUN_CHECK_VARIANT=high
+export RUN_CHECK_AUTH LOGINOM_AI_AGENT_MODELS_PATH="$MODELS_JSON"
+result=$(python3 -B scripts/node-acceptance/run-check.py start \
+  --head "$(git rev-parse HEAD)" --scenarios read-no-rerun,read-wait-running \
+  --pair "$PAIR" --cold) &&
+  python3 -B scripts/node-acceptance/run-check.py wait "$result" --timeout 5400
+```
+
+For a fresh profile use the catalog identified in the LAB-3794 operator receipt
+(SHA-256 `b7e55ec646b5ca6ec1672683fe4acfaa47d7d36b7115c09e0a77e12ccb2b1e27`
+for that snapshot, with `openai.models.gpt-6.1-terra.reasoning=true`).
+Record the provenance and hash of the catalog actually used. The interactive CLI
+reads the explicit level from the existing per-model TUI state. Keep
+`turn-model-proof.json` with `turns.jsonl` and `read-turn-proof.json` from each
+case stage. The first file ties both user messages and every assistant record,
+including intermediate tool-call replies, to their parent turn and session.
+Both verifiers use the last assistant message's own parts to confirm completion.
+A local tool call requiring continuation keeps the turn open even when its
+message has `finish=stop`. Each assistant message must follow its own user
+message in the recorded order and complete by the final reply of its own turn.
+Use its accepted message timestamps with the journal lines for the original
+Execute and the independent second-turn Read. The Read must cite the original
+Execute's operation ID and retain its execution ID.
+
+**Desktop.** In the installed GUI from the same candidate SHA, open a new chat,
+select the OpenAI model ID `gpt-6.1-terra`, and choose **High** in the prompt's
+model variant control. From `scenarios/<case>/` send `task.md` followed by
+`task-second.md` in that chat. Bind the existing placeholders to the owned
+package and source paths and use an owned export destination for `result.csv`.
+Use the original six-row `data/rows.csv` for the filter case. Keep the package
+open between turns. For the filter, send the second prompt after the first
+reply and a successful Execute. For the wait case, send it after the first
+reply reports the launched `operation_id`. Have the second prompt ready before
+sending the first, so it can be submitted within the 90-second execution window.
+The second prompt asks the agent to wait on that original job and then read it.
+The runtime samples the worker again in its next native wait window. In the
+active attempt under `<userData>/loginom/runtime`, capture a fresh
+`node_observation_sample` for `new node execution completed` or a deduplicated
+sample carried by `node_observation_timeout` with that exact `operation_id`.
+The Desktop verifier uses the same predecessor rule as the CLI
+against the second exported user message's `time.created`. Keep the predecessor,
+the pending sample and the successful checkpoint. Confirm the same document,
+workflow, node and native root/group/child in the journal. If the journal lacks
+an acknowledgement that bounds the start of the capture, the wait remains open.
+
+After both replies, use **Export session** (`/export`) in the chat to save
+its JSON privately. In the same chat, **Collect diagnostics…** can capture the
+session-scoped diagnostic archive. For verification, use the original private
+journal and its adjacent `session.json`. Desktop names the chat directory
+`runtime/generations/<generation>/chats/<sha256(chat-id)>/attempts/<attempt>`.
+Use the active attempt for the exported chat directly in the admitted profile.
+The GUI variant label is useful
+for documenting the selection. Verify the actual model and turn ownership from
+the exported session:
+
+```sh
+python3 -B - "$DESKTOP_EXPORT" <<'PY'
+import json
+from pathlib import Path
+import runpy
+import sys
+
+checks = runpy.run_path("scripts/node-acceptance/run-check-two-turn.py")
+export = json.loads(Path(sys.argv[1]).read_text())
+turns = checks["verified_turns"](
+    [item["info"] for item in export["messages"]],
+    export["info"]["id"], "openai", "gpt-6.1-terra", "high",
+)
+parts = [part for item in export["messages"] for part in item["parts"]]
+if not checks["completed_turn"](turns, 2, parts):
+    raise SystemExit("Two completed turns required")
+for turn, (user, assistants) in enumerate(turns, 1):
+    print({"turn": turn, "user_created_ms": user["time"]["created"],
+           "user": "openai/gpt-6.1-terra/high",
+           "linked_assistants": ["openai/gpt-6.1-terra/high" for _ in assistants]})
+PY
+```
+
+For each Desktop case, download the warm output card to a private result
+directory. Preserve the final Save and `saved_package_state_observed` entries
+for the exact owned server `.lgp`. Confirm package close and logout before
+the cold step. The independent reviewer performs the following replay.
+
+1. In the owned **Files** directory, move the warm server CSV to a fresh name
+   so its original destination is free. Open a separate new Desktop chat on
+   the measured build, with the same admitted Studio account and Terra/High.
+   Use one auxiliary replay request, separate from the two approved prompts.
+   Ask for a real `dock_prepare` Open of the exact saved `.lgp`, then execution
+   of the existing Filter or JavaScript node and its existing Text Export.
+   Retain the native Open receipt and leave the saved package unchanged.
+2. Use `dock_node_apply` on the existing saved target with empty settings,
+   inputs and mappings. Request all three rows from port 0 with exact numbers.
+   Execute the saved Text Export connected to that port with empty settings,
+   inputs, mappings and read ports. Wait for the output card and download it
+   separately as the cold CSV. Use fresh operation IDs. Close the cold package
+   without saving and confirm logout. Save the cold chat's `/export` and locate
+   its private journal in the same product directory layout.
+3. Give the verifier the two GUI exports, both original attempt journals,
+   the source operation ID from turn one and the two downloaded files.
+   It checks the SHA-256 chat directory and runtime identity for each
+   journal, the Save checkpoint's original Read/Export tab and workflow,
+   the same configured Studio address and exact saved path in the cold Open,
+   the retained node/port and native Export graph link, and each file against
+   its own native download and bytes-verified receipt. Identical CSV contents are valid
+   when two independent acquisitions are proved. Save the private receipt
+   outside the chat workspace.
+
+```sh
+python3 -B scripts/node-acceptance/read-desktop-evidence.py "$CASE" "$DESKTOP_EXPORT" \
+  "$DESKTOP_JOURNAL" "$SOURCE_OPERATION_ID" "$WARM_CSV" "$COLD_CSV" \
+  --cold-export "$COLD_CHAT_EXPORT" --cold-journal "$COLD_JOURNAL" > "$DESKTOP_RECEIPT"
+```
+
+Set `CASE` to `read-no-rerun` or `read-wait-running` and use the checkout's
+supported Node binary on PATH or pass `--node`. Run the independent
+`python3 -B scripts/node-acceptance/read-output-oracle.py` from the checkout
+to validate the frozen data. For CLI, the `start --cold` invocation above
+runs the stock actual output, Save, cold and cleanup checks on the campaign
+build. The separate Desktop replay records native Studio receipts on the
+measured build.
+
+For the handoff, report per-turn model tuples and parent links using stable
+aliases for the session, user and assistant messages, execution, node and
+operation IDs. Include journal line numbers, timestamps, port and typed row
+comparison, hashes for both Desktop CSVs, and Save/cold/cleanup outcomes. Keep raw exports,
+diagnostics, prompts, local paths and profiles in the private result directory.
+A missing or mismatched model field, turn, native proof or effect leaves that
+ID open.
 
 `row-filter-top-n` uses the approved row-filter `acceptance/typed/task-top-n.md`
 and only `fixtures/typed/rows.csv`. The private stdlib oracle checks TopN 3→5,
@@ -670,7 +834,8 @@ OAuth link. `RUN_CHECK_MODEL`, `RUN_CHECK_VARIANT` (empty: no `--variant`) and
 `RUN_CHECK_AUTH` (an `auth.json` symlinked into each profile, never copied)
 select another provider, e.g. `opencode-go/deepseek-v4.1-flash` with
 `RUN_CHECK_AUTH=~/.config/loginom-run-check/auth-opencode-go.json`. Two-turn
-scenarios keep the default model. `results.json` records the model per run.
+scenarios also use the selected model and level. `results.json` records the
+requested model per run.
 
 Each output may declare `header: false` in private `expected.json` for a CSV
 without a header (including a single JSON cell). Columns then declare CSV

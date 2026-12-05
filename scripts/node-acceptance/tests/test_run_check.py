@@ -1,6 +1,8 @@
 import copy
-from contextlib import redirect_stdout
+from contextlib import closing, redirect_stdout
 import csv
+from datetime import datetime, timezone
+from hashlib import sha256
 import importlib.util
 import io
 import json
@@ -9,6 +11,7 @@ from pathlib import Path
 import re
 import shutil
 import signal
+import sqlite3
 import subprocess
 import sys
 import types
@@ -20,6 +23,13 @@ from unittest.mock import patch
 spec = importlib.util.spec_from_file_location('run_check', Path(__file__).resolve().parents[1] / 'run-check.py')
 runner = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(runner)
+
+
+def complete_read_port():
+    return dict(port=0, row_count=3, sample_rows=3, sample_complete=True, fresh=True,
+                precision=dict(numbers_verified=True),
+                schema=[dict(name=name, label=name, type='integer') for name in ('RowID', 'Amount')],
+                sample=[[dict(type='integer', value=str(v), is_null=False) for v in (i, i*2)] for i in (1, 2, 3)])
 
 
 class RunCheckTests(unittest.TestCase):
@@ -108,6 +118,13 @@ for(const change of [d=>{d.schema.pop();d.sample.forEach(r=>r.pop());},
         self.assertTrue(case['oracle'].is_file())
 
     def test_only_read_scenarios_select_persistent_transport(self):
+        self.check_model_transport('openai/gpt-6.1-sol', 'medium')
+
+    def test_selected_model_reaches_persistent_transport(self):
+        self.check_model_transport('openai/gpt-6.1-terra', 'high')
+        self.check_model_transport('openai/gpt-6.1-terra', '')
+
+    def check_model_transport(self, model, variant):
         for name in ['read-no-rerun-1', 'read-wait-running-1', 'row-filter-scalar']:
             with self.subTest(name=name), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
@@ -120,7 +137,8 @@ for(const change of [d=>{d.schema.pop();d.sample.forEach(r=>r.pop());},
                 def phase(phase_name, command, *args, **kwargs):
                     calls.append((phase_name, command))
                     if phase_name == 'model': raise InterruptedError
-                with patch.object(instance, 'phase', side_effect=phase), patch.object(runner, 'daemon_pid', return_value=1):
+                with patch.object(instance, 'phase', side_effect=phase), patch.object(runner, 'daemon_pid', return_value=1), \
+                        patch.multiple(runner, MODEL=model, VARIANT=variant):
                     with self.assertRaises(InterruptedError):
                         instance.model(name, folder, profile, workspace, '/own/run.lgp',
                                        {'package_directory':'/own/'}, root/'build')
@@ -128,6 +146,11 @@ for(const change of [d=>{d.schema.pop();d.sample.forEach(r=>r.pop());},
                 if name.startswith('read-'):
                     self.assertEqual(Path(command[2]).name, 'run-check-two-turn.py')
                     config = runner.read(folder/'two-turn.json')
+                    self.assertEqual(config.get('model'), model)
+                    self.assertEqual(config.get('variant'), variant)
+                    self.assertEqual(runner.read(profile/'config/loginom-ai-agent.json')['model'], model)
+                    state = runner.read(profile/'state/model.json')
+                    self.assertEqual(state['variant'], {model: variant} if variant else {})
                     self.assertEqual(len(config['prompts']), 2)
                     self.assertNotIn('oracle', '\n'.join(config['prompts']))
                     self.assertIn('не перезапускай' if 'no-rerun' in name else 'не запускай', config['prompts'][1])
@@ -137,32 +160,255 @@ for(const change of [d=>{d.schema.pop();d.sample.forEach(r=>r.pop());},
                     self.assertIn('--format', command)
                     self.assertFalse((folder/'two-turn.json').exists())
 
+    def test_read_turn_journal_rejects_an_earlier_read_as_execute_source(self):
+        self.check_read_turn_journal(wrong_source=True)
+
     def test_read_turn_journal_rejects_relaunch_or_changed_execution(self):
-        for kind in ['read-no-rerun', 'read-wait-running']:
+        self.check_read_turn_journal()
+
+    def test_retained_rejects_two_successful_executes_before_matching_execution_id(self):
+        self.check_read_turn_journal(kinds=('read-no-rerun',), duplicate_execute=True)
+
+    def test_retained_execute_must_complete_by_first_final_reply(self):
+        self.check_read_turn_journal(kinds=('read-no-rerun',), chronology='after-first-reply')
+        for result in ('missing', 'apply', 'wait', 'other-operation', 'other-request', 'other-execution',
+                       'other-owner', 'second-turn', 'pending', 'late-tool'):
+            with self.subTest(result=result):
+                self.check_read_turn_journal(kinds=('read-no-rerun',), chronology='tied-first-reply', retained_result=result)
+
+    def test_cli_same_millisecond_uses_order_in_one_journal(self):
+        for order in ('execute-then-read', 'read-then-execute', 'read-in-another-journal',
+                      'observation-then-execute', 'execute-then-observation'):
+            with self.subTest(order=order):
+                self.check_read_turn_journal(kinds=('read-wait-running',), chronology=order)
+
+    def test_read_wait_requires_a_pending_owned_child_before_execute_completes(self):
+        for regression in ('late', 'early', 'completed-child', 'foreign-child', 'delayed-write', 'foreign-anchor',
+                           'wrong-window', 'same-ms', 'deduplicated', 'duplicate-timeout', 'foreign-timeout', 'hidden-completed'):
+            with self.subTest(regression=regression):
+                self.check_read_turn_journal(kinds=('read-wait-running',), bad_pending=regression)
+
+    def test_pending_read_observation_requires_consistent_not_started_progress(self):
+        node = dict(document_id='doc', workflow_id='flow', node_id='node')
+        execution = 'doc:root:1'
+        condition = 'new node execution completed'
+        source = dict(session_id='runtime', operation_id='execute')
+        procedure = dict(source, internal_provenance='client_node_procedure_v1', action_key='node.apply', action_revision='1')
+        anchor = dict(procedure, phase='node_observation_timeout', recorded_at='1970-01-01T00:00:05.010Z',
+                      step=1, internal_operation_id='execute:n1', condition=condition, effect_possible=False)
+        checkpoint = (3, dict(source, recorded_at='1970-01-01T00:00:08Z'))
+        cases = {
+            'valid': (),
+            'child_error': (('child', 'error', True),),
+            'child_cancellable': (('child_progress', 'can_cancel', True),),
+            'child_terminal': (('child_progress', 'terminal', True),),
+            'group_terminal': (('group_progress', 'terminal', True),),
+            'group_not_cancellable': (('group_progress', 'can_cancel', False),),
+            'group_error': (('group', 'error', True),),
+            'combined_cursor': (('child', 'error', True), ('child_progress', 'can_cancel', True),
+                                ('group_progress', 'terminal', True)),
+        }
+        for case, changes in cases.items():
+            with self.subTest(case=case):
+                progress = dict(verified=True, source='native_progress_record', terminal=False)
+                child_progress = dict(progress, state='not_started', can_cancel=False)
+                group_progress = dict(progress, state='running', can_cancel=True)
+                group = dict(process_id='1', record_id='group', parent_id=None, children_loaded=True,
+                             error=False, progress_state=group_progress)
+                child = dict(process_id='1.1', record_id='child', parent_id='1', error=False, progress_state=child_progress,
+                             owner=dict(verified=True, source='native_process_model_identity', node_id=node['node_id']))
+                targets = dict(child=child, group=group, child_progress=child_progress, group_progress=group_progress)
+                for target, field, value in changes:
+                    targets[target][field] = value
+                snapshot = dict(verified=True, show_completed=True, inventory_complete=True, root_id='root',
+                                node_context=dict(node, verified=True, surface='graph'), processes=[group, child])
+                sample = dict(procedure, phase='node_observation_sample', recorded_at='1970-01-01T00:00:06Z',
+                              step=2, internal_operation_id='execute:n2', sample=0, attempts=1,
+                              readiness=dict(condition=condition, policy='semantic_condition_v2', satisfied=False),
+                              outcome=dict(status='SUCCEEDED', output=dict(node_processes=snapshot)))
+                result = runner.pending_read_observations([(1, anchor), (2, sample)], checkpoint, node, execution, 5)
+                self.assertEqual([row['process_id'] for row in result], [] if changes else ['1.1'])
+
+    def test_second_read_receipt_requires_all_three_expected_rows(self):
+        for output in ('partial', 'wrong-value'):
+            self.check_read_turn_journal(bad_output=output)
+
+    def check_read_turn_journal(self, wrong_source=False, *, kinds=('read-no-rerun', 'read-wait-running'),
+                                bad_pending=None, bad_output=None, duplicate_execute=False, chronology=None, retained_result=None):
+        for kind in kinds:
+            waiting = kind == 'read-wait-running'
             with self.subTest(kind=kind), tempfile.TemporaryDirectory() as directory:
                 root=Path(directory); profile=root/'profile'; profile.mkdir()
                 turns=[dict(turn=t,event=e,at=a,cli_pid=123,sessionID='chat') for t,e,a in
-                       [(1,'submitted',1),(1,'completed',2),(2,'submitted',3),(2,'completed',6)]]
-                if kind.endswith('running'): turns[2]['native_execution']=dict(execution_id='doc:root:1')
+                       [(1,'submitted',1),(1,'completed',2),(2,'submitted',5),(2,'completed',10)]]
+                if waiting: turns[2]['native_execution']=dict(execution_id='doc:root:1')
                 (root/'turns.jsonl').write_text(''.join(json.dumps(t)+'\n' for t in turns))
+                runner.write(root/'turn-model-proof.json', dict(sessionID='chat', turns=[
+                    dict(turn=n, user=dict(id=f'u{n}', time=dict(created=t)), final_completed=end,
+                         assistants=[dict(id=f'{prefix}{n}', parentID=f'u{n}') for prefix in ('tool-', 'final-')])
+                    for n, t, end in [(1, 1000, 4000), (2, 5000, 10000)]]))
                 node=dict(document_id='doc',workflow_id='wf',node_id='node')
                 def event(phase, at, **kw):
                     return dict(phase=phase,recorded_at=f'1970-01-01T00:00:0{at}Z',session_id='runtime',**kw)
-                target='programming.javascript' if kind.endswith('running') else 'transform.filter_data'
+                target='programming.javascript' if waiting else 'transform.filter_data'
                 original=event('node_apply_prepared',1,operation_id='original',request=dict(target=dict(type=target),finish='execute'))
-                read=event('node_apply_prepared',4,operation_id='read',request=dict(target=dict(type=target),finish='done',mode='read_existing_output'))
-                completed=event('node_checkpoint',5,operation_id='read',result=dict(status='SUCCEEDED',node=node,execution=dict(execution_id='doc:root:1')))
-                baseline=event('node_checkpoint',2,operation_id='original',result=dict(status='SUCCEEDED',node=node,execution=dict(execution_id='doc:root:1')))
-                pending=event('node_observation_sample',4,operation_id='original',state=dict(node_processes=dict(verified=True,root_id='root',node_context=dict(verified=True,**node),processes=[dict(process_id='1',progress_state=dict(verified=True,source='native_progress_record',state='running'))])))
-                events=[original,baseline,read,pending,completed]
+                read=event('node_apply_prepared',8,operation_id='read',request=dict(target=dict(type=target),finish='done',mode='read_existing_output',
+                           parameters=dict(source_operation_id='original')))
+                completed=event('node_checkpoint',9,operation_id='read',result=dict(status='SUCCEEDED',node=node,execution=dict(status='completed',execution_id='doc:root:1')))
+                baseline=event('node_checkpoint',7 if waiting else 2,operation_id='original',result=dict(status='SUCCEEDED',node=node,execution=dict(status='completed',execution_id='doc:root:1')))
+                port = complete_read_port()
+                completed['result']['output'] = dict(execution_id='doc:root:1', ports=[port])
+                progress = dict(verified=True, source='native_progress_record', state='running', terminal=False, can_cancel=True)
+                own = dict(process_id='1.1', parent_id='1', record_id='child', error=False, progress_state=progress.copy(),
+                           owner=dict(verified=True, source='native_process_model_identity', node_id='node'))
+                group = dict(process_id='1', parent_id=None, record_id='group', error=False, progress_state=progress.copy())
+                sibling = dict(process_id='1.2', parent_id='1', record_id='sibling', error=False, progress_state=progress.copy())
+                snapshot = dict(verified=True, show_completed=True, inventory_complete=True, root_id='root',
+                                node_context=dict(verified=True, surface='graph', **node), processes=[group, own, sibling])
+                procedure = dict(internal_provenance='client_node_procedure_v1', action_key='node.apply', action_revision='1')
+                condition = 'new node execution completed'
+                anchor = event('node_observation_timeout', 5, operation_id='original', step=10, internal_operation_id='original:n10',
+                               condition=condition, effect_possible=False, attempts=8, **procedure)
+                anchor['recorded_at'] = '1970-01-01T00:00:05.010Z'
+                pending = event('node_observation_sample',6,operation_id='original',step=11,internal_operation_id='original:n11',
+                                sample=0, attempts=1, readiness=dict(condition=condition,policy='semantic_condition_v2',satisfied=False),
+                                outcome=dict(status='SUCCEEDED',output=dict(node_processes=snapshot)), **procedure)
+                events = [original, anchor, pending, baseline, read, completed] if waiting else [original, baseline, read, completed]
                 journal=profile/'execution-events.jsonl'
                 def save(): journal.write_text(''.join(json.dumps(e)+'\n' for e in events))
                 save(); self.assertEqual(runner.check_read_turns(profile,root,kind),'doc:root:1')
+                if chronology:
+                    errors = {'after-first-reply': 'READ_RETAINED_EXECUTION_NOT_COMPLETED_BEFORE_REPLY',
+                              'read-then-execute': 'READ_EXECUTION_CHANGED',
+                              'read-in-another-journal': 'READ_EXECUTION_CHANGED',
+                              'execute-then-observation': 'READ_SAME_EXECUTION_PENDING_NOT_OBSERVED'}
+                    if chronology == 'after-first-reply':
+                        baseline['recorded_at'] = '1970-01-01T00:00:04.500Z'
+                    elif chronology == 'tied-first-reply':
+                        baseline['recorded_at'] = '1970-01-01T00:00:04.000Z'
+                        if retained_result not in ('apply', 'wait'):
+                            errors[chronology] = errors['after-first-reply']
+                        if retained_result != 'missing':
+                            receipt = copy.deepcopy(baseline['result'])
+                            operation = 'foreign' if retained_result == 'other-operation' else 'original'
+                            receipt.update(result_version='user-v1', operation_id=operation, action_key='node.apply',
+                                           phase='node_ready', state='settled', cleanup_complete=True)
+                            if retained_result == 'other-execution': receipt['execution']['execution_id'] = 'doc:root:2'
+                            if retained_result == 'other-owner': receipt['node']['node_id'] = 'foreign'
+                            if retained_result == 'pending': receipt.update(state='running', status='PENDING')
+                            tool = 'dock_node_apply' if retained_result == 'apply' else 'dock_node_wait'
+                            args = dict(operation_id='foreign' if retained_result == 'other-request' else 'original')
+                            if retained_result == 'apply': args['finish'] = 'execute'
+                            part = dict(type='tool', tool=f'loginom_{tool}', sessionID='chat',
+                                        messageID='tool-2' if retained_result == 'second-turn' else 'tool-1',
+                                        state=dict(status='completed', input=args, output=json.dumps(receipt),
+                                                   time=dict(start=3000, end=4001 if retained_result == 'late-tool' else 4000)))
+                            (root/'model.stdout').write_text(json.dumps(dict(type='tool_use', sessionID='chat', part=part)) + '\n')
+                    elif chronology in ('execute-then-read', 'read-then-execute', 'read-in-another-journal'):
+                        baseline['recorded_at'] = read['recorded_at']
+                        if chronology == 'read-then-execute':
+                            events[3:5] = [read, baseline]
+                        if chronology == 'read-in-another-journal':
+                            other = profile/'other/execution-events.jsonl'
+                            other.parent.mkdir()
+                            other.write_text(''.join(json.dumps(e)+'\n' for e in (read, completed)))
+                            del events[4:]
+                    else:
+                        pending['recorded_at'] = baseline['recorded_at']
+                        if chronology == 'execute-then-observation':
+                            events[2:4] = [baseline, pending]
+                    save()
+                    if error := errors.get(chronology):
+                        with self.assertRaisesRegex(AssertionError, error):
+                            runner.check_read_turns(profile, root, kind)
+                    else:
+                        self.assertEqual(runner.check_read_turns(profile, root, kind), 'doc:root:1')
+                    continue
+                if duplicate_execute:
+                    prior = dict(original, operation_id='prior-execute')
+                    prior_result = copy.deepcopy(baseline)
+                    prior_result.update(operation_id='prior-execute', recorded_at='1970-01-01T00:00:01.250Z')
+                    prior_result['result']['execution']['execution_id'] = 'doc:root:0'
+                    original['recorded_at'] = '1970-01-01T00:00:01.500Z'
+                    events[:0] = [prior, prior_result]
+                    save()
+                    with self.assertRaisesRegex(AssertionError, 'READ_EXECUTION_CHANGED'):
+                        runner.check_read_turns(profile, root, kind)
+                    continue
+                if bad_output:
+                    if bad_output == 'partial':
+                        port.update(sample=port['sample'][:1], sample_rows=1, sample_complete=False)
+                    else:
+                        port['sample'][-1][-1]['value'] = '42'
+                    save()
+                    with self.assertRaisesRegex(AssertionError, 'READ_SECOND_TURN_OUTPUT'):
+                        runner.check_read_turns(profile, root, kind)
+                    continue
+                if bad_pending:
+                    proof = runner.read(root/'read-turn-proof.json')
+                    self.assertEqual([row['process_id'] for row in proof['pending']], ['1.1'])
+                    self.assertEqual(proof['pending'][0]['after_phase'], 'node_observation_timeout')
+                    if bad_pending == 'late':
+                        baseline['recorded_at'] = event('node_checkpoint', 3)['recorded_at']
+                        pending['recorded_at'] = event('node_observation_sample', 7)['recorded_at']
+                        events[1:4] = [baseline, anchor, pending]
+                    if bad_pending == 'early':
+                        pending['recorded_at'] = event('node_observation_sample', 4)['recorded_at']
+                    if bad_pending == 'delayed-write':
+                        anchor['recorded_at'] = event('node_observation_timeout', 4)['recorded_at']
+                    if bad_pending == 'same-ms':
+                        anchor['recorded_at'] = '1970-01-01T00:00:05.000Z'
+                    if bad_pending in ('deduplicated', 'duplicate-timeout', 'foreign-timeout'):
+                        anchor.update(phase='node_observation_sample', sample=0, attempts=1,
+                                      readiness=pending['readiness'], outcome=pending['outcome'])
+                        pending.update(phase='node_observation_timeout', condition=condition, effect_possible=False,
+                                       step=10, internal_operation_id='original:n10', sample=1, attempts=4)
+                        if bad_pending == 'duplicate-timeout': pending['sample'] = 0
+                        if bad_pending == 'foreign-timeout':
+                            pending['outcome'] = copy.deepcopy(pending['outcome'])
+                            pending['outcome']['output']['node_processes']['processes'][1]['owner']['node_id'] = 'another-node'
+                        if bad_pending == 'deduplicated':
+                            save()
+                            self.assertEqual(runner.check_read_turns(profile, root, kind), 'doc:root:1')
+                            [evidence] = runner.read(root/'read-turn-proof.json')['pending']
+                            self.assertEqual(evidence['sample_phase'], 'node_observation_timeout')
+                            continue
+                    if bad_pending == 'foreign-anchor':
+                        anchor.update(operation_id='foreign', internal_operation_id='foreign:n10')
+                    if bad_pending == 'wrong-window':
+                        anchor.update(step=9, internal_operation_id='original:n9')
+                    if bad_pending == 'completed-child':
+                        own['progress_state'].update(state='completed', terminal=True, can_cancel=False)
+                    if bad_pending == 'foreign-child':
+                        own['owner']['node_id'] = 'another-node'
+                    if bad_pending == 'hidden-completed':
+                        snapshot['show_completed'] = False
+                    (root/'read-turn-proof.json').unlink()
+                    save()
+                    with self.assertRaisesRegex(AssertionError, 'PENDING_NOT_OBSERVED'):
+                        runner.check_read_turns(profile,root,kind)
+                    self.assertFalse((root/'read-turn-proof.json').exists())
+                    continue
+                if wrong_source:
+                    prior = copy.deepcopy(read)
+                    prior.update(operation_id='prior-read', recorded_at='1970-01-01T00:00:02.500Z')
+                    prior_result = copy.deepcopy(completed)
+                    prior_result.update(operation_id='prior-read', recorded_at='1970-01-01T00:00:02.600Z')
+                    events[1:1] = [prior, prior_result]
+                    save()
+                    self.assertEqual(runner.check_read_turns(profile,root,kind),'doc:root:1')
+                    read['request']['parameters']['source_operation_id'] = 'prior-read'
+                    (root/'read-turn-proof.json').unlink()
+                    save()
+                    with self.assertRaisesRegex(AssertionError, 'READ_SOURCE_OPERATION_CHANGED'):
+                        runner.check_read_turns(profile,root,kind)
+                    self.assertFalse((root/'read-turn-proof.json').exists())
+                    continue
                 read['request']['finish']='execute'; save()
                 with self.assertRaisesRegex(AssertionError,'EXECUTE_REQUEST'): runner.check_read_turns(profile,root,kind)
                 read['request']['finish']='done'
-                if kind.endswith('running'):
-                    pending['state']['node_processes']['root_id']='foreign'
+                if waiting:
+                    snapshot['root_id']='foreign'
                     save()
                     with self.assertRaisesRegex(AssertionError,'PENDING_NOT_OBSERVED'): runner.check_read_turns(profile,root,kind)
                 else:
@@ -172,29 +418,228 @@ for(const change of [d=>{d.schema.pop();d.sample.forEach(r=>r.pop());},
     def test_real_pty_transport_keeps_one_process_and_chat(self):
         self.check_pty_transport('read-no-rerun')
 
+    def test_cli_warm_csv_must_follow_second_read_from_port_zero(self):
+        cases = [('read-no-rerun', variant) for variant in ('early', 'wrong-port', 'after-reply', 'wrong-bytes', 'duplicate', 'valid', 'comma')]
+        cases.extend([('read-wait-running', 'valid'), ('read-wait-running', 'comma')])
+        for kind, variant in cases:
+            with self.subTest(kind=kind, variant=variant), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                folder, workspace, profile = root/'stage', root/'workspace', root/'profile'
+                folder.mkdir(); workspace.mkdir(); (profile/'config').mkdir(parents=True)
+                runner.write(profile/'config/loginom-ai-agent.json', {})
+                build = root/'build'
+                node_binary = build/'resources/loginom/bin/node'
+                node_binary.parent.mkdir(parents=True)
+                node_binary.symlink_to(shutil.which('node'))
+                instance = runner.Runner.__new__(runner.Runner)
+                instance.out, instance.env, instance.options, instance.current = root, {}, {}, {}
+
+                def phase(name, *_args, **_kwargs):
+                    self.assertEqual(name, 'model')
+                    prompt = runner.read(folder/'two-turn.json')['prompts'][1]
+                    destination = re.search(r'/owned/[\w-]+\.csv', prompt)[0]
+                    self.write_cli_csv_fixture(folder, profile, destination, variant, kind)
+
+                with patch.object(instance, 'phase', side_effect=phase), patch.object(runner, 'daemon_pid', return_value=1):
+                    if variant == 'valid':
+                        _, _, csv_path, delimiter = instance.model(kind, folder, profile, workspace, '/owned/run.lgp',
+                                                          {'package_directory':'/owned'}, build)
+                        self.assertTrue(csv_path.is_file())
+                        self.assertEqual(delimiter, ';')
+                        self.assertEqual(instance.current['csv'], 'PASS')
+                        self.assertEqual(instance.current['two-turn'], 'PASS')
+                        download = runner.read(folder/'read-turn-proof.json')['download']
+                        self.assertEqual(download['verification_id'], 'download')
+                    else:
+                        error = 'CLI_READ_CSV_DELIMITER' if variant == 'comma' else 'CLI_CSV_ACQUISITION_UNPROVED'
+                        with self.assertRaisesRegex(AssertionError, error):
+                            instance.model(kind, folder, profile, workspace, '/owned/run.lgp',
+                                           {'package_directory':'/owned'}, build)
+                        self.assertNotEqual(instance.current.get('two-turn'), 'PASS')
+
+    def write_cli_csv_fixture(self, folder, profile, destination, variant, kind):
+        def lines(path, values):
+            path.write_text(''.join(json.dumps(v)+'\n' for v in values))
+
+        payload = b'RowID;Amount\n1;2\n2;4\n3;6\n'
+        if variant == 'comma':
+            payload = payload.replace(b';', b',')
+        (profile/Path(destination).name).write_bytes(payload)
+        runner.write(profile/'package-cleanup.json', dict(package_closed=True, logged_out=True))
+        runner.write(profile/'runtime-close-test.json', dict(closed_ack=True))
+        waiting = kind == 'read-wait-running'
+        turns = [dict(turn=t, event=e, at=at, sessionID='chat', cli_pid=123) for t,e,at in
+                 [(1,'submitted',1),(1,'completed',4),(2,'submitted',5),(2,'completed',13)]]
+        if waiting:
+            turns[2]['native_execution'] = dict(execution_id='doc:root:1')
+        lines(folder/'turns.jsonl', turns)
+        runner.write(folder/'turn-model-proof.json', dict(sessionID='chat', turns=[
+            dict(turn=t, user=dict(time=dict(created=start)), final_completed=end)
+            for t,start,end in [(1,1000,4000),(2,5000,12000)]]))
+        owner = dict(document_id='doc', workflow_id='flow', node_id='node')
+        workflow = dict(workflow_id='flow', tab_tid='tab', prefix='prefix')
+        output = dict(complete_read_port(), freshness_basis='completed_execution_port_source')
+        result = dict(status='SUCCEEDED', cleanup_complete=True, node=owner,
+                      execution=dict(status='completed', execution_id='doc:root:1'),
+                      output=dict(ports=[output], execution_id='doc:root:1'))
+        save = dict(status='SUCCEEDED', action_key='package.save_checkpoint', output=dict(save_completed=True))
+        lines(folder/'model.stdout', [dict(type='tool_use', sessionID='chat', part=dict(state=dict(status='completed', output=json.dumps(r))))
+                                      for r in (result, save)])
+        def event(at, phase, op, **extra):
+            return dict(recorded_at=datetime.fromtimestamp(at, timezone.utc).isoformat(), phase=phase,
+                        operation_id=op, session_id='runtime', **extra)
+
+        target = dict(type='programming.javascript' if waiting else 'transform.filter_data')
+        journal = [
+            event(1, 'node_apply_prepared', 'execute', request=dict(target=target, finish='execute')),
+            event(5.5 if waiting else 2, 'node_checkpoint', 'execute', result=result),
+            event(6, 'node_apply_prepared', 'read', request=dict(target=target, finish='done', mode='read_existing_output',
+                  workflow_ref=workflow, parameters=dict(source_operation_id='execute'))),
+            event(7, 'node_checkpoint', 'read', result=result),
+        ]
+        if waiting:
+            progress = dict(verified=True, source='native_progress_record', state='running', terminal=False, can_cancel=True)
+            child = dict(process_id='1.1', parent_id='1', record_id='child', progress_state=progress,
+                         owner=dict(verified=True, source='native_process_model_identity', node_id='node'))
+            group = dict(process_id='1', parent_id=None, record_id='group', progress_state=progress)
+            snapshot = dict(verified=True, show_completed=True, inventory_complete=True, root_id='root',
+                            node_context=dict(owner, verified=True, surface='graph'), processes=[group, child])
+            procedure = dict(internal_provenance='client_node_procedure_v1', action_key='node.apply', action_revision='1')
+            condition = 'new node execution completed'
+            journal.extend([
+                event(5.1, 'node_observation_timeout', 'execute', step=1, internal_operation_id='execute:n1',
+                      condition=condition, effect_possible=False, **procedure),
+                event(5.2, 'node_observation_sample', 'execute', step=2, internal_operation_id='execute:n2', sample=0, attempts=1,
+                      readiness=dict(condition=condition, policy='semantic_condition_v2', satisfied=False),
+                      outcome=dict(status='SUCCEEDED', output=dict(node_processes=snapshot)), **procedure),
+            ])
+        start = 2.5 if variant == 'early' else 12.5 if variant == 'after-reply' else 7.5
+        node = dict(owner, node_id='export-node')
+        artifact = dict(artifact_id='file', execution_id='doc:root:2', verification_id='download', destination=destination,
+                        bytes=len(payload), sha256=sha256(payload if variant != 'wrong-bytes' else b'corrupt').hexdigest(),
+                        freshness_basis='native_absence_check_and_completed_execution')
+        binding = dict(node, session_id='runtime', execution_id=artifact['execution_id'], destination=destination)
+        graph = dict(complete=True, document_id='doc', workflow_ref=workflow, links=[
+            dict(source='node', output=1 if variant == 'wrong-port' else 0, target='export-node', input=0)])
+        journal.extend([
+            event(start, 'node_apply_prepared', 'export', request=dict(target=dict(type='exports.text'), finish='execute', workflow_ref=workflow)),
+            event(start+.1, 'node_target_checkpoint', 'export', internal_provenance='node_target_v1', target_state=dict(completed=True, final_graph=graph)),
+            event(start+.2, 'export_file_download_completed', 'export', id='download', outcome=dict(
+                  action_key='artifact.download', operation_id='download', status='SUCCEEDED', cleanup_complete=True,
+                  output=dict(download_completed=True, artifact_id='file', destination=destination, output_binding=binding))),
+            event(start+.3, 'export_file_bytes_verified', 'export', binding=binding, result=artifact),
+            event(start+.4, 'export_file_read_completed', 'export', workflow_return_verified=True, result=artifact),
+            event(start+.5, 'node_checkpoint', 'export', result=dict(status='SUCCEEDED', cleanup_complete=True, node=node,
+                  execution=dict(status='completed', execution_id=artifact['execution_id']), output=dict(file_artifacts=[artifact]))),
+        ])
+        if variant == 'duplicate':
+            prior_download = next(e for e in journal if e['phase'] == 'export_file_download_completed')
+            journal.append(dict(prior_download, id='prior-download', operation_id='prior-export',
+                                recorded_at=datetime.fromtimestamp(3, timezone.utc).isoformat()))
+        lines(profile/'execution-events.jsonl', sorted(journal, key=lambda e: e['recorded_at']))
+
     def test_real_pty_waits_for_owned_native_start_before_second_turn(self):
         self.check_pty_transport('read-wait-running')
 
-    def check_pty_transport(self, kind):
+    def test_selected_model_is_verified_for_both_turns(self):
+        for kind in ['read-no-rerun', 'read-wait-running']:
+            with self.subTest(kind=kind):
+                self.check_pty_transport(kind, model='openai/gpt-6.1-terra', variant='high')
+        self.check_pty_transport('read-no-rerun', model='openai/gpt-6.1-terra', variant='')
+
+    def test_real_pty_waits_for_final_reply_after_local_tool_stop(self):
+        self.check_pty_transport('read-no-rerun', model='openai/gpt-6.1-terra', variant='high', tool_stop=True)
+
+    def test_desktop_export_rejects_local_tool_stop_without_final_reply(self):
+        doc = (runner.REPO / 'scripts/node-acceptance/run-check.md').read_text()
+        command = doc.split('python3 -B - "$DESKTOP_EXPORT" <<\'PY\'\n', 1)[1].split('\nPY\n', 1)[0]
+        model = dict(providerID='openai', modelID='gpt-6.1-terra', variant='high')
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'desktop.json'
+            for mode in ['final', 'local', 'provider', 'interrupted']:
+                with self.subTest(mode=mode):
+                    messages = []
+                    for turn in [1, 2]:
+                        user, assistant = f'u{turn}', f'a{turn}'
+                        messages.append(dict(info=dict(role='user', id=user, sessionID='chat',
+                                                       time=dict(created=turn), model=model), parts=[]))
+                        parts = [dict(type='text', messageID=assistant, sessionID='chat')]
+                        if turn == 1 and mode != 'final':
+                            parts.append(dict(type='tool', messageID=assistant, sessionID='chat',
+                                              metadata=dict(providerExecuted=True) if mode == 'provider' else {},
+                                              state=dict(status='error', metadata=dict(interrupted=True)) if mode == 'interrupted'
+                                              else dict(status='completed')))
+                        messages.append(dict(info=dict(role='assistant', id=assistant, sessionID='chat', parentID=user,
+                                                       finish='stop', time=dict(created=turn, completed=turn), **model), parts=parts))
+                    runner.write(path, dict(info=dict(id='chat'), messages=messages))
+                    result = subprocess.run([sys.executable, '-B', '-', path], input=command, cwd=runner.REPO,
+                                            capture_output=True, text=True)
+                    if mode == 'local':
+                        self.assertNotEqual(result.returncode, 0, 'local tool call accepted as final reply')
+                        self.assertIn('Two completed turns required', result.stderr)
+                    else:
+                        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_rejects_second_turn_model_or_variant_substitution(self):
+        for role, field, value in [
+            ('user', 'modelID', 'gpt-6.1-sol'),
+            ('assistant', 'modelID', 'gpt-6.1-sol'),
+            ('final', 'providerID', 'test'),
+            ('user', 'variant', 'medium'),
+            ('assistant', 'variant', 'medium'),
+            ('assistant', 'variant', None),
+            ('user', 'providerID', None),
+        ]:
+            with self.subTest(role=role, field=field, value=value):
+                self.check_pty_transport('read-no-rerun', model='openai/gpt-6.1-terra', variant='high',
+                                         change=[role, field, value])
+
+    def check_pty_transport(self, kind, model='openai/gpt-6.1-sol', variant='medium', change=None, tool_stop=False):
         with tempfile.TemporaryDirectory() as directory:
             root=Path(directory); profile=root/'profile'; (profile/'data').mkdir(parents=True)
             fake=root/'fake-cli'
             fake.write_text(r'''#!/usr/bin/env python3
 import json,os,sqlite3,sys,time,tty,select,pathlib,datetime
 tty.setraw(sys.stdin.fileno())
-db=sqlite3.connect(os.environ['LOGINOM_AI_AGENT_CLI_PROFILE']+'/data/loginom-ai-agent.db')
+profile=pathlib.Path(os.environ['LOGINOM_AI_AGENT_CLI_PROFILE'])
+fixture=json.loads((profile.parent/'fixture.json').read_text())
+(profile.parent/'cli-model.txt').write_text(sys.argv[sys.argv.index('--model')+1])
+db=sqlite3.connect(profile/'data/loginom-ai-agent.db')
 db.execute('create table message(id text,session_id text,data text,time_created integer)')
 db.execute('create table part(id text,session_id text,message_id text,data text,time_created integer)')
 def turn(n):
- db.execute('insert into message values(?,?,?,?)',(f'u{n}','chat',json.dumps(dict(role='user')),n*2))
- db.execute('insert into message values(?,?,?,?)',(f'a{n}','chat',json.dumps(dict(role='assistant',parentID=f'u{n}',finish='stop',time=dict(completed=time.time()))),n*2+1))
- db.execute('insert into part values(?,?,?,?,?)',(f'p{n}','chat',f'a{n}',json.dumps(dict(type='tool',state=dict(status='completed',output=json.dumps(dict(execution=dict(execution_id=f'native-{n}')))))),n))
+ created=time.time_ns()//1_000_000
+ def model(role):
+  provider, name=fixture['model'].split('/',1)
+  fields=dict(providerID=provider,modelID=name)
+  if fixture['variant']: fields['variant']=fixture['variant']
+  change=fixture['change']
+  if n==2 and change and role==change[0]:
+   if change[2] is None: del fields[change[1]]
+   else: fields[change[1]]=change[2]
+  return fields
+ db.execute('insert into message values(?,?,?,?)',(f'u{n}','chat',json.dumps(dict(role='user',model=model('user'),time=dict(created=created))),created))
+ tool_stop=n==1 and fixture['tool_stop']
+ tool=dict(role='assistant',parentID=f'u{n}',finish='stop' if tool_stop else 'tool-calls',time=dict(created=created+1,completed=created+1),**model('assistant'))
+ db.execute('insert into message values(?,?,?,?)',(f't{n}','chat',json.dumps(tool),created+1))
+ db.execute('insert into part values(?,?,?,?,?)',(f'p{n}','chat',f't{n}',json.dumps(dict(type='tool',state=dict(status='completed',output=json.dumps(dict(execution=dict(execution_id=f'native-{n}')))))),n))
+ if tool_stop:
+  db.commit()
+  assert not select.select([sys.stdin],[],[],.7)[0], 'second prompt arrived before the final first reply'
+ finished=max(time.time_ns()//1_000_000,created+2)
+ final=dict(role='assistant',parentID=f'u{n}',finish='stop',time=dict(created=finished,completed=finished),**model('final'))
+ db.execute('insert into message values(?,?,?,?)',(f'a{n}','chat',json.dumps(final),finished))
+ db.execute('insert into part values(?,?,?,?,?)',(f'f{n}','chat',f'a{n}',json.dumps(dict(type='text',text='final reply')),n))
  db.commit()
 turn(1)
 if sys.argv[-1]=='read-wait-running':
  assert not select.select([sys.stdin],[],[],.4)[0], 'second prompt arrived before native execution'
  p=pathlib.Path(os.environ['LOGINOM_AI_AGENT_CLI_PROFILE'])/'execution-events.jsonl'
- pending=dict(verified=True,root_id='root',node_context=dict(verified=True,document_id='doc',node_id='node'),processes=[dict(process_id='1.1',owner=dict(verified=True,source='native_process_model_identity',node_id='node'),progress_state=dict(verified=True,source='native_progress_record',state='running'))])
+ progress=dict(verified=True,source='native_progress_record',state='running',terminal=False)
+ group=dict(process_id='1',parent_id=None,record_id='group',progress_state=progress)
+ child=dict(process_id='1.1',parent_id='1',record_id='child',progress_state=progress,
+            owner=dict(verified=True,source='native_process_model_identity',node_id='node'))
+ pending=dict(verified=True,show_completed=True,inventory_complete=True,root_id='root',node_context=dict(verified=True,surface='graph',document_id='doc',workflow_id='wf',node_id='node'),processes=[group,child])
  events=[dict(phase='node_apply_prepared',operation_id='js',request=dict(target=dict(type='programming.javascript'))),dict(operation_id='js',recorded_at=datetime.datetime.now(datetime.timezone.utc).isoformat(),outcome=dict(output=dict(node_processes=pending)))]
  p.write_text(''.join(json.dumps(e)+'\n' for e in events))
 data=b''
@@ -205,16 +650,100 @@ data=b''
 while b'\x04' not in data: data+=os.read(sys.stdin.fileno(),4096)
 ''')
             fake.chmod(0o755)
-            config=dict(executable=str(fake),workspace=str(root),folder=str(root),profile=str(profile),kind=kind,prompts=[kind,'second'],daemon_pid=1)
+            runner.write(root/'fixture.json', dict(model=model, variant=variant, change=change, tool_stop=tool_stop))
+            config=dict(executable=str(fake),workspace=str(root),folder=str(root),profile=str(profile),kind=kind,
+                        prompts=[kind,'second'],model=model,variant=variant,daemon_pid=1)
             runner.write(root/'transport.json',config)
             result=subprocess.run([sys.executable,str(runner.REPO/'scripts/node-acceptance/run-check-two-turn.py'),str(root/'transport.json')],env=dict(os.environ,LOGINOM_AI_AGENT_CLI_PROFILE=str(profile)),capture_output=True,text=True,timeout=15)
-            self.assertEqual(result.returncode,0,result.stdout+result.stderr)
             turns=[e for _,e in runner.records(root/'turns.jsonl')]
+            if change:
+                self.assertNotEqual(result.returncode, 0, 'accepted substituted model metadata')
+                self.assertIn('TWO_TURN_MODEL_VARIANT_CHANGED', result.stderr)
+                self.assertEqual([(t['turn'], t['event']) for t in turns], [(1,'submitted'),(1,'completed'),(2,'submitted')])
+                self.assertFalse((root/'turn-model-proof.json').exists())
+                return
+            self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+            self.assertEqual((root/'cli-model.txt').read_text(), model)
             self.assertEqual([(t['turn'],t['event']) for t in turns],[(1,'submitted'),(1,'completed'),(2,'submitted'),(2,'completed')])
             self.assertEqual(len({t['cli_pid'] for t in turns}),1)
             self.assertEqual(turns[1]['execution_ids'],['native-1'])
             self.assertEqual(turns[3]['execution_ids'],['native-1','native-2'])
-            if kind=='read-wait-running': self.assertEqual(turns[2]['native_execution']['execution_id'],'doc:root:1')
+            proof = runner.read(root/'turn-model-proof.json')
+            self.assertEqual(proof['sessionID'], turns[3]['sessionID'])
+            with closing(sqlite3.connect(profile/'data/loginom-ai-agent.db')) as db:
+                accepted = [json.loads(data)['time']['created'] for data, in db.execute(
+                    "select data from message where id in ('u1','u2') and session_id = 'chat' order by time_created")]
+                finished = [json.loads(data)['time']['completed'] for data, in db.execute(
+                    "select data from message where id in ('a1','a2') and session_id = 'chat' order by time_created")]
+            provider, name = model.split('/', 1)
+            fields = dict(providerID=provider, modelID=name, variant=variant or None)
+            self.assertEqual(proof['turns'], [
+                dict(turn=n, user=dict(id=f'u{n}', time=dict(created=accepted[n-1]), **fields), assistants=[
+                    dict(id=f'{prefix}{n}', parentID=f'u{n}', **fields) for prefix in ['t', 'a']
+                ], final_completed=finished[n-1]) for n in [1, 2]
+            ])
+            if kind=='read-wait-running':
+                self.assertEqual(turns[2]['native_execution']['execution_id'],'doc:root:1')
+                self.check_pty_wait_window(profile, root, turns, accepted)
+
+    def check_pty_wait_window(self, profile, root, turns, accepted):
+        start, boundary = (stamp/1000 for stamp in accepted)
+        self.assertLess(turns[2]['at'], boundary)
+        journal = profile/'execution-events.jsonl'
+        prepared, launch = [event for _, event in runner.records(journal)]
+        prepared['request']['finish'] = 'execute'
+        node = dict(document_id='doc', workflow_id='wf', node_id='node')
+        result = dict(status='SUCCEEDED', node=node, execution=dict(status='completed', execution_id='doc:root:1'))
+        read_result = dict(result, output=dict(execution_id='doc:root:1', ports=[complete_read_port()]))
+
+        def dated(event, at):
+            return dict(event, session_id='runtime', recorded_at=datetime.fromtimestamp(at, timezone.utc).isoformat())
+
+        def save(source_at, sample_at):
+            anchor = dict(launch, phase='node_observation_sample', step=11, internal_operation_id='js:n11',
+                          action_key='node.apply', action_revision='1', internal_provenance='client_node_procedure_v1',
+                          readiness=dict(condition='new node execution completed', policy='semantic_condition_v2', satisfied=False),
+                          sample=0, attempts=1, outcome=dict(launch['outcome'], status='SUCCEEDED'))
+            sample = dict(anchor, sample=1, attempts=2)
+            anchor_at = boundary + .02 if sample_at >= boundary else (turns[2]['at'] + sample_at)/2
+            events = [dated(prepared, source_at), dated(anchor, anchor_at), dated(sample, sample_at),
+                      dated(dict(phase='node_checkpoint', operation_id='js', result=result), boundary+.1),
+                      dated(dict(phase='node_apply_prepared', operation_id='read', request=dict(target=prepared['request']['target'],
+                                 finish='done', mode='read_existing_output', parameters=dict(source_operation_id='js'))), boundary+.15),
+                      dated(dict(phase='node_checkpoint', operation_id='read', result=read_result), boundary+.2)]
+            if sample_at < boundary:
+                terminal = dict(copy.deepcopy(sample), sample=2, attempts=3)
+                terminal['outcome']['output']['node_processes']['processes'][1]['progress_state'].update(state='completed', terminal=True)
+                events.insert(3, dated(terminal, (sample_at + boundary)/2))
+            journal.write_text(''.join(json.dumps(event)+'\n' for event in events))
+
+        source = (start + turns[2]['at'])/2
+        save(source, boundary+.05)
+        self.assertEqual(runner.check_read_turns(profile,root,'read-wait-running'),'doc:root:1')
+        [sample] = runner.read(root/'read-turn-proof.json')['pending']
+        self.assertEqual(sample['after_phase'], 'node_observation_sample')
+        self.assertEqual(sample['after_step'], sample['sample_step'])
+        for source_at, sample_at, error in [
+            (source, (turns[2]['at'] + boundary)/2, 'READ_SAME_EXECUTION_PENDING_NOT_OBSERVED'),
+            ((turns[0]['at'] + start)/2, boundary+.05, 'READ_EXECUTION_CHANGED'),
+        ]:
+            with self.subTest(error=error):
+                save(source_at, sample_at)
+                with self.assertRaisesRegex(AssertionError, error):
+                    runner.check_read_turns(profile,root,'read-wait-running')
+        save(source, boundary+.05)
+        proof_path = root/'turn-model-proof.json'
+        proof = runner.read(proof_path)
+        for turn in (0, 1):
+            with self.subTest(missing_user_time=turn+1):
+                incomplete = copy.deepcopy(proof)
+                del incomplete['turns'][turn]['user']['time']
+                runner.write(proof_path, incomplete)
+                with self.assertRaisesRegex(AssertionError, 'READ_TURN_ACCEPTANCE_UNPROVED'):
+                    runner.check_read_turns(profile,root,'read-wait-running')
+        runner.write(proof_path, dict(proof, sessionID='foreign'))
+        with self.assertRaisesRegex(AssertionError, 'READ_TURN_SESSION_CHANGED'):
+            runner.check_read_turns(profile,root,'read-wait-running')
 
     def test_two_turn_known_ack_signature_requires_complete_cleanup_and_actual_exit(self):
         spec=importlib.util.spec_from_file_location('read_transport',runner.REPO/'scripts/node-acceptance/run-check-two-turn.py')
@@ -234,7 +763,6 @@ while b'\x04' not in data: data+=os.read(sys.stdin.fileno(),4096)
                 put(a=dict(ack,**patch));self.assertIsNone(transport.shutdown_signature(profile,1,True))
 
     def test_transcript_polling_closes_database_descriptors(self):
-        import sqlite3
         spec=importlib.util.spec_from_file_location('read_transport',runner.REPO/'scripts/node-acceptance/run-check-two-turn.py')
         transport=importlib.util.module_from_spec(spec);spec.loader.exec_module(transport)
         with tempfile.TemporaryDirectory() as directory:

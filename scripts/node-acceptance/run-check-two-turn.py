@@ -23,6 +23,7 @@ def transcript(profile):
     database = profile / 'data/loginom-ai-agent.db'
     if not database.exists(): return [], []
     with closing(sqlite3.connect(database.as_uri() + '?mode=ro', uri=True)) as db:
+        db.execute('BEGIN')
         messages = [dict(json.loads(data), id=id, sessionID=session) for id, session, data in
                     db.execute('select id,session_id,data from message order by time_created,id')]
         parts = [dict(json.loads(data), id=id, sessionID=session, messageID=message) for id, session, message, data in
@@ -30,12 +31,68 @@ def transcript(profile):
     return messages, parts
 
 
-def completed_turn(messages, count):
-    users = [m for m in messages if m.get('role') == 'user']
-    if len(users) != count: return False
-    return any(m.get('role') == 'assistant' and m.get('parentID') == users[-1]['id']
-               and m.get('time', {}).get('completed') and m.get('finish') not in [None, 'tool-calls', 'unknown']
-               for m in messages)
+def verified_turns(messages, session, provider, model, variant):
+    turns = {}
+    user, previous = None, -1
+    for message in messages:
+        assert message['sessionID'] == session, 'TWO_TURN_CHAT_CHANGED'
+        role = message.get('role')
+        if role not in ('user', 'assistant'): continue
+        stamp = message.get('time', {})
+        created = stamp.get('created')
+        assert type(created) is int and created >= previous, 'TWO_TURN_MESSAGE_ORDER'
+        previous = created
+        if role == 'user':
+            if user is not None:
+                assert all(a['time'].get('completed') is not None and a['time']['completed'] <= created
+                           for a in turns[user][1]), 'TWO_TURN_ASSISTANT_OVERLAP'
+            user = message['id']
+            assert user not in turns, 'TWO_TURN_MESSAGE_ORDER'
+            turns[user] = (message, [])
+            actual = message.get('model') or {}
+        else:
+            if message.get('error'): raise RuntimeError('TWO_TURN_MODEL_ERROR')
+            assert user is not None and message.get('parentID') == user, 'TWO_TURN_ASSISTANT_PARENT_MISSING'
+            completed = stamp.get('completed')
+            assert completed is None or type(completed) is int and completed >= created, 'TWO_TURN_MESSAGE_ORDER'
+            turns[user][1].append(message)
+            actual = message
+        assert (actual.get('providerID') == provider and actual.get('modelID') == model
+                and (not variant or actual.get('variant') == variant)), 'TWO_TURN_MODEL_VARIANT_CHANGED'
+    return list(turns.values())
+
+
+def completed_turn(turns, count, parts):
+    if len(turns) != count: return False
+    by_message = {}
+    for part in parts:
+        by_message.setdefault((part['sessionID'], part['messageID']), []).append(part)
+    for _, assistants in turns:
+        if not assistants: return False
+        last = assistants[-1]
+        if not last.get('time', {}).get('completed') or last.get('finish') in [None, '', 'tool-calls', 'unknown']:
+            return False
+        end = last['time']['completed']
+        if any(a['time'].get('completed') is None or a['time']['completed'] > end for a in assistants[:-1]):
+            return False
+        related = by_message.get((last['sessionID'], last['id']))
+        if not related: return False
+        # Match the product prompt loop's local tool continuation rule.
+        for part in related:
+            if part.get('type') != 'tool' or (part.get('metadata') or {}).get('providerExecuted'): continue
+            state = part.get('state') or {}
+            if state.get('status') != 'error' or (state.get('metadata') or {}).get('interrupted') is not True:
+                return False
+    return True
+
+
+def model_evidence(message):
+    model = message['model'] if message['role'] == 'user' else message
+    fields = dict(id=message['id'], providerID=model['providerID'], modelID=model['modelID'],
+                  variant=model.get('variant'))
+    if message['role'] == 'assistant':
+        fields['parentID'] = message['parentID']
+    return fields
 
 
 def pending_execution(profile):
@@ -85,9 +142,11 @@ def shutdown_signature(profile, exit_code, complete):
 
 def run(config):
     folder, profile = Path(config['folder']), Path(config['profile'])
+    provider, model = config['model'].split('/', 1)
+    variant = config['variant']
     master, slave = pty.openpty()
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 40, 140, 0, 0))
-    child = subprocess.Popen([config['executable'], config['workspace'], '--headless', '--model', 'openai/gpt-6.1-sol',
+    child = subprocess.Popen([config['executable'], config['workspace'], '--headless', '--model', config['model'],
                               '--dangerously-skip-permissions', '--prompt', config['prompts'][0]],
                              stdin=slave, stdout=slave, stderr=slave, start_new_session=True,
                              env=dict(os.environ, TERM='xterm-256color'))
@@ -139,13 +198,7 @@ def run(config):
                     actual = next(iter(sessions))
                     assert session is None or session == actual, 'TWO_TURN_CHAT_CHANGED'
                     session = actual
-                if any(m.get('role') == 'assistant' and m.get('error') for m in messages):
-                    raise RuntimeError('TWO_TURN_MODEL_ERROR')
-                if config.get('require_medium'):
-                    for message in messages:
-                        if message.get('role') == 'user':
-                            assert message.get('model') == dict(providerID='openai', modelID='gpt-6.1-sol', variant='medium'), 'TWO_TURN_MODEL_VARIANT_CHANGED'
-                if not completed_turn(messages, turn): continue
+                if not completed_turn(verified_turns(messages, session, provider, model, variant), turn, parts): continue
                 if turn == 1:
                     if not first_completed:
                         boundary('completed', parts); first_completed = True
@@ -181,9 +234,17 @@ def run(config):
             print(json.dumps(dict(type='tool_use' if part['type'] == 'tool' else 'text',
                                   sessionID=part['sessionID'], part=part), ensure_ascii=False), flush=True)
     if error: raise error
-    signature = shutdown_signature(profile, child.returncode, completed_turn(messages, 2))
+    turns = verified_turns(messages, session, provider, model, variant)
+    assert completed_turn(turns, 2, parts), 'TWO_TURN_INCOMPLETE'
+    signature = shutdown_signature(profile, child.returncode, True)
     if signature: (folder / 'shutdown-signature.json').write_text(json.dumps(signature) + '\n')
-    assert (child.returncode == 0 or signature) and completed_turn(messages, 2), 'TWO_TURN_INCOMPLETE'
+    assert child.returncode == 0 or signature, 'TWO_TURN_INCOMPLETE'
+    proof = dict(sessionID=session, turns=[
+        dict(turn=n, user=dict(model_evidence(user), time={'created': user['time']['created']}),
+             assistants=[model_evidence(m) for m in assistants], final_completed=assistants[-1]['time']['completed'])
+        for n, (user, assistants) in enumerate(turns, 1)
+    ])
+    (folder / 'turn-model-proof.json').write_text(json.dumps(proof) + '\n')
 
 
 if __name__ == '__main__':

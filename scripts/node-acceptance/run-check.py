@@ -1287,23 +1287,199 @@ for(const stage of JSON.parse(readFileSync(0,'utf8')))
     assert result.returncode == 0, 'TEXT_FOLDER_PORT_VALUES: ' + result.stderr[:2000]
 
 
-def check_read_turns(profile, folder, kind):
+def journal_time(event):
+    return datetime.fromisoformat(event['recorded_at'].replace('Z', '+00:00')).timestamp()
+
+
+def journal_precedes(before, after):
+    """Use line order to break timestamp ties within a single journal."""
+    before_path, before_line, before_event = before
+    after_path, after_line, after_event = after
+    start, end = journal_time(before_event), journal_time(after_event)
+    return start < end or (start == end and before_path == after_path and before_line < after_line)
+
+
+def completed_tool_reply(part):
+    state = part.get('state', {})
+    if state.get('status') != 'completed':
+        return None
+    try:
+        reply = json.JSONDecoder().raw_decode(state.get('output', ''))[0]
+    except (ValueError, TypeError):
+        return None
+    return reply if isinstance(reply, dict) else None
+
+
+def retained_execute_precedes_reply(checkpoint, first_reply_ms, session, assistants, parts):
+    recorded_at = journal_time(checkpoint)
+    reply_at = first_reply_ms / 1000
+    if recorded_at != reply_at:
+        return recorded_at < reply_at
+    # The runtime acknowledges the checkpoint before returning its settled result.
+    # A local tool result in a preceding assistant message proves order at a tie.
+    preceding = {a['id'] for a in assistants[:-1]}
+    operation = checkpoint['operation_id']
+    original = checkpoint['result']
+    tools = ('loginom_dock_node_apply', 'loginom_dock_node_wait', 'loginom_dock_node_status', 'loginom_dock_node_resume')
+    for part in parts:
+        if (part.get('type') != 'tool' or part.get('tool') not in tools or part.get('sessionID') != session
+                or part.get('messageID') not in preceding or (part.get('metadata') or {}).get('providerExecuted')):
+            continue
+        state = part.get('state', {})
+        ended = state.get('time', {}).get('end')
+        if type(ended) is not int or ended > first_reply_ms or state.get('input', {}).get('operation_id') != operation:
+            continue
+        receipt = completed_tool_reply(part) or {}
+        execution = receipt.get('execution') or {}
+        owner = receipt.get('node') or {}
+        if (receipt.get('operation_id') == operation and receipt.get('action_key') == 'node.apply'
+                and receipt.get('status') == 'SUCCEEDED' and receipt.get('state') == 'settled'
+                and receipt.get('cleanup_complete') is True and execution.get('status') == 'completed'
+                and execution.get('execution_id') == original['execution']['execution_id']
+                and all(owner.get(key) == original['node'][key] for key in ('document_id', 'workflow_id', 'node_id'))):
+            return True
+    return False
+
+
+def pending_read_observations(events, checkpoint, node, execution, boundary):
+    """Use a predecessor's durable acknowledgement to bound a native capture."""
+    checkpoint_line, original = checkpoint
+    completed_at = journal_time(original)
+    source = original['operation_id']
+    condition = 'new node execution completed'
+    samples, timeouts = {}, {}
+    pending = []
+    for line, event in events:
+        step = event.get('step')
+        if not (line < checkpoint_line and event.get('operation_id') == source
+                and event['session_id'] == original['session_id']
+                and event.get('internal_provenance') == 'client_node_procedure_v1'
+                and event.get('action_key') == 'node.apply' and type(step) is int and step > 0
+                and event.get('internal_operation_id') == f'{source}:n{step}'):
+            continue
+        phase = event.get('phase')
+        timeout = (phase == 'node_observation_timeout' and event.get('condition') == condition
+                   and event.get('effect_possible') is False)
+        if timeout:
+            timeouts[step] = (line, event)
+        readiness = event.get('readiness', {})
+        sample, attempts = event.get('sample'), event.get('attempts')
+        if not ((phase == 'node_observation_sample' or timeout) and readiness.get('condition') == condition
+                and readiness.get('policy') == 'semantic_condition_v2' and readiness.get('satisfied') is False
+                and type(sample) is int and type(attempts) is int and 0 <= sample < attempts
+                and event.get('outcome', {}).get('status') == 'SUCCEEDED'):
+            continue
+        previous = samples.get(step)
+        if not timeout:
+            samples[step] = (line, event)
+        predecessors = [timeouts.get(step - 1)]
+        # Within one observe call each new attempt follows the preceding sample's ACK.
+        # A timed-out observe is awaited before waitCompleted starts its next window.
+        advanced = previous and previous[1]['sample'] < sample and previous[1]['attempts'] < attempts
+        # A timeout can carry only the latest omitted poll of this same window.
+        if timeout and not advanced:
+            continue
+        if advanced:
+            predecessors.append(previous)
+        written_at = journal_time(event)
+        anchor = next((p for p in predecessors if p and p[0] < line
+                       and p[1].get('action_revision') == event.get('action_revision')
+                       and boundary < journal_time(p[1]) <= written_at <= completed_at), None)
+        if anchor is None:
+            continue
+        snapshot = event['outcome'].get('output', {}).get('node_processes', {})
+        ctx = snapshot.get('node_context', {})
+        if not (snapshot.get('verified') is True and snapshot.get('show_completed') is True
+                and snapshot.get('inventory_complete') is True
+                and ctx.get('verified') is True and ctx.get('surface') == 'graph'
+                and all(ctx.get(k) == node[k] for k in ('document_id', 'workflow_id', 'node_id'))):
+            continue
+        processes = snapshot['processes']
+        groups = [row for row in processes if row.get('parent_id') is None and row.get('record_id')
+                  and execution == f"{node['document_id']}:{snapshot['root_id']}:{row['process_id']}"]
+        if len(groups) != 1: continue
+        group = groups[0]
+        group_id = group['process_id']
+        children = [row for row in processes if row.get('parent_id') == group_id and row.get('record_id')
+                    and row['process_id'].rpartition('.')[0] == group_id
+                    and row.get('owner', {}).get('verified') is True
+                    and row['owner'].get('source') == 'native_process_model_identity'
+                    and row['owner'].get('node_id') == node['node_id']]
+        if len(children) != 1: continue
+        child = children[0]
+        progress = child.get('progress_state', {})
+        group_progress = group.get('progress_state', {})
+        if (progress.get('verified') is True and progress.get('source') == 'native_progress_record'
+                and progress.get('terminal') is False
+                and (progress.get('state') in ('running', 'not_responding')
+                     or (progress.get('state') == 'not_started'
+                         and child.get('error') is False and progress.get('can_cancel') is False
+                         and group.get('error') is False and group_progress.get('verified') is True
+                         and group_progress.get('source') == 'native_progress_record'
+                         and group_progress.get('state') == 'running' and group_progress.get('terminal') is False
+                         and group_progress.get('can_cancel') is True))):
+            after_line, after_event = anchor
+            pending.append(dict(line=line, process_id=child['process_id'], process_record_id=child['record_id'],
+                                root_id=snapshot['root_id'], group_record_id=group['record_id'], owner=child['owner'],
+                                progress=progress, operation_id=source, sample_phase=phase, sample_step=event['internal_operation_id'],
+                                after_line=after_line, after_phase=after_event['phase'], after_step=after_event['internal_operation_id'],
+                                after_recorded_at=after_event['recorded_at'], sample_recorded_at=event['recorded_at'],
+                                turn_started_at=boundary, checkpoint_recorded_at=original['recorded_at']))
+    return pending
+
+
+def check_second_read_output(result, expected, node_binary):
+    output = result.get('output', {})
+    wanted = expected['outputs'][0]
+    count = len(wanted['rows'])
+    ports = [p for p in output.get('ports', []) if p.get('port') == wanted['output_port']]
+    assert (result['execution'].get('status') == 'completed' and output.get('execution_id') == result['execution']['execution_id']
+            and len(ports) == 1 and ports[0].get('fresh') is True and ports[0].get('sample_complete') is True
+            and ports[0].get('sample_rows') == count and len(ports[0].get('sample', [])) == count), 'READ_SECOND_TURN_OUTPUT_INCOMPLETE'
+    actual = [dict(node=result['node'], type=wanted['output_node_type'], output_port=wanted['output_port'], data=ports[0])]
+    match = subprocess.run([str(node_binary), '--input-type=module', '-e', '''
+import {readFileSync} from 'node:fs';
+import {pathToFileURL} from 'node:url';
+const {matchExpectedOutputs} = await import(pathToFileURL(process.argv[1]));
+const {actual, expected} = JSON.parse(readFileSync(0, 'utf8'));
+matchExpectedOutputs(actual, expected);
+''', str(REPO / 'scripts/node-acceptance/expected-outputs.mjs')],
+        input=json.dumps(dict(actual=actual, expected=expected['outputs'])), capture_output=True, text=True, timeout=60)
+    assert match.returncode == 0, 'READ_SECOND_TURN_OUTPUT_VALUES: ' + match.stderr[:1000]
+
+
+def check_read_turns(profile, folder, kind, *, node_binary='node'):
     turns = [event for _, event in records(folder / 'turns.jsonl')]
     assert [(t['turn'], t['event']) for t in turns] == [(1, 'submitted'), (1, 'completed'), (2, 'submitted'), (2, 'completed')], 'READ_TURN_BOUNDARIES'
-    assert len({t['cli_pid'] for t in turns}) == 1 and len({t['sessionID'] for t in turns if t['sessionID']}) == 1, 'READ_TURN_SESSION_CHANGED'
-    boundary = turns[2]['at']
+    sessions = {t['sessionID'] for t in turns if t['sessionID']}
+    assert len({t['cli_pid'] for t in turns}) == 1 and len(sessions) == 1, 'READ_TURN_SESSION_CHANGED'
+    model_path = folder / 'turn-model-proof.json'
+    assert model_path.is_file(), 'READ_TURN_ACCEPTANCE_UNPROVED'
+    model = read(model_path)
+    assert sessions == {model.get('sessionID')}, 'READ_TURN_SESSION_CHANGED'
+    accepted = model.get('turns', [])
+    assert [t.get('turn') for t in accepted] == [1, 2], 'READ_TURN_ACCEPTANCE_UNPROVED'
+    created = [t.get('user', {}).get('time', {}).get('created') for t in accepted]
+    assert all(type(stamp) is int for stamp in created) and 0 < created[0] < created[1], 'READ_TURN_ACCEPTANCE_UNPROVED'
+    start, boundary = (stamp / 1000 for stamp in created)
+    retained = kind == 'read-no-rerun'
+    first_reply = accepted[0].get('final_completed')
+    if retained:
+        assert type(first_reply) is int and created[0] <= first_reply <= created[1], 'READ_TURN_ACCEPTANCE_UNPROVED'
     events = [(str(log), line, event) for log in profile.rglob('execution-events.jsonl') for line, event in records(log)]
+    at = journal_time
     def after(event):
-        return datetime.fromisoformat(event['recorded_at'].replace('Z', '+00:00')).timestamp() >= boundary
-    requests = {e['operation_id']: e['request'] for _, _, e in events if e.get('phase') == 'node_apply_prepared'}
+        return at(event) >= boundary
+    prepared = {e['operation_id']: (p, n, e) for p, n, e in events if e.get('phase') == 'node_apply_prepared'}
+    requests = {key: event['request'] for key, (_, _, event) in prepared.items()}
     reads = [(path, line, e) for path, line, e in events if e.get('phase') == 'node_checkpoint' and after(e)
              and requests.get(e['operation_id'], {}).get('mode') == 'read_existing_output'
              and e.get('result', {}).get('status') == 'SUCCEEDED']
     target_type = 'programming.javascript' if kind == 'read-wait-running' else 'transform.filter_data'
     reads = [(p, n, e) for p, n, e in reads if requests[e['operation_id']]['target']['type'] == target_type]
     assert reads, 'READ_SECOND_TURN_SNAPSHOT_MISSING'
-    path, line, read = reads[-1]
-    node, execution = read['result']['node'], read['result']['execution']['execution_id']
+    path, line, read_event = reads[-1]
+    node, execution = read_event['result']['node'], read_event['result']['execution']['execution_id']
     target_operations = {op for op, request in requests.items() if request['target']['type'] == target_type}
     assert not any(after(e) and e.get('operation_id') in target_operations and e.get('phase') == 'node_apply_prepared'
                    and e['request'].get('finish') == 'execute' for _, _, e in events), 'READ_SECOND_TURN_EXECUTE_REQUEST'
@@ -1311,32 +1487,38 @@ def check_read_turns(profile, folder, kind):
                    and e.get('action', {}).get('verb') == 'execute_graph_node' for _, _, e in events), 'READ_SECOND_TURN_EXECUTE'
     runtime_ids = {e['session_id'] for _, _, e in events if e.get('operation_id') in target_operations}
     assert len(runtime_ids) == 1, 'READ_RUNTIME_CHANGED'
-    proof = dict(kind=kind, execution_id=execution, node=node, journal=path, line=line, turns=turns)
-    if kind == 'read-no-rerun':
-        assert any(not after(e) and e.get('phase') == 'node_checkpoint'
-                   and e.get('result', {}).get('execution', {}).get('execution_id') == execution
-                   and e['result'].get('status') == 'SUCCEEDED' for _, _, e in events), 'READ_EXECUTION_CHANGED'
-    else:
+    source_ids = {op for op in target_operations if requests[op].get('finish') == 'execute'
+                  and requests[op].get('mode') != 'read_existing_output'
+                  and start <= at(prepared[op][2]) < boundary}
+    read_prepare = prepared[read_event['operation_id']]
+    sources = [(source_path, source_line, e) for source_path, source_line, e in events
+               if e.get('phase') == 'node_checkpoint' and e.get('operation_id') in source_ids
+               and journal_precedes(prepared[e['operation_id']], (source_path, source_line, e))
+               and journal_precedes((source_path, source_line, e), read_prepare)
+               and (not retained or not after(e))
+               and e['result'].get('status') == 'SUCCEEDED'
+               and e['result'].get('execution', {}).get('status') == 'completed'
+               and all(e['result'].get('node', {}).get(key) == node[key] for key in ('document_id', 'workflow_id', 'node_id'))]
+    assert len(sources) == 1, 'READ_EXECUTION_CHANGED'
+    source_path, source_line, original = sources[0]
+    if retained:
+        stdout = folder / 'model.stdout'
+        parts = (e.get('part', {}) for _, e in records(stdout) if e.get('type') == 'tool_use') if stdout.is_file() else ()
+        assert retained_execute_precedes_reply(original, first_reply, model['sessionID'], accepted[0].get('assistants', []), parts), 'READ_RETAINED_EXECUTION_NOT_COMPLETED_BEFORE_REPLY'
+    assert original['result']['execution'].get('execution_id') == execution, 'READ_EXECUTION_CHANGED'
+    source = original['operation_id']
+    assert all(requests[e['operation_id']].get('parameters', {}).get('source_operation_id') == source
+               and after(prepared[e['operation_id']][2]) for _, _, e in reads), 'READ_SOURCE_OPERATION_CHANGED'
+    expected = read(REPO / 'scripts/node-acceptance/scenarios' / kind / 'expected.json')
+    check_second_read_output(read_event['result'], expected, node_binary)
+    proof = dict(kind=kind, execution_id=execution, node=node, journal=path, line=line, turns=turns,
+                 source_operation_id=source, source_journal=source_path, source_line=source_line)
+    if kind == 'read-wait-running':
         assert turns[2].get('native_execution', {}).get('execution_id') == execution, 'READ_NATIVE_EXECUTION_CHANGED'
-        def snapshots(value):
-            if isinstance(value, dict):
-                if value.get('verified') is True and isinstance(value.get('processes'), list): yield value
-                for child in value.values(): yield from snapshots(child)
-            elif isinstance(value, list):
-                for child in value: yield from snapshots(child)
-        pending = []
-        for p, n, e in events:
-            if not after(e) or e.get('operation_id') not in target_operations: continue
-            for snapshot in snapshots(e):
-                ctx = snapshot.get('node_context', {})
-                if not ctx.get('verified') or any(ctx.get(k) != node[k] for k in ['document_id', 'workflow_id', 'node_id']): continue
-                for process in snapshot['processes']:
-                    group = process.get('process_id', '').split('.')[0]
-                    progress = process.get('progress_state', {})
-                    if execution == node['document_id']+':'+str(snapshot.get('root_id'))+':'+group and progress.get('verified') is True and progress.get('source') == 'native_progress_record' and progress.get('state') in ['not_started','running','not_responding']:
-                        pending.append(dict(journal=p, line=n, process_id=process['process_id']))
+        pending = pending_read_observations(((n, e) for p, n, e in events if p == source_path),
+                                            (source_line, original), node, execution, boundary)
         assert pending, 'READ_SAME_EXECUTION_PENDING_NOT_OBSERVED'
-        proof['pending'] = pending
+        proof['pending'] = [dict(p, journal=source_path) for p in pending]
     write(folder / 'read-turn-proof.json', proof)
     return execution
 
@@ -1344,11 +1526,9 @@ def check_read_turns(profile, folder, kind):
 def model_replies(events):
     replies = []
     for n, event in events:
-        state = event.get('part', {}).get('state', {})
-        if event.get('type') != 'tool_use' or state.get('status') != 'completed': continue
-        try: reply = json.JSONDecoder().raw_decode(state.get('output', ''))[0]
-        except (ValueError, TypeError): continue
-        if isinstance(reply, dict): replies.append((n, reply))
+        if event.get('type') != 'tool_use': continue
+        reply = completed_tool_reply(event.get('part', {}))
+        if reply is not None: replies.append((n, reply))
     return replies
 
 
@@ -2205,6 +2385,40 @@ def downloaded_csv(profile, destination):
     return files[0]
 
 
+def check_cli_csv_download(folder, actual, destination):
+    error = 'CLI_CSV_ACQUISITION_UNPROVED'
+    proof_path = folder / 'read-turn-proof.json'
+    proof = read(proof_path)
+    events = list(records(Path(proof['journal'])))
+    read_line = proof['line']
+    read_event = dict(events)[read_line]
+    runtime = read_event['session_id']
+    events = [(n, e) for n, e in events if e.get('session_id') == runtime]
+    prepared = [e['request'] for n, e in events if n < read_line and e.get('phase') == 'node_apply_prepared'
+                and e['operation_id'] == read_event['operation_id']]
+    end = read(folder / 'turn-model-proof.json')['turns'][1].get('final_completed')
+    assert len(prepared) == 1 and type(end) is int, error
+    checks = runpy.run_path(str(REPO / 'scripts/node-acceptance/read-desktop-evidence.py'))
+    workflow = checks['workflow_key'](prepared[0].get('workflow_ref', {}))
+    assert all(workflow) and workflow[0] == proof['node']['workflow_id'], error
+    downloads = []
+    for n, e in events:
+        if e.get('phase') != 'export_file_download_completed': continue
+        outcome = e.get('outcome', {})
+        output = outcome.get('output', {})
+        if outcome.get('status') == 'SUCCEEDED' and output.get('download_completed') is True and output.get('destination') == destination:
+            downloads.append((n, e))
+    assert len(downloads) == 1, error
+    download_line, download = downloads[0]
+    start = journal_time(read_event)
+    window = [(n, e) for n, e in events if n > read_line and e.get('operation_id') == download['operation_id']
+              and start <= journal_time(e) <= end / 1000]
+    receipt = checks['csv_acquisition'](window, proof['node'], actual, after_line=read_line, workflow=workflow, error=error)
+    assert receipt['destination'] == destination and receipt['download_line'] == download_line, error
+    proof['download'] = dict(receipt, recorded_at=download['recorded_at'])
+    write(proof_path, proof)
+
+
 def wait_for_phase_exit(pid, timeout):
     # Keep the leader unreaped so the group ID cannot be reused during teardown.
     end = time.monotonic() + timeout
@@ -2767,7 +2981,6 @@ class Runner:
         env = dict(self.env, LOGINOM_AI_AGENT_CLI_PROFILE=str(profile), LOGINOM_AI_AGENT_DISABLE_PROJECT_CONFIG='1', LOGINOM_AI_AGENT_DISABLE_CLAUDE_CODE='1', LOGINOM_AI_AGENT_PURE='1')
         if spec.get('two_turn'):
             assert session is None, 'TWO_TURN_REQUIRES_FRESH_CHAT'
-            assert MODEL == 'openai/gpt-6.1-sol', 'TWO_TURN_REQUIRES_DEFAULT_MODEL'
             # Unique physical name prevents collisions with prior attempts (#1157).
             source = workspace / 'rows.csv'
             unique = workspace / (self.out.name + '-' + folder.parent.name + '-rows.csv')
@@ -2778,12 +2991,13 @@ class Runner:
             second += '\n' + prompt[prompt.rfind('\nСохрани пакет как '):]
             config_path = profile / 'config/loginom-ai-agent.json'
             config = read(config_path)
-            config['model'] = 'openai/gpt-6.1-sol'
+            config['model'] = MODEL
             write(config_path, config)
             (profile / 'state').mkdir(exist_ok=True)
-            write(profile / 'state/model.json', dict(recent=[], favorite=[], variant={'openai/gpt-6.1-sol':'medium'}))
+            write(profile / 'state/model.json', dict(recent=[], favorite=[], variant={MODEL: VARIANT} if VARIANT else {}))
             write(folder / 'two-turn.json', dict(executable=str(command[0]), workspace=str(workspace),
-                  profile=str(profile), folder=str(folder), kind=spec['two_turn'], prompts=[first, second], require_medium=True, daemon_pid=daemon_pid()))
+                  profile=str(profile), folder=str(folder), kind=spec['two_turn'], prompts=[first, second],
+                  model=MODEL, variant=VARIANT, daemon_pid=daemon_pid()))
             self.phase('model', [sys.executable, '-B', REPO / 'scripts/node-acceptance/run-check-two-turn.py',
                        folder / 'two-turn.json'], folder, timeout=1800, env=env, cwd=workspace)
         else:
@@ -2792,8 +3006,7 @@ class Runner:
         session = next(e['sessionID'] for _, e in events if e.get('sessionID'))
         replies = model_replies(events)
         if spec.get('two_turn'):
-            self.current['execution_id'] = check_read_turns(profile, folder, spec['two_turn'])
-            self.current['two-turn'] = 'PASS'
+            self.current['execution_id'] = check_read_turns(profile, folder, spec['two_turn'], node_binary=build / 'resources/loginom/bin/node')
         if spec.get('fs_case') == 'paths':
             assert any(save_confirmed(spec, reply, package) for _, reply in replies), 'FS_PATH_INITIAL_SAVE_MISSING'
             cleanups = [read(p) for p in profile.rglob('saved-package-cleanup.json')]
@@ -3455,7 +3668,10 @@ class Runner:
         sampling_csvs = []
         for index, destination in enumerate(destinations):
             actual = folder / ('actual.csv' if len(destinations) == 1 else f'actual-{index + 1}.csv')
-            shutil.copyfile(downloaded_csv(profile, destination), actual)
+            download = downloaded_csv(profile, destination)
+            if spec.get('two_turn'):
+                check_cli_csv_download(folder, download, destination)
+            shutil.copyfile(download, actual)
             if spec.get('text_export_encodings'):
                 self.phase('oracle-' + str(index + 1), [sys.executable, '-B', src / 'oracle.py',
                     '--csv', actual, '--encoding', spec['text_export_encodings'][index]], folder, timeout=60)
@@ -3497,6 +3713,7 @@ class Runner:
                                   column_order='any' if isinstance(case, Path) else None,
                                   null_marker=expected.get('null_marker'), scenario_name=case, d76=counts,
                                   export_events=events, destination=destination)
+            assert not spec.get('two_turn') or delimiter == ';', 'CLI_READ_CSV_DELIMITER'
             if counts: self.current['d76'] = counts
         if expected.get('sampling_modes'):
             write(folder / 'sampling-replies.json', [o for _, o in replies])
@@ -3529,6 +3746,8 @@ class Runner:
             write(folder / 'clustering-replies.json', [o for _, o in replies])
             self.phase('clustering-oracle', [build / 'resources/loginom/bin/node', REPO / 'scripts/node-acceptance/clustering-normalized.mjs',
                 folder / 'expected.json', folder / 'clustering-replies.json', folder / 'clustering-baseline.json'], folder, timeout=60)
+        if spec.get('two_turn'):
+            self.current['two-turn'] = 'PASS'
         self.current['csv'] = D76_STATUS if any(self.current.get('d76', {}).values()) else 'PASS'
         return session, expected, actual, delimiter
 

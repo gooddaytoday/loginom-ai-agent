@@ -211,6 +211,7 @@ def changed(start, end):
 
 
 def select(paths):
+    paths = set(paths)
     checks, cases = {}, set()
     # Legacy globs match across slashes. Studio has its own acceptance scope.
     studio_paths = {p for p in paths if p.startswith(C + 'studio-ops/')}
