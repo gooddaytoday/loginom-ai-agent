@@ -1068,7 +1068,10 @@ export async function createBridge(config, session, { browserTransport: managedB
                 tracksCreatedPackage = active === destination && await ownsCreatedPackage(prepared);
               } else {
                 const access = await packageEditAccess(prepared,args.action_key==='package.save_checkpoint');
-                if (!access || (active && destination !== active)) {
+                const separateCopy = access === 'created' && args.action_key === 'package.save_as'
+                  && args.parameters?.conflict_policy === 'fail'
+                  && packageCopyPath(destination) && destination.startsWith(packageCopy.root + '/');
+                if (!access || (active && destination !== active && !separateCopy)) {
                   const message = 'Save requires the owned agent copy. Use the package card to replace an original.';
                   if (access === 'draft') return actionReply({status:'NOT_APPLIED',action_key:'request.validate',action_revision:'1',
                     operation_id:null,phase:'request_rejected',request_rejected:true,effect_possible:false,cleanup_complete:true,
@@ -1165,7 +1168,11 @@ export async function createBridge(config, session, { browserTransport: managedB
             const verifiedReopen = savedOutcome.trace?.find(e => e.event === 'save_continuations_observed'
               && e.native_identity_verified === true
               && (savedOutcome.output?.reopened === true && e.reopened === true || e.recovered_reopen === true));
-            if (newlyConfirmed && verifiedReopen) {
+            const firstCheckpoint = savedOutcome.action_key === 'package.save_checkpoint'
+              && admission?.tracksCreatedPackage && savedOutcome.cleanup_complete === true
+              && savedOutcome.output?.reopened === false && savedOutcome.output.workflow_preserved === true
+              && session.metadata.workspacePreparation?.state?.package_ref?.persisted === false;
+            if (newlyConfirmed && (verifiedReopen || firstCheckpoint)) {
               const beforeBinding = Object.fromEntries(['workspacePreparation','workspaceReady','targetIdentity','workflowRef']
                 .map(key => [key,session.metadata[key]]));
               const previous = beforeBinding.workspacePreparation?.state;
@@ -1181,17 +1188,17 @@ export async function createBridge(config, session, { browserTransport: managedB
                     const code = makeWorkspacePrepareCode({loginomUrl:config.loginomUrl,compatibility:pinnedActions.compatibility,
                       sessionId:session.metadata.sessionId,operationId:bindingRequest.operation_id,intent:'open_package',
                       packagePath:bindingRequest.package_path,bindOpenOnly:true,timeoutMs:5000,
-                      saveOperationId:savedOutcome.operation_id,workflowRef});
+                      ...(verifiedReopen ? {saveOperationId:savedOutcome.operation_id,workflowRef} : {})});
                     const state = parseWorkspacePreparation(await browser.callTool({name:'browser_run_code_unsafe',arguments:{code}},undefined,{timeout:6000,signal:extra.signal}));
                     if(state.status!=='READY'||state.effect_possible!==false||state.document_id!==previous.document_id
                       ||state.loginom_account!==previous.loginom_account||state.package_ref?.path!==bindingRequest.package_path
                       ||!isDeepStrictEqual(state.workflow_ref,continuation.workflow_ref))
-                      throw Error('Save succeeded, but its reopened workspace could not be bound');
+                      throw Error('Save succeeded, but its workspace could not be bound');
                     return state;
                   },assertTarget:target=>assertCatalogTarget(pinnedActions,target),record:recordExecution,save:()=>session.save(catalog)});
                 if(userProfile)userWorkflows.remember({...normalizedWorkspace,previous_workflow_ref:previous.workflow_ref});
                 if (quitSave?.close && lastConfirmedSave?.operation_id === operationId
-                    && verifiedReopen.continuations?.some(({document_id, workflow_ref}) =>
+                    && verifiedReopen?.continuations?.some(({document_id, workflow_ref}) =>
                       document_id === normalizedWorkspace.document_id
                       && workflow_ref.workflow_id === normalizedWorkspace.workflow_ref.workflow_id
                       && workflow_ref.tab_tid === normalizedWorkspace.workflow_ref.tab_tid)) {
