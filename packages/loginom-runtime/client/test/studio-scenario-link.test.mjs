@@ -2,7 +2,10 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {runInNewContext} from 'node:vm';
 import {createActionRuntime} from '../lib/executor.mjs';
+import {readGraph} from '../lib/node-target-browser.mjs';
 import {findStudioOp} from '../lib/studio-ops/registry.mjs';
+import {makeWorkspacePrepareCode} from '../lib/workspace.mjs';
+import {nestedWorkspacePage} from './support/nested-workspace-page.mjs';
 
 const request = {
   operation_id: 'connect', document_id: 'document', workflow_id: 'workflow',
@@ -11,7 +14,7 @@ const request = {
 const workflow_ref = {workflow_id:'workflow', prefix:'MF;TF', tab_tid:'tab', navigation_path:[]};
 const edge = {source:'sorting', output:0, target:'filter', input:0};
 
-function fixture(links = []) {
+function fixture(links = [], {postDropReadFailures=0} = {}) {
   const metadata = {
     workspaceReady:true, sessionId:'session', workflowRef:workflow_ref,
     workspacePreparation:{operation_id:'open', state:{
@@ -41,7 +44,13 @@ function fixture(links = []) {
     },
     waitForTimeout:async()=>{},
     evaluate:async (_read,args)=>{
-      if (args.types) return structuredClone(graph);
+      if (args.types) {
+        if (gestures.includes('up') && postDropReadFailures>0) {
+          postDropReadFailures--;
+          throw Error('Graph read interrupted after drop');
+        }
+        return structuredClone(graph);
+      }
       if (args.context) return {state:'ready',point:target,target_ready:true};
       return {source:{x:50,y:40},target,
         incoming:graph.links.filter(link=>link.target===edge.target).map(link=>link.native_link_guid)};
@@ -78,3 +87,72 @@ test('a different existing connection on table input 0 is preserved', async ()=>
   assert.deepEqual(graph.links,[taken]);
   assert.deepEqual(gestures,[]);
 });
+
+test('one interrupted graph read after the drop can settle the link without another gesture', async ()=>{
+  const op = findStudioOp('dock_scenario_link');
+  const other = {source:'another-node',output:0,target:'sorting',input:0,native_link_guid:'existing'};
+  const {runtime,gestures,graph} = fixture([other],{postDropReadFailures:1});
+  const nodes = structuredClone(graph.nodes);
+  const result = await runtime.runStudioOp(op,request);
+  const inspected = await runtime.inspect({operationId:request.operation_id});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify({result,state:inspected.output.state,links:graph.links}));
+  assert.equal(inspected.output.state,'resolved');
+  assert.equal(runtime.hasUnsettledWork(),false);
+  assert.equal((await runtime.runStudioOp(op,{...request,operation_id:'next-link'})).status,'SUCCEEDED');
+  assert.deepEqual(graph.links,[other,{...edge,native_link_guid:'added'}]);
+  assert.deepEqual(graph.nodes,nodes);
+  assert.deepEqual(gestures,['down','up']);
+});
+
+test('unreadable post-drop graph keeps the operation pending and prevents another drag', async ()=>{
+  const op = findStudioOp('dock_scenario_link');
+  const {runtime,gestures} = fixture([],{postDropReadFailures:Infinity});
+  const result = await runtime.runStudioOp(op,request);
+  assert.equal(result.status,'AMBIGUOUS');
+  assert.equal(result.effect_possible,true);
+  assert.equal((await runtime.inspect({operationId:request.operation_id})).output.state,'pending');
+  assert.deepEqual(await runtime.runStudioOp(op,request),result);
+  await assert.rejects(runtime.runStudioOp(op,{...request,operation_id:'retry-link'}),/pending Dock operation/);
+  assert.deepEqual(gestures,['down','up']);
+});
+
+for (const direction of ['enter','leave']) {
+  test('a graph navigation receipt admits a table link after '+direction, async ()=>{
+    const browser = nestedWorkspacePage({tablePorts:true});
+    const op = findStudioOp('dock_scenario_link');
+    const loginomUrl = 'https://app.loginom.ai/app/';
+    const navigate = (ref,operationId) => browser.execute(makeWorkspacePrepareCode({
+      loginomUrl, compatibility:{profile_id:'native',loginom_build:'7.4.2',platform:'linux',browser:'chromium'},
+      intent:'existing_workflow', workflowRef:{...ref,document_id:'doc'}, operationId,sessionId:'session',
+      graphNavigation:operationId==='enter'
+        ?{direction:'enter',node_ref:{document_id:'doc',workflow_id:ref.workflow_id,node_id:'supernode'}}
+        :{direction:'leave'},
+    }));
+    const preparedRuntime = state => createActionRuntime({
+      pinned:{actions:new Map(),selectors:new Map()},
+      studioWorkspace:{metadata:{workspaceReady:true,sessionId:'session',workflowRef:state.workflow_ref,
+        workspacePreparation:{operation_id:state.operation_id,state}}, loginomUrl},
+      execute:async code=>structuredClone(await browser.execute(code)),
+    });
+    const linkRequest = state => ({...request,document_id:state.document_id,workflow_id:state.workflow_ref.workflow_id});
+    const entered = await navigate(browser.ref,'enter');
+    assert.equal(entered.status,'READY',JSON.stringify(entered));
+    const state = direction==='enter'?entered:await navigate(entered.workflow_ref,'leave');
+    assert.equal(state.status,'READY',JSON.stringify(state));
+    if (direction==='leave') {
+      const stale = await preparedRuntime(entered).runStudioOp(op,linkRequest(entered));
+      assert.equal(stale.status,'NOT_APPLIED');
+      assert.deepEqual(browser.gestures,[]);
+    }
+
+    const read = () => readGraph(browser.page,{request:{document_id:state.document_id,workflow_ref:state.workflow_ref},
+      types:{},origin:new URL(loginomUrl).origin,build:'7.4.2',track_link_guids:true});
+    const before = await read();
+    const result = await preparedRuntime(state).runStudioOp(op,linkRequest(state));
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    const after = await read();
+    assert.deepEqual(structuredClone(after.nodes),structuredClone(before.nodes));
+    assert.deepEqual(structuredClone(after.links),[{...edge,native_link_guid:direction==='enter'?'link-inner':'link-outer'}]);
+    assert.deepEqual(browser.gestures,['down','up']);
+  });
+}

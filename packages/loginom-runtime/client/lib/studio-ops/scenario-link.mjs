@@ -122,7 +122,11 @@ async function connectScenarioPorts(page,task,readGraph,sameGraph,readValidation
 
     for (;;) {
       remaining();
-      const after=await read();
+      // Re-read after an interrupted observation without repeating the drop.
+      const after=await read().catch(()=>{
+        remaining();
+        return read();
+      });
       const added=after.links.filter(exact);
       if (!sameGraph(before,{...after,links:after.links.filter(link=>!exact(link))}))
         throw Error('An unrelated part of the diagram changed');
@@ -144,6 +148,7 @@ async function connectScenarioPorts(page,task,readGraph,sameGraph,readValidation
 function inspectScenarioPorts({task,nodes,geometry}) {
   const {request}=task, prep=globalThis.__loginomDockPreparationV1, app=globalThis.bg?.app;
   const receipt=prep?.receipts?.get(task.sourceOperation), owner=receipt?.stepSession;
+  const workflow=receipt?.stepWorkflowNode??receipt?.nodeTargetWorkflowNode;
   const main=app?.Application?.FInstance?.FMainForm, conn=main?.FMapTree?.FServerConnection;
   const tab=main?.Items?.Workspace?.getActiveTab(), model=tab?.Controller?.FController;
   const diagram=model?.FDiagram, graph=diagram?.FmxGraph;
@@ -157,7 +162,7 @@ function inspectScenarioPorts({task,nodes,geometry}) {
     || !owner || conn?.Connected!==true || !conn.Session || main.FReconnecting===true
     || owner.connection!==conn || owner.nativeSession!==conn.Session || owner.remote!==conn.FRemoteSession
     || owner.local!==conn.FSession || owner.account!==task.account || conn.UserName!==task.account
-    || receipt.packageNode?.ReadOnly!==false || tab?.Controller?.Node?.data?.node!==receipt.stepWorkflowNode
+    || receipt.packageNode?.ReadOnly!==false || !workflow || tab?.Controller?.Node?.data?.node!==workflow
     || !(model instanceof app.ModelForm) || graph?.container?.getAttribute('data-tid')!==prefix+';ModelForm;cmpDiagram')
     throw Error('The original writable Studio diagram is unavailable');
   const visible=e=>e.getBoundingClientRect().width>0 && e.getBoundingClientRect().height>0 && getComputedStyle(e).visibility!=='hidden';
