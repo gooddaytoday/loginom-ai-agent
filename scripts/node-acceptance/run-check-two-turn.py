@@ -241,7 +241,7 @@ def run(config):
     assert child.returncode == 0 or signature, 'TWO_TURN_INCOMPLETE'
     proof = dict(sessionID=session, turns=[
         dict(turn=n, user=dict(model_evidence(user), time={'created': user['time']['created']}),
-             assistants=[model_evidence(m) for m in assistants])
+             assistants=[model_evidence(m) for m in assistants], final_completed=assistants[-1]['time']['completed'])
         for n, (user, assistants) in enumerate(turns, 1)
     ])
     (folder / 'turn-model-proof.json').write_text(json.dumps(proof) + '\n')

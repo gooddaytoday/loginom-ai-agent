@@ -253,8 +253,12 @@ in the first turn. Acceptance requires both message timestamps in that chat.
 `read-turn-proof.json` names the execution_id and exact journal lines. A second
 turn must contain a separate successful current-output read, with no new Execute
 request for that node. The native receipt of that Read must match all three typed
-rows on port 0 against the frozen expectation. The no-rerun case must retain the
-first turn's execution_id.
+rows on port 0 against the frozen expectation. The no-rerun case requires one
+completed first-turn Execute for that node and retains its execution_id.
+The single CLI CSV download must come from that Read node's port 0 after the
+verified Read and before the second final reply. `read-turn-proof.json` records
+the native download receipt and its verified bytes. After Save, the stock cold
+check independently reads the native port from the reopened LGP.
 The wait case must observe native pending progress for the requested node's owned
 child in the original root and group, between acceptance of the second user
 message and the original Execute's successful checkpoint. The verifier bounds

@@ -19,15 +19,28 @@ def at(event):
 def desktop_journal(journal, chat):
     # host-port.ts keys the real Desktop attempt by SHA-256 of the chat ID.
     path = journal.resolve(strict=True)
+    chat_hash = sha256(chat.encode()).hexdigest()
     suffix = path.parts[-8:]
     assert (len(suffix) == 8 and suffix[:2] == ('runtime', 'generations') and suffix[3:6] ==
-            ('chats', sha256(chat.encode()).hexdigest(), 'attempts') and suffix[-1] == 'execution-events.jsonl'), 'DESKTOP_JOURNAL_CHAT_CHANGED'
+            ('chats', chat_hash, 'attempts') and suffix[-1] == 'execution-events.jsonl'), 'DESKTOP_JOURNAL_CHAT_CHANGED'
     metadata = json.loads(path.with_name('session.json').read_text())
     assert all(Path(metadata[key]).resolve() == path.parent / name for key, name in
                (('profile', 'browser-profile'), ('artifacts', 'artifacts'))), 'DESKTOP_JOURNAL_ATTEMPT_CHANGED'
     runtime = metadata['sessionId']
     events = [(n, json.loads(line)) for n, line in enumerate(path.read_text().splitlines(), 1) if line.strip()]
-    assert isinstance(runtime, str) and runtime and events and all(e.get('session_id') == runtime for _, e in events), 'DESKTOP_JOURNAL_RUNTIME_CHANGED'
+    # managed-entry journals browser startup to the chat hash before createSession.
+    startup = {'login_retry': dict(attempt=2, reason='LOGINOM_LOGIN_UNAVAILABLE'),
+               'theme_reload': dict(reason='theme_stylesheet_rules_missing')}
+    first_work = next((i for i, (_, e) in enumerate(events) if e.get('phase') not in startup), len(events))
+    seen = set()
+    for _, e in events[:first_work]:
+        phase = e['phase']
+        assert (phase not in seen and e.get('session_id') == chat_hash and 'operation_id' not in e
+                and all(e.get(k) == v for k, v in startup[phase].items())), 'DESKTOP_JOURNAL_RUNTIME_CHANGED'
+        seen.add(phase)
+    events = events[first_work:]
+    assert (isinstance(runtime, str) and runtime and events and all(e.get('session_id') == runtime
+            and e.get('phase') not in startup for _, e in events)), 'DESKTOP_JOURNAL_RUNTIME_CHANGED'
     address = metadata.get('loginomUrl')
     assert isinstance(address, str) and address, 'DESKTOP_CONNECTION_UNPROVED'
     return events, runtime, address
@@ -43,7 +56,7 @@ def workspace_matches(state, owner, workflow):
             and workflow_key(state.get('workflow_ref', {})) == workflow)
 
 
-def csv_acquisition(events, owner, path, *, after_line, workflow, saved_export=None):
+def csv_acquisition(events, owner, path, *, after_line, workflow, saved_export=None, error='DESKTOP_CSV_ACQUISITION_UNPROVED'):
     requests = {e['operation_id']: (n, e['request']) for n, e in events if n > after_line
                 and e.get('phase') == 'node_apply_prepared' and e['request']['target']['type'] == 'exports.text'
                 and e['request'].get('finish') == 'execute'
@@ -111,7 +124,7 @@ def csv_acquisition(events, owner, path, *, after_line, workflow, saved_export=N
                         and any(n < v < c for v in verified for c in completed)):
                     matches.append(dict(line=line, download_line=n, operation_id=op, node=export_node,
                                         **{k: file[k] for k in (*keys, 'sha256')}))
-    assert len(matches) == 1, 'DESKTOP_CSV_ACQUISITION_UNPROVED'
+    assert len(matches) == 1, error
     return matches[0]
 
 

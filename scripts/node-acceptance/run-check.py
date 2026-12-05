@@ -1438,10 +1438,10 @@ def check_read_turns(profile, folder, kind, *, node_binary='node'):
                and (kind == 'read-wait-running' or not after(e))
                and e['result'].get('status') == 'SUCCEEDED'
                and e['result'].get('execution', {}).get('status') == 'completed'
-               and e['result'].get('execution', {}).get('execution_id') == execution
                and all(e['result'].get('node', {}).get(key) == node[key] for key in ('document_id', 'workflow_id', 'node_id'))]
     assert len(sources) == 1, 'READ_EXECUTION_CHANGED'
     source_path, source_line, original = sources[0]
+    assert original['result']['execution'].get('execution_id') == execution, 'READ_EXECUTION_CHANGED'
     source = original['operation_id']
     assert all(requests[e['operation_id']].get('parameters', {}).get('source_operation_id') == source
                and after(prepared[e['operation_id']]) for _, _, e in reads), 'READ_SOURCE_OPERATION_CHANGED'
@@ -2323,6 +2323,40 @@ def downloaded_csv(profile, destination):
     return files[0]
 
 
+def check_cli_csv_download(folder, actual, destination):
+    error = 'CLI_CSV_ACQUISITION_UNPROVED'
+    proof_path = folder / 'read-turn-proof.json'
+    proof = read(proof_path)
+    events = list(records(Path(proof['journal'])))
+    read_line = proof['line']
+    read_event = dict(events)[read_line]
+    runtime = read_event['session_id']
+    events = [(n, e) for n, e in events if e.get('session_id') == runtime]
+    prepared = [e['request'] for n, e in events if n < read_line and e.get('phase') == 'node_apply_prepared'
+                and e['operation_id'] == read_event['operation_id']]
+    end = read(folder / 'turn-model-proof.json')['turns'][1].get('final_completed')
+    assert len(prepared) == 1 and type(end) is int, error
+    checks = runpy.run_path(str(REPO / 'scripts/node-acceptance/read-desktop-evidence.py'))
+    workflow = checks['workflow_key'](prepared[0].get('workflow_ref', {}))
+    assert all(workflow) and workflow[0] == proof['node']['workflow_id'], error
+    downloads = []
+    for n, e in events:
+        if e.get('phase') != 'export_file_download_completed': continue
+        outcome = e.get('outcome', {})
+        output = outcome.get('output', {})
+        if outcome.get('status') == 'SUCCEEDED' and output.get('download_completed') is True and output.get('destination') == destination:
+            downloads.append((n, e))
+    assert len(downloads) == 1, error
+    download_line, download = downloads[0]
+    start = journal_time(read_event)
+    window = [(n, e) for n, e in events if n > read_line and e.get('operation_id') == download['operation_id']
+              and start <= journal_time(e) <= end / 1000]
+    receipt = checks['csv_acquisition'](window, proof['node'], actual, after_line=read_line, workflow=workflow, error=error)
+    assert receipt['destination'] == destination and receipt['download_line'] == download_line, error
+    proof['download'] = dict(receipt, recorded_at=download['recorded_at'])
+    write(proof_path, proof)
+
+
 def wait_for_phase_exit(pid, timeout):
     # Keep the leader unreaped so the group ID cannot be reused during teardown.
     end = time.monotonic() + timeout
@@ -2911,7 +2945,6 @@ class Runner:
         replies = model_replies(events)
         if spec.get('two_turn'):
             self.current['execution_id'] = check_read_turns(profile, folder, spec['two_turn'], node_binary=build / 'resources/loginom/bin/node')
-            self.current['two-turn'] = 'PASS'
         if spec.get('fs_case') == 'paths':
             assert any(save_confirmed(spec, reply, package) for _, reply in replies), 'FS_PATH_INITIAL_SAVE_MISSING'
             cleanups = [read(p) for p in profile.rglob('saved-package-cleanup.json')]
@@ -3573,7 +3606,10 @@ class Runner:
         sampling_csvs = []
         for index, destination in enumerate(destinations):
             actual = folder / ('actual.csv' if len(destinations) == 1 else f'actual-{index + 1}.csv')
-            shutil.copyfile(downloaded_csv(profile, destination), actual)
+            download = downloaded_csv(profile, destination)
+            if spec.get('two_turn'):
+                check_cli_csv_download(folder, download, destination)
+            shutil.copyfile(download, actual)
             if spec.get('text_export_encodings'):
                 self.phase('oracle-' + str(index + 1), [sys.executable, '-B', src / 'oracle.py',
                     '--csv', actual, '--encoding', spec['text_export_encodings'][index]], folder, timeout=60)
@@ -3647,6 +3683,8 @@ class Runner:
             write(folder / 'clustering-replies.json', [o for _, o in replies])
             self.phase('clustering-oracle', [build / 'resources/loginom/bin/node', REPO / 'scripts/node-acceptance/clustering-normalized.mjs',
                 folder / 'expected.json', folder / 'clustering-replies.json', folder / 'clustering-baseline.json'], folder, timeout=60)
+        if spec.get('two_turn'):
+            self.current['two-turn'] = 'PASS'
         self.current['csv'] = D76_STATUS if any(self.current.get('d76', {}).values()) else 'PASS'
         return session, expected, actual, delimiter
 

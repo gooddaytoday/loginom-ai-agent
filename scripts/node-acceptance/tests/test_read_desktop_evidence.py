@@ -23,6 +23,11 @@ class DesktopReadEvidenceTests(unittest.TestCase):
             with self.subTest(kind=kind):
                 self.check_case(kind, 'foreign-chat')
 
+    def test_accepts_managed_startup_retry_but_still_checks_working_runtime(self):
+        for kind in ('read-no-rerun', 'read-wait-running'):
+            with self.subTest(kind=kind):
+                self.check_case(kind, 'startup-retry')
+
     def test_refuses_csv_without_a_second_acquisition(self):
         for kind in ('read-no-rerun', 'read-wait-running'):
             with self.subTest(kind=kind):
@@ -230,6 +235,22 @@ class DesktopReadEvidenceTests(unittest.TestCase):
                                        'source', warm_file, cold_file, '--cold-export', cold_export,
                                        '--cold-journal', cold_journal], capture_output=True, text=True)
 
+            if regression == 'startup-retry':
+                retry = dict(phase='login_retry', attempt=2, reason='LOGINOM_LOGIN_UNAVAILABLE', login=dict(phase='goto'),
+                             session_id=sha256(b'chat').hexdigest(), recorded_at='1970-01-01T00:00:00Z',
+                             runtime_revision='a'*64, manifest_sha256='b'*64, target=None)
+                cold_retry = dict(retry, session_id=sha256(b'cold-chat').hexdigest(), recorded_at='1970-01-01T00:00:29Z')
+                theme = dict(phase='theme_reload', session_id=retry['session_id'], reason='theme_stylesheet_rules_missing',
+                             recorded_at='1970-01-01T00:00:00.500Z')
+                valid = verify([retry, theme, *events], cold_rows=[cold_retry, *cold_base, *cold_receipts])
+                self.assertEqual(valid.returncode, 0, valid.stderr)
+                for rows in ([dict(retry, session_id='foreign'), *events],
+                             [retry, dict(events[0], session_id='foreign-runtime'), *events[1:]],
+                             [events[0], retry, *events[1:]]):
+                    invalid = verify(rows)
+                    self.assertNotEqual(invalid.returncode, 0)
+                    self.assertIn('DESKTOP_JOURNAL_RUNTIME_CHANGED', invalid.stderr)
+                return
             if regression == 'foreign-chat':
                 for chat_export, chat in [(export, 'chat'), (cold_export, 'cold-chat')]:
                     original = chat_export.read_text()

@@ -2,6 +2,7 @@ import copy
 from contextlib import closing, redirect_stdout
 import csv
 from datetime import datetime, timezone
+from hashlib import sha256
 import importlib.util
 import io
 import json
@@ -165,6 +166,9 @@ for(const change of [d=>{d.schema.pop();d.sample.forEach(r=>r.pop());},
     def test_read_turn_journal_rejects_relaunch_or_changed_execution(self):
         self.check_read_turn_journal()
 
+    def test_retained_rejects_two_successful_executes_before_matching_execution_id(self):
+        self.check_read_turn_journal(kinds=('read-no-rerun',), duplicate_execute=True)
+
     def test_read_wait_requires_a_pending_owned_child_before_execute_completes(self):
         for regression in ('late', 'early', 'completed-child', 'foreign-child', 'delayed-write', 'foreign-anchor',
                            'wrong-window', 'same-ms', 'deduplicated', 'duplicate-timeout', 'foreign-timeout'):
@@ -176,7 +180,7 @@ for(const change of [d=>{d.schema.pop();d.sample.forEach(r=>r.pop());},
             self.check_read_turn_journal(bad_output=output)
 
     def check_read_turn_journal(self, wrong_source=False, *, kinds=('read-no-rerun', 'read-wait-running'),
-                                bad_pending=None, bad_output=None):
+                                bad_pending=None, bad_output=None, duplicate_execute=False):
         for kind in kinds:
             waiting = kind == 'read-wait-running'
             with self.subTest(kind=kind), tempfile.TemporaryDirectory() as directory:
@@ -217,6 +221,17 @@ for(const change of [d=>{d.schema.pop();d.sample.forEach(r=>r.pop());},
                 journal=profile/'execution-events.jsonl'
                 def save(): journal.write_text(''.join(json.dumps(e)+'\n' for e in events))
                 save(); self.assertEqual(runner.check_read_turns(profile,root,kind),'doc:root:1')
+                if duplicate_execute:
+                    prior = dict(original, operation_id='prior-execute')
+                    prior_result = copy.deepcopy(baseline)
+                    prior_result.update(operation_id='prior-execute', recorded_at='1970-01-01T00:00:01.250Z')
+                    prior_result['result']['execution']['execution_id'] = 'doc:root:0'
+                    original['recorded_at'] = '1970-01-01T00:00:01.500Z'
+                    events[:0] = [prior, prior_result]
+                    save()
+                    with self.assertRaisesRegex(AssertionError, 'READ_EXECUTION_CHANGED'):
+                        runner.check_read_turns(profile, root, kind)
+                    continue
                 if bad_output:
                     if bad_output == 'partial':
                         port.update(sample=port['sample'][:1], sample_rows=1, sample_complete=False)
@@ -297,6 +312,100 @@ for(const change of [d=>{d.schema.pop();d.sample.forEach(r=>r.pop());},
 
     def test_real_pty_transport_keeps_one_process_and_chat(self):
         self.check_pty_transport('read-no-rerun')
+
+    def test_cli_warm_csv_must_follow_second_read_from_port_zero(self):
+        for variant in ('early', 'wrong-port', 'after-reply', 'wrong-bytes', 'duplicate', 'valid'):
+            with self.subTest(variant=variant), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                folder, workspace, profile = root/'stage', root/'workspace', root/'profile'
+                folder.mkdir(); workspace.mkdir(); (profile/'config').mkdir(parents=True)
+                runner.write(profile/'config/loginom-ai-agent.json', {})
+                build = root/'build'
+                node_binary = build/'resources/loginom/bin/node'
+                node_binary.parent.mkdir(parents=True)
+                node_binary.symlink_to(shutil.which('node'))
+                instance = runner.Runner.__new__(runner.Runner)
+                instance.out, instance.env, instance.options, instance.current = root, {}, {}, {}
+
+                def phase(name, *_args, **_kwargs):
+                    self.assertEqual(name, 'model')
+                    prompt = runner.read(folder/'two-turn.json')['prompts'][1]
+                    destination = re.search(r'/owned/[\w-]+\.csv', prompt)[0]
+                    self.write_cli_csv_fixture(folder, profile, destination, variant)
+
+                with patch.object(instance, 'phase', side_effect=phase), patch.object(runner, 'daemon_pid', return_value=1):
+                    if variant == 'valid':
+                        _, _, csv_path, _ = instance.model('read-no-rerun', folder, profile, workspace, '/owned/run.lgp',
+                                                          {'package_directory':'/owned'}, build)
+                        self.assertTrue(csv_path.is_file())
+                        self.assertEqual(instance.current['csv'], 'PASS')
+                        self.assertEqual(instance.current['two-turn'], 'PASS')
+                        download = runner.read(folder/'read-turn-proof.json')['download']
+                        self.assertEqual(download['verification_id'], 'download')
+                    else:
+                        with self.assertRaisesRegex(AssertionError, 'CLI_CSV_ACQUISITION_UNPROVED'):
+                            instance.model('read-no-rerun', folder, profile, workspace, '/owned/run.lgp',
+                                           {'package_directory':'/owned'}, build)
+                        self.assertNotEqual(instance.current.get('two-turn'), 'PASS')
+
+    def write_cli_csv_fixture(self, folder, profile, destination, variant):
+        def lines(path, values):
+            path.write_text(''.join(json.dumps(v)+'\n' for v in values))
+
+        payload = b'RowID;Amount\n1;2\n2;4\n3;6\n'
+        (profile/Path(destination).name).write_bytes(payload)
+        runner.write(profile/'package-cleanup.json', dict(package_closed=True, logged_out=True))
+        runner.write(profile/'runtime-close-test.json', dict(closed_ack=True))
+        lines(folder/'turns.jsonl', [dict(turn=t, event=e, at=at, sessionID='chat', cli_pid=123) for t,e,at in
+                                     [(1,'submitted',1),(1,'completed',4),(2,'submitted',5),(2,'completed',13)]])
+        runner.write(folder/'turn-model-proof.json', dict(sessionID='chat', turns=[
+            dict(turn=t, user=dict(time=dict(created=start)), final_completed=end)
+            for t,start,end in [(1,1000,4000),(2,5000,12000)]]))
+        owner = dict(document_id='doc', workflow_id='flow', node_id='node')
+        workflow = dict(workflow_id='flow', tab_tid='tab', prefix='prefix')
+        output = dict(complete_read_port(), freshness_basis='completed_execution_port_source')
+        result = dict(status='SUCCEEDED', cleanup_complete=True, node=owner,
+                      execution=dict(status='completed', execution_id='doc:root:1'),
+                      output=dict(ports=[output], execution_id='doc:root:1'))
+        save = dict(status='SUCCEEDED', action_key='package.save_checkpoint', output=dict(save_completed=True))
+        lines(folder/'model.stdout', [dict(type='tool_use', sessionID='chat', part=dict(state=dict(status='completed', output=json.dumps(r))))
+                                      for r in (result, save)])
+        def event(at, phase, op, **extra):
+            return dict(recorded_at=datetime.fromtimestamp(at, timezone.utc).isoformat(), phase=phase,
+                        operation_id=op, session_id='runtime', **extra)
+
+        target = dict(type='transform.filter_data')
+        journal = [
+            event(1, 'node_apply_prepared', 'execute', request=dict(target=target, finish='execute')),
+            event(2, 'node_checkpoint', 'execute', result=result),
+            event(6, 'node_apply_prepared', 'read', request=dict(target=target, finish='done', mode='read_existing_output',
+                  workflow_ref=workflow, parameters=dict(source_operation_id='execute'))),
+            event(7, 'node_checkpoint', 'read', result=result),
+        ]
+        start = 2.5 if variant == 'early' else 12.5 if variant == 'after-reply' else 7.5
+        node = dict(owner, node_id='export-node')
+        artifact = dict(artifact_id='file', execution_id='doc:root:2', verification_id='download', destination=destination,
+                        bytes=len(payload), sha256=sha256(payload if variant != 'wrong-bytes' else b'corrupt').hexdigest(),
+                        freshness_basis='native_absence_check_and_completed_execution')
+        binding = dict(node, session_id='runtime', execution_id=artifact['execution_id'], destination=destination)
+        graph = dict(complete=True, document_id='doc', workflow_ref=workflow, links=[
+            dict(source='node', output=1 if variant == 'wrong-port' else 0, target='export-node', input=0)])
+        journal.extend([
+            event(start, 'node_apply_prepared', 'export', request=dict(target=dict(type='exports.text'), finish='execute', workflow_ref=workflow)),
+            event(start+.1, 'node_target_checkpoint', 'export', internal_provenance='node_target_v1', target_state=dict(completed=True, final_graph=graph)),
+            event(start+.2, 'export_file_download_completed', 'export', id='download', outcome=dict(
+                  action_key='artifact.download', operation_id='download', status='SUCCEEDED', cleanup_complete=True,
+                  output=dict(download_completed=True, artifact_id='file', destination=destination, output_binding=binding))),
+            event(start+.3, 'export_file_bytes_verified', 'export', binding=binding, result=artifact),
+            event(start+.4, 'export_file_read_completed', 'export', workflow_return_verified=True, result=artifact),
+            event(start+.5, 'node_checkpoint', 'export', result=dict(status='SUCCEEDED', cleanup_complete=True, node=node,
+                  execution=dict(status='completed', execution_id=artifact['execution_id']), output=dict(file_artifacts=[artifact]))),
+        ])
+        if variant == 'duplicate':
+            prior_download = next(e for e in journal if e['phase'] == 'export_file_download_completed')
+            journal.append(dict(prior_download, id='prior-download', operation_id='prior-export',
+                                recorded_at=datetime.fromtimestamp(3, timezone.utc).isoformat()))
+        lines(profile/'execution-events.jsonl', sorted(journal, key=lambda e: e['recorded_at']))
 
     def test_real_pty_waits_for_owned_native_start_before_second_turn(self):
         self.check_pty_transport('read-wait-running')
@@ -433,12 +542,14 @@ while b'\x04' not in data: data+=os.read(sys.stdin.fileno(),4096)
             with closing(sqlite3.connect(profile/'data/loginom-ai-agent.db')) as db:
                 accepted = [json.loads(data)['time']['created'] for data, in db.execute(
                     "select data from message where id in ('u1','u2') and session_id = 'chat' order by time_created")]
+                finished = [json.loads(data)['time']['completed'] for data, in db.execute(
+                    "select data from message where id in ('a1','a2') and session_id = 'chat' order by time_created")]
             provider, name = model.split('/', 1)
             fields = dict(providerID=provider, modelID=name, variant=variant or None)
             self.assertEqual(proof['turns'], [
                 dict(turn=n, user=dict(id=f'u{n}', time=dict(created=accepted[n-1]), **fields), assistants=[
                     dict(id=f'{prefix}{n}', parentID=f'u{n}', **fields) for prefix in ['t', 'a']
-                ]) for n in [1, 2]
+                ], final_completed=finished[n-1]) for n in [1, 2]
             ])
             if kind=='read-wait-running':
                 self.assertEqual(turns[2]['native_execution']['execution_id'],'doc:root:1')
