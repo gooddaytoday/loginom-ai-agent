@@ -60,7 +60,13 @@ test("uses business parameters for the group and forwards the original operation
   expect(results.map((result) => result.metadata?.timelineGroup)).toEqual([
     { id, attempt: 1 },
     { id, attempt: 2 },
-    { id, attempt: 3, formID: forms[0], summary: expect.stringContaining("Агент дважды вызвал") },
+    {
+      id,
+      attempt: 3,
+      formID: forms[0],
+      summary: expect.stringContaining("Агент дважды вызвал"),
+      translations: { en: "The agent ran “Apply Loginom node settings” twice with the same settings" },
+    },
   ])
 })
 

@@ -67,6 +67,17 @@ run_profile() {
   ' bash "$driver"
 }
 
+if [[ $GATE_C_SCENARIO == 7 ]]; then
+  status=0
+  for GATE_C_WIDTH in 1280 390; do
+    for repeat in 1 2; do
+      export GATE_C_WIDTH GATE_C_PROFILE="7-$GATE_C_WIDTH-$repeat"
+      run_profile || status=1
+    done
+  done
+  exit "$status"
+fi
+
 if [[ $GATE_C_SCENARIO != 9 ]]; then
   run_profile
   exit
@@ -78,7 +89,10 @@ trap 'rm -f "$policy"' EXIT
 status=0
 for GATE_C_POLICY_CASE in control deny overlap exception; do
   export GATE_C_POLICY_CASE
-  if [[ $GATE_C_POLICY_CASE != control ]]; then bun "$driver" policy; fi
+  if [[ $GATE_C_POLICY_CASE != control ]]; then
+    bun "$driver" policy
+    runuser -u gate-c -- test -r "$policy"
+  fi
   run_profile || status=1
 done
 exit "$status"

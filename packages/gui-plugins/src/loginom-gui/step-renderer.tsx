@@ -7,7 +7,7 @@ import { createMemo, createResource, createSignal, createUniqueId, For, onCleanu
 import { createKeyed, Slot, usePlugin, type Plugin } from "@opencode/plugin/gui"
 import { builtinContext, BuiltinSlot, ToolRenderer, type ToolRendererProps } from "@opencode/plugin/gui/builtin"
 import { GraphNotices, readManualEdits } from "./graph-notices"
-import { copyText, readPackageCopy, reportUnavailableCopy, samePackage } from "./copy"
+import { copyErrorText, copyText, readPackageCopy, reportUnavailableCopy, samePackage } from "./copy"
 import { ExportCard } from "./export-card"
 import { confirmedExport } from "./export-receipt"
 import { readStepNode, type StepNode } from "./package-schema/contract"
@@ -21,6 +21,7 @@ import {
   completedUpload,
   decodeFacts,
   decodeProgress,
+  failureCode,
   failureReason,
   failureTitle,
   hostFailureTitle,
@@ -28,9 +29,10 @@ import {
   nativeFailure,
   verifiedFailureNode,
   stepDetails,
+  stepErrorCopy,
   uploadPhrase,
 } from "./step-phrase"
-import { projectUploadSteps } from "./upload-timeline"
+import { projectSteps } from "./step-timeline"
 
 const modes = ["compact", "detailed"] as const
 
@@ -115,7 +117,7 @@ export function registerSteps(
       return ctx.t("step.label")
     },
     separate: true,
-    project: projectUploadSteps,
+    project: projectSteps,
     matches: (status, metadata, stopped) =>
       (status === "completed" && metadata.loginomWindowRestarted === true) ||
       isProtectedMetadata(metadata) ||
@@ -130,7 +132,7 @@ export function registerSteps(
       return (
         isProtectedMetadata(metadata) ||
         isHostFailure(metadata) ||
-        Boolean(completedUpload(facts) || failureReason(ctx, facts))
+        Boolean(completedUpload(facts) || failureCode(facts?.error?.code) || failureReason(ctx, facts))
       )
     },
     renderBeforeError: (props) => (
@@ -292,6 +294,8 @@ function Step(
       (facts()?.state === "settled" && facts()?.status !== undefined && facts()?.status !== "SUCCEEDED") ||
       (upload()?.issue !== "response_budget" && (props.status === "error" || props.metadata.isError === true)))
 
+  const errorCopy = () => failed() ? stepErrorCopy(ctx, facts(), hostErrorCode(props.metadata)) : undefined
+
   const nodeOnSchema = createMemo(() => {
     if (!failed()) return node()
     const target = verifiedFailureNode(native())
@@ -337,11 +341,14 @@ function Step(
     if (props.stopped) return ctx.t("step.stopped")
 
     if (failed()) {
+      if (props.tool === "loginom_dock_prepare" && props.input.copy_for_edit === true &&
+        facts()?.step?.reason === "unknown_write") return ctx.t("failure.copyCheckRequired")
+
       if (upload()?.issue === "open_unconfirmed") return ctx.t("failure.packageOpenUnconfirmed")
 
       const failure = native()
 
-      if (failure) return ctx.t(`failure.${failure.kind}`, { message: failure.message })
+      if (failure?.message) return ctx.t(`failure.${failure.kind}`, { message: failure.message })
 
       return hostFailureTitle(ctx, hostErrorCode(props.metadata)) ?? failureTitle(ctx, facts())
     }
@@ -422,6 +429,7 @@ function Step(
         </span>
         <span
           class="min-w-0 break-words leading-5"
+          data-loginom-step-outcome={facts()?.step?.outcome}
           classList={{ "text-v2-text-text-base": failed() }}
           role={running() ? "status" : undefined}
           aria-live={running() ? "off" : undefined}
@@ -460,6 +468,13 @@ function Step(
               showMenu={!failed()}
             />
           </div>
+        )}
+      </Show>
+      <Show when={errorCopy()}>
+        {(text) => (
+          <Button type="button" size="small" variant="ghost" class="ms-7" onClick={() => void copyErrorText(ctx, text())}>
+            {ctx.t("failure.copy")}
+          </Button>
         )}
       </Show>
       <Show when={props.showProtection}>

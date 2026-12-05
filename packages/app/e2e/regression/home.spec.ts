@@ -14,6 +14,7 @@ import {
   T0,
 } from "../utils/app"
 import { mockOpenCodeServer, mockServers, type MockProject } from "../utils/mock-server"
+import { isNarrow, openHomeProjects, openTabsDrawer } from "../utils/narrow-layout"
 import { fixture, mockStressTimeline } from "../utils/session-fixture"
 import { mockRemoteServer, mockWorkspace, newSessionLocation } from "../utils/workspace"
 import { APP_READY_TIMEOUT, expectAppVisible } from "../utils/waits"
@@ -251,6 +252,7 @@ test("Home lists projects and sessions when stored state hides every server", as
   await seed(page, { storage: { "opencode.global.dat:server": { hidden: { [fixture.serverKey]: true } } } })
   await page.goto("/")
 
+  await openHomeProjects(page)
   await expect(
     page.locator('[data-component="home-project-row"]').filter({ hasText: fixture.project.name }),
   ).toBeVisible()
@@ -292,8 +294,14 @@ test("the session context menu renames, exports, and deletes a Home session", as
   const renamedRow = row(page, "Renamed from Home")
   await renamedRow.click()
   await expect(page).toHaveURL(new RegExp(`/session/${fixture.targetID}$`))
-  await expect(page.locator('[data-slot="titlebar-tabs"] a').filter({ hasText: "Renamed from Home" })).toBeVisible()
-  await page.getByRole("button", { name: "Home" }).click()
+  const navigation = isNarrow(page) ? await openTabsDrawer(page) : page
+
+  const tabLinks = isNarrow(page)
+    ? navigation.locator("a[data-titlebar-tab-link]")
+    : page.locator('[data-slot="titlebar-tabs"] a')
+
+  await expect(tabLinks.filter({ hasText: "Renamed from Home" })).toBeVisible()
+  await navigation.getByRole("button", { name: "Home" }).click()
   await expect(page).toHaveURL("/")
 
   await renamedRow.click({ button: "right" })
@@ -423,7 +431,8 @@ test("the Home shortcut focuses session search, and the Home button leaves focus
   await page.keyboard.press("ControlOrMeta+b")
   await expectPath(page, sessionHref(fixture.sourceID))
 
-  await page.getByRole("button", { name: "Home", exact: true }).click()
+  const navigation = isNarrow(page) ? await openTabsDrawer(page) : page
+  await navigation.getByRole("button", { name: "Home", exact: true }).click()
   await expect(search).toHaveValue("")
   await expect(search).not.toBeFocused()
 })
@@ -460,6 +469,7 @@ test("Home lists the used server projects by recent activity, hides them, and li
   const view = await homeProjects(page, listed)
   await seed(page, { usedProjects: { local: ["proj_recent_before_git", "proj_older", "proj_oldest"] } })
   await page.goto("/")
+  await openHomeProjects(page)
   await expect(view.rows).toHaveText(["recent", "older", "oldest"])
 
   // Activity moves a project up and an archived project leaves; a project this client never used stays out.
@@ -498,7 +508,9 @@ test("Home lists the used server projects by recent activity, hides them, and li
   await expect(options.locator(".command-palette-title")).toHaveText(["fresh", "unused", "recent"])
   await options.filter({ hasText: "C:/OpenCode/recent" }).click()
   await expect(newSessionLocation(page)).toContainText("recent")
-  await page.getByRole("button", { name: "Home", exact: true }).click()
+  const navigation = isNarrow(page) ? await openTabsDrawer(page) : page
+  await navigation.getByRole("button", { name: "Home", exact: true }).click()
+  await openHomeProjects(page)
   await expect(view.rows).toHaveText(["oldest", "recent"])
 })
 
@@ -520,6 +532,7 @@ test("Home migrates the directories an older build listed to the server's curren
     },
   })
   await page.goto("/")
+  await openHomeProjects(page)
   await expect(view.rows).toHaveText(["api", "web"])
   await expect
     .poll(() => page.evaluate(() => JSON.parse(localStorage.getItem("opencode.global.dat:server") ?? "{}")))
@@ -537,6 +550,7 @@ test("selecting a Home project lists its worktrees once, however often the proje
     if (request.method() === "GET" && url.pathname === "/api/worktree") lists.push(url.searchParams.get("projectID")!)
   })
   await page.goto("/")
+  await openHomeProjects(page)
   await expect(view.rows).toHaveText(["alpha", "beta"])
   const alpha = page.locator('[data-component="home-project-row"]').filter({ hasText: "alpha" })
 
@@ -545,6 +559,12 @@ test("selecting a Home project lists its worktrees once, however often the proje
   )
 
   await alpha.click()
+
+  if (isNarrow(page)) {
+    await expect(page.getByRole("button", { name: "Projects", exact: true })).toContainText("alpha")
+    await openHomeProjects(page)
+  }
+
   await expect(alpha).toHaveAttribute("data-selected", "")
   await refreshed
 
@@ -601,6 +621,7 @@ test("Home keeps a restored remote selection while the desktop server list loads
   await page.getByRole("button", { name: "Load held storage", exact: true }).click()
 
   await expect(row(page, remote.title)).toBeVisible()
+  await openHomeProjects(page)
   await expect(
     page.locator('[data-component="home-project-row"]').filter({ hasText: "remote-project" }),
   ).toHaveAttribute("data-selected", "")
@@ -631,6 +652,7 @@ test("Home and the directory picker load without newer browser APIs", async ({ p
   const target = row(page, fixture.expected.targetTitle)
   await expect(target).toBeVisible()
 
+  await openHomeProjects(page)
   await page.getByRole("button", { name: "Add project", exact: true }).click()
   const dialog = page.getByRole("dialog")
   await expect(dialog.getByRole("button", { name: "Select folder", exact: true })).toBeEnabled()
@@ -656,6 +678,7 @@ test("adding a project to a signed-out server re-pairs it, then continues at the
   })
   await openHome(page, { fileList: () => [] })
   const remote = page.locator("[data-home-row]").filter({ hasText: "Remote" })
+  await openHomeProjects(page)
   await expect(page.getByRole("button", { name: "Authenticate", exact: true })).toBeVisible()
 
   await remote.getByRole("button", { name: "Add project", exact: true }).click()
@@ -694,11 +717,13 @@ test("a server whose saved password changes works with the new password", async 
   const picker = page.getByRole("dialog").filter({ has: page.getByRole("button", { name: "Select folder" }) })
 
   // Use the server once, so its controller exists with the old password.
+  await openHomeProjects(page)
   await remote.getByRole("button", { name: "Add project", exact: true }).click()
   await expect(picker.getByRole("button", { name: "Select folder", exact: true })).toBeEnabled()
   await picker.getByRole("button", { name: "Cancel", exact: true }).click()
   await expect(picker).toHaveCount(0)
 
+  await openHomeProjects(page)
   await remote.getByRole("button", { name: "More options", exact: true }).click()
   await page.getByRole("menuitem", { name: "Edit", exact: true }).click()
   const editor = page.getByRole("dialog", { name: "Edit server" })
@@ -709,6 +734,7 @@ test("a server whose saved password changes works with the new password", async 
   await expect(editor).toHaveCount(0)
 
   // The picker reads the folder through the server's controller, which must use the saved password now.
+  await openHomeProjects(page)
   await remote.getByRole("button", { name: "Add project", exact: true }).click()
   await expect(picker.getByRole("button", { name: "Select folder", exact: true })).toBeEnabled()
   await expect(picker.getByText("Unable to read this folder")).toHaveCount(0)

@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import { Option } from "effect"
 import { decodeLoginomMetadata } from "../../../loginom-agent/src/loginom-metadata"
 import { dict } from "./i18n/ru"
-import { decodeFacts, failureReason, failureTitle, loginomStepPhrase, nativeFailure, stepDetails } from "./step-phrase"
+import { decodeFacts, failureReason, failureTitle, loginomStepPhrase, nativeFailure, stepDetails, stepErrorCopy } from "./step-phrase"
 
 function russianCopy() {
   const messages = new Map(Object.entries(dict))
@@ -82,7 +82,33 @@ test("step details display the omitted manual edits even when every edit was omi
   expect(details(-1)).toEqual([])
 })
 
-test("uses the confirmed error code and short reason without inferring a retry limit", () => {
+test.each([
+  {
+    message: 'NODE_EXECUTION_FAILED — Loginom не ответил\n{"private":"raw"}',
+    title: "Не удалось выполнить узел в Loginom · Loginom не ответил · попытка 1",
+    copied: "Не удалось выполнить узел в Loginom · Loginom не ответил",
+  },
+  {
+    message: "NODE_EXECUTION_FAILED",
+    title: "Не удалось выполнить узел в Loginom · попытка 1",
+    copied: "Не удалось выполнить узел в Loginom",
+  },
+  {
+    message: "NODE_EXECUTION_FAILED — Столбец «FACT_NODE_EXECUTION_FAILED» не найден",
+    title: "Не удалось выполнить узел в Loginom · Столбец «FACT_NODE_EXECUTION_FAILED» не найден · попытка 1",
+    copied: "Не удалось выполнить узел в Loginom · Столбец «FACT_NODE_EXECUTION_FAILED» не найден",
+  },
+  {
+    message: "NODE_EXECUTION_FAILED_COUNT не найден",
+    title: "Не удалось выполнить узел в Loginom · NODE_EXECUTION_FAILED_COUNT не найден · попытка 1",
+    copied: "Не удалось выполнить узел в Loginom · NODE_EXECUTION_FAILED_COUNT не найден",
+  },
+  {
+    message: "The node timed out",
+    title: "Не удалось выполнить узел в Loginom · The node timed out · попытка 1",
+    copied: "Не удалось выполнить узел в Loginom · The node timed out",
+  },
+])("shows the step explanation and copies a localized error followed by the code", ({ message, title, copied }) => {
   const facts = Option.getOrUndefined(
     decodeFacts({
       ...settled,
@@ -92,15 +118,14 @@ test("uses the confirmed error code and short reason without inferring a retry l
       attempt: 1,
       error: {
         code: "NODE_EXECUTION_FAILED",
-        message: 'Loginom не ответил\n{"private":"raw"}',
+        message,
         source: "loginom",
       },
     }),
   )
 
-  expect(failureTitle(russianCopy(), facts)).toBe(
-    "Не удалось выполнить узел в Loginom · NODE_EXECUTION_FAILED — Loginom не ответил · попытка 1",
-  )
+  expect(failureTitle(russianCopy(), facts)).toBe(title)
+  expect(stepErrorCopy(russianCopy(), facts)).toBe(`${copied}\nNODE_EXECUTION_FAILED`)
   expect(failureReason(russianCopy(), undefined)).toBeUndefined()
 })
 
@@ -130,12 +155,12 @@ test.each([
   expect(loginomStepPhrase(russianCopy(), { kind: "savedFilePresence", fileExists })).toBe(title)
 })
 
-test("only a verified native failure supplies a workflow node reference", () => {
+test("native failures keep the explanation without its code and link only a verified node", () => {
   const node = { document_id: "sales", workflow_id: "main", node_id: "{fc94c88b-6b37-451b-9d57-a9378122d8a3}" }
 
   const error = {
     code: "NODE_EXECUTION_FAILED",
-    message: "Ошибка чтения",
+    message: "NODE_EXECUTION_FAILED — Ошибка чтения\nСтолбец «FACT_NODE_EXECUTION_FAILED» отсутствует",
     source: "loginom",
   }
 
@@ -146,7 +171,14 @@ test("only a verified native failure supplies a workflow node reference", () => 
       ),
     )
 
-  expect(failure({ attribution: "verified_node", node })).toEqual({ kind: "node_failed", message: "Ошибка чтения", node })
-  expect(failure({ attribution: "after_launch" })).toEqual({ kind: "post_launch_message", message: "Ошибка чтения" })
+  expect(failure({ attribution: "verified_node", node })).toEqual({
+    kind: "node_failed",
+    message: "Ошибка чтения\nСтолбец «FACT_NODE_EXECUTION_FAILED» отсутствует",
+    node,
+  })
+  expect(failure({ attribution: "after_launch" })).toEqual({
+    kind: "post_launch_message",
+    message: "Ошибка чтения\nСтолбец «FACT_NODE_EXECUTION_FAILED» отсутствует",
+  })
   expect(failure({ attribution: "after_launch", node })).toBeUndefined()
 })

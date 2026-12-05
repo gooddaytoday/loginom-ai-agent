@@ -1,4 +1,21 @@
-import { expect, type Locator } from "@playwright/test"
+import { SESSION_DESKTOP_MIN_WIDTH } from "@opencode/plugin/gui/builtin"
+import { expect, type Locator, type Page } from "@playwright/test"
+
+export const isNarrow = (page: Page) => (page.viewportSize()?.width ?? 1280) < SESSION_DESKTOP_MIN_WIDTH
+
+export const tabsTrigger = (page: Page) => page.locator('[data-slot="mobile-tabs-trigger"]')
+
+export async function openTabsDrawer(page: Page) {
+  await tabsTrigger(page).click()
+  const drawer = page.locator('[data-slot="mobile-tabs-drawer"]')
+  await expect(drawer).toBeVisible()
+
+  return drawer
+}
+
+export async function openHomeProjects(page: Page) {
+  if (isNarrow(page)) await page.getByRole("button", { name: "Projects", exact: true }).click()
+}
 
 export const narrowViewports = [
   { width: 360, height: 740 },

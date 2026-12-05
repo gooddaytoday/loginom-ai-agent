@@ -1,6 +1,7 @@
 import { DESKTOP_NATIVE_ENGLISH } from "./desktop-native"
 
 export const dict = {
+  "session.timeline.legacyRepeatSummary": "The agent ran an action twice with the same settings",
   "session.modelRetry.now": "Model busy — retrying · attempt {{attempt}}",
   "session.modelRetry.waiting": "Model busy — retrying in {{seconds}}s · attempt {{attempt}}",
   "session.modelStop.limit": "daily limit reached",
@@ -10,7 +11,7 @@ export const dict = {
   "session.modelStop.invalid": "request rejected",
   "session.modelStop.overflow":
     "Conversation exceeds the model context window. Start a new conversation or choose a model with a larger window.",
-  "session.modelStop.step": "Model “{{model}}” did not respond · {{reason}} · turn stopped",
+  "session.modelStop.step": "Turn stopped · model “{{model}}” · {{reason}}",
   "session.modelStop.title": "Turn stopped: {{reason}}",
   "session.modelStop.reset": "Limit resets at {{time}}",
   "session.modelStop.chooseAlternative": "Change model",
@@ -1201,7 +1202,7 @@ export const dict = {
   "settings.general.row.uiFont.title": "UI Font",
   "settings.general.row.uiFont.description": "Customise the font used throughout the interface",
   "settings.general.row.mobileTitlebarBottom.title": "Bottom navigation",
-  "settings.general.row.mobileTitlebarBottom.description": "Place the title bar at the bottom of the screen on mobile",
+  "settings.general.row.mobileTitlebarBottom.description": "Place the title bar and conversation tabs at the bottom of the screen on mobile.",
   "settings.general.row.showCustomAgents.title": "Show agent",
   "settings.general.row.showCustomAgents.description":
     "Switch between agents in the composer. When hidden, defaults to Build agent.",
@@ -1271,7 +1272,7 @@ export const dict = {
   "settings.general.notifications.questions.description": "Show system notification when the agent asks a question",
   "settings.general.notifications.turnFinished.title": "Turn finished",
   "settings.general.notifications.turnFinished.description":
-    "Notify when the conversation finishes while the window is out of focus",
+    "Notify when a turn finishes while the window is out of focus.",
   "settings.general.notifications.decision.title": "Your decision is needed",
   "settings.general.notifications.decision.description":
     "Notify about questions and permission requests while the window is out of focus",
@@ -1351,7 +1352,7 @@ export const dict = {
   "settings.permissions.tool.task.title": "Task",
   "settings.permissions.tool.task.description": "Launch sub-agents",
   "settings.permissions.tool.skill.title": "Skill",
-  "settings.permissions.tool.skill.description": "Load a skill by name",
+  "settings.permissions.tool.skill.description": "Load a skill (instructions for the agent) by name.",
   "settings.permissions.tool.lsp.title": "LSP",
   "settings.permissions.tool.lsp.description": "Run language server queries",
   "settings.permissions.tool.todowrite.title": "Todo Write",
@@ -1410,7 +1411,7 @@ export const dict = {
   "settings.workspaces.deleteWithoutSessions.warning":
     "Worktrees with unmerged changes or active locations will be kept.",
   "settings.workspaces.delete.button": "Delete worktrees",
-  "settings.workspaces.delete.warning": "This permanently deletes the worktree and its branch.",
+  "settings.workspaces.delete.warning": "This permanently deletes the worktree and its branch, including any uncommitted changes.",
   "settings.workspaces.deleteAll.warning":
     "Worktrees with unmerged changes, linked sessions, or active locations will be kept.",
   "settings.workspaces.delete.blocked.active": "The active worktree cannot be deleted.",
