@@ -1,7 +1,53 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {browserLaunch} from '../lib/browser-launch.mjs';
+import {mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {browserLaunch, chromiumFeatureOptions} from '../lib/browser-launch.mjs';
 import {chromiumSandbox} from './support/chromium-fixture.mjs';
+
+test('Linux and Windows use the original Chromium arguments', async () => {
+  const args = ['--no-proxy-server', '--disable-features=Example'];
+  for (const platform of ['linux', 'win32'])
+    assert.deepEqual(await chromiumFeatureOptions(args, platform), {args});
+});
+
+test('macOS Chromium receives one disabled-features flag with all Playwright defaults', {
+  skip: process.platform === 'win32',
+}, async () => {
+  const {chromium} = await import('playwright-core');
+  const root = await mkdtemp(join(tmpdir(), 'chromium-arguments-'));
+  const executablePath = join(root, 'chromium');
+  const argv = join(root, 'argv');
+  const prefix = '--disable-features=';
+  try {
+    // Observe the actual argv Playwright passes to its executable.
+    await writeFile(executablePath, '#!/bin/sh\nprintf "%s\\n" "$@" > "$CHROMIUM_ARGV"\n', {mode:0o700});
+    const launch = async (options) => {
+      await assert.rejects(chromium.launch({
+        executablePath,
+        env: {...process.env, CHROMIUM_ARGV:argv},
+        ...options,
+      }), /closed/);
+      return (await readFile(argv, 'utf8')).trimEnd().split('\n');
+    };
+    const defaults = (await launch({})).filter(arg => arg.startsWith(prefix));
+    assert.equal(defaults.length, 1);
+    const defaultFeatures = defaults[0].slice(prefix.length).split(',');
+    assert.ok(defaultFeatures.includes('OptimizationHints'));
+    assert.ok(defaultFeatures.includes('ThirdPartyStoragePartitioning'));
+    const args = await launch(await chromiumFeatureOptions([
+      '--no-proxy-server', '--disable-features=Example,OptimizationHints',
+    ], 'darwin'));
+    assert.ok(args.includes('--no-proxy-server'));
+    const merged = args.filter(arg => arg.startsWith(prefix));
+    assert.equal(merged.length, 1);
+    assert.deepEqual(new Set(merged[0].slice(prefix.length).split(',')),
+      new Set([...defaultFeatures, 'Example', 'SystemNotifications']));
+  } finally {
+    await rm(root, {recursive:true, force:true});
+  }
+});
 
 test('acceptance viewport is explicit, bounded and headless only',()=>{
  assert.deepEqual(browserLaunch(true,'linux',{LOGINOM_AI_AGENT_ACCEPTANCE_VIEWPORT:'1024x633'}).viewport,{width:1024,height:633});
