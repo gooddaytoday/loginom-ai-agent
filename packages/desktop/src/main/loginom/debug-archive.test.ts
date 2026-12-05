@@ -7,6 +7,8 @@ import path from "node:path"
 import { Uint8ArrayReader, Uint8ArrayWriter, ZipReader } from "@zip.js/zip.js"
 import { cliCredentials } from "@loginom-ai-agent/loginom-host/connection/cli-credentials"
 import { connectionStore } from "@loginom-ai-agent/loginom-host/connection/connection-store"
+import { buildDiagnosticsArchive } from "@loginom-ai-agent/loginom-host/diagnostics-export"
+import { writeOutcomes } from "@loginom-ai-agent/loginom-host/write-outcomes"
 import { createLoginomHost } from "../../../../loginom-host/src/host"
 import { chatId } from "../../../../loginom-host/src/host-port"
 import { stageKnowledgeFixture, waitForKnowledge } from "../../../../loginom-host/test/fixtures/knowledge"
@@ -189,6 +191,81 @@ for (const { retired, invalidObject } of [
     } finally { await host.close() }
   })
 }
+
+test("a persisted unknown write correlates with its chat in diagnostics ZIPs", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "desktop-debug-write-"))
+  roots.push(root)
+  const data = path.join(root, "data")
+  const loginom = path.join(data, "loginom")
+  const runtime = path.join(loginom, "runtime")
+  const journal = path.join(loginom, "write-outcomes")
+  const chat = "ses_con07"
+  const otherChat = "ses_other"
+  const operationId = "con07-copy-with-lost-reply"
+  const otherOperation = "fixture-other-operation"
+  const redactedOperation = "fixture-known-secret-as-operation"
+  const packagePath = "/fixture/private-package.lgp"
+  const writes = await writeOutcomes(journal)
+
+  const recordWrite = async (session: string, operationID: string, index: number) => {
+    const record = await writes.begin({
+      chat: chatId(session), generation: 1, server: "a".repeat(64),
+      effect: "package", operation: "dock_prepare", paths: [`/fixture/${index}.lgp`],
+      turn: "fixture-private-turn", call: "fixture-private-call",
+      receipt: { operationID, owner: "6dacdbbe-d355-4e8f-aad9-c2308483e481", fresh: true },
+      baseline: { document: null, workflow: null, packagePath, savedDigest: null, draft: false },
+    })
+
+    await writes.dispatch(record)
+  }
+
+  await recordWrite(chat, operationId, 1)
+  await recordWrite(otherChat, otherOperation, 2)
+  await recordWrite(chat, redactedOperation, 3)
+  const ready = `runtime/generations/1/chats/${chatId(chat)}/attempts/ready/execution-events.jsonl`
+  put(path.join(loginom, ready), '{"event":"workspace_prepared","state":{"status":"READY"}}\n')
+  const logs = path.join(root, "logs")
+  const cookie = "fixture-con07-cookie"
+  put(path.join(logs, "main.log"), `Cookie: session=${cookie}\n`)
+  const password = "fixture-con07-password"
+
+  const buildInput = {
+    data, dockHome: path.join(root, "dock"), extra: [password, redactedOperation],
+    logs: [{ dir: logs, prefix: "desktop" }], attachDumps: false, manifest: {},
+  }
+
+  const expectReceipt = async (zip: Uint8Array, scoped: boolean) => {
+    const files = await unpack(zip)
+    const bodies = [...files].map(([name, value]) => [name, new TextDecoder().decode(value)] as const)
+    expect(JSON.parse(new TextDecoder().decode(files.get(ready)))).toMatchObject({ state: { status: "READY" } })
+    const matching = bodies.filter(([, body]) => body.includes(operationId))
+    expect(matching.map(([, body]) => JSON.parse(body))).toEqual([
+      { chat: chatId(chat), operation_id: operationId, status: "unknown" },
+    ])
+    const archive = bodies.flat().join("\n")
+
+    for (const value of [password, cookie, redactedOperation, packagePath, "fixture-private-turn", "fixture-private-call"])
+      expect(archive).not.toContain(value)
+
+    expect(archive.includes(otherOperation)).toBe(!scoped)
+    expect(archive.includes(chatId(otherChat))).toBe(!scoped)
+  }
+
+  await expectReceipt((await DebugArchive.build(buildInput)).zip, false)
+  expect((await writeOutcomes(journal)).pending(chatId(chat)).some((record) => record.receipt.operationID === operationId)).toBe(true)
+  await expectReceipt((await DebugArchive.build(buildInput)).zip, false)
+  await expectReceipt((await buildDiagnosticsArchive({
+    runtime, writeOutcomes: journal, sessionID: chat,
+    knownSecrets: [redactedOperation], secretsRetiredAt: undefined,
+  })).zip, true)
+
+  const { zip, manifest } = await buildDiagnosticsArchive({
+    writeOutcomes: journal, sessionID: chat, knownSecrets: [], secretsRetiredAt: Date.now(),
+  })
+
+  expect([...(await unpack(zip)).keys()]).toEqual(["manifest.json"])
+  expect(manifest.files.map((file) => file.reason)).toEqual(["retired-secret", "retired-secret"])
+})
 
 test("the archive file limit retains Host startup journals ahead of Desktop logs", async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "desktop-debug-priority-"))

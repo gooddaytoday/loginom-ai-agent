@@ -396,6 +396,7 @@ async function con07() {
   assert.equal(receipt?.status, "unknown")
   await showResult()
   await screenshot("con07-history")
+  await checkArchive("before restart")
   await settings()
   await setCandidate("second-user")
   await button("Save", "Сохранить").click()
@@ -413,7 +414,29 @@ async function con07() {
   await showConversation()
   await showResult()
   await screenshot("con07-after-restart")
-  console.log("CON-07 evidence: copy=1 move=1, reply truncated, receipt=unknown before and after restart, generation=2")
+  await checkArchive("after restart")
+  assert.deepEqual(fixture.mutations, ["copy", "move"])
+  console.log("CON-07 evidence: copy=1 move=1, reply truncated, generation=2, receipt=unknown in both ZIPs")
+
+  async function checkArchive(stage) {
+    currentStep = `CON-07 export ${stage}`
+    const zip = await exportDiagnostics(application, page, join(profile, "HOME"))
+    const names = (await zipCommand("-Z1", zip)).toString().trim().split("\n")
+    const contents = (await zipCommand("-p", zip)).toString()
+    const projections = await Promise.all(names.filter((name) => /^write-outcomes\/unknown-\d+\.json$/.test(name))
+      .map(async (name) => JSON.parse((await zipCommand("-p", zip, name)).toString())))
+    const chat = createHash("sha256").update(session.id).digest("hex")
+    assert.deepEqual(projections, [{ chat, operation_id: operationId, status: "unknown" }])
+    const secrets = ["fixture-password", "fixture-key", ...fixture.logins.map((login) => login.cookie)]
+    const variants = new Set(secrets.flatMap((secret) => [secret, encodeURIComponent(secret), Buffer.from(secret).toString("base64")]))
+    const archive = names.join("\n") + "\n" + contents
+    const findings = [...variants].filter((value) => archive.includes(value)).length
+    assert.equal(findings, 0)
+    for (const value of [receipt.id, receipt.receipt.owner, ...receipt.paths]) {
+      assert(!archive.includes(value), "CON-07 archive contains a private receipt value")
+    }
+    console.log(`CON-07 export ${stage}: operation=${operationId} chat=${chat} status=unknown secret matches=${findings}`)
+  }
 
   async function showConversation() {
     await page.getByRole("button", { name: /^(Back to app|Назад в приложение)$/ }).click()
