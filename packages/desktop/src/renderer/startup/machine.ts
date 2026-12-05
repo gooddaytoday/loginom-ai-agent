@@ -11,10 +11,13 @@ export const SIDECAR_TIMEOUT_MS = 300_000
 /** How long the window waits, once the server is known, for the rest of startup before it shows the app anyway. */
 export const HYDRATION_TIMEOUT_MS = 30_000
 
+/** Watchdog from the first catalog timeout, beyond the retry budget so exhaustion can show the error page. */
+const ONBOARDING_HYDRATION_TIMEOUT_MS = 45_000
+
 /** Fallback for the 300 ms opacity transition on `startup-overlay`. */
 export const FADE_TIMEOUT_MS = 350
 
-export type StartupTimer = "sidecar" | "hydration" | "fade"
+export type StartupTimer = "sidecar" | "hydration" | "onboarding" | "fade"
 
 export type LocaleGate = { readonly settled: false } | { readonly settled: true; readonly value: Locale | undefined }
 
@@ -53,6 +56,7 @@ export type StartupState =
       readonly sidecar: ServerReadyData
       readonly routePreloaded: boolean
       readonly onboardingDone: boolean
+      readonly onboardingRetryStarted: boolean
       readonly tabsReady: boolean
       readonly drawing: DrawingPhase
     }
@@ -90,6 +94,7 @@ export type StartupEvent =
   | { readonly type: "plugin-servers.ready" }
   | { readonly type: "route.preloaded" }
   | { readonly type: "route.changed"; readonly route: LayoutRoute }
+  | { readonly type: "onboarding.catalog-retrying" }
   | { readonly type: "onboarding.settled" }
   | { readonly type: "tabs.ready" }
   | { readonly type: "drawing.started" }
@@ -97,6 +102,7 @@ export type StartupEvent =
   | { readonly type: "overlay.transition-ended" }
   | { readonly type: "sidecar.timed-out" }
   | { readonly type: "hydration.timed-out" }
+  | { readonly type: "onboarding.timed-out" }
   | { readonly type: "fade.timed-out" }
   | { readonly type: "startup.failed"; readonly error: unknown }
   | { readonly type: "boundary.tripped" }
@@ -123,6 +129,7 @@ const UNSETTLED: LocaleGate = Object.freeze({ settled: false })
 const TIMEOUTS: Record<StartupTimer, number> = {
   sidecar: SIDECAR_TIMEOUT_MS,
   hydration: HYDRATION_TIMEOUT_MS,
+  onboarding: ONBOARDING_HYDRATION_TIMEOUT_MS,
   fade: FADE_TIMEOUT_MS,
 }
 
@@ -252,12 +259,18 @@ function step(state: StartupState, event: StartupEvent): StartupTransition {
   if (event.type === "route.changed")
     return event.route === state.route ? unchanged(state) : to({ ...state, route: event.route })
 
+  if (event.type === "onboarding.catalog-retrying") {
+    if (state.onboardingDone || state.onboardingRetryStarted) return unchanged(state)
+
+    return to({ ...state, onboardingRetryStarted: true })
+  }
+
   if (event.type === "onboarding.settled")
     return state.onboardingDone ? unchanged(state) : reveal({ ...state, onboardingDone: true })
 
   if (event.type === "tabs.ready") return state.tabsReady ? unchanged(state) : reveal({ ...state, tabsReady: true })
 
-  if (event.type === "hydration.timed-out") return beginReveal(state)
+  if (event.type === `${activeTimer(state)}.timed-out`) return beginReveal(state)
 
   return unchanged(state)
 }
@@ -311,6 +324,7 @@ function mount(state: Extract<StartupState, { status: "booting" }>): StartupTran
     sidecar: state.sidecar,
     routePreloaded: state.routePreloaded,
     onboardingDone: !state.firstLaunch,
+    onboardingRetryStarted: false,
     tabsReady: false,
     drawing: state.drawing,
   })
@@ -379,7 +393,7 @@ function themeNotified(state: StartupState) {
 function activeTimer(state: StartupState): StartupTimer | undefined {
   if (state.status === "booting") return state.sidecar ? "hydration" : "sidecar"
 
-  if (state.status === "hydrating") return "hydration"
+  if (state.status === "hydrating") return state.onboardingRetryStarted ? "onboarding" : "hydration"
 
   if (state.status === "fading") return "fade"
 }

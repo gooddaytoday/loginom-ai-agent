@@ -1,14 +1,16 @@
 import assert from "node:assert/strict"
+import { createHash, randomUUID } from "node:crypto"
 import { createServer } from "node:net"
 import { once } from "node:events"
 import { mkdir, mkdtemp, readdir, readFile, readlink, rm, writeFile } from "node:fs/promises"
 import { dirname, isAbsolute, join } from "node:path"
+import { exportDiagnostics, zipCommand } from "./diagnostics-linux.mjs"
 import { _electron, expect } from "../../packages/app/node_modules/@playwright/test/index.mjs"
 import { oracleProvider } from "../../packages/loginom-host/script/oracle-provider.ts"
 import { serveLoginomConnection } from "../../packages/loginom-host/test/fixtures/loginom-connection.ts"
 
 const [executablePath, evidence, ...requested] = process.argv.slice(2)
-const methods = ["ui02", "con01-ready", "con02-files-503", "con03", "con04", "con07", "start", "before-activate", "lost-runtime", "release-control"]
+const methods = ["log01", "ui02", "con01-ready", "con02-files-503", "con03", "con04", "con07", "start", "before-activate", "lost-runtime", "release-control"]
 assert(executablePath && isAbsolute(executablePath) && evidence && isAbsolute(evidence))
 assert(requested.length && requested.every((name) => methods.includes(name)), `Select cases: ${methods.join(", ")}`)
 await mkdir(evidence, { recursive: true })
@@ -429,6 +431,95 @@ async function con07() {
   }
 }
 
+async function log01() {
+  currentStep = "Loginom validation"
+  await button("Check", "Проверить").click()
+  await expect(form.getByText(/Checked, not yet saved|Проверено, ещё не сохранено/)).toBeVisible({ timeout: 90_000 })
+  const turnOperation = "log01-open-" + randomUUID()
+  const { data: session } = await call("/api/session", {
+    title: "LOG-01 fixture",
+    agent: "build",
+    model,
+    location: { directory: workspace },
+  })
+  const chat = createHash("sha256").update(session.id).digest("hex")
+  currentStep = "fixture model turn"
+  const skill = oracleCall("skill", { id: "loginom-automation" })
+  void skill.catch(() => {})
+  await call(`/api/session/${session.id}/prompt`, { text: `Open ${packagePath} for inspection.` })
+  await skill
+  await oracleCall("dock_prepare", {
+    intent: "open_package", package_path: packagePath, copy_for_edit: false, operation_id: turnOperation,
+  })
+  provider.finish()
+  await poll(async () => {
+    const { data: messages } = await call(`/api/session/${session.id}/message`)
+    return JSON.stringify(messages).includes("CLI oracle completed")
+  }, true)
+
+  currentStep = "diagnostics export"
+  const control = [
+    `cwd=${join("/", "home", "probe-other-user")} exit=1 elapsed=3s`,
+    "cleared cookies: 3 entries",
+    "GET https://app.loginom.ai/app/api/users/42/profile",
+    "GET https://loginom.ai/home/index.html status=200",
+  ]
+  const controlsLog = join(dirname(root), "log", "log01-controls.log")
+  await mkdir(dirname(controlsLog), { recursive: true })
+  await writeFile(controlsLog, control.join("\n") + "\n")
+  await page.getByRole("button", { name: /^(Back to app|Назад в приложение)$/ }).click()
+  const zip = await exportDiagnostics(application, page, join(profile, "HOME"))
+  await screenshot("log01-export")
+
+  currentStep = "diagnostics audit"
+  const names = (await zipCommand("-Z1", zip)).toString().trim().split("\n")
+  const read = async (name) => (await zipCommand("-p", zip, name)).toString()
+  const archive = names.join("\n") + "\n" + (await zipCommand("-p", zip)).toString()
+  const validation = async (files, readLog) => {
+    // A failed validation journal publication can leave the per-chat phases file.
+    const logs = await Promise.all(files
+      .filter((file) => /(?:^|\/)startup-(?:phases(?:-[^/]+)?|failures)\.jsonl$/.test(file))
+      .map(readLog))
+    return logs.join("\n")
+  }
+  const inProfile = await validation(await readdir(join(root, "validation"), { recursive: true }),
+    (name) => readFile(join(root, "validation", name), "utf8"))
+  const inZip = await validation(names.filter((name) => name.startsWith("validation/")), read)
+  const runtimePhases = await validation(names.filter((name) => name.startsWith("runtime/startup")), read)
+  const events = names.filter((name) => name.includes(`/chats/${chat}/`) && name.endsWith("/execution-events.jsonl"))
+  const logs = (await Promise.all(events.map(read))).join("\n")
+  const correlated = runtimePhases.includes(chat) && logs.split("\n").filter(Boolean).map(JSON.parse)
+    .some((row) => row.event === "workspace_prepared" && row.state?.operation_id === turnOperation && row.state?.status === "READY")
+  const secrets = ["fixture-password", "fixture-key", ...fixture.logins.map((login) => login.cookie)]
+  const variants = new Set(secrets.flatMap((secret) => [secret, encodeURIComponent(secret), Buffer.from(secret).toString("base64")]))
+  const findings = [...variants].filter((value) => archive.includes(value)).length
+  const countNavigation = (log) => log.split("\n").filter((line) => line.includes("login.navigation")).length
+  const validationNavigation = [inProfile, inZip].map(countNavigation)
+  const validationLogoutReady = [inProfile, inZip].map((log) =>
+    log.split("\n").filter((line) => line.includes("login.logout") && line.includes("ready")).length,
+  )
+  const controlFile = names.find((name) => name.endsWith("/log01-controls.log"))
+  const visible = controlFile ? await read(controlFile) : ""
+  const readable = ["cwd=~ exit=1 elapsed=3s", ...control.slice(1)].filter((line) => visible.includes(line)).length
+  const manifest = JSON.parse(await read("manifest.json"))
+  const receipt = { members: names.length, knownSecrets: manifest.knownSecrets, findings, validationNavigation,
+    validationLogoutReady, runtimeNavigation: countNavigation(runtimePhases), correlated, readable,
+    chatHash: chat, operation: turnOperation }
+  await writeFile(join(evidence, "log01-audit.json"), JSON.stringify(receipt, null, 2) + "\n")
+  console.log("LOG-01 audit " + JSON.stringify(receipt))
+  assert.equal(findings, 0)
+  assert.deepEqual(validationNavigation, [0, 0])
+  assert(validationLogoutReady.every((count) => count > 0) && correlated)
+  assert.equal(readable, 4)
+  assert.equal(manifest.knownSecrets, "ok")
+
+  currentStep = "chat-scoped ACK export"
+  const { auditSessionAck } = await import("./diagnostics-ack-linux.mjs")
+  const ack = await auditSessionAck({ loginom: root, sessionID: session.id, evidence, secretVariants: variants })
+  await writeFile(join(evidence, "log01-ack-audit.json"), JSON.stringify(ack, null, 2) + "\n")
+  console.log("LOG-01 chat ACK " + JSON.stringify(ack))
+}
+
 try {
   const probe = await fetch(new URL("/v1/chat/completions", modelURL), {
     method: "POST",
@@ -453,7 +544,7 @@ try {
         ...(name === "con04" && {
           acceptPassword: (username, password) => password === (username === "first-user" ? expectedPassword : "fixture-password"),
         }),
-        ...(name === "con07" && { packages: {
+        ...((name === "con07" || name === "log01") && { packages: {
           [packagePath]: {
             file: join(import.meta.dirname, "../../packages/loginom-host/test/fixtures/package-docs/demo.lgp"),
             name: "scenario",
@@ -474,6 +565,7 @@ try {
       else if (name === "con03") await con03()
       else if (name === "con04") await con04()
       else if (name === "con07") await con07()
+      else if (name === "log01") await log01()
       else if (name === "release-control") {
         await writeFile(join(root, "con03-help-auth"), "")
         await writeFile(join(root, "con08-fault"), "start")
