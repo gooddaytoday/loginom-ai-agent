@@ -127,7 +127,7 @@ export async function observeStaticSources({load,graph,channelFor,account,reveal
 
 // Download the original file with the existing owned UI capability and verify
 // actual bytes against fixtures generated before the autonomous model run.
-export async function verifyStaticSourceBytes({load,runtime,execute,sources,allowed,account,origin,output}){
+export async function verifyStaticSourceBytes({load,runtime,execute,sources,allowed,account,origin,build,output}){
  const {findNativeStorageRow}=await load('client/lib/text-export-output.mjs');
  const {makeArtifactDownloadCode}=await load('client/lib/executor.mjs');
  const read=async options=>{
@@ -188,7 +188,7 @@ export async function verifyStaticSourceBytes({load,runtime,execute,sources,allo
    const name=path.split('/').at(-1),r=await row(name,s),e=one(r.ui.elements.filter(e=>e.label===name&&e.storage_entry?.kind!=='folder'&&e.storage_entry?.bytes_source==='native_file_store'),'exact source file');
    need(allowed.some(f=>f.bytes===e.storage_entry.bytes),'source size differs before download');
    const downloadPath=join(output,'source-'+proofs.size+'.csv'),artifact={artifact_id:'cold-source-'+proofs.size,name,upload:{directory:own,destination:path,grant_id:'cold-source-readonly'}};
-   const result=await execute(makeArtifactDownloadCode({artifact,snapshot:r,file_ref:e.ref,operation_id:artifact.artifact_id,expected_origin:origin,expected_build:'7.4.2',download_path:downloadPath}));
+   const result=await execute(makeArtifactDownloadCode({artifact,snapshot:r,file_ref:e.ref,operation_id:artifact.artifact_id,expected_origin:origin,expected_build:build,download_path:downloadPath}));
    need(result.status==='SUCCEEDED'&&result.cleanup_complete&&result.output.download_completed,'source download unconfirmed');
    const bytes=await readFile(downloadPath);need(bytes.length<=16777216,'source byte bound');const sha256=createHash('sha256').update(bytes).digest('hex');
    const fixture=one(allowed.filter(f=>f.sha256===sha256&&f.bytes===bytes.length),'source fixture mismatch');
@@ -220,7 +220,7 @@ export async function bindColdExecutions({execute,sources,ctx,ownedExecutions}){
 
 // Inspect every saved export destination and cancel each unchanged wizard.
 // A node label, export basename or prior model receipt cannot select it.
-export async function observeExportDestinations({load,graph,channelFor,execute,includeInputFields=false}){
+export async function observeExportDestinations({load,graph,channelFor,execute,build,includeInputFields=false}){
  const {openPreparedWizard}=await load('client/lib/node-wizard-open.mjs');
  const {closePreparedWizard}=await load('client/lib/node-wizard-close.mjs');
  const {selectPreparedGraphNode}=await load('client/lib/node-graph-selection.mjs');
@@ -268,7 +268,7 @@ export async function observeExportDestinations({load,graph,channelFor,execute,i
     const {makeVariablePortMappingCode}=await load('client/lib/variable-port-mapping.mjs');
     const binding={document_id:target.ref.document_id,workflow_ref:graph.workflow_ref,node:target.ref};
     const origin=await execute('async page=>new URL(page.url()).origin');
-    const code=makeVariablePortMappingCode(binding,{mapping:{direction:'input',kind:'variables',port:0},read_only:true,origin,build:'7.4.2',operation_id:'cold-lgd-variables-'+target.ref.node_id,deadline:Date.now()+30000});
+    const code=makeVariablePortMappingCode(binding,{mapping:{direction:'input',kind:'variables',port:0},read_only:true,origin,build,operation_id:'cold-lgd-variables-'+target.ref.node_id,deadline:Date.now()+30000});
     const readback=await execute(code);
     need(readback.verified===true&&readback.cleanup_complete===true&&readback.independent_readback===true&&readback.source_identity_verified===true,'saved LGD variables unavailable');
     lgdVariables=readback.mapping;

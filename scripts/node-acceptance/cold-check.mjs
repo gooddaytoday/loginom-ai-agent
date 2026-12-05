@@ -60,11 +60,15 @@ const root = resolve(args.resources)
 const load = (name) => import(pathToFileURL(join(root, "runtime", name)).href)
 const { verifyResources } = await load("src/resources.mjs")
 const resources = await verifyResources(root)
-const compatibilityPlatform = resources.manifest.target?.startsWith("win32-")
-  ? "windows"
-  : resources.manifest.target?.startsWith("darwin-")
-    ? "macos"
-    : "linux"
+const { pinActionCatalog, BUNDLED_CATALOG_RELEASES } = await load("client/lib/action-catalog.mjs")
+const pinned = await pinActionCatalog(null, {
+  manifestUri: resources.manifest.actionManifestUri,
+  manifestSha256: resources.manifest.actionManifestSha256,
+  allowCandidate: true,
+  releases: BUNDLED_CATALOG_RELEASES,
+})
+const { compatibility } = pinned
+const build = compatibility.loginom_build
 const { loginBrowser } = await load("src/connection-check.mjs")
 const { makeWorkspacePrepareCode } = await load("client/lib/workspace.mjs")
 const { createNodeTargetBrowserAdapter } = await load("client/lib/node-target-browser.mjs")
@@ -172,7 +176,7 @@ page = context.pages()[0]
   let prepared = await execute(
     makeWorkspacePrepareCode({
       loginomUrl: page.url(),
-      compatibility: { loginom_build: "7.4.2", platform: compatibilityPlatform, browser: "chromium" },
+      compatibility,
       sessionId: session,
       operationId: "cold-open",
       intent: "open_package",
@@ -199,24 +203,24 @@ page = context.pages()[0]
 
   const origin = new URL(config.loginom_url).origin
   const modifiedOptions={sessionId:session,documentId:prepared.document_id,account:config.workflow_profile.loginom_user,
-   packagePath:saved.path,loginomUrl:config.loginom_url,loginomBuild:'7.4.2'};
+   packagePath:saved.path,loginomUrl:config.loginom_url,loginomBuild:build};
   await recordColdPackageModified({execute,record,makeSavedPackageStateCode,options:modifiedOptions,stage:'after_open'});
-  const adapter = createNodeTargetBrowserAdapter({ execute, origin, build: "7.4.2" })
+  const adapter = createNodeTargetBrowserAdapter({ execute, origin, build })
   let graph = await adapter.observe(
     { document_id: prepared.document_id, workflow_ref: prepared.workflow_ref },
     Date.now() + 30_000,
   )
   const loopFor=expected.outputs.some(o=>o.output_node_type==='control.loop'&&o.columns?.some(c=>c.name==='IterationId'));
-  if(expected.nodes.some(n=>n.type==='control.supernode')&&expected.outputs.some(o=>o.output_node_type==='control.supernode'||o.output_node_type==='control.loop'&&o.columns?.some(c=>c.name==='IterationId')))graph=await observeSupernodeSaved({execute,adapter,prepared,origin,session,
-   platform:compatibilityPlatform,makeWorkspacePrepareCode,record,loopFor,expected:loopFor?{...expected,supernode_variables:[{name:'Page',type:'integer',value:99},{name:'Limit',type:'integer',value:2}]}:expected});
+  if(expected.nodes.some(n=>n.type==='control.supernode')&&expected.outputs.some(o=>o.output_node_type==='control.supernode'||o.output_node_type==='control.loop'&&o.columns?.some(c=>c.name==='IterationId')))graph=await observeSupernodeSaved({execute,adapter,prepared,origin,build,session,
+   platform:compatibility.platform,makeWorkspacePrepareCode,record,loopFor,expected:loopFor?{...expected,supernode_variables:[{name:'Page',type:'integer',value:99},{name:'Limit',type:'integer',value:2}]}:expected});
   await recordColdPackageModified({execute,record,makeSavedPackageStateCode,options:modifiedOptions,stage:'after_observe'});
   if(sampling)checkSamplingGraph(expected,graph,samplingBaseline)
 
   let coldChannelSequence=0;
-  const channelFor=(node,id)=>createNodeProcedure({operation:{id:id+'-'+(++coldChannelSequence),action:{action_key:'acceptance.cold_read',revision:'1'},deadline:Date.now()+540000},execute,record,targetOrigin:origin,targetBuild:'7.4.2',maxSteps:4096,
+  const channelFor=(node,id)=>createNodeProcedure({operation:{id:id+'-'+(++coldChannelSequence),action:{action_key:'acceptance.cold_read',revision:'1'},deadline:Date.now()+540000},execute,record,targetOrigin:origin,targetBuild:build,maxSteps:4096,
    preparedNodeContext:{document_id:prepared.document_id,workflow_ref:prepared.workflow_ref,node},wrapMutation:(code,receipt)=>withBrowserReceipt(`(${code})(page)`,{receipt_namespace:session,receipt_id:receipt.id,receipt_signature:receipt.signature,operation_id:receipt.id})});
-  if(graph.supernode_variable_boundary&&expected.outputs.some(o=>o.output_node_type==='control.loop'&&o.columns?.some(c=>c.name==='IterationId')))graph.loop_for=await observeLoopForSaved({graph,prepared,execute,origin,channelFor,record});
-  if(expected.lgd&&!expected.lgd.source_variable&&!expected.lgd.binding)await inspectSavedLgd({load,graph,channelFor,execute,expected,origin});
+  if(graph.supernode_variable_boundary&&loopFor)graph.loop_for=await observeLoopForSaved({graph,prepared,execute,origin,build,channelFor,record});
+  if(expected.lgd&&!expected.lgd.source_variable&&!expected.lgd.binding)await inspectSavedLgd({load,graph,channelFor,execute,expected,origin,build});
   if(expected.coarse_frozen){
    const nodes=graph.nodes.filter(n=>n.type==='preprocessing.coarse_classes');
    if(nodes.length!==1)throw Error('COARSE_FROZEN_ONE_SAVED_NODE');
@@ -233,7 +237,7 @@ page = context.pages()[0]
     const id='cold-source-reveal-'+target.ref.node_id+'-'+(++coldChannelSequence);
     const code=makeColdSourceRevealCode({node:target.ref,type:target.type,
      request:{document_id:prepared.document_id,workflow_ref:prepared.workflow_ref},types:NODE_TYPES,
-     origin,build:'7.4.2',deadline:Date.now()+30000},{readGraph,...viewportHelpers});
+     origin,build,deadline:Date.now()+30000},{readGraph,...viewportHelpers});
     const result=await execute(withBrowserReceipt(`(${code})(page)`,{
      receipt_namespace:session,receipt_id:id,receipt_signature:id,operation_id:id}));
     await record({phase:'cold_source_viewport',node:target.ref,receipt_id:id,result});
@@ -241,12 +245,10 @@ page = context.pages()[0]
      throw Error('COLD_SOURCE_REVEAL_UNCONFIRMED');
    };
    const {createActionRuntime}=await load('client/lib/executor.mjs');
-   const catalog=JSON.parse(await readFile(join(root,'runtime/executor/catalog/actions.json'),'utf8'));
-   const selectors=JSON.parse(await readFile(join(root,'runtime/executor/catalog/selectors.json'),'utf8'));
-   const runtime=createActionRuntime({pinned:{actions:new Map(catalog.actions.map(a=>[a.action_key,a])),selectors:new Map(selectors.selectors.map(s=>[s.symbol,s])),pins:{}},execute,onRecord:record,targetOrigin:origin,targetBuild:'7.4.2',allowCandidate:true});
+   const runtime=createActionRuntime({pinned,execute,onRecord:record,targetOrigin:origin,targetBuild:build,allowCandidate:true});
    const account=config.workflow_profile.loginom_user;
    const before=await observeStaticSources({load,graph:{...graph,nodes:graph.nodes.filter(n=>n.type==='imports.text')},channelFor,account,revealSource});
-   const verified=await verifyStaticSourceBytes({load,runtime,execute,sources:before,allowed:expected.static_sources,account,origin,output:args.output});
+   const verified=await verifyStaticSourceBytes({load,runtime,execute,sources:before,allowed:expected.static_sources,account,origin,build,output:args.output});
    const returned=await adapter.activateWorkflow({document_id:prepared.document_id,workflow_ref:prepared.workflow_ref},{deadline:Date.now()+30000,receipt_id:'cold-return-from-files'});
    if(returned.status!=='SUCCEEDED'||!returned.verified||!returned.cleanup_complete)throw Error('COLD_SOURCE_RETURN_UNCONFIRMED');
    graph=await adapter.observe({document_id:prepared.document_id,workflow_ref:prepared.workflow_ref},Date.now()+30000);
@@ -264,7 +266,7 @@ page = context.pages()[0]
    for(const want of [...variableInventory.outputs].sort((a,b)=>Number(b.node.type==='variables.user')-Number(a.node.type==='variables.user'))){
     const target=selectVariableInventoryNode(graph,want.node),node=target.ref;
     const operation={id:'cold-variable-'+(++coldChannelSequence),action:{action_key:'acceptance.cold_variables',revision:'1'},deadline:Date.now()+540000};
-    const channel=createNodeProcedure({operation,execute,record,targetOrigin:origin,targetBuild:'7.4.2',maxSteps:4096,
+    const channel=createNodeProcedure({operation,execute,record,targetOrigin:origin,targetBuild:build,maxSteps:4096,
      preparedNodeContext:{document_id:prepared.document_id,workflow_ref:prepared.workflow_ref,node},wrapMutation:(code,r)=>withBrowserReceipt(`(${code})(page)`,{receipt_namespace:session,receipt_id:r.id,receipt_signature:r.signature,operation_id:r.id})});
     let result,execution=null;
     if(target.type==='variables.user')result=await channel.readUserVariables();
@@ -292,7 +294,7 @@ page = context.pages()[0]
    if(sources[0].type!=='variables.user'){
     const node=sources[0].ref;
     const operation={id:'cold-text-binding-'+(++coldChannelSequence),action:{action_key:'acceptance.cold_variables',revision:'1'},deadline:Date.now()+540000};
-    const channel=createNodeProcedure({operation,execute,record,targetOrigin:origin,targetBuild:'7.4.2',maxSteps:4096,
+    const channel=createNodeProcedure({operation,execute,record,targetOrigin:origin,targetBuild:build,maxSteps:4096,
      preparedNodeContext:{document_id:prepared.document_id,workflow_ref:prepared.workflow_ref,node},wrapMutation:(code,r)=>withBrowserReceipt(`(${code})(page)`,{receipt_namespace:session,receipt_id:r.id,receipt_signature:r.signature,operation_id:r.id})});
     const driver=createNodeExecutionProcedure(channel,node,{allowDeactivate:true});
     const execution=await runColdExecution({driver,channel,node,operation,record,readReceipt:async r=>(await execute(withBrowserReceipt('null',{receipt_namespace:session,receipt_id:r.id,receipt_signature:r.signature,operation_id:r.operation_id,receipt_read:true}))).output});
@@ -303,10 +305,10 @@ page = context.pages()[0]
   // A bound LGD destination needs the saved variable source's fresh value.
   if(expected.binding_inventory)state.bindingInventory=await (expected.binding_inventory.every(b=>['imports.text','imports.excel'].includes(b.node.type))?observeImportBindingInventory:observeFilterBindingInventory)({load,graph,channelFor,expected,record});
   // The existing inventory audit executes/reads it without changing settings.
-  if(expected.lgd?.binding)await inspectSavedLgd({load,graph,channelFor,execute,expected});
+  if(expected.lgd?.binding)await inspectSavedLgd({load,graph,channelFor,execute,expected,origin,build});
   const types=new Set(expectedOutputs.map(o=>o.output_node_type));
   const destination=expectedOutputs.find(o=>o.output_node_type==='export_input')?.export_destination;
-  const destinations=destination===undefined?undefined:await observeExportDestinations({load,graph,channelFor,execute});
+  const destinations=destination===undefined?undefined:await observeExportDestinations({load,graph,channelFor,execute,build});
   if(expected.excel_sinks)for(const sink of expected.excel_sinks)verifyExcelColdSettings(destinations,sink);
   else if(expected.xlsx_sink)verifyExcelColdSettings(destinations,expected.xlsx_sink);
   if(expected.excel_bindings)verifyExcelColdBindings(destinations,expected);
@@ -400,7 +402,7 @@ page = context.pages()[0]
     execute:processObservation.execute,
     record,
     targetOrigin: origin,
-    targetBuild: "7.4.2",
+    targetBuild: build,
     maxSteps: 4096,
     preparedNodeContext: { document_id: prepared.document_id, workflow_ref: prepared.workflow_ref, node },
     wrapMutation: (code, receipt) =>
@@ -417,7 +419,7 @@ page = context.pages()[0]
   const nativeConfiguration=nativeSource?.configuration;
   if(nativeConfiguration){
    const {prepareCrossTableAncestorExecution}=await load('client/lib/crosstable-ancestor-execution.mjs');
-   await prepareCrossTableAncestorExecution({graph,node,sources:staticSources,operation,execute,record,targetOrigin:origin,targetBuild:'7.4.2',
+   await prepareCrossTableAncestorExecution({graph,node,sources:staticSources,operation,execute,record,targetOrigin:origin,targetBuild:build,
     wrapMutation:(code,r)=>withBrowserReceipt(`(${code})(page)`,{receipt_namespace:session,receipt_id:r.id,receipt_signature:r.signature,operation_id:r.id})});
   }
   const driver = createNodeExecutionProcedure(channel, node, { allowDeactivate: true })
@@ -548,7 +550,7 @@ page = context.pages()[0]
     }
     const chain={imports:staticSources.imports.filter(s=>ancestors.has(s.node_id)),collapses:staticSources.collapses.filter(s=>ancestors.has(s.node_id))};
     const coldStaticSources=await bindColdExecutions({execute,sources:chain,ctx,ownedExecutions});
-    const read=await readCollapseNativeOutput(channel,{sample_rows:50},ctx,{execute,operation,onRecord:record,now:Date.now,exclusiveNodeOperation:()=>true,coldStaticSources,nativeExecutionProof:execution,ownedPreview},{targetOrigin:origin,targetBuild:'7.4.2'},nativeConfiguration);
+    const read=await readCollapseNativeOutput(channel,{sample_rows:50},ctx,{execute,operation,onRecord:record,now:Date.now,exclusiveNodeOperation:()=>true,coldStaticSources,nativeExecutionProof:execution,ownedPreview},{targetOrigin:origin,targetBuild:build},nativeConfiguration);
     if(!read.cleanup_complete)throw Error('COLD_NATIVE_CLEANUP_UNCONFIRMED');
     data=read.ports[0];
   }
@@ -601,12 +603,12 @@ page = context.pages()[0]
   }
   }
   // LGD sources materialize their output definitions on the first cold Execute.
-  if(expected.lgd)await inspectSavedLgd({load,graph,channelFor,execute,expected,origin,outputProperties:true});
-  if(expected.lgd?.source_variable)await inspectSavedLgd({load,graph,channelFor,execute,expected,origin});
+  if(expected.lgd)await inspectSavedLgd({load,graph,channelFor,execute,expected,origin,build,outputProperties:true});
+  if(expected.lgd?.source_variable)await inspectSavedLgd({load,graph,channelFor,execute,expected,origin,build});
   // REST-dependent schemas are restored by cold execution. Inspect the saved
   // export input only after its source has executed and its output was read.
   if(exportInput){
-   const [savedExport]=await observeExportDestinations({load,channelFor,execute,includeInputFields:true,
+   const [savedExport]=await observeExportDestinations({load,channelFor,execute,build,includeInputFields:true,
     graph:{...graph,nodes:graph.nodes.filter(n=>n.ref.node_id===exportInput.export_node_id)}});
    if(savedExport.node_id!==exportInput.export_node_id)throw Error('COLD_EXPORT_INPUT_MAPPING_CHANGED');
    exportInput.input_fields=savedExport.input_fields;
@@ -646,7 +648,7 @@ page = context.pages()[0]
       account: config.workflow_profile.loginom_user,
       packagePath: saved.path,
       loginomUrl: config.loginom_url,
-      loginomBuild: "7.4.2",
+      loginomBuild: build,
       tabTid: prepared.workflow_ref.tab_tid,
       diagnosticDiscard: true,
       diagnosticWaitForIdle: true,
@@ -713,7 +715,7 @@ page = context.pages()[0]
     if(budget>0)try {
       const timeout=new Promise(resolve=>{timer=setTimeout(()=>resolve({status:'unavailable',reason:'diagnostic_timeout'}),budget)})
       snapshot=await Promise.race([timeout,rawExecute(makeColdOpenDiagnosticCode({loginomUrl:config.loginom_url,
-        loginomBuild:'7.4.2',account:config.workflow_profile.loginom_user}))])
+        loginomBuild:build,account:config.workflow_profile.loginom_user}))])
     } catch {snapshot={status:'unavailable',reason:'diagnostic_read_failed'}} finally {clearTimeout(timer)}
     await record({phase:'cold_open_refused_native',open_failure:state.openFailure,snapshot})
       .catch(()=>{state.openDiagnosticUnconfirmed=true})
@@ -727,13 +729,13 @@ page = context.pages()[0]
     state.cleanupAttempted=true
     await rawExecute(
       failedOpen?makeFailedOpenCleanupCode({sessionId:session,operationId:'cold-open',account:config.workflow_profile.loginom_user,
-        packagePath:saved.path,loginomUrl:config.loginom_url,loginomBuild:'7.4.2'}):makePackageCleanupCode({
+        packagePath:saved.path,loginomUrl:config.loginom_url,loginomBuild:build}):makePackageCleanupCode({
         sessionId: session,
         documentId: state.prepared.document_id,
         account: config.workflow_profile.loginom_user,
         packagePath: saved.path,
         loginomUrl: config.loginom_url,
-        loginomBuild: "7.4.2",
+        loginomBuild: build,
         tabTid: state.prepared.workflow_ref.tab_tid,
         diagnosticReadOnly: readOnly,
         // Cancellation has no complete persisted-change inventory proving

@@ -3,10 +3,10 @@
 <!-- mode: xlsx -->
 ## Импорт XLSX
 
-Исходная XLSX: `imports.excel`, `mode:"xlsx"`, проверенные `parameters.source` и
-`excel.source_path`. `sheet_name` — точное имя листа с пробелами/регистром;
+`imports.excel`, `mode:"xlsx"`: проверь `parameters.source`, `excel.source_path`.
+`sheet_name` — имя листа с точными пробелами/регистром;
 без него первый, при `source_switch` прежний. `header_rows`: 1–1000;
-`columns`: все 1–64 поля в исходном порядке с `name`, `label`, `type`.
+`columns`: все 1–64 поля по порядку исходника с `name`, `label`, `type`.
 Имя — ASCII identifier; иной исходный заголовок — `source_name`.
 Прокрути к правым полям. Сохраняй NULL.
 Не добавляй Калькулятор/JavaScript для диапазона, Boolean, ширины или списка.
@@ -61,13 +61,12 @@ All запрещает `columns`; new допускает их отсутстви
 Меняй только переменную, затем ТОТ ЖЕ узел: ровно `parameters:{excel:{}}` (без source),
 `bindings:[]`, пустые inputs/mappings, и после Save/reopen. Проверь `configuration.bindings`.
 
-## Несколько книг и маска
+## Книги и маска
 
-Книги одной структуры — ОДИН `imports.excel`, каждой свой storage ref
-(`dock_storage_list`): `source:{kind:"verified_sources",sources}`
+Книги одной схемы → один `imports.excel`. Ref каждой из `dock_storage_list`:
+`source:{kind:"verified_sources",sources}`
 в порядке `excel.source_paths` (2–16) либо `excel.source_mask:"<каталог>/a-*.xlsx"`
 (`*` только в имени, refs ВСЕХ совпадений). Лист, `header_rows`, `columns` общие.
-Список→маска: `existing`, тот же `node_id`, всё заново. По умолчанию
-последовательно; `parallel_processing:true`, `max_threads` из схемы — без
-гарантии порядка строк. Проверь `configuration.readback.source`.
+Список→маска: `existing`, тот же `node_id`, полный ввод. По умолчанию последовательно. `parallel_processing:true` + `max_threads` из схемы: порядок
+строк не гарантирован. Сверь `configuration.readback.source`.
 <!-- /mode -->

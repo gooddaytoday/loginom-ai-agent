@@ -1,0 +1,7 @@
+{
+  "schema_version": 1,
+  "status": "candidate",
+  "catalog_version": "2026.12.04-studio-75-windows-candidate",
+  "manifest_uri": "viking://resources/loginom-dock/catalogs/executor-preview/releases/2026.12.04-studio-75-windows-candidate/manifest.json",
+  "manifest_sha256": "f2ad661d9ff718b37a8d1e22fc0bbaa6fb6d36f89488a5b55b12d1936723d6fa"
+}

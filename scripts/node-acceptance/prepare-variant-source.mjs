@@ -47,7 +47,7 @@ try {
    wrapMutation:(code,receipt)=>withBrowserReceipt(`(${code})(page)`,{receipt_namespace:sid,receipt_id:receipt.id,receipt_signature:receipt.signature,operation_id:receipt.id})});
   const before=await observeStaticSources({load,graph,channelFor,account:config.username});
   const beforeSettings=verifyPreparedSourceSettings(before,nodes,fixture);
-  await verifyStaticSourceBytes({load,runtime,execute,sources:before,allowed:[fixture.file],account:config.username,origin:runtimeConfig.targetOrigin,output:dir});
+  await verifyStaticSourceBytes({load,runtime,execute,sources:before,allowed:[fixture.file],account:config.username,origin:runtimeConfig.targetOrigin,build:runtimeConfig.targetBuild,output:dir});
   const returned=await adapter.activateWorkflow({document_id:prepared.document_id,workflow_ref:prepared.workflow_ref},{deadline:Date.now()+30000,receipt_id:'verified-source-return'});
   need(returned.status==='SUCCEEDED'&&returned.verified&&returned.cleanup_complete,'source return unconfirmed');
   graph=await adapter.observe({document_id:prepared.document_id,workflow_ref:prepared.workflow_ref},Date.now()+30000);

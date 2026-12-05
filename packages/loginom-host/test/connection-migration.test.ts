@@ -93,14 +93,18 @@ for (const [name, codec] of [
     } finally { await f.close() }
   })
 
-  for (const url of ["https://app.loginom.ai", "https://app.loginom.ai/app/", "https://app.loginom.ai/app/?testable=true"]) {
+  for (const url of ["https://app.loginom.ai", "https://app.loginom.ai/app/", "https://app.loginom.ai/app/?testable=true", "https://app.loginom.ai/app/?TeStAbLe=true&AGENT=false&lang=ru"]) {
     test(`${name}: v0.4.0 preserves a legacy public host and its credentials (${url})`, async () => {
       const f = await fixture(codec)
       try {
         await f.legacy(url)
         const before = await readFile(join(f.directory, "connection.json"), "utf8")
         const history = await f.history()
-        await f.start()
+        const service = await f.start()
+        const publicUrl = url.includes("?")
+          ? url.includes("lang=ru") ? "https://app.loginom.ai/app/?lang=ru" : "https://app.loginom.ai/app/"
+          : url
+        expect(await service.api.status()).toMatchObject({ url: publicUrl, generation: 1, revision: 1 })
         expect(await readFile(join(f.directory, "connection.json"), "utf8")).toBe(before)
         expect(await f.history()).toBe(history)
         expect(await f.store.read()).toMatchObject({ url, password: original.password, username: original.username })
@@ -177,7 +181,12 @@ for (const [name, codec] of [
     })
   }
 
-  for (const url of [original.url, original.url.slice(0, -1), `${original.url}?testable=true`]) {
+  for (const [url, expected] of [
+    [original.url, original.url],
+    [original.url.slice(0, -1), original.url.slice(0, -1)],
+    [`${original.url}?testable=true`, original.url],
+    [`${original.url}?TeStAbLe=true&AGENT=false&lang=ru`, `${original.url}?lang=ru`],
+  ]) {
     test(`${name}: explicit old-default URL survives setup, status and a fresh process (${url})`, async () => {
       const f = await fixture(codec)
       try {
@@ -188,7 +197,6 @@ for (const [name, codec] of [
         })
         await first.api.save({ revision: 0, validationId: validation.validationId })
         await first.settled()
-        const expected = url.includes("?") ? original.url : url
         expect(await first.api.status()).toMatchObject({ url: expected, generation: 1, state: "ready" })
         expect(await f.store.read()).toMatchObject({ url: expected, urlSource: "explicit", generation: 1 })
         expect(await first.api.read()).not.toHaveProperty("urlSource")

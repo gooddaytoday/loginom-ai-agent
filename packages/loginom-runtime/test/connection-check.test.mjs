@@ -129,17 +129,17 @@ test("browser launch retains a sanitized cause and phase before normalizing the 
   }
 })
 
-test("public Loginom root bypasses the redirect that drops testable", () => {
-  assert.equal(loginomAddress("https://app.loginom.ai"), "https://app.loginom.ai/app/?testable=true")
-  assert.equal(loginomAddress("https://app.loginom.ai/?lang=ru"), "https://app.loginom.ai/app/?lang=ru&testable=true")
-  assert.equal(loginomAddress("https://app.loginom.ai/custom/"), "https://app.loginom.ai/custom/?testable=true")
-  assert.equal(loginomAddress("https://private.example/"), "https://private.example/?testable=true")
+test("public Loginom root bypasses the redirect that drops query parameters", () => {
+  assert.equal(loginomAddress("https://app.loginom.ai"), "https://app.loginom.ai/app/?agent=true")
+  assert.equal(loginomAddress("https://app.loginom.ai/?lang=ru"), "https://app.loginom.ai/app/?lang=ru&agent=true")
+  assert.equal(loginomAddress("https://app.loginom.ai/custom/"), "https://app.loginom.ai/custom/?agent=true")
+  assert.equal(loginomAddress("https://private.example/"), "https://private.example/?agent=true")
 })
 
-test("Loginom URL preserves parameters and replaces testable without credentials", () => {
+test("Loginom URL preserves parameters and replaces automation parameters without credentials", () => {
   assert.equal(
-    loginomAddress("http://example.test/app/?a=b&testable=false"),
-    "http://example.test/app/?a=b&testable=true",
+    loginomAddress("http://example.test/app/?TeStAbLe=true&AGENT=false&a=b&agent=false&testable=false&a=c"),
+    "http://example.test/app/?a=b&a=c&agent=true",
   )
   assert.throws(() => loginomAddress("file:///tmp/app"))
   assert.throws(() => loginomAddress("http://user:secret@example.test/app/"))
@@ -159,6 +159,7 @@ for (const [initial, password, expected] of [
         calls = []
       let visible = false
       const account = "User"
+      const address = password ? "http://example.test/app/?TeStAbLe=true&AGENT=false&lang=ru" : "http://example.test/app/"
       const locator = (selector) => ({
         locator(child) {
           assert.equal(child, "input")
@@ -198,7 +199,7 @@ for (const [initial, password, expected] of [
           return { jsonValue: async () => "authenticated", dispose: async () => {} }
         },
         async goto(url) {
-          assert.equal(url, "http://example.test/app/?testable=true")
+          assert.equal(url, password ? "http://example.test/app/?lang=ru&agent=true" : "http://example.test/app/?agent=true")
         },
         locator(selector) {
           assert.ok(selector.includes("LoginForm;Login;") || selector.includes("btnAvatar"))
@@ -208,7 +209,7 @@ for (const [initial, password, expected] of [
           return account
         },
       }
-      assert.deepEqual(await loginPage(page, { url: "http://example.test/app/", username: account, password }), {
+      assert.deepEqual(await loginPage(page, { url: address, username: account, password }), {
         authenticated: true,
       })
       assert.deepEqual(
@@ -223,7 +224,7 @@ for (const [initial, password, expected] of [
         ["click"],
       ])
       await assert.rejects(
-        loginPage(page, { url: "http://example.test/app/", username: "Other", password: "secret" }),
+        loginPage(page, { url: address, username: "Other", password: "secret" }),
         /LOGINOM_ACCOUNT_MISMATCH/,
       )
       assert.equal(

@@ -8,7 +8,7 @@ export function makePackageCleanupCode(options) {
   const {sessionId, documentId, account, packagePath, loginomUrl, loginomBuild, tabTid, timeoutMs = 8000, diagnosticDiscard = false, diagnosticReadOnly = false, diagnosticWaitForIdle = false, unsavedDraft = false} = options;
   if (![sessionId, documentId, account, tabTid].every(v => typeof v === 'string' && v.length > 0 && v.length <= 200)
       || (unsavedDraft ? packagePath !== null : typeof packagePath !== 'string' || !/^\/(?:[^/\\\x00-\x1f]+\/)*[^/\\\x00-\x1f]+\.lgp$/.test(packagePath)
-      || packagePath.split('/').some(p => p === '.' || p === '..')) || loginomBuild !== '7.4.2'
+      || packagePath.split('/').some(p => p === '.' || p === '..')) || !['7.4.2', '7.5.0-beta+build.8672'].includes(loginomBuild)
       || typeof unsavedDraft !== 'boolean' || unsavedDraft && (diagnosticDiscard || diagnosticReadOnly || diagnosticWaitForIdle)
       || typeof diagnosticReadOnly !== 'boolean' || typeof diagnosticDiscard !== 'boolean'
       || typeof diagnosticWaitForIdle !== 'boolean' || diagnosticWaitForIdle && !diagnosticDiscard
@@ -101,7 +101,7 @@ function bindFailedOpen(o) {
 // Journal snapshot only: no preparation binding or native mutations.
 export function makeColdOpenDiagnosticCode({loginomUrl,loginomBuild,account}) {
   const origin=new URL(loginomUrl).origin;
-  if(loginomBuild!=='7.4.2'||typeof account!=='string'||!account)throw Error('Exact diagnostic context required');
+  if(!['7.4.2','7.5.0-beta+build.8672'].includes(loginomBuild)||typeof account!=='string'||!account)throw Error('Exact diagnostic context required');
   return `async page=>page.evaluate(${readColdOpenFailure.toString()},${JSON.stringify({origin,loginomBuild,account})})`;
 }
 function readColdOpenFailure(o) {

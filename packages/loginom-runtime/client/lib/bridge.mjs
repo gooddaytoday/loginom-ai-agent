@@ -154,6 +154,7 @@ export async function createBridge(config, session, { browserTransport: managedB
   let saveSequence=0;
   let lastSavedPackage = null;
   let ownedUnsavedDraft = null;
+  let preparationMayHaveEffects = false;
   // Save As closes the package and reopens it in a new tab. Until a new
   // preparation, the original receipt no longer owns that tab for cleanup.
   let reopenedSave = null;
@@ -471,6 +472,9 @@ export async function createBridge(config, session, { browserTransport: managedB
           let workspace = null;
           if (actionRuntime) {
             workspace = await dockGate(request.params.name, async () => {
+              const previous = session.metadata.workspacePreparation;
+              preparationMayHaveEffects ||= previous?.attempted === true
+                && (previous.effect_possible !== false || previous.state?.status === 'READY');
               const state = await prepareWorkspaceSession({ metadata: session.metadata,
               request: preparationRequest, signal: extra.signal,
               assertAllowed() {
@@ -485,12 +489,15 @@ export async function createBridge(config, session, { browserTransport: managedB
                   extra.signal.throwIfAborted();
                   const identityCode=makeWorkspacePrepareCode({...options,intent:'new_draft',packagePath:null,identityOnly:true,timeoutMs:remaining()});
                   const identity=parseWorkspacePreparation(await browser.callTool({name:'browser_run_code_unsafe',arguments:{code:identityCode}},undefined,{timeout:remaining()+1000}));
-                  if(identity.status==='NOT_READY'&&identity.effect_possible===false&&identity.created_draft===false)return identity;
+                  if(identity.effect_possible===false&&identity.created_draft===false
+                    &&(identity.status==='NOT_READY'||identity.status==='INCOMPATIBLE'&&identity.reason==='UI_BUILD_MISMATCH'))return identity;
                   if(identity.status!=='BOUND')throw Error('Local package storage identity is not ready: '+identity.reason);
                   session.metadata.storageBinding=createStorageBinding({sessionId:session.metadata.sessionId,origin:new URL(config.loginomUrl).origin,
                     build:identity.target.loginom_build,documentId:identity.document_id,account:identity.loginom_account,directories:config.storageDirectories});
                   extra.signal.throwIfAborted();
                   const budget=remaining();if(budget<1000)throw Error('Local package upload deadline elapsed');
+                  // Upload can have an effect even if the later Open does not.
+                  preparationMayHaveEffects=true;
                   const delivered=await actionRuntime.deliverPackageArtifact({operation_id:'package-'+randomUUID(),artifact_id:privatePackage.artifact_id,
                     upload_grant_id:privatePackage.upload.grant_id,budget_ms:budget},{signal:extra.signal});
                   const proof=delivered.outcome;
@@ -1020,6 +1027,13 @@ export async function createBridge(config, session, { browserTransport: managedB
           await browserGate(async () => {});
         const prepared = session.metadata.workspacePreparation;
         const preparationRequest = prepared?.identity ? JSON.parse(prepared.identity) : null;
+        // A fresh build refusal never reaches Open or creates a draft.
+        const refusedBuildBeforeEffect = normalCleanup && !preparationMayHaveEffects
+          && !lastSavedPackage && !ownedUnsavedDraft && prepared?.state?.status === 'INCOMPATIBLE'
+          && prepared.state.reason === 'UI_BUILD_MISMATCH' && prepared.state.phase === 'ui_build'
+          && prepared.operation_id === preparationRequest?.operation_id
+          && prepared.state.operation_id === prepared.operation_id && prepared.state.session_id === session.metadata.sessionId
+          && prepared.effect_possible === false && prepared.state.effect_possible === false && prepared.state.created_draft === false;
         // A refusal in a fresh continuation has no Save receipt. Its confirmed
         // Open can still identify the package; native cleanup must prove it clean
         // and retain every account/node/tab guard before closing without Save.
@@ -1078,7 +1092,8 @@ export async function createBridge(config, session, { browserTransport: managedB
               // effect. Keep every unsettled-work and native dirty-state guard.
               actionRuntime.assertPreparationAllowed();
               if (actionRuntime.hasUnsettledWork() || recovery.unsettled() || clipboardUncertain || heldLeases.size > 0) throw Error('Unsettled work prevents package cleanup');
-              if (session.metadata.workspaceReady !== true && !unsavedDraft && !failedOpen || !packagePath && !unsavedDraft || !saveOperationId && !openedPackage && !unsavedDraft && !failedOpen
+              if (refusedBuildBeforeEffect) cleanup = {status:'SKIPPED_UNPREPARED'};
+              else if (session.metadata.workspaceReady !== true && !unsavedDraft && !failedOpen || !packagePath && !unsavedDraft || !saveOperationId && !openedPackage && !unsavedDraft && !failedOpen
                   || normalCleanup && lastSavedPackage && lastSavedPackage.document_id !== prepared.state?.document_id) {
                 cleanup = {status:'BLOCKED', reason:'CONFIRMED_SAVE_REQUIRED'};
               } else cleanup = await browserGate(async () => {

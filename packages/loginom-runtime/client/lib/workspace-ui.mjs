@@ -4275,6 +4275,8 @@ function readRenderedInputMapping(observation) {
                 if(state.tableFormatDefinition?.signature!==signature)state.tableFormatDefinition={signature,schema_id:'table-format-'+state.epoch+'-'+(++state.sequence)};
                 const end=Math.min(metadata.length,tableFormatPage.offset+tableFormatPage.limit),visibleIndices=[];
                 metadataFields=metadata.slice(tableFormatPage.offset,end);
+                // Studio 8672 paints one-based ordinals while its Ext store retains zero-based indexes.
+                const sourceIndexBase=globalThis.bg?.app?.Version==='7.5.0-beta+build.8672'?1:0;
                 const gb=boxOf(grid),insideGrid=e=>{const b=boxOf(e);return onScreen(e)&&b.x>=gb.x-1&&b.y>=gb.y-1&&b.x+b.width<=gb.x+gb.width+1&&b.y+b.height<=gb.y+gb.height+1;};
                 for(const row of nativeRows) {
                   charge();const index=Number(row.getAttribute('data-recordindex')),f=metadata[index];
@@ -4283,7 +4285,7 @@ function readRenderedInputMapping(observation) {
                   const cells=[...row.querySelectorAll('td[data-tid]')],labels=cells.filter(e=>(getTid(e)??'').startsWith(base+'colDisplayName_'));
                   const sources=cells.filter(e=>(getTid(e)??'').startsWith(base+'colSourceColumnIndex_'));
                   if(labels.length!==1||sources.length!==1||!insideGrid(labels[0])||!insideGrid(sources[0])
-                    ||textOf(labels[0],true)!==short(f.label)||textOf(sources[0],true)!==String(f.source_index)){cacheValid=false;break;}
+                    ||textOf(labels[0],true)!==short(f.label)||textOf(sources[0],true)!==String(f.source_index+sourceIndexBase)){cacheValid=false;break;}
                   const icons=[...labels[0].querySelectorAll('[class*="bg-TBGDataType-dt"]')];charge();
                   const nativeTypes={boolean:'Boolean',datetime:'DateTime',real:'Float',integer:'Integer',string:'String',variant:'Variant'};
                   if(icons.length!==1||!icons[0].classList.contains('bg-TBGDataType-dt'+nativeTypes[f.type])){cacheValid=false;break;}

@@ -29,7 +29,8 @@ test('a retained preparation cannot mask a settled node worker using the same ID
 });
 
 for(const action of ['package.save_checkpoint','package.save_as'])
-for(const fault of ['none','retry-restore','recover-owner','recover-awaiting','reopened','stale-navigation','path','graph','guid','type','account','document','native-session','dirty'])
+for(const fault of ['same-path-fail','same-path-replace','same-path-completed','none','retry-restore','recover-owner','recover-awaiting','reopened','reused-detached',
+ 'reused-connected','reused-unknown','new-tid-connected','stale-navigation','path','graph','guid','type','account','document','native-session','dirty'])
 test(action+' reconciles a lost Save As response without repeating Save: '+fault,async()=>{
  const page=await restSavePage([fault==='dirty'],false),binding={...page.storageBinding,loginom_build:build};
  page.staleSavedNavigation=fault==='stale-navigation';
@@ -41,13 +42,35 @@ test(action+' reconciles a lost Save As response without repeating Save: '+fault
  if(fault==='retry-restore')page.context.Ext.Msg={cfg:{}};
  const engine=runtime(page,{getStorageBinding:()=>binding,
   execute:(code,options)=>page.execute(withStorageIdentity(code,binding,options?.storageSession))});
- const path='/user/data/packages/lost-save.lgp',click=page.click.bind(page),initialPath=page.packagePath;
+ const path='/user/data/packages/lost-save.lgp',click=page.click.bind(page);
+ const samePath=fault.startsWith('same-path-'),completed=fault==='same-path-completed';
+ const unconfirmed=samePath&&!completed,conflict_policy=fault==='same-path-fail'||!samePath?'fail':'replace';
+ if(samePath){
+  page.packagePath=path;
+  page.storage.set(path,{nodes:structuredClone(page.nodes),edges:structuredClone(page.edges)});
+ }
+ const initialPath=page.packagePath;
+ let overwriteConfirmations=0,stoppedAfterCompletion=false;
+ const stopAfterCompletion=()=>{
+  if(completed&&page.saveWrites===1&&!stoppedAfterCompletion){
+   stoppedAfterCompletion=true;
+   throw Error('Save reply lost after the native flow completed');
+  }
+ };
+ const evaluate=page.evaluate.bind(page);
+ page.evaluate=async(fn,...args)=>{
+  if(action==='package.save_checkpoint'&&fn.toString().includes('Package reference inventory exceeds bound'))stopAfterCompletion();
+  return evaluate(fn,...args);
+ };
  let restoring=fault.startsWith('recover-');
  page.click=async item=>{
+  if(action==='package.save_as'&&item.symbol==='packages.menu')stopAfterCompletion();
+  if(item.symbol==='message.yes')overwriteConfirmations++;
   await click(item);
-  if(item.symbol==='file_dialog.confirm'&&page.saveWrites===1){
-   // The native application has committed Save As; its response is lost and
-   // the connection prompt replaces the file dialog before the action reads it.
+  if(item.symbol==='file_dialog.confirm'&&(unconfirmed||!samePath&&page.saveWrites===1)){
+   // The connection prompt can replace the Save UI before the action observes
+   // either the overwrite question or the successful write.
+   if(unconfirmed){assert.equal(page.conflict,true);page.dialog=null;}
    page.conflict=true;page.conflictText='Обнаружен разрыв связи. Восстановить сессию?';
    connection.Connected=false;form.FReconnecting=true;
   }
@@ -74,12 +97,19 @@ test(action+' reconciles a lost Save As response without repeating Save: '+fault
   return locator(query);
  };
  page.waitForFunction=async fn=>assert.equal(await page.evaluate(fn),true);
- const stopped=await engine.run(action,{path,conflict_policy:'fail'},{operationId:'lost-save'});
+ const stopped=await engine.run(action,{path,conflict_policy},{operationId:'lost-save'});
  assert.equal(stopped.status,'AMBIGUOUS',JSON.stringify(stopped));
  assert.equal(cancelledRecovery,0,'cleanup must not cancel the native recovery prompt and log out');
- const original=page.context.__loginomDockPreparationV1.receipts.get('prepared'),oldPackage=original.packageNode;
- if(fault==='reopened'){
-  page.prefix='MF;TF-2';page.tabTid='MF;cntMain;cntWorkspace;Workspace;t.br;tb-2';page.onReopen();
+ const original=page.context.__loginomDockPreparationV1.receipts.get('prepared');
+ const oldPackage=original.packageNode,oldTab=original.tab,oldWorkflow=original.nodeTargetWorkflowNode;
+ const reopened=fault==='reopened'||fault==='reused-detached';
+ const unclearOwner=['reused-connected','reused-unknown','new-tid-connected'].includes(fault);
+ if(reopened||unclearOwner){
+  if(fault==='reopened'||fault==='new-tid-connected'){
+   page.prefix='MF;TF-2';page.tabTid='MF;cntMain;cntWorkspace;Workspace;t.br;tb-2';
+  }
+  if(fault!=='reused-unknown')oldTab.isConnected=!reopened;
+  page.onReopen();
  }
  if(fault==='path')page.packagePath='/user/data/packages/other.lgp';
  if(fault==='graph')page.nodes.pop();
@@ -112,16 +142,43 @@ test(action+' reconciles a lost Save As response without repeating Save: '+fault
  }
  const inspected=await engine.inspect({operationId:'lost-save'});
  assert.equal(inspected.output.outcome.effect_possible,true,'Inspection must retain the original possible Save effect');
+ if(unconfirmed){
+  assert.ok(stopped.trace.some(e=>e.event==='save_requested'&&e.path===path));
+  assert.equal(stopped.trace.some(e=>e.event==='save_flow_completed'),false);
+  assert.equal(page.saveWrites,0);
+  assert.equal(overwriteConfirmations,0);
+  assert.equal(inspected.output.state,'pending');
+  assert.equal(inspected.output.outcome.status,'AMBIGUOUS');
+  const repeated=await engine.run(action,{path,conflict_policy},{operationId:'lost-save'});
+  assert.equal(repeated.status,'AMBIGUOUS');
+  assert.equal(page.saveWrites,0);
+  assert.equal(overwriteConfirmations,0);
+  assert.equal(original.tab,oldTab);
+  return;
+ }
+ if(completed){
+  assert.equal(stoppedAfterCompletion,true);
+  assert.ok(stopped.trace.some(e=>e.event==='save_flow_completed'&&e.path===path));
+  assert.equal(inspected.output.state,'resolved',JSON.stringify(inspected));
+  assert.equal(inspected.output.outcome.status,'SUCCEEDED');
+  assert.equal(page.saveWrites,1);
+  assert.equal(overwriteConfirmations,1);
+  return;
+ }
  const mismatch=['path','graph','guid','type'].includes(fault);
- const protectedIdentity=['account','document','native-session','dirty'].includes(fault);
+ const protectedIdentity=unclearOwner||['account','document','native-session','dirty'].includes(fault);
  if(mismatch||protectedIdentity){
   assert.equal(inspected.output.state,protectedIdentity?'pending':'resolved',JSON.stringify(inspected));
   assert.equal(inspected.output.outcome.status,protectedIdentity?'AMBIGUOUS':'NOT_APPLIED');
   if(mismatch)assert.equal(inspected.output.outcome.error.code,'SAVE_RESULT_MISMATCH');
-  assert.equal(original.packageNode,oldPackage);assert.equal(page.saveWrites,1);
-  if(mismatch){
+  assert.equal(original.tab,oldTab);
+  assert.equal(original.packageNode,oldPackage);
+  assert.equal(original.nodeTargetWorkflowNode,oldWorkflow);
+  assert.equal(page.saveWrites,1);
+  if(mismatch||unclearOwner){
    const repeated=await engine.run(action,{path,conflict_policy:'fail'},{operationId:'lost-save'});
-   assert.equal(repeated.status,'NOT_APPLIED');assert.equal(repeated.effect_possible,true);assert.equal(page.saveWrites,1);
+   assert.equal(repeated.status,mismatch?'NOT_APPLIED':'AMBIGUOUS');
+   assert.equal(repeated.effect_possible,true);assert.equal(page.saveWrites,1);
   }
   if(fault==='dirty'){
    connection.Session.IsPackageModified=async()=>false;
@@ -135,11 +192,16 @@ test(action+' reconciles a lost Save As response without repeating Save: '+fault
  assert.equal(inspected.output.state,'resolved',JSON.stringify(inspected));
  assert.equal(inspected.output.outcome.status,'SUCCEEDED');
  assert.equal(inspected.output.outcome.output.package_ref.path,path);
+ assert.equal(inspected.output.outcome.output.reopened,reopened);
+ const savedContinuations=inspected.output.outcome.trace.find(e=>e.event==='save_continuations_observed');
+ assert.equal(savedContinuations.reopened,reopened);
+ assert.equal(savedContinuations.native_identity_verified,true);
+ if(action==='package.save_checkpoint')assert.equal(inspected.output.outcome.output.workflow_preserved,!reopened);
  assert.equal(page.saveWrites,1);assert.equal(restores,fault==='retry-restore'?2:1);
  assert.equal(page.context.__loginomDockPreparationV1.receipts.get('prepared').packageNode,
   form.Items.Workspace.getActiveTab().Controller.Node.data.node.ParentNode);
  if(fault==='none')assert.equal(prepared.nodeTargetPortIdentities?.get(nativePort)?.tid,portIdentity.tid);
- if(fault==='reopened')assert.equal(prepared.nodeTargetPortIdentities,undefined);
+ if(reopened)assert.equal(prepared.nodeTargetPortIdentities,undefined);
  const repeated=await engine.run(action,{path,conflict_policy:'fail'},{operationId:'lost-save'});
  assert.equal(repeated.status,'SUCCEEDED');assert.equal(page.saveWrites,1);
  if(fault==='stale-navigation'){
@@ -1001,6 +1063,29 @@ test('ordinary Save As rebinds preparation before the next workflow activation',
  assert.match((await activate()).error,/Prepared workflow receipt changed/);
  assert.equal(page.modifiedReads,0);assert.equal(page.saveWrites,1);
  assert.equal(saved.trace.some(e=>e.event==='rest_package_normalization'),false);
+});
+
+for(const detached of [true,false])test('Save As with a reused native tab ID requires the old tab to be detached: '+detached,async()=>{
+ const page=await restSavePage([false],false),reopen=page.onReopen;
+ const original=page.context.__loginomDockPreparationV1.receipts.get('prepared');
+ const oldTab=original.tab,oldPackage=original.packageNode,tabTid=page.tabTid,prefix=page.prefix;
+ page.onReopen=()=>{
+  page.tabTid=tabTid;page.prefix=prefix;
+  oldTab.isConnected=!detached;
+  reopen();
+ };
+ const saved=await run(page,'package.save_as',{path:'/user/data/packages/reused-tab.lgp',conflict_policy:'fail'});
+ assert.deepEqual(page.events.filter(event=>event.startsWith('package_')),['package_closed','package_reopened']);
+ assert.equal(saved.status,detached?'SUCCEEDED':'AMBIGUOUS',JSON.stringify(saved));
+ if(detached){
+  const continuation=saved.trace.find(e=>e.event==='save_continuations_observed')?.continuations[0];
+  assert.equal(continuation?.workflow_ref.tab_tid,tabTid);
+  assert.notEqual(original.tab,oldTab);
+  assert.notEqual(original.packageNode,oldPackage);
+ }else{
+  assert.match(saved.error.message,/Saved workflow close was not confirmed/);
+  assert.equal(original.tab,oldTab);
+ }
 });
 
 for(const fault of ['native-node','package-path'])test('ordinary Save As refuses a foreign reopened identity: '+fault,async()=>{

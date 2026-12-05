@@ -46,13 +46,15 @@ test('explicit storage directories preserve user names and restrict each purpose
   assert.throws(() => requireStorageDestination('/operator/Результаты/result.lgp', directories, 'exports'));
 });
 
-test('native account/document changes stop browser work before its effect', async () => {
-  const binding=createStorageBinding({sessionId:'session',origin:'http://loginom.local',build:'7.4.2',documentId:'doc',account:'operator',directories});
-  const connection={Connected:true,UserName:'operator'}, globals={location:{origin:'http://loginom.local'},bg:{app:{Version:'7.4.2',Application:{FInstance:{FMainForm:{FMapTree:{FServerConnection:connection}}}}}},__loginomDockPreparationV1:{id:'doc'}};
+for (const build of ['7.4.2', '7.5.0-beta+build.8672']) test('native account/document changes stop browser work before its effect: '+build, async () => {
+  const binding=createStorageBinding({sessionId:'session',origin:'http://loginom.local',build,documentId:'doc',account:'operator',directories});
+  const connection={Connected:true,UserName:'operator'}, globals={location:{origin:'http://loginom.local'},bg:{app:{Version:build,Application:{FInstance:{FMainForm:{FMapTree:{FServerConnection:connection}}}}}},__loginomDockPreparationV1:{id:'doc'}};
   let effects=0;
   const page={evaluate:async(fn,arg)=>vm.runInNewContext('('+fn.toString()+')(input)',{...globals,input:arg}),effect:()=>++effects};
   const run=vm.runInNewContext('('+withStorageIdentity('async page=>page.effect()',binding)+')');
   assert.equal(await run(page),1);
+  globals.bg.app.Version=build+'.other';await assert.rejects(run(page),/account or document changed/);
+  globals.bg.app.Version=build;
   connection.Connected=false;await assert.rejects(run(page),/connection is disconnected/);
   connection.Connected=true;
   connection.UserName='someone-else';await assert.rejects(run(page),/account or document changed/);
