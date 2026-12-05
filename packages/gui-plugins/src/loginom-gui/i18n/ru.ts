@@ -660,6 +660,9 @@ export default {
   startDismiss: "Скрыть примеры задач",
   startProject: "Проект: {{name}}",
   startPlaceholder: "Опишите задачу: собрать сценарий, разобрать пакет, проверить данные",
+  startBuildTogether: "Собрать вместе с Loginom",
+  startBuildTogetherDetail: "Импортировать учебную таблицу и добавить фильтр в схему",
+  startBuildTogetherPrompt: "Импортируй файл продаж",
   startAbc: "ABC-анализ товаров",
   startAbcDetail: "Сгруппировать товары по вкладу в выручку",
   startAbcPrompt:

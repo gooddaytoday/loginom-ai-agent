@@ -34,7 +34,7 @@ import { useSettings } from "@/settings/model"
 import { PluginSlot } from "@/runtime/plugin/render"
 import { usePluginHost } from "@/runtime/plugin/host"
 import { useNavigationProjectPage } from "@/runtime/plugin/navigation"
-import { BuiltinSlot } from "@opencode/plugin/gui/builtin"
+import { BuiltinSlot, type BuiltinSlotMap } from "@opencode/plugin/gui/builtin"
 import type { NewSessionWorkspaceController } from "./workspace/controller"
 import {
   CHECKOUT_PLACEHOLDER_DELAY_MS,
@@ -71,8 +71,7 @@ export function NewSessionView(props: {
   workspace: NewSessionWorkspaceController
   location: ReturnType<typeof useNewSessionLocationDialog>
   projectPageDirectory?: string
-  insertPrompt: (text: string, origin: string) => void
-  onStarted: (listener: (origin: string | undefined) => void) => () => void
+  below: BuiltinSlotMap["session.new.below"]
 }) {
   const [onboarding, setOnboarding, , onboardingReady] = persisted(
     Persist.global("workspace-onboarding"),
@@ -193,10 +192,7 @@ export function NewSessionView(props: {
                 <Show when={props.project.empty()}>
                   <PromptProjectAddButton controller={props.project} />
                 </Show>
-                <PluginSlot
-                  at="session.new.below"
-                  input={{ insertPrompt: props.insertPrompt, onStarted: props.onStarted }}
-                />
+                <PluginSlot at="session.new.below" input={props.below} />
               </div>
             </div>
           </div>

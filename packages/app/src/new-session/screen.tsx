@@ -35,7 +35,8 @@ export default function NewSessionPage(props: { draftId: string }) {
     },
   })
 
-  const start = tabs.state(tabs.draft(props.draftId), "new-session-start", createNewSessionStartStore)
+  const draft = tabs.draft(props.draftId)
+  const start = tabs.state(draft, "new-session-start", createNewSessionStartStore)
   const started = new Set<(origin: string | undefined) => void>()
 
   const mcp = createDraftMcpControls({
@@ -61,10 +62,11 @@ export default function NewSessionPage(props: { draftId: string }) {
   })
 
   const model = createComposerModel(composer.adapter)
+  const hasPromptText = () => model.value().trim().length > 0
   useComposerCommands({ model: composer.model })
   createEffect(
     on(
-      () => composer.ready() && !model.value().trim(),
+      () => composer.ready() && !hasPromptText(),
       (blank) => {
         if (blank && draftTab()?.promptOrigin) tabs.updateDraft(props.draftId, { promptOrigin: undefined })
       },
@@ -124,19 +126,23 @@ export default function NewSessionPage(props: { draftId: string }) {
           workspace={workspace}
           location={location}
           projectPageDirectory={projectPageDirectory()}
-          insertPrompt={(text, origin) => {
-            tabs.updateDraft(props.draftId, { promptOrigin: origin })
-            model.onInput(
-              text,
-              [{ type: "text", content: text, start: 0, end: text.length }, ...model.attachments()],
-              text.length,
-            )
-            model.restoreFocus()
-          }}
-          onStarted={(listener) => {
-            started.add(listener)
+          below={{
+            draftState: (key, init) => tabs.state(draft, `new-session-below:${key}`, init),
+            hasPromptText,
+            insertPrompt: (text, origin) => {
+              tabs.updateDraft(props.draftId, { promptOrigin: origin })
+              model.onInput(
+                text,
+                [{ type: "text", content: text, start: 0, end: text.length }, ...model.attachments()],
+                text.length,
+              )
+              model.restoreFocus()
+            },
+            onStarted: (listener) => {
+              started.add(listener)
 
-            return () => started.delete(listener)
+              return () => started.delete(listener)
+            },
           }}
         />
       </div>
