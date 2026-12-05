@@ -196,7 +196,12 @@ class Page extends EventEmitter {
   match(query, candidates = this.elements()) {
     if (query.endsWith(' > :nth-child(1)')) return this.match(query.slice(0, -' > :nth-child(1)'.length), candidates).flatMap(item => item.children ?? []).slice(0, 1);
     if (['rect', 'input', 'textarea'].includes(query)) return candidates.filter(item => item.tag === query);
-    if (query.startsWith('.bg-mask-message')) return [];
+    if (query.startsWith('[role="dialog"],')) {
+      const selectors = query.split(',');
+      return candidates.filter(item => selectors.some(selector => this.match(selector, [item]).length > 0));
+    }
+    if (query === '[role="dialog"]') return candidates.filter(item => item.attributes?.role === 'dialog');
+    if (query.startsWith('.')) return candidates.filter(item => item.classes?.includes(query.slice(1)));
     const parts = [...query.matchAll(/\[data-tid([\^$]?)=("(?:\\.|[^"\\])*")\]/g)];
     return candidates.filter(item => {
       for (const [, operator, text] of parts) {
@@ -287,7 +292,7 @@ class Page extends EventEmitter {
   async execute(code) {
     const page = this;
     class Clock extends Date { static now() { return page.clock; } }
-    this.context ??= vm.createContext({ Date: Clock, bg: { app: this.app },
+    this.context ??= vm.createContext({ Date: Clock, bg: { app: this.app }, setTimeout, clearTimeout,
       getComputedStyle: element => ({ display: element.visible ? 'block' : 'none', visibility: element.visible ? 'visible' : 'hidden' }) });
     const fn = vm.runInContext(`(${code})`, this.context);
     return clone(await fn(this));

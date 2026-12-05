@@ -2,11 +2,13 @@ import { connect } from "node:net"
 
 export type ProbeStatus = "http" | "other" | "closed" | "timeout"
 
-export function probeProxyPort(host: string, port: number, timeoutMs = 1000): Promise<ProbeStatus> {
+export const PROXY_PROBE_TIMEOUT_MS = 1000
+
+export function probeProxyPort(host: string, port: number, timeoutMs = PROXY_PROBE_TIMEOUT_MS): Promise<ProbeStatus> {
   return probeSocket(host, port, timeoutMs, true)
 }
 
-export async function probeProxyUrl(url: string, timeoutMs = 1000, signal?: AbortSignal): Promise<ProbeStatus> {
+export async function probeProxyUrl(url: string, timeoutMs = PROXY_PROBE_TIMEOUT_MS, signal?: AbortSignal): Promise<ProbeStatus> {
   if (!URL.canParse(url)) return "other"
   const parsed = new URL(url)
   const secure = parsed.protocol === "https:"

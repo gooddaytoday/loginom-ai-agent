@@ -262,7 +262,7 @@ test(`Save reconciliation releases the gate for ${status} with protection ${prot
   protectOperation:protectedSave?tracker.begin:undefined,
   execute:async(code,options)=>{
    const result=await page.execute(withStorageIdentity(code,binding,options?.storageSession));
-   if(options?.storageSession==='save-reconcile'){
+   if(options?.storageSession?.mode==='save-reconcile'){
     assert.equal(result.status,status);
     return {...result,cleanup_complete:false};
    }
@@ -303,9 +303,16 @@ test('a retained preparation cannot mask a settled node worker using the same ID
 });
 
 for(const action of ['package.save_checkpoint','package.save_as'])
-for(const fault of ['none','retry-restore','recover-owner','recover-awaiting','reopened','stale-navigation','path','graph','guid','type','account','document','native-session','dirty','first-reconcile-link','second-reconcile-link','navigation-return-link','inspect-large-graph','inspect-private-label','journal-caption'])
+for(const fault of ['none','retry-restore','recover-owner','recover-awaiting','reopened','stale-navigation','path','graph','guid','type','account','document','native-session','dirty',
+ 'deadline','deadline-native-session','deadline-dirty','deadline-slow-title','deadline-late-prompt','deadline-manual','deadline-foreign-connected',
+ 'deadline-observed-foreign','deadline-lost-foreign','deadline-open-dialog',
+ 'first-reconcile-link','second-reconcile-link','navigation-return-link','inspect-large-graph','inspect-private-label','journal-caption'])
 test(action+' reconciles a lost Save As response without repeating Save: '+fault,async t=>{
- const page=await restSavePage([fault==='dirty'],false),binding={...page.storageBinding,loginom_build:build};
+ const dirty=fault.endsWith('dirty'),foreignSession=fault.endsWith('native-session');
+ const observedForeign=['deadline-observed-foreign','deadline-lost-foreign'].includes(fault);
+ const lostReply=fault==='deadline-lost-foreign';
+ const page=await restSavePage([dirty],false),binding={...page.storageBinding,loginom_build:build};
+ const deadlineAt=fault.startsWith('deadline')?page.clock+10000:undefined;
  if(fault==='journal-caption')addSaveJournalCaption(page);
  const checkDelivery=['inspect-large-graph','inspect-private-label'].includes(fault);
  const linkRace=checkDelivery||['first-reconcile-link','second-reconcile-link','navigation-return-link'].includes(fault);
@@ -342,27 +349,41 @@ test(action+' reconciles a lost Save As response without repeating Save: '+fault
  tracker.subscribe(update=>updates.push(update.active));
  const engine=runtime(page,{getStorageBinding:()=>binding,
   protectOperation:tracker.begin,onRecord,
-  execute:(code,options)=>page.execute(withStorageIdentity(code,binding,options?.storageSession))});
+  execute:async(code,options)=>{
+   const outcome=await page.execute(withStorageIdentity(code,binding,options?.storageSession));
+   if(lostReply&&outcome.action_key===action&&outcome.output?.save_deadline)throw Error('Lost original Save reply');
+   return outcome;
+  }});
  const path='/user/data/packages/lost-save.lgp',click=page.click.bind(page),initialPath=page.packagePath;
  let restoring=fault.startsWith('recover-');
+ const delayedPrompt=observedForeign||['deadline-late-prompt','deadline-manual','deadline-foreign-connected','deadline-open-dialog'].includes(fault);
+ const showReconnect=()=>{
+  page.conflict=true;page.conflictText='Обнаружен разрыв связи. Восстановить сессию?';
+  form.FReconnecting=true;
+ };
  page.click=async item=>{
   if(item.symbol==='file_dialog.confirm')assert.equal(tracker.snapshot()?.active,true);
   await click(item);
   if(item.symbol==='file_dialog.confirm'&&page.saveWrites===1){
    // The native application has committed Save As; its response is lost and
    // the connection prompt replaces the file dialog before the action reads it.
-   page.conflict=true;page.conflictText='Обнаружен разрыв связи. Восстановить сессию?';
-   connection.Connected=false;form.FReconnecting=true;
+   connection.Connected=false;
+   if(!delayedPrompt)showReconnect();
+   if(deadlineAt!==undefined)page.clock=deadlineAt;
   }
  };
- const press=page.keyboard.press.bind(page.keyboard);let cancelledRecovery=0,restores=0;
+ const press=page.keyboard.press.bind(page.keyboard);let cancelledRecovery=0,restores=0,titleReads=0;
  page.keyboard.press=async key=>{
   if(key==='Escape'&&form.FReconnecting){cancelledRecovery++;connection.UserName='';}
   return press(key);
  };
  const locator=page.locator.bind(page);
  page.locator=query=>{
-  if(query==='[data-tid="msgbox;p.h;p.t"]')return {count:async()=>form.FReconnecting?1:0,isVisible:async()=>form.FReconnecting,
+  if(query==='[data-tid="msgbox;p.h;p.t"]')return {count:async()=>{
+   if(fault==='deadline-slow-title'&&++titleReads===1)
+    await new Promise(resolve=>setImmediate(()=>{page.clock=deadlineAt+1500;resolve();}));
+   return Number(form.FReconnecting);
+  },isVisible:async()=>form.FReconnecting,
    innerText:async()=>form.FReconnecting?'Восстановление сессии':'',waitFor:async()=>{}};
   if(query==='[data-tid="msgbox;cnt"]')return {innerText:async()=>page.conflictText};
   if(query==='[data-tid="msgbox;tlb;yes"]'&&form.FReconnecting)return {count:async()=>1,isVisible:async()=>true,
@@ -377,12 +398,41 @@ test(action+' reconciles a lost Save As response without repeating Save: '+fault
   return locator(query);
  };
  page.waitForFunction=async fn=>assert.equal(await page.evaluate(fn),true);
- const stopped=await engine.run(action,{path,conflict_policy:'fail'},{operationId:'lost-save'});
+ const stopped=await engine.run(action,{path,conflict_policy:'fail'},{operationId:'lost-save',deadlineAt});
  assert.equal(stopped.status,'AMBIGUOUS',JSON.stringify(stopped));
+ if(lostReply)assert.equal(stopped.error.code,'BROWSER_CALL_UNCERTAIN');
+ else if(deadlineAt!==undefined)assert.equal(stopped.output.save_deadline?.last_stage,'wait_save_result');
  assert.deepEqual(updates,[true]);
  assert.equal(tracker.snapshot().operationId,'lost-save');
  assert.equal(cancelledRecovery,0,'cleanup must not cancel the native recovery prompt and log out');
  const original=page.context.__loginomDockPreparationV1.receipts.get('prepared'),oldPackage=original.packageNode;
+ if(observedForeign){
+  connection.Connected=true;
+  connection.FSession={};connection.FRemoteSession={};connection.Session={...connection.Session};
+  page.url=()=>binding.origin+'/';
+  page.context.URL=URL;
+  page.context.document.createTreeWalker=()=>({nextNode:()=>null});
+  assert.equal((await engine.observe({scope:'bootstrap'})).status,'SUCCEEDED');
+ }else if(delayedPrompt){
+  if(fault==='deadline-open-dialog'){
+   connection.Connected=true;
+   page.dialog='save';
+   page.packagePath=initialPath;
+  }
+  const waiting=await engine.inspect({operationId:'lost-save'});
+  const {state,outcome,cleanup_confirmed,recovery_options}=waiting.output;
+  assert.equal(state,'pending');
+  assert.equal(outcome.status,'AMBIGUOUS');
+  assert.equal(cleanup_confirmed,false);
+  assert.deepEqual(recovery_options,[]);
+  assert.equal(restores,0);
+  assert.equal(page.saveWrites,1);
+  if(fault==='deadline-late-prompt')showReconnect();
+  else {
+   connection.Connected=true;page.dialog=null;page.packagePath=path;
+   if(fault==='deadline-foreign-connected')connection.FSession={};
+  }
+ }
  if(fault==='reopened'){
   page.prefix='MF;TF-2';page.tabTid='MF;cntMain;cntWorkspace;Workspace;t.br;tb-2';page.onReopen();
  }
@@ -392,7 +442,7 @@ test(action+' reconciles a lost Save As response without repeating Save: '+fault
  if(fault==='type')page.model.FDiagram.FNodes.FCollection[0].FIconCls='foreign-type';
  if(fault==='account')connection.UserName='foreign-account';
  if(fault==='document')page.context.__loginomDockPreparationV1.id='foreign-document';
- if(fault==='native-session')connection.FSession={};
+ if(foreignSession)connection.FSession={};
  if(fault==='retry-restore'){
   const waiting=await engine.inspect({operationId:'lost-save'});
   assert.equal(waiting.output.state,'pending');assert.equal(page.saveWrites,1);
@@ -483,7 +533,7 @@ test(action+' reconciles a lost Save As response without repeating Save: '+fault
   return;
  }
  const mismatch=['path','graph','guid','type'].includes(fault);
- const protectedIdentity=['account','document','native-session','dirty'].includes(fault);
+ const protectedIdentity=observedForeign||['account','document','deadline-foreign-connected'].includes(fault)||foreignSession||dirty;
  if(mismatch||protectedIdentity){
   assert.equal(inspected.output.state,protectedIdentity?'pending':'resolved',JSON.stringify(inspected));
   assert.equal(inspected.output.outcome.status,protectedIdentity?'AMBIGUOUS':'NOT_APPLIED');
@@ -495,7 +545,21 @@ test(action+' reconciles a lost Save As response without repeating Save: '+fault
    const repeated=await engine.run(action,{path,conflict_policy:'fail'},{operationId:'lost-save'});
    assert.equal(repeated.status,'NOT_APPLIED');assert.equal(repeated.effect_possible,true);assert.equal(page.saveWrites,1);
   }
-  if(fault==='dirty'){
+  if(deadlineAt!==undefined&&(observedForeign||foreignSession||fault==='deadline-foreign-connected')){
+   assert.match(inspected.output.outcome.error.message,/original session recovery unverified \(owner\)/);
+   assert.equal(restores,0);
+   assert.equal(connection.Connected,observedForeign||fault==='deadline-foreign-connected');
+  }
+  if(observedForeign){
+   const nextPath='/user/data/packages/next-save.lgp';
+   const next=await engine.run(action,{path:nextPath,conflict_policy:'fail'},{operationId:'next-save'});
+   assert.equal(next.operation_id,'lost-save');
+   assert.equal(page.storage.has(nextPath),false);
+   assert.equal(page.saveWrites,1);
+  }
+  if(dirty){
+   assert.equal(inspected.output.outcome.error.code,'SAVE_RESULT_UNVERIFIED');
+   assert.equal(restores,1);
    connection.Session.IsPackageModified=async()=>false;
    const settled=await engine.inspect({operationId:'lost-save'});
    assert.equal(settled.output.state,'resolved',JSON.stringify(settled));
@@ -514,13 +578,18 @@ test(action+' reconciles a lost Save As response without repeating Save: '+fault
  }
  assert.deepEqual(updates,[true,false]);
  assert.equal(inspected.output.outcome.output.package_ref.path,path);
- assert.equal(page.saveWrites,1);assert.equal(restores,fault==='retry-restore'?2:1);
+ assert.equal(page.saveWrites,1);
+ assert.equal(restores,fault==='retry-restore'?2:['deadline-manual','deadline-open-dialog'].includes(fault)?0:1);
  assert.equal(page.context.__loginomDockPreparationV1.receipts.get('prepared').packageNode,
   form.Items.Workspace.getActiveTab().Controller.Node.data.node.ParentNode);
  if(fault==='none')assert.equal(prepared.nodeTargetPortIdentities?.get(nativePort)?.tid,portIdentity.tid);
  if(fault==='reopened')assert.equal(prepared.nodeTargetPortIdentities,undefined);
- const repeated=await engine.run(action,{path,conflict_policy:'fail'},{operationId:'lost-save'});
+ const repeated=deadlineAt===undefined
+  ?await engine.run(action,{path,conflict_policy:'fail'},{operationId:'lost-save'})
+  :(await engine.inspect({operationId:'lost-save'})).output.outcome;
  assert.equal(repeated.status,'SUCCEEDED');assert.equal(page.saveWrites,1);
+ assert.equal(inspected.output.cleanup_confirmed,true);
+ assert.equal(cancelledRecovery,0);
  if(fault==='stale-navigation'){
   const continuation=inspected.output.outcome.trace.find(e=>e.event==='save_continuations_observed').continuations[0];
   const nodeBinding={document_id:'doc',workflow_ref:continuation.workflow_ref,node:{document_id:'doc',workflow_id:'workflow',node_id:'reference'}};
@@ -723,6 +792,25 @@ test('native layout refusal, disabled control and wizard do not fail saving', as
   }
 });
 
+test('a Save deadline during the layout admission read reports layout and sends no gestures', async () => {
+  const page = await arrangePage();
+  const deadline = page.clock + 10000;
+  const read = page.context.document.querySelectorAll;
+  page.context.document.querySelectorAll = selector => {
+    if (selector.includes('[role="dialog"]')) page.clock = deadline;
+    return read(selector);
+  };
+  const click = page.click.bind(page), clicked = [];
+  page.click = async item => { clicked.push(item.symbol); return click(item); };
+  const outcome = await run(page, 'package.save_checkpoint', {
+    path: '/user/data/packages/arrangement-deadline.lgp', conflict_policy: 'fail',
+  }, { deadline_at: deadline });
+  assert.equal(outcome.output.save_deadline?.last_stage, 'arrange_package');
+  assert.equal(outcome.effect_possible, false);
+  assert.equal(outcome.cleanup_complete, true);
+  assert.deepEqual(clicked, []);
+});
+
 test('both saves refuse a confirmed running package before any gesture regardless of layout ownership', async () => {
   for (const action of ['package.save_checkpoint','package.save_as']) for (const intent of ['new_draft','open_package']) {
     const page = await arrangePage({ intent, running: true });
@@ -780,6 +868,7 @@ test('a sent Save refusal survives cleanup timeout, inspect and restore without 
     }
     assert.notEqual(refused.cleanup_complete, true);
     const inspected = await engine.inspect({ operationId: 'refused-save' });
+    assert.ok(inspected.output.recovery_options.includes('restore_control'));
     assert.equal(inspected.output.outcome.error.message, page.error);
     assert.equal(inspected.output.outcome.output.cleanup_error.code, 'CLEANUP_FAILED');
     assert.equal(compactActionResult(inspected).output.outcome.error.message, page.error);
@@ -793,6 +882,115 @@ test('a sent Save refusal survives cleanup timeout, inspect and restore without 
     assert.equal(restored.output.outcome.error.message, 'Сценарий содержит 1 заблокированных узлов');
     assert.notEqual(restored.output.outcome.status, 'SUCCEEDED');
   }
+});
+
+for (const [stage, gesture, picker, submits, lostResponse] of [
+  ['wait_save_dialog', 'packages.save_as', false, 0, false],
+  ['stage_filename', 'packages.save_as', true, 0, false],
+  ['wait_save_result', 'file_dialog.confirm', true, 1, true],
+]) test('Save deadline preserves the UI state and refuses blind recovery at ' + stage, async () => {
+  const page = linkPage(), click = page.click.bind(page), records = [];
+  const deadlineAt = page.clock + 10000;
+  let replies = 0, writes = 0;
+  const engine = runtime(page, {
+    onRecord: async record => records.push(record),
+    execute: async code => {
+      const outcome = await page.execute(code);
+      if (++replies === 2 && lostResponse) throw Error('Lost Save reply');
+      return outcome;
+    },
+  });
+  page.click = async item => {
+    if (item.symbol === 'file_dialog.confirm') writes++;
+    if (item.symbol !== gesture) return click(item);
+    if (gesture === 'packages.save_as') {
+      await click(item);
+      if (!picker) { page.dialog = null; page.menu = true; }
+    }
+  };
+  if (stage === 'stage_filename') {
+    const type = page.keyboard.type;
+    page.keyboard.type = async value => { await type(value); page.clock = deadlineAt; };
+  }
+  const action = lostResponse ? 'package.save_as' : 'package.save_checkpoint';
+  const expected = { last_stage: stage, dialog_state: { file_picker: picker, message: false, error: false, busy_mask: false } };
+  const expired = await engine.run(action, {
+    path: '/user/data/packages/deadline.lgp', conflict_policy: 'fail',
+  }, { operationId: 'expired-save', deadlineAt });
+  assert.equal(expired.error.code, lostResponse ? 'BROWSER_CALL_UNCERTAIN' : 'CAPABILITY_ERROR');
+  if (!lostResponse) assert.deepEqual(compactActionResult(expired).output.save_deadline, expected);
+
+  const inspected = compactActionResult(await engine.inspect({ operationId: 'expired-save' })).output;
+  assert.deepEqual(inspected.outcome.output.save_deadline, expected);
+  assert.deepEqual(records.findLast(row => row.outcome?.output.save_deadline).outcome.output.save_deadline, expected);
+  assert.equal(inspected.state, 'pending');
+  assert.equal(inspected.cleanup_confirmed, false);
+  assert.deepEqual(inspected.recovery_options, []);
+  assert.ok(inspected.next_steps.every(step => step.tool !== 'dock_operation_recover'));
+  await assert.rejects(engine.recover('expired-save', {
+    strategy: 'restore_control', recoveryOperationId: 'restore-expired-save',
+  }), /Save deadline/);
+  assert.equal(writes, submits);
+  assert.equal(page.storage.size, 0);
+  assert.equal(page.events.includes('Escape'), false);
+  if (submits) {
+    page.dialog = null;
+    assert.equal((await engine.inspect({ operationId: 'expired-save' })).output.state, 'pending');
+    assert.equal(writes, 1);
+  }
+});
+
+for (const loseReply of [false, true]) test('inspection releases an unsent Save only on its original quiet workflow, lost reply=' + loseReply, async () => {
+  const page = linkPage(), type = page.keyboard.type, click = page.click.bind(page), records = [];
+  const deadlineAt = page.clock + 10000;
+  let submissions = 0, calls = 0;
+  const engine = runtime(page, {
+    onRecord: async record => records.push(record),
+    execute: async code => {
+      const outcome = await page.execute(code);
+      if (++calls === 2 && loseReply) throw Error('Lost Save reply');
+      return outcome;
+    },
+  });
+  page.click = async item => {
+    if (item.symbol === 'file_dialog.confirm') submissions++;
+    return click(item);
+  };
+  page.keyboard.type = async value => { await type(value); page.clock = deadlineAt; };
+  const action = 'package.save_checkpoint', operationId = 'unsent-save';
+  const parameters = { path: '/user/data/packages/unsent.lgp', conflict_policy: 'fail' };
+  const stopped = await engine.run(action, parameters, { operationId, deadlineAt });
+  if (!loseReply) assert.equal(stopped.effect_possible, false);
+  assert.equal((await engine.inspect({ operationId })).output.state, 'pending');
+  assert.equal(submissions, 0);
+
+  page.dialog = null;
+  const elements = page.elements.bind(page);
+  const foreignDialog = page.element('foreign-dialog', { attributes: { role: 'dialog' } });
+  page.elements = () => [...elements(), foreignDialog];
+  assert.equal((await engine.inspect({ operationId })).output.state, 'pending');
+  page.elements = elements;
+  page.addNode('Another node', 200, 200);
+  assert.equal((await engine.inspect({ operationId })).output.state, 'pending');
+  page.nodes.pop();
+  assert.equal((await engine.observe()).status, 'SUCCEEDED');
+  const inspected = (await engine.inspect({ operationId })).output;
+  assert.equal(inspected.state, 'resolved');
+  assert.equal(inspected.cleanup_confirmed, true);
+  assert.equal(inspected.outcome.status, 'NOT_APPLIED');
+  assert.equal(inspected.outcome.effect_possible, false);
+  assert.equal(inspected.outcome.output.save_deadline.last_stage, 'stage_filename');
+  assert.equal(inspected.outcome.output.save_deadline.dialog_state.file_picker, true);
+  assert.equal(records.findLast(row => row.operation_id === operationId).outcome.status, 'NOT_APPLIED');
+  assert.equal(page.events.includes('Escape'), false);
+  assert.equal(submissions, 0);
+
+  page.keyboard.type = type;
+  const saved = await engine.run(action, parameters, { operationId: 'new-save' });
+  assert.equal(saved.operation_id, 'new-save');
+  assert.equal(saved.status, 'SUCCEEDED');
+  assert.ok(page.storage.has(parameters.path));
+  assert.equal(submissions, 1);
 });
 
 test('both saves refuse topology drift during layout before writing the package', async () => {
@@ -1280,21 +1478,23 @@ test('intermediate save handles an explicit conflict without closing the package
   }
 });
 
-for(const status of ['FAILED','NOT_APPLIED'])test('CLI Save can continue after inspect confirms '+status+' before writing the file',async()=>{
+for(const scenario of ['refusal','conflict','deadline'])test('CLI Save can continue after inspecting a Save stopped by '+scenario,async()=>{
   const page=linkPage(),path='/user/data/packages/refused.lgp',nextPath='/user/data/packages/confirmed.lgp';
-  if(status==='NOT_APPLIED')page.storage.set(path,{nodes:[],edges:[]});
+  const deadlineAt=scenario==='deadline'?page.clock+10000:undefined;
+  if(scenario==='conflict')page.storage.set(path,{nodes:[],edges:[]});
   const before=structuredClone(page.storage.get(path));
-  const click=page.click.bind(page);
+  const click=page.click.bind(page),type=page.keyboard.type;
   let loseReply=true,responses=0;
-  if(status==='FAILED')page.click=async item=>{
+  if(scenario==='refusal')page.click=async item=>{
     if(loseReply&&item.symbol==='packages.save_as')throw Error('Save refused before writing');
     return click(item);
   };
+  if(deadlineAt)page.keyboard.type=async value=>{await type(value);page.clock=deadlineAt;};
   const engine=runtime(page,{execute:async code=>{
     const outcome=await page.execute(code);
     if(++responses===2){
       loseReply=false;
-      assert.equal(outcome.status,status);
+      assert.equal(outcome.status,scenario==='conflict'?'NOT_APPLIED':'FAILED');
       throw Error('Lost original Save reply');
     }
     return outcome;
@@ -1313,22 +1513,26 @@ for(const status of ['FAILED','NOT_APPLIED'])test('CLI Save can continue after i
   const args={operation_id:'lost-save',action_key,parameters:{path,conflict_policy:'fail'}};
   const reply=outcome=>({content:[{type:'text',text:JSON.stringify(compactActionResult(outcome))}]});
   const admitted=guard.admit(tool,args);
-  const first=await engine.run(action_key,args.parameters,{operationId:args.operation_id});
+  const first=await engine.run(action_key,args.parameters,{operationId:args.operation_id,deadlineAt});
   assert.equal(first.status,'AMBIGUOUS');
   await guard.finish(tool,args,reply(first),admitted.step,signal);
   const next={operation_id:'next-save',action_key,parameters:{...args.parameters,path:nextPath}};
   assert.equal(guard.admit(tool,next).blocked.operationId,args.operation_id);
+  if(deadlineAt) {
+    page.dialog=null;
+    page.keyboard.type=type;
+  }
   const inspected=await engine.inspect({operationId:args.operation_id});
   assert.equal(inspected.output.state,'resolved');
   assert.equal(inspected.output.cleanup_confirmed,true);
-  assert.equal(inspected.output.outcome.status,status);
-  assert.equal(inspected.output.outcome.effect_possible,status==='NOT_APPLIED');
+  assert.equal(inspected.output.outcome.status,scenario==='refusal'?'FAILED':'NOT_APPLIED');
+  assert.equal(inspected.output.outcome.effect_possible,scenario==='conflict');
   assert.equal(inspected.output.outcome.cleanup_complete,true);
   assert.equal(engine.hasUnsettledWork(),false);
   await assert.rejects(engine.recover(args.operation_id,{strategy:'restore_control',recoveryOperationId:'already-settled'}),/pending operation/);
   const checked=await guard.finish('dock_operation_inspect',{operation_id:args.operation_id},reply(inspected),undefined,signal);
   assert.ok(guard.admit(tool,next)?.step);
-  assert.equal(checked._meta.loginomFields.step.retryAvailable,status==='FAILED');
+  assert.equal(checked._meta.loginomFields.step.retryAvailable,scenario!=='conflict');
   const saved=await engine.run(action_key,next.parameters,{operationId:next.operation_id});
   assert.equal(saved.status,'SUCCEEDED',JSON.stringify(saved.error));
   assert.deepEqual(page.storage.get(path),before);
@@ -1400,7 +1604,7 @@ async function restSavePage(modified, restReference = true) {
   {FGuid:'rest',FIconCls:'bg-vendor-icon-restclient'},{FGuid:'source',FIconCls:'source'}]};
  page.onReopen=()=>{const fresh=reopenNative();fresh.Package={};fresh.HasRunningNodes=()=>false;fresh.ReadOnly=false;};
  page.app.Application.FInstance.FMainForm.FMapTree={PackageNodes:{Count:1,Items:()=>card.Controller.Node.data.node.ParentNode},
-  FServerConnection:{Connected:true,UserName:'save-user',Session:{IsPackageModified:async()=>{
+  FServerConnection:{Connected:true,UserName:'save-user',FSession:{},FRemoteSession:{},Session:{IsPackageModified:async()=>{
    page.modifiedReads++;return modified[Math.min(page.modifiedReads-1,modified.length-1)];
   }}}};
  page.context.location={origin:'https://loginom.invalid'};
@@ -1418,6 +1622,53 @@ async function restSavePage(modified, restReference = true) {
  page.click=async item=>{if(item.symbol==='native-save'){page.events.push('native_save');page.save();page.menu=false;return;}return click(item);};
  return page;
 }
+
+for(const action of ['package.save_checkpoint','package.save_as'])
+for(const switchAt of ['before read','during read','after read'])
+test(action+' keeps the submitted Save pending if its owner changes '+switchAt,async()=>{
+ const page=await restSavePage([false],false),binding={...page.storageBinding,loginom_build:build};
+ const {FServerConnection:connection}=page.app.Application.FInstance.FMainForm.FMapTree;
+ const engine=runtime(page,{getStorageBinding:()=>binding,
+  execute:(code,options)=>page.execute(withStorageIdentity(code,binding,options?.storageSession))});
+ const operationId='save-readback',path='/user/data/packages/clock-probe.lgp',deadlineAt=page.clock+10000;
+ const click=page.click.bind(page);
+ page.click=async item=>{
+  await click(item);
+  if(item.symbol==='file_dialog.confirm'&&page.saveWrites===1){page.clock=deadlineAt;connection.Connected=false;}
+ };
+ const stopped=await engine.run(action,{path,conflict_policy:'fail'},{operationId,deadlineAt});
+ assert.equal(stopped.output.save_deadline.last_stage,'wait_save_result');
+ assert.equal(stopped.effect_possible,true);
+ page.clock=deadlineAt+2000;
+ connection.Connected=true;
+
+ const originalSession=connection.Session,read=originalSession.IsPackageModified;
+ let replacementReads=0;
+ const replace=()=>{
+  if(switchAt!=='before read'){connection.FSession={};connection.FRemoteSession={};}
+  connection.Session={async IsPackageModified(){replacementReads++;return false;}};
+ };
+ originalSession.IsPackageModified=async proxy=>{
+  const modified=await read(proxy);
+  if(switchAt==='during read')replace();
+  return modified;
+ };
+ const evaluate=page.evaluate.bind(page);
+ page.evaluate=async(fn,input)=>{
+  if(switchAt==='before read'&&input?.packagePath===path&&!input.checkSaveOwnerOnly)replace();
+  const value=await evaluate(fn,input);
+  if(switchAt==='after read'&&value?.observation==='after_confirmed_save')replace();
+  return value;
+ };
+ const {output}=await engine.inspect({operationId});
+ assert.notEqual(connection.Session,originalSession);
+ assert.equal(output.state,'pending');
+ assert.equal(output.outcome.status,'AMBIGUOUS');
+ assert.equal(output.cleanup_confirmed,false);
+ assert.equal(engine.hasUnsettledWork(),true);
+ assert.equal(replacementReads,0);
+ assert.equal(page.saveWrites,1);
+});
 
 for(const state of ['draft','rest','collision','replacement'])
 test('bound draft Save only writes its new destination: '+state,async()=>{
@@ -2220,7 +2471,8 @@ test('the next node step accepts the issued continuation after a keep-open Save'
  const receipt=page.context.__loginomDockPreparationV1.receipts.get('prepared');
  receipt.crumbs=page.context.document.querySelectorAll(`[data-tid^="${page.prefix};cnrNaviMode;b.s_"]`)
   .map(element=>({tid:element.tid,label:element.textContent}));
- receipt.stepSession={connection,nativeSession:connection.Session,account:connection.UserName};
+ receipt.stepSession={connection,nativeSession:connection.Session,account:connection.UserName,
+  remote:connection.FRemoteSession,local:connection.FSession};
  page.context.location.pathname='/';
  const path='/user/data/packages/continued.lgp';
  const saved=await run(page,'package.save_checkpoint',{path,conflict_policy:'fail'});

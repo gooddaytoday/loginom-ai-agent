@@ -9,6 +9,13 @@ function personalFolder(username) {
   if (folder.isWellFormed() && packageStoragePath.test(folder)) return folder
 }
 
+// The picker uses /user as a logical root. FileStorage uses the signed-in user's directory.
+function storagePath(path, username) {
+  if (path !== "/user" && !path.startsWith("/user/")) return path
+  const folder = personalFolder(username)
+  if (folder) return folder + path.slice("/user".length)
+}
+
 export function isPackageFolder(folder, username) {
   if (typeof folder !== "string" || folder.length > 1024 || !folder.isWellFormed()) return false
   if (packageFolderPath.test(folder)) return true
@@ -153,20 +160,23 @@ function listing(folder, rows, slow, validPath) {
   return { folder, entries: [...directories, ...packages], slow }
 }
 
-async function readPackageFolder(page, input, signal, scanPath) {
+async function readPackageFolder(page, { folder, origin, username }, signal, scanPath) {
   const validPath = scanPath ?? isPackageFolder
-  if (!validPath(input.folder)) throw Error("LOGINOM_PACKAGE_FOLDER_INVALID")
+  if (!validPath(folder)) throw Error("LOGINOM_PACKAGE_FOLDER_INVALID")
+  const nativeFolder = scanPath ? folder : storagePath(folder, username)
+  if (!nativeFolder) throw Error(unavailable)
+  const input = { folder: nativeFolder, origin, username }
   try {
     const rows = await bounded(() => nativeRows(page, input), 15_000, signal)
     if (scanPath && rows === "denied") throw Error(denied)
-    return listing(input.folder, rows, false, validPath)
+    return listing(folder, rows, false, validPath)
   } catch (error) {
     signal?.throwIfAborted()
     if (error?.message === denied) throw error
-    if (input.folder === "/") throw Error(unavailable)
+    if (folder === "/") throw Error(unavailable)
   }
   try {
-    return listing(input.folder, await bounded(() => filesRows(page, input), 30_000, signal), true, validPath)
+    return listing(folder, await bounded(() => filesRows(page, input), 30_000, signal), true, validPath)
   } catch {
     signal?.throwIfAborted()
     throw Error(unavailable)
@@ -220,9 +230,11 @@ const maxSearchMs = 60_000
 export async function readStoredPackage(page, { path, origin, username, signal, deadline, unsizedStream = false }) {
   const timeout = Math.min(60_000, deadline - Date.now())
   if (!isPackageFolder(path, username) || !/\.lgp$/i.test(path) || timeout <= 0) throw Error(unavailable)
+  const nativePath = storagePath(path, username)
+  if (!nativePath) throw Error(unavailable)
   const { readSavedBytes } = await import("./saved-copy-readback.mjs")
   return bounded(
-    () => readSavedBytes(page, { path, origin, username, limit: maxPackageBytes, unsizedStream }),
+    () => readSavedBytes(page, { path: nativePath, origin, username, limit: maxPackageBytes, unsizedStream }),
     timeout,
     signal,
   )

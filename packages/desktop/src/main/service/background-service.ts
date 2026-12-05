@@ -1,4 +1,7 @@
 import { app } from "electron"
+import { setTimeout } from "node:timers/promises"
+import { Definition, type ProxyStatus } from "@loginom-ai-agent/loginom-host/network-settings-rpc"
+import { serviceNoProxy, serviceProxyStatus } from "@loginom-ai-agent/loginom-host/system-proxy"
 import type { Endpoint } from "@opencode/client/service"
 import { Cause, Context, Effect, FileSystem, Layer, Option, Path, Schema } from "effect"
 import { SidecarChanged } from "../../shared/ipc-rpc/events"
@@ -81,9 +84,11 @@ export const layer = Layer.effect(
   }),
 )
 
-// A compatible service the entry module already found is adopted at once; the machine still verifies it with
-// `ensure("initial")` (which also completes a terminal handoff), off the renderer's path.
+// The machine verifies an eagerly adopted service with `ensure("initial")`, off the renderer's path.
 const probe = Effect.fn("BackgroundService.probe")(function* () {
+  // Windows must resolve its proxy before any connection details reach the renderer.
+  if (process.platform === "win32") return undefined
+
   const service = yield* Effect.promise(takeSidecarProbe)
 
   if (!service) return undefined
@@ -125,14 +130,35 @@ const ensure = Effect.fn("BackgroundService.ensure")(function* (
       },
     })
 
-  const service = yield* Effect.tryPromise({
-    try: () =>
-      run().catch((error) => {
-        if (starting || !shouldRetryEnsure(setup.version, error instanceof Error ? error.message : String(error)))
-          throw error
+  const ensureCompatible = () =>
+    run().catch((error) => {
+      if (starting || !shouldRetryEnsure(setup.version, error instanceof Error ? error.message : String(error)))
+        throw error
 
-        return run(setup.cli.version)
-      }),
+      return run(setup.cli.version)
+    })
+
+  const service = yield* Effect.tryPromise({
+    try: async () => {
+      const current = await ensureCompatible()
+
+      if (starting || process.platform !== "win32") return current
+
+      const environment = { ...process.env, ...env }
+      const expected = serviceProxyStatus({ ...environment, no_proxy: serviceNoProxy(environment) })
+
+      const active = await readProxyStatus(current, setup.client.headers(current)).catch((cause: unknown) => {
+        throw new Error("Could not verify the background service proxy route", { cause })
+      })
+
+      if (sameProxyRoute(expected, active)) return current
+
+      // An existing process keeps the environment it started with.
+      replacing()
+      await setup.client.Service.stop({ file: setup.file, pty: "handoff" })
+
+      return ensureCompatible()
+    },
     catch: (error) => (error instanceof Error ? legacyMigrationStartupError(error) : error),
   })
 
@@ -150,6 +176,35 @@ const ensure = Effect.fn("BackgroundService.ensure")(function* (
 
   return ready.credentials
 })
+
+async function readProxyStatus(service: Endpoint, headers: RequestInit["headers"]) {
+  const { OpenCode, isRpcError } = await import("@opencode/client")
+  const client = OpenCode.make({ baseUrl: serviceUrl(service).origin, headers })
+  const signal = AbortSignal.timeout(2_000)
+
+  // The service answers health checks before its default Location has registered plugin RPCs.
+  while (true) {
+    try {
+      const { output } = await client.rpc.call({ rpcID: Definition.id, method: "status", input: {} }, { signal })
+      const decoded = await Definition.methods.status.output["~standard"].validate(output)
+
+      if (decoded.issues !== undefined) throw new Error("Invalid network settings status")
+
+      return decoded.value.proxy
+    } catch (error) {
+      if (!isRpcError(error) || error.type !== "rpc.unavailable") throw error
+
+      await setTimeout(100, undefined, { signal })
+    }
+  }
+}
+
+function sameProxyRoute(expected: ProxyStatus, active: ProxyStatus) {
+  if (expected.routeFingerprint !== undefined) return expected.routeFingerprint === active.routeFingerprint
+
+  // An older status can prove direct access, but its proxy host list cannot prove that the exclusions match.
+  return active.routeFingerprint === undefined && (active.source === "bypassed" || active.hosts.length === 0)
+}
 
 const prepare = Effect.fn("BackgroundService.prepare")(function* (mode: BackgroundServiceMachine.ConnectMode) {
   yield* Effect.logInfo("starting v2 background service")
@@ -189,9 +244,7 @@ const adopt = Effect.fn("BackgroundService.adopt")(function* (
   const fs = yield* FileSystem.FileSystem
 
   if (service.auth?.type !== "basic") throw new Error("V2 CLI background service did not provide authentication")
-  const url = new URL(service.url)
-
-  if (url.hostname === "0.0.0.0") url.hostname = "127.0.0.1"
+  const url = serviceUrl(service)
 
   const registration = yield* fs.readFileString(setup.file ?? setup.client.fallback()).pipe(
     Effect.map((text) =>
@@ -215,6 +268,14 @@ const adopt = Effect.fn("BackgroundService.adopt")(function* (
     runningVersion,
   }
 })
+
+function serviceUrl(service: Endpoint) {
+  const url = new URL(service.url)
+
+  if (url.hostname === "0.0.0.0") url.hostname = "127.0.0.1"
+
+  return url
+}
 
 function endpoint(url: string | undefined) {
   if (!url || !URL.canParse(url)) return {}
