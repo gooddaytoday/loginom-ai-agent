@@ -547,10 +547,12 @@ test("X11 positioning keeps the title bar on screen and preserves the 1280 CSS p
   let frame
   t.mock.method(childProcess, "execFile", (_file, args, _options, finish) => {
     const properties = args.includes("-root")
-      ? "_NET_CLIENT_LIST(WINDOW): window id # 0x31, 0x42\n"
-      : args.includes("0x42")
-        ? "_NET_WM_PID(CARDINAL) = 42\n_NET_FRAME_EXTENTS(CARDINAL) = " + frame.join(", ") + "\n"
-        : "_NET_WM_PID(CARDINAL) = 31\n_NET_FRAME_EXTENTS(CARDINAL) = 4, 4, 30, 4\n"
+      ? "_NET_SUPPORTING_WM_CHECK(WINDOW): window id # 0x37\n_NET_CLIENT_LIST(WINDOW): window id # 0x31, 0x42\n"
+      : args.includes("0x37")
+        ? "_NET_SUPPORTING_WM_CHECK(WINDOW): window id # 0x37\n"
+        : args.includes("0x42")
+          ? "_NET_WM_PID(CARDINAL) = 42\n_NET_FRAME_EXTENTS(CARDINAL) = " + frame.join(", ") + "\n"
+          : "_NET_WM_PID(CARDINAL) = 31\n_NET_FRAME_EXTENTS(CARDINAL) = 4, 4, 30, 4\n"
     finish(null, properties, "")
   })
 
@@ -595,4 +597,102 @@ test("X11 positioning keeps the title bar on screen and preserves the 1280 CSS p
     assert.ok(bounds.width - browserChrome >= 1280, "the usable viewport stays at least 1280 CSS pixels")
     assert.deepEqual(await placeBrowserWindow(page, rect, { baseline: bounds }), bounds)
   }
+})
+
+function decoratedWindow(t, { platform = "linux", width = 1288, height = 900, initial, frame = [12, 12, 31, 16] }) {
+  t.mock.property(process, "platform", platform)
+  t.mock.property(process, "env", { ...process.env, DISPLAY: ":74", WAYLAND_DISPLAY: "" })
+  let manager = "live"
+  let bounds = initial
+  let xpropCalls = 0
+  t.mock.method(childProcess, "execFile", (_file, args, _options, finish) => {
+    xpropCalls++
+    const owner = "_NET_SUPPORTING_WM_CHECK(WINDOW): window id # 0x37"
+    if (args.includes("-root")) {
+      const root = manager === "absent" ? "_NET_SUPPORTING_WM_CHECK: not found." : owner
+      return finish(null, root + "\n_NET_CLIENT_LIST(WINDOW): window id # 0x42\n", "")
+    }
+    if (args.includes("0x37")) {
+      const child = manager === "live" ? owner : "_NET_SUPPORTING_WM_CHECK(WINDOW): window id # 0x17"
+      return finish(null, child + "\n", "")
+    }
+    const extents = frame ? "_NET_FRAME_EXTENTS(CARDINAL) = " + frame.join(", ") : "_NET_FRAME_EXTENTS: not found."
+    return finish(null, "_NET_WM_PID(CARDINAL) = 42\n" + extents + "\n", "")
+  })
+  const chrome = {
+    async send(method, params) {
+      if (method === "Browser.getWindowForTarget") return { windowId: 25, bounds }
+      if (method === "Browser.getWindowBounds") return { bounds }
+      if (method === "SystemInfo.getProcessInfo") return { processInfo: [{ type: "browser", id: 42 }] }
+      if (method === "Runtime.evaluate") return {
+        result: { value: {
+          x: 0, y: 0, workWidth: width, workHeight: height, scale: 1,
+          width: bounds.windowState === "maximized" ? width : bounds.width - (platform === "win32" ? 16 : 0),
+        } },
+      }
+      assert.equal(method, "Browser.setWindowBounds")
+      if (params.bounds.windowState === "maximized") {
+        bounds = platform === "win32"
+          ? { windowState: "maximized", left: -8, top: -8, width: width + 16, height: height + 16 }
+          : { windowState: "maximized", left: 0, top: 19, width, height: height - 19 }
+      } else {
+        bounds = { ...bounds, ...params.bounds }
+      }
+    },
+    async detach() {},
+  }
+  const page = {
+    isClosed: () => false,
+    viewportSize: () => null,
+    context: () => ({
+      async newCDPSession() { return chrome },
+      browser: () => ({ async newBrowserCDPSession() { return chrome } }),
+    }),
+  }
+  return {
+    page, bounds: () => bounds, xpropCalls: () => xpropCalls,
+    setManager: value => { manager = value }, setBounds: value => { bounds = value },
+  }
+}
+
+test("a full-width X11 slot maximizes when 12px borders leave only 1264 CSS pixels", async (t) => {
+  const rect = { x: 0, y: 0, width: 1288, height: 900 }
+  const win = decoratedWindow(t, { initial: { windowState: "normal", left: 12, top: 31, width: 1264, height: 853 } })
+  const placed = await prepareBrowserWindow(win.page, rect)
+  assert.deepEqual(placed, { windowState: "maximized", left: 0, top: 19, width: 1288, height: 881 })
+  assert.deepEqual(await placeBrowserWindow(win.page, rect, { baseline: placed }), placed)
+})
+
+test("Windows maximizes the 1280px work area if the normal viewport is 1264px", async (t) => {
+  const rect = { x: 0, y: 0, width: 1280, height: 752 }
+  const normal = { windowState: "normal", left: 0, top: 0, width: 1280, height: 752 }
+  const win = decoratedWindow(t, { platform: "win32", width: 1280, height: 752, initial: normal })
+  const placed = await prepareBrowserWindow(win.page, rect)
+  assert.equal(placed?.windowState, "maximized")
+  assert.deepEqual(await placeBrowserWindow(win.page, rect, { baseline: placed }), placed)
+  const attempted = { ...normal, windowState: "maximized" }
+  assert.deepEqual(await placeBrowserWindow(win.page, rect, { baseline: normal, attempted }), placed)
+  assert.equal(win.xpropCalls(), 0)
+})
+
+test("a missing or invalid EWMH owner makes retained X11 frames unusable", async (t) => {
+  const rect = { x: 312, y: 0, width: 1288, height: 900 }
+  const normal = { windowState: "normal", left: 312, top: 20, width: 1288, height: 875 }
+  const win = decoratedWindow(t, { width: 1600, frame: [1, 1, 20, 5], initial: normal })
+  for (const manager of ["absent", "stale"]) {
+    win.setManager(manager)
+    win.setBounds(normal)
+    const placed = await prepareBrowserWindow(win.page, rect)
+    assert.deepEqual(placed, { windowState: "normal", left: 312, top: 0, width: 1288, height: 900 }, manager)
+  }
+})
+
+test("a previously preserved X11 placement is discarded after the window manager disappears", async (t) => {
+  const rect = { x: 312, y: 0, width: 1288, height: 900 }
+  const normal = { windowState: "normal", left: 312, top: 20, width: 1288, height: 875 }
+  const win = decoratedWindow(t, { width: 1600, frame: null, initial: normal })
+  assert.deepEqual(await prepareBrowserWindow(win.page, rect), normal)
+  win.setManager("absent")
+  assert.deepEqual(await placeBrowserWindow(win.page, rect, { baseline: normal }),
+    { windowState: "normal", left: 312, top: 0, width: 1288, height: 900 })
 })
