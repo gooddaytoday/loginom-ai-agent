@@ -96,7 +96,7 @@ export const registerStartScreen: Plugin.Setup<typeof definition> = (ctx) => {
   ctx.add(BuiltinSlot, {
     at: "session.new.below",
     render(input) {
-      const [showSalesDemo, setShowSalesDemo] = createSignal(false)
+      const [showSalesDemo, setShowSalesDemo] = input.draftState(exampleOrigin, () => createSignal(false))
       onCleanup(
         input.onStarted((origin) => {
           if (origin === exampleOrigin) return
@@ -134,8 +134,10 @@ export const registerStartScreen: Plugin.Setup<typeof definition> = (ctx) => {
                     type="button"
                     class="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] items-center gap-x-2.5 rounded-[10px] border border-v2-border-border-base px-3 py-2.5 text-start hover:bg-v2-overlay-simple-overlay-hover"
                     onClick={() => {
+                      const buildsTogether = example.title === "startBuildTogether"
+                      if (buildsTogether && showSalesDemo()) return
                       input.insertPrompt(ctx.t(example.prompt), exampleOrigin)
-                      setShowSalesDemo(example.title === "startBuildTogether")
+                      setShowSalesDemo(buildsTogether)
                     }}
                   >
                     <span

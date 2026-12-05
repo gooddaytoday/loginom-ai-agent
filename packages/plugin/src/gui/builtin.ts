@@ -1032,6 +1032,12 @@ export interface BuiltinSlotMap extends SlotMap {
   /** Content below the draft composer and its location controls. */
   readonly "session.new.below": {
     /**
+     * Keeps state for the lifetime of this draft tab, including when its route unmounts.
+     * @param key - A stable, plugin-prefixed name for the state.
+     * @param init - Creates the state on first access in this draft.
+     */
+    draftState<T>(key: string, init: () => T): T
+    /**
      * Prefills the draft and tags its origin without submitting it.
      * @param text - The replacement text, leaving attachments in place.
      * @param origin - A plugin-prefixed identifier for the source of the text.

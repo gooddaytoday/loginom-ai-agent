@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises"
 import { expect, test, type Locator, type Page } from "@playwright/test"
 import type { OpenCodeEvent, SessionMessageInfo, WorktreeDirectory } from "@opencode/client/promise"
 import { timelinePresets } from "@opencode/session-ui/timeline/detail"
@@ -201,32 +202,108 @@ test("Loginom examples fill the draft without starting a conversation and can be
   await expect(examples).toBeVisible()
 })
 
-test("Build together opens an unsent Loginom import draft and offers the local sample", async ({ page }) => {
-  await page.setViewportSize({ width: 390, height: 800 })
-  const creates: unknown[] = []
+test("Build together keeps the edited draft and sample link when returning to the tab", async ({ page }) => {
   const draft = await openDraft(page, {
     name: "LoginomBuildTogether",
     seed: { locale: "ru" },
-    onSessionCreate: (body) => void creates.push(body),
+    sessions: [{ id: otherID, title: "Other session" }],
   })
+  const card = page.getByRole("button", { name: /Собрать вместе с Loginom/ })
+  const sample = page.getByRole("link", { name: "sales-demo.csv", exact: true })
+  const draftURL = draftHref(draft.draftID)
+  const edited = "Импортируй файл продаж и проверь столбцы"
 
-  await page.getByRole("button", { name: /Собрать вместе с Loginom/ }).click()
+  await card.click()
   await expect(draft.editor).toHaveText("Импортируй файл продаж")
   await expect(draft.editor).toBeFocused()
-  await expectPath(page, draftHref(draft.draftID))
-  expect(creates).toEqual([])
+  await expect(sample).toBeVisible()
+  await page.keyboard.insertText(" и проверь столбцы")
+  await expect(draft.editor).toHaveText(edited)
 
-  const sample = page.getByRole("link", { name: "sales-demo.csv", exact: true })
-  await expect(sample).toBeInViewport()
-  const [download] = await Promise.all([page.waitForEvent("download"), sample.click()])
-  expect(download.suggestedFilename()).toBe("sales-demo.csv")
-  const stream = await download.createReadStream()
-  const csv = (await stream.toArray()).join("")
-  const [header, ...rows] = csv.trim().split("\n")
-  expect(header).toBe("date,product,region,quantity,amount")
-  expect(rows).toHaveLength(12)
-  expect(rows.filter((row) => row.startsWith("2026-"))).toHaveLength(8)
+  await tabLink(page, otherID).click()
+  await expectPath(page, sessionHref(otherID))
+  await page.locator(`[data-titlebar-tab-link][href="${draftURL}"]`).click()
+  await expectPath(page, draftURL)
+  await expect(card).toBeVisible()
+  await expect(draft.editor).toHaveText(edited)
+  await expect.soft(sample).toBeVisible({ timeout: 2_000 })
+
+  await card.click()
+  await expect(sample).toBeVisible()
+  await expect(draft.editor).toHaveText(edited, { timeout: 2_000 })
 })
+
+for (const viewport of [
+  { width: 1280, height: 900 },
+  { width: 390, height: 800 },
+]) {
+  test(`Build together downloads, manually attaches and sends the sample at ${viewport.width}px`, async ({
+    page,
+  }, testInfo) => {
+    await page.setViewportSize(viewport)
+    const creates: unknown[] = []
+    const prompts: unknown[] = []
+    const writes: { path: string; body: string }[] = []
+    const draft = await openDraft(page, {
+      name: "LoginomBuildTogetherSample",
+      seed: { locale: "ru" },
+      onSessionCreate: (body) => void creates.push(body),
+      onFileWrite: ({ path, body }) => void writes.push({ path, body }),
+      onPrompt: ({ body }) => void prompts.push(body),
+    })
+
+    const prompt = "Импортируй файл продаж"
+    const attachments = page.locator('[data-component="composer-attachments"]')
+    await page.getByRole("button", { name: /Собрать вместе с Loginom/ }).click()
+    await expect(draft.editor).toHaveText(prompt)
+    await expect(draft.editor).toBeFocused()
+
+    const filename = "sales-demo.csv"
+    const sample = page.getByRole("link", { name: filename, exact: true })
+    await expect(sample).toBeInViewport()
+    await page.screenshot({ path: testInfo.outputPath(`scenario-${viewport.width}.png`), animations: "disabled" })
+    const [download] = await Promise.all([page.waitForEvent("download"), sample.click()])
+    expect(download.suggestedFilename()).toBe(filename)
+    const downloaded = testInfo.outputPath(filename)
+    await download.saveAs(downloaded)
+    const bytes = await readFile(downloaded)
+    const csv = bytes.toString("utf8")
+    const [header, ...rows] = csv.trim().split("\n")
+    expect(header).toBe("date,product,region,quantity,amount")
+    expect(rows).toHaveLength(12)
+    expect(rows.filter((row) => row.startsWith("2026-"))).toHaveLength(8)
+    await expect(attachments).toHaveCount(0)
+    await expectPath(page, draftHref(draft.draftID))
+    expect(writes).toEqual([])
+    expect(creates).toEqual([])
+    expect(prompts).toEqual([])
+
+    await page.locator('[data-action="composer-attach"]').click()
+    const [chooser] = await Promise.all([
+      page.waitForEvent("filechooser"),
+      page.getByRole("menuitem", { name: /Файл с компьютера|Прикрепить файл/ }).click(),
+    ])
+    // The mock route can read the upload body when Playwright supplies in-memory file data.
+    await chooser.setFiles({ name: filename, mimeType: "text/csv", buffer: bytes })
+    await expect(attachments).toContainText(filename)
+    await expect.poll(() => writes).toEqual([{ path: expect.stringMatching(/\/sales-demo\.csv$/), body: csv }])
+    expect(creates).toEqual([])
+    expect(prompts).toEqual([])
+
+    const [{ path }] = writes
+    await submit(page).click()
+    await expect
+      .poll(() => prompts)
+      .toMatchObject([
+        {
+          text: `${prompt}\nAttached file: \`${path}\``,
+          metadata: { displayText: prompt, attachments: [{ name: filename, path }] },
+        },
+      ])
+    expect(creates).toHaveLength(1)
+    expect(writes).toHaveLength(1)
+  })
+}
 
 test("Loginom examples stay until the third conversation started without a template", async ({ page }) => {
   const creates: string[] = []
