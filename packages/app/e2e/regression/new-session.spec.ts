@@ -202,6 +202,7 @@ test("Loginom examples fill the draft without starting a conversation and can be
 })
 
 test("Build together opens an unsent Loginom import draft and offers the local sample", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 800 })
   const creates: unknown[] = []
   const draft = await openDraft(page, {
     name: "LoginomBuildTogether",
@@ -215,10 +216,9 @@ test("Build together opens an unsent Loginom import draft and offers the local s
   await expectPath(page, draftHref(draft.draftID))
   expect(creates).toEqual([])
 
-  const [download] = await Promise.all([
-    page.waitForEvent("download"),
-    page.getByRole("link", { name: "sales-demo.csv", exact: true }).click(),
-  ])
+  const sample = page.getByRole("link", { name: "sales-demo.csv", exact: true })
+  await expect(sample).toBeInViewport()
+  const [download] = await Promise.all([page.waitForEvent("download"), sample.click()])
   expect(download.suggestedFilename()).toBe("sales-demo.csv")
   const stream = await download.createReadStream()
   const csv = (await stream.toArray()).join("")

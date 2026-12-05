@@ -122,6 +122,11 @@ export const registerStartScreen: Plugin.Setup<typeof definition> = (ctx) => {
                 }
               />
             </div>
+            <Show when={showSalesDemo()}>
+              <a class="mb-2 inline-flex text-sm underline" href={salesDemoDownload} download="sales-demo.csv">
+                sales-demo.csv
+              </a>
+            </Show>
             <div class="grid grid-cols-1 gap-2 @min-xl:grid-cols-2">
               <For each={examples}>
                 {(example) => (
@@ -145,11 +150,6 @@ export const registerStartScreen: Plugin.Setup<typeof definition> = (ctx) => {
                 )}
               </For>
             </div>
-            <Show when={showSalesDemo()}>
-              <a class="mt-2 inline-flex text-sm underline" href={salesDemoDownload} download="sales-demo.csv">
-                sales-demo.csv
-              </a>
-            </Show>
           </section>
         </Show>
       )
