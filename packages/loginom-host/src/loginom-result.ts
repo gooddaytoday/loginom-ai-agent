@@ -14,11 +14,6 @@ export const LoginomReceiptIdentity = Schema.Struct({
   state: Schema.Literals(["running", "settled"]),
 })
 
-export const LoginomOperationRecovery = Schema.Struct({
-  operationId: StepOperationId,
-  required: Schema.Boolean,
-})
-
 const receipt = Schema.Struct({
   operation_id: Schema.NonEmptyString,
   status: Schema.optional(Schema.String),
@@ -26,88 +21,6 @@ const receipt = Schema.Struct({
   error: Schema.optional(Schema.Unknown),
   outcome: Schema.optional(Schema.NullOr(Schema.Struct({ status: Schema.optional(Schema.String) }))),
 })
-const recoveryOutcome = Schema.Struct({
-  status: receipt.fields.status,
-  effect_possible: Schema.optional(Schema.Boolean),
-  cleanup_complete: Schema.optional(Schema.Boolean),
-  request_rejected: Schema.optional(Schema.Boolean),
-  error: receipt.fields.error,
-})
-const decodeRecovery = Schema.decodeUnknownOption(
-  Schema.Struct({
-    ...recoveryOutcome.fields,
-    operation_id: StepOperationId,
-    state: Schema.Literal("settled"),
-    outcome: Schema.optional(Schema.NullOr(recoveryOutcome)),
-  }),
-)
-// Synchronous actions return their outcome directly, without the node job's state envelope.
-const decodeActionOutcome = Schema.decodeUnknownOption(
-  Schema.Struct({
-    ...recoveryOutcome.fields,
-    operation_id: StepOperationId,
-    action_key: Schema.NonEmptyString,
-    state: Schema.optional(Schema.Undefined),
-  }),
-)
-const confirmedActionFields = {
-  operation_id: StepOperationId,
-  status: Schema.Literal("SUCCEEDED"),
-  request_rejected: Schema.optional(Schema.Literal(false)),
-}
-const cleanedOutcomeFields = {
-  operation_id: StepOperationId,
-  cleanup_complete: Schema.Literal(true),
-  request_rejected: Schema.optional(Schema.Literal(false)),
-}
-const observedAbandonment = Schema.Literal("abandoned_after_observation")
-// Abandonment releases the workspace while keeping the original effect unverified.
-const abandonedOutcome = Schema.Struct({
-  ...cleanedOutcomeFields,
-  status: Schema.Literal("AMBIGUOUS"),
-  resolution: observedAbandonment,
-  goal_verified: Schema.Literal(false),
-})
-const decodeConfirmedRecovery = Schema.decodeUnknownOption(
-  Schema.Union([
-    Schema.Struct({
-      ...confirmedActionFields,
-      action_key: Schema.Literal("operation.recover"),
-      phase: Schema.Literal("resolved"),
-      output: Schema.Union([
-        Schema.Struct({
-          resolution: Schema.Literal("released_after_proof"),
-          original_outcome: Schema.Struct({
-            ...cleanedOutcomeFields,
-            action_key: Schema.Literal("node.apply"),
-            status: Schema.Literal("FAILED"),
-          }),
-        }),
-        Schema.Struct({
-          resolution: observedAbandonment,
-          goal_verified: Schema.Literal(false),
-          original_outcome: abandonedOutcome,
-        }),
-      ]),
-    }),
-    Schema.Struct({
-      ...confirmedActionFields,
-      action_key: Schema.Literal("operation.inspect"),
-      output: Schema.Struct({
-        state: Schema.Literal("resolved"),
-        cleanup_confirmed: Schema.Literal(true),
-        outcome: Schema.Union([
-          Schema.Struct({
-            ...cleanedOutcomeFields,
-            status: Schema.Literals(["SUCCEEDED", "FAILED", "NOT_APPLIED"]),
-          }),
-          abandonedOutcome,
-        ]),
-      }),
-    }),
-  ]),
-)
-const isBusyNodeRefusal = Schema.is(Schema.Struct({ code: Schema.Literal("NODE_OPERATION_RUNNING") }))
 const fromJSON = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown))
 const decode = Schema.decodeUnknownOption(receipt)
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -123,54 +36,6 @@ export function loginomReceiptId(result: typeof DockReply.Type) {
   for (const value of replyReceipts(result)) {
     const item = decode(value)
     if (Option.isSome(item) && Schema.is(StepOperationId)(item.value.operation_id)) return item.value.operation_id
-  }
-}
-
-export function loginomOperationRecovery(
-  result: typeof DockReply.Type,
-  state: ReturnType<typeof loginomResultState>,
-): typeof LoginomOperationRecovery.Type | undefined {
-  for (const value of replyReceipts(result)) {
-    const action = Option.getOrUndefined(decodeActionOutcome(value))
-    // A Save can leave its dialog open even when the write was never submitted.
-    if (
-      action &&
-      ((action.status === "AMBIGUOUS" && action.effect_possible === true) ||
-        (action.status === "FAILED" &&
-          (action.action_key === "package.save_checkpoint" || action.action_key === "package.save_as") &&
-          action.cleanup_complete === false &&
-          !action.request_rejected))
-    )
-      return { operationId: action.operation_id, required: true }
-    if (state === "completed") {
-      const confirmed = Option.getOrUndefined(decodeConfirmedRecovery(value))
-      if (confirmed) {
-        const original =
-          confirmed.action_key === "operation.inspect" ? confirmed.output.outcome : confirmed.output.original_outcome
-        if (original.operation_id === confirmed.operation_id)
-          return { operationId: original.operation_id, required: false }
-      }
-    }
-    const item = Option.getOrUndefined(decodeRecovery(value))
-    if (!item) continue
-    const outcome = item.outcome ?? item
-    // Match the retained node job's recovery condition after its worker has settled.
-    if (outcome.status === "AMBIGUOUS" || (outcome.effect_possible === true && outcome.cleanup_complete !== true))
-      return { operationId: item.operation_id, required: true }
-    // Older runtimes use NODE_OPERATION_RUNNING without the explicit rejection flag.
-    if (
-      item.request_rejected ||
-      outcome.request_rejected ||
-      isBusyNodeRefusal(outcome.error) ||
-      outcome.cleanup_complete !== true
-    )
-      continue
-    if (
-      outcome.status === "FAILED" ||
-      outcome.status === "NOT_APPLIED" ||
-      (outcome.status === "SUCCEEDED" && state === "completed")
-    )
-      return { operationId: item.operation_id, required: false }
   }
 }
 

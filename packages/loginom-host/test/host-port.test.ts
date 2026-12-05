@@ -368,14 +368,17 @@ test.each(["local", "leased"])(
     await Bun.write(
       join(resources, "runtime/src/managed-entry.mjs"),
       `
+    let unsettledWork = false;
     process.on('message', m => {
+      if (m.operation === "work") process.send({id:m.id,result:{activeWork:false,unsettledWork,dispatching:false}});
       if (m.operation === 'start') process.send({id:m.id,result:{protocol:1,generation:m.input.generation,chat:m.input.chat,ready:true,checked:true}});
       if (m.operation === 'close') process.send({id:m.id,result:{closed:true}},()=>process.disconnect());
       if (m.operation === 'list') process.send({id:m.id,result:{prepared:true,tools:['dock_node_wait','dock_action_describe'].map(name=>({name,inputSchema:{type:'object'}}))}});
       if (m.operation === 'call' && m.input.name === 'dock_prepare') { process.send({id:m.id,result:{result:{},recoveryPending:false,activeWork:false}}); return; }
       if (m.operation !== 'call') return;
       const action = m.input.arguments.action;
-      process.send({id:m.id,result:{result:{action},recoveryPending:action!=='finish',activeWork:false}});
+      unsettledWork = action!=="finish";
+      process.send({id:m.id,result:{result:{action},recoveryPending:unsettledWork,activeWork:false}});
     });
   `,
     )
@@ -428,6 +431,15 @@ test.each(["local", "leased"])(
             userMessage: "original",
           }),
         ).toEqual({ name: "read" })
+      }
+      if (mode === "leased") {
+        const nodeWait = (action: string) => client.request("call", { run: "one", name: "dock_node_wait", args: { action }, userMessage: "original" })
+        expect(await host.runRecovery("chat")).toBe(false)
+        await nodeWait("uncertain")
+        expect(await host.runRecovery("chat")).toBe(true)
+        expect(await host.runRecovery("another-chat")).toBe(false)
+        await nodeWait("finish")
+        expect(await host.runRecovery("chat")).toBe(false)
       }
       const validation = await host.api.check({
         revision: 1,

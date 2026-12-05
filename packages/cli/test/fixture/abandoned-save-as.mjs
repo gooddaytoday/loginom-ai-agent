@@ -56,5 +56,6 @@ console.log(
     recover: tool("dock_operation_recover", recover, released),
     inspect: tool("dock_operation_inspect", inspect, inspected),
     saved: tool("dock_action_run", next, saved),
+    unsettledWork: engine.hasUnsettledWork(),
   }),
 )

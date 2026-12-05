@@ -67,6 +67,7 @@ export async function recoveryStore(directory: string, options?: { strict?: bool
   }
   return {
     pending: () => [...recovered],
+    pendingFor: (chat: string) => [...recovered].some((id) => entries.get(id)?.chat === chat),
     async acknowledge(ids: readonly string[]) {
       if (active.size) throw Error("LOGINOM_RECOVERY_BUSY")
       if (ids.length !== recovered.size || new Set(ids).size !== ids.length || ids.some((id) => !recovered.has(id)))

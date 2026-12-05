@@ -189,7 +189,7 @@ export function usesSessionRpcLocation(rpcID: string, method: string) {
     (rpcID === loginomStep.id && method === "checkState") ||
     (rpcID === writeOutcome.id && (method === "check" || method === "accept" || method === "acceptedCalls" || method === "checkBeforeContinue")) ||
     (rpcID === DiagnosticsRpc.id && (method === "status" || method === "report")) ||
-    (rpcID === LoginomWorkRpc.id && method === "busy")
+    (rpcID === LoginomWorkRpc.id && (method === "busy" || method === "recovery"))
   )
 }
 
@@ -991,13 +991,25 @@ export default (
         !await rules({ sessionID }, "loginom_package_copy"),
     })
     await ctx.rpc.register(
-      { ...LoginomWorkRpc, methods: { busy: { ...LoginomWorkRpc.methods.busy, errors: invalidSessionErrors } } },
+      {
+        ...LoginomWorkRpc,
+        methods: {
+          busy: { ...LoginomWorkRpc.methods.busy, errors: invalidSessionErrors },
+          recovery: { ...LoginomWorkRpc.methods.recovery, errors: invalidSessionErrors },
+        },
+      },
       {
         busy: async ({ sessionID }, call) => {
           if (!(await ownsSession(sessionID).catch(() => false)))
             return call.error("invalid_session", "The conversation is unavailable in this location", {})
           call.signal.throwIfAborted()
           return { busy: await LoginomHost.busy(sessionID) }
+        },
+        recovery: async ({ sessionID }, call) => {
+          if (!(await ownsSession(sessionID).catch(() => false)))
+            return call.error("invalid_session", "The conversation is unavailable in this location", {})
+          if (dashboard()) return { unsettledWork: false }
+          return ServiceHost.runRecovery(sessionID, call.signal)
         },
       },
     )

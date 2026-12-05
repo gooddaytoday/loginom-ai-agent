@@ -649,10 +649,11 @@ describe.skipIf(process.platform !== "linux")("loginom commands with the real No
   // reaches the private server of that run; the fake Host records what its server asked for.
   test("run --headless reaches the Host of the run's private server, and strict recovery with its variable", async () => {
     const root = await temporary()
+    const pending = path.join(root, "unsettled-work")
     const starts = path.join(root, "host-starts.jsonl")
     const resources = await fakeHost(
       root,
-      `import { appendFileSync } from "node:fs";
+      `import { appendFileSync, existsSync } from "node:fs";
       process.on("disconnect", () => process.exit(0));
       process.on("message", m => {
         if (m.method === "start") {
@@ -662,6 +663,7 @@ describe.skipIf(process.platform !== "linux")("loginom commands with the real No
         }
         if (m.method === "close") { process.send({ id: m.id, result: { closed: true } }, () => process.exit(0)); return; }
         if (m.method === "connection.status") { process.send({ id: m.id, result: { revision: 0, generation: 0, state: "unconfigured" } }); return; }
+        if (m.method === "work.recovery") { process.send({ id: m.id, result: { unsettledWork: existsSync(${JSON.stringify(pending)}) } }); return; }
         // No Loginom here: a lease or a Dock call fails at once.
         process.send({ id: m.id, error: "LOGINOM_HOST_NOT_READY" });
       });`,
@@ -684,11 +686,16 @@ describe.skipIf(process.platform !== "linux")("loginom commands with the real No
       })
       expect({ flags, code: result.code, stderr: result.stderr }).toEqual({ flags, code: 0, stderr: "" })
     }
+    await fs.writeFile(pending, "")
+    const pendingRun = await run(fixture, ["--format", "json", "--model", "test/test-model", "--", "hi"])
+    expect(pendingRun.code).toBe(4)
+    expect(pendingRun.events.find(event => event.type === "error")?.error?.name).toBe("LOGINOM_RECOVERY_REQUIRED")
     expect(await records(starts)).toEqual([
       { headless: true, strictRecovery: false },
       { headless: false, strictRecovery: false },
       { headless: false, strictRecovery: false },
       { headless: true, strictRecovery: true },
+      { headless: false, strictRecovery: false },
     ])
     expect(await fs.readdir(profile)).not.toContain(".writer")
   }, 120_000)

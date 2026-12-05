@@ -1291,6 +1291,7 @@ test("bundled Node host handshakes without Electron, manages its profile and clo
   try {
     expect(host.alive).toBe(true)
     expect(await host.request("connection.status", {})).toMatchObject({ state: "unconfigured", generation: 0 })
+    expect(await host.request("work.recovery", { sessionID: "ses_missing" })).toEqual({ unsettledWork: false })
     expect(await host.request("connection.probe", {})).toEqual({ reachable: false })
     expect(await host.request("window.show", { sessionID: "ses_missing" })).toBe("no-window")
     expect(await host.request("window.place", { sessionID: "ses_missing", bounds: { x: 10, y: -20, width: 800, height: 600 } })).toBe("no-window")

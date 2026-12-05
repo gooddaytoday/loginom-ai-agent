@@ -12,7 +12,6 @@ import { basename, extname, join, resolve } from "node:path"
 import { hostErrorText, hostFailure } from "@loginom-ai-agent/loginom-host/errors"
 import {
   DockReply,
-  loginomOperationRecovery,
   loginomReceiptId,
   loginomResultState,
   loginomResultSummary,
@@ -501,7 +500,6 @@ export async function dockToolResult(
     .flatMap((block) => (block.type === "text" && typeof block.text === "string" ? [block.text] : []))
     .join("\n\n")
   const state = loginomResultState(result)
-  const loginomRecovery = loginomOperationRecovery(result, state)
   const copyCheck = state === "failed" && feed?.copyOperationId && text === copyStateCheckCode
     ? uncertainStep(feed.copyOperationId)
     : undefined
@@ -538,7 +536,7 @@ export async function dockToolResult(
     },
     copyCheck ?? Option.getOrUndefined(decodeStep(result._meta?.loginomFields)),
   )
-  const metadata = { generation, ...(loginom ? { loginom } : {}), ...(loginomRecovery && { loginomRecovery }) }
+  const metadata = { generation, ...(loginom ? { loginom } : {}) }
   if (state === "failed")
     throw new Tool.Error({
       message: copyCheck

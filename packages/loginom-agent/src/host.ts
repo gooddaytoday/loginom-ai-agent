@@ -27,6 +27,7 @@ import { NetworkMode } from "@loginom-ai-agent/product/network-mode"
 import type { RpcHandlers } from "@opencode/plugin/promise/rpc"
 import { Option, Schema } from "effect"
 import { PackageSnapshot } from "./package-state-contract"
+import { RunRecoveryStatus } from "./work-contract"
 
 export type Lease = NonNullable<Awaited<ReturnType<typeof LoginomHost.acquire>>>
 export type Connection = {
@@ -360,6 +361,14 @@ async function request(method: string, input: unknown, timeout?: number, signal?
   const connection = await current?.ready
   if (!connection?.request || current?.closing) throw new Error("LOGINOM_HOST_NOT_READY")
   return connection.request(method, input, timeout, signal)
+}
+
+export async function runRecovery(sessionID: string, signal: AbortSignal) {
+  signal.throwIfAborted()
+  const current = state.current
+  if (!current?.resources && !current?.startup) return { unsettledWork: false }
+  const result = await request("work.recovery", { sessionID }, 6500, signal)
+  return Schema.decodeUnknownSync(RunRecoveryStatus)(result)
 }
 
 export async function windowRequest(method: "window.place" | "window.show", input: unknown) {

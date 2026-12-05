@@ -8,7 +8,9 @@ import { dispatchNodeApi } from "../../../loginom-runtime/client/lib/node-api.mj
 import { createNodeOperationRunner } from "../../../loginom-runtime/client/lib/node-operation-runner.mjs"
 import { nodeResultReply } from "../../../loginom-runtime/client/lib/node-result-reply.mjs"
 import { compactActionResult } from "../../../loginom-runtime/client/lib/user-results.mjs"
-import { linkPage, saveCheckpoint } from "../../../loginom-runtime/client/test/support/executor-fixture.mjs"
+import { linkPage, savePackage } from "../../../loginom-runtime/client/test/support/executor-fixture.mjs"
+import { finishBrowserRecoveryAndRead } from "../../../loginom-runtime/client/test/support/browser-recovery-executor-fixture.mjs"
+import { fixture as artifactDeliveryFixture } from "../../../loginom-runtime/client/test/support/artifact-delivery-fixture.mjs"
 import {
   node,
   stoppedFinishWithEditedDraft,
@@ -66,8 +68,7 @@ async function observeDockReply(
     outcome.observe({ ...part, state: { status: "error", input, error: result.message, metadata: result.metadata } })
     return
   }
-  const content = typeof result.content === "string" ? [{ type: "text" as const, text: result.content }] : result.content
-  outcome.observe({ ...part, state: { status: "completed", input, content, metadata: result.metadata } })
+  outcome.observe({ ...part, state: { status: "completed", input, metadata: result.metadata } })
 }
 
 describe("tool outcome", () => {
@@ -328,7 +329,7 @@ describe("final state", () => {
       const outcome = RunProduct.outcome()
       outcome.observe(part("shell", { command: "false" }, true))
       outcome.observe(part("loginom_dock_node_apply", { operation_id: "one" }, true, error))
-      expect(outcome.verdict(undefined)).toEqual({
+      expect(outcome.verdict(undefined, true)).toEqual({
         errors: [RunProduct.code("CLI_TOOL_FAILED"), RunProduct.code("LOGINOM_RECOVERY_REQUIRED")],
         exit: 4,
       })
@@ -357,7 +358,7 @@ describe("final state", () => {
         JSON.stringify({ ...upload, state: "running", status: "NOT_APPLIED", cleanup_complete: true }),
       ),
     )
-    expect(outcome.verdict(undefined).exit).toBe(4)
+    expect(outcome.verdict(undefined, true).exit).toBe(4)
 
     if (receiptId)
       outcome.observe(
@@ -385,7 +386,7 @@ describe("final state", () => {
     )
 
     // This is the verdict printed at model.stdout:139 in the original run.
-    expect(outcome.verdict(undefined)).toEqual({
+    expect(outcome.verdict(undefined, receiptId !== "upload-modes")).toEqual({
       exit,
       errors: exit === 4 ? [RunProduct.code("LOGINOM_RECOVERY_REQUIRED")] : [],
     })
@@ -434,10 +435,10 @@ describe("final state", () => {
     }
 
     await observeNodeWait(true)
-    expect(outcome.verdict(undefined)).toEqual({ errors: [RunProduct.code("LOGINOM_RECOVERY_REQUIRED")], exit: 4 })
+    expect(outcome.verdict(undefined, nodes.unsettled)).toEqual({ errors: [RunProduct.code("LOGINOM_RECOVERY_REQUIRED")], exit: 4 })
     nodes.settle(input.operation_id, { status: "FAILED", effect_possible: true, cleanup_complete: true })
     await observeNodeWait(false)
-    expect(outcome.verdict(undefined)).toEqual({ errors: [], exit: 0 })
+    expect(outcome.verdict(undefined, nodes.unsettled)).toEqual({ errors: [], exit: 0 })
   })
 
   test.each([
@@ -465,11 +466,10 @@ describe("final state", () => {
         state: {
           status: "completed",
           input,
-          content: [{ type: "text", text: reply.content }],
           metadata: reply.metadata,
         },
       })
-      expect(outcome.verdict(undefined)).toEqual({
+      expect(outcome.verdict(undefined, !cleanupComplete)).toEqual({
         errors: cleanupComplete ? [] : [RunProduct.code("LOGINOM_RECOVERY_REQUIRED")],
         exit,
       })
@@ -488,7 +488,7 @@ describe("final state", () => {
     const outcome = RunProduct.outcome()
     const wait = { userProfile: true, tool: "dock_node_wait" }
     await observeDockReply(outcome, wait.tool, input, nodeResultReply(f.job, wait))
-    expect(outcome.verdict(undefined).exit).toBe(4)
+    expect(outcome.verdict(undefined, true).exit).toBe(4)
 
     if (kind === "delete" || kind === "legacy-delete") {
       const deleteInput = { ...input, document_id: node.document_id, workflow_ref: workflow, node }
@@ -501,7 +501,6 @@ describe("final state", () => {
       expect(f.runtime.hasUnsettledWork()).toBe(true)
       const deletion = { userProfile: true, tool: "dock_node_delete" }
       const reply = nodeResultReply(rejected, deletion)
-      expect(reply.structuredContent).toMatchObject({ request_rejected: true })
       if (kind === "legacy-delete") {
         const { request_rejected, ...legacy } = reply.structuredContent
         await observeDockReply(outcome, deletion.tool, deleteInput, {
@@ -513,9 +512,10 @@ describe("final state", () => {
       }
     } else {
       const recoveryID = "release-stopped"
-      const receipt = await f.recover(recoveryID)
+      const released = kind === "release" ? f : await stoppedFinishWithRelease()
+      const receipt = await released.recover(recoveryID)
       expect(receipt).toMatchObject({ phase: "resolved", output: { resolution: "released_after_proof" } })
-      expect(f.runtime.hasUnsettledWork()).toBe(false)
+      expect(released.runtime.hasUnsettledWork()).toBe(false)
       const compact = compactActionResult(receipt)
       if (kind === "wrong-id") compact.output.original_outcome.operation_id = "other-node"
       if (kind === "incomplete") compact.output.original_outcome.cleanup_complete = false
@@ -527,7 +527,7 @@ describe("final state", () => {
       )
     }
 
-    expect(outcome.verdict(undefined)).toEqual({
+    expect(outcome.verdict(undefined, f.runtime.hasUnsettledWork())).toEqual({
       errors: exit === 4 ? [RunProduct.code("LOGINOM_RECOVERY_REQUIRED")] : [],
       exit,
     })
@@ -546,11 +546,12 @@ describe("final state", () => {
     const outcome = RunProduct.outcome()
     const wait = { userProfile: true, tool: "dock_node_wait" }
     await observeDockReply(outcome, wait.tool, input, nodeResultReply(f.job, wait))
-    expect(outcome.verdict(undefined).exit).toBe(4)
+    expect(outcome.verdict(undefined, true).exit).toBe(4)
 
-    if (kind !== "pending") f.closeWizard()
-    const receipt = await f.inspect()
-    expect(f.runtime.hasUnsettledWork()).toBe(kind === "pending")
+    const inspected = kind === "resolved" || kind === "pending" ? f : await stoppedFinishWithEditedDraft()
+    if (kind !== "pending") inspected.closeWizard()
+    const receipt = await inspected.inspect()
+    expect(inspected.runtime.hasUnsettledWork()).toBe(kind === "pending")
     expect(receipt.output.state).toBe(kind === "pending" ? "pending" : "resolved")
     const compact = compactActionResult(receipt)
     if (kind === "wrong-id") compact.output.outcome.operation_id = "other-node"
@@ -559,7 +560,7 @@ describe("final state", () => {
     if (kind === "ambiguous") compact.output.outcome.status = "AMBIGUOUS"
     await observeDockReply(outcome, "dock_operation_inspect", input, actionReply(compact, { userProfile: true }))
 
-    expect(outcome.verdict(undefined)).toEqual({
+    expect(outcome.verdict(undefined, f.runtime.hasUnsettledWork())).toEqual({
       errors: exit === 4 ? [RunProduct.code("LOGINOM_RECOVERY_REQUIRED")] : [],
       exit,
     })
@@ -572,7 +573,7 @@ describe("final state", () => {
     const outcome = RunProduct.outcome()
     const upload = { operation_id: "upload-modes" }
     outcome.observe(part("loginom_dock_artifact_delivery_resume", upload, true, "LOGINOM_CALL_UNCERTAIN"))
-    expect(outcome.verdict(undefined).exit).toBe(4)
+    expect(outcome.verdict(undefined, true).exit).toBe(4)
     outcome.observe(
       dockReceipt("loginom_dock_artifact_delivery_status", upload, {
         ...upload,
@@ -586,7 +587,7 @@ describe("final state", () => {
     const page = linkPage()
     const path = "/user/data/packages/recovery-save.lgp"
     const save = { operation_id: "save-final", action_key: "package.save_checkpoint" }
-    const checkpoint = await saveCheckpoint(page, path, save.operation_id, { loseReply })
+    const checkpoint = await savePackage(page, path, save.operation_id, { loseReply })
     expect(page.storage.has(path)).toBe(true)
     expect(checkpoint.hasUnsettledWork()).toBe(loseReply)
     if (loseReply) {
@@ -602,7 +603,7 @@ describe("final state", () => {
     const reply = (receipt: Parameters<typeof compactActionResult>[0]) =>
       actionReply(compactActionResult(receipt), { userProfile: true })
     await observeDockReply(outcome, "dock_action_run", save, reply(checkpoint.outcome))
-    expect(outcome.verdict(undefined)).toEqual({
+    expect(outcome.verdict(undefined, checkpoint.hasUnsettledWork())).toEqual({
       errors: loseReply ? [RunProduct.code("LOGINOM_RECOVERY_REQUIRED")] : [],
       exit,
     })
@@ -738,8 +739,32 @@ describe("the run of the product", () => {
   }
 
   type Source = "live events" | "stored messages"
+  type DockCall = { name: string; input: ReplayTool["state"]["input"]; reply: Parameters<typeof dockToolResult>[0] }
 
-  async function replay(calls: ReplayTool[], source: Source) {
+  async function replayCalls(receipts: DockCall[]) {
+    return Promise.all(
+      receipts.map(async ({ name, input, reply }, index): Promise<ReplayTool> => {
+        const result = await dockToolResult(reply, 1).catch((error: unknown) => {
+          if (!(error instanceof Tool.Error)) throw error
+          return error
+        })
+        const call = { id: String(index), name: `loginom_${name}` }
+        const metadata = JSON.parse(JSON.stringify(result.metadata))
+        if (result instanceof Tool.Error)
+          return {
+            ...call,
+            state: { status: "error", input, metadata, error: { type: "unknown", message: result.message } },
+          }
+        if (typeof result.content !== "string") throw new Error("Expected a text receipt from Dock")
+        return {
+          ...call,
+          state: { status: "completed", input, metadata, content: [{ type: "text", text: result.content }] },
+        }
+      }),
+    )
+  }
+
+  async function replay(calls: ReplayTool[], source: Source, unsettledWork: boolean | null) {
     process.env.LOGINOM_AI_AGENT_CLI_ROOT = "/profile"
     const sdk = OpenCode.make({
       baseUrl: "https://opencode.test",
@@ -755,6 +780,11 @@ describe("the run of the product", () => {
     const consumed = Promise.withResolvers<void>()
     const sessionID = "ses_1"
     const assistantMessageID = "msg_reply"
+    spyOn(sdk.rpc, "call").mockImplementation(async (request) => {
+      expect(request).toMatchObject({ rpcID: "loginom.work", method: "recovery", input: { sessionID } })
+      await consumed.promise
+      return { output: { unsettledWork } }
+    })
     spyOn(sdk.event, "subscribe").mockImplementation(async function* ({ signal } = {}) {
       yield { id: "evt_connected", type: "server.connected", data: {} }
       const inboxID = await prompted.promise
@@ -838,9 +868,93 @@ describe("the run of the product", () => {
     return { exit: process.exitCode, errors: stdout.map((line) => JSON.parse(line).error?.name).filter(Boolean) }
   }
 
-  test.each(["live events", "stored messages"] as const)(
-    "Save filename timeout requires recovery via %s",
-    async (source) => {
+  test.each(
+    (["live events", "stored messages"] as const).flatMap((source) =>
+      (["settled receipt", "settled only at Host", "still open"] as const).map((state) => ({ source, state })),
+    ),
+  )("LAB-3753 partition-random via $source ($state)", async ({ source, state }) => {
+    const f = artifactDeliveryFixture(undefined)
+    const inspect = f.runtime.inspect
+    let replyLost = false
+    f.runtime.inspect = async () => {
+      if (f.calls.includes("verify") && !replyLost) {
+        replyLost = true
+        throw new Error("Inspection reply temporarily unavailable")
+      }
+      const result = await inspect()
+      return {
+        output: {
+          ...result.output,
+          operation_id: "delivery:upload",
+          outcome: { ...result.output.outcome, operation_id: "delivery:upload" },
+        },
+      }
+    }
+    const delivered = await f.service.deliver({
+      operation_id: "delivery",
+      artifact_id: "artifact",
+      upload_grant_id: "grant",
+      budget_ms: 120000,
+    })
+    expect(delivered.outcome.status).toBe("AMBIGUOUS")
+    expect(f.service.unsettled).toBe(true)
+    if (state !== "still open") {
+      const resumed = await f.service.resume({ operation_id: "delivery", resume_id: "verify-upload", budget_ms: 1000 })
+      expect(resumed.outcome.status).toBe("SUCCEEDED")
+    }
+    expect(f.service.unsettled).toBe(state === "still open")
+
+    // Relevant fields from LAB-3753 model.stdout lines 17, 24 and 130.
+    const input = { operation_id: "upload-modes" }
+    const tool = (id: string, name: string, receipt: object): ReplayTool => ({
+      id,
+      name,
+      state: { status: "completed", input, content: [{ type: "text", text: JSON.stringify(receipt) }] },
+    })
+    const calls: ReplayTool[] = [
+      {
+        id: "resume",
+        name: "loginom_dock_artifact_delivery_resume",
+        state: { status: "error", input, error: { type: "unknown", message: "LOGINOM_CALL_UNCERTAIN" } },
+      },
+    ]
+    if (state === "settled receipt")
+      calls.push(
+        tool("confirmed", "loginom_dock_artifact_delivery_status", {
+          ...input,
+          state: "settled",
+          status: "SUCCEEDED",
+          cleanup_complete: true,
+        }),
+        tool("save", "loginom_dock_action_run", {
+          operation_id: "save-final",
+          action_key: "package.save_checkpoint",
+          status: "SUCCEEDED",
+          output: { save_completed: true },
+        }),
+      )
+    expect(await replay(calls, source, f.service.unsettled)).toEqual(
+      state === "still open" ? { exit: 4, errors: ["LOGINOM_RECOVERY_REQUIRED"] } : { exit: 0, errors: [] },
+    )
+  })
+
+  test("Host can report open recovery without any tool events", async () => {
+    expect(await replay([], "live events", true)).toEqual({ exit: 4, errors: ["LOGINOM_RECOVERY_REQUIRED"] })
+  })
+
+  test("invalid final Host status is reported separately from open recovery", async () => {
+    expect(await replay([], "stored messages", null)).toEqual({ exit: 1, errors: ["LOGINOM_RUNTIME_UNAVAILABLE"] })
+  })
+
+  test.each(
+    (["live events", "stored messages"] as const).flatMap((source) =>
+      (["package.save_checkpoint", "package.save_as"] as const).flatMap((actionKey) =>
+        [false, true].map((closed) => ({ source, actionKey, closed })),
+      ),
+    ),
+  )(
+    "LAB-3897 $actionKey filename timeout via $source (dialog closed: $closed)",
+    async ({ source, actionKey, closed }) => {
       const page = linkPage()
       const type = page.keyboard.type
       const deadlineAt = page.clock + 10000
@@ -849,8 +963,12 @@ describe("the run of the product", () => {
         page.clock = deadlineAt
       }
       const path = "/user/data/packages/unsent.lgp"
-      const save = { operation_id: "save-final", action_key: "package.save_checkpoint" }
-      const { outcome: receipt, hasUnsettledWork } = await saveCheckpoint(page, path, save.operation_id, { deadlineAt })
+      const save = { operation_id: "save-final", action_key: actionKey }
+      const {
+        outcome: receipt,
+        hasUnsettledWork,
+        inspect,
+      } = await savePackage(page, path, save.operation_id, { actionKey, deadlineAt })
       expect(receipt).toMatchObject({
         ...save,
         status: "FAILED",
@@ -860,21 +978,30 @@ describe("the run of the product", () => {
       })
       expect(page.storage.has(path)).toBe(false)
       expect(hasUnsettledWork()).toBe(true)
-      const failedSave = await dockToolResult(
-        actionReply(compactActionResult(receipt), { userProfile: true }),
-        1,
-      ).catch((error: unknown) => {
-        if (!(error instanceof Tool.Error)) throw error
-        return error
-      })
-      if (!(failedSave instanceof Tool.Error)) throw new Error("Expected the Save tool to fail")
+      const reply = (value: Parameters<typeof compactActionResult>[0]) =>
+        actionReply(compactActionResult(value), { userProfile: true })
+      const receipts: DockCall[] = [{ name: "dock_action_run", input: save, reply: reply(receipt) }]
+      if (closed) {
+        page.dialog = null
+        const inspected = await inspect()
+        expect(inspected.output).toMatchObject({ state: "resolved", cleanup_confirmed: true })
+        receipts.push({
+          name: "dock_operation_inspect",
+          input: { operation_id: save.operation_id },
+          reply: reply(inspected),
+        })
+      }
 
       const upload = { operation_id: "upload-modes" }
-      const calls = [
+      const calls: ReplayTool[] = [
         {
           id: "resume",
           name: "loginom_dock_artifact_delivery_resume",
-          state: { status: "error", input: upload, error: { type: "unknown", message: "LOGINOM_CALL_UNCERTAIN" } },
+          state: {
+            status: "error",
+            input: upload,
+            error: { type: "unknown", message: "LOGINOM_CALL_UNCERTAIN" },
+          },
         },
         {
           id: "status",
@@ -885,28 +1012,16 @@ describe("the run of the product", () => {
             content: [
               {
                 type: "text",
-                text: JSON.stringify({
-                  ...upload,
-                  state: "settled",
-                  status: "SUCCEEDED",
-                  cleanup_complete: true,
-                }),
+                text: JSON.stringify({ ...upload, state: "settled", status: "SUCCEEDED", cleanup_complete: true }),
               },
             ],
           },
         },
-        {
-          id: "save",
-          name: "loginom_dock_action_run",
-          state: {
-            status: "error",
-            input: save,
-            error: { type: "unknown", message: failedSave.message },
-            metadata: JSON.parse(JSON.stringify(failedSave.metadata)),
-          },
-        },
-      ] satisfies Pick<SessionMessageAssistantTool, "id" | "name" | "state">[]
-      expect(await replay(calls, source)).toEqual({ exit: 4, errors: ["LOGINOM_RECOVERY_REQUIRED"] })
+        ...(await replayCalls(receipts)),
+      ]
+      expect(await replay(calls, source, hasUnsettledWork())).toEqual(
+        closed ? { exit: 0, errors: [] } : { exit: 4, errors: ["LOGINOM_RECOVERY_REQUIRED"] },
+      )
     },
   )
 
@@ -922,43 +1037,34 @@ describe("the run of the product", () => {
     if (!node) throw new Error("Set LOGINOM_AI_AGENT_TEST_NODE to the pinned Node binary")
     const fixture = Bun.spawnSync([node, fileURLToPath(new URL("../fixture/abandoned-save-as.mjs", import.meta.url))])
     if (fixture.exitCode !== 0) throw new Error(`Save As fixture exited ${fixture.exitCode}: ${fixture.stderr}`)
-    type DockCall = { name: string; input: ReplayTool["state"]["input"]; reply: Parameters<typeof dockToolResult>[0] }
-    const { original, recover, inspect, saved }: Record<"original" | "recover" | "inspect" | "saved", DockCall> =
-      JSON.parse(fixture.stdout.toString())
+    const {
+      original,
+      recover,
+      inspect,
+      saved,
+      unsettledWork,
+    }: Record<"original" | "recover" | "inspect" | "saved", DockCall> & { unsettledWork: boolean } = JSON.parse(
+      fixture.stdout.toString(),
+    )
     const receipts = [
       original,
       ...(proof === "recover and inspect" || proof === "recover only" ? [recover] : []),
       ...(proof === "recover and inspect" || proof === "inspect only" ? [inspect] : []),
       saved,
     ]
-    const calls = await Promise.all(
-      receipts.map(async ({ name, input, reply }, index): Promise<ReplayTool> => {
-        const result = await dockToolResult(reply, 1).catch((error: unknown) => {
-          if (!(error instanceof Tool.Error)) throw error
-          return error
-        })
-        const call = { id: String(index), name: `loginom_${name}` }
-        const metadata = JSON.parse(JSON.stringify(result.metadata))
-        if (result instanceof Tool.Error)
-          return {
-            ...call,
-            state: { status: "error", input, metadata, error: { type: "unknown", message: result.message } },
-          }
-        if (typeof result.content !== "string") throw new Error("Expected a text receipt from Dock")
-        return {
-          ...call,
-          state: { status: "completed", input, metadata, content: [{ type: "text", text: result.content }] },
-        }
-      }),
-    )
-    expect(await replay(calls, source)).toEqual(
-      proof === "release unobserved" ? { exit: 4, errors: ["LOGINOM_RECOVERY_REQUIRED"] } : { exit: 0, errors: [] },
-    )
+    const calls = await replayCalls(receipts)
+    expect(await replay(calls, source, unsettledWork)).toEqual({ exit: 0, errors: [] })
+  })
+
+  test.each(["live events", "stored messages"] as const)("browser recovery finish and read via %s", async (source) => {
+    const { receipts, unsettledWork } = await finishBrowserRecoveryAndRead()
+    expect(await replay(await replayCalls(receipts), source, unsettledWork)).toEqual({ exit: 0, errors: [] })
   })
 
   test("a subagent's permission request the run declines ends it with CLI_PERMISSION_REJECTED", async () => {
     process.env.LOGINOM_AI_AGENT_CLI_ROOT = "/profile"
     const sdk = OpenCode.make({ baseUrl: "https://opencode.test" })
+    spyOn(sdk.rpc, "call").mockResolvedValue({ output: { unsettledWork: false } })
     const values: EventSubscribeOutput[] = [{ id: "evt_connected", type: "server.connected", data: {} }]
     const settled = Promise.withResolvers<void>()
     const pushed = { wake: () => {} }
