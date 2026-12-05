@@ -92,7 +92,10 @@ test("a terminal another client creates joins the strip without taking it over",
   expect(persistentPty.sockets).toHaveLength(0)
 
   await tab.click()
-  await expect.poll(() => terminalText(page, terminalScreen(page, "pty_remote"))).toBe("from-elsewhere")
+  const screen = terminalScreen(page, "pty_remote")
+  // Copying output needs a rendered canvas. On cold start the selected tab can appear before it.
+  await screen.locator("canvas").waitFor()
+  await expect.poll(() => terminalText(page, screen)).toBe("from-elsewhere")
 })
 
 test("a new terminal opens focused, takes control, and streams input and output", async ({ page }) => {

@@ -277,7 +277,7 @@ test("vcs.diff exposes unavailable comparisons as errors, not empty diffs", asyn
   })
 })
 
-test("declared errors are thrown as Error instances that keep the body", async () => {
+test("declared errors are thrown as Error instances that keep the body and HTTP status", async () => {
   const client = OpenCode.make({
     baseUrl: "http://localhost:3000",
     fetch: async () =>
@@ -298,6 +298,8 @@ test("declared errors are thrown as Error instances that keep the body", async (
   expect(error.name).toBe("InvalidRequestError")
   expect(error.stack).toContain("InvalidRequestError: Incompatible auth server")
   expect(error).toMatchObject({ _tag: "InvalidRequestError", kind: "integration_authorization" })
+  expect(error).toHaveProperty("httpStatus", 400)
+  expect(Object.keys(error)).not.toContain("httpStatus")
 })
 
 test("worktree errors retain the existing envelope with or without a tag", async () => {

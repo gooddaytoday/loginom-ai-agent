@@ -106,6 +106,175 @@ test('a 1000 ms request still delivers a small attachment after slower navigatio
  assert.equal(f.calls.filter(c=>c==='verify').length,1);
  assert.equal(f.events.find(e=>e.phase==='artifact_delivery_prepared').deadline_at,121000);
 });
+async function callManagedDelivery(t,deliverArtifact,args,gateWait=0){
+ const {Client}=await import('@modelcontextprotocol/sdk/client/index.js');
+ const {Server}=await import('@modelcontextprotocol/sdk/server/index.js');
+ const {InMemoryTransport}=await import('@modelcontextprotocol/sdk/inMemory.js');
+ const {CallToolRequestSchema}=await import('@modelcontextprotocol/sdk/types.js');
+ const {runtimeCallTimeout}=await import('../../src/call-timeout.mjs');
+ const {deliveryApiTools,dispatchNodeApi}=await import('../lib/node-api.mjs');
+ const {nodeResultReply}=await import('../lib/node-result-reply.mjs');
+ const server=new Server({name:'delivery-runtime',version:'1'},{capabilities:{tools:{}}});
+ const client=new Client({name:'delivery-owner',version:'1'});
+ server.setRequestHandler(CallToolRequestSchema,async({params},{signal})=>{
+  const requestStartedAt=Date.now();
+  t.mock.timers.tick(gateWait);
+  const result=await dispatchNodeApi({tools:deliveryApiTools,deliverArtifact},
+   params.name,params.arguments,{signal,requestStartedAt});
+  return nodeResultReply(result,{userProfile:true,tool:params.name});
+ });
+ const [clientTransport,serverTransport]=InMemoryTransport.createLinkedPair();
+ await server.connect(serverTransport);
+ await client.connect(clientTransport);
+ t.after(async()=>{await client.close();await server.close();});
+ t.mock.timers.enable({apis:['Date','setTimeout'],now:0});
+ const name='dock_artifact_deliver',timeout=runtimeCallTimeout(name,args);
+ const reply=await client.callTool({name,arguments:args},undefined,{timeout});
+ return {receipt:JSON.parse(reply.content[0].text),timeout};
+}
+test('slow folder transitions return a resumable delivery receipt before the managed MCP timeout',async t=>{
+ const f=fixture(undefined,'/',{now:()=>Date.now()}),observe=f.runtime.observe;
+ const folders=['user','dock-p3','archive','incoming','samples'],readDirectories=new Set();
+ f.artifact.upload.directory='/'+folders.join('/');
+ f.artifact.upload.destination=f.artifact.upload.directory+'/input.csv';
+ f.runtime.observe=async options=>{
+  const result=await observe(options),state=result.output,directory=state.file_storage.directory;
+  const folder=folders[directory.split('/').filter(Boolean).length];
+  if(folder){
+   const row=state.ui.elements.find(e=>e.tid.includes(';colName_'));
+   const tid=state.workflow_ref.prefix+';FileStorageForm;colName_'+folder;
+   Object.assign(row,{tid,ref:'ui-'+tid,label:folder,storage_entry:{kind:'folder'}});
+  }
+  if(options.rootRef?.endsWith(';NavigationBar;NavigationPanel')&&!readDirectories.has(directory)){
+   // Each directory settles within its own 30 s limit. Their combined waits
+   // would exhaust the transport while the operation budget still has time.
+   readDirectories.add(directory);
+   t.mock.timers.tick(Math.min(24000,(options.deadlineAt??Infinity)-Date.now()));
+  }
+  return result;
+ };
+ const {receipt,timeout}=await callManagedDelivery(t,f.service.deliver,{...request,budget_ms:300000},5000);
+ assert.equal(receipt.error?.code,'ARTIFACT_DELIVERY_INCOMPLETE');
+ assert.match(receipt.error.message,/readiness timeout: storage navigation loaded/);
+ assert.equal(receipt.state,'settled');
+ assert.equal(receipt.status,'NOT_APPLIED');
+ assert.equal(receipt.cleanup_complete,true);
+ assert.equal(receipt.output.upload_submitted_or_unknown,false);
+ assert.equal(receipt.next_step.tool,'dock_artifact_delivery_resume');
+ assert.ok(Date.now()>=72000&&Date.now()<=timeout-15000,`elapsed ${Date.now()} ms, MCP timeout ${timeout} ms`);
+ assert.ok(!f.calls.includes('upload'));
+});
+for(const {uploadMs,verifyMs} of [{uploadMs:24000,verifyMs:0},{uploadMs:18000,verifyMs:20000}]){
+ test(`managed delivery ${uploadMs===24000?'verifies after the navigation limit':'returns a receipt when verification outlives the request'}`,async t=>{
+  const f=fixture(undefined,'/',{now:()=>Date.now()}),observe=f.runtime.observe;
+  const upload=f.runtime.uploadDeliveredArtifact,verify=f.runtime.verifyDeliveredArtifact;
+  f.artifact.upload.directory='/user';
+  f.artifact.upload.destination='/user/input.csv';
+  let initial=true,uploaded=false;
+  f.runtime.observe=async options=>{
+   if(initial){initial=false;t.mock.timers.tick(10000);}
+   if(!uploaded&&options.rootRef?.endsWith(';NavigationBar;NavigationPanel'))t.mock.timers.tick(29000);
+   return observe(options);
+  };
+  f.runtime.uploadDeliveredArtifact=async options=>{
+   t.mock.timers.tick(uploadMs);uploaded=true;return upload(options);
+  };
+  f.runtime.verifyDeliveredArtifact=async options=>{
+   const remaining=(options.deadlineAt??Infinity)-Date.now();
+   if(remaining<verifyMs){
+    options.onDispatched();f.calls.push('verify');
+    t.mock.timers.tick(remaining);
+    return {error:{code:'BROWSER_CALL_UNCERTAIN'}};
+   }
+   t.mock.timers.tick(verifyMs);
+   return verify(options);
+  };
+  const {receipt,timeout}=await callManagedDelivery(t,f.service.deliver,{...request,budget_ms:300000});
+  assert.equal(receipt.state,'settled');
+  assert.equal(receipt.status,verifyMs===0?'SUCCEEDED':'AMBIGUOUS',JSON.stringify(receipt));
+  assert.equal(f.calls.filter(call=>call==='upload').length,1);
+  assert.equal(f.calls.filter(call=>call==='verify').length,1);
+  if(verifyMs===0){
+   assert.equal(receipt.output.sha256,f.artifact.sha256);
+   assert.equal(Date.now(),92000);
+  }else{
+   assert.equal(receipt.error.code,'ARTIFACT_DELIVERY_INCOMPLETE');
+   assert.equal(receipt.output.upload_submitted_or_unknown,true);
+   assert.equal(receipt.output.inspection_required,true);
+   assert.equal(receipt.next_step.original_operation_id,request.operation_id);
+   assert.equal(f.calls.filter(call=>call==='inspect').length,1,'return the receipt before starting another browser request');
+   assert.ok(Date.now()>=86000&&Date.now()<timeout,`elapsed ${Date.now()} ms, MCP timeout ${timeout} ms`);
+  }
+ });
+}
+for(const slow of ['upload','original receipt','staging'])test('managed delivery bounds a late '+slow,async t=>{
+ const vm=await import('node:vm');
+ const {createActionRuntime}=await import('../lib/executor.mjs');
+ const {Page,origin,build}=await import('./support/workspace-ui-fixture.mjs');
+ const page=new Page(),prefix='MF;TF-1';
+ page.add('div',prefix+';FileStorageForm;pnlFileStorage;tbl');
+ const nav=page.add('div',prefix+';NavigationBar;NavigationPanel');
+ for(const [index,name] of ['Файлы','user'].entries()){
+  const button=page.add('div',prefix+';cnrNaviMode;b.s-'+index,'',undefined,nav);
+  page.add('span',null,name,undefined,button).attrs.class='x-btn-inner-default-toolbar-small';
+ }
+ const {artifact}=fixture();
+ artifact.upload={...artifact.upload,directory:'/user',destination:'/user/input.csv'};
+ const uploads=[],receipts=[],records=[];let released=0;
+ const advance=(timeout,delay)=>{
+  t.mock.timers.tick(Math.min(timeout,delay));
+  if(timeout<delay)throw Error('Browser transport timed out');
+ };
+ const runtime=createActionRuntime({pinned:{actions:new Map(),selectors:new Map(),pins:{}},allowCandidate:true,
+  targetOrigin:origin,targetBuild:build,now:()=>Date.now(),
+  artifactStore:{getUploadGrant:()=>artifact,stageUpload:async()=>({
+   path:'/fixture/staged.csv',
+   verify:async()=>{if(slow==='staging')t.mock.timers.tick(15000);},
+   release:async()=>{released++;}
+  })},
+  onRecord:async event=>{records.push(event);return event;},
+  execute:async(code,{timeout})=>{
+   if(code.includes('async function browserArtifactUpload(')){
+    uploads.push(Date.now());
+    if(slow==='upload')advance(timeout,24000);
+    else{
+     advance(timeout,15000);
+     setImmediate(()=>t.mock.timers.tick(100));
+     throw Object.assign(Error('Owned upload dialog interrupted the reply'),{code:'UPLOAD_DEBUG_DIALOG'});
+    }
+    throw Error('Browser upload reply was lost');
+   }
+   if(code.includes('"receipt_read":true')){
+    receipts.push(Date.now());
+    advance(timeout,9000);
+    throw Error('Original upload receipt was unavailable');
+   }
+   return vm.runInContext(`(${code})`,page.context)(page);
+  }});
+ const {receipt,timeout}=await callManagedDelivery(t,runtime.deliverArtifact,request,84000);
+ assert.equal(receipt.state,'settled');
+ assert.ok(Date.now()<=timeout-5000,`elapsed ${Date.now()} ms, MCP timeout ${timeout} ms`);
+ if(slow==='staging'){
+  assert.deepEqual(uploads,[]);
+  assert.equal(receipt.status,'NOT_APPLIED');
+  assert.equal(receipt.output.code,'UPLOAD_DEADLINE');
+  assert.equal(receipt.cleanup_complete,true);
+  assert.equal(receipt.output.upload_submitted_or_unknown,false);
+  assert.equal(released,1);
+  return;
+ }
+ assert.equal(released,0);
+ assert.deepEqual(uploads,[84000]);
+ assert.equal(receipts.length,slow==='upload'?0:1);
+ assert.equal(receipt.status,'AMBIGUOUS');
+ assert.equal(receipt.error.code,'ARTIFACT_DELIVERY_INCOMPLETE');
+ assert.equal(receipt.output.upload_operation_id,'delivery:upload');
+ assert.equal(receipt.output.upload_submitted_or_unknown,true);
+ assert.equal(receipt.output.inspection_required,true);
+ assert.equal(receipt.next_step.original_operation_id,request.operation_id);
+ assert.equal(runtime.artifactDeliveryStatus('delivery').upload_operation_id,'delivery:upload');
+ assert.ok(records.some(event=>event.phase==='artifact_delivery_upload_receipt'));
+});
 test('an expired pre-upload checkpoint resumes successfully without repeating an upload',async()=>{
  let clock=0,failed=false;
  const f=fixture(undefined,'/',{now:()=>clock}),observe=f.runtime.observe;
@@ -387,6 +556,31 @@ test('delivery reaches the authorized upload while a populated Files view settle
  assert.equal(result.phase,'upload');
 });
 
+test('delivery reaches the upload when a narrow window overflows the personal folder crumb (LAB-3742)',async()=>{
+ const vm=await import('node:vm');
+ const {createActionRuntime}=await import('../lib/executor.mjs');
+ const {Page,origin,build}=await import('./support/workspace-ui-fixture.mjs');
+ const page=new Page(),prefix='MF;TF-1',folder='analyst-with-a-very-long-personal-folder-name-0123456';
+ page.add('div',prefix+';FileStorageForm;pnlFileStorage;tbl');
+ const nav=page.add('div',prefix+';NavigationBar;NavigationPanel');
+ for(const [index,name] of ['','Файлы',folder].entries()){
+  const button=page.add('div',prefix+';cnrNaviMode;b.s-'+index,'',undefined,nav);
+  const label=page.add('span',null,name,undefined,button);label.attrs.class='x-btn-inner-default-toolbar-small';
+  if(!name)label.style.display='none';
+  // Ext hides the crumb that does not fit the 452 px panel of a 648 px window.
+  if(name===folder)button.style.display='none';
+ }
+ const {artifact}=fixture(),staged=[];
+ artifact.upload={...artifact.upload,directory:'/'+folder,destination:'/'+folder+'/input.csv',overwrite:'reject'};
+ const runtime=createActionRuntime({pinned:{actions:new Map(),selectors:new Map(),pins:{}},allowCandidate:true,
+  targetOrigin:origin,targetBuild:build,artifactStore:{getUploadGrant:()=>artifact,stageUpload:async id=>{
+   staged.push(id);throw Error('End of destination probe at local staging');
+  }},onRecord:async event=>event,execute:code=>vm.runInContext(`(${code})`,page.context)(page)});
+ const result=await runtime.deliverArtifact(request);
+ assert.deepEqual(staged,[artifact.artifact_id],JSON.stringify(result));
+ assert.equal(result.phase,'upload');
+});
+
 test('runtime delivery gate blocks competing UI and preparation until the operation settles',async()=>{
  const {createActionRuntime}=await import('../lib/executor.mjs');
  const f=fixture();let release;
@@ -607,7 +801,10 @@ test('delivery reads the observed toolbar when a populated graph only yields roo
   if(opened)return observe(options);
   assert.notEqual(options?.scope,'all','a global scan can fall back to roots');
   const root=options?.scope==='roots';
-  if(!root)assert.deepEqual(options,{rootRef:'toolbar',observationId:'graph-observation'});
+  if(!root){
+   assert.equal(options.rootRef,'toolbar');
+   assert.equal(options.observationId,'graph-observation');
+  }
   return {status:'SUCCEEDED',output:{observation_id:root?'graph-observation':'toolbar-observation',dom_epoch:{document:'doc',revision:1},...(root?{}:{active_tab_ref:'tab'}),
    ui:{elements:root?[{ref:'toolbar',tid:'MF;cntMain;tlbMainToolbar',allowed_actions:[]}]:[{ref:'files',tid:'MF;cntMain;tlbMainToolbar;btnFilestorage',enabled:true,visible:true,interaction:{state:'point_observed'},allowed_actions:['click']}],dialogs:[],masks:[]}}};
  };

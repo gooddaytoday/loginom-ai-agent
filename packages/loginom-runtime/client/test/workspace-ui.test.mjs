@@ -1491,6 +1491,33 @@ test('empty navigation decorations are skipped without accepting an empty direct
   assert.equal((await page.observe()).file_storage.status,'unobserved');
 });
 
+test('Files breadcrumb keeps trailing segments moved into the toolbar overflow',async()=>{
+  // At 648 px Loginom hides a long personal folder crumb in the toolbar
+  // overflow (LAB-3742): its button is display:none, its caption stays native.
+  const page=new Page();page.add('div','MF;TF-1;FileStorageForm;pnlFileStorage;tbl');
+  const bar=page.add('div','MF;TF-1;NavigationBar;NavigationPanel');
+  const long='analyst-with-a-very-long-personal-folder-name-0123456',buttons=[],labels=[];
+  for(const [i,text] of ['', 'Файлы', long, 'data'].entries()) {
+    const button=page.add('div',`MF;TF-1;cnrNaviMode;b.s-${i}`,'',undefined,bar);
+    const label=page.add('span',null,text,undefined,button);label.attrs.class='x-btn-inner-default-toolbar-small';
+    if(!text) label.style.display='none';buttons.push(button);labels.push(label);
+  }
+  buttons[2].style.display=buttons[3].style.display='none';
+  const observed=(await page.observe()).file_storage;
+  assert.equal(observed.status,'observed');assert.equal(observed.directory,'/'+long+'/data');
+  assert.equal(observed.source,'visible_breadcrumbs');
+  assert.equal(observed.overflow_segments,2);
+  // Only a trailing run of overflowed buttons counts; any other hiding refuses.
+  buttons[3].style.display='';
+  assert.equal((await page.observe()).file_storage.reason,'navigation_segment_hidden');
+  buttons[2].style.display='';labels[3].style.visibility='hidden';
+  assert.equal((await page.observe()).file_storage.reason,'navigation_segment_hidden');
+  labels[3].style.visibility='';buttons[3].style.display='none';buttons[3].style.opacity='0';
+  assert.equal((await page.observe()).file_storage.reason,'navigation_segment_hidden');
+  buttons[3].style.opacity='';buttons[3].attrs.hidden='';
+  assert.equal((await page.observe()).file_storage.reason,'navigation_segment_hidden');
+});
+
 test('wizard context exposes the current step and lifecycle states on a narrow read',async()=>{
   const page=new Page({ clock: fixtureClock().Date }),base='MF;TF-1;WizrdMCF';
   const form=page.add('div',base);
