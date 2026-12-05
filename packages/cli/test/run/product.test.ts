@@ -7,7 +7,7 @@ import { actionReply } from "../../../loginom-runtime/client/lib/action-reply.mj
 import { dispatchNodeApi } from "../../../loginom-runtime/client/lib/node-api.mjs"
 import { createNodeOperationRunner } from "../../../loginom-runtime/client/lib/node-operation-runner.mjs"
 import { nodeResultReply } from "../../../loginom-runtime/client/lib/node-result-reply.mjs"
-import { compactActionResult } from "../../../loginom-runtime/client/lib/user-results.mjs"
+import { compactActionResult, loginomSaveMetadata } from "../../../loginom-runtime/client/lib/user-results.mjs"
 import { linkPage, savePackage } from "../../../loginom-runtime/client/test/support/executor-fixture.mjs"
 import { finishBrowserRecoveryAndRead } from "../../../loginom-runtime/client/test/support/browser-recovery-executor-fixture.mjs"
 import { fixture as artifactDeliveryFixture } from "../../../loginom-runtime/client/test/support/artifact-delivery-fixture.mjs"
@@ -764,7 +764,7 @@ describe("the run of the product", () => {
     )
   }
 
-  async function replay(calls: ReplayTool[], source: Source, unsettledWork: boolean | null) {
+  async function replay(calls: ReplayTool[], source: Source, unsettledWork: boolean | null | "disconnected") {
     process.env.LOGINOM_AI_AGENT_CLI_ROOT = "/profile"
     const sdk = OpenCode.make({
       baseUrl: "https://opencode.test",
@@ -783,6 +783,7 @@ describe("the run of the product", () => {
     spyOn(sdk.rpc, "call").mockImplementation(async (request) => {
       expect(request).toMatchObject({ rpcID: "loginom.work", method: "recovery", input: { sessionID } })
       await consumed.promise
+      if (unsettledWork === "disconnected") throw Error("Final recovery RPC disconnected")
       return { output: { unsettledWork } }
     })
     spyOn(sdk.event, "subscribe").mockImplementation(async function* ({ signal } = {}) {
@@ -941,6 +942,48 @@ describe("the run of the product", () => {
   test("Host can report open recovery without any tool events", async () => {
     expect(await replay([], "live events", true)).toEqual({ exit: 4, errors: ["LOGINOM_RECOVERY_REQUIRED"] })
   })
+
+  test.each([
+    { source: "live events", projected: false },
+    { source: "stored messages", projected: false },
+    { source: "stored messages", projected: true },
+  ] satisfies { source: Source; projected: boolean }[])(
+    "an actual ambiguous Save receipt requires recovery after final RPC disconnect via $source (projected: $projected)",
+    async ({ source, projected }) => {
+      const page = linkPage()
+      const path = "/user/data/packages/recovery-save.lgp"
+      const operation_id = "save-lost"
+      const checkpoint = await savePackage(page, path, operation_id, { loseReply: true })
+      expect(page.storage.has(path)).toBe(true)
+      expect(checkpoint.hasUnsettledWork()).toBe(true)
+      expect(checkpoint.outcome).toMatchObject({ status: "AMBIGUOUS", effect_possible: true })
+      const reply = actionReply(compactActionResult(checkpoint.outcome), { userProfile: true })
+      const projection = {
+        knownSecrets: [],
+        verificationRequest: {
+          kind: "save",
+          original: true,
+          runtimeId: "runtime",
+          documentId: "document",
+          startSequence: 1,
+        },
+      }
+      const calls = await replayCalls([
+        {
+          name: "dock_action_run",
+          input: { operation_id, action_key: "package.save_checkpoint" },
+          reply: projected
+            ? {
+                content: [{ type: "text", text: "Save needs verification" }],
+                isError: true,
+                _meta: { loginom: loginomSaveMetadata(checkpoint.outcome, projection) },
+              }
+            : reply,
+        },
+      ])
+      expect(await replay(calls, source, "disconnected")).toEqual({ exit: 4, errors: ["LOGINOM_RECOVERY_REQUIRED"] })
+    },
+  )
 
   test("invalid final Host status is reported separately from open recovery", async () => {
     expect(await replay([], "stored messages", null)).toEqual({ exit: 1, errors: ["LOGINOM_RUNTIME_UNAVAILABLE"] })

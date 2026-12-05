@@ -268,6 +268,7 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
         }, 10);
         return;
       }
+      if (operation === 'work') return reply({activeWork:false,unsettledWork:false,dispatching:false});
       if (operation === 'interrupt' && closingReadback) return process.send({id,error:'LOGINOM_RUNTIME_CLOSING'});
       if (operation === 'interrupt') reply({interrupted:true});
       if (operation === 'list') reply({prepared:true,tools:['dock_action_run','dock_workspace_observe','dock_node_apply','dock_node_wait','dock_node_stop','dock_node_cancel','dock_operation_recover','dock_operation_inspect'].map(name=>({name,inputSchema:{type:'object'}}))});
@@ -790,8 +791,43 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
     await prepare("replacement", "third-chat", "/fixture/packages/different.lgp")
     await expect(call("replacement", "dock_node_cancel", { operation_id: "dead" })).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
     await expect(write("blocked-replacement", "replacement")).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
-    await prepare("restart-save", "restart-save-chat", restartPath)
-    await expect(write("restart-save", "restart-save")).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
+    const sessionID = "ses_restart_save"
+    await prepare("restart-save", sessionID, restartPath)
+    const lostSave = await write("restart-save", "restart-save").catch((error: unknown) => error)
+    expect(lostSave).toMatchObject({ message: "LOGINOM_CALL_UNCERTAIN" })
+    if (!(lostSave instanceof Error)) throw new Error("Expected the Save to lose its reply")
+    expect(await check(sessionID)).toMatchObject({ status: "unknown" })
+    expect(await checkBeforeContinue(sessionID)).toEqual(fileBlocksContinue)
+    const work = await host.request("work.recovery", { sessionID })
+    const cli = Bun.spawn([process.execPath, "--eval", `
+      import { RunProduct } from "./src/run/product"
+      const [sessionID, directory, work, error] = process.argv.slice(1)
+      const outcome = RunProduct.outcome()
+      outcome.observe({
+        id: "tool-call", sessionID, tool: "loginom_dock_action_run",
+        state: { status: "error", input: { action_key: "package.save_checkpoint", operation_id: "restart-save" }, error },
+      })
+      const verdict = await RunProduct.finish({
+        client: { rpc: { call: async () => ({ output: JSON.parse(work) }) } },
+        sessionID, location: { directory }, signal: new AbortController().signal,
+      }, outcome, undefined)
+      console.log(JSON.stringify(verdict.errors.map(({ type }) => type)))
+      process.exitCode = verdict.exit
+    `, sessionID, directory, JSON.stringify(work), lostSave.message], {
+      cwd: join(import.meta.dir, "../../cli"),
+      stdout: "pipe",
+      stderr: "pipe",
+    })
+    const [exit, output, errors] = await Promise.all([
+      cli.exited, new Response(cli.stdout).text(), new Response(cli.stderr).text(),
+    ])
+    expect({ work, exit, output: output.trim(), errors }).toEqual({
+      work: { unsettledWork: true },
+      exit: 4,
+      output: '["LOGINOM_RECOVERY_REQUIRED"]',
+      errors: "",
+    })
+    expect(await host.request("work.recovery", { sessionID: "ses_unrelated" })).toEqual({ unsettledWork: false })
     await prepare("restart-replaced", "restart-replaced-chat", replacedPath)
     await expect(write("restart-replaced", "restart-replaced")).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
     await prepare("restart-foreign", "restart-foreign-chat", foreignPath)
@@ -987,13 +1023,13 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
     for (const unsized of [true, false]) {
       await writeFile(unsizedReadback, unsized ? restartPath : "")
       await writeFile(replaceDuringReadback, "replace")
-      const raced = await check("restart-save-chat", "restart-save")
+      const raced = await check(sessionID, "restart-save")
       expect(await readFile(savedCopies[restartPath])).toEqual(concurrentCopy)
       expect(raced).toMatchObject({ status: "unknown", readback: "observed", step: { retryAvailable: false } })
-      expect(await checkBeforeContinue("restart-save-chat")).toEqual(fileBlocksContinue)
+      expect(await checkBeforeContinue(sessionID)).toEqual(fileBlocksContinue)
       await writeFile(replaceDuringReadback, "")
       await writeFile(savedCopies[restartPath], expectedMultiCopy)
-      expect(await check("restart-save-chat", "restart-save")).toMatchObject({ status: "unknown", readback: "observed" })
+      expect(await check(sessionID, "restart-save")).toMatchObject({ status: "unknown", readback: "observed" })
     }
     expect(await checkBeforeContinue("restart-replaced-chat")).toEqual(fileBlocksContinue)
     expect(await check("restart-replaced-chat", "restart-replaced")).toMatchObject({
