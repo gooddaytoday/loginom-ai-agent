@@ -2,6 +2,15 @@ export function errorDescriptionKey(error: unknown) {
   if (
     typeof error === "object" &&
     error !== null &&
+    "systemProxyTimeout" in error &&
+    error.systemProxyTimeout === true
+  ) {
+    return "error.page.description.systemProxyTimeout" as const
+  }
+
+  if (
+    typeof error === "object" &&
+    error !== null &&
     "localServerStartup" in error &&
     error.localServerStartup === true
   ) {

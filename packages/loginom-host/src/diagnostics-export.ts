@@ -4,9 +4,11 @@ import { isIPv6 } from "node:net"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { Product } from "@loginom-ai-agent/product"
+import { Schema } from "effect"
 import { caseVariantEdits, createCaseByteMatcher, createRedactor, trackedRedaction, type TextEdit, type TrackedRedaction } from "../../loginom-runtime/client/lib/redact.mjs"
 import { connectionStore } from "./connection/connection-store"
 import type { CredentialCodec } from "./connection/credentials"
+import { writeOperationRef } from "./write-operation-ref"
 
 // Shared by Desktop and the standalone CLI: no Electron, no network, read-only
 // access to the profile. Callers supply paths, provenance and known secrets.
@@ -56,6 +58,8 @@ export type DiagnosticsEntry = { name: string; path: string; size: number; mtime
 export type DiagnosticsInput = {
   /** `<root>/runtime` of the Loginom profile. */
   runtime?: string
+  /** `<root>/write-outcomes` of the Loginom profile. */
+  writeOutcomes?: string
   /** opencode session id; without it the latest attempts are exported as before. */
   sessionID?: string
   /** Session export `{ info, messages: [{ info, parts }] }`. */
@@ -94,7 +98,14 @@ export type DiagnosticsInput = {
   }
 )
 
-type Source = { name: string; priority: number; entry?: DiagnosticsEntry; chat?: unknown }
+const decodeUnknownWrite = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({
+  id: Schema.String.check(Schema.isUUID(4)),
+  chat: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/)),
+  status: Schema.Literal("unknown"),
+})))
+
+type ExportedWrite = { chat: string; operation_ref: string; status: "unknown" }
+type Source = { name: string; priority: number; entry?: DiagnosticsEntry; chat?: unknown; write?: ExportedWrite }
 const MAX_DUMP_BYTES = 8 * 1024 * 1024
 
 export function administratorReport(input: {
@@ -224,6 +235,28 @@ function runtimeSources(runtime: string, chat: string | undefined, recent: numbe
     ),
     startup,
   ]
+}
+
+function unknownWriteSources(directory: string, chat: string | undefined, count: number): Source[] {
+  const sources: Source[] = []
+  for (const entry of collectDiagnosticFiles(directory, "write-outcomes", /^[a-f0-9-]{36}\.json$/)) {
+    if (sources.length >= count) break
+    try {
+      const raw = readWhole(entry.path, DIAGNOSTICS_LIMITS.fileBytes)
+      const { id, chat: hash, status } = decodeUnknownWrite(raw.toString("utf8"))
+      if (entry.name !== `write-outcomes/${id}.json`) continue
+      if (chat && chat !== hash) continue
+      sources.push({
+        name: `write-outcomes/unknown-${sources.length + 1}.json`,
+        priority: 1,
+        // The Host issues the write ID. The tool supplies the operation ID and can put private data in it.
+        write: { chat: hash, operation_ref: writeOperationRef(id), status },
+      })
+    } catch {
+      // Receipts may be absent, unreadable, or ineligible for export.
+    }
+  }
+  return sources
 }
 
 // This scan is deliberately independent of redact.mjs. Unknown JWTs and any
@@ -499,6 +532,7 @@ export async function buildDiagnosticsArchive(input: DiagnosticsInput) {
     : [[], [], [], []]
   const sources: Source[] = [
     ...attempts.map((entry) => ({ name: entry.name, priority: 1, entry })),
+    ...(input.writeOutcomes ? unknownWriteSources(input.writeOutcomes, chat, chat ? limits.files : limits.recentAttempts) : []),
     ...(input.chat === undefined ? [] : [{ name: "chat/session.json", priority: 2, chat: input.chat }]),
     ...attemptMeta.map((entry) => ({ name: entry.name, priority: 3, entry })),
     ...diagnostics.map((entry) => ({ name: entry.name, priority: 3, entry })),
@@ -542,13 +576,18 @@ export async function buildDiagnosticsArchive(input: DiagnosticsInput) {
       record.reason = "secret-in-path"
       continue
     }
-    // A file begun before the secrets were erased may hold them; a later modification time proves nothing.
-    if (input.secretsRetiredAt !== undefined && !((source.entry?.birth ?? 0) > input.secretsRetiredAt)) {
+    // Older files may hold erased secrets. The write projection consists only of Host IDs and a fixed status.
+    if (!source.write && input.secretsRetiredAt !== undefined && !((source.entry?.birth ?? 0) > input.secretsRetiredAt)) {
       record.reason = "retired-secret"
       continue
     }
     const dump = input.attachDumps === true && !!source.entry && /\.dmp$/i.test(source.entry.path)
-    const expected = dump ? source.entry!.size : Math.min(source.entry?.size ?? 0, limits.fileBytes)
+    const write = source.write && JSON.stringify(source.write)
+    const expected = write ? Buffer.byteLength(write) : dump ? source.entry!.size : Math.min(source.entry?.size ?? 0, limits.fileBytes)
+    if (write && expected > limits.fileBytes) {
+      record.reason = "too-large"
+      continue
+    }
     if (dump && expected > MAX_DUMP_BYTES) {
       record.reason = "dump-too-large"
       continue
@@ -558,6 +597,14 @@ export async function buildDiagnosticsArchive(input: DiagnosticsInput) {
       continue
     }
     try {
+      if (source.write && write) {
+        const json = source.write
+        record.originalSize = expected
+        redactor.prime(json)
+        prepared.push({ source, record, text: write, json })
+        selectedBytes += expected
+        continue
+      }
       if (source.chat !== undefined) {
         const { json, text, truncated, originalSize } = boundedChat(source.chat, limits.fileBytes)
         Object.assign(record, { originalSize, truncated })

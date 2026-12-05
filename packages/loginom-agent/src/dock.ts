@@ -19,6 +19,7 @@ import {
 import { stepOperationIdPattern } from "@loginom-ai-agent/loginom-host/step-operation-id"
 import type { DockProgress } from "@loginom-ai-agent/loginom-host/step-progress"
 import { StepFields, uncertainStep } from "@loginom-ai-agent/loginom-host/step-state"
+import { WriteOperationRef } from "@loginom-ai-agent/loginom-host/write-operation-ref"
 import { SessionV1 } from "@loginom-ai-agent/loginom-host/session-v1"
 import { localPackageUploadPermission, serverPackageCopyPermission } from "@loginom-ai-agent/product/permissions"
 import type { Plugin } from "@opencode/plugin"
@@ -40,6 +41,7 @@ import { manualEditNotice } from "./manual-edits"
 import { copyQuestion } from "./permissions"
 import { rememberSavedPackage } from "./package-schema"
 import { visiblePackageAccess } from "./package-access"
+import { copyStateCheckCode } from "./step-attempts"
 import { PackageReview } from "@loginom-ai-agent/loginom-host/package-review"
 
 type Lease = ServiceHost.Lease
@@ -412,6 +414,7 @@ export async function dockTools(input: {
     return dockToolResult(result, lease.generation, {
       toolCallId: call.id,
       host,
+      ...(editCopy && { copyOperationId: operationId }),
       ...(file && (recorded === "duplicate" || recorded === "unavailable"
         ? { duplicateArtifactId: file.artifactId }
         : { agent: { export: file } })),
@@ -442,6 +445,7 @@ export async function dockTools(input: {
 }
 
 type DockMetadataInput = LoginomMetadataInput & {
+  copyOperationId?: string
   missingExport?: string
   hasSession?: (id: SessionID) => Promise<unknown>
   packageReview?: { sessionID: string; turnID: string }
@@ -460,7 +464,12 @@ export function dockHostFailure(
 ) {
   const message = hostErrorText(cause)
   const { error: code, details } = hostFailure(cause)
-  const metadata = { ...(generation === undefined ? {} : { generation }), isError: true }
+  const operationRef = details && "operationRef" in details ? details.operationRef : undefined
+  const metadata = {
+    ...(generation === undefined ? {} : { generation }),
+    ...(operationRef && { loginomOperationRef: operationRef }),
+    isError: true,
+  }
 
   const reportedId = details && "operationId" in details ? details.operationId : undefined
   const operationId = reportedId ?? (code === "LOGINOM_CALL_UNCERTAIN" ? copyOperationId : undefined)
@@ -497,6 +506,9 @@ export async function dockToolResult(
     .flatMap((block) => (block.type === "text" && typeof block.text === "string" ? [block.text] : []))
     .join("\n\n")
   const state = loginomResultState(result)
+  const copyCheck = state === "failed" && feed?.copyOperationId && text === copyStateCheckCode
+    ? uncertainStep(feed.copyOperationId)
+    : undefined
   const summary = oversized(text) ? loginomResultSummary(result) : undefined
   const outputPath = summary ? await retain(text) : undefined
   const body =
@@ -528,11 +540,21 @@ export async function dockToolResult(
           ? { operationId, state: state === "pending" ? "running" : "settled" }
           : feed.operation,
     },
-    Option.getOrUndefined(decodeStep(result._meta?.loginomFields)),
+    copyCheck ?? Option.getOrUndefined(decodeStep(result._meta?.loginomFields)),
   )
-  const metadata = { generation, ...(loginom ? { loginom } : {}) }
+  const operationRef = result._meta?.loginomOperationRef
+  const metadata = {
+    generation,
+    ...(loginom ? { loginom } : {}),
+    ...(Schema.is(WriteOperationRef)(operationRef) && { loginomOperationRef: operationRef }),
+  }
   if (state === "failed")
-    throw new Tool.Error({ message: content || "LOGINOM_TOOL_FAILED", metadata: { ...metadata, isError: true } })
+    throw new Tool.Error({
+      message: copyCheck
+        ? "Copy creation could not be confirmed. Verify the package state before retrying."
+        : content || "LOGINOM_TOOL_FAILED",
+      metadata: { ...metadata, isError: true, ...(copyCheck && { loginomCopyError: copyStateCheckCode }) },
+    })
   const review = feed?.packageReview && state !== "pending"
     ? Option.getOrUndefined(decodePackageReview(result._meta?.packageCopyReview))
     : undefined

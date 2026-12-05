@@ -92,15 +92,15 @@ export function nativeFailure(facts?: Facts) {
     facts?.state !== "settled" ||
     facts.status === "SUCCEEDED" ||
     error?.source !== "loginom" ||
-    error.code !== "NODE_EXECUTION_FAILED" ||
-    !error.message.trim()
+    error.code !== "NODE_EXECUTION_FAILED"
   )
     return
 
-  if (error.attribution === "after_launch") return { kind: "post_launch_message", message: error.message } as const
+  const message = errorMessage(error)
 
-  if (error.attribution === "verified_node")
-    return { kind: "node_failed", message: error.message, node: error.node } as const
+  if (error.attribution === "after_launch") return { kind: "post_launch_message", message } as const
+
+  if (error.attribution === "verified_node") return { kind: "node_failed", message, node: error.node } as const
 }
 
 export function verifiedFailureNode(failure: ReturnType<typeof nativeFailure>): StepNode | undefined {
@@ -252,7 +252,34 @@ function manualEdit(facts?: Facts) {
   return facts?.state === "settled" && facts.step?.outcome !== "completed" && facts.step?.manualEditObserved === true
 }
 
-export function failureReason(copy: Copy, facts?: Facts) {
+export function failureCode(code?: string) {
+  if (code && /^[A-Z][A-Z0-9_.:-]{0,79}$/.test(code)) return code
+}
+
+function errorMessage(error: NonNullable<Facts["error"]>) {
+  const message = error.message.trim()
+  const code = failureCode(error.code)
+
+  if (!code || !message.startsWith(code)) return message
+
+  const detail = message.slice(code.length)
+
+  if (detail && !/^(?:[\s:—–]|-\s)/.test(detail)) return message
+
+  return detail.replace(/^[\s:—–-]+/, "")
+}
+
+function errorSummary(error: Facts["error"]) {
+  if (!error || error.source === "host") return
+
+  const firstLine = errorMessage(error).split(/\r?\n/, 1)[0]?.trim()
+
+  if (!firstLine || firstLine.startsWith("{") || firstLine.startsWith("[")) return
+
+  return [...firstLine].slice(0, 240).join("")
+}
+
+function localizedFailureReason(copy: Copy, facts?: Facts) {
   if (manualEdit(facts)) return copy.t("failure.manualEdit")
 
   if (facts?.step?.reason === "unknown_write") return copy.t("failure.host.uncertain")
@@ -263,15 +290,42 @@ export function failureReason(copy: Copy, facts?: Facts) {
 
   if (error?.source === "host" || error?.code === "LOGINOM_CALL_UNCERTAIN" || error?.code === "LOGINOM_ACCEPTED_FILE_CHANGED")
     return hostFailureTitle(copy, error.code)
+}
 
-  const message = error?.message.trim().split(/\r?\n/, 1)[0]?.trim()
+export function failureReason(copy: Copy, facts?: Facts) {
+  return localizedFailureReason(copy, facts) ?? errorSummary(facts?.error)
+}
 
-  const summary =
-    message && !message.startsWith("{") && !message.startsWith("[") ? [...message].slice(0, 240).join("") : undefined
+function failureAction(copy: Copy, facts?: Facts) {
+  const kind = operation(facts)
 
-  const code = error?.code && /^[A-Z][A-Z0-9_.:-]{0,79}$/.test(error.code) ? error.code : undefined
+  switch (kind) {
+    case "import":
+    case "save":
+    case "configure":
+    case "execute":
+    case "export":
+    case "read":
+      return copy.t(`failure.${kind}`)
+    default:
+      return copy.t("failure.generic")
+  }
+}
 
-  return code && summary ? copy.t("failure.codeAndMessage", { code, summary }) : (code ?? summary)
+export function stepErrorCopy(copy: Copy, facts?: Facts, hostCode?: string) {
+  const code = failureCode(hostCode) ?? failureCode(facts?.error?.code)
+
+  if (!code) return
+
+  const localized = hostFailureTitle(copy, hostCode) ?? localizedFailureReason(copy, facts)
+
+  if (localized) return `${localized}\n${code}`
+
+  const action = failureAction(copy, facts)
+  const reason = errorSummary(facts?.error)
+  const text = reason ? copy.t("failure.withReason", { action, reason }) : action
+
+  return `${text}\n${code}`
 }
 
 export function failureTitle(copy: Copy, facts?: Facts) {
@@ -280,22 +334,7 @@ export function failureTitle(copy: Copy, facts?: Facts) {
   if (facts?.error?.source === "host" || facts?.step?.reason === "unknown_write")
     return failureReason(copy, facts) ?? copy.t("failure.generic")
 
-  const action = (() => {
-    const kind = operation(facts)
-
-    switch (kind) {
-      case "import":
-      case "save":
-      case "configure":
-      case "execute":
-      case "export":
-      case "read":
-        return copy.t(`failure.${kind}`)
-      default:
-        return copy.t("failure.generic")
-    }
-  })()
-
+  const action = failureAction(copy, facts)
   const reason = failureReason(copy, facts)
   const attempt = facts?.attempt ? copy.t("failure.attempt", { attempt: facts.attempt }) : undefined
 

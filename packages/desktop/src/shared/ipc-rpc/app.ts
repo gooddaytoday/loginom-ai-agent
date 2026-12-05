@@ -11,9 +11,11 @@ export const DesktopLegacyMigrationFailure = Schema.Struct({
   directory: Schema.NonEmptyString,
 })
 
+export const systemProxyTimeoutCode = "system-proxy-timeout"
+
 export const AppAwaitInitialization = Rpc.make("AppAwaitInitialization", {
   success: ServerReadyData,
-  error: DesktopLegacyMigrationFailure,
+  error: Schema.Union([DesktopLegacyMigrationFailure, Schema.Literal(systemProxyTimeoutCode)]),
 })
 
 export const AppReconnectService = Rpc.make("AppReconnectService", { success: ServerReadyData })

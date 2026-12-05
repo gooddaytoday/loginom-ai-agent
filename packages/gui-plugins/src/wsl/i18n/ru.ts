@@ -64,4 +64,5 @@ export default {
   "error.commandTimeout": "Истекло время ожидания выполнения {{command}} {{args}} ({{timeout}} мс)",
   "error.failedPort": "Не удалось получить порт",
   "menu.remove": "Удалить",
+  "error.busy": "В {{distro}} выполняется другая задача. Попробуйте ещё раз после её завершения.",
 }

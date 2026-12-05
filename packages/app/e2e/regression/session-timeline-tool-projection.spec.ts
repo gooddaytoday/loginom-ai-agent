@@ -128,7 +128,7 @@ test("keeps rendering when a plugin tool reports progress metadata that is not a
 
 test("shows a package changes result and saves and undoes a version", async ({ page }, testInfo) => {
   const { card, calls, sessionID, version, copy, revision, savedRecordID } = await setupPackageChanges(page)
-  await expect(card.getByText("копия агента")).toBeVisible()
+  await expect(card.getByText("Копия агента", { exact: true })).toBeVisible()
   const finalReply = page.getByText("Внёс изменения в копию пакета.", { exact: true })
   await expect(finalReply).toBeVisible()
   await page.getByText("Внеси улучшения в сценарий продаж.", { exact: true }).hover()
@@ -1174,6 +1174,7 @@ for (const newTimeline of [false, true]) {
               output: { path: first.original, backupPath: first.backup, recordID: first.backupRecordID },
             })
           }
+
           await expect(first.card.getByRole("status")).toHaveText(restored)
           await expect(first.card.getByRole("button", { name: restore })).toHaveCount(0)
           expect(first.calls).toEqual([{
@@ -1300,6 +1301,7 @@ for (const newTimeline of [false, true]) {
         const replacedStarted = Promise.withResolvers<void>()
         const restoredStarted = Promise.withResolvers<void>()
         const failedStarted = Promise.withResolvers<void>()
+
         const replies = {
           replaced: Promise.withResolvers<void>(),
           restored: Promise.withResolvers<void>(),
@@ -1350,6 +1352,7 @@ for (const newTimeline of [false, true]) {
           for (const reply of replyOrder) {
             const response = page.waitForResponse((response) =>
               statusPath(new URL(response.url())) && response.status() === (reply === "failed" ? 503 : 200))
+
             replies[reply].resolve()
 
             if (reply === "failed") {
@@ -1424,6 +1427,7 @@ for (const newTimeline of [false, true]) {
                 isPackageCopy(response.url(), "replace-original") && response.status() === 503)
 
             if (status503) await failNextStatus()
+
             const statusFailure = status503
               ? page.waitForResponse((response) => isPackageCopy(response.url(), "status") && response.status() === 503)
               : undefined
@@ -1440,10 +1444,12 @@ for (const newTimeline of [false, true]) {
           await expect(schemaCard.getByRole("status")).toHaveText(replaced)
           await expect(schemaCard.getByRole("button", { name: "Завершить замену" })).toHaveCount(0)
           const restore = schemaCard.getByRole("button", { name: "Вернуть прежнюю версию" })
+
           if (status503) {
             await expect(restore).toHaveCount(0)
             await schemaCard.getByRole("button", { name: "Повторить проверку" }).click()
           }
+
           await expect(restore).toBeEnabled()
           await page.screenshot({ path: testInfo.outputPath("package-changes-journal-confirmed.png"), animations: "disabled" })
 
@@ -4131,8 +4137,8 @@ test("Loginom r6 renders and copies the localized file conflict", async ({ page,
     has: page.getByRole("button", { name: "Принять текущее содержимое заново", exact: true }),
   })
 
-  const explanation = "Проверьте файл и нажмите „Принять текущее содержимое заново“, чтобы продолжить работу с пакетом."
-  await expect.soft(card.getByRole("heading", { name: "Файл изменился", exact: true })).toBeVisible()
+  const explanation = "Проверьте файл и снова примите его содержимое перед следующим сохранением."
+  await expect.soft(card.getByRole("heading", { name: "Файл изменился после подтверждения", exact: true })).toBeVisible()
   await expect.soft(card.getByText(explanation, { exact: true })).toBeVisible()
   await card.getByRole("button", { name: "Скопировать текст ошибки", exact: true }).click()
   await expect.poll(() => page.evaluate(() => navigator.clipboard.readText()))
@@ -4323,7 +4329,7 @@ for (const [newTimeline, width] of [[false, 1440], [false, 390], [true, 1440], [
 
     expect((await accepted).ok()).toBe(true)
     const interruption = page.locator("section").filter({ has: page.getByRole("heading", { name: "Ход прерван" }) })
-    await expect(interruption.getByText(/^Сначала проверьте, прошло ли сохранение/)).toHaveCount(0)
+    await expect(interruption.getByText(/^Проверьте, сохранился ли пакет/)).toHaveCount(0)
 
     const proceed = interruption.getByRole("button", { name: "Продолжить", exact: true })
     await expect(proceed).toBeEnabled()
@@ -4337,6 +4343,64 @@ for (const [newTimeline, width] of [[false, 1440], [false, 390], [true, 1440], [
     ready = true
     await proceed.click()
     await expect.poll(() => prompts).toHaveLength(1)
+  })
+}
+
+for (const { width, locale, callID, operationId, message, check, retry } of [
+  {
+    width: 1440,
+    locale: "ru",
+    callID: "prt_legacy_copy",
+    operationId: "interrupted-copy-prepare",
+    message: "Не удалось подтвердить создание копии. Проверьте пакет перед повтором.",
+    check: "Проверить состояние",
+    retry: "Повторить шаг",
+  },
+  {
+    width: 390,
+    locale: "en",
+    callID: "call:provider/1",
+    message: "Could not confirm that the copy was created. Check the package before retrying.",
+    check: "Check state",
+    retry: "Retry step",
+  },
+]) {
+  test(`Loginom restores an unconfirmed copy from older history at ${width}px`, async ({ page }, testInfo) => {
+    await setupTimeline(page, {
+      locale,
+      viewport: { width, height: 900 },
+      settings: { newTimeline: width === 390, timelineDetail: timelinePresets[0].value },
+      messages: [
+        userMessage(),
+        assistantMessage([
+          toolPart(callID, "loginom_dock_prepare", "error", {
+            intent: "open_package",
+            copy_for_edit: true,
+            package_path: "/fixture/package.lgp",
+            ...(operationId && { operation_id: operationId }),
+          }, { error: "state_check_required", metadata: { isError: true, generation: 1 } }),
+        ]),
+      ],
+      onRpc({ rpcID, method }) {
+        if (rpcID === "loginom.connection" && method === "probe") return { output: { reachable: true } }
+
+        if (rpcID === "loginom.write-outcome" && method === "check") return { output: { status: "unknown" } }
+      },
+    })
+
+    await expect(page.getByText(message, { exact: true })).toBeVisible()
+    await expect(page.getByText(/state_check_required/i)).toHaveCount(0)
+    const checkState = page.getByRole("button", { name: check, exact: true })
+
+    await expect(checkState).toBeEnabled()
+    await expect(page.getByRole("button", { name: retry, exact: true })).toBeDisabled()
+    await page.screenshot({ path: testInfo.outputPath(`loginom-unconfirmed-copy-${width}.png`), animations: "disabled" })
+
+    const checked = page.waitForRequest((request) =>
+      new URL(request.url()).pathname === "/api/rpc/loginom.write-outcome/check")
+
+    await checkState.click()
+    expect((await checked).postDataJSON()).toEqual({ input: { sessionID, callID } })
   })
 }
 
@@ -4373,12 +4437,12 @@ for (const { width, copy, focusOnly = false, saveAs = false, newTimeline = width
       const conflictCall = { sessionID, messageID: "msg_new_save_conflict", callID: "prt_new_save_conflict" }
 
       const blocked = copy
-        ? "Исход подготовки копии неизвестен. Текущее содержимое копии и исходника, если он есть, станет исходным для дальнейших изменений."
-        : "Исход сохранения неизвестен. Текущее содержимое файла станет исходным для дальнейших изменений."
+        ? "Не удалось подтвердить подготовку копии. Дальнейшие изменения будут опираться на текущее содержимое копии и исходного пакета, если он доступен."
+        : "Не удалось подтвердить сохранение. Дальнейшие изменения будут опираться на текущее содержимое файла."
 
       const resolved = copy
         ? "Исход подготовки копии неизвестен. Содержимое копии и исходника, если он есть, принято для дальнейших изменений."
-        : "Исход сохранения неизвестен. Текущее содержимое файла принято для дальнейших изменений."
+        : "Сохранение не подтверждено. Для дальнейшей работы принято текущее содержимое файла."
 
       const prompt = Schema.decodeUnknownSync(
         Schema.Struct({
@@ -4494,6 +4558,7 @@ for (const { width, copy, focusOnly = false, saveAs = false, newTimeline = width
 
           if (focusOnly) {
             admitted.resolve(sent)
+
             return
           }
 
@@ -4517,8 +4582,8 @@ for (const { width, copy, focusOnly = false, saveAs = false, newTimeline = width
 
       const instruction = interruption.getByText(
         copy
-          ? "Сначала проверьте, удалось ли подготовить копию. Если это выяснить не удастся, нажмите „Принять текущее содержимое“."
-          : "Сначала проверьте, прошло ли сохранение. Если это выяснить не удастся, нажмите „Принять текущее содержимое“.",
+          ? "Проверьте, удалось ли подготовить копию. Если результат неизвестен, нажмите «Принять текущее содержимое», чтобы продолжить."
+          : "Проверьте, сохранился ли пакет. Если результат неизвестен, нажмите «Принять текущее содержимое», чтобы продолжить.",
         { exact: true },
       )
 
@@ -4526,7 +4591,12 @@ for (const { width, copy, focusOnly = false, saveAs = false, newTimeline = width
 
       if (!lookUpByCall) {
         const step = page.locator('[data-timeline-part-id="prt_interrupted_save"]')
-        await expect(step.getByText("Не удалось подтвердить, что Loginom применил изменения", { exact: true })).toBeVisible()
+
+        const message = copy
+          ? "Не удалось подтвердить создание копии. Проверьте пакет перед повтором."
+          : "Не удалось подтвердить, что Loginom применил изменения"
+
+        await expect(step.getByText(message, { exact: true })).toBeVisible()
         await expect(step.getByText("LOGINOM_CALL_UNCERTAIN", { exact: true })).toHaveCount(0)
       }
 
@@ -4684,7 +4754,7 @@ for (const { width, copy, focusOnly = false, saveAs = false, newTimeline = width
         await page.reload()
         await expect(check).toHaveCount(0)
         await expect(acceptAgain).toBeEnabled()
-        await expect(page.getByRole("heading", { name: "Файл изменился", exact: true })).toBeVisible()
+        await expect(page.getByRole("heading", { name: "Файл изменился после подтверждения", exact: true })).toBeVisible()
         await page.screenshot({ path: testInfo.outputPath("save-conflict-" + width + ".png"), animations: "disabled" })
         await acceptAgain.click()
         await expect(acceptedHeading).toBeVisible()
@@ -5036,7 +5106,7 @@ test("Loginom: checks an uncertain Save by its operation ID", async ({ page }) =
   await expect(retry).toBeDisabled()
   await check.click()
   await expect(page.getByRole("heading", { name: "Шаг применён" })).toBeVisible()
-  await expect(page.getByText("Сохранено до шага «Импорт».")).toBeVisible()
+  await expect(page.getByText("Последний сохранённый шаг — «Импорт».")).toBeVisible()
   await expect(retry).toHaveCount(0)
   expect(checks).toBe(1)
 })
@@ -5283,7 +5353,7 @@ test("Loginom: refreshed history updates the save on the mounted failure", async
   history[1] = assistantMessage([failed(true)])
   await timeline.send(status("idle"))
 
-  await expect(page.getByText("Сохранено до шага «Импорт данных».")).toBeVisible()
+  await expect(page.getByText("Последний сохранённый шаг — «Импорт данных».")).toBeVisible()
   await expect(unconfirmed).toHaveCount(0)
   expect(await original?.evaluate((element) => element.isConnected)).toBe(true)
 })

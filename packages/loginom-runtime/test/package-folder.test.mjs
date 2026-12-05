@@ -6,6 +6,7 @@ import { readPackageFolders, readStoredPackage, uploadPackage } from "../src/pac
 const origin = "https://stand.example.test"
 const folder = "/user"
 const username = "fixture-user"
+const personal = "/fixture-user/"
 const older = { FileName: "Анализ.lgp", Size: 32, Time: new Date("2026-01-01T10:00:00Z") }
 const newer = { FileName: "Продажи.LGP", Size: 128, Time: new Date("2026-02-03T14:30:00Z") }
 const expected = [
@@ -16,7 +17,7 @@ const expected = [
 
 test("reading a selected storage package opens the exact file read-only and releases both handles", async () => {
   const fixtureBrowser = fixture()
-  const options = { path: "/user/Архив/Архив.lgp", origin, username, deadline: Date.now() + 20_000 }
+  const options = { path: "/fixture-user/Архив/Архив.lgp", origin, username, deadline: Date.now() + 20_000 }
   const bytes = Buffer.from([80, 75, 0, 255])
   const info = { Size: bytes.length }
   const stream = { Size: bytes.length, ReadBuffer: (buffer) => buffer.set(bytes) }
@@ -32,7 +33,8 @@ test("reading a selected storage package opens the exact file read-only and rele
     },
   })
 
-  assert.equal(await readStoredPackage(fixtureBrowser.page, { ...options, username: "other-account" }), null)
+  await assert.rejects(readStoredPackage(fixtureBrowser.page, { ...options, path: "/other-account/Архив.lgp" }))
+  assert.equal(await readStoredPackage(fixtureBrowser.page, { ...options, username: "other-account", path: "/other-account/Архив.lgp" }), null)
   await assert.rejects(readStoredPackage(fixtureBrowser.page, { ...options, path: "/user/../Архив.lgp" }))
   assert.deepEqual(fixtureBrowser.released, [])
   assert.equal(await readStoredPackage(fixtureBrowser.page, options), bytes.toString("base64"))
@@ -85,7 +87,7 @@ for (const stage of ["before", "during"]) {
 test("uploads exact bytes as a copy and never overwrites an existing package", async () => {
   const files = new Map()
   const bytes = Buffer.concat([Buffer.alloc(512 * 1024, 47), Buffer.from("demo")])
-  const path = "/user/Продажи.lgp"
+  const path = "/fixture-user/Продажи.lgp"
   const date = new Date("2026-11-25T15:11:00Z")
   for (const exists of [false, true]) {
     const f = fixture()
@@ -104,15 +106,31 @@ test("uploads exact bytes as a copy and never overwrites an existing package", a
       GetFileInfo(name) {
         return files.has(name) ? { Size: Buffer.concat(files.get(name)).length, Time: date } : null
       },
+      OpenFile(name) {
+        const content = Buffer.concat(files.get(name))
+        return { Size: content.length, ReadBuffer: buffer => buffer.set(content) }
+      },
       DeleteFile(name) { return files.delete(name) },
     })
     const copy = (content) => uploadPackage(f.page, {
       origin, username, temporary: "fixture", upload: { name: "Продажи.lgp", content },
     })
     if (exists) await assert.rejects(copy(Buffer.from("other").toString("base64")), { message: "LOGINOM_PACKAGE_UPLOAD_NAME_TAKEN" })
-    else assert.deepEqual({ ...(await copy(bytes.toString("base64"))) }, {
-      kind: "package", name: "Продажи.lgp", path, sizeBytes: bytes.length, modifiedAt: date.toISOString(),
-    })
+    else {
+      assert.deepEqual({ ...(await copy(bytes.toString("base64"))) }, {
+        kind: "package", name: "Продажи.lgp", path, sizeBytes: bytes.length, modifiedAt: date.toISOString(),
+      })
+      f.fileList.GetDirectoryItems = () => []
+      f.fileList.GetFileInfoItemsEx = (directory) => files.has(directory + "Продажи.lgp")
+        ? [{ ...f.storage.GetFileInfo(path), FileName: "Продажи.lgp" }]
+        : []
+      const { listings: [listing] } = await f.read()
+      assert.deepEqual(listing.entries.map(entry => entry.name), ["Продажи.lgp"])
+      const fromPicker = await readStoredPackage(f.page, {
+        path: listing.entries[0].path, origin, username, deadline: Date.now() + 20_000,
+      })
+      assert.equal(fromPicker, bytes.toString("base64"))
+    }
     assert.deepEqual([...files.keys()], [path])
     assert.deepEqual(Buffer.concat(files.get(path)), bytes)
   }
@@ -137,7 +155,7 @@ for (const reply of ["throws", "false"]) {
     await assert.rejects(uploadPackage(f.page, {
       origin, username, temporary: "lost-reply", upload: { name: "Copy.lgp", content: bytes.toString("base64") },
     }), { message: "LOGINOM_PACKAGE_UPLOAD_UNCERTAIN" })
-    assert.deepEqual([...files], [["/user/Copy.lgp", bytes]])
+    assert.deepEqual([...files], [["/fixture-user/Copy.lgp", bytes]])
   })
 }
 
@@ -148,8 +166,8 @@ for (const { description, occupied, lost, outcome } of [
 ]) {
   test(`MoveFile handles ${description} with its staged file intact`, async () => {
     const f = fixture()
-    const path = "/user/Copy.lgp"
-    const staged = "/user/.loginom-agent-existing.part"
+    const path = "/fixture-user/Copy.lgp"
+    const staged = "/fixture-user/.loginom-agent-existing.part"
     const existing = Buffer.from("same")
     const bytes = Buffer.from("demo")
     const expected = new Map(occupied ? [[path, existing]] : [])
@@ -184,7 +202,7 @@ test("a failed destination read after MoveFile leaves the staged bytes for inspe
   await assert.rejects(uploadPackage(f.page, {
     origin, username, temporary: "no-readback", upload: { name: "Copy.lgp", content: bytes.toString("base64") },
   }), { message: "LOGINOM_PACKAGE_UPLOAD_UNCERTAIN" })
-  assert.deepEqual([...files], [["/user/.loginom-agent-no-readback.part", bytes]])
+  assert.deepEqual([...files], [["/fixture-user/.loginom-agent-no-readback.part", bytes]])
 })
 
 for (const callerAborted of [false, true]) {
@@ -200,7 +218,7 @@ for (const callerAborted of [false, true]) {
     const cancelling = Promise.withResolvers()
     const files = new Map()
     const bytes = Buffer.from("demo")
-    const path = "/user/Copy.lgp"
+    const path = "/fixture-user/Copy.lgp"
     const date = new Date("2026-11-25T15:11:00Z")
     Object.assign(f.storage, {
       CreateFile(name) { return { WriteBuffer: chunk => files.set(name, Buffer.from(chunk)) } },
@@ -271,7 +289,7 @@ test("a move that never replies before the upload deadline leaves the copy and r
   await new Promise(resolve => setImmediate(resolve))
   t.mock.timers.tick(6_000)
   await pending
-  assert.deepEqual([...files], [["/user/Copy.lgp", bytes]])
+  assert.deepEqual([...files], [["/fixture-user/Copy.lgp", bytes]])
 })
 
 for (const readback of ["missing", "wrong size", "failed"]) {
@@ -291,7 +309,7 @@ for (const readback of ["missing", "wrong size", "failed"]) {
     await assert.rejects(uploadPackage(f.page, {
       origin, username, temporary: "readback", upload: { name: "Copy.lgp", content: "ZGVtbw==" },
     }), { message: "LOGINOM_PACKAGE_UPLOAD_UNCERTAIN" })
-    assert.deepEqual([...files], ["/user/Copy.lgp"])
+    assert.deepEqual([...files], ["/fixture-user/Copy.lgp"])
   })
 }
 
@@ -372,7 +390,7 @@ for (const stop of ["cancel", "timeout"]) {
     t.mock.timers.tick(4_000)
     await pending
     assert.deepEqual([...staged], [])
-    assert.deepEqual(f.events, [["delete staged file", "/user/.loginom-agent-no-handle.part"]])
+    assert.deepEqual(f.events, [["delete staged file", "/fixture-user/.loginom-agent-no-handle.part"]])
   })
 }
 
@@ -410,7 +428,7 @@ for (const result of ["late reply", "late file without reply", "no reply or file
     await pending
     assert.equal(staged.size, 0)
     assert.deepEqual(f.events, [
-      ...(uncertain ? [] : [["delete staged file", "/user/.loginom-agent-late-create.part"]]),
+      ...(uncertain ? [] : [["delete staged file", "/fixture-user/.loginom-agent-late-create.part"]]),
     ])
     if (result === "late reply") assert.deepEqual(f.released, [stream])
   })
@@ -432,9 +450,9 @@ function fixture() {
   const connection = { Connected: true, UserName: username, Session: { get_FileStorage: async () => storage } }
   const data = [
     { FileName: "..", Type: 2 },
-    { FileName: "Архив", Type: 1, FilePath: "/user/Архив/", id: "/user/Архив/" },
+    { FileName: "Архив", Type: 1, FilePath: personal + "Архив/", id: personal + "Архив/" },
     { FileName: "notes.txt", Type: 0 },
-    ...[older, newer].map(file => ({ ...file, Type: 0, FilePath: folder + "/" + file.FileName, id: folder + "/" + file.FileName })),
+    ...[older, newer].map(file => ({ ...file, Type: 0, FilePath: personal + file.FileName, id: personal + file.FileName })),
   ]
   class FileStorageForm {
     CurrentDirPath = "/common/"
@@ -504,7 +522,7 @@ test("FileInfoList returns folders first, packages newest first and no native fi
   const f = fixture()
   const { listings: [listing] } = await f.read()
   assert.deepEqual(listing, { folder, entries: expected, slow: false })
-  assert.deepEqual(f.events, [["directories", "/user/"], ["packages", "/user/", "*.lgp"]])
+  assert.deepEqual(f.events, [["directories", personal], ["packages", personal, "*.lgp"]])
   assert.equal(f.released.length, 2)
 })
 
@@ -515,7 +533,7 @@ for (const [failure, reply] of [
   const f = fixture()
   f.fileList.GetFileInfoItemsEx = reply
   assert.deepEqual((await f.read()).listings[0], { folder, entries: expected, slow: true })
-  assert.deepEqual(f.events, [["directories", "/user/"], ["open Files"], ["navigate in Files", "/user/"]])
+  assert.deepEqual(f.events, [["directories", personal], ["open Files"], ["navigate in Files", personal]])
 })
 
 test("empty shared folder is a valid response", async () => {
@@ -579,7 +597,7 @@ for (const [size, readCount, truncated] of [[30, 31, false], [120, 40, true]]) {
     const folders = Array.from({ length: size }, (_, i) => `Folder ${String(i).padStart(3, "0")}`)
     f.fileList.GetDirectoryItems = path => {
       f.events.push(["directories", path])
-      return path === "/user/" ? folders.map(FileName => ({ FileName, Attributes: 4 })) : []
+      return path === personal ? folders.map(FileName => ({ FileName, Attributes: 4 })) : []
     }
     const result = await f.read(undefined, "/user", "ПРОД")
     assert.equal(result.truncated, truncated)
@@ -591,7 +609,7 @@ for (const [size, readCount, truncated] of [[30, 31, false], [120, 40, true]]) {
 
 test("a slow child returns the completed pages before the startup deadline", async () => {
   const f = fixture()
-  f.fileList.GetDirectoryItems = path => path === "/user/" ? [{ FileName: "child" }] : new Promise(() => {})
+  f.fileList.GetDirectoryItems = path => path === personal ? [{ FileName: "child" }] : new Promise(() => {})
   const { listings, truncated } = await f.read(undefined, "/user", "ПРОД", Date.now() + 100)
   assert.equal(truncated, true)
   assert.deepEqual(listings.map(page => page.folder), ["/user"])

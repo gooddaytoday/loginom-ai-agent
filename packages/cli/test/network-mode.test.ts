@@ -70,8 +70,9 @@ test("settings RPC strips proxy credentials and keeps the active port until rest
       async (call, client) => {
         await active(call, root)
         const settings = client.rpc(Definition)
-        expect(await settings.status({}, location)).toEqual({
-          proxy: { source: "environment", hosts: ["127.0.0.1:1"] },
+        const status = await settings.status({}, location)
+        expect(status).toEqual({
+          proxy: { source: "environment", hosts: ["127.0.0.1:1"], routeFingerprint: expect.any(String) },
           port: { current, saved: current, editable: true, maximum },
         })
         if (process.platform === "win32") expect(await settings.savePort({ port: 0x8000 }, location)).toBe("invalid")
@@ -79,6 +80,7 @@ test("settings RPC strips proxy credentials and keeps the active port until rest
         expect((await settings.status({}, location)).port?.saved).toBe(current)
         expect(await settings.savePort({ port: saved }, location)).toBe("saved")
         expect((await settings.status({}, location)).port).toEqual({ current, saved, editable: true, maximum })
+        return status.proxy.routeFingerprint
       },
       env,
       ["--service"],
@@ -88,14 +90,18 @@ test("settings RPC strips proxy credentials and keeps the active port until rest
       root,
       async (call, client) => {
         await active(call, root)
-        expect((await client.rpc(Definition).status({}, location)).port).toEqual({
+        const status = await client.rpc(Definition).status({}, location)
+        expect(status.port).toEqual({
           current: saved,
           saved,
           editable: true,
           maximum,
         })
+        expect(status.proxy.hosts).toEqual(["127.0.0.1:1"])
+        expect(status.proxy.routeFingerprint).toMatch(/^[a-f0-9]{64}$/)
+        expect(status.proxy.routeFingerprint).not.toBe(result.value)
       },
-      env,
+      { ...env, no_proxy: "internal.example" },
       ["--service"],
     )
   } finally {

@@ -11,6 +11,7 @@ def expected():
         "outputs": [{
             "output_node_type": "export_input",
             "export_destination": "plain-get.csv",
+            "export_source": {"type": "integration.rest_request", "port": 1},
             "ordered": True,
             "columns": [{"name": name, "type": "integer", "label_any": True}
                         for name in ["ErrorCode", "HttpStatusCode"]],

@@ -19,15 +19,16 @@ export function connectionTimelineScript(url) {
  }.toString()})(${JSON.stringify(new URL(url).origin)})`;
 }
 
-export async function guardLoginomConnection(page, binding, storageSession) {
- const inspect=mode=>page.evaluate(({b,mode,storageSession})=>{
+export async function guardLoginomConnection(page, binding, storage) {
+ const storageSession=storage?.mode??storage, saveId=storage?.saveId;
+ const inspect=mode=>page.evaluate(({b,mode,storageSession,saveId})=>{
   const prep=globalThis.__loginomDockPreparationV1,app=globalThis.bg?.app;
   const form=app?.Application?.FInstance?.FMainForm,map=form?.FMapTree,c=map?.FServerConnection;
   const same=location.origin===b.origin&&app?.Version===b.loginom_build
    &&prep?.id===b.document_id&&c?.UserName===b.loginom_account;
   if(!same)return {reason:'identity'};
   const connected=c.Connected===true;
-  if(storageSession==='node-output-read')
+  if(storageSession==='node-output-read'||storageSession==='save-cleanup-read')
    return connected&&form.FReconnecting!==true?{connected:true}:{reason:'disconnected'};
   const packages=map.PackageNodes;
   const proof=!!c.FRemoteSession&&!!c.FSession&&Number.isInteger(packages?.Count)&&packages.Count<=32;
@@ -37,17 +38,29 @@ export async function guardLoginomConnection(page, binding, storageSession) {
   // Save As can change the package inventory before its reply is lost. Only
   // its reconciliation may cross that change; the caller must still prove the
   // exact destination, full graph and GUID/types before rebinding receipts.
-  const saveRecovery=storageSession==='save-reconcile';
-  const store=storageSession&&!saveRecovery?(prep.downloadConnectionGuard??=new Map()):(prep.connectionGuard??=new Map());
-  let a=store.get(b.session_id);
-  const unchanged=()=>a&&a.document===document&&a.connection===c&&a.remote===c.FRemoteSession&&a.session===c.FSession
+  const originalSave=storageSession==='save-reconcile-original';
+  const saveRecovery=originalSave||storageSession==='save-reconcile';
+  const captureSave=storageSession==='save-apply';
+  const store=storageSession&&!saveRecovery&&!captureSave?(prep.downloadConnectionGuard??=new Map()):(prep.connectionGuard??=new Map());
+  const saveKey=saveId&&b.session_id+'/'+saveId;
+  const pinned=saveKey&&prep.saveConnectionGuard?.key===saveKey?prep.saveConnectionGuard.owner:undefined;
+  const keyedSave=saveRecovery&&!!saveKey;
+  let a=keyedSave?pinned:store.get(b.session_id);
+  const sameOwner=owner=>owner&&owner.document===document&&owner.connection===c&&owner.remote===c.FRemoteSession&&owner.session===c.FSession;
+  const unchanged=()=>sameOwner(a)
    &&current&&(saveRecovery||a.packages.length===current.length&&a.packages.every((p,i)=>p.node===current[i].node&&p.path===current[i].path));
+  const confirmConnection=()=>{
+   if(captureSave&&saveKey&&proof&&!pinned)
+    prep.saveConnectionGuard={key:saveKey,owner:a,readSession:c.Session};
+   return {connected:true};
+  };
   // Loginom 7.4.2 shows a new Ext.Msg configuration only after the previous
   // native reconnect has finished with an error. The same prompt (including a
   // lost click reply) cannot authorize another gesture.
   const prompt=globalThis.Ext?.Msg?.cfg;
   const retry=!!(a?.pending&&a.prompt&&prompt&&a.prompt!==prompt);
-  if(storageSession==='verify'&&!unchanged())return {reason:'owner'};
+  if(captureSave&&pinned&&!sameOwner(pinned))return {reason:'owner'};
+  if((storageSession==='verify'||originalSave||saveRecovery&&(a||keyedSave&&proof))&&!unchanged())return {reason:'owner'};
   if(a?.pending||mode==='verify'||mode==='reserve'){
    if(!unchanged())return {reason:'owner'};
    if(mode==='reserve'){
@@ -56,20 +69,23 @@ export async function guardLoginomConnection(page, binding, storageSession) {
     if(prompt&&typeof prep.receipts?.values==='function'&&[...prep.receipts.values()].some(r=>r?.restore?.prompt===prompt))return {reason:'attempted'};
     a.pending=true;a.prompt=prompt;return {reserved:true};
    }
-   if(connected&&form.FReconnecting===false){a.pending=false;return {connected:true,restored:true};}
+   if(connected&&form.FReconnecting===false){a.pending=false;return confirmConnection();}
    if(mode==='observe')return {connected:false,pending:!retry,retry};
    return {reason:'attempted'};
   }
   if(connected){
-   if(proof){
+   if(proof&&!keyedSave){
     if(!a&&store.size>=8)return {reason:'capacity'};
-    store.set(b.session_id,{document,connection:c,remote:c.FRemoteSession,session:c.FSession,packages:current,pending:false});
+    // Keep an in-flight reconnect shared with the pinned Save for this same native owner.
+    if(!sameOwner(a))a={document,connection:c,remote:c.FRemoteSession,session:c.FSession,pending:false};
+    a.packages=current;
+    store.set(b.session_id,a);
    }
-   return {connected:true};
+   return confirmConnection();
   }
   if(!unchanged())return {reason:'owner'};
   return {connected:false};
- },{b:binding,mode,storageSession});
+ },{b:binding,mode,storageSession,saveId});
  const fail=reason=>{if(reason==='identity')throw Error('Loginom account or document changed; prepare the workspace again');
   const error=Error('Loginom connection is disconnected; original session recovery unverified ('+reason+'); inspect the pending operation before continuing');
   if(reason==='awaiting_original_attempt')error.code='LOGINOM_RECONNECT_PENDING';

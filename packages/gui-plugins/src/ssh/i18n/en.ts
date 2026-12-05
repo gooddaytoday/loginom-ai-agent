@@ -34,7 +34,7 @@ export default {
   "stage.connecting": "Connecting over SSH…",
   "stage.authentication": "Authentication required",
   "form.name": "Server name (optional)",
-  "form.namePlaceholder": "Localhost",
+  "form.namePlaceholder": "This computer",
   "form.add": "Add server",
   "menu.delete": "Delete",
 }

@@ -1,0 +1,52 @@
+--- a/driver/scenario.mjs
++++ b/driver/scenario.mjs
+@@ -16,2 +16 @@
+-const resources = join(install, 'resources/loginom')
+-const { chromium } = createRequire(join(resources, 'runtime/client/package.json'))('playwright-core')
++const { chromium } = createRequire(import.meta.url)('playwright-core')
+@@ -168 +167 @@
+-    LOGINOM_AI_AGENT_HEADLESS:'1', LOGINOM_AI_AGENT_DISABLE_PROJECT_CONFIG:'1',
++    LOGINOM_AI_AGENT_HEADLESS:'1', LOGINOM_AI_AGENT_CONFIG_PROJECT_DISABLE:'1',
+@@ -170,3 +169,3 @@
+-      enabled_providers:['test'],model:'test/fixture',small_model:'test/fixture',provider:{test:{name:'Локальная фикстура',
+-      npm:'@ai-sdk/openai-compatible',options:{baseURL:modelOrigin+'/v1',apiKey:'s8-fixture'},
+-      models:{fixture:{name:'Fixture',tool_call:true,limit:{context:100000,output:10000}}}}}}),
++      model:'test/fixture',small_model:'test/fixture',providers:{test:{name:'Локальная фикстура',
++      package:'@opencode/ai/providers/openai-compatible',settings:{baseURL:modelOrigin+'/v1',apiKey:'s8-fixture'},
++      models:{fixture:{name:'Fixture',type:'chat'}}}}}),
+@@ -178 +177 @@
+-  cdp = await chromium.connectOverCDP(`http://127.0.0.1:${debug}`)
++  cdp = await chromium.connectOverCDP(`http://127.0.0.1:${debug}`, { noDefaults: true })
+@@ -306 +305 @@
+-async function closeDesktop() {
++async function closeDesktop(resumeInventory) {
+@@ -313 +312,3 @@
+-  execFileSync('xdotool',['key','alt+F4'])
++  assert.match(execFileSync('xprop',['-id',main,'WM_PROTOCOLS'],{encoding:'utf8'}), /WM_DELETE_WINDOW/)
++  execFileSync('wmctrl',['-ic', '0x' + Number(main).toString(16)])
++  log('window-close-requested',{xid:main,pid:app.pid})
+@@ -320,0 +322 @@
++  resumeInventory()
+@@ -356 +358,15 @@
+-    if (await closeDesktop()) {
++    const pid = service.pid
++    process.kill(pid, 'SIGSTOP')
++    let paused = true
++    const resumeInventory = () => {
++      if (!paused) return
++      process.kill(pid, 'SIGCONT')
++      paused = false
++    }
++    const result = await (async () => {
++      await until('inventory process suspended',
++        async () => /^State:\s+T/m.test(await readFile(`/proc/${pid}/status`, 'utf8')), 2000)
++      log('quit-inventory-unavailable', {pid})
++      return closeDesktop(resumeInventory)
++    })().finally(resumeInventory)
++    if (result) {
+@@ -415 +431 @@
+-  if (page && !page.isClosed()) await observe('error').catch(()=>{})
++  if (page && !page.isClosed()) await Promise.race([observe('error').catch(()=>{}), sleep(5000, undefined, {ref:false})])
+@@ -432 +448 @@
+-process.exitCode=checks.some(({ok})=>!ok)?1:0
++process.exitCode = checks.length > 0 && checks.every(({ok}) => ok) ? 0 : 1

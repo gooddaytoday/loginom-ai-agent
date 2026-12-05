@@ -7,6 +7,11 @@ if (process.env.DESKTOP_WINDOW_STARTUP_FAILURE) {
   process.exit(23)
 }
 
+// Onboarding starts at once, so wait for the test to install its response route before registering the service.
+if (process.env.DESKTOP_WINDOW_SERVICE_GATE) {
+  while (!(await Bun.file(process.env.DESKTOP_WINDOW_SERVICE_GATE).exists())) await Bun.sleep(25)
+}
+
 // Record ownership for the crash test and let the OS choose an unused loopback port for each service.
 await appendFile(process.env.DESKTOP_WINDOW_SERVICE_PIDS, process.pid + "\n")
 

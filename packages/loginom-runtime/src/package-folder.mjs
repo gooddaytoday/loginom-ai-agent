@@ -3,8 +3,24 @@ import { maxPackageBytes, packageFolderPath, packageStoragePath } from "./packag
 const unavailable = "LOGINOM_PACKAGE_FOLDER_UNAVAILABLE"
 const denied = "LOGINOM_PACKAGE_FOLDER_ACCESS_DENIED"
 
-export function isPackageFolder(folder) {
-  return typeof folder === "string" && folder.length <= 1024 && folder.isWellFormed() && packageFolderPath.test(folder)
+function personalFolder(username) {
+  if (typeof username !== "string" || username.includes("/")) return
+  const folder = "/" + username
+  if (folder.isWellFormed() && packageStoragePath.test(folder)) return folder
+}
+
+// The picker uses /user as a logical root. FileStorage uses the signed-in user's directory.
+function storagePath(path, username) {
+  if (path !== "/user" && !path.startsWith("/user/")) return path
+  const folder = personalFolder(username)
+  if (folder) return folder + path.slice("/user".length)
+}
+
+export function isPackageFolder(folder, username) {
+  if (typeof folder !== "string" || folder.length > 1024 || !folder.isWellFormed()) return false
+  if (packageFolderPath.test(folder)) return true
+  const personal = personalFolder(username)
+  return personal !== undefined && packageStoragePath.test(folder) && (folder === personal || folder.startsWith(personal + "/"))
 }
 
 function bounded(work, timeout, signal) {
@@ -144,20 +160,23 @@ function listing(folder, rows, slow, validPath) {
   return { folder, entries: [...directories, ...packages], slow }
 }
 
-async function readPackageFolder(page, input, signal, scanPath) {
+async function readPackageFolder(page, { folder, origin, username }, signal, scanPath) {
   const validPath = scanPath ?? isPackageFolder
-  if (!validPath(input.folder)) throw Error("LOGINOM_PACKAGE_FOLDER_INVALID")
+  if (!validPath(folder)) throw Error("LOGINOM_PACKAGE_FOLDER_INVALID")
+  const nativeFolder = scanPath ? folder : storagePath(folder, username)
+  if (!nativeFolder) throw Error(unavailable)
+  const input = { folder: nativeFolder, origin, username }
   try {
     const rows = await bounded(() => nativeRows(page, input), 15_000, signal)
     if (scanPath && rows === "denied") throw Error(denied)
-    return listing(input.folder, rows, false, validPath)
+    return listing(folder, rows, false, validPath)
   } catch (error) {
     signal?.throwIfAborted()
     if (error?.message === denied) throw error
-    if (input.folder === "/") throw Error(unavailable)
+    if (folder === "/") throw Error(unavailable)
   }
   try {
-    return listing(input.folder, await bounded(() => filesRows(page, input), 30_000, signal), true, validPath)
+    return listing(folder, await bounded(() => filesRows(page, input), 30_000, signal), true, validPath)
   } catch {
     signal?.throwIfAborted()
     throw Error(unavailable)
@@ -210,10 +229,12 @@ const maxSearchMs = 60_000
 
 export async function readStoredPackage(page, { path, origin, username, signal, deadline, unsizedStream = false }) {
   const timeout = Math.min(60_000, deadline - Date.now())
-  if (!isPackageFolder(path) || !/\.lgp$/i.test(path) || timeout <= 0) throw Error(unavailable)
+  if (!isPackageFolder(path, username) || !/\.lgp$/i.test(path) || timeout <= 0) throw Error(unavailable)
+  const nativePath = storagePath(path, username)
+  if (!nativePath) throw Error(unavailable)
   const { readSavedBytes } = await import("./saved-copy-readback.mjs")
   return bounded(
-    () => readSavedBytes(page, { path, origin, username, limit: maxPackageBytes, unsizedStream }),
+    () => readSavedBytes(page, { path: nativePath, origin, username, limit: maxPackageBytes, unsizedStream }),
     timeout,
     signal,
   )
@@ -221,10 +242,11 @@ export async function readStoredPackage(page, { path, origin, username, signal, 
 
 export async function uploadPackage(page, { origin, username, signal, upload, temporary, deadline = Infinity }) {
   const timeout = Math.min(60_000, deadline - Date.now() - 6_000)
-  if (timeout <= 0) throw Error(unavailable)
+  const folder = personalFolder(username)
+  if (timeout <= 0 || !folder) throw Error(unavailable)
   signal?.throwIfAborted()
   let settled = false
-  const pending = page.evaluate(async ({ origin, username, name, content, temporary }) => {
+  const pending = page.evaluate(async ({ origin, username, folder, name, content, temporary }) => {
     const mapTree = () => globalThis.bg?.app?.Application?.FInstance?.FMainForm?.FMapTree
     const connection = mapTree()?.FServerConnection
     const session = connection?.Session
@@ -238,8 +260,8 @@ export async function uploadPackage(page, { origin, username, signal, upload, te
     const storage = await session.get_FileStorage()
     const bytes = Uint8Array.from(atob(content), character => character.charCodeAt(0))
     if (!ownsSession() || cancelled) return null
-    const path = `/user/${name}`
-    const staged = `/user/.loginom-agent-${temporary}.part`
+    const path = `${folder}/${name}`
+    const staged = `${folder}/.loginom-agent-${temporary}.part`
     let cleanupStaged = true
     let createAnswered = false
     const creating = Promise.resolve().then(() => storage.CreateFile(staged)).then(async stream => {
@@ -335,7 +357,7 @@ export async function uploadPackage(page, { origin, username, signal, upload, te
         await ReleaseObject(info, true)
       }
     }
-  }, { origin, username, name: upload.name, content: upload.content, temporary })
+  }, { origin, username, folder, name: upload.name, content: upload.content, temporary })
     .catch(() => "cleanup_failed")
     .finally(() => { settled = true })
   let saved

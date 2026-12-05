@@ -394,6 +394,21 @@ export async function createLoginomHost(options: {
       },
     )
   type Runtime = Awaited<ReturnType<typeof supervise>>
+  async function readRuntimeWork(child: Promise<Runtime>) {
+    const result = await (await child).request("work", undefined, 5000)
+    if (
+      !result ||
+      typeof result !== "object" ||
+      !("activeWork" in result) ||
+      typeof result.activeWork !== "boolean" ||
+      !("unsettledWork" in result) ||
+      typeof result.unsettledWork !== "boolean" ||
+      !("dispatching" in result) ||
+      typeof result.dispatching !== "boolean"
+    )
+      throw new Error("LOGINOM_REPLY_INVALID")
+    return { activeWork: result.activeWork, unsettledWork: result.unsettledWork, dispatching: result.dispatching }
+  }
   async function runtimeForShutdown(child: Promise<Runtime>) {
     try {
       return await child
@@ -1245,15 +1260,16 @@ export async function createLoginomHost(options: {
     },
     async uploadPackage(input: UploadInput, signal?: AbortSignal) {
       if (!Schema.is(UploadInput)(input) || !validUpload(input)) throw Error("LOGINOM_PACKAGE_FOLDER_INVALID")
+      const username = generations.get(input.generation)?.connection.username
       const ready = await packageStorage(input, signal)
       const uploaded = "uploaded" in ready ? ready.uploaded : undefined
-      if (!Schema.is(Package)(uploaded) || uploaded.path !== "/user/" + input.name || uploaded.name !== input.name)
+      if (!username || !Schema.is(Package)(uploaded) || uploaded.path !== `/${username}/${input.name}` || uploaded.name !== input.name)
         throw Error("LOGINOM_PACKAGE_UPLOAD_UNCERTAIN")
       return uploaded
     },
     downloadStoredPackage: (input: StoredPackage, signal?: AbortSignal) => storedPackageBytes(input, signal, true),
     async storedPackageSchema(input: StoredPackage, signal?: AbortSignal) {
-      const bytes = await storedPackageBytes(input, signal)
+      const bytes = await storedPackageBytes(input, signal, true)
       return bytes ? savedPackageSchema(basename(input.path), bytes) : null
     },
     async storedPackageVariables(input: StoredPackage, signal?: AbortSignal) {
@@ -1776,19 +1792,26 @@ export async function createLoginomHost(options: {
       if (lost.has(chat) || stale.has(chat)) throw new Error("LOGINOM_RUNTIME_UNAVAILABLE")
       const child = generations.get(generation)?.children.get(chat)
       if (!child) return { activeWork: false, unsettledWork: false, dispatching: false }
-      const result = await (await child).request("work", undefined, 5000)
-      if (
-        !result ||
-        typeof result !== "object" ||
-        !("activeWork" in result) ||
-        typeof result.activeWork !== "boolean" ||
-        !("unsettledWork" in result) ||
-        typeof result.unsettledWork !== "boolean" ||
-        !("dispatching" in result) ||
-        typeof result.dispatching !== "boolean"
-      )
-        throw new Error("LOGINOM_REPLY_INVALID")
-      return { activeWork: result.activeWork, unsettledWork: result.unsettledWork, dispatching: result.dispatching }
+      return readRuntimeWork(child)
+    },
+    async runRecovery(sessionID: string) {
+      const chat = chatId(sessionID)
+      if (journal.pendingFor(chat)) return true
+      const owners = [...generations.values()].flatMap(({ children }) => {
+        const child = children.get(chat)
+        return child ? [{ children, child }] : []
+      })
+      // A stale but reachable Runtime can confirm settlement. A lost Runtime cannot.
+      const states = await Promise.allSettled(owners.map(async ({ children, child }) => {
+        const work = await readRuntimeWork(child)
+        if (children.get(chat) !== child) throw Error("LOGINOM_RUNTIME_UNAVAILABLE")
+        return work
+      }))
+      if (journal.pendingFor(chat) || states.some((state) => state.status === "fulfilled" && state.value.unsettledWork))
+        return true
+      if (states.some((state) => state.status === "rejected") || lost.has(chat) || (!owners.length && stale.has(chat)))
+        throw Error("LOGINOM_RUNTIME_UNAVAILABLE")
+      return false
     },
     async runtime(
       generation: number,

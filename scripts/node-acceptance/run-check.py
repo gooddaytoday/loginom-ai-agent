@@ -1220,6 +1220,7 @@ def scenario(name, case_root=None, *, cases=None):
     # These business requests prescribe CSV display labels; native names remain
     # independent (in particular s8 binds its export by export_destination).
     return dict(source=src, prompt=prompt, data=data, base=base,
+                expected_name='expected-demo.json' if name in ['s1', 's3', 's5'] else None,
                 csv_header='labels' if name in ['s8', 'q6', 'p24'] else 'names')
 
 
@@ -3071,6 +3072,8 @@ class Runner:
         source_dir = self.source_dir(spec, login)
         if spec.get('text_folder_masks'): prompt = prompt.replace('{{SOURCE_DIR}}', source_dir)
         expected = bind_source_dir(expected_for(spec, package), source_dir)
+        if case in ('tree-repeat', 'tree-no-repeat'):
+            expected['tree_outputs'] = [expected['proposed_tree_output']]
         if spec.get('excel_auto'):
             self.phase('fixture-oracle', [sys.executable, '-B', spec['oracle'], '--check'], folder, timeout=60)
         if spec.get('lgd_empty_variant') or spec.get('lgd_export_compression'):

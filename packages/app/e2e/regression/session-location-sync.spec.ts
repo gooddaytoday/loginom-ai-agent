@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test"
+import { expect, test, type Page, type Response } from "@playwright/test"
 import { base64Encode } from "@opencode/util/encode"
 import { fixture } from "../utils/session-fixture"
 import { mockOpenCodeServer } from "../utils/mock-server"
@@ -106,7 +106,19 @@ test("replaces the composer when the location is not found and recovers by movin
     return route.fulfill({ status: 204, headers: { "access-control-allow-origin": "*" } })
   })
 
+  const isMissingLocation = (response: Response) => {
+    const url = new URL(response.url())
+
+    return (
+      url.pathname === "/api/location" &&
+      url.searchParams.get("location[directory]") === directory &&
+      response.status() === 404
+    )
+  }
+
+  const missing = page.waitForResponse(isMissingLocation)
   await page.goto(`/server/${base64Encode(fixture.serverKey)}/session/${sessionID}`)
+  await missing
   const status = page.getByRole("group", { name: "Session location unavailable", exact: true })
   await expect(status).toHaveAccessibleDescription(`${directory} Choose another directory to continue this session.`)
   await expect(status).toContainText(directory)
@@ -121,10 +133,7 @@ test("replaces the composer when the location is not found and recovers by movin
   await expect(worktree).toBeVisible()
 
   // Reconnecting checks the folder again without remounting the missing view, so the open menu survives.
-  const rechecked = page.waitForResponse(
-    (response) =>
-      new URL(response.url()).searchParams.get("location[directory]") === directory && response.status() === 404,
-  )
+  const rechecked = page.waitForResponse(isMissingLocation)
 
   await transport.close()
   await transport.waitForConnection({ after: connection.id })

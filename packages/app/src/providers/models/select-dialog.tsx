@@ -30,6 +30,7 @@ import { SearchHighlight, SearchList, type SearchListHandle, type SearchListRow 
 import { Tooltip } from "@opencode/ui/tooltip"
 import { TextInput } from "@opencode/ui/text-input"
 import { ModelTooltip } from "./tooltip"
+import { FeaturedModelProviders } from "./unpaid"
 import { ModelDetails } from "./details"
 import { useLanguage } from "@/runtime/i18n/language"
 import { ExternalLink } from "@/runtime/platform/external-link"
@@ -126,6 +127,7 @@ const ModelList: Component<{
   provider?: string
   onSelect: () => void
   model?: ModelState
+  recommendations?: JSX.Element
 }> = (props) => {
   const language = useLanguage()
   const usage = createModelUsage({ refresh: true })
@@ -319,6 +321,7 @@ const ModelList: Component<{
               rows={(items) => <ModelRows items={items} mobile={props.mobile} />}
             />
           </Show>
+          <Show when={!store.search}>{props.recommendations}</Show>
         </div>
       </div>
     </div>
@@ -333,6 +336,7 @@ type ModelSelectorTrigger = (props: ModelSelectorTriggerProps) => JSX.Element
 export function ModelSelectorDrawer(props: {
   provider?: string
   model?: ModelState
+  unpaid?: boolean
   trigger: ModelSelectorTrigger
   onClose?: () => void
 }) {
@@ -352,9 +356,14 @@ export function ModelSelectorDrawer(props: {
     void dialog.show(() => <DialogManageModels />)
   }
 
-  const connect = async () => {
-    const { DialogConnectProvider } = await import("@/providers/connect/dialog")
-    void dialog.show(() => <DialogConnectProvider directory={location().directory} selection={props.model} />)
+  const connect = async (provider?: string) => {
+    const { DialogConnectProvider, useProviderConnectController } = await import("@/providers/connect/dialog")
+    void dialog.show(() => {
+      const connect = useProviderConnectController()
+      connect.select(provider)
+
+      return <DialogConnectProvider controller={connect} directory={location().directory} selection={props.model} />
+    })
   }
 
   return (
@@ -364,6 +373,7 @@ export function ModelSelectorDrawer(props: {
       model={props.model}
       provider={props.provider}
       onConnect={connect}
+      unpaid={props.unpaid}
       chatgptPlan={chatgptPlan()}
       onClose={() => props.onClose?.()}
     />
@@ -374,12 +384,14 @@ function ModelDrawer(props: {
   trigger: ModelSelectorTrigger
   model?: ModelState
   provider?: string
+  unpaid?: boolean
   chatgptPlan?: boolean
   onClose: () => void
   onManage: () => void
-  onConnect?: () => void
+  onConnect?: (provider?: string) => void
 }) {
   const language = useLanguage()
+  const location = useWorkspaceLocation()
   const [drawer, setDrawer] = createSignal(createModelDrawerState())
   let closeTimer: ReturnType<typeof setTimeout> | undefined
   let trigger: HTMLDivElement | undefined
@@ -399,13 +411,14 @@ function ModelDrawer(props: {
 
       if (effect.type === "cancel-close-timeout") return clearTimeout(closeTimer)
 
-      if (effect.action === "select") return queueMicrotask(props.onClose)
+      const action = effect.action
+      if (action === "select") return queueMicrotask(props.onClose)
 
       queueMicrotask(() => {
         // The next dialog captures focus after the drawer has released its trap.
         triggerButton()?.focus({ preventScroll: true })
-        if (effect.action === "manage") return props.onManage()
-        props.onConnect?.()
+        if (action === "manage") return props.onManage()
+        props.onConnect?.(action === "connect" ? undefined : action.provider)
       })
     })
   }
@@ -455,6 +468,16 @@ function ModelDrawer(props: {
                   model={props.model}
                   provider={props.provider}
                   onSelect={() => dispatch({ type: "action.selected", action: "select" })}
+                  recommendations={
+                    <Show when={props.unpaid}>
+                      <FeaturedModelProviders
+                        directory={() => location().directory}
+                        onConnect={(provider) =>
+                          dispatch({ type: "action.selected", action: provider ? { provider } : "connect" })
+                        }
+                      />
+                    </Show>
+                  }
                 />
               </div>
               <div data-slot="model-selector-actions" class="flex flex-col gap-2">

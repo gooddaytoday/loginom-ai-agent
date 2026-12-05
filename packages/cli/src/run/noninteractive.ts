@@ -320,7 +320,7 @@ export async function runNonInteractivePrompt(input: Input) {
     const error = finalError(settled, state)
     if (product) {
       if (state.promoted) render.status({ type: "idle" })
-      const verdict = product.verdict(error)
+      const verdict = await RunProduct.finish(input, product, error)
       verdict.errors.forEach(render.error)
       if (verdict.exit) process.exitCode = verdict.exit
       return

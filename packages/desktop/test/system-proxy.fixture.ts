@@ -3,11 +3,13 @@ import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { MessageChannel } from "node:worker_threads"
-import { desktopServiceProxy } from "@loginom-ai-agent/loginom-host/system-proxy"
+import { NodeServices } from "@effect/platform-node"
+import { DesktopProxyTimeout, desktopServiceProxy, serviceProxyStatus } from "@loginom-ai-agent/loginom-host/system-proxy"
+import type { EnsureOptions, StopOptions } from "@opencode/client/service"
 import { builtins } from "@opencode/gui-plugins/main"
 import { systemProxyPreference } from "@opencode/gui-plugins/updater/proxy-preference"
 import { Scope } from "@opencode/plugin/gui/host"
-import { Effect, Layer, ManagedRuntime } from "effect"
+import { Cause, Effect, Layer, ManagedRuntime } from "effect"
 import { RpcServer } from "effect/rpc"
 import { PluginRpcs } from "../src/shared/ipc-rpc/plugins"
 import { call, sender, serverPort, success } from "../src/main/ipc-test-wire"
@@ -70,13 +72,73 @@ const scenario = process.argv[2]
 
 const restart = scenario === "failed update handoff"
 
+const windowsRetry = scenario === "Windows timeout and retry"
+
+const recovery = [
+  { scenario: "Windows service recovery", route: { source: "unavailable", hosts: [] }, next: "proxy" },
+  { scenario: "Windows service reuse", route: { source: "windows", hosts: ["proxy.invalid:8080"] }, next: "reuse" },
+  {
+    scenario: "Windows service changes proxy",
+    route: { source: "windows", hosts: ["old-proxy.invalid:3128"] },
+    next: "proxy",
+  },
+  {
+    scenario: "Windows service switches to direct",
+    route: { source: "windows", hosts: ["old-proxy.invalid:3128"] },
+    next: "direct",
+    direct: true,
+  },
+  { scenario: "Windows direct service reuse", route: { source: "none", hosts: [] }, next: "reuse", direct: true },
+  {
+    scenario: "Windows service adds a proxy exception",
+    route: { source: "windows", hosts: ["proxy.invalid:8080"] },
+    next: "proxy",
+    bypass: "excluded.example",
+  },
+  {
+    scenario: "Windows service removes a proxy exception",
+    route: { source: "windows", hosts: ["proxy.invalid:8080"] },
+    next: "proxy",
+    previousBypass: "excluded.example",
+  },
+  {
+    scenario: "Windows service keeps equivalent proxy exceptions",
+    route: { source: "windows", hosts: ["proxy.invalid:8080"] },
+    next: "reuse",
+    bypass: "excluded.example;another.example",
+    previousBypass: "another.example,excluded.example,excluded.example",
+  },
+  {
+    scenario: "Windows service reports an older proxy status",
+    route: { source: "windows", hosts: ["proxy.invalid:8080"] },
+    next: "proxy",
+    legacy: true,
+  },
+  {
+    scenario: "Windows service proxy status loads",
+    route: { source: "windows", hosts: ["proxy.invalid:8080"] },
+    next: "reuse",
+    unavailable: "first",
+  },
+  {
+    scenario: "Windows service proxy status stays unavailable",
+    route: { source: "windows", hosts: ["proxy.invalid:8080"] },
+    next: "error",
+    unavailable: "always",
+  },
+].find((item) => item.scenario === scenario)
+
+const windowsTimeout = windowsRetry || recovery !== undefined
+
 const legacyOff = scenario === "legacy off"
+
+const inheritedBypass = "inherited.example"
 
 const windows = {
   autoDetect: false,
   autoConfigUrl: "",
-  proxy: scenario === "socks-only" ? "socks=proxy.invalid:1080" : "proxy.invalid:8080",
-  bypass: "",
+  proxy: recovery?.direct ? "" : scenario === "socks-only" ? "socks=proxy.invalid:1080" : "proxy.invalid:8080",
+  bypass: recovery?.bypass ?? "",
 }
 
 const database = openDatabase(":memory:")
@@ -115,9 +177,10 @@ try {
           if (scenario === "failed")
             return desktopServiceProxy({ enabled, signal, environment: {}, read: () => Promise.reject(new Error()) })
 
-          if (scenario === "timeout" || (restart && attempts.length === 1))
+          if (scenario === "timeout" || ((restart || windowsTimeout) && attempts.length === 1))
             return desktopServiceProxy(
               {
+                platform: windowsTimeout ? "win32" : "linux",
                 enabled,
                 signal,
                 environment: {},
@@ -127,20 +190,145 @@ try {
                   return new Promise(() => undefined)
                 },
               },
-              scenario === "timeout" ? 10 : 10_000,
+              scenario === "timeout" || windowsTimeout ? 10 : 10_000,
             )
 
           return desktopServiceProxy({
             platform: "win32",
             enabled,
             signal,
-            environment: {},
+            environment: recovery ? { no_proxy: inheritedBypass } : {},
             windows,
             probe: async () => (scenario === "unreachable" ? "closed" : "other"),
           })
         })
 
-        if (restart) {
+        if (recovery) {
+          Object.defineProperty(process, "platform", { value: "win32" })
+          process.env.XDG_STATE_HOME = profile
+
+          for (const key of Object.keys(process.env)) {
+            if (/^(all|http|https|no)_proxy$/i.test(key)) delete process.env[key]
+          }
+
+          process.env.no_proxy = inheritedBypass
+
+          const auth = { type: "basic" as const, username: "test", password: "fixture" }
+
+          const statusPath = "/api/rpc/loginom.network/status"
+
+          const previousProxy = recovery.route.hosts[0]
+
+          const previousStatus = serviceProxyStatus({
+            LOGINOM_AI_AGENT_RUNTIME_PROXY_SOURCE: recovery.route.source,
+            HTTP_PROXY: previousProxy && `http://${previousProxy}`,
+            HTTPS_PROXY: previousProxy && `http://${previousProxy}`,
+            NO_PROXY: ["localhost", "127.0.0.1", "::1", "[::1]", inheritedBypass, recovery.previousBypass]
+              .filter(Boolean)
+              .join(","),
+          })
+
+          const requests: string[] = []
+
+          using incumbent = Bun.serve({
+            hostname: "127.0.0.1",
+            port: 0,
+            fetch: (request) => {
+              const pathname = new URL(request.url).pathname
+              requests.push(pathname)
+
+              if (pathname !== statusPath) return new Response(null, { status: 404 })
+
+              if (recovery.unavailable === "always" || (recovery.unavailable === "first" && requests.length === 1))
+                return new Response('{"_tag":"RpcError","type":"rpc.unavailable","message":"RPC is unavailable"}', {
+                  status: 400,
+                  headers: { "content-type": "application/json" },
+                })
+
+              return Response.json({ output: { proxy: recovery.legacy ? recovery.route : previousStatus } })
+            },
+          })
+
+          const previous = { url: incumbent.url.origin, auth }
+          const replacement = { url: "http://127.0.0.1:2", auth }
+          let stops = 0
+
+          mock.module("../src/main/service/sidecar-probe", () => ({ takeSidecarProbe: async () => previous }))
+          mock.module("@opencode/client/service", () => ({
+            Service: {
+              stop: async (options: StopOptions) => {
+                expect(options.pty).toBe("handoff")
+                stops++
+              },
+              ensure: async (options: EnsureOptions) => {
+                if (stops === 0) return previous
+                options.onStart?.("missing")
+                launches.push(options.env ?? {})
+
+                return replacement
+              },
+            },
+            headers: () => undefined,
+          }))
+          const { BackgroundService } = yield* Effect.promise(() => import("../src/main/service/background-service"))
+          const { DesktopInitialization } = yield* Effect.promise(() => import("../src/main/lifecycle/desktop-initialization"))
+          const { DesktopCli } = yield* Effect.promise(() => import("../src/main/service/desktop-cli"))
+          const { SidecarCredentials } = yield* Effect.promise(() => import("../src/main/service/sidecar-credentials"))
+
+          const layer = BackgroundService.layer.pipe(
+            Layer.provide(Layer.succeed(DesktopInitialization.Service)({ version: "fixture", systemProxy: proxy })),
+            Layer.provide(Layer.succeed(DesktopCli.Service)({
+              install: Effect.succeed("fixture"),
+              resolve: Effect.succeed({ version: "fixture", command: [] }),
+            })),
+            Layer.provide(NodeServices.layer),
+          )
+
+          yield* Effect.gen(function* () {
+            const service = yield* BackgroundService.Service
+            const first = yield* service.connection.pipe(Effect.catchDefect(Effect.succeed))
+            expect(first).toBeInstanceOf(DesktopProxyTimeout)
+            expect(proxy.setting()).toEqual({ enabled: true, status: "timeout" })
+            expect(SidecarCredentials.get()).toBeUndefined()
+            expect(stops).toBe(0)
+            expect(requests).toEqual([])
+            expect(launches).toEqual([])
+
+            if (recovery.next === "error") {
+              const next = yield* service.connection.pipe(Effect.catchDefect(Effect.succeed))
+              expect(next).toBeInstanceOf(Error)
+              expect(SidecarCredentials.get()).toBeUndefined()
+              expect(stops).toBe(0)
+              expect(launches).toEqual([])
+              expect(requests.length).toBeGreaterThan(1)
+
+              return
+            }
+
+            const endpoint = recovery.next === "reuse" ? previous : replacement
+            expect(yield* service.connection).toMatchObject({ url: endpoint.url })
+            expect(SidecarCredentials.get()).toMatchObject({ url: endpoint.url })
+            expect(requests).toEqual(recovery.unavailable === "first" ? [statusPath, statusPath] : [statusPath])
+            expect(stops).toBe(recovery.next === "reuse" ? 0 : 1)
+            expect(launches).toHaveLength(stops)
+
+            if (recovery.next === "proxy") expect(launches[0]?.HTTPS_PROXY).toBe("http://proxy.invalid:8080")
+
+            if (recovery.next === "proxy" && (recovery.bypass || recovery.previousBypass)) {
+              const exclusions = launches[0]?.NO_PROXY?.split(",")
+              expect(exclusions?.includes("excluded.example")).toBe(Boolean(recovery.bypass))
+            }
+
+            if (recovery.next === "direct") {
+              expect(launches[0]?.HTTPS_PROXY).toBeUndefined()
+              expect(launches[0]?.LOGINOM_AI_AGENT_RUNTIME_PROXY_SOURCE).toBe("none")
+            }
+          }).pipe(Effect.provide(layer))
+
+          return
+        }
+
+        if (restart || windowsRetry) {
           const enteringEnsure = Promise.withResolvers<void>()
 
           const machine = yield* BackgroundServiceMachine.make({
@@ -159,20 +347,30 @@ try {
           })
 
           yield* Effect.promise(() => Promise.all([enteringEnsure.promise, awaitingDetection.promise]))
-          const keep = Scope.make("updater", { timeout: 1_000, log: () => undefined })
-          const failure = new Error("fixture handoff failed")
-          yield* Effect.promise(async () => {
-            await expect(
-              lifecycle.restart(keep, () => {
-                expect(attempts[0]?.aborted).toBe(true)
-                expect(launches).toEqual([])
-                throw failure
-              }),
-            ).rejects.toBe(failure)
-          })
+          if (windowsRetry) {
+            const first = yield* Effect.exit(machine.connection)
+            expect(first).toMatchObject({ _tag: "Failure" })
+            if (first._tag === "Failure")
+              expect(Cause.squash(first.cause)).toMatchObject({ message: "Detecting the system proxy timed out." })
+            expect(proxy.setting()).toEqual({ enabled: true, status: "timeout" })
+            expect(launches).toEqual([])
+          } else {
+            const keep = Scope.make("updater", { timeout: 1_000, log: () => undefined })
+            const failure = new Error("fixture handoff failed")
+            yield* Effect.promise(async () => {
+              await expect(
+                lifecycle.restart(keep, () => {
+                  expect(attempts[0]?.aborted).toBe(true)
+                  expect(launches).toEqual([])
+                  throw failure
+                }),
+              ).rejects.toBe(failure)
+            })
+          }
           yield* machine.connection
           expect(attempts).toHaveLength(2)
           expect(launches).toEqual([expect.objectContaining({ HTTPS_PROXY: "http://proxy.invalid:8080" })])
+          expect(proxy.setting()).toEqual({ enabled: true, status: "none" })
 
           return
         }

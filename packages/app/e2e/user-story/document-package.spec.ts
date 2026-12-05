@@ -72,9 +72,9 @@ test("Document on the Packages page carries the selected Loginom package into th
   await expect(page.getByRole("button", { name: "Далее" })).toBeEnabled()
 
   await page.getByRole("button", { name: "Выбрать пакет" }).click()
-  await page.getByRole("dialog", { name: "Документировать: какой пакет?" })
-    .getByRole("button", { name: "Файл .lgp с компьютера" }).click()
-  await page.getByLabel("Локальный пакет (.lgp)").fill(`/fixture/${filename}`)
+  await page.getByRole("dialog", { name: "Документировать: какой пакет?", exact: true })
+    .getByRole("button", { name: "Выбрать файл .lgp с компьютера", exact: true }).click()
+  await page.getByLabel("Локальный пакет (.lgp)", { exact: true }).fill(`/fixture/${filename}`)
   await expect(page.getByRole("button", { name: "Далее" })).toBeEnabled()
 })
 

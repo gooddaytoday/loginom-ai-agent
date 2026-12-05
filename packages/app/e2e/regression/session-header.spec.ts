@@ -1516,9 +1516,9 @@ for (const { width, focused } of [
     const openMenu = page.locator('[data-slot="session-location-card"]')
     const expectedFocus = focused === "composer" ? page.locator('[data-component="composer-editor"]') : trigger
     const hold = await projectResponse.promise
+    const request = await hold.arrived
 
     try {
-      await hold.arrived
       await expectAppVisible(transcript)
       await expect(trigger).toBeVisible()
       await expect(projectButton).toHaveCount(0)
@@ -1539,14 +1539,19 @@ for (const { width, focused } of [
       hold.release()
     }
 
+    expect((await request.response())?.status()).toBe(200)
     await expect(projectButton.or(error)).toBeVisible()
     expect(await error.allTextContents()).toEqual([])
     await expect(projectButton).toHaveAccessibleName(name)
     await expect(transcript).toBeVisible()
-    await expect(openMenu).toBeHidden()
+    await expect(openMenu).toHaveCount(0)
     await expect(expectedFocus).toBeFocused()
+
     await trigger.press("ArrowDown")
-    await page.getByRole("menu", { name, exact: true }).getByRole("menuitem", { name, exact: true }).click()
+    const projectItem = page.getByRole("menu", { name, exact: true }).getByRole("menuitem", { name, exact: true })
+    await expect(projectItem).toBeFocused()
+    await projectItem.press("Enter")
+    await page.getByRole("heading", { name, exact: true, level: 1 }).waitFor()
     await expect(page.getByRole("tab", { name: "Разговоры", exact: true })).toBeVisible()
   })
 }
@@ -1575,7 +1580,10 @@ for (const width of [1440, 390]) {
     })
     await page.goto(`/e2e/utils/settings-wsl.html?${desktop}`)
 
-    const location = page.locator(width === 390 ? '[data-slot="session-location-bar"]' : "[data-session-title]")
+    // The desktop loading header has no workspace submenu.
+    const location = page.locator(
+      width === 390 ? '[data-slot="session-location-bar"]' : '[data-slot="session-timeline-scroll"] [data-session-title]',
+    )
     const projectButton = location.locator('button[data-slot="session-location-project"]')
     const menuButton = location.locator('[data-slot="session-location-trigger"]')
     const menu = page.getByRole("menu", { name, exact: true })

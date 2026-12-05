@@ -96,6 +96,7 @@ export async function diagnosticsCommand(args: string[], paths: DiagnosticsProfi
     })
     const { zip, manifest } = await buildDiagnosticsArchive({
       runtime: join(paths.loginom, "runtime"),
+      writeOutcomes: join(paths.loginom, "write-outcomes"),
       sessionID,
       chat,
       logs: [{ dir: join(paths.data, "log"), prefix: "cli" }],

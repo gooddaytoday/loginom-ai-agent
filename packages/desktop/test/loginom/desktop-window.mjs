@@ -4,7 +4,7 @@ import { copyFile, cp, glob, mkdir, mkdtemp, readFile, rename, rm, symlink, writ
 import { createServer } from "node:http"
 import { createRequire } from "node:module"
 import { tmpdir } from "node:os"
-import { join, resolve } from "node:path"
+import { dirname, join, resolve, sep } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { after, before, test } from "node:test"
 import { promisify } from "node:util"
@@ -88,7 +88,10 @@ after(async () => {
   if (build) await rm(build, { recursive: true, force: true })
 })
 
-async function launch(t, { failStartup = false, missingCli = false, prepareProfile, existingProfile } = {}) {
+async function launch(
+  t,
+  { failStartup = false, missingCli = false, prepareProfile, existingProfile, firstLaunch = false } = {},
+) {
   const profile = existingProfile ?? await mkdtemp(join(build, "p-"))
   const home = join(profile, "home")
   // Chromium places a Unix-domain socket below TMPDIR, so keep the path short.
@@ -98,8 +101,8 @@ async function launch(t, { failStartup = false, missingCli = false, prepareProfi
   const servicePids = join(profile, "service-pids")
   if (!existingProfile) {
     await Promise.all([home, tmp, runtime, userData].map((directory) => mkdir(directory, { mode: 0o700 })))
-    // An existing Desktop profile starts at Home instead of creating an onboarding draft.
-    await writeFile(join(userData, "loginom-ai-agent.settings"), "{}")
+    // By default an existing Desktop profile starts at Home instead of creating an onboarding draft.
+    if (!firstLaunch) await writeFile(join(userData, "loginom-ai-agent.settings"), "{}")
     await prepareProfile?.(profile)
   }
 
@@ -144,6 +147,7 @@ async function launch(t, { failStartup = false, missingCli = false, prepareProfi
       DESKTOP_WINDOW_CLI_SOURCE: join(cli, "src/index.ts"),
       DESKTOP_WINDOW_SERVICE_PIDS: servicePids,
       DESKTOP_WINDOW_STARTUP_FAILURE: failStartup ? startupFailure : "",
+      ...(firstLaunch ? { DESKTOP_WINDOW_SERVICE_GATE: join(profile, "start-service") } : {}),
     },
     timeout,
   })
@@ -154,6 +158,70 @@ async function launch(t, { failStartup = false, missingCli = false, prepareProfi
 
   return { app, page, home, servicePids, profile }
 }
+
+async function launchWithProviderTimeout(t, { times } = {}) {
+  const { app, page, profile } = await launch(t, { firstLaunch: true })
+  const documents = await app.evaluate(({ app }) => app.getPath("documents"))
+  expect(documents.startsWith(profile + sep)).toBe(true)
+
+  const isOnboardingProvider = (url) =>
+    url.pathname === "/api/provider" && dirname(url.searchParams.get("location[directory]") ?? "") === documents
+
+  await page.route(
+    isOnboardingProvider,
+    (route) =>
+      route.fulfill({
+        status: 503,
+        json: {
+          // oxlint-disable-next-line anti-slop-effect/no-manual-tagged-construction -- Wire response decoded by the real client.
+          _tag: "ServiceUnavailableError",
+          message: "Location plugins did not finish activating",
+          service: "plugin",
+        },
+        headers: { "access-control-allow-origin": "*" },
+      }),
+    { times },
+  )
+
+  const statuses = []
+  page.on("response", (response) => {
+    if (isOnboardingProvider(new URL(response.url()))) statuses.push(response.status())
+  })
+
+  return { page, statuses, start: () => writeFile(join(profile, "start-service"), "") }
+}
+
+test("first launch opens the draft after the provider catalog returns a plugin activation timeout", async (t) => {
+  const { page, statuses, start } = await launchWithProviderTimeout(t, { times: 1 })
+
+  await start()
+  const editor = page.locator('[data-component="composer-editor"]')
+  const error = page.getByRole("heading", { name: /^(Something went wrong|Что-то пошло не так)$/ })
+  await expectWindow(editor.or(error)).toBeVisible()
+  await expectWindow(page.locator('[data-component="startup-overlay"]')).toBeHidden()
+  expect(statuses[0]).toBe(503)
+  expect(await error.isVisible()).toBe(false)
+  await expectWindow(editor).toBeEditable()
+  expect(statuses.slice(0, 2)).toEqual([503, 200])
+})
+
+test("first launch offers Restart after the provider catalog keeps timing out", async (t) => {
+  const { page, statuses, start } = await launchWithProviderTimeout(t)
+  await page.clock.install()
+  await start()
+
+  const project = page.locator('[data-component="home-project-row"]').filter({
+    hasText: /Default Project|Проект по умолчанию/,
+  })
+
+  await expectWindow(project).toBeVisible()
+  await expect.poll(() => statuses.length).toBeGreaterThan(1)
+  expect(statuses.every((status) => status === 503)).toBe(true)
+  await page.clock.fastForward(30_000)
+
+  await expect(page.getByRole("button", { name: /^(Restart|Перезапустить)$/ })).toBeVisible({ timeout: 8_000 })
+  await expectWindow(page.locator('[data-component="startup-overlay"]')).toBeHidden()
+})
 
 test("settings-ux: open Loginom from the sidebar, check and save settings", async (t) => {
   const { page } = await launch(t)
@@ -226,10 +294,11 @@ test("settings-ux: open Loginom from the sidebar, check and save settings", asyn
   await expectWindow(user).toHaveValue("analyst")
 })
 
-test("recovery-ui: the same window reconnects after the service crashes", async (t) => {
-  const { page, servicePids } = await launch(t)
+test("recovery-ui: Desktop logs an unexpected transport loss and reconnects in the same window", async (t) => {
+  const { page, profile, servicePids } = await launch(t)
   const ready = page.getByText(homeTitle)
   await expectWindow(ready).toBeVisible()
+  expect(await transportErrors(profile)).toEqual([])
   const pid = Number((await readFile(servicePids, "utf8")).trim().split("\n").at(-1))
   expect(Number.isSafeInteger(pid) && pid > 1).toBe(true)
 
@@ -249,6 +318,7 @@ test("recovery-ui: the same window reconnects after the service crashes", async 
   )
 
   await Promise.all([reconnected, Promise.resolve().then(() => process.kill(pid, "SIGKILL"))])
+  await expect.poll(() => transportErrors(profile), { timeout }).not.toHaveLength(0)
   const sidebar = page.locator(desktopSidebar)
   await sidebar.getByRole("button", { name: settingsLabel }).click({ timeout })
   await expectWindow(page.getByTestId("settings-screen")).toBeVisible()
@@ -504,24 +574,69 @@ test("unreadable SQLite shows its path and advice to save the profile", async (t
 })
 
 async function checkQuit(t, exercise) {
-  const { app, page, home, servicePids } = await launch(t)
+  const { app, page, home, profile, servicePids } = await launch(t)
   const desktop = app.process()
   try {
     await expectWindow(page.getByText(homeTitle)).toBeVisible()
     const service = Number((await readFile(servicePids, "utf8")).trim().split("\n").at(-1))
     expect(Number.isSafeInteger(service) && service > 1 && alive(service)).toBe(true)
     const window = await app.browserWindow(page)
-    await exercise({ app, page, home, service, close: () => window.evaluate((win) => win.close()) })
+    await exercise({ app, page, home, profile, service, close: () => window.evaluate((win) => win.close()) })
     await expect.poll(() => desktop.exitCode, { timeout: 20_000 }).toBe(0)
     expect(alive(service)).toBe(false)
+
+    return profile
   } finally {
     if (desktop.exitCode === null && desktop.signalCode === null) desktop.kill("SIGTERM")
   }
 }
 
-test("LIFE-01: closing Desktop without packages also stops its service", (t) =>
-  checkQuit(t, ({ close }) => close()),
-)
+test("LIFE-01: closing Desktop without packages stops its service without transport errors", async (t) => {
+  let errorsBeforeClose
+
+  const profile = await checkQuit(t, async ({ page, profile, close }) => {
+    await page.addInitScript(() => {
+      const fetch = window.fetch
+      const streams = new Set()
+      window.fetch = (input, options) => {
+        if (input instanceof Request && new URL(input.url).pathname === "/api/event") streams.add(input.signal)
+
+        return fetch(input, options)
+      }
+
+      // Observe after the renderer's pagehide handler and before Chromium drops the connection.
+      window.addEventListener("load", () => {
+        window.addEventListener("pagehide", () => {
+          if (streams.size && [...streams].every((signal) => signal.aborted)) console.info("Fixture: SSE aborted on pagehide")
+        })
+      })
+    })
+    const stream = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/event" && response.ok())
+    await page.reload()
+    await stream
+    await expectWindow(page.getByText(homeTitle)).toBeVisible()
+    errorsBeforeClose = await transportErrors(profile)
+    await close()
+  })
+
+  const lines = await desktopLogLines(profile)
+  expect(lines.filter(isTransportError)).toEqual(errorsBeforeClose)
+  expect(lines.some((line) => line.includes("Fixture: SSE aborted on pagehide"))).toBe(true)
+})
+
+async function desktopLogLines(profile) {
+  const lines = []
+
+  for await (const file of glob("desktop/logs/*/{main,renderer}.log", { cwd: profile })) {
+    lines.push(...(await readFile(join(profile, file), "utf8")).split("\n"))
+  }
+
+  return lines
+}
+
+const isTransportError = (line) => /"level":"error".*ClientError: Transport\b/.test(line)
+
+const transportErrors = async (profile) => (await desktopLogLines(profile)).filter(isTransportError)
 
 test("LIFE-01: Desktop prompts for known unsaved changes and offers a choice when inventory fails", (t) =>
   checkQuit(t, async ({ app, page, home, service, close }) => {

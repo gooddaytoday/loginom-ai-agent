@@ -160,7 +160,7 @@ test.describe("touch draft", () => {
     await expect(examples).toHaveCount(0)
     await expect(page.locator('[data-action="composer-attach"]')).toHaveCount(0)
     await page.locator('[data-action="composer-attach-file"]').tap()
-    await expect(page.getByRole("menuitem", { name: "Package from Loginom…", exact: true })).toBeVisible()
+    await expect(page.getByRole("menuitem", { name: "Choose a package from Loginom…", exact: true })).toBeVisible()
     await page.getByRole("menuitem", { name: "Example tasks" }).tap()
     await expect(examples).toBeVisible()
     expect(errors).toEqual([])

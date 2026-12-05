@@ -75,7 +75,7 @@ bun test/loginom/docker/run-matrix.ts --artifact dist/loginom-ai-agent-linux-amd
 
 Матрица: Ubuntu 22.04, 24.04, 26.04; Debian 12 и 13. Каждый образ устанавливает DEB в чистую ОС. Затем тест работает как UID 1200, с отключённой сетью, запускает встроенный Chromium с sandbox и настоящий Electron-мастер. Проверяются все resource hashes, четыре поля, начальные значения и отсутствие секретов/placeholder пароля. `--only ubuntu22` ограничивает диагностический прогон одной системой. Отчёт и отдельные build/smoke logs сохраняются в указанном каталоге.
 
-Для параллельной работы задать собственный `--image-prefix`, например
+Для каждого прогона укажите новый каталог `--output`. Для параллельной работы задайте собственный `--image-prefix`, например
 `loginom-package-docs-<source-sha>`, и отдельный `--output`: runner не заменит
 Docker tags другого направления. Каталоги результатов и artifact остаются
 абсолютными; существующие чужие images/containers не удалять.
@@ -83,6 +83,52 @@ Docker tags другого направления. Каталоги резуль
 Docker запускается с `--init` для корректного Xvfb startup, `seccomp=unconfined` и `apparmor=unconfined`, чтобы ограничения контейнера не запрещали Chromium создавать собственные namespaces. Это параметры тестовой среды, а не отключение sandbox браузера. Во время построения одноразового образа dpkg использует `--force-unsafe-io` для сокращения fsync на диске Docker. Проверки надёжности хранилища приложения выполняются отдельно с обычным fsync.
 
 Контейнеры не доказывают работу физических GPU, Wayland/portal, AppArmor политики конкретного desktop-дистрибутива, системного keyring или автообновления. Эти пункты проверяются нативно.
+
+## B3.3 — снимки Desktop
+
+Подготовьте `0.3.9`, `0.4.3` и `0.4.5` из релизных AppImage с проверенными контрольными суммами. Создавайте снимки в отдельных временных HOME и XDG в среде, где доступен только loopback. Нужен синтетический профиль с четырьмя сессиями, одним вложением и тестовыми ключом модели и паролем Loginom. Подходят снимки LAB-3499 для 0.3.9 и 0.4.3. Для нового снимка укажите в `old` URL Loginom отдельно от порта, на котором этот драйвер поднимает модель.
+
+Для 0.3.9 настройте `127.0.0.1 app.loginom.ai` в `/etc/hosts` отключённой от сети гостевой системы до создания снимка и сохраните эту привязку для прогона. Правило переносит подключение к `app.loginom.ai` из профиля без отметки миграции 0.4.0. Для готового снимка 0.3.9 из LAB-3499 используйте ту же привязку.
+
+```bash
+loginom_host=127.0.0.1
+if [[ $RELEASE == 0.3.9 ]]; then loginom_host=app.loginom.ai; fi
+node scripts/live-profiles/live.mjs old --app "$RELEASE_APP" --label "$RELEASE" --state "$OLD" \
+  --model test/fixture --connection-url "http://$loginom_host:19745/app/"
+```
+
+Используйте Node из ресурсов AppImage. Источник пароля — запись, сохранённая старым Desktop. После закрытия старого приложения скопируйте `old.json`, `pristine/` и всю папку `loginom/connection/` из `.places.desktop` в `$SNAPSHOTS/$RELEASE`. Сохраняйте владельца запуска и режимы `0700` для каталога подключения и `0600` для его файлов.
+
+```bash
+umask 077
+snapshot="$SNAPSHOTS/$RELEASE"
+mkdir -p "$snapshot"
+desktop=$(jq -er .places.desktop "$OLD/old.json")
+cp -a "$OLD/old.json" "$OLD/pristine" "$desktop/loginom/connection" "$snapshot/"
+url=$(jq -er .url "$snapshot/connection/connection.json")
+port=${url%/app/}
+port=${port##*:}
+
+config="$snapshot/pristine/config/loginom-ai-agent.jsonc"
+jq --arg base "http://127.0.0.1:$port/v1" '
+  .model = "test/fixture"
+  | .provider.test = (.provider.test // .provider.b33stub)
+  | .provider.test.models.fixture = (.provider.test.models.fixture // .provider.test.models["b33-model"])
+  | .provider.test.options.baseURL = $base
+  | del(.provider.b33stub, .provider.test.models["b33-model"])
+' "$config" > "$config.tmp" && mv "$config.tmp" "$config"
+auth="$snapshot/pristine/data/auth.json"
+jq 'if has("b33stub") then .test = .b33stub | del(.b33stub) else . end' "$auth" > "$auth.tmp" &&
+  mv "$auth.tmp" "$auth"
+jq --argjson port "$port" '.model = "test/fixture" | .modelPort = $port' "$snapshot/old.json" > "$snapshot/old.tmp" &&
+  mv "$snapshot/old.tmp" "$snapshot/old.json"
+```
+
+Меняются только настройки синтетического провайдера в копии. SQLite, пароль Loginom и значение тестового ключа остаются исходными. Драйвер обслуживает форму Loginom на `/app/` и модель на `/v1` одним слушателем. Запускайте его из корня репозитория в той же изолированной среде от обычного пользователя с рабочим Chromium sandbox. Каждый запуск получает новую папку доказательств.
+
+```bash
+scripts/candidate-check/b33-desktop-linux.sh "$DESKTOP" "$SNAPSHOTS" "$EVIDENCE"
+```
 
 ### LIFE-01 в Xvfb/Fluxbox
 

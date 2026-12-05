@@ -20,6 +20,7 @@ import { stepWriteVerdict, WriteIntent, type WriteRecord } from "./connection/wr
 import { graphSteps } from "./manual-edits"
 import { DockReply, LoginomReceiptIdentity, loginomReceiptId, loginomResultState } from "./loginom-result"
 import { Invocation } from "./step-progress"
+import { writeOperationRef } from "./write-operation-ref"
 
 const knowledgeTools = new Set(["find", "search", "read", "grep", "glob", "list", "tree"])
 const StepReply = Schema.Struct({ _meta: Schema.Struct({ loginomFields: StepFields }) })
@@ -1129,6 +1130,16 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
               .catch(() => undefined)
             : undefined
           let body = result.result
+          if (Schema.is(DockReply)(body)) {
+            const operationRef = write && writes?.find(run.chat, write.id)?.status === "unknown"
+              ? writeOperationRef(write.id)
+              : undefined
+            // Only the Host can attach the reference to its durable write record.
+            if (operationRef || body._meta && "loginomOperationRef" in body._meta) {
+              const { loginomOperationRef: _, ...meta } = body._meta ?? {}
+              body = { ...body, _meta: { ...meta, ...(operationRef && { loginomOperationRef: operationRef }) } }
+            }
+          }
           if (input.name === prepareTool.name && "prepared" in result && result.prepared === true &&
             !result.recoveryPending && Schema.is(DockReply)(body) &&
             loginomResultState(body) === "completed" && service.takeReadCleanupRestart(run.chat))
@@ -1175,7 +1186,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
           }
           if (writes && dispatched && write) {
             service.markRuntimeStale(run.chat)
-            throw uncertainCall(stepId ?? (copyPreparation ? write.receipt.operationID ?? undefined : undefined))
+            throw uncertainCall(stepId ?? (copyPreparation ? write.receipt.operationID ?? undefined : undefined), write.id)
           }
           if (error instanceof Error && error.message === "LOGINOM_RUNTIME_UNAVAILABLE") throw error
           // A journal write failure precedes runtime dispatch and cannot establish

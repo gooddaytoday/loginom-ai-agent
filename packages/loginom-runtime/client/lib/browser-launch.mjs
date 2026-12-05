@@ -1,5 +1,8 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { join } from 'node:path';
+
+const require = createRequire(import.meta.url);
 
 export async function prepareBrowserProfile(profile, downloadsPath) {
   const directory = join(profile, 'Default');
@@ -27,6 +30,24 @@ export async function prepareBrowserProfile(profile, downloadsPath) {
 
 export function browserDownloadEnvironment(profile, platform = process.platform) {
   return profile && platform === 'linux' ? { XDG_CONFIG_HOME: join(profile, 'xdg') } : {};
+}
+
+export async function chromiumFeatureOptions(args, platform = process.platform) {
+  if (platform !== 'darwin') return { args };
+
+  // Read the installed Playwright's own defaults so a pin update keeps its full feature list.
+  const { server } = require('playwright-core/lib/coreBundle');
+  const defaults = await server.createPlaywright({ sdkLanguage: 'javascript' }).chromium.defaultArgs({}, false, '');
+  const prefix = '--disable-features=';
+  const defaultFlags = defaults.filter(arg => arg.startsWith(prefix));
+  const features = new Set([...defaultFlags, ...args].flatMap(arg =>
+    arg.startsWith(prefix) ? arg.slice(prefix.length).split(',').filter(Boolean) : []));
+  // macOS usernoted can keep the Alerts helper's resources mapped after Chromium exits.
+  features.add('SystemNotifications');
+  const merged = prefix + [...features].join(',');
+  const otherArgs = args.filter(arg => !arg.startsWith(prefix));
+  if (defaultFlags.length === 1 && defaultFlags[0] === merged) return { args: otherArgs };
+  return { args: [...otherArgs, merged], ignoreDefaultArgs: defaultFlags };
 }
 
 // DOM coordinates remain CSS pixels. This policy removes OS DPI variation,

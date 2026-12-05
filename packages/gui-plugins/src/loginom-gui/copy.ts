@@ -56,3 +56,13 @@ export async function copyText(ctx: Context, text: string) {
     ctx.toast.show({ variant: "error", title: ctx.t("copy.failed") })
   }
 }
+
+export async function copyErrorText(ctx: Context, text: string, signal = ctx.signal) {
+  const ok = await ctx.system.copy(text).then(
+    () => true,
+    () => false,
+  )
+
+  if (!signal.aborted)
+    ctx.toast.show({ title: ctx.t(ok ? "failure.copied" : "failure.copyFailed"), variant: ok ? "success" : "error" })
+}
