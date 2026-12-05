@@ -1371,3 +1371,135 @@ test('large-file deadline is derived from safe size arithmetic, independently of
  assert.equal(started.deadline_at,20000+120000+Math.ceil(f.artifact.bytes/5242880)*1000);
  await f.service.drain();assert.equal(f.service.status(request.operation_id).error.code,'LOGINOM_FILE_CHANGED');
 });
+
+for (const mode of ['transport timeout', 'owned debug dialog']) {
+  for (const slowJournal of [false, true]) {
+    const scenario = mode + (slowJournal ? ', slow journal' : ', fast journal');
+    test('LAB-3871 probe: confirmed refusal with slow local cleanup: ' + scenario, {timeout: 5000}, async t => {
+      const {mkdtemp, writeFile, access, rm} = await import('node:fs/promises');
+      const {join} = await import('node:path');
+      const {tmpdir} = await import('node:os');
+      const {createHash} = await import('node:crypto');
+      const {createArtifactStore} = await import('../lib/artifacts.mjs');
+      const directory = await mkdtemp(join(tmpdir(), 'delivery-r3-lease-'));
+      t.after(() => rm(directory, {force: true, recursive: true}));
+      const payload = 'id\n1\n';
+      const sourcePath = join(directory, 'input.csv');
+      await writeFile(sourcePath, payload);
+      const store = await createArtifactStore({directory: join(directory, 'store')});
+      const artifact = await store.admit({
+        sourcePath, name: 'input.csv', bytes: Buffer.byteLength(payload),
+        sha256: createHash('sha256').update(payload).digest('hex'),
+        upload: {directory: '/user', overwrite: 'replace'}
+      });
+      const args = {...request, artifact_id: artifact.artifact_id, upload_grant_id: artifact.upload.grant_id};
+      const uploadId = args.operation_id + ':upload';
+      const leaseStarted = Promise.withResolvers();
+      const leaseReleased = Promise.withResolvers();
+      const journalStalled = Promise.withResolvers();
+      const heldPhase = mode === 'owned debug dialog' ? 'upload_receipt_recovered' : 'receipt_recovered';
+      const refusal = {
+        operation_id: uploadId, action_key: 'artifact.upload', action_revision: '1',
+        status: 'NOT_APPLIED', phase: 'preconditions', effect_possible: false, cleanup_complete: true,
+        output: {upload_submitted: false},
+        error: {code: 'UPLOAD_DESTINATION_UNAVAILABLE', message: 'Destination unavailable'},
+        trace: []
+      };
+      let submissions = 0, reads = 0, releases = 0, journal = Promise.resolve();
+      const runtime = await managedUploadRuntime({
+        artifactStore: {
+          getUploadGrant: store.getUploadGrant,
+          async stageUpload(id) {
+            const lease = await store.stageUpload(id);
+            return {
+              ...lease,
+              async release() {
+                releases++;
+                const delay = new Promise(resolve => setTimeout(resolve, 6500));
+                leaseStarted.resolve({path: lease.path, time: Date.now()});
+                await delay;
+                await lease.release();
+                leaseReleased.resolve();
+              }
+            };
+          }
+        },
+        onRecord(event) {
+          const written = journal.then(async () => {
+            if (slowJournal && event.phase === heldPhase) {
+              const delay = new Promise(resolve => setTimeout(resolve, 6500));
+              journalStalled.resolve();
+              await delay;
+            }
+            return event;
+          });
+          journal = written.catch(() => {});
+          return written;
+        },
+        async execute(code, {timeout}, run) {
+          if (code.includes('async function browserArtifactUpload(')) {
+            submissions++;
+            if (mode === 'owned debug dialog') {
+              t.mock.timers.tick(timeout - 1100);
+              setImmediate(() => t.mock.timers.tick(100));
+              throw Object.assign(Error('Owned upload dialog interrupted the reply'), {code: 'UPLOAD_DEBUG_DIALOG'});
+            }
+            t.mock.timers.tick(timeout);
+            throw Error('Browser transport timed out');
+          }
+          if (code.includes('"receipt_read":true')) {
+            reads++;
+            return {
+              operation_id: uploadId, action_key: 'operation.inspect', action_revision: '1',
+              status: 'SUCCEEDED', phase: 'observed', effect_possible: false,
+              output: {state: 'completed', receipt: refusal}, error: null, trace: []
+            };
+          }
+          return run();
+        }
+      });
+      const gateWait = mode === 'owned debug dialog' ? 84000 : 64000;
+      const reply = callManagedDelivery(t, runtime.deliverArtifact, args, gateWait).then(({receipt}) => ({
+        id: receipt.operation_id, uploadId: receipt.output.upload_operation_id,
+        status: receipt.status, code: receipt.error?.code ?? receipt.output.code, time: Date.now(),
+        cleanupComplete: receipt.cleanup_complete === true,
+        resumeOperationId: receipt.next_step?.original_operation_id
+      }), error => ({code: error.code, time: Date.now()}));
+      if (slowJournal) {
+        await Promise.race([journalStalled.promise, reply]);
+        t.mock.timers.tick(1000);
+      }
+      const first = await Promise.race([leaseStarted.promise, reply]);
+      if (first.path) await access(first.path);
+      if (Date.now() < 100000) t.mock.timers.tick(100000 - Date.now());
+      await new Promise(setImmediate);
+      t.mock.timers.tick(5000);
+      const result = await reply;
+      const cleanup = await leaseStarted.promise;
+      let pendingCleanup;
+      if(result.status==='AMBIGUOUS'){
+        pendingCleanup = await runtime.inspect({operationId:uploadId,deadlineAt:Date.now()});
+        await access(cleanup.path);
+        await assert.rejects(store.discardUnpublished([artifact.artifact_id]), /during transfer/);
+      }
+      if (Date.now() < cleanup.time + 6500) t.mock.timers.tick(cleanup.time + 6500 - Date.now());
+      await leaseReleased.promise;
+      await assert.rejects(access(cleanup.path), {code: 'ENOENT'});
+      assert.deepEqual(result,{
+        id:args.operation_id,uploadId,status:'AMBIGUOUS',code:'ARTIFACT_DELIVERY_INCOMPLETE',
+        time:100000,cleanupComplete:false,resumeOperationId:args.operation_id
+      });
+      assert.equal(pendingCleanup.output.state,'pending');
+      assert.equal(pendingCleanup.output.cleanup_confirmed,false);
+      assert.equal(pendingCleanup.output.outcome.error.code,'OPERATION_STILL_PENDING');
+      const resumed=await runtime.resumeArtifactDelivery({operation_id:args.operation_id,resume_id:'after-cleanup',budget_ms:120000});
+      assert.equal(resumed.operation_id,args.operation_id);
+      assert.equal(resumed.upload_operation_id,uploadId);
+      assert.equal(resumed.outcome.status,'NOT_APPLIED');
+      assert.equal(resumed.outcome.code,'UPLOAD_DESTINATION_UNAVAILABLE');
+      assert.equal(resumed.outcome.cleanup_complete,true);
+      assert.equal(runtime.hasUnsettledWork(),false);
+      assert.deepEqual({submissions,reads,releases},{submissions:1,reads:1,releases:1});
+    });
+  }
+}

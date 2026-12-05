@@ -4,7 +4,7 @@ import {createHash} from 'node:crypto';
 import {referenceUploadBudget} from './file-reference.mjs';
 import {operationFailureDiagnostic} from './browser-failure.mjs';
 import {DOWNLOAD_LOCAL_STORAGE_UNAVAILABLE} from './browser-downloads.mjs';
-import {artifactDeliveryRequestTimeout,awaitDeliveryAudit} from './artifact-delivery-timeout.mjs';
+import {artifactDeliveryRequestTimeout,awaitDeliveryStep} from './artifact-delivery-timeout.mjs';
 const requireValue=(value,message)=>{if(!value)throw Error(message);};
 const hash=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const one=(values,message)=>{requireValue(values.length===1,message);return values[0];};
@@ -57,8 +57,8 @@ export function createArtifactDelivery({runtime,artifactStore,record,admit,admit
   // Keep the journal ordered even when a proven refusal can reply before the
   // append finishes. The transfer cutoff still gates any new browser work.
   const recordUpload=(phase,details)=>{
-   const write=()=>acknowledge(job,phase,details);
-   return synchronous?awaitDeliveryAudit(write,transferDeadline,now):write();
+   const recorded=acknowledge(job,phase,details);
+   return synchronous?awaitDeliveryStep(recorded,transferDeadline,now):recorded;
   };
   const deferredAudit=[];
   const deferAudit=write=>deferredAudit.push(write);

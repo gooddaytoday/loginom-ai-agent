@@ -10,7 +10,7 @@ import {planNodeRead,NODE_READ_MODE} from './node-read-contract.mjs';
 import {resolveArtifactUploadConflict} from './artifact-upload-conflict.mjs';
 import {makeArtifactDiscoveryDownloadCode,verifiedDiscoveryReference,completePackageUpload,waitArtifactDiscoveryReady,makeLargeUploadCode,guardUploadDebugDialog} from './artifact-discovery.mjs';
 import {createArtifactDelivery} from './artifact-delivery.mjs';
-import {awaitDeliveryAudit} from './artifact-delivery-timeout.mjs';
+import {awaitDeliveryStep} from './artifact-delivery-timeout.mjs';
 import {findNativeStorageRow} from './text-export-output.mjs';
 import { prepareNodeTarget, inspectNodeTarget, releaseNodeTarget, verifyPendingWorkflowReceipt, proveReloadedNode, sameDomainGraph, sameObservedNodeGraph, normalizeGraphRefusal } from './node-target.mjs';
 import {isRecoverableInputOpening,settledRecoverableInputOpening,NODE_RELEASE_BUDGET_MS} from './node-pending-release.mjs';
@@ -2856,8 +2856,33 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     return onRecord(record, options);
   };
   const rememberBeforeDeadline = (operation,phase,outcome,deadlineAt) => {
-    const write=()=>remember(operation,phase,outcome);
-    return deadlineAt===undefined?write():awaitDeliveryAudit(write,deadlineAt,now);
+    const recorded=remember(operation,phase,outcome);
+    return deadlineAt===undefined?recorded:awaitDeliveryStep(recorded,deadlineAt,now);
+  };
+  const refusedUpload = (outcome,decideConflicts=true) => outcome?.status==='NOT_APPLIED'
+    || decideConflicts&&outcome?.status==='FAILED'&&outcome.output?.conflict_rejected===true;
+  const finishRefusedUpload = async (operation,deadlineAt,record) => {
+    let completion=operation.uploadRelease,removed=false;
+    if(!completion){
+      operation.cleanupConfirmed=false;
+      const recorded=record();
+      const release=async()=>{
+        // For synchronous delivery the browser has confirmed its refusal.
+        // Remove the owned copy while the ordered journal writes drain.
+        if(deadlineAt===undefined)await recorded;
+        await operation.uploadLease?.release();
+        removed=true;
+        await recorded;
+        operation.cleanupConfirmed=true;
+        operation.uploadRelease=undefined;
+        settlePending(operation);
+      };
+      completion=operation.uploadRelease=release();
+      void completion.catch(()=>{});
+      await recorded;
+    }
+    if(await awaitDeliveryStep(completion,removed?undefined:deadlineAt,now))return operation.outcome;
+    return failed(operation,'OPERATION_STILL_PENDING','The local upload copy is still being removed. Inspect the original receipt.');
   };
   const readReceipt = async (operation,reference=operation.lastReceipt,signal,deadlineAt) => {
     if (!reference) return { state: 'missing' };
@@ -3190,6 +3215,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       return failed(operation, 'OPERATION_STILL_PENDING', 'The bounded node procedure is still running');
     }
     try {
+      if(operation.uploadRelease)return await finishRefusedUpload(operation,uploadDeadline);
       const verification=operation.verification;
       if(operation.action.capability==='artifact.upload' && verification && !verification.settled) {
         if(running)return failed(operation,'OPERATION_STILL_PENDING','The verification request is still running');
@@ -3203,7 +3229,13 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
           `Browser receipt is ${state?.state ?? 'unavailable'}; only observation is available until actual completion is established`);
         operation.transportUncertain = false;
         operation.cleanupConfirmed = state.receipt.cleanup_complete === true;
-        await rememberBeforeDeadline(operation,'receipt_recovered',state.receipt,uploadDeadline);
+        const recordRecovery=()=>rememberBeforeDeadline(operation,'receipt_recovered',state.receipt,uploadDeadline);
+        if(operation.action.capability==='artifact.upload'&&operation.cleanupConfirmed&&!operation.storageDownloadNavigation
+          &&state.receipt.action_key===operation.action.action_key&&refusedUpload(state.receipt)){
+          operation.outcome=state.receipt;
+          return await finishRefusedUpload(operation,uploadDeadline,recordRecovery);
+        }
+        await recordRecovery();
         if (auxiliary.has(operation.lastReceipt.id)) {
           const cached = auxiliary.get(operation.lastReceipt.id);
           cached.outcome = { ...structuredClone(state.receipt), ...(cached.outcome.recovery_operation_id
@@ -3211,7 +3243,6 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         }
         if (state.receipt.action_key === operation.action.action_key) operation.outcome = state.receipt;
         if (operation.cleanupConfirmed && operation.outcome.status !== 'AMBIGUOUS' && !operation.storageDownloadNavigation) {
-          if(operation.action.capability==='artifact.upload' && (operation.outcome.status==='NOT_APPLIED'||operation.outcome.status==='FAILED'&&operation.outcome.output?.conflict_rejected===true))await operation.uploadLease?.release();
           settlePending(operation); return operation.outcome;
         }
       }
@@ -3233,8 +3264,10 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
           && operation.outcome?.output?.connection_recovery_pending === true)) return failed(operation, 'CLEANUP_RECEIPT_MISSING',
         'The browser call finished but cleanup is unconfirmed. Inspect and restore_control before further mutations.');
       if (['ui.act','artifact.upload'].includes(operation.action.capability)) {
-        await rememberBeforeDeadline(operation,'reconciled',operation.outcome,uploadDeadline);
-        if(operation.action.capability==='artifact.upload' && (operation.outcome?.status==='NOT_APPLIED'||operation.outcome?.status==='FAILED'&&operation.outcome.output?.conflict_rejected===true))await operation.uploadLease?.release();
+        const recordReconciled=()=>rememberBeforeDeadline(operation,'reconciled',operation.outcome,uploadDeadline);
+        if(operation.action.capability==='artifact.upload'&&refusedUpload(operation.outcome))
+          return await finishRefusedUpload(operation,uploadDeadline,recordReconciled);
+        await recordReconciled();
         if (operation.outcome.status !== 'AMBIGUOUS') pending = null;
         return operation.outcome;
       }
@@ -4851,7 +4884,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         } finally {clearTimeout(timer);}
         operation.uploadLease=lease;
         operations.set(operationId,operation);pending=operation;observations.clear();
-        let outcome;
+        let outcome,recovered=false;
         try {
           const receipt=receiptOptions(operation,operationId,'artifact.upload',signature);
           const code=makeArtifactUploadCode({operation_id:operationId,artifact,upload_path:lease.path,snapshot,decide_conflicts:decideConflicts,...(largeUpload?{large_upload:true}:{}),
@@ -4887,7 +4920,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
                 const state=await readReceipt(operation,undefined,undefined,receiptDeadline);
                 if(state.state==='completed'){
                   outcome=state.receipt;
-                  await rememberBeforeDeadline(operation,'upload_receipt_recovered',outcome,deadlineAt);
+                  recovered=true;
                   break;
                 }
                 if(state.state!=='running')break;
@@ -4898,10 +4931,13 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         }
         operation.cleanupConfirmed=!operation.transportUncertain && outcome.cleanup_complete===true;
         operation.outcome=outcome;
-        await rememberBeforeDeadline(operation,'completed',outcome,deadlineAt);
-        if(!operation.transportUncertain && (outcome.status==='NOT_APPLIED'||decideConflicts&&outcome.status==='FAILED'&&outcome.output.conflict_rejected===true) && operation.cleanupConfirmed) {
-          await lease.release();pending=null;
-        }
+        const recordCompletion=async()=>{
+          if(recovered)await rememberBeforeDeadline(operation,'upload_receipt_recovered',outcome,deadlineAt);
+          await rememberBeforeDeadline(operation,'completed',outcome,deadlineAt);
+        };
+        if(operation.cleanupConfirmed&&refusedUpload(outcome,decideConflicts))
+          return structuredClone(await finishRefusedUpload(operation,deadlineAt,recordCompletion));
+        await recordCompletion();
         return structuredClone(outcome);
       } finally {running=false;}
     },
