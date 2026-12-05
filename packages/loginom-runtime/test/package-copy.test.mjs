@@ -175,6 +175,16 @@ test('ownership refuses unrecognized native file attributes and changes while re
   await assert.rejects(storage.verifiedVersion(original),/File version changed while reading/);
 });
 
+test('comparing the same saved files keeps the previous card usable', async t => {
+  const {copy, review, server, status} = await fixture(t);
+  const previous = await review();
+  const repeated = await server.execute('review', {path:copy, deadlineAt:Date.now()+10_000});
+  assert.equal(repeated.revision, previous.revision);
+  assert.deepEqual(await status(previous.revision), {kind:'draft'});
+  const saved = await server.execute('save-version', {revision:previous.revision});
+  assert.deepEqual(await status(previous.revision), {kind:'saved', ...saved});
+});
+
 test('the confirmed revision refuses another client’s save or dirty edit without writing the original', async t => {
   const {files, copy, server, runtime, events, review} = await fixture(t);
   const report = await review();

@@ -81,6 +81,19 @@ test("publishes the confirmed Save's package diff as history metadata, not model
   expect(unchanged.metadata?.loginomPackageChanges).toBeUndefined()
 })
 
+test("keeps the comparison deadline notice on a confirmed Save in the timeline", async () => {
+  const receipt = { operation_id: "save-copy", status: "SUCCEEDED" }
+  const reply = await dockToolResult(
+    { content: [{ type: "text", text: JSON.stringify(receipt) }], _meta: { loginomCopyReviewDeferred: true } },
+    1,
+    { toolCallId: "call_save", packageReview: { sessionID: "ses_review", turnID: "msg_save" } },
+  )
+
+  expect(reply.content).toBe(JSON.stringify(receipt))
+  expect(reply.metadata?.loginomCopyReviewDeferred).toBe(true)
+  expect(reply.metadata?.loginomPackageChanges).toBeUndefined()
+})
+
 test("publishes the review for the pair of archives that exceeded the MCP response budget", async () => {
   const [original, copy] = await Promise.all(
     ["analytic-detailed/weighted-latency-quantiles-detailed", "analytic/zscore-anomaly-check"].map(async (task) => {

@@ -1066,6 +1066,7 @@ export async function createBridge(config, session, { browserTransport: managedB
             const saveRequest=request.params.name==='dock_action_run'
               &&['package.save_as','package.save_checkpoint'].includes(args.action_key);
             let tracksCreatedPackage = false;
+            let copyDraft = false;
             // A user-confirmed quit Save checkpoints only the pinned native package.
             // Agent tool Saves still require an owned copy.
             if (copies && !copyAction && saveRequest) {
@@ -1092,6 +1093,7 @@ export async function createBridge(config, session, { browserTransport: managedB
                   args = {...args, parameters:{...args.parameters, conflict_policy:'fail'}};
                 }
                 tracksCreatedPackage = access === 'new' || access === 'created';
+                copyDraft = access === 'draft';
               }
             }
             if(saveRequest&&savedFileRead&&args.operation_id!==savedFileRead.operationId&&!(await savedFileReleased()))
@@ -1107,7 +1109,7 @@ export async function createBridge(config, session, { browserTransport: managedB
             const operationId=saveRequest&&args.operation_id===undefined?randomUUID():args.operation_id;
             const newSave=saveRequest&&!saveAdmissions.has(operationId);
             const saveAdmission=newSave?{
-              sequence:receiptSequence.next(),action_key:args.action_key,path:args.parameters?.path,tracksCreatedPackage,quit:quitSave!==undefined,
+              sequence:receiptSequence.next(),action_key:args.action_key,path:args.parameters?.path,tracksCreatedPackage,copyDraft,quit:quitSave!==undefined,
               document_id:session.metadata.workspacePreparation?.state?.document_id,
               workflow_id:session.metadata.workspacePreparation?.state?.workflow_ref?.workflow_id}:null;
             if(quitSave)quitSave.dispatched=true;
@@ -1324,24 +1326,37 @@ export async function createBridge(config, session, { browserTransport: managedB
               // Knowledge/journal failure cannot erase a completed browser receipt.
               reply.content.push({ type: 'text', text: 'Recovery context unavailable; keep the operation receipt and inspect the actual state.' });
             }
-            if (presentCopyReview && copies && userProfile && !copyAction && newlyConfirmed &&
-                session.metadata.workspacePreparation?.state?.package_ref?.path === admission.path) {
+            const retryCopyReview = request.params.name === 'dock_operation_inspect' && admission?.copyReviewDeferred &&
+              admission.sequence > packageSaveFloor && admission.document_id === session.metadata.workspacePreparation?.state?.document_id;
+            if (presentCopyReview && copies && userProfile && !copyAction && ownedConfirmation &&
+                (newlyConfirmed || retryCopyReview) && (admission.copyDraft || quitSave) &&
+                lastConfirmedSave?.operation_id === confirmedSave.operation_id &&
+                session.metadata.workspacePreparation?.state?.package_ref?.path === admission.path &&
+                outcomeVerification(confirmedSave, pinnedActions.actions.get(confirmedSave.action_key)).domain_effect.state === 'verified') {
+              // Reserve time to project and deliver the already confirmed receipt.
+              const deadlineAt = Math.min(requestStartedAt + runtimeCallTimeout(request.params.name, request.params.arguments),
+                quitSave?.deadline ?? Infinity) - 5_000;
+              let deferred = Date.now() >= deadlineAt;
               try {
-                // Reserve time to project and deliver the already confirmed receipt.
-                const deadlineAt = Math.min(requestStartedAt + runtimeCallTimeout(request.params.name, request.params.arguments),
-                  quitSave?.deadline ?? Infinity) - 5_000;
-                if (Date.now() < deadlineAt && !extra.signal.aborted &&
-                    outcomeVerification(confirmedSave, pinnedActions.actions.get(confirmedSave.action_key)).domain_effect.state === 'verified') {
+                if (!deferred && !extra.signal.aborted) {
                   reviewingSaveID = confirmedSave.operation_id;
                   const pending = copies.execute('review', {path:admission.path, deadlineAt}, extra.signal);
                   const completed = await awaitDeliveryStep(pending, deadlineAt, Date.now);
                   const review = completed ? await pending : null;
-                  if (review && Date.now() < deadlineAt && !extra.signal.aborted) {
+                  deferred = !completed || Date.now() >= deadlineAt;
+                  if (review && !deferred && !extra.signal.aborted) {
                     const comparison = comparisons?.compare(review);
                     presentCopyReview({...review, ...(comparison && {comparison})});
                   }
                 }
               } catch {} finally { reviewingSaveID = undefined; }
+              admission.copyReviewDeferred = admission.copyDraft && deferred && !extra.signal.aborted;
+              if (admission.copyReviewDeferred) {
+                reply._meta = {...reply._meta, loginomCopyReviewDeferred:true};
+                reply.content.push({type:'text', text:JSON.stringify({kind:'dock_saved_package_comparison', status:'deferred', reason:'deadline',
+                  next_step:{tool:'dock_operation_inspect', arguments:{operation_id:confirmedSave.operation_id},
+                    instruction:'Save is confirmed. To retry the comparison of the saved copy, inspect this operation once on user request. Do not repeat Save.'}})});
+              }
             }
             // Every own Save reply names its operation, so a busy snapshot can attach to it.
             if(userProfile&&admission?.document_id&&confirmedSave.action_key===admission.action_key

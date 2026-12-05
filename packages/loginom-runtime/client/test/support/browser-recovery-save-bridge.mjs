@@ -811,13 +811,25 @@ for (const releaseAt of [449_999, 450_000]) {
       assert.equal(initial.state, 'resolved');
       assert.equal(initial.outcome.operation_id, operation_id);
       assert.equal(initial.outcome.status, 'SUCCEEDED');
-      const inspected = JSON.parse((await call('dock_operation_inspect', {operation_id})).content[0].text).output;
-      assert.equal(inspected.state, 'resolved');
-      assert.equal(inspected.cleanup_confirmed, true);
-      assert.deepEqual(inspected.outcome, initial.outcome);
+      assert.equal(reply._meta?.loginomCopyReviewDeferred, true);
+      const notice = reply.content.slice(1).filter(block => block.text?.includes('dock_saved_package_comparison'))
+        .map(block => JSON.parse(block.text))[0];
+      assert.equal(notice.reason, 'deadline');
+      assert.equal(notice.next_step.tool, 'dock_operation_inspect');
+      assert.deepEqual(notice.next_step.arguments, {operation_id});
       await inspect;
       assert.deepEqual(reads, [original]);
       assert.deepEqual(reviews, []);
+
+      const retried = await call(notice.next_step.tool, notice.next_step.arguments);
+      const inspected = JSON.parse(retried.content[0].text).output;
+      assert.equal(inspected.state, 'resolved');
+      assert.equal(inspected.cleanup_confirmed, true);
+      assert.deepEqual(inspected.outcome, initial.outcome);
+      assert.equal(retried._meta?.loginomCopyReviewDeferred, undefined);
+      assert.deepEqual(reads, [original, original, draft]);
+      assert.equal(reviews.length, 1);
+      assert.equal(reviews[0].copyPath, draft);
       assert.equal(submissions, 1);
     } finally {
       releaseRead.resolve();
@@ -939,8 +951,7 @@ test('the bridge restores the backup of a conversation-owned package after confi
     assert.equal(reconciled._meta?.loginom?.verificationRequest?.original,false);
     assert.equal(reconciled._meta?.packageCopyReview,undefined);
     assert.match(review?.revision,/^[a-f0-9]{64}$/);
-    assert.notEqual(review.revision,confirmedReview.revision);
-    assert.deepEqual({...review,revision:confirmedReview.revision},confirmedReview);
+    assert.deepEqual(review,confirmedReview);
 
     const version=await bridge.packageCopy('save-version',{revision:review.revision},signal);
     const {withSavedPackage}=await import('../../lib/saved-package-reader.mjs');

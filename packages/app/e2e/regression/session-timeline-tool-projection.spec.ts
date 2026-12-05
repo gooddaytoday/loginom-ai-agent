@@ -663,6 +663,30 @@ for (const newTimeline of [false, true]) {
   }
 }
 
+for (const width of [1280, 390]) {
+  test(`shows the comparison deadline beside the previous package card at ${width}px`, async ({ page }, testInfo) => {
+    const state = packageChangesState()
+    const { card } = await setupPackageChanges(page, { width, state, review: "changes", reviewDeferred: true, newTimeline: true })
+    await expect(page.getByText(
+      "Сравнение копии не завершилось вовремя. Попросите агента повторить сравнение сохранённой копии.", { exact: true },
+    )).toBeVisible()
+    const publish = card.getByRole("button", { name: "Сохранить новой версией" })
+    const replace = card.getByRole("button", { name: "Заменить исходный…" })
+    await expect(publish).toBeEnabled()
+    await expect(replace).toBeEnabled()
+    await card.scrollIntoViewIfNeeded()
+    await page.screenshot({ path: testInfo.outputPath(`save-review-deferred-${width}.png`), animations: "disabled" })
+
+    state.outcome = { kind: "stale" }
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")))
+    await expect(card.getByRole("status")).toHaveText(
+      "Карточка относится к прежнему состоянию пакета. Для действий нужна актуальная карточка сравнения.",
+    )
+    await expect(publish).toBeHidden()
+    await expect(replace).toBeHidden()
+  })
+}
+
 test("shows settings and connections published by a confirmed package save", async ({ page }, testInfo) => {
   const { card } = await setupPackageChanges(page, { review: "changes" })
   await page.setViewportSize({ width: 1280, height: 1080 })

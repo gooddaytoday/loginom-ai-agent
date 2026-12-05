@@ -1113,6 +1113,8 @@ export default {
   "changes.loginom": "View in Loginom",
   "changes.openFailed": "Could not open this package in Loginom.",
   "changes.title": "Package changes",
+  "changes.reviewDeferred": "The comparison ran out of time. Ask the agent to compare the saved copy again.",
+  "changes.stale": "This card shows an earlier version of the package. Use an up-to-date comparison to take action.",
   "changes.copy": "Agent copy",
   "changes.counts": "Change counts",
   "changes.nodes": "Changed nodes",

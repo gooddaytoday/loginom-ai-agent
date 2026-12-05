@@ -355,9 +355,14 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
       const modified = await readWithinBudget(() => storage.read(copy.path, limit));
       if (!modified || original.hash === modified.hash ||
           (await readWithinBudget(() => storage.workspace(copy.path)))?.modified !== false || !withinBudget()) return null;
-      const reviewed = {...copy, reviewID:newCopyID()};
-      const revision = revisionOf(reviewed, original.hash, modified.hash);
-      await persist({...state, copy:{...reviewed, review:revision}});
+      let revision = revisionOf(copy, original.hash, modified.hash);
+      // Re-reading identical files must preserve the card even if the reply
+      // misses its deadline. An undone publication keeps its own old revision.
+      if (copy.review !== revision || Object.values(state.versions).some(version => version.undone && version.review === revision)) {
+        const reviewed = {...copy, reviewID:newCopyID()};
+        revision = revisionOf(reviewed, original.hash, modified.hash);
+        await persist({...state, copy:{...reviewed, review:revision}});
+      }
       return {
         originalPath:copy.original, copyPath:copy.path,
         revision, original:original.data, copy:modified.data,
