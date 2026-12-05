@@ -55,22 +55,22 @@ export function createArtifactDelivery({runtime,artifactStore,record,admit,admit
     &&r.output.outcome.error?.code==='CLEANUP_RECEIPT_MISSING';
   // The next_step instruction follows this run's latest inspection only.
   job.uploadCleanupBlocked=false;
-  const readPages=async options=>{
-   check();const r=await runtime.observe({...options,...privateDeadline});
+  const readPages=async(options,bounds)=>{
+   check();const r=await runtime.observe({...options,...bounds});
    if(r.status!=='SUCCEEDED')throw Object.assign(Error('Delivery observation failed: '+(r.error?.code??r.status)),{code:r.error?.code});
    const output=structuredClone(r.output);let cursor=output.page?.next_cursor,pages=0;
    while(cursor) {
     check();requireValue(++pages<=32,'Delivery observation page limit exceeded');
-    const next=await runtime.observe({cursor,...privateDeadline});
+    const next=await runtime.observe({cursor,...bounds});
     requireValue(next.status==='SUCCEEDED'&&next.output.observation_id===output.observation_id
       &&JSON.stringify(next.output.dom_epoch)===JSON.stringify(output.dom_epoch),'Delivery observation changed during pagination');
     for(const key of ['elements','dialogs','masks'])output.ui[key]=[...(output.ui[key]??[]),...(next.output.ui[key]??[])];cursor=next.output.page?.next_cursor;
    }
    return output;
   };
-  const observe=async options=>{
+  const observe=async(options,bounds=privateDeadline)=>{
    for(let attempt=0;attempt<3;attempt++) {
-    try{return await readPages(options);}
+    try{return await readPages(options,bounds);}
     catch(error){
      if(attempt===2||!String(error.message).startsWith('Workspace changed between observation pages;'))throw error;
      // Only an invalidated read is repeated. No old references escape this call.
@@ -78,7 +78,7 @@ export function createArtifactDelivery({runtime,artifactStore,record,admit,admit
     }
    }
   };
-  const roots=()=>observe({scope:'roots',whole:true});
+  const roots=bounds=>observe({scope:'roots',whole:true},bounds);
   const click=async(s,element,verb='click',extra={},allowStaleFolder=false)=>{
    check();const id=job.id+':nav'+(job.navigationStep=(job.navigationStep??0)+1);
    const previousEffect=effectPossible,previousUncertain=job.navigationUncertain===true;
@@ -101,39 +101,45 @@ export function createArtifactDelivery({runtime,artifactStore,record,admit,admit
    job.navigationUncertain=false;
    return true;
   };
-  const detail=async(r,element)=>{
+  const detail=async(r,element,bounds)=>{
    const original=r,tid=element.tid;
    for(let attempt=0;attempt<3;attempt++){
-    try{return await observe({rootRef:element.ref,observationId:r.observation_id});}
+    try{return await observe({rootRef:element.ref,observationId:r.observation_id},bounds);}
     catch(error){
      if(error.code!=='UI_ROOT_STALE'||attempt===2)throw error;
      // A detached read target is not a failed gesture. Rebind the exact region
      // in the same document/workspace; never repeat its preceding click.
-     r=await roots();
+     r=await roots(bounds);
      requireValue(r.dom_epoch?.document===original.dom_epoch?.document
        &&JSON.stringify(r.workflow_ref)===JSON.stringify(original.workflow_ref),'Delivery detail owner changed');
      element=one(r.ui.elements.filter(e=>e.tid===tid),'Delivery detail region unavailable');
     }
    }
   };
-  const ready=async(condition,read,predicate)=>{
-   const readyDeadline=Math.min(deadline,now()+15000);
-   for(let sample=0;sample<80&&now()<readyDeadline;sample++) {
-    const s=await read();
+  const ready=async(condition,read,predicate,{timeout=15000,samples=80}={})=>{
+   const readyDeadline=Math.min(deadline,now()+timeout);
+   for(let sample=0;sample<samples&&now()<readyDeadline;sample++) {
+    const s=await read(readyDeadline);
+    if(now()>=readyDeadline)break;
     if(s&&!(s.ui.masks??[]).length&&!(s.ui.dialogs??[]).length&&predicate(s))return s;
     await new Promise(resolve=>setTimeout(resolve,100));
    }
    throw Error('Delivery readiness timeout: '+condition);
   };
-  const directory=expected=>ready('storage navigation loaded',async()=>{
-   const r=await roots(),prefix=r.workflow_ref?.prefix;
-   const bars=r.ui.elements.filter(e=>e.tid===prefix+';NavigationBar;NavigationPanel');
-   requireValue(bars.length<=1,'Storage navigation is ambiguous');
-   // Native Files opening can temporarily expose Home's navigation panel.
-   // Wait for the same form's actual storage root before binding its detail.
-   const storage=r.ui.elements.some(e=>e.tid===prefix+';FileStorageForm;pnlFileStorage;tbl');
-   return storage&&bars.length?detail(r,bars[0]):null;
-  },s=>s.file_storage?.status==='observed'&&(expected===undefined||s.file_storage.directory===expected));
+  const directory=expected=>{
+   const beforeUpload=job.phase==='destination';
+   // A confirmed Files gesture can precede mounting the table or settling its breadcrumbs.
+   return ready('storage navigation loaded',async readyDeadline=>{
+    const bounds=beforeUpload?{signal,deadlineAt:readyDeadline}:privateDeadline;
+    const r=await roots(bounds),prefix=r.workflow_ref?.prefix;
+    const bars=r.ui.elements.filter(e=>e.tid===prefix+';NavigationBar;NavigationPanel');
+    requireValue(bars.length<=1,'Storage navigation is ambiguous');
+    // Home can temporarily expose its own navigation panel during Files opening.
+    const storage=r.ui.elements.some(e=>e.tid===prefix+';FileStorageForm;pnlFileStorage;tbl');
+    return storage&&bars.length&&now()<readyDeadline?detail(r,bars[0],bounds):null;
+   },s=>s.file_storage?.status==='observed'&&(expected===undefined||s.file_storage.directory===expected),
+   beforeUpload?{timeout:30000,samples:300}:undefined);
+  };
   const readRow=async(name,parent)=>{
    const owner=JSON.stringify({document:parent.dom_epoch?.document,workflow:parent.workflow_ref});
    let last=null;

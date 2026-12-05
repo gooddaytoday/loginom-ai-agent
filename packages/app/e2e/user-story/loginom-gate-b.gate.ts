@@ -642,7 +642,7 @@ test("8 · Сбои", async ({ page, baseURL }, info) => {
       await expect.poll(() => recorded.notifications).toContainEqual({ title: "Ход закончен", body: "Шлюз C · 8" })
       await gate.editor.fill(gatePrompts.limit)
       await gate.submitTurn()
-      await expect(page.getByText("Агент остановился: дневной лимит исчерпан", { exact: true })).toBeVisible()
+      await expect(page.getByText("Ход остановлен: дневной лимит исчерпан", { exact: true })).toBeVisible()
       await expect.poll(() => recorded.notifications).toContainEqual({ title: "Ошибка разговора", body: "Шлюз C · 8" })
       await gateScreenshot(page, info, "08-model-limit")
     })

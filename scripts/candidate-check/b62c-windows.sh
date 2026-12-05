@@ -67,7 +67,7 @@ PY
     prepare)
       admin 'if not exist C:\lab\b62c mkdir C:\lab\b62c & if not exist C:\lab\b62c\tools mkdir C:\lab\b62c\tools & if not exist C:\lab\b62c\parts mkdir C:\lab\b62c\parts'
       scp -O -q "$here/b62c-stand.ps1" winstand:C:/lab/b62c/stand.ps1
-      scp -O -q "$here"/b62c-{assemble,sec01,cli,release,wipe-old,fetch-electron,extract-cli}.ps1 "$here/b62c-task.mjs" "$repo/scripts/live-profiles/"{live.mjs,wipe.ps1} \
+      scp -O -q "$here"/b62c-{assemble,sec01,cli,release,wipe-old,fetch-electron,extract-cli}.ps1 "$here/b62c-task.mjs" "$repo/scripts/live-profiles/"{attachments.mjs,live.mjs,wipe.ps1} \
         "$repo/packages/desktop/test/loginom/safe-storage-smoke.cjs" winstand:C:/lab/b62c/tools/
       admin 'powershell -NoProfile -ExecutionPolicy Bypass -File C:\lab\b62c\stand.ps1 -Task snapshot -Out C:\lab\b62c\snap-before.json'
       scp -O -q winstand:C:/lab/b62c/snap-before.json "$out/snap-before.json"

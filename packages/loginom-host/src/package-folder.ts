@@ -14,7 +14,7 @@ const pkg = {
   modifiedAt: Schema.String,
   sizeBytes: Bytes,
 }
-export const Package = Schema.Struct({ ...pkg, path: Folder.check(Schema.isPattern(/\.lgp$/i)) })
+export const Package = Schema.Struct({ ...pkg, path: StoragePackagePath })
 export const FolderListing = Schema.Struct({
   folder: Folder,
   entries: Schema.Array(Schema.Union([Schema.Struct({ ...directory, path: Folder }), Package])),

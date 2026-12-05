@@ -79,6 +79,8 @@ const app = spawn(executable, [`--remote-debugging-port=${debug}`], {
   stdio: ["ignore", log, log],
 })
 
+let report
+
 try {
   const window = { ...(await until("APP_WINDOW_NOT_SHOWN", 120_000, appWindow)), ms: Date.now() - started }
 
@@ -107,32 +109,54 @@ try {
   if (renderer.wizard) throw Error("WIZARD_SHOWN")
   const electron = await descendants(app.pid)
 
-  if (electron.some((entry) => entry.args.includes("--no-sandbox"))) throw Error("SANDBOX_DISABLED")
+  if (electron.some((entry) => /(?:^|[\0\s])--no-sandbox(?:[=\0\s]|$)/.test(entry.args)))
+    throw Error("SANDBOX_DISABLED")
+
+  const rendererProcess = electron.find((entry) => /(?:^|[\0\s])--type=renderer(?:[\0\s]|$)/.test(entry.args))
+
+  if (!rendererProcess) throw Error("RENDERER_PROCESS_NOT_FOUND")
+
+  const rendererStatus = await readFile(`/proc/${rendererProcess.pid}/status`, "utf8")
+  const rendererUid = Number(rendererStatus.match(/^Uid:\s+(\d+)/m)?.[1])
+  const rendererSeccomp = Number(rendererStatus.match(/^Seccomp:\s+(\d+)/m)?.[1])
+
+  if (rendererUid !== process.getuid() || rendererSeccomp !== 2) throw Error("RENDERER_SANDBOX_INCORRECT")
+
   const sandbox = await stat(join(root, "chrome-sandbox"))
-  console.log(
-    JSON.stringify({
-      status: "PASS",
-      uid: process.getuid(),
-      node: process.version,
-      os: (await readFile("/etc/os-release", "utf8")).match(/^PRETTY_NAME="?([^"\n]*)/m)?.[1],
-      manifestHash: verified.manifestHash,
-      verifyResources: { exitCode: verify.code, ms: verify.ms },
-      browserSandbox: true,
-      window,
-      renderer,
-      service: { pid: service.pid, port: new URL(service.url).port, version: info.version },
-      electronSandbox: {
-        chromeSandbox: `${(sandbox.mode & 0o7777).toString(8)} uid ${sandbox.uid}`,
-        processes: electron.length,
-        noSandbox: 0,
-      },
-    }),
-  )
+
+  await evaluate("setTimeout(() => window.close(), 50)")
+
+  const { code, signal, ms } = await exited(app, 100_000)
+
+  if (code !== 0 || signal) throw Error(`DESKTOP_EXIT_UNCONFIRMED: code=${code} signal=${signal}`)
+
+  report = {
+    status: "PASS",
+    uid: process.getuid(),
+    node: process.version,
+    os: (await readFile("/etc/os-release", "utf8")).match(/^PRETTY_NAME="?([^"\n]*)/m)?.[1],
+    manifestHash: verified.manifestHash,
+    verifyResources: { exitCode: verify.code, ms: verify.ms },
+    browserSandbox: true,
+    window,
+    renderer,
+    service: { pid: service.pid, port: new URL(service.url).port, version: info.version },
+    electronSandbox: {
+      chromeSandbox: `${(sandbox.mode & 0o7777).toString(8)} uid ${sandbox.uid}`,
+      processes: electron.length,
+      noSandbox: 0,
+      renderer: { pid: rendererProcess.pid, uid: rendererUid, seccomp: rendererSeccomp },
+    },
+    desktopExit: { code, signal, ms },
+  }
 } finally {
-  await evaluate("setTimeout(() => window.close(), 50), true").catch(() => undefined)
-  await exited(app, 100_000).catch(() => app.kill("SIGKILL"))
+  if (app.exitCode === null && app.signalCode === null && app.kill("SIGKILL"))
+    await exited(app, 5000).catch(() => undefined)
+
   await rm(home, { recursive: true, force: true })
 }
+
+console.log(JSON.stringify(report))
 
 // A viewable top-level X window of the application, larger than Chromium's 10×10 helper windows: its WM_CLASS is the
 // app ID.
@@ -221,12 +245,12 @@ async function exited(child, timeout) {
   const chunks = []
   child.stderr?.on("data", (chunk) => chunks.push(chunk))
 
-  const [code] = await Promise.race([
-    child.exitCode === null ? once(child, "exit") : [child.exitCode],
+  const [code, signal] = await Promise.race([
+    child.exitCode === null && child.signalCode === null ? once(child, "exit") : [child.exitCode, child.signalCode],
     sleep(timeout, undefined, { ref: false }).then(() => {
       throw Error("EXIT_TIMEOUT")
     }),
   ])
 
-  return { code, ms: Date.now() - started, stderr: Buffer.concat(chunks).toString() }
+  return { code, signal, ms: Date.now() - started, stderr: Buffer.concat(chunks).toString() }
 }

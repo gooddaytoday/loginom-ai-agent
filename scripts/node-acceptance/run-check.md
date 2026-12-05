@@ -552,7 +552,11 @@ between phase starts, 85 minutes total per batch including builds. `--spacing`,
 `--host-load-max`, `--out` and `--build` override these where exposed by help.
 The scenario catalog sets `model_timeout=2700` only for private C1 and 5-REST
 fixtures supplied through `--cases` or `--case-root`; other scenarios, including
-node acceptance, keep 1800 seconds. The batch deadline still caps each phase.
+node acceptance, keep 1800 seconds. The JSON CLI's final `session.status` of
+`idle` follows the prompt and any background work the CLI waits for. That
+event, or a persistent CLI's completed second turn, starts a separate 60-second
+budget for normal shutdown and CLI exit. The batch deadline caps both budgets.
+After timely model completion, a CLI that has already exited keeps its exit status.
 At a phase deadline, SIGINT goes to the CLI owner first, with 100 seconds for
 normal close/ACK. If it stays alive, the process group receives SIGINT and
 another 40-second wait, then SIGKILL as the final fallback.
@@ -624,8 +628,10 @@ matches «Регион/Категория/Выручка» against saved native 
 technical names such as Region/Category/Revenue independent.
 Save, main close/logout and runtime-close ACK must all be confirmed.
 Keep the invocation's `model-close-*` directory as evidence. The Host registers each
-runtime attempt there before launch. The runner requires one ACK per registered
-`attempt_id` and matches the package cleanup receipt to that ACK by `session_id`.
+runtime attempt there as `.expected` before launch and renames the marker to
+`.cancelled-before-spawn` if the attempt is cancelled before fork. The runner
+requires one ACK per remaining `.expected` attempt and matches the package cleanup
+receipt to that ACK by `session_id`.
 The table reports `port-read` and the observed path (`port`, `native`, or both).
 Every delivered port must satisfy its path:
 

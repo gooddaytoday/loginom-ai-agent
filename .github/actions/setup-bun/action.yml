@@ -13,8 +13,8 @@ inputs:
     description: "Install workspace dependencies after provisioning Bun"
     default: "true"
   node-only:
-    description: "On a tag push, provision Node without the Loginom Chromium input"
-    default: "true"
+    description: "Skip Loginom client dependencies and Chromium in the verified setup on tag pushes"
+    default: ${{ github.event_name == 'push' && github.ref_type == 'tag' && 'true' || 'false' }}
 runs:
   using: "composite"
   steps:

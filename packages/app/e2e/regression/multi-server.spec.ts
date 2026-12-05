@@ -13,6 +13,7 @@ import {
   type TabSeed,
 } from "../utils/app"
 import { mockServers, type MockServerConfig } from "../utils/mock-server"
+import { isNarrow, openTabsDrawer } from "../utils/narrow-layout"
 import { expectSessionTitle } from "../utils/waits"
 
 const directoryA = "C:/server-a"
@@ -132,17 +133,28 @@ test("settings opened from a remote session keep the remote scope", async ({ pag
   await expect(page.getByRole("dialog")).toHaveCount(0)
 
   // Per-server pages start on the server of the tab settings opened from.
-  await settings.getByRole("tab", { name: "Models", exact: true }).click()
+  const compactSettings = (page.viewportSize()?.width ?? 1280) < 800
+
+  if (compactSettings) {
+    await settings.getByRole("button", { name: "General", exact: true }).click()
+    await page.getByRole("menuitemradio", { name: "Models", exact: true }).click()
+  } else await settings.getByRole("tab", { name: "Models", exact: true }).click()
   await expect(settings.getByRole("button", { name: "Server 127.0.0.1:4097", exact: true })).toBeVisible()
   await expect(settings.getByRole("switch", { name: "Server B Model" })).toBeEnabled()
   await expect(settings.getByRole("switch", { name: "Server A Model" })).toHaveCount(0)
   await settings.getByRole("button", { name: "Back to app" }).click()
   await expect(settings).toBeHidden()
   await expectPath(page, sessionHref(sessionB.id, REMOTE_SERVER))
-  await expect(page.locator('[data-titlebar-tab][data-active="true"]')).toContainText(sessionB.title)
+
+  if (isNarrow(page)) await expectSessionTitle(page, sessionB.title)
+  else await expect(page.locator('[data-titlebar-tab][data-active="true"]')).toContainText(sessionB.title)
+
   await page.keyboard.press("Control+]")
   await expect(page).toHaveURL("/settings?tab=models")
-  await expect(settings.getByRole("tab", { name: "Models", exact: true })).toHaveAttribute("aria-selected", "true")
+
+  if (compactSettings) await expect(settings.getByRole("button", { name: "Models", exact: true })).toBeVisible()
+  else await expect(settings.getByRole("tab", { name: "Models", exact: true })).toHaveAttribute("aria-selected", "true")
+
   await expect(settings.getByRole("searchbox", { name: "Search models" })).toBeFocused()
   await page.keyboard.press("Escape")
   await expectPath(page, sessionHref(sessionB.id, REMOTE_SERVER))
@@ -218,6 +230,9 @@ test("a session its server never answers for says the server is unreachable, the
 const INBOX_SETTLE_TIMEOUT_MS = 10_000
 
 test("one server that never answers the inbox index does not hide the other server's sessions", async ({ page }) => {
+  // The docked Inbox has its own index and timeout, and the Tabs drawer has no Inbox.
+  if (isNarrow(page)) await page.setViewportSize({ width: 1440, height: 900 })
+
   await setup(page, { tabs: [] })
   await seed(page, { settings: { appearance: { tabLayout: "inbox" } } })
 
@@ -251,11 +266,18 @@ test("an open session stays visible while its server stops answering", async ({ 
   await page.clock.fastForward(SERVER_HEALTH_POLL_MS)
   const unreachable = page.getByText("Can't reach this server", { exact: true })
 
+  const switchTo = async (id: string) => {
+    if (isNarrow(page)) {
+      const tabs = await openTabsDrawer(page)
+      await tabs.locator(`a[data-titlebar-tab-link][href="${sessionHref(id)}"]`).click()
+    } else await page.locator(`[data-titlebar-tab-slot]:has(a[href="${sessionHref(id)}"])`).click()
+  }
+
   // An uncached session on the same server proves the app now considers the server down.
-  await page.locator(`[data-titlebar-tab-slot]:has(a[href="${sessionHref(late.id)}"])`).click()
+  await switchTo(late.id)
   await expect(unreachable).toBeVisible()
 
-  await page.locator(`[data-titlebar-tab-slot]:has(a[href="${sessionHref(sessionA.id)}"])`).click()
+  await switchTo(sessionA.id)
   await expectSessionTitle(page, sessionA.title)
   await expect(unreachable).toHaveCount(0)
 })
@@ -395,6 +417,9 @@ test("a project's auto-accept choice overrides the default in both directions", 
 test("customized vertical sidebar merges a project across servers and narrows it with the view menu", async ({
   page,
 }) => {
+  // View options belongs to the docked sidebar. The Tabs drawer displays the open tabs without grouping.
+  if (isNarrow(page)) await page.setViewportSize({ width: 1440, height: 900 })
+
   // The same repo on two machines shares its project ID, so both servers' sessions share one group.
   const shared = (directory: string) => project({ id: "proj_shared", directory, name: "shared" })
 
@@ -516,12 +541,22 @@ test("deleting a session's tab in the customized sidebar removes it from the lis
   await page.goto(sessionHref(first.id))
   await expectSessionTitle(page, first.title)
 
-  const sidebar = page.locator('[data-slot="vertical-tabs"]')
-
-  await sidebar.locator("[data-titlebar-tab-title]", { hasText: first.title }).click({ button: "right" })
+  const narrow = isNarrow(page)
+  const sidebar = narrow ? await openTabsDrawer(page) : page.locator('[data-slot="vertical-tabs"]')
+  const tab = sidebar.locator("[data-titlebar-tab-title]", { hasText: first.title })
+  await tab.click({ button: "right" })
   await page.getByRole("menuitem", { name: "Delete…", exact: true }).click()
   await page.getByRole("dialog").getByRole("button", { name: "Delete session", exact: true }).click()
   await expectSessionTitle(page, second.title)
+
   // The session the app had loaded must not come back as a recent row, which would open a missing session.
-  await expect(sidebar.getByText(first.title)).toHaveCount(0)
+  if (narrow) {
+    const tabs = await openTabsDrawer(page)
+    await expect(tabs.getByText(second.title, { exact: true })).toBeVisible()
+    await expect(tabs.getByText(first.title, { exact: true })).toHaveCount(0)
+    await tabs.getByRole("button", { name: "Home", exact: true }).click()
+    const recent = page.getByRole("region", { name: "Recent sessions" })
+    await expect(recent.getByRole("button", { name: new RegExp(second.title) })).toBeVisible()
+    await expect(recent.getByRole("button", { name: new RegExp(first.title) })).toHaveCount(0)
+  } else await expect(sidebar.getByText(first.title)).toHaveCount(0)
 })

@@ -1,7 +1,9 @@
 import { expect, test } from "@playwright/test"
 import type { OpenCodeEvent, SessionMessageAssistant, SessionMessageInfo } from "@opencode/client/promise"
 import { provider, seed, sessionHref } from "../utils/app"
+import { isNarrow, openTabsDrawer } from "../utils/narrow-layout"
 import { openSession } from "../utils/workspace"
+import { expectTextToFit } from "../utils/narrow-layout"
 
 test.use({ locale: "ru-RU", timezoneId: "UTC", video: "off" })
 test.beforeEach(async ({ page }) => await seed(page, { locale: "ru" }))
@@ -82,9 +84,17 @@ function freeLimitFailure(input: {
 for (const viewport of [{ width: 1440, height: 900 }, narrowViewport]) {
   test(`continues after the free limit at ${viewport.width}px`, async ({ page }, testInfo) => {
     await page.setViewportSize(viewport)
+    await page.context().grantPermissions(["clipboard-read", "clipboard-write"])
     const now = new Date("2026-11-27T02:00:00Z")
     await page.clock.setFixedTime(now)
-    const messages = history("provider.free-limit", now.getTime())
+    const messages = history("provider.free-limit", now.getTime(), {
+      response: {
+        body: JSON.stringify({
+          type: "error",
+          error: { type: "FreeUsageLimitError", message: "Rate limit exceeded. Please try again later." },
+        }),
+      },
+    })
     const requests: string[] = []
     page.on("request", (request) => {
       const action = new URL(request.url()).pathname.match(`/api/session/${sessionID}/(model|prompt)$`)?.[1]
@@ -116,11 +126,16 @@ for (const viewport of [{ width: 1440, height: 900 }, narrowViewport]) {
     })
 
     const stop = page.locator('[data-component="model-stop"]')
-    await expect(stop).toContainText("Агент остановился: дневной лимит исчерпан")
+    await expectTextToFit(stop.getByText("Ход остановлен: дневной лимит исчерпан", { exact: true }))
+    await expect(stop).not.toContainText("FreeUsageLimitError")
+    await stop.getByRole("button", { name: "Скопировать текст ошибки", exact: true }).click()
+    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(
+      "дневной лимит исчерпан\nFreeUsageLimitError",
+    )
     await expect(stop).toContainText("Лимит обновится в 03:00")
     await expect(page.getByText("Таблица прочитана.")).toBeVisible()
     await expect(page.getByText("Лимит на сегодня исчерпан — обновится в 03:00")).toBeVisible()
-    await expect(stop.getByRole("button", { name: "Продолжить с этой же" })).toHaveCount(0)
+    await expect(stop.getByRole("button", { name: "Продолжить с той же моделью" })).toHaveCount(0)
     await stop.getByText("Продолжить с другой моделью").click()
     await expect(stop.getByRole("button", { name: "Бесплатная модель" })).toHaveCount(0)
     await expect(stop.getByRole("button", { name: "Скрытая модель" })).toHaveCount(0)
@@ -175,9 +190,9 @@ for (const viewport of [{ width: 1440, height: 900 }, narrowViewport]) {
     ] satisfies OpenCodeEvent[])
 
     await expect(page.getByText(answer, { exact: true })).toBeVisible()
-    await expect(stop).toContainText("Агент остановился: дневной лимит исчерпан")
+    await expect(stop).toContainText("Ход остановлен: дневной лимит исчерпан")
     await expect(stop.getByText("Продолжить с другой моделью")).toHaveCount(0)
-    await expect(stop.getByRole("button", { name: "Продолжить с этой же" })).toHaveCount(0)
+    await expect(stop.getByRole("button", { name: "Продолжить с той же моделью" })).toHaveCount(0)
     expect(requests).toEqual(["model", "prompt"])
   })
 }
@@ -196,10 +211,10 @@ for (const [type, reason, same] of [
       pageMessages: () => ({ items: history(type, Date.now()) }),
     })
     const stop = page.locator('[data-component="model-stop"]')
-    await expect(stop).toContainText(`Агент остановился: ${reason}`)
+    await expect(stop).toContainText(`Ход остановлен: ${reason}`)
     await expect(stop.getByRole("button", { name: "Подключить модель" })).toBeVisible()
     await expect(stop.getByRole("button", { name: "Скопировать текст ошибки" })).toBeVisible()
-    await expect(stop.getByRole("button", { name: "Продолжить с этой же" })).toHaveCount(same ? 1 : 0)
+    await expect(stop.getByRole("button", { name: "Продолжить с той же моделью" })).toHaveCount(same ? 1 : 0)
   })
 }
 
@@ -224,7 +239,7 @@ test("removes the free-limit countdown at the reset time without reloading", asy
   await page.clock.fastForward(3_600_000)
   await expect(composerWarning).toHaveCount(0)
   await expect(reset).toHaveCount(0)
-  await expect(stop.getByRole("status")).toContainText("Агент остановился: дневной лимит исчерпан")
+  await expect(stop.getByRole("status")).toContainText("Ход остановлен: дневной лимит исчерпан")
 })
 
 test("blocks both sends after a model hits its daily limit in an unopened conversation", async ({ page }, testInfo) => {
@@ -352,7 +367,7 @@ test("holds a daily limit without a reset time until an explicit retry", async (
 
   // The backend still returns the old failure in history after the explicit retry.
   await page.reload()
-  await expect(page.getByText("Агент остановился: дневной лимит исчерпан", { exact: true })).toBeVisible()
+  await expect(page.getByText("Ход остановлен: дневной лимит исчерпан", { exact: true })).toBeVisible()
   await expect(retry).toHaveCount(0)
   const next = "Подготовь сводку"
   await editor.fill(next)
@@ -684,12 +699,21 @@ test("copies a model stop error when the Clipboard API is unavailable", async ({
     name: "Копирование по HTTP",
     sessions: [{ id: sessionID, title: "Обработка таблицы", model, outcome: "failed" }],
     provider: provider({ id: model.id, name: "Тестовая модель" }),
-    pageMessages: () => ({ items: history("provider.auth", Date.now()) }),
+    pageMessages: () => ({
+      items: history("provider.auth", Date.now(), {
+        response: {
+          body: JSON.stringify({
+            error: { code: "invalid_api_key", type: "invalid_request_error", message: "Invalid API key" },
+          }),
+        },
+      }),
+    }),
   })
 
   const stop = page.locator('[data-component="model-stop"]')
+  await expect(stop).not.toContainText("invalid_api_key")
   await stop.getByRole("button", { name: "Скопировать текст ошибки" }).click()
-  await expect(page.locator("html")).toHaveAttribute("data-copied-text", "Test provider refused the request")
+  await expect(page.locator("html")).toHaveAttribute("data-copied-text", "ключ не подошёл\ninvalid_api_key")
   await expect(stop.getByRole("alert")).toHaveCount(0)
 })
 
@@ -709,9 +733,9 @@ test("offers another model when the context overflows at 390px", async ({ page }
   })
 
   const stop = page.locator('[data-component="model-stop"]')
-  const warning = "Разговор не помещается в модель — начните новый разговор или выберите модель с большим окном"
+  const warning = "Разговор превысил предел контекста модели. Начните новый разговор или выберите модель с большим контекстом."
   await expect(stop.getByRole("status")).toContainText(warning)
-  await expect(stop.getByRole("button", { name: "Продолжить с этой же" })).toHaveCount(0)
+  await expect(stop.getByRole("button", { name: "Продолжить с той же моделью" })).toHaveCount(0)
   await expect(stop.getByRole("button", { name: "Скопировать текст ошибки" })).toBeVisible()
   await stop.getByText("Продолжить с другой моделью", { exact: true }).click()
   await expect(stop.getByRole("button", { name: "Модель с большим окном" })).toBeVisible()
@@ -792,8 +816,9 @@ for (const tabLayout of ["horizontal", "vertical"]) {
       },
     })
 
-    if (tabLayout === "horizontal") {
-      const tab = page.locator(`[data-titlebar-tab]:has(a[href="${sessionHref(failedID)}"])`)
+    if (isNarrow(page) || tabLayout === "horizontal") {
+      const tabs = isNarrow(page) ? await openTabsDrawer(page) : page
+      const tab = tabs.locator(`[data-titlebar-tab]:has(a[href="${sessionHref(failedID)}"])`)
       await expect(tab).toHaveAttribute("data-status", "model-stopped")
       await expect(tab).toHaveAttribute("aria-description", "Модель не ответила")
       await expect(tab.locator('[data-mark="model-stopped"]')).toBeVisible()

@@ -248,10 +248,11 @@ async function handle(message) {
       if (input.packageDownload !== undefined && (input.packageDownload !== true || input.packagePath === undefined))
         throw Error("LOGINOM_START_INVALID")
       if (input.packagePath !== undefined && (!packageReader || packageScan || input.packageQuery !== undefined
-          || input.packageUpload !== undefined || !packageReader.isPackageFolder(input.packagePath)
+          || input.packageUpload !== undefined || !packageReader.isPackageFolder(input.packagePath, input.connection.username)
           || !input.packagePath.startsWith(input.packageFolder + "/") || !/\.lgp$/i.test(input.packagePath)))
         throw Error("LOGINOM_START_INVALID")
-      if (packageReader && ((packageScan ? input.packageFolder !== undefined : !packageReader.isPackageFolder(input.packageFolder))
+      const folderOwner = input.packagePath !== undefined ? input.connection.username : undefined
+      if (packageReader && ((packageScan ? input.packageFolder !== undefined : !packageReader.isPackageFolder(input.packageFolder, folderOwner))
           || input.validation === true || (packageScan && input.desktopWindow) || acceptanceCleanupPackage
           || closeSavedPackageOnShutdown || browserRecovery)) throw Error("LOGINOM_START_INVALID")
       if (input.packageBrowserProfile !== undefined && (!packageReader || process.platform !== "win32"

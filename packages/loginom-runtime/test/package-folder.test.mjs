@@ -16,7 +16,7 @@ const expected = [
 
 test("reading a selected storage package opens the exact file read-only and releases both handles", async () => {
   const fixtureBrowser = fixture()
-  const options = { path: "/user/Архив/Архив.lgp", origin, username, deadline: Date.now() + 20_000 }
+  const options = { path: "/fixture-user/Архив/Архив.lgp", origin, username, deadline: Date.now() + 20_000 }
   const bytes = Buffer.from([80, 75, 0, 255])
   const info = { Size: bytes.length }
   const stream = { Size: bytes.length, ReadBuffer: (buffer) => buffer.set(bytes) }
@@ -32,7 +32,8 @@ test("reading a selected storage package opens the exact file read-only and rele
     },
   })
 
-  assert.equal(await readStoredPackage(fixtureBrowser.page, { ...options, username: "other-account" }), null)
+  await assert.rejects(readStoredPackage(fixtureBrowser.page, { ...options, path: "/other-account/Архив.lgp" }))
+  assert.equal(await readStoredPackage(fixtureBrowser.page, { ...options, username: "other-account", path: "/other-account/Архив.lgp" }), null)
   await assert.rejects(readStoredPackage(fixtureBrowser.page, { ...options, path: "/user/../Архив.lgp" }))
   assert.deepEqual(fixtureBrowser.released, [])
   assert.equal(await readStoredPackage(fixtureBrowser.page, options), bytes.toString("base64"))
@@ -85,7 +86,7 @@ for (const stage of ["before", "during"]) {
 test("uploads exact bytes as a copy and never overwrites an existing package", async () => {
   const files = new Map()
   const bytes = Buffer.concat([Buffer.alloc(512 * 1024, 47), Buffer.from("demo")])
-  const path = "/user/Продажи.lgp"
+  const path = "/fixture-user/Продажи.lgp"
   const date = new Date("2026-11-25T15:11:00Z")
   for (const exists of [false, true]) {
     const f = fixture()
@@ -137,7 +138,7 @@ for (const reply of ["throws", "false"]) {
     await assert.rejects(uploadPackage(f.page, {
       origin, username, temporary: "lost-reply", upload: { name: "Copy.lgp", content: bytes.toString("base64") },
     }), { message: "LOGINOM_PACKAGE_UPLOAD_UNCERTAIN" })
-    assert.deepEqual([...files], [["/user/Copy.lgp", bytes]])
+    assert.deepEqual([...files], [["/fixture-user/Copy.lgp", bytes]])
   })
 }
 
@@ -148,8 +149,8 @@ for (const { description, occupied, lost, outcome } of [
 ]) {
   test(`MoveFile handles ${description} with its staged file intact`, async () => {
     const f = fixture()
-    const path = "/user/Copy.lgp"
-    const staged = "/user/.loginom-agent-existing.part"
+    const path = "/fixture-user/Copy.lgp"
+    const staged = "/fixture-user/.loginom-agent-existing.part"
     const existing = Buffer.from("same")
     const bytes = Buffer.from("demo")
     const expected = new Map(occupied ? [[path, existing]] : [])
@@ -184,7 +185,7 @@ test("a failed destination read after MoveFile leaves the staged bytes for inspe
   await assert.rejects(uploadPackage(f.page, {
     origin, username, temporary: "no-readback", upload: { name: "Copy.lgp", content: bytes.toString("base64") },
   }), { message: "LOGINOM_PACKAGE_UPLOAD_UNCERTAIN" })
-  assert.deepEqual([...files], [["/user/.loginom-agent-no-readback.part", bytes]])
+  assert.deepEqual([...files], [["/fixture-user/.loginom-agent-no-readback.part", bytes]])
 })
 
 for (const callerAborted of [false, true]) {
@@ -200,7 +201,7 @@ for (const callerAborted of [false, true]) {
     const cancelling = Promise.withResolvers()
     const files = new Map()
     const bytes = Buffer.from("demo")
-    const path = "/user/Copy.lgp"
+    const path = "/fixture-user/Copy.lgp"
     const date = new Date("2026-11-25T15:11:00Z")
     Object.assign(f.storage, {
       CreateFile(name) { return { WriteBuffer: chunk => files.set(name, Buffer.from(chunk)) } },
@@ -271,7 +272,7 @@ test("a move that never replies before the upload deadline leaves the copy and r
   await new Promise(resolve => setImmediate(resolve))
   t.mock.timers.tick(6_000)
   await pending
-  assert.deepEqual([...files], [["/user/Copy.lgp", bytes]])
+  assert.deepEqual([...files], [["/fixture-user/Copy.lgp", bytes]])
 })
 
 for (const readback of ["missing", "wrong size", "failed"]) {
@@ -291,7 +292,7 @@ for (const readback of ["missing", "wrong size", "failed"]) {
     await assert.rejects(uploadPackage(f.page, {
       origin, username, temporary: "readback", upload: { name: "Copy.lgp", content: "ZGVtbw==" },
     }), { message: "LOGINOM_PACKAGE_UPLOAD_UNCERTAIN" })
-    assert.deepEqual([...files], ["/user/Copy.lgp"])
+    assert.deepEqual([...files], ["/fixture-user/Copy.lgp"])
   })
 }
 
@@ -372,7 +373,7 @@ for (const stop of ["cancel", "timeout"]) {
     t.mock.timers.tick(4_000)
     await pending
     assert.deepEqual([...staged], [])
-    assert.deepEqual(f.events, [["delete staged file", "/user/.loginom-agent-no-handle.part"]])
+    assert.deepEqual(f.events, [["delete staged file", "/fixture-user/.loginom-agent-no-handle.part"]])
   })
 }
 
@@ -410,7 +411,7 @@ for (const result of ["late reply", "late file without reply", "no reply or file
     await pending
     assert.equal(staged.size, 0)
     assert.deepEqual(f.events, [
-      ...(uncertain ? [] : [["delete staged file", "/user/.loginom-agent-late-create.part"]]),
+      ...(uncertain ? [] : [["delete staged file", "/fixture-user/.loginom-agent-late-create.part"]]),
     ])
     if (result === "late reply") assert.deepEqual(f.released, [stream])
   })

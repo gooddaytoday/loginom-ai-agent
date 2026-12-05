@@ -1,5 +1,5 @@
 import type { SessionInfo } from "@opencode/client/promise"
-import { useDialog } from "@opencode/ui/context/dialog"
+import { useDialog, useDialogLayer } from "@opencode/ui/context/dialog"
 import { Button } from "@opencode/ui/button"
 import { DialogFooter, DialogHeader, DialogTitleGroup, Dialog } from "@opencode/ui/dialog"
 import { prefersReducedMotion } from "@opencode/ui/motion"
@@ -427,6 +427,7 @@ export function createHomeSessionsController(home: HomeController) {
   }
 
   function DeleteDialog(props: { server: ServerConnection.Key; session: SessionInfo }) {
+    const layer = useDialogLayer()
     const name = () => sessionTitle(props.session.title) ?? language.t("command.session.new")
     const [deleteState, setDeleteState] = createSignal(createSessionDeleteState(props.session.id))
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -470,7 +471,7 @@ export function createHomeSessionsController(home: HomeController) {
         return
       }
 
-      if (effect.type === "dialog.close") return dialog.close()
+      if (effect.type === "dialog.close") return layer && dialog.close(layer.id)
 
       if (effect.type === "session.removed") {
         const conn = serverContext(props.server)?.conn

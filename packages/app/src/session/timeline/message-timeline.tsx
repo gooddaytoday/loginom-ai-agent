@@ -362,7 +362,7 @@ function MessageTimelineView(
   const modelName = (model: ModelRef | undefined) =>
     model ? (models.find({ modelID: model.id, providerID: model.providerID })?.name ?? model.id) : "—"
 
-  const errorPresentation = (row: { userMessageID: string; text: string; resetAt?: number }) => {
+  const errorPresentation = (row: { userMessageID: string; resetAt?: number }) => {
     const messages = history()
     const start = messages.findIndex((message) => message.id === row.userMessageID)
 
@@ -375,8 +375,9 @@ function MessageTimelineView(
     )
 
     if (failure?.type !== "assistant" && failure?.type !== "idle") return
-    const reason = stopReason(failure.error)
-
+    const error = failure.error
+    if (!error) return
+    const reason = stopReason(error)
     if (!reason) return
 
     const model =
@@ -386,7 +387,7 @@ function MessageTimelineView(
     return {
       userMessageID: row.userMessageID,
       reason,
-      error: failure.error?.message ?? row.text,
+      error,
       model,
       resetAt: row.resetAt,
     }

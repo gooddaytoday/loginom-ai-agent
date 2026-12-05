@@ -1,7 +1,7 @@
 import { closeSync, openSync } from "node:fs"
 import { copyFile, mkdir, mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { join, resolve } from "node:path"
+import { dirname, join, resolve } from "node:path"
 import { parseArgs } from "node:util"
 import { createHash } from "node:crypto"
 
@@ -31,6 +31,11 @@ if (!args.artifact || !args.output)
     "Required: --artifact <deb> --output <report-directory> [--appimage <AppImage>] [--only <target>] [--image-prefix <own-prefix>] [--shutdown <runs> [--profile <home>]] [--keep-images]",
   )
 
+const shutdownRuns = args.shutdown === undefined ? undefined : Number(args.shutdown)
+
+if (shutdownRuns !== undefined && (!Number.isSafeInteger(shutdownRuns) || shutdownRuns < 1))
+  throw Error("--shutdown must be a positive safe integer")
+
 const systems = {
   ubuntu22: "ubuntu:22.04",
   ubuntu24: "ubuntu:24.04",
@@ -48,7 +53,9 @@ if (args.only && !targets.some((target) => target.name === args.only)) throw Err
 
 const output = resolve(args.output)
 
-await mkdir(output, { recursive: true })
+await mkdir(dirname(output), { recursive: true })
+
+await mkdir(output)
 
 const deb = resolve(args.artifact)
 
@@ -72,7 +79,9 @@ type Report = (typeof targets)[number] & {
   status: "PASS" | "FAIL"
   phase: string
   exitCode: number
-  shutdown?: { status: "PASS" | "FAIL"; exitCode: number; profile: boolean }
+  installMs: number
+  smokeMs?: number
+  shutdown?: { status: "PASS" | "FAIL"; exitCode: number; profile: boolean; elapsedMs: number }
 }
 
 const reports: Report[] = []
@@ -93,6 +102,8 @@ for (const target of targets) {
     if (target.kind === "deb") await copyFile(deb, join(context, "agent.deb"))
     else await Bun.write(join(context, "depends"), await control("Depends"))
 
+    const installStarted = performance.now()
+
     const buildCode = await logged(`${target.name}-build.log`, [
       "docker",
       "build",
@@ -104,8 +115,10 @@ for (const target of targets) {
       context,
     ])
 
+    const installMs = Math.round(performance.now() - installStarted)
+
     if (buildCode !== 0) {
-      reports.push({ ...target, status: "FAIL", phase: "install", exitCode: buildCode })
+      reports.push({ ...target, status: "FAIL", phase: "install", exitCode: buildCode, installMs })
       await write()
       continue
     }
@@ -118,6 +131,9 @@ for (const target of targets) {
             executable: "/home/test-user/squashfs-root/AppRun",
             prepare: "/artifact/agent.AppImage --appimage-extract >/dev/null && ",
           }
+
+    // Keep the X server alive between the bundled Chromium check and Desktop startup.
+    const xvfb = "xvfb-run -a -s '-screen 0 1280x1024x24 -noreset'"
 
     const run = (log: string, script: string, mounts: string[], extra: string[]) =>
       logged(log, [
@@ -148,9 +164,10 @@ for (const target of targets) {
         image,
         "sh",
         "-c",
-        `cd /home/test-user && ${installed.prepare}exec xvfb-run -a ${installed.root}/resources/loginom/bin/node ${script}`,
+        `cd /home/test-user && ${installed.prepare}exec ${xvfb} ${installed.root}/resources/loginom/bin/node ${script}`,
       ])
 
+    const smokeStarted = performance.now()
     const exitCode = await run(`${target.name}-smoke.log`, "/test/docker/installed-smoke.mjs", [], [])
 
     const report: Report = {
@@ -158,20 +175,25 @@ for (const target of targets) {
       status: exitCode === 0 ? "PASS" : "FAIL",
       phase: "offline-nonroot-launch",
       exitCode,
+      installMs,
+      smokeMs: Math.round(performance.now() - smokeStarted),
     }
 
-    if (args.shutdown && target.kind === "deb") {
+    if (shutdownRuns !== undefined && target.kind === "deb") {
+      const shutdownStarted = performance.now()
+
       const shutdownCode = await run(
         `${target.name}-shutdown.log`,
         "/test/shutdown-validation.mjs",
         args.profile ? [`type=bind,src=${resolve(args.profile)},dst=/home/test-user`] : [],
-        ["--env", `LOGINOM_AI_AGENT_TEST_RUNS=${args.shutdown}`],
+        ["--env", `LOGINOM_AI_AGENT_TEST_RUNS=${shutdownRuns}`],
       )
 
       report.shutdown = {
         status: shutdownCode === 0 ? "PASS" : "FAIL",
         exitCode: shutdownCode,
         profile: !!args.profile,
+        elapsedMs: Math.round(performance.now() - shutdownStarted),
       }
 
       if (shutdownCode !== 0) report.status = "FAIL"

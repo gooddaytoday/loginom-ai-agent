@@ -179,6 +179,7 @@ with tempfile.TemporaryDirectory() as directory:
   prepared=json.loads((folder/'expected.json').read_text())
   assert prepared['outputs'][0]['rows']==original['outputs'][0]['rows']
   assert prepared['proposed_tree_output']==original['proposed_tree_output']
+  assert prepared['tree_outputs']==[original['proposed_tree_output']]
   assert '/owned/run-'+name+'-tree-result.csv' in (folder/'task.md').read_text()
   assert (workspace/'documents.csv').read_bytes()==(r.scenario(name)['data']/'documents.csv').read_bytes()
   results.append(prepared)

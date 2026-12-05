@@ -45,6 +45,8 @@ export default {
   "focus.off": "OFF",
   "direction.label": "DIR",
   "direction.tip": "Force the full app layout direction without changing the selected language",
+  "direction.ltrName": "Left to right",
+  "direction.rtlName": "Right to left",
   "direction.ltr": "LTR",
   "direction.rtl": "RTL",
 }
