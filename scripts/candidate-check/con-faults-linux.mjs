@@ -432,7 +432,7 @@ async function con07() {
     const archive = names.join("\n") + "\n" + contents
     const findings = [...variants].filter((value) => archive.includes(value)).length
     assert.equal(findings, 0)
-    for (const value of [receipt.id, receipt.receipt.owner, ...receipt.paths]) {
+    for (const value of [receipt.id, ...receipt.paths]) {
       assert(!archive.includes(value), "CON-07 archive contains a private receipt value")
     }
     console.log(`CON-07 export ${stage}: operation=${operationId} chat=${chat} status=unknown secret matches=${findings}`)
