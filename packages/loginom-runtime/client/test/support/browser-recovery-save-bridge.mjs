@@ -743,8 +743,9 @@ test('Close of an unprepared conversation keeps a window that still holds a pack
   }finally{await bridge.close();await rm(directory,{recursive:true,force:true});}
 });
 
-for (const releaseAt of [449_999, 450_000]) {
-  test(`confirmed Save and inspection survive copy review blocked until ${releaseAt} ms`, {timeout: 6000}, async t => {
+for (const releaseAt of [449_999, 450_000, 'storage error']) {
+  const failsOnce = releaseAt === 'storage error';
+  test(`confirmed Save and inspection survive copy review interrupted at ${releaseAt}`, {timeout: 6000}, async t => {
     const directory = await mkdtemp(join(tmpdir(), 'save-review-deadline-'));
     const original = '/test-2/packages/Plan.lgp';
     const draft = '/test-2/packages/Копии агента/Plan.lgp';
@@ -767,6 +768,7 @@ for (const releaseAt of [449_999, 450_000]) {
         if (candidate === original) {
           readStarted.resolve();
           await releaseRead.promise;
+          if (failsOnce && reads.length === 1) throw Error('FileStorage read failed');
           return {hash: 'original-hash', data: 'b3JpZ2luYWw='};
         }
         return {hash: 'draft-hash', data: 'ZHJhZnQ='};
@@ -800,8 +802,11 @@ for (const releaseAt of [449_999, 450_000]) {
       const inspect = call('dock_operation_inspect', {operation_id}).then(reply => concurrentInspection = reply, () => undefined);
       await new Promise(setImmediate);
       const inspectionBeforeRelease = concurrentInspection;
+      assert.equal(await bridge.inspectReviewingSave('another-save'), undefined);
+      assert.deepEqual(await bridge.inspectReviewingSave(operation_id), inspectionBeforeRelease);
 
-      t.mock.timers.tick(449_999 - Date.now());
+      if (failsOnce) releaseRead.resolve();
+      else t.mock.timers.tick(449_999 - Date.now());
       await new Promise(setImmediate);
       const saveBeforeRelease = saveResult;
       if (releaseAt === 450_000) t.mock.timers.tick(1);
@@ -813,15 +818,16 @@ for (const releaseAt of [449_999, 450_000]) {
       assert.equal(receipt.phase, 'verified');
       assert.equal(receipt.operation_id, operation_id);
       assert.ok(inspectionBeforeRelease, 'inspect must reply while FileStorage is still reading');
-      assert.ok(saveBeforeRelease?.reply, 'Save must reply while FileStorage is still reading');
+      if (!failsOnce) assert.ok(saveBeforeRelease?.reply, 'Save must reply while FileStorage is still reading');
       const initial = JSON.parse(inspectionBeforeRelease.content[0].text).output;
       assert.equal(initial.state, 'resolved');
       assert.equal(initial.outcome.operation_id, operation_id);
       assert.equal(initial.outcome.status, 'SUCCEEDED');
       assert.equal(reply._meta?.loginomCopyReviewDeferred, true);
+      assert.equal(await bridge.inspectReviewingSave(operation_id), undefined);
       const notice = reply.content.slice(1).filter(block => block.text?.includes('dock_saved_package_comparison'))
         .map(block => JSON.parse(block.text))[0];
-      assert.equal(notice.reason, 'deadline');
+      assert.equal(notice.reason, failsOnce ? 'comparison_failed' : 'deadline');
       assert.equal(notice.next_step.tool, 'dock_operation_inspect');
       assert.deepEqual(notice.next_step.arguments, {operation_id});
       await inspect;

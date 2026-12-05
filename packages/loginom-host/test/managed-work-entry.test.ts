@@ -38,6 +38,8 @@ async function managedFixture() {
   const finishSample = join(directory, "finish-sample")
   const cancelledSample = join(directory, "cancelled-sample")
   const lateSampleCleanup = join(directory, "late-sample-cleanup")
+  const comparisonStarted = join(directory, "comparison-started")
+  const comparisonRelease = join(directory, "comparison-release")
   const snapshot = { document: "fixture-doc", workflow: "fixture-workflow", nodes: [], links: [] }
   const snapshotHold = join(directory, "hold-snapshot")
   const snapshotRelease = join(directory, "release-snapshot")
@@ -279,6 +281,7 @@ async function managedFixture() {
       export let editFilter;
       export async function createBridge(_config, session, {packageCopy, presentNodeReply, protectOperation}) {
         protect = protectOperation;
+        let reviewingSave;
         let cleanupUnconfirmed = false;
         let filter = 'original';
         editFilter = () => { filter = 'draft-filter'; };
@@ -291,9 +294,18 @@ async function managedFixture() {
           confirmedSave: () => null, label: () => 'Export',
           observe: async () => ({status:'READY', graph:{complete:true, interaction_ready:true, nodes:[]}, modified:true}),
         });
-       saveReply = async ({operation_id, action_key, status, path, savedFile}) => {
+       saveReply = async ({operation_id, action_key, status, path, savedFile}, signal) => {
         const end = await protectOperation(operation_id);
         end();
+        if (work().holdCopyReview && status === 'SUCCEEDED') {
+          reviewingSave = {operation_id, status, output:{package_ref:{path}}};
+          writeFileSync(${JSON.stringify(comparisonStarted)}, '');
+          try {
+            while (!existsSync(${JSON.stringify(comparisonRelease)})) await setTimeout(5, undefined, {signal});
+          } finally {
+            reviewingSave = undefined;
+          }
+        }
         return presentNodeReply({content:[{type:'text',text:status}],
           ...(work().trackFilter ? {structuredContent:{filter}} : {})}, options => status === 'SUCCEEDED'
           ? loginomSaveMetadata({operation_id,action_key,status,output:{package_ref:{path,active_identity:path}}}, {...options,savedFile})
@@ -311,6 +323,10 @@ async function managedFixture() {
             });
        };
        return {
+        inspectReviewingSave: async operationId => reviewingSave && operationId === reviewingSave.operation_id
+          ? {content:[{type:'text', text:JSON.stringify({operation_id:operationId,
+              output:{state:'resolved', outcome:reviewingSave}})}]}
+          : undefined,
         server: { connect: async () => {} }, close: async ({ inputLocked }) => ({
           browser_transport_closed: true, browser_process_terminated: true, clipboard_leases_retained: 0,
           ...(work().logoutAfterSave && {
@@ -352,7 +368,7 @@ async function managedFixture() {
           const state = work();
           return state.graphUnavailable || (state.requirePreparation && !session.metadata.workspaceReady) ? null : state.graph ?? null;
         },
-        packageAction: async () => ({ status:'saved' }),
+        packageAction: async () => ({ status:work().holdCopyReview ? 'closed' : 'saved' }),
         packageSchema: async (_context, target, signal) => {
           if (work().holdSchema) await new Promise((resolve, reject) =>
             signal.addEventListener('abort', () => reject(Error('aborted')), { once: true }));
@@ -436,7 +452,9 @@ async function managedFixture() {
       exports.Client = class {
         async connect() {} async close() {}
         async listTools() {
-          return { tools: ['fixture', 'dock_action_run', 'dock_node_apply', 'dock_workspace_observe', 'dock_action_describe', 'dock_node_read']
+          const names = ['fixture', 'dock_action_run', 'dock_node_apply', 'dock_workspace_observe', 'dock_action_describe', 'dock_node_read'];
+          if (JSON.parse(readFileSync(${JSON.stringify(work)}, 'utf8')).holdCopyReview) names.push('dock_operation_inspect');
+          return { tools: names
             .map(name => ({ name, inputSchema: { type: 'object' } })) };
         }
         async callTool(input, _unused, { signal }) {
@@ -454,7 +472,7 @@ async function managedFixture() {
           }
           if (input.name === 'dock_action_run') {
             const { saveReply } = await import('../../../../lib/bridge.mjs');
-            return saveReply(input.arguments);
+            return saveReply(input.arguments, signal);
           }
           if (input.name === 'dock_node_apply' && input.arguments.fixtureNodeReply) {
             const { nodeReply } = await import('../../../../lib/bridge.mjs');
@@ -566,7 +584,7 @@ async function managedFixture() {
     await Bun.write(target, contents)
   }
   await Bun.write(work, JSON.stringify({ activeWork: false, unsettledWork: false }))
-  return { node, directory, work, snapshot, snapshotHold, snapshotRelease, src, observeHold, observeRelease, finishSample, cancelledSample, lateSampleCleanup }
+  return { node, directory, work, snapshot, snapshotHold, snapshotRelease, src, observeHold, observeRelease, finishSample, cancelledSample, lateSampleCleanup, comparisonStarted, comparisonRelease }
 }
 
 async function managedHost(directory: string, node: string, desktopWindow: boolean, desktopWriteOutcomes = false) {
@@ -656,6 +674,71 @@ async function managedDock(
   }
   return { dock, tools, receipts }
 }
+
+test("Host IPC reads the confirmed Save while its copy comparison is held", async () => {
+  const { node, directory, work, comparisonStarted, comparisonRelease } = await managedFixture()
+  const { host, sharedPort, close } = await managedHost(directory, node, true)
+  const session = Session.ID.make("ses_held_comparison")
+  const task = SessionV1.MessageID.make("msg_held_comparison")
+  const runID = Promise.withResolvers<string>()
+  LoginomHost.connect({
+    ...sharedPort,
+    postMessage(data) {
+      if (Schema.is(Schema.Struct({ method: Schema.Literal("acquire"), input: Schema.Struct({ run: Schema.String }) }))(data))
+        runID.resolve(data.input.run)
+      sharedPort.postMessage(data)
+    },
+  })
+  const client = transport(sharedPort)
+  const path = "/user/Sales.lgp"
+  const operation_id = "held-save"
+  const closeInput = { sessionID: session, path, decision: "clean", close: true } satisfies Parameters<typeof host.packageAction>[0]
+  let save: Promise<unknown> | undefined
+  try {
+    await waitForKnowledge(host)
+    const run = await LoginomHost.acquire(session)
+    if (!run) throw Error("Adapter unavailable")
+    await Bun.write(work, JSON.stringify({ activeWork: false, unsettledWork: false, prepared: true, holdCopyReview: true }))
+    await run.scope("bind", { taskMessageID: task, profile: "loginom-automation" })
+    await run.call("dock_prepare", { intent: "open_package", package_path: path }, task)
+    await run.tools()
+    save = run.call("dock_action_run", { action_key: "package.save_checkpoint", operation_id, status: "SUCCEEDED", path }, task)
+    void save.catch(() => undefined)
+    const deadline = performance.now() + 5_000
+    while (!(await Bun.file(comparisonStarted).exists()) && performance.now() < deadline) await Bun.sleep(5)
+    expect(await Bun.file(comparisonStarted).exists()).toBe(true)
+    const call = (name: string, args: unknown) =>
+      runID.promise.then(run => client.request("call", { run, name, args, userMessage: task }, 2_000))
+    const receipt = { operation_id, output: { state: "resolved", outcome: {
+      operation_id, status: "SUCCEEDED", output: { package_ref: { path } },
+    } } }
+    const expectReceipt = (value: unknown) => {
+      const { content } = Schema.decodeUnknownSync(DockReply)(value)
+      expect(content[0]).toEqual({ type: "text", text: JSON.stringify(receipt) })
+    }
+    expectReceipt(await call("dock_operation_inspect", { operation_id }))
+    const inspected = await Promise.race([
+      run.call("dock_operation_inspect", { operation_id }, task, undefined,
+        [{ userMessage: task, files: [{ name: "input.csv", data: "YQ==" }] }]),
+      Bun.sleep(2_000).then(() => { throw Error("Inspect did not return before comparison release") }),
+    ])
+    expectReceipt(inspected)
+    expect(await call("dock_operation_inspect", { operation_id: "another-save" }).catch((error: unknown) => error))
+      .toMatchObject({ message: "LOGINOM_CALL_BUSY" })
+    expect(await call("dock_workspace_observe", {}).catch((error: unknown) => error))
+      .toMatchObject({ message: "LOGINOM_CALL_BUSY" })
+    expect(await host.packageAction(closeInput)).toEqual({ status: "blocked" })
+    await Bun.write(comparisonRelease, "")
+    expect(await save).toMatchObject({ _meta: { loginom: { operationId: operation_id, status: "SUCCEEDED" } } })
+    expect(await host.packageAction(closeInput)).toEqual({ status: "closed" })
+    await run.release()
+  } finally {
+    await Bun.write(comparisonRelease, "")
+    await save?.catch(() => undefined)
+    client.close()
+    await close()
+  }
+}, 25_000)
 
 test("a lost sample reply allows Save and the next step after replacing an empty window", async () => {
   const { node, directory, work } = await managedFixture()

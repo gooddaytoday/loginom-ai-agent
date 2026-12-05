@@ -13,7 +13,7 @@ import { DashboardDelete, DashboardRead, DashboardPublish } from "./dashboard"
 import { NodeOutputReceipt } from "./node-output"
 import { PackageRecheck } from "./package-access"
 import { CopyReply, CopyRequest, CopySaveCheck, CopyStatusRequest } from "./package-copy"
-import { Schema } from "effect"
+import { Option, Schema } from "effect"
 import { prepareTool } from "../../loginom-runtime/client/lib/skill.mjs"
 import { browserRecoveryToolName, isBrowserRecoveryTool } from "../../loginom-runtime/client/lib/browser-recovery.mjs"
 import { stepWriteVerdict, WriteIntent, type WriteRecord } from "./connection/write-outcomes"
@@ -24,6 +24,9 @@ import { writeOperationRef } from "./write-operation-ref"
 
 const knowledgeTools = new Set(["find", "search", "read", "grep", "glob", "list", "tree"])
 const StepReply = Schema.Struct({ _meta: Schema.Struct({ loginomFields: StepFields }) })
+const decodeReviewInspect = Schema.decodeUnknownOption(Schema.Struct({ operation_id: StepOperationId }), {
+  onExcessProperty: "error",
+})
 const Admissions = Schema.Array(
   Schema.Struct({
     userMessage: HostTaskScope.Info.fields.taskMessageID,
@@ -103,6 +106,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
       pendingScope?: HostTaskScope.Info
       scopes: Promise<void>
       browserDispatching: boolean
+      browserRuntime?: Awaited<ReturnType<typeof service.runtime>>
       applyingScope: boolean
       catalog: Set<string>
       admitted: Set<string>
@@ -639,6 +643,22 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
       )
         throw new Error("LOGINOM_SCOPE_DENIED")
       if (data.method !== "interrupt" && service.journal.pending().length) throw new Error("LOGINOM_RECOVERY_REQUIRED")
+      const args = "args" in input ? input.args : undefined
+      if (browserCall && input.name === "dock_operation_inspect" &&
+        (run.dispatching || ("reviewReceiptOnly" in input && input.reviewReceiptOnly === true))) {
+        const request = decodeReviewInspect(args)
+        if (!run.browserRuntime || Option.isNone(request)) throw Error("LOGINOM_CALL_BUSY")
+        if (!("userMessage" in input) || typeof input.userMessage !== "string") throw Error("LOGINOM_CALL_INVALID")
+        // Use the active dispatch's runtime without taking over its lease or journal.
+        const generation = run.lease?.generation
+        const result = await run.browserRuntime.request("inspectReviewingSave", {
+          operationId: request.value.operation_id,
+        }, 5_000)
+        if (result === null) throw Error("LOGINOM_CALL_BUSY")
+        if (!Schema.is(DockReply)(result)) throw Error("LOGINOM_REPLY_INVALID")
+        reply({ id: data.id, result }, generation)
+        return
+      }
       // Refuse competing calls before durable admission. The active call keeps its
       // own journal and lease; a known no-dispatch refusal is not uncertainty.
       if ((data.method === "call" || referenceCall) && run.dispatching) throw new Error("LOGINOM_CALL_BUSY")
@@ -647,7 +667,6 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
       if (data.method === "call" || referenceCall) run.dispatching = true
       const preparing = data.method === "call" && "name" in input && input.name === prepareTool.name
       if (packageInput || preparing) run.packagePreparation = new AbortController()
-      const args = "args" in input ? input.args : undefined
       const timeout = args && typeof args === "object" && "timeout_ms" in args ? args.timeout_ms : undefined
       const preparation =
         preparing &&
@@ -1020,6 +1039,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
           // A lost write reply can leave agent changes in the graph.
           if (!readCall) graph.invalidateComparison()
           let observedBefore: unknown
+          run.browserRuntime = runtime
           const result = await runtime.request(
             "call",
             {
@@ -1203,6 +1223,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
           if (stepId && dispatched) throw uncertainCall(stepId)
           throw new Error("LOGINOM_CALL_UNCERTAIN")
         } finally {
+          run.browserRuntime = undefined
           if (write) writes?.release(write)
         }
       } finally {

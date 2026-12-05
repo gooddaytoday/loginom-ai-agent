@@ -549,6 +549,11 @@ export async function createBridge(config, session, { browserTransport: managedB
     });
     let preparedCopy;
     let reviewingSaveID;
+    function inspectReviewingSave(operationId, signal) {
+      if (reviewingSaveID === undefined || operationId !== reviewingSaveID) return;
+      requirePreparedWorkspace(session.metadata);
+      return actionRuntime.inspect({operationId, signal, observeOnly:true}).then(outcome => deliverAction(outcome));
+    }
     const copies = packageCopy && createPackageCopy({
       ...packageCopy,
       async record(event) {
@@ -957,10 +962,9 @@ export async function createBridge(config, session, { browserTransport: managedB
         }
         if (owner === 'action') {
           // A confirmed Save can be inspected from its receipt during the optional FileStorage review.
-          if (request.params.name === 'dock_operation_inspect' && reviewingSaveID !== undefined
-              && request.params.arguments?.operation_id === reviewingSaveID) {
-            requirePreparedWorkspace(session.metadata);
-            return deliverAction(await actionRuntime.inspect({operationId:reviewingSaveID, signal:extra.signal, observeOnly:true}));
+          if (request.params.name === 'dock_operation_inspect') {
+            const receipt = inspectReviewingSave(request.params.arguments?.operation_id, extra.signal);
+            if (receipt) return receipt;
           }
           if(isServerDownloadTool(request.params.name)) {
             requirePreparedWorkspace(session.metadata);
@@ -1400,24 +1404,26 @@ export async function createBridge(config, session, { browserTransport: managedB
               // Reserve time to project and deliver the already confirmed receipt.
               const deadlineAt = Math.min(requestStartedAt + runtimeCallTimeout(request.params.name, request.params.arguments),
                 quitSave?.deadline ?? Infinity) - 5_000;
-              let deferred = Date.now() >= deadlineAt;
+              let deferred = Date.now() >= deadlineAt ? 'deadline' : undefined;
               try {
                 if (!deferred && !extra.signal.aborted) {
                   reviewingSaveID = confirmedSave.operation_id;
                   const pending = copies.execute('review', {path:admission.path, deadlineAt}, extra.signal);
                   const completed = await awaitDeliveryStep(pending, deadlineAt, Date.now);
                   const review = completed ? await pending : null;
-                  deferred = !completed || Date.now() >= deadlineAt;
+                  if (!completed || Date.now() >= deadlineAt) deferred = 'deadline';
                   if (review && !deferred && !extra.signal.aborted) {
                     const comparison = comparisons?.compare(review);
                     presentCopyReview({...review, ...(comparison && {comparison})});
                   }
                 }
-              } catch {} finally { reviewingSaveID = undefined; }
-              admission.copyReviewDeferred = admission.copyDraft && deferred && !extra.signal.aborted;
+              } catch {
+                deferred = 'comparison_failed';
+              } finally { reviewingSaveID = undefined; }
+              admission.copyReviewDeferred = admission.copyDraft && deferred !== undefined && !extra.signal.aborted;
               if (admission.copyReviewDeferred) {
                 reply._meta = {...reply._meta, loginomCopyReviewDeferred:true};
-                reply.content.push({type:'text', text:JSON.stringify({kind:'dock_saved_package_comparison', status:'deferred', reason:'deadline',
+                reply.content.push({type:'text', text:JSON.stringify({kind:'dock_saved_package_comparison', status:'deferred', reason:deferred,
                   next_step:{tool:'dock_operation_inspect', arguments:{operation_id:confirmedSave.operation_id},
                     instruction:'Save is confirmed. To retry the comparison of the saved copy, inspect this operation once on user request. Do not repeat Save.'}})});
               }
@@ -1760,6 +1766,10 @@ export async function createBridge(config, session, { browserTransport: managedB
         return file?.packageGraphMatch === true ? file.evidence?.file.hash : undefined;
       },
       knowsWriteOperation: id => stepRetry?.has(id) === true || actionRuntime?.knowsWriteOperation(id) === true,
+      async inspectReviewingSave(operationId, signal) {
+        const reply = await inspectReviewingSave(operationId, signal);
+        if (reply) return boundedUserToolReply(reply, {tool:'dock_operation_inspect', operationId});
+      },
       async inspectWithoutRecovery(args, options) {
         requirePreparedWorkspace(session.metadata);
         return deliverAction(await actionRuntime.inspect({ operationId: args?.operation_id, signal: options.signal, observeOnly: true }));

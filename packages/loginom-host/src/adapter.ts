@@ -42,6 +42,7 @@ export async function acquire(session: string) {
   if (typeof value !== "object" || !("generation" in value) || typeof value.generation !== "number")
     throw new Error("LOGINOM_HANDSHAKE_INVALID")
   const queue = { tail: Promise.resolve(), released: false, generation: value.generation }
+  let callActive = false
   const observe = (reply: unknown) => {
     if (
       reply &&
@@ -179,9 +180,22 @@ export async function acquire(session: string) {
       const abort = () => {
         void connection.request("interrupt", { run }).catch(() => undefined)
       }
-      return queued(async () => {
+      // Receipt lookup can finish during Save without admitting files or interrupting the active call.
+      const reviewReceipt = callActive && !queue.released && !signal?.aborted && name === "dock_operation_inspect" && !packageInput
+        ? connection.request("call", { run, name, args, userMessage, reviewReceiptOnly: true },
+          6_000, observe, undefined, signal).catch((error: unknown) => {
+          if (!(error instanceof Error && error.message === "LOGINOM_CALL_BUSY")) throw error
+          return null
+        })
+        : undefined
+      const result = queued(async () => {
+        if (reviewReceipt) {
+          const receipt = await reviewReceipt
+          if (receipt !== null) return receipt
+        }
+        if (queue.released || signal?.aborted) throw new Error("LOGINOM_RUN_ABORTED")
+        callActive = true
         try {
-          if (queue.released || signal?.aborted) throw new Error("LOGINOM_RUN_ABORTED")
           signal?.addEventListener("abort", abort, { once: true })
           return await connection.request(
             "call",
@@ -215,9 +229,11 @@ export async function acquire(session: string) {
             }),
           )
         } finally {
+          callActive = false
           signal?.removeEventListener("abort", abort)
         }
       })
+      return reviewReceipt ? Promise.race([reviewReceipt.then(receipt => receipt ?? result), result]) : result
     },
     async release() {
       queue.released = true
