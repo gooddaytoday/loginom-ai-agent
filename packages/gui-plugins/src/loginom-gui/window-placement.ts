@@ -20,7 +20,7 @@ export function windowPlacement() {
     startup(current: WindowSnapshot) {
       state = transition(state, { type: "observed", current })
 
-      return layout(current, "startup")
+      return layout(current, "startup", process.platform)
     },
     async show(options: ShowOptions): Promise<LayoutFeedback> {
       const before = options.current()
@@ -32,9 +32,7 @@ export function windowPlacement() {
 
       if (state.type === "manual") return
 
-      const plan = pending(state) ?? layout(before, "show")
-
-      if (!plan) return
+      const plan = pending(state) ?? layout(before, "show", process.platform)
 
       const placed = await options.place(plan)
       const current = options.current()

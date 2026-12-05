@@ -123,9 +123,6 @@ export function placeBrowserWindow(page, rect, { baseline, confirmed, attempted,
     const resume = observation && bounds.windowState === 'normal';
     if (!resume && !recovered && previous && !matches(bounds, previous, 0)) return 'moved';
     if (mayPlace && !mayPlace()) return 'unchanged';
-    // An unconfirmed restore permits confirming the target without a geometry write.
-    if (matches(bounds, expected)) return bounds;
-    if (confirmed || recovered) return 'unchanged';
     const readBounds = async (pollingSignal = signal) => {
       const reply = await send('Browser.getWindowBounds', {windowId}, deadline(pollingSignal, boundsReadTimeoutMs))
         .catch(() => undefined);
@@ -134,10 +131,42 @@ export function placeBrowserWindow(page, rect, { baseline, confirmed, attempted,
     const waitForBounds = async (ready, pollingSignal = signal) => {
       while (true) {
         const observed = await readBounds(pollingSignal);
-        if (ready(observed)) return observed;
+        if (await ready(observed, pollingSignal)) return observed;
         await setTimeout(35, undefined, {signal: pollingSignal});
       }
     };
+    // Desktop reserves 1288 physical pixels for the normal X11 frame when they fit.
+    const narrow = process.platform === 'linux' && process.env.DISPLAY &&
+      rect.width < 1288 && page.viewportSize?.() === null;
+    const minimumWidth = Math.min(rect.width, 1280);
+    const maximized = {...requested, windowState:'maximized'};
+    const viewport = async (pollingSignal = signal) => (await send('Runtime.evaluate', {
+      expression: '({width:innerWidth,scale:devicePixelRatio,x:screen.availLeft,y:screen.availTop,' +
+        'workWidth:screen.availWidth,workHeight:screen.availHeight})', returnByValue:true,
+    }, pollingSignal)).result.value;
+    const fillsWorkArea = view => view?.scale === 1 && view.x === rect.x && view.y === rect.y &&
+      view.workWidth === rect.width && Math.abs(view.workHeight - rect.height) <= 1;
+    const fitsMaximized = async (observed, pollingSignal) => {
+      if (!observed || !matches(observed, maximized)) return false;
+      const view = await viewport(pollingSignal);
+      return fillsWorkArea(view) && view.width >= minimumWidth;
+    };
+    const confirm = async observed => {
+      if (!narrow) return observed;
+      const view = await viewport();
+      if (!fillsWorkArea(view) || view.width >= minimumWidth) return observed;
+      const current = await readBounds();
+      if (!current) return 'layout-unavailable';
+      if (!matches(current, observed, 0)) return 'moved';
+      if (mayPlace && !mayPlace()) return 'unchanged';
+      onAttempt?.(maximized);
+      await send('Browser.setWindowBounds', {windowId, bounds:{windowState:'maximized'}});
+      return waitForBounds(fitsMaximized, deadline(signal, 350));
+    };
+    // Confirm an existing full-width placement before considering a restore.
+    if (narrow && await fitsMaximized(bounds)) return bounds;
+    if (matches(bounds, expected)) return confirm(bounds);
+    if (confirmed || recovered) return 'unchanged';
     if (resume || bounds.windowState !== 'normal') {
       signal.throwIfAborted();
       // Read back while the restore reply is outstanding so a lost reply can still leave observed bounds.
@@ -145,12 +174,14 @@ export function placeBrowserWindow(page, rect, { baseline, confirmed, attempted,
         ? await awaitRestore(readBounds, observation, undefined, onRestore, signal)
         : await awaitRestore(readBounds, {before:bounds}, send('Browser.setWindowBounds', {windowId, bounds:{windowState:'normal'}}),
           onRestore, signal);
-      if (typeof restored === 'string' || matches(restored, expected)) return restored;
+      if (typeof restored === 'string') return restored;
+      if (matches(restored, expected)) return confirm(restored);
     }
     signal.throwIfAborted();
     onAttempt?.(expected);
     await send('Browser.setWindowBounds', {windowId, bounds:requested});
-    return waitForBounds(observed => observed && matches(observed, expected), deadline(signal, 350));
+    const placed = await waitForBounds(observed => observed && matches(observed, expected), deadline(signal, 350));
+    return confirm(placed);
   }, signal);
 }
 
