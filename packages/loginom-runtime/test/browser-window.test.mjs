@@ -1,5 +1,6 @@
 import test from "node:test"
 import assert from "node:assert/strict"
+import childProcess from "node:child_process"
 import { placeBrowserWindow, prepareBrowserWindow, readWindowBounds, showBrowserWindow } from "../src/browser-window.mjs"
 
 test("show restores and raises the owning target and reports only confirmed focus", async () => {
@@ -531,4 +532,67 @@ test("startup preserves right alignment if Chromium enforces a wider minimum tha
   const page = { isClosed: () => false, context: () => ({ async newCDPSession() { return cdp } }) }
   assert.deepEqual(await prepareBrowserWindow(page, { x: 563, y: 0, width: 461, height: 900 }), bounds)
   assert.deepEqual(writes, [])
+})
+
+test("X11 positioning keeps the title bar on screen and preserves the 1280 CSS pixel viewport", {
+  skip: process.platform !== "linux",
+}, async (t) => {
+  const display = process.env.DISPLAY
+  process.env.DISPLAY = ":74"
+  t.after(() => {
+    if (display === undefined) delete process.env.DISPLAY
+    else process.env.DISPLAY = display
+  })
+
+  let frame
+  t.mock.method(childProcess, "execFile", (_file, args, _options, finish) => {
+    const properties = args.includes("-root")
+      ? "_NET_CLIENT_LIST(WINDOW): window id # 0x31, 0x42\n"
+      : args.includes("0x42")
+        ? "_NET_WM_PID(CARDINAL) = 42\n_NET_FRAME_EXTENTS(CARDINAL) = " + frame.join(", ") + "\n"
+        : "_NET_WM_PID(CARDINAL) = 31\n_NET_FRAME_EXTENTS(CARDINAL) = 4, 4, 30, 4\n"
+    finish(null, properties, "")
+  })
+
+  const rect = { x: 312, y: 0, width: 1288, height: 900 }
+  const cases = [
+    { extents: [1, 1, 20, 5], browserChrome: 0 },
+    { extents: [12, 12, 25, 4], browserChrome: 0 },
+    { extents: [1, 1, 20, 5], browserChrome: 8 },
+  ]
+  for (const { extents, browserChrome } of cases) {
+    frame = extents
+    const [left, right, top, bottom] = frame
+    const normal = { windowState: "normal", left: rect.x, top, width: 1300, height: 800 }
+    let bounds = normal
+    const session = {
+      async send(method, params) {
+        if (method === "Browser.getWindowForTarget") return { windowId: 25, bounds }
+        if (method === "Browser.getWindowBounds") return { bounds }
+        if (method === "Runtime.evaluate") return {
+          result: { value: { x: 0, y: 0, workWidth: 1600, workHeight: 900, width: bounds.width - browserChrome, scale: 1 } },
+        }
+        if (method === "SystemInfo.getProcessInfo") return { processInfo: [{ type: "browser", id: 42 }] }
+        assert.equal(method, "Browser.setWindowBounds")
+        bounds = { ...bounds, ...params.bounds }
+      },
+      async detach() {},
+    }
+    const page = {
+      isClosed: () => false,
+      viewportSize: () => null,
+      context: () => ({
+        async newCDPSession() { return session },
+        browser: () => ({ async newBrowserCDPSession() { return session } }),
+      }),
+    }
+
+    assert.deepEqual(await prepareBrowserWindow(page, rect), bounds)
+    assert.equal(bounds.top - top, 0, "title bar starts at the top of the work area")
+    assert.equal(bounds.top + bounds.height + bottom, 900, "bottom frame stays in the work area")
+    assert.ok(bounds.left - left >= 0)
+    assert.equal(bounds.left + bounds.width + right, 1600, "the framed window is right-aligned")
+    assert.ok(bounds.width - browserChrome >= 1280, "the usable viewport stays at least 1280 CSS pixels")
+    assert.deepEqual(await placeBrowserWindow(page, rect, { baseline: bounds }), bounds)
+  }
 })
