@@ -113,7 +113,8 @@ export default function PermissionPrompt(props: PermissionDockInput) {
       : operation
 
   const input = uploading || copy ? [] : Option.getOrElse(Option.map(decodeInput(request.metadata?.input), Object.entries), () => [])
-  const resources = uploading || copying || exports ? [] : request.resources.filter((resource) => !save || resource !== "*")
+  const showsCommand = request.action === "shell" && input.some(([key, value]) => key === "command" && isString(value))
+  const resources = uploading || copying || exports || showsCommand ? [] : request.resources.filter((resource) => !save || resource !== "*")
   const decodeFailure = Schema.is(Schema.Struct({ type: Schema.Literal("not_grantable") }))
 
   function receipt(decision: keyof typeof traces) {
@@ -211,7 +212,7 @@ export default function PermissionPrompt(props: PermissionDockInput) {
           <For each={input}>
             {([key, value]) => (
               <li>
-                <code>
+                <code class={showsCommand && key === "command" ? "whitespace-pre-wrap" : undefined}>
                   {key}: {isString(value) ? value : JSON.stringify(value)}
                 </code>
               </li>

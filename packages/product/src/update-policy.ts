@@ -27,7 +27,7 @@ export function parseUpdateAdminPolicy(value: unknown): UpdateAdminPolicy {
   const channel = "channel" in value ? value.channel : undefined
   const feedUrl = "feedUrl" in value ? value.feedUrl : undefined
   const network = "network" in value ? value.network : undefined
-  if (network !== undefined && network !== "online" && network !== "device")
+  if (network !== undefined && network !== "online" && network !== "intranet" && network !== "device")
     throw new UpdateAdminPolicyError("network")
   if (updates !== undefined && updates !== "on" && updates !== "off") throw new UpdateAdminPolicyError("updates")
   if (channel !== undefined && channel !== "stable" && channel !== "unstable") throw new UpdateAdminPolicyError("channel")
@@ -44,7 +44,9 @@ export function parseUpdateAdminPolicy(value: unknown): UpdateAdminPolicy {
 
 /** A device restriction in either the profile or the machine policy blocks downloads. */
 export function resolveUpdateNetwork(profile: Mode, policy: UpdateAdminPolicy): Mode {
-  return profile === "device" || policy.network === "device" ? "device" : "online"
+  if (profile === "device" || policy.network === "device") return "device"
+  if (profile === "intranet" || policy.network === "intranet") return "intranet"
+  return "online"
 }
 
 export function resolveUpdateSettings(input: {
@@ -58,7 +60,7 @@ export function resolveUpdateSettings(input: {
   const channel = policy.channel ?? input.preference ?? "stable"
   const builtIn = network === "online" && policy.feedUrl === undefined
 
-  if (network !== "device" && policy.feedUrl) {
+  if (policy.feedUrl && (network === "online" || (network === "intranet" && policy.updates === "on"))) {
     const base = parseUpdateFeed(policy.feedUrl)
     const source = { kind: "policy" as const, feed: new URL(channel + "/", base).href, base: base.href }
     return { network, channel, builtIn, source }

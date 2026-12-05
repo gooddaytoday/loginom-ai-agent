@@ -7,7 +7,7 @@ import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node
 import { dirname, join } from "node:path"
 import { tmpdir } from "node:os"
 
-for (const scenario of ["foreign-socket", "natural-exit", "browser-log", "reply-log", "terminal-log", "resource-fifo-audit-error", "resource-fifo-success", "save-without-stream-size"]) test(`checked managed close: ${scenario}`, {
+for (const scenario of ["foreign-socket", "natural-exit", "browser-log", "reply-log", "terminal-log", "resource-fifo-audit-error", "resource-fifo-success", "version-unavailable", "save-without-stream-size"]) test(`checked managed close: ${scenario}`, {
   skip: (scenario === "terminal-log" || scenario.startsWith("resource-fifo")) && process.platform !== "linux" && "Linux FIFO fixture",
 }, async (t) => {
   const heldSocket = scenario === "foreign-socket"
@@ -53,6 +53,16 @@ for (const scenario of ["foreign-socket", "natural-exit", "browser-log", "reply-
     "client/node_modules/@playwright/mcp/package.json": '{"type":"commonjs","main":"index.js"}',
     "client/node_modules/@playwright/mcp/index.js": "exports.createConnection=async()=>({connect:async()=>{},close:async()=>{}})",
     "browser.json": "{}",
+  }
+  if (scenario === "version-unavailable") {
+    files["src/connection-check.mjs"] = `
+      export const loginomAddress = value => value;
+      export async function loginBrowser() {
+        const page = { evaluate: () => null, on() {} };
+        return { context: { close: async () => {} }, page };
+      }
+      export const reauthenticateReloadedPage = () => {};
+    `
   }
   for (const [name, contents] of Object.entries(files)) {
     await mkdir(dirname(join(directory, name)), { recursive: true })
@@ -128,7 +138,9 @@ for (const scenario of ["foreign-socket", "natural-exit", "browser-log", "reply-
   child.send({ id: "start", operation: "start", input: { protocol: 1, generation: 1, chat: "fixture",
     stateDir: join(directory, "state"), resources: directory, endpoint: "http://example.test",
     connection: { url: "http://example.test", username: "fixture", password: "", apiKey: "fixture" } } })
-  assert.equal((await ready)[0].result?.ready, true)
+  const [startReply] = await ready
+  assert.equal(startReply.result?.ready, true)
+  if (scenario === "version-unavailable") assert.equal(Object.hasOwn(startReply.result, "loginomVersion"), false)
   if (save) {
     const input = { name: "dock_action_run", arguments: { action_key: "package.save_as", operation_id: "save",
       parameters: { path: "/fixture/packages/target.lgp" } } }

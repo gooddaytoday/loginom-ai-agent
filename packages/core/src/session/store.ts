@@ -12,7 +12,7 @@ import { SessionHistory } from "./history.js"
 import { MessageDecodeError } from "./error.js"
 import { SessionMessage } from "./message.js"
 import { Session } from "@opencode/schema/session"
-import { SessionMessageTable, SessionTable } from "./sql.js"
+import { SessionMessageTable, SessionTable, temporaryForkMarker } from "./sql.js"
 import { fromRow } from "./info.js"
 
 const ListInputBase = {
@@ -54,6 +54,8 @@ function searchPattern(query: string) {
   }).join("")}*`
 }
 
+const temporaryFork = sql`json_extract(${SessionTable.fork_boundary}, ${"$." + temporaryForkMarker})`
+
 export type MessagesInput = {
   sessionID: Session.ID
   limit?: number
@@ -68,6 +70,7 @@ export type MessagesInput = {
 export interface Interface {
   readonly get: (sessionID: Session.ID) => Effect.Effect<Session.Info | undefined>
   readonly treeIDs: (root: Session.ID) => Effect.Effect<readonly Session.ID[]>
+  readonly listTemporaryForks: () => Effect.Effect<readonly Session.ID[]>
   readonly list: (input?: ListInput) => Effect.Effect<Session.Info[]>
   readonly messages: (input: MessagesInput) => Effect.Effect<SessionMessage.Info[], MessageDecodeError>
   readonly context: (sessionID: Session.ID) => Effect.Effect<SessionMessage.Info[], MessageDecodeError>
@@ -193,6 +196,16 @@ const layer = Layer.effect(
         }
         return [...ordered]
       }),
+      listTemporaryForks: Effect.fn("SessionStore.listTemporaryForks")(function* () {
+        const rows = yield* db
+          .select({ id: SessionTable.id })
+          .from(SessionTable)
+          .where(sql`${temporaryFork} is 1`)
+          .all()
+          .pipe(Effect.orDie)
+
+        return rows.map(({ id }) => id)
+      }),
       list: Effect.fn("SessionStore.list")(function* (input = {}) {
         if (input.searchField === "prompt" && Array.from(input.search?.trim() ?? "").length < 3) return []
 
@@ -200,7 +213,7 @@ const layer = Layer.effect(
         const requestedOrder = input.order ?? "desc"
         const order = direction === "previous" ? (requestedOrder === "asc" ? "desc" : "asc") : requestedOrder
         const sortColumn = input["experimental.sortBy"] === "created" ? SessionTable.time_created : SessionTable.time_updated
-        const conditions: SQL[] = []
+        const conditions: SQL[] = [sql`${temporaryFork} is not 1`]
         if ("directory" in input) conditions.push(eq(SessionTable.directory, input.directory))
         if (input.workspaceID) conditions.push(eq(SessionTable.workspace_id, input.workspaceID))
         if ("project" in input) conditions.push(eq(SessionTable.project_id, input.project))
@@ -254,7 +267,7 @@ const layer = Layer.effect(
         const query = db
           .select()
           .from(SessionTable)
-          .where(conditions.length > 0 ? and(...conditions) : undefined)
+          .where(and(...conditions))
           .orderBy(
             order === "asc" ? asc(sortColumn) : desc(sortColumn),
             order === "asc" ? asc(SessionTable.id) : desc(SessionTable.id),

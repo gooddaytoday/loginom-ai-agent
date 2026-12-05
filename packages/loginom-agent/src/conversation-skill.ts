@@ -8,6 +8,10 @@ export const skillDraftMarker = "loginomOwnSkillDraft"
 export const ConversationSkillRpc = Rpc.define({
   id: "loginom.conversation-skill",
   methods: {
+    fork: {
+      input: Schema.toStandardSchemaV1(Schema.Struct({ sessionID: Schema.String })),
+      output: Schema.toStandardSchemaV1(Schema.Struct({ sessionID: Schema.String })),
+    },
     available: {
       input: Schema.toStandardSchemaV1(Schema.Struct({})),
       output: Schema.toStandardSchemaV1(Schema.Struct({ available: Schema.Boolean })),
@@ -17,7 +21,7 @@ export const ConversationSkillRpc = Rpc.define({
 })
 
 export const skillDraftPrompt =
-  `Prepare a reusable Loginom skill from the work already discussed in this conversation. Write all fields in the user's language. Call ${skillDraftTool} to present it for review. Do not run any other tools or change files or packages.`
+  `Prepare a reusable Loginom skill from the work already discussed in this conversation. Base it on the user's actual task and what worked in this conversation. Turn the relevant steps and checks into instructions for similar tasks. Write all fields in the user's language. Call ${skillDraftTool} to present it for review. Do not run any other tools or change files or packages.`
 
 export const skillDraftSchema = Schema.Struct({
   name: SkillDraft.fields.name.check(Schema.isPattern(/\S/)).annotate({

@@ -4,12 +4,15 @@ import { addAbortListener } from "node:events"
 import { isDeepStrictEqual } from "node:util"
 import fs from "node:fs/promises"
 import path from "node:path"
-import { policyPath, readAdminPolicy } from "@loginom-ai-agent/loginom-host/admin-policy"
+import { policyPath } from "@loginom-ai-agent/loginom-host/admin-policy"
 import { Product } from "@loginom-ai-agent/product"
 import { policyFeedTargetAllowed, resolveUpdateSettings } from "@loginom-ai-agent/product/update-policy"
+import { MachinePolicy } from "@loginom-ai-agent/product/policy"
 import { verifyUpdateSignature } from "@loginom-ai-agent/product/update-signature"
 import { LOGINOM_AI_AGENT_VERSION } from "./version"
 import { NetworkMode } from "./network-mode"
+
+export { policyPath }
 
 // Loginom AI Agent (B2.7d): the CLI announces signed updates from the machine feed or the build's product feed.
 // Nothing here may import `@opencode/util/global`: the entry calls this right after applying the profile.
@@ -28,6 +31,7 @@ export async function notify(input: {
   isTTY?: boolean
   platform?: NodeJS.Platform
   arch?: string
+  policy?: MachinePolicy.Result
   policyFile?: string
   publicKeys?: readonly string[]
   now?: number
@@ -69,9 +73,21 @@ export async function notify(input: {
     const policyFile = input.policyFile ?? policyPath(platform, env)
     const profileSettings = path.join(input.config, "updates.json")
     const readSource = async () => {
-      const policy = await readAdminPolicy(policyFile, signal) ?? {}
-      if (policy.updates === "off") return
-      const network = await NetworkMode.read(input.config)
+      const snapshot = input.policy ?? (input.policyFile
+        ? await fs.readFile(policyFile, { encoding: "utf8", signal }).then(
+          (text) => MachinePolicy.parse(text, policyFile),
+          (error: unknown): MachinePolicy.Result => ({
+            file: policyFile,
+            ...(error instanceof Error && "code" in error && error.code === "ENOENT"
+              ? { kind: "absent" }
+              : { kind: "invalid", reason: "read" }),
+          }),
+        )
+        : await MachinePolicy.read(signal))
+      if (snapshot.kind === "invalid") return
+      const policy = snapshot.kind === "valid" ? snapshot.fields : {}
+      const network = await NetworkMode.read(input.config, { kind: "absent", file: snapshot.file })
+      if (policy.updates === "off" || policy.network === "intranet" || network === "intranet") return
       const config = await readSettings(profileSettings, signal)
       const preference = policy.channel ?? config.channel ?? "stable"
       if (preference !== "stable" && preference !== "unstable") return
@@ -136,8 +152,6 @@ export async function notify(input: {
     controller.abort()
   }
 }
-
-export { policyPath }
 
 async function readSettings(file: string, signal: AbortSignal) {
   const text = await fs.readFile(file, { encoding: "utf8", signal }).catch((error: NodeJS.ErrnoException) => {

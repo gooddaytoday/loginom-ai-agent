@@ -1,3 +1,4 @@
+import { Definition } from "@loginom-ai-agent/loginom-host/network-settings-rpc"
 import type { Context } from "@opencode/plugin/gui"
 
 export function profileService(ctx: Context) {
@@ -18,4 +19,12 @@ export async function profileDirectory(server: ReturnType<typeof profileService>
     (await server?.client.location.get({}, { signal }).catch(() => undefined))?.directory
 
   return signal.aborted ? undefined : directory
+}
+
+export async function profileNetwork(server: NonNullable<ReturnType<typeof profileService>>, signal: AbortSignal) {
+  const request = AbortSignal.any([signal, AbortSignal.timeout(12_000)])
+  const directory = await profileDirectory(server, request)
+  if (!directory) return
+  const status = await server.client.rpc(Definition).status({}, { location: { directory }, signal: request })
+  return status.network
 }

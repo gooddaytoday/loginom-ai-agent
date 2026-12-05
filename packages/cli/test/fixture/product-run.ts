@@ -23,13 +23,13 @@ export const receipt = { operation_id: "fixture-operation", status: "SUCCEEDED" 
  * Replies to each step of the agent with the next step of the script, then with "Done.", and records every request
  * body. A request without tools generates the session title; it gets a title and leaves the script alone.
  */
-export function scriptedModel(steps: Step[]) {
+export function scriptedModel(steps: Step[], hostname = "127.0.0.1") {
   const requests: { tools?: unknown; messages?: unknown }[] = []
   // Every request, the session title's too.
   const hits = { count: 0 }
   const requested = Promise.withResolvers<void>()
   const server = Bun.serve({
-    hostname: "127.0.0.1",
+    hostname,
     port: 0,
     async fetch(request) {
       if (new URL(request.url).pathname.endsWith("/receipt")) return Response.json(receipt)
@@ -70,7 +70,7 @@ export function scriptedModel(steps: Step[]) {
       )
     },
   })
-  return { server, requests, hits, requested: requested.promise, url: `http://127.0.0.1:${server.port}/v1` }
+  return { server, requests, hits, requested: requested.promise, url: `http://${hostname}:${server.port}/v1` }
 }
 
 /** A root with a CLI profile whose config names the model `test/test-model` at `url`, and a project directory. */

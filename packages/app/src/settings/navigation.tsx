@@ -4,6 +4,7 @@ import { Menu } from "@opencode/ui/menu"
 import { Tabs } from "@opencode/ui/tabs"
 import { createEffect, createMemo, ErrorBoundary, For, on, Show, type ComponentProps, type JSX } from "solid-js"
 import { useLanguage } from "@/runtime/i18n/language"
+import { PluginSlot } from "@/runtime/plugin/render"
 import { ErrorPage } from "@/shell/errors/error"
 import { CollapsedSidebarToggleSpace } from "@/shell/sidebar-toggle"
 import { isVisibleSettingsTab } from "./route"
@@ -174,6 +175,9 @@ export function SettingsNavigation(props: {
         </div>
       </aside>
       <div class="settings-content">
+        <Show when={searchable()}>
+          <PluginSlot at="settings.banner" input={{}} />
+        </Show>
         <ErrorBoundary
           fallback={(error, reset) => {
             // Keep a failed page inside the content area; choosing another page renders it again.

@@ -1978,12 +1978,14 @@ test("CLI setup writes the Host cache before saving; check and the next process 
     username: "fixture",
     password: { operation: "empty" },
   }
+  const onlineCandidate = { ...candidate, networkMode: "online" }
   const host = await launchNodeHost(input)
   try {
     const cachePath = join(root, "resource-verification.json")
     await rm(cachePath, { force: true })
     await host.request("connection.verify-resources", {})
-    const checked = (await host.request("connection.check", candidate)) as { validationId: string }
+    await expect(host.request("connection.check", candidate)).rejects.toThrow("LOGINOM_LOGIN_UNAVAILABLE")
+    const checked = (await host.request("connection.check", onlineCandidate)) as { validationId: string }
     const beforeSave = await readFile(join(root, "startup-phases.jsonl"), "utf8")
     expect(await host.request("connection.save", { revision: 0, validationId: checked.validationId })).toMatchObject({
       generation: 1,
@@ -2007,7 +2009,7 @@ test("CLI setup writes the Host cache before saving; check and the next process 
     ).rejects.toThrow("LOGINOM_RUNTIME_START_FAILED")
     await writeFile(join(resources, "browser"), "controlled browser payload")
     await host.request("connection.verify-resources", {})
-    const retry = (await host.request("connection.check", { ...candidate, revision: current.revision })) as {
+    const retry = (await host.request("connection.check", { ...onlineCandidate, revision: current.revision })) as {
       validationId: string
     }
     await host.request("connection.save", { revision: current.revision, validationId: retry.validationId })
@@ -2019,7 +2021,7 @@ test("CLI setup writes the Host cache before saving; check and the next process 
   const restored = await launchNodeHost(input)
   try {
     await restored.request("connection.check", {
-      ...candidate,
+      ...onlineCandidate,
       revision: ((await restored.request("connection.status", {})) as { revision: number }).revision,
     })
     const events = (await readFile(join(root, "startup-phases.jsonl"), "utf8"))

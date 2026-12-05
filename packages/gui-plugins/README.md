@@ -880,6 +880,8 @@ export const builtins = compose({
 })
 ```
 
+The Desktop updater reads the effective network policy while it runs.
+
 The window list adds each window entry, loaded with the app. Loginom AI Agent enables WSL on Windows (C5.7). Pairing and SSH remain hidden in the window.
 
 <!-- source: src/renderer.ts#builtins -->

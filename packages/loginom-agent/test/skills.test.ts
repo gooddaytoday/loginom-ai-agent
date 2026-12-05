@@ -3,7 +3,7 @@ import { readdirSync } from "node:fs"
 import { obsoleteSkillNames, productSkillsDirectory, reservedSkillNames } from "@loginom-ai-agent/product/skills"
 import { Skill } from "@opencode/plugin"
 import type { SkillEditor } from "@opencode/plugin/promise/skill"
-import { admits, apply, hub, type Hub } from "../src/skills"
+import { admits, apply } from "../src/skills"
 
 // Guarantee G6, ported from 0.4 `skillSource` (`a080f7725c:packages/opencode/test/product/skill-source.test.ts`). On
 // OpenCode 2 a skill has an ID (its directory) apart from its name; B2.2 grants by ID, 0.4 reserved by name, so both count.
@@ -70,7 +70,7 @@ describe("skill sources (G6)", () => {
       info("lookalike", "/project/.agents/skills/lookalike/SKILL.md", "loginom-automation"),
       info("review", "/project/.agents/skills/review/SKILL.md"),
     ])
-    apply(state.editor, catalog, hub)
+    apply(state.editor, catalog)
     expect([...state.map.keys()].toSorted()).toEqual([...reservedSkillNames, "review"].toSorted())
     for (const skill of catalog) expect(state.map.get(skill.id)).toEqual(skill)
   })
@@ -80,22 +80,19 @@ describe("skill sources (G6)", () => {
       ...reserved.map((name) => info(name, `/home/user/.claude/skills/${name}/SKILL.md`)),
       info("review", "/r"),
     ])
-    apply(state.editor, [], hub)
+    apply(state.editor, [])
     expect([...state.map.keys()]).toEqual(["review"])
   })
 
-  test("Hub adds community skills under their own IDs and cannot take a product ID or name", () => {
-    const community: Hub = {
-      skills: () => [
-        info("hub.review", "/hub/review/SKILL.md", "review"),
-        info("hub.automation", "/hub/automation/SKILL.md", "loginom-automation"),
-        info("loginom-automation", "/hub/loginom-automation/SKILL.md"),
-      ],
-    }
-    const state = editor([])
-    apply(state.editor, catalog, community)
-    expect([...state.map.keys()].toSorted()).toEqual([...reservedSkillNames, "hub.review"].toSorted())
-    expect(state.map.get("loginom-automation")).toEqual(catalog[0])
-    expect(hub.skills()).toEqual([])
+  test("ordinary sources cannot claim a Hub ID or name", () => {
+    const state = editor([
+      info("loginom.metrics", "/project/.agents/skills/loginom.metrics/SKILL.md"),
+      info("verified.review", "/profile/skills/verified.review/SKILL.md"),
+      info("community.review", "/project/.agents/skills/community.review/SKILL.md"),
+      info("other", "/project/.agents/skills/other/SKILL.md", "verified.review"),
+      info("review", "/r"),
+    ])
+    apply(state.editor, catalog)
+    expect([...state.map.keys()].toSorted()).toEqual([...reservedSkillNames, "review"].toSorted())
   })
 })

@@ -7,6 +7,8 @@ export const permissionDefaults = {
   terminal: "deny",
 } as const
 
+export const terminalClosedText = "Терминал недоступен в закрытом контуре."
+
 export type Kind = keyof typeof permissionDefaults
 type Effect = "allow" | "ask" | "deny"
 type Rule = { readonly action: string; readonly resource: string; readonly effect: Effect }
