@@ -60,6 +60,10 @@ test("compares only completed executions of the same output on the reviewed revi
       run: { kind: "executed", executionId: "copy-run", scope: "workspace" },
       table: { kind: "tableRead", executionId: "copy-run", rowCount: 107 },
     },
+    output: { node: "result", port: "out" },
   })
   assert.equal(proofs.compare({ ...review, copyHash: "unreviewed-bytes" }), undefined)
+
+  proofs.forget(copyPath)
+  assert.equal(proofs.compare(review), undefined)
 })

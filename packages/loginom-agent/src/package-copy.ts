@@ -1,12 +1,14 @@
 import {
+  CopyAccessDenied,
   CopyBusy,
+  CopySaveCheckRequest,
   CopyEmpty,
   CopyExists,
   CopyReplacement,
   CopyReply,
   CopyRestore,
   RestoreSelection,
-  CopyRevision,
+  CopyReviewSelection,
   CopySaveCheck,
   CopySaveRequest,
   CopyRollbackPath,
@@ -33,7 +35,7 @@ const errors = {
   package_busy: standard(CopyBusy),
   path_exists: standard(CopyExists),
   rollback_path_occupied: standard(CopyRollbackPath),
-  access_denied: empty,
+  access_denied: standard(CopyAccessDenied),
   copy_missing: empty,
   copy_changed: empty,
   not_applied: empty,
@@ -44,7 +46,7 @@ const rpc = {
   id: "loginom.package-copy",
   methods: {
     status: { input: standard(CopyStatusRequest), output: standard(CopyStatus), errors },
-    "check-save": { input: standard(CopyStatusRequest), output: standard(CopySaveCheck), errors },
+    "check-save": { input: standard(CopySaveCheckRequest), output: standard(CopySaveCheck), errors },
     "save-version": { input: standard(CopySaveRequest), output: standard(CopyVersion), errors },
     open: { input: standard(Schema.Struct({ ...target, path: PackagePath })), output: standard(CopyRestore), errors },
     "undo-save": { input: standard(Schema.Struct({ ...target, ...CopyUndoTarget })), output: empty, errors },
@@ -58,7 +60,7 @@ const rpc = {
       output: standard(CopyRestore),
       errors,
     },
-    discard: { input: standard(Schema.Struct({ sessionID: SessionID, revision: CopyRevision })), output: empty, errors },
+    discard: { input: standard(Schema.Struct({ ...target, ...CopyReviewSelection })), output: empty, errors },
   },
   events: {},
 } as const
@@ -115,7 +117,7 @@ export function registerPackageCopy(ctx: Plugin.Context, access: {
       case "rollback_path_occupied":
         return call.error(code, "Исходный путь временного файла копии занят. Оба файла сохранены.", data)
       case "access_denied":
-        return call.error(code, "Нет прав для изменения пакета.", {})
+        return call.error(code, "Нет прав для изменения пакета.", data)
       case "copy_missing":
         return call.error(code, "Копия пакета не найдена.", {})
       case "copy_changed":
@@ -132,8 +134,8 @@ export function registerPackageCopy(ctx: Plugin.Context, access: {
     status: async (input, call) => await access.owns(input.sessionID)
       ? ServiceHost.packageCopyStatus(input, call.signal)
       : call.error("access_denied", "Нет прав для доступа к пакету.", {}),
-    "check-save": ({ sessionID, ...review }, call) =>
-      execute(sessionID, { action: "check-save", ...review }, CopySaveCheck, call),
+    "check-save": ({ sessionID, ...selection }, call) =>
+      execute(sessionID, { action: "check-save", ...selection }, CopySaveCheck, call),
     "save-version": ({ sessionID, ...selection }, call) =>
       execute(sessionID, { action: "save-version", ...selection }, CopyVersion, call),
     open: ({ sessionID, path }, call) => execute(sessionID, { action: "open", path }, CopyRestore, call),
@@ -158,6 +160,6 @@ export function registerPackageCopy(ctx: Plugin.Context, access: {
         CopyRestore,
         call,
       ),
-    discard: ({ sessionID, revision }, call) => execute(sessionID, { action: "discard", revision }, CopyEmpty, call),
+    discard: ({ sessionID, ...selection }, call) => execute(sessionID, { action: "discard", ...selection }, CopyEmpty, call),
   })
 }
