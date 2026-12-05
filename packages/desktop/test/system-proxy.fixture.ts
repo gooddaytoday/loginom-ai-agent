@@ -3,7 +3,9 @@ import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { MessageChannel } from "node:worker_threads"
-import { desktopServiceProxy } from "@loginom-ai-agent/loginom-host/system-proxy"
+import { NodeServices } from "@effect/platform-node"
+import { DesktopProxyTimeout, desktopServiceProxy } from "@loginom-ai-agent/loginom-host/system-proxy"
+import type { EnsureOptions, StopOptions } from "@opencode/client/service"
 import { builtins } from "@opencode/gui-plugins/main"
 import { systemProxyPreference } from "@opencode/gui-plugins/updater/proxy-preference"
 import { Scope } from "@opencode/plugin/gui/host"
@@ -69,7 +71,14 @@ const { getStore } = await import("../src/main/storage/store")
 const scenario = process.argv[2]
 
 const restart = scenario === "failed update handoff"
+
 const windowsRetry = scenario === "Windows timeout and retry"
+
+const reuseRoutedService = scenario === "Windows service reuse"
+
+const windowsRecovery = scenario === "Windows service recovery" || reuseRoutedService
+
+const windowsTimeout = windowsRetry || windowsRecovery
 
 const legacyOff = scenario === "legacy off"
 
@@ -116,10 +125,10 @@ try {
           if (scenario === "failed")
             return desktopServiceProxy({ enabled, signal, environment: {}, read: () => Promise.reject(new Error()) })
 
-          if (scenario === "timeout" || ((restart || windowsRetry) && attempts.length === 1))
+          if (scenario === "timeout" || ((restart || windowsTimeout) && attempts.length === 1))
             return desktopServiceProxy(
               {
-                platform: windowsRetry ? "win32" : "linux",
+                platform: windowsTimeout ? "win32" : "linux",
                 enabled,
                 signal,
                 environment: {},
@@ -129,7 +138,7 @@ try {
                   return new Promise(() => undefined)
                 },
               },
-              scenario === "timeout" || windowsRetry ? 10 : 10_000,
+              scenario === "timeout" || windowsTimeout ? 10 : 10_000,
             )
 
           return desktopServiceProxy({
@@ -141,6 +150,87 @@ try {
             probe: async () => (scenario === "unreachable" ? "closed" : "other"),
           })
         })
+
+        if (windowsRecovery) {
+          Object.defineProperty(process, "platform", { value: "win32" })
+          process.env.XDG_STATE_HOME = profile
+          const auth = { type: "basic" as const, username: "test", password: "fixture" }
+
+          const route = reuseRoutedService
+            ? { source: "windows", hosts: ["proxy.invalid:8080"] }
+            : { source: "unavailable", hosts: [] }
+
+          const requests: string[] = []
+
+          using incumbent = Bun.serve({
+            hostname: "127.0.0.1",
+            port: 0,
+            fetch: (request) => {
+              const pathname = new URL(request.url).pathname
+              requests.push(pathname)
+
+              if (pathname !== "/api/rpc/loginom.network/status") return new Response(null, { status: 404 })
+
+              return Response.json({ output: { proxy: route } })
+            },
+          })
+
+          const previous = { url: incumbent.url.origin, auth }
+          const replacement = { url: "http://127.0.0.1:2", auth }
+          let running = true
+
+          mock.module("../src/main/service/sidecar-probe", () => ({ takeSidecarProbe: async () => previous }))
+          mock.module("@opencode/client/service", () => ({
+            Service: {
+              stop: async (options: StopOptions) => {
+                expect(options.pty).toBe("handoff")
+                running = false
+              },
+              ensure: async (options: EnsureOptions) => {
+                if (running) return previous
+                options.onStart?.("missing")
+                launches.push(options.env ?? {})
+
+                return replacement
+              },
+            },
+            headers: () => undefined,
+          }))
+          const { BackgroundService } = yield* Effect.promise(() => import("../src/main/service/background-service"))
+          const { DesktopInitialization } = yield* Effect.promise(() => import("../src/main/lifecycle/desktop-initialization"))
+          const { DesktopCli } = yield* Effect.promise(() => import("../src/main/service/desktop-cli"))
+          const { SidecarCredentials } = yield* Effect.promise(() => import("../src/main/service/sidecar-credentials"))
+
+          const layer = BackgroundService.layer.pipe(
+            Layer.provide(Layer.succeed(DesktopInitialization.Service)({ version: "fixture", systemProxy: proxy })),
+            Layer.provide(Layer.succeed(DesktopCli.Service)({
+              install: Effect.succeed("fixture"),
+              resolve: Effect.succeed({ version: "fixture", command: [] }),
+            })),
+            Layer.provide(NodeServices.layer),
+          )
+
+          yield* Effect.gen(function* () {
+            const service = yield* BackgroundService.Service
+            const first = yield* service.connection.pipe(Effect.catchDefect(Effect.succeed))
+            expect(first).toBeInstanceOf(DesktopProxyTimeout)
+            expect(proxy.setting()).toEqual({ enabled: true, status: "timeout" })
+            expect(SidecarCredentials.get()).toBeUndefined()
+            expect(running).toBe(true)
+            expect(requests).toEqual([])
+            expect(launches).toEqual([])
+
+            const endpoint = reuseRoutedService ? previous : replacement
+            expect(yield* service.connection).toMatchObject({ url: endpoint.url })
+            expect(SidecarCredentials.get()).toMatchObject({ url: endpoint.url })
+            expect(requests).toEqual(["/api/rpc/loginom.network/status"])
+            expect(launches).toEqual(
+              reuseRoutedService ? [] : [expect.objectContaining({ HTTPS_PROXY: "http://proxy.invalid:8080" })],
+            )
+          }).pipe(Effect.provide(layer))
+
+          return
+        }
 
         if (restart || windowsRetry) {
           const enteringEnsure = Promise.withResolvers<void>()

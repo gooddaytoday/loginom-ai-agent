@@ -1,4 +1,6 @@
 import { app } from "electron"
+import { Definition } from "@loginom-ai-agent/loginom-host/network-settings-rpc"
+import { serviceProxyStatus } from "@loginom-ai-agent/loginom-host/system-proxy"
 import type { Endpoint } from "@opencode/client/service"
 import { Cause, Context, Effect, FileSystem, Layer, Option, Path, Schema } from "effect"
 import { SidecarChanged } from "../../shared/ipc-rpc/events"
@@ -81,9 +83,11 @@ export const layer = Layer.effect(
   }),
 )
 
-// A compatible service the entry module already found is adopted at once; the machine still verifies it with
-// `ensure("initial")` (which also completes a terminal handoff), off the renderer's path.
+// The machine verifies an eagerly adopted service with `ensure("initial")`, off the renderer's path.
 const probe = Effect.fn("BackgroundService.probe")(function* () {
+  // Windows must resolve its proxy before any connection details reach the renderer.
+  if (process.platform === "win32") return undefined
+
   const service = yield* Effect.promise(takeSidecarProbe)
 
   if (!service) return undefined
@@ -125,14 +129,32 @@ const ensure = Effect.fn("BackgroundService.ensure")(function* (
       },
     })
 
-  const service = yield* Effect.tryPromise({
-    try: () =>
-      run().catch((error) => {
-        if (starting || !shouldRetryEnsure(setup.version, error instanceof Error ? error.message : String(error)))
-          throw error
+  const ensureCompatible = () =>
+    run().catch((error) => {
+      if (starting || !shouldRetryEnsure(setup.version, error instanceof Error ? error.message : String(error)))
+        throw error
 
-        return run(setup.cli.version)
-      }),
+      return run(setup.cli.version)
+    })
+
+  const service = yield* Effect.tryPromise({
+    try: async () => {
+      const current = await ensureCompatible()
+
+      if (starting || process.platform !== "win32") return current
+
+      const proxy = serviceProxyStatus({ ...process.env, ...env })
+
+      if (proxy.source === "bypassed" || proxy.hosts.length === 0) return current
+
+      if (await usesProxy(current, setup.client.headers(current))) return current
+
+      // An existing process keeps the environment it started with.
+      replacing()
+      await setup.client.Service.stop({ file: setup.file, pty: "handoff" })
+
+      return ensureCompatible()
+    },
     catch: (error) => (error instanceof Error ? legacyMigrationStartupError(error) : error),
   })
 
@@ -150,6 +172,19 @@ const ensure = Effect.fn("BackgroundService.ensure")(function* (
 
   return ready.credentials
 })
+
+async function usesProxy(service: Endpoint, headers: RequestInit["headers"]) {
+  const { OpenCode } = await import("@opencode/client")
+  const client = OpenCode.make({ baseUrl: serviceUrl(service).origin, headers })
+
+  const status = await client.rpc(Definition)
+    .status({}, { signal: AbortSignal.timeout(2_000) })
+    .catch(() => undefined)
+
+  const decoded = await Definition.methods.status.output["~standard"].validate(status)
+
+  return decoded.issues === undefined && decoded.value.proxy.source !== "bypassed" && decoded.value.proxy.hosts.length > 0
+}
 
 const prepare = Effect.fn("BackgroundService.prepare")(function* (mode: BackgroundServiceMachine.ConnectMode) {
   yield* Effect.logInfo("starting v2 background service")
@@ -189,9 +224,7 @@ const adopt = Effect.fn("BackgroundService.adopt")(function* (
   const fs = yield* FileSystem.FileSystem
 
   if (service.auth?.type !== "basic") throw new Error("V2 CLI background service did not provide authentication")
-  const url = new URL(service.url)
-
-  if (url.hostname === "0.0.0.0") url.hostname = "127.0.0.1"
+  const url = serviceUrl(service)
 
   const registration = yield* fs.readFileString(setup.file ?? setup.client.fallback()).pipe(
     Effect.map((text) =>
@@ -215,6 +248,14 @@ const adopt = Effect.fn("BackgroundService.adopt")(function* (
     runningVersion,
   }
 })
+
+function serviceUrl(service: Endpoint) {
+  const url = new URL(service.url)
+
+  if (url.hostname === "0.0.0.0") url.hostname = "127.0.0.1"
+
+  return url
+}
 
 function endpoint(url: string | undefined) {
   if (!url || !URL.canParse(url)) return {}

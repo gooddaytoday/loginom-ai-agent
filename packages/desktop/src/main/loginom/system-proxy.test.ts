@@ -9,6 +9,8 @@ test.each([
   "failed",
   "failed update handoff",
   "Windows timeout and retry",
+  "Windows service recovery",
+  "Windows service reuse",
 ])(
   "Desktop system proxy: %s",
   async (scenario) => {
