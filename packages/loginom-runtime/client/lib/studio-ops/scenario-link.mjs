@@ -83,7 +83,7 @@ async function connectScenarioPorts(page,task,readGraph,sameGraph,readValidation
       return {id,tid:binding.label};
     };
     const nodes=[endpoint(source,'outputs'),endpoint(target,'inputs')];
-    const inspect=geometry=>page.evaluate(inspectPorts,{task,nodes,geometry});
+    const inspect=async geometry=>page.evaluate(inspectPorts,{task,nodes,geometry});
     const exact=({source:s,output,target:t,input})=>s===source && output===0 && t===target && input===0;
     const original=before.links.filter(exact);
     const current=await inspect(!original.length);
@@ -122,17 +122,19 @@ async function connectScenarioPorts(page,task,readGraph,sameGraph,readValidation
 
     for (;;) {
       remaining();
-      // Re-read after an interrupted observation without repeating the drop.
-      const after=await read().catch(()=>{
+      // Recheck the graph and native identity together after any interrupted observation.
+      const after=await read().catch(()=>null);
+      if (after) {
+        const added=after.links.filter(exact);
+        if (!sameGraph(before,{...after,links:after.links.filter(link=>!exact(link))}))
+          throw Error('An unrelated part of the diagram changed');
         remaining();
-        return read();
-      });
-      const added=after.links.filter(exact);
-      if (!sameGraph(before,{...after,links:after.links.filter(link=>!exact(link))}))
-        throw Error('An unrelated part of the diagram changed');
-      const native=await inspect(false);
-      if (added.length===1 && added[0].native_link_guid && native.incoming.length===1 && native.incoming[0]===added[0].native_link_guid)
-        return result('SUCCEEDED');
+        const native=await inspect(false).catch(()=>null);
+        if (added.length===1 && added[0].native_link_guid && native?.incoming.length===1 && native.incoming[0]===added[0].native_link_guid) {
+          remaining();
+          return result('SUCCEEDED');
+        }
+      }
       await page.waitForTimeout(Math.min(80,remaining()));
     }
   } catch (error) {

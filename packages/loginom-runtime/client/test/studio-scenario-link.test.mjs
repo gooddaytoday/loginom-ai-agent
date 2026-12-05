@@ -14,7 +14,7 @@ const request = {
 const workflow_ref = {workflow_id:'workflow', prefix:'MF;TF', tab_tid:'tab', navigation_path:[]};
 const edge = {source:'sorting', output:0, target:'filter', input:0};
 
-function fixture(links = [], {postDropReadFailures=0} = {}) {
+function fixture(links = [], {postDropReadFailures=0,postDropInspectFailures=0} = {}) {
   const metadata = {
     workspaceReady:true, sessionId:'session', workflowRef:workflow_ref,
     workspacePreparation:{operation_id:'open', state:{
@@ -36,13 +36,14 @@ function fixture(links = [], {postDropReadFailures=0} = {}) {
   };
   const gestures = [];
   const target = {x:200,y:40};
+  let now = Date.now();
   const page = {
     mouse:{
       move:async()=>{},
       down:async()=>gestures.push('down'),
       up:async()=>{gestures.push('up'); graph.links = [...graph.links, {...edge,native_link_guid:'added'}];},
     },
-    waitForTimeout:async()=>{},
+    waitForTimeout:async ms=>{now+=ms;},
     evaluate:async (_read,args)=>{
       if (args.types) {
         if (gestures.includes('up') && postDropReadFailures>0) {
@@ -52,6 +53,10 @@ function fixture(links = [], {postDropReadFailures=0} = {}) {
         return structuredClone(graph);
       }
       if (args.context) return {state:'ready',point:target,target_ready:true};
+      if (!args.geometry && gestures.includes('up') && postDropInspectFailures>0) {
+        postDropInspectFailures--;
+        throw Error('Native link inspection interrupted after drop');
+      }
       return {source:{x:50,y:40},target,
         incoming:graph.links.filter(link=>link.target===edge.target).map(link=>link.native_link_guid)};
     },
@@ -59,7 +64,7 @@ function fixture(links = [], {postDropReadFailures=0} = {}) {
   const runtime = createActionRuntime({
     pinned:{actions:new Map(),selectors:new Map()},
     studioWorkspace:{metadata, loginomUrl:'https://studio.example/app/'},
-    execute:async code=>structuredClone(await runInNewContext(code)(page)),
+    execute:async code=>structuredClone(await runInNewContext(code,{Date:{now:()=>now}})(page)),
   });
   return {runtime, gestures, graph};
 }
@@ -88,14 +93,17 @@ test('a different existing connection on table input 0 is preserved', async ()=>
   assert.deepEqual(gestures,[]);
 });
 
-test('one interrupted graph read after the drop can settle the link without another gesture', async ()=>{
+for (const [observation,failures] of [
+  ['graph read',{postDropReadFailures:1}],
+  ['native link inspection',{postDropInspectFailures:1}],
+]) test('one interrupted '+observation+' after the drop can settle the link without another gesture', async ()=>{
   const op = findStudioOp('dock_scenario_link');
   const other = {source:'another-node',output:0,target:'sorting',input:0,native_link_guid:'existing'};
-  const {runtime,gestures,graph} = fixture([other],{postDropReadFailures:1});
+  const {runtime,gestures,graph} = fixture([other],failures);
   const nodes = structuredClone(graph.nodes);
   const result = await runtime.runStudioOp(op,request);
   const inspected = await runtime.inspect({operationId:request.operation_id});
-  assert.equal(result.status,'SUCCEEDED',JSON.stringify({result,state:inspected.output.state,links:graph.links}));
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify({result,state:inspected.output.state,links:graph.links,gestures}));
   assert.equal(inspected.output.state,'resolved');
   assert.equal(runtime.hasUnsettledWork(),false);
   assert.equal((await runtime.runStudioOp(op,{...request,operation_id:'next-link'})).status,'SUCCEEDED');
@@ -104,15 +112,22 @@ test('one interrupted graph read after the drop can settle the link without anot
   assert.deepEqual(gestures,['down','up']);
 });
 
-test('unreadable post-drop graph keeps the operation pending and prevents another drag', async ()=>{
+for (const [observation,failures] of [
+  ['graph',{postDropReadFailures:Infinity}],
+  ['native link identity',{postDropInspectFailures:Infinity}],
+]) test('unreadable post-drop '+observation+' at the deadline keeps Dock pending after one drag', async ()=>{
   const op = findStudioOp('dock_scenario_link');
-  const {runtime,gestures} = fixture([],{postDropReadFailures:Infinity});
+  const {runtime,gestures,graph} = fixture([],failures);
   const result = await runtime.runStudioOp(op,request);
   assert.equal(result.status,'AMBIGUOUS');
+  assert.match(result.error.message,/deadline elapsed/);
   assert.equal(result.effect_possible,true);
+  assert.equal(result.cleanup_complete,false);
+  assert.equal(runtime.hasUnsettledWork(),true);
   assert.equal((await runtime.inspect({operationId:request.operation_id})).output.state,'pending');
   assert.deepEqual(await runtime.runStudioOp(op,request),result);
   await assert.rejects(runtime.runStudioOp(op,{...request,operation_id:'retry-link'}),/pending Dock operation/);
+  assert.deepEqual(graph.links,[{...edge,native_link_guid:'added'}]);
   assert.deepEqual(gestures,['down','up']);
 });
 
