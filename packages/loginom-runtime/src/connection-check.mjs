@@ -2,7 +2,7 @@ import { createRequire } from "node:module"
 import { mkdir } from "node:fs/promises"
 import { join } from "node:path"
 import { browserDownloadScript } from "../client/lib/browser-downloads.mjs"
-import { browserDownloadEnvironment, browserLaunch, prepareBrowserProfile } from "../client/lib/browser-launch.mjs"
+import { browserDownloadEnvironment, browserLaunch, chromiumFeatureOptions, prepareBrowserProfile } from "../client/lib/browser-launch.mjs"
 import { createRedactor } from "../client/lib/redact.mjs"
 import { createExecutionJournal } from "../client/lib/execution-journal.mjs"
 import { connectionTimelineScript } from "../client/lib/connection-recovery.mjs"
@@ -451,6 +451,15 @@ export async function loginBrowser({ browserPath, profile, candidate, httpCacheP
   const { chromium } = require("playwright-core")
   await phase({ phase: "browser.dependencies", status: "ready", duration_ms: Math.round(performance.now() - dependenciesStarted) })
   const launch = browserLaunch(headless, process.platform, process.env, desktopWindow, windowBounds)
+  const chromiumOptions = await chromiumFeatureOptions([
+    // Browser traffic is always direct; backend proxy policy is independent.
+    "--no-proxy-server",
+    ...browserLoggingArguments(profile),
+    ...(httpCachePath && !keepOpen ? [`--disk-cache-dir=${httpCachePath}`, "--disk-cache-size=16777216"] : []),
+    ...launch.args,
+    ...(!headless && process.platform === "linux" && process.env.WAYLAND_DISPLAY &&
+      (process.env.XDG_SESSION_TYPE === "wayland" || !process.env.DISPLAY) ? ["--ozone-platform=wayland"] : []),
+  ])
   const profileStarted = performance.now()
   await phase({ phase: "browser.profile", status: "starting" })
   await prepareBrowserProfile(profile, downloadsPath)
@@ -483,22 +492,7 @@ export async function loginBrowser({ browserPath, profile, candidate, httpCacheP
       // Windows, mutating the signed/manifested application payload. Keep all
       // browser state and diagnostics inside the disposable session profile.
       env: { ...browserEnvironment(profile), ...browserDownloadEnvironment(downloadsPath && profile) },
-      args: [
-        // Browser traffic is always direct; backend proxy policy is independent.
-        "--no-proxy-server",
-        ...browserLoggingArguments(profile),
-        ...(httpCachePath && !keepOpen ? [`--disk-cache-dir=${httpCachePath}`, "--disk-cache-size=16777216"] : []),
-        ...launch.args,
-        ...(!headless
-          ? [
-              ...(process.platform === "linux" &&
-              process.env.WAYLAND_DISPLAY &&
-              (process.env.XDG_SESSION_TYPE === "wayland" || !process.env.DISPLAY)
-                ? ["--ozone-platform=wayland"]
-                : []),
-            ]
-          : []),
-      ],
+      ...chromiumOptions,
       viewport: launch.viewport,
     })
     .catch(async error => {

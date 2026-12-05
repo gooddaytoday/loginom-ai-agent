@@ -4,7 +4,7 @@ import { appendFile } from "node:fs/promises"
 import { isAbsolute, join } from "node:path"
 import { createHook } from "node:async_hooks"
 import { browserEnvironment, browserLoggingArguments } from "./connection-check.mjs"
-import { browserLaunch, prepareBrowserProfile } from "../client/lib/browser-launch.mjs"
+import { browserLaunch, chromiumFeatureOptions, prepareBrowserProfile } from "../client/lib/browser-launch.mjs"
 import { startupDiagnostic } from "../client/lib/catalog.mjs"
 
 if (!process.send) throw Error("LOGINOM_PRIVATE_IPC_REQUIRED")
@@ -133,7 +133,7 @@ async function dispatch(message) {
           handleSIGTERM: false,
           handleSIGHUP: false,
           env: browserEnvironment(profile),
-          args: ["--no-proxy-server", ...browserLoggingArguments(profile), ...launch.args],
+          ...await chromiumFeatureOptions(["--no-proxy-server", ...browserLoggingArguments(profile), ...launch.args]),
         })
         await phase({ phase: "browser.launch", status: "ready", duration_ms: Math.round(performance.now() - started) })
         const page = state.context.pages()[0] ?? (await state.context.newPage())
