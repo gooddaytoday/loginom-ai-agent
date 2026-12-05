@@ -499,7 +499,7 @@ export function createTabularTransformNodeSupport({targetOrigin,targetBuild,wait
     requireValue(now()<deadline,'Original node release deadline elapsed');
     enter({signal,deadline,document_id:state.request.document_id,workflow_ref:state.request.workflow_ref,node:state.node});
     signal?.throwIfAborted();
-    return releasePendingNode({operation,channel,deadline,now,readReceipt:options.readReceipt});
+    return releasePendingNode({operation,channel,deadline,now,readReceipt:reference=>options.readReceipt(reference,{signal,deadline})});
    },
    async recoveryReleasePending(state,{signal}={}){
     const deadline=now()+NODE_RELEASE_BUDGET_MS;
