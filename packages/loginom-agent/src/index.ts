@@ -49,6 +49,8 @@ import { ServiceHost } from "./host"
 import { windowsRpc } from "./windows-rpc"
 import { localFiles } from "./local-file"
 import { nodeOutputRpc, readNodeOutput, type ReadNodeOutputMessage } from "./node-output"
+import { checkAfterCopyRefusal, checkKey, checkPrompt, clearPackageCheck, decodeCheck, improvementKey, packageCheck, prepareCheck } from "./package-check"
+import { improveCheckMarker } from "@loginom-ai-agent/loginom-host/package-check-rpc"
 import { packageDocs } from "./package-docs"
 import { ClosePackageInput, PackageActionReply, packageStateRpc } from "./package-state-contract"
 import { decodeLoginomMetadata } from "./loginom-metadata"
@@ -59,8 +61,9 @@ import { packageVariablesHandler } from "./package-variables"
 import { PackageVariablesSnapshot, packageVariablesRpc } from "./package-variables-contract"
 import {
   classify,
+  comparisonExportRequest,
+  copyQuestion,
   conversationGrantable,
-  declinedText,
   deniedKinds,
   deniedKindsText,
   isDecline,
@@ -223,7 +226,9 @@ export default (
       const text = await ctx.storage.get(instructionsKey)
       return { text: typeof text === "string" ? text : "" }
     }
-    const pending = new Map<string, typeof Runner.methods.start.input.Type>()
+    type ReviewGrant = { sessionID: string; profile: "package-check"; admit: () => Promise<boolean> }
+    const pending = new Map<string, typeof Runner.methods.start.input.Type | ReviewGrant>()
+    const checking = new Set<string>()
     // A dashboard's work folder confines every session of its Location to `loginom-dashboard` for good (B2.9b, 0.4
     // `baseProfile`): no skill, attachment or wizard grant changes it, and a subsession or a fork lives here too.
     const dashboard = Dashboard.latch(ctx.location.directory)
@@ -292,6 +297,7 @@ export default (
       const user = active.user
       if (!user || active.inherited) return "default"
       const wizard = user.metadata?.[token] === true ? await ctx.storage.get(wizardKey(sessionID, user.id)) : undefined
+      if (wizard === "package-check") return wizard
       let current = next("default", wizard)
       for (const skill of user.skills ?? []) current = attached(current, skill.id)
       for (const call of active.tools) if (call.name === "skill") current = attached(current, call.input.id)
@@ -307,7 +313,7 @@ export default (
     const profile = async (sessionID: string): Promise<Profile> => {
       if (dashboard()) return "loginom-dashboard"
       const current = await turn(sessionID)
-      return current.steering ? "default" : current.profile
+      return current.steering && current.profile !== "package-check" ? "default" : current.profile
     }
     // A dashboard session sees none of its Location's MCP servers: no tools, resources or prompts (0.4 `allowsMcp`).
     await ctx.mcp.transform((editor) => {
@@ -528,7 +534,7 @@ export default (
       const entry = classify(event.action, event.resources)
       const packageAction = conversationPackageAction(event)
       const grantScope = packageAction ?? (packagePermissionAction(event) ? undefined : entry?.kind)
-      const canGrant = eligible(entry, packageAction !== undefined)
+      const canGrant = !comparisonExportRequest(event) && eligible(entry, packageAction !== undefined)
       const granted =
         event.effect !== "deny" &&
         canGrant &&
@@ -544,6 +550,13 @@ export default (
       const packageAllowed =
         settled.effect === "ask" && canGrant && packageAction && packageGrants.get(packageAction)?.has(event.sessionID)
       event.effect = packageAllowed ? "allow" : settled.effect
+      if (event.effect === "ask" && packageAction === serverPackageCopyPermission.action && event.metadata) {
+        const input = event.metadata.input
+        if (input && typeof input === "object" && "Пакет" in input && typeof input.Пакет === "string") {
+          const connection = await ServiceHost.packageCopyConnection(AbortSignal.timeout(1_000)).catch(() => undefined)
+          if (connection) Object.assign(event.metadata, copyQuestion(input.Пакет, connection.folder))
+        }
+      }
       // A deny keeps its own reason; only a question gets the request's text (В-75).
       const message = settled.message ?? (event.effect === "ask" ? questionText(event.metadata) : undefined)
       if (message) event.message = message
@@ -608,6 +621,10 @@ export default (
       )
       fileTools(files, profiles).forEach((tool) => editor.add(tool))
       editor.add(packageDocs(files, ctx.location.directory, resources, deliveredDocumentation))
+      editor.add(packageCheck(ctx, async (sessionID) => {
+        const active = await ctx.session.experimental.activePrompt({ sessionID })
+        if (await deliveredProfile(sessionID, active) === "package-check") return active
+      }))
     })
 
     // Bind the Host run and refresh its Dock catalog before the request takes its tool snapshot.
@@ -653,10 +670,12 @@ export default (
       ] as const
       for await (const event of ctx.event.subscribe({ types: [...types], signal: stop.signal })) {
         if (event.type === "session.execution.started") {
-          void hold(event.data.sessionID)
+          if (!checking.has(event.data.sessionID) && await profile(event.data.sessionID).catch(() => undefined) !== "package-check")
+            void hold(event.data.sessionID)
           continue
         }
         if (event.type === "session.deleted") {
+          await clearPackageCheck(ctx.storage, event.data.sessionID).catch(() => undefined)
           const prefix = conversationPrefix(event.data.sessionID)
           const packageActions = [localPackageUploadPermission.action, serverPackageCopyPermission.action]
           for (const action of packageActions) packageGrants.get(action)?.delete(event.data.sessionID)
@@ -706,6 +725,7 @@ export default (
         repeats.reset(event.sessionID)
         if (current.task && !current.inherited) receipts.start(event.sessionID, current.task)
       }
+      if (current.profile === "package-check") return
       void hold(event.sessionID)
       // The Host may finish starting after Dock skips this tool snapshot.
       if (ServiceHost.connectionSettings.startup() === "starting") hostStarting.add(event.sessionID)
@@ -826,9 +846,22 @@ export default (
       if (event.status === "error") {
         // The user's «Отклонить» and a rule's deny reach the model as text, so it explains and the turn goes on (B2.6b,
         // В-75). A Location that shuts down (a reload) cancels its open questions with the same decline; that one stays.
-        const text = refusal(event.error.error)
-        if (!text || (text === declinedText && isDecline(await rules(event, marker)))) return
-        event.error = new Tool.Error({ message: text, metadata: { ...event.error.metadata, ...refusalMetadata(text) } })
+        const { input } = event
+        const copyForEdit = event.tool === "loginom_dock_prepare" && input != null && typeof input === "object" &&
+          "copy_for_edit" in input && input.copy_for_edit === true
+        const cause = event.error.error
+        const text = refusal(cause, copyForEdit)
+        if (!text || (isDecline(cause) && isDecline(await rules(event, marker)))) return
+        const connection = copyForEdit && await ServiceHost.packageCopyConnection(AbortSignal.timeout(1_000)).catch(() => undefined)
+        const lease = connection ? await runs.get(event.sessionID)?.lease : undefined
+        const metadata = {
+          ...event.error.metadata,
+          ...refusalMetadata(text),
+          ...(connection && lease?.generation === connection.generation && {
+            loginomCopyRefusal: JSON.stringify([connection.generation, connection.identity]),
+          }),
+        }
+        event.error = new Tool.Error({ message: text, metadata })
         return
       }
     })
@@ -842,16 +875,27 @@ export default (
       if (event.prompt.agents?.length && dashboard())
         throw new Error("LOGINOM_SCOPE_DENIED: a dashboard session does not run subagents")
       const value = event.metadata?.[token]
-      if (event.metadata) delete event.metadata[token]
+      const improve = event.metadata?.[improveCheckMarker] === true
+      if (event.metadata) {
+        delete event.metadata[token]
+        delete event.metadata[improveCheckMarker]
+      }
+      if (improve && event.operation !== "edit") {
+        const check = decodeCheck(await ctx.storage.get(checkKey(event.sessionID)))
+        if (check._tag === "None" || !check.value.checkedSource) throw Error("PACKAGE_CHECK_RECHECK_REQUIRED")
+        await ctx.storage.set(improvementKey(event.sessionID, event.messageID), check.value.checkedSource)
+        event.delivery = "queue"
+      }
       if (event.operation === "edit" || event.delivery === "queue") return
       turns.delete(event.sessionID)
       const wizard = typeof value === "string" ? pending.get(value) : undefined
       const authorized = typeof value === "string" && wizard?.sessionID === event.sessionID
       if (authorized) {
-        pending.delete(value)
+        if (wizard.profile === "package-check" && !await wizard.admit()) throw Error("PACKAGE_CHECK_SCOPE_DENIED")
         await ctx.storage.set(wizardKey(event.sessionID, event.messageID), wizard.profile)
+        pending.delete(value)
         // The run's package copy and document names belong to this prompt only, like its access receipt.
-        if (wizard.documentationFile)
+        if (wizard.profile !== "package-check" && wizard.documentationFile)
           await ctx.storage.set(documentationKey(event.sessionID, event.messageID), {
             filename: wizard.documentationFile,
             custom: wizard.customDocumentation === true,
@@ -921,6 +965,57 @@ export default (
         const session = await readSession(sessionID)
         return session?.location.directory === directory && session.location.workspaceID === undefined
       }),
+      startCheck: async ({ sessionID, source, goal, locale }, { signal }) => {
+        if (dashboard() || checking.has(sessionID)) return { granted: false }
+        checking.add(sessionID)
+        const key = crypto.randomUUID()
+        let prepared = false
+        const storageKey = checkKey(sessionID)
+        let previous: Schema.Json | undefined
+        try {
+          if (!(await ownsSession(sessionID))) return { granted: false }
+          previous = await ctx.storage.get(storageKey)
+          const existing = await ctx.session.experimental.activePrompt({ sessionID })
+          const eligible = async () => {
+            const active = await ctx.session.experimental.activePrompt({ sessionID })
+            if (active.steering || active.user?.id !== existing.user?.id) return false
+            if (!active.user) return previous == null
+            if (source.kind !== "loginom" || active.inherited) return false
+            const session = await ctx.session.get({ sessionID })
+            if (!session.time.idle || (session.time.busy ?? 0) > session.time.idle) return false
+            const connection = await ServiceHost.packageCopyConnection(signal).catch(() => undefined)
+            if (!connection || source.generation !== connection.generation) return false
+            return checkAfterCopyRefusal(await ctx.session.context({ sessionID }), source.path,
+              JSON.stringify([connection.generation, connection.identity]))
+          }
+          if (!await eligible()) return { granted: false }
+          const check = await prepareCheck(source, signal)
+          signal.throwIfAborted()
+          await ctx.storage.set(storageKey, check)
+          prepared = true
+          let stale = false
+          pending.set(key, { sessionID, profile: "package-check", admit: async () => {
+            stale = !await eligible()
+            return !stale
+          } })
+          signal.throwIfAborted()
+          await ctx.session.prompt({ sessionID, text: checkPrompt(check.name, goal, locale), metadata: { [token]: key } })
+            .catch((error) => { if (!stale) throw error })
+          const granted = !pending.has(key)
+          if (signal.aborted && granted) await ctx.session.interrupt({ sessionID })
+          signal.throwIfAborted()
+          return { granted }
+        } finally {
+          try {
+            if (pending.delete(key) && prepared) {
+              if (previous == null) await ctx.storage.remove(storageKey)
+              else await ctx.storage.set(storageKey, previous)
+            }
+          } finally {
+            checking.delete(sessionID)
+          }
+        }
+      },
       start: async (input) => {
         if (
           input.documentationFile &&
@@ -1270,7 +1365,10 @@ export default (
         if (!request) return closed()
         const entry = classify(request.action, request.resources)
         const packageAction = conversationPackageAction(request)
-        if (!entry || !eligible(entry, packageAction !== undefined) || (packagePermissionAction(request) && !packageAction))
+        if (
+          !entry || comparisonExportRequest(request) || !eligible(entry, packageAction !== undefined) ||
+          (packagePermissionAction(request) && !packageAction)
+        )
           return call.error("not_grantable", `${request.action} is asked for every time`, { action: request.action })
         // A kind the administrator's policy denies, whole or in one of its entries, is a locked row: its requests are
         // answered one at a time (B2.6c, ux-spec «строки с замком в разговоре не разрешить»).
@@ -1323,8 +1421,8 @@ export default (
             .filter((item) => {
               const other = classify(item.action, item.resources)
               const otherPackage = conversationPackageAction(item)
-              return eligible(other, otherPackage !== undefined) && other?.kind === entry.kind &&
-                (packageAction ? otherPackage === packageAction : !packagePermissionAction(item))
+              return !comparisonExportRequest(item) && eligible(other, otherPackage !== undefined) &&
+                other?.kind === entry.kind && (packageAction ? otherPackage === packageAction : !packagePermissionAction(item))
             })
             .map((item) => ctx.permission.reply({ sessionID: input.sessionID, requestID: item.id, decision: "once" })),
         )

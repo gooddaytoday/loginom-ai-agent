@@ -106,6 +106,19 @@ export function replacementFingerprint({ originalPath, copyPath, originalHash, c
   return createHash("sha256").update(JSON.stringify(identity)).digest("hex")
 }
 
+export function packageCopySaveKey({ revision, fingerprint }) {
+  return createHash("sha256").update(JSON.stringify(["packageCopy", { action: "save-version", revision, fingerprint }])).digest("hex")
+}
+
+export function legacyPackageSaveFingerprint(state, { copyPath, revision }, versionPath) {
+  const { copy, versions } = state
+  const version = versions?.[versionPath]
+  if (copy?.path !== copyPath || copy.review !== revision || !copy.baseline || !copy.reviewID ||
+      version?.review !== revision || !version.sourceHash) return undefined
+  return replacementFingerprint({ originalPath: copy.original, copyPath, originalHash: copy.baseline,
+    copyHash: version.sourceHash, reviewID: copy.reviewID })
+}
+
 export function legacyCopyTarget(state, request) {
   if (!request.recordID) return false
   const path = request.path ?? request.sourcePath ?? request.backupPath
@@ -151,6 +164,8 @@ export async function readPackageCopyStatus(file, { copyPath, revision }) {
       return selection?.fingerprint && (!selection.recordID || state.versions[selection.sourcePath]?.sourceHash)
         ? { kind: "pending", action: "replace-original", ...selection } : { kind: "unavailable" }
     }
+    if (pending.action === "save-version" && pending.input?.fingerprint)
+      return { kind: "pending", action: "save-version", fingerprint: pending.input.fingerprint }
     return { kind: "pending", action: pending.action }
   }
   const backup = Object.entries(state.backups).find(([, value]) => value.review === revision)
@@ -160,7 +175,8 @@ export async function readPackageCopyStatus(file, { copyPath, revision }) {
   const version = Object.entries(state.versions).find(([, value]) => value.review === revision && !value.undone)
   if (version && !version[1].sourceHash) return { kind: "unavailable" }
   if (version) return {
-    kind: "saved", path: version[0], name: posix.basename(version[0]), fingerprint: version[1].fingerprint,
+    kind: "saved", path: version[0], name: posix.basename(version[0]),
+    ...(version[1].fingerprint && { fingerprint: version[1].fingerprint }),
     recordID: copyRecordID(...version),
   }
   if (copy?.path !== copyPath || copy?.version || copy?.replacement || pending) return { kind: "stale" }
