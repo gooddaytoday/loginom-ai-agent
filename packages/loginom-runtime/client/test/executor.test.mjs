@@ -1604,7 +1604,7 @@ async function restSavePage(modified, restReference = true) {
   {FGuid:'rest',FIconCls:'bg-vendor-icon-restclient'},{FGuid:'source',FIconCls:'source'}]};
  page.onReopen=()=>{const fresh=reopenNative();fresh.Package={};fresh.HasRunningNodes=()=>false;fresh.ReadOnly=false;};
  page.app.Application.FInstance.FMainForm.FMapTree={PackageNodes:{Count:1,Items:()=>card.Controller.Node.data.node.ParentNode},
-  FServerConnection:{Connected:true,UserName:'save-user',Session:{IsPackageModified:async()=>{
+  FServerConnection:{Connected:true,UserName:'save-user',FSession:{},FRemoteSession:{},Session:{IsPackageModified:async()=>{
    page.modifiedReads++;return modified[Math.min(page.modifiedReads-1,modified.length-1)];
   }}}};
  page.context.location={origin:'https://loginom.invalid'};
@@ -1622,6 +1622,53 @@ async function restSavePage(modified, restReference = true) {
  page.click=async item=>{if(item.symbol==='native-save'){page.events.push('native_save');page.save();page.menu=false;return;}return click(item);};
  return page;
 }
+
+for(const action of ['package.save_checkpoint','package.save_as'])
+for(const switchAt of ['before read','during read','after read'])
+test(action+' keeps the submitted Save pending if its owner changes '+switchAt,async()=>{
+ const page=await restSavePage([false],false),binding={...page.storageBinding,loginom_build:build};
+ const {FServerConnection:connection}=page.app.Application.FInstance.FMainForm.FMapTree;
+ const engine=runtime(page,{getStorageBinding:()=>binding,
+  execute:(code,options)=>page.execute(withStorageIdentity(code,binding,options?.storageSession))});
+ const operationId='save-readback',path='/user/data/packages/clock-probe.lgp',deadlineAt=page.clock+10000;
+ const click=page.click.bind(page);
+ page.click=async item=>{
+  await click(item);
+  if(item.symbol==='file_dialog.confirm'&&page.saveWrites===1){page.clock=deadlineAt;connection.Connected=false;}
+ };
+ const stopped=await engine.run(action,{path,conflict_policy:'fail'},{operationId,deadlineAt});
+ assert.equal(stopped.output.save_deadline.last_stage,'wait_save_result');
+ assert.equal(stopped.effect_possible,true);
+ page.clock=deadlineAt+2000;
+ connection.Connected=true;
+
+ const originalSession=connection.Session,read=originalSession.IsPackageModified;
+ let replacementReads=0;
+ const replace=()=>{
+  if(switchAt!=='before read'){connection.FSession={};connection.FRemoteSession={};}
+  connection.Session={async IsPackageModified(){replacementReads++;return false;}};
+ };
+ originalSession.IsPackageModified=async proxy=>{
+  const modified=await read(proxy);
+  if(switchAt==='during read')replace();
+  return modified;
+ };
+ const evaluate=page.evaluate.bind(page);
+ page.evaluate=async(fn,input)=>{
+  if(switchAt==='before read'&&input?.packagePath===path&&!input.checkSaveOwnerOnly)replace();
+  const value=await evaluate(fn,input);
+  if(switchAt==='after read'&&value?.observation==='after_confirmed_save')replace();
+  return value;
+ };
+ const {output}=await engine.inspect({operationId});
+ assert.notEqual(connection.Session,originalSession);
+ assert.equal(output.state,'pending');
+ assert.equal(output.outcome.status,'AMBIGUOUS');
+ assert.equal(output.cleanup_confirmed,false);
+ assert.equal(engine.hasUnsettledWork(),true);
+ assert.equal(replacementReads,0);
+ assert.equal(page.saveWrites,1);
+});
 
 for(const state of ['draft','rest','collision','replacement'])
 test('bound draft Save only writes its new destination: '+state,async()=>{
@@ -2424,7 +2471,8 @@ test('the next node step accepts the issued continuation after a keep-open Save'
  const receipt=page.context.__loginomDockPreparationV1.receipts.get('prepared');
  receipt.crumbs=page.context.document.querySelectorAll(`[data-tid^="${page.prefix};cnrNaviMode;b.s_"]`)
   .map(element=>({tid:element.tid,label:element.textContent}));
- receipt.stepSession={connection,nativeSession:connection.Session,account:connection.UserName};
+ receipt.stepSession={connection,nativeSession:connection.Session,account:connection.UserName,
+  remote:connection.FRemoteSession,local:connection.FSession};
  page.context.location.pathname='/';
  const path='/user/data/packages/continued.lgp';
  const saved=await run(page,'package.save_checkpoint',{path,conflict_policy:'fail'});

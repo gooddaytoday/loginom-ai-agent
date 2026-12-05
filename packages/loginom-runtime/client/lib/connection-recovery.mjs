@@ -50,7 +50,8 @@ export async function guardLoginomConnection(page, binding, storage) {
   const unchanged=()=>sameOwner(a)
    &&current&&(saveRecovery||a.packages.length===current.length&&a.packages.every((p,i)=>p.node===current[i].node&&p.path===current[i].path));
   const confirmConnection=()=>{
-   if(captureSave&&saveKey&&proof&&!pinned)prep.saveConnectionGuard={key:saveKey,owner:a};
+   if(captureSave&&saveKey&&proof&&!pinned)
+    prep.saveConnectionGuard={key:saveKey,owner:a,readSession:c.Session};
    return {connected:true};
   };
   // Loginom 7.4.2 shows a new Ext.Msg configuration only after the previous

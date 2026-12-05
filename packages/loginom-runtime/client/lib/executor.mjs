@@ -2365,13 +2365,10 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
         || before.package_identity.native_nodes.some(n => typeof n[0] !== 'string' || !n[0])
         || new Set(before.package_identity.native_nodes.map(n => n[0])).size !== before.package_identity.native_nodes.length)
       return result('AMBIGUOUS', {}, { code: 'SAVE_RECEIPT_MISSING', message: 'The original Save request and native workflow proof are required; no Save was repeated' });
-    await page.evaluate(b => {
-      const prep = globalThis.__loginomDockPreparationV1, app = globalThis.bg?.app;
-      const form = app?.Application?.FInstance?.FMainForm, c = form?.FMapTree?.FServerConnection;
-      if (location.origin !== b.origin || app?.Version !== b.loginom_build || prep?.document !== document
-          || prep.id !== b.document_id || c?.Connected !== true || form.FReconnecting === true || c.UserName !== b.loginom_account)
-        throw Error('Saved workflow document/account changed');
-    }, binding);
+    const readOptions = { sessionId: binding.session_id, documentId: binding.document_id, account: binding.loginom_account,
+      packagePath: before.path, origin: binding.origin, loginomBuild: binding.loginom_build, saveOwnerId: task.save_owner_id };
+    const verifySaveOwner = () => page.evaluate(readSavedState, { ...readOptions, checkSaveOwnerOnly: true });
+    await verifySaveOwner();
     const unsettledUI = () => result('AMBIGUOUS', {}, { code: 'SAVE_UI_UNSETTLED', message: 'The original Save UI is still open; no Save was repeated' });
     if (expired && !await saveWindowIsQuiet()) return unsettledUI();
     // Only this admitted Save may replace the tab/native objects. Reuse the
@@ -2383,6 +2380,7 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
     record('save_result_observed', { requested_path: before.path, actual_path: normalizeStoredPath(actual.path),
       path_matches: pathMatches, graph_matches: graphMatches });
     if (!pathMatches || !graphMatches) {
+      await verifySaveOwner();
       phase = 'verified';
       return result('NOT_APPLIED', { reason: 'Saved destination or graph does not match the original request' },
         { code: 'SAVE_RESULT_MISMATCH', message: 'The saved result does not match the original request. Do not repeat this Save.' });
@@ -2391,12 +2389,12 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
         || await resolve('message.text', {}, { cardinality: 'zeroOrOne', stable: false })
         || await resolve('message.error', {}, { cardinality: 'zeroOrOne', stable: false }))
       return unsettledUI();
-    const state = await page.evaluate(readSavedState, { sessionId: binding.session_id, documentId: binding.document_id,
-      account: binding.loginom_account, packagePath: before.path, origin: binding.origin, loginomBuild });
+    const state = await page.evaluate(readSavedState, readOptions);
     if (state.modified !== false)
       return result('AMBIGUOUS', {}, { code: 'SAVE_RESULT_UNVERIFIED', message: 'The package still has unsaved changes; no Save was repeated' });
     if (!same(await graphSnapshot(prefix), before.graph)) throw Error('Saved graph changed during reconciliation');
     if (expired && !await saveWindowIsQuiet()) return unsettledUI();
+    await verifySaveOwner();
     const reopened = workflow.tab_tid !== before.workflow_ref.tab_tid;
     let continuations = await bindSavedContinuations(before, before.continuations, 'reconcile', {deferNavigationChange:!reopened});
     if (!reopened && continuations.some(c => !same(c.previous_workflow_ref.navigation_path, c.workflow_ref.navigation_path))) {
@@ -2408,6 +2406,7 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
       await verifyRefreshedSavedGraph(before);
       continuations = await bindSavedContinuations(before, before.continuations, 'reconcile');
     }
+    await verifySaveOwner();
     record('save_continuations_observed', { continuations, reopened, native_identity_verified: true });
     phase = 'verified'; effectPossible = true;
     record('postcondition_verified', { proof: 'save_receipt_and_unmodified_native_package', package_path: before.path, reopened });
@@ -2892,7 +2891,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     const outcome = await execute(makeCapabilityCode(operation.action, pinned.selectors, operation.parameters, {
       operation_id: operation.id, mode, checkpoint: operation.checkpoint, expected_build: targetBuild,
       ...((['prepare', 'apply'].includes(mode) || unappliedSaveRead) && operation.quitPackage ? { quit_package: operation.quitPackage } : {}),
-      ...(saveReconciliation ? { save_receipt: operation.saveReceipt } : {}),
+      ...(saveReconciliation ? { save_receipt: operation.saveReceipt, save_owner_id: storageSession.saveId } : {}),
       ...(operation.action.effect?.destination_policy==='session_storage'||['package.save_as','package.save_checkpoint'].includes(operation.action.action_key)
         ?{storage_binding:getStorageBinding()}:{}),
       ...(operation.sharedPackageDestination && {sharedPackageDestination:operation.sharedPackageDestination}),
