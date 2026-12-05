@@ -1291,6 +1291,14 @@ def journal_time(event):
     return datetime.fromisoformat(event['recorded_at'].replace('Z', '+00:00')).timestamp()
 
 
+def journal_precedes(before, after):
+    """Use line order to break timestamp ties within a single journal."""
+    before_path, before_line, before_event = before
+    after_path, after_line, after_event = after
+    start, end = journal_time(before_event), journal_time(after_event)
+    return start < end or (start == end and before_path == after_path and before_line < after_line)
+
+
 def pending_read_observations(events, checkpoint, node, execution, boundary):
     """Use a predecessor's durable acknowledgement to bound a native capture."""
     checkpoint_line, original = checkpoint
@@ -1334,12 +1342,13 @@ def pending_read_observations(events, checkpoint, node, execution, boundary):
         written_at = journal_time(event)
         anchor = next((p for p in predecessors if p and p[0] < line
                        and p[1].get('action_revision') == event.get('action_revision')
-                       and boundary < journal_time(p[1]) <= written_at < completed_at), None)
+                       and boundary < journal_time(p[1]) <= written_at <= completed_at), None)
         if anchor is None:
             continue
         snapshot = event['outcome'].get('output', {}).get('node_processes', {})
         ctx = snapshot.get('node_context', {})
-        if not (snapshot.get('verified') is True and snapshot.get('inventory_complete') is True
+        if not (snapshot.get('verified') is True and snapshot.get('show_completed') is True
+                and snapshot.get('inventory_complete') is True
                 and ctx.get('verified') is True and ctx.get('surface') == 'graph'
                 and all(ctx.get(k) == node[k] for k in ('document_id', 'workflow_id', 'node_id'))):
             continue
@@ -1411,12 +1420,16 @@ def check_read_turns(profile, folder, kind, *, node_binary='node'):
     created = [t.get('user', {}).get('time', {}).get('created') for t in accepted]
     assert all(type(stamp) is int for stamp in created) and 0 < created[0] < created[1], 'READ_TURN_ACCEPTANCE_UNPROVED'
     start, boundary = (stamp / 1000 for stamp in created)
+    retained = kind == 'read-no-rerun'
+    first_reply = accepted[0].get('final_completed')
+    if retained:
+        assert type(first_reply) is int and created[0] <= first_reply <= created[1], 'READ_TURN_ACCEPTANCE_UNPROVED'
     events = [(str(log), line, event) for log in profile.rglob('execution-events.jsonl') for line, event in records(log)]
     at = journal_time
     def after(event):
         return at(event) >= boundary
-    prepared = {e['operation_id']: e for _, _, e in events if e.get('phase') == 'node_apply_prepared'}
-    requests = {key: event['request'] for key, event in prepared.items()}
+    prepared = {e['operation_id']: (p, n, e) for p, n, e in events if e.get('phase') == 'node_apply_prepared'}
+    requests = {key: event['request'] for key, (_, _, event) in prepared.items()}
     reads = [(path, line, e) for path, line, e in events if e.get('phase') == 'node_checkpoint' and after(e)
              and requests.get(e['operation_id'], {}).get('mode') == 'read_existing_output'
              and e.get('result', {}).get('status') == 'SUCCEEDED']
@@ -1434,20 +1447,23 @@ def check_read_turns(profile, folder, kind, *, node_binary='node'):
     assert len(runtime_ids) == 1, 'READ_RUNTIME_CHANGED'
     source_ids = {op for op in target_operations if requests[op].get('finish') == 'execute'
                   and requests[op].get('mode') != 'read_existing_output'
-                  and start <= at(prepared[op]) < boundary}
+                  and start <= at(prepared[op][2]) < boundary}
+    read_prepare = prepared[read_event['operation_id']]
     sources = [(source_path, source_line, e) for source_path, source_line, e in events
                if e.get('phase') == 'node_checkpoint' and e.get('operation_id') in source_ids
-               and at(prepared[e['operation_id']]) <= at(e) <= at(prepared[read_event['operation_id']])
-               and (kind == 'read-wait-running' or not after(e))
+               and journal_precedes(prepared[e['operation_id']], (source_path, source_line, e))
+               and journal_precedes((source_path, source_line, e), read_prepare)
+               and (not retained or not after(e))
                and e['result'].get('status') == 'SUCCEEDED'
                and e['result'].get('execution', {}).get('status') == 'completed'
                and all(e['result'].get('node', {}).get(key) == node[key] for key in ('document_id', 'workflow_id', 'node_id'))]
     assert len(sources) == 1, 'READ_EXECUTION_CHANGED'
     source_path, source_line, original = sources[0]
+    assert not retained or at(original) <= first_reply / 1000, 'READ_RETAINED_EXECUTION_NOT_COMPLETED_BEFORE_REPLY'
     assert original['result']['execution'].get('execution_id') == execution, 'READ_EXECUTION_CHANGED'
     source = original['operation_id']
     assert all(requests[e['operation_id']].get('parameters', {}).get('source_operation_id') == source
-               and after(prepared[e['operation_id']]) for _, _, e in reads), 'READ_SOURCE_OPERATION_CHANGED'
+               and after(prepared[e['operation_id']][2]) for _, _, e in reads), 'READ_SOURCE_OPERATION_CHANGED'
     expected = read(REPO / 'scripts/node-acceptance/scenarios' / kind / 'expected.json')
     check_second_read_output(read_event['result'], expected, node_binary)
     proof = dict(kind=kind, execution_id=execution, node=node, journal=path, line=line, turns=turns,
@@ -3654,6 +3670,7 @@ class Runner:
                                   column_order='any' if isinstance(case, Path) else None,
                                   null_marker=expected.get('null_marker'), scenario_name=case, d76=counts,
                                   export_events=events, destination=destination)
+            assert not spec.get('two_turn') or delimiter == ';', 'CLI_READ_CSV_DELIMITER'
             if counts: self.current['d76'] = counts
         if expected.get('sampling_modes'):
             write(folder / 'sampling-replies.json', [o for _, o in replies])

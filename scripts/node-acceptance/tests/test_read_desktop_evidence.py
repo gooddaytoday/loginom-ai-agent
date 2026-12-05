@@ -18,6 +18,9 @@ class DesktopReadEvidenceTests(unittest.TestCase):
     def test_retained_read_checks_real_warm_and_cold_values(self):
         self.check_case('read-no-rerun')
 
+    def test_retained_execute_must_complete_by_first_final_reply(self):
+        self.check_case('read-no-rerun', 'after-first-reply')
+
     def test_refuses_journal_from_another_chat(self):
         for kind in ('read-no-rerun', 'read-wait-running'):
             with self.subTest(kind=kind):
@@ -95,7 +98,7 @@ class DesktopReadEvidenceTests(unittest.TestCase):
         group = dict(process_id='1', record_id='rg', parent_id=None, progress_state=progress)
         process = dict(process_id='1.1', record_id='rp', parent_id='1', progress_state=progress,
                        owner=dict(verified=True, source='native_process_model_identity', node_id='node'))
-        snapshot = dict(verified=True, inventory_complete=True, root_id='root',
+        snapshot = dict(verified=True, show_completed=True, inventory_complete=True, root_id='root',
                         node_context=dict(verified=True, surface='graph', **owner), processes=[group, process])
         procedure = dict(internal_provenance='client_node_procedure_v1', action_key='node.apply', action_revision='1')
         condition = 'new node execution completed'
@@ -112,6 +115,9 @@ class DesktopReadEvidenceTests(unittest.TestCase):
                 target=dict(type=target), mode='read_existing_output', finish='done', workflow_ref=workflow,
                 parameters=dict(source_operation_id='source', execution_policy='existing'))),
         ]
+        execute_checkpoint = events[1]
+        if regression == 'after-first-reply':
+            execute_checkpoint['recorded_at'] = '1970-01-01T00:00:04.500Z'
         if waiting:
             events.extend([dict(observed, step=10, internal_operation_id='source:n10', recorded_at='1970-01-01T00:00:03Z'),
                            anchor, observed])
@@ -290,6 +296,7 @@ class DesktopReadEvidenceTests(unittest.TestCase):
                     'reply-spans-turns': 'TWO_TURN_ASSISTANT_OVERLAP',
                     'unfinished-tool': 'DESKTOP_TWO_COMPLETED_TURNS_REQUIRED',
                     'late-tool': 'DESKTOP_TWO_COMPLETED_TURNS_REQUIRED',
+                    'after-first-reply': 'DESKTOP_RETAINED_EXECUTION_NOT_COMPLETED_BEFORE_READ',
                 }[regression], verdict.stderr)
                 return
             good = verify(events)
@@ -340,12 +347,24 @@ class DesktopReadEvidenceTests(unittest.TestCase):
                     self.assertEqual(json.loads(dedup.stdout)['pending_observation']['sample_phase'], 'node_observation_timeout')
                 # The launch snapshot is still present. Only the dedicated
                 # second-turn sample may prove that this native worker was pending.
-                for change in [dict(recorded_at='1970-01-01T00:00:04Z'), dict(operation_id='foreign'),
-                               dict(outcome=dict(output=dict(node_processes=dict(snapshot, root_id='other'))))]:
-                    with self.subTest(change=list(change)):
+                changes = {'early': dict(recorded_at='1970-01-01T00:00:04Z'), 'foreign-operation': dict(operation_id='foreign')}
+                for reason, state in [('foreign-root', dict(snapshot, root_id='other')),
+                                      ('hidden-completed', dict(snapshot, show_completed=False))]:
+                    changes[reason] = dict(outcome=dict(observed['outcome'], output=dict(node_processes=state)))
+                for reason, change in changes.items():
+                    with self.subTest(sample=reason):
                         bad = verify([dict(e, **change) if e is observed else e for e in events])
                         self.assertNotEqual(bad.returncode, 0)
                         self.assertIn('DESKTOP_FRESH_PENDING_OBSERVATION_MISSING', bad.stderr)
+                tied = dict(execute_checkpoint, recorded_at=observed['recorded_at'])
+                for first, second in [(observed, tied), (tied, observed)]:
+                    with self.subTest(observation_before_checkpoint=first is observed):
+                        same_ms = verify([first if e is observed else second if e is execute_checkpoint else e for e in events])
+                        if first is observed:
+                            self.assertEqual(same_ms.returncode, 0, same_ms.stderr)
+                        else:
+                            self.assertNotEqual(same_ms.returncode, 0)
+                            self.assertIn('DESKTOP_FRESH_PENDING_OBSERVATION_MISSING', same_ms.stderr)
                 terminal = dict(process, progress_state=dict(process['progress_state'], state='completed'))
                 bad = verify([e if e is not observed else dict(
                     e, outcome=dict(output=dict(node_processes=dict(snapshot, processes=[group, terminal])))) for e in events])

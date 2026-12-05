@@ -192,7 +192,7 @@ def verify(kind, session_export, journal, source, downloaded, cold_csv, node, co
         lines['pending'] = pending[0]['line']
         wait_evidence['pending_observation'] = pending[0]
     else:
-        assert at(checkpoint) < boundary, 'DESKTOP_RETAINED_EXECUTION_NOT_COMPLETED_BEFORE_READ'
+        assert at(checkpoint) <= first_reply and at(checkpoint) < boundary, 'DESKTOP_RETAINED_EXECUTION_NOT_COMPLETED_BEFORE_READ'
 
     warm = csv_acquisition(window, owner, downloaded, after_line=read_line, workflow=workflow)
     saves = [(n, e) for n, e in window if n > warm['line'] and e.get('phase') == 'completed'

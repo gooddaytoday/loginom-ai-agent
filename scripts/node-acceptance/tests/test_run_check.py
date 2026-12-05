@@ -169,9 +169,18 @@ for(const change of [d=>{d.schema.pop();d.sample.forEach(r=>r.pop());},
     def test_retained_rejects_two_successful_executes_before_matching_execution_id(self):
         self.check_read_turn_journal(kinds=('read-no-rerun',), duplicate_execute=True)
 
+    def test_retained_execute_must_complete_by_first_final_reply(self):
+        self.check_read_turn_journal(kinds=('read-no-rerun',), chronology='after-first-reply')
+
+    def test_cli_same_millisecond_uses_order_in_one_journal(self):
+        for order in ('execute-then-read', 'read-then-execute', 'read-in-another-journal',
+                      'observation-then-execute', 'execute-then-observation'):
+            with self.subTest(order=order):
+                self.check_read_turn_journal(kinds=('read-wait-running',), chronology=order)
+
     def test_read_wait_requires_a_pending_owned_child_before_execute_completes(self):
         for regression in ('late', 'early', 'completed-child', 'foreign-child', 'delayed-write', 'foreign-anchor',
-                           'wrong-window', 'same-ms', 'deduplicated', 'duplicate-timeout', 'foreign-timeout'):
+                           'wrong-window', 'same-ms', 'deduplicated', 'duplicate-timeout', 'foreign-timeout', 'hidden-completed'):
             with self.subTest(regression=regression):
                 self.check_read_turn_journal(kinds=('read-wait-running',), bad_pending=regression)
 
@@ -221,7 +230,7 @@ for(const change of [d=>{d.schema.pop();d.sample.forEach(r=>r.pop());},
             self.check_read_turn_journal(bad_output=output)
 
     def check_read_turn_journal(self, wrong_source=False, *, kinds=('read-no-rerun', 'read-wait-running'),
-                                bad_pending=None, bad_output=None, duplicate_execute=False):
+                                bad_pending=None, bad_output=None, duplicate_execute=False, chronology=None):
         for kind in kinds:
             waiting = kind == 'read-wait-running'
             with self.subTest(kind=kind), tempfile.TemporaryDirectory() as directory:
@@ -231,7 +240,8 @@ for(const change of [d=>{d.schema.pop();d.sample.forEach(r=>r.pop());},
                 if waiting: turns[2]['native_execution']=dict(execution_id='doc:root:1')
                 (root/'turns.jsonl').write_text(''.join(json.dumps(t)+'\n' for t in turns))
                 runner.write(root/'turn-model-proof.json', dict(sessionID='chat', turns=[
-                    dict(turn=n, user=dict(time=dict(created=t))) for n, t in [(1, 1000), (2, 5000)]]))
+                    dict(turn=n, user=dict(time=dict(created=t)), final_completed=end)
+                    for n, t, end in [(1, 1000, 4000), (2, 5000, 10000)]]))
                 node=dict(document_id='doc',workflow_id='wf',node_id='node')
                 def event(phase, at, **kw):
                     return dict(phase=phase,recorded_at=f'1970-01-01T00:00:0{at}Z',session_id='runtime',**kw)
@@ -248,7 +258,7 @@ for(const change of [d=>{d.schema.pop();d.sample.forEach(r=>r.pop());},
                            owner=dict(verified=True, source='native_process_model_identity', node_id='node'))
                 group = dict(process_id='1', parent_id=None, record_id='group', error=False, progress_state=progress.copy())
                 sibling = dict(process_id='1.2', parent_id='1', record_id='sibling', error=False, progress_state=progress.copy())
-                snapshot = dict(verified=True, inventory_complete=True, root_id='root',
+                snapshot = dict(verified=True, show_completed=True, inventory_complete=True, root_id='root',
                                 node_context=dict(verified=True, surface='graph', **node), processes=[group, own, sibling])
                 procedure = dict(internal_provenance='client_node_procedure_v1', action_key='node.apply', action_revision='1')
                 condition = 'new node execution completed'
@@ -262,6 +272,33 @@ for(const change of [d=>{d.schema.pop();d.sample.forEach(r=>r.pop());},
                 journal=profile/'execution-events.jsonl'
                 def save(): journal.write_text(''.join(json.dumps(e)+'\n' for e in events))
                 save(); self.assertEqual(runner.check_read_turns(profile,root,kind),'doc:root:1')
+                if chronology:
+                    errors = {'after-first-reply': 'READ_RETAINED_EXECUTION_NOT_COMPLETED_BEFORE_REPLY',
+                              'read-then-execute': 'READ_EXECUTION_CHANGED',
+                              'read-in-another-journal': 'READ_EXECUTION_CHANGED',
+                              'execute-then-observation': 'READ_SAME_EXECUTION_PENDING_NOT_OBSERVED'}
+                    if chronology == 'after-first-reply':
+                        baseline['recorded_at'] = '1970-01-01T00:00:04.500Z'
+                    elif chronology in ('execute-then-read', 'read-then-execute', 'read-in-another-journal'):
+                        baseline['recorded_at'] = read['recorded_at']
+                        if chronology == 'read-then-execute':
+                            events[3:5] = [read, baseline]
+                        if chronology == 'read-in-another-journal':
+                            other = profile/'other/execution-events.jsonl'
+                            other.parent.mkdir()
+                            other.write_text(''.join(json.dumps(e)+'\n' for e in (read, completed)))
+                            del events[4:]
+                    else:
+                        pending['recorded_at'] = baseline['recorded_at']
+                        if chronology == 'execute-then-observation':
+                            events[2:4] = [baseline, pending]
+                    save()
+                    if error := errors.get(chronology):
+                        with self.assertRaisesRegex(AssertionError, error):
+                            runner.check_read_turns(profile, root, kind)
+                    else:
+                        self.assertEqual(runner.check_read_turns(profile, root, kind), 'doc:root:1')
+                    continue
                 if duplicate_execute:
                     prior = dict(original, operation_id='prior-execute')
                     prior_result = copy.deepcopy(baseline)
@@ -319,6 +356,8 @@ for(const change of [d=>{d.schema.pop();d.sample.forEach(r=>r.pop());},
                         own['progress_state'].update(state='completed', terminal=True, can_cancel=False)
                     if bad_pending == 'foreign-child':
                         own['owner']['node_id'] = 'another-node'
+                    if bad_pending == 'hidden-completed':
+                        snapshot['show_completed'] = False
                     (root/'read-turn-proof.json').unlink()
                     save()
                     with self.assertRaisesRegex(AssertionError, 'PENDING_NOT_OBSERVED'):
@@ -355,8 +394,10 @@ for(const change of [d=>{d.schema.pop();d.sample.forEach(r=>r.pop());},
         self.check_pty_transport('read-no-rerun')
 
     def test_cli_warm_csv_must_follow_second_read_from_port_zero(self):
-        for variant in ('early', 'wrong-port', 'after-reply', 'wrong-bytes', 'duplicate', 'valid'):
-            with self.subTest(variant=variant), tempfile.TemporaryDirectory() as directory:
+        cases = [('read-no-rerun', variant) for variant in ('early', 'wrong-port', 'after-reply', 'wrong-bytes', 'duplicate', 'valid', 'comma')]
+        cases.extend([('read-wait-running', 'valid'), ('read-wait-running', 'comma')])
+        for kind, variant in cases:
+            with self.subTest(kind=kind, variant=variant), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 folder, workspace, profile = root/'stage', root/'workspace', root/'profile'
                 folder.mkdir(); workspace.mkdir(); (profile/'config').mkdir(parents=True)
@@ -372,33 +413,41 @@ for(const change of [d=>{d.schema.pop();d.sample.forEach(r=>r.pop());},
                     self.assertEqual(name, 'model')
                     prompt = runner.read(folder/'two-turn.json')['prompts'][1]
                     destination = re.search(r'/owned/[\w-]+\.csv', prompt)[0]
-                    self.write_cli_csv_fixture(folder, profile, destination, variant)
+                    self.write_cli_csv_fixture(folder, profile, destination, variant, kind)
 
                 with patch.object(instance, 'phase', side_effect=phase), patch.object(runner, 'daemon_pid', return_value=1):
                     if variant == 'valid':
-                        _, _, csv_path, _ = instance.model('read-no-rerun', folder, profile, workspace, '/owned/run.lgp',
+                        _, _, csv_path, delimiter = instance.model(kind, folder, profile, workspace, '/owned/run.lgp',
                                                           {'package_directory':'/owned'}, build)
                         self.assertTrue(csv_path.is_file())
+                        self.assertEqual(delimiter, ';')
                         self.assertEqual(instance.current['csv'], 'PASS')
                         self.assertEqual(instance.current['two-turn'], 'PASS')
                         download = runner.read(folder/'read-turn-proof.json')['download']
                         self.assertEqual(download['verification_id'], 'download')
                     else:
-                        with self.assertRaisesRegex(AssertionError, 'CLI_CSV_ACQUISITION_UNPROVED'):
-                            instance.model('read-no-rerun', folder, profile, workspace, '/owned/run.lgp',
+                        error = 'CLI_READ_CSV_DELIMITER' if variant == 'comma' else 'CLI_CSV_ACQUISITION_UNPROVED'
+                        with self.assertRaisesRegex(AssertionError, error):
+                            instance.model(kind, folder, profile, workspace, '/owned/run.lgp',
                                            {'package_directory':'/owned'}, build)
                         self.assertNotEqual(instance.current.get('two-turn'), 'PASS')
 
-    def write_cli_csv_fixture(self, folder, profile, destination, variant):
+    def write_cli_csv_fixture(self, folder, profile, destination, variant, kind):
         def lines(path, values):
             path.write_text(''.join(json.dumps(v)+'\n' for v in values))
 
         payload = b'RowID;Amount\n1;2\n2;4\n3;6\n'
+        if variant == 'comma':
+            payload = payload.replace(b';', b',')
         (profile/Path(destination).name).write_bytes(payload)
         runner.write(profile/'package-cleanup.json', dict(package_closed=True, logged_out=True))
         runner.write(profile/'runtime-close-test.json', dict(closed_ack=True))
-        lines(folder/'turns.jsonl', [dict(turn=t, event=e, at=at, sessionID='chat', cli_pid=123) for t,e,at in
-                                     [(1,'submitted',1),(1,'completed',4),(2,'submitted',5),(2,'completed',13)]])
+        waiting = kind == 'read-wait-running'
+        turns = [dict(turn=t, event=e, at=at, sessionID='chat', cli_pid=123) for t,e,at in
+                 [(1,'submitted',1),(1,'completed',4),(2,'submitted',5),(2,'completed',13)]]
+        if waiting:
+            turns[2]['native_execution'] = dict(execution_id='doc:root:1')
+        lines(folder/'turns.jsonl', turns)
         runner.write(folder/'turn-model-proof.json', dict(sessionID='chat', turns=[
             dict(turn=t, user=dict(time=dict(created=start)), final_completed=end)
             for t,start,end in [(1,1000,4000),(2,5000,12000)]]))
@@ -415,14 +464,30 @@ for(const change of [d=>{d.schema.pop();d.sample.forEach(r=>r.pop());},
             return dict(recorded_at=datetime.fromtimestamp(at, timezone.utc).isoformat(), phase=phase,
                         operation_id=op, session_id='runtime', **extra)
 
-        target = dict(type='transform.filter_data')
+        target = dict(type='programming.javascript' if waiting else 'transform.filter_data')
         journal = [
             event(1, 'node_apply_prepared', 'execute', request=dict(target=target, finish='execute')),
-            event(2, 'node_checkpoint', 'execute', result=result),
+            event(5.5 if waiting else 2, 'node_checkpoint', 'execute', result=result),
             event(6, 'node_apply_prepared', 'read', request=dict(target=target, finish='done', mode='read_existing_output',
                   workflow_ref=workflow, parameters=dict(source_operation_id='execute'))),
             event(7, 'node_checkpoint', 'read', result=result),
         ]
+        if waiting:
+            progress = dict(verified=True, source='native_progress_record', state='running', terminal=False, can_cancel=True)
+            child = dict(process_id='1.1', parent_id='1', record_id='child', progress_state=progress,
+                         owner=dict(verified=True, source='native_process_model_identity', node_id='node'))
+            group = dict(process_id='1', parent_id=None, record_id='group', progress_state=progress)
+            snapshot = dict(verified=True, show_completed=True, inventory_complete=True, root_id='root',
+                            node_context=dict(owner, verified=True, surface='graph'), processes=[group, child])
+            procedure = dict(internal_provenance='client_node_procedure_v1', action_key='node.apply', action_revision='1')
+            condition = 'new node execution completed'
+            journal.extend([
+                event(5.1, 'node_observation_timeout', 'execute', step=1, internal_operation_id='execute:n1',
+                      condition=condition, effect_possible=False, **procedure),
+                event(5.2, 'node_observation_sample', 'execute', step=2, internal_operation_id='execute:n2', sample=0, attempts=1,
+                      readiness=dict(condition=condition, policy='semantic_condition_v2', satisfied=False),
+                      outcome=dict(status='SUCCEEDED', output=dict(node_processes=snapshot)), **procedure),
+            ])
         start = 2.5 if variant == 'early' else 12.5 if variant == 'after-reply' else 7.5
         node = dict(owner, node_id='export-node')
         artifact = dict(artifact_id='file', execution_id='doc:root:2', verification_id='download', destination=destination,
@@ -549,7 +614,7 @@ if sys.argv[-1]=='read-wait-running':
  group=dict(process_id='1',parent_id=None,record_id='group',progress_state=progress)
  child=dict(process_id='1.1',parent_id='1',record_id='child',progress_state=progress,
             owner=dict(verified=True,source='native_process_model_identity',node_id='node'))
- pending=dict(verified=True,inventory_complete=True,root_id='root',node_context=dict(verified=True,surface='graph',document_id='doc',workflow_id='wf',node_id='node'),processes=[group,child])
+ pending=dict(verified=True,show_completed=True,inventory_complete=True,root_id='root',node_context=dict(verified=True,surface='graph',document_id='doc',workflow_id='wf',node_id='node'),processes=[group,child])
  events=[dict(phase='node_apply_prepared',operation_id='js',request=dict(target=dict(type='programming.javascript'))),dict(operation_id='js',recorded_at=datetime.datetime.now(datetime.timezone.utc).isoformat(),outcome=dict(output=dict(node_processes=pending)))]
  p.write_text(''.join(json.dumps(e)+'\n' for e in events))
 data=b''
