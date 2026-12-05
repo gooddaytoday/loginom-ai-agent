@@ -2818,6 +2818,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       ...(operation.releaseDraftKey&&key==='ui.act'?{release_draft:{ticket:operation.releaseDraftKey,action_key:key}}:{}),
       ...(operation.retainedContinuation?{retained_step:{ticket:operation.retainedContinuation.ticket,action_key:key}}:{}) };
   };
+  const saveStorageSession = (operation, mode) => ({ mode, saveId: receiptNamespace + '/' + operation.id });
   const invoke = async (operation, mode, { receiptId, stopSignal, ...options } = {}) => {
     if (operation.action.capability === 'node.configure_text_import.v1') {
       const result = (status, phase, output, error = null) => ({ status, phase, output, error,
@@ -2880,8 +2881,8 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     const cleanupReadDeadline = unappliedSaveRead ? now() + 10000 : undefined;
     // The original write deadline stays fixed. Reconnect and readback use the normal reconciliation budget.
     const submittedAfterDeadline = saveReconciliation && submittedSaveTimedOut(operation);
-    const storageSession = unappliedSaveRead ? 'save-cleanup-read'
-      : submittedAfterDeadline ? 'save-reconcile-original' : 'save-reconcile';
+    const storageSession = unappliedSaveRead ? 'save-cleanup-read' : saveStorageSession(operation,
+      submittedAfterDeadline ? 'save-reconcile-original' : 'save-reconcile');
     const receipt = mutation ? receiptOptions(operation, receiptId ?? operation.id, operation.action.action_key,
       fingerprint(mode, [operation.action.action_key, operation.parameters, operation.checkpoint])) : {};
     // Recovery receipts retain the original action identity; their storage ID is
@@ -2900,7 +2901,8 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     }), { timeout: unappliedSaveRead ? 15000 : operation.parentDeadline !== undefined && ['prepare', 'apply'].includes(mode)
       ? Math.max(1, Math.min(operation.action.timeout_ms, operation.deadline - now())) + 5000
       : operation.action.timeout_ms + 5000, ...options,
-      ...(saveReconciliation ? { storageSession } : {}) });
+      ...(saveReconciliation ? { storageSession } : mode === 'apply' && isSaveAction(operation.action.action_key)
+        ? { storageSession: saveStorageSession(operation, 'save-apply') } : {}) });
     assertActionOutcome(outcome);
     if (outcome.action_key !== operation.action.action_key || outcome.action_revision !== operation.action.revision) {
       throw new Error('Dock capability outcome identity does not match the pinned action');
@@ -2945,7 +2947,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     // Leave time for the original Loginom reconnect guard to return its verdict.
     const value = await execute(code, { timeout: filterReconnectPending(operation) ? 20000 : 10000, ...(signal?{signal}:{}),
       ...(isSaveAction(operation.action.action_key)
-        ? { storageSession: now() >= operation.deadline ? 'save-reconcile-original' : 'save-reconcile' } : {}) });
+        ? { storageSession: saveStorageSession(operation, now() >= operation.deadline ? 'save-reconcile-original' : 'save-reconcile') } : {}) });
     assertActionOutcome(value);
     const state = value.output;
     if (state?.state === 'completed') {
