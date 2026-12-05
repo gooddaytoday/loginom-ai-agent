@@ -117,7 +117,7 @@ export function compactNodeResult(result,{wireSize=previewWireSize}={}) {
     ...(result.upload_operation_id&&result.status?{upload_status:result.status,progress:pick(result,['bytes','total_bytes','percent','elapsed_ms','deadline_at','poll_after_ms'])}:{}),
     result_version: 'user-v1', ...pick(result, ['operation_id', 'attempt', 'state', 'cancel_requested', 'server_stop_requested']),
     ...(result.progress&&(result.state === 'running'||result.outcome==null) ? { progress: result.progress } : {}),
-    ...pick(outcome, ['status', 'action_key', 'phase', 'effect_possible', 'cleanup_complete']),
+    ...pick(outcome, ['status', 'action_key', 'phase', 'effect_possible', 'cleanup_complete', 'request_rejected']),
     ...pick(node, ['node', 'execution', 'package_saved', 'configuration', 'browser_recovery', 'replaced_links']), output,
     error: result.error ?? outcome?.error ?? null,
     limitations,

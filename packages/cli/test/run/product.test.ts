@@ -2,8 +2,12 @@ import { afterEach, describe, expect, mock, spyOn, test } from "bun:test"
 import { OpenCode, type EventSubscribeOutput } from "@opencode/client/promise"
 import { Tool } from "@opencode/schema/tool"
 import { dockToolResult } from "../../../loginom-agent/src/dock"
+import { actionReply } from "../../../loginom-runtime/client/lib/action-reply.mjs"
+import { dispatchNodeApi } from "../../../loginom-runtime/client/lib/node-api.mjs"
 import { createNodeOperationRunner } from "../../../loginom-runtime/client/lib/node-operation-runner.mjs"
 import { nodeResultReply } from "../../../loginom-runtime/client/lib/node-result-reply.mjs"
+import { compactActionResult } from "../../../loginom-runtime/client/lib/user-results.mjs"
+import { node, stoppedFinishWithRelease, workflow } from "../../../loginom-runtime/client/test/support/node-pending-release-fixture.mjs"
 import { runNonInteractivePrompt } from "../../src/run/noninteractive"
 import { RunProduct } from "../../src/run/product"
 import { Standalone } from "../../src/standalone"
@@ -38,6 +42,25 @@ function dockReceipt(tool: string, input: Record<string, unknown>, receipt: Reco
     tool,
     state: { status: "completed" as const, input, content: [{ type: "text" as const, text: JSON.stringify(receipt) }] },
   }
+}
+
+async function observeDockReply(
+  outcome: ReturnType<typeof RunProduct.outcome>,
+  tool: string,
+  input: Record<string, unknown>,
+  reply: Parameters<typeof dockToolResult>[0],
+) {
+  const result = await dockToolResult(reply, 1).catch((cause: unknown) => {
+    if (cause instanceof Tool.Error) return cause
+    throw cause
+  })
+  const part = { id: tool, sessionID: "session", tool: `loginom_${tool}` }
+  if (result instanceof Tool.Error) {
+    outcome.observe({ ...part, state: { status: "error", input, error: result.message, metadata: result.metadata } })
+    return
+  }
+  const content = typeof result.content === "string" ? [{ type: "text" as const, text: result.content }] : result.content
+  outcome.observe({ ...part, state: { status: "completed", input, content, metadata: result.metadata } })
 }
 
 describe("tool outcome", () => {
@@ -445,6 +468,63 @@ describe("final state", () => {
       })
     },
   )
+
+  test.each([
+    { scenario: "refused deletion reusing the stopped operation ID", kind: "delete", exit: 4 },
+    { scenario: "refused deletion from a runtime without the rejection flag", kind: "legacy-delete", exit: 4 },
+    { scenario: "proved release of the original operation", kind: "release", exit: 0 },
+    { scenario: "release envelope referencing another original ID", kind: "wrong-id", exit: 4 },
+    { scenario: "release envelope without confirmed cleanup", kind: "incomplete", exit: 4 },
+  ])("LAB-3870 review: $scenario", async ({ kind, exit }) => {
+    const f = await stoppedFinishWithRelease()
+    const input = { operation_id: f.job.operation_id }
+    const outcome = RunProduct.outcome()
+    const wait = { userProfile: true, tool: "dock_node_wait" }
+    await observeDockReply(outcome, wait.tool, input, nodeResultReply(f.job, wait))
+    expect(outcome.verdict(undefined).exit).toBe(4)
+
+    if (kind === "delete" || kind === "legacy-delete") {
+      const deleteInput = { ...input, document_id: node.document_id, workflow_ref: workflow, node }
+      const rejected = await dispatchNodeApi(f.runtime, "dock_node_delete", deleteInput)
+      expect(rejected.outcome).toMatchObject({
+        status: "NOT_APPLIED",
+        cleanup_complete: true,
+        error: { code: "NODE_OPERATION_RUNNING" },
+      })
+      expect(f.runtime.hasUnsettledWork()).toBe(true)
+      const deletion = { userProfile: true, tool: "dock_node_delete" }
+      const reply = nodeResultReply(rejected, deletion)
+      expect(reply.structuredContent).toMatchObject({ request_rejected: true })
+      if (kind === "legacy-delete") {
+        const { request_rejected, ...legacy } = reply.structuredContent
+        await observeDockReply(outcome, deletion.tool, deleteInput, {
+          structuredContent: legacy,
+          content: [{ type: "text", text: JSON.stringify(legacy) }],
+        })
+      } else {
+        await observeDockReply(outcome, deletion.tool, deleteInput, reply)
+      }
+    } else {
+      const recoveryID = "release-stopped"
+      const receipt = await f.recover(recoveryID)
+      expect(receipt).toMatchObject({ phase: "resolved", output: { resolution: "released_after_proof" } })
+      expect(f.runtime.hasUnsettledWork()).toBe(false)
+      const compact = compactActionResult(receipt)
+      if (kind === "wrong-id") compact.output.original_outcome.operation_id = "other-node"
+      if (kind === "incomplete") compact.output.original_outcome.cleanup_complete = false
+      await observeDockReply(
+        outcome,
+        "dock_operation_recover",
+        { ...input, strategy: "abandon_operation", recovery_operation_id: recoveryID },
+        actionReply(compact, { userProfile: true }),
+      )
+    }
+
+    expect(outcome.verdict(undefined)).toEqual({
+      errors: exit === 4 ? [RunProduct.code("LOGINOM_RECOVERY_REQUIRED")] : [],
+      exit,
+    })
+  })
 
   test("another tool's recovery code is not a Loginom recovery", () => {
     const outcome = RunProduct.outcome()

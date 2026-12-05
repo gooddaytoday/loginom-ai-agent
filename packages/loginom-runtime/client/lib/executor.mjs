@@ -5131,7 +5131,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       const active=nodeJobs.active;
       if(nodeJobs.busy||sourceReads.busy||sourceReads.unsettled||delivery.busy||delivery.blocksMutations||running
         ||nodeJobs.unsettled||pending&&pending!==known||storageNavigating||serverDownloads?.unsettled)
-        return settled({status:'NOT_APPLIED',operation_id:id,phase:'preconditions',effect_possible:false,cleanup_complete:true,
+        return settled({status:'NOT_APPLIED',operation_id:id,phase:'preconditions',request_rejected:true,effect_possible:false,cleanup_complete:true,
           output:{node:null,package_saved:false,warnings:['Nothing was deleted: the node graph was not touched.']},
           error:{code:'NODE_OPERATION_RUNNING',message:(active?'Node operation '+active.operation_id+' is still running':'Another Dock operation is running or unresolved')
             +'; deletion is refused while it runs and was not attempted.'}},

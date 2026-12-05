@@ -31,6 +31,7 @@ const recoveryOutcome = Schema.Struct({
   effect_possible: Schema.optional(Schema.Boolean),
   cleanup_complete: Schema.optional(Schema.Boolean),
   request_rejected: Schema.optional(Schema.Boolean),
+  error: receipt.fields.error,
 })
 const decodeRecovery = Schema.decodeUnknownOption(
   Schema.Struct({
@@ -40,6 +41,24 @@ const decodeRecovery = Schema.decodeUnknownOption(
     outcome: Schema.optional(Schema.NullOr(recoveryOutcome)),
   }),
 )
+const decodeNodeRelease = Schema.decodeUnknownOption(
+  Schema.Struct({
+    operation_id: StepOperationId,
+    action_key: Schema.Literal("operation.recover"),
+    phase: Schema.Literal("resolved"),
+    status: Schema.Literal("SUCCEEDED"),
+    output: Schema.Struct({
+      resolution: Schema.Literal("released_after_proof"),
+      original_outcome: Schema.Struct({
+        operation_id: StepOperationId,
+        action_key: Schema.Literal("node.apply"),
+        status: Schema.Literal("FAILED"),
+        cleanup_complete: Schema.Literal(true),
+      }),
+    }),
+  }),
+)
+const isBusyNodeRefusal = Schema.is(Schema.Struct({ code: Schema.Literal("NODE_OPERATION_RUNNING") }))
 const fromJSON = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown))
 const decode = Schema.decodeUnknownOption(receipt)
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -63,13 +82,25 @@ export function loginomOperationRecovery(
   state: ReturnType<typeof loginomResultState>,
 ): typeof LoginomOperationRecovery.Type | undefined {
   for (const value of replyReceipts(result)) {
+    if (state === "completed") {
+      const release = Option.getOrUndefined(decodeNodeRelease(value))
+      if (release && release.output.original_outcome.operation_id === release.operation_id)
+        return { operationId: release.operation_id, required: false }
+    }
     const item = Option.getOrUndefined(decodeRecovery(value))
     if (!item) continue
     const outcome = item.outcome ?? item
     // Match the retained node job's recovery condition after its worker has settled.
     if (outcome.status === "AMBIGUOUS" || (outcome.effect_possible === true && outcome.cleanup_complete !== true))
       return { operationId: item.operation_id, required: true }
-    if (item.request_rejected || outcome.request_rejected || outcome.cleanup_complete !== true) continue
+    // Older runtimes use NODE_OPERATION_RUNNING without the explicit rejection flag.
+    if (
+      item.request_rejected ||
+      outcome.request_rejected ||
+      isBusyNodeRefusal(outcome.error) ||
+      outcome.cleanup_complete !== true
+    )
+      continue
     if (
       outcome.status === "FAILED" ||
       outcome.status === "NOT_APPLIED" ||
