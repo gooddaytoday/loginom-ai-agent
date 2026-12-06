@@ -202,7 +202,229 @@ export async function readSaveGraph(budgetMs) {
   return graph;
 }
 
-async function inSavedFileTab(page, options) {
+async function readNativeSavedFile({path, limit, getStorage, verify, releaseState, readModified, findMissing = true, budgetMs = 9000}) {
+  let readTimer, opening, disposal;
+  const deadline = new Promise((_, reject) => {
+    readTimer = setTimeout(() => reject(Error('Saved package read timed out')), budgetMs);
+  });
+  const dispose = () => disposal ??= (async () => {
+    const release = async () => {
+      const stream = await opening?.catch(() => null);
+      if (stream && await ReleaseObject(stream, true) === false) throw Error('Saved package stream release refused');
+      releaseState.released = true;
+    };
+    let cleanupTimer;
+    const cleanupDeadline = new Promise((_, reject) => {
+      cleanupTimer = setTimeout(() => reject(Error('Saved package stream cleanup timed out')), 2500);
+    });
+    try { await Promise.race([release(), cleanupDeadline]); }
+    finally { clearTimeout(cleanupTimer); }
+  })();
+  try {
+    verify();
+    const name = path.split('/').at(-1), dir = path.slice(0, -name.length);
+    const readMode = bg.TBGFileOpenMode.fomRead;
+    if (readMode !== 0) throw Error('Native read-only mode changed');
+    const storageRef = getStorage();
+    const storage = typeof storageRef?.then === 'function' ? await Promise.race([storageRef, deadline]) : storageRef;
+    const open = () => {
+      const share = bg.TBGShareFileMode?.sfmShareDenyWrite;
+      if (!Number.isInteger(share)) throw Error('Saved package read share mode unavailable');
+      opening = Promise.resolve(storage.OpenFile(path, readMode, share));
+      return Promise.race([opening, deadline]);
+    };
+    // The native Save observer already owns the exact path. Send OpenFile
+    // directly from the fulfillment callback before reading file metadata.
+    const pinnedStream = findMissing ? null : await open();
+    if (!findMissing && !pinnedStream) return {fileExists:null};
+    const fileVersion = async () => {
+      const info = await storage.GetFileInfo(path);
+      if (!info) return null;
+      try {
+        const size = await info.Size, attributes = await info.Attributes, time = await info.Time;
+        const {fiaReadOnly, fiaHidden} = bg.TBGFileInfoAttributes ?? {};
+        if (!Number.isInteger(fiaReadOnly) || !Number.isInteger(fiaHidden)
+          || !Number.isInteger(attributes) || (attributes & ~(fiaReadOnly | fiaHidden)) !== 0
+          || !(time instanceof Date)) throw Error('Saved package version unavailable');
+        return {size, attributes, mtime:time.toISOString()};
+      } finally { await ReleaseObject(info, true); }
+    };
+    const before = await Promise.race([fileVersion(), deadline]);
+    verify();
+    if (!before) {
+      if (!findMissing) return {fileExists:null};
+      const fileExists = await Promise.race([(async () => {
+        if (await storage.DirectoryExists(dir.slice(0,-1) || '/') !== true) return null;
+        const list = await storage.FileInfoList;
+        const {fiaNormalFilesOnly, fiaHidden} = bg.TBGFileInfoAttributes;
+        if (!Number.isInteger(fiaNormalFilesOnly) || !Number.isInteger(fiaHidden)) throw Error('Saved package listing flags unavailable');
+        const items = await list.GetFileInfoItemsEx(dir, [name], fiaNormalFilesOnly | fiaHidden);
+        if (!items) throw Error('Saved package directory listing unavailable');
+        let shown = false, found = false;
+        try {
+          (await bg.selectAllAsync(items, item => [item.FileName]))(rows => {
+            bg.forEach(rows, row => {
+              if (typeof row.FileName !== 'string') throw Error('Invalid saved package directory listing');
+              if (row.FileName.toLowerCase() === name.toLowerCase()) found = true;
+            });
+            shown = true;
+          });
+        } finally { await ReleaseObject(items, true); }
+        return shown && !found ? false : null;
+      })(), deadline]);
+      verify();
+      return {fileExists};
+    }
+    const {size, mtime, attributes} = before;
+    if (!Number.isSafeInteger(size) || size < 1 || size > limit) throw Error('Saved package size outside bound');
+    const stream = pinnedStream ?? await open();
+    if (!stream) return {fileExists:null};
+    verify();
+    const verifyVersion = async () => {
+      verify();
+      const streamSize = await Promise.race([stream.Size, deadline]);
+      if (streamSize !== undefined && streamSize !== size) throw Error('Saved package stream size changed');
+      const current = await Promise.race([fileVersion(), deadline]);
+      verify();
+      if (current?.size !== size || current.mtime !== mtime || current.attributes !== attributes)
+        throw Error('Saved package version changed while reading');
+    };
+    await verifyVersion();
+    const bytes = new Uint8Array(size);
+    for (let offset = 0; offset < size; offset += 16384) {
+      verify();
+      const chunk = new Uint8Array(Math.min(16384, size-offset));
+      await Promise.race([stream.ReadBuffer(chunk), deadline]);
+      bytes.set(chunk, offset);
+    }
+    await verifyVersion();
+    if (readModified) {
+      await Promise.race([dispose(), deadline]);
+      verify();
+      const modified = await Promise.race([readModified(), deadline]);
+      verify();
+      if (modified === true) return {saveRequired:true};
+      if (modified !== false) throw Error('Saved package modified state unavailable');
+    }
+    return {fileExists:true, mtime, size, bytes};
+  } finally {
+    clearTimeout(readTimer);
+    await dispose();
+  }
+}
+
+async function readSavedFileInTab({owner, files, requireClean}, readFile) {
+  const verify = () => {
+    owner.verify();
+    if (owner.workspace.getActiveTab() !== (files ?? owner.card)) throw Error('Saved package read tab changed');
+  };
+  const {bytes, ...result} = await readFile({
+    path:owner.path, limit:owner.limit, verify, releaseState:owner.release,
+    getStorage:() => files ? files.Controller.FController.FFileStorage : owner.getStorage(),
+    readModified:requireClean ? owner.readModified : undefined,
+  });
+  return bytes ? {...result,base64:bytes.toBase64()} : result;
+}
+
+async function watchNativeSaveVersion({command, binding, operationId, key, path, deadline, limit}, readFile) {
+  const prep = globalThis.__loginomDockPreparationV1, app = globalThis.bg?.app;
+  const form = app?.Application?.FInstance?.FMainForm, map = form?.FMapTree;
+  const connection = map?.FServerConnection, session = connection?.Session;
+  const tracker = prep?.packageSaveTrackers?.get(session)?.tracker;
+  const capture = tracker?.versionCapture;
+  if (command === 'cancel') {
+    if (capture?.key !== key) return null;
+    delete tracker.versionCapture;
+    return {version:null,pendingRelease:capture.release?.released === false};
+  }
+  if (command === 'take') {
+    if (capture?.key !== key) return null;
+    // The menu can hide while its handler is still waiting on native work.
+    let timer;
+    try {
+      if (!capture.pending) await Promise.race([capture.started,new Promise(resolve=>{
+        timer = setTimeout(resolve,Math.max(0,Math.min(5000,deadline-Date.now())));
+      })]);
+    } finally { clearTimeout(timer); }
+    const version = await capture.pending;
+    if (tracker.versionCapture !== capture) return null;
+    delete tracker.versionCapture;
+    return {version: version ?? null, pendingRelease:capture.release?.released === false};
+  }
+  const connectionGuard = prep?.saveConnectionGuard;
+  const ownsSession = () => location.origin === binding.origin && app?.Version === binding.loginom_build
+    && globalThis.bg?.app === app && app.Application.FInstance.FMainForm === form
+    && form.FReconnecting === false && form.FMapTree === map && map.FServerConnection === connection
+    && connection?.Connected === true && connection.UserName === binding.loginom_account && connection.Session === session
+    && globalThis.__loginomDockPreparationV1 === prep && prep?.document === document && prep.id === binding.document_id
+    && prep.saveConnectionGuard === connectionGuard && connectionGuard?.key === binding.session_id+'/'+key
+    && connectionGuard.readSession === session;
+  const normalize = value => typeof value === 'string' && value
+    ? '/' + value.replaceAll(String.fromCharCode(92), '/').replace(/^\/+/, '') : null;
+  if (globalThis.__loginomDockSavedFileReadV1?.released === false) return {blocked:true};
+  if (!tracker || tracker.uncertain || tracker.pending || !ownsSession() || !globalThis.crypto?.subtle
+    || !prep.packageSaveTrackers.get(session).hooks.every(({name,observe}) => session[name] === observe)) return null;
+  const card = form.Items.Workspace.getActiveTab();
+  let pack = card?.Controller?.Node?.data?.node;
+  for (let depth = 0; pack && !(pack instanceof app.PackageTreeNode) && depth < 32; depth++) pack = pack.ParentNode;
+  if (!(pack instanceof app.PackageTreeNode) || !pack.Package || pack.HasRunningNodes() !== false) return null;
+  const proxy = pack.Package;
+  const ownsPackage = [...prep.receipts.values()].some(receipt => receipt.phase === 'verified'
+    && receipt.packageNode === pack && JSON.parse(receipt.request).session === binding.session_id)
+    || (prep.savedPackageReopen?.packageNode === pack && prep.savedPackageReopen.connection === connection
+      && prep.savedPackageReopen.serverSession === session && prep.savedPackageReopen.path === path);
+  if (!ownsPackage) return null;
+  let storage, timer;
+  try {
+    storage = await Promise.race([session.get_FileStorage(),new Promise(resolve=>{
+      timer = setTimeout(resolve, Math.max(0, Math.min(1500,deadline-Date.now())));
+    })]);
+  } finally { clearTimeout(timer); }
+  if (!storage || !ownsSession() || pack.Package !== proxy || tracker.pending) return null;
+  let started;
+  const observer = {
+    key,
+    started:new Promise(resolve=>{started=resolve;}),
+    start(name, receiver, args) {
+      if (tracker.versionCapture !== observer || receiver !== session || args[0] !== proxy
+        || normalize(name === 'SavePackageAs' ? args[1] : pack.PackageFileName) !== path) return;
+      const epoch = tracker.epoch;
+      return () => {
+        if (tracker.versionCapture !== observer) return;
+        started();
+        if (observer.pending || tracker.epoch !== epoch) {
+          observer.pending = Promise.resolve(null);
+          return;
+        }
+        // Start the FileStorage read in the native Save RPC's fulfillment callback.
+        const verify = () => {
+          if (!ownsSession() || tracker.epoch !== epoch || tracker.versionCapture !== observer)
+            throw Error('Native Save changed during version capture');
+        };
+        if (Date.now() >= deadline || globalThis.__loginomDockSavedFileReadV1?.released === false) return;
+        const release = {token:key,document,released:false};
+        observer.release = globalThis.__loginomDockSavedFileReadV1 = release;
+        observer.pending = readFile({path,limit,verify,releaseState:release,findMissing:false,getStorage:()=>storage,
+          budgetMs:Math.min(9000,deadline-Date.now())})
+          .then(async ({bytes,size,mtime}) => {
+            if (!bytes) return null;
+            const digest = new Uint8Array(await crypto.subtle.digest('SHA-256',bytes));
+            verify();
+            const hash = Array.from(digest,byte=>byte.toString(16).padStart(2,'0')).join('');
+            return {operationId,path,file:{mtime,size,hash}};
+          }).catch(() => null);
+      };
+    },
+  };
+  tracker.versionCapture = observer;
+  return {armed:true};
+}
+
+export function nativeSaveVersionReaderCode() {
+  return `options=>(${watchNativeSaveVersion.toString()})({...options,limit:${maxBytes}},${readNativeSavedFile.toString()})`;
+}
+
+async function inSavedFileTab(page, options, readFile) {
   const owner = await page.evaluateHandle(options => {
     const previousRead = globalThis.__loginomDockSavedFileReadV1;
     if (previousRead && !previousRead.released) throw Error('Previous saved package stream release is unconfirmed');
@@ -310,97 +532,7 @@ async function inSavedFileTab(page, options) {
       }, owner, {timeout: 2500});
     }
     readerStarted = true;
-    return await page.evaluate(async ({owner, files, requireClean}) => {
-      const verify = () => {
-        owner.verify();
-        if (owner.workspace.getActiveTab() !== (files ?? owner.card)) throw Error('Saved package read tab changed');
-      };
-      let downloader, readTimer, cleanupTimer, opening;
-      const deadline = new Promise((_, reject) => {
-        readTimer = setTimeout(() => reject(Error('Saved package read timed out')), 9000);
-      });
-      const dispose = async () => {
-        const acquired = await opening;
-        if (downloader) {
-          if (acquired && await downloader.ReleaseStreamObj() === false) throw Error('Saved package stream release refused');
-          const result = await downloader.Dispose();
-          if (result === false || !downloader.IsDisposed || (acquired && !downloader.IsStreamReleased()))
-            throw Error('Saved package stream did not close');
-        }
-        owner.release.released = true;
-      };
-      try {
-        verify();
-        const name = owner.path.split('/').at(-1), dir = owner.path.slice(0, -name.length);
-        if (bg.TBGFileOpenMode.fomRead !== 0) throw Error('Native read-only mode changed');
-        const storage = files ? files.Controller.FController.FFileStorage : await Promise.race([owner.getStorage(), deadline]);
-        const fileExists = await Promise.race([(async () => {
-          const info = await storage.GetFileInfo(owner.path);
-          if (info) {
-            await ReleaseObject(info, true);
-            return true;
-          }
-          if (await storage.DirectoryExists(dir.slice(0,-1) || '/') !== true) return null;
-          const list = await storage.FileInfoList;
-          const {fiaNormalFilesOnly, fiaHidden} = bg.TBGFileInfoAttributes;
-          if (!Number.isInteger(fiaNormalFilesOnly) || !Number.isInteger(fiaHidden)) throw Error('Saved package listing flags unavailable');
-          const items = await list.GetFileInfoItemsEx(dir, [name], fiaNormalFilesOnly | fiaHidden);
-          if (!items) throw Error('Saved package directory listing unavailable');
-          let shown = false, found = false;
-          try {
-            (await bg.selectAllAsync(items, item => [item.FileName]))(rows => {
-              bg.forEach(rows, row => {
-                if (typeof row.FileName !== 'string') throw Error('Invalid saved package directory listing');
-                if (row.FileName.toLowerCase() === name.toLowerCase()) found = true;
-              });
-              shown = true;
-            });
-          } finally { await ReleaseObject(items, true); }
-          return shown && !found ? false : null;
-        })(), deadline]);
-        verify();
-        if (fileExists !== true) return {fileExists};
-        downloader = new bg.filestorage.FileDownloader(name, dir, storage);
-        if (downloader.FullFilename !== owner.path) throw Error('Native saved path differs');
-        const size = await Promise.race([downloader.GetFileSize(), deadline]);
-        if (!Number.isSafeInteger(size) || size < 1 || size > owner.limit) throw Error('Saved package size outside bound');
-        verify();
-        opening = Promise.resolve().then(() => downloader.GetFileStream());
-        const stream = await Promise.race([opening, deadline]);
-        if (downloader.FShareDenyNone) throw Error('Saved package does not have an exclusive read');
-        const mtime = await Promise.race([(async () => {
-          const stat = await storage.GetFileInfo(owner.path);
-          if (!stat) throw Error('Saved package version unavailable');
-          try {
-            const time = await stat.Time;
-            if (!(time instanceof Date) || await stat.Size !== size) throw Error('Saved package version unavailable');
-            return time.toISOString();
-          } finally { await ReleaseObject(stat, true); }
-        })(), deadline]);
-        const bytes = new Uint8Array(size);
-        for (let offset = 0; offset < size; offset += 16384) {
-          verify();
-          const chunk = new Uint8Array(Math.min(16384, size-offset));
-          await Promise.race([stream.ReadBuffer(chunk), deadline]);
-          bytes.set(chunk, offset);
-        }
-        verify();
-        if (requireClean) {
-          const modified = await Promise.race([owner.readModified(), deadline]);
-          verify();
-          if (modified === true) return {saveRequired:true};
-          if (modified !== false) throw Error('Saved package modified state unavailable');
-        }
-        return {fileExists:true, mtime, size, base64:bytes.toBase64()};
-      } finally {
-        clearTimeout(readTimer);
-        const cleanupDeadline = new Promise((_, reject) => {
-          cleanupTimer = setTimeout(() => reject(Error('Saved package stream cleanup timed out')), 2500);
-        });
-        try { await Promise.race([dispose(), cleanupDeadline]); }
-        finally { clearTimeout(cleanupTimer); }
-      }
-    }, {owner, files, requireClean: !!options.target || options.afterSave === true});
+    return await page.evaluate(readFile, {owner, files, requireClean: !!options.target || options.afterSave === true});
   } finally {
     try {
       if (!readerStarted) await owner.evaluate(owner => { owner.release.released = true; });
@@ -445,7 +577,8 @@ async function inSavedFileTab(page, options) {
 }
 
 export function makeSavedPackageGraphCode(options) {
-  return `async page=>(${inSavedFileTab.toString()})(page,${JSON.stringify({...options, limit:maxBytes})})`;
+  const reader = `input=>(${readSavedFileInTab.toString()})(input,${readNativeSavedFile.toString()})`;
+  return `async page=>(${inSavedFileTab.toString()})(page,${JSON.stringify({...options, limit:maxBytes})},${reader})`;
 }
 
 export function makeSavedPackageReleaseCode(token) {

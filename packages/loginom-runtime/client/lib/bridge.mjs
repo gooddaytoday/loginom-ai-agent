@@ -397,20 +397,23 @@ export async function createBridge(config, session, { browserTransport: managedB
         arguments: { code: makeSavedPackageStateCode(options) } }, undefined, { timeout: 15000 });
       return parseSavedPackageState(response, options);
     };
-    const readSaveGraph = async (admission, operationId, prepared, savedState, expectedHash) => {
+    const savedFileOptions = (admission, prepared, account) => ({
+      origin:new URL(config.loginomUrl).origin,build:session.metadata.targetIdentity.loginom_build,
+      path:admission.path,tabTid:prepared.workflow_ref.tab_tid,documentId:prepared.document_id,sessionId:session.metadata.sessionId,
+      account,afterSave:true,
+    });
+    const readSaveGraph = async (admission, operationId, prepared, savedState, expectedVersion) => {
       const identity={save_operation_id:operationId,package_path:admission.path};
+      if (admission.savedFile) admission.savedFile={fileExists:null};
       try {
         const before=actionRuntime.savedGraphBefore(operationId);
         if(!savedState||prepared?.document_id!==admission.document_id) throw Error('Saved graph binding unavailable');
         if(config.storageDirectories)requireStorageDestination(admission.path,config.storageDirectories,'packages');
-        const workflow=prepared.workflow_ref;
-        const intendedLabels=actionRuntime.saveNodeLabels(prepared.document_id,workflow.workflow_id);
+        const intendedLabels=actionRuntime.saveNodeLabels(prepared.document_id,prepared.workflow_ref.workflow_id);
         admission.savedFile={fileExists:null};
-        const file=await readSavedFile({origin:new URL(config.loginomUrl).origin,build:session.metadata.targetIdentity.loginom_build,
-          path:admission.path,tabTid:workflow.tab_tid,documentId:prepared.document_id,sessionId:session.metadata.sessionId,
-          account:savedState.account,afterSave:true},operationId);
+        const file=await readSavedFile(savedFileOptions(admission,prepared,savedState.account),operationId);
         const {graphs,evidence,fileExists,packageGraphMatch}=await readSavedPackageFacts({file,before});
-        if (expectedHash && evidence?.file.hash !== expectedHash) throw Error('Saved package version changed after Save');
+        if (expectedVersion && !isDeepStrictEqual(expectedVersion,evidence?.file)) throw Error('Saved package version changed after Save');
         admission.savedFile={fileExists,evidence,packageGraphMatch};
         if(!graphs||!before) throw Error('Saved graph comparison unavailable');
         if(evidence?.file) {
@@ -423,6 +426,10 @@ export async function createBridge(config, session, { browserTransport: managedB
         admission.savedGraph={...identity,status:'unavailable'};
       }
     };
+    function confirmedSavedFileVersion(admission) {
+      const version = admission?.confirmedFileVersion;
+      return version && isDeepStrictEqual(version,admission.savedFile?.evidence?.file) ? version : undefined;
+    }
     const recoveryExecutor = actionRuntime && {
       browserRecoveryBasis(operationId) {
         const save = saveRecoveries.get(operationId);
@@ -874,7 +881,7 @@ export async function createBridge(config, session, { browserTransport: managedB
                   const version=admission.confirmedFileVersion;
                   const savedState=version && await readSavedState(admission).catch(()=>null);
                   if (savedState?.modified === false) {
-                    await readSaveGraph(admission,operationId,state,savedState,version.hash);
+                    await readSaveGraph(admission,operationId,state,savedState,version);
                     if (admission.savedFile?.packageGraphMatch === true && await recordCreatedPackage(path,operationId,version))
                       delete admission.pendingReadback;
                   }
@@ -1222,11 +1229,6 @@ export async function createBridge(config, session, { browserTransport: managedB
             const admittedSave=saveAdmission&&outcome.operation_id===operationId&&outcome.action_key===saveAdmission.action_key
               &&!(['NOT_APPLIED','FAILED'].includes(outcome.status)&&outcome.effect_possible===false)?saveAdmission:null;
             if(admittedSave)saveAdmissions.set(operationId,admittedSave);
-            await logResult(request.params.name,outcome);
-            const normalization = outcome.trace?.find(e => e.event === 'rest_package_normalization');
-            if(normalization)await recordExecution({phase:'rest_package_normalization',operation_id:outcome.operation_id,...normalization});
-            if (outcome.status === 'SUCCEEDED' && ['package.save_as','package.save_checkpoint'].includes(outcome.action_key)
-                && outcome.output?.package_ref?.path) savedPackages.set(outcome.output.package_ref.path, outcome.operation_id);
             const confirmedSave=saveRequest?(outcome.operation_id===operationId&&outcome.action_key===args.action_key?outcome:null):request.params.name==='dock_operation_inspect'
               &&outcome.status==='SUCCEEDED'&&outcome.action_key==='operation.inspect'
               &&outcome.operation_id===args.operation_id&&outcome.output?.state==='resolved'
@@ -1267,10 +1269,17 @@ export async function createBridge(config, session, { browserTransport: managedB
               && admission?.tracksCreatedPackage && savedOutcome.cleanup_complete === true
               && savedOutcome.output?.reopened === false && savedOutcome.output.workflow_preserved === true
               && session.metadata.workspacePreparation?.state?.package_ref?.persisted === false;
+            const pendingVersionRelease = admission && actionRuntime.savedVersionRelease?.(savedOutcome.operation_id);
+            if (pendingVersionRelease && !savedFileRead)
+              savedFileRead={token:pendingVersionRelease,operationId:savedOutcome.operation_id};
+            if (newlyConfirmed && admission === admittedSave && savedOutcome.cleanup_complete === true)
+              admission.confirmedFileVersion = actionRuntime.savedVersion?.(savedOutcome.operation_id);
+            await logResult(request.params.name,outcome);
+            const normalization = outcome.trace?.find(e => e.event === 'rest_package_normalization');
+            if(normalization)await recordExecution({phase:'rest_package_normalization',operation_id:outcome.operation_id,...normalization});
+            if (outcome.status === 'SUCCEEDED' && ['package.save_as','package.save_checkpoint'].includes(outcome.action_key)
+                && outcome.output?.package_ref?.path) savedPackages.set(outcome.output.package_ref.path, outcome.operation_id);
             if (newlyConfirmed && (verifiedReopen || firstCheckpoint)) {
-              // Pin the original Save's bytes before binding can fail or observe a later version.
-              if (admission === admittedSave && admission.tracksCreatedPackage && savedOutcome.cleanup_complete === true)
-                admission.confirmedFileVersion = await packageCopy.storage.verifiedVersion(admission.path).catch(() => null);
               const beforeBinding = Object.fromEntries(['workspacePreparation','workspaceReady','targetIdentity','workflowRef']
                 .map(key => [key,session.metadata[key]]));
               const previous = beforeBinding.workspacePreparation?.state;
@@ -1325,13 +1334,11 @@ export async function createBridge(config, session, { browserTransport: managedB
               rememberCreatedWorkspace(admission,normalizedWorkspace);
             if (userProfile && newlyConfirmed)
               for (const continuation of saveContinuations) userWorkflows.remember(continuation);
-            // A package-copy Save reads the complete receipt; the model receives the compact reply.
-            const reply = copyAction ? actionReply(outcome, { userProfile })
-              : deliverAction(outcome, request.params.name === 'dock_workspace_observe');
-            if(normalizedWorkspace)reply.content.push({type:'text',text:JSON.stringify({kind:'dock_saved_package_workspace',
+            const saveNotes = [];
+            if(normalizedWorkspace)saveNotes.push({type:'text',text:JSON.stringify({kind:'dock_saved_package_workspace',
               document_id:normalizedWorkspace.document_id,workflow_ref:normalizedWorkspace.workflow_ref,package_ref:normalizedWorkspace.package_ref,
               instruction:'Save rebound the saved package. Issued document/workflow/node identities remain valid; this is their current tab and navigation.'})});
-            if(workspaceBindingAdvice)reply.content.push({type:'text',text:JSON.stringify(workspaceBindingAdvice)});
+            if(workspaceBindingAdvice)saveNotes.push({type:'text',text:JSON.stringify(workspaceBindingAdvice)});
             if(savedOutcome.status==='SUCCEEDED'&&['package.save_as','package.save_checkpoint'].includes(savedOutcome.action_key)&&savedOutcome.output?.package_ref?.path){
               let savedState;
               // Save As can reopen a package that Loginom immediately marks
@@ -1342,20 +1349,21 @@ export async function createBridge(config, session, { browserTransport: managedB
                 const advice=savedPackageStateAdvice(state,savedOutcome);
                 savedState=state;
                 await recordExecution({phase:'saved_package_state_observed',operation_id:savedOutcome.operation_id,state,advice});
-                reply.content.push({type:'text',text:JSON.stringify(advice)});
+                saveNotes.push({type:'text',text:JSON.stringify(advice)});
               }catch{
                 // A read failure must not erase the completed save or invite
                 // a retry of an uncertain save gesture.
                 if(recovery.enabled)saveRecoveries.set(savedOutcome.operation_id,{path:savedOutcome.output.package_ref.path,
                   document_id:session.metadata.workspacePreparation?.state?.document_id});
-                reply.content.push({type:'text',text:JSON.stringify({kind:'dock_saved_package_state',save_operation_id:savedOutcome.operation_id,
+                saveNotes.push({type:'text',text:JSON.stringify({kind:'dock_saved_package_state',save_operation_id:savedOutcome.operation_id,
                   package_path:savedOutcome.output.package_ref.path,modified:null,state:'unavailable',
                   instruction:'The save receipt remains valid, but the current open package dirty state could not be verified. Do not claim that session cleanup is confirmed.',
                   ...(recovery.enabled?{next_step:{tool:'dock_browser_recovery',arguments:{action:'start',operation_id:savedOutcome.operation_id},
                     reason:'SAVE_STATE_UNCONFIRMED',instruction:'Start browser recovery for this save yourself; do not ask the user to act in the interface.'}}:{})})});
               }
               if(admission && savedOutcome.operation_id===lastSavedPackage?.operation_id) {
-                if(!admission.savedGraph) {
+                const refreshVersion = request.params.name === 'dock_operation_inspect' && admission.confirmedFileVersion;
+                if(!admission.savedGraph || refreshVersion) {
                   await readSaveGraph(admission,savedOutcome.operation_id,session.metadata.workspacePreparation?.state,
                     !workspaceBindingAdvice && savedOutcome.cleanup_complete===true ? savedState : undefined);
                 } else if (savedFileRead) {
@@ -1367,22 +1375,32 @@ export async function createBridge(config, session, { browserTransport: managedB
                     && normalizedWorkspace?.package_ref?.persisted === true && normalizedWorkspace.package_ref.read_only !== true
                     && savedState?.modified === true)
                     admission.followupPreparation = normalizedWorkspace;
-                  let version = admission === admittedSave && savedState?.modified === false
+                  const version = admission === admittedSave && savedState?.modified === false
                     && admission.savedFile?.packageGraphMatch === true
-                    ? admission.savedFile.evidence?.file : undefined;
-                  if (verifiedReopen || firstCheckpoint) {
-                    const confirmed = admission.confirmedFileVersion;
-                    version = version?.hash === confirmed?.hash ? confirmed : undefined;
-                  }
+                    ? confirmedSavedFileVersion(admission) : undefined;
                   await recordCreatedPackage(admission.path,savedOutcome.operation_id,version);
                 }
-                reply.content.push({type:'text',text:admission.savedFile?.fileExists===false
+                saveNotes.push({type:'text',text:admission.savedFile?.fileExists===false
                   ?'Перечитывание: в доступном каталоге файл по указанному пути не найден. Квитанция Save остаётся; не повторяйте Save без проверки.'
                   :savedGraphMessage(admission.savedGraph,maskSavedGraph)});
-                if(savedFileRead)reply.content.push({type:'text',text:JSON.stringify({status:'BLOCKED',
+                if(savedFileRead)saveNotes.push({type:'text',text:JSON.stringify({status:'BLOCKED',
                   operation_id:savedFileRead.operationId,...savedFileCleanupError()})});
               }
             }
+            // Keep the native operation receipt for reconciliation. The delivered
+            // Save can also attest to the separately verified persisted graph.
+            let delivered = outcome;
+            if (userProfile && ownedConfirmation && !copyAction
+                && savedOutcome.operation_id===lastSavedPackage?.operation_id && confirmedSavedFileVersion(admission)
+                && admission.savedFile?.packageGraphMatch === true
+                && admission.savedFile.evidence?.workflowGuidMatch === true && admission.savedGraph?.status === 'compared'
+                && !admission.savedGraph.changes.length && !admission.savedGraph.unchecked_sorting.length) {
+              const verified = {...savedOutcome, output:{...savedOutcome.output, persisted_content_verified:true}};
+              delivered = outcome === savedOutcome ? verified : {...outcome, output:{...outcome.output, outcome:verified}};
+            }
+            const reply = copyAction ? actionReply(outcome, { userProfile })
+              : deliverAction(delivered, request.params.name === 'dock_workspace_observe');
+            reply.content.push(...saveNotes);
             try {
               const verification = outcomeVerification(outcome, pinnedActions.actions.get(outcome.action_key));
               await recordExecution({ phase: 'verification_delivered', operation_id: outcome.operation_id, verification });
@@ -1768,8 +1786,8 @@ export async function createBridge(config, session, { browserTransport: managedB
         return copies.rollback(input, signal);
       },
       verifiedSavedCopyDigest(operationId) {
-        const file = saveAdmissions.get(operationId)?.savedFile;
-        return file?.packageGraphMatch === true ? file.evidence?.file.hash : undefined;
+        const admission = saveAdmissions.get(operationId);
+        if (admission?.savedFile?.packageGraphMatch === true) return confirmedSavedFileVersion(admission)?.hash;
       },
       knowsWriteOperation: id => stepRetry?.has(id) === true || actionRuntime?.knowsWriteOperation(id) === true,
       async inspectReviewingSave(operationId, signal) {
