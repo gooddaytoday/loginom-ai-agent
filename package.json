@@ -128,8 +128,10 @@
     "turbo": "2.10.2"
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "3.1100.0",
     "@opencode/plugin": "workspace:*",
     "@opencode/script": "workspace:*",
+    "@smithy/fetch-http-handler": "5.7.2",
     "typescript": "catalog:"
   },
   "repository": {
