@@ -1,5 +1,5 @@
 import type { MockResponse } from "../utils/mock-api"
-import type { OpenCodeEvent, SessionMessageInfo } from "@opencode/client/promise"
+import type { SessionMessageInfo } from "@opencode/client/promise"
 import { timelinePresets } from "@opencode/session-ui/timeline/detail"
 import { expect, test, type Locator, type Page } from "@playwright/test"
 import { expectPath, SERVER, sessionHref } from "../utils/app"
@@ -119,7 +119,7 @@ test("navigates from a running subagent card without a background control", asyn
 })
 
 test("opens a directly linked nested subagent in its root session tab", async ({ page }) => {
-  await setup(page, undefined, 1)
+  await setup(page, 1)
   await page.goto(sessionHref(grandchildID), { waitUntil: "domcontentloaded" })
 
   await expect(page.locator('[data-slot="session-title-parent"]')).toHaveText(childTitle)
@@ -131,7 +131,7 @@ test("opens a directly linked nested subagent in its root session tab", async ({
 })
 
 test("shows the full ancestor path and navigates to an earlier subagent", async ({ page }) => {
-  await setup(page, undefined, 2)
+  await setup(page, 2)
   await page.goto(sessionHref(greatGrandchildID), { waitUntil: "domcontentloaded" })
 
   const header = page.locator("[data-session-title]")
@@ -151,7 +151,7 @@ test("shows the full ancestor path and navigates to an earlier subagent", async 
 
 test("keeps the active nested session visible in a narrow desktop header", async ({ page }) => {
   await page.setViewportSize({ width: 820, height: 720 })
-  await setup(page, undefined, 2)
+  await setup(page, 2)
   await page.goto(sessionHref(greatGrandchildID), { waitUntil: "domcontentloaded" })
 
   const header = page.locator("[data-session-title]")
@@ -485,19 +485,23 @@ test("keeps the parent tab selected while a loaded child session resolves", asyn
 })
 
 test("shows the not found fallback when the viewed session is deleted", async ({ page }) => {
-  const events: OpenCodeEvent[] = []
-  await setup(page, () => events.splice(0, 1))
+  const workspace = await setup(page)
   await openChildFromParent(page)
   await expectSessionTitle(page, taskDescription)
 
-  events.push({
-    id: "evt_session_deleted",
-    created: 1700000003000,
-    type: "session.deleted",
-    durable: { aggregateID: childID, seq: 1, version: 2 },
-    location: { directory },
-    data: { sessionID: childID },
-  })
+  const childIndex = workspace.sessions.findIndex((session) => session.id === childID)
+  expect(childIndex).toBeGreaterThanOrEqual(0)
+  workspace.sessions.splice(childIndex, 1)
+  await workspace.push([
+    {
+      id: "evt_session_deleted",
+      created: 1700000003000,
+      type: "session.deleted",
+      durable: { aggregateID: childID, seq: 1, version: 2 },
+      location: { directory },
+      data: { sessionID: childID },
+    },
+  ])
 
   await expect(page.getByText("This session cannot be found")).toBeVisible()
   await expect(page.getByRole("button", { name: "Close Tab", exact: true })).toBeVisible()
@@ -567,8 +571,8 @@ test.describe("session ID links", () => {
   })
 })
 
-async function setup(page: Page, events?: () => OpenCodeEvent[], nestedDepth: 0 | 1 | 2 = 0) {
-  await mockWorkspace(page, {
+async function setup(page: Page, nestedDepth: 0 | 1 | 2 = 0) {
+  const workspace = await mockWorkspace(page, {
     name: "SubagentNavigation",
     sessions: [
       { id: parentID, title: parentTitle, created: 1700000000000 },
@@ -581,8 +585,6 @@ async function setup(page: Page, events?: () => OpenCodeEvent[], nestedDepth: 0 
         : []),
     ],
     pageMessages: (sessionID) => ({ items: sessionID === parentID ? parentMessages() : [] }),
-    events,
-    eventRetry: events ? 16 : undefined,
     seed: { tabs: [parentID] },
   })
   // The child session resolves by ID but is absent from the session list,
@@ -613,6 +615,8 @@ async function setup(page: Page, events?: () => OpenCodeEvent[], nestedDepth: 0 
       })
     },
   )
+
+  return workspace
 }
 
 function titleInlineStart(title: Locator) {
