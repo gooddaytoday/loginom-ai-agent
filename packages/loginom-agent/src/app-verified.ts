@@ -89,9 +89,9 @@ const saveKey = (
   start: Pick<NonNullable<LoginomMetadata["receiptWindow"]>, "runtimeId" | "documentId" | "startSequence">,
 ) => JSON.stringify([operationId, start.runtimeId, start.documentId, start.startSequence])
 
-const savePathKey = (admission: string, path: string) => JSON.stringify([admission, path])
 type Fact = typeof summaryFact.Type
-type Inspections = Map<string, { admission: string; fact: Fact }>
+type Inspection = { path: string; pathBound: boolean; fact: Fact }
+type Inspections = Map<string, Inspection[]>
 
 function takeLateSaves(inspections: Inspections, earlier: readonly Message[]) {
   const facts: Fact[] = []
@@ -110,6 +110,9 @@ function takeLateSaves(inspections: Inspections, earlier: readonly Message[]) {
       if (loginom?.state !== "settled" || request?.kind !== "save") continue
 
       const admission = saveKey(loginom.operationId, request)
+      const candidates = inspections.get(admission)
+      if (!candidates) continue
+
       const saved =
         loginom.status === "SUCCEEDED" &&
         loginom.receiptWindow &&
@@ -117,15 +120,17 @@ function takeLateSaves(inspections: Inspections, earlier: readonly Message[]) {
           ? loginom.evidence?.find((evidence) => evidence.kind === "saved")
           : undefined
       const ambiguous = request.original && part.name === "loginom_dock_action_run" && loginom.status === "AMBIGUOUS"
-      const path = ambiguous ? Option.getOrUndefined(decodeSavePath(part.state.input))?.parameters.path : saved?.path
-      if (!path) continue
-
-      const key = savePathKey(admission, path)
-      const inspection = inspections.get(key)
-      if (!inspection) continue
-      // The newest matching result tells us whether the original Save was still unresolved.
-      inspections.delete(key)
-      if (ambiguous) facts.push(inspection.fact)
+      if (ambiguous) {
+        const path = Option.getOrUndefined(decodeSavePath(part.state.input))?.parameters.path
+        const inspection = candidates.find((candidate) => candidate.pathBound || candidate.path === path)
+        if (inspection) facts.push(inspection.fact)
+        inspections.delete(admission)
+      } else if (saved) {
+        // A previous confirmation takes precedence over the original ambiguous reply.
+        const remaining = loginom.kind === "save" ? [] : candidates.filter((candidate) => candidate.path !== saved.path)
+        if (remaining.length) inspections.set(admission, remaining)
+        else inspections.delete(admission)
+      }
     }
     if (!inspections.size) break
   }
@@ -254,9 +259,14 @@ function projectTurn(messages: readonly Message[], start: number) {
           saveRequest?.original === false &&
           part.name === "loginom_dock_operation_inspect"
         ) {
-          const pathKey = savePathKey(saveAdmission, evidence.path)
-          if (!inspections.has(pathKey))
-            inspections.set(pathKey, { admission: saveAdmission, fact: { ...fact, saveConfirmedLater: true } })
+          // Runtime adds the window to a Save receipt only after matching the native path and active identity to
+          // the admission. The projected path may be masked or shortened by then.
+          const pathBound = loginom.kind === "save"
+          const candidates = inspections.get(saveAdmission) ?? []
+          if (!candidates.some((candidate) => candidate.pathBound === pathBound && candidate.path === evidence.path)) {
+            candidates.push({ path: evidence.path, pathBound, fact: { ...fact, saveConfirmedLater: true } })
+            inspections.set(saveAdmission, candidates)
+          }
         }
       }
     }
@@ -317,6 +327,6 @@ function projectTurn(messages: readonly Message[], start: number) {
     notVerified.push({ reason, status: "notRequested" })
   }
   notVerified.push({ reason: "noSavedVersionExecutionReceipt", status: "notRequested" })
-  for (const [key, { admission }] of inspections) if (saveAttempts.has(admission)) inspections.delete(key)
+  for (const admission of saveAttempts.keys()) inspections.delete(admission)
   return { report: { facts: linked, notVerified }, inspections }
 }
