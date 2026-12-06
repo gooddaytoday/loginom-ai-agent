@@ -568,7 +568,10 @@ test("a killed runtime requires an explicit prepare before the next scenario cal
     await waitForKnowledge(host)
     expect(await client.request("acquire", { run: "one", session: "chat" })).toEqual({ generation: 1 })
     await prepareRun(client, "one")
+    const chat = createHash("sha256").update("chat").digest("hex")
+    const runtime = await host.runtime(1, chat)
     await expect(call("kill")).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
+    await runtime.exited
     await expect(call("finish")).resolves.toMatchObject({
       structuredContent: { code: "NOT_PREPARED", next_step: "dock_prepare" },
     })
@@ -578,7 +581,6 @@ test("a killed runtime requires an explicit prepare before the next scenario cal
       .trim()
       .split("\n")
       .map((line) => JSON.parse(line) as { pid: number; chat: string })
-    const chat = createHash("sha256").update("chat").digest("hex")
     const session = started.filter((item) => item.chat === chat)
     expect(session).toHaveLength(2)
     expect(session[0]?.pid).not.toBe(session[1]?.pid)
