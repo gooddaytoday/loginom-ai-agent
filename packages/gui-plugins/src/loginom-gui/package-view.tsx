@@ -9,6 +9,7 @@ import { profileDirectory } from "./profile-service"
 
 const viewErrors = {
   "file-changed": "packageView.fileChanged",
+  "file-not-found": "packageView.fileNotFound",
   "session-limit": "packageView.sessionLimit",
   unavailable: "packageView.unavailable",
 } as const

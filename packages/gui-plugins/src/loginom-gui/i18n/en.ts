@@ -635,6 +635,7 @@ export default {
   "packageView.open": "View in Loginom",
   "packageView.loading": "Opening the Loginom window…",
   "packageView.sessionLimit": "All Loginom sessions for your organization are currently in use",
+  "packageView.fileNotFound": "The package file was not found at this path.",
   "packageView.fileChanged": "The file changed while opening, or its version could not be verified. Open it again.",
   "packageView.unavailable": "Could not open the package in Loginom",
   "package.untitled": "Untitled package",

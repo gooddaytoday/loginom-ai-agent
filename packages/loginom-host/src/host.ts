@@ -1939,6 +1939,7 @@ export async function createLoginomHost(options: {
         }
       } catch (error) {
         if (error instanceof Error && error.message === "LOGINOM_PACKAGE_VIEW_FILE_CHANGED") return "file-changed"
+        if (error instanceof Error && error.message === "LOGINOM_PACKAGE_VIEW_FILE_NOT_FOUND") return "file-not-found"
         return error instanceof Error && error.message === "LOGINOM_SESSION_LIMIT" ? "session-limit" : "unavailable"
       } finally {
         lease.release()

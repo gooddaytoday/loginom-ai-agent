@@ -36,6 +36,7 @@ function cleanupPath(part, id) {
 }
 const revisionOf = (copy, originalHash, copyHash) =>
   replacementFingerprint({originalPath:copy.original, copyPath:copy.path, originalHash, copyHash, reviewID:copy.reviewID});
+const versionSuffix = / — v\d+$/u;
 const sidecar = path => path.slice(0,-4) + '.~lgp';
 const snapshot = (...entries) => Object.fromEntries(entries);
 const sameRecord = (path, record, recordID) => record && recordID === copyRecordID(path, record);
@@ -49,6 +50,10 @@ const sameBackup = (path, record, recordID) =>
 export function packageCopyPath(path) {
   return typeof path === 'string' && path.length <= 1024 && /^\/(?:[^/\\\x00-\x1f]+\/)*[^/\\\x00-\x1f]+\.lgp$/i.test(path)
     && path.split('/').every(part => part !== '.' && part !== '..');
+}
+
+export function packageVersionPath(path) {
+  return packageCopyPath(path) && versionSuffix.test(path.slice(0, -4));
 }
 
 export function createPackageCopy({ file, root, storage, checkpoint, prepareSave, record }) {
@@ -466,7 +471,7 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
         if (operationId) await persist(withResult(state, result));
         return result;
       }
-      const stem = posix.basename(copy.original).slice(0,-4).replace(/ — v\d+$/u, '');
+      const stem = posix.basename(copy.original).slice(0,-4).replace(versionSuffix, '');
       const path = await nextPath(posix.dirname(copy.original), n => stem + ' — v' + n + '.lgp', 2);
       const part = stage(path);
       const recordID = newCopyID();

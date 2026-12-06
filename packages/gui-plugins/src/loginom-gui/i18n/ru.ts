@@ -641,6 +641,7 @@ export default {
   "packageView.open": "Посмотреть в Loginom",
   "packageView.loading": "Открываем окно Loginom…",
   "packageView.sessionLimit": "Сейчас заняты все сессии Loginom вашей организации",
+  "packageView.fileNotFound": "Файл пакета не найден по этому пути.",
   "packageView.fileChanged": "Файл изменился во время открытия или его версию не удалось подтвердить. Повторите открытие.",
   "packageView.unavailable": "Не удалось открыть пакет в Loginom",
   "package.untitled": "Пакет без имени",

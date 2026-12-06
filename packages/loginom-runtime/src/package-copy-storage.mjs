@@ -23,13 +23,22 @@ export function packageCopyStorage(page, {url, account}) {
     }
     return result;
   }
-  async function read(path, captureLimit = 0, {allowEmpty = false, verifyVersion = false, withVersion} = {}) {
+  async function read(path, captureLimit = 0, {
+    allowEmpty = false, verifyVersion = false, oversizedMetadata = false, withVersion,
+  } = {}) {
     if (!await evaluate('exists', path)) return null;
-    const handle = await page.evaluateHandle(native, {...input, mode:'stream', path, maxSize:maxCopyPackageBytes, verifyVersion});
+    const maxSize = oversizedMetadata ? Number.MAX_SAFE_INTEGER : maxCopyPackageBytes;
+    const handle = await page.evaluateHandle(native, {...input, mode:'stream', path, maxSize, verifyVersion});
     try {
       const size = await handle.evaluate(value => value?.size);
       if (!Number.isSafeInteger(size) || size < 0 || (size === 0 && !allowEmpty)) throw uncertain();
-      if (size > (captureLimit || maxCopyPackageBytes)) throw new PackageCopyError('package_too_large');
+      if (size > (captureLimit || maxCopyPackageBytes)) {
+        if (!oversizedMetadata) throw new PackageCopyError('package_too_large');
+        // Stage D cannot publish a file of this size. Keep the share for an ordinary open.
+        const mtime = await handle.evaluate(value => value.verify());
+        const version = {size, mtime};
+        return withVersion ? await withVersion(version) : version;
+      }
       const hash = createHash('sha256');
       const chunks = captureLimit ? [] : null;
       for (let remaining = size; remaining > 0;) {
@@ -193,19 +202,25 @@ export function packageCopyStorage(page, {url, account}) {
     },
     async openVerifiedView(path, isPublished) {
       let pending;
+      const verified = {verifyVersion:true, oversizedMetadata:true};
+      const missing = () => Error('LOGINOM_PACKAGE_VIEW_FILE_NOT_FOUND');
       try {
-        const opened = await read(path, maxCopyPackageBytes, {verifyVersion:true, async withVersion(before) {
-          const readOnly = isPublished(before);
+        const opened = await read(path, maxCopyPackageBytes, {...verified, async withVersion(before) {
+          const readOnly = await isPublished(before);
           pending = await page.evaluateHandle(native, {...input, mode:'open-view', path, readOnly});
-          if (!await pending.evaluate(value => !!value?.show)) throw uncertain();
-          // Keep the first read share through OpenPackage and prove the path
-          // still resolves to those bytes before exposing the new package.
-          const after = await read(path, 0, {verifyVersion:true}).catch(() => null);
-          if (after?.hash !== before.hash || after.mtime !== before.mtime)
+          if (!await pending.evaluate(value => !!value?.show)) {
+            if (!await evaluate('exists', path)) throw missing();
+            throw uncertain();
+          }
+          // Keep the first read share through OpenPackage and confirm the same
+          // bytes and publication mode before exposing the new package.
+          const after = await read(path, 0, verified).catch(() => null);
+          if (!after || after.hash !== before.hash || after.size !== before.size || after.mtime !== before.mtime ||
+              await isPublished(before) !== readOnly)
             throw Error('LOGINOM_PACKAGE_VIEW_FILE_CHANGED');
           return {readOnly};
         }});
-        if (!opened) throw Error('LOGINOM_PACKAGE_VIEW_FILE_CHANGED');
+        if (!opened) throw missing();
         if (!await pending.evaluate(value => value.show())) throw uncertain();
         return opened;
       } finally {

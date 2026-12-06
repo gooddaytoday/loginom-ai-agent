@@ -99,7 +99,10 @@ test("the viewer closes its package and checks both lock names before verified l
 
 
 const savedPath = "/fixture/Copy — v2.lgp"
-for (const {title, path = savedPath, registered = savedPath, edited = false, change, differentConnection, differentRecord, replaceOriginal} of [
+for (const {
+  title, path = savedPath, registered = savedPath, edited = false,
+  change, differentConnection, differentRecord, replaceOriginal, journalChange, oversized,
+} of [
   { title: "a published version closes without prompting after opening" },
   { title: "closing a viewer leaves a real unsaved edit in Loginom", path: "/fixture/Копии агента/Copy.lgp", edited: true },
   { title: "replacing a version-named original keeps it editable in the viewer", path: "/fixture/Продажи — v2.lgp", edited: true, replaceOriginal: true },
@@ -108,6 +111,11 @@ for (const {title, path = savedPath, registered = savedPath, edited = false, cha
   { title: "a publication with another recordID can be edited", differentRecord: true, edited: true },
   { title: "a publication replaced by an ordinary package during opening is refused", change: "to-ordinary" },
   { title: "an ordinary package replaced by a publication during opening is refused", change: "to-published" },
+  { title: "a publication confirmed just before the file read opens for reading without a prior record", journalChange: "new" },
+  { title: "a publication confirmed just before the file read opens for reading over a stale record", journalChange: "stale" },
+  { title: "a journal change after native open refuses to show the package in the previous mode", journalChange: "after-open" },
+  { title: "a file removed before native open is reported missing", change: "deleted" },
+  { title: "a large ordinary package with a version suffix remains editable", oversized: true, edited: true },
   { title: "a registered publication with an uppercase .LGP extension closes", path: "/fixture/Copy — v2.LGP", registered: "/fixture/Copy — v2.LGP" },
 ]) {
   test(title, { skip: !browserPath, timeout: 30_000 }, async t => {
@@ -120,23 +128,29 @@ for (const {title, path = savedPath, registered = savedPath, edited = false, cha
     file.writeUInt32LE(0x06054b50)
     const recordID = "a".repeat(64)
     const marked = packagePublication(file, recordID).bytes
+    const priorID = "b".repeat(64)
+    const priorVersion = journalChange && packagePublication(file, priorID).bytes
     const ordinary = Buffer.from(marked)
     ordinary.fill(0x20, file.length)
-    let version = path.includes("/Копии агента/") ? file : change === "to-published" ? ordinary : marked
+    let version = path.includes("/Копии агента/") || oversized ? file : change === "to-published" ? ordinary : marked
     const replacement = change === "to-ordinary" ? ordinary : change === "to-published" ? marked : null
     const connection = { url, username: "fixture" }
     const journal = packageCopyJournal(stateDir, differentConnection ? { ...connection, username: "another" } : connection, "publishing-chat")
-    if (!replaceOriginal) {
+    const writeRecord = async (id, bytes) => {
       await mkdir(dirname(journal), { recursive: true })
       await writeFile(journal, JSON.stringify({ versions: { [registered]: {
-        hash: createHash("sha256").update(marked).digest("hex"),
-        recordID: differentRecord ? "b".repeat(64) : recordID,
+        hash: createHash("sha256").update(bytes).digest("hex"), recordID: id,
       } } }))
+    }
+    if (!replaceOriginal && !oversized && journalChange !== "new") {
+      if (journalChange) await writeRecord(priorID, priorVersion)
+      else await writeRecord(differentRecord ? priorID : recordID, marked)
     }
     const platform = { darwin: "macos", win32: "windows" }[process.platform] ?? process.platform
     const release = `2026.11.16-rest-save-${platform}-candidate`
     const manifest = await readFile(new URL(`../executor/catalog-releases/${release}/manifest.json`, import.meta.url))
     const page = await browser.newPage()
+    if (journalChange) await page.exposeBinding("confirmFixturePublication", () => writeRecord(recordID, marked))
     await page.route(url, route => route.fulfill({ contentType: "text/html", body: `
       <button data-tid="MF;cntMain;tlbMainToolbar;btnAvatar">Account</button>
       <button data-tid="MF;AppMenuForm;btnLogOut" hidden>Logout</button>
@@ -158,8 +172,9 @@ for (const {title, path = savedPath, registered = savedPath, edited = false, cha
       </section>` }))
     await showPackageViewProgress(page, url, path)
     await page.goto(url)
-    await page.evaluate(({ path, version, replacement, dirtyOnWritableOpen }) => {
-      const files = globalThis.fixtureFiles = new Map([[path, version]])
+    await page.evaluate(({ path, initial, replacement, dirtyOnWritableOpen, journalChange, removed, oversized }) => {
+      const files = globalThis.fixtureFiles = new Map([[path, initial]])
+      let journalConfirmed = false
       let pendingPackage
       let node
       let modified = false
@@ -183,7 +198,12 @@ for (const {title, path = savedPath, registered = savedPath, edited = false, cha
       const session = {
         async OpenPackage(file, readOnly) {
           if (file !== path) throw Error("wrong package")
-          if (replacement) files.set(file, replacement)
+          if (removed) {
+            files.delete(file)
+            return null
+          }
+          if (journalChange === "after-open") await globalThis.confirmFixturePublication()
+          if (replacement && !journalChange) files.set(file, replacement)
           modified = dirtyOnWritableOpen && !readOnly
           return pendingPackage = { readOnly }
         },
@@ -201,12 +221,23 @@ for (const {title, path = savedPath, registered = savedPath, edited = false, cha
                 .filter(name => name.startsWith(prefix) && !name.slice(prefix.length).includes("/"))
                 .map(name => ({ FileName: name.slice(prefix.length) })),
             },
-            FileExists: async name => files.has(name),
-            GetFileInfo: async name => ({ Size: files.get(name).length, Attributes: 0, Time: new Date(0) }),
+            FileExists: async name => {
+              if (name === path && !journalConfirmed && journalChange && journalChange !== "after-open") {
+                journalConfirmed = true
+                await globalThis.confirmFixturePublication()
+                files.set(name, replacement)
+              }
+              return files.has(name)
+            },
+            GetFileInfo: async name => ({
+              Size: oversized ? 32 * 1024 * 1024 + 1 : files.get(name).length,
+              Attributes: 0, Time: new Date(0),
+            }),
             OpenFile: async name => {
               const snapshot = files.get(name)
               let offset = 0
               return { async ReadBuffer(buffer) {
+                if (oversized) throw Error("oversized fixture must not be streamed")
                 buffer.set(snapshot.slice(offset, offset + buffer.length))
                 offset += buffer.length
               } }
@@ -280,7 +311,11 @@ for (const {title, path = savedPath, registered = savedPath, edited = false, cha
         avatar.hidden = logout.hidden = true
         login.hidden = false
       }
-    }, { path, version: [...version], replacement: replacement && [...replacement], dirtyOnWritableOpen: !edited })
+    }, {
+      path, initial: [...(journalChange === "stale" ? priorVersion : journalChange === "new" ? ordinary : version)],
+      replacement: journalChange && journalChange !== "after-open" ? [...marked] : replacement && [...replacement],
+      dirtyOnWritableOpen: !edited, journalChange, removed: change === "deleted", oversized,
+    })
     let viewPath = path
     if (replaceOriginal) {
       const storage = packageCopyStorage(page, { url, account: connection.username })
@@ -314,8 +349,10 @@ for (const {title, path = savedPath, registered = savedPath, edited = false, cha
       manifestUri: `${ACTION_CATALOG_ROOT}/releases/${release}/manifest.json`,
       manifestSha256: createHash("sha256").update(manifest).digest("hex"),
     })
-    if (change) {
-      await assert.rejects(view.open(), { message: "LOGINOM_PACKAGE_VIEW_FILE_CHANGED" })
+    if (change || journalChange === "after-open") {
+      await assert.rejects(view.open(), {
+        message: change === "deleted" ? "LOGINOM_PACKAGE_VIEW_FILE_NOT_FOUND" : "LOGINOM_PACKAGE_VIEW_FILE_CHANGED",
+      })
       assert.equal(await page.getByText("Diagram", { exact: true }).isVisible(), false)
       assert.equal(await view.close(), "closed")
       assert.equal(await page.getByLabel("Login").isVisible(), true)
@@ -330,7 +367,7 @@ for (const {title, path = savedPath, registered = savedPath, edited = false, cha
       await assert.rejects(view.close(), { code: "package_busy" })
       assert.equal(await page.getByText("Edited diagram", { exact: true }).isVisible(), true)
       assert.equal(await page.getByLabel("Login").isVisible(), false)
-      assert.equal(await view.readReview(path), version.toString("base64"))
+      if (!oversized) assert.equal(await view.readReview(path), version.toString("base64"))
     } else {
       assert.equal(await view.close(), "closed")
       assert.equal(await page.getByLabel("Login").isVisible(), true)
