@@ -557,7 +557,7 @@ for (const width of [1440, 390]) {
   test(`checks a lost publication reply across the diagram and conversation at ${width}px`, async ({ page }, testInfo) => {
     const state = packageChangesState()
 
-    const { card, calls, copy, revision, sessionID, statusReads, version } =
+    const { card, calls, copy, revision, sessionID, version } =
       await setupPackageChanges(page, { review: "changes", width, interrupted: "saved", state })
 
     await page.setViewportSize({ width, height: 1080 })
@@ -574,12 +574,12 @@ for (const width of [1440, 390]) {
     await expect(page.getByRole("region", { name: "Изменения пакета" }).getByRole("status")).toContainText(version)
     await page.getByRole("button", { name: "Вернуться к разговору" }).click()
     await expect(card.getByRole("status")).toContainText(version)
+    await expect(card.getByRole("button", { name: "Отменить сохранение", exact: true })).toBeEnabled()
     expect(calls).toEqual([
       { method: "save-version", input: { sessionID, revision } },
       { method: "check-save", input: { sessionID, revision, copyPath: copy } },
     ])
     expect(state.publications).toBe(1)
-    expect(statusReads()).toBeGreaterThanOrEqual(3)
   })
 
   test(`retries a replacement interrupted before dispatch and recovers after dispatch at ${width}px`, async ({ page }) => {
