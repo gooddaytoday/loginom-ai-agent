@@ -9,7 +9,7 @@ description: >-
   Пакет не изменяется; браузер и поиск пакета на сервере запрещены.
   Если известен только серверный путь, сразу запросить локальный .lgp.
   Справка Loginom из поставки нужна для описания назначения обработчиков.
-compatibility: Loginom AI Agent Linux Desktop и standalone CLI с package_docs_run; локальный .lgp и справка Loginom из поставки. Генератор использует поставляемый Node, без Python, LibreOffice и браузера.
+compatibility: Loginom AI Agent Desktop (Linux x64, Windows x64, macOS arm64) и standalone CLI с package_docs_run; локальный .lgp и справка Loginom из поставки. Генератор использует поставляемый Node, без Python, LibreOffice и браузера.
 metadata:
   loginom-generated: scripts/package-docs.mjs
 ---
