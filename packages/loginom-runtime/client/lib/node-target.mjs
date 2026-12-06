@@ -730,6 +730,9 @@ export function sameObservedNodeGraph(observed,graph) {
 export async function inspectNodeTarget({request,operation,adapter,record,deadline,signal,graphConflict=false,checkedGraph}) {
   const state=structuredClone(operation.targetPhase);
   if(!state)throw new Error('Node target has no checkpoint');
+  signal?.throwIfAborted();
+  // No target gesture was prepared. Release must verify the interrupted preflight.
+  if(state.last_graph&&!state.baseline)return {status:'AMBIGUOUS',phase:'target_incomplete',cleanup_complete:false,pending:null};
   const graph=await adapter.observe(request,deadline,signal);
   signal?.throwIfAborted();
   if(checkedGraph&&!sameObservedNodeGraph(checkedGraph,graph))throw Error('Graph changed since step state observation');
@@ -770,7 +773,7 @@ export async function inspectNodeTarget({request,operation,adapter,record,deadli
   operation.targetPhase=state;
   if(state.move_mismatch)return structuredClone(state.result);
   return state.completed?{...structuredClone(state.result),cleanup_complete:true}:{status:'AMBIGUOUS',phase:'target_partial',cleanup_complete:true,pending:null,node_id:state.targetId,
-    resume_available:!state.add_only_unowned_links&&!(state.last_graph&&!state.baseline)};
+    resume_available:!state.add_only_unowned_links};
 }
 
 // A pre-target release observes only. In particular, it cannot finish creation,

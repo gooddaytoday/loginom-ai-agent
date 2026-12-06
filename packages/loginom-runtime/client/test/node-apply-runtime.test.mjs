@@ -2209,7 +2209,7 @@ for(const [type,mode,preflight,parameters,sourceLabel] of [
  ['join_data','inner',preflightJoin,{keys:[{left:'Code',right:'Code'}],case_sensitive:true,include_joined_keys:false}],
  ['ungroup_data','shares',preflightUngroup,{ungroup:{keys:[{total:'Group',support:'Group'}],value_field:'Total',item_field:'Item',
   share_field:'Share',rounding:{format:'none'},balance:'none'}}],
-])for(const scenario of type==='union_data'?['settled','inactive','missing receipt','unconfirmed cleanup','changed graph']:['settled'])
+])for(const scenario of type==='union_data'?['settled','inactive','missing receipt','unconfirmed cleanup','changed graph','repainted node']:['settled'])
 test(type+' preflight after cancelling input 0: '+scenario,async()=>{
  const wasActive=scenario!=='inactive';
  const nodeType='transform.'+type;
@@ -2289,20 +2289,21 @@ test(type+' preflight after cancelling input 0: '+scenario,async()=>{
  assert.equal(result.output.pending_phase,wasActive?'target':null);
  if(!wasActive)return f.runtime.assertPreparationAllowed();
  assert.throws(()=>f.runtime.assertPreparationAllowed(),/uncertain/);
+ if(scenario==='changed graph')f.graph.nodes[0].label='Manual edit';
+ if(scenario==='repainted node')f.graph.nodes[1].dom_epoch=2;
+ const retainedGraph=structuredClone(f.graph);
  const save=await f.runtime.run('package.save_checkpoint',{path:'/user/abc.lgp',conflict_policy:'replace'},{operationId:'blocked-save'});
  assert.equal(save.operation_id,'apply');
  assert.equal(save.status,'AMBIGUOUS');
- if(scenario==='changed graph')f.graph.nodes[0].label='Manual edit';
- const afterUserEdit=structuredClone(f.graph);
  const recover=id=>f.runtime.recover('apply',{strategy:'abandon_operation',recoveryOperationId:id});
  let released=await recover('release');
  assert.ok(receiptReads>0);
- if(scenario!=='settled'){
+ if(['missing receipt','unconfirmed cleanup','changed graph'].includes(scenario)){
   assert.equal(released.status,'AMBIGUOUS');
   assert.equal(released.output.original_operation_pending,true);
   assert.match(released.output.next_step?.instruction??'',/Save As/);
   assert.throws(()=>f.runtime.assertPreparationAllowed(),/uncertain/);
-  assert.deepEqual(f.graph,afterUserEdit);
+  assert.deepEqual(f.graph,retainedGraph);
   assert.deepEqual(f.calls,['source']);
   if(scenario==='changed graph')return;
   receiptFault='settled';
@@ -2318,7 +2319,7 @@ test(type+' preflight after cancelling input 0: '+scenario,async()=>{
  assert.equal(original.output.pending_phase,null);
  assert.equal(original.output.package_saved,false);
  assert.equal(active,false);
- assert.deepEqual(f.graph,before);
+ assert.deepEqual(f.graph,retainedGraph);
  assert.deepEqual(f.calls,['source']);
  f.runtime.assertPreparationAllowed();
 });
