@@ -7,6 +7,8 @@ import { createRequire } from "node:module"
 import test from "node:test"
 import { packageView, showPackageViewProgress } from "../src/package-view.mjs"
 import { closeManagedResources } from "../src/managed-resources-close.mjs"
+import { packageCopyStorage } from "../src/package-copy-storage.mjs"
+import { createPackageCopy } from "../client/lib/package-copy.mjs"
 import { packageCopyJournal, packagePublication } from "../src/package-copy-source.mjs"
 import { ACTION_CATALOG_ROOT } from "../client/lib/action-catalog.mjs"
 
@@ -97,9 +99,10 @@ test("the viewer closes its package and checks both lock names before verified l
 
 
 const savedPath = "/fixture/Copy — v2.lgp"
-for (const {title, path = savedPath, registered = savedPath, edited = false, change, differentConnection, differentRecord} of [
+for (const {title, path = savedPath, registered = savedPath, edited = false, change, differentConnection, differentRecord, replaceOriginal} of [
   { title: "a published version closes without prompting after opening" },
   { title: "closing a viewer leaves a real unsaved edit in Loginom", path: "/fixture/Копии агента/Copy.lgp", edited: true },
+  { title: "replacing a version-named original keeps it editable in the viewer", path: "/fixture/Продажи — v2.lgp", edited: true, replaceOriginal: true },
   { title: "a byte-for-byte copy of a publication in another folder can be edited", path: "/fixture/other/Copy — v2.lgp", edited: true },
   { title: "a filename and hash bound to another connection cannot select read-only", differentConnection: true, edited: true },
   { title: "a publication with another recordID can be edited", differentRecord: true, edited: true },
@@ -119,15 +122,17 @@ for (const {title, path = savedPath, registered = savedPath, edited = false, cha
     const marked = packagePublication(file, recordID).bytes
     const ordinary = Buffer.from(marked)
     ordinary.fill(0x20, file.length)
-    const version = path.includes("/Копии агента/") ? file : change === "to-published" ? ordinary : marked
+    let version = path.includes("/Копии агента/") ? file : change === "to-published" ? ordinary : marked
     const replacement = change === "to-ordinary" ? ordinary : change === "to-published" ? marked : null
     const connection = { url, username: "fixture" }
     const journal = packageCopyJournal(stateDir, differentConnection ? { ...connection, username: "another" } : connection, "publishing-chat")
-    await mkdir(dirname(journal), { recursive: true })
-    await writeFile(journal, JSON.stringify({ versions: { [registered]: {
-      hash: createHash("sha256").update(marked).digest("hex"),
-      recordID: differentRecord ? "b".repeat(64) : recordID,
-    } } }))
+    if (!replaceOriginal) {
+      await mkdir(dirname(journal), { recursive: true })
+      await writeFile(journal, JSON.stringify({ versions: { [registered]: {
+        hash: createHash("sha256").update(marked).digest("hex"),
+        recordID: differentRecord ? "b".repeat(64) : recordID,
+      } } }))
+    }
     const platform = { darwin: "macos", win32: "windows" }[process.platform] ?? process.platform
     const release = `2026.11.16-rest-save-${platform}-candidate`
     const manifest = await readFile(new URL(`../executor/catalog-releases/${release}/manifest.json`, import.meta.url))
@@ -154,7 +159,7 @@ for (const {title, path = savedPath, registered = savedPath, edited = false, cha
     await showPackageViewProgress(page, url, path)
     await page.goto(url)
     await page.evaluate(({ path, version, replacement, dirtyOnWritableOpen }) => {
-      let bytes = version
+      const files = globalThis.fixtureFiles = new Map([[path, version]])
       let pendingPackage
       let node
       let modified = false
@@ -178,7 +183,7 @@ for (const {title, path = savedPath, registered = savedPath, edited = false, cha
       const session = {
         async OpenPackage(file, readOnly) {
           if (file !== path) throw Error("wrong package")
-          if (replacement) bytes = replacement
+          if (replacement) files.set(file, replacement)
           modified = dirtyOnWritableOpen && !readOnly
           return pendingPackage = { readOnly }
         },
@@ -190,11 +195,35 @@ for (const {title, path = savedPath, registered = savedPath, edited = false, cha
         async IsPackageModified() { return modified },
         async get_FileStorage() {
           return {
-            FileExists: async name => name === path,
-            GetFileInfo: async () => ({ Size: bytes.length, Attributes: 0, Time: new Date(0) }),
-            OpenFile: async () => {
-              const snapshot = bytes
-              return { async ReadBuffer(buffer) { buffer.set(snapshot) } }
+            DirectoryExists: async () => true,
+            FileInfoList: {
+              GetFileInfoItemsEx: async prefix => [...files.keys()]
+                .filter(name => name.startsWith(prefix) && !name.slice(prefix.length).includes("/"))
+                .map(name => ({ FileName: name.slice(prefix.length) })),
+            },
+            FileExists: async name => files.has(name),
+            GetFileInfo: async name => ({ Size: files.get(name).length, Attributes: 0, Time: new Date(0) }),
+            OpenFile: async name => {
+              const snapshot = files.get(name)
+              let offset = 0
+              return { async ReadBuffer(buffer) {
+                buffer.set(snapshot.slice(offset, offset + buffer.length))
+                offset += buffer.length
+              } }
+            },
+            CreateFile: async name => {
+              files.set(name, [])
+              return { async WriteBuffer(bytes) { files.get(name).push(...bytes) } }
+            },
+            CopyFile: async (source, target) => {
+              if (files.has(target)) return false
+              files.set(target, files.get(source).slice())
+              return true
+            },
+            MoveFile: async (source, target) => {
+              if (files.has(target)) return false
+              files.set(target, files.get(source))
+              return files.delete(source)
             },
           }
         },
@@ -225,7 +254,9 @@ for (const {title, path = savedPath, registered = savedPath, edited = false, cha
         ProxyObjectsHelper: { GetObjectId: async () => 1 },
         TBGFileOpenMode: { fomRead: 0 },
         TBGShareFileMode: { sfmShareDenyWrite: 1 },
-        TBGFileInfoAttributes: { fiaReadOnly: 1, fiaHidden: 2 },
+        TBGFileInfoAttributes: { fiaReadOnly: 1, fiaHidden: 2, fiaNormalFilesOnly: 0 },
+        selectAllAsync: async items => callback => callback(items),
+        forEach: (items, callback) => items.forEach(callback),
       }
       globalThis.Ref = class { constructor(value) { this.value = value } }
       globalThis.ReleaseObject = async () => {}
@@ -250,8 +281,36 @@ for (const {title, path = savedPath, registered = savedPath, edited = false, cha
         login.hidden = false
       }
     }, { path, version: [...version], replacement: replacement && [...replacement], dirtyOnWritableOpen: !edited })
+    let viewPath = path
+    if (replaceOriginal) {
+      const storage = packageCopyStorage(page, { url, account: connection.username })
+      const copies = createPackageCopy({
+        file: journal, root: "/fixture", storage,
+        record: async () => {},
+        checkpoint: async () => {},
+        prepareSave: async (source, _hash, target) => async () => {
+          await page.evaluate(({ source, target }) => {
+            fixtureFiles.set(target.slice(0, -4) + ".~lgp", fixtureFiles.get(target))
+            fixtureFiles.set(target, fixtureFiles.get(source).slice())
+          }, { source, target })
+          return storage.digest(target)
+        },
+      })
+      const draft = await copies.execute("begin", { originalPath: path })
+      await page.evaluate(({ draft, bytes }) => { fixtureFiles.set(draft, bytes) },
+        { draft: draft.path, bytes: [...file] })
+      const published = await copies.execute("save-version")
+      assert.equal(published.path, "/fixture/Продажи — v3.lgp")
+      const replaced = await copies.execute("replace-original", {
+        confirmed: true, sourcePath: published.path, recordID: published.recordID,
+      })
+      assert.equal(replaced.path, path)
+      assert.equal(await storage.digest(path), await storage.digest(published.path))
+      version = Buffer.from((await storage.read(published.path, 1024)).data, "base64")
+      viewPath = (await copies.execute("open", { path: replaced.path })).path
+    }
     const view = packageView(page, {
-      stateDir, connection, path, chat: "viewer-fixture", deadline: Date.now() + 8_000,
+      stateDir, connection, path: viewPath, chat: "viewer-fixture", deadline: Date.now() + 8_000,
       manifestUri: `${ACTION_CATALOG_ROOT}/releases/${release}/manifest.json`,
       manifestSha256: createHash("sha256").update(manifest).digest("hex"),
     })
