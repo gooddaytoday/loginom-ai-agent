@@ -854,7 +854,7 @@ export async function releaseNodeTarget({operation,adapter,record,readReceipt,se
   if(!id&&(target?.effect_possible||target?.receipts?.length))throw Error('Created target identity is not proved');
   const second=await adapter.observe(value,deadline,signal);
   check();
-  if(!quiet(second)||!same(first,second))throw Error('Graph changed during pre-target release');
+  if(!quiet(second)||!same(first,second))throw preflightBlocker('Graph changed during pre-target release');
   return {verified:true,cleanup_complete:true,node:matches[0]?.ref??null,graph:second,...(childCleanup?{child_cleanup:childCleanup}:{}),
     target_state:id?'found':'not_created',warnings:operation.preTargetWarnings??[],cleanup:{wizard_closed:false,read_view_restored:false,views_returned:false}};
 }

@@ -1411,7 +1411,10 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
       }`:code, { id, signature, action_key: 'ui.act' });
       let result;
       if(variablesUnionInputChange)operation.variablesUnionInputChangeDispatched=true;
+      const inputClose=before.wizard?.stage==='input_mapping'&&before.prepared_node_context?.input_port?.direction==='input'
+        &&action.verb==='click'&&before.ui.elements.some(e=>e.ref===action.ref&&e.tid===before.wizard.root_tid+';btnClose');
       try { result = await execute(wrapped, { timeout: settlementWait?settlementWait+5000:openingWait?openingWait+5000:35000,
+        ...(inputClose?{inputCloseOperationId:id}:{}),
         ...(action.verb==='fill'&&before.wizard?.stage==='row_filter'?{fillOperationId:id}:{}) }); }
       catch (error) {
         operation.transportUncertain = true;
