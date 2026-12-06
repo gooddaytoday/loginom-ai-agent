@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import {isDeepStrictEqual} from 'node:util';
 import {runInNewContext} from 'node:vm';
 import {createActionRuntime} from '../lib/executor.mjs';
 import {readGraph} from '../lib/node-target-browser.mjs';
@@ -131,7 +132,9 @@ for (const [observation,failures] of [
   assert.deepEqual(gestures,['down','up']);
 });
 
-for (const direction of ['enter','leave']) for (const windowState of ['hidden picker','open picker','foreign window']) {
+for (const direction of ['enter','leave']) for (const windowState of [
+  'hidden picker','open picker','unowned picker','.x-window','[role="alertdialog"]','[aria-modal="true"]','.bg-dialog',
+]) {
   test('linking after '+direction+' on a package opened through the file picker ('+windowState+')', async ()=>{
     const browser = nestedWorkspacePage({tablePorts:true});
     const op = findStudioOp('dock_scenario_link');
@@ -154,30 +157,36 @@ for (const direction of ['enter','leave']) for (const windowState of ['hidden pi
     assert.equal(entered.status,'READY',JSON.stringify(entered));
     const state = direction==='enter'?entered:await navigate(entered.workflow_ref,'leave');
     assert.equal(state.status,'READY',JSON.stringify(state));
+    const read = () => readGraph(browser.page,{request:{document_id:state.document_id,workflow_ref:state.workflow_ref},
+      types:{},origin:new URL(loginomUrl).origin,build:'7.4.2',track_link_guids:true});
+    const before = structuredClone(await read());
+    assert.equal(before.links.length,1);
     if (direction==='leave') {
       const stale = await preparedRuntime(entered).runStudioOp(op,linkRequest(entered));
       assert.equal(stale.status,'NOT_APPLIED');
       assert.deepEqual(browser.gestures,[]);
       assert.deepEqual(browser.moves,[]);
+      assert.deepEqual(structuredClone(await read()),before);
     }
 
-    const read = () => readGraph(browser.page,{request:{document_id:state.document_id,workflow_ref:state.workflow_ref},
-      types:{},origin:new URL(loginomUrl).origin,build:'7.4.2',track_link_guids:true});
-    const before = structuredClone(await read());
-    assert.equal(before.links.length,1);
     if (windowState==='open picker') browser.pickerComponent.hidden=false;
-    if (windowState==='foreign window') browser.windows.push({...browser.windows[0],id:'foreign'});
+    if (windowState==='unowned picker') delete browser.receipt.openDialogElement;
+    if (!windowState.endsWith('picker')) browser.windows.push({
+      selector:windowState,
+      closest:()=>null,
+      getBoundingClientRect:()=>({x:300,y:200,width:240,height:180}),
+    });
     const clicks = browser.clicks();
     const result = await preparedRuntime(state).runStudioOp(op,linkRequest(state));
     const after = structuredClone(await read());
     assert.equal(browser.clicks(),clicks);
     if (windowState!=='hidden picker') {
-      assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+      assert.deepEqual({
+        status:result.status, gestures:browser.gestures, graphUnchanged:isDeepStrictEqual(after,before),
+      },{status:'NOT_APPLIED',gestures:[],graphUnchanged:true});
       assert.match(result.error.message,/Close the Studio dialog/);
       assert.equal(result.effect_possible,false);
       assert.deepEqual(browser.moves,[]);
-      assert.deepEqual(browser.gestures,[]);
-      assert.deepEqual(after,before);
       return;
     }
 

@@ -76,7 +76,7 @@ export function nestedWorkspacePage({loseReply=false,foreignOwner=false,block=fa
   const crumbsNow=()=>crumbs.map((v,i)=>element(prefix+';cnrNaviMode;b.s_'+crumbs.slice(0,i+1).join('>'),v));
   const all=()=>[tab,root,selection,...(current===outer?(entryVisible?[enter]:[]):[leave]),...crumbsNow(),...drawings(),...model.FDiagram.FNodes.FCollection.flatMap(n=>[states.get(n.FCell).shape.node,states.get(n.FLabel.FCell).text.node])];
   const mask={...element('mask'),matches:()=>true};
-  const picker={...element('OpenDialogForm'),id:'picker',
+  const picker={...element('OpenDialogForm'),id:'picker',selector:'.x-window',
     closest(selector){return selector==='[data-tid="OpenDialogForm"]'?this:null;},
     contains(e){return e===this;},
     getBoundingClientRect:()=>({x:283,y:-2327,width:730,height:500})};
@@ -86,7 +86,7 @@ export function nestedWorkspacePage({loseReply=false,foreignOwner=false,block=fa
     if(q.startsWith('[data-tid^='))return crumbsNow();
     if(q.startsWith('[role='))return [
       ...(q.includes('.bg-mask-message')&&(masked||block)?[mask]:[]),
-      ...(q.includes('.x-window')?windows:[]),
+      ...windows.filter(window=>q.split(',').includes(window.selector)),
     ];
     return all().filter(e=>q==='[data-tid='+JSON.stringify(e.tid)+']');
   },

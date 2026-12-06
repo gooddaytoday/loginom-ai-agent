@@ -176,7 +176,9 @@ function inspectScenarioPorts({task,nodes,geometry}) {
     return !(component?.$className==='bg.filedialog.view.OpenDialogForm' && component.el?.dom===picker && component.hidden===true
       && [...prep.receipts.values()].some(r=>r.openDialogElement===picker && r.openDialog===component));
   };
-  if ([...document.querySelectorAll('[role="dialog"],.x-window,.bg-mask-message,.x-mask-msg,[data-tid$=";WizrdMCF"]')].some(activeBlocker))
+  const blockerSelector='[role="dialog"],[role="alertdialog"],[aria-modal="true"],.x-window,.bg-dialog,'
+    +'.bg-mask-message,.x-mask-msg,[data-tid$=";WizrdMCF"]';
+  if ([...document.querySelectorAll(blockerSelector)].some(activeBlocker))
     throw Error('Close the Studio dialog before linking table ports');
   const bind=(endpoint,kind,direction)=>{
     const tid=prefix+';Graph;'+endpoint.tid+';'+direction+'_Data-0';
