@@ -3,7 +3,7 @@ import vm from 'node:vm';
 
 // LAB-1543 DOM: entering keeps TF-1 and changes breadcrumbs; service GUIDs
 // repeat. Leaving can retain the selected owner's breadcrumb.
-export function nestedWorkspacePage({loseReply=false,foreignOwner=false,block=false,trialFail=null,loseDispatchReply=false,entryOnSelection=false,foreignSelection=false,playwrightErrors=false,tablePorts=false}={}) {
+export function nestedWorkspacePage({loseReply=false,foreignOwner=false,block=false,trialFail=null,loseDispatchReply=false,entryOnSelection=false,foreignSelection=false,playwrightErrors=false,tablePorts=false,linkMask=null}={}) {
   class PackageTreeNode {}; class WorkFlowTreeNode {}; class ModelForm {};
   const prefix='MF;TF-1',tabTid='MF;cntMain;cntWorkspace;Workspace;t.br;tb-1';
   const element=(tid,text='')=>({tid,textContent:text,isConnected:true,getAttribute:()=>tid,
@@ -64,6 +64,12 @@ export function nestedWorkspacePage({loseReply=false,foreignOwner=false,block=fa
     FLinks:{get FCollection(){return links();}},
     FNodes:{get FCollection(){return [...(current===outer?[composite,service]:[calc,innerService,input,output]),...ports().map(port=>port.node)];}}};
   const model=Object.assign(new ModelForm(),{FDiagram:diagram});
+  let linkMasked=false, linkMaskShown=false, elapsed=0;
+  const form={...element(prefix+';ModelForm'),contains:e=>e===root,
+    classList:{contains:cls=>cls==='bg-mask-message'&&linkMasked},
+    closest:()=>null,matches:selector=>selector.split(',').includes('.bg-mask-message')&&linkMasked};
+  const foreignMask={...form};
+  model.FView={el:{dom:form}};
   const enter=element(prefix+';Graph;Подмодель;GenericEnterLabel;Label');
   composite.FEnterLabel={parent:composite,FCell:{parent:composite.FCell}};
   let entryVisible=!entryOnSelection,selections=0;
@@ -74,7 +80,7 @@ export function nestedWorkspacePage({loseReply=false,foreignOwner=false,block=fa
   states.set(composite.FControls.FCell,{shape:{node:selection}});
   const leave=element(prefix+';Graph;LeaveSubmodelLabel;Label');
   const crumbsNow=()=>crumbs.map((v,i)=>element(prefix+';cnrNaviMode;b.s_'+crumbs.slice(0,i+1).join('>'),v));
-  const all=()=>[tab,root,selection,...(current===outer?(entryVisible?[enter]:[]):[leave]),...crumbsNow(),...drawings(),...model.FDiagram.FNodes.FCollection.flatMap(n=>[states.get(n.FCell).shape.node,states.get(n.FLabel.FCell).text.node])];
+  const all=()=>[tab,form,root,selection,...(current===outer?(entryVisible?[enter]:[]):[leave]),...crumbsNow(),...drawings(),...model.FDiagram.FNodes.FCollection.flatMap(n=>[states.get(n.FCell).shape.node,states.get(n.FLabel.FCell).text.node])];
   const mask={...element('mask'),matches:()=>true};
   const picker={...element('OpenDialogForm'),id:'picker',selector:'.x-window',
     closest(selector){return selector==='[data-tid="OpenDialogForm"]'?this:null;},
@@ -82,10 +88,12 @@ export function nestedWorkspacePage({loseReply=false,foreignOwner=false,block=fa
     getBoundingClientRect:()=>({x:283,y:-2327,width:730,height:500})};
   const pickerComponent={$className:'bg.filedialog.view.OpenDialogForm',hidden:true,el:{dom:picker}};
   const windows=tablePorts?[picker]:[];
+  const foreignDialog={...element('foreign-dialog'),selector:'[role="alertdialog"]',closest:()=>null};
   const document={querySelectorAll(q){
     if(q.startsWith('[data-tid^='))return crumbsNow();
     if(q.startsWith('[role='))return [
       ...(q.includes('.bg-mask-message')&&(masked||block)?[mask]:[]),
+      ...(q.includes('.bg-mask-message')&&linkMasked?[linkMask==='foreign mask'?foreignMask:form]:[]),
       ...windows.filter(window=>q.split(',').includes(window.selector)),
     ];
     return all().filter(e=>q==='[data-tid='+JSON.stringify(e.tid)+']');
@@ -96,18 +104,36 @@ export function nestedWorkspacePage({loseReply=false,foreignOwner=false,block=fa
     ...(tablePorts?{request:JSON.stringify({session:'session',intent:'open_package'}),openDialog:pickerComponent,openDialogElement:picker}:{})};
   const preparation={id:'doc',document,receipts:new Map([['initial',receipt]])};
   const app={Version:'7.4.2',PackageTreeNode,WorkFlowTreeNode,ModelForm};
-  const workspace={getActiveTab:()=>({Controller:{Node:{data:{get node(){return current===outer&&crumbs.length===6?owner:current;}}},FController:model}})};
+  const activeTab={Controller:{Node:{data:{get node(){return current===outer&&crumbs.length===6?owner:current;}}},FController:model}};
+  const workspace={getActiveTab:()=>activeTab};
   const connection={UserName:'worker',Connected:true,Session:{}};
   app.Application={FInstance:{FMainForm:{Items:{Workspace:workspace},FMapTree:{FServerConnection:connection}}}};
-  const context=vm.createContext({document,location:{origin:'https://app.loginom.ai',pathname:'/app/'},getComputedStyle:()=>({visibility:'visible'}),
+  class BrowserDate extends Date { static now(){return Date.now()+elapsed;} }
+  const context=vm.createContext({document,Date:BrowserDate,location:{origin:'https://app.loginom.ai',pathname:'/app/'},getComputedStyle:()=>({visibility:'visible'}),
     __loginomDockPreparationV1:preparation,bg:{app},Ext:{getCmp:id=>id===picker.id?pickerComponent:undefined}});
+  const handles=new WeakMap();
   const page={evaluate:(fn,args)=>{
       let value;
       // Playwright rethrows a page error as "page.evaluate: Error: <message>\n    at ...".
-      try{value=vm.runInContext('('+fn.toString()+')('+JSON.stringify(args)+')',context);}
+      try{
+        const evaluate=vm.runInContext('('+fn.toString()+')',context);
+        if(handles.has(args?.binding)){
+          const {binding,...plain}=args;
+          value=evaluate({...JSON.parse(JSON.stringify(plain)),binding:handles.get(binding)});
+        }else value=evaluate(args===undefined?undefined:JSON.parse(JSON.stringify(args)));
+      }
       catch(error){if(playwrightErrors)throw Error('page.evaluate: Error: '+error.message+'\n    at eval (eval at evaluate (:291:30), <anonymous>:4:43)');throw error;}
       if(loseDispatchReply&&args?.mode==='dispatch'){loseDispatchReply=false;throw Error('lost dispatch reply');}
+      if(linkMask && !linkMaskShown && args?.context && value?.state==='ready' && graph.isMouseDown){
+        linkMaskShown=true;
+        linkMasked=true;
+      }
       return value;
+    },
+    evaluateHandle:async(fn,args)=>{
+      const handle={evaluate:async read=>read(handles.get(handle)),dispose:async()=>handles.delete(handle)};
+      handles.set(handle,page.evaluate(fn,args));
+      return handle;
     },
     locator:selector=>({hover:async()=>{
       assert.equal(selector,'[data-tid='+JSON.stringify(prefix+';Graph;Подмодель')+']');
@@ -118,11 +144,33 @@ export function nestedWorkspacePage({loseReply=false,foreignOwner=false,block=fa
       if(failure==='block')masked=true;
       return;
     }clicks++;if(selector.includes('GenericEnterLabel')){current=inner;crumbs.push('Подмодель','Модуль','Сценарий');if(foreignOwner)owner.FGuid='foreign';}else if(selector.includes('LeaveSubmodelLabel')){current=outer;crumbs=crumbs.slice(0,5).concat('Подмодель');}else if(selector.includes('cnrNaviMode'))crumbs=crumbs.slice(0,5);else throw Error('Unexpected click');masked=true;if(loseReply){loseReply=false;throw Error('lost click reply');}}}),
-    waitForTimeout:async()=>{masked=false;},mouse:{up:async()=>{}}};
+    waitForTimeout:async ms=>{
+      masked=false;
+      if(!linkMasked)return;
+      elapsed+=ms;
+      if(linkMask==='deadline')return;
+      if(linkMask==='foreign dialog'){
+        windows.push(foreignDialog);
+        return;
+      }
+      linkMasked=false;
+      if(linkMask==='receipt changed')for(const [id,value] of preparation.receipts)
+        if(value.phase==='verified')preparation.receipts.set(id,{...value});
+      if(linkMask==='gesture changed')graph.connectionHandler={...graph.connectionHandler,first:{}};
+      if(linkMask==='port changed')ports()[1].node.FPorts[0].FCollection[0].FGuid='replacement-port';
+    },mouse:{up:async()=>{}}};
   if(tablePorts){
     pkg.ReadOnly=false;
     receipt.stepSession={connection,nativeSession:connection.Session,account:connection.UserName};
     Object.assign(model,{FCreateDraggedNodeStarted:false,FDraggingOverGraph:false});
+    let escaped=false;
+    page.keyboard={press:async key=>{
+      assert.equal(key,'Escape');
+      gestures.push('Escape');
+      escaped=true;
+      linkMasked=false;
+      if(windows.includes(foreignDialog))windows.splice(windows.indexOf(foreignDialog),1);
+    }};
     page.mouse={
       move:async(...point)=>{moves.push(point);},
       down:async()=>{
@@ -137,10 +185,11 @@ export function nestedWorkspacePage({loseReply=false,foreignOwner=false,block=fa
         if(!graph.isMouseDown)return;
         graph.isMouseDown=false;
         gestures.push('up');
-        links().push(addLink(ports(),'link-'+(current===outer?'outer':'inner')));
+        if(!escaped)links().push(addLink(ports(),'link-'+(current===outer?'outer':'inner')));
       },
     };
   }
-  return {page,ref,receipt,preparation,gestures,moves,pickerComponent,windows,execute:code=>vm.runInNewContext('('+code+')')(page),
+  return {page,ref,receipt,preparation,gestures,moves,pickerComponent,windows,maskShown:()=>linkMaskShown,
+    execute:code=>vm.runInNewContext('('+code+')',{Date:BrowserDate})(page),
     unmask:()=>{masked=false;},clicks:()=>clicks,selections:()=>selections};
 }

@@ -45,7 +45,7 @@ export const scenarioLinkOp = {
 };
 
 async function connectScenarioPorts(page,task,readGraph,sameGraph,readValidation,inspectPorts,types) {
-  let effectPossible=false, held=false;
+  let effectPossible=false, held=false, binding;
   const {source_node_id:source,target_node_id:target}=task.parameters;
   const remaining=()=>{
     const ms=task.deadline-Date.now();
@@ -83,7 +83,7 @@ async function connectScenarioPorts(page,task,readGraph,sameGraph,readValidation
       return {id,tid:binding.label};
     };
     const nodes=[endpoint(source,'outputs'),endpoint(target,'inputs')];
-    const inspect=async geometry=>page.evaluate(inspectPorts,{task,nodes,geometry});
+    const inspect=async(geometry,binding,drop)=>page.evaluate(inspectPorts,{task,nodes,geometry,binding,drop});
     const exact=({source:s,output,target:t,input})=>s===source && output===0 && t===target && input===0;
     const original=before.links.filter(exact);
     const current=await inspect(!original.length);
@@ -94,7 +94,8 @@ async function connectScenarioPorts(page,task,readGraph,sameGraph,readValidation
     await page.mouse.move(current.source.x,current.source.y);
     const stable=await read();
     if (!sameGraph(before,stable)) throw Error('The diagram changed before the link gesture');
-    const points=await inspect(true);
+    binding=await page.evaluateHandle(inspectPorts,{task,nodes,geometry:true,capture:true});
+    const points=await binding.evaluate(value=>value.ports);
     if (points.incoming.length || points.source.x!==current.source.x || points.source.y!==current.source.y)
       throw Error('The ports changed before the link gesture');
     const context={request:task.request,dom_epoch:stable.dom_epoch,nodes};
@@ -104,18 +105,38 @@ async function connectScenarioPorts(page,task,readGraph,sameGraph,readValidation
     held=true;
     await page.mouse.down();
     await page.mouse.move(points.target.x,points.target.y,{steps:16});
-    let validation;
-    do {
+    let destination=points.target, moved=false;
+    const waitForMask=async observed=>{
+      if (!observed.masked) return false;
+      await page.waitForTimeout(Math.min(50,remaining()));
+      return true;
+    };
+    for (;;) {
       remaining();
-      validation=await readValidation(page,context,parameters);
+      if (await waitForMask(await inspect(false,binding))) continue;
+      let validation;
+      try {
+        validation=await readValidation(page,context,parameters);
+      } catch (error) {
+        if (await waitForMask(await inspect(false,binding))) continue;
+        throw error;
+      }
       if (validation.state==='rejected') throw Error('Studio rejected the table ports');
-      if (validation.state==='pending') await page.waitForTimeout(Math.min(50,remaining()));
-    } while (validation.state==='pending');
-    if ((await inspect(false)).incoming.length) throw Error('Table input 0 changed during the link gesture');
-    if (!validation.target_ready || validation.point.x!==points.target.x || validation.point.y!==points.target.y)
-      await page.mouse.move(validation.point.x,validation.point.y);
-    validation=await readValidation(page,context,parameters);
-    if (validation.state!=='ready' || !validation.target_ready) throw Error('The exact table target is not ready');
+      if (validation.state==='pending') {
+        await page.waitForTimeout(Math.min(50,remaining()));
+        continue;
+      }
+      if (!validation.target_ready || validation.point.x!==destination.x || validation.point.y!==destination.y) {
+        if (await waitForMask(await inspect(false,binding))) continue;
+        if (moved) throw Error('The exact table target is not ready');
+        destination=validation.point;
+        await page.mouse.move(destination.x,destination.y);
+        moved=true;
+        continue;
+      }
+      // The form can be masked again between validation and release.
+      if (!await waitForMask(await inspect(false,binding,destination))) break;
+    }
     remaining();
     await page.mouse.up();
     held=false;
@@ -144,10 +165,12 @@ async function connectScenarioPorts(page,task,readGraph,sameGraph,readValidation
     return result(effectPossible?'AMBIGUOUS':'NOT_APPLIED',{
       code:effectPossible?'SCENARIO_LINK_UNCONFIRMED':'SCENARIO_LINK_PREFLIGHT', message:String(error.message).slice(0,240),
     });
+  } finally {
+    if (binding) await binding.dispose().catch(()=>{});
   }
 }
 
-function inspectScenarioPorts({task,nodes,geometry}) {
+function inspectScenarioPorts({task,nodes,geometry,capture,binding,drop}) {
   const {request}=task, prep=globalThis.__loginomDockPreparationV1, app=globalThis.bg?.app;
   const receipt=prep?.receipts?.get(task.sourceOperation), owner=receipt?.stepSession;
   const workflow=receipt?.stepWorkflowNode??receipt?.nodeTargetWorkflowNode;
@@ -168,6 +191,25 @@ function inspectScenarioPorts({task,nodes,geometry}) {
     || !(model instanceof app.ModelForm) || graph?.container?.getAttribute('data-tid')!==prefix+';ModelForm;cmpDiagram')
     throw Error('The original writable Studio diagram is unavailable');
   const visible=e=>e.getBoundingClientRect().width>0 && e.getBoundingClientRect().height>0 && getComputedStyle(e).visibility!=='hidden';
+  const exact=tid=>[...document.querySelectorAll('[data-tid='+JSON.stringify(tid)+']')];
+  const form=model.FView?.el?.dom;
+  const handler=graph.connectionHandler;
+  const delegation=diagram.FHandlers?.FConnectionHandler?.FDelegationHandler;
+  if (binding) {
+    const [activeTab,...otherTabs]=exact(request.workflow_ref.tab_tid);
+    const [root,...otherRoots]=exact(prefix+';ModelForm;cmpDiagram');
+    if (binding.prep!==prep || binding.receipt!==receipt || binding.owner!==owner || binding.workflow!==workflow
+      || binding.tab!==tab || binding.model!==model
+      || binding.diagram!==diagram || binding.graph!==graph || binding.form!==form || binding.root!==root
+      || otherRoots.length || root!==graph.container || !root.isConnected
+      || !activeTab || otherTabs.length || activeTab!==receipt.tab || !activeTab.isConnected || !activeTab.classList.contains('x-tab-active'))
+      throw Error('The Studio diagram changed during the link gesture');
+    if (!graph.isMouseDown || !handler?.first || handler.previous?.cell!==binding.source.cell || delegation?.FMouseDown!==true)
+      throw Error('The native link gesture is no longer held');
+    binding.gesture??={handler,first:handler.first,delegation};
+    if (binding.gesture.handler!==handler || binding.gesture.first!==handler.first || binding.gesture.delegation!==delegation)
+      throw Error('The native link gesture changed');
+  }
   const activeBlocker=e=>{
     if (!visible(e)) return false;
     // The superseded package-open receipt still owns the retained picker.
@@ -176,9 +218,19 @@ function inspectScenarioPorts({task,nodes,geometry}) {
     return !(component?.$className==='bg.filedialog.view.OpenDialogForm' && component.el?.dom===picker && component.hidden===true
       && [...prep.receipts.values()].some(r=>r.openDialogElement===picker && r.openDialog===component));
   };
-  const blockerSelector='[role="dialog"],[role="alertdialog"],[aria-modal="true"],.x-window,.bg-dialog,'
-    +'.bg-mask-message,.x-mask-msg,[data-tid$=";WizrdMCF"]';
-  if ([...document.querySelectorAll(blockerSelector)].some(activeBlocker))
+  const windowSelector='[role="dialog"],[role="alertdialog"],[aria-modal="true"],.x-window,.bg-dialog,.x-mask-msg,[data-tid$=";WizrdMCF"]';
+  const blockers=[...document.querySelectorAll(windowSelector+',.bg-mask-message')].filter(activeBlocker);
+  // Loginom marks the ModelForm element itself while refreshing its graph.
+  if (binding && (binding.maskSeen || blockers.includes(form))) {
+    const forms=exact(prefix+';ModelForm');
+    if (forms.length!==1 || forms[0]!==form || !form.isConnected || !form.contains(graph.container))
+      throw Error('The active ModelForm mask owner changed');
+    if (blockers.length===1 && blockers[0]===form && form.classList.contains('bg-mask-message') && !form.matches(windowSelector)) {
+      binding.maskSeen=true;
+      return {masked:true};
+    }
+  }
+  if (blockers.length)
     throw Error('Close the Studio dialog before linking table ports');
   const bind=(endpoint,kind,direction)=>{
     const tid=prefix+';Graph;'+endpoint.tid+';'+direction+'_Data-0';
@@ -196,7 +248,8 @@ function inspectScenarioPorts({task,nodes,geometry}) {
     }) : [];
     if (matches.length!==1 || drawings.length!==1)
       throw Error(direction+' table port ownership is unconfirmed ('+owners.length+' nodes, '+matches.length+' ports, '+drawings.length+' drawings)');
-    return {cell:matches[0].FCell, drawing:drawings[0]};
+    const port=matches[0];
+    return {node,port,cell:port.FCell,guid:port.FGuid,data:port.data,drawing:drawings[0]};
   };
   const source=bind(nodes[0],1,'Output'), target=bind(nodes[1],0,'Input');
   const incoming=(target.cell.edges??[]).map(cell=>{
@@ -210,5 +263,18 @@ function inspectScenarioPorts({task,nodes,geometry}) {
     if (!visible(drawing) || !hit || !drawing.contains(hit)) throw Error('Both table ports must be visible and reachable');
     return {x,y};
   };
-  return {incoming,...(geometry?{source:point(source),target:point(target)}:{})};
+  if (binding) {
+    const samePort=(original,current)=>original.node===current.node && original.port===current.port
+      && original.cell===current.cell && original.guid===current.guid && original.data===current.data;
+    if (!samePort(binding.source,source) || !samePort(binding.target,target) || incoming.length)
+      throw Error('The table ports changed during the link gesture');
+    if (drop) {
+      const current=point(target);
+      if (current.x!==drop.x || current.y!==drop.y || handler.error!=null || handler.marker?.validState?.cell!==target.cell
+        || diagram.FValidatedConnectionsCache?.FCache?.[source.cell.id]?.[target.cell.id]!==true)
+        throw Error('The exact table target is not ready');
+    }
+  }
+  const ports={incoming,...(geometry?{source:point(source),target:point(target)}:{})};
+  return capture?{prep,receipt,owner,workflow,tab,model,diagram,graph,form,root:graph.container,source,target,ports}:ports;
 }
