@@ -2952,7 +2952,11 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     if (observed?.pendingRelease === true) operation.saveVersionRelease = receiptNamespace+'/'+operation.id;
     const version = observed?.version;
     const file = version?.file;
-    if (acceptVersion && outcome.status === 'SUCCEEDED' && outcome.cleanup_complete === true
+    // The native write may finish before a later step leaves Save ambiguous.
+    const writeCompleted = outcome.status === 'SUCCEEDED' && outcome.cleanup_complete === true
+      || outcome.status === 'AMBIGUOUS' && outcome.effect_possible === true
+        && outcome.trace.some(event => event.event === 'save_flow_completed' && event.path === operation.parameters.path);
+    if (acceptVersion && writeCompleted && observed?.pendingRelease !== true
       && version?.operationId === operation.id && version.path === operation.parameters.path
       && file && Number.isSafeInteger(file.size) && file.size > 0
       && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(file.mtime)
@@ -3035,7 +3039,8 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       if (receipt.action_key === operation.action.action_key && receipt.status === 'SUCCEEDED' && operation.action.output_schema) {
         validateActionParameters(operation.action.output_schema, receipt.output, 'output');
       }
-      retainSaveEvidence(operation, receipt);
+      const originalWrite = reference.id === operation.id && reference.action_key === operation.action.action_key;
+      retainSaveEvidence(operation, receipt, originalWrite);
       maskSavedGraphMismatch(receipt);
     }
     return state;
