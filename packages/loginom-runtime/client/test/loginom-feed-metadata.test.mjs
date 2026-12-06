@@ -118,6 +118,44 @@ test('feed producers compose one operation block without replacing the reply or 
   assert.deepEqual(withBusy._meta.loginom, {v:1, operationId:'operation', state:'running', busy});
 });
 
+const feedIdentity = {operationId:'operation', state:'settled'};
+const executionProof = {kind:'executed', executionId:'exec', scope:'activeWorkflow'};
+const executionWindow = {runtimeId:'runtime', documentId:'document', startSequence:1, confirmedSequence:2};
+
+test('feed reads evidence and its window from the receipt, including updates to existing proof', () => {
+  const first = withLoginomMetadata({}, {receipt:{
+    ...feedIdentity, evidence:[executionProof], receiptWindow:executionWindow,
+  }});
+  assert.deepEqual(first._meta.loginom.evidence, [executionProof]);
+  assert.deepEqual(first._meta.loginom.receiptWindow, executionWindow);
+
+  const readProof = {kind:'tableRead', port:0, portGuid:'port-0', rowsRead:2, rowCount:5, executionId:'exec'};
+  const nextWindow = {...executionWindow, confirmedSequence:3};
+  const last = withLoginomMetadata(first, {receipt:{
+    ...feedIdentity, evidence:[executionProof, readProof], receiptWindow:nextWindow,
+  }});
+  assert.deepEqual(last._meta.loginom.evidence, [executionProof, readProof]);
+  assert.deepEqual(last._meta.loginom.receiptWindow, nextWindow);
+});
+
+test('feed still accepts evidence and its window beside an old receipt', () => {
+  const { _meta: {loginom} } = withLoginomMetadata({}, {
+    receipt:feedIdentity, evidence:[executionProof], receiptWindow:executionWindow,
+  });
+  assert.deepEqual(loginom.evidence, [executionProof]);
+  assert.deepEqual(loginom.receiptWindow, executionWindow);
+});
+
+test('feed prefers receipt evidence and its window over conflicting legacy fields', () => {
+  const { _meta: {loginom} } = withLoginomMetadata({}, {
+    receipt:{...feedIdentity, evidence:[executionProof], receiptWindow:executionWindow},
+    evidence:[{...executionProof, executionId:'old'}],
+    receiptWindow:{...executionWindow, documentId:'old'},
+  });
+  assert.deepEqual(loginom.evidence, [executionProof]);
+  assert.deepEqual(loginom.receiptWindow, executionWindow);
+});
+
 test('feed drops over-limit fields individually and preserves the other fields', () => {
   const reply = {content:[{type:'text', text:'original'}]};
   const identity = {operationId:'operation', state:'settled'};

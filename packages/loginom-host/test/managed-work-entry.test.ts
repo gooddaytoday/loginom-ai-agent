@@ -218,9 +218,19 @@ async function managedFixture() {
       new URL("../../loginom-runtime/client/lib/step-progress.mjs", import.meta.url),
       "utf8",
     ),
-    "runtime/client/lib/loginom-feed-metadata.mjs": await readFile(
-      new URL("../../loginom-runtime/client/lib/loginom-feed-metadata.mjs", import.meta.url),
-      "utf8",
+    "runtime/client/lib/loginom-feed-metadata.mjs": `
+      import assert from 'node:assert/strict';
+      import { withLoginomMetadata as apply } from './loginom-feed-metadata-real.mjs';
+      export * from './loginom-feed-metadata-real.mjs';
+      export function withLoginomMetadata(reply, update) {
+        if (update.receipt) {
+          assert.equal(Object.hasOwn(update, 'evidence'), false, 'evidence belongs in receipt');
+          assert.equal(Object.hasOwn(update, 'receiptWindow'), false, 'receiptWindow belongs in receipt');
+        }
+        return apply(reply, update);
+      }`,
+    "runtime/client/lib/loginom-feed-metadata-real.mjs": await readFile(
+      new URL("../../loginom-runtime/client/lib/loginom-feed-metadata.mjs", import.meta.url), "utf8",
     ),
     "runtime/client/lib/write-outcome.mjs": `export * from ${JSON.stringify(
       new URL("../../loginom-runtime/client/lib/write-outcome.mjs", import.meta.url).href,
