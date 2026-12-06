@@ -384,7 +384,7 @@ async function attemptBody(input: Parameters<typeof runAttempt>[0], base: Attemp
     },
     action_manifest_sha256: run.actionManifestSha256 ?? null,
     skill_revision: run.skillRevision ?? null,
-    skill_audit: run.skillAudit,
+    ...(run.skillAudit !== undefined ? { skill_audit: run.skillAudit } : {}),
     session_id: run.sessionId ?? null,
     errors: base.errors,
     stderr_head: run.stderrHead.trim() ? run.stderrHead : null,

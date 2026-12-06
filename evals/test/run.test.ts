@@ -658,6 +658,7 @@ test("runAttempt: failed cleanup сохраняет исход no_artifact и з
       tokens: { input: 400 }, score: 0, pass: false,
       environment_cleanup: { status: "failed" } })
     expect(stop).toBe(true)
+    expect(Object.hasOwn(result, "skill_audit")).toBe(false)
     expect(await Bun.file(path.join(runDir, "default", "1", "result.json")).json()).toMatchObject(result)
   } finally {
     await rm(profileDir, { recursive: true, force: true })
