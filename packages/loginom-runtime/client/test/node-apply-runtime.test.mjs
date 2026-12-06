@@ -2209,9 +2209,10 @@ for(const [type,mode,preflight,parameters,sourceLabel] of [
  ['join_data','inner',preflightJoin,{keys:[{left:'Code',right:'Code'}],case_sensitive:true,include_joined_keys:false}],
  ['ungroup_data','shares',preflightUngroup,{ungroup:{keys:[{total:'Group',support:'Group'}],value_field:'Total',item_field:'Item',
   share_field:'Share',rounding:{format:'none'},balance:'none'}}],
-])for(const wasActive of type==='union_data'?[true,false]:[true])test(type+(wasActive
- ?' preflight keeps the target pending after input 0 deactivates the node'
- :' preflight releases the target after cancelling input 0 on an inactive node'),async()=>{
+])for(const scenario of type==='union_data'?['settled','inactive','missing receipt','unconfirmed cleanup','changed graph',
+ 'changed graph between reads','lost Close reply','lost Close reply with late receipt','repainted node']:['settled'])
+test(type+' preflight after cancelling input 0: '+scenario,async()=>{
+ const wasActive=scenario!=='inactive';
  const nodeType='transform.'+type;
  const source={document_id:'doc',workflow_id:'wf',node_id:'import'};
  const target={document_id:'doc',workflow_id:'wf',node_id:'transform'};
@@ -2219,15 +2220,26 @@ for(const [type,mode,preflight,parameters,sourceLabel] of [
  const port={index:0,native_index:0,active:true,port_guid:'import-output',tid:workflow.prefix+';Graph;Import;Output_Data-0'};
  const field={name:'Code',label:'Code',type:'string',record_id:'code'};
  const graphContext=node=>({...node,verified:true,surface:'graph',locked:false});
- let active=wasActive,inputPort,mutation;
+ const lostClose=scenario.startsWith('lost Close reply');
+ let active=wasActive,inputPort,mutation,closeReceipt,closeCalls=0,receiptReads=0;
+ let receiptFault=scenario==='lost Close reply with late receipt'?'missing receipt':scenario;
  const config={targetOrigin:'http://localhost',targetBuild:'7.4.2'};
- const f=fixture({wrapDrivers:({operation},drivers)=>({...drivers,beforeTarget:ctx=>preflight({operation,
+ const f=fixture({pinnedActions:actions,execute:async code=>{
+  if(code.includes('action_key:"node.apply.transport"'))
+   return {status:'SUCCEEDED',output:{value:await executePreflight(code)}};
+  assert.match(code,/"receipt_read":true/);
+  assert.ok(closeReceipt&&code.includes(JSON.stringify(closeReceipt.operation_id)));
+  receiptReads++;
+  return {status:'SUCCEEDED',action_key:'operation.receipt',action_revision:'1',phase:'observed',
+   operation_id:'apply',effect_possible:false,error:null,trace:[],output:receiptFault==='missing receipt'?{state:'missing'}:
+    {state:'completed',receipt:{...closeReceipt,cleanup_complete:receiptFault!=='unconfirmed cleanup'}}};
+ },wrapDrivers:({operation,receiptOptions,execute},drivers)=>({...drivers,beforeTarget:ctx=>preflight({operation,
   onRecord:async event=>structuredClone(event),
   receiptOptions:(id,actionKey,signature)=>{
    mutation={operation_id:id,action_key:actionKey};
-   return {operation_id:id,receipt_id:id,receipt_signature:signature};
-  },
-  execute:async code=>{
+   return receiptOptions(id,actionKey,signature);
+  },execute},ctx,config)})});
+ const executePreflight=async code=>{
    const wizardContext={...target,verified:true,surface:'wizard',tid:rootTid,locked:false,input_port:inputPort};
    if(mutation){
     const receipt={...mutation,status:'SUCCEEDED',effect_possible:true,cleanup_complete:true};
@@ -2243,10 +2255,13 @@ for(const [type,mode,preflight,parameters,sourceLabel] of [
     assert.equal(receipt.action_key,'ui.act');
     assert.ok(inputPort);
     assert.ok(code.includes('"action":{"verb":"click","ref":"ui-close"}'));
+    closeCalls++;
     inputPort=undefined;
-    return {...receipt,output:{}};
+    closeReceipt={...receipt,action_revision:'1',phase:'verified',output:{},error:null,trace:[]};
+    if(lostClose)throw Error('Close reply lost');
+    return closeReceipt;
    }
-   if(code.startsWith('async page => (async function readGraph'))return structuredClone(f.graph);
+   if(code.includes('async page => (async function readGraph'))return structuredClone(f.graph);
    if(code.includes('async function readNodeMapping'))return {verified:true,inventory_complete:sourceLabel!==undefined,source_identity_verified:true,
     mapping_wizard:'TuneDataSourceMappingWizard',node_context:wizardContext,source_fields:[field],target_fields:[{...field,source:field}]};
    if(code.includes('readOutputContext'))return {verified:true,node_context:graphContext(source),ports:[port]};
@@ -2256,7 +2271,7 @@ for(const [type,mode,preflight,parameters,sourceLabel] of [
    return {status:'SUCCEEDED',output:{origin:'http://localhost',loginom_build:'7.4.2',workflow_ref:workflow,
     dom_epoch:{document:'doc'},scan:{complete:true},wizard,prepared_node_context:inputPort?wizardContext:graphContext(owner),
     ui:{masks:[],dialogs:[],truncated:{elements:false,masks:false,dialogs:false},elements}}};
-  }},ctx,config)})});
+ };
  const {validate}=createCandidateNodeSupport(config).nodeApplyHandlers.get(nodeType);
  f.handlers.set(nodeType,{...f.handler,modes:[mode],validate});
  f.graph.nodes.push({ref:source,type:'imports.text',inputs:[],outputs:[0,1],locked:false},
@@ -2269,17 +2284,67 @@ for(const [type,mode,preflight,parameters,sourceLabel] of [
  const before=structuredClone(f.graph);
 
  const inputs=sourceLabel?[{source,output:1,input:1,...(replaceExisting?{replace_existing:true}:{})}]:[];
- const result=await f.runtime.runNodeApply({...request(),target:{kind:'existing',type:nodeType,ref:target},mode,inputs,parameters});
+ await f.runtime.startNodeApply({...request(),target:{kind:'existing',type:nodeType,ref:target},mode,inputs,parameters});
+ const {outcome:result}=await f.runtime.waitNodeApply('apply',{timeoutMs:1000});
  assert.equal(active,false,JSON.stringify(result.error));
  assert.equal(inputPort,undefined);
  assert.deepEqual(f.graph,before);
- assert.match(result.error?.message,sourceLabel?new RegExp('Exact upstream '+sourceLabel+' port required'):/Complete native mapping source identity required/);
+ const lateReceipt=scenario==='lost Close reply with late receipt';
+ assert.match(result.error?.message,lateReceipt?/Close reply lost/:
+  sourceLabel?new RegExp('Exact upstream '+sourceLabel+' port required'):/Complete native mapping source identity required/);
  assert.equal(result.status,wasActive?'AMBIGUOUS':'NOT_APPLIED');
  assert.equal(result.effect_possible,wasActive);
  assert.equal(result.cleanup_complete,!wasActive);
  assert.equal(result.output.pending_phase,wasActive?'target':null);
- if(wasActive)assert.throws(()=>f.runtime.assertPreparationAllowed(),/uncertain/);
- else f.runtime.assertPreparationAllowed();
+ if(!wasActive)return f.runtime.assertPreparationAllowed();
+ assert.throws(()=>f.runtime.assertPreparationAllowed(),/uncertain/);
+ if(lostClose)assert.ok(receiptReads>0);
+ const graphChanged=scenario.startsWith('changed graph');
+ if(scenario==='changed graph')f.graph.nodes[0].label='Manual edit';
+ if(scenario==='repainted node')f.graph.nodes[1].dom_epoch=2;
+ const retainedGraph=structuredClone(f.graph);
+ const save=await f.runtime.run('package.save_checkpoint',{path:'/user/abc.lgp',conflict_policy:'replace'},{operationId:'blocked-save'});
+ assert.equal(save.operation_id,'apply');
+ assert.equal(save.status,'AMBIGUOUS');
+ if(scenario==='changed graph between reads'){
+  const observe=f.adapter.observe;
+  f.adapter.observe=async(...args)=>{
+   const first=await observe(...args);
+   f.graph.nodes[0].label='Manual edit';
+   return first;
+  };
+  retainedGraph.nodes[0].label='Manual edit';
+ }
+ if(lateReceipt)receiptFault='settled';
+ const recover=id=>f.runtime.recover('apply',{strategy:'abandon_operation',recoveryOperationId:id});
+ let released=await recover('release');
+ assert.ok(receiptReads>0);
+ if(graphChanged||['missing receipt','unconfirmed cleanup'].includes(scenario)){
+  assert.equal(released.status,'AMBIGUOUS');
+  assert.equal(released.output.original_operation_pending,true);
+  if(scenario==='changed graph between reads')assert.match(released.error.message,/Graph changed during pre-target release/);
+  assert.match(released.output.next_step?.instruction??'',/Save As/);
+  assert.throws(()=>f.runtime.assertPreparationAllowed(),/uncertain/);
+  assert.deepEqual(f.graph,retainedGraph);
+  assert.deepEqual(f.calls,['source']);
+  if(graphChanged)return;
+  receiptFault='settled';
+  released=await recover('release-after-confirmation');
+ }
+ assert.equal(released.status,'SUCCEEDED',released.error?.message);
+ assert.equal(released.output.goal_verified,false);
+ const original=released.output.original_outcome;
+ assert.equal(original.status,'FAILED');
+ assert.equal(original.effect_possible,true);
+ assert.equal(original.cleanup_complete,true);
+ assert.deepEqual(original.output.node,target);
+ assert.equal(original.output.pending_phase,null);
+ assert.equal(original.output.package_saved,false);
+ assert.equal(closeCalls,1);
+ assert.equal(active,false);
+ assert.deepEqual(f.graph,retainedGraph);
+ assert.deepEqual(f.calls,['source']);
+ f.runtime.assertPreparationAllowed();
 });
 
 test('fresh reopened graph is bound before source schema preflight',async()=>{
