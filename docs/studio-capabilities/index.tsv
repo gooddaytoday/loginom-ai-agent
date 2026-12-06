@@ -59,8 +59,8 @@ FILES-32	storage	Не проверено	2	0	-	-	-	-	-	-
 FILES-33	storage	Не проверено	2	0	-	-	-	-	-	-
 FILES-34	storage	Не проверено	2	0	-	-	-	-	-	-
 SCN-01	scenario-canvas	Поддержано	1	0	-	-	-	-	-	-
-SCN-02	scenario-canvas	Кандидат	1	0	1887	-	-	-	LAB-4109	-
-SCN-03	scenario-canvas	Подтверждённый пробел	1	0	-	-	-	-	-	-
+SCN-02	scenario-canvas	Принято	1	0	1887	edbd7e86a521451b12198954ba9f5e8964368c5b	-	-	LAB-4144	-
+SCN-03	scenario-canvas	Кандидат	1	0	1945	-	-	-	LAB-4125	-
 SCN-04	scenario-canvas	Подтверждённый пробел	1	0	-	-	-	-	-	-
 SCN-05	scenario-canvas	Подтверждённый пробел	1	0	-	-	-	-	-	-
 SCN-06	scenario-canvas	Частично	1	0	-	-	-	-	-	-
