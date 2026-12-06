@@ -1504,10 +1504,11 @@ export async function createLoginomHost(options: {
           const confirmed = digest ? await readPreparedCopy(entry) : undefined
           signal.throwIfAborted()
           if (confirmed?.path !== copy.path || confirmed.baseline !== copy.baseline ||
-              confirmed.pendingID !== copy.pendingID ||
               !confirmed.missingPaths.every((path) => copy.missingPaths.includes(path))) return unknown
-          if (digest !== copy.baseline || copy.publicationAccepted || confirmed.publicationAccepted)
-            return { ...unknown, acceptAvailable: true }
+          const matches = digest === copy.baseline && !copy.publicationAccepted && !confirmed.publicationAccepted
+          // The second read can see this same Host write after the pending publication is finalized.
+          if (confirmed.pendingID !== copy.pendingID && (confirmed.pendingID !== undefined || !matches)) return unknown
+          if (!matches) return { ...unknown, acceptAvailable: true }
           const step = writeStep("applied")
           await writes.finish(entry, "applied", step)
           return { status: "applied", step, readback: "observed", observation }
