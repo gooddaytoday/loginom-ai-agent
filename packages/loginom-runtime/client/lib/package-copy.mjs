@@ -39,6 +39,8 @@ const revisionOf = (copy, originalHash, copyHash) =>
 const sidecar = path => path.slice(0,-4) + '.~lgp';
 const snapshot = (...entries) => Object.fromEntries(entries);
 const sameRecord = (path, record, recordID) => record && recordID === copyRecordID(path, record);
+const isVerifiedFileVersion = version => typeof version?.hash === 'string' && typeof version.mtime === 'string'
+  && Number.isSafeInteger(version.size) && version.size > 0;
 const sameFileVersion = (expected, observed) => observed?.hash === expected.hash
   && observed.size === expected.size && observed.mtime === expected.mtime;
 const sameBackup = (path, record, recordID) =>
@@ -610,21 +612,28 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
         const state = await read();
         if (state.pending) return;
         const createdPackages = {...state.createdPackages};
-        if (version && sameFileVersion(version, await storage.verifiedVersion(path).catch(() => null)))
-          createdPackages[path] = version;
-        else delete createdPackages[path];
+        const verified = isVerifiedFileVersion(version)
+          && sameFileVersion(version, await storage.verifiedVersion(path).catch(() => null));
+        // A confirmed Save owns the edit path. Only a pinned version grants overwrite.
+        createdPackages[path] = verified ? version : true;
         if (createdPackages[path] !== state.createdPackages?.[path])
           await persist({...state, createdPackages});
-        return !!createdPackages[path];
+        return verified ? 'verified' : 'owned';
       });
     },
-    matchesCreatedPackage(path) {
+    hasCreatedPackage(path) {
+      return enqueue(async () => {
+        const {createdPackages, pending} = await read();
+        const entry = createdPackages?.[path];
+        // Earlier development builds stored a bare hash without a verified Save.
+        return !pending && (entry === true || isVerifiedFileVersion(entry));
+      });
+    },
+    matchesCreatedPackageVersion(path) {
       return enqueue(async () => {
         const {createdPackages, pending} = await read();
         const expected = createdPackages?.[path];
-        // Earlier development builds stored a bare hash without a verified Save.
-        if (pending || typeof expected?.hash !== 'string' || typeof expected.mtime !== 'string'
-            || !Number.isSafeInteger(expected.size) || expected.size < 1) return false;
+        if (pending || !isVerifiedFileVersion(expected)) return false;
         return sameFileVersion(expected, await storage.verifiedVersion(path));
       });
     },
