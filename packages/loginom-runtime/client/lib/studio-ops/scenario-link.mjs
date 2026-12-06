@@ -104,6 +104,7 @@ async function connectScenarioPorts(page,task,readGraph,sameGraph,readValidation
     effectPossible=true;
     held=true;
     await page.mouse.down();
+    await inspect(false,binding);
     await page.mouse.move(points.target.x,points.target.y,{steps:16});
     let destination=points.target, moved=false;
     const waitForMask=async observed=>{
@@ -159,8 +160,40 @@ async function connectScenarioPorts(page,task,readGraph,sameGraph,readValidation
       await page.waitForTimeout(Math.min(80,remaining()));
     }
   } catch (error) {
-    if (held) {
-      try { await page.keyboard.press('Escape'); } finally { await page.mouse.up(); }
+    if (held && binding) {
+      try {
+        const cancelled=await binding.evaluate(original=>{
+          const {root,graph,diagram,source,handler,delegation,gesture}=original;
+          if (root.ownerDocument!==document || !root.isConnected || graph.container!==root
+            || diagram.FmxGraph!==graph || graph.connectionHandler!==handler
+            || diagram.FHandlers?.FConnectionHandler?.FDelegationHandler!==delegation
+            || !graph.isMouseDown || !handler?.first || handler.previous?.cell!==source.cell
+            || delegation?.FMouseDown!==true || (gesture && gesture.first!==handler.first)
+            || typeof handler.reset!=='function') return false;
+          // Reset the bound drag without sending Escape to the focused window.
+          handler.reset();
+          if (handler.first) return false;
+          graph.isMouseDown=false;
+          delegation.FMouseDown=false;
+          // Consume release events before they reach a dialog or the diagram.
+          const events=['pointerup','mouseup','click'];
+          const suppress=event=>{
+            if (event.button!==0) return;
+            event.preventDefault();
+            event.stopImmediatePropagation();
+          };
+          for (const type of events) window.addEventListener(type,suppress,true);
+          original.finishRelease=()=>{
+            for (const type of events) window.removeEventListener(type,suppress,true);
+          };
+          return true;
+        });
+        if (cancelled) await page.mouse.up();
+      } catch {
+        // An interrupted cancellation still leaves the original receipt pending.
+      } finally {
+        await binding.evaluate(original=>original.finishRelease?.()).catch(()=>{});
+      }
     }
     return result(effectPossible?'AMBIGUOUS':'NOT_APPLIED',{
       code:effectPossible?'SCENARIO_LINK_UNCONFIRMED':'SCENARIO_LINK_PREFLIGHT', message:String(error.message).slice(0,240),
@@ -206,8 +239,8 @@ function inspectScenarioPorts({task,nodes,geometry,capture,binding,drop}) {
       throw Error('The Studio diagram changed during the link gesture');
     if (!graph.isMouseDown || !handler?.first || handler.previous?.cell!==binding.source.cell || delegation?.FMouseDown!==true)
       throw Error('The native link gesture is no longer held');
-    binding.gesture??={handler,first:handler.first,delegation};
-    if (binding.gesture.handler!==handler || binding.gesture.first!==handler.first || binding.gesture.delegation!==delegation)
+    binding.gesture??={first:handler.first};
+    if (binding.handler!==handler || binding.gesture.first!==handler.first || binding.delegation!==delegation)
       throw Error('The native link gesture changed');
   }
   const activeBlocker=e=>{
@@ -276,5 +309,5 @@ function inspectScenarioPorts({task,nodes,geometry,capture,binding,drop}) {
     }
   }
   const ports={incoming,...(geometry?{source:point(source),target:point(target)}:{})};
-  return capture?{prep,receipt,owner,workflow,tab,model,diagram,graph,form,root:graph.container,source,target,ports}:ports;
+  return capture?{prep,receipt,owner,workflow,tab,model,diagram,graph,form,root:graph.container,handler,delegation,source,target,ports}:ports;
 }

@@ -144,13 +144,15 @@ const maskFailures={
   'gesture changed':/gesture changed/,
   'port changed':/table ports changed/,
 };
+const disconnects=['press','ready'];
 for (const direction of ['enter','leave']) for (const windowState of [
-  'hidden picker','temporary ModelForm mask',...Object.keys(maskFailures),
+  'hidden picker','temporary ModelForm mask',...disconnects,...Object.keys(maskFailures),
   'open picker','unowned picker','.x-window','[role="alertdialog"]','[aria-modal="true"]','.bg-dialog',
 ]) {
   test('linking after '+direction+' on a package opened through the file picker ('+windowState+')', async ()=>{
     const linkMask = windowState==='temporary ModelForm mask'||maskFailures[windowState] ? windowState : null;
-    const browser = nestedWorkspacePage({tablePorts:true,linkMask});
+    const disconnectAt = disconnects.includes(windowState)?windowState:null;
+    const browser = nestedWorkspacePage({tablePorts:true,linkMask,disconnectAt});
     const op = findStudioOp('dock_scenario_link');
     const loginomUrl = 'https://app.loginom.ai/app/';
     const navigate = (ref,operationId) => browser.execute(makeWorkspacePrepareCode({
@@ -185,14 +187,29 @@ for (const direction of ['enter','leave']) for (const windowState of [
 
     if (windowState==='open picker') browser.pickerComponent.hidden=false;
     if (windowState==='unowned picker') delete browser.receipt.openDialogElement;
-    if (!linkMask && !windowState.endsWith('picker')) browser.windows.push({
+    if (!disconnectAt && !linkMask && !windowState.endsWith('picker')) browser.windows.push({
       selector:windowState,
       closest:()=>null,
       getBoundingClientRect:()=>({x:300,y:200,width:240,height:180}),
     });
     const clicks = browser.clicks();
     const runtime = preparedRuntime(state);
+    const originalSession=browser.recovery().session;
+    const originalLinks=browser.rawLinks();
     const result = await runtime.runStudioOp(op,linkRequest(state));
+    if (disconnectAt) {
+      assert.deepEqual(browser.recovery(),{open:true,declined:false,session:originalSession});
+      assert.deepEqual(browser.rawLinks(),originalLinks);
+      assert.equal(browser.clicks(),clicks);
+      assert.equal(result.status,'AMBIGUOUS');
+      assert.equal(result.cleanup_complete,false);
+      assert.equal((await runtime.inspect({operationId:request.operation_id})).output.state,'pending');
+      assert.deepEqual(await runtime.runStudioOp(op,linkRequest(state)),result);
+      await assert.rejects(runtime.runStudioOp(op,{...linkRequest(state),operation_id:'retry-link'}),/pending Dock operation/);
+      assert.deepEqual(browser.gestures,['down','cancel','up']);
+      return;
+    }
+    if (maskFailures[windowState]) browser.clearLinkBlockers();
     const after = structuredClone(await read());
     assert.equal(browser.clicks(),clicks);
     if (maskFailures[windowState]) {
@@ -204,7 +221,7 @@ for (const direction of ['enter','leave']) for (const windowState of [
       assert.equal((await runtime.inspect({operationId:request.operation_id})).output.state,'pending');
       assert.deepEqual(await runtime.runStudioOp(op,linkRequest(state)),result);
       await assert.rejects(runtime.runStudioOp(op,{...linkRequest(state),operation_id:'retry-link'}),/pending Dock operation/);
-      assert.deepEqual(browser.gestures,['down','Escape','up']);
+      assert.deepEqual(browser.gestures,windowState==='gesture changed'?['down']:['down','cancel','up']);
       return;
     }
     if (windowState!=='hidden picker' && !linkMask) {

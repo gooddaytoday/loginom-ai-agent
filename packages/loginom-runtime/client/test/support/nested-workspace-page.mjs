@@ -3,7 +3,7 @@ import vm from 'node:vm';
 
 // LAB-1543 DOM: entering keeps TF-1 and changes breadcrumbs; service GUIDs
 // repeat. Leaving can retain the selected owner's breadcrumb.
-export function nestedWorkspacePage({loseReply=false,foreignOwner=false,block=false,trialFail=null,loseDispatchReply=false,entryOnSelection=false,foreignSelection=false,playwrightErrors=false,tablePorts=false,linkMask=null}={}) {
+export function nestedWorkspacePage({loseReply=false,foreignOwner=false,block=false,trialFail=null,loseDispatchReply=false,entryOnSelection=false,foreignSelection=false,playwrightErrors=false,tablePorts=false,linkMask=null,disconnectAt=null}={}) {
   class PackageTreeNode {}; class WorkFlowTreeNode {}; class ModelForm {};
   const prefix='MF;TF-1',tabTid='MF;cntMain;cntWorkspace;Workspace;t.br;tb-1';
   const element=(tid,text='')=>({tid,textContent:text,isConnected:true,getAttribute:()=>tid,
@@ -89,6 +89,12 @@ export function nestedWorkspacePage({loseReply=false,foreignOwner=false,block=fa
   const pickerComponent={$className:'bg.filedialog.view.OpenDialogForm',hidden:true,el:{dom:picker}};
   const windows=tablePorts?[picker]:[];
   const foreignDialog={...element('foreign-dialog'),selector:'[role="alertdialog"]',closest:()=>null};
+  const recoveryDialog={...foreignDialog,tid:'session-recovery'};
+  let declined=false;
+  const disconnect=()=>{
+    connection.Connected=false;
+    windows.push(recoveryDialog);
+  };
   const document={querySelectorAll(q){
     if(q.startsWith('[data-tid^='))return crumbsNow();
     if(q.startsWith('[role='))return [
@@ -99,6 +105,15 @@ export function nestedWorkspacePage({loseReply=false,foreignOwner=false,block=fa
     return all().filter(e=>q==='[data-tid='+JSON.stringify(e.tid)+']');
   },
     elementFromPoint:x=>ports().find(({drawing})=>drawing.getBoundingClientRect().x+10===x)?.drawing};
+  root.ownerDocument=document;
+  const releaseListeners=new Map();
+  const window={
+    addEventListener:(type,listener)=>releaseListeners.set(type,listener),
+    removeEventListener:(type,listener)=>{
+      assert.equal(releaseListeners.get(type),listener);
+      releaseListeners.delete(type);
+    },
+  };
   const ref={workflow_id:'outer',tab_tid:tabTid,prefix,navigation_path:crumbsNow().map(e=>({tid:e.tid,label:e.textContent}))};
   const receipt={phase:'verified',workflowId:'outer',packageNode:pkg,tab,nodeTargetWorkflowNode:outer,crumbs:ref.navigation_path,
     ...(tablePorts?{request:JSON.stringify({session:'session',intent:'open_package'}),openDialog:pickerComponent,openDialogElement:picker}:{})};
@@ -109,7 +124,7 @@ export function nestedWorkspacePage({loseReply=false,foreignOwner=false,block=fa
   const connection={UserName:'worker',Connected:true,Session:{}};
   app.Application={FInstance:{FMainForm:{Items:{Workspace:workspace},FMapTree:{FServerConnection:connection}}}};
   class BrowserDate extends Date { static now(){return Date.now()+elapsed;} }
-  const context=vm.createContext({document,Date:BrowserDate,location:{origin:'https://app.loginom.ai',pathname:'/app/'},getComputedStyle:()=>({visibility:'visible'}),
+  const context=vm.createContext({document,window,Date:BrowserDate,location:{origin:'https://app.loginom.ai',pathname:'/app/'},getComputedStyle:()=>({visibility:'visible'}),
     __loginomDockPreparationV1:preparation,bg:{app},Ext:{getCmp:id=>id===picker.id?pickerComponent:undefined}});
   const handles=new WeakMap();
   const page={evaluate:(fn,args)=>{
@@ -124,6 +139,7 @@ export function nestedWorkspacePage({loseReply=false,foreignOwner=false,block=fa
       }
       catch(error){if(playwrightErrors)throw Error('page.evaluate: Error: '+error.message+'\n    at eval (eval at evaluate (:291:30), <anonymous>:4:43)');throw error;}
       if(loseDispatchReply&&args?.mode==='dispatch'){loseDispatchReply=false;throw Error('lost dispatch reply');}
+      if(disconnectAt==='ready' && args?.context && value?.state==='ready' && connection.Connected)disconnect();
       if(linkMask && !linkMaskShown && args?.context && value?.state==='ready' && graph.isMouseDown){
         linkMaskShown=true;
         linkMasked=true;
@@ -131,7 +147,7 @@ export function nestedWorkspacePage({loseReply=false,foreignOwner=false,block=fa
       return value;
     },
     evaluateHandle:async(fn,args)=>{
-      const handle={evaluate:async read=>read(handles.get(handle)),dispose:async()=>handles.delete(handle)};
+      const handle={evaluate:async read=>vm.runInContext('('+read.toString()+')',context)(handles.get(handle)),dispose:async()=>handles.delete(handle)};
       handles.set(handle,page.evaluate(fn,args));
       return handle;
     },
@@ -167,29 +183,54 @@ export function nestedWorkspacePage({loseReply=false,foreignOwner=false,block=fa
     page.keyboard={press:async key=>{
       assert.equal(key,'Escape');
       gestures.push('Escape');
+      if(windows.includes(recoveryDialog)){
+        declined=true;
+        connection.Session=null;
+        windows.splice(windows.indexOf(recoveryDialog),1);
+        return;
+      }
       escaped=true;
       linkMasked=false;
       if(windows.includes(foreignDialog))windows.splice(windows.indexOf(foreignDialog),1);
     }};
+    graph.connectionHandler={reset(){
+      gestures.push('cancel');
+      this.first=null;
+      this.marker.validState=null;
+    }};
+    diagram.FHandlers={FConnectionHandler:{FDelegationHandler:{FMouseDown:false}}};
     page.mouse={
       move:async(...point)=>{moves.push(point);},
       down:async()=>{
         gestures.push('down');
         const [{cell:source},{cell:target}]=ports();
         graph.isMouseDown=true;
-        graph.connectionHandler={first:true,previous:{cell:source},marker:{validState:{cell:target}}};
-        diagram.FHandlers={FConnectionHandler:{FDelegationHandler:{FMouseDown:true}}};
+        Object.assign(graph.connectionHandler,{first:{},previous:{cell:source},marker:{validState:{cell:target}}});
+        diagram.FHandlers.FConnectionHandler.FDelegationHandler.FMouseDown=true;
         diagram.FValidatedConnectionsCache={FCache:{[source.id]:{[target.id]:true}}};
+        if(disconnectAt==='press')disconnect();
       },
       up:async()=>{
-        if(!graph.isMouseDown)return;
-        graph.isMouseDown=false;
         gestures.push('up');
-        if(!escaped)links().push(addLink(ports(),'link-'+(current===outer?'outer':'inner')));
+        let suppressed=false;
+        for(const type of ['pointerup','mouseup','click']){
+          releaseListeners.get(type)?.({button:0,preventDefault(){},stopImmediatePropagation(){suppressed=true;}});
+        }
+        if(suppressed)return;
+        if(windows.includes(recoveryDialog))throw Error('Release reached recovery dialog');
+        graph.isMouseDown=false;
+        if(!escaped && graph.connectionHandler.first)links().push(addLink(ports(),'link-'+(current===outer?'outer':'inner')));
       },
     };
   }
   return {page,ref,receipt,preparation,gestures,moves,pickerComponent,windows,maskShown:()=>linkMaskShown,
+    recovery:()=>({open:windows.includes(recoveryDialog),declined,session:connection.Session}),
+    rawLinks:()=>links().map(link=>link.FGuid),
     execute:code=>vm.runInNewContext('('+code+')',{Date:BrowserDate})(page),
-    unmask:()=>{masked=false;},clicks:()=>clicks,selections:()=>selections};
+    unmask:()=>{masked=false;},
+    clearLinkBlockers:()=>{
+      linkMasked=false;
+      const index=windows.indexOf(foreignDialog);
+      if(index!==-1)windows.splice(index,1);
+    },clicks:()=>clicks,selections:()=>selections};
 }
