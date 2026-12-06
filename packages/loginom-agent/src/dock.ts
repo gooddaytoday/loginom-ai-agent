@@ -473,16 +473,17 @@ export function dockHostFailure(
 
   const reportedId = details && "operationId" in details ? details.operationId : undefined
   const operationId = reportedId ?? (code === "LOGINOM_CALL_UNCERTAIN" ? copyOperationId : undefined)
+  const metadataFeed = feed && { ...feed, toolCallId: prepareOperationId(feed.toolCallId) }
   if (operationId) {
-    const loginom = decodeLoginomMetadata(uncertainStep(operationId), feed && {
-      ...feed,
+    const loginom = decodeLoginomMetadata(uncertainStep(operationId), metadataFeed && {
+      ...metadataFeed,
       operation: { operationId, state: "settled" },
     })
 
     return new Tool.Error({ message, metadata: { ...metadata, loginom } })
   }
 
-  const loginom = feed && decodeLoginomMetadata(undefined, feed)
+  const loginom = metadataFeed && decodeLoginomMetadata(undefined, metadataFeed)
 
   const fileConflict = details && "fileConflict" in details ? details.fileConflict : undefined
 
