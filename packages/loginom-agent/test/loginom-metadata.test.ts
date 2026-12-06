@@ -172,6 +172,25 @@ test("Dock attaches a safe host code when the host refuses a call before produci
   })
 })
 
+test("Dock publishes a hashed fallback call ID in Host error metadata", () => {
+  const error = dockHostFailure(new Error("LOGINOM_CALL_BUSY"), 4, {
+    toolCallId: "tool call/1",
+    host: { verificationStale: true },
+  })
+
+  expect(error.metadata).toEqual({
+    generation: 4,
+    isError: true,
+    loginomHostError: "LOGINOM_CALL_BUSY",
+    loginom: {
+      v: 1,
+      operationId: "call:35f3ae14f27f080b204bd6baeca9294db8234ed5777061cc9042ed352faaee40",
+      state: "settled",
+      verificationStale: true,
+    },
+  })
+})
+
 test("Dock keeps the Host's correlation reference with either form of uncertain write reply", async () => {
   const operationRef = "a".repeat(64)
   const error = dockHostFailure({
