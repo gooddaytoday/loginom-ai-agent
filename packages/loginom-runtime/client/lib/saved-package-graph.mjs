@@ -315,15 +315,23 @@ async function inSavedFileTab(page, options) {
         owner.verify();
         if (owner.workspace.getActiveTab() !== (files ?? owner.card)) throw Error('Saved package read tab changed');
       };
-      let readTimer, cleanupTimer, opening;
+      let readTimer, opening, disposal;
       const deadline = new Promise((_, reject) => {
         readTimer = setTimeout(() => reject(Error('Saved package read timed out')), 9000);
       });
-      const dispose = async () => {
-        const stream = await opening?.catch(() => null);
-        if (stream && await ReleaseObject(stream, true) === false) throw Error('Saved package stream release refused');
-        owner.release.released = true;
-      };
+      const dispose = () => disposal ??= (async () => {
+        const release = async () => {
+          const stream = await opening?.catch(() => null);
+          if (stream && await ReleaseObject(stream, true) === false) throw Error('Saved package stream release refused');
+          owner.release.released = true;
+        };
+        let cleanupTimer;
+        const cleanupDeadline = new Promise((_, reject) => {
+          cleanupTimer = setTimeout(() => reject(Error('Saved package stream cleanup timed out')), 2500);
+        });
+        try { await Promise.race([release(), cleanupDeadline]); }
+        finally { clearTimeout(cleanupTimer); }
+      })();
       try {
         verify();
         const name = owner.path.split('/').at(-1), dir = owner.path.slice(0, -name.length);
@@ -394,6 +402,8 @@ async function inSavedFileTab(page, options) {
         }
         await verifyVersion();
         if (requireClean) {
+          await Promise.race([dispose(), deadline]);
+          verify();
           const modified = await Promise.race([owner.readModified(), deadline]);
           verify();
           if (modified === true) return {saveRequired:true};
@@ -402,13 +412,9 @@ async function inSavedFileTab(page, options) {
         return {fileExists:true, mtime, size, base64:bytes.toBase64()};
       } finally {
         clearTimeout(readTimer);
-        const cleanupDeadline = new Promise((_, reject) => {
-          cleanupTimer = setTimeout(() => reject(Error('Saved package stream cleanup timed out')), 2500);
-        });
-        try { await Promise.race([dispose(), cleanupDeadline]); }
-        finally { clearTimeout(cleanupTimer); }
+        await dispose();
       }
-    }, {owner, files, requireClean: !!options.target || options.afterSave === true});
+    }, {owner, files, requireClean: !!options.target || options.afterSave === true && !options.captureVersion});
   } finally {
     try {
       if (!readerStarted) await owner.evaluate(owner => { owner.release.released = true; });

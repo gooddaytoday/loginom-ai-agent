@@ -344,7 +344,7 @@ for (const [title, scenarios] of [
   ['historical step reads from a manually opened tab of the same package and restores it',
     ['manual tab','dirty before read','dirty during read','different package','different session']],
   ['confirmed Save verifies a native package through session storage',
-    ['files toolbar unavailable','open refused','version changed','size changed','attributes changed','stream size mismatch']],
+    ['files toolbar unavailable','open refused','version changed','size changed','attributes changed','stream size mismatch','dirty check stalled']],
 ]) test(title, async () => {
   const origin='https://loginom.invalid', path='/account/saved.lgp', tabTid='fixture-workflow';
   const browser=await chromium.launch({chromiumSandbox, executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER, args:['--no-proxy-server']});
@@ -398,7 +398,7 @@ for (const [title, scenarios] of [
         filesTab.dataset.tid='fixture-files';
         filesTab.innerHTML='Files <button data-ref="closeEl">Close</button>';
         const files={Controller:{FController:new FileStorageForm()},tab:{el:{dom:filesTab}}};
-        let active=card, finishOpening, finishRelease, locked=false, readStarted=false;
+        let active=card, finishOpening, finishRelease, finishDirtyCheck, locked=false, readStarted=false;
         const cards=[card];
         const mount=()=>{if(!cards.includes(files)){cards.push(files);document.body.append(filesTab);}};
         if(scenario==='existing')mount();
@@ -420,6 +420,8 @@ for (const [title, scenarios] of [
           get_FileStorage:async()=>files.Controller.FController.FFileStorage,
           IsPackageModified:async proxy=>{
             if(proxy!==pack.Package)throw Error('Incorrect native package');
+            if(scenario==='dirty check stalled' && readStarted)
+              await new Promise(resolve=>{finishDirtyCheck=resolve;});
             return scenario==='dirty before read'||scenario==='dirty during read'&&readStarted;
           },
         };
@@ -450,6 +452,8 @@ for (const [title, scenarios] of [
         globalThis.trySave=()=>locked?'locked':'saved';
         globalThis.finishOpening=()=>{finishOpening();};
         globalThis.finishRelease=()=>{finishRelease();};
+        globalThis.dirtyCheckPending=()=>!!finishDirtyCheck;
+        globalThis.finishDirtyCheck=()=>finishDirtyCheck?.();
       },{scenario,path,tabTid,bytes:[...bytes]});
       if (confirmedSave) {
         if (scenario==='files toolbar unavailable') {
@@ -461,6 +465,17 @@ for (const [title, scenarios] of [
           assert.equal(evidence.file.hash, createHash('sha256').update(bytes).digest('hex'));
           assert.equal(evidence.workflowGuidMatch, true);
           assert.deepEqual(await page.evaluate(()=>globalThis.observedTabs()),{active:'workflow',files:false,readStarted:true});
+        } else if (scenario==='dirty check stalled') {
+          const reading = executeAfterSave(page);
+          let concurrentWrite;
+          try {
+            await page.waitForFunction(()=>globalThis.dirtyCheckPending(), null, {timeout:2000});
+            concurrentWrite = await page.evaluate(()=>globalThis.trySave());
+          } finally {
+            await page.evaluate(()=>globalThis.finishDirtyCheck());
+            assert.deepEqual(await reading,saved);
+          }
+          assert.equal(concurrentWrite,'saved');
         } else {
           await assert.rejects(executeAfterSave(page), scenario==='open refused'
             ? /OpenFile refused/ : /Saved package (version|stream size)/);

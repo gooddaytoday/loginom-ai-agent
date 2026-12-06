@@ -397,20 +397,31 @@ export async function createBridge(config, session, { browserTransport: managedB
         arguments: { code: makeSavedPackageStateCode(options) } }, undefined, { timeout: 15000 });
       return parseSavedPackageState(response, options);
     };
-    const readSaveGraph = async (admission, operationId, prepared, savedState, expectedHash) => {
+    const savedFileOptions = (admission, prepared, account) => ({
+      origin:new URL(config.loginomUrl).origin,build:session.metadata.targetIdentity.loginom_build,
+      path:admission.path,tabTid:prepared.workflow_ref.tab_tid,documentId:prepared.document_id,sessionId:session.metadata.sessionId,
+      account,afterSave:true,
+    });
+    const captureSaveVersion = async (admission, operationId, prepared) => {
+      try {
+        const options = savedFileOptions(admission,prepared,prepared.loginom_account);
+        const {bytes,mtime} = await readSavedFile({...options,captureVersion:true},operationId);
+        if (bytes && mtime) return {size:bytes.length,mtime,hash:createHash('sha256').update(bytes).digest('hex')};
+      } catch {
+        // The native Save receipt remains valid when the persisted version cannot be captured.
+      }
+    };
+    const readSaveGraph = async (admission, operationId, prepared, savedState, expectedVersion) => {
       const identity={save_operation_id:operationId,package_path:admission.path};
       try {
         const before=actionRuntime.savedGraphBefore(operationId);
         if(!savedState||prepared?.document_id!==admission.document_id) throw Error('Saved graph binding unavailable');
         if(config.storageDirectories)requireStorageDestination(admission.path,config.storageDirectories,'packages');
-        const workflow=prepared.workflow_ref;
-        const intendedLabels=actionRuntime.saveNodeLabels(prepared.document_id,workflow.workflow_id);
+        const intendedLabels=actionRuntime.saveNodeLabels(prepared.document_id,prepared.workflow_ref.workflow_id);
         admission.savedFile={fileExists:null};
-        const file=await readSavedFile({origin:new URL(config.loginomUrl).origin,build:session.metadata.targetIdentity.loginom_build,
-          path:admission.path,tabTid:workflow.tab_tid,documentId:prepared.document_id,sessionId:session.metadata.sessionId,
-          account:savedState.account,afterSave:true},operationId);
+        const file=await readSavedFile(savedFileOptions(admission,prepared,savedState.account),operationId);
         const {graphs,evidence,fileExists,packageGraphMatch}=await readSavedPackageFacts({file,before});
-        if (expectedHash && evidence?.file.hash !== expectedHash) throw Error('Saved package version changed after Save');
+        if (expectedVersion && !isDeepStrictEqual(expectedVersion,evidence?.file)) throw Error('Saved package version changed after Save');
         admission.savedFile={fileExists,evidence,packageGraphMatch};
         if(!graphs||!before) throw Error('Saved graph comparison unavailable');
         if(evidence?.file) {
@@ -423,6 +434,10 @@ export async function createBridge(config, session, { browserTransport: managedB
         admission.savedGraph={...identity,status:'unavailable'};
       }
     };
+    function confirmedSavedFileVersion(admission) {
+      const version = admission?.confirmedFileVersion;
+      return version && isDeepStrictEqual(version,admission.savedFile?.evidence?.file) ? version : undefined;
+    }
     const recoveryExecutor = actionRuntime && {
       browserRecoveryBasis(operationId) {
         const save = saveRecoveries.get(operationId);
@@ -874,7 +889,7 @@ export async function createBridge(config, session, { browserTransport: managedB
                   const version=admission.confirmedFileVersion;
                   const savedState=version && await readSavedState(admission).catch(()=>null);
                   if (savedState?.modified === false) {
-                    await readSaveGraph(admission,operationId,state,savedState,version.hash);
+                    await readSaveGraph(admission,operationId,state,savedState,version);
                     if (admission.savedFile?.packageGraphMatch === true && await recordCreatedPackage(path,operationId,version))
                       delete admission.pendingReadback;
                   }
@@ -1222,11 +1237,6 @@ export async function createBridge(config, session, { browserTransport: managedB
             const admittedSave=saveAdmission&&outcome.operation_id===operationId&&outcome.action_key===saveAdmission.action_key
               &&!(['NOT_APPLIED','FAILED'].includes(outcome.status)&&outcome.effect_possible===false)?saveAdmission:null;
             if(admittedSave)saveAdmissions.set(operationId,admittedSave);
-            await logResult(request.params.name,outcome);
-            const normalization = outcome.trace?.find(e => e.event === 'rest_package_normalization');
-            if(normalization)await recordExecution({phase:'rest_package_normalization',operation_id:outcome.operation_id,...normalization});
-            if (outcome.status === 'SUCCEEDED' && ['package.save_as','package.save_checkpoint'].includes(outcome.action_key)
-                && outcome.output?.package_ref?.path) savedPackages.set(outcome.output.package_ref.path, outcome.operation_id);
             const confirmedSave=saveRequest?(outcome.operation_id===operationId&&outcome.action_key===args.action_key?outcome:null):request.params.name==='dock_operation_inspect'
               &&outcome.status==='SUCCEEDED'&&outcome.action_key==='operation.inspect'
               &&outcome.operation_id===args.operation_id&&outcome.output?.state==='resolved'
@@ -1267,10 +1277,21 @@ export async function createBridge(config, session, { browserTransport: managedB
               && admission?.tracksCreatedPackage && savedOutcome.cleanup_complete === true
               && savedOutcome.output?.reopened === false && savedOutcome.output.workflow_preserved === true
               && session.metadata.workspacePreparation?.state?.package_ref?.persisted === false;
-            if (newlyConfirmed && (verifiedReopen || firstCheckpoint)) {
-              // Pin the original Save's bytes before binding can fail or observe a later version.
-              if (admission === admittedSave && admission.tracksCreatedPackage && savedOutcome.cleanup_complete === true)
+            // Capture the version on the original successful call, before binding or other reads.
+            // A later inspection can settle the Save, but cannot pin bytes to an earlier write.
+            if (newlyConfirmed && admission === admittedSave && savedOutcome.cleanup_complete === true && packageCopy) {
+              if ((verifiedReopen || firstCheckpoint) && admission.tracksCreatedPackage)
                 admission.confirmedFileVersion = await packageCopy.storage.verifiedVersion(admission.path).catch(() => null);
+              else if (userProfile && !copyAction && savedOutcome.action_key === 'package.save_checkpoint'
+                  && savedOutcome.output.reopened === false && !verifiedReopen && !firstCheckpoint)
+                admission.confirmedFileVersion = await captureSaveVersion(admission,operationId,session.metadata.workspacePreparation?.state);
+            }
+            await logResult(request.params.name,outcome);
+            const normalization = outcome.trace?.find(e => e.event === 'rest_package_normalization');
+            if(normalization)await recordExecution({phase:'rest_package_normalization',operation_id:outcome.operation_id,...normalization});
+            if (outcome.status === 'SUCCEEDED' && ['package.save_as','package.save_checkpoint'].includes(outcome.action_key)
+                && outcome.output?.package_ref?.path) savedPackages.set(outcome.output.package_ref.path, outcome.operation_id);
+            if (newlyConfirmed && (verifiedReopen || firstCheckpoint)) {
               const beforeBinding = Object.fromEntries(['workspacePreparation','workspaceReady','targetIdentity','workflowRef']
                 .map(key => [key,session.metadata[key]]));
               const previous = beforeBinding.workspacePreparation?.state;
@@ -1368,10 +1389,7 @@ export async function createBridge(config, session, { browserTransport: managedB
                   let version = admission === admittedSave && savedState?.modified === false
                     && admission.savedFile?.packageGraphMatch === true
                     ? admission.savedFile.evidence?.file : undefined;
-                  if (verifiedReopen || firstCheckpoint) {
-                    const confirmed = admission.confirmedFileVersion;
-                    version = version?.hash === confirmed?.hash ? confirmed : undefined;
-                  }
+                  if (verifiedReopen || firstCheckpoint) version = version && confirmedSavedFileVersion(admission);
                   await recordCreatedPackage(admission.path,savedOutcome.operation_id,version);
                 }
                 saveNotes.push({type:'text',text:admission.savedFile?.fileExists===false
@@ -1384,7 +1402,8 @@ export async function createBridge(config, session, { browserTransport: managedB
             // Keep the native operation receipt for reconciliation. The delivered
             // Save can also attest to the separately verified persisted graph.
             let delivered = outcome;
-            if (userProfile && ownedConfirmation && !copyAction && admission.savedFile?.packageGraphMatch === true
+            if (userProfile && ownedConfirmation && !copyAction && confirmedSavedFileVersion(admission)
+                && admission.savedFile?.packageGraphMatch === true
                 && admission.savedFile.evidence?.workflowGuidMatch === true && admission.savedGraph?.status === 'compared'
                 && !admission.savedGraph.changes.length && !admission.savedGraph.unchecked_sorting.length) {
               const verified = {...savedOutcome, output:{...savedOutcome.output, persisted_content_verified:true}};
@@ -1778,8 +1797,8 @@ export async function createBridge(config, session, { browserTransport: managedB
         return copies.rollback(input, signal);
       },
       verifiedSavedCopyDigest(operationId) {
-        const file = saveAdmissions.get(operationId)?.savedFile;
-        return file?.packageGraphMatch === true ? file.evidence?.file.hash : undefined;
+        const admission = saveAdmissions.get(operationId);
+        if (admission?.savedFile?.packageGraphMatch === true) return confirmedSavedFileVersion(admission)?.hash;
       },
       knowsWriteOperation: id => stepRetry?.has(id) === true || actionRuntime?.knowsWriteOperation(id) === true,
       async inspectReviewingSave(operationId, signal) {
