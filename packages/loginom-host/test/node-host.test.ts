@@ -1470,6 +1470,87 @@ test("the Node Host checks live Loginom directly with an environment proxy", asy
   }
 }, 15_000)
 
+test.each([
+  { name: "two four-second reads", own: 4_000, peer: 4_000, access: { kind: "other_conversation", sessionId: "ses_writer" } },
+  { name: "silent peer", own: 4_000, peer: null, access: { kind: "read_only", lockMarker: "present", ownWindowsChecked: false } },
+  { name: "silent current window", own: null, peer: 4_000, access: { kind: "unread" } },
+  { name: "two immediate reads", own: 0, peer: 0, access: { kind: "other_conversation", sessionId: "ses_writer" } },
+  {
+    name: "observed writer and a silent peer",
+    own: 0, peer: 0, incompletePeers: true,
+    access: { kind: "other_conversation", sessionId: "ses_writer", ownWindowsChecked: false },
+  },
+])("Dock prepare enriches its reply within one deadline: $name", async ({ own, peer, incompletePeers, access }) => {
+  const directory = await mkdtemp(join(fixture.directory, "prepare-access-"))
+  const resources = join(directory, "resources")
+  const root = join(directory, "profile")
+  const packagePath = "/user/shared/plan.lgp"
+  const writer = "ses_writer"
+  const writerChat = createHash("sha256").update(writer).digest("hex")
+  const silent = "ses_silent"
+  const silentChat = createHash("sha256").update(silent).digest("hex")
+  await stageKnowledgeFixture(resources)
+  await mkdir(join(resources, "bin"))
+  await symlink(fixture.node, join(resources, "bin", process.platform === "win32" ? "node.exe" : "node"))
+  await writeFile(join(resources, "resource-manifest.json"), JSON.stringify({ endpoint: "http://example.test" }))
+  await writeFile(join(resources, "runtime/src/managed-entry.mjs"), `
+    let writer, silent;
+    const packagePath = ${JSON.stringify(packagePath)};
+    process.on('message', m => {
+      const send = result => process.send({id:m.id,result});
+      if (m.operation === 'start') {
+        writer = m.input.chat === ${JSON.stringify(writerChat)};
+        silent = m.input.chat === ${JSON.stringify(silentChat)};
+        return send({protocol:1,generation:m.input.generation,chat:m.input.chat,ready:true});
+      }
+      if (m.operation === 'call') return send({
+        result:{content:[{type:'text',text:'Prepared'}],_meta:{loginomFields:{verificationStale:true}}},
+        recoveryPending:false,
+        ...(!writer && !silent && {packagePath}),
+      });
+      if (m.operation === 'packageAccess') {
+        const delay = silent ? null : writer ? ${JSON.stringify(peer)} : ${JSON.stringify(own)};
+        if (delay === null) return;
+        setTimeout(() => send(writer ? {packages:[{path:packagePath,readOnly:false}]}
+          : {packages:[{path:packagePath,readOnly:true}],lockMarker:'present'}), delay);
+      }
+      if (m.operation === 'close') process.send({id:m.id,result:{closed:true}},()=>process.disconnect());
+    });
+  `)
+  await mkdir(root, { mode: 0o700 })
+  if (process.platform === "darwin") await buildKeychain(join(resources, "bin"))
+  const store = connectionStore(join(root, "connection"), cliCredentials(process.platform, { root, resources }))
+  await store.stage({ generation: 1, revision: 1, url: "http://example.test", username: "user", apiKey: "", password: "" })
+  await store.activate(1)
+  const host = await launchNodeHost({ node: fixture.node, entry: fixture.entry, root, resources, headless: true })
+  const prepare = async (session: string) => {
+    await host.request("acquire", { run: session, session })
+    await host.request("scope", {
+      run: session, mode: "bind", scope: { taskMessageID: "msg_original", profile: "loginom-automation" },
+    })
+    try {
+      const started = performance.now()
+      const reply = await host.request("call", { run: session, name: "dock_prepare", args: {}, userMessage: "msg_original" })
+      return { reply, elapsed: performance.now() - started }
+    } finally {
+      await host.request("release", { run: session })
+    }
+  }
+  try {
+    await host.request("connection.ready", {})
+    await prepare(writer)
+    if (incompletePeers) await prepare(silent)
+    const { reply, elapsed } = await prepare("ses_reader")
+    expect(elapsed).toBeLessThan(6_500)
+    expect(reply).toEqual({
+      content: [{ type: "text", text: "Prepared" }],
+      _meta: { loginomFields: { verificationStale: true, packageAccess: { packagePath, ...access } } },
+    })
+  } finally {
+    await host.close()
+  }
+}, 15_000)
+
 test("package recheck finds another conversation and reports incomplete observations", async () => {
   const directory = await mkdtemp(join(fixture.directory, "package-recheck-"))
   const resources = join(directory, "resources")

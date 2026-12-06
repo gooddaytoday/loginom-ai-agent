@@ -1756,33 +1756,43 @@ export async function createLoginomHost(options: {
       const current = children.get(chat)
       const live = (key: string, child: Promise<Runtime>) =>
         children.get(key) === child && !lost.has(key) && !stale.has(key)
-      if (!current || !live(chat, current) || !readyRuntimes.has(current) || conversations.get(current) !== sessionID)
+      const currentRuntime = current && readyRuntimes.get(current)
+      if (!current || !currentRuntime || !live(chat, current) || conversations.get(current) !== sessionID)
         return unavailable
-      const observe = async (child: Promise<Runtime>, path?: string) => {
+      const deadline = performance.now() + 5_000
+      const observe = async (runtime: Runtime, path?: string) => {
+        const remaining = Math.ceil(deadline - performance.now())
+        if (remaining <= 0) return null
         try {
-          const runtime = await child
-          return Schema.decodeUnknownSync(PackageObservation)(
-            await runtime.request("packageAccess", path ? { packagePath: path } : undefined, 5_000),
-          )
+          const value = await runtime.request("packageAccess", path ? { packagePath: path } : undefined, remaining)
+          if (performance.now() >= deadline) return null
+          return Schema.decodeUnknownSync(PackageObservation)(value)
         } catch {
           return null
         }
       }
-      const observed = observedBusy ? null : await observe(current, packagePath)
+      const own = observedBusy ? null : observe(currentRuntime, packagePath)
+      const peers = new Map([...children].filter(([key, child]) => key !== chat && conversations.has(child)))
+      const peerReads = Promise.all([...peers].map(async ([key, child]) => {
+        const runtime = live(key, child) && readyRuntimes.get(child)
+        const seen = runtime ? await observe(runtime) : undefined
+        const writes = seen?.packages.some((pkg) => pkg.path === packagePath && !pkg.readOnly)
+        return { key, child, sessionId: conversations.get(child), writes, unread: seen === null }
+      }))
+      const observed = await own
       if ((await service.api.status()).generation !== generation || !live(chat, current)) return unavailable
+      if (observed === null && !observedBusy) return { packagePath, kind: "unread" }
       const target = observed?.packages.find((pkg) => pkg.path === packagePath)
       if (!target && !observedBusy) return unavailable
       if (target?.readOnly === false) return { packagePath, kind: "writable" }
-      const peers = new Map([...children].filter(([key, child]) => key !== chat && conversations.has(child)))
-      const observations = await Promise.all([...peers].map(async ([key, child]) => {
-        const seen = readyRuntimes.has(child) && live(key, child) ? await observe(child) : null
-        const writes = seen?.packages.some((pkg) => pkg.path === packagePath && !pkg.readOnly)
-        return { key, child, sessionId: conversations.get(child), writes }
-      }))
+      const observations = await peerReads
       if ((await service.api.status()).generation !== generation || !live(chat, current)) return unavailable
       const holders = observations.filter((peer) => peer.writes && live(peer.key, peer.child))
       const holder = holders.length === 1 ? holders[0] : undefined
-      if (holder?.sessionId) return { packagePath, kind: "other_conversation", sessionId: holder.sessionId }
+      if (holder?.sessionId) return {
+        packagePath, kind: "other_conversation", sessionId: holder.sessionId,
+        ...(observations.some((peer) => peer.unread) && { ownWindowsChecked: false }),
+      }
       const lockMarker = observed?.lockMarker ?? "unknown"
       const ownWindowsChecked =
         observations.every((peer) => peer.writes === false && live(peer.key, peer.child)) &&

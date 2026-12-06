@@ -33,6 +33,7 @@ export async function observePackages(page, binding, packagePath) {
     if (!packagePath) return { packages: observed.map(({ path, readOnly }) => ({ path, readOnly })) }
 
     const matches = observed.filter(({ path }) => path === packagePath)
+    if (matches.length === 0) return { packages: [] }
     if (matches.length !== 1) return null
     const { index, node, path, readOnly } = matches[0]
     const stillOpen = () => bound() && index < packages.Count

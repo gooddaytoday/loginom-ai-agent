@@ -66,7 +66,7 @@ test("retains read-only when storage denies access and drops observations for a 
   assert.deepEqual(await observePackages(f.page, binding, packagePath), {
     packages: [{ path: packagePath, readOnly: true }], lockMarker: "unknown",
   })
-  assert.equal(await observePackages(f.page, binding, "/user/other.lgp"), null)
+  assert.deepEqual(await observePackages(f.page, binding, "/user/other.lgp"), { packages: [] })
   assert.equal(await observePackages(f.page, { ...binding, account: "other" }, packagePath), null)
   assert.equal(await observePackages(f.page, { ...binding, pathname: "/other-app/" }, packagePath), null)
   f.node.ReadOnly = undefined

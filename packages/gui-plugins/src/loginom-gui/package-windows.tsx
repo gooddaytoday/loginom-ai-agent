@@ -82,7 +82,7 @@ function observe(session: MountedSession, busy: () => boolean) {
         .then(decodeAccess)
         .catch(() => undefined)
 
-      if (result?.packagePath === packagePath && result.kind !== "unavailable") return result
+      if (result?.packagePath === packagePath && result.kind !== "unavailable" && result.kind !== "unread") return result
     }
   })
 

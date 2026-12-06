@@ -42,6 +42,15 @@ test("Dock keeps the read-only status when a conversation link cannot be resolve
   })
 })
 
+test.each([
+  { packagePath, kind: "unread" },
+  { packagePath, kind: "read_only", lockMarker: "present", ownWindowsChecked: false },
+  { ...packageAccess, ownWindowsChecked: false },
+])("Dock keeps an incomplete package access observation in the feed: $kind", async (access) => {
+  const result = await dockToolResult(reply(access), 4, { toolCallId, hasSession: async (id) => id === sessionId })
+  expect(result).toEqual({ content, metadata: { generation: 4, loginom: { ...loginom, packageAccess: access } } })
+})
+
 test("Dock drops the legacy sessionID field while keeping the other Host fields", async () => {
   const result = await dockToolResult(reply({ packagePath, kind: "other_conversation", sessionID: sessionId }), 4, {
     toolCallId,
