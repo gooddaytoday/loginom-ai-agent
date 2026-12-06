@@ -609,7 +609,7 @@ export async function createBridge(config, session, { browserTransport: managedB
     async function ownsCreatedPackage(prepared) {
       const pkg = prepared?.package_ref;
       return pkg?.persisted === true && pkg.read_only !== true && packageCopyPath(pkg.path)
-        && copies.matchesCreatedPackage(pkg.path).catch(() => false);
+        && copies.hasCreatedPackage(pkg.path).catch(() => false);
     }
     function rememberCreatedWorkspace(admission, prepared) {
       createdWorkspace = {sequence:admission.sequence, path:admission.path, documentID:prepared.document_id,
@@ -629,8 +629,7 @@ export async function createBridge(config, session, { browserTransport: managedB
       if (access !== 'unowned') return;
       if (ownsUnsavedWorkspace(prepared)) return 'new';
       if (uploadedPackages.has(path)) return 'upload';
-      if (ownsCreatedWorkspace(prepared)) return 'workspace';
-      if (await ownsCreatedPackage(prepared)) return 'created';
+      if (ownsCreatedWorkspace(prepared) || await ownsCreatedPackage(prepared)) return 'created';
     }
     async function matchesDirtySaveVersion(prepared) {
       const save=saveAdmissions.get(lastConfirmedSave?.operation_id);
@@ -640,10 +639,11 @@ export async function createBridge(config, session, { browserTransport: managedB
     }
     const recordCreatedPackage = async (path, operationId, version) => {
       const recorded=await copies.rememberCreatedPackage(path,version).catch(()=> 'write_failed');
-      if(recorded!==true) await recordExecution({phase:'created_package_ownership_not_recorded',
+      if(recorded!=='verified') await recordExecution({
+        phase:recorded==='owned'?'created_package_version_not_recorded':'created_package_ownership_not_recorded',
         operation_id:operationId,reason:recorded==='write_failed'?'journal_write_failed'
           :version?'file_version_unverified':'save_unverified'}).catch(()=>{});
-      return recorded===true;
+      return recorded==='verified';
     };
     const callTool = async (request, extra, privatePackage=null, scanReceipt=undefined, projectSave, copyAction=false, quitSave) => {
       const requestStartedAt=Date.now();
@@ -1147,16 +1147,22 @@ export async function createBridge(config, session, { browserTransport: managedB
                 tracksCreatedPackage = active === destination && await ownsCreatedPackage(prepared);
               } else {
                 const access = await packageEditAccess(prepared);
-                const created = access === 'workspace' || access === 'created';
+                const created = access === 'created';
                 const separateCopy = created && args.action_key === 'package.save_as'
                   && args.parameters?.conflict_policy === 'fail'
                   && packageCopyPath(destination) && destination.startsWith(packageCopy.root + '/');
-                if (access === 'workspace' && active === destination && !await ownsCreatedPackage(prepared)
+                const overwritesCreated = created && active === destination;
+                const retainedSave = overwritesCreated && saveAdmissions.get(args.operation_id);
+                // The executor validates the fingerprint of a retained Save and only reconciles or replays it.
+                const replay = retainedSave && retainedSave.path === destination
+                  && actionRuntime.stepReceipt(args.operation_id)?.action_key === args.action_key;
+                if (overwritesCreated && !replay
+                    && !await copies.matchesCreatedPackageVersion(active).catch(() => false)
                     && !(args.action_key === 'package.save_checkpoint' && await matchesDirtySaveVersion(prepared))) {
                   return actionReply({status:'NOT_APPLIED',action_key:args.action_key,action_revision:'1',
                     operation_id:args.operation_id??null,phase:'preconditions',effect_possible:false,cleanup_complete:true,
                     error:{code:'SAVED_PACKAGE_VERSION_UNVERIFIED',
-                      message:'Исход первого сохранения не подтверждён по содержимому файла. Сохраните пакет отдельной копией или проверьте файл.'},
+                      message:'Версия пакета после сохранения не подтверждена по содержимому файла. Сохраните пакет отдельной копией или проверьте файл.'},
                     output:{}},{userProfile});
                 }
                 if (!access || (active && destination !== active && !separateCopy)) {
@@ -1355,7 +1361,7 @@ export async function createBridge(config, session, { browserTransport: managedB
                 } else if (savedFileRead) {
                   await savedFileReleased();
                 }
-                if (newlyConfirmed && admission.tracksCreatedPackage) {
+                if (newlyConfirmed && admission.tracksCreatedPackage && savedOutcome.cleanup_complete === true) {
                   // A dirty reopen can finish saving on its verified binding in this runtime.
                   if (savedOutcome.action_key === 'package.save_as' && admission.confirmedFileVersion
                     && normalizedWorkspace?.package_ref?.persisted === true && normalizedWorkspace.package_ref.read_only !== true
