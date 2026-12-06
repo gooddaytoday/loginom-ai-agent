@@ -1,4 +1,4 @@
-import { expect, test, type Locator, type Page } from "@playwright/test"
+import { expect, test, type Page } from "@playwright/test"
 import { seed, sessionHref, type SeedInput } from "../utils/app"
 import { browseFiles, openFileLauncher } from "../utils/side-panel"
 import { fixture, mockStressTimeline } from "../utils/session-fixture"
@@ -432,15 +432,24 @@ test.describe("touch", () => {
       const source = tabs.filter({ hasText: fixture.expected.sourceTitle })
       const targetBox = await target.boundingBox()
       const sourceBox = await source.boundingBox()
-      expect(targetBox).not.toBeNull()
-      expect(sourceBox).not.toBeNull()
+      if (!targetBox || !sourceBox) throw new Error("Missing session tab bounds")
+      const from = { x: sourceBox.x + sourceBox.width / 2, y: sourceBox.y + sourceBox.height / 2 }
+      const to = { x: targetBox.x + targetBox.width / 2, y: targetBox.y + targetBox.height / 2 }
 
-      await touchDrag(page, source, {
-        from: { x: sourceBox!.x + sourceBox!.width / 2, y: sourceBox!.y + sourceBox!.height / 2 },
-        to: { x: targetBox!.x + targetBox!.width / 2, y: targetBox!.y + targetBox!.height / 2 },
+      const client = await page.context().newCDPSession(page)
+      await client.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ ...from, id: 1 }] })
+      await client.send("Input.dispatchTouchEvent", {
+        type: "touchMove",
+        touchPoints: [{ x: (from.x + to.x) / 2, y: (from.y + to.y) / 2, id: 1 }],
       })
-
-      await expect(tabs).toContainText([fixture.expected.targetTitle, fixture.expected.sourceTitle])
+      await expect(source).toHaveCount(2)
+      await client.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ ...to, id: 1 }] })
+      const reordered = [fixture.expected.targetTitle, fixture.expected.sourceTitle]
+      // Releasing before the drag preview updates can commit the old order.
+      await expect(tabs).toContainText(reordered)
+      await client.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] })
+      await expect(tabs).toHaveCount(2)
+      await expect(tabs).toContainText(reordered)
     })
 
     test("dismisses a touch context menu by tapping outside", async ({ page }) => {
@@ -471,19 +480,3 @@ test.describe("touch", () => {
     })
   })
 })
-
-async function touchDrag(
-  page: Page,
-  source: Locator,
-  input: { from: { x: number; y: number }; to: { x: number; y: number } },
-) {
-  const client = await page.context().newCDPSession(page)
-  await client.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ ...input.from, id: 1 }] })
-  await client.send("Input.dispatchTouchEvent", {
-    type: "touchMove",
-    touchPoints: [{ x: (input.from.x + input.to.x) / 2, y: (input.from.y + input.to.y) / 2, id: 1 }],
-  })
-  await expect(source).toHaveCount(2)
-  await client.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ ...input.to, id: 1 }] })
-  await client.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] })
-}
