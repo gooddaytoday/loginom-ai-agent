@@ -5120,7 +5120,7 @@ test('candidate Table format reads full small list including invisible field and
 
 for(const [version,indexBase] of [['7.4.2',0],['7.5.0-beta+build.8672',1]])
  test(`ordinary Observe reads the owned Table format on ${version}`,async()=>{
-  const {page,viewKey,base,rows}=candidateTableFixture();
+  const {page,viewKey,base,modal,rows}=candidateTableFixture();
   page.app.Version=version;
   for(const [i,row] of rows.entries())row.children[0].ownText=String(i+indexBase);
   const foreign=page.add('div','MF;TF-2;ViewsForm;BrowseView-1','',{x:1020,y:210,width:240,height:80});
@@ -5167,6 +5167,20 @@ for(const [version,indexBase] of [['7.4.2',0],['7.5.0-beta+build.8672',1]])
   assert.equal(foreignRow.settings.format.fieldlist_complete,false);
   assert.equal(foreignRow.settings.format.selected_numeric,undefined);
   assert.equal(foreignRow.refs.length,0);
+
+  rows[0].attrs['data-boundview']='view-table';
+  const outsideRow=page.add('table',null,'',rows[1].box,modal);
+  outsideRow.attrs={...rows[1].attrs,'data-boundview':'foreign-grid'};
+  for(const cell of [...rows[1].children]) {
+   cell.remove();
+   outsideRow.append(cell);
+  }
+  const outsideGrid=await observe();
+  assert.deepEqual({
+   complete:outsideGrid.settings.format.fieldlist_complete,
+   selected:outsideGrid.settings.format.selected_numeric?.name_key,
+   refs:outsideGrid.refs.map(e=>e.table_field.name_key),
+  },{complete:false,selected:undefined,refs:[]});
  });
 
 test('candidate Table format refuses hidden extra rows, filtered lists, duplicate selections and clipping',async()=>{

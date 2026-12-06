@@ -4224,7 +4224,7 @@ function readRenderedInputMapping(observation) {
             // Studio 8672 paints one-based ordinals while its Ext store retains zero-based indexes.
             const sourceIndexBase=globalThis.bg?.app?.Version==='7.5.0-beta+build.8672'?1:0;
             const labelCells=all.filter(e=>{charge();return (getTid(e)??'').startsWith(base+'colDisplayName_') && modal.contains(e);});
-            const rows=[...new Set(labelCells.map(e=>e.closest('table')).filter(Boolean))];
+            const labelRows=new Set(labelCells.map(e=>e.closest('table')));
             const grid=unique(base+'grdFields;tbl');
             const coverage=bounds(grid),filter=input('txtColumnsFilterField');
             let fields=labelCells.slice(0,16).map(cell=>{
@@ -4247,6 +4247,7 @@ function readRenderedInputMapping(observation) {
                 ...(visibilityObserved?{visibility_icon_ref:refOf(eye[0])}:{}),selected:row.classList.contains('x-grid-item-selected'),row_ref:refOf(row),label_ref:refOf(cell)};
             });
             let valid=coverage && coverage.rows.length>0 && fields.length===coverage.rows.length && labelCells.length===fields.length
+              && coverage.rows.every(row=>labelRows.has(row))
               && fields.every(f=>f.status==='observed') && new Set(fields.map(f=>f.name_key)).size===fields.length
               && new Set(fields.map(f=>f.source_index)).size===fields.length && fields.every(f=>f.source_index<fields.length)
               && filter.status==='observed' && filter.value===''
