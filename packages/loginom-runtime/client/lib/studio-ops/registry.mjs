@@ -2,8 +2,9 @@ import {storageCopyOp} from './storage-copy.mjs';
 import {moduleScenarioOp} from './module-scenario.mjs';
 import {scenarioLinkOp} from './scenario-link.mjs';
 import {packageVariableOp} from './package-variable.mjs';
+import {scenarioLinkRemoveOp} from './scenario-link-remove.mjs';
 
-export const STUDIO_OPS = Object.freeze([storageCopyOp, moduleScenarioOp, scenarioLinkOp, packageVariableOp]);
+export const STUDIO_OPS = Object.freeze([storageCopyOp, moduleScenarioOp, scenarioLinkOp, packageVariableOp, scenarioLinkRemoveOp]);
 const byTool = new Map(STUDIO_OPS.map(op => [op.tool.name, op]));
 export const findStudioOp = name => byTool.get(name) ?? null;
 

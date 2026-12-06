@@ -1,0 +1,162 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {chromium} from 'playwright-core';
+import {createActionRuntime} from '../lib/executor.mjs';
+import {findStudioOp} from '../lib/studio-ops/registry.mjs';
+
+test('SCN-03 exposes a dedicated, prepared user-profile operation for removing one data link', () => {
+  const operation = findStudioOp('dock_scenario_link_remove');
+  assert.ok(operation, 'The user profile has no operation to remove just the observed scenario link');
+  assert.equal(operation.enabled({userProfile:true}), true);
+  assert.equal(operation.enabled({userProfile:false}), false);
+  assert.equal(operation.tool.annotations.destructiveHint, true);
+  assert.deepEqual(operation.tool.inputSchema.required, ['operation_id', 'document_id', 'workflow_id', 'link_tid']);
+});
+
+const origin='http://scenario.test';
+const prefix='MF;TF-1';
+const request={operation_id:'remove-link',document_id:'document',workflow_id:'workflow',
+  link_tid:prefix+';Graph;Сортировка|Output_Data-0|Фильтр_строк|Input_Data-0'};
+const workflow={workflow_id:request.workflow_id,tab_tid:'scenario-tab',prefix,navigation_path:[{tid:prefix+';cnrNaviMode;b.s_1',label:'Сценарий'}]};
+
+async function fixture(t,variant) {
+  const browser=await chromium.launch({executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER,headless:true,chromiumSandbox:true,args:['--no-proxy-server']});
+  t.after(()=>browser.close());
+  const page=await browser.newPage();
+  await page.route(origin+'/**',route=>route.fulfill({contentType:'text/html; charset=utf-8',body:`<!doctype html>
+    <div class="x-tab-active" data-tid="${workflow.tab_tid}">Package</div>
+    <div data-tid="${workflow.navigation_path[0].tid}">Сценарий</div>
+    <div data-tid="${prefix};ModelForm">
+    <div data-tid="${prefix};ModelForm;tlbModel"><button data-tid="${prefix};ModelForm;btnRemoveSelected">Remove</button></div>
+    <svg data-tid="${prefix};ModelForm;cmpDiagram" width="640" height="160">
+      <path d="M 40,40 L 160,40" stroke="black" stroke-width="8" data-tid="${request.link_tid}"/>
+      <path d="M 220,80 L 340,80" stroke="black" stroke-width="8"/>
+      <circle cx="40" cy="40" r="4" data-tid="${prefix};Graph;Сортировка;Output_Data-0"/>
+      <circle cx="160" cy="40" r="4" data-tid="${prefix};Graph;Фильтр_строк;Input_Data-0"/>
+    </svg>
+    </div>
+    <div role="dialog" hidden>
+      <p data-tid="msgbox;cnt;cnt;cmp">Удалить выделенную связь?</p>
+      <button data-tid="msgbox;tlb;yes">Yes</button>
+    </div>`}));
+  await page.goto(origin+'/app/');
+  await page.evaluate(({request,workflow,variant})=>{
+    const byTid=tid=>document.querySelector('[data-tid='+JSON.stringify(tid)+']');
+    const container=document.querySelector('svg');
+    const edge=byTid(request.link_tid),other=container.querySelectorAll('path')[1];
+    const [out,inlet]=container.querySelectorAll('circle');
+    const node=(id,label)=>({FGuid:id,FLabel:{FRawValue:label},FCell:{geometry:{x:1,y:2}},FPorts:[{FCollection:[]}]});
+    const nodes=[node('sorting','Сортировка'),node('filter','Фильтр строк'),node('other','Группировка')];
+    const render=new Map();
+    const port=(owner,id,direction,element)=>{
+      const value={FGuid:id,parent:owner,FType:direction,FSubType:1,FCell:{parent:owner.FCell,edges:[]}};
+      owner.FPorts[0].FCollection.push(value);
+      if(element)render.set(value.FCell,element);
+      return value;
+    };
+    const link=(id,source,target,element)=>{
+      const cell={edge:true,source:source.FCell,target:target.FCell};
+      source.FCell.edges.push(cell);
+      target.FCell.edges.push(cell);
+      render.set(cell,element);
+      return {FGuid:id,FSourcePort:source,FTargetPort:target,FCell:cell};
+    };
+    const source=port(nodes[0],'output',1,out),target=port(nodes[1],'input',0,inlet);
+    const requested=link('requested',source,target,edge);
+    const links=[requested,link('unrelated',source,port(nodes[2],'other-input',0),other)];
+    const events=[];
+    let selection=[];
+    globalThis.fixtureState=()=>({events,links:links.map(l=>l.FGuid),ports:nodes.map(n=>n.FPorts[0].FCollection.map(p=>p.FGuid))});
+    edge.addEventListener('click',()=>{
+      events.push('select');
+      selection=variant==='mixed-selection'?[requested.FCell,nodes[2].FCell]:[requested.FCell];
+    });
+    const dialog=document.querySelector('[role=dialog]');
+    document.querySelector('button').addEventListener('click',()=>{
+      events.push('toolbar');
+      container.parentElement.classList.add('bg-mask-message');
+      dialog.hidden=false;
+      if(variant==='different-dialog')dialog.querySelector('p').textContent='Удалить выделенный узел?';
+      if(variant==='selection-changed')selection=[nodes[2].FCell];
+    });
+    dialog.querySelector('button').addEventListener('click',()=>{
+      events.push('confirm');
+      links.shift();
+      for(const port of [source,target])port.FCell.edges=port.FCell.edges.filter(cell=>cell!==requested.FCell);
+      edge.remove();
+      container.parentElement.classList.remove('bg-mask-message');
+      dialog.hidden=true;
+      if(variant==='lost-port')nodes[1].FPorts[0].FCollection.pop();
+    });
+    const nativeWorkflow={},connection={Connected:true,UserName:'worker',Session:{}};
+    const diagram={FNodes:{FCollection:nodes},FLinks:{FCollection:links},FmxGraph:{container,
+      getSelectionCells:()=>selection,getModel:()=>({contains:cell=>links.some(l=>l.FCell===cell)}),
+      view:{getState:cell=>({shape:{node:render.get(cell)}})}}};
+    class ModelForm { FDiagram=diagram; }
+    const controller={Node:{data:{node:nativeWorkflow}},FController:new ModelForm()};
+    const main={FMapTree:{FServerConnection:connection},Items:{Workspace:{getActiveTab:()=>({Controller:controller})}}};
+    globalThis.bg={app:{Version:'7.4.2',ModelForm,Application:{FInstance:{FMainForm:main}}}};
+    globalThis.__loginomDockPreparationV1={id:request.document_id,document,receipts:new Map([['prepared',{
+      phase:'verified',workflowId:workflow.workflow_id,stepWorkflowNode:nativeWorkflow,packageNode:{},
+      tab:byTid(workflow.tab_tid),request:JSON.stringify({session:'session'}),
+      stepSession:{account:'worker',connection,nativeSession:connection.Session}}]])};
+  },{request,workflow,variant});
+  const metadata={workspaceReady:true,sessionId:'session',workflowRef:workflow,
+    workspacePreparation:{operation_id:'prepared',state:{status:'READY',document_id:request.document_id,
+      workflow_ref:workflow,loginom_account:'worker',target:{loginom_build:'7.4.2'}}}};
+  const runtime=createActionRuntime({pinned:{actions:new Map(),selectors:new Map()},
+    studioWorkspace:{metadata,loginomUrl:origin+'/app/'},
+    execute:async code=>{
+      const result=await new Function('page','return ('+code+')(page)')(page);
+      if(variant==='lost-reply' && code.includes('function browserReceipt(') && !code.includes('"receipt_read":true'))
+        throw Error('Lost browser reply');
+      return result;
+    }});
+  const run=args=>runtime.runStudioOp(findStudioOp('dock_scenario_link_remove'),args);
+  return {run,runtime,state:()=>page.evaluate(()=>globalThis.fixtureState())};
+}
+
+test('SCN-03 verifies removal on the same graph with every node, port and unrelated link retained',async t=>{
+  const f=await fixture(t);
+  const before=await f.state();
+  const result=await f.run(request);
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.output.package_saved,false);
+  assert.deepEqual(await f.run(request),result);
+  assert.deepEqual(await f.state(),{events:['select','toolbar','confirm'],links:['unrelated'],ports:before.ports});
+});
+
+test('SCN-03 reconciles a lost reply from the original operation by reading the graph',async t=>{
+  const f=await fixture(t,'lost-reply');
+  assert.equal((await f.run(request)).status,'AMBIGUOUS');
+  const observed=await f.runtime.inspect({operationId:request.operation_id});
+  assert.equal(observed.output.state,'resolved',JSON.stringify(observed));
+  assert.equal(observed.output.outcome.status,'SUCCEEDED');
+  assert.deepEqual((await f.state()).events,['select','toolbar','confirm']);
+});
+
+test('SCN-03 refuses a missing link before touching the canvas',async t=>{
+  const f=await fixture(t);
+  const outcome=await f.run({...request,link_tid:request.link_tid.replace('Input_Data-0','Input_Data-1')});
+  assert.equal(outcome.status,'NOT_APPLIED',JSON.stringify(outcome));
+  assert.equal(f.runtime.hasUnsettledWork(),false);
+  assert.deepEqual((await f.state()).events,[]);
+});
+
+for (const [variant,events] of [
+  ['mixed-selection',['select']],
+  ['selection-changed',['select','toolbar']],
+  ['different-dialog',['select','toolbar']],
+  ['lost-port',['select','toolbar','confirm']],
+]) {
+  test('SCN-03 holds the original operation when verification detects '+variant,async t=>{
+    const f=await fixture(t,variant);
+    const result=await f.run(request);
+    assert.equal(result.status,'AMBIGUOUS',JSON.stringify(result));
+    assert.deepEqual((await f.state()).events,events);
+    assert.equal(f.runtime.hasUnsettledWork(),true);
+    assert.deepEqual(await f.run(request),result);
+    await assert.rejects(f.run({...request,operation_id:'try-again'}),/pending Dock operation/);
+    assert.deepEqual((await f.state()).events,events);
+  });
+}
