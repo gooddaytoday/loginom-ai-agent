@@ -1772,42 +1772,44 @@ export async function createLoginomHost(options: {
         }
       }
       const own = observedBusy ? null : observe(currentRuntime, packagePath)
-      const peers = new Map([...children].filter(([key, child]) => key !== chat && conversations.has(child)))
-      const peerReads = Promise.all([...peers].map(async ([key, child]) => {
-        const runtime = live(key, child) && readyRuntimes.get(child)
-        const seen = runtime ? await observe(runtime) : undefined
-        const writes = seen?.packages.some((pkg) => pkg.path === packagePath && !pkg.readOnly)
-        return { key, child, sessionId: conversations.get(child), writes, unread: seen === null }
-      }))
+      const readPeers = async () => {
+        const peers = new Map([...children].filter(([key, child]) => key !== chat && conversations.has(child)))
+        const observations = await Promise.all([...peers].map(async ([key, child]) => {
+          const runtime = live(key, child) && readyRuntimes.get(child)
+          const seen = runtime ? await observe(runtime) : undefined
+          const writes = seen?.packages.some((pkg) => pkg.path === packagePath && !pkg.readOnly)
+          return { key, child, sessionId: conversations.get(child), writes, unread: seen === null }
+        }))
+        return { peers, observations }
+      }
+      const peerReads = readPeers()
       const observed = await own
       if ((await service.api.status()).generation !== generation || !live(chat, current)) return unavailable
       if (observed === null && !observedBusy) return { packagePath, kind: "unread" }
       const target = observed?.packages.find((pkg) => pkg.path === packagePath)
       if (!target && !observedBusy) return unavailable
       if (target?.readOnly === false) return { packagePath, kind: "writable" }
-      const observations = await peerReads
+      const initial = await peerReads
+      if ((await service.api.status()).generation !== generation || !live(chat, current)) return unavailable
+      const lockMarker = observed?.lockMarker ?? "unknown"
+      const sawWriter = initial.observations.some((peer) => peer.writes)
+      // The lock can move to a window that reported no writer during the first reads.
+      const { peers, observations } = sawWriter || lockMarker === "present" ? await readPeers() : initial
       if ((await service.api.status()).generation !== generation || !live(chat, current)) return unavailable
       const holders = observations.filter((peer) => peer.writes && live(peer.key, peer.child))
       const holder = holders.length === 1 ? holders[0] : undefined
-      const lockMarker = observed?.lockMarker ?? "unknown"
-      if (holder?.sessionId) {
-        // A live peer can release the package while the other reads are pending.
-        const runtime = readyRuntimes.get(holder.child)
-        const confirmed = runtime && await observe(runtime)
-        if ((await service.api.status()).generation !== generation || !live(chat, current)) return unavailable
-        if (!confirmed || !live(holder.key, holder.child))
-          return { packagePath, kind: "read_only", lockMarker, ownWindowsChecked: false }
-        if (confirmed.packages.some((pkg) => pkg.path === packagePath && !pkg.readOnly)) return {
-          packagePath, kind: "other_conversation", sessionId: holder.sessionId,
-          ...(observations.some((peer) => peer.unread) && { ownWindowsChecked: false }),
-        }
-        holder.writes = false
+      if (holder?.sessionId && performance.now() < deadline) return {
+        packagePath, kind: "other_conversation", sessionId: holder.sessionId,
+        ...(observations.some((peer) => peer.unread) && { ownWindowsChecked: false }),
       }
+      const locked = observedBusy || lockMarker === "present"
+      // A vanished writer and an observed lock leave ownership unresolved.
       const ownWindowsChecked =
+        !(locked && sawWriter) &&
         observations.every((peer) => peer.writes === false && live(peer.key, peer.child)) &&
         [...children].every(([key, child]) => key === chat || !conversations.has(child) || peers.get(key) === child)
       if (!ownWindowsChecked) return { packagePath, kind: "read_only", lockMarker, ownWindowsChecked }
-      if (observedBusy || lockMarker === "present") return { packagePath, kind: "other_loginom_session" }
+      if (locked) return { packagePath, kind: "other_loginom_session" }
       return { packagePath, kind: "read_only", lockMarker }
     },
     placeWindow(input: WindowPlacement) {
