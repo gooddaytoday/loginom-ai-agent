@@ -4,6 +4,7 @@ import { parseArgs } from "node:util"
 const cases = [
   { id: "FILES-01", area: "storage" },
   { id: "SCN-02", area: "scenario-canvas" },
+  { id: "SCN-03", area: "scenario-canvas" },
 ] as const
 
 async function main() {
@@ -12,10 +13,8 @@ async function main() {
     strict: true,
   })
   if (values.id !== undefined && values.area !== undefined) throw Error("Choose either --id or --area")
-  // SCN-02 remains available for targeted diagnostics until its live-session observer is ready.
-  const targeted = values.id !== undefined || values.area !== undefined
   const selected = cases.filter(({ id, area }) =>
-    (targeted || id === "FILES-01") && (values.id === undefined || id === values.id) &&
+    (values.id === undefined || id === values.id) &&
     (values.area === undefined || area === values.area))
   if (!selected.length) throw Error("No matching Studio evals")
   if (values.probe && selected.some(({ id }) => id !== "SCN-02"))

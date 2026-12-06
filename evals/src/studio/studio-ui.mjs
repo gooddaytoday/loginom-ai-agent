@@ -3,7 +3,7 @@ import { resolve } from "node:path"
 import { buildScenarioFixture, probeScenarioLink } from "./scn-02-ui.mjs"
 import { completeStorageInventory, verifyCleanupContents } from "./storage-inventory.mjs"
 
-const { action, account, homeFolder, folder, csv, requiredNames, scenario, probe } = JSON.parse(await readStdin())
+const { action, account, homeFolder, folder, csv, requiredNames, scenario, withLink, probe } = JSON.parse(await readStdin())
 let browser, page, avatar, control, modalButton
 let stage = "launch"
 let result = null
@@ -89,7 +89,7 @@ try {
     await table.waitFor()
   }
   const download = async (name) => {
-    stage = "select one CSV for Studio download"
+    stage = "select one file for Studio download"
     const checkbox = (await revealRow(name)).locator("xpath=ancestor::tr[1]").locator("[data-tid*=';colCheck_']:visible")
     await checkbox.click()
     stage = "start browser download from Studio"
@@ -99,7 +99,7 @@ try {
     const item = suffix("FileStorageForm;mniDownload")
     const choice = await Promise.race([pending.then(() => false), item.waitFor().then(() => true)])
     if (choice) await item.click()
-    stage = "read downloaded CSV bytes"
+    stage = "read downloaded file bytes"
     const stream = await (await pending).createReadStream()
     const bytes = Buffer.concat(await Array.fromAsync(stream)).toString("base64")
     await checkbox.click()
@@ -195,8 +195,8 @@ try {
       throw Error()
     result = { version, edition }
     if (scenario) {
-      stage = "create scenario with Sort and Row Filter"
-      result.graph = await buildScenarioFixture(page, `${attemptPath}/${scenario}`)
+      stage = withLink ? "create scenario with three nodes and one link" : "create scenario with Sort and Row Filter"
+      result.graph = await buildScenarioFixture(page, `${attemptPath}/${scenario}`, withLink)
       if (probe) {
         stage = "observe controlled scenario link"
         result.probe = await probeScenarioLink(page, result.graph)

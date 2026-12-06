@@ -103,13 +103,14 @@ export async function prepareAgent(root: string, binary: string, account: Accoun
     return readModelReply(result.stdout, result.exitCode)
   }
   const scenario = async (openingPrompt: string, prompt: string, fixture: GraphObservation,
-    onObservation: (value: WindowObservation) => void) => {
+    onObservation: (value: WindowObservation) => void,
+    matchesFixture?: (saved: GraphObservation, opened: GraphObservation) => boolean) => {
     await mkdir(path.join(profile, "state"), { recursive: true, mode: 0o700 })
     await writeFile(path.join(profile, "state/model.json"), JSON.stringify({
       recent: [], favorite: [], variant: { [model]: variant },
     }), { mode: 0o600 })
     return runScenarioTui({
-      root, profile, model, variant, prompt, fixture, onObservation, limitMs: modelTimeoutMs,
+      root, profile, model, variant, prompt, fixture, onObservation, matchesFixture, limitMs: modelTimeoutMs,
       start: (display, stdin, stdout, signal) =>
         invoke("model", [workspace, "--no-headless", "--model", model, "--dangerously-skip-permissions",
           "--prompt", openingPrompt], stdin, modelTimeoutMs, { display, stdout, signal }),

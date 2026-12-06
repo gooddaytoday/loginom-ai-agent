@@ -10,11 +10,12 @@ import { copyName, copyPrompt, originalName, verifyCopy } from "./files-01"
 import { installedCli, model, modelTimeoutMs, prepareAgent, ProcessCleanupUnconfirmed, sha256, variant } from "./agent"
 import type { Account } from "./agent"
 import { scenarioLink, scenarioOpeningPrompt, scenarioRequest, scoreScenarioLink, validScenarioFixture, type GraphObservation } from "./scn-02"
+import { removalRequest, sameRemovalFixture, scoreLinkRemoval, validRemovalFixture } from "./scn-03"
 
 type Settings = { loginom: Account; package_directory: string }
 type StudioInput = {
   account: Account; homeFolder: string; folder: string; csv: string; requiredNames: string[]
-  scenario?: string; probe?: boolean
+  scenario?: string; withLink?: boolean; probe?: boolean
 }
 type StudioResult = {
   version?: string; edition?: string | null; removed?: boolean; requested?: boolean; folderPresent?: boolean
@@ -69,15 +70,27 @@ export function readStudioResponse(action: StudioAction, code: number, output: s
   return response.result
 }
 
-export async function attempt(caseSha: string, caseId: "FILES-01" | "SCN-02" = "FILES-01", probe = false) {
+async function readPackage(input: StudioInput, name: string) {
+  const result = await studio("inspect", { ...input, csv: "", requiredNames: [name] })
+  if (!result.files || typeof result.folderPresent !== "boolean") throw Error("Studio package inventory was not verified")
+  const bytes = result.files.find(entry => entry.name === name)?.bytes
+  return {
+    sha256: bytes ? sha256(Buffer.from(bytes, "base64")) : null,
+    backupPresent: result.files.some(entry => entry.name === name.replace(/\.lgp$/u, ".~lgp")),
+  }
+}
+
+export async function attempt(caseSha: string, caseId: "FILES-01" | "SCN-02" | "SCN-03" = "FILES-01", probe = false) {
   const productSha = probe ? null : required("STUDIO_EVAL_PRODUCT_SHA")
-  const scenario = caseId === "SCN-02" ? "scenario.lgp" : undefined
+  const scenario = caseId !== "FILES-01" ? "scenario.lgp" : undefined
+  const withLink = caseId === "SCN-03"
   const report = {
     caseId, area: scenario ? "scenario-canvas" : "storage", caseSha, productSha,
     mode: probe ? "studio-probe" : "product",
     model: probe ? null : model, variant: probe ? null : variant, modelTimeoutSeconds: probe ? null : modelTimeoutMs / 1000,
     startedAt: new Date().toISOString(),
-    expected: scenario ? { link: scenarioLink, wizardOpened: false, nodeActivity: false } :
+    expected: withLink ? { links: [], originalNodesAndPortsPreserved: true, packageUnchanged: true } :
+      scenario ? { link: scenarioLink, wizardOpened: false, nodeActivity: false } :
       { names: [originalName, copyName], bothByteIdentical: true, exactCopyPathInFinalReply: true },
     cli: null as { version: string; binarySha256: string } | null,
     studio: null as { version: string; edition: string | null } | null,
@@ -89,6 +102,10 @@ export async function attempt(caseSha: string, caseId: "FILES-01" | "SCN-02" = "
     scenario: scenario ? {
       before: null as GraphObservation | null, after: null as StudioResult["probe"] | null,
       cli: null as { cliExitCode: number; cliErrorCodes: string[] } | null,
+      package: withLink ? {
+        before: null as Awaited<ReturnType<typeof readPackage>> | null,
+        after: null as Awaited<ReturnType<typeof readPackage>> | null,
+      } : undefined,
     } : undefined,
     outcome: "ERROR" as "PASS" | "FAIL" | "ERROR",
     reasons: [] as string[],
@@ -120,12 +137,14 @@ export async function attempt(caseSha: string, caseId: "FILES-01" | "SCN-02" = "
     const csv = Buffer.from(`order,region,amount\r\n${crypto.randomUUID()},Киров,42.50\r\n`, "utf8")
     const encodedCsv = csv.toString("base64")
     const fullFolder = `/${homeFolder}/${folder}`
-    const openingPrompt = scenario ? scenarioOpeningPrompt(`${fullFolder}/${scenario}`) : undefined
-    const prompt = scenario ? scenarioRequest : copyPrompt(folder)
+    const openingPrompt = withLink
+      ? `Открой личный пакет Loginom Studio «${fullFolder}/${scenario}» в режиме редактирования и покажи текущий граф. Пока ничего в нём не меняй.`
+      : scenario ? scenarioOpeningPrompt(`${fullFolder}/${scenario}`) : undefined
+    const prompt = withLink ? removalRequest : scenario ? scenarioRequest : copyPrompt(folder)
     report.fixture = { folder, bytes: csv.length, sha256: sha256(csv) }
     const original = scenario ? "ownership.csv" : originalName
     input = { account: settings.loginom, homeFolder, folder, csv: encodedCsv,
-      requiredNames: scenario ? [original] : [original, copyName], scenario, probe }
+      requiredNames: scenario ? [original] : [original, copyName], scenario, withLink, probe }
     let agent
     if (cli) {
       const authFile = required("STUDIO_EVAL_OAUTH")
@@ -151,7 +170,13 @@ export async function attempt(caseSha: string, caseId: "FILES-01" | "SCN-02" = "
     if (!prepared.version) throw Error("Studio version was not captured")
 
     if (report.scenario) {
-      if (!prepared.graph || !validScenarioFixture(prepared.graph)) throw Error("Studio scenario fixture was not verified")
+      const validFixture = withLink ? validRemovalFixture : validScenarioFixture
+      if (!prepared.graph || !validFixture(prepared.graph)) throw Error("Studio scenario fixture was not verified")
+      if (report.scenario.package && scenario) {
+        stage = "verify the initial package on disk"
+        report.scenario.package.before = await readPackage(input, scenario)
+        if (!report.scenario.package.before.sha256) throw Error("Studio starting package was not downloaded")
+      }
       if (probe) {
         if (!prepared.probe) throw Error("Studio scenario observation was not captured")
         const score = scoreScenarioLink(prepared.graph, prepared.probe.after, prepared.probe.activity)
@@ -164,15 +189,28 @@ export async function attempt(caseSha: string, caseId: "FILES-01" | "SCN-02" = "
           ({ baseline, graph, wizardOpened, nodeActivity }) => {
             if (baseline) scenarioReport.before = baseline
             if (graph) scenarioReport.after = { after: graph, activity: { wizardOpened, nodeActivity } }
-          })
+          }, withLink ? sameRemovalFixture : undefined)
         scenarioReport.cli = { cliExitCode: response.cliExitCode, cliErrorCodes: [] }
         const { baseline, graph, wizardOpened, nodeActivity } = response.observation
         if (!baseline || !graph) throw Error("Studio observer: the final graph was not observed")
         const activity = { wizardOpened, nodeActivity }
-        const score = scoreScenarioLink(baseline, graph, activity)
-        report.outcome = score.outcome
-        report.reasons = score.reasons
-        if (score.outcome === "PASS" && response.cliExitCode !== 0) {
+        const packageState = scenarioReport.package
+        if (packageState?.before && scenario) {
+          const live = scoreLinkRemoval(baseline, graph, null)
+          report.outcome = live.outcome
+          report.reasons = live.reasons
+          stage = "verify the package on disk after model turn"
+          packageState.after = await readPackage(input, scenario)
+          const score = scoreLinkRemoval(baseline, graph, packageState.before.sha256 === packageState.after.sha256 &&
+            packageState.before.backupPresent === packageState.after.backupPresent)
+          report.outcome = score.outcome
+          report.reasons = score.reasons
+        } else {
+          const score = scoreScenarioLink(baseline, graph, activity)
+          report.outcome = score.outcome
+          report.reasons = score.reasons
+        }
+        if (report.outcome === "PASS" && response.cliExitCode !== 0) {
           report.outcome = "ERROR"
           report.reasons.push("The observed CLI turn ended with a nonzero exit")
         }

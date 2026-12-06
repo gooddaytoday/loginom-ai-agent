@@ -21,7 +21,7 @@ type Message = {
 export function inspectScenarioTurn(messages: Message[], turn: number, model: string, variant: string) {
   const [providerID, modelID] = model.split("/")
   if (new Set(messages.map(message => message.sessionID)).size > 1)
-    throw Error("Studio observer: CLI changed chat during SCN-02")
+    throw Error("Studio observer: CLI changed chat during the case")
   const users = messages.filter(message => message.role === "user")
   if (users.length > turn) throw Error("Studio observer: unexpected CLI turn")
   if (users.some(message =>
@@ -39,6 +39,7 @@ type TuiResult = { exitCode: number }
 export async function runScenarioTui<Result extends TuiResult>(input: {
   root: string; profile: string; model: string; variant: string; prompt: string; limitMs: number; fixture: GraphObservation
   onObservation: (snapshot: WindowObservation) => void
+  matchesFixture?: (saved: GraphObservation, opened: GraphObservation) => boolean
   start: (display: Display, stdin: ReadableStream<Uint8Array>, stdout: WritableStream<Uint8Array>, signal: AbortSignal) => Promise<Result>
 }) {
   const display = await openStudioDisplay(input.root)
@@ -84,7 +85,7 @@ export async function runScenarioTui<Result extends TuiResult>(input: {
     }
     await awaitTurn(1)
     const witness = await beginStudioObservation(display)
-    if (!sameScenarioFixture(input.fixture, witness.baseline))
+    if (!(input.matchesFixture ?? sameScenarioFixture)(input.fixture, witness.baseline))
       throw Error("Studio observer: different scenario opened in CLI")
     send("\u001b[200~" + input.prompt + "\u001b[201~")
     await Bun.sleep(200)

@@ -5,7 +5,7 @@ const targetPort = filterNode + ";Input_Data-0"
 const expectedEdge = sortNode + "|Output_Data-0|" + filterNode + "|Input_Data-0"
 const diagramTid = "ModelForm;cmpDiagram"
 
-export async function buildScenarioFixture(page, packagePath) {
+export async function buildScenarioFixture(page, packagePath, withLink = false) {
   const end = suffix => page.locator(`[data-tid$=${JSON.stringify(suffix)}]:visible`)
   const menu = async name => {
     await end("tlbMainToolbar;btnPackagesMenu").click()
@@ -21,15 +21,23 @@ export async function buildScenarioFixture(page, packagePath) {
     await end(palette).locator(".x-tree-expander").click()
   const bounds = await diagram.boundingBox()
   if (!bounds) throw Error("Scenario canvas not rendered")
-  for (const [label, x] of [[sortNode, 0.34], [filterNode, 0.62]]) {
+  const y = withLink ? 0.45 : 0.55
+  const nodes = [[sortNode, 0.34, y], [filterNode, 0.62, y]]
+  if (withLink) nodes.push(["Группировка", 0.48, 0.73])
+  for (const [label, x, y] of nodes) {
     const component = end(palette + ">" + label + ";TreeText")
     await component.scrollIntoViewIfNeeded()
     await component.hover()
     await page.mouse.down()
-    await page.mouse.move(bounds.x + bounds.width * x, bounds.y + bounds.height * 0.55, { steps: 20 })
+    await page.mouse.move(bounds.x + bounds.width * x, bounds.y + bounds.height * y, { steps: 20 })
     await page.mouse.up()
     await end("Graph;" + label).waitFor()
     await page.mouse.click(bounds.x + bounds.width * 0.4, bounds.y + bounds.height * 0.2)
+  }
+  if (withLink) {
+    await dragScenarioLink(page)
+    const closeWizard = end("WizrdMCF;btnClose").first()
+    if (await closeWizard.isVisible()) await closeWizard.click()
   }
   await menu("btnSavePackage")
   await page.waitForFunction(() => ![...document.querySelectorAll(".x-mask-msg,.bg-mask-message")]
@@ -49,19 +57,21 @@ export function readScenarioGraph(page) {
     if (!graph?.container?.getClientRects().length || !Array.isArray(nodes) || !Array.isArray(links))
       throw Error("Studio scenario is not rendered")
     const tid = cell => graph.view.getState(cell)?.shape?.node?.getAttribute("data-tid")?.split(";Graph;").at(-1)
+    const nativePorts = nodes.flatMap(node => (node.FPorts ?? []).flatMap(group => group.FCollection ?? [])
+      .map(port => ({ node: node.FGuid, id: port.FGuid, tid: port.FCell.visible ? tid(port.FCell) ?? null : null })))
     const snapshot = {
       nodes: nodes.map(node => ({ id: node.FGuid, label: node.FLabel.FRawValue, state: node.FState })),
       links: links.map(link => tid(link.FCell)),
-      ports: nodes.flatMap(node => (node.FPorts ?? []).flatMap(group => group.FCollection ?? [])
-        .filter(port => port.FCell.visible).map(port => tid(port.FCell))),
+      ports: nativePorts.flatMap(port => port.tid ? [port.tid] : []),
+      nativePorts,
     }
-    if (snapshot.links.some(link => !link) || snapshot.ports.some(port => !port))
+    if (snapshot.links.some(link => !link))
       throw Error("Studio did not expose a graph edge or port")
     return snapshot
   })
 }
 
-export async function probeScenarioLink(page, before) {
+async function dragScenarioLink(page) {
   const port = suffix => page.locator(`[data-tid$=${JSON.stringify("Graph;" + suffix)}]:visible`)
   const point = async locator => locator.evaluate(element => {
     const rect = element.getBoundingClientRect()
@@ -69,6 +79,14 @@ export async function probeScenarioLink(page, before) {
   })
   const from = await point(port(sourcePort))
   const to = await point(port(targetPort))
+  await page.mouse.move(from.x, from.y)
+  await page.mouse.down()
+  await page.mouse.move(to.x, to.y, { steps: 30 })
+  await page.mouse.up()
+  await page.locator(`[data-tid$=${JSON.stringify("Graph;" + expectedEdge)}]`).first().waitFor({ state: "attached" })
+}
+
+export async function probeScenarioLink(page, before) {
   const activity = await page.evaluateHandle(nodes => {
     const initial = new Map(nodes.map(node => [node.id, node.state]))
     let frame
@@ -91,11 +109,7 @@ export async function probeScenarioLink(page, before) {
     return { stop() { observer.disconnect(); cancelAnimationFrame(frame); sample(); return observed } }
   }, before.nodes)
   try {
-    await page.mouse.move(from.x, from.y)
-    await page.mouse.down()
-    await page.mouse.move(to.x, to.y, { steps: 30 })
-    await page.mouse.up()
-    await page.locator(`[data-tid$=${JSON.stringify("Graph;" + expectedEdge)}]`).first().waitFor({ state: "attached" })
+    await dragScenarioLink(page)
     return { after: await readScenarioGraph(page), activity: await activity.evaluate(witness => witness.stop()) }
   } finally {
     await activity.evaluate(witness => witness.stop()).catch(() => {})

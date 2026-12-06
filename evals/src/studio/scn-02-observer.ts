@@ -137,11 +137,13 @@ function observeStudioGraph(key: string, nonce: string) {
     const links = diagram?.FLinks?.FCollection
     if (!graph || !Array.isArray(nodes) || !Array.isArray(links) || !(original?.Controller?.FController instanceof app.ModelForm)) return null
     const tid = (cell: any) => graph.view.getState(cell)?.shape?.node?.getAttribute("data-tid")?.split(";Graph;").at(-1)
+    const nativePorts = nodes.flatMap(node => (node.FPorts ?? []).flatMap((group: any) => group.FCollection ?? [])
+      .map((port: any) => ({ node: node.FGuid, id: port.FGuid, tid: port.FCell.visible ? tid(port.FCell) ?? null : null })))
     const snapshot = {
       nodes: nodes.map(node => ({ id: node.FGuid, label: node.FLabel.FRawValue, state: node.FState })),
       links: links.map(link => tid(link.FCell)),
-      ports: nodes.flatMap(node => (node.FPorts ?? []).flatMap((group: any) => group.FCollection ?? [])
-        .filter((port: any) => port.FCell.visible).map((port: any) => tid(port.FCell))).filter(Boolean),
+      ports: nativePorts.flatMap(port => port.tid ? [port.tid] : []),
+      nativePorts,
     }
     return snapshot.links.some(link => !link) ? null : snapshot
   }
