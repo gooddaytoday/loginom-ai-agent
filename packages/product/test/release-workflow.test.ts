@@ -163,7 +163,12 @@ describe("loginom-release workflow", () => {
           cwd: root,
           env: { ...process.env, GITHUB_REF_TYPE: "tag", GITHUB_REF_NAME: tag, GITHUB_OUTPUT: output },
         })
-      expect(plan("v0.0.0").exitCode).not.toBe(0)
+      const mismatchedTag = "v0.0.0"
+      const rejected = plan(mismatchedTag)
+      expect(rejected.exitCode).not.toBe(0)
+      expect(rejected.stderr.toString()).toContain(
+        `error: Tag "${mismatchedTag}" does not match release version ${version}`,
+      )
       expect(await Bun.file(output).exists()).toBe(false)
       expect(plan(`v${version}`).exitCode).toBe(0)
       expect(await Bun.file(output).text()).toBe(`version=${version}\n`)
