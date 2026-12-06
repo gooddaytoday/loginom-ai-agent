@@ -137,7 +137,7 @@ test("Improve drafts from catalog, a package and its composer", async ({ page, b
     await expect(page).toHaveURL(/\/new-session\?/)
     const draft = page.url()
     await page.getByRole("button", { name: "Добавить изображения и файлы", exact: true }).click()
-    await page.getByRole("menuitem", { name: "Пакет из Loginom…", exact: true }).click()
+    await page.getByRole("menuitem", { name: "Выбрать пакет из Loginom…", exact: true }).click()
     await sales(page).click()
     await editor(page).fill("")
     await improve.click()
