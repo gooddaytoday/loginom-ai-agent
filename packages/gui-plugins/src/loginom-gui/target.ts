@@ -14,7 +14,7 @@ function awaitingActivation(state: Parameters<typeof transition>[0]) {
 
 export function profileService(
   ctx: Parameters<Plugin.Setup<typeof definition>>[0],
-  callbacks: { activated(status: Activated["status"]): void; abandoned(): void },
+  callbacks: { activated(status: Activated["status"]): void; abandoned(): void; refreshOnReturn(focused: boolean): void },
 ) {
   const server = createMemo(() => findProfileService(ctx))
 
@@ -23,12 +23,6 @@ export function profileService(
   const page = createMemo(() => view(state()))
   let controller: AbortController | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
-  let statusRequest: { pendingRefresh?: () => void } | undefined
-
-  function afterStatus(refresh: () => void) {
-    if (statusRequest) statusRequest.pendingRefresh = refresh
-    else refresh()
-  }
 
   function dispatch(event: Parameters<typeof transition>[1]) {
     const previous = untrack(state)
@@ -51,7 +45,12 @@ export function profileService(
     if (effect.type === "cancel") {
       clearTimeout(timer)
       controller?.abort()
-      statusRequest = undefined
+
+      return
+    }
+
+    if (effect.type === "refreshOnReturn") {
+      if (!ctx.signal.aborted && untrack(state).attempt === effect.attempt) callbacks.refreshOnReturn(effect.trigger === "focus")
 
       return
     }
@@ -69,8 +68,10 @@ export function profileService(
 
       controller = new AbortController()
 
-      if (effect.type === "status") statusRequest = {}
       const canceled = controller.signal
+
+      if (effect.type === "status") dispatch({ type: "statusStarted", attempt: effect.attempt })
+
       const timeout = effect.type === "check" ? 245_000 : effect.type === "status" && effect.retryProfile ? 35_000 : 12_000
 
       const deadline = startup
@@ -135,15 +136,12 @@ export function profileService(
 
           if (canceled.aborted) return
 
-          const pendingRefresh = statusRequest?.pendingRefresh
-          statusRequest = undefined
           dispatch({
             type: "status",
             attempt: effect.attempt,
             now: Date.now(),
             result: status ? { ok: true, value: { ...status, reachable } } : latest,
           })
-          pendingRefresh?.()
           break
         }
 
@@ -191,5 +189,5 @@ export function profileService(
   }, { otherwise: reload })
   onCleanup(() => dispatch({ type: "disposed" }))
 
-  return { server, client, page, dispatch, afterStatus }
+  return { server, client, page, dispatch }
 }

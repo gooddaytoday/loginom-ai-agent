@@ -21,8 +21,8 @@ const Settings = lazy(() => import("./page"))
 export function createConnection(ctx: Parameters<Plugin.Setup<typeof definition>>[0], hasActiveWork: Accessor<boolean>) {
   // The picker checks its own active account. Reload it when this UI finishes setup or recovery.
   const [connectionVersion, setConnectionVersion] = createSignal(0)
-  const service = profileService(ctx, { activated, abandoned })
-  const { server, client, page, dispatch, afterStatus } = service
+  const service = profileService(ctx, { activated, abandoned, refreshOnReturn: refresh })
+  const { server, client, page, dispatch } = service
   const current = ctx.sessions.current
   const matches = (session: MountedSession | undefined) => !!session && session.server.id === server()?.id
 
@@ -89,7 +89,7 @@ export function createConnection(ctx: Parameters<Plugin.Setup<typeof definition>
 
   const settingsOrigin = () => intent()?.source === "settings" || intent()?.source === "picker"
 
-  const refresh = (focused = false) => {
+  function refresh(focused = false) {
     if (confirmingRecovery || !client()) return
 
     const sessionMatches = matches(current())
@@ -109,16 +109,12 @@ export function createConnection(ctx: Parameters<Plugin.Setup<typeof definition>
       refresh()
       const timer = setInterval(refresh, 3000)
 
-      const refreshOnReturn = (focused = false) => afterStatus(() => {
-        if (client() === target && !ctx.signal.aborted) refresh(focused)
-      })
-
       const onVisibilityChange = () => {
-        if (!document.hidden) refreshOnReturn()
+        if (!document.hidden) dispatch({ type: "refreshOnReturn", trigger: "visibility" })
       }
 
       // Windows occlusion can leave document.hidden set when focus returns.
-      const onFocus = () => refreshOnReturn(true)
+      const onFocus = () => dispatch({ type: "refreshOnReturn", trigger: "focus" })
       document.addEventListener("visibilitychange", onVisibilityChange)
       window.addEventListener("focus", onFocus)
       onCleanup(() => {
@@ -201,7 +197,7 @@ export function createConnection(ctx: Parameters<Plugin.Setup<typeof definition>
     const target = client()
     const status = page().status
 
-    if (confirmingRecovery || page().busy || !target || !status?.recoveryToken) return
+    if (confirmingRecovery || !page().canRecover || !target || !status?.recoveryToken) return
     confirmingRecovery = true
 
     try {
@@ -211,7 +207,7 @@ export function createConnection(ctx: Parameters<Plugin.Setup<typeof definition>
         confirm: ctx.t("finishRecovery"),
       })
 
-      if (!confirmed || ctx.signal.aborted || target !== client() || page().busy ||
+      if (!confirmed || ctx.signal.aborted || target !== client() || !page().canRecover ||
         status.revision !== page().status?.revision || status.recoveryToken !== page().status?.recoveryToken) return
 
       if (turn || !settingsOpen) setIntent(turn ? { source: "card", client: target, turn } : undefined)
@@ -265,15 +261,22 @@ export function createConnection(ctx: Parameters<Plugin.Setup<typeof definition>
   function ConnectionCard(props: { turn?: Turn; openOwn: () => void }) {
     const titleID = createUniqueId()
     const working = createMemo(() => page().busy || (!page().status?.recoveryPending && page().awaitingActivation))
+    const canRecover = createMemo(() => page().canRecover)
     let card: HTMLElement | undefined
     let finishFocus: (() => void) | undefined
 
     createComputed(() => {
+      const recoveryAvailable = canRecover()
+
       if (!working()) return
 
       const active = card?.ownerDocument.activeElement
 
-      if (active instanceof HTMLButtonElement && card?.contains(active)) finishFocus = holdActionFocus(card, active)
+      if (!(active instanceof HTMLButtonElement) || !card?.contains(active)) return
+
+      if (recoveryAvailable && active.hasAttribute("data-primary-action")) return
+
+      finishFocus = holdActionFocus(card, active)
     })
 
     createEffect(() => {
@@ -307,7 +310,7 @@ export function createConnection(ctx: Parameters<Plugin.Setup<typeof definition>
           fallback={
             <div class="flex flex-wrap gap-2">
               <Show when={page().status?.recoveryToken}>
-                <Button variant="contrast" data-primary-action disabled={page().busy} onClick={() => void recover(props.turn)}>
+                <Button variant="contrast" data-primary-action disabled={!canRecover()} onClick={() => void recover(props.turn)}>
                   {ctx.t("finishRecovery")}
                 </Button>
               </Show>
@@ -464,7 +467,9 @@ export function createConnection(ctx: Parameters<Plugin.Setup<typeof definition>
             <Show when={page().status?.username}>{(name) => <span>{name()}</span>}</Show>
             <Show when={page().status?.folder}>{(folder) => <span class="max-w-full truncate">{folder()}</span>}</Show>
             <ctx.ui.Button
-              disabled={page().busy || (!!direct() && page().awaitingActivation && !page().status?.recoveryPending)}
+              disabled={page().status?.recoveryToken
+                ? !page().canRecover
+                : page().busy || (!!direct() && page().awaitingActivation && !page().status?.recoveryPending)}
               onClick={() => {
                 setOpen(false)
 
