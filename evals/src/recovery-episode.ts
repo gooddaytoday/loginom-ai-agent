@@ -97,7 +97,11 @@ export async function recoveryEpisode(dir: string, expected?: string | null, slo
     const name = typeof part.tool === "string" && part.tool.startsWith("loginom_") ? part.tool.slice(8) : ""
     if (!isBrowserRecoveryTool(name)) return []
     const input = object(state.input), output = parse(state.output ?? state.error)
-    const screenshots = object(state.metadata).screenshotFiles
+    const stateMetadata = object(state.metadata)
+    const recovery = object(stateMetadata.browserRecovery)
+    const recoveryAttempt = stateMetadata.browserRecovery === undefined ? undefined :
+      recovery.operation_id === input.operation_id ? id(recovery.attempt_id) : null
+    const screenshots = stateMetadata.screenshotFiles
     const attachments = name === "browser_take_screenshot" && Array.isArray(state.attachments) ? state.attachments.map(object).filter(a =>
       a.type === "file" && a.sessionID === session && id(part.messageID) && a.messageID === part.messageID && id(a.id)) : []
     const metadata = Array.isArray(screenshots) ? screenshots.map(object).filter(f => id(f.partID)) : []
@@ -105,7 +109,7 @@ export async function recoveryEpisode(dir: string, expected?: string | null, slo
     const files = name === "browser_take_screenshot" && (parts.length || Array.isArray(screenshots))
       ? parts.map(f => ({ partID: id(f.partID), ...imageFact(f) })) : null
     return [{ files, attachments, refused: state.status === "error" && typeof output.refused === "string" && !!output.refused, line: e.line, call: id(part.callID), message: id(part.messageID), tool: name, input, output,
-      status: id(state.status), action: name === browserRecoveryToolName ? id(input.action) : null }]
+      status: id(state.status), recoveryAttempt, action: name === browserRecoveryToolName ? id(input.action) : null }]
   })
   const starts: number[] = []
   for (const [i, call] of calls.entries()) {
@@ -131,14 +135,19 @@ export async function recoveryEpisode(dir: string, expected?: string | null, slo
       return true
     })
     const candidates = sources.flatMap(source => source.rows.filter(r => r.phase === "browser_recovery_started" &&
-      operation && r.operation_id === operation && id(r.attempt_id)).map(r => ({ source, attempt: id(r.attempt_id)! })))
-    const match = !start.refused && candidates.length === 1 && starts.filter(k => !calls[k]!.refused && calls[k]!.input.operation_id === operation).length === 1 ? candidates[0] : undefined
+      operation && r.operation_id === operation && id(r.attempt_id) &&
+      (start.recoveryAttempt === undefined || start.recoveryAttempt === r.attempt_id)).map(r => ({ source, attempt: id(r.attempt_id)! })))
+    const matchingStarts = starts.filter(k => !calls[k]!.refused && calls[k]!.input.operation_id === operation &&
+      (start.recoveryAttempt === undefined || start.recoveryAttempt === calls[k]!.recoveryAttempt))
+    const match = !start.refused && candidates.length === 1 && matchingStarts.length === 1 ? candidates[0] : undefined
     const rows = match?.source.rows.filter(r => r.operation_id === operation && r.attempt_id === match.attempt) ?? []
     const handoff = bool(rows.find(r => r.phase === "browser_recovery_handoff")?.stopped)
     if (!start.refused && start.output.phase === "browser" && handoff !== true) gaps.add("native:handoff")
     const nativeActions = rows.filter(r => r.phase === "browser_recovery_action")
+    const actionCalls = group.filter(c => c.tool !== browserRecoveryToolName &&
+      !(c.output.phase === "stopped" && object(c.output.stopped).code === "budget_exhausted"))
     let nextAction = 0
-    const actions = await Promise.all(group.filter(c => c.tool !== browserRecoveryToolName).map(async c => {
+    const actions = await Promise.all(actionCalls.map(async c => {
       // Admission refusals carry no phase. A post-dispatch refusal includes the controller view.
       const beforeDispatch = c.refused && c.output.phase === undefined
       const sha256 = digest(JSON.stringify(c.input)), r = beforeDispatch ? undefined : nativeActions[nextAction++]
@@ -209,7 +218,7 @@ export async function recoveryEpisode(dir: string, expected?: string | null, slo
     if (finish?.receipt && !receipt) gaps.add("native:receipt")
     const started = start.refused ? false : handoff ?? (start.output.phase === "browser" ? true : null)
     if (started && !nativeStop && !stop && !["continuable", "completed"].includes(finish?.verification ?? "")) gaps.add("episode:outcome")
-    if (started === null || !start.refused && candidates.length && !match) gaps.add("native:start")
+    if (started === null || !start.refused && (start.recoveryAttempt !== undefined || candidates.length) && !match) gaps.add("native:start")
     return { operation, controls, started, nativeAttempt: match?.attempt ?? null, nativeSource: match?.source.source ?? null, handoff, actions,
       cliVerification: finish?.verification ?? null, stop: id(stop?.code), cleanup: id(object(stop?.cleanup).state),
       nativeStop: nativeCode, nativeCleanup, verified, receipt, original: finish?.original ?? null, configuration: finish?.configuration ?? null, execution: finish?.execution ?? null }

@@ -43,7 +43,7 @@ export function createUserVariablesNodeSupport(config){
     const result=await channel.readUserVariables();return verified({effect_possible:true,status:'complete',source:'snapshot',native_source:'VariablesEditValuesWizard',execution_id:null,
      evidence_ref:ctx.receipt_id,ports:[],variable_ports:[result.output]});},
    verifyContinuation:async()=>false,releasePendingPhases:['configure','read'],
-   async releasePending(state,{signal}={}){const deadline=now()+NODE_RELEASE_BUDGET_MS;enter({signal,deadline});return releasePendingNode({operation,channel,deadline,now,readReceipt:options.readReceipt});},
+   async releasePending(state,{signal,deadline=now()+NODE_RELEASE_BUDGET_MS}={}){enter({signal,deadline});return releasePendingNode({operation,channel,deadline,now,readReceipt:options.readReceipt});},
   };
  }};
 }

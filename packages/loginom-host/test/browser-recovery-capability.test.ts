@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
+import { createHash } from "node:crypto"
 import { EventEmitter } from "node:events"
-import { mkdir, mkdtemp, readFile, rm, symlink } from "node:fs/promises"
+import { mkdir, mkdtemp, readFile, readdir, rm, symlink } from "node:fs/promises"
 import { join } from "node:path"
 import { tmpdir } from "node:os"
 import { createLoginomHost } from "../src/host"
@@ -33,7 +34,10 @@ test.each([undefined, false, true])(
             JSON.stringify({ chat: m.input.chat, browserRecovery: m.input.browserRecovery ?? null }) + '\\n');
           process.send({id:m.id,result:{protocol:1,generation:m.input.generation,chat:m.input.chat,ready:true}});
         }
-        if (m.operation === 'run-released') process.send({id:m.id,result:{released:false}});
+        if (m.operation === 'run-released') {
+          appendFileSync(${JSON.stringify(join(directory, "released"))}, 'notified\\n');
+          process.send({id:m.id,result:{released:false}});
+        }
         if (m.operation === 'close') process.send({id:m.id,result:{closed:true}},()=>process.disconnect());
         if (m.operation === 'list') process.send({id:m.id,result:{prepared:true,
           tools:['dock_node_wait','dock_browser_recovery','browser_click'].map(name=>({name,inputSchema:{type:'object'}}))}});
@@ -81,6 +85,7 @@ test.each([undefined, false, true])(
       if (capability === true) expect(await call).toEqual({ name: "browser_click" })
       if (capability !== true) await expect(call).rejects.toThrow("LOGINOM_SCOPE_DENIED")
       await client.request("release", { run: "one" })
+      expect(await Bun.file(join(directory, "released")).exists()).toBe(capability === true)
     } finally {
       await host.close()
       const starts = (await readFile(join(directory, "starts.jsonl"), "utf8"))
@@ -97,7 +102,12 @@ test.each([undefined, false, true])(
   30_000,
 )
 
-test("an automation release notifies the existing runtime and does not send a public stop", async () => {
+test.each([
+  "normal release",
+  "release before recovery dispatch",
+  "release before dispatched recovery takes ownership",
+  "release after a task profile change",
+])("an automation release notifies the existing runtime: %s", async (ending) => {
   const node = process.env.LOGINOM_AI_AGENT_TEST_NODE
   if (!node) throw Error("Set LOGINOM_AI_AGENT_TEST_NODE to the pinned Node binary")
   const directory = await mkdtemp(join(tmpdir(), "loginom-browser-recovery-release-"))
@@ -112,6 +122,15 @@ test("an automation release notifies the existing runtime and does not send a pu
     `
     import { appendFileSync } from 'node:fs';
     const note = value => appendFileSync(${JSON.stringify(join(directory, "calls.jsonl"))}, JSON.stringify(value) + '\\n');
+    let active = false, delayedStart, waiting;
+    const respond = m => {
+      const action = m.input.arguments?.action;
+      if (action) active = action === 'start';
+      const phase = action === 'start' ? 'browser' : action === 'stop' ? 'stopped' : undefined;
+      const result = phase ? {content:[{type:'text',text:'{}'}],structuredContent:{phase,operation_id:'op-1'}}
+        : {content:[{type:'text',text:'clicked'}]};
+      process.send({id:m.id,result:{result,recoveryPending:active,activeWork:active}});
+    };
     process.on('message', m => {
       if (m.operation === 'start') {
         note({ operation: 'start', chat: m.input.chat, generation: m.input.generation });
@@ -120,19 +139,31 @@ test("an automation release notifies the existing runtime and does not send a pu
       }
       if (m.operation === 'run-released') {
         note({ operation: 'run-released', chat: m.input && m.input.chat, generation: m.input && m.input.generation });
-        process.send({id:m.id,result:{released:false}});
+        process.send({id:m.id,result:{released:active}});
+        active = false;
+        if (delayedStart) {
+          respond(delayedStart);
+          delayedStart = undefined;
+        }
         return;
       }
+      if (m.operation === 'wait-for-recovery-start') {
+        if (delayedStart) process.send({id:m.id,result:true});
+        else waiting = m.id;
+        return;
+      }
+      if (m.operation === 'is-recovery-active') return process.send({id:m.id,result:active});
       if (m.operation === 'close') process.send({id:m.id,result:{closed:true}},()=>process.disconnect());
       if (m.operation === 'list') process.send({id:m.id,result:{prepared:true,
         tools:['dock_browser_recovery','browser_click'].map(name=>({name,inputSchema:{type:'object'}}))}});
       if (m.operation !== 'call') return;
       note({ operation: 'call', name: m.input.name, arguments: m.input.arguments });
-      const action = m.input.arguments?.action;
-      const phase = action === 'start' ? 'browser' : action === 'stop' ? 'stopped' : undefined;
-      const result = phase ? {content:[{type:'text',text:'{}'}],structuredContent:{phase,operation_id:'op-1'}}
-        : {content:[{type:'text',text:'clicked'}]};
-      process.send({id:m.id,result:{result,recoveryPending:false,activeWork:false}});
+      if (m.input.arguments?.operation_id === 'delayed-start') {
+        delayedStart = m;
+        if (waiting) process.send({id:waiting,result:true});
+        return;
+      }
+      respond(m);
     });
   `,
   )
@@ -140,10 +171,13 @@ test("an automation release notifies the existing runtime and does not send a pu
   const store = connectionStore(join(root, "connection"), credentials("linux"))
   await store.stage({ generation: 1, revision: 1, url: "http://example.test", username: "user", apiKey: "fixture", password: "" })
   await store.activate(1)
-  const host = await createLoginomHost({ root, resources, codec: credentials("linux"), environment: {}, browserRecovery: true })
+  const host = await createLoginomHost({
+    root, resources, codec: credentials("linux"), environment: {}, browserRecovery: true,
+    strictRecovery: ending === "release before recovery dispatch",
+  })
   const requests = new EventEmitter()
   const replies = new EventEmitter()
-  loginomHostPort(
+  const port = loginomHostPort(
     { postMessage: (value) => replies.emit("message", { data: value }), on: requests.on.bind(requests), start() {} },
     host,
   )
@@ -159,6 +193,79 @@ test("an automation release notifies the existing runtime and does not send a pu
       .map((line) => JSON.parse(line))
   try {
     await waitForKnowledge(host)
+    if (ending !== "normal release") {
+      const run = "racing"
+      const scope = { taskMessageID: "msg_racing", profile: "loginom-automation" }
+      await client.request("acquire", { run, session: "chat" })
+      await client.request("scope", { run, mode: "bind", scope })
+      await client.request("call", { run, name: "dock_prepare", args: {}, userMessage: scope.taskMessageID })
+      await client.request("tools", { run })
+
+      const runtime = await host.runtime(1, createHash("sha256").update("chat").digest("hex"))
+      if (ending === "release after a task profile change") {
+        await client.request("call", {
+          run, name: "dock_browser_recovery", args: { action: "start", operation_id: "op-1" }, userMessage: scope.taskMessageID,
+        })
+        expect(await runtime.request("is-recovery-active")).toBe(true)
+        await client.request("scope", { run, mode: "bind", scope: { taskMessageID: "msg_next", profile: "default" } })
+        await client.request("release", { run })
+        expect(await runtime.request("is-recovery-active")).toBe(false)
+        return
+      }
+      if (ending === "release before dispatched recovery takes ownership") {
+        const secondNotice = Promise.withResolvers<void>()
+        const finishRelease = Promise.withResolvers<void>()
+        const request = runtime.request
+        let notices = 0
+        runtime.request = async (operation, input, timeout) => {
+          const result = await request(operation, input, timeout)
+          if (operation === "run-released" && ++notices === 2) {
+            secondNotice.resolve()
+            await finishRelease.promise
+          }
+          return result
+        }
+        const start = client.request("call", {
+          run, name: "dock_browser_recovery", args: { action: "start", operation_id: "delayed-start" }, userMessage: scope.taskMessageID,
+        })
+        await runtime.request("wait-for-recovery-start", undefined, 1000)
+        await client.request("release", { run })
+        await start
+        await secondNotice.promise
+        try {
+          await expect(client.request("acquire", { run: "next", session: "chat" })).rejects.toThrow("LOGINOM_CALL_BUSY")
+        } finally {
+          finishRelease.resolve()
+        }
+        await port.close()
+        expect(await runtime.request("is-recovery-active")).toBe(false)
+        return
+      }
+      const admitted = Promise.withResolvers<void>()
+      const proceed = Promise.withResolvers<void>()
+      const begin = host.journal.begin
+      host.journal.begin = async (chat, generation) => {
+        const id = await begin(chat, generation)
+        admitted.resolve()
+        await proceed.promise
+        return id
+      }
+      const start = client.request("call", {
+        run, name: "dock_browser_recovery", args: { action: "start", operation_id: "racing" }, userMessage: scope.taskMessageID,
+      })
+      await admitted.promise
+      try {
+        await client.request("release", { run })
+      } finally {
+        proceed.resolve()
+      }
+      await expect(start).rejects.toThrow("LOGINOM_HOST_REQUEST_FAILED")
+      expect((await calls()).some(item => item.name === "dock_browser_recovery")).toBe(false)
+      expect(await readdir(join(root, "recovery"))).toEqual([])
+      expect(await client.request("acquire", { run: "next", session: "chat" })).toEqual({ generation: 1 })
+      await client.request("release", { run: "next" })
+      return
+    }
     for (const run of ["one", "two"]) {
       await client.request("acquire", { run, session: "chat" })
       await client.request("scope", {

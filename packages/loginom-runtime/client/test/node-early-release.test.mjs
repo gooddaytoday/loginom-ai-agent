@@ -14,7 +14,7 @@ import {runInNewContext} from 'node:vm';
 
 const workflow={workflow_id:'wf',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',prefix:'MF;TF-1',navigation_path:[{tid:'path',label:'Scenario'}]};
 const node={document_id:'doc',workflow_id:'wf',node_id:'created'};
-function fixture(phase='target',type='imports.text'){
+function fixture(phase='target',type='imports.text',now=Date.now){
   const events=[],calls=[],graph={complete:true,interaction_ready:true,document_id:'doc',workflow_ref:workflow,dom_epoch:1,nodes:[],links:[],foreign_links:[]};
   const state={blocked:false,fail:true,graph};
   const ok=()=>({verified:true,cleanup_complete:true,effect_possible:false});
@@ -29,7 +29,7 @@ function fixture(phase='target',type='imports.text'){
   const request={operation_id:'apply',contract_revision:'1.0.0',document_id:'doc',workflow_ref:workflow,
     target:{kind:'new',type,label:'Target',position:{x:320,y:280}},inputs:[],mode:'test',parameters:{},mappings:[],finish:'execute',
     read:{ports:[],sample_rows:0,require_exact_numbers:false},budgets:{configure_ms:10000,execute_ms:10000,total_ms:30000}};
-  const runtime=createActionRuntime({pinned:{actions:new Map(),selectors:new Map(),pins:{}},browserRecovery:true,
+  const runtime=createActionRuntime({pinned:{actions:new Map(),selectors:new Map(),pins:{}},browserRecovery:true,now,
     execute:async code=>{if(state.receiptResult&&code.includes('receipt_read'))return {status:'SUCCEEDED',action_key:'operation.receipt',action_revision:'1',
       operation_id:'apply',phase:'observed',effect_possible:false,output:state.receiptResult,error:null,trace:[]};throw Error('Unexpected browser transport');},nodeTargetAdapterFactory:()=>adapter,
     nodeApplyHandlers:new Map([[type,{revision:'1',modes:['test'],validate:()=>{},configure:async()=>ok()}]]),
@@ -49,8 +49,9 @@ function fixture(phase='target',type='imports.text'){
         throw Error('Injected preflight failure before creation');
       }}:{}),
       ...(phase==='target_release_hook'?{releaseBeforeTarget:async({deadline})=>{
-        state.releaseCalls=(state.releaseCalls??0)+1;assert.ok(deadline>Date.now());
+        state.releaseCalls=(state.releaseCalls??0)+1;assert.ok(deadline>now());
         if(!state.allowChildRelease)throw Error('child still unsettled');
+        state.onChildRelease?.(deadline);
         operation.preTargetGraph=structuredClone(graph);operation.cleanupConfirmed=true;
       }}:{}),
       openWizard:async()=>{throw Error('No wizard should open');},mapPorts:async()=>ok(),verifyContinuation:async()=>true,
@@ -172,6 +173,23 @@ for(const type of ['imports.text','exports.text','programming.javascript'])test(
   assert.equal(verified.status,'continuable');assert.equal(verified.next_step.tool,'dock_node_apply');
   assert.doesNotThrow(()=>f.runtime.assertPreparationAllowed());
   assert.deepEqual(f.calls,['create']);
+});
+
+test('finish uses the same deadline for pre-target child release and graph proof',async()=>{
+  let clock=50_000, childDeadline, workflowReads=0;
+  const f=fixture('target_release_hook','imports.text',()=>clock);await stop(f);
+  assert.equal((await release(f)).error.code,'NODE_RELEASE_REFUSED');
+  const {step}=f.runtime.browserRecoveryBasis('apply');
+  assert.equal((await f.runtime.browserRecoveryHandoff('apply')).stopped,true);
+  const verifyWorkflow=f.adapter.verifyWorkflow;
+  f.adapter.verifyWorkflow=(...args)=>{workflowReads++;return verifyWorkflow(...args);};
+  f.state.allowChildRelease=true;
+  f.state.onChildRelease=deadline=>{childDeadline=deadline;clock=50_050;};
+  const result=await f.runtime.verifyBrowserRecovery({operationId:'apply',step,attested:{},remainingMs:50});
+  assert.equal(result.status,'unresolved');
+  assert.equal(childDeadline,50_050);
+  assert.equal(workflowReads,0);
+  await assert.rejects(f.runtime.inspect({operationId:'apply'}),/Browser recovery holds the page/);
 });
 
 test('a timely exact journal acknowledgement continues the same early target',async t=>{

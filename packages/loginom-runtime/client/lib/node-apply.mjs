@@ -678,7 +678,7 @@ export async function applyNode({request, operation, handlers, drivers, record,
  * release proof clears the phase; verified phases keep their facts, while an
  * unverified commit or launch is reported as unknown rather than inferred.
  */
-export async function releaseNodeApply({operation,handlers,drivers,record,signal,releaseBeforeTarget,failure,cancelledRead=false}) {
+export async function releaseNodeApply({operation,handlers,drivers,record,signal,deadline,releaseBeforeTarget,failure,cancelledRead=false}) {
   const state=operation.nodeApply,pending=state?.pending??(!state?.node&&state?.target_reconciled?{phase:'target'}:null),request=state?.request;
   requireValue(!cancelledRead||pending?.phase==='read'&&request?.mode===NODE_READ_MODE
     &&request.target.type==='programming.javascript','Only a stopped JavaScript output reread can complete as cancelled');
@@ -711,7 +711,7 @@ export async function releaseNodeApply({operation,handlers,drivers,record,signal
   requireValue(pending&&state.node&&!state.result&&typeof drivers?.releasePending==='function',
     'Release proof unavailable: no stopped phase of a known node with a release verifier');
   const {handler}=validateNodeApplyRequest(request,handlers);
-  const proof=await drivers.releasePending(state,{signal});
+  const proof=await drivers.releasePending(state,{signal,deadline});
   requireValue(proof?.verified===true&&proof.cleanup_complete===true
     &&['document_id','workflow_id','node_id'].every(k=>proof.node_context?.[k]===state.node[k]),'Release proof differs from the stopped node');
   const verified=name=>state.phases.some(p=>p.phase===name);

@@ -3,6 +3,7 @@ import {createRedactor} from './redact.mjs';
 import {browserDownloadsPath} from './browser-downloads.mjs';
 import {journalCopy} from './execution-journal.mjs';
 import {readSavedPackageState} from './package-persistence.mjs';
+import {RecoveryDispatchExpired} from './recovery-time.mjs';
 import {requireStorageDestination,requireExportDestination,storageTidSuffix,createServerSourceRegistry,createServerDownloadRegistry,serverDownloadTools,storageListPattern,listStorageDirectory} from './storage-policy.mjs';
 import {buildNodeReadRequest,NODE_READ_MODE} from './node-read-contract.mjs';
 import {resolveArtifactUploadConflict} from './artifact-upload-conflict.mjs';
@@ -2141,13 +2142,20 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
   nodeApplyHandlers = new Map(), nodeApplyDriverFactory, getStorageBinding = () => null, browserRecovery = false, acceptanceProbe, cacheDirectory, serverSourceCache = true }) {
   if (!pinned?.actions || !pinned?.selectors) throw new Error('A verified pinned action catalog is required');
   const executeBrowser=execute;
-  execute=async(...args)=>{
+  execute=async(code,options,operation)=>{
+    // Child drivers share the original operation's verification deadline.
+    const deadline=operation?.browserRecoveryDeadline;
+    if(deadline!==undefined){
+      const remaining=deadline-now();
+      if(remaining<=0)throw new RecoveryDispatchExpired();
+      options={...options,timeout:Math.min(options?.timeout??60_000,remaining)};
+    }
     let result;
-    try{result=await executeBrowser(...args);}
+    try{result=await executeBrowser(code,options);}
     catch(error){
       // Export and delivery callers can replace the exception during recovery.
       // Persist its cause here while the original transport error still exists.
-      if(args[0].includes('async function browserArtifactDownload('))try{
+      if(code.includes('async function browserArtifactDownload('))try{
         await onRecord({phase:'browser_capability_failed',cause:operationFailureDiagnostic(error,{downloadCause:true,redactor})});
       }catch{}
       throw error;
@@ -2391,7 +2399,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     const code = `async (page) => (${browserReceipt.toString()})(page, ${JSON.stringify({ receipt_namespace: receiptNamespace,
       receipt_id: reference.id, receipt_signature: reference.signature, receipt_read: true, operation_id: operation.id })})`;
     const value = await execute(code, { timeout: 10000,
-      ...(['package.save_as','package.save_checkpoint'].includes(operation.action.action_key) ? { storageSession: 'save-reconcile' } : {}) });
+      ...(['package.save_as','package.save_checkpoint'].includes(operation.action.action_key) ? { storageSession: 'save-reconcile' } : {}) },operation);
     assertActionOutcome(value);
     const state = value.output;
     if (state?.state === 'completed') {
@@ -2486,7 +2494,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
   const nodeTargetRecord=event=>onRecord({...event,action_key:'node.target.internal',action_revision:'1'});
   const targetAdapter=operation=>nodeTargetAdapterFactory({execute:async(code,options)=>{
     const wrapped='async page => {const base={action_key:"node.target.transport",action_revision:"1",operation_id:'+JSON.stringify(operation.id)+',phase:"observed",effect_possible:false,trace:[]};try{return {...base,status:"SUCCEEDED",error:null,output:{value:await ('+code+')(page)}};}catch(error){return {...base,status:"FAILED",output:{},error:{code:"NODE_TARGET_TRANSPORT",message:String(error.message).slice(0,500)}};}}';
-    const response=await execute(wrapped,options);if(response.status!=='SUCCEEDED')throw new Error(response.error?.message??'Node target transport failed');return response.output.value;
+    const response=await execute(wrapped,options,operation);if(response.status!=='SUCCEEDED')throw new Error(response.error?.message??'Node target transport failed');return response.output.value;
   },pinned,origin:targetOrigin,build:targetBuild,record:nodeTargetRecord});
   const nodeApplyOutcome=(operation,result)=>({status:result.status,action_key:'node.apply',
     action_revision:operation.action.revision,operation_id:operation.id,
@@ -2651,8 +2659,8 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
   const earlyNodePhase=operation=>!operation?.nodeApply?.node&&!operation?.nodeApply?.result
     &&(['source','workflow','target'].includes(operation?.nodeApply?.pending?.phase)
       ||operation?.nodeApply?.target_reconciled===true);
-  const earlyRelease=(operation,signal)=>earlyNodePhase(operation)?async()=>{
-    const deadline=now()+NODE_RELEASE_BUDGET_MS;
+  const earlyRelease=(operation,signal,verificationDeadline)=>earlyNodePhase(operation)?async()=>{
+    const deadline=verificationDeadline??now()+NODE_RELEASE_BUDGET_MS;
     await operation.nodeApplyDrivers?.releaseBeforeTarget?.({signal,deadline});
     return releaseNodeTarget({operation,adapter:operation.nodeTargetAdapter,
       record:nodeTargetRecord,readReceipt:ref=>readReceipt(operation,ref),deadline,signal,now});
@@ -2965,6 +2973,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       if (!operation || leased !== operationId) throw new Error('The browser lease does not belong to this operation');
       if (step.kind === 'export') return verifyRecoveredExport(operation, step, attested, signal, remainingMs);
       if (pending !== operation) throw new Error('The browser lease does not belong to this pending operation');
+      if (running) throw new Error('Another Dock action is still running');
       const code = failureCode(operation), reason = operation.browserRecoveryReason;
       running = true;
       let result;
@@ -2982,17 +2991,18 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       let recoveredOutput;
       try {
         verifyBoundary();
+        operation.browserRecoveryDeadline=deadline;
         observations.clear();
         // Release-proof runs even when the stopped phase has no own verifier;
         // the stopped procedure and its predicate are not called again (§8).
         const drivers = operation.nodeApplyDrivers;
-        result = await releaseNodeApply({ operation:releaseOperation, handlers: nodeApplyHandlers, signal,
+        result = await releaseNodeApply({ operation:releaseOperation, handlers: nodeApplyHandlers, signal, deadline,
           record: event => { verifyBoundary(); journal.started = true; return onRecord(event); },
-          releaseBeforeTarget:earlyRelease(operation,signal),
+          releaseBeforeTarget:earlyRelease(operation,signal,deadline),
           drivers: { ...drivers, releasePending: async (state,ctx)=>{
             const release=drivers.recoveryReleasePending??drivers.releasePending;
-            if(!checkOutput)return release(state,ctx);
-            const proof=await release(state,{...ctx,deadline});
+            const proof=await release(state,ctx);
+            if(!checkOutput)return proof;
             verifyBoundary();
             if(proof?.verified!==true||proof.cleanup_complete!==true||proof.node_context?.surface!=='graph'
               ||proof.node_context.locked!==false||!['document_id','workflow_id','node_id'].every(k=>proof.node_context[k]===state.node[k]))
@@ -3009,7 +3019,10 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         const uncertainRelease = operation.transportUncertain === true || checkOutput && operation.portReadCleanupComplete === false || journal.started
           || gestured && (receipt?.state !== 'completed' || receipt.receipt?.cleanup_complete !== true);
         return { status: 'unresolved', facts: [], reason: String(error?.message ?? error).slice(0, 1000), uncertain: uncertainRelease };
-      } finally { running = false; }
+      } finally {
+        delete operation.browserRecoveryDeadline;
+        running = false;
+      }
       verifyBoundary();
       const request = operation.nodeApply.request;
       const readable = checkOutput||step.kind!=='node_target'&&reason === 'REPEATED_PHASE_FAILURE' && !['programming.javascript', 'exports.text'].includes(request.target.type);
@@ -4223,7 +4236,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
           // unwrap their value locally, preserving the driver's original data.
           const executeNodeScript=async(code,options)=>{
             const wrapped='async page => {const base={action_key:"node.apply.transport",action_revision:"1",operation_id:'+JSON.stringify(operation.id)+',phase:"transport",effect_possible:true,trace:[]};try{return {...base,status:"SUCCEEDED",error:null,output:{value:await ('+code+')(page)}};}catch(error){return {...base,status:"FAILED",cleanup_complete:false,output:{},error:{code:"NODE_APPLY_TRANSPORT",message:String(error.message).slice(0,500)}};}}';
-            const response=await execute(wrapped,options);
+            const response=await execute(wrapped,options,operation);
             if(response.status!=='SUCCEEDED')throw new Error(response.error?.message??'Node driver transport failed');
             return response.output.value;
           };

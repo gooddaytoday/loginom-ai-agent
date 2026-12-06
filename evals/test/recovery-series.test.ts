@@ -105,9 +105,9 @@ const hash = (text: string | Uint8Array) => new Bun.CryptoHasher("sha256").updat
 const session = "synthetic-session", operation = "synthetic-operation"
 const start = { action: "start", operation_id: operation }, finish = { ...start, action: "finish" }
 const native = (phase: string, data = {}) => ({ phase: "browser_recovery_" + phase, operation_id: operation, attempt_id: "episode", ...data })
-const tool = (id: string, name: string, input: object, output: object | string, status = "completed") => ({
+const tool = (id: string, name: string, input: object, output: object | string, status = "completed", metadata?: object) => ({
   type: "tool_use", sessionID: session, part: { type: "tool", sessionID: session, callID: id, messageID: "message-" + id,
-    tool: "loginom_" + name, state: { status, input, [status === "error" ? "error" : "output"]: typeof output === "string" ? output : JSON.stringify(output) } },
+    tool: "loginom_" + name, state: { status, input, metadata, [status === "error" ? "error" : "output"]: typeof output === "string" ? output : JSON.stringify(output) } },
 })
 async function episode(cli: unknown[], records?: unknown[], prepare?: (dir: string, run: string) => Promise<void>) {
   const f = await pilot(), dir = path.join(f.run, "double/1")
@@ -340,7 +340,8 @@ async function controllerTrace(calls: [string, object][], { failFirstClick = fal
       stopBrowserRecovery: () => ({ state: "retained" }) } })
   for (const [name, input] of calls) {
     const reply = await controller.call(name, input)
-    cli.push(tool("c" + (cli.length + 1), name, input, reply.content.map((b: { text: string }) => b.text).join("\n"), reply.isError ? "error" : "completed"))
+    cli.push(tool("c" + (cli.length + 1), name, input, reply.content.map((b: { text: string }) => b.text).join("\n"),
+      reply.isError ? "error" : "completed", reply._meta))
   }
   await controller.close()
   return { cli, records }
@@ -365,6 +366,34 @@ test("a second start refused by the active controller remains a request in its o
     actions: [{ call: "c3", nativeLine: 3 }], nativeStop: "model_stopped" }])
 })
 
+test("restarts of the same operation retain their own handoff and action", async () => {
+  const t = await controllerTrace([
+    [control, start], ["browser_snapshot", {}], [control, stop],
+    [control, start], ["browser_click", { target: "synthetic-button" }], [control, stop],
+  ])
+  const { recovery } = await episode(t.cli, t.records)
+  expect(recovery).toMatchObject({ gaps: [], episodes: [
+    { operation, handoff: true, nativeAttempt: t.records[0]!.attempt_id, nativeStop: "model_stopped",
+      actions: [{ call: "c2", nativeLine: 3 }] },
+    { operation, handoff: true, nativeAttempt: t.records[4]!.attempt_id, nativeStop: "model_stopped",
+      actions: [{ call: "c5", nativeLine: 7 }] },
+  ] })
+})
+
+test("conflicting attempt metadata cannot claim a journal by operation alone", async () => {
+  for (const [browserRecovery, records] of [
+    [{ attempt_id: "other", operation_id: operation }, opened],
+    [{ attempt_id: "episode", operation_id: "other" }, opened],
+    [{ attempt_id: "episode", operation_id: operation }, [...opened, native("started")]],
+  ] as const) {
+    const { recovery } = await episode([
+      tool("c1", control, start, { phase: "browser", operation_id: operation }, "completed", { browserRecovery }),
+    ], [...records, native("stopped", { code: "runtime_closed", cleanup: { state: "retained" } })])
+    expect(recovery).toMatchObject({ gaps: expect.arrayContaining(["native:start", "cli:unmatched-native"]),
+      episodes: [{ nativeAttempt: null, handoff: null, nativeStop: null }] })
+  }
+})
+
 test("a gesture refused before dispatch does not consume the following native action", async () => {
   const click = { target: "synthetic-button" }
   const t = await controllerTrace([[control, start], ["browser_click", click], ["browser_click", click],
@@ -376,6 +405,14 @@ test("a gesture refused before dispatch does not consume the following native ac
   expect(recovery.episodes[0].actions).toMatchObject([
     { call: "c2", nativeLine: 3, isError: true, refused: false }, { call: "c3", nativeLine: null, refused: true },
     { call: "c4", nativeLine: 4, isError: false }, { call: "c5", nativeLine: 5, isError: false }])
+})
+
+test("a budget stop records only the browser actions that were dispatched", async () => {
+  const dispatched: [string, object][] = Array.from({ length: 30 }, () => ["browser_snapshot", {}])
+  const t = await controllerTrace([[control, start], ...dispatched, ["browser_snapshot", {}]])
+  const { recovery } = await episode(t.cli, t.records)
+  expect(recovery).toMatchObject({ gaps: [], episodes: [{ stop: "budget_exhausted", nativeStop: "budget_exhausted" }] })
+  expect(recovery.episodes[0].actions).toHaveLength(dispatched.length)
 })
 
 test("a partial native close identifies each missing fact and retains its recorded counterpart", async () => {

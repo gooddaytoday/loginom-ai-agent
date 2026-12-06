@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { dispatchNodeApi } from '../lib/node-api.mjs';
 import { createActionRuntime } from '../lib/executor.mjs';
+import { createNodeProcedure } from '../lib/node-procedure.mjs';
 import { createExecutionJournal } from '../lib/execution-journal.mjs';
 import { NodeReleaseBlocked, releasePendingNode, verifyRecoveredPendingNode } from '../lib/node-pending-release.mjs';
 import { createBrowserRecovery } from '../lib/browser-recovery.mjs';
@@ -68,9 +69,10 @@ function fixture({ browserRecovery = true, release = blocked, releasePendingPhas
   } };
   const runtime = createActionRuntime({ pinned: { actions, selectors: new Map(), pins: {} }, allowCandidate: true, browserRecovery,now,
     // Only the page receipt ledger is read through this transport.
-    execute: async code => {
+    execute: async (code, options) => {
       if (state.transport && code.includes('node.apply.transport')) return {status:'SUCCEEDED',output:{value:await state.transport(code)}};
       if (!state.receipt || !code.includes('receipt_read')) throw Error('Unexpected public transport');
+      state.onReceiptRead?.(options);
       const receipt = { status: stopPhase === 'configure' ? 'AMBIGUOUS' : 'SUCCEEDED',
         action_key: stopPhase === 'configure' ? (nodeType==='transform.filter_data'?'ui.act':'node.excel.configure.internal') : 'node.finish', action_revision: '1',
         operation_id: 'apply:' + stopPhase, phase: 'verified',
@@ -83,6 +85,7 @@ function fixture({ browserRecovery = true, release = blocked, releasePendingPhas
     nodeTargetAdapterFactory: () => adapter, nodeApplyHandlers: new Map([['imports.text', handler],[nodeType, handler]]),
     nodeApplyDriverFactory: options => {
       state.receiptOptions = options.receiptOptions; state.operation = options.operation; state.readReceipt = options.readReceipt;
+      state.executeNodeScript = options.execute;
       if (options.operation.parameters.mode === 'read_existing_output' && nodeType === 'transform.filter_data')
         return createNodeReadDrivers(options,{targetOrigin:'http://test',targetBuild:'7.4.2'});
       if (options.operation.parameters.mode === 'read_existing_output' && state.readDriver) return { ...drivers, ...state.readDriver(options.operation) };
@@ -791,6 +794,74 @@ test('node verification stays inside the remaining attempt time and the 90s rele
     attested: { actions_performed: ['Closed the wizard'] }, remainingMs: 600_000 });
   assert.equal(verified.status, 'continuable');
   assert.deepEqual(verified.facts, ['node_released_on_quiet_graph', 'no_wizard_dialog_or_mask']);
+});
+
+test('finish stops ordinary release reads at the attempt deadline and keeps ownership', async () => {
+  let clock = 50_000;
+  let releaseDeadline, receiptState;
+  const f = fixture({ now: () => clock, recoveryReleasePending: async (_, { deadline } = {}) => {
+    releaseDeadline = deadline;
+    receiptState = (await f.state.readReceipt()).state;
+    await f.state.readReceipt(); // A second nested read must not leave the runtime after expiry.
+    return proved();
+  } });
+  f.state.receipt = { cleanup: true };
+  await stopAtFinish(f);
+  await f.runtime.recover('apply', { strategy: 'abandon_operation', recoveryOperationId: 'release-1' });
+  const { step } = f.runtime.browserRecoveryBasis('apply');
+  assert.equal((await f.runtime.browserRecoveryHandoff('apply')).stopped, true);
+
+  const timeouts = [];
+  f.state.onReceiptRead = options => { timeouts.push(options.timeout); clock = 50_050; };
+  const result = await f.runtime.verifyBrowserRecovery({ operationId: 'apply', step, attested: {}, remainingMs: 50 });
+  assert.equal(result.status, 'unresolved');
+  assert.equal(releaseDeadline, 50_050);
+  assert.equal(receiptState, 'completed');
+  assert.deepEqual(timeouts, [50]);
+  await assert.rejects(f.runtime.inspect({ operationId: 'apply' }), /Browser recovery holds the page/);
+  await f.runtime.stopBrowserRecovery({ operationId: 'apply' });
+  assert.equal((await f.runtime.inspect({ operationId: 'apply' })).output.state, 'pending');
+  assert.equal((await f.runtime.browserRecoveryHandoff('apply')).stopped, true);
+  assert.deepEqual(timeouts, [50, 10_000]);
+});
+
+for (const scope of ['operation', 'child']) test('finish preserves the last receipt when a prepared release click expires before dispatch: '+scope, async () => {
+  let clock = 50_000;
+  const nativeCalls = [];
+  const f = fixture({ now: () => clock, recoveryReleasePending: async (_, { deadline } = {}) => {
+    const owner = f.state.operation;
+    const operation = scope === 'child' ? {id: 'child', action: owner.action, checkpoint: owner.checkpoint, deadline} : owner;
+    const channel = createNodeProcedure({ operation, ...(scope === 'child' ? {receiptOwner: owner} : {}),
+      now: () => clock, targetOrigin: 'http://test', targetBuild: '7.4.2',
+      record: async entry => entry, execute: f.state.executeNodeScript, wrapMutation: (code, receipt) => {
+        f.state.receiptOptions(receipt.id, receipt.action_key, receipt.signature);
+        clock = deadline;
+        return code;
+      } });
+    await channel.observe({condition: 'close button ready', ready: state => state.ui.elements.some(e => e.ref === 'ui-close')});
+    return channel.act({verb: 'click', ref: 'ui-close'});
+  } });
+  f.state.receipt = { cleanup: true };
+  await stopAtFinish(f);
+  await f.runtime.recover('apply', { strategy: 'abandon_operation', recoveryOperationId: 'release-1' });
+  const { step } = f.runtime.browserRecoveryBasis('apply');
+  assert.equal((await f.runtime.browserRecoveryHandoff('apply')).stopped, true);
+  const receipt = f.state.operation.lastReceipt;
+  f.state.operation.cleanupConfirmed = true;
+  f.state.transport = code => {
+    nativeCalls.push(code.includes('"mode":"act"') ? 'click' : 'observe');
+    return {status: 'SUCCEEDED', output: {origin: 'http://test', loginom_build: '7.4.2', workflow_ref: workflow,
+      dom_epoch: {document: node.document_id, revision: 1}, scan: {complete: true}, wizard: {status: 'absent'},
+      ui: {masks: [], dialogs: [], truncated: {elements: false, masks: false, dialogs: false},
+        elements: [{ref: 'ui-close', allowed_actions: ['click']}]}}};
+  };
+  const result = await f.runtime.verifyBrowserRecovery({ operationId: 'apply', step, attested: {}, remainingMs: 50 });
+  assert.match(result.reason, /deadline elapsed/);
+  assert.deepEqual(nativeCalls, ['observe', 'observe']);
+  assert.equal(result.status, 'unresolved');
+  assert.equal(result.uncertain, false);
+  assert.equal(f.state.operation.lastReceipt, receipt);
+  assert.equal(f.state.operation.cleanupConfirmed, true);
 });
 
 function exportFixture({ now = Date.now } = {}) {

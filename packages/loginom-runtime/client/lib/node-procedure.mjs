@@ -8,6 +8,7 @@ import {makeVariablesCalculatorContextCode} from './variables-calculator-context
 import {makeVariablesCalculatorConfigureCode} from './variables-calculator-procedure.mjs';
 import {makeVariablePortMappingCode} from './variable-port-mapping.mjs';
 import {readQualityPortOutput} from './quality-moda.mjs';
+import {RecoveryDispatchExpired} from './recovery-time.mjs';
 import {makeColUnionContextCode} from './col-union-context.mjs';
 import {makeCoarseClassesContextCode} from './coarse-classes-context.mjs';
 import {makeAssnRulesContextCode} from './assn-rules-context.mjs';
@@ -95,7 +96,7 @@ const canonical = value => Array.isArray(value) ? value.map(canonical)
 // Private transport for fixed, client-pinned node procedures. No recipes, UI
 // selectors or step arrays are accepted from the caller. The enclosing action
 // runtime owns its mutation gate for the whole procedure, including observations.
-export function createNodeProcedure({ operation, execute, record, wrapMutation,
+export function createNodeProcedure({ operation, receiptOwner = operation, execute, record, wrapMutation,
   targetOrigin, targetBuild, settleReportedErrorToast = false, now = Date.now, monotonicNow = now === Date.now ? () => performance.now() : now, maxSteps = 96, signal, preparedNodeContext,
   wait = ms => new Promise(resolve => setTimeout(resolve, ms)) }) {
   let sequence = 0;
@@ -288,14 +289,21 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
       if(!preparedNodeContext)throw Error('Prepared node required for direct output read');
       const code=makeNodePortOutputCode(preparedNodeContext,request,{origin:targetOrigin,build:targetBuild,deadline:operation.deadline});
       snapshot=null;evidenceSnapshot=null;
-      // Only an actual dispatch invalidates the previous read's cleanup proof.
+      const previousPortCleanup=operation.portReadCleanupComplete,previousCleanup=operation.cleanupConfirmed;
       operation.portReadCleanupComplete=false;
       operation.cleanupConfirmed=false;
       let result;
-      try{result=(operation.nodeApply?.request??operation.parameters)?.target?.type==='research.quality'&&request.port===4
+      try{result=readType==='research.quality'&&request.port===4
        ?await readQualityPortOutput(execute,preparedNodeContext,request,{origin:targetOrigin,build:targetBuild,deadline:operation.deadline})
        :await execute(code,{timeout:Math.max(5000,operation.deadline-now()+5000)});}
-      catch(error){operation.transportUncertain=true;throw error;}
+      catch(error){
+        // Quality's prior runtime binding only caches the loaded implementation.
+        if(error instanceof RecoveryDispatchExpired){
+          operation.portReadCleanupComplete=previousPortCleanup;
+          operation.cleanupConfirmed=previousCleanup;
+        }else operation.transportUncertain=true;
+        throw error;
+      }
       const context=result?.node_context;
       const owner=context?.verified===true&&context.document_id===preparedNodeContext.document_id
         &&context.workflow_id===preparedNodeContext.workflow_ref.workflow_id&&context.node_id===preparedNodeContext.node.node_id;
@@ -1274,6 +1282,7 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
         ...boundOptions,
         ...(ownedErrorToast?{node_error_toast_observation:true}:{}),
         snapshot: before, expected_origin: targetOrigin, expected_build: targetBuild });
+      const previousReceipt = receiptOwner.lastReceipt;
       const wrapped = wrapMutation(before.node_mapping_editor?`async page=>{
         const current=await (${makeNodeMappingContextCode(preparedNodeContext,before.node_mapping_editor)})(page);
         const {rendered_indices,...definition}=current;
@@ -1287,6 +1296,10 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
       if(variablesUnionInputChange)operation.variablesUnionInputChangeDispatched=true;
       try { result = await execute(wrapped, { timeout: settlementWait?settlementWait+5000:openingWait?openingWait+5000:35000 }); }
       catch (error) {
+        if (error instanceof RecoveryDispatchExpired) {
+          receiptOwner.lastReceipt = previousReceipt;
+          throw error;
+        }
         operation.transportUncertain = true;
         operation.cleanupConfirmed = false;
         throw error;

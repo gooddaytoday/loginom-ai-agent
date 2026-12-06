@@ -237,11 +237,11 @@ export function createTextExportNodeSupport({targetOrigin,targetBuild,storageDir
      rememberStorageContinuation:value=>{storageContinuation=structuredClone(value);}},ctx,configuration,execution);
     return verified({effect_possible:true,status:'complete',ports:[],execution_id:ctx.execution.execution_id,evidence_ref:ctx.receipt_id,file_artifacts:[output]});},
    releasePendingPhases:['input_mapping','open','configure','output_mapping','finish','execute'],
-   async releasePending(state,{signal:releaseSignal}={}){
+   async releasePending(state,{signal:releaseSignal,deadline:releaseDeadline}={}){
     need(['input_mapping','open','configure','output_mapping','finish','execute'].includes(state.pending?.phase),
      'Only a stopped text export phase before file reading can be released here');
     releaseSignal?.throwIfAborted();
-    const deadline=now()+NODE_RELEASE_BUDGET_MS;
+    const deadline=releaseDeadline??now()+NODE_RELEASE_BUDGET_MS;
     enter({signal:releaseSignal,deadline,document_id:state.request.document_id,
      workflow_ref:state.request.workflow_ref,node:state.node});
     return releasePendingNode({operation,channel,deadline,now,readReceipt:options.readReceipt});

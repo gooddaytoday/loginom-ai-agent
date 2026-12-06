@@ -106,7 +106,7 @@ export function createJavascriptCodeNodeSupport({targetOrigin,targetBuild,redact
     parameter_schema:javascriptParametersSchema,output_wizard:'separate',materialize_output:true,fullUiOutput:true,
     validate:validateJavascriptCodeRequest,configure:(ctx,parameters,drivers)=>drivers.configureJavascript(ctx,parameters),
     configurationReadback:javascriptCodeReadback}]]);
-  const nodeApplyDriverFactory=({operation,execute,onRecord,now,receiptOptions,readReceipt})=>{
+  const nodeApplyDriverFactory=({operation,receiptOwner,execute,onRecord,now,receiptOptions,readReceipt})=>{
     if(operation.parameters.mode===NODE_READ_MODE)return createNodeReadDrivers({operation,execute,onRecord,now,receiptOptions},
       {targetOrigin,targetBuild,redactor});
     const request=operation.parameters;
@@ -121,7 +121,7 @@ export function createJavascriptCodeNodeSupport({targetOrigin,targetBuild,redact
         if(owner)need(['document_id','workflow_id','node_id'].every(key=>owner[key]===ctx.node[key]),
           'JavaScript Code node owner changed');
         owner??={...initialOwner,node_id:ctx.node.node_id};
-        channel??=createNodeProcedure({operation,execute,record:onRecord,now,maxSteps:4096,targetOrigin,targetBuild,settleReportedErrorToast:true,
+        channel??=createNodeProcedure({operation,receiptOwner,execute,record:onRecord,now,maxSteps:4096,targetOrigin,targetBuild,settleReportedErrorToast:true,
           signal:{throwIfAborted:()=>signal?.throwIfAborted(),get aborted(){return signal?.aborted;},get reason(){return signal?.reason;}},
           preparedNodeContext:{document_id:ctx.document_id,workflow_ref:ctx.workflow_ref,node:ctx.node},
           wrapMutation:(code,reference)=>withBrowserReceipt('('+code+')(page)',{
@@ -438,7 +438,7 @@ export function createJavascriptCodeNodeSupport({targetOrigin,targetBuild,redact
       // be read. Release proves cleanup only, never completion or a replay.
       // The retained REST child also uses the independently settled Done.
       releasePendingPhases:['input_mapping','open','configure','materialization_start'],
-      async releasePending(state,{signal:releaseSignal}={}) {
+      async releasePending(state,{signal:releaseSignal,deadline:releaseDeadline}={}) {
         const afterDone=['node_finish','materialization_start','finish'].includes(state.pending?.phase)&&committed?.owned_done_settled===true
           &&(state.pending.phase==='node_finish'||state.pending.phase==='materialization_start'&&materializationSettled
             ||state.pending.phase==='finish'&&finalExecutionSettled)
@@ -446,7 +446,7 @@ export function createJavascriptCodeNodeSupport({targetOrigin,targetBuild,redact
           &&lastSourceAdapter?.active===false&&lastSourceAdapter.uncertain===false;
         need(['input_mapping','open','configure'].includes(state.pending?.phase)||afterDone,
           'Only a stopped JavaScript draft or settled Done with no unresolved source opening can be released here');
-        const deadline=now()+NODE_RELEASE_BUDGET_MS;
+        const deadline=releaseDeadline??now()+NODE_RELEASE_BUDGET_MS;
         enter({signal:releaseSignal,deadline,document_id:state.request.document_id,
           workflow_ref:state.request.workflow_ref,node:state.node});
         return releasePendingNode({operation,channel,deadline,now,readReceipt});

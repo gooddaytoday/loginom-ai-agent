@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createNodeProcedure } from '../lib/node-procedure.mjs';
+import { RecoveryDispatchExpired } from '../lib/recovery-time.mjs';
 import { validateTextImportRequest } from '../lib/text-import-procedure.mjs';
 import { readOutputDefinitionPages } from '../lib/import-definition-pages.mjs';
 
@@ -1271,13 +1272,13 @@ test('root refusal retains bounded code and trace without payloads, retries or u
  assert.ok(!f.events.includes('mutated'));
 });
 
-function portReadFixture({signal,afterDispatch,executeFailure,envelope,now=()=>1,onRecord}={}) {
+function portReadFixture({signal,beforeDispatch,afterDispatch,executeFailure,envelope,now=()=>1,onRecord}={}) {
  const binding={document_id:'doc',workflow_ref:{workflow_id:'flow',prefix:'MF;TF-1',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',navigation_path:[{tid:'MF;TF-1;cnrNaviMode;b.s_Scenario',label:'Scenario'}]},node:{document_id:'doc',workflow_id:'flow',node_id:'node'}};
  const request={port:0,sampleRows:1,requireExactNumbers:true,execution:{verified:true,owner_verified:true,status:'completed',execution_id:'doc:root:1',process_id:'1.1',process_record_id:'child'}};
  const records=[],calls=[],operation={id:'read-port',deadline:10000,cleanupConfirmed:true,action:{action_key:'node.apply',revision:'1'}};
  const result={verified:true,cleanup_complete:true,node_context:{verified:true,document_id:'doc',workflow_id:'flow',node_id:'node'},output:{port:0,port_guid:'11111111-1111-1111-1111-111111111111',fresh:true,execution_id:'doc:root:1',freshness_basis:'completed_execution_port_source',schema:[],sample:[],row_count:0,sample_rows:0,sample_complete:true,precision:{numbers_verified:true,limitations:[]}}};
  const channel=createNodeProcedure({operation,preparedNodeContext:binding,targetOrigin:'http://example.test',targetBuild:'7.4.2',signal,now,
-  record:async r=>{await onRecord?.(r);records.push(r);return structuredClone(r)},wrapMutation:()=>{throw Error('Unexpected mutation')},execute:async(code,options)=>{calls.push({code,options});if(executeFailure)throw Error('transport');afterDispatch?.();return envelope??result;}});
+  record:async r=>{await onRecord?.(r);records.push(r);return structuredClone(r)},wrapMutation:()=>{throw Error('Unexpected mutation')},execute:async(code,options)=>{beforeDispatch?.();calls.push({code,options});if(executeFailure)throw Error('transport');afterDispatch?.();return envelope??result;}});
  return {channel,operation,request,records,calls,result};
 }
 test('direct output read dispatches once and journals only confirmed bounded result',async()=>{
@@ -1305,6 +1306,18 @@ test('direct output cancellation before dispatch publishes nothing and makes no 
   await assert.rejects(f.channel.readOutputPort(f.request),/cancelled/);
   assert.equal(f.calls.length,0);assert.equal(f.records.length,0);assert.equal(f.operation.cleanupConfirmed,true);
   assert.equal(f.operation.portReadCleanupComplete,previous);
+ }
+});
+
+test('direct output expiry before dispatch retains the previous cleanup proof',async()=>{
+ for(const previous of [undefined,true,false]){
+  const f=portReadFixture({beforeDispatch:()=>{throw new RecoveryDispatchExpired();}});
+  if(previous!==undefined)f.operation.portReadCleanupComplete=previous;
+  await assert.rejects(f.channel.readOutputPort(f.request),RecoveryDispatchExpired);
+  assert.equal(f.calls.length,0);assert.equal(f.records.length,0);
+  assert.equal(f.operation.portReadCleanupComplete,previous);
+  assert.equal(f.operation.cleanupConfirmed,true);
+  assert.notEqual(f.operation.transportUncertain,true);
  }
 });
 

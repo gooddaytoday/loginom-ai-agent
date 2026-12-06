@@ -466,8 +466,7 @@ export function createTabularTransformNodeSupport({targetOrigin,targetBuild,wait
     finishStart=undefined;
     return proof;
    }}:{}),
-   async releasePending(state,{signal}={}){
-    const deadline=now()+NODE_RELEASE_BUDGET_MS;
+   async releasePending(state,{signal,deadline=now()+NODE_RELEASE_BUDGET_MS}={}){
     enter({signal,deadline,document_id:state.request.document_id,workflow_ref:state.request.workflow_ref,node:state.node});
     signal?.throwIfAborted();
     return releasePendingNode({operation,channel,deadline,now,readReceipt:options.readReceipt});

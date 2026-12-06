@@ -8,7 +8,7 @@ import { HostTaskScope } from "./task-scope"
 import { DashboardDelete, DashboardRead, DashboardPublish } from "./dashboard"
 import { Schema } from "effect"
 import { prepareTool } from "../../loginom-runtime/client/lib/skill.mjs"
-import { isBrowserRecoveryTool } from "../../loginom-runtime/client/lib/browser-recovery.mjs"
+import { browserRecoveryToolName, isBrowserRecoveryTool } from "../../loginom-runtime/client/lib/browser-recovery.mjs"
 
 const knowledgeTools = new Set(["find", "search", "read", "grep", "glob", "list", "tree"])
 const Admissions = Schema.Array(
@@ -83,7 +83,8 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
       admitted: Set<string>
       packagePreparation?: AbortController
       dashboardController?: AbortController
-      recoveryNotified?: boolean
+      recoveryStarting?: boolean
+      recoveryNotice?: { duringStart: boolean; request: Promise<void> }
     }
   >()
   const acquiring = new Map<string, string>()
@@ -98,9 +99,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
     service.recoveries.set(run.chat, run.lease)
   }
   async function notifyReleased(run: NonNullable<ReturnType<typeof runs.get>>) {
-    if (run.recoveryNotified) return
-    run.recoveryNotified = true
-    if (run.scope?.profile !== "loginom-automation") return
+    if (!service.browserRecovery) return
     const generation = run.lease?.generation
     // A missing child stays missing: asking runtime() here would launch one.
     if (generation === undefined || !service.hasRuntime(generation, run.chat)) return
@@ -111,7 +110,10 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
   }
   async function release(id: string, run: NonNullable<ReturnType<typeof runs.get>>) {
     // The runtime ends its own attempt. This notice is not exit or cleanup evidence.
-    await notifyReleased(run)
+    const notice = run.recoveryNotice
+    await notice?.request
+    // Managed IPC can acknowledge release while a previously dispatched start still waits in MCP.
+    if (!notice || notice.duringStart) await notifyReleased(run)
     await abandon(run)
     run.lease?.release()
     runs.delete(id)
@@ -249,7 +251,10 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
         run.packagePreparation?.abort()
         run.dashboardController?.abort()
         if (!run.calls) await release(input.run, run)
-        else await notifyReleased(run)
+        else {
+          run.recoveryNotice = { duringStart: run.recoveryStarting === true, request: notifyReleased(run) }
+          await run.recoveryNotice.request
+        }
         reply({ id: data.id, result: true })
         return
       }
@@ -616,13 +621,14 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
             throw new Error("LOGINOM_CONNECTION_NOT_READY")
           recovery.id = await service.journal.begin(run.chat, lease.generation)
           run.active.add(recovery.id)
-          if (!service.hasRuntime(lease.generation, run.chat) || packageAborted()) {
-            // Exit during journal admission precedes dispatch. Settle this unused
+          const cancelled = packageAborted() || (run.released && isBrowserRecoveryTool(input.name))
+          if (!service.hasRuntime(lease.generation, run.chat) || cancelled) {
+            // Exit or release during journal admission precedes dispatch. Settle this unused
             // record, and require explicit preparation before a replacement owner.
             await service.journal.settle(recovery.id, true)
             run.active.delete(recovery.id)
             recovery.id = undefined
-            throw new Error(packageAborted() ? "LOGINOM_RUN_ABORTED" : "LOGINOM_SCOPE_DENIED")
+            throw new Error(cancelled ? "LOGINOM_RUN_ABORTED" : "LOGINOM_SCOPE_DENIED")
           }
           if (state.closed) throw new Error("LOGINOM_HOST_CLOSED")
           const remaining = preparation?.waited ? preparation.deadline - Date.now() : undefined
@@ -632,6 +638,12 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
             recovery.id = undefined
             throw new Error("LOGINOM_CONNECTION_NOT_READY")
           }
+          run.recoveryStarting =
+            input.name === browserRecoveryToolName &&
+            !!args &&
+            typeof args === "object" &&
+            "action" in args &&
+            args.action === "start"
           const result = await runtime.request(
             "call",
             {
@@ -677,6 +689,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
       } finally {
         if (data.method === "call" || referenceCall) {
           run.dispatching = false
+          run.recoveryStarting = false
           run.packagePreparation = undefined
         }
         if (browserCall || referenceCall) run.browserDispatching = false
