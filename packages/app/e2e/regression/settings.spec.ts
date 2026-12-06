@@ -1094,14 +1094,18 @@ test("Loginom package picker connects before listing packages and keeps the sele
   await expect.poll(() => calls.indexOf("probe")).toBeGreaterThan(calls.indexOf("save"))
 })
 
-async function openLoginomConnection(page: Page, activity: "package" | "operation" | "idle") {
+async function openLoginomConnection(page: Page, options: {
+  activity?: "package" | "operation"
+  reachable?: boolean
+  onRpc?: WorkspaceInput["onRpc"]
+} = {}) {
   const { onRpc } = loginomSettingsFixture()
   const time = Date.now()
   await page.clock.install({ time })
   await page.clock.pauseAt(time + 10_000)
 
   let probes = 0
-  let reachable = true
+  let reachable = options.reachable ?? true
   const packagePath = "/analyst/Example.lgp"
   await openSession(page, {
     name: "Loginom connection",
@@ -1109,7 +1113,7 @@ async function openLoginomConnection(page: Page, activity: "package" | "operatio
     plugins: [loginomProductPlugin],
     onRpc(request) {
       if (request.rpcID === "loginom.package-state" && request.method === "snapshot") {
-        const open = activity === "package"
+        const open = options.activity === "package"
 
         return { output: {
           open, path: open ? packagePath : null, modified: open ? false : null,
@@ -1117,7 +1121,7 @@ async function openLoginomConnection(page: Page, activity: "package" | "operatio
         } }
       }
 
-      if (request.rpcID === "loginom.work" && request.method === "busy" && activity === "operation") {
+      if (request.rpcID === "loginom.work" && request.method === "busy" && options.activity === "operation") {
         return { output: { busy: {
           version: 1, active: true, operationId: "execute-1", windowId: "11111111-1111-4111-8111-111111111111",
         } } }
@@ -1129,17 +1133,19 @@ async function openLoginomConnection(page: Page, activity: "package" | "operatio
         return { output: { reachable } }
       }
 
-      return onRpc(request)
+      return options.onRpc?.(request) ?? onRpc(request)
     },
   })
 
   const chip = page.getByRole("button", { name: "Подключение Loginom", exact: true })
   const disconnected = chip.getByText("Не подключён", { exact: true })
-  await expect(chip).toHaveText("Loginom")
 
-  if (activity === "package") await expect(page.getByText(packagePath, { exact: true })).toBeVisible()
+  if (reachable) await expect(chip).toHaveText("Loginom")
+  else await expect(disconnected).toBeVisible()
 
-  if (activity === "operation") await expect(page.getByText("Агент работает в окне", { exact: true })).toBeVisible()
+  if (options.activity === "package") await expect(page.getByText(packagePath, { exact: true })).toBeVisible()
+
+  if (options.activity === "operation") await expect(page.getByText("Агент работает в окне", { exact: true })).toBeVisible()
 
   return {
     chip,
@@ -1158,21 +1164,30 @@ async function openLoginomConnection(page: Page, activity: "package" | "operatio
 
 for (const activity of ["package", "operation"] as const) {
   test(`Loginom connection polls while hidden with an active ${activity}`, async ({ page }) => {
-    const connection = await openLoginomConnection(page, activity)
-    connection.setReachable(false)
-    await page.evaluate(() => window.dispatchEvent(new Event("focus")))
-    await expect(connection.disconnected).toBeVisible()
+    const startupProbe = page.waitForResponse((response) =>
+      response.request().method() === "POST" && /\/loginom\.connection\/probe(?:\?|$)/.test(response.url()),
+    )
+
+    const connection = await openLoginomConnection(page, { activity, reachable: false })
+    expect(await (await startupProbe).json()).toEqual({ output: { reachable: false } })
 
     await connection.setHidden(true)
-    connection.setReachable(true)
-    await page.clock.fastForward(3_100)
-    await expect(connection.chip).toHaveText("Loginom")
+
+    for (const reachable of [true, false]) {
+      connection.setReachable(reachable)
+
+      await expect.poll(async () => {
+        await page.clock.fastForward(3_100)
+
+        return connection.disconnected.isVisible()
+      }, { intervals: [250, 500, 1_000] }).toBe(!reachable)
+    }
   })
 }
 
 test("Loginom connection refreshes on visibility return and focus before the next tick", async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 1440, height: 900 })
-  const connection = await openLoginomConnection(page, "package")
+  const connection = await openLoginomConnection(page, { activity: "package" })
   await connection.setHidden(true)
   connection.setReachable(false)
 
@@ -1195,7 +1210,7 @@ test("Loginom connection refreshes on visibility return and focus before the nex
 })
 
 test("Loginom connection skips hidden polls when no package or operation is active", async ({ page }) => {
-  const connection = await openLoginomConnection(page, "idle")
+  const connection = await openLoginomConnection(page)
   await connection.setHidden(true)
   const before = connection.probes()
   connection.setReachable(false)
@@ -1204,6 +1219,60 @@ test("Loginom connection skips hidden polls when no package or operation is acti
   await connection.setHidden(false)
   await expect(connection.disconnected).toBeVisible()
   expect(connection.probes()).toBe(before + 1)
+})
+
+test("Loginom connection skips hidden polls while recovery awaits confirmation", async ({ page }) => {
+  const { status, onRpc } = loginomSettingsFixture()
+  const savedAccount = { ...status, hasPassword: false, state: "recoverable-error", failed: true } satisfies typeof status
+  const awaitingRecovery = { ...savedAccount, revision: status.revision + 1, recoveryPending: true, recoveryToken: "fixture-recovery" }
+  let saved = false
+  let statusReads = 0
+
+  const connection = await openLoginomConnection(page, {
+    reachable: false,
+    onRpc(request) {
+      if (request.rpcID !== "loginom.connection") return
+
+      if (request.method === "status") {
+        statusReads += 1
+
+        return { output: { ok: true, value: saved ? awaitingRecovery : savedAccount } }
+      }
+
+      if (request.method === "save") {
+        saved = true
+
+        return { output: { ok: true, value: awaitingRecovery } }
+      }
+
+      return onRpc(request)
+    },
+  })
+
+  await connection.chip.click()
+  await page.getByRole("button", { name: "Подключить", exact: true }).click()
+  await connection.chip.click()
+  await expect(page.getByRole("button", { name: "Завершить восстановление", exact: true })).toBeEnabled()
+  await connection.setHidden(true)
+  const before = statusReads
+
+  for (const elapsed of [3_100, 3_100]) {
+    const snapshot = page.waitForResponse((response) =>
+      response.request().method() === "POST" && /\/loginom\.package-state\/snapshot(?:\?|$)/.test(response.url()),
+    )
+
+    await page.clock.fastForward(elapsed)
+    await snapshot
+  }
+
+  expect(statusReads).toBe(before)
+
+  const refresh = page.waitForResponse((response) =>
+    response.request().method() === "POST" && /\/loginom\.connection\/status(?:\?|$)/.test(response.url()),
+  )
+
+  await connection.setHidden(false)
+  await refresh
 })
 
 for (const response of ["ready", "starting"] as const) {

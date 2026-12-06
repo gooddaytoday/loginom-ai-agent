@@ -93,11 +93,12 @@ export function createConnection(ctx: Parameters<Plugin.Setup<typeof definition>
     if (confirmingRecovery || !client()) return
 
     const sessionMatches = matches(current())
-    const awaitingActivation = page().awaitingActivation
+    const state = page()
+    const activating = state.awaitingActivation && !state.status?.recoveryPending
 
-    if (document.hidden && !focused && !awaitingActivation && !(sessionMatches && hasActiveWork())) return
+    if (document.hidden && !focused && !activating && !(sessionMatches && hasActiveWork())) return
 
-    if (awaitingActivation || (!settingsOpen && !settingsOrigin() && (sessionMatches || visibleChips > 0)))
+    if (state.awaitingActivation || (!settingsOpen && !settingsOrigin() && (sessionMatches || visibleChips > 0)))
       dispatch({ type: "refresh", now: Date.now(), background: true, preserveDraft: settingsOpen })
   }
 
