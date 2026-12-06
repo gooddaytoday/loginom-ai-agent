@@ -23,7 +23,7 @@ export function packageCopyStorage(page, {url, account}) {
     }
     return result;
   }
-  async function read(path, captureLimit = 0, {allowEmpty = false, verifyVersion = false} = {}) {
+  async function read(path, captureLimit = 0, {allowEmpty = false, verifyVersion = false, withVersion} = {}) {
     if (!await evaluate('exists', path)) return null;
     const handle = await page.evaluateHandle(native, {...input, mode:'stream', path, maxSize:maxCopyPackageBytes, verifyVersion});
     try {
@@ -50,7 +50,8 @@ export function packageCopyStorage(page, {url, account}) {
         remaining -= count;
       }
       const mtime = verifyVersion ? await handle.evaluate(value => value.verify()) : undefined;
-      return {size, hash:hash.digest('hex'), ...(mtime && {mtime}), ...(chunks && {data:Buffer.concat(chunks).toString('base64')})};
+      const version = {size, hash:hash.digest('hex'), ...(mtime && {mtime}), ...(chunks && {data:Buffer.concat(chunks).toString('base64')})};
+      return withVersion ? await withVersion(version) : version;
     } finally {
       try { await handle.evaluate(value => value?.stream && ReleaseObject(value.stream, true)); }
       finally { await handle.dispose(); }
@@ -190,7 +191,30 @@ export function packageCopyStorage(page, {url, account}) {
         if (await evaluate('exists', part) || await evaluate('exists', path)) throw uncertain();
       } catch { throw uncertain(); }
     },
-    openReadOnly: path => evaluate('open-read-only', path),
+    async openVerifiedView(path, isPublished) {
+      let pending;
+      try {
+        const opened = await read(path, maxCopyPackageBytes, {verifyVersion:true, async withVersion(before) {
+          const readOnly = isPublished(before);
+          pending = await page.evaluateHandle(native, {...input, mode:'open-view', path, readOnly});
+          if (!await pending.evaluate(value => !!value?.show)) throw uncertain();
+          // Keep the first read share through OpenPackage and prove the path
+          // still resolves to those bytes before exposing the new package.
+          const after = await read(path, 0, {verifyVersion:true}).catch(() => null);
+          if (after?.hash !== before.hash || after.mtime !== before.mtime)
+            throw Error('LOGINOM_PACKAGE_VIEW_FILE_CHANGED');
+          return {readOnly};
+        }});
+        if (!opened) throw Error('LOGINOM_PACKAGE_VIEW_FILE_CHANGED');
+        if (!await pending.evaluate(value => value.show())) throw uncertain();
+        return opened;
+      } finally {
+        if (pending) {
+          try { await pending.evaluate(value => value?.release?.()); }
+          finally { await pending.dispose(); }
+        }
+      }
+    },
     async close(path, discard) {
       const state = await evaluate('workspace', path);
       if (!state) return;
@@ -219,7 +243,7 @@ export function packageCopyStorage(page, {url, account}) {
   async function digest(path) { return (await read(path, 0, {allowEmpty:path.endsWith('.part')}))?.hash ?? null; }
 }
 
-async function native({origin, pathname, account, mode, path, target, discard, guard, maxSize, verifyVersion}) {
+async function native({origin, pathname, account, mode, path, target, discard, guard, maxSize, verifyVersion, readOnly}) {
   const app = globalThis.bg?.app;
   const form = app?.Application?.FInstance?.FMainForm;
   const map = form?.FMapTree;
@@ -246,27 +270,31 @@ async function native({origin, pathname, account, mode, path, target, discard, g
     .some(element => !!element.getBoundingClientRect().width && getComputedStyle(element).visibility !== 'hidden');
   let writing = false;
   try {
-    if (mode === 'open-read-only') {
+    if (mode === 'open-view') {
       const empty = () => bound() && map.PackageNodes?.Count === 0;
-      if (!empty() || dialogOpen()) throw Error('Read-only package workspace unavailable');
+      if (!empty() || dialogOpen()) throw Error('Package view workspace unavailable');
       const menu = form.GetMainMenuForm();
-      const pkg = await session.OpenPackage(path, true);
-      try {
-        if (!pkg || !empty()) throw Error('Read-only package owner changed');
-        await bg.ProxyObjectsHelper.GetObjectId(pkg);
-        if (!empty() || dialogOpen()) throw Error('Read-only package workspace changed');
-        const item = await menu.AddPackage(pkg);
-        const node = packageNode();
-        if (!bound() || map.PackageNodes.Count !== 1 || !item || node?.Package !== pkg || node.ReadOnly !== true)
-          throw Error('Read-only package was not attached');
-        await menu.ShowPackage(item);
-        if (!bound() || packageNode() !== node) throw Error('Read-only package owner changed');
-        return true;
-      } catch (error) {
-        // An unattached package is invisible to the managed viewer cleanup.
-        if (pkg && empty()) await session.ClosePackage(new Ref(pkg));
-        throw error;
-      }
+      const pkg = await session.OpenPackage(path, readOnly, !readOnly);
+      if (!pkg) throw Error('Package view open failed');
+      let attached = false;
+      return {
+        async show() {
+          if (!empty() || dialogOpen()) throw Error('Package view owner changed');
+          await bg.ProxyObjectsHelper.GetObjectId(pkg);
+          if (!empty() || dialogOpen()) throw Error('Package view workspace changed');
+          const item = await menu.AddPackage(pkg);
+          const node = packageNode();
+          if (!bound() || map.PackageNodes.Count !== 1 || !item || node?.Package !== pkg || readOnly && node.ReadOnly !== true)
+            throw Error('Package view was not attached');
+          attached = true;
+          await menu.ShowPackage(item);
+          return bound() && packageNode() === node;
+        },
+        async release() {
+          // A fresh, unattached package was never available for user edits.
+          if (!attached && empty()) await session.ClosePackage(new Ref(pkg));
+        },
+      };
     }
     if (mode === 'workspace' || mode === 'close') {
       const node = packageNode();

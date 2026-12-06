@@ -1,12 +1,12 @@
 import { createHash } from "node:crypto"
-import { readFile } from "node:fs/promises"
+import { readFile, readdir } from "node:fs/promises"
 import { join, posix } from "node:path"
 import { loginomAddress } from "./connection-check.mjs"
 
 const ZIP_END = 0x06054b50
 const ZIP_END_SIZE = 22
 const MAX_ZIP_COMMENT = 65535
-const PUBLICATION_MARKER = /\nLoginom AI Agent publication [a-f0-9]{64}$/
+const PUBLICATION_MARKER = /\nLoginom AI Agent publication ([a-f0-9]{64})$/
 
 function zipCommentStart(data) {
   const first = Math.max(0, data.length - ZIP_END_SIZE - MAX_ZIP_COMMENT)
@@ -19,9 +19,9 @@ function zipCommentStart(data) {
   }
 }
 
-export function isPackagePublication(data) {
+export function packagePublicationRecordID(data) {
   const start = zipCommentStart(data)
-  return start !== undefined && PUBLICATION_MARKER.test(data.toString("latin1", start))
+  if (start !== undefined) return PUBLICATION_MARKER.exec(data.toString("latin1", start))?.[1]
 }
 
 // Keep ZIP members unchanged. The archive comment follows the bytes when the
@@ -53,6 +53,25 @@ export async function readPackageCopyJournal(file) {
     if (error.code !== "ENOENT") throw error
     return { versions: {}, backups: {} }
   })
+}
+
+export async function readPackageViewRecords(stateDir, connection, path) {
+  const scope = join(stateDir, "package-copies", packageCopyScope(connection))
+  const chats = await readdir(scope, { withFileTypes: true }).catch(error => {
+    if (error.code !== "ENOENT") throw error
+    return []
+  })
+  const records = []
+  for (const chat of chats) {
+    if (!chat.isDirectory()) continue
+    const state = await readPackageCopyJournal(packageCopyJournal(stateDir, connection, chat.name))
+    if (state.pending?.paths?.includes(path)) throw Error("LOGINOM_PACKAGE_VIEW_FILE_CHANGED")
+    if (!Object.hasOwn(state.versions ?? {}, path)) continue
+    const record = state.versions[path]
+    if (!record?.undone && /^[a-f0-9]{64}$/.test(record?.recordID) && /^[a-f0-9]{64}$/.test(record?.hash))
+      records.push({ recordID: record.recordID, hash: record.hash })
+  }
+  return records
 }
 
 export function packageCopyPaths(state, request) {

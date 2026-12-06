@@ -71,6 +71,8 @@ async function fixture(desktopWindow = false, coldReviewDelay = 0) {
       if (message.operation === 'start') {
         chat = message.input.chat;
         viewing = message.input.packageView;
+        if (viewing === '/user/changing.lgp')
+          return process.send({ id: message.id, error: 'LOGINOM_PACKAGE_VIEW_FILE_CHANGED' });
         appendFileSync(${JSON.stringify(launches)}, JSON.stringify({ chat, bounds: message.input.windowBounds }) + '\\n');
         const windowOpenedAt = readFileSync(${JSON.stringify(launches)}, 'utf8').trim().split('\\n').length;
         const ready = () => send({ protocol: 1, generation: message.input.generation, chat: message.input.chat, ready: true, windowOpenedAt });
@@ -191,6 +193,17 @@ test("reopening the same saved package focuses the existing viewer", async () =>
     expect((await readFile(f.launches, "utf8")).trim().split("\n").map((line) => JSON.parse(line))).toEqual([
       launch, { shown: launch.chat },
     ])
+  } finally {
+    await f.close()
+  }
+}, 20_000)
+
+test("the viewer reports a file replacement and cleans up the refused start", async () => {
+  const f = await fixture()
+  try {
+    expect(await f.host.openPackageView(1, "/user/changing.lgp")).toBe("file-changed")
+    expect(await readFile(f.viewerEvents, "utf8")).toBe("exit\n")
+    expect(await f.host.openPackageView(1, "/user/package.lgp")).toBe("opened")
   } finally {
     await f.close()
   }

@@ -7,6 +7,12 @@ import { createMemo, createSignal, Match, onCleanup, Show, Switch } from "solid-
 import type definition from "./index"
 import { profileDirectory } from "./profile-service"
 
+const viewErrors = {
+  "file-changed": "packageView.fileChanged",
+  "session-limit": "packageView.sessionLimit",
+  unavailable: "packageView.unavailable",
+} as const
+
 export type PackageViewConnection = (serverID: string) => { generation: number; url: string; username: string } | undefined
 
 export function PackageViewButton(props: {
@@ -31,6 +37,10 @@ export function PackageViewButton(props: {
     <Show when={target()} keyed>
       {({ input, server, client }) => {
         const [status, setStatus] = createSignal<"loading" | Exclude<typeof PackageViewStatus.Type, "opened">>()
+        const message = () => {
+          const current = status()
+          return current && current !== "loading" && viewErrors[current]
+        }
         const controller = new AbortController()
         onCleanup(() => controller.abort())
 
@@ -63,11 +73,13 @@ export function PackageViewButton(props: {
                   {ctx.t("packageView.loading")} {input.path}
                 </p>
               </Match>
-              <Match when={status() === "session-limit" || status() === "unavailable"}>
-                <p role="alert" class="max-w-full break-words text-text-danger-base">
-                  {ctx.t(status() === "session-limit" ? "packageView.sessionLimit" : "packageView.unavailable")}
-                  <span class="block break-all">{input.path}</span>
-                </p>
+              <Match when={message()}>
+                {(text) => (
+                  <p role="alert" class="max-w-full break-words text-text-danger-base">
+                    {ctx.t(text())}
+                    <span class="block break-all">{input.path}</span>
+                  </p>
+                )}
               </Match>
             </Switch>
           </div>
