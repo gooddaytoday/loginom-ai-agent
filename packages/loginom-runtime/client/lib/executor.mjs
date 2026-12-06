@@ -2984,9 +2984,13 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       const deadline=now()+releaseMs;
       // Keep release private until the browser recovery receipt is acknowledged.
       const releaseOperation={...operation,nodeApply:{...operation.nodeApply}};
-      const verifyBoundary=()=>{
+      const verifyOwnership=()=>{
         signal?.throwIfAborted();
-        if(now()>=deadline||pending!==operation||leased!==operationId)throw Error('Recovery verification deadline or ownership changed');
+        if(pending!==operation||leased!==operationId)throw Error('Recovery verification ownership changed');
+      };
+      const verifyBoundary=()=>{
+        verifyOwnership();
+        if(now()>=deadline)throw Error('Recovery verification deadline elapsed');
       };
       let recoveredOutput;
       try {
@@ -3023,7 +3027,8 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         delete operation.browserRecoveryDeadline;
         running = false;
       }
-      verifyBoundary();
+      // The deadline governs browser proof, which is already acknowledged in the release journal.
+      verifyOwnership();
       const request = operation.nodeApply.request;
       const readable = checkOutput||step.kind!=='node_target'&&reason === 'REPEATED_PHASE_FAILURE' && !['programming.javascript', 'exports.text'].includes(request.target.type);
       const receipt = { id: operation.id + ':br' + (++recoverySequence), kind: 'browser_recovery', status: 'continuable',
@@ -3048,7 +3053,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       const ack = await onRecord(event);
       if (!ack || fingerprint('ack', Object.fromEntries(Object.keys(event).map(k => [k, ack[k]]))) !== expected)
         throw new Error('Browser recovery receipt journal acknowledgement differs');
-      verifyBoundary();
+      verifyOwnership();
       const outcome=nodeApplyOutcome(operation,result);
       outcome.output.browser_recovery={receipt_id:receipt.id,status:receipt.status,facts:receipt.facts};
       if(checkOutput){
@@ -3057,7 +3062,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         releaseOperation.nodeApply.result.browser_recovery=outcome.output.browser_recovery;
       }
       await remember(operation,'operation_abandoned',outcome);
-      verifyBoundary();
+      // A late cancellation cannot leave the durable abandonment pending in memory.
       operation.nodeApply=releaseOperation.nodeApply;
       operation.outcome=outcome;operation.cleanupConfirmed=true;
       pending=null;nodeJobs.settle(operation.id,outcome);

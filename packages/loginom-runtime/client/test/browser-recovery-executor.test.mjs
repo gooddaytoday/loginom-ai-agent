@@ -8,7 +8,7 @@ import { createActionRuntime } from '../lib/executor.mjs';
 import { createNodeProcedure } from '../lib/node-procedure.mjs';
 import { createExecutionJournal } from '../lib/execution-journal.mjs';
 import { NodeReleaseBlocked, releasePendingNode, verifyRecoveredPendingNode } from '../lib/node-pending-release.mjs';
-import { createBrowserRecovery } from '../lib/browser-recovery.mjs';
+import { browserRecoveryLimits, createBrowserRecovery } from '../lib/browser-recovery.mjs';
 import { createSerialGate } from '../lib/clipboard.mjs';
 import { buildNodeReadRequest, nodeReadHandler, alignReadSchema } from '../lib/node-read-contract.mjs';
 import { actions } from './support/executor-fixture.mjs';
@@ -548,6 +548,48 @@ test('a timely exact journal acknowledgement continues the same recovered node',
   assert.equal(f.runtime.nodeApplyStatus('apply').outcome.output.node.node_id, node.node_id);
   assert.equal(f.runtime.hasUnsettledWork(), false);
 });
+
+const releasePhases = ['node_operation_released', 'browser_recovery_receipt', 'operation_abandoned'];
+for (const [phase, interruption] of [...releasePhases.map(phase => [phase, 'deadline']), ['operation_abandoned', 'cancellation']]) {
+  test(`verified release settles after ${interruption} while acknowledging ${phase}`, async t => {
+    let clock = Date.now();
+    const now = () => clock;
+    const directory = await mkdtemp(join(tmpdir(), 'dock-recovery-release-'));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const record = createExecutionJournal({ directory, metadata: { sessionId: 'test-recovery-release' } });
+    const f = fixture({ now });
+    await stopAtFinish(f);
+    await f.runtime.recover('apply', { strategy: 'abandon_operation', recoveryOperationId: 'release-1' });
+    const recovery = createBrowserRecovery({ enabled: true, gate: createSerialGate(), executor: f.runtime,
+      probe: async () => ({ ok: true }), now, record });
+    const controller = new AbortController();
+    const call = async args => JSON.parse((await recovery.call('dock_browser_recovery',
+      { operation_id: 'apply', ...args }, { signal: controller.signal })).content[0].text);
+    assert.equal((await call({ action: 'start' })).phase, 'browser');
+    f.state.release = proved;
+    f.state.ack = async event => {
+      const saved = await record(event);
+      if (event.phase === phase) {
+        if (interruption === 'deadline') clock += browserRecoveryLimits.ms;
+        else controller.abort();
+      }
+      return saved;
+    };
+
+    const calls = [...f.calls];
+    const ended = await call({ action: 'finish', actions_performed: ['Returned to the graph'] });
+    assert.equal(ended.verification.status, 'continuable', ended.verification.reason);
+    assert.equal(ended.phase, 'dock');
+    assert.equal(recovery.refusesDock('dock_node_apply'), false);
+    assert.equal(f.runtime.hasUnsettledWork(), false);
+    f.runtime.assertPreparationAllowed();
+    const repeated = f.runtime.startNodeApply(f.request('apply'));
+    assert.equal(repeated.outcome.status, 'FAILED');
+    assert.equal(repeated.outcome.output.browser_recovery.receipt_id, ended.verification.receipt_id);
+    assert.deepEqual(f.calls, [...calls, 'release:finish']);
+    assert.deepEqual(f.events.map(event => event.phase).filter(phase => releasePhases.includes(phase)), releasePhases);
+  });
+}
 
 test('a changed recovery acknowledgement keeps the original node outcome and ownership', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'dock-recovery-ack-changed-'));
