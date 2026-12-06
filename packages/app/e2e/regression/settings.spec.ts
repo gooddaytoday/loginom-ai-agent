@@ -1,6 +1,7 @@
 import { expectTargetSize, expectTextToFit, narrowViewports } from "../utils/narrow-layout"
 import { readFile } from "node:fs/promises"
 import { expect, test, type Locator, type Page } from "@playwright/test"
+import type { UpdaterState } from "@opencode/plugin/gui/updater"
 import { Schema } from "effect"
 import type {
   ConfigEntry,
@@ -232,6 +233,7 @@ test("diagnostics keeps the unsent composer model for status and download and ex
   const selected = { providerID: "opencode", modelID: "review-b" }
   const model = "opencode/review-b"
   const policyFile = "/fixture/policy.json"
+  const policyFallback = "Из-за ошибки политики действует режим «Только этот компьютер»."
   const address = "https://loginom.example.test"
   const calls: { method: string; directory: string | null; body: unknown }[] = []
   const report = { network: "device", policy: "invalid", loginom: address, model }
@@ -288,10 +290,10 @@ test("diagnostics keeps the unsent composer model for status and download and ex
   await screen.getByRole("tab", { name: "Диагностика", exact: true }).click({ timeout: APP_READY_TIMEOUT })
   const settings = screen.getByRole("tabpanel", { name: "Диагностика" })
   await expect(settings.getByText(model, { exact: true })).toBeVisible()
-  await expect(settings.getByText(`В файле политики ошибка синтаксиса JSON. Попросите администратора проверить файл: ${policyFile}`)).toBeVisible()
+  await expect(settings.getByText(`${policyFallback} В файле политики ошибка синтаксиса JSON. Попросите администратора проверить файл ${policyFile}`)).toBeVisible()
 
   await settings.getByRole("button", { name: "Проверить всё", exact: true }).click()
-  const reason = settings.getByText(`Укажите в channel значение stable или unstable. Попросите администратора проверить файл: ${policyFile}`)
+  const reason = settings.getByText(`${policyFallback} Укажите в channel значение stable или unstable. Попросите администратора проверить файл ${policyFile}`)
   await expect(reason).toBeVisible()
   const downloaded = page.waitForEvent("download")
   await settings.getByRole("button", { name: "Сохранить отчёт для администратора", exact: true }).click()
@@ -1453,7 +1455,9 @@ test("network settings show sanitized proxy details and save only an available p
   await screen.getByRole("tab", { name: "Сеть", exact: true }).press("Enter")
   const panel = screen.getByRole("tabpanel")
   await expect(panel.getByRole("radio")).toHaveCount(0)
-  await expect(panel.getByText(/^(Обновления|Каталог)$/)).toHaveCount(0)
+  await expect(panel.getByText("Обновления", { exact: true })).toBeVisible()
+  await expect(panel.getByText("Проверка обновлений недоступна.", { exact: true })).toBeVisible()
+  await expect(panel.getByText("Каталог", { exact: true })).toHaveCount(0)
   await expect(panel.getByText("Задан явно · переменные окружения")).toBeVisible()
   await expect(panel.getByText("proxy.example:8080", { exact: true })).toBeVisible()
   await expect(panel.getByText(/sample-user|sample-pass|@proxy\.example/)).toHaveCount(0)
@@ -6234,5 +6238,159 @@ for (const viewport of narrowViewports) {
     const more = page.getByRole("button", { name: "Показать больше провайдеров", exact: true })
     await more.scrollIntoViewIfNeeded()
     await expectTargetSize(more)
+  })
+}
+
+const desktopUpdateStates = [
+  ["idle", { status: "idle" }, "Проверить сейчас"],
+  ["checking", { status: "checking" }, "Проверка…"],
+  ["downloading", { status: "downloading", version: "0.5.1" }, "Загрузка…"],
+  ["ready", { status: "ready", version: "0.5.1" }, "Установить и перезапустить", /0\.5\.1 готово к установке/],
+  ["manual", { status: "download-required", version: "0.5.1" }, "Скачать установщик", /0\.5\.1 доступна/],
+  ["manual-downloading", { status: "downloading", version: "0.5.1", delivery: "manual" }, "Загрузка…"],
+  ["installing", { status: "installing", version: "0.5.1" }, "Установка…"],
+  ["latest", { status: "up-to-date" }, "Проверить сейчас", /последняя версия/],
+  ["signature", { status: "error", message: "LOGINOM_UPDATE_SIGNATURE_INVALID" }, "Проверить сейчас", /Не удалось подтвердить подпись обновления/],
+  ["installer-changed", { status: "error", message: "LOGINOM_UPDATE_INSTALLER_CHANGED" }, "Проверить сейчас", /Загрузка отменена: версия установщика изменилась/],
+  ["device", { status: "disabled", reason: "device" }, "Недоступно", /В режиме «Только этот компьютер» обновления устанавливаются вручную/],
+  ["policy", { status: "disabled", reason: "policy" }, "Недоступно", /Администратор отключил проверку и загрузку обновлений/],
+  ["blocked", { status: "disabled", reason: "invalid" }, "Недоступно", /Попросите администратора исправить файл политики/],
+] satisfies readonly [string, UpdaterState, string, RegExp?][]
+
+for (const width of [1440, 390]) {
+  test.describe(`Desktop updater at ${width}px`, () => {
+    test.use({ storageState: { cookies: [], origins: [] }, viewport: { width, height: 900 } })
+
+    test.beforeEach(async ({ page }) => {
+      await mockOpenCodeServer(page, {
+        directory: "/repo",
+        project: project({ id: "proj_update", directory: "/repo", name: "Local project" }),
+        provider: NO_PROVIDER,
+        sessions: [],
+        pageMessages: () => ({ items: [] }),
+        onRpc: ({ rpcID, method }) => {
+          if (rpcID === "loginom.network" && method === "status")
+            return { output: { proxy: { source: "none", hosts: [] }, port: { current: 28288, saved: 28288, editable: false, maximum: 65535 } } }
+        },
+      })
+    })
+
+    const url = (tab: string, state: UpdaterState, result?: UpdaterState) =>
+      `/e2e/utils/settings-wsl.html?${new URLSearchParams({
+        server: SERVER,
+        mode: "stopped",
+        locale: "ru",
+        path: `/settings?tab=${tab}`,
+        "updater-state": JSON.stringify(state),
+        ...(result && { "updater-check-result": JSON.stringify(result) }),
+      })}`
+
+    test("shows the product version in Help", async ({ page }, info) => {
+      await page.goto(url("about", { status: "idle" }))
+      const settings = page.getByTestId("settings-screen")
+      await expect(settings.getByText("Версия 0.5.0", { exact: true })).toBeVisible()
+      await expect(settings.getByText(/2\.3\.0/)).toHaveCount(0)
+      await page.screenshot({ path: info.outputPath(`about-${width}.png`) })
+    })
+
+    test("shows the product version in a standalone web build", async ({ page }, info) => {
+      await seed(page, { locale: "ru" })
+      await page.goto("/settings?tab=about")
+      const settings = page.getByTestId("settings-screen")
+      await expect(settings.getByText("Версия 0.5.0", { exact: true })).toBeVisible()
+      await expect(settings.getByText(/2\.3\.0/)).toHaveCount(0)
+      await page.screenshot({ path: info.outputPath(`about-web-${width}.png`) })
+    })
+
+    test("localizes feed and download failures", async ({ page }, info) => {
+      const feedError = "LOGINOM_UPDATE_SOURCES_UNAVAILABLE: LOGINOM_UPDATE_FEED_TIMEOUT"
+      const notice = page.getByText("Не удалось проверить или загрузить обновление.", { exact: true })
+      await page.goto(url("general", { status: "idle" }, { status: "error", message: feedError }))
+      await page.getByRole("button", { name: "Проверить сейчас" }).click()
+      await expect(notice).toBeVisible()
+      await expect(page.getByText(/LOGINOM_UPDATE_/)).toHaveCount(0)
+      await page.screenshot({ path: info.outputPath(`update-feed-error-${width}.png`), animations: "disabled" })
+
+      const manual = url("general", { status: "download-required", version: "0.5.1" })
+      await page.goto(manual + "&updater-download-error=LOGINOM_UPDATE_FEED_TIMEOUT")
+      await page.getByTestId("settings-screen").getByRole("button", { name: "Скачать установщик", exact: true }).click()
+      await page.getByRole("dialog").getByRole("button", { name: "Скачать установщик" }).click()
+      await expect(notice).toBeVisible()
+      await expect(page.getByText(/LOGINOM_UPDATE_/)).toHaveCount(0)
+      await page.screenshot({ path: info.outputPath(`update-download-error-${width}.png`), animations: "disabled" })
+    })
+
+    test("explains why a source change canceled a manual download", async ({ page }, info) => {
+      const expected = "Источник обновлений изменился. Загрузка отменена. Проверьте обновления ещё раз."
+      const manual = url("general", { status: "download-required", version: "0.5.1" })
+      await page.goto(manual + "&updater-download-error=LOGINOM_UPDATE_SOURCES_CHANGED")
+      await page.getByTestId("settings-screen").getByRole("button", { name: "Скачать установщик", exact: true }).click()
+      await page.getByRole("dialog").getByRole("button", { name: "Скачать установщик", exact: true }).click()
+
+      await expect(page.getByLabel("Updater actions")).toHaveText("updater:download:0.5.1")
+      await expectTextToFit(page.getByText(expected, { exact: true }))
+      await expect(page.getByText("Не удалось проверить или загрузить обновление.", { exact: true })).toHaveCount(0)
+      await page.screenshot({ path: info.outputPath(`update-source-changed-${width}.png`), animations: "disabled" })
+    })
+
+    test("confirms the manual download when the check response arrives before the state event", async ({ page }) => {
+      await page.goto(url("general", { status: "idle" }, { status: "download-required", version: "0.5.1" }))
+      await page.getByRole("button", { name: "Проверить сейчас" }).click()
+      const dialog = page.getByRole("dialog")
+      await expect(dialog.getByText(/Установщик версии 0\.5\.1/)).toBeVisible()
+      await expect(page.getByLabel("Updater actions")).toHaveText("updater:check")
+      await dialog.getByRole("button", { name: "Скачать установщик" }).click()
+      await expect(page.getByLabel("Updater actions")).toHaveText("updater:check,updater:download:0.5.1")
+    })
+
+    for (const [name, state, description] of [
+      ["online", { status: "idle", network: "online", delivery: "automatic" }, "«Интернет». Новые версии скачиваются автоматически."],
+      ["online-manual", { status: "idle", network: "online", delivery: "manual" }, "«Интернет». Установщик можно скачать вручную."],
+      ["managed", { status: "idle", network: "online", delivery: "manual", managed: true }, "Установщик можно скачать из источника, заданного администратором."],
+      ["managed-automatic", { status: "idle", delivery: "automatic", managed: true }, "Новые версии скачиваются из источника, заданного администратором."],
+      ["policy", { status: "disabled", reason: "policy" }, "Администратор отключил проверку и загрузку обновлений."],
+      ["invalid", { status: "disabled", network: "device", reason: "invalid" }, "Обновления недоступны. Попросите администратора исправить файл политики."],
+      ["device", { status: "disabled", network: "device", reason: "device" }, "«Только этот компьютер». Новые версии устанавливаются вручную."],
+    ] satisfies [string, UpdaterState, string][]) {
+      test(`explains ${name} updates in Network`, async ({ page }, info) => {
+        await page.goto(url("network", state))
+        const row = page.getByText(description, { exact: true })
+        await expect(page.getByText("Прокси", { exact: true })).toBeVisible()
+        await expect(row).toBeVisible()
+        await expect(page.getByText("Сеть организации", { exact: false })).toHaveCount(0)
+        await row.scrollIntoViewIfNeeded()
+        await page.screenshot({ path: info.outputPath(`network-${name}-${width}.png`) })
+      })
+    }
+
+    for (const [name, state, label, description] of desktopUpdateStates) {
+      test(`shows ${name} in settings`, async ({ page }, info) => {
+        await page.goto(url("general", state))
+        const row = page.locator('[data-action="settings-check-updates"]')
+        const action = row.getByRole("button", { name: label })
+        await expect(action).toBeVisible()
+
+        if (description) await expect(row).toContainText(description)
+
+        if (["checking", "downloading", "installing", "disabled"].includes(state.status)) await expect(action).toBeDisabled()
+        else await expect(action).toBeEnabled()
+        await action.scrollIntoViewIfNeeded()
+        await page.screenshot({ path: info.outputPath(`update-${name}-${width}.png`) })
+
+        if (state.status === "ready") {
+          await action.click()
+          await expect(page.getByLabel("Updater actions")).toHaveText("updater:install")
+        }
+
+        if (state.status === "download-required") {
+          await action.click()
+          const dialog = page.getByRole("dialog")
+          await expect(dialog.getByText(/Установщик версии 0\.5\.1/)).toBeVisible()
+          await page.screenshot({ path: info.outputPath(`update-manual-confirm-${width}.png`) })
+          await dialog.getByRole("button", { name: label }).click()
+          await expect(page.getByLabel("Updater actions")).toHaveText("updater:download:0.5.1")
+        }
+      })
+    }
   })
 }

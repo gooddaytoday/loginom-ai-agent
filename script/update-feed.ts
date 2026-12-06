@@ -208,6 +208,8 @@ export async function signRelease(
     const data = Bun.YAML.parse(await Bun.file(join(dir, name)).text()) as Desktop
     if (data.version !== version || !Array.isArray(data.files) || !data.files.length || "packages" in data)
       throw Error(`Invalid metadata: ${name}`)
+    if (data.productChannel !== undefined && data.productChannel !== "prod")
+      throw Error(`Incompatible product channel: ${name}`)
     for (const file of data.files) {
       asset(file.url)
       if (
@@ -257,6 +259,8 @@ export async function verifySignedRelease(dir: string, version: string, keys: re
     const data = Bun.YAML.parse(decoder.decode(bytes)) as Desktop
     if (data.version !== version || !Array.isArray(data.files) || !data.files.length || "packages" in data)
       throw Error(`Invalid metadata: ${name}`)
+    if (data.productChannel !== undefined && data.productChannel !== "prod")
+      throw Error(`Incompatible product channel: ${name}`)
     minimum(version, data.minSupportedVersion)
     percent(data.stagingPercentage)
     if (!data.files.some((file) => file.url === data.path && file.sha512 === data.sha512))
@@ -408,7 +412,7 @@ export async function verifyPublicRelease(
   options: { s3?: UpdateS3Config; fetch?: (...args: Parameters<typeof fetch>) => ReturnType<typeof fetch> } = {},
 ) {
   channel(target)
-  const { names } = await verifySignedRelease(dir, version, keys)
+  const { names, sums } = await verifySignedRelease(dir, version, keys)
   const read = async (url: string) => {
     const response = await (options.fetch ?? fetch)(url, {
       signal: AbortSignal.timeout(30_000),
@@ -418,13 +422,13 @@ export async function verifyPublicRelease(
     if (!response.ok) throw Error(`Public verification HTTP ${response.status}`)
     return new Uint8Array(await response.arrayBuffer())
   }
-  const hash = async (url: string) => {
+  const hash = async (url: string, algorithm: "sha256" | "sha512") => {
     const response = await (options.fetch ?? fetch)(url, {
       signal: AbortSignal.timeout(15 * 60_000),
       redirect: url.includes("X-Amz-Signature=") ? "error" : "follow",
     })
     if (!response.ok || !response.body) throw Error(`Public artifact HTTP ${response.status}`)
-    return streamDigest(response.body, "sha512", "base64")
+    return streamDigest(response.body, algorithm, algorithm === "sha512" ? "base64" : "hex")
   }
   for (const name of names) {
     for (const source of ["github", "s3"]) {
@@ -436,16 +440,20 @@ export async function verifyPublicRelease(
       }
       const base = source === "github" ? github : new URL(target + "/", s3).href
       const bytes = await read(transport(new URL(name, base)))
-      const signature = decoder.decode(await read(transport(new URL(name + ".sig", base))))
+      const signature = await read(transport(new URL(name + ".sig", base)))
       if (
-        !verifyUpdateSignature(bytes, signature, keys) ||
+        !verifyUpdateSignature(bytes, decoder.decode(signature), keys) ||
+        !Buffer.from(signature).equals(Buffer.from(await Bun.file(join(dir, name + ".sig")).bytes())) ||
         !Buffer.from(bytes).equals(Buffer.from(await Bun.file(join(dir, name)).bytes()))
       )
         throw Error(`Public metadata verification failed: ${source}/${name}`)
       const info = Bun.YAML.parse(decoder.decode(bytes)) as Desktop
       for (const file of info.files) {
         const url = source === "github" ? new URL(asset(file.url.split("/").at(-1)!), github) : new URL(file.url, s3)
-        if ((await hash(transport(url))) !== file.sha512) throw Error(`Public SHA512 mismatch: ${source}/${name}`)
+        if ((await hash(transport(url), "sha512")) !== file.sha512) throw Error(`Public SHA512 mismatch: ${source}/${name}`)
+        const blockmap = sums.get(asset(url.pathname.split("/").at(-1)!) + ".blockmap")
+        if (blockmap && (await hash(transport(new URL(url.href + ".blockmap")), "sha256")) !== blockmap)
+          throw Error(`Public blockmap SHA256 mismatch: ${source}/${name}`)
       }
     }
   }
@@ -781,6 +789,16 @@ export async function s3Store(
   }
 }
 
+function readS3Config() {
+  return parseUpdateS3Config({
+    endpoint: process.env.LOGINOM_UPDATES_S3_ENDPOINT,
+    region: process.env.LOGINOM_UPDATES_S3_REGION,
+    bucket: process.env.LOGINOM_UPDATES_S3_BUCKET,
+    accessKeyId: process.env.LOGINOM_UPDATES_S3_READ_ACCESS_KEY,
+    secretAccessKey: process.env.LOGINOM_UPDATES_S3_READ_SECRET_KEY,
+  })
+}
+
 async function main() {
   const { values, positionals } = parseArgs({
     args: process.argv.slice(2),
@@ -801,6 +819,7 @@ async function main() {
       assets: { type: "string" },
       "github-base": { type: "string" },
       "allow-rollback": { type: "boolean" },
+      "require-built-in": { type: "boolean" },
       legacy: { type: "boolean" },
       help: { type: "boolean" },
     },
@@ -834,7 +853,15 @@ async function main() {
           throw Error(`Invalid update endpoint: ${name}; a clean HTTPS URL is required`)
       }
     }
-    if (process.env.GITHUB_OUTPUT) await appendFile(process.env.GITHUB_OUTPUT, `enabled=${enabled}\n`)
+    let output = `enabled=${enabled}\n`
+    if (values["require-built-in"]) {
+      if (!enabled) throw Error("Built-in update feeds are required for a tagged release")
+      const s3 = readS3Config()
+      const configured = process.env.LOGINOM_AI_AGENT_UPDATE_FEED?.trim()
+      const feed = configured ? new URL(configured).href : new URL(presignUpdateGet(s3, "probe")).origin + "/"
+      output += `feed=${feed}\n`
+    }
+    if (process.env.GITHUB_OUTPUT) await appendFile(process.env.GITHUB_OUTPUT, output)
     console.log("Update feeds: " + (enabled ? "enabled" : "disabled explicitly or for an unverified candidate"))
     return
   }
@@ -851,21 +878,13 @@ async function main() {
       else await signRelease(dir, values.version, values["min-supported"] ?? values.version, key, keys)
       return
     }
-    const readConfig =
-      command === "verify-public"
-        ? parseUpdateS3Config({
-            endpoint: process.env.LOGINOM_UPDATES_S3_ENDPOINT,
-            region: process.env.LOGINOM_UPDATES_S3_REGION,
-            bucket: process.env.LOGINOM_UPDATES_S3_BUCKET,
-            accessKeyId: process.env.LOGINOM_UPDATES_S3_READ_ACCESS_KEY,
-            secretAccessKey: process.env.LOGINOM_UPDATES_S3_READ_SECRET_KEY,
-          })
-        : undefined
+    const readConfig = command === "verify-public" ? readS3Config() : undefined
     const configuredBase = values["feed-base"] ?? process.env.LOGINOM_AI_AGENT_UPDATE_FEED
     if (!configuredBase && (!process.env.LOGINOM_UPDATES_S3_ENDPOINT || !process.env.LOGINOM_UPDATES_S3_BUCKET))
       throw Error("Missing S3 configuration")
     const storageBase = new URL(configuredBase || process.env.LOGINOM_UPDATES_S3_ENDPOINT!)
     if (!configuredBase) storageBase.hostname = process.env.LOGINOM_UPDATES_S3_BUCKET + "." + storageBase.hostname
+    if (!storageBase.pathname.endsWith("/")) storageBase.pathname += "/"
     const base = storageBase.href
     if (!base) throw Error("Missing feed base")
     const target = channel(values.channel ?? "")

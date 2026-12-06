@@ -5,6 +5,7 @@ import { Wsl } from "./contract"
 import { createWslRuntime, type WslRuntime } from "./runtime"
 import { createWslServersController, wslServerIdForDistro } from "./servers"
 import { spawnWslSidecar } from "./sidecar"
+import type { WslWindowsDownloads } from "./windows-downloads"
 
 // A record is kept when it names a distro; an id that is missing or not a non-empty string is derived from the distro.
 const Distro = Schema.Struct({ distro: Schema.NonEmptyString })
@@ -17,6 +18,8 @@ const Saved = Schema.Struct({ servers: Schema.Array(Schema.Unknown) })
 
 type WslCliAdapter = {
   discover: () => string
+  allowWindowsDownloads: () => Promise<boolean>
+  windowsDownloads: WslWindowsDownloads
   /** Variables the server must not inherit, such as those that choose where the CLI keeps its data. */
   unset: readonly string[]
   install: (input: {
@@ -32,7 +35,7 @@ export function setupWsl(ctx: MainContext, cli: WslCliAdapter) {
   const packaged = ctx.app.packaged
   const desktopLog = ctx.log
   const t = ctx.t
-  const runtime = createWslRuntime(t, cli)
+  const runtime = createWslRuntime(t, { ...cli, signal: ctx.signal })
 
   // The distros main serves; stored before in the desktop settings file. Read leniently like that file: one bad record
   // must not drop the others.

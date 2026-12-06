@@ -81,7 +81,7 @@ returning-user cases keep the GPU shader caches their build compiled in earlier 
 them; `first launch` starts each launch without them. `--why always` adds a profiled
 launch per build: the main process and the renderer, both from their first statement.
 
-A packaged build registers its URI handler when it starts, even from the bench. On Windows the handler uses the
-channel's executable basename as the scheme. On macOS and Linux the scheme is `loginom-ai-agent`. The installed app
-takes the registration back on its next launch. Those channels run with `HTTPS_PROXY` pointed at a
+A packaged build registers its own URI handler when it starts, even from the bench. On Windows, macOS and Linux
+the schemes are `loginom-ai-agent` for prod, `loginom-ai-agent-beta` for beta and `loginom-ai-agent-dev` for dev.
+The installed app for the same channel takes the registration back on its next launch. Those channels run with `HTTPS_PROXY` pointed at a
 closed port (`--offline` forces it for dev) so the updater's first check fails fast instead of reaching GitHub.

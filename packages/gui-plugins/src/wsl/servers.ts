@@ -10,7 +10,7 @@ import {
   type WslMachineEffect,
   type WslMachineEvent,
 } from "./machine"
-import type { WslCliBuild, WslRuntime } from "./runtime"
+import { WslNetworkBlockedError, type WslCliBuild, type WslRuntime } from "./runtime"
 
 type RunningSidecar = {
   stop: () => Promise<void>
@@ -144,18 +144,29 @@ export function createWslServersController(options: WslServersControllerOptions)
   }
 
   const listDistros = async () => {
-    const [installed, online] = await Promise.all([runtime.listInstalled(), runtime.listOnline()])
+    const [installed, catalog] = await Promise.all([
+      runtime.listInstalled(),
+      runtime
+        .listOnline()
+        .then((online) => ({ online, onlineBlocked: false }))
+        .catch((error) => {
+          if (error instanceof WslNetworkBlockedError) return { online: [], onlineBlocked: true }
 
-    return { installed, online }
+          options.log("error", "wsl catalog unavailable", { message: message(error) })
+          return { online: [], onlineBlocked: false }
+        }),
+    ])
+
+    return { installed, ...catalog }
   }
 
   const hostJob = async (job: WslHostJob, attempt: string): Promise<WslMachineEvent> => {
     if (job === "probe-runtime") return { type: "runtime.probed", attempt, runtime: await runtime.probeRuntime() }
 
     if (job === "refresh-distros") return { type: "distros.listed", attempt, ...(await listDistros()) }
-    await runtime.installRuntimeElevated()
+    const restartRequired = await runtime.installRuntimeElevated()
 
-    return { type: "runtime.installed", attempt, runtime: await runtime.probeRuntime() }
+    return { type: "runtime.installed", attempt, runtime: await runtime.probeRuntime(), restartRequired }
   }
 
   const distroJob = async (
@@ -175,7 +186,10 @@ export function createWslServersController(options: WslServersControllerOptions)
       await runtime.installDistro(distro)
       const lists = await listDistros()
 
-      return { type: "distro.installed", distro, attempt, ...lists, probe: await runtime.probeDistro(distro) }
+      const probe = lists.onlineBlocked || !lists.installed.some((item) => item.name === distro)
+        ? undefined
+        : await runtime.probeDistro(distro)
+      return { type: "distro.installed", distro, attempt, ...lists, probe }
     }
 
     await options.installCli(distro, options.cli)
