@@ -1362,10 +1362,11 @@ export async function createBridge(config, session, { browserTransport: managedB
                     reason:'SAVE_STATE_UNCONFIRMED',instruction:'Start browser recovery for this save yourself; do not ask the user to act in the interface.'}}:{})})});
               }
               if(admission && savedOutcome.operation_id===lastSavedPackage?.operation_id) {
-                const refreshVersion = request.params.name === 'dock_operation_inspect' && admission.confirmedFileVersion;
-                if(!admission.savedGraph || refreshVersion) {
+                const expectedVersion = newlyConfirmed ? undefined : admission.confirmedFileVersion;
+                if(!admission.savedGraph || expectedVersion) {
                   await readSaveGraph(admission,savedOutcome.operation_id,session.metadata.workspacePreparation?.state,
-                    !workspaceBindingAdvice && savedOutcome.cleanup_complete===true ? savedState : undefined);
+                    !workspaceBindingAdvice && savedOutcome.cleanup_complete===true ? savedState : undefined,
+                    expectedVersion);
                 } else if (savedFileRead) {
                   await savedFileReleased();
                 }

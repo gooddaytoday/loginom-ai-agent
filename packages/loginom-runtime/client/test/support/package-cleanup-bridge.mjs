@@ -1823,7 +1823,8 @@ for(const fault of ['none','transport'])test('ambiguous reopen then confirmed ov
 });
 
 for(const scenario of ['different graph','matching graph','matching graph with replacement',
-  'checkpoint control','checkpoint replaced before reread','Save As replaced before reread','inspect after replacement','separate copy','separate copy after lost binding',
+  'checkpoint control','checkpoint replaced before reread','Save As replaced before reread','inspect after replacement',
+  'checkpoint replay after replacement','Save As replay after replacement','separate copy','separate copy after lost binding',
   'separate copy after lost binding with replacement','P4a inspect confirms first checkpoint',
   'P4b replay confirms first checkpoint','P6 inspect confirms first checkpoint after replacement','dirty after verified Save As',
   'dirty after replacing saved bytes','dirty after unverified Save As','dirty after preparing again','dirty across runtime restart',
@@ -1834,9 +1835,11 @@ test('checkpoint access for an agent-created package: '+scenario,async t=>{
   const replacedBeforeInspection=scenario.startsWith('P6');
   const replacedBeforeDirtyCheckpoint=scenario==='dirty after replacing saved bytes';
   const mismatch=scenario==='different graph', dirty=scenario.startsWith('dirty'), separate=scenario.startsWith('separate copy')||!!confirmation;
-  const checkpointProbe=['checkpoint control','checkpoint replaced before reread','inspect after replacement'].includes(scenario);
+  const replayAfterReplacement=scenario.endsWith('replay after replacement');
+  const checkpointProbe=['checkpoint control','checkpoint replaced before reread','inspect after replacement',
+    'checkpoint replay after replacement'].includes(scenario);
   const replaceBeforeSaveAsRead=scenario==='Save As replaced before reread';
-  const graphReadback=checkpointProbe||replaceBeforeSaveAsRead
+  const graphReadback=checkpointProbe||replaceBeforeSaveAsRead||replayAfterReplacement
     ||['different graph','matching graph','matching graph with replacement'].includes(scenario);
   const replacedAfterConfirmation=scenario==='matching graph with replacement';
   const lostBinding=scenario.startsWith('separate copy after lost binding');
@@ -1847,20 +1850,26 @@ test('checkpoint access for an agent-created package: '+scenario,async t=>{
   const moduleId='27cb94a9-f6e9-35ff-80b7-bc7d01ba6aa7';
   const calculatorId='9cfc49f4-987a-43bf-920f-5f2b81f0b893';
   const calculator={id:calculatorId,label:'Calculator'};
-  async function packageBytes(editor) {
+  const source={id:'c64a56ab-afac-4cff-8abe-92a2a795155f',label:'Source'};
+  const outputPort='48a7bef5-cf29-4798-bf3d-dcbaf5649425',inputPort='dbbaa288-8395-48a2-b73c-75e1e8701b94';
+  const nodes=replayAfterReplacement?[source,calculator]:[calculator];
+  const links=replayAfterReplacement?[[source.id,outputPort,calculatorId,inputPort]]:[];
+  const sourceXml=replayAfterReplacement?`<Item Guid="${source.id}" DisplayName="${source.label}"/>`:'';
+  const linkXml=replayAfterReplacement?`<Links><Item><SourcePort NodeGuid="${source.id}" PortGuid="${outputPort}"/>
+      <TargetPort NodeGuid="${calculatorId}" PortGuid="${inputPort}"/></Item></Links>`:'';
+  async function packageBytes(multiplier) {
     const archive=new ZipWriter(new Uint8ArrayWriter(),{useWebWorkers:false});
     await archive.add('PackageIndex.xml',new TextReader('<PackageIndex><Units><Item BasePath="Unit_0"><Unit XMLFile="Unit_0/Unit.xml"/><Info XMLFile="Unit_0/Info.xml"/></Item></Units></PackageIndex>'));
     await archive.add('Unit_0/Info.xml',new TextReader(`<Info Guid="${moduleId}" Name="Unit1" DisplayName="Module"/>`));
-    const formula=editor==='other'?'amount * 2':editor==='agent'?'amount * 3':'amount * 4';
     await archive.add('Unit_0/Unit.xml',new TextReader(`<Unit xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><WorkFlow>
-      <Nodes><Item Guid="${calculatorId}" DisplayName="Calculator"><Component>
-      <Engine xsi:type="TBGCalcData"><Expressions><Item Name="amount_double" DataType="dtFloat" Expression="${formula}"/></Expressions></Engine>
-      </Component></Item></Nodes></WorkFlow></Unit>`),{level:0});
+      <Nodes>${sourceXml}<Item Guid="${calculatorId}" DisplayName="Calculator"><Component>
+      <Engine xsi:type="TBGCalcData"><Expressions><Item Name="amount_double" DataType="dtFloat" Expression="amount * ${multiplier}"/></Expressions></Engine>
+      </Component></Item></Nodes>${linkXml}</WorkFlow></Unit>`),{level:0});
     return Buffer.from(await archive.close());
   }
-  const savedFixture=await packageBytes('agent');
-  const saveGraph={workflowPath:[moduleId],nodes:[calculator],links:[],modules:[{id:moduleId,name:mismatch?'Unrelated':'Unit1',label:'Module',
-    workflow:{nodes:[calculator],serviceNodes:[],links:[],serviceLinks:[]}}]};
+  const savedFixture=await packageBytes(3);
+  const saveGraph={workflowPath:[moduleId],nodes,links,modules:[{id:moduleId,name:mismatch?'Unrelated':'Unit1',label:'Module',
+    workflow:{nodes,serviceNodes:[],links,serviceLinks:[]}}]};
   const f=current={scenario:'draft-navigated',events:[],busy:false,saves:0,path,receipts:new Map(),catalog,savedFixture,saveGraph,
     confirmation,restartConfirmation,loseId:confirmation?'first-save':undefined,nativeSavedVersions:new Map(),
     reopen:dirty||graphReadback,verifiedReopen:dirty||graphReadback,dirtyAfterSaveAs:dirty,
@@ -1877,7 +1886,7 @@ test('checkpoint access for an agent-created package: '+scenario,async t=>{
     verifiedVersion:async file=>file===path?{hash:serverHash(),size:serverBytes.length,mtime:'2026-11-27T15:00:00.000Z'}:null,
   }};
   if (replaceBeforeSaveAsRead || scenario==='checkpoint replaced before reread') {
-    const replacement=await packageBytes('other');
+    const replacement=await packageBytes(2);
     assert.equal(replacement.length,savedFixture.length);
     let armed=false;
     const push=f.events.push.bind(f.events);
@@ -1894,7 +1903,7 @@ test('checkpoint access for an agent-created package: '+scenario,async t=>{
     };
   }
   if (replacedAfterConfirmation) {
-    const replacement=await packageBytes('other');
+    const replacement=await packageBytes(2);
     assert.equal(replacement.length,savedFixture.length);
     assert.notDeepEqual(replacement,savedFixture);
     f.onSavedState=()=>{serverBytes=f.savedFixture=replacement;};
@@ -1916,6 +1925,28 @@ test('checkpoint access for an agent-created package: '+scenario,async t=>{
       return JSON.parse(reply.content[0].text);
     }finally{await client.close();await bridge.close();}
   }
+  async function replaySave(client,reply,action_key,parameters) {
+    assert.equal(JSON.parse(reply.content[0].text).output.persisted_content_verified,true,reply.content[0].text);
+    const saves=f.saves;
+    const replay=async()=>{
+      const {content}=await client.callTool({name:'dock_action_run',arguments:{action_key,parameters,operation_id:'first-save'}});
+      const outcome=JSON.parse(content[0].text);
+      assert.equal(outcome.status,'SUCCEEDED',content[0].text);
+      assert.equal(f.saves,saves);
+      return outcome.output.persisted_content_verified;
+    };
+    assert.equal(await replay(),true);
+    const verified=[];
+    for (const multiplier of [1,2,4,5]) {
+      const replacement=await packageBytes(multiplier);
+      assert.equal(replacement.length,savedFixture.length);
+      assert.notDeepEqual(replacement,savedFixture);
+      serverBytes=f.savedFixture=replacement;
+      verified.push(await replay());
+      assert.ok(serverBytes.equals(replacement));
+    }
+    assert.deepEqual(verified,[false,false,false,false]);
+  }
   const followupAllowed=scenario==='dirty after verified Save As';
   const open={intent:'open_package',package_path:path};
   const finishSave=dirty&&scenario!=='dirty across runtime restart'?async(client,reply)=>{
@@ -1935,7 +1966,7 @@ test('checkpoint access for an agent-created package: '+scenario,async t=>{
         assert.equal(JSON.parse(refused.content[0].text).status,'NOT_APPLIED');
       }
     }
-    const replacement=replacedBeforeDirtyCheckpoint?await packageBytes('other'):null;
+    const replacement=replacedBeforeDirtyCheckpoint?await packageBytes(2):null;
     if(replacement)serverBytes=f.savedFixture=replacement;
     const finished=await client.callTool({name:advice.next_step.tool,arguments:{
       ...advice.next_step.arguments,operation_id:'finishing-checkpoint'}});
@@ -1948,7 +1979,7 @@ test('checkpoint access for an agent-created package: '+scenario,async t=>{
   }:undefined;
   const destination={path:secondPath,conflict_policy:'fail'};
   const copyInSameRuntime=async (client,reply)=>{
-    const replacement=replacedBeforeBinding?await packageBytes('other'):null;
+    const replacement=replacedBeforeBinding?await packageBytes(2):null;
     if(lostBinding){
       assert.equal(JSON.parse(reply.content[0].text).status,'SUCCEEDED');
       const advice=JSON.parse(reply.content.find(block=>block.text?.startsWith('{"kind":"dock_saved_package_workspace"')).text);
@@ -1974,7 +2005,7 @@ test('checkpoint access for an agent-created package: '+scenario,async t=>{
     }
     if(confirmation){
       assert.equal(JSON.parse(reply.content[0].text).status,'AMBIGUOUS');
-      const foreignBytes=replacedBeforeInspection?await packageBytes('other'):null;
+      const foreignBytes=replacedBeforeInspection?await packageBytes(2):null;
       if(foreignBytes)serverBytes=f.savedFixture=foreignBytes;
       f.loseId=undefined;
       const settledReply=await client.callTool(confirmation==='inspect'
@@ -2033,7 +2064,8 @@ test('checkpoint access for an agent-created package: '+scenario,async t=>{
     assert.equal(copied.output.package_ref.path,secondPath);
   };
   const created=await runRuntime({intent:'new_draft'},separate?'package.save_checkpoint':'package.save_as',checkpointProbe?'create-save':'first-save',
-    undefined,undefined,separate?copyInSameRuntime:finishSave);
+    undefined,undefined,replayAfterReplacement&&!checkpointProbe?(client,reply)=>replaySave(client,reply,'package.save_as',{path})
+      :separate?copyInSameRuntime:finishSave);
   assert.equal(created.status,confirmation?'AMBIGUOUS':'SUCCEEDED',JSON.stringify(created));
   if (graphReadback) {
     assert.equal(created.output.persisted_content_verified,!mismatch&&!replacedAfterConfirmation&&!replaceBeforeSaveAsRead);
@@ -2041,18 +2073,21 @@ test('checkpoint access for an agent-created package: '+scenario,async t=>{
     f.reopen=f.verifiedReopen=false;
   }
   if(replacedBeforeBinding||confirmation) return;
+  if(replayAfterReplacement&&!checkpointProbe) return;
   f.scenario='opened-clean';
   if (checkpointProbe) {
     f.checkpointInPlace=true;
+    const parameters={path,conflict_policy:'replace'};
     const checkpoint=await runRuntime(open,'package.save_checkpoint','first-save',packageCopy,undefined,async(client,reply)=>{
+      if (replayAfterReplacement) return replaySave(client,reply,'package.save_checkpoint',parameters);
       if (scenario!=='inspect after replacement') return;
       assert.equal(JSON.parse(reply.content[0].text).output.persisted_content_verified,true,JSON.stringify(reply));
-      serverBytes=f.savedFixture=await packageBytes('other');
+      serverBytes=f.savedFixture=await packageBytes(2);
       const inspected=await client.callTool({name:'dock_operation_inspect',arguments:{operation_id:'first-save'}});
       const {outcome}=JSON.parse(inspected.content[0].text).output;
       assert.equal(outcome.status,'SUCCEEDED');
       assert.equal(outcome.output.persisted_content_verified,false);
-    },{path,conflict_policy:'replace'});
+    },parameters);
     assert.equal(checkpoint.action_key,'package.save_checkpoint');
     assert.equal(checkpoint.status,'SUCCEEDED');
     assert.equal(checkpoint.output.persisted_content_verified,scenario!=='checkpoint replaced before reread');
@@ -2063,7 +2098,7 @@ test('checkpoint access for an agent-created package: '+scenario,async t=>{
     const operation_id='reopened-checkpoint';
     const parameters={path,conflict_policy:'replace'};
     const save={name:'dock_action_run',arguments:{action_key:'package.save_checkpoint',parameters,operation_id}};
-    const newBytes=await packageBytes('updated');
+    const newBytes=await packageBytes(4);
     f.onSave=()=>{
       serverBytes=f.savedFixture=newBytes;
       if(restartConfirmation==='direct') f.saveGraph={...saveGraph,modules:[]};

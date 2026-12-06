@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createHash} from 'node:crypto';
+import {createHash,webcrypto} from 'node:crypto';
 import {runInNewContext} from 'node:vm';
 import {mkdtemp,readFile,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -20,6 +20,7 @@ import {withStorageIdentity} from '../lib/storage-policy.mjs';
 import {readPreparedNodeContext} from '../lib/node-context.mjs';
 import {readUserVariablesSnapshot} from '../lib/crosstable-variables.mjs';
 import {makePackageCleanupCode} from '../lib/package-cleanup.mjs';
+import {readPackageState} from '../lib/package-state.mjs';
 import {createProtectedOperation} from '../../src/protected-operation.mjs';
 import {createStepRetry} from '../lib/step-retry.mjs';
 import {makeWorkspacePrepareCode,makeWorkspaceStepCode} from '../lib/workspace.mjs';
@@ -1554,7 +1555,7 @@ async function continuationPage() {
  const page=linkPage();await page.execute('async page=>true');
  class WorkFlowTreeNode{};page.app.WorkFlowTreeNode=WorkFlowTreeNode;
  let pkg=new page.app.PackageTreeNode(),flow=new WorkFlowTreeNode();flow.ParentNode=pkg;
- let tab={tid:page.tabTid,getAttribute(){return this.tid;},classList:{contains:name=>name==='x-tab-active'}};
+ let tab={tid:page.tabTid,isConnected:true,getAttribute(){return this.tid;},classList:{contains:name=>name==='x-tab-active'}};
  const card={Controller:{FController:page.model,Node:{data:{node:flow}}}};
  page.app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab=()=>card;
  let parentLength=0;const components=new Map();
@@ -1585,7 +1586,7 @@ async function continuationPage() {
  return {page,flow,card,reopenNative(){
   pkg=new page.app.PackageTreeNode();flow=new WorkFlowTreeNode();flow.ParentNode=pkg;
   card.Controller.Node.data.node=flow;
-  tab={tid:page.tabTid,getAttribute(){return this.tid;},classList:{contains:name=>name==='x-tab-active'}};
+  tab={tid:page.tabTid,isConnected:true,getAttribute(){return this.tid;},classList:{contains:name=>name==='x-tab-active'}};
   return pkg;
  }};
 }
@@ -1616,6 +1617,82 @@ async function restSavePage(modified, restReference = true) {
  page.click=async item=>{if(item.symbol==='native-save'){page.events.push('native_save');page.save();page.menu=false;return;}return click(item);};
  return page;
 }
+
+test('Save and Save As keep file-version evidence tied to the operation that wrote it',async()=>{
+ const page=await restSavePage([false],false);
+ const binding={...page.storageBinding,loginom_build:build};
+ const form=page.app.Application.FInstance.FMainForm;
+ const {FServerConnection:connection}=form.FMapTree;
+ const prepared=page.context.__loginomDockPreparationV1.receipts.get('prepared');
+ const path='/user/data/packages/current.lgp',copy='/user/data/packages/copy.lgp';
+ const mtime='2026-11-27T15:00:00.000Z';
+ page.packagePath=path;
+ page.identity='Сценарий';
+ page.fileValue=path;
+ form.FReconnecting=false;
+ prepared.stepSession={connection,nativeSession:connection.Session};
+ page.context.crypto=webcrypto;
+ page.context.ReleaseObject=async()=>{};
+ Object.assign(page.context.bg,{
+  TBGFileOpenMode:{fomRead:0},TBGShareFileMode:{sfmShareDenyWrite:3},TBGFileInfoAttributes:{fiaReadOnly:2,fiaHidden:4},
+ });
+ const evaluate=page.evaluate.bind(page);
+ page.evaluate=(fn,arg)=>fn.name==='readSaveGraph'
+  ?Promise.resolve({workflowPath:['module'],modules:[{id:'module'}]}):evaluate(fn,arg);
+ await page.execute(`async page=>{
+  const session=bg.app.Application.FInstance.FMainForm.FMapTree.FServerConnection.Session;
+  const files=new Map();
+  const save=async()=>{
+   page.fixtureSave();
+   files.set(page.packagePath,page.fileBytes);
+   return true;
+  };
+  session.SavePackage=save;
+  session.SavePackageAs=save;
+  session.get_FileStorage=async()=>({
+   GetFileInfo:path=>({Size:files.get(path).length,Time:new Date(${JSON.stringify(mtime)}),Attributes:0}),
+   OpenFile:path=>page.readbackAvailable?{ReadBuffer:chunk=>chunk.set(files.get(path))}:null,
+  });
+  return (${readPackageState})({origin:'https://loginom.invalid',build:'${build}',documentId:'doc',
+   operationId:'prepared',account:'save-user',sessionId:'save-session',trackCopyPath:true,observeSavesOnly:true});
+ }`);
+ page.fixtureSave=page.save.bind(page);
+ page.save=()=>{
+  const session=connection.Session;
+  const pack=form.FMapTree.PackageNodes.Items(0);
+  return page.fileValue===page.packagePath
+   ?session.SavePackage(pack.Package):session.SavePackageAs(pack.Package,page.fileValue);
+ };
+ const engine=runtime(page,{getStorageBinding:()=>binding,
+  execute:(code,options)=>page.execute(withStorageIdentity(code,binding,options?.storageSession))});
+ const save=(action,destination,operationId)=>engine.run(action,{path:destination,conflict_policy:'fail'},{operationId});
+ const version=bytes=>({mtime,size:bytes.length,hash:saveReadHash(bytes)});
+ page.readbackAvailable=true;
+ const original=page.fileBytes=Buffer.from('native Save writes these bytes');
+ const saved=await save('package.save_checkpoint',path,'save');
+ assert.equal(saved.status,'SUCCEEDED',JSON.stringify(saved));
+ assert.deepEqual(engine.savedVersion('save'),version(original));
+ assert.deepEqual(await save('package.save_checkpoint',path,'save'),saved);
+ assert.deepEqual(engine.savedVersion('save'),version(original));
+ assert.equal(page.saveWrites,1);
+ assert.equal(page.events.includes('native_save'),true);
+
+ const copiedBytes=page.fileBytes=Buffer.from('Save As writes a different version');
+ const copied=await save('package.save_as',copy,'save-as');
+ assert.equal(copied.status,'SUCCEEDED',JSON.stringify(copied));
+ assert.equal(copied.output.package_ref.path,copy);
+ assert.deepEqual(engine.savedVersion('save-as'),version(copiedBytes));
+ assert.equal(page.saveWrites,2);
+ assert.equal(JSON.stringify([saved,copied]).includes('private_save_version'),false);
+
+ page.readbackAvailable=false;
+ page.fileBytes=Buffer.from('new Save with unavailable readback');
+ const next=await save('package.save_checkpoint',copy,'next-save');
+ assert.equal(next.status,'SUCCEEDED',JSON.stringify(next));
+ assert.equal(engine.savedVersion('next-save'),undefined);
+ assert.deepEqual(engine.savedVersion('save-as'),version(copiedBytes));
+ assert.equal(page.saveWrites,3);
+});
 
 for(const action of ['package.save_checkpoint','package.save_as'])
 for(const switchAt of ['before read','during read','after read'])
