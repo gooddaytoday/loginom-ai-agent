@@ -315,68 +315,76 @@ async function inSavedFileTab(page, options) {
         owner.verify();
         if (owner.workspace.getActiveTab() !== (files ?? owner.card)) throw Error('Saved package read tab changed');
       };
-      let downloader, readTimer, cleanupTimer, opening;
+      let readTimer, cleanupTimer, opening;
       const deadline = new Promise((_, reject) => {
         readTimer = setTimeout(() => reject(Error('Saved package read timed out')), 9000);
       });
       const dispose = async () => {
-        const acquired = await opening;
-        if (downloader) {
-          if (acquired && await downloader.ReleaseStreamObj() === false) throw Error('Saved package stream release refused');
-          const result = await downloader.Dispose();
-          if (result === false || !downloader.IsDisposed || (acquired && !downloader.IsStreamReleased()))
-            throw Error('Saved package stream did not close');
-        }
+        const stream = await opening?.catch(() => null);
+        if (stream && await ReleaseObject(stream, true) === false) throw Error('Saved package stream release refused');
         owner.release.released = true;
       };
       try {
         verify();
         const name = owner.path.split('/').at(-1), dir = owner.path.slice(0, -name.length);
-        if (bg.TBGFileOpenMode.fomRead !== 0) throw Error('Native read-only mode changed');
+        const readMode = bg.TBGFileOpenMode.fomRead;
+        if (readMode !== 0) throw Error('Native read-only mode changed');
         const storage = files ? files.Controller.FController.FFileStorage : await Promise.race([owner.getStorage(), deadline]);
-        const fileExists = await Promise.race([(async () => {
+        const fileVersion = async () => {
           const info = await storage.GetFileInfo(owner.path);
-          if (info) {
-            await ReleaseObject(info, true);
-            return true;
-          }
-          if (await storage.DirectoryExists(dir.slice(0,-1) || '/') !== true) return null;
-          const list = await storage.FileInfoList;
-          const {fiaNormalFilesOnly, fiaHidden} = bg.TBGFileInfoAttributes;
-          if (!Number.isInteger(fiaNormalFilesOnly) || !Number.isInteger(fiaHidden)) throw Error('Saved package listing flags unavailable');
-          const items = await list.GetFileInfoItemsEx(dir, [name], fiaNormalFilesOnly | fiaHidden);
-          if (!items) throw Error('Saved package directory listing unavailable');
-          let shown = false, found = false;
+          if (!info) return null;
           try {
-            (await bg.selectAllAsync(items, item => [item.FileName]))(rows => {
-              bg.forEach(rows, row => {
-                if (typeof row.FileName !== 'string') throw Error('Invalid saved package directory listing');
-                if (row.FileName.toLowerCase() === name.toLowerCase()) found = true;
+            const size = await info.Size, attributes = await info.Attributes, time = await info.Time;
+            const {fiaReadOnly, fiaHidden} = bg.TBGFileInfoAttributes ?? {};
+            if (!Number.isInteger(fiaReadOnly) || !Number.isInteger(fiaHidden)
+              || !Number.isInteger(attributes) || (attributes & ~(fiaReadOnly | fiaHidden)) !== 0
+              || !(time instanceof Date)) throw Error('Saved package version unavailable');
+            return {size, attributes, mtime:time.toISOString()};
+          } finally { await ReleaseObject(info, true); }
+        };
+        const before = await Promise.race([fileVersion(), deadline]);
+        verify();
+        if (!before) {
+          const fileExists = await Promise.race([(async () => {
+            if (await storage.DirectoryExists(dir.slice(0,-1) || '/') !== true) return null;
+            const list = await storage.FileInfoList;
+            const {fiaNormalFilesOnly, fiaHidden} = bg.TBGFileInfoAttributes;
+            if (!Number.isInteger(fiaNormalFilesOnly) || !Number.isInteger(fiaHidden)) throw Error('Saved package listing flags unavailable');
+            const items = await list.GetFileInfoItemsEx(dir, [name], fiaNormalFilesOnly | fiaHidden);
+            if (!items) throw Error('Saved package directory listing unavailable');
+            let shown = false, found = false;
+            try {
+              (await bg.selectAllAsync(items, item => [item.FileName]))(rows => {
+                bg.forEach(rows, row => {
+                  if (typeof row.FileName !== 'string') throw Error('Invalid saved package directory listing');
+                  if (row.FileName.toLowerCase() === name.toLowerCase()) found = true;
+                });
+                shown = true;
               });
-              shown = true;
-            });
-          } finally { await ReleaseObject(items, true); }
-          return shown && !found ? false : null;
-        })(), deadline]);
-        verify();
-        if (fileExists !== true) return {fileExists};
-        downloader = new bg.filestorage.FileDownloader(name, dir, storage);
-        if (downloader.FullFilename !== owner.path) throw Error('Native saved path differs');
-        const size = await Promise.race([downloader.GetFileSize(), deadline]);
+            } finally { await ReleaseObject(items, true); }
+            return shown && !found ? false : null;
+          })(), deadline]);
+          verify();
+          return {fileExists};
+        }
+        const {size, mtime, attributes} = before;
         if (!Number.isSafeInteger(size) || size < 1 || size > owner.limit) throw Error('Saved package size outside bound');
-        verify();
-        opening = Promise.resolve().then(() => downloader.GetFileStream());
+        const share = bg.TBGShareFileMode?.sfmShareDenyWrite;
+        if (!Number.isInteger(share)) throw Error('Saved package read share mode unavailable');
+        opening = Promise.resolve().then(() => storage.OpenFile(owner.path, readMode, share));
         const stream = await Promise.race([opening, deadline]);
-        if (downloader.FShareDenyNone) throw Error('Saved package does not have an exclusive read');
-        const mtime = await Promise.race([(async () => {
-          const stat = await storage.GetFileInfo(owner.path);
-          if (!stat) throw Error('Saved package version unavailable');
-          try {
-            const time = await stat.Time;
-            if (!(time instanceof Date) || await stat.Size !== size) throw Error('Saved package version unavailable');
-            return time.toISOString();
-          } finally { await ReleaseObject(stat, true); }
-        })(), deadline]);
+        if (!stream) return {fileExists:null};
+        verify();
+        const verifyVersion = async () => {
+          verify();
+          const streamSize = await Promise.race([stream.Size, deadline]);
+          if (streamSize !== undefined && streamSize !== size) throw Error('Saved package stream size changed');
+          const current = await Promise.race([fileVersion(), deadline]);
+          verify();
+          if (current?.size !== size || current.mtime !== mtime || current.attributes !== attributes)
+            throw Error('Saved package version changed while reading');
+        };
+        await verifyVersion();
         const bytes = new Uint8Array(size);
         for (let offset = 0; offset < size; offset += 16384) {
           verify();
@@ -384,7 +392,7 @@ async function inSavedFileTab(page, options) {
           await Promise.race([stream.ReadBuffer(chunk), deadline]);
           bytes.set(chunk, offset);
         }
-        verify();
+        await verifyVersion();
         if (requireClean) {
           const modified = await Promise.race([owner.readModified(), deadline]);
           verify();

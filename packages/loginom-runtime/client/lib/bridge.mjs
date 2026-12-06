@@ -1325,13 +1325,11 @@ export async function createBridge(config, session, { browserTransport: managedB
               rememberCreatedWorkspace(admission,normalizedWorkspace);
             if (userProfile && newlyConfirmed)
               for (const continuation of saveContinuations) userWorkflows.remember(continuation);
-            // A package-copy Save reads the complete receipt; the model receives the compact reply.
-            const reply = copyAction ? actionReply(outcome, { userProfile })
-              : deliverAction(outcome, request.params.name === 'dock_workspace_observe');
-            if(normalizedWorkspace)reply.content.push({type:'text',text:JSON.stringify({kind:'dock_saved_package_workspace',
+            const saveNotes = [];
+            if(normalizedWorkspace)saveNotes.push({type:'text',text:JSON.stringify({kind:'dock_saved_package_workspace',
               document_id:normalizedWorkspace.document_id,workflow_ref:normalizedWorkspace.workflow_ref,package_ref:normalizedWorkspace.package_ref,
               instruction:'Save rebound the saved package. Issued document/workflow/node identities remain valid; this is their current tab and navigation.'})});
-            if(workspaceBindingAdvice)reply.content.push({type:'text',text:JSON.stringify(workspaceBindingAdvice)});
+            if(workspaceBindingAdvice)saveNotes.push({type:'text',text:JSON.stringify(workspaceBindingAdvice)});
             if(savedOutcome.status==='SUCCEEDED'&&['package.save_as','package.save_checkpoint'].includes(savedOutcome.action_key)&&savedOutcome.output?.package_ref?.path){
               let savedState;
               // Save As can reopen a package that Loginom immediately marks
@@ -1342,13 +1340,13 @@ export async function createBridge(config, session, { browserTransport: managedB
                 const advice=savedPackageStateAdvice(state,savedOutcome);
                 savedState=state;
                 await recordExecution({phase:'saved_package_state_observed',operation_id:savedOutcome.operation_id,state,advice});
-                reply.content.push({type:'text',text:JSON.stringify(advice)});
+                saveNotes.push({type:'text',text:JSON.stringify(advice)});
               }catch{
                 // A read failure must not erase the completed save or invite
                 // a retry of an uncertain save gesture.
                 if(recovery.enabled)saveRecoveries.set(savedOutcome.operation_id,{path:savedOutcome.output.package_ref.path,
                   document_id:session.metadata.workspacePreparation?.state?.document_id});
-                reply.content.push({type:'text',text:JSON.stringify({kind:'dock_saved_package_state',save_operation_id:savedOutcome.operation_id,
+                saveNotes.push({type:'text',text:JSON.stringify({kind:'dock_saved_package_state',save_operation_id:savedOutcome.operation_id,
                   package_path:savedOutcome.output.package_ref.path,modified:null,state:'unavailable',
                   instruction:'The save receipt remains valid, but the current open package dirty state could not be verified. Do not claim that session cleanup is confirmed.',
                   ...(recovery.enabled?{next_step:{tool:'dock_browser_recovery',arguments:{action:'start',operation_id:savedOutcome.operation_id},
@@ -1376,13 +1374,25 @@ export async function createBridge(config, session, { browserTransport: managedB
                   }
                   await recordCreatedPackage(admission.path,savedOutcome.operation_id,version);
                 }
-                reply.content.push({type:'text',text:admission.savedFile?.fileExists===false
+                saveNotes.push({type:'text',text:admission.savedFile?.fileExists===false
                   ?'Перечитывание: в доступном каталоге файл по указанному пути не найден. Квитанция Save остаётся; не повторяйте Save без проверки.'
                   :savedGraphMessage(admission.savedGraph,maskSavedGraph)});
-                if(savedFileRead)reply.content.push({type:'text',text:JSON.stringify({status:'BLOCKED',
+                if(savedFileRead)saveNotes.push({type:'text',text:JSON.stringify({status:'BLOCKED',
                   operation_id:savedFileRead.operationId,...savedFileCleanupError()})});
               }
             }
+            // Keep the native operation receipt for reconciliation. The delivered
+            // Save can also attest to the separately verified persisted graph.
+            let delivered = outcome;
+            if (userProfile && ownedConfirmation && !copyAction && admission.savedFile?.packageGraphMatch === true
+                && admission.savedFile.evidence?.workflowGuidMatch === true && admission.savedGraph?.status === 'compared'
+                && !admission.savedGraph.changes.length && !admission.savedGraph.unchecked_sorting.length) {
+              const verified = {...savedOutcome, output:{...savedOutcome.output, persisted_content_verified:true}};
+              delivered = outcome === savedOutcome ? verified : {...outcome, output:{...outcome.output, outcome:verified}};
+            }
+            const reply = copyAction ? actionReply(outcome, { userProfile })
+              : deliverAction(delivered, request.params.name === 'dock_workspace_observe');
+            reply.content.push(...saveNotes);
             try {
               const verification = outcomeVerification(outcome, pinnedActions.actions.get(outcome.action_key));
               await recordExecution({ phase: 'verification_delivered', operation_id: outcome.operation_id, verification });

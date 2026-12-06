@@ -340,11 +340,11 @@ const noStream = ['missing','listing failed','access unknown'];
 for (const [title, scenarios] of [
   ['saved-file read releases the file for the next Save and closes only its own Files tab',
     ['success','owner check failed','read failed','return failed','read stalled','open stalled',
-      'release stalled','dispose stalled','reload stalled','existing',...noStream]],
+      'release stalled','reload stalled','existing',...noStream]],
   ['historical step reads from a manually opened tab of the same package and restores it',
     ['manual tab','dirty before read','dirty during read','different package','different session']],
-  ['confirmed Save returns bytes and version when the Files toolbar is unavailable',
-    ['files toolbar unavailable']],
+  ['confirmed Save verifies a native package through session storage',
+    ['files toolbar unavailable','open refused','version changed','size changed','attributes changed','stream size mismatch']],
 ]) test(title, async () => {
   const origin='https://loginom.invalid', path='/account/saved.lgp', tabTid='fixture-workflow';
   const browser=await chromium.launch({chromiumSandbox, executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER, args:['--no-proxy-server']});
@@ -360,16 +360,32 @@ for (const [title, scenarios] of [
     const executeAfterSave=Function('return '+makeSavedPackageGraphCode({...options,afterSave:true}))();
     const releaseStatus=Function('return '+makeSavedPackageReleaseCode(token))();
     const historical = scenarios.includes('manual tab');
+    const confirmedSave = scenarios.includes('files toolbar unavailable');
+    const bytes = confirmedSave ? parseSavedPackageBytes(await fixture()) : Buffer.of(42);
+    const saved = {fileExists:true,mtime,size:bytes.length,base64:bytes.toString('base64')};
     for (const scenario of scenarios) {
       await page.goto(origin);
-      await page.evaluate(({scenario,path,tabTid})=>{
+      await page.evaluate(({scenario,path,tabTid,bytes})=>{
         const workflow=document.querySelector('[data-tid="'+tabTid+'"]');
         class PackageTreeNode { PackageFileName=path; Package={}; HasRunningNodes(){return false;} }
-        const stat={Time:new Date('2026-11-27T15:00:00.000Z'),Size:1};
+        const stat={Time:new Date('2026-11-27T15:00:00.000Z'),Size:bytes.length,Attributes:0};
+        const changed = {
+          'version changed':{Time:new Date('2026-11-27T15:00:01.000Z')},
+          'size changed':{Size:bytes.length+1},
+          'attributes changed':{Attributes:2},
+        }[scenario];
         const lookupMiss=['missing','listing failed','access unknown'].includes(scenario);
         const listing=scenario==='access unknown'?[{FileName:'SAVED.LGP'}]:[];
         class FileStorageForm {
-          FFileStorage={GetFileInfo:filename=>filename===path&&!lookupMiss?stat:null,
+          FFileStorage={GetFileInfo:filename=>filename===path&&!lookupMiss
+              ? {...stat,...(readStarted&&changed)} : null,
+            async OpenFile(filename, mode, share) {
+              if (filename!==path || mode!==0 || share!==3) throw Error('Expected a deny-write read');
+              if (scenario==='open refused') throw Error('OpenFile refused');
+              if (scenario==='open stalled') await new Promise(resolve=>{finishOpening=resolve;});
+              locked=true;
+              return stream;
+            },
             DirectoryExists:directory=>directory==='/account',
             FileInfoList:{GetFileInfoItemsEx(directory,masks,attributes){
               if(directory!=='/account/'||masks[0]!=='saved.lgp'||attributes!==5)throw Error('Unexpected listing');
@@ -382,7 +398,7 @@ for (const [title, scenarios] of [
         filesTab.dataset.tid='fixture-files';
         filesTab.innerHTML='Files <button data-ref="closeEl">Close</button>';
         const files={Controller:{FController:new FileStorageForm()},tab:{el:{dom:filesTab}}};
-        let active=card, finishOpening, finishRelease, finishDisposal, locked=false, readStarted=false;
+        let active=card, finishOpening, finishRelease, locked=false, readStarted=false;
         const cards=[card];
         const mount=()=>{if(!cards.includes(files)){cards.push(files);document.body.append(filesTab);}};
         if(scenario==='existing')mount();
@@ -391,30 +407,15 @@ for (const [title, scenarios] of [
         const toolbar=document.querySelector('[data-tid$="btnFilestorage"]');
         toolbar.onclick=()=>{mount();active=files;};
         if(scenario==='files toolbar unavailable')toolbar.disabled=true;
-        class FileDownloader {
-          constructor(name,dir){this.FullFilename=dir+name;}
-          GetFileSize(){return 1;}
-          async GetFileStream(){
-            if(scenario==='open stalled')await new Promise(resolve=>{finishOpening=resolve;});
-            locked=true;
-            this.stream={ReadBuffer(chunk){
-              readStarted=true;
-              if(scenario==='read failed')throw Error('Read refused');
-              if(scenario==='read stalled')return new Promise(()=>{});
-              chunk[0]=42;
-            }};
-            return this.stream;
-          }
-          async ReleaseStreamObj(){
-            if(scenario==='release stalled')await new Promise(resolve=>{finishRelease=resolve;});
-            if(this.stream){locked=false;this.stream=null;}
-          }
-          async Dispose(){
-            if(['dispose stalled','reload stalled'].includes(scenario))await new Promise(resolve=>{finishDisposal=resolve;});
-            this.IsDisposed=true;
-          }
-          IsStreamReleased(){return !this.stream;}
-        }
+        const stream={
+          Size:scenario==='stream size mismatch' ? bytes.length+1 : bytes.length,
+          ReadBuffer(chunk) {
+            readStarted=true;
+            if (scenario==='read failed') throw Error('Read refused');
+            if (scenario==='read stalled') return new Promise(()=>{});
+            chunk.set(bytes);
+          },
+        };
         const session={
           get_FileStorage:async()=>files.Controller.FController.FFileStorage,
           IsPackageModified:async proxy=>{
@@ -429,9 +430,15 @@ for (const [title, scenarios] of [
           return active;
         },items:{items:cards}};
         globalThis.bg={app:{Version:'7.4.2',PackageTreeNode,Application:{FInstance:{FMainForm:{Items:{Workspace},FMapTree}}}},
-          TBGFileOpenMode:{fomRead:0},TBGFileInfoAttributes:{fiaNormalFilesOnly:1,fiaHidden:4},
-          selectAllAsync:async rows=>accept=>accept(rows),forEach:(rows,accept)=>rows.forEach(accept),filestorage:{FileDownloader}};
-        globalThis.ReleaseObject=()=>{};
+          TBGFileOpenMode:{fomRead:0},TBGShareFileMode:{sfmShareDenyWrite:3},
+          TBGFileInfoAttributes:{fiaNormalFilesOnly:1,fiaReadOnly:2,fiaHidden:4},
+          selectAllAsync:async rows=>accept=>accept(rows),forEach:(rows,accept)=>rows.forEach(accept),filestorage:{}};
+        globalThis.ReleaseObject=async(object, immediate)=>{
+          if (object!==stream) return;
+          if (!immediate) throw Error('Expected immediate file release');
+          if (['release stalled','reload stalled'].includes(scenario)) await new Promise(resolve=>{finishRelease=resolve;});
+          locked=false;
+        };
         const owner={packageNode:pack,request:'{"session":"session"}'};
         globalThis.__loginomDockPreparationV1={document,id:'doc',receipts:new Map([
           ['current',{...owner,phase:'verified',workflowId:'module-b',stepSession:{connection,nativeSession:session}}],
@@ -443,12 +450,23 @@ for (const [title, scenarios] of [
         globalThis.trySave=()=>locked?'locked':'saved';
         globalThis.finishOpening=()=>{finishOpening();};
         globalThis.finishRelease=()=>{finishRelease();};
-        globalThis.finishDisposal=()=>{finishDisposal();};
-      },{scenario,path,tabTid});
-      if (scenario==='files toolbar unavailable') {
-        assert.deepEqual(await executeAfterSave(page), {fileExists:true,mtime,size:1,base64:'Kg=='});
-        assert.deepEqual(await releaseStatus(page),{state:'released'});
-        assert.deepEqual(await page.evaluate(()=>globalThis.observedTabs()),{active:'workflow',files:false,readStarted:true});
+      },{scenario,path,tabTid,bytes:[...bytes]});
+      if (confirmedSave) {
+        if (scenario==='files toolbar unavailable') {
+          const result = await executeAfterSave(page);
+          assert.deepEqual(result, saved);
+          const file = parseSavedPackageRead(responseFor(result));
+          const {evidence} = await readSavedPackageFacts({file,before});
+          assert.equal(evidence.kind, 'savedFileRead');
+          assert.equal(evidence.file.hash, createHash('sha256').update(bytes).digest('hex'));
+          assert.equal(evidence.workflowGuidMatch, true);
+          assert.deepEqual(await page.evaluate(()=>globalThis.observedTabs()),{active:'workflow',files:false,readStarted:true});
+        } else {
+          await assert.rejects(executeAfterSave(page), scenario==='open refused'
+            ? /OpenFile refused/ : /Saved package (version|stream size)/);
+        }
+        assert.deepEqual(await releaseStatus(page),{state:'released'},scenario);
+        assert.equal(await page.evaluate(()=>globalThis.trySave()),'saved',scenario);
         continue;
       }
       if (historical) {
@@ -458,7 +476,7 @@ for (const [title, scenarios] of [
           assert.deepEqual(result, {saveRequired:true});
           assert.throws(() => parseSavedPackageBytes({content:[{type:'text',text:JSON.stringify(result)}]}),
             {code:'PACKAGE_SCHEMA_SAVE_REQUIRED'});
-        } else assert.deepEqual(await executeTarget(page), {fileExists:true,mtime,size:1,base64:'Kg=='});
+        } else assert.deepEqual(await executeTarget(page), saved);
         assert.deepEqual(await releaseStatus(page),{state:'released'},scenario);
         assert.deepEqual(await page.evaluate(()=>globalThis.observedTabs()),{
           active:'workflow',files:false,readStarted:scenario==='manual tab'||scenario==='dirty during read',
@@ -467,8 +485,8 @@ for (const [title, scenarios] of [
       }
       if (scenario.endsWith('failed') || scenario.endsWith('stalled')) await assert.rejects(execute(page), /Owner check refused|Read refused|Listing refused|Timeout|timed out/);
       else if(noStream.includes(scenario)) assert.deepEqual(await execute(page), {fileExists:scenario==='missing'?false:null});
-      else assert.deepEqual(await execute(page), {fileExists:true,mtime,size:1,base64:'Kg=='});
-      const unsettled = ['open stalled','release stalled','dispose stalled','reload stalled'].includes(scenario);
+      else assert.deepEqual(await execute(page), saved);
+      const unsettled = ['open stalled','release stalled','reload stalled'].includes(scenario);
       assert.deepEqual(await releaseStatus(page),{state:unsettled?'pending':'released'},scenario);
       if (scenario==='reload stalled') {
         await page.goto(origin);
@@ -480,7 +498,6 @@ for (const [title, scenarios] of [
         assert.equal(await page.evaluate(()=>globalThis.trySave()),'locked',scenario);
         await page.evaluate(()=>globalThis.finishRelease());
       }
-      if(scenario==='dispose stalled')await page.evaluate(()=>globalThis.finishDisposal());
       assert.deepEqual(await releaseStatus(page),{state:'released'},scenario);
       assert.equal(await page.evaluate(()=>globalThis.trySave()),'saved',scenario);
       assert.deepEqual(await page.evaluate(()=>globalThis.observedTabs()),{active:'workflow',files:scenario==='existing',

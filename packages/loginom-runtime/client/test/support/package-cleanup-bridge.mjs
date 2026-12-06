@@ -278,7 +278,11 @@ mock.module(new URL('../../lib/executor.mjs',import.meta.url).href,{namedExports
         if(checkpoint)Object.assign(result.output,{reopened:false,workflow_preserved:true});
       }
       if(f.recovered){result.output.reopened=false;if(f.saves===1){result.status='AMBIGUOUS';result.output={};}}
-      if(f.savedFixture){result.cleanup_complete=true;result.output.package_ref.active_identity=parameters.path;}
+      if(f.savedFixture){
+        result.cleanup_complete=true;
+        result.output.package_ref.active_identity=parameters.path;
+        result.output.persisted_content_verified=false;
+      }
       f.receipts.set(operationId,result);return f.loseId===operationId?{...result,status:'AMBIGUOUS'}:result;
     },
     inspect:async({operationId})=>f.inspection??{status:'SUCCEEDED',action_key:'operation.inspect',operation_id:operationId,
@@ -1103,6 +1107,7 @@ for(const {action_key,fileMissing,unknownPresence,refuseSavedRead} of [{action_k
    assert.equal(verificationRequest.original,true);
    const {savedPackageGraph:report}=response._meta.loginomFields;
    assert.equal(response._meta.loginom.savedPackageGraph,undefined);
+   assert.equal(saved.output.persisted_content_verified,false);
    const readUnavailable=fileMissing||unknownPresence||refuseSavedRead;
    assert.equal(report.status,readUnavailable?'unavailable':'compared');
    assert.equal(bridge.hasReadCleanupPending(),false);
@@ -1989,6 +1994,8 @@ test('checkpoint access for an agent-created package: '+scenario,async t=>{
   const created=await runRuntime({intent:'new_draft'},separate?'package.save_checkpoint':'package.save_as','first-save',
     undefined,undefined,separate?copyInSameRuntime:finishSave);
   assert.equal(created.status,confirmation?'AMBIGUOUS':'SUCCEEDED',JSON.stringify(created));
+  if(scenario==='matching graph' || scenario==='different graph')
+    assert.equal(created.output.persisted_content_verified,!mismatch);
   if(replacedBeforeBinding||confirmation) return;
   f.scenario='opened-clean';
   if(restartConfirmation){
