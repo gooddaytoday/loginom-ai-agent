@@ -1837,6 +1837,7 @@ for(const scenario of ['different graph','matching graph','matching graph with r
   'PROBE2 direct','PROBE2 inspect','PROBE2 replay',
   'restart after recovering first checkpoint binding','restart after inspected first checkpoint',
   'restart after inspected Save As in place','replacement after restart requires a copy',
+  'Save As from a verified reopened tab','Save As from a verified reopened tab after a disk change',
   'legacy unverified Save requires a copy','legacy unbound file version requires a copy',
   'Save As inspect with different bytes at the first observation',
   'Save As inspect with different bytes at confirmation','Save As inspect without version evidence',
@@ -1856,6 +1857,8 @@ test('checkpoint access for an agent-created package: '+scenario,async t=>{
   const legacyFileVersion=scenario==='legacy unbound file version requires a copy';
   const legacyRecord=legacyFileVersion||scenario==='legacy unverified Save requires a copy';
   const replacementAfterRestart=scenario==='replacement after restart requires a copy';
+  const saveFromReopenedTab=scenario.startsWith('Save As from a verified reopened tab');
+  const diskChangeWithOpenTab=scenario==='Save As from a verified reopened tab after a disk change';
   const saveAsAdvice=scenario==='what to do after an unverified replacement refusal';
   const replacedBeforeInspection=scenario.startsWith('P6');
   const replacedBeforeDirtyCheckpoint=scenario==='dirty after replacing saved bytes';
@@ -1890,7 +1893,8 @@ test('checkpoint access for an agent-created package: '+scenario,async t=>{
   const saveGraph={workflowPath:[moduleId],nodes:[calculator],links:[],modules:[{id:moduleId,name:mismatch?'Unrelated':'Unit1',label:'Module',
     workflow:{nodes:[calculator],serviceNodes:[],links:[],serviceLinks:[]}}]};
   const f=current={scenario:'draft-navigated',events:[],busy:false,saves:0,path,receipts:new Map(),catalog,savedFixture,saveGraph,
-    confirmation,restartConfirmation:restartConfirmation||restartAfterBinding||inspectAfterSave||replacementAfterRestart||legacyRecord||firstCheckpointControl,
+    confirmation,restartConfirmation:restartConfirmation||restartAfterBinding||inspectAfterSave||replacementAfterRestart
+      ||legacyRecord||firstCheckpointControl||saveFromReopenedTab,
     saveAsInPlace:inspectSaveAs,nativeSavedVersions:new Map(),
     versionInOriginalReceipt:(inspectAfterSave&&!missingSaveVersion)||replacedBeforeInspection,
     loseId:confirmation||inspectAfterSave?'first-save':undefined,
@@ -2145,6 +2149,35 @@ test('checkpoint access for an agent-created package: '+scenario,async t=>{
   }
   if(replacedBeforeBinding||confirmation||saveAsAdvice) return;
   f.scenario='opened-clean';
+  if(saveFromReopenedTab){
+    f.openNavigationPath=[{tid:'own;module',label:'Module'},{tid:'own;workflow',label:'Workflow'}];
+    const changedFile=diskChangeWithOpenTab?await packageBytes('other'):null;
+    if(changedFile)assert.equal(changedFile.length,savedFixture.length);
+    let nextEdit, overwrite;
+    const copied=await runRuntime(open,'package.save_as','save-reopened-copy',packageCopy,async(client,workspace)=>{
+      const firstEdit=await editNode(client,workspace,'edit-verified-version');
+      assert.equal(firstEdit.structuredContent?.status,'SUCCEEDED',JSON.stringify(firstEdit));
+      if(changedFile)serverBytes=f.savedFixture=changedFile;
+      nextEdit=await editNode(client,workspace,'edit-same-tab-again');
+      if(changedFile){
+        const reply=await client.callTool({name:'dock_action_run',arguments:{
+          operation_id:'replace-changed-file',action_key:'package.save_checkpoint',parameters:{path,conflict_policy:'replace'}}});
+        overwrite=JSON.parse(reply.content[0].text);
+      }
+    },undefined,destination);
+    assert.deepEqual({edit:nextEdit.structuredContent?.status,saveAs:copied.status,
+      overwrite:overwrite?.error?.code},{edit:'SUCCEEDED',saveAs:'SUCCEEDED',
+      overwrite:changedFile?'SAVED_PACKAGE_VERSION_UNVERIFIED':undefined});
+    if(changedFile){
+      assert.equal(overwrite.effect_possible,false);
+      assert.equal(overwrite.next_step?.arguments.action_key,'package.save_as');
+      assert.equal(overwrite.next_step?.arguments.parameters.conflict_policy,'fail');
+    }
+    assert.equal(copied.output.package_ref.path,secondPath);
+    assert.equal(f.saves,2);
+    assert.deepEqual(serverBytes,changedFile??savedFixture);
+    return;
+  }
   if(restartAfterBinding||inspectAfterSave||replacementAfterRestart||legacyRecord){
     f.openNavigationPath=[{tid:'own;module',label:'Module'},{tid:'own;workflow',label:'Workflow'}];
     const replacement=replacementAfterRestart?await packageBytes('other'):null;

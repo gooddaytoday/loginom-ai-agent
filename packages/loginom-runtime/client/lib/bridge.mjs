@@ -618,8 +618,8 @@ export async function createBridge(config, session, { browserTransport: managedB
       return pkg?.persisted === true && pkg.read_only !== true && packageCopyPath(pkg.path)
         && copies.matchesCreatedPackageVersion(pkg.path).catch(() => false);
     }
-    function rememberCreatedWorkspace(admission, prepared) {
-      createdWorkspace = {sequence:admission.sequence, path:admission.path, documentID:prepared.document_id,
+    function rememberCreatedWorkspace(prepared, sequence) {
+      createdWorkspace = {sequence, path:prepared.package_ref.path, documentID:prepared.document_id,
         account:prepared.loginom_account, tabTid:prepared.workflow_ref.tab_tid};
     }
     function ownsCreatedWorkspace(prepared) {
@@ -637,7 +637,13 @@ export async function createBridge(config, session, { browserTransport: managedB
       if (ownsUnsavedWorkspace(prepared)) return 'new';
       if (uploadedPackages.has(path)) return 'upload';
       if (ownsCreatedWorkspace(prepared)) return 'created';
-      if (await matchesCreatedPackageVersion(prepared)) return 'created_version';
+      const floor = packageSaveFloor;
+      if (await matchesCreatedPackageVersion(prepared) && floor === packageSaveFloor
+          && prepared === session.metadata.workspacePreparation?.state) {
+        // Keep edit access on this tab even if a later overwrite check fails.
+        rememberCreatedWorkspace(prepared, receiptSequence.next());
+        return 'created_version';
+      }
     }
     async function matchesDirtySaveVersion(prepared) {
       const save=saveAdmissions.get(lastConfirmedSave?.operation_id);
@@ -878,7 +884,7 @@ export async function createBridge(config, session, { browserTransport: managedB
                     && state.document_id === admission.document_id && state.loginom_account === binding.account
                     && state.workflow_ref.workflow_id === admission.workflow_id && state.workflow_ref.tab_tid === binding.tabTid
                     && path === admission.path && state.package_ref.persisted === true && state.package_ref.read_only !== true) {
-                  rememberCreatedWorkspace(admission,state);
+                  rememberCreatedWorkspace(state,admission.sequence);
                   const version=admission.confirmedFileVersion;
                   const savedState=version && await readSavedState(admission).catch(()=>null);
                   if (savedState?.modified === false) {
@@ -1145,7 +1151,6 @@ export async function createBridge(config, session, { browserTransport: managedB
             const saveRequest=request.params.name==='dock_action_run'
               &&['package.save_as','package.save_checkpoint'].includes(args.action_key);
             let tracksCreatedPackage = false;
-            let verifiedSourceBinding;
             let copyDraft = false;
             // A user-confirmed quit Save checkpoints only the pinned native package.
             // Agent tool Saves still require an owned copy.
@@ -1193,7 +1198,6 @@ export async function createBridge(config, session, { browserTransport: managedB
                   args = {...args, parameters:{...args.parameters, conflict_policy:'fail'}};
                 }
                 tracksCreatedPackage = access === 'new' || created;
-                if (overwritesCreated && access === 'created_version') verifiedSourceBinding = prepared;
                 copyDraft = access === 'draft';
               }
             }
@@ -1234,10 +1238,7 @@ export async function createBridge(config, session, { browserTransport: managedB
             // an ambiguous admitted result can still be confirmed by inspection.
             const admittedSave=saveAdmission&&outcome.operation_id===operationId&&outcome.action_key===saveAdmission.action_key
               &&!(['NOT_APPLIED','FAILED'].includes(outcome.status)&&outcome.effect_possible===false)?saveAdmission:null;
-            if(admittedSave) {
-              saveAdmissions.set(operationId,admittedSave);
-              if (verifiedSourceBinding) rememberCreatedWorkspace(admittedSave,verifiedSourceBinding);
-            }
+            if(admittedSave) saveAdmissions.set(operationId,admittedSave);
             const confirmedSave=saveRequest?(outcome.operation_id===operationId&&outcome.action_key===args.action_key?outcome:null):request.params.name==='dock_operation_inspect'
               &&outcome.status==='SUCCEEDED'&&outcome.action_key==='operation.inspect'
               &&outcome.operation_id===args.operation_id&&outcome.output?.state==='resolved'
@@ -1344,7 +1345,7 @@ export async function createBridge(config, session, { browserTransport: managedB
             if (newlyConfirmed && admission.tracksCreatedPackage && savedOutcome.cleanup_complete === true) {
               const bound = normalizedWorkspace ?? (!rebind && session.metadata.workspacePreparation?.state);
               if (bound?.package_ref?.path === admission.path)
-                rememberCreatedWorkspace(admission,bound);
+                rememberCreatedWorkspace(bound,admission.sequence);
             }
             if (userProfile && newlyConfirmed)
               for (const continuation of saveContinuations) userWorkflows.remember(continuation);
