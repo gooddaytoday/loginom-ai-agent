@@ -5,7 +5,7 @@ const targetPort = filterNode + ";Input_Data-0"
 const expectedEdge = sortNode + "|Output_Data-0|" + filterNode + "|Input_Data-0"
 const diagramTid = "ModelForm;cmpDiagram"
 
-export async function buildScenarioFixture(page, packagePath, withLink = false) {
+export async function buildScenarioFixture(page, packagePath) {
   const end = suffix => page.locator(`[data-tid$=${JSON.stringify(suffix)}]:visible`)
   const menu = async name => {
     await end("tlbMainToolbar;btnPackagesMenu").click()
@@ -14,6 +14,15 @@ export async function buildScenarioFixture(page, packagePath, withLink = false) 
   await menu("btnCreatePackage")
   await end("DialogForm;edtFileName").locator("input").fill(packagePath)
   await end("DialogForm;btnOpen").click()
+  await placeScenarioNodes(page, [[sortNode, 0.34, 0.55], [filterNode, 0.62, 0.55]])
+  await menu("btnSavePackage")
+  await page.waitForFunction(() => ![...document.querySelectorAll(".x-mask-msg,.bg-mask-message")]
+    .some(element => element.getClientRects().length && getComputedStyle(element).visibility !== "hidden"))
+  return readScenarioGraph(page)
+}
+
+export async function placeScenarioNodes(page, nodes) {
+  const end = suffix => page.locator(`[data-tid$=${JSON.stringify(suffix)}]:visible`)
   const diagram = end(diagramTid)
   await diagram.waitFor()
   const palette = "ModelForm;colVendors_Компоненты>Трансформация"
@@ -21,9 +30,6 @@ export async function buildScenarioFixture(page, packagePath, withLink = false) 
     await end(palette).locator(".x-tree-expander").click()
   const bounds = await diagram.boundingBox()
   if (!bounds) throw Error("Scenario canvas not rendered")
-  const y = withLink ? 0.45 : 0.55
-  const nodes = [[sortNode, 0.34, y], [filterNode, 0.62, y]]
-  if (withLink) nodes.push(["Группировка", 0.48, 0.73])
   for (const [label, x, y] of nodes) {
     const component = end(palette + ">" + label + ";TreeText")
     await component.scrollIntoViewIfNeeded()
@@ -34,15 +40,6 @@ export async function buildScenarioFixture(page, packagePath, withLink = false) 
     await end("Graph;" + label).waitFor()
     await page.mouse.click(bounds.x + bounds.width * 0.4, bounds.y + bounds.height * 0.2)
   }
-  if (withLink) {
-    await dragScenarioLink(page)
-    const closeWizard = end("WizrdMCF;btnClose").first()
-    if (await closeWizard.isVisible()) await closeWizard.click()
-  }
-  await menu("btnSavePackage")
-  await page.waitForFunction(() => ![...document.querySelectorAll(".x-mask-msg,.bg-mask-message")]
-    .some(element => element.getClientRects().length && getComputedStyle(element).visibility !== "hidden"))
-  return readScenarioGraph(page)
 }
 
 export function readScenarioGraph(page) {

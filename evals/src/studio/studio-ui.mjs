@@ -3,7 +3,7 @@ import { resolve } from "node:path"
 import { buildScenarioFixture, probeScenarioLink } from "./scn-02-ui.mjs"
 import { completeStorageInventory, verifyCleanupContents } from "./storage-inventory.mjs"
 
-const { action, account, homeFolder, folder, csv, requiredNames, scenario, withLink, probe } = JSON.parse(await readStdin())
+const { action, account, homeFolder, folder, csv, requiredNames, scenario, fixtureResources, probe } = JSON.parse(await readStdin())
 let browser, page, avatar, control, modalButton
 let stage = "launch"
 let result = null
@@ -195,8 +195,18 @@ try {
       throw Error()
     result = { version, edition }
     if (scenario) {
-      stage = withLink ? "create scenario with three nodes and one link" : "create scenario with Sort and Row Filter"
-      result.graph = await buildScenarioFixture(page, `${attemptPath}/${scenario}`, withLink)
+      stage = "create scenario fixture"
+      const packagePath = `${attemptPath}/${scenario}`
+      if (fixtureResources) {
+        const { buildRemovalFixture } = await import("./scn-03-ui.mjs")
+        stage = "sign out from fixture marker setup"
+        await avatar.click()
+        await control("MF;AppMenuForm;btnLogOut").click()
+        await password.waitFor()
+        result.graph = await buildRemovalFixture(account, packagePath, fixtureResources, step => { stage = step })
+      } else {
+        result.graph = await buildScenarioFixture(page, packagePath)
+      }
       if (probe) {
         stage = "observe controlled scenario link"
         result.probe = await probeScenarioLink(page, result.graph)

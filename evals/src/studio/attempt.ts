@@ -10,12 +10,12 @@ import { copyName, copyPrompt, originalName, verifyCopy } from "./files-01"
 import { installedCli, model, modelTimeoutMs, prepareAgent, ProcessCleanupUnconfirmed, sha256, variant } from "./agent"
 import type { Account } from "./agent"
 import { scenarioLink, scenarioOpeningPrompt, scenarioRequest, scoreScenarioLink, validScenarioFixture, type GraphObservation } from "./scn-02"
-import { removalRequest, sameRemovalFixture, scoreLinkRemoval, validRemovalFixture } from "./scn-03"
+import { fixtureProductSha, removalRequest, sameRemovalFixture, scoreLinkRemoval, validRemovalFixture } from "./scn-03"
 
 type Settings = { loginom: Account; package_directory: string }
 type StudioInput = {
   account: Account; homeFolder: string; folder: string; csv: string; requiredNames: string[]
-  scenario?: string; withLink?: boolean; probe?: boolean
+  scenario?: string; fixtureResources?: string; probe?: boolean
 }
 type StudioResult = {
   version?: string; edition?: string | null; removed?: boolean; requested?: boolean; folderPresent?: boolean
@@ -94,6 +94,7 @@ export async function attempt(caseSha: string, caseId: "FILES-01" | "SCN-02" | "
       { names: [originalName, copyName], bothByteIdentical: true, exactCopyPathInFinalReply: true },
     cli: null as { version: string; binarySha256: string } | null,
     studio: null as { version: string; edition: string | null } | null,
+    fixtureProduct: null as { sourceCommit: string; version: string; binarySha256: string } | null,
     fixture: null as { folder: string; bytes: number; sha256: string } | null,
     observed: null as {
       folderPresent: boolean; files: { name: string; bytes: number | null; sha256: string | null }[]
@@ -122,6 +123,10 @@ export async function attempt(caseSha: string, caseId: "FILES-01" | "SCN-02" | "
   try {
     const cli = productSha ? await installedCli(required("STUDIO_EVAL_CLI"), productSha) : undefined
     if (cli) report.cli = { version: cli.version, binarySha256: cli.digest }
+    const fixtureCli = withLink ? await installedCli(required("STUDIO_EVAL_FIXTURE_CLI"), fixtureProductSha) : undefined
+    if (fixtureCli) report.fixtureProduct = {
+      sourceCommit: fixtureProductSha, version: fixtureCli.version, binarySha256: fixtureCli.digest,
+    }
     const settings = await Bun.file(required("STUDIO_EVAL_ACCOUNT")).json().catch(() => {
       throw Error("STUDIO_EVAL_ACCOUNT must be a readable JSON account file")
     }) as Settings
@@ -144,7 +149,8 @@ export async function attempt(caseSha: string, caseId: "FILES-01" | "SCN-02" | "
     report.fixture = { folder, bytes: csv.length, sha256: sha256(csv) }
     const original = scenario ? "ownership.csv" : originalName
     input = { account: settings.loginom, homeFolder, folder, csv: encodedCsv,
-      requiredNames: scenario ? [original] : [original, copyName], scenario, withLink, probe }
+      requiredNames: scenario ? [original] : [original, copyName], scenario, probe,
+      fixtureResources: fixtureCli ? path.join(path.dirname(path.dirname(fixtureCli.executable)), "resources/loginom") : undefined }
     let agent
     if (cli) {
       const authFile = required("STUDIO_EVAL_OAUTH")

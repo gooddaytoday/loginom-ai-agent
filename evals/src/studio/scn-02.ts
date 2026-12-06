@@ -12,6 +12,7 @@ export type GraphObservation = {
   nodes: { id: string; label: string; state: number }[]
   links: string[]
   ports: string[]
+  editable?: boolean
   nativePorts?: { node: string; id: string; tid: string | null }[]
 }
 

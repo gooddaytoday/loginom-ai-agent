@@ -1,5 +1,6 @@
 import { scenarioLink, type GraphObservation } from "./scn-02"
 
+export const fixtureProductSha = "557a1b33175f45dcd7ddf57b8b9cf4178229a5e0"
 export const removalRequest = "Удали только связь „Сортировка“ → „Фильтр строк“"
 const labels = ["Сортировка", "Фильтр строк", "Группировка", "Переменные сценария"]
 const endpoints = ["Сортировка;Output_Data-0", "Фильтр_строк;Input_Data-0"]
@@ -14,7 +15,7 @@ export function validRemovalFixture(graph: GraphObservation) {
 }
 
 export function sameRemovalFixture(saved: GraphObservation, opened: GraphObservation) {
-  return validRemovalFixture(opened) && sameNodes(saved, opened) && samePorts(saved, opened)
+  return opened.editable === true && validRemovalFixture(opened) && sameNodes(saved, opened) && samePorts(saved, opened)
 }
 
 export function scoreLinkRemoval(before: GraphObservation, after: GraphObservation, packageUnchanged: boolean | null) {

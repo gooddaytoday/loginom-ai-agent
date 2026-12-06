@@ -139,11 +139,14 @@ function observeStudioGraph(key: string, nonce: string) {
     const tid = (cell: any) => graph.view.getState(cell)?.shape?.node?.getAttribute("data-tid")?.split(";Graph;").at(-1)
     const nativePorts = nodes.flatMap(node => (node.FPorts ?? []).flatMap((group: any) => group.FCollection ?? [])
       .map((port: any) => ({ node: node.FGuid, id: port.FGuid, tid: port.FCell.visible ? tid(port.FCell) ?? null : null })))
+    let owner = original.Controller?.Node?.data?.node
+    for (let steps = 0; owner && steps < 32 && !(owner instanceof app.PackageTreeNode); steps++) owner = owner.ParentNode
     const snapshot = {
       nodes: nodes.map(node => ({ id: node.FGuid, label: node.FLabel.FRawValue, state: node.FState })),
       links: links.map(link => tid(link.FCell)),
       ports: nativePorts.flatMap(port => port.tid ? [port.tid] : []),
       nativePorts,
+      editable: owner?.ReadOnly === false,
     }
     return snapshot.links.some(link => !link) ? null : snapshot
   }
