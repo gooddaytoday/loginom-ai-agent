@@ -362,7 +362,7 @@ async function con08(name) {
   const state = failed.state
   assert.equal((await call("/api/info")).pid, backend.pid)
   assert.equal((await registration()).id, backend.id)
-  await expect(button("Got it", "Понятно")).toBeVisible()
+  await expect(button("Dismiss", "Скрыть")).toBeVisible()
   await screenshot(`con08-${name}`)
   await restart()
   assert.equal((await active()).generation, 1)

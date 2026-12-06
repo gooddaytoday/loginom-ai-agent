@@ -148,7 +148,7 @@ async function catalog(page: Page) {
 
 async function packagePicker(page: Page) {
   await page.locator('[data-action="composer-attach"], [data-action="composer-attach-file"]').filter({ visible: true }).click(timeout)
-  await page.getByRole("menuitem", { name: "Пакет из Loginom…", exact: true }).click(timeout)
+  await page.getByRole("menuitem", { name: "Выбрать пакет из Loginom…", exact: true }).click(timeout)
 }
 
 async function scenario1(run: Run) {
@@ -456,7 +456,7 @@ async function scenario8(run: Run) {
     run.setModelFault(prompt, "rejected")
     await send(page, prompt)
     await expect.poll(() => run.modelRequests(prompt).length, timeout).toBeGreaterThan(0)
-    await expect(timeline(page).getByRole("status").getByText("Агент остановился: запрос отклонён", { exact: true }))
+    await expect(timeline(page).getByRole("status").getByText("Ход остановлен: запрос отклонён", { exact: true }))
       .toBeVisible(timeout)
     await screenshot("model-fault")
     await turn(run, "Ответь после восстановления модели.")
