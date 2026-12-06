@@ -417,13 +417,10 @@ export async function prepareNodeTarget({ request, operation, adapter, record, s
     return same(retained(before), retained(after));
   };
   if(beforeTarget){
-    if(request.target.kind!=='new'||!['transform.cross_table','transform.calculator','preprocessing.data_recovery'].includes(request.target.type)
-      ||state.baseline||state.last_graph||state.pending||state.targetId||state.receipts.length)
+    if(state.baseline||state.last_graph||state.pending||state.targetId||state.receipts.length)
       throw Error('Source preflight already started; release without replay');
-    // The source preview or definition wizard can fail before creation begins.
-    // Retain the existing graph checkpoint before that first child gesture, so a
-    // later read-only release can compare the original graph. No target
-    // effect is prepared here; an unfinished preflight is never resumable.
+    // Keep the original graph before preflight can open a wizard or deactivate a node.
+    // An unfinished preflight can be released with browser proof but cannot be replayed.
     state.last_graph=structuredClone(await observe());
     await commit();budget();
     await beforeTarget();
@@ -733,6 +730,9 @@ export function sameObservedNodeGraph(observed,graph) {
 export async function inspectNodeTarget({request,operation,adapter,record,deadline,signal,graphConflict=false,checkedGraph}) {
   const state=structuredClone(operation.targetPhase);
   if(!state)throw new Error('Node target has no checkpoint');
+  signal?.throwIfAborted();
+  // No target gesture was prepared. Release must verify the interrupted preflight.
+  if(state.last_graph&&!state.baseline)return {status:'AMBIGUOUS',phase:'target_incomplete',cleanup_complete:false,pending:null};
   const graph=await adapter.observe(request,deadline,signal);
   signal?.throwIfAborted();
   if(checkedGraph&&!sameObservedNodeGraph(checkedGraph,graph))throw Error('Graph changed since step state observation');
@@ -773,7 +773,7 @@ export async function inspectNodeTarget({request,operation,adapter,record,deadli
   operation.targetPhase=state;
   if(state.move_mismatch)return structuredClone(state.result);
   return state.completed?{...structuredClone(state.result),cleanup_complete:true}:{status:'AMBIGUOUS',phase:'target_partial',cleanup_complete:true,pending:null,node_id:state.targetId,
-    resume_available:!state.add_only_unowned_links&&!(request?.target.kind==='new'&&['transform.cross_table','transform.calculator','preprocessing.data_recovery'].includes(request.target.type)&&!state.baseline&&state.last_graph)};
+    resume_available:!state.add_only_unowned_links};
 }
 
 // A pre-target release observes only. In particular, it cannot finish creation,
@@ -783,11 +783,29 @@ export async function releaseNodeTarget({operation,adapter,record,readReceipt,se
   const phase=state.pending?.phase??(state.target_reconciled?'target':null);
   if(state.node||state.result||!['source','workflow','target'].includes(phase)||operation.transportUncertain)
     throw Error('Pre-target release boundary is unavailable');
+  const checkpointedExistingPreflight=phase==='target'&&request.target.kind==='existing'
+    &&operation.targetPhase?.last_graph&&!operation.targetPhase.baseline;
+  const preflightBlocker=(message,waitForReceipt=false)=>{
+    const error=Error(message);
+    if(!checkpointedExistingPreflight)return error;
+    return Object.assign(error,{userOnly:true,userAction:
+      (waitForReceipt?'Once the original browser call has finished, inspect the same operation and retry abandon_operation with a new recovery_operation_id. If the receipt still cannot be confirmed, ask':'Ask')
+      +' the user to verify the scenario in Loginom. Once all browser work has stopped, they can preserve the current package with Save As to a separate file and open the copy in a new Dock session.'});
+  };
   const check=()=>{signal?.throwIfAborted();if(now()>=deadline)throw Error('Pre-target release deadline elapsed');};
   check();
   let childCleanup;
+  const receiptRequired='Pre-target release requires confirmed browser completion and cleanup';
+  if(checkpointedExistingPreflight&&!operation.lastReceipt&&(operation.nodeEffectPossible||state.target_preflight_effect_possible))
+    throw preflightBlocker(receiptRequired,true);
   if(operation.lastReceipt){
-    const response=await readReceipt(operation.lastReceipt);
+    let response;
+    try{response=await readReceipt(operation.lastReceipt);}
+    catch(error){
+      check();
+      if(!checkpointedExistingPreflight)throw error;
+      throw preflightBlocker(receiptRequired,true);
+    }
     check();
     if(response?.state==='completed'&&response.receipt
       &&phase==='target'&&!operation.targetPhase&&operation.preTargetGraph&&settleChild){
@@ -795,7 +813,7 @@ export async function releaseNodeTarget({operation,adapter,record,readReceipt,se
       if(proof?.verified===true&&proof.cleanup_complete===true)childCleanup=proof;
     }
     if(response?.state!=='completed'||response.receipt?.cleanup_complete!==true&&!childCleanup)
-      throw Error('Pre-target release requires confirmed browser completion and cleanup');
+      throw preflightBlocker(receiptRequired,true);
   }
   if(!operation.targetPhase&&operation.nodeEffectPossible===true&&operation.cleanupConfirmed!==true&&!childCleanup)
     throw Error('Pre-target child effects have no settled checkpoint');
@@ -825,7 +843,7 @@ export async function releaseNodeTarget({operation,adapter,record,readReceipt,se
   if(!quiet(first))throw Error('Complete quiet original graph required for pre-target release');
   const baseline=target?.final_graph??target?.last_graph??target?.baseline??operation.preTargetGraph;
   if(checkedPreCreateGraph?!sameObservedNodeGraph(checkedPreCreateGraph,first):baseline&&!sameDomainGraph(baseline,first))
-    throw Error('Pre-target graph differs from its settled checkpoint');
+    throw preflightBlocker('Pre-target graph differs from its settled checkpoint');
   if(!baseline&&(target?.effect_possible||target?.receipts?.length||target?.targetId))
     throw Error('Target effects have no settled graph checkpoint');
   const id=target?.targetId??(request.target.kind==='existing'?request.target.ref.node_id:null);
