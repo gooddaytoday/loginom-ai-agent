@@ -7,6 +7,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
 import { promisify } from "node:util"
+import { workingScreen } from "./working-screen.mjs"
 
 // Installed Linux smoke, run by run-matrix.ts on the bundled Node as UID 1200 without network, under Xvfb.
 // PKG-02: every resource hash, `--verify-resources` exits 0, the bundled Chromium starts with its sandbox.
@@ -36,14 +37,14 @@ const { verifyResources } = await import(join(resources, "runtime/src/resources.
 
 const command = promisify(execFile)
 
-// What the renderer shows once the application has loaded: never the 0.4 wizard form.
+// The working renderer must expose the chat editor. Preserve the wizard check for clean profiles.
 const rendererState = `(() => {
-  const root = document.querySelector("#root")
-  if (!root || !root.childElementCount || document.readyState !== "complete") return undefined
+  const wizard = !!document.querySelector('[data-component="settings-loginom"]')
+  if (!wizard && !(${workingScreen.toString()})()) return undefined
   return {
     url: location.href.split("?")[0],
     title: document.title,
-    wizard: !!document.querySelector('[data-component="settings-loginom"]'),
+    wizard,
     text: document.body.innerText.replace(/\\s+/g, " ").trim().slice(0, 120),
   }
 })()`
@@ -104,7 +105,7 @@ try {
 
     return text.join("").includes("v2 CLI background service ready")
   })
-  const renderer = await until("RENDERER_NOT_LOADED", 60_000, () => evaluate(rendererState))
+  const renderer = await until("WORKING_SCREEN_NOT_SHOWN", 60_000, () => evaluate(rendererState))
 
   if (renderer.wizard) throw Error("WIZARD_SHOWN")
   const electron = await descendants(app.pid)

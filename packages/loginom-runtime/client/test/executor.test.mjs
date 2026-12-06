@@ -246,6 +246,36 @@ test('a lost Save response still reconciles within the inspect wire budget at 20
  assert.equal(writes,1);
 });
 
+for(const origin of ['original reply','retained original reply','reconciliation only'])
+test('Save inspection uses the version from the original native receipt: '+origin,async()=>{
+ const page=linkPage(),path='/user/data/packages/receipt-version.lgp',operationId='receipt-version';
+ const file={hash:saveReadHash('fixture package'),size:15,mtime:'2026-11-27T15:00:00.000Z'};
+ const evidence={version:{operationId,path,file}};
+ let completed;
+ const engine=runtime(page,{execute:async code=>{
+  if(code.includes('"mode":"reconcile"'))
+   return {...completed,private_save_version:evidence};
+  const outcome=await page.execute(code);
+  if(outcome.output?.receipt){
+   outcome.output.receipt={...outcome.output.receipt,private_save_version:evidence};
+  }else if(outcome.action_key==='package.save_checkpoint'&&outcome.status==='SUCCEEDED'){
+   completed=outcome;
+   if(origin==='retained original reply')throw Error('Lost original Save response');
+   return {...outcome,status:'AMBIGUOUS',effect_possible:true,
+    ...(origin==='original reply'&&{private_save_version:evidence})};
+  }
+  return outcome;
+ }});
+ const first=await engine.run('package.save_checkpoint',{path,conflict_policy:'fail'},{operationId});
+ assert.equal(first.status,'AMBIGUOUS');
+ assert.equal(first.private_save_version,undefined);
+ const inspected=await engine.inspect({operationId});
+ assert.equal(inspected.output.state,'resolved');
+ assert.equal(inspected.output.outcome.status,'SUCCEEDED');
+ assert.equal(inspected.output.outcome.private_save_version,undefined);
+ assert.deepEqual(engine.savedVersion(operationId),origin==='reconciliation only'?undefined:file);
+});
+
 for(const status of ['SUCCEEDED','NOT_APPLIED'])
 for(const protectedSave of [false,true])
 test(`Save reconciliation releases the gate for ${status} with protection ${protectedSave}`,async()=>{

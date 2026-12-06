@@ -612,8 +612,9 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
         const state = await read();
         if (state.pending || !isVerifiedFileVersion(version)
             || !sameFileVersion(version, await storage.verifiedVersion(path).catch(() => null))) return false;
-        if (!sameFileVersion(version, state.createdPackages?.[path]))
-          await persist({...state, createdPackages:{...state.createdPackages, [path]:version}});
+        const previous = state.createdPackages?.[path];
+        if (previous?.proof !== 'native_save' || !sameFileVersion(version, previous))
+          await persist({...state, createdPackages:{...state.createdPackages, [path]:{...version, proof:'native_save'}}});
         return true;
       });
     },
@@ -621,7 +622,7 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
       return enqueue(async () => {
         const {createdPackages, pending} = await read();
         const expected = createdPackages?.[path];
-        if (pending || !isVerifiedFileVersion(expected)) return false;
+        if (pending || expected?.proof !== 'native_save' || !isVerifiedFileVersion(expected)) return false;
         return sameFileVersion(expected, await storage.verifiedVersion(path));
       });
     },

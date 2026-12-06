@@ -108,6 +108,7 @@ class ExternalClient {
     else if(code.includes('function readSavedPackageState')){
       this.f.events.push('saved-state');
       if(this.f.scenario==='state-unavailable')throw Error('Read response lost');
+      this.f.onSavedState?.();
       value={version:1,session_id:'own-session',document_id:'own-doc',account:'test-2',package_path:this.f.path,
         modified:(this.f.scenario==='dirty-after-save'||this.f.dirtyAfterSaveAs===true)&&this.f.saves===1,
         observation:'after_confirmed_save',read_only:true,persisted_content_verified:false};
@@ -239,6 +240,7 @@ mock.module(new URL('../../lib/executor.mjs',import.meta.url).href,{namedExports
     },
     saveNodeLabels:()=>new Map(),
     stepReceipt:id=>f.receipts.get(id),stepReboundScope:()=>undefined,stepContinuationWindow:()=>undefined,stepCheckBusy:()=>false,settleUnappliedStep:async()=>false,
+    savedVersion:operationId=>f.nativeSavedVersions?.get(operationId),
     savedGraphBefore:()=>f.saveGraph ?? (f.savedFixture ? {
       workflowPath:['27cb94a9-f6e9-35ff-80b7-bc7d01ba6aa7'],
       nodes:[{id:'770a65bc-5ea0-47f2-80f8-ab900e5e43c2',label:f.previousLabel??'Сортировка',sorting:true}],links:[],
@@ -265,6 +267,10 @@ mock.module(new URL('../../lib/executor.mjs',import.meta.url).href,{namedExports
       if(f.scenario==='failed-new-save'&&operationId==='failed-save')return {status:'NOT_APPLIED',action_key:key,operation_id:operationId,effect_possible:false,output:{}};
       f.saves++;f.path=parameters.path;
       f.onSave?.();
+      if (f.nativeSavedVersions && (f.loseId!==operationId || f.versionInOriginalReceipt))
+        f.nativeSavedVersions.set(operationId,{hash:createHash('sha256').update(f.savedFixture).digest('hex'),
+          size:f.savedFixture.length,mtime:'2026-11-27T15:00:00.000Z'});
+      f.afterNativeSave?.();
       const result={status:'SUCCEEDED',action_key:key,operation_id:operationId,
         output:{package_ref:{path:parameters.path,active_identity:parameters.path}}};
       if((f.reopen&&key==='package.save_as')||f.normalized||f.verifiedReopen||f.recovered){result.output.reopened=true;f.activeTab='MF;cntMain;cntWorkspace;Workspace;t.br;tb-5';}
@@ -283,9 +289,13 @@ mock.module(new URL('../../lib/executor.mjs',import.meta.url).href,{namedExports
         if(checkpoint)Object.assign(result.output,{reopened:false,workflow_preserved:true});
       }
       if(f.recovered){result.output.reopened=false;if(f.saves===1){result.status='AMBIGUOUS';result.output={};}}
-      if(f.savedFixture){result.cleanup_complete=true;result.output.package_ref.active_identity=parameters.path;}
+      if(f.savedFixture){
+        result.cleanup_complete=true;
+        result.output.package_ref.active_identity=parameters.path;
+        result.output.persisted_content_verified=false;
+      }
       f.receipts.set(operationId,result);return f.loseId===operationId
-        ?{...result,status:'AMBIGUOUS',...(f.versionObservedOnAmbiguity&&{effect_possible:true})}:result;
+        ?{...result,status:'AMBIGUOUS',effect_possible:true}:result;
     },
     inspect:async({operationId})=>f.inspection??{status:'SUCCEEDED',action_key:'operation.inspect',operation_id:operationId,
       output:{state:'resolved',cleanup_confirmed:true,outcome:f.receipts.get(operationId)}},
@@ -1109,6 +1119,7 @@ for(const {action_key,fileMissing,unknownPresence,refuseSavedRead} of [{action_k
    assert.equal(verificationRequest.original,true);
    const {savedPackageGraph:report}=response._meta.loginomFields;
    assert.equal(response._meta.loginom.savedPackageGraph,undefined);
+   assert.equal(saved.output.persisted_content_verified,false);
    const readUnavailable=fileMissing||unknownPresence||refuseSavedRead;
    assert.equal(report.status,readUnavailable?'unavailable':'compared');
    assert.equal(bridge.hasReadCleanupPending(),false);
@@ -1818,60 +1829,110 @@ for(const fault of ['none','transport'])test('ambiguous reopen then confirmed ov
  }finally{await client.close();await bridge.close();await rm(directory,{recursive:true,force:true});}
 });
 
-for(const scenario of ['different graph','matching graph','separate copy','separate copy after lost binding',
+for(const scenario of ['different graph','matching graph','matching graph with replacement',
+  'checkpoint control','checkpoint replaced before reread','Save As replaced before reread','inspect after replacement','separate copy','separate copy after lost binding',
   'separate copy after lost binding with replacement','P4a inspect confirms first checkpoint',
   'P4b replay confirms first checkpoint','P6 inspect confirms first checkpoint after replacement','dirty after verified Save As',
   'dirty after replacing saved bytes','dirty after unverified Save As','dirty after preparing again','dirty across runtime restart',
   'PROBE2 direct','PROBE2 inspect','PROBE2 replay',
   'restart after recovering first checkpoint binding','restart after inspected first checkpoint',
   'restart after inspected Save As in place','replacement after restart requires a copy',
-  'legacy unverified Save requires a copy','what to do after an unverified replacement refusal'])
+  'legacy unverified Save requires a copy','legacy unbound file version requires a copy',
+  'Save As inspect with different bytes at the first observation',
+  'Save As inspect with different bytes at confirmation','Save As inspect without version evidence',
+  'what to do after an unverified replacement refusal'])
 test('checkpoint access for an agent-created package: '+scenario,async t=>{
   const confirmation=scenario.startsWith('P4b')?'replay':scenario.startsWith('P4a')||scenario.startsWith('P6')?'inspect':null;
   const restartConfirmation=scenario.startsWith('PROBE2 ')?scenario.slice('PROBE2 '.length):null;
   const restartAfterBinding=scenario==='restart after recovering first checkpoint binding';
-  const inspectSaveAs=scenario==='restart after inspected Save As in place';
+  const differentBytesAtFirstObservation=scenario==='Save As inspect with different bytes at the first observation';
+  const differentBytesAtConfirmation=scenario==='Save As inspect with different bytes at confirmation';
+  const missingSaveVersion=scenario==='Save As inspect without version evidence';
+  const inspectUnverifiedSaveAs=missingSaveVersion||differentBytesAtFirstObservation||differentBytesAtConfirmation;
+  const inspectSaveAs=scenario==='restart after inspected Save As in place'||inspectUnverifiedSaveAs;
   const inspectCheckpoint=scenario==='restart after inspected first checkpoint';
   const inspectAfterSave=inspectSaveAs||inspectCheckpoint;
-  const legacyRecord=scenario==='legacy unverified Save requires a copy';
+  const firstCheckpointControl=scenario==='separate copy';
+  const legacyFileVersion=scenario==='legacy unbound file version requires a copy';
+  const legacyRecord=legacyFileVersion||scenario==='legacy unverified Save requires a copy';
   const replacementAfterRestart=scenario==='replacement after restart requires a copy';
   const saveAsAdvice=scenario==='what to do after an unverified replacement refusal';
   const replacedBeforeInspection=scenario.startsWith('P6');
   const replacedBeforeDirtyCheckpoint=scenario==='dirty after replacing saved bytes';
   const mismatch=scenario==='different graph', dirty=scenario.startsWith('dirty'), separate=scenario.startsWith('separate copy')||!!confirmation;
+  const checkpointProbe=['checkpoint control','checkpoint replaced before reread','inspect after replacement'].includes(scenario);
+  const replaceBeforeSaveAsRead=scenario==='Save As replaced before reread';
+  const graphReadback=checkpointProbe||replaceBeforeSaveAsRead
+    ||['different graph','matching graph','matching graph with replacement'].includes(scenario);
+  const replacedAfterConfirmation=scenario==='matching graph with replacement';
   const lostBinding=restartAfterBinding||saveAsAdvice||scenario.startsWith('separate copy after lost binding');
   const replacedBeforeBinding=scenario==='separate copy after lost binding with replacement';
   const directory=await mkdtemp(join(tmpdir(),'own-save-restart-'));
   t.after(()=>rm(directory,{recursive:true,force:true}));
   const resources=await createBundledSkillFixture(t),catalog=await createActionCatalogFixture(target);
   const moduleId='27cb94a9-f6e9-35ff-80b7-bc7d01ba6aa7';
+  const calculatorId='9cfc49f4-987a-43bf-920f-5f2b81f0b893';
+  const calculator={id:calculatorId,label:'Calculator'};
   async function packageBytes(editor) {
     const archive=new ZipWriter(new Uint8ArrayWriter(),{useWebWorkers:false});
     await archive.add('PackageIndex.xml',new TextReader('<PackageIndex><Units><Item BasePath="Unit_0"><Unit XMLFile="Unit_0/Unit.xml"/><Info XMLFile="Unit_0/Info.xml"/></Item></Units></PackageIndex>'));
     await archive.add('Unit_0/Info.xml',new TextReader(`<Info Guid="${moduleId}" Name="Unit1" DisplayName="Module"/>`));
-    await archive.add('Unit_0/Unit.xml',new TextReader(`<Unit><WorkFlow><Nodes/></WorkFlow><!-- ${editor} --></Unit>`));
+    const formula=editor==='other'?'amount * 2':editor==='agent'?'amount * 3':'amount * 4';
+    await archive.add('Unit_0/Unit.xml',new TextReader(`<Unit xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><WorkFlow>
+      <Nodes><Item Guid="${calculatorId}" DisplayName="Calculator"><Component>
+      <Engine xsi:type="TBGCalcData"><Expressions><Item Name="amount_double" DataType="dtFloat" Expression="${formula}"/></Expressions></Engine>
+      </Component></Item></Nodes></WorkFlow></Unit>`),{level:0});
     return Buffer.from(await archive.close());
   }
   const savedFixture=await packageBytes('agent');
-  const saveGraph={workflowPath:[moduleId],nodes:[],links:[],modules:[{id:moduleId,name:mismatch?'Unrelated':'Unit1',label:'Module',
-    workflow:{nodes:[],serviceNodes:[],links:[],serviceLinks:[]}}]};
+  const differentBytes=differentBytesAtFirstObservation||differentBytesAtConfirmation?await packageBytes('other'):null;
+  if(differentBytes)assert.equal(differentBytes.length,savedFixture.length);
+  const saveGraph={workflowPath:[moduleId],nodes:[calculator],links:[],modules:[{id:moduleId,name:mismatch?'Unrelated':'Unit1',label:'Module',
+    workflow:{nodes:[calculator],serviceNodes:[],links:[],serviceLinks:[]}}]};
   const f=current={scenario:'draft-navigated',events:[],busy:false,saves:0,path,receipts:new Map(),catalog,savedFixture,saveGraph,
-    confirmation,restartConfirmation:restartConfirmation||restartAfterBinding||inspectAfterSave||replacementAfterRestart||legacyRecord,
-    saveAsInPlace:inspectSaveAs,versionObservedOnAmbiguity:inspectAfterSave||replacedBeforeInspection,
+    confirmation,restartConfirmation:restartConfirmation||restartAfterBinding||inspectAfterSave||replacementAfterRestart||legacyRecord||firstCheckpointControl,
+    saveAsInPlace:inspectSaveAs,nativeSavedVersions:new Map(),
+    versionInOriginalReceipt:(inspectAfterSave&&!missingSaveVersion)||replacedBeforeInspection,
     loseId:confirmation||inspectAfterSave?'first-save':undefined,
-    reopen:dirty,verifiedReopen:dirty,dirtyAfterSaveAs:dirty,
-    bindingError:lostBinding||confirmation==='replay'||scenario==='dirty after unverified Save As',checkpointInPlace:separate||restartAfterBinding||inspectCheckpoint||saveAsAdvice};
+    reopen:dirty||graphReadback,verifiedReopen:dirty||graphReadback,dirtyAfterSaveAs:dirty,
+    bindingError:lostBinding||confirmation==='replay'||scenario==='dirty after unverified Save As',
+    checkpointInPlace:separate||restartAfterBinding||inspectCheckpoint||saveAsAdvice};
   const config={resources:resources.resources,actionManifestUri:catalog.manifestUri,actionManifestSha256:catalog.manifestSha256,
     mode:'executor-replay',resultProfile:'user-v1',apiKey:'test-only',endpoint:'https://dock.invalid/mcp',stateDir:directory,
     loginomUrl:'http://loginom.invalid/app',replayBootstrap:true,replayLoginUser:'test-2',closeSavedPackageOnShutdown:true};
   let serverBytes=savedFixture;
   const serverHash=()=>createHash('sha256').update(serverBytes).digest('hex');
+  if(differentBytesAtFirstObservation)
+    f.afterNativeSave=()=>{if(f.saves===1)serverBytes=f.savedFixture=differentBytes;};
   if(replacedBeforeBinding||replacedBeforeInspection||replacedBeforeDirtyCheckpoint)
     f.onSave=()=>{serverBytes=f.savedFixture=savedFixture;};
   const packageCopy={file:join(directory,'chat','package-copy.json'),root:'/test-2',storage:{
     digest:async file=>file===path?serverHash():null,
     verifiedVersion:async file=>file===path?{hash:serverHash(),size:serverBytes.length,mtime:'2026-11-27T15:00:00.000Z'}:null,
   }};
+  if (replaceBeforeSaveAsRead || scenario==='checkpoint replaced before reread') {
+    const replacement=await packageBytes('other');
+    assert.equal(replacement.length,savedFixture.length);
+    let armed=false;
+    const push=f.events.push.bind(f.events);
+    const replace=()=>{armed=false;serverBytes=f.savedFixture=replacement;};
+    f.onSave=()=>{armed=replaceBeforeSaveAsRead||f.scenario==='opened-clean';};
+    f.events.push=(...items)=>{
+      if (armed && items[0]==='saved-file') replace();
+      return push(...items);
+    };
+    const storageVersion=packageCopy.storage.verifiedVersion;
+    packageCopy.storage.verifiedVersion=async file=>{
+      if (armed && replaceBeforeSaveAsRead && file===path) replace();
+      return storageVersion(file);
+    };
+  }
+  if (replacedAfterConfirmation) {
+    const replacement=await packageBytes('other');
+    assert.equal(replacement.length,savedFixture.length);
+    assert.notDeepEqual(replacement,savedFixture);
+    f.onSavedState=()=>{serverBytes=f.savedFixture=replacement;};
+  }
   async function runRuntime(prepare,action,operationId,copy=packageCopy,afterOpen,afterSave,parameters={path}){
     const attempt=await mkdtemp(join(directory,'attempt-'));
     const session={directory:attempt,browserCli:'/test/browser',browserRoot:'/test',browserConfig:'/test/config',
@@ -1931,6 +1992,13 @@ test('checkpoint access for an agent-created package: '+scenario,async t=>{
   }:undefined;
   const destination={path:secondPath,conflict_policy:'fail'};
   const copyInSameRuntime=async (client,reply)=>{
+    if(firstCheckpointControl){
+      const binding=reply.content.find(block=>block.text?.startsWith('{"kind":"dock_saved_package_workspace"'));
+      const workspace=JSON.parse(binding?.text??'null');
+      assert.equal(workspace?.package_ref?.path,path);
+      const edited=await editNode(client,workspace,'edit-after-first-checkpoint');
+      assert.equal(edited.structuredContent?.node?.node_id,'added-node',JSON.stringify(edited));
+    }
     const replacement=replacedBeforeBinding?await packageBytes('other'):null;
     if(lostBinding){
       assert.equal(JSON.parse(reply.content[0].text).status,'SUCCEEDED');
@@ -2002,6 +2070,7 @@ test('checkpoint access for an agent-created package: '+scenario,async t=>{
         }
       }
       if(foreignBytes){
+        assert.equal(settled.output.outcome.output.persisted_content_verified,false);
         await replace();
         assert.ok(serverBytes.equals(foreignBytes));
         assert.equal(f.saves,1);
@@ -2035,6 +2104,7 @@ test('checkpoint access for an agent-created package: '+scenario,async t=>{
   };
   const inspectSave=async(client,reply)=>{
     assert.equal(JSON.parse(reply.content[0].text).status,'AMBIGUOUS');
+    if(differentBytesAtConfirmation)serverBytes=f.savedFixture=differentBytes;
     f.loseId=undefined;
     const inspected=await client.callTool({name:'dock_operation_inspect',arguments:{operation_id:'first-save'}});
     assert.equal(JSON.parse(inspected.content[0].text).output?.outcome?.status,'SUCCEEDED',inspected.content[0].text);
@@ -2044,28 +2114,71 @@ test('checkpoint access for an agent-created package: '+scenario,async t=>{
     const edited=await editNode(client,workspace,'edit-after-inspect');
     assert.equal(edited.structuredContent?.node?.node_id,'added-node',JSON.stringify(edited));
     assert.equal(f.saves,1);
+    if(inspectUnverifiedSaveAs){
+      for(const action_key of ['package.save_checkpoint','package.save_as']){
+        const overwrite=await client.callTool({name:'dock_action_run',arguments:{
+          operation_id:'overwrite-'+action_key,action_key,parameters:{path,conflict_policy:'replace'}}});
+        const result=JSON.parse(overwrite.content[0].text);
+        assert.equal(result.status,'NOT_APPLIED',overwrite.content[0].text);
+        assert.equal(result.error?.code,'SAVED_PACKAGE_VERSION_UNVERIFIED',overwrite.content[0].text);
+        assert.equal(result.effect_possible,false);
+      }
+      assert.equal(f.saves,1);
+      const copy=await client.callTool({name:'dock_action_run',arguments:{
+        operation_id:'save-separate-copy',action_key:'package.save_as',parameters:destination}});
+      const copied=JSON.parse(copy.content[0].text);
+      assert.equal(copied.status,'SUCCEEDED',copy.content[0].text);
+      assert.equal(copied.output.package_ref.path,secondPath);
+      assert.equal(f.saves,2);
+      assert.ok(serverBytes.equals(differentBytes??savedFixture));
+    }
   };
   const checkpointFirst=separate||restartAfterBinding||inspectCheckpoint||saveAsAdvice;
   const afterFirstSave=inspectAfterSave?inspectSave:checkpointFirst?copyInSameRuntime:finishSave;
   const created=await runRuntime({intent:'new_draft'},checkpointFirst?'package.save_checkpoint':'package.save_as',
-    'first-save',undefined,undefined,afterFirstSave);
+    checkpointProbe?'create-save':'first-save',undefined,undefined,afterFirstSave);
   assert.equal(created.status,confirmation||inspectAfterSave?'AMBIGUOUS':'SUCCEEDED',JSON.stringify(created));
+  if (graphReadback) {
+    assert.equal(created.output.persisted_content_verified,!mismatch&&!replacedAfterConfirmation&&!replaceBeforeSaveAsRead);
+    if (replacedAfterConfirmation || replaceBeforeSaveAsRead) return;
+    f.reopen=f.verifiedReopen=false;
+  }
   if(replacedBeforeBinding||confirmation||saveAsAdvice) return;
   f.scenario='opened-clean';
   if(restartAfterBinding||inspectAfterSave||replacementAfterRestart||legacyRecord){
     f.openNavigationPath=[{tid:'own;module',label:'Module'},{tid:'own;workflow',label:'Workflow'}];
     const replacement=replacementAfterRestart?await packageBytes('other'):null;
     if(replacement)serverBytes=f.savedFixture=replacement;
-    if(legacyRecord)await writeFile(packageCopy.file,JSON.stringify({createdPackages:{[path]:true}}));
-    const copyRequired=replacementAfterRestart||legacyRecord;
+    if(legacyRecord){
+      const recorded=legacyFileVersion?await packageCopy.storage.verifiedVersion(path):true;
+      await writeFile(packageCopy.file,JSON.stringify({createdPackages:{[path]:recorded}}));
+    }
+    const copyRequired=replacementAfterRestart||legacyRecord||inspectUnverifiedSaveAs;
+    const savesBeforeRestart=f.saves;
     const saved=await runRuntime(open,'package.save_checkpoint','continued-save',packageCopy,async(client,workspace)=>{
       const edited=await editNode(client,workspace,'edit-after-restart');
       if(copyRequired)assertCopyRequired(edited);
       else assert.equal(edited.structuredContent?.node?.node_id,'added-node',JSON.stringify(edited));
     });
     assert.equal(saved.status,copyRequired?'NOT_APPLIED':'SUCCEEDED',JSON.stringify(saved));
-    assert.equal(f.saves,copyRequired?1:2);
+    assert.equal(f.saves,savesBeforeRestart+(copyRequired?0:1));
     if(replacement)assert.ok(serverBytes.equals(replacement));
+    return;
+  }
+  if (checkpointProbe) {
+    f.checkpointInPlace=true;
+    const checkpoint=await runRuntime(open,'package.save_checkpoint','first-save',packageCopy,undefined,async(client,reply)=>{
+      if (scenario!=='inspect after replacement') return;
+      assert.equal(JSON.parse(reply.content[0].text).output.persisted_content_verified,true,JSON.stringify(reply));
+      serverBytes=f.savedFixture=await packageBytes('other');
+      const inspected=await client.callTool({name:'dock_operation_inspect',arguments:{operation_id:'first-save'}});
+      const {outcome}=JSON.parse(inspected.content[0].text).output;
+      assert.equal(outcome.status,'SUCCEEDED');
+      assert.equal(outcome.output.persisted_content_verified,false);
+    },{path,conflict_policy:'replace'});
+    assert.equal(checkpoint.action_key,'package.save_checkpoint');
+    assert.equal(checkpoint.status,'SUCCEEDED');
+    assert.equal(checkpoint.output.persisted_content_verified,scenario!=='checkpoint replaced before reread');
     return;
   }
   if(restartConfirmation){
