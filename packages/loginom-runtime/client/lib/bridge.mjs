@@ -1283,8 +1283,11 @@ export async function createBridge(config, session, { browserTransport: managedB
               if ((verifiedReopen || firstCheckpoint) && admission.tracksCreatedPackage)
                 admission.confirmedFileVersion = await packageCopy.storage.verifiedVersion(admission.path).catch(() => null);
               else if (userProfile && !copyAction && savedOutcome.action_key === 'package.save_checkpoint'
-                  && savedOutcome.output.reopened === false && !verifiedReopen && !firstCheckpoint)
-                admission.confirmedFileVersion = await captureSaveVersion(admission,operationId,session.metadata.workspacePreparation?.state);
+                  && savedOutcome.output.reopened === false && !verifiedReopen && !firstCheckpoint) {
+                const before = actionRuntime.savedGraphBefore?.(operationId);
+                if (before?.workflowPath?.length && before.modules?.length)
+                  admission.confirmedFileVersion = await captureSaveVersion(admission,operationId,session.metadata.workspacePreparation?.state);
+              }
             }
             await logResult(request.params.name,outcome);
             const normalization = outcome.trace?.find(e => e.event === 'rest_package_normalization');

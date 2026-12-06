@@ -1843,11 +1843,11 @@ test('checkpoint access for an agent-created package: '+scenario,async t=>{
     const archive=new ZipWriter(new Uint8ArrayWriter(),{useWebWorkers:false});
     await archive.add('PackageIndex.xml',new TextReader('<PackageIndex><Units><Item BasePath="Unit_0"><Unit XMLFile="Unit_0/Unit.xml"/><Info XMLFile="Unit_0/Info.xml"/></Item></Units></PackageIndex>'));
     await archive.add('Unit_0/Info.xml',new TextReader(`<Info Guid="${moduleId}" Name="Unit1" DisplayName="Module"/>`));
-    const formula=editor==='other'?'amount * 2':'amount * 3';
+    const formula=editor==='other'?'amount * 2':editor==='agent'?'amount * 3':'amount * 4';
     await archive.add('Unit_0/Unit.xml',new TextReader(`<Unit xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><WorkFlow>
       <Nodes><Item Guid="${calculatorId}" DisplayName="Calculator"><Component>
-      <Engine xsi:type="TBGCalculatorEngine"><Expressions><Item Name="amount_double" ExpressionText="${formula}"/></Expressions></Engine>
-      </Component></Item></Nodes></WorkFlow><!-- ${editor} --></Unit>`));
+      <Engine xsi:type="TBGCalcData"><Expressions><Item Name="amount_double" DataType="dtFloat" Expression="${formula}"/></Expressions></Engine>
+      </Component></Item></Nodes></WorkFlow></Unit>`),{level:0});
     return Buffer.from(await archive.close());
   }
   const savedFixture=await packageBytes('agent');
