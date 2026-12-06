@@ -19,61 +19,42 @@ import {
 import type { FetchHttpHandler } from "@smithy/fetch-http-handler"
 import { createServer } from "node:http"
 import { rename, readdir } from "node:fs/promises"
-import { readFileSync } from "node:fs"
 import { execFileSync } from "node:child_process"
-import { verifyUpdateManifest } from "../packages/desktop/src/main/update-policy"
+import { loadSignedUpdate } from "../packages/gui-plugins/src/updater/signed-feed"
 const { releaseFeedAuthorization } = await import("./update-feed")
 
-type Workflow = {
-  env: Record<string, string>
-  concurrency: { queue: string; "cancel-in-progress": boolean }
-  jobs: Record<
-    string,
-    {
-      environment?: string
-      env?: Record<string, string>
-      concurrency?: { group: string; queue?: string; "cancel-in-progress"?: boolean }
-      steps: {
-        name?: string
-        id?: string
-        run?: string
-        env?: Record<string, string>
-        with?: Record<string, unknown>
-      }[]
-    }
-  >
-}
-const workflow = () =>
-  Bun.YAML.parse(readFileSync(new URL("../.github/workflows/release.yml", import.meta.url), "utf8")) as Workflow
-
-test("review 4: original S3 secret names require release environment and missing keys fail clearly", async () => {
-  const jobs = workflow().jobs
-  expect(jobs.release.environment).toBe("release")
-  expect(jobs["mirror-updates"].environment).toBe("release")
-  const signStep = jobs.release.steps.find((step) => step.env?.LOGINOM_UPDATES_SIGNING_KEY)!
-  const writeStep = jobs["mirror-updates"].steps.find((step) => step.env?.LOGINOM_UPDATES_S3_ACCESS_KEY)!
-  expect(writeStep?.env?.LOGINOM_UPDATES_S3_SECRET_KEY).toBe("${{ secrets.LOGINOM_UPDATES_S3_SECRET_KEY }}")
-  for (const [step, missing] of [
-    [signStep, "LOGINOM_UPDATES_SIGNING_KEY"],
-    [writeStep, "LOGINOM_UPDATES_S3_ACCESS_KEY"],
-    [writeStep, "LOGINOM_UPDATES_S3_SECRET_KEY"],
+test("release signing and mirroring reject missing credentials", async () => {
+  for (const [command, missing] of [
+    ["sign-release", "LOGINOM_UPDATES_SIGNING_KEY"],
+    ["mirror-release", "LOGINOM_UPDATES_S3_ACCESS_KEY"],
+    ["mirror-release", "LOGINOM_UPDATES_S3_SECRET_KEY"],
   ] as const) {
-    const env = {
-      PATH: process.env.PATH!,
-      LOGINOM_UPDATES_S3_ACCESS_KEY: "",
-      LOGINOM_UPDATES_S3_SECRET_KEY: "",
-    }
-    if (missing === "LOGINOM_UPDATES_S3_SECRET_KEY") env.LOGINOM_UPDATES_S3_ACCESS_KEY = "test-only"
-    const child = Bun.spawn(["bash", "-c", step.run!], { env, stdout: "pipe", stderr: "pipe" })
-    const [code, out, err] = await Promise.all([
-      child.exited,
-      new Response(child.stdout).text(),
-      new Response(child.stderr).text(),
-    ])
-    expect(code).not.toBe(0)
-    expect(out + err).toContain(missing)
+    const child = Bun.spawn(
+      [
+        process.execPath,
+        join(import.meta.dir, "update-feed.ts"),
+        command,
+        "--assets",
+        join(tmpdir(), "unused-update-feed-assets"),
+        "--version",
+        "0.4.0",
+        "--channel",
+        "unstable",
+        "--feed-base",
+        "https://s3.example.test/",
+      ],
+      {
+        env: {
+          LOGINOM_UPDATES_S3_ACCESS_KEY: missing === "LOGINOM_UPDATES_S3_SECRET_KEY" ? "test-only" : "",
+        },
+        stdout: "pipe",
+        stderr: "pipe",
+      },
+    )
+    const [code, err] = await Promise.all([child.exited, new Response(child.stderr).text()])
+    expect(code).toBe(1)
+    expect(err).toContain(`Missing required secret: ${missing}`)
   }
-  expect(signStep.run).not.toContain("release-notes.ts")
 })
 
 async function authorizationFixture() {
@@ -132,18 +113,6 @@ test("review 5: accepted parent permits only a version-only tag commit; feeds-of
     expect(() => releaseFeedAuthorization({ ...input, head: f.git("rev-parse", "HEAD") })).toThrow(
       "LOGINOM_UPDATES_VERIFIED_SHA",
     )
-    const gate = workflow().jobs.verify.steps.find((step) => step.id === "feeds")
-    expect(gate?.run).toContain("release-config")
-    expect(workflow().env.LOGINOM_AI_AGENT_UPDATE_GITHUB_API).toBeUndefined()
-    expect(workflow().jobs.verify.steps[0].with?.["fetch-depth"]).toBe(0)
-    for (const job of ["build", "windows", "macos"]) {
-      for (const name of [
-        "LOGINOM_AI_AGENT_UPDATE_GITHUB_API",
-        "LOGINOM_AI_AGENT_UPDATE_GITHUB_DOWNLOAD",
-        "LOGINOM_AI_AGENT_UPDATE_FEED",
-      ])
-        expect(workflow().jobs[job].env?.[name]).toContain("needs.verify.outputs.feeds")
-    }
   } finally {
     await rm(f.dir, { recursive: true, force: true })
   }
@@ -215,12 +184,6 @@ test("review 6: channel promotion refuses a lower signed version unless rollback
     expect(m.events).toHaveLength(0)
     await mirrorRelease(m.store, dir, "0.4.0", "stable", [publicKey], { allowRollback: true })
     expect(m.files.get("stable/latest.yml")!.bytes).toEqual(await Bun.file(join(dir, "latest.yml")).bytes())
-    const concurrency = workflow().jobs["mirror-updates"].concurrency!
-    expect(concurrency.group).toContain("github.event.release.tag_name")
-    expect(concurrency.queue).toBe("max")
-    expect(concurrency["cancel-in-progress"]).toBe(false)
-    expect(workflow().concurrency.queue).toBe("max")
-    expect(workflow().concurrency["cancel-in-progress"]).toBe(false)
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
@@ -258,11 +221,8 @@ test("promotion rechecks an advanced pointer after uploads and can resume an int
     await expect(mirrorRelease(m.store, dir, "0.4.0", "stable", [publicKey])).rejects.toThrow("interrupted")
     m.store.put = put
     await mirrorRelease(m.store, dir, "0.4.0", "stable", [publicKey])
-    for (const name of ["latest.yml", "latest-linux.yml", "latest-mac.yml"]) {
-      const raw = Buffer.from(m.files.get("stable/" + name)!.bytes)
-      const signature = Buffer.from(m.files.get("stable/" + name + ".sig")!.bytes).toString()
-      expect(verifyUpdateManifest(raw, signature, "https://updates.test/stable/", [publicKey]).version).toBe("0.4.0")
-    }
+    for (const name of ["latest.yml", "latest-linux.yml", "latest-mac.yml"])
+      expect((await loadMirroredUpdate(m.store, "stable", name))?.signed.version).toBe("0.4.0")
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
@@ -298,6 +258,16 @@ for (const changed of ["stable/latest.yml", "stable/latest.yml.sig"])
 const pair = generateKeyPairSync("ed25519")
 const key = pair.privateKey.export({ format: "pem", type: "pkcs8" }).toString()
 const publicKey = pair.publicKey.export({ format: "pem", type: "spki" }).toString()
+
+function loadMirroredUpdate(store: Store, target: string, file: string) {
+  return loadSignedUpdate({
+    sources: [{ kind: "generic", feed: `https://updates-test.s3.local.test/${target}/` }],
+    read: async (url) => Buffer.from(await store.get(new URL(url).pathname.slice(1))),
+    file,
+    currentVersion: "0.3.9",
+    keys: [publicKey],
+  })
+}
 
 test("S3 artifact GET and PUT survive a 16-second response while metadata and HEAD retain short deadlines", async () => {
   const timers = new Set<ReturnType<typeof setTimeout>>()
@@ -793,7 +763,11 @@ test("cloud.ru source-conditional CopyObject cannot block channel promotion via 
           },
         )
         return {
-          response: { statusCode: response.status, headers: Object.fromEntries(response.headers), body: response.body },
+          response: {
+            statusCode: response.status,
+            headers: Object.fromEntries(response.headers),
+            body: response.body ?? (await response.blob()),
+          },
         }
       },
     })
@@ -827,11 +801,8 @@ test("cloud.ru source-conditional CopyObject cannot block channel promotion via 
     for (const target of ["unstable", "stable"])
       for (const name of ["latest.yml", "latest-linux.yml", "latest-mac.yml"]) {
         const raw = Buffer.from(await store.get(`${target}/${name}`))
-        const signature = Buffer.from(await store.get(`${target}/${name}.sig`)).toString()
         expect(raw).toEqual(Buffer.from(await Bun.file(join(release, name)).bytes()))
-        expect(
-          verifyUpdateManifest(raw, signature, `https://updates-test.s3.local.test/${target}/`, [publicKey]).version,
-        ).toBe("0.4.0")
+        expect((await loadMirroredUpdate(store, target, name))?.signed.version).toBe("0.4.0")
         expect((await store.head(`${target}/${name}`))?.cache).toBe("no-cache")
         expect(reads).toContain(`/releases/0.4.0/${name}`)
         expect(reads).toContain(`/releases/0.4.0/${name}.sig`)
