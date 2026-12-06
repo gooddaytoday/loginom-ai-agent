@@ -57,6 +57,7 @@ async function openSettingsSection(settings: Locator, name: string, key?: "Enter
   const activate = (item: Locator) => (key ? item.press(key) : item.click())
 
   await expect(tab.or(trigger.filter({ visible: true }))).toBeVisible({ timeout: APP_READY_TIMEOUT })
+
   if (!(await trigger.isVisible())) return activate(tab)
 
   await activate(trigger)
@@ -142,6 +143,7 @@ for (const width of [1440, 390]) {
       "Подробно: Разворачивать вывод терминала и правки. Показывать помощников отдельно, остальные действия группировать.",
       { exact: true },
     )
+
     await description.scrollIntoViewIfNeeded()
     await expectTextToFit(description)
     await page.screenshot({ animations: "disabled", path: testInfo.outputPath(`settings-ru-${width}.png`) })
@@ -785,9 +787,12 @@ for (const width of [1440, 390]) {
   test(`focus after actions: holds focus through the Loginom connection card actions at ${width}px`, async ({ page }) => {
     const { status, onRpc } = loginomSettingsFixture()
     const refresh = Promise.withResolvers<void>()
+    const backgroundRead = Promise.withResolvers<void>()
+    const releaseBackgroundRead = Promise.withResolvers<void>()
     const recover = Promise.withResolvers<void>()
     const connect = Promise.withResolvers<void>()
     let holdRefresh = false
+    let holdBackgroundRead = false
     let recovered = false
     let connected = false
 
@@ -813,6 +818,12 @@ for (const width of [1440, 390]) {
         switch (request.method) {
           case "status":
             if (holdRefresh) await refresh.promise
+
+            if (holdBackgroundRead) {
+              holdBackgroundRead = false
+              backgroundRead.resolve()
+              await releaseBackgroundRead.promise
+            }
 
             return { output: { ok: true, value: connected ? status : {
               ...status,
@@ -863,6 +874,9 @@ for (const width of [1440, 390]) {
       await expect(check).toBeEnabled()
       await expect.soft(check).toBeFocused()
 
+      holdBackgroundRead = true
+      await page.evaluate(() => window.dispatchEvent(new Event("focus")))
+      await backgroundRead.promise
       await expect(finish).toBeEnabled()
       await finish.press("Enter")
       const confirmation = page.getByRole("dialog", { name: "Завершить восстановление", exact: true })
@@ -881,6 +895,7 @@ for (const width of [1440, 390]) {
       await expect(editor).toBeFocused()
     } finally {
       refresh.resolve()
+      releaseBackgroundRead.resolve()
       recover.resolve()
       connect.resolve()
     }
@@ -1219,15 +1234,27 @@ test("Loginom connection refreshes on visibility return and focus before the nex
 
 test("Loginom connection skips hidden polls when no package or operation is active", async ({ page }) => {
   const connection = await openLoginomConnection(page)
-  const before = connection.probes()
+  const calls: string[] = []
+  page.on("request", (request) => {
+    const method = new URL(request.url()).pathname.match(/\/loginom\.connection\/([^/]+)$/)?.[1]
+
+    if (method) calls.push(method)
+  })
+
   await connection.setHidden(true)
   connection.setReachable(false)
+
+  const snapshot = page.waitForResponse((response) =>
+    response.request().method() === "POST" && /\/loginom\.package-state\/snapshot(?:\?|$)/.test(response.url()),
+  )
+
   await page.clock.fastForward(3_100)
-  expect(connection.probes()).toBe(before)
+  await snapshot
+  expect(calls).toEqual([])
 
   await connection.setHidden(false)
   await expect(connection.disconnected).toBeVisible()
-  expect(connection.probes()).toBe(before + 1)
+  expect(calls).toEqual(["status", "probe"])
 })
 
 for (const trigger of ["visibility return", "focus"] as const) {
@@ -2220,29 +2247,37 @@ for (const width of [1280, 390]) {
 
 async function openMobileTabs(page: Page) {
   const trigger = page.getByRole("button", { name: "Tabs", exact: true })
+
   if (!(await trigger.isVisible())) return
   await trigger.click()
   const drawer = page.getByRole("dialog", { name: "Tabs", exact: true })
   await expect(drawer).toBeVisible()
+
   return drawer
 }
 
 test("settings has its own route and returns through app history", async ({ page }) => {
   const { settings } = await open(page)
+
   const homeTab = async (current: boolean) => {
     const drawer = await openMobileTabs(page)
     const home = (drawer ?? page).getByRole("button", { name: "Home", exact: true })
+
     if (!drawer) {
       await expect(home).toHaveAttribute("aria-pressed", String(current))
     } else {
       await expect(home).toBeVisible()
+
       if (current) await expect(home).toHaveAttribute("aria-current", "page")
       else await expect(home).not.toHaveAttribute("aria-current", "page")
     }
+
     return home
   }
+
   const closeTabs = async () => {
     const drawer = page.getByRole("dialog", { name: "Tabs", exact: true })
+
     if (!(await drawer.isVisible())) return
     await page.keyboard.press("Escape")
     await expect(drawer).toBeHidden()
@@ -2283,6 +2318,7 @@ test("a settings page survives refresh", async ({ page }) => {
   const narrow = await trigger.isVisible()
   await expect(page).toHaveURL("/settings?tab=appearance")
   await page.reload()
+
   if (narrow) {
     await expect(trigger).toHaveAccessibleName("Appearance")
     await trigger.click()
@@ -2293,6 +2329,7 @@ test("a settings page survives refresh", async ({ page }) => {
   } else {
     await expect(settings.getByRole("tab", { name: "Appearance", exact: true })).toHaveAttribute("aria-selected", "true")
   }
+
   await expect(page).toHaveURL("/settings?tab=appearance")
 })
 
@@ -2490,10 +2527,12 @@ test("hidden settings are unavailable from a direct link", async ({ page }) => {
   const trigger = settingsMenuTrigger(settings)
   await trigger.waitFor({ state: "attached" })
   const narrow = await trigger.isVisible()
+
   if (narrow) await expect(trigger).toHaveAccessibleName("General")
   else await expect(settings.getByRole("tab", { name: "General", exact: true })).toHaveAttribute("aria-selected", "true")
   await expect(settings.getByRole("heading", { name: "General", exact: true, level: 2 })).toBeVisible()
   await expect(settings.locator('[data-action="settings-auto-accept-permissions"]')).toHaveCount(0)
+
   if (narrow) {
     await trigger.click()
     const menu = settingsMenu(settings)
@@ -2671,13 +2710,16 @@ test("decision notifications share a setting and open the conversation with the 
   })
 
   await transport.waitForConnection()
+
   const openSettingsFromHome = async () => {
     const drawer = await openMobileTabs(page)
     await (drawer ?? page).getByRole("button", { name: "Home", exact: true }).click()
+
     if (drawer) await expect(drawer).toBeHidden()
     const home = (await openMobileTabs(page)) ?? page
     await home.getByRole("button", { name: "Settings", exact: true }).click()
   }
+
   await openSettingsFromHome()
   const settings = page.getByTestId("settings-screen")
 
@@ -2838,11 +2880,13 @@ test("a second page delivers a notification when the first closes the conversati
       .filter({ has: tab(page) })
       .getByRole("button", { name: "Close tab" })
       .click()
+
     if (firstDrawer) {
       await expect(firstDrawer).toBeHidden()
       await openMobileTabs(page)
       await expect(firstDrawer).toBeVisible()
     }
+
     await expect(tab(firstTabs)).toHaveCount(0)
     const secondTabs = (await openMobileTabs(second)) ?? second
     await expect(tab(secondTabs)).toBeVisible()
@@ -3071,6 +3115,7 @@ test("single-server settings expose scoped pages without a server picker", async
   const trigger = settingsMenuTrigger(settings)
   await trigger.waitFor({ state: "attached" })
   const narrow = await trigger.isVisible()
+
   if (narrow) {
     await trigger.click()
     const menu = settingsMenu(settings)
@@ -3085,6 +3130,7 @@ test("single-server settings expose scoped pages without a server picker", async
 
   for (const name of ["Providers", "Models"]) {
     await openSettingsSection(settings, name)
+
     if (!narrow) await expect(settings.getByRole("tab", { name, exact: true })).toHaveAttribute("aria-selected", "true")
     await expect(settings.locator('[data-action="settings-server-select"]')).toHaveCount(0)
     await expect(settings.getByText(/hailmary|This computer|Local server/i)).toHaveCount(0)
@@ -3327,6 +3373,7 @@ test("project settings open as a nested view that keeps its route", async ({ pag
   const { settings } = await open(page)
   await openProject(page)
   const trigger = settingsMenuTrigger(settings)
+
   if (await trigger.isVisible()) {
     await trigger.click()
     const menu = settingsMenu(settings)
@@ -3339,6 +3386,7 @@ test("project settings open as a nested view that keeps its route", async ({ pag
     await expect(settings.getByRole("tab", { name: "Worktrees", exact: true })).toHaveCount(0)
     await expect(settings.getByRole("tab", { name: "Scripts", exact: true })).toHaveCount(0)
   }
+
   const menu = page.getByRole("menu")
   await settings.locator(".settings-tab-header").getByRole("button", { name: "More options", exact: true }).click()
   await expect(menu.getByRole("menuitem")).toHaveText(["Clear notifications"])
@@ -3716,6 +3764,7 @@ test("the new session shortcut waits for a shortcut recording, then leaves setti
   await expect(page).toHaveURL("/settings?tab=shortcuts")
   const drawer = await openMobileTabs(page)
   await expect((drawer ?? page).locator("[data-titlebar-tab]")).toHaveCount(0)
+
   if (drawer) {
     await page.keyboard.press("Escape")
     await expect(drawer).toBeHidden()
@@ -4886,6 +4935,7 @@ test("providers: the free model picker lists Go without a subscription offer", a
   await expect(view.editor).toBeVisible()
   await page.locator('[data-action="composer-model"]').click()
   const models = page.getByRole("dialog", { name: "Select model", exact: true })
+
   if (narrow) {
     const drawer = models.locator('[data-slot="model-selector-drawer"]')
     await expect(drawer.getByRole("heading", { name: "OpenCode Free", exact: true })).toBeVisible()
@@ -4910,6 +4960,7 @@ test("providers: the free model picker lists Go without a subscription offer", a
     await page.screenshot({ path: info.outputPath("free-model-picker-1440.png"), animations: "disabled" })
     await models.getByRole("button", { name: "More providers", exact: true }).click()
   }
+
   const providers = page.getByRole("dialog", { name: "Connect provider", exact: true })
   await expect(providers).toContainText("Connect a provider to use its models in Loginom AI Agent.")
   await expect(providers.getByText("OpenCode Go", { exact: true })).toBeVisible()
@@ -4943,6 +4994,7 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 
 
     await expect(models.getByRole("button", { name: "OpenAI", exact: true })).toBeVisible()
     await expect(models.locator("[data-provider-id]")).toHaveCount(1)
+
     if (viewport.width === 1280) {
       await page.screenshot({ path: info.outputPath("model-policy-1280.png"), animations: "disabled" })
     }
@@ -6089,12 +6141,15 @@ test("the Side tabs interface mode switches to vertical tabs and survives reload
   const layout = settings.getByRole("group", { name: "Interface layout", exact: true })
   const tabs = page.getByRole("button", { name: "Tabs", exact: true })
   const narrowViewport = (await tabs.isVisible()) ? page.viewportSize() : null
+
   const expectSideTabs = async () => {
     await expect(layout.getByRole("radio", { name: "Side tabs", exact: true })).toBeChecked()
+
     if (narrowViewport) {
       await expect(tabs).toBeVisible()
       await page.setViewportSize({ width: 1440, height: 900 })
     }
+
     await expect(page.locator('[data-slot="vertical-tabs-sidebar"]')).toBeVisible()
     await expect(page.locator('[data-slot="titlebar-tabs"]')).toHaveCount(0)
   }

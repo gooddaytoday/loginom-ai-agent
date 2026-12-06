@@ -124,7 +124,7 @@ export default function Page(props: {
                 </ui.Button>
               </Show>
               <Show when={page().status?.recoveryToken}>
-                <ui.Button type="button" disabled={page().busy} onClick={() => void props.onRecover()}>
+                <ui.Button type="button" disabled={!page().canRecover} onClick={() => void props.onRecover()}>
                   {ctx.t("finishRecovery")}
                 </ui.Button>
               </Show>
