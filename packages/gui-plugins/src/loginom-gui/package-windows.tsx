@@ -749,4 +749,10 @@ export function registerPackageWindows(
 
   ctx.add(Slot, { at: "session.header", render: renderWindows })
   ctx.add(BuiltinSlot, { at: "session.header.mobile", render: renderWindows })
+
+  return () => {
+    const state = observation()?.state()
+
+    return !!state && "snapshot" in state && state.snapshot.open === true
+  }
 }

@@ -18,11 +18,11 @@ const isPublicStand = (status: Status) =>
 
 const Settings = lazy(() => import("./page"))
 
-export function createConnection(ctx: Parameters<Plugin.Setup<typeof definition>>[0]) {
+export function createConnection(ctx: Parameters<Plugin.Setup<typeof definition>>[0], hasActiveWork: Accessor<boolean>) {
   // The picker checks its own active account. Reload it when this UI finishes setup or recovery.
   const [connectionVersion, setConnectionVersion] = createSignal(0)
   const service = profileService(ctx, { activated, abandoned })
-  const { server, client, page, dispatch } = service
+  const { server, client, page, dispatch, afterStatus } = service
   const current = ctx.sessions.current
   const matches = (session: MountedSession | undefined) => !!session && session.server.id === server()?.id
 
@@ -89,12 +89,16 @@ export function createConnection(ctx: Parameters<Plugin.Setup<typeof definition>
 
   const settingsOrigin = () => intent()?.source === "settings" || intent()?.source === "picker"
 
-  const refresh = () => {
-    if (confirmingRecovery || document.hidden || !client()) return
+  const refresh = (focused = false) => {
+    if (confirmingRecovery || !client()) return
 
-    const session = current()
+    const sessionMatches = matches(current())
+    const state = page()
+    const activating = state.awaitingActivation && !state.status?.recoveryPending
 
-    if (page().awaitingActivation || (!settingsOpen && !settingsOrigin() && (matches(session) || visibleChips > 0)))
+    if (document.hidden && !focused && !activating && !(sessionMatches && hasActiveWork())) return
+
+    if (state.awaitingActivation || (!settingsOpen && !settingsOrigin() && (sessionMatches || visibleChips > 0)))
       dispatch({ type: "refresh", now: Date.now(), background: true, preserveDraft: settingsOpen })
   }
 
@@ -104,12 +108,23 @@ export function createConnection(ctx: Parameters<Plugin.Setup<typeof definition>
       if (intent()?.client !== target) setIntent(undefined)
       refresh()
       const timer = setInterval(refresh, 3000)
-      document.addEventListener("visibilitychange", refresh)
-      window.addEventListener("focus", refresh)
+
+      const refreshOnReturn = (focused = false) => afterStatus(() => {
+        if (client() === target && !ctx.signal.aborted) refresh(focused)
+      })
+
+      const onVisibilityChange = () => {
+        if (!document.hidden) refreshOnReturn()
+      }
+
+      // Windows occlusion can leave document.hidden set when focus returns.
+      const onFocus = () => refreshOnReturn(true)
+      document.addEventListener("visibilitychange", onVisibilityChange)
+      window.addEventListener("focus", onFocus)
       onCleanup(() => {
         clearInterval(timer)
-        document.removeEventListener("visibilitychange", refresh)
-        window.removeEventListener("focus", refresh)
+        document.removeEventListener("visibilitychange", onVisibilityChange)
+        window.removeEventListener("focus", onFocus)
       })
     },
     { otherwise: () => setIntent(undefined) },
