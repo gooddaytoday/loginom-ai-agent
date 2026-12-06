@@ -402,17 +402,9 @@ export async function createBridge(config, session, { browserTransport: managedB
       path:admission.path,tabTid:prepared.workflow_ref.tab_tid,documentId:prepared.document_id,sessionId:session.metadata.sessionId,
       account,afterSave:true,
     });
-    const captureSaveVersion = async (admission, operationId, prepared) => {
-      try {
-        const options = savedFileOptions(admission,prepared,prepared.loginom_account);
-        const {bytes,mtime} = await readSavedFile({...options,captureVersion:true},operationId);
-        if (bytes && mtime) return {size:bytes.length,mtime,hash:createHash('sha256').update(bytes).digest('hex')};
-      } catch {
-        // The native Save receipt remains valid when the persisted version cannot be captured.
-      }
-    };
     const readSaveGraph = async (admission, operationId, prepared, savedState, expectedVersion) => {
       const identity={save_operation_id:operationId,package_path:admission.path};
+      if (admission.savedFile) admission.savedFile={fileExists:null};
       try {
         const before=actionRuntime.savedGraphBefore(operationId);
         if(!savedState||prepared?.document_id!==admission.document_id) throw Error('Saved graph binding unavailable');
@@ -1277,18 +1269,11 @@ export async function createBridge(config, session, { browserTransport: managedB
               && admission?.tracksCreatedPackage && savedOutcome.cleanup_complete === true
               && savedOutcome.output?.reopened === false && savedOutcome.output.workflow_preserved === true
               && session.metadata.workspacePreparation?.state?.package_ref?.persisted === false;
-            // Capture the version on the original successful call, before binding or other reads.
-            // A later inspection can settle the Save, but cannot pin bytes to an earlier write.
-            if (newlyConfirmed && admission === admittedSave && savedOutcome.cleanup_complete === true && packageCopy) {
-              if ((verifiedReopen || firstCheckpoint) && admission.tracksCreatedPackage)
-                admission.confirmedFileVersion = await packageCopy.storage.verifiedVersion(admission.path).catch(() => null);
-              else if (userProfile && !copyAction && savedOutcome.action_key === 'package.save_checkpoint'
-                  && savedOutcome.output.reopened === false && !verifiedReopen && !firstCheckpoint) {
-                const before = actionRuntime.savedGraphBefore?.(operationId);
-                if (before?.workflowPath?.length && before.modules?.length)
-                  admission.confirmedFileVersion = await captureSaveVersion(admission,operationId,session.metadata.workspacePreparation?.state);
-              }
-            }
+            const pendingVersionRelease = admission && actionRuntime.savedVersionRelease?.(savedOutcome.operation_id);
+            if (pendingVersionRelease && !savedFileRead)
+              savedFileRead={token:pendingVersionRelease,operationId:savedOutcome.operation_id};
+            if (newlyConfirmed && admission === admittedSave && savedOutcome.cleanup_complete === true)
+              admission.confirmedFileVersion = actionRuntime.savedVersion?.(savedOutcome.operation_id);
             await logResult(request.params.name,outcome);
             const normalization = outcome.trace?.find(e => e.event === 'rest_package_normalization');
             if(normalization)await recordExecution({phase:'rest_package_normalization',operation_id:outcome.operation_id,...normalization});
@@ -1377,7 +1362,8 @@ export async function createBridge(config, session, { browserTransport: managedB
                     reason:'SAVE_STATE_UNCONFIRMED',instruction:'Start browser recovery for this save yourself; do not ask the user to act in the interface.'}}:{})})});
               }
               if(admission && savedOutcome.operation_id===lastSavedPackage?.operation_id) {
-                if(!admission.savedGraph) {
+                const refreshVersion = request.params.name === 'dock_operation_inspect' && admission.confirmedFileVersion;
+                if(!admission.savedGraph || refreshVersion) {
                   await readSaveGraph(admission,savedOutcome.operation_id,session.metadata.workspacePreparation?.state,
                     !workspaceBindingAdvice && savedOutcome.cleanup_complete===true ? savedState : undefined);
                 } else if (savedFileRead) {
@@ -1389,10 +1375,9 @@ export async function createBridge(config, session, { browserTransport: managedB
                     && normalizedWorkspace?.package_ref?.persisted === true && normalizedWorkspace.package_ref.read_only !== true
                     && savedState?.modified === true)
                     admission.followupPreparation = normalizedWorkspace;
-                  let version = admission === admittedSave && savedState?.modified === false
+                  const version = admission === admittedSave && savedState?.modified === false
                     && admission.savedFile?.packageGraphMatch === true
-                    ? admission.savedFile.evidence?.file : undefined;
-                  if (verifiedReopen || firstCheckpoint) version = version && confirmedSavedFileVersion(admission);
+                    ? confirmedSavedFileVersion(admission) : undefined;
                   await recordCreatedPackage(admission.path,savedOutcome.operation_id,version);
                 }
                 saveNotes.push({type:'text',text:admission.savedFile?.fileExists===false
@@ -1405,7 +1390,8 @@ export async function createBridge(config, session, { browserTransport: managedB
             // Keep the native operation receipt for reconciliation. The delivered
             // Save can also attest to the separately verified persisted graph.
             let delivered = outcome;
-            if (userProfile && ownedConfirmation && !copyAction && confirmedSavedFileVersion(admission)
+            if (userProfile && ownedConfirmation && !copyAction
+                && savedOutcome.operation_id===lastSavedPackage?.operation_id && confirmedSavedFileVersion(admission)
                 && admission.savedFile?.packageGraphMatch === true
                 && admission.savedFile.evidence?.workflowGuidMatch === true && admission.savedGraph?.status === 'compared'
                 && !admission.savedGraph.changes.length && !admission.savedGraph.unchecked_sorting.length) {

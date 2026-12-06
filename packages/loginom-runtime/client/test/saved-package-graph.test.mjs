@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import vm from 'node:vm';
-import {createHash} from 'node:crypto';
+import {createHash, webcrypto} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
 import {verifyColdPackageFile} from '../../../../scripts/node-acceptance/cold-reader-policy.mjs';
 import {TextReader, Uint8ArrayWriter, ZipWriter} from '@zip.js/zip.js';
 import {chromium} from 'playwright';
 import {chromiumSandbox} from './support/chromium-fixture.mjs';
-import {compareSavedPackageGraph, makeSavedPackageGraphCode, makeSavedPackageReleaseCode, parseSavedPackageBytes, parseSavedPackageRead, readSavedPackageFacts, readSaveGraph, savedGraphMessage, savedNodeSettings} from '../lib/saved-package-graph.mjs';
+import {compareSavedPackageGraph, makeSavedPackageGraphCode, makeSavedPackageReleaseCode, nativeSaveVersionReaderCode, parseSavedPackageBytes, parseSavedPackageRead, readSavedPackageFacts, readSaveGraph, savedGraphMessage, savedNodeSettings} from '../lib/saved-package-graph.mjs';
+import {readPackageState} from '../lib/package-state.mjs';
 import {child, items, withSavedPackage} from '../lib/saved-package-reader.mjs';
 
 const moduleId = '27cb94a9-f6e9-35ff-80b7-bc7d01ba6aa7';
@@ -335,6 +336,76 @@ test('the saved settings hashes follow the node GUID across unrelated graph chan
   assert.equal(changed.node_id, original.node_id);
   assert.notEqual(changed.component_sha256, original.component_sha256);
 });
+
+for (const [method, lazy] of [['SavePackage',false],['SavePackage',true],['SavePackageAs',true]]) {
+  test('native '+method+(lazy?' thenable':' Promise')+' pins the written bytes before its caller can change the stored version', async () => {
+    const origin='https://loginom.invalid', path='/account/saved.lgp', key='namespace/save';
+    const binding={origin,loginom_build:'7.4.2',loginom_account:'account',document_id:'document',session_id:'session'};
+    const document={}, original=Buffer.from('amount * 3'), replacement=Buffer.from('amount * 2');
+    let file=original, opened=0, locked=false, subscriptions=0;
+    const pending=Promise.withResolvers(), proxy={};
+    const thenable={then(resolve,reject){
+      subscriptions++;
+      return pending.promise.then(resolve,reject);
+    }};
+    const save=() => lazy ? thenable : pending.promise;
+    const storage={
+      GetFileInfo: name => name===path ? {Size:file.length,Time:new Date(mtime),Attributes:0} : null,
+      OpenFile(name, mode, share) {
+        assert.deepEqual([name,mode,share],[path,0,3]);
+        opened++;
+        locked=true;
+        const snapshot=file;
+        return {Size:snapshot.length, ReadBuffer(bytes) { bytes.set(snapshot); }};
+      },
+    };
+    const session={SavePackage:save,SavePackageAs:save,get_FileStorage:async()=>storage};
+    const connection={Connected:true,UserName:'account',Session:session};
+    class PackageTreeNode {
+      Package=proxy;
+      PackageFileName=method==='SavePackage'?path:'/account/previous.lgp';
+      HasRunningNodes(){return false;}
+    }
+    const pack=new PackageTreeNode(), card={Controller:{Node:{data:{node:pack}}}};
+    const FMapTree={FServerConnection:connection,PackageNodes:{Count:1,Items:()=>pack}};
+    const form={FMapTree,FReconnecting:false,Items:{Workspace:{getActiveTab:()=>card}}};
+    const preparation={document,id:'document',receipts:new Map([['prepare',{
+      phase:'verified',workflowId:'workflow',packageNode:pack,request:'{"session":"session"}',
+      stepSession:{connection,nativeSession:session},
+    }]]),saveConnectionGuard:{key:'session/'+key,readSession:session}};
+    const context=vm.createContext({document,location:{origin},Date,crypto:webcrypto,setTimeout,clearTimeout,
+      bg:{app:{Version:'7.4.2',PackageTreeNode,Application:{FInstance:{FMainForm:form}}},
+        TBGFileOpenMode:{fomRead:0},TBGShareFileMode:{sfmShareDenyWrite:3},TBGFileInfoAttributes:{fiaReadOnly:2,fiaHidden:4}},
+      __loginomDockPreparationV1:preparation,
+      ReleaseObject:async value=>{if(value.ReadBuffer) locked=false;},
+    });
+    const install=vm.runInContext('('+readPackageState.toString()+')',context);
+    await install({origin,build:'7.4.2',documentId:'document',operationId:'prepare',account:'account',
+      sessionId:'session',trackCopyPath:true,observeSavesOnly:true});
+    const watch=vm.runInContext(nativeSaveVersionReaderCode(),context);
+    const options={binding,path,key,operationId:'save',deadline:Date.now()+5000};
+    assert.equal((await watch({...options,command:'arm'}))?.armed,true);
+    const captured=watch({...options,command:'take'});
+    const response=session[method](proxy,path);
+    if (!lazy) assert.equal(response,pending.promise);
+    assert.equal(opened,0);
+    const followingWork=response.then(()=>{
+      assert.equal(opened,1,'OpenFile must be sent from native completion');
+      file=replacement;
+    });
+    pending.resolve();
+    await followingWork;
+    const proof=await captured;
+    assert.equal(proof.version.operationId,'save');
+    assert.equal(proof.version.path,path);
+    assert.equal(proof.version.file.hash,createHash('sha256').update(original).digest('hex'));
+    assert.equal(proof.version.file.size,original.length);
+    assert.equal(proof.version.file.mtime,mtime);
+    assert.equal(proof.pendingRelease,false);
+    assert.equal(locked,false);
+    assert.equal(subscriptions,lazy?1:0);
+  });
+}
 
 const noStream = ['missing','listing failed','access unknown'];
 for (const [title, scenarios] of [

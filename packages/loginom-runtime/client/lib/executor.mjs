@@ -3,7 +3,7 @@ import {createRedactor} from './redact.mjs';
 import {browserDownloadsPath,checkDownloadStorage,downloadStorageFailure,DOWNLOAD_LOCAL_STORAGE_UNAVAILABLE} from './browser-downloads.mjs';
 import {journalCopy} from './execution-journal.mjs';
 import {findSaveOutcome,readSavedPackageState} from './package-persistence.mjs';
-import {readSaveGraph} from './saved-package-graph.mjs';
+import {nativeSaveVersionReaderCode,readSaveGraph} from './saved-package-graph.mjs';
 import {requireStorageDestination,requireExportDestination,storageTidSuffix,createServerSourceRegistry,createServerDownloadRegistry,requireServerDownloadFormat,serverDownloadTools,storageListPattern,listStorageDirectory,readStorageDestination} from './storage-policy.mjs';
 import {preflightExcelExportDestination} from './exports-excel-procedure.mjs';
 import {planNodeRead,NODE_READ_MODE} from './node-read-contract.mjs';
@@ -911,7 +911,7 @@ export async function readNodeTargetLinkValidation(page, context, parameters, en
   },{context,parameters,endpointsOnly});
 }
 
-function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, readLinkValidation, normalizeVariablesToTableLinkGraph, readSavedState, readSaveGraph, sameNodeTargetGraph) {
+function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, readLinkValidation, normalizeVariablesToTableLinkGraph, readSavedState, readSaveGraph, sameNodeTargetGraph, watchSaveVersion) {
   const started = Date.now();
   const deadline = task.deadline_at ?? started + task.action.timeout_ms;
   const trace = [];
@@ -923,7 +923,24 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
   let restoreViewport = null;
   let workflow = task.checkpoint?.workflow_ref ?? null;
   let loginomBuild = null;
-  let saveGraph;
+  let saveGraph, saveVersion, versionArmed;
+  const versionKey = task.receipt_namespace && task.receipt_namespace+'/'+task.operation_id;
+  const observeSaveVersion = async (command, path) => {
+    if (!versionKey || !task.storage_binding || !watchSaveVersion) return null;
+    return page.evaluate(watchSaveVersion, {command,key:versionKey,path,deadline,
+      operationId:task.operation_id,binding:task.storage_binding}).catch(() => null);
+  };
+  const armSaveVersion = async path => {
+    if (!saveGraph?.workflowPath?.length || !saveGraph.modules?.length) return;
+    const armed = await observeSaveVersion('arm',path);
+    if (armed?.blocked) throw Error('Previous saved package stream release is unconfirmed');
+    versionArmed = armed?.armed === true;
+  };
+  const takeSaveVersion = async () => {
+    if (versionArmed) saveVersion = await observeSaveVersion('take');
+    versionArmed = false;
+    if (saveVersion?.pendingRelease) throw Error('Saved package stream release is unconfirmed');
+  };
   let saveStage = 'preflight';
   const savingPackage = ['packageSaveAs', 'packageSaveCheckpoint'].includes(task.handler);
   const saveMutation = savingPackage && (!task.mode || task.mode === 'apply');
@@ -2073,6 +2090,7 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
     await read();
     if (task.quit_package) await packageIdentity(task.quit_package);
     saveStage = 'submit_save';
+    await armSaveVersion(before.path);
     await interact(timeout => button.click({timeout}), true);
     record('save_requested', {path:before.path, mode:'current'});
     saveStage = 'wait_save_result';
@@ -2087,6 +2105,7 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
       return !await button.isVisible();
     });
     await waitForNoMask(60000);
+    await takeSaveVersion();
     saveStage = 'readback';
     const cleanDeadline = Math.min(deadline, Date.now()+5000);
     if (await read(cleanDeadline, Math.min(deadline, cleanDeadline+500)) !== false)
@@ -2190,6 +2209,7 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
     if (!same(staged, before)) throw Error('Package changed after save preflight');
     await captureSaveGraph();
     saveStage = 'submit_save';
+    await armSaveVersion(before.path);
     await submit('file_dialog.confirm');
     record('save_requested', { path: before.path });
     saveStage = 'wait_save_result';
@@ -2239,6 +2259,7 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
     await poll(async () => !(await resolve('packages.save_as', {}, { cardinality: 'zeroOrOne', stable: false })));
     const saveError = await resolve('message.error', {}, { cardinality: 'zeroOrOne', stable: false });
     if (saveError) throw new Error((await saveError.innerText()).slice(0, 500));
+    await takeSaveVersion();
     record('save_flow_completed', { path: before.path });
     const normalizationStarted = Date.now();
     if (keepOpen && !normalizeRest) return verifyOpenCheckpoint(before, continuationsBefore);
@@ -2318,9 +2339,12 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
           || normalizeStoredPath((await packageIdentity()).path) !== before.path) throw Error('REST normalization Save owner changed');
         additionalSave = true;
         transientDialog = true;
+        saveVersion = undefined;
+        await armSaveVersion(before.path);
         await interact(timeout => button.click({ timeout }), true);
         await poll(async () => !await button.isVisible());
         await waitForNoMask(60000);
+        await takeSaveVersion();
         transientDialog = false;
         ensureDeadline();
         // Poll and confirm within the same budget, leaving five seconds for binding.
@@ -2510,10 +2534,15 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
         }
       });
       if (restoreViewport) await cleanup('viewport', restoreViewport);
+      if (versionArmed) {
+        const abandoned = await observeSaveVersion('cancel');
+        if (abandoned?.pendingRelease) saveVersion = abandoned;
+      }
     }
     outcome.cleanup_complete = !trace.some(entry => ['cleanup_failed', 'cleanup_deferred'].includes(entry.event));
     if (saveTimeout) outcome.output.save_deadline = saveTimeout.details;
     if (saveGraph !== undefined && task.receipt_namespace) outcome.private_save_graph = saveGraph;
+    if (saveVersion) outcome.private_save_version = saveVersion;
     return outcome;
   })();
 }
@@ -2535,7 +2564,7 @@ export function makeCapabilityCode(action, selectors, parameters, options = {}) 
   const task = { action: structuredClone(action), selectors: structuredClone(allowedSelectors), parameters: structuredClone(parameters), ...structuredClone(serializableOptions), handler,
     ...(['packageSaveAs','packageSaveCheckpoint'].includes(handler) ? { arrangement_selector: structuredClone(arrangementSelector),
       normalization_selector: structuredClone(selectorCatalog.native_rest_save) } : {}) };
-  const body = `(${browserCapability.toString()})(page, ${JSON.stringify(task)}, ${readNodeTargetGraph?readNodeTargetGraph.toString():'undefined'}, ${rebindNodeTargetLinkEpochs.toString()}, ${readNodeTargetLinkValidation.toString()}, ${normalizeVariablesToTableLinkGraph.toString()}, ${readSavedPackageState.toString()}, ${readSaveGraph.toString()}, ${readNodeTargetGraph?samePlacementGraph.toString():'undefined'})`;
+  const body = `(${browserCapability.toString()})(page, ${JSON.stringify(task)}, ${readNodeTargetGraph?readNodeTargetGraph.toString():'undefined'}, ${rebindNodeTargetLinkEpochs.toString()}, ${readNodeTargetLinkValidation.toString()}, ${normalizeVariablesToTableLinkGraph.toString()}, ${readSavedPackageState.toString()}, ${readSaveGraph.toString()}, ${readNodeTargetGraph?samePlacementGraph.toString():'undefined'}, ${['packageSaveAs','packageSaveCheckpoint'].includes(handler)?nativeSaveVersionReaderCode():'undefined'})`;
   return ['apply', 'recover_link'].includes(task.mode) && task.receipt_namespace
     ? withBrowserReceipt(body, task) : `async (page) => ${body}`;
 }
@@ -2910,15 +2939,25 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     }
     if (outcome.operation_id !== operation.id) throw new Error('Dock capability operation identity does not match');
     if (mode !== 'prepare' && outcome.status === 'SUCCEEDED') validateActionParameters(operation.action.output_schema, outcome.output, 'output');
-    retainSaveGraph(operation, outcome);
+    retainSaveEvidence(operation, outcome, mode === 'apply');
     maskSavedGraphMismatch(outcome);
     return outcome;
   };
-  const retainSaveGraph = (operation, outcome) => {
-    if (!Object.hasOwn(outcome, 'private_save_graph')) return;
-    if (['package.save_as', 'package.save_checkpoint'].includes(outcome.action_key))
-      operation.saveGraph = outcome.private_save_graph;
+  const retainSaveEvidence = (operation, outcome, acceptVersion = false) => {
+    const {private_save_graph:graph, private_save_version:observed} = outcome;
     delete outcome.private_save_graph;
+    delete outcome.private_save_version;
+    if (!isSaveAction(outcome.action_key)) return;
+    if (graph !== undefined) operation.saveGraph = graph;
+    if (observed?.pendingRelease === true) operation.saveVersionRelease = receiptNamespace+'/'+operation.id;
+    const version = observed?.version;
+    const file = version?.file;
+    if (acceptVersion && outcome.status === 'SUCCEEDED' && outcome.cleanup_complete === true
+      && version?.operationId === operation.id && version.path === operation.parameters.path
+      && file && Number.isSafeInteger(file.size) && file.size > 0
+      && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(file.mtime)
+      && /^[a-f0-9]{64}$/.test(file.hash))
+      operation.saveVersion = file;
   };
   const maskSaveCaption = (redactor ?? createRedactor()).text;
   const maskSavedGraphMismatch = outcome => {
@@ -2996,7 +3035,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       if (receipt.action_key === operation.action.action_key && receipt.status === 'SUCCEEDED' && operation.action.output_schema) {
         validateActionParameters(operation.action.output_schema, receipt.output, 'output');
       }
-      retainSaveGraph(operation, receipt);
+      retainSaveEvidence(operation, receipt);
       maskSavedGraphMismatch(receipt);
     }
     return state;
@@ -4638,6 +4677,8 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     },
     nodeApplyWorkflow:id=>nodeJobs.workflow(id),
     savedGraphBefore: id => operations.get(id)?.saveGraph,
+    savedVersion: id => operations.get(id)?.saveVersion,
+    savedVersionRelease: id => operations.get(id)?.saveVersionRelease,
     saveNodeLabels(documentId, workflowId) {
       const intendedLabels=new Map();
       for(const operation of operations.values()) {
@@ -5841,7 +5882,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     }});
   // Internal delivery calls retain the original runtime methods. The returned
   // facade prevents a second caller from changing UI between transfer stages.
-  const readOnly=new Set(['describe','requestFailure','nodeApplyStatus','nodeApplyWorkflow','savedGraphBefore','saveNodeLabels','waitNodeApply','nodeOutputInput']);
+  const readOnly=new Set(['describe','requestFailure','nodeApplyStatus','nodeApplyWorkflow','savedGraphBefore','savedVersion','savedVersionRelease','saveNodeLabels','waitNodeApply','nodeOutputInput']);
   const nodeControls=new Set([...readOnly,'startNodeApply','startNodeRead','cancelNodeApply','stopNodeApply','deleteNode']);
   const exposed=Object.fromEntries(Object.entries(runtime).map(([name,value])=>[name,typeof value!=='function'||readOnly.has(name)?value:
     (...args)=>{

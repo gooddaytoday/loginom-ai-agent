@@ -238,6 +238,7 @@ mock.module(new URL('../../lib/executor.mjs',import.meta.url).href,{namedExports
     },
     saveNodeLabels:()=>new Map(),
     stepReceipt:id=>f.receipts.get(id),stepReboundScope:()=>undefined,stepContinuationWindow:()=>undefined,stepCheckBusy:()=>false,settleUnappliedStep:async()=>false,
+    savedVersion:operationId=>f.nativeSavedVersions?.get(operationId),
     savedGraphBefore:()=>f.saveGraph ?? (f.savedFixture ? {
       workflowPath:['27cb94a9-f6e9-35ff-80b7-bc7d01ba6aa7'],
       nodes:[{id:'770a65bc-5ea0-47f2-80f8-ab900e5e43c2',label:f.previousLabel??'Сортировка',sorting:true}],links:[],
@@ -263,6 +264,9 @@ mock.module(new URL('../../lib/executor.mjs',import.meta.url).href,{namedExports
       if(f.scenario==='failed-new-save'&&operationId==='failed-save')return {status:'NOT_APPLIED',action_key:key,operation_id:operationId,effect_possible:false,output:{}};
       f.saves++;f.path=parameters.path;
       f.onSave?.();
+      if (f.nativeSavedVersions && f.loseId!==operationId)
+        f.nativeSavedVersions.set(operationId,{hash:createHash('sha256').update(f.savedFixture).digest('hex'),
+          size:f.savedFixture.length,mtime:'2026-11-27T15:00:00.000Z'});
       const result={status:'SUCCEEDED',action_key:key,operation_id:operationId,
         output:{package_ref:{path:parameters.path,active_identity:parameters.path}}};
       if((f.reopen&&key==='package.save_as')||f.normalized||f.verifiedReopen||f.recovered){result.output.reopened=true;f.activeTab='MF;cntMain;cntWorkspace;Workspace;t.br;tb-5';}
@@ -1818,7 +1822,8 @@ for(const fault of ['none','transport'])test('ambiguous reopen then confirmed ov
  }finally{await client.close();await bridge.close();await rm(directory,{recursive:true,force:true});}
 });
 
-for(const scenario of ['different graph','matching graph','matching graph with replacement','separate copy','separate copy after lost binding',
+for(const scenario of ['different graph','matching graph','matching graph with replacement',
+  'checkpoint control','checkpoint replaced before reread','Save As replaced before reread','inspect after replacement','separate copy','separate copy after lost binding',
   'separate copy after lost binding with replacement','P4a inspect confirms first checkpoint',
   'P4b replay confirms first checkpoint','P6 inspect confirms first checkpoint after replacement','dirty after verified Save As',
   'dirty after replacing saved bytes','dirty after unverified Save As','dirty after preparing again','dirty across runtime restart',
@@ -1829,7 +1834,10 @@ test('checkpoint access for an agent-created package: '+scenario,async t=>{
   const replacedBeforeInspection=scenario.startsWith('P6');
   const replacedBeforeDirtyCheckpoint=scenario==='dirty after replacing saved bytes';
   const mismatch=scenario==='different graph', dirty=scenario.startsWith('dirty'), separate=scenario.startsWith('separate copy')||!!confirmation;
-  const graphReadback=['different graph','matching graph','matching graph with replacement'].includes(scenario);
+  const checkpointProbe=['checkpoint control','checkpoint replaced before reread','inspect after replacement'].includes(scenario);
+  const replaceBeforeSaveAsRead=scenario==='Save As replaced before reread';
+  const graphReadback=checkpointProbe||replaceBeforeSaveAsRead
+    ||['different graph','matching graph','matching graph with replacement'].includes(scenario);
   const replacedAfterConfirmation=scenario==='matching graph with replacement';
   const lostBinding=scenario.startsWith('separate copy after lost binding');
   const replacedBeforeBinding=scenario==='separate copy after lost binding with replacement';
@@ -1854,7 +1862,7 @@ test('checkpoint access for an agent-created package: '+scenario,async t=>{
   const saveGraph={workflowPath:[moduleId],nodes:[calculator],links:[],modules:[{id:moduleId,name:mismatch?'Unrelated':'Unit1',label:'Module',
     workflow:{nodes:[calculator],serviceNodes:[],links:[],serviceLinks:[]}}]};
   const f=current={scenario:'draft-navigated',events:[],busy:false,saves:0,path,receipts:new Map(),catalog,savedFixture,saveGraph,
-    confirmation,restartConfirmation,loseId:confirmation?'first-save':undefined,
+    confirmation,restartConfirmation,loseId:confirmation?'first-save':undefined,nativeSavedVersions:new Map(),
     reopen:dirty||graphReadback,verifiedReopen:dirty||graphReadback,dirtyAfterSaveAs:dirty,
     bindingError:lostBinding||confirmation==='replay'||scenario==='dirty after unverified Save As',checkpointInPlace:separate};
   const config={resources:resources.resources,actionManifestUri:catalog.manifestUri,actionManifestSha256:catalog.manifestSha256,
@@ -1868,6 +1876,23 @@ test('checkpoint access for an agent-created package: '+scenario,async t=>{
     digest:async file=>file===path?serverHash():null,
     verifiedVersion:async file=>file===path?{hash:serverHash(),size:serverBytes.length,mtime:'2026-11-27T15:00:00.000Z'}:null,
   }};
+  if (replaceBeforeSaveAsRead || scenario==='checkpoint replaced before reread') {
+    const replacement=await packageBytes('other');
+    assert.equal(replacement.length,savedFixture.length);
+    let armed=false;
+    const push=f.events.push.bind(f.events);
+    const replace=()=>{armed=false;serverBytes=f.savedFixture=replacement;};
+    f.onSave=()=>{armed=replaceBeforeSaveAsRead||f.scenario==='opened-clean';};
+    f.events.push=(...items)=>{
+      if (armed && items[0]==='saved-file') replace();
+      return push(...items);
+    };
+    const storageVersion=packageCopy.storage.verifiedVersion;
+    packageCopy.storage.verifiedVersion=async file=>{
+      if (armed && replaceBeforeSaveAsRead && file===path) replace();
+      return storageVersion(file);
+    };
+  }
   if (replacedAfterConfirmation) {
     const replacement=await packageBytes('other');
     assert.equal(replacement.length,savedFixture.length);
@@ -2007,16 +2032,32 @@ test('checkpoint access for an agent-created package: '+scenario,async t=>{
     assert.equal(copied.status,'SUCCEEDED',JSON.stringify(copied));
     assert.equal(copied.output.package_ref.path,secondPath);
   };
-  const created=await runRuntime({intent:'new_draft'},separate?'package.save_checkpoint':'package.save_as','first-save',
+  const created=await runRuntime({intent:'new_draft'},separate?'package.save_checkpoint':'package.save_as',checkpointProbe?'create-save':'first-save',
     undefined,undefined,separate?copyInSameRuntime:finishSave);
   assert.equal(created.status,confirmation?'AMBIGUOUS':'SUCCEEDED',JSON.stringify(created));
   if (graphReadback) {
-    assert.equal(created.output.persisted_content_verified,!mismatch&&!replacedAfterConfirmation);
-    if (replacedAfterConfirmation) return;
+    assert.equal(created.output.persisted_content_verified,!mismatch&&!replacedAfterConfirmation&&!replaceBeforeSaveAsRead);
+    if (replacedAfterConfirmation || replaceBeforeSaveAsRead) return;
     f.reopen=f.verifiedReopen=false;
   }
   if(replacedBeforeBinding||confirmation) return;
   f.scenario='opened-clean';
+  if (checkpointProbe) {
+    f.checkpointInPlace=true;
+    const checkpoint=await runRuntime(open,'package.save_checkpoint','first-save',packageCopy,undefined,async(client,reply)=>{
+      if (scenario!=='inspect after replacement') return;
+      assert.equal(JSON.parse(reply.content[0].text).output.persisted_content_verified,true,JSON.stringify(reply));
+      serverBytes=f.savedFixture=await packageBytes('other');
+      const inspected=await client.callTool({name:'dock_operation_inspect',arguments:{operation_id:'first-save'}});
+      const {outcome}=JSON.parse(inspected.content[0].text).output;
+      assert.equal(outcome.status,'SUCCEEDED');
+      assert.equal(outcome.output.persisted_content_verified,false);
+    },{path,conflict_policy:'replace'});
+    assert.equal(checkpoint.action_key,'package.save_checkpoint');
+    assert.equal(checkpoint.status,'SUCCEEDED');
+    assert.equal(checkpoint.output.persisted_content_verified,scenario!=='checkpoint replaced before reread');
+    return;
+  }
   if(restartConfirmation){
     f.openNavigationPath=[{tid:'own;module',label:'Module'},{tid:'own;workflow',label:'Workflow'}];
     const operation_id='reopened-checkpoint';
