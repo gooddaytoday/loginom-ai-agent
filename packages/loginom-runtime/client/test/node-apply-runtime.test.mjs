@@ -2209,9 +2209,9 @@ for(const [type,mode,preflight,parameters,sourceLabel] of [
  ['join_data','inner',preflightJoin,{keys:[{left:'Code',right:'Code'}],case_sensitive:true,include_joined_keys:false}],
  ['ungroup_data','shares',preflightUngroup,{ungroup:{keys:[{total:'Group',support:'Group'}],value_field:'Total',item_field:'Item',
   share_field:'Share',rounding:{format:'none'},balance:'none'}}],
-])for(const wasActive of type==='union_data'?[true,false]:[true])test(type+(wasActive
- ?' preflight keeps the target pending after input 0 deactivates the node'
- :' preflight releases the target after cancelling input 0 on an inactive node'),async()=>{
+])for(const scenario of type==='union_data'?['settled','inactive','missing receipt','unconfirmed cleanup','changed graph']:['settled'])
+test(type+' preflight after cancelling input 0: '+scenario,async()=>{
+ const wasActive=scenario!=='inactive';
  const nodeType='transform.'+type;
  const source={document_id:'doc',workflow_id:'wf',node_id:'import'};
  const target={document_id:'doc',workflow_id:'wf',node_id:'transform'};
@@ -2219,14 +2219,15 @@ for(const [type,mode,preflight,parameters,sourceLabel] of [
  const port={index:0,native_index:0,active:true,port_guid:'import-output',tid:workflow.prefix+';Graph;Import;Output_Data-0'};
  const field={name:'Code',label:'Code',type:'string',record_id:'code'};
  const graphContext=node=>({...node,verified:true,surface:'graph',locked:false});
- let active=wasActive,inputPort,mutation,closeReceipt,receiptReads=0;
+ let active=wasActive,inputPort,mutation,closeReceipt,receiptReads=0,receiptFault=scenario;
  const config={targetOrigin:'http://localhost',targetBuild:'7.4.2'};
  const f=fixture({pinnedActions:actions,execute:async code=>{
   assert.match(code,/"receipt_read":true/);
   assert.ok(closeReceipt&&code.includes(JSON.stringify(closeReceipt.operation_id)));
   receiptReads++;
   return {status:'SUCCEEDED',action_key:'operation.receipt',action_revision:'1',phase:'observed',
-   operation_id:'apply',effect_possible:false,error:null,trace:[],output:{state:'completed',receipt:closeReceipt}};
+   operation_id:'apply',effect_possible:false,error:null,trace:[],output:receiptFault==='missing receipt'?{state:'missing'}:
+    {state:'completed',receipt:{...closeReceipt,cleanup_complete:receiptFault!=='unconfirmed cleanup'}}};
  },wrapDrivers:({operation,receiptOptions},drivers)=>({...drivers,beforeTarget:ctx=>preflight({operation,
   onRecord:async event=>structuredClone(event),
   receiptOptions:(id,actionKey,signature)=>{
@@ -2288,12 +2289,25 @@ for(const [type,mode,preflight,parameters,sourceLabel] of [
  assert.equal(result.output.pending_phase,wasActive?'target':null);
  if(!wasActive)return f.runtime.assertPreparationAllowed();
  assert.throws(()=>f.runtime.assertPreparationAllowed(),/uncertain/);
- if(type!=='union_data')return;
  const save=await f.runtime.run('package.save_checkpoint',{path:'/user/abc.lgp',conflict_policy:'replace'},{operationId:'blocked-save'});
  assert.equal(save.operation_id,'apply');
  assert.equal(save.status,'AMBIGUOUS');
- const released=await f.runtime.recover('apply',{strategy:'abandon_operation',recoveryOperationId:'release'});
+ if(scenario==='changed graph')f.graph.nodes[0].label='Manual edit';
+ const afterUserEdit=structuredClone(f.graph);
+ const recover=id=>f.runtime.recover('apply',{strategy:'abandon_operation',recoveryOperationId:id});
+ let released=await recover('release');
  assert.ok(receiptReads>0);
+ if(scenario!=='settled'){
+  assert.equal(released.status,'AMBIGUOUS');
+  assert.equal(released.output.original_operation_pending,true);
+  assert.match(released.output.next_step?.instruction??'',/Save As/);
+  assert.throws(()=>f.runtime.assertPreparationAllowed(),/uncertain/);
+  assert.deepEqual(f.graph,afterUserEdit);
+  assert.deepEqual(f.calls,['source']);
+  if(scenario==='changed graph')return;
+  receiptFault='settled';
+  released=await recover('release-after-confirmation');
+ }
  assert.equal(released.status,'SUCCEEDED',released.error?.message);
  assert.equal(released.output.goal_verified,false);
  const original=released.output.original_outcome;

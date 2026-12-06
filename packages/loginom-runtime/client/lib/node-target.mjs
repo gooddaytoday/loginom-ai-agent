@@ -780,11 +780,29 @@ export async function releaseNodeTarget({operation,adapter,record,readReceipt,se
   const phase=state.pending?.phase??(state.target_reconciled?'target':null);
   if(state.node||state.result||!['source','workflow','target'].includes(phase)||operation.transportUncertain)
     throw Error('Pre-target release boundary is unavailable');
+  const checkpointedExistingPreflight=phase==='target'&&request.target.kind==='existing'
+    &&operation.targetPhase?.last_graph&&!operation.targetPhase.baseline;
+  const preflightBlocker=(message,waitForReceipt=false)=>{
+    const error=Error(message);
+    if(!checkpointedExistingPreflight)return error;
+    return Object.assign(error,{userOnly:true,userAction:
+      (waitForReceipt?'Once the original browser call has finished, inspect the same operation and retry abandon_operation with a new recovery_operation_id. If the receipt still cannot be confirmed, ask':'Ask')
+      +' the user to verify the scenario in Loginom. Once all browser work has stopped, they can preserve the current package with Save As to a separate file and open the copy in a new Dock session.'});
+  };
   const check=()=>{signal?.throwIfAborted();if(now()>=deadline)throw Error('Pre-target release deadline elapsed');};
   check();
   let childCleanup;
+  const receiptRequired='Pre-target release requires confirmed browser completion and cleanup';
+  if(checkpointedExistingPreflight&&!operation.lastReceipt&&(operation.nodeEffectPossible||state.target_preflight_effect_possible))
+    throw preflightBlocker(receiptRequired,true);
   if(operation.lastReceipt){
-    const response=await readReceipt(operation.lastReceipt);
+    let response;
+    try{response=await readReceipt(operation.lastReceipt);}
+    catch(error){
+      check();
+      if(!checkpointedExistingPreflight)throw error;
+      throw preflightBlocker(receiptRequired,true);
+    }
     check();
     if(response?.state==='completed'&&response.receipt
       &&phase==='target'&&!operation.targetPhase&&operation.preTargetGraph&&settleChild){
@@ -792,7 +810,7 @@ export async function releaseNodeTarget({operation,adapter,record,readReceipt,se
       if(proof?.verified===true&&proof.cleanup_complete===true)childCleanup=proof;
     }
     if(response?.state!=='completed'||response.receipt?.cleanup_complete!==true&&!childCleanup)
-      throw Error('Pre-target release requires confirmed browser completion and cleanup');
+      throw preflightBlocker(receiptRequired,true);
   }
   if(!operation.targetPhase&&operation.nodeEffectPossible===true&&operation.cleanupConfirmed!==true&&!childCleanup)
     throw Error('Pre-target child effects have no settled checkpoint');
@@ -822,7 +840,7 @@ export async function releaseNodeTarget({operation,adapter,record,readReceipt,se
   if(!quiet(first))throw Error('Complete quiet original graph required for pre-target release');
   const baseline=target?.final_graph??target?.last_graph??target?.baseline??operation.preTargetGraph;
   if(checkedPreCreateGraph?!sameObservedNodeGraph(checkedPreCreateGraph,first):baseline&&!sameDomainGraph(baseline,first))
-    throw Error('Pre-target graph differs from its settled checkpoint');
+    throw preflightBlocker('Pre-target graph differs from its settled checkpoint');
   if(!baseline&&(target?.effect_possible||target?.receipts?.length||target?.targetId))
     throw Error('Target effects have no settled graph checkpoint');
   const id=target?.targetId??(request.target.kind==='existing'?request.target.ref.node_id:null);

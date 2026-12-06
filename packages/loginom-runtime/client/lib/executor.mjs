@@ -3408,7 +3408,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     const deadline=now()+NODE_RELEASE_BUDGET_MS;
     await operation.nodeApplyDrivers?.releaseBeforeTarget?.({signal,deadline});
     return releaseNodeTarget({operation,adapter:operation.nodeTargetAdapter,
-      record:nodeTargetRecord,readReceipt:ref=>readReceipt(operation,ref),
+      record:nodeTargetRecord,readReceipt:ref=>readReceipt(operation,ref,signal,deadline),
       settleChild:operation.nodeApplyDrivers?.settleBeforeTarget,deadline,signal,now});
   }:undefined;
   const nodeReleaseStep=operation=>!operation.transportUncertain&&!nodeJobs.busy&&(earlyNodePhase(operation)
@@ -3610,7 +3610,8 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         const windowStep=addOnlyWindowStep(operation);
         const nextStep=windowStep??(waitingForLoginom?{
           instruction:'Wait for the original Loginom session to reconnect. Then call dock_operation_recover with abandon_operation for the original operation_id and a NEW recovery_operation_id. If the original session cannot reconnect, report the operation as blocked.'
-        }:trigger?browserRecoveryNext(operation,trigger):null);
+        }:trigger?browserRecoveryNext(operation,trigger)
+          :earlyNodePhase(operation)&&operation.releaseRefused?.userOnly?{instruction:userAction}:null);
         returned={status:'AMBIGUOUS',action_key:'operation.recover',action_revision:'1',operation_id:operation.id,phase:'release_refused',
           effect_possible:true,trace:[],recovery_operation_id:recoveryOperationId,
           error:{code:'NODE_RELEASE_REFUSED',message},
