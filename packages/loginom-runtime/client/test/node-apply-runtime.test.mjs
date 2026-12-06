@@ -2219,13 +2219,19 @@ for(const [type,mode,preflight,parameters,sourceLabel] of [
  const port={index:0,native_index:0,active:true,port_guid:'import-output',tid:workflow.prefix+';Graph;Import;Output_Data-0'};
  const field={name:'Code',label:'Code',type:'string',record_id:'code'};
  const graphContext=node=>({...node,verified:true,surface:'graph',locked:false});
- let active=wasActive,inputPort,mutation;
+ let active=wasActive,inputPort,mutation,closeReceipt,receiptReads=0;
  const config={targetOrigin:'http://localhost',targetBuild:'7.4.2'};
- const f=fixture({wrapDrivers:({operation},drivers)=>({...drivers,beforeTarget:ctx=>preflight({operation,
+ const f=fixture({pinnedActions:actions,execute:async code=>{
+  assert.match(code,/"receipt_read":true/);
+  assert.ok(closeReceipt&&code.includes(JSON.stringify(closeReceipt.operation_id)));
+  receiptReads++;
+  return {status:'SUCCEEDED',action_key:'operation.receipt',action_revision:'1',phase:'observed',
+   operation_id:'apply',effect_possible:false,error:null,trace:[],output:{state:'completed',receipt:closeReceipt}};
+ },wrapDrivers:({operation,receiptOptions},drivers)=>({...drivers,beforeTarget:ctx=>preflight({operation,
   onRecord:async event=>structuredClone(event),
   receiptOptions:(id,actionKey,signature)=>{
    mutation={operation_id:id,action_key:actionKey};
-   return {operation_id:id,receipt_id:id,receipt_signature:signature};
+   return receiptOptions(id,actionKey,signature);
   },
   execute:async code=>{
    const wizardContext={...target,verified:true,surface:'wizard',tid:rootTid,locked:false,input_port:inputPort};
@@ -2244,7 +2250,8 @@ for(const [type,mode,preflight,parameters,sourceLabel] of [
     assert.ok(inputPort);
     assert.ok(code.includes('"action":{"verb":"click","ref":"ui-close"}'));
     inputPort=undefined;
-    return {...receipt,output:{}};
+    closeReceipt={...receipt,action_revision:'1',phase:'verified',output:{},error:null,trace:[]};
+    return closeReceipt;
    }
    if(code.startsWith('async page => (async function readGraph'))return structuredClone(f.graph);
    if(code.includes('async function readNodeMapping'))return {verified:true,inventory_complete:sourceLabel!==undefined,source_identity_verified:true,
@@ -2269,7 +2276,8 @@ for(const [type,mode,preflight,parameters,sourceLabel] of [
  const before=structuredClone(f.graph);
 
  const inputs=sourceLabel?[{source,output:1,input:1,...(replaceExisting?{replace_existing:true}:{})}]:[];
- const result=await f.runtime.runNodeApply({...request(),target:{kind:'existing',type:nodeType,ref:target},mode,inputs,parameters});
+ await f.runtime.startNodeApply({...request(),target:{kind:'existing',type:nodeType,ref:target},mode,inputs,parameters});
+ const {outcome:result}=await f.runtime.waitNodeApply('apply',{timeoutMs:1000});
  assert.equal(active,false,JSON.stringify(result.error));
  assert.equal(inputPort,undefined);
  assert.deepEqual(f.graph,before);
@@ -2278,8 +2286,27 @@ for(const [type,mode,preflight,parameters,sourceLabel] of [
  assert.equal(result.effect_possible,wasActive);
  assert.equal(result.cleanup_complete,!wasActive);
  assert.equal(result.output.pending_phase,wasActive?'target':null);
- if(wasActive)assert.throws(()=>f.runtime.assertPreparationAllowed(),/uncertain/);
- else f.runtime.assertPreparationAllowed();
+ if(!wasActive)return f.runtime.assertPreparationAllowed();
+ assert.throws(()=>f.runtime.assertPreparationAllowed(),/uncertain/);
+ if(type!=='union_data')return;
+ const save=await f.runtime.run('package.save_checkpoint',{path:'/user/abc.lgp',conflict_policy:'replace'},{operationId:'blocked-save'});
+ assert.equal(save.operation_id,'apply');
+ assert.equal(save.status,'AMBIGUOUS');
+ const released=await f.runtime.recover('apply',{strategy:'abandon_operation',recoveryOperationId:'release'});
+ assert.ok(receiptReads>0);
+ assert.equal(released.status,'SUCCEEDED',released.error?.message);
+ assert.equal(released.output.goal_verified,false);
+ const original=released.output.original_outcome;
+ assert.equal(original.status,'FAILED');
+ assert.equal(original.effect_possible,true);
+ assert.equal(original.cleanup_complete,true);
+ assert.deepEqual(original.output.node,target);
+ assert.equal(original.output.pending_phase,null);
+ assert.equal(original.output.package_saved,false);
+ assert.equal(active,false);
+ assert.deepEqual(f.graph,before);
+ assert.deepEqual(f.calls,['source']);
+ f.runtime.assertPreparationAllowed();
 });
 
 test('fresh reopened graph is bound before source schema preflight',async()=>{

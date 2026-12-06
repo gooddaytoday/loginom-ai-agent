@@ -5644,7 +5644,9 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
               }
             };
             try{
-              const checkpointPreflight=graph.target.kind==='new'&&['transform.cross_table','transform.calculator','preprocessing.data_recovery'].includes(graph.target.type)
+              const checkpointPreflight=(graph.target.kind==='new'&&['transform.cross_table','transform.calculator','preprocessing.data_recovery'].includes(graph.target.type)
+                ||graph.target.kind==='existing'&&['transform.union_data','transform.col_union_data','transform.enrich_data',
+                  'transform.replace_columns','transform.join_data','transform.ungroup_data'].includes(graph.target.type))
                 &&!operation.targetPhase?.baseline&&typeof operation.nodeApplyDrivers.beforeTarget==='function';
               if(!checkpointPreflight)await sourcePreflight();
               const targetRequest=preflight?.target_inputs?{...graph,inputs:preflight.target_inputs}:graph;

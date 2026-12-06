@@ -417,13 +417,10 @@ export async function prepareNodeTarget({ request, operation, adapter, record, s
     return same(retained(before), retained(after));
   };
   if(beforeTarget){
-    if(request.target.kind!=='new'||!['transform.cross_table','transform.calculator','preprocessing.data_recovery'].includes(request.target.type)
-      ||state.baseline||state.last_graph||state.pending||state.targetId||state.receipts.length)
+    if(state.baseline||state.last_graph||state.pending||state.targetId||state.receipts.length)
       throw Error('Source preflight already started; release without replay');
-    // The source preview or definition wizard can fail before creation begins.
-    // Retain the existing graph checkpoint before that first child gesture, so a
-    // later read-only release can compare the original graph. No target
-    // effect is prepared here; an unfinished preflight is never resumable.
+    // Keep the original graph before preflight can open a wizard or deactivate a node.
+    // An unfinished preflight can be released with browser proof but cannot be replayed.
     state.last_graph=structuredClone(await observe());
     await commit();budget();
     await beforeTarget();
@@ -773,7 +770,7 @@ export async function inspectNodeTarget({request,operation,adapter,record,deadli
   operation.targetPhase=state;
   if(state.move_mismatch)return structuredClone(state.result);
   return state.completed?{...structuredClone(state.result),cleanup_complete:true}:{status:'AMBIGUOUS',phase:'target_partial',cleanup_complete:true,pending:null,node_id:state.targetId,
-    resume_available:!state.add_only_unowned_links&&!(request?.target.kind==='new'&&['transform.cross_table','transform.calculator','preprocessing.data_recovery'].includes(request.target.type)&&!state.baseline&&state.last_graph)};
+    resume_available:!state.add_only_unowned_links&&!(state.last_graph&&!state.baseline)};
 }
 
 // A pre-target release observes only. In particular, it cannot finish creation,
