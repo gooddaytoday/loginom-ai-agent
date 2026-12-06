@@ -263,7 +263,9 @@ export function withSavedPackageGraph(reply, save, graph, text) {
   })));
 }
 
-export function loginomSaveMetadata(outcome, {knownSecrets = [], receiptWindow, verificationRequest, savedFile} = {}) {
+export function loginomSaveMetadata(outcome, {
+  knownSecrets = /** @type {readonly string[]} */ ([]), receiptWindow, verificationRequest, savedFile,
+} = {}) {
   if (verificationRequest && outcome.status === 'AMBIGUOUS')
     return {v:1, operationId:outcome.operation_id, state:'settled', status:outcome.status, kind:'save', verificationRequest};
   const path = outcome.output?.package_ref?.path;

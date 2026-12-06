@@ -129,20 +129,21 @@ export const plugins: readonly InternalPlugin[] = [
             : loaded.entries
           return ManagedPolicy.match(ManagedPolicy.statements(entries), "skill.use", id)?.effect
         }
-        async function* copiedAssistants(sessionID: Session.ID) {
+        async function* storedAssistants(sessionID: Session.ID, before?: SessionMessage.ID) {
           const limit = 64
-          let after: SessionMessage.ID | undefined
+          const direction = before ? "previous" : "next"
+          let anchor = before
           while (true) {
             const messages = await Effect.runPromise(sessions.messagesWithRefs({
               sessionID,
               type: "assistant",
               order: "asc",
               limit,
-              cursor: after ? { id: after, direction: "next" } : undefined,
+              cursor: anchor ? { id: anchor, direction } : undefined,
             }))
             yield messages
-            after = messages.at(-1)?.id
-            if (messages.length < limit || !after) return
+            anchor = (before ? messages[0] : messages.at(-1))?.id
+            if (messages.length < limit || !anchor) return
           }
         }
         const product = createLoginomAgent(readSession, {
@@ -151,7 +152,7 @@ export const plugins: readonly InternalPlugin[] = [
           bindOwnSkills: policy.ownSkills,
           registerSkills: (apply) => run(skills.transform(apply)).then(() => undefined),
           skillPolicy,
-        }, copiedAssistants)
+        }, storedAssistants)
         yield* PluginPromise.fromPromise(product).effect(ctx)
         const credential = yield* Credential.Service
         const models = yield* ModelsDev.Service

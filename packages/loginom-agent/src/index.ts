@@ -208,7 +208,7 @@ export default (
     registerSkills: (apply: (editor: OwnSkillEditor) => void) => Promise<void>
     skillPolicy: (id: string, managedOnly: boolean) => "allow" | "deny" | undefined
   },
-  copiedAssistants: (sessionID: Session.ID) => AsyncIterable<readonly SessionMessage.MediaInfo[]>,
+  storedAssistants: (sessionID: Session.ID, before?: SessionMessage.ID) => AsyncIterable<readonly SessionMessage.MediaInfo[]>,
 ) => Plugin.define({
   id: pluginID,
   setup: async (ctx) => {
@@ -865,7 +865,7 @@ export default (
       const parent = (await ctx.session.get({ sessionID })).fork?.sessionID
       if (!parent) return
       // Older steps need their omitted destinations from the journal, including in compacted history.
-      for await (const messages of copiedAssistants(sessionID)) {
+      for await (const messages of storedAssistants(sessionID)) {
         const full = []
         for (const { file, omitted } of copiedExports(messages)) {
           if (!omitted) continue
@@ -877,7 +877,7 @@ export default (
     })
 
     await ctx.rpc.register(AppVerifiedRpc, {
-      summary: appVerifiedHandler(ctx.session, ownsSession),
+      summary: appVerifiedHandler(ctx.session, ownsSession, storedAssistants),
     })
     await ctx.rpc.register(exportReceiptsRpc, {
       localFile: async (input) =>

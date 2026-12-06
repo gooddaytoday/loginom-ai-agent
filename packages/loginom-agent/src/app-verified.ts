@@ -15,6 +15,7 @@ const decodeInput = Schema.decodeUnknownOption(
     operation_id: Schema.optional(Schema.String),
   }),
 )
+const decodeSavePath = Schema.decodeUnknownOption(Schema.Struct({ parameters: Schema.Struct({ path: Schema.String }) }))
 
 const checks = {
   tableRead: "noTableReadReceipt",
@@ -73,6 +74,10 @@ type Message = {
 type SummarySessions = {
   turnMessages(input: typeof request.Type): Promise<readonly Message[]>
 }
+type EarlierAssistants = (
+  sessionID: typeof request.Type.sessionID,
+  before: typeof request.Type.promptID,
+) => AsyncIterable<readonly Message[]>
 
 const unavailable = (): typeof Report.Type => ({
   facts: [],
@@ -84,25 +89,101 @@ const saveKey = (
   start: Pick<NonNullable<LoginomMetadata["receiptWindow"]>, "runtimeId" | "documentId" | "startSequence">,
 ) => JSON.stringify([operationId, start.runtimeId, start.documentId, start.startSequence])
 
-export function appVerifiedHandler(sessions: SummarySessions, ownsSession: (sessionID: string) => Promise<boolean>) {
+type Fact = typeof summaryFact.Type
+type Inspection = { path: string; pathBound: boolean; fact: Fact }
+type Inspections = Map<string, Inspection[]>
+
+function takeLateSaves(inspections: Inspections, earlier: readonly Message[]) {
+  const facts: Fact[] = []
+  for (const message of earlier.toReversed()) {
+    if (message.type !== "assistant") continue
+    for (const part of message.content?.toReversed() ?? []) {
+      if (
+        part.type !== "tool" ||
+        (part.name !== "loginom_dock_action_run" && part.name !== "loginom_dock_operation_inspect") ||
+        (part.state.status !== "completed" && part.state.status !== "error")
+      )
+        continue
+      const receipt = Option.getOrUndefined(decodeReceipt(part.state.metadata))
+      const loginom = decodeLoginomMetadata(receipt?.loginom)
+      const request = loginom?.verificationRequest
+      if (loginom?.state !== "settled" || request?.kind !== "save") continue
+
+      const admission = saveKey(loginom.operationId, request)
+      const candidates = inspections.get(admission)
+      if (!candidates) continue
+
+      const saved =
+        loginom.status === "SUCCEEDED" &&
+        loginom.receiptWindow &&
+        admission === saveKey(loginom.operationId, loginom.receiptWindow)
+          ? loginom.evidence?.find((evidence) => evidence.kind === "saved")
+          : undefined
+      const ambiguous = request.original && part.name === "loginom_dock_action_run" && loginom.status === "AMBIGUOUS"
+      if (ambiguous) {
+        const path = Option.getOrUndefined(decodeSavePath(part.state.input))?.parameters.path
+        const inspection = candidates.find((candidate) => candidate.pathBound || candidate.path === path)
+        if (inspection) facts.push(inspection.fact)
+        inspections.delete(admission)
+      } else if (saved) {
+        // A previous confirmation takes precedence over the original ambiguous reply.
+        const remaining = loginom.kind === "save" ? [] : candidates.filter((candidate) => candidate.path !== saved.path)
+        if (remaining.length) inspections.set(admission, remaining)
+        else inspections.delete(admission)
+      }
+    }
+    if (!inspections.size) break
+  }
+  return facts
+}
+
+function withLateSaves(report: typeof Report.Type, lateSaves: Fact[]): typeof Report.Type {
+  if (!lateSaves.length) return report
+  return {
+    facts: [...report.facts, ...lateSaves],
+    notVerified: report.notVerified.filter((gap) => gap.reason !== "noSaveReceipt" || gap.status !== "notRequested"),
+  }
+}
+
+export function appVerifiedHandler(
+  sessions: SummarySessions,
+  ownsSession: (sessionID: string) => Promise<boolean>,
+  earlierAssistants: EarlierAssistants,
+) {
   return async ({ sessionID, promptID }: typeof request.Type) => {
     if (!(await ownsSession(sessionID).catch(() => false))) return unavailable()
-    return appVerifiedSummary(await sessions.turnMessages({ sessionID, promptID }), promptID)
+    const messages = await sessions.turnMessages({ sessionID, promptID })
+    const start = messages.findIndex((message) => message.type === "user" && message.id === promptID)
+    if (start === -1) return unavailable()
+    const { report, inspections } = projectTurn(messages, start)
+    if (!inspections.size) return report
+
+    const lateSaves: Fact[] = []
+    for await (const page of earlierAssistants(sessionID, promptID)) {
+      lateSaves.push(...takeLateSaves(inspections, page))
+      if (!inspections.size) break
+    }
+    return withLateSaves(report, lateSaves)
   }
 }
 
 export function appVerifiedSummary(messages: readonly Message[], promptID: string): typeof Report.Type {
   const start = messages.findIndex((message) => message.type === "user" && message.id === promptID)
   if (start === -1) return unavailable()
+  const { report, inspections } = projectTurn(messages, start)
+  return inspections.size ? withLateSaves(report, takeLateSaves(inspections, messages.slice(0, start))) : report
+}
 
+function projectTurn(messages: readonly Message[], start: number) {
   const attempts: { checks: Check[]; call: typeof call.Type; observed: Set<EvidenceKind> }[] = []
   const pending = new Map<string, (typeof attempts)[number]["observed"]>()
   const saveAttempts = new Map<string, (typeof attempts)[number]["observed"]>()
   const originalSaves = new Set<string>()
+  const inspections: Inspections = new Map()
   const facts = new Map<
     string,
     {
-      fact: typeof summaryFact.Type
+      fact: Fact
       order?: LoginomMetadata["receiptWindow"]
       saveAdmission?: string
     }
@@ -160,21 +241,33 @@ export function appVerifiedSummary(messages: readonly Message[], promptID: strin
             ? [evidence.executionId]
             : [operationId, attempt, evidence.kind === "tableRead" ? evidence.portGuid : null]),
         ])
+        const fact = {
+          evidence,
+          // The HTTP response codec refuses a key set to undefined, so a receipt field it lacks stays absent.
+          source: {
+            operationId,
+            ...(attempt === undefined ? {} : { attempt }),
+            ...reference,
+            ...(node === undefined ? {} : { nodeGuid: node.guid }),
+          },
+        }
         if (!facts.has(key))
-          facts.set(key, {
-            order: receiptWindow,
-            saveAdmission: saveEvidence ? saveAdmission : undefined,
-            fact: {
-              evidence,
-              // The HTTP response codec refuses a key set to undefined, so a receipt field it lacks stays absent.
-              source: {
-                operationId,
-                ...(attempt === undefined ? {} : { attempt }),
-                ...reference,
-                ...(node === undefined ? {} : { nodeGuid: node.guid }),
-              },
-            },
-          })
+          facts.set(key, { order: receiptWindow, saveAdmission: saveEvidence ? saveAdmission : undefined, fact })
+        if (
+          evidence.kind === "saved" &&
+          saveAdmission &&
+          saveRequest?.original === false &&
+          part.name === "loginom_dock_operation_inspect"
+        ) {
+          // Runtime adds the window to a Save receipt only after matching the native path and active identity to
+          // the admission. The projected path may be masked or shortened by then.
+          const pathBound = loginom.kind === "save"
+          const candidates = inspections.get(saveAdmission) ?? []
+          if (!candidates.some((candidate) => candidate.pathBound === pathBound && candidate.path === evidence.path)) {
+            candidates.push({ path: evidence.path, pathBound, fact: { ...fact, saveConfirmedLater: true } })
+            inspections.set(saveAdmission, candidates)
+          }
+        }
       }
     }
   }
@@ -234,5 +327,6 @@ export function appVerifiedSummary(messages: readonly Message[], promptID: strin
     notVerified.push({ reason, status: "notRequested" })
   }
   notVerified.push({ reason: "noSavedVersionExecutionReceipt", status: "notRequested" })
-  return { facts: linked, notVerified }
+  for (const admission of saveAttempts.keys()) inspections.delete(admission)
+  return { report: { facts: linked, notVerified }, inspections }
 }
