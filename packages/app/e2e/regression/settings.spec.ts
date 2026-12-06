@@ -1098,6 +1098,7 @@ async function openLoginomConnection(page: Page, options: {
   activity?: "package" | "operation"
   reachable?: boolean
   onRpc?: WorkspaceInput["onRpc"]
+  onProbe?: (reachable: boolean) => Promise<void>
 } = {}) {
   const { onRpc } = loginomSettingsFixture()
   const time = Date.now()
@@ -1106,12 +1107,13 @@ async function openLoginomConnection(page: Page, options: {
 
   let probes = 0
   let reachable = options.reachable ?? true
+  const composerMounted = Promise.withResolvers<void>()
   const packagePath = "/analyst/Example.lgp"
   await openSession(page, {
     name: "Loginom connection",
     seed: { locale: "ru", storage: { "opencode.e2e.loginom-composer": "1" } },
     plugins: [loginomProductPlugin],
-    onRpc(request) {
+    async onRpc(request) {
       if (request.rpcID === "loginom.package-state" && request.method === "snapshot") {
         const open = options.activity === "package"
 
@@ -1129,16 +1131,22 @@ async function openLoginomConnection(page: Page, options: {
 
       if (request.rpcID === "loginom.connection" && request.method === "probe") {
         probes += 1
+        const reply = { output: { reachable } }
+        await composerMounted.promise
+        await options.onProbe?.(reply.output.reachable)
 
-        return { output: { reachable } }
+        return reply
       }
 
-      return options.onRpc?.(request) ?? onRpc(request)
+      return (await options.onRpc?.(request)) ?? onRpc(request)
     },
   })
 
-  const chip = page.getByRole("button", { name: "Подключение Loginom", exact: true })
+  const chip = page.locator('[data-slot="composer-controls"]').getByRole("button", { name: "Подключение Loginom", exact: true })
   const disconnected = chip.getByText("Не подключён", { exact: true })
+  await expect(chip).toBeVisible()
+  // Mount the composer chip while the startup probe is still in flight.
+  composerMounted.resolve()
 
   if (reachable) await expect(chip).toHaveText("Loginom")
   else await expect(disconnected).toBeVisible()
@@ -1211,15 +1219,54 @@ test("Loginom connection refreshes on visibility return and focus before the nex
 
 test("Loginom connection skips hidden polls when no package or operation is active", async ({ page }) => {
   const connection = await openLoginomConnection(page)
-  await connection.setHidden(true)
   const before = connection.probes()
+  await connection.setHidden(true)
   connection.setReachable(false)
   await page.clock.fastForward(3_100)
+  expect(connection.probes()).toBe(before)
 
   await connection.setHidden(false)
   await expect(connection.disconnected).toBeVisible()
   expect(connection.probes()).toBe(before + 1)
 })
+
+for (const trigger of ["visibility return", "focus"] as const) {
+  test(`Loginom connection refreshes after an in-flight probe on ${trigger}`, async ({ page }) => {
+    const started = Promise.withResolvers<boolean>()
+    const release = Promise.withResolvers<void>()
+    let hold = false
+
+    const connection = await openLoginomConnection(page, {
+      activity: "package",
+      async onProbe(reachable) {
+        if (!hold) return
+
+        hold = false
+        started.resolve(reachable)
+        await release.promise
+      },
+    })
+
+    await connection.setHidden(true)
+    const before = connection.probes()
+    hold = true
+
+    try {
+      await page.clock.fastForward(3_100)
+      expect(await started.promise).toBe(true)
+      connection.setReachable(false)
+
+      if (trigger === "visibility return") await connection.setHidden(false)
+      else await page.evaluate(() => window.dispatchEvent(new Event("focus")))
+
+      release.resolve()
+      await expect(connection.disconnected).toBeVisible()
+      expect(connection.probes()).toBe(before + 2)
+    } finally {
+      release.resolve()
+    }
+  })
+}
 
 test("Loginom connection skips hidden polls while recovery awaits confirmation", async ({ page }) => {
   const { status, onRpc } = loginomSettingsFixture()

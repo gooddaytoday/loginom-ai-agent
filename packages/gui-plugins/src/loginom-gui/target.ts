@@ -23,6 +23,12 @@ export function profileService(
   const page = createMemo(() => view(state()))
   let controller: AbortController | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
+  let statusRequest: { pendingRefresh?: () => void } | undefined
+
+  function afterStatus(refresh: () => void) {
+    if (statusRequest) statusRequest.pendingRefresh = refresh
+    else refresh()
+  }
 
   function dispatch(event: Parameters<typeof transition>[1]) {
     const previous = untrack(state)
@@ -45,6 +51,7 @@ export function profileService(
     if (effect.type === "cancel") {
       clearTimeout(timer)
       controller?.abort()
+      statusRequest = undefined
 
       return
     }
@@ -61,6 +68,8 @@ export function profileService(
       }
 
       controller = new AbortController()
+
+      if (effect.type === "status") statusRequest = {}
       const canceled = controller.signal
       const timeout = effect.type === "check" ? 245_000 : effect.type === "status" && effect.retryProfile ? 35_000 : 12_000
 
@@ -125,12 +134,16 @@ export function profileService(
             && status?.state === "ready" && status.generation === value?.generation
 
           if (canceled.aborted) return
+
+          const pendingRefresh = statusRequest?.pendingRefresh
+          statusRequest = undefined
           dispatch({
             type: "status",
             attempt: effect.attempt,
             now: Date.now(),
             result: status ? { ok: true, value: { ...status, reachable } } : latest,
           })
+          pendingRefresh?.()
           break
         }
 
@@ -178,5 +191,5 @@ export function profileService(
   }, { otherwise: reload })
   onCleanup(() => dispatch({ type: "disposed" }))
 
-  return { server, client, page, dispatch }
+  return { server, client, page, dispatch, afterStatus }
 }

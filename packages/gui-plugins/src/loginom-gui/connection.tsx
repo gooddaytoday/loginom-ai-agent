@@ -22,7 +22,7 @@ export function createConnection(ctx: Parameters<Plugin.Setup<typeof definition>
   // The picker checks its own active account. Reload it when this UI finishes setup or recovery.
   const [connectionVersion, setConnectionVersion] = createSignal(0)
   const service = profileService(ctx, { activated, abandoned })
-  const { server, client, page, dispatch } = service
+  const { server, client, page, dispatch, afterStatus } = service
   const current = ctx.sessions.current
   const matches = (session: MountedSession | undefined) => !!session && session.server.id === server()?.id
 
@@ -109,12 +109,16 @@ export function createConnection(ctx: Parameters<Plugin.Setup<typeof definition>
       refresh()
       const timer = setInterval(refresh, 3000)
 
+      const refreshOnReturn = (focused = false) => afterStatus(() => {
+        if (client() === target && !ctx.signal.aborted) refresh(focused)
+      })
+
       const onVisibilityChange = () => {
-        if (!document.hidden) refresh()
+        if (!document.hidden) refreshOnReturn()
       }
 
       // Windows occlusion can leave document.hidden set when focus returns.
-      const onFocus = () => refresh(true)
+      const onFocus = () => refreshOnReturn(true)
       document.addEventListener("visibilitychange", onVisibilityChange)
       window.addEventListener("focus", onFocus)
       onCleanup(() => {
