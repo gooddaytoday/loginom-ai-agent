@@ -190,6 +190,7 @@ export function packageCopyStorage(page, {url, account}) {
         if (await evaluate('exists', part) || await evaluate('exists', path)) throw uncertain();
       } catch { throw uncertain(); }
     },
+    openReadOnly: path => evaluate('open-read-only', path),
     async close(path, discard) {
       const state = await evaluate('workspace', path);
       if (!state) return;
@@ -241,8 +242,32 @@ async function native({origin, pathname, account, mode, path, target, discard, g
     if (matches.length > 1) throw Error('Package identity ambiguous');
     return matches[0];
   };
+  const dialogOpen = () => [...document.querySelectorAll('[role="dialog"],.x-message-box,.bg-mask-message,.x-mask-msg')]
+    .some(element => !!element.getBoundingClientRect().width && getComputedStyle(element).visibility !== 'hidden');
   let writing = false;
   try {
+    if (mode === 'open-read-only') {
+      const empty = () => bound() && map.PackageNodes?.Count === 0;
+      if (!empty() || dialogOpen()) throw Error('Read-only package workspace unavailable');
+      const menu = form.GetMainMenuForm();
+      const pkg = await session.OpenPackage(path, true);
+      try {
+        if (!pkg || !empty()) throw Error('Read-only package owner changed');
+        await bg.ProxyObjectsHelper.GetObjectId(pkg);
+        if (!empty() || dialogOpen()) throw Error('Read-only package workspace changed');
+        const item = await menu.AddPackage(pkg);
+        const node = packageNode();
+        if (!bound() || map.PackageNodes.Count !== 1 || !item || node?.Package !== pkg || node.ReadOnly !== true)
+          throw Error('Read-only package was not attached');
+        await menu.ShowPackage(item);
+        if (!bound() || packageNode() !== node) throw Error('Read-only package owner changed');
+        return true;
+      } catch (error) {
+        // An unattached package is invisible to the managed viewer cleanup.
+        if (pkg && empty()) await session.ClosePackage(new Ref(pkg));
+        throw error;
+      }
+    }
     if (mode === 'workspace' || mode === 'close') {
       const node = packageNode();
       if (!node) return null;
@@ -252,9 +277,7 @@ async function native({origin, pathname, account, mode, path, target, discard, g
       if (!bound() || packageNode() !== node || node.Package !== pkg || typeof modified !== 'boolean'
           || typeof running !== 'boolean' || typeof node.ReadOnly !== 'boolean') throw Error('Package identity changed');
       if (mode === 'workspace') return {modified, running, name:node.DisplayName, readOnly:node.ReadOnly};
-      const dialog = [...document.querySelectorAll('[role="dialog"],.x-message-box,.bg-mask-message,.x-mask-msg')]
-        .some(element => !!element.getBoundingClientRect().width && getComputedStyle(element).visibility !== 'hidden');
-      if (running || modified && !discard || dialog) return {error:'not_applied', noEffect:true};
+      if (running || modified && !discard || dialogOpen()) return {error:'not_applied', noEffect:true};
       return {bound, closed:Promise.resolve(map.ClosePackage(node, false, true)).catch(() => false)};
     }
     const storage = await session.get_FileStorage();

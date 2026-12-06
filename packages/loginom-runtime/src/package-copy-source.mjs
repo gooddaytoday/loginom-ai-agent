@@ -8,25 +8,35 @@ const ZIP_END_SIZE = 22
 const MAX_ZIP_COMMENT = 65535
 const PUBLICATION_MARKER = /\nLoginom AI Agent publication [a-f0-9]{64}$/
 
-// Keep ZIP members unchanged. The archive comment follows the bytes when the
-// publication is moved, so even identical edits produce different receipts.
-export function packagePublication(data, recordID) {
+function zipCommentStart(data) {
   const first = Math.max(0, data.length - ZIP_END_SIZE - MAX_ZIP_COMMENT)
   for (let end = data.length - ZIP_END_SIZE; end >= first; end--) {
     if (data.readUInt32LE(end) !== ZIP_END) continue
     const commentStart = end + ZIP_END_SIZE
     const size = data.readUInt16LE(end + 20)
-    if (commentStart + size !== data.length || data.readUInt16LE(end + 4) !== 0 ||
-        data.readUInt16LE(end + 6) !== 0 || data.readUInt16LE(end + 8) !== data.readUInt16LE(end + 10)) continue
-    const old = data.subarray(commentStart)
-    const marker = PUBLICATION_MARKER.exec(old.toString("latin1"))
-    const prefix = marker ? old.subarray(0, marker.index) : old
-    const receipt = Buffer.from("\nLoginom AI Agent publication " + recordID)
-    if (prefix.length + receipt.length > MAX_ZIP_COMMENT) return undefined
-    const bytes = Buffer.concat([data.subarray(0, commentStart), prefix, receipt])
-    bytes.writeUInt16LE(prefix.length + receipt.length, end + 20)
-    return { bytes, hash: createHash("sha256").update(bytes).digest("hex") }
+    if (commentStart + size === data.length && data.readUInt16LE(end + 4) === 0 &&
+        data.readUInt16LE(end + 6) === 0 && data.readUInt16LE(end + 8) === data.readUInt16LE(end + 10)) return commentStart
   }
+}
+
+export function isPackagePublication(data) {
+  const start = zipCommentStart(data)
+  return start !== undefined && PUBLICATION_MARKER.test(data.toString("latin1", start))
+}
+
+// Keep ZIP members unchanged. The archive comment follows the bytes when the
+// publication is moved, so even identical edits produce different receipts.
+export function packagePublication(data, recordID) {
+  const start = zipCommentStart(data)
+  if (start === undefined) return undefined
+  const old = data.subarray(start)
+  const marker = PUBLICATION_MARKER.exec(old.toString("latin1"))
+  const prefix = marker ? old.subarray(0, marker.index) : old
+  const receipt = Buffer.from("\nLoginom AI Agent publication " + recordID)
+  if (prefix.length + receipt.length > MAX_ZIP_COMMENT) return undefined
+  const bytes = Buffer.concat([data.subarray(0, start), prefix, receipt])
+  bytes.writeUInt16LE(prefix.length + receipt.length, start - 2)
+  return { bytes, hash: createHash("sha256").update(bytes).digest("hex") }
 }
 
 export function packageCopyScope({ url, username }) {

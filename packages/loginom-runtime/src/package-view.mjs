@@ -3,7 +3,8 @@ import { assertCatalogTarget, BUNDLED_CATALOG_RELEASES, pinActionCatalog } from 
 import { prepareSavedWorkspace } from "../client/lib/workspace.mjs"
 import { packageCopyPath } from "../client/lib/package-copy.mjs"
 import { loginomAddress, logoutLoginom } from "./connection-check.mjs"
-import { packageCopyStorage } from "./package-copy-storage.mjs"
+import { isPackagePublication } from "./package-copy-source.mjs"
+import { maxCopyPackageBytes, packageCopyStorage } from "./package-copy-storage.mjs"
 
 function installControls({ origin, pathname, path, blank = false }) {
   if (!(location.origin === origin && location.pathname === pathname || blank && location.href === "about:blank")) return
@@ -75,12 +76,24 @@ export function packageView(page, { connection, path, chat, deadline, manifestUr
       })
       await update("Открываем пакет…", true, true)
       const pinned = await pinActionCatalog(null, { manifestUri, manifestSha256, allowCandidate: true, releases: BUNDLED_CATALOG_RELEASES })
+      // Published versions retain the draft's internal name. Loginom renames
+      // the package in memory on a writable open and flags it as modified.
+      let readOnly = false
+      if (/ — v[0-9]+\.lgp$/.test(path)) {
+        const version = await storage.read(path, maxCopyPackageBytes).catch(error => {
+          if (error.code === "package_too_large") return null
+          throw error
+        })
+        readOnly = !!version && isPackagePublication(Buffer.from(version.data, "base64"))
+        if (readOnly) await storage.openReadOnly(path)
+      }
       const prepared = await prepareSavedWorkspace(page, {
         loginomUrl: url, compatibility: pinned.compatibility, sessionId: chat,
-        operationId: randomUUID(), packagePath: path, timeoutMs: Math.max(1, Math.min(120_000, deadline - Date.now())),
+        operationId: randomUUID(), packagePath: path, bindOpenOnly: readOnly, timeoutMs: Math.max(1, Math.min(120_000, deadline - Date.now())),
       })
       if (prepared.status !== "READY" || prepared.loginom_account !== connection.username ||
-          prepared.package_ref?.persisted !== true || prepared.package_ref.path !== path)
+          prepared.package_ref?.persisted !== true || prepared.package_ref.path !== path ||
+          readOnly && prepared.package_ref.read_only !== true)
         throw Error("LOGINOM_PACKAGE_VIEW_FAILED")
       assertCatalogTarget(pinned, prepared.target)
       ready = true
