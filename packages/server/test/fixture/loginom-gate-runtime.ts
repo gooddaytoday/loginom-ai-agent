@@ -300,7 +300,7 @@ export function gateRuntime(resources: string, graph?: ReturnType<typeof gateGra
     },
   }
   return {
-    catalog: () => (graph ? fixtureTools : fixtureTools.filter(({ name }) => name !== "dock_node_read")),
+    catalog: (includeRead?: boolean) => (graph || includeRead ? fixtureTools : fixtureTools.filter(({ name }) => name !== "dock_node_read")),
     saveBrowserCalls: browser.calls,
     reachable: () => reads <= 1,
     async checkInterruptedSave(operationId = "gate-write") {

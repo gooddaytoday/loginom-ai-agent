@@ -1,16 +1,16 @@
 import { overlayWorkflows, pathIn } from "../compare-schemas"
 import type { ChangesWithSchema } from "../package-changes-data"
-import { guid, type Finding, type Node, type SessionSnapshot, type Snapshot, type StepNode, type Workflow } from "./contract"
+import { guid, type CheckedFinding, type Finding, type Node, type SessionSnapshot, type Snapshot, type StepNode, type Workflow } from "./contract"
 
 export type SessionTarget =
-  | { finding: Finding; node?: never; targetGuid?: never }
+  | { finding: Finding | CheckedFinding; node?: never; targetGuid?: never }
   | { node: StepNode; finding?: never; targetGuid?: never }
   | { targetGuid: string; finding?: never; node?: never }
   | { finding?: never; node?: never; targetGuid?: never }
 
-export type SessionRequest = { sessionID: string; serverID: string; directory: string } & SessionTarget
+export type SessionRequest = { sessionID: string; serverID: string; directory: string; generation?: number } & SessionTarget
 
-export type StoredRequest = { serverID: string; path: string; generation: number }
+export type StoredRequest = { serverID: string; path: string; generation: number; returnSessionID?: string }
 
 export type Request = SessionRequest | StoredRequest | { file: File }
 
@@ -101,6 +101,7 @@ export function transition(state: State, event: Event): State {
         comparison: { changes: event.changes, overlay, mode: "after" },
       }
     }
+
     case "mode": {
       if (state.status !== "ready" || !state.comparison || state.comparison.mode === event.mode) return state
       const snapshot = event.mode === "before" ? state.comparison.changes.schemaDiff.before : state.comparison.overlay
@@ -116,6 +117,7 @@ export function transition(state: State, event: Event): State {
         comparison: { ...state.comparison, mode: event.mode },
       }
     }
+
     case "open":
       return { status: "loading", request: event.request }
     case "close":

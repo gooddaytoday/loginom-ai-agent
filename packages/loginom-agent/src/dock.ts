@@ -34,11 +34,14 @@ import { Option, Schema } from "effect"
 import { local, type Profile } from "./access"
 import { confirmedLocalExport, exportRecord, fullExportDestination, missingExportReceipt, type exportReceipts } from "./export-receipts"
 import { exactScanReceipt } from "./file-profile-core"
-import type { ServiceHost } from "./host"
+import { ServiceHost } from "./host"
+import { changedCheckedSource, improvementKey } from "./package-check"
+import { CheckedSource } from "@loginom-ai-agent/loginom-host/package-check-rpc"
+import { needsCheckedCopy } from "../../loginom-runtime/client/lib/write-outcome.mjs"
 import { permissionFailure, type localFiles } from "./local-file"
 import { decodeLoginomMetadata, ExportMetadata, PackageSchemaRef, type LoginomMetadataInput } from "./loginom-metadata"
 import { manualEditNotice } from "./manual-edits"
-import { copyQuestion } from "./permissions"
+import { copyQuestion, exportsQuestion } from "./permissions"
 import { rememberSavedPackage } from "./package-schema"
 import { visiblePackageAccess } from "./package-access"
 import { copyStateCheckCode } from "./step-attempts"
@@ -64,6 +67,7 @@ const decodeHostFields = Schema.decodeUnknownOption(Schema.Record(Schema.String,
 const decodeExport = Schema.decodeUnknownOption(ExportMetadata)
 const decodeSchemaRef = Schema.decodeUnknownOption(Schema.Struct({ package_schema: PackageSchemaRef }))
 const decodeStep = Schema.decodeUnknownOption(StepFields)
+const decodeCheckedSource = Schema.decodeUnknownSync(CheckedSource)
 const decodePackageReview = Schema.decodeUnknownOption(PackageReview)
 
 // The product's own tools that 0.4 offered only beside a prepared Dock: the catalog then describes Dock actions.
@@ -84,7 +88,7 @@ export async function dockTools(input: {
     location: Pick<Plugin.Context["location"], "directory">
     model: Pick<Plugin.Context["model"], "list">
     session: Pick<Plugin.Context["session"], "context" | "get">
-    storage: Pick<Plugin.Context["storage"], "set">
+    storage: Pick<Plugin.Context["storage"], "get" | "set">
   }
   files: Pick<Files, "ask" | "snapshot">
   profiles: string
@@ -105,7 +109,8 @@ export async function dockTools(input: {
   // What each session's Host run offered at its latest refresh, or why it offers nothing.
   const catalogs = new Map<string, { names: Set<string>; failure?: string }>()
   // The task and profile each Host run is bound to; a new run is bound to nothing.
-  const bound = new WeakMap<Lease, { task: string; profile: Profile }>()
+  type DockProfile = Exclude<Profile, "package-check">
+  const bound = new WeakMap<Lease, { task: string; profile: DockProfile }>()
 
   await plugin.tool.transform((editor) =>
     registry.tools.forEach((definition) => editor.add(input.wrap(tool(definition)))),
@@ -114,8 +119,8 @@ export async function dockTools(input: {
   // A run serves one task with one profile (`loginom-host/src/host-port.ts`). Its first binding may name the task's
   // profile, as 0.4 bound the profile it derived from history; a later task binds as `default` and then requests and
   // applies its grant, as 0.4 did for a command or a loaded skill. An unchanged binding asks the Host nothing.
-  const bind = async (lease: Lease, task: string, profile: Profile) => {
-    const scope = (value: Profile) => ({ taskMessageID: SessionV1.MessageID.make(task), profile: value })
+  const bind = async (lease: Lease, task: string, profile: DockProfile) => {
+    const scope = (value: DockProfile) => ({ taskMessageID: SessionV1.MessageID.make(task), profile: value })
     const current = bound.get(lease)
     if (!current) {
       await lease.scope("bind", scope(profile))
@@ -137,7 +142,7 @@ export async function dockTools(input: {
    * Binds the session's Host run to its task and reads its catalog before each step's tool snapshot.
    * A failure leaves the session without Dock tools and tells the model why.
    */
-  const refresh = async (sessionID: string, profile: Profile, model?: Model.Ref, task?: string) => {
+  const refresh = async (sessionID: string, profile: DockProfile, model?: Model.Ref, task?: string) => {
     // A Host still starting holds up no session: until its handshake the session has no Dock tools, as in 0.4.
     const lease = input.ready() ? await input.lease(sessionID) : undefined
     if (!lease) {
@@ -262,8 +267,11 @@ export async function dockTools(input: {
         )
     }
     const editCopy = name === "dock_prepare" && args.copy_for_edit === true
-    if (editCopy && (localPackage || args.intent !== "open_package" || typeof args.package_path !== "string"))
+    const copyPath = editCopy && typeof args.package_path === "string" ? args.package_path : undefined
+    if (editCopy && (!copyPath || localPackage || args.intent !== "open_package"))
       throw Error("copy_for_edit requires open_package with a server package_path")
+    // Pin the tool to its admitted turn even if the user sends another message during the permission wait.
+    const task = bound.get(lease)?.task ?? await input.task(call.sessionID)
     const packagePath = localPackage ? (args.local_package_path as string) : undefined
     const packagePermission = packagePath
       ? await (async () => {
@@ -311,7 +319,7 @@ export async function dockTools(input: {
       ...(typeof targetPath === "string" ? { path: targetPath } : {}),
       ...(conflictPolicy === "fail" || conflictPolicy === "replace" ? { conflictPolicy } : {}),
     }
-    const permission = editCopy ? serverPackageCopyPermission : localPackage ? localPackageUploadPermission : undefined
+    const permission = copyPath ? serverPackageCopyPermission : localPackage ? localPackageUploadPermission : undefined
     const conversation = editCopy || packagePermission?.target.approvalScope === "conversation"
     await input.files.ask(call, {
       action: permission?.action ?? key,
@@ -322,11 +330,25 @@ export async function dockTools(input: {
         ...(uploadTarget
           ? { requireUserDecision: true, input: { file: uploadTarget.name, destination: uploadTarget.destination } }
           : { loginom: details }),
-        ...(editCopy && copyQuestion(String(args.package_path))),
+        ...(copyPath && copyQuestion(copyPath)),
       },
     }).catch((error) => {
       throw packagePath ? permissionFailure(resolve(directory, packagePath), error) : error
     })
+    const approvedReadExports = name === "dock_node_read" && args.execution === "execute"
+      ? await lease.planReadExports(args, task, call.signal).catch((error) => {
+          throw dockHostFailure(error, lease.generation)
+        })
+      : undefined
+    if (approvedReadExports?.length) {
+      await input.files.ask(call, {
+        action: "loginom_dock_node_apply",
+        resources: [...new Set(approvedReadExports.map(({ type }) => type))],
+        save: [],
+        metadata: exportsQuestion(approvedReadExports),
+      })
+    }
+
     const forwarded = { ...args }
     const packageSource = packagePermission && packagePath
       ? await (async () => {
@@ -343,9 +365,19 @@ export async function dockTools(input: {
       typeof profileID === "string"
         ? await exactScanReceipt(profileID, join(input.profiles, call.sessionID)).catch(() => undefined)
         : undefined
-    // The task the run is bound to, as 0.4 dispatched with the turn's task.
-    const task = bound.get(lease)?.task ?? (await input.task(call.sessionID))
     const signal = call.signal
+    const binding = task && needsCheckedCopy({ name, arguments: args, packageArtifact: localPackage })
+      ? await plugin.storage.get(improvementKey(call.sessionID, task))
+      : undefined
+    const checkedSource = binding == null ? undefined : decodeCheckedSource(binding)
+    if (checkedSource) {
+      const connection = await ServiceHost.packageCopyConnection(signal).catch(() => undefined)
+      signal.throwIfAborted()
+      if (!connection || localPackage || (copyPath && checkedSource.path !== copyPath) ||
+        checkedSource.generation !== lease.generation || checkedSource.generation !== connection.generation ||
+        checkedSource.connection !== connection.identity
+      ) throw Error(changedCheckedSource(checkedSource.path))
+    }
     let publishing = Promise.resolve()
     let progressMetadata: Tool.Metadata = {}
     let editFields: ManualEditProgress | undefined
@@ -388,6 +420,8 @@ export async function dockTools(input: {
             .catch(() => undefined)
         },
         { turn: call.messageID, call: call.id },
+        checkedSource && { path: checkedSource.path, sha256: checkedSource.sha256 },
+        approvedReadExports,
       )
       .finally(() => publishing)
       .then(decodeReply)

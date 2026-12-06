@@ -1,3 +1,4 @@
+import type { CheckedCopy } from "./package-check-rpc"
 import { PackageUploadTarget, type InputFile } from "./inputs"
 import type { FileReference, ReferenceSnapshot } from "./file-reference"
 export * as LoginomHost from "./adapter"
@@ -13,6 +14,7 @@ import { runtimeCallTimeout } from "../../loginom-runtime/src/call-timeout.mjs"
 import { withLoginomMetadata } from "../../loginom-runtime/client/lib/loginom-feed-metadata.mjs"
 import { BusySnapshot, decodeBusy, decodeManualEditProgress, decodeStepProgress, decodeVerifiedUpload, type DockProgress } from "./step-progress"
 import { NodeOutputSample, type NodeOutputReceipt } from "./node-output"
+import { ReadExports } from "./node-read-exports"
 
 const state: { connection?: ReturnType<typeof transport> } = {}
 export function connect(port: Port) {
@@ -164,6 +166,14 @@ export async function acquire(session: string) {
         ),
       )
     },
+    async planReadExports(args: unknown, userMessage: string, signal: AbortSignal) {
+      return queued(async () => {
+        signal.throwIfAborted()
+        const plan = await connection.request("call", { run, name: "dock_node_read", args, userMessage, planReadExports: true }, 30_000, observe)
+        signal.throwIfAborted()
+        return Schema.decodeUnknownSync(ReadExports)(plan)
+      })
+    },
     async call(
       name: string,
       args: unknown,
@@ -174,6 +184,8 @@ export async function acquire(session: string) {
       scanReceipt?: { profile_id: string; records: number; sha256: string; bytes: number; identity: unknown; basis: "backend_exact_scan" },
       progress?: (value: DockProgress) => void,
       invocation?: { turn: string; call: string },
+      checkedCopy?: CheckedCopy,
+      approvedReadExports?: typeof ReadExports.Type,
     ) {
       // Serialize before transport admission so waiting does not consume the IPC timeout
       // or create durable recovery records for calls that have not started.
@@ -199,7 +211,7 @@ export async function acquire(session: string) {
           signal?.addEventListener("abort", abort, { once: true })
           return await connection.request(
             "call",
-            { run, name, args, userMessage, admissions, ...(packageInput ? { packageInput } : {}), ...(scanReceipt ? { scanReceipt } : {}), ...(progress ? { stepProgress: true } : {}), ...(invocation ? { invocation } : {}) },
+            { run, name, args, userMessage, admissions, ...(packageInput ? { packageInput } : {}), ...(scanReceipt ? { scanReceipt } : {}), ...(progress ? { stepProgress: true } : {}), ...(invocation ? { invocation } : {}), ...(checkedCopy ? { checkedCopy } : {}), ...(approvedReadExports ? { approvedReadExports } : {}) },
             Math.max(180_000, runtimeCallTimeout(name, args) + 30_000),
             observe,
             progress && ((value) => {

@@ -6,7 +6,7 @@ import { createHash, randomUUID } from "node:crypto"
 import { setTimeout } from "node:timers/promises"
 import { SessionID } from "@opencode/schema/session-id"
 import { PackageObservation, PackagePath, type PackageAccess, type PackageRecheck } from "./package-access"
-import { CopyRollbackBlocked, CopyStatus, type CopyRequest, type CopyStatusRequest } from "./package-copy"
+import { CopyRollbackBlocked, CopyStatus, packageCopyReviewTimeout, type CopyRequest, type CopyStatusRequest } from "./package-copy"
 import { Option, Schema } from "effect"
 import { Loginom } from "./loginom"
 import { WindowSnapshot } from "./windows"
@@ -21,7 +21,7 @@ import { fileReferences } from "./file-reference"
 import { hostException } from "./errors"
 import { dashboardRequest, type DashboardStorageOperation } from "../../loginom-runtime/src/dashboard-storage.mjs"
 import { DashboardRead, DashboardDelete, DashboardDeleteResult, DashboardPublish, PublicationRef, PublicationSet, PublicationSource, PublicationWrite, decodeDashboardDeleteResult } from "./dashboard"
-import { legacyCopyTarget, packageCopyJournal, packageCopyPaths, packageCopyScope, readPackageCopyJournal, readPackageCopyStatus } from "../../loginom-runtime/src/package-copy-source.mjs"
+import { legacyCopyTarget, legacyPackageSaveFingerprint, packageCopyJournal, packageCopyPaths, packageCopySaveKey, packageCopyScope, readPackageCopyJournal, readPackageCopyStatus } from "../../loginom-runtime/src/package-copy-source.mjs"
 import { verifyResources } from "../../loginom-runtime/src/resources.mjs"
 import release from "../../product/loginom-release.json"
 import { startupDiagnostic } from "../../loginom-runtime/client/lib/catalog.mjs"
@@ -31,9 +31,9 @@ import { decodeBusySnapshot } from "./step-progress"
 import { decodeFolderListings, decodePackageStorageListing, Package, packageConnectionError, ReadFolder, StoredPackage } from "./package-folder"
 import { readReferenceTarget, scanPackageReferences } from "./package-references"
 import { ReadReferences, referencesNotChecked } from "./package-references-contract"
-import { shortLoginShutdownTimeout } from "../../loginom-runtime/src/short-login-timeouts.mjs"
+import { packageViewStartupTimeout, shortLoginShutdownTimeout } from "../../loginom-runtime/src/short-login-timeouts.mjs"
 import { UploadInput, validUpload } from "./package-upload"
-import { startupWindowBounds, type WindowBounds, type WindowChat, type WindowPlacement } from "./browser-window"
+import { BrowserPID, startupWindowBounds, type WindowBounds, type WindowChat, type WindowPlacement } from "./browser-window"
 import { maxPackageBytes, type PackageWorkflow, savedPackageSchema, windowPackageSchema } from "./package-schema"
 import { chatId } from "./host-port"
 import type { WindowIdentity } from "./window-identity"
@@ -297,6 +297,7 @@ export async function createLoginomHost(options: {
       catalog: Promise<unknown>
       ready: Promise<void>
       children: Map<string, Promise<Runtime>>
+      packageViews: Map<string, PackageView>
     }
   >()
   const restarts = new Map<string, number>()
@@ -394,6 +395,8 @@ export async function createLoginomHost(options: {
       },
     )
   type Runtime = Awaited<ReturnType<typeof supervise>>
+  type PackageViewClose = "closed" | "busy" | "unavailable"
+  type PackageView = { runtime: Promise<Runtime>; ready?: Runtime; closing?: Promise<PackageViewClose> }
   async function readRuntimeWork(child: Promise<Runtime>) {
     const result = await (await child).request("work", undefined, 5000)
     if (
@@ -485,7 +488,7 @@ export async function createLoginomHost(options: {
   async function launch(
     connection: ActiveConnection,
     chat: string,
-    purpose: "validation" | "dashboard" | "chat" | PackagePurpose,
+    purpose: "validation" | "dashboard" | "chat" | PackagePurpose | { packageView: string },
     signal?: AbortSignal,
     deadline?: number,
     validationHttpCache = false,
@@ -493,9 +496,11 @@ export async function createLoginomHost(options: {
     onWindow?: (value: unknown) => void,
   ) {
     const validation = purpose === "validation"
-    const packageFolder = typeof purpose === "object" ? purpose.packageFolder : undefined
+    const folder = typeof purpose === "object" && "packageFolder" in purpose ? purpose : undefined
+    const packageView = typeof purpose === "object" && "packageView" in purpose ? purpose.packageView : undefined
+    const packageFolder = folder?.packageFolder
     const packageStorage = packageFolder !== undefined || purpose === "packageScan"
-    const startupDeadline = deadline ?? Date.now() + (validation ? 210_000 : 120_000)
+    const startupDeadline = deadline ?? Date.now() + (packageView ? packageViewStartupTimeout : validation ? 210_000 : 120_000)
     if (signal?.aborted) throw RuntimeStartupError.cancelledBeforeSpawn(signal)
     const timeout = AbortSignal.timeout(Math.max(1, startupDeadline - Date.now()))
     const waiting = signal ? AbortSignal.any([signal, timeout]) : timeout
@@ -598,8 +603,8 @@ export async function createLoginomHost(options: {
       .catch((error: unknown) => failLaunch("resources.verify", resourceStartupError(error)))
     // Mutate cache state only after the existing resource-verification admission.
     const httpCache = validationHttpCache && await prepareValidationCache(connection)
-    const desktopWindow = purpose === "chat" && options.desktopWindow === true && !options.headless
-    const windowBounds = desktopWindow ? await startupWindowBounds(root, chat) : undefined
+    const desktopWindow = Boolean(packageView) || purpose === "chat" && options.desktopWindow === true && !options.headless
+    const windowBounds = desktopWindow && !packageView ? await startupWindowBounds(root, chat) : undefined
     return supervise(
       {
         node: join(resources, "bin", process.platform === "win32" ? "node.exe" : "node"),
@@ -614,18 +619,19 @@ export async function createLoginomHost(options: {
         validation,
         packageFolder,
         packageScan: purpose === "packageScan" || undefined,
-        packageQuery: typeof purpose === "object" ? purpose.packageQuery : undefined,
-        packageUpload: typeof purpose === "object" ? purpose.packageUpload : undefined,
-        packagePath: typeof purpose === "object" ? purpose.packagePath : undefined,
-        packageDownload: typeof purpose === "object" ? purpose.packageDownload : undefined,
+        packageQuery: folder?.packageQuery,
+        packageUpload: folder?.packageUpload,
+        packagePath: folder?.packagePath,
+        packageView,
+        packageDownload: folder?.packageDownload,
         validationHttpCache: httpCache,
         validationLogout,
         // CLI supplies its explicit browser policy for background launches too.
-        headless: packageStorage || (purpose === "chat" ? options.headless === true : (options.preflightHeadless ?? true)),
+        headless: !packageView && (packageStorage || (purpose === "chat" ? options.headless === true : (options.preflightHeadless ?? true))),
         desktopWindow,
         windowBounds,
-        closeSavedPackageOnShutdown: !validation && !packageStorage && options.closeSavedPackageOnShutdown === true,
-        browserRecovery: !validation && !packageStorage && options.browserRecovery === true,
+        closeSavedPackageOnShutdown: !packageView && !validation && !packageStorage && options.closeSavedPackageOnShutdown === true,
+        browserRecovery: !packageView && !validation && !packageStorage && options.browserRecovery === true,
         environment,
         actionManifestUri: manifest.actionManifestUri,
         actionManifestSha256: manifest.actionManifestSha256,
@@ -647,6 +653,9 @@ export async function createLoginomHost(options: {
     throw error
   }
   async function prepareGeneration(connection: ActiveConnection, signal?: AbortSignal): Promise<RuntimeHandle> {
+    // The pending connection prevents new leases while the previous account is still active.
+    if (!await closePackageViews()) throw Error("LOGINOM_PACKAGE_VIEW_CLOSE_BLOCKED")
+    signal?.throwIfAborted()
     const knowledge = await superviseKnowledge(
       {
         node: join(resources, "bin", process.platform === "win32" ? "node.exe" : "node"),
@@ -660,7 +669,8 @@ export async function createLoginomHost(options: {
     ).catch(startupFailure)
     const catalog = knowledge.request("list")
     const ready = catalog.then(() => undefined)
-    const generation = { connection, knowledge, catalog, ready, children: new Map<string, Promise<Runtime>>() }
+    const generation = { connection, knowledge, catalog, ready, children: new Map<string, Promise<Runtime>>(),
+      packageViews: new Map<string, PackageView>() }
     generations.set(connection.generation, generation)
     void ready.catch(() => undefined)
     return {
@@ -677,6 +687,7 @@ export async function createLoginomHost(options: {
           throw new Error("LOGINOM_RUNTIME_CLEANUP_FAILED")
       },
       async close() {
+        if (!await closePackageViews([generation])) throw Error("LOGINOM_PACKAGE_VIEW_CLOSE_BLOCKED")
         generations.delete(connection.generation)
         if ([...generation.children.values()].some((child) => conversations.get(child) && windowSnapshots.has(child)))
           windowsChanged()
@@ -1048,6 +1059,44 @@ export async function createLoginomHost(options: {
     return `/${current.connection.username}`
   }
 
+  function closePackageView(views: Map<string, PackageView>, path: string): Promise<PackageViewClose> {
+    const view = views.get(path)
+    if (!view) return Promise.resolve("closed")
+    return view.closing ??= (async () => {
+      const runtime = await view.runtime
+      const result = await runtime.request("closePackageView", undefined, 40_000)
+      if (result !== "closed" && result !== "busy") return "unavailable"
+      try {
+        await runtime.close()
+      } catch {
+        shutdown.failed = true
+        return "unavailable"
+      } finally {
+        views.delete(path)
+      }
+      return result
+    })().catch(() => "unavailable" as const).finally(() => { view.closing = undefined })
+  }
+
+  async function closePackageViews(owners: Iterable<{ packageViews: Map<string, PackageView> }> = generations.values()) {
+    const views = [...owners].flatMap(({ packageViews }) => [...packageViews].map(([path, view]) =>
+      view.ready ? closePackageView(packageViews, path) : Promise.resolve("unavailable")))
+    const results = await Promise.all(views)
+    return results.every((result) => result !== "unavailable")
+  }
+
+  let preparingShutdown: Promise<boolean> | undefined
+  function preparePackageViewShutdown() {
+    if (preparingShutdown) return preparingShutdown
+    closingPackages = true
+    // With no package windows, the Host can cancel pending Runtime startup in the close handler.
+    if ([...generations.values()].every(({ packageViews }) => packageViews.size === 0)) return true
+    return preparingShutdown = Promise.race([closePackageViews(), setTimeout(8000, false, { ref: false })]).then((closed) => {
+      if (!closed && !windows.closing) closingPackages = false
+      return closed
+    }).finally(() => { preparingShutdown = undefined })
+  }
+
   async function readPreparedCopy(entry: WriteRecord, generation = entry.generation) {
     const current = generations.get(generation)
     if (!current || packageCopyScope(current.connection) !== entry.copyScope ||
@@ -1174,8 +1223,11 @@ export async function createLoginomHost(options: {
           for (const child of ready) {
             lock.children.add(child)
           }
-          const results = await Promise.all(ready.map((child) => child.request("preparePackageQuit", attempt, 6000).catch(() => false)))
-          if (packageQuit === lock && !lock.cancelled && !unavailable() && results.every((result) => result === true))
+          const [results, viewersClosed] = await Promise.all([
+            Promise.all(ready.map((child) => child.request("preparePackageQuit", attempt, 6000).catch(() => false))),
+            Promise.race([closePackageViews(), setTimeout(6000, false, { ref: false })]),
+          ])
+          if (viewersClosed && packageQuit === lock && !lock.cancelled && !unavailable() && results.every((result) => result === true))
             return true
         }
       }
@@ -1183,6 +1235,7 @@ export async function createLoginomHost(options: {
       return false
     },
     releasePackageQuit,
+    preparePackageViewShutdown,
     beginClose,
     async updateWorkState() {
       if (lost.size || stale.size || startupCleanup.failed || shutdown.failed)
@@ -1308,6 +1361,8 @@ export async function createLoginomHost(options: {
       return result.value
     },
     async close() {
+      const prepared = preparePackageViewShutdown()
+      if (prepared !== true && !await prepared) throw Error("LOGINOM_PACKAGE_VIEW_CLOSE_BLOCKED")
       beginClose()
       await verifiedResources
       await Promise.allSettled([...dashboardOperations.values(), packageTail])
@@ -1381,13 +1436,60 @@ export async function createLoginomHost(options: {
       const { generation } = await service.api.status()
       const current = generations.get(generation)
 
-      if (!current) return { kind: "unavailable" }
+      if (!current || (input.generation !== undefined && generation !== input.generation)) return { kind: "unavailable" }
       const chat = createHash("sha256").update(input.sessionID).digest("hex")
       const file = packageCopyJournal(runtimeStateDir, current.connection, chat)
-      const status = await readPackageCopyStatus(file, input)
+      const readStatus = async (): Promise<typeof CopyStatus.Type> => {
+        const status = Schema.decodeUnknownSync(CopyStatus)(await readPackageCopyStatus(file, input))
+        if (status.kind !== "draft" && status.kind !== "saved") return status
+
+        const scope = packageCopyScope(current.connection)
+        const server = writeServer(current.connection.url)
+        const pending = writes?.pending(chat).filter((entry) => entry.operation === "packageCopy.save-version" &&
+          entry.copyScope === scope && entry.server === server) ?? []
+        const selected = pending.find((entry) => entry.copySave?.revision === input.revision)?.copySave
+        if (selected) return { kind: "pending", action: "save-version", ...(selected.fingerprint && { fingerprint: selected.fingerprint }) }
+
+        const legacy = pending.filter((entry) => !entry.copySave)
+        if (legacy.some((entry) => entry.copyRetryKey === packageCopySaveKey(input)))
+          return { kind: "pending", action: "save-version" }
+        if (!legacy.length || status.kind !== "saved") return status
+
+        const fingerprint = legacyPackageSaveFingerprint(await readPackageCopyJournal(file), input, status.path)
+        if (fingerprint && legacy.some((entry) => entry.copyRetryKey === packageCopySaveKey({ revision: input.revision, fingerprint })))
+          return { kind: "pending", action: "save-version", fingerprint }
+        return status
+      }
+      let status = await readStatus()
+
+      if (input.generation !== undefined && status.kind === "draft") {
+        const home = `/${current.connection.username}/`
+        const canonical = (path: string) => path.startsWith("/user/") ? home + path.slice(6) : path
+        const viewPath = canonical(input.copyPath)
+        const signal = AbortSignal.timeout(packageCopyReviewTimeout)
+        const read = async (path: string) => {
+          const view = current.packageViews.get(viewPath)
+          if (view?.ready && !view.closing) {
+            const result = await view.ready.request("readPackageViewReview", canonical(path), 8000)
+            if (typeof result === "string" && result.length <= Math.ceil((2 * 1024 * 1024) / 3) * 4) {
+              const bytes = Buffer.from(result, "base64")
+              if (bytes.length && bytes.toString("base64") === result) return bytes
+            }
+            if (current.packageViews.get(viewPath) === view) return null
+          }
+          const alias = path.startsWith(home) ? "/user/" + path.slice(home.length) : path
+          return storedPackageBytes({ path: alias, generation }, signal)
+        }
+        const review = await import("./package-review-project").then(async ({ refreshPackageReview }) =>
+          refreshPackageReview(input.copyPath, input.revision, await readPackageCopyJournal(file), read),
+        ).catch(() => ({ kind: "unavailable" as const }))
+
+        status = await readStatus()
+        if (status.kind === "draft" && review) status = { ...status, review }
+      }
 
       if ((await service.api.status()).generation !== generation) return { kind: "unavailable" }
-      return Schema.decodeUnknownSync(CopyStatus)(status)
+      return status
     },
     writeServer(generation: number) {
       const current = generations.get(generation)
@@ -1796,6 +1898,56 @@ export async function createLoginomHost(options: {
     },
     showWindow(sessionID: string, identity?: WindowIdentity) {
       return windowRequest({ sessionID, identity }, "showWindow")
+    },
+    async openPackageView(generation: number, path: string) {
+      if (options.headless || packageQuit || closingPackages || !Schema.is(PackagePath)(path)) return "unavailable"
+      const chat = randomUUID()
+      const lease = service.acquire(chat)
+      if (!lease) return "unavailable"
+      try {
+        const owner = generations.get(generation)
+        if (!owner || lease.generation !== generation) return "unavailable"
+        const views = owner.packageViews
+        const canonical = path.startsWith("/user/") ? `/${owner.connection.username}/${path.slice(6)}` : path
+        const existing = views.get(canonical)
+        if (existing) {
+          const runtime = await existing.runtime
+          if (existing.closing || views.get(canonical) !== existing) return "unavailable"
+          const focus = await runtime.request("showWindow", undefined, 2700)
+          if (existing.closing || views.get(canonical) !== existing) return "unavailable"
+          return focus === "focused" || Schema.is(BrowserPID)(focus) ? "opened" : "unavailable"
+        }
+        const view: PackageView = {
+          runtime: launch(owner.connection, chat, { packageView: canonical }, undefined, undefined, false, false, value => {
+            if (value && typeof value === "object" && "kind" in value && value.kind === "close-package-view")
+              void closePackageView(views, canonical)
+          }),
+        }
+        views.set(canonical, view)
+        try {
+          const runtime = await view.runtime
+          view.ready = runtime
+          void runtime.exited.then(() => {
+            if (view.closing || views.get(canonical) !== view) return
+            views.delete(canonical)
+            if (!closingPackages && generations.get(generation) === owner) shutdown.failed = true
+          })
+          return "opened"
+        } catch (error) {
+          views.delete(canonical)
+          throw error
+        }
+      } catch (error) {
+        return error instanceof Error && error.message === "LOGINOM_SESSION_LIMIT" ? "session-limit" : "unavailable"
+      } finally {
+        lease.release()
+      }
+    },
+    closeOwnedPackageView(generation: number, path: string): Promise<PackageViewClose> {
+      const owner = generations.get(generation)
+      if (!owner) return Promise.resolve("unavailable")
+      const canonical = path.startsWith("/user/") ? `/${owner.connection.username}/${path.slice(6)}` : path
+      return closePackageView(owner.packageViews, canonical)
     },
     checkStepState,
     async workState(generation: number, chat: string) {

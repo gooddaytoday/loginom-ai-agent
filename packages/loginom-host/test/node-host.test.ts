@@ -96,6 +96,164 @@ test.skipIf(process.platform !== "linux")("Desktop refuses to save after a silen
   }
 })
 
+test("Host rejects new requests while preparing package-window shutdown", async () => {
+  const directory = await mkdtemp(join(fixture.directory, "close-admission-"))
+  const root = join(directory, "profile")
+  const resources = join(directory, "resources")
+  const requested = join(directory, "close-requested")
+  const response = join(directory, "close-response")
+  const forceClose = join(directory, "force-close")
+  const exited = join(directory, "viewer-exited")
+  const binary = process.platform === "win32" ? "bin/node.exe" : "bin/node"
+  await mkdir(join(resources, "bin"), { recursive: true })
+  await copyFile(fixture.node, join(resources, binary), constants.COPYFILE_FICLONE)
+  if (process.platform === "darwin") await buildKeychain(join(resources, "bin"))
+  await stageKnowledgeFixture(resources)
+  await writeFile(join(resources, "resource-manifest.json"), JSON.stringify({}))
+  await writeFile(
+    join(resources, "runtime/src/managed-entry.mjs"),
+    `
+    import { existsSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+    process.on('message', message => {
+      const send = result => process.send({ id: message.id, result });
+      if (message.operation === 'start')
+        return send({ protocol: 1, generation: message.input.generation, chat: message.input.chat, ready: true });
+      if (message.operation === 'closePackageView') {
+        if (existsSync(${JSON.stringify(forceClose)})) return send('closed');
+        writeFileSync(${JSON.stringify(requested)}, '');
+        const timer = setInterval(() => {
+          if (!existsSync(${JSON.stringify(response)})) return;
+          clearInterval(timer);
+          const result = readFileSync(${JSON.stringify(response)}, 'utf8');
+          unlinkSync(${JSON.stringify(response)});
+          unlinkSync(${JSON.stringify(requested)});
+          send(result);
+        }, 5);
+      }
+      if (message.operation === 'close') {
+        writeFileSync(${JSON.stringify(exited)}, '');
+        process.send({ id: message.id, result: { closed: true } }, () => process.disconnect());
+      }
+    });
+    `,
+  )
+  const store = connectionStore(join(root, "connection"), cliCredentials(process.platform, { root, resources }))
+  await store.stage({ generation: 1, revision: 1, url: "http://example.test", username: "user", apiKey: "", password: "" })
+  await store.activate(1)
+
+  const host = await launchNodeHost({ node: fixture.node, entry: fixture.entry, root, resources, headless: false })
+  try {
+    await expect(host.request("window.openPackage", { generation: 1, path: "/user/package.lgp" })).resolves.toBe("opened")
+
+    for (const outcome of ["unavailable", "closed"] as const) {
+      const close = host.close()
+      const settled = Promise.allSettled([close])
+      try {
+        const deadline = AbortSignal.timeout(5_000)
+        while (!(await Bun.file(requested).exists())) {
+          deadline.throwIfAborted()
+          await Bun.sleep(5)
+        }
+        await expect(host.request("connection.status", {}, 1_000)).rejects.toThrow("LOGINOM_HOST_CLOSED")
+      } finally {
+        await writeFile(response, outcome)
+        await settled
+      }
+      if (outcome === "unavailable") {
+        await expect(close).rejects.toThrow("LOGINOM_PACKAGE_VIEW_CLOSE_BLOCKED")
+        await expect(host.request("connection.status", {})).resolves.toMatchObject({ generation: 1 })
+      } else {
+        await close
+        expect(await Bun.file(exited).exists()).toBe(true)
+        expect(await host.exited).toEqual({ code: 0, signal: null })
+      }
+    }
+  } finally {
+    await writeFile(forceClose, "")
+    await host.close()
+  }
+}, 20_000)
+
+test("Host shutdown without package windows cancels Dashboard Runtime startup before fork", async () => {
+  const directory = await mkdtemp(join(fixture.directory, "close-before-fork-"))
+  const root = join(directory, "profile")
+  const resources = join(directory, "resources")
+  const origin = "http://example.test"
+  const runtime = join(root, "runtime")
+  const runtimeEntry = join(resources, "runtime/src/managed-entry.mjs")
+  const startupHeld = join(directory, "startup-held")
+  const forked = join(directory, "runtime-forked")
+  const entry = join(directory, "hold-runtime-startup.mjs")
+  const binary = process.platform === "win32" ? "bin/node.exe" : "bin/node"
+  await stageKnowledgeFixture(resources)
+  await mkdir(join(resources, "bin"))
+  await copyFile(fixture.node, join(resources, binary), constants.COPYFILE_FICLONE)
+  if (process.platform === "darwin") await buildKeychain(join(resources, "bin"))
+  await writeFile(join(resources, "resource-manifest.json"), "{}")
+  await writeFile(runtimeEntry, `
+    process.on('message', ({ id, operation }) => {
+      if (operation === 'close') process.send({ id, result: { closed: true } }, () => process.disconnect());
+    });
+  `)
+  await writeFile(entry, `
+    import fs from 'node:fs/promises';
+    import { writeFileSync } from 'node:fs';
+    import children from 'node:child_process';
+    import { syncBuiltinESMExports } from 'node:module';
+
+    // Both shutdown and startup resume from the same IPC message.
+    const closing = Promise.withResolvers();
+    process.prependListener('message', ({ method }) => {
+      if (method === 'close') closing.resolve();
+    });
+    const mkdir = fs.mkdir;
+    fs.mkdir = async (path, ...args) => {
+      const result = await mkdir(path, ...args);
+      if (path === ${JSON.stringify(runtime)}) {
+        writeFileSync(${JSON.stringify(startupHeld)}, '');
+        await closing.promise;
+      }
+      return result;
+    };
+    const fork = children.fork;
+    children.fork = (path, ...args) => {
+      if (path === ${JSON.stringify(runtimeEntry)}) writeFileSync(${JSON.stringify(forked)}, '');
+      return fork(path, ...args);
+    };
+    syncBuiltinESMExports();
+    await import(${JSON.stringify(pathToFileURL(fixture.entry).href)});
+  `)
+  const store = connectionStore(join(root, "connection"), cliCredentials(process.platform, { root, resources }))
+  await store.stage({ generation: 1, revision: 1, url: origin, username: "user", apiKey: "", password: "" })
+  await store.activate(1)
+
+  const host = await launchNodeHost({ node: fixture.node, entry, root, resources, headless: true })
+  try {
+    await host.request("connection.ready", {})
+    const pending = host.request("dashboard.read", {
+      origin,
+      generation: 1,
+      binding: {
+        packagePath: "/user/example.lgp",
+        workflowGuid: "11111111-1111-4111-8111-111111111111",
+        nodeGuid: "22222222-2222-4222-8222-222222222222",
+      },
+    }).catch((error: unknown) => error)
+    const deadline = AbortSignal.timeout(5_000)
+    while (!(await Bun.file(startupHeld).exists())) {
+      deadline.throwIfAborted()
+      await Bun.sleep(5)
+    }
+
+    await host.close()
+    expect(await Bun.file(forked).exists()).toBe(false)
+    expect(await pending).toMatchObject({ message: "DASHBOARD_CANCELLED" })
+    expect(await host.exited).toEqual({ code: 0, signal: null })
+  } finally {
+    await host.close()
+  }
+}, 15_000)
+
 test("Desktop keeps write evidence through lost replies, pending Save readback, runtime replacement and restart", async () => {
   const releaseProbe = process.env.LOGINOM_DOCK_TEST_RELEASE_OUTPUT
   const chromiumRelease = releaseProbe ? await readFile(releaseProbe, "utf8") : "null"
@@ -310,6 +468,7 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
         if (input.action === 'save-version') return reply({failure:{code:'state_check_required',data:{}}});
         if (input.action === 'check-save') return reply({output:input.revision.startsWith('a')
           ? {kind:'saved',path:'/fixture/packages/version.lgp',name:'version.lgp',recordID:'c'.repeat(64)} : {kind:'draft'}});
+        if (input.action === 'open') return reply({output:{path:input.path}});
         if (input.action === 'discard') {
           if (discardRequested) return reply({output:{}});
           discardRequested = true;
@@ -676,6 +835,35 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
     expect(await copy({ action: "save-version", revision: unappliedReview })).toEqual(uncertainCopy)
     expect(await copy({ action: "check-save", revision: unappliedReview, copyPath })).toEqual({ output: { kind: "draft" } })
     expect(await check()).toMatchObject({ status: "not_applied" })
+    const manualReview = "ab".repeat(32)
+    const manualFingerprint = "ef".repeat(32)
+    const manualSave = { revision: manualReview, fingerprint: manualFingerprint }
+    const manualSession = "ses_manual_copy"
+    const manualCopy = (request: object) => host.request("packageCopy", { run: "manual", ...request })
+    await prepare("manual", manualSession)
+    expect(await manualCopy({ action: "save-version", ...manualSave })).toEqual(uncertainCopy)
+    const manualWrite = await check(manualSession)
+    expect(manualWrite).toMatchObject({ status: "unknown" })
+    const postSaveJournal = packageCopyJournal(join(root, "runtime"), connection, createHash("sha256").update(manualSession).digest("hex"))
+    await mkdir(dirname(postSaveJournal), { recursive: true })
+    await writeFile(postSaveJournal, JSON.stringify({
+      copy: { path: copyPath, original: target, review: manualReview, version: sourcePath },
+      backups: {}, versions: { [sourcePath]: { original: target, hash, sourceHash: hash, review: manualReview, fingerprint } },
+    }))
+    await host.close()
+    host = await launch()
+    await host.request("connection.ready", {})
+    await host.request("acquire", { run: "manual", session: manualSession })
+    expect(await host.request("package-copy.status", { sessionID: manualSession, copyPath, revision: manualReview }))
+      .toEqual({ kind: "pending", action: "save-version", fingerprint: manualFingerprint })
+    expect(await manualCopy({ action: "check-save", revision: manualReview, copyPath })).toEqual(uncertainCopy)
+    expect(await manualCopy({ action: "check-save", ...manualSave, fingerprint: hash, copyPath })).toEqual(uncertainCopy)
+    expect(await manualCopy({ action: "check-save", ...manualSave, copyPath }))
+      .toEqual({ output: { kind: "saved", path: sourcePath, name: "version.lgp", recordID: "c".repeat(64) } })
+    expect(await check(manualSession)).toMatchObject({ ...Schema.decodeUnknownSync(Schema.Struct({ writeID: Schema.String }))(manualWrite), status: "applied" })
+    await host.request("release", { run: "manual" })
+    await prepare("one", "chat")
+    await seedCards(connection)
     const discard = { action: "discard", revision: unappliedReview }
     expect(await copy(discard)).toEqual(uncertainCopy)
     expect(await copy(discard)).toEqual({ output: {} })
@@ -698,6 +886,9 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
     await writeFile(rollbackReady, "available")
     expect(await call("one", "dock_workspace_observe")).toMatchObject({ path: target })
     expect(await check()).toEqual(interruptedSave)
+    expect(await copy({ action: "open", path: copyPath })).toEqual({ output: { path: copyPath } })
+    expect(await host.request("loginom.write-outcome.check", { sessionID: "chat", writeID: interruptedSave.writeID }))
+      .toMatchObject({ status: "not_applied" })
     expect(await write("different-write-after-rollback")).toMatchObject({ saved: true })
     expect(await check("chat", "different-write-after-rollback")).toMatchObject({ status: "applied" })
     expect(await host.request("loginom.write-outcome.check", { sessionID: "chat", writeID: interruptedSave.writeID }))
@@ -768,7 +959,8 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
       copy_for_edit: true, operation_id: "blocked-copy-prepare" })).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
     expect((await readFile(copyEffects, "utf8")).trim().split("\n")).toEqual([
       "replace-original", "replace-original",
-      "save-version", "check-save", "save-version", "check-save", "discard", "discard", "save-version",
+      "save-version", "check-save", "save-version", "check-save", "save-version", "check-save",
+      "discard", "discard", "save-version", "open",
     ])
     await writeFile(reconnect, "online")
     await host.request("connection.ready", {})
