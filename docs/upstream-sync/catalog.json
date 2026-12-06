@@ -674,7 +674,8 @@
       "paths": ["packages/desktop/**"],
       "notes": {
         "packages/desktop/src/renderer/index.tsx": "LAB-3726: dispose the renderer root during pagehide to release app and plugin subscriptions before Chromium closes their connections.",
-        "packages/desktop/test/loginom/docker/installed-smoke.mjs": "LAB-3682: verify the installed renderer sandbox and report success only after Desktop exits with code zero.",
+        "packages/desktop/test/loginom/docker/installed-smoke.mjs": "LAB-3682: verify the installed renderer sandbox and report success only after Desktop exits with code zero. LAB-4081: require the packaged renderer to show the working screen.",
+        "packages/desktop/test/loginom/docker/working-screen.mjs": "LAB-4081: share the renderer readiness check between installed smoke and Gate C.",
         "packages/desktop/test/loginom/docker/run-matrix.ts": "LAB-3682: keep Xvfb between clients, record phase timings, require a fresh output directory and reject invalid shutdown counts.",
         "packages/desktop/test/loginom/shutdown-validation.mjs": "LAB-3682: reject shutdown counts that cannot produce a positive integer number of observations.",
         "packages/desktop/src/main/ipc-handlers/app.ts": "LAB-3292: send the typed migration failure and its data folder to the renderer. LAB-3816: send the proxy timeout through the startup RPC.",

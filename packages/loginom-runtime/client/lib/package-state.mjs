@@ -8,7 +8,8 @@ export async function readPackageState({
     ? '/' + value.replaceAll('\\', '/').replace(/^\/+/, '') : null;
   const packagePath = node => normalizePath(node?.PackageFileName);
   // Observe the two native Save methods on this verified session instance.
-  // Leave their receiver, arguments and returned promise untouched.
+  // Keep native Promise identity. For an owned capture, adopt a lazy
+  // thenable once and give that same completion to the native caller.
   const nativeSaves = (preparation, session) => {
     const trackers = preparation.packageSaveTrackers ??= new WeakMap();
     if (!trackers.has(session)) {
@@ -28,7 +29,13 @@ export async function readPackageState({
               if (target && typeof target === 'object' && path) tracker.expectedPaths.set(target, path);
               else tracker.uncertain = true;
             }
+            let capture;
+            try { capture = tracker.versionCapture?.start(name, this, args); } catch {}
             const settle = () => { tracker.pending--; };
+            const saved = () => {
+              settle();
+              try { capture?.(); } catch {}
+            };
             let result;
             try {
               result = method.apply(this, args);
@@ -36,11 +43,20 @@ export async function readPackageState({
               settle();
               throw error;
             }
+            let thenable = false;
             try {
-              // Subscribing to an arbitrary thenable could start a second request.
-              if (result && typeof result.then === 'function') Promise.prototype.then.call(result, settle, settle);
+              // Test the Promise brand without invoking a lazy thenable's `then`.
+              thenable = !!result && typeof result.then === 'function';
+              if (thenable) Promise.prototype.then.call(result, saved, settle);
               else settle();
             } catch {
+              if (capture && thenable) return Promise.resolve(result).then(value => {
+                saved();
+                return value;
+              }, error => {
+                settle();
+                throw error;
+              });
               tracker.uncertain = true;
               settle();
             }

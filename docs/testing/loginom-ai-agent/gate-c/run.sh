@@ -108,7 +108,7 @@ GUEST
 
     fixture=packages/loginom-host/test/fixtures/package-docs/demo.lgp
     mkdir -p "$stage/$driver" "$stage/$(dirname "$fixture")" "$stage/node_modules/@playwright"
-    cp "$repo/$driver/in-container.sh" "$stage/$driver/"
+    cp "$repo/$driver/"{in-container,service-stdio}.sh "$stage/$driver/"
     cp "$repo/$fixture" "$stage/$fixture"
     (cd "$repo" && "$GATE_C_BUN" build "$driver/installed.ts" --target=bun --external @playwright/test --outfile "$stage/$driver/installed.js")
     mapfile -t playwright < <(cd "$repo/packages/app" && "$GATE_C_BUN" -e '

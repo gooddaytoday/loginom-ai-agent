@@ -387,6 +387,7 @@ async function scenario7(run: Run) {
   })
   await check("8 · Из разговора, удаление личных данных и холодное чтение", async () => {
     const { page } = run
+    run.phase("Черновик навыка из разговора")
     await button(page, "Сохранить как навык").click(timeout)
     await expect(page.getByRole("heading", { name: "Новый навык", exact: true })).toBeVisible(timeout)
     const personal = page.getByRole("listitem").filter({ has: exact(page, redactedAddress) })
@@ -395,9 +396,12 @@ async function scenario7(run: Run) {
     expect(draftInstructions).toContain("Сверь число строк")
     expect(draftInstructions).not.toContain(redactedAddress)
     await screenshot("07b-redacted")
+    run.phase("Сохранение навыка из разговора")
     await button(page, "Сохранить черновик").click(timeout)
     await expect(card(conversationSkill).getByText("Из разговора", { exact: true })).toBeVisible(timeout)
+    run.phase("Холодный рестарт после сохранения навыка")
     await run.restart()
+    run.phase("Каталог своих навыков после холодного рестарта")
     await mySkills()
     for (const title of [conversationSkill, imported, folderSkill]) {
       await expect(card(title).getByText("Черновик", { exact: true })).toBeVisible(timeout)
@@ -423,7 +427,9 @@ async function scenario7(run: Run) {
       const previous = run.modelRequests(prompt).length
       if (title === folderSkill) run.readSkillReference(prompt)
       await current.locator('[data-action="composer-submit"]:visible').click(timeout)
+      run.phase("Ответ на пробу после холодного рестарта · " + title)
       await expect(answer(current)).toBeVisible(timeout)
+      run.phase("Инструкции в запросе после холодного рестарта · " + title)
       const requests = run.modelRequests(prompt).slice(previous)
       const header = '<skill_content name="' + title + '">\n# Skill: ' + title + "\n\n"
       const skill = gateMessageContents(requests[0], "user").find((content) => content.startsWith(header))
