@@ -140,7 +140,8 @@ test("private CLI startup can bind its P5 package to a single new session", asyn
     resources: fixture.directory, headless: true, acceptanceProbe: { condition: "P5", packagePath: "/user/task.lgp" } })
   try {
     expect(await host.request("acceptance.bindProbe", "session-one")).toBe(true)
-    await expect(host.request("acceptance.bindProbe", "session-two")).rejects.toThrow()
+    const error = await host.request("acceptance.bindProbe", "session-two").catch((error: Error) => error.message)
+    expect(error).toBe("LOGINOM_HANDSHAKE_INVALID")
   } finally { await host.close() }
 }, 15_000)
 

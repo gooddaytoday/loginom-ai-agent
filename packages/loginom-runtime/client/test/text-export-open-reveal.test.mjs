@@ -39,7 +39,11 @@ function fixture({fault,finish='execute',targetKind='existing',owner,receiptOpti
   readReceipt:async ref=>({state:'completed',receipt:receipts.get(ref.operation_id)}),
   onRecord:async e=>{records.push(e);if(e.phase==='node_step_prepared')pending=e;return onRecord?onRecord(e):structuredClone(e);},
   execute:async code=>{
-   if(code.includes('function readNodeProcesses'))return {...snapshot().node_processes,node_context:snapshot().prepared_node_context};
+   if(code.includes('function readNodeProcesses')){
+    const output=snapshot();
+    const nativeProcesses={...output.node_processes,node_context:output.prepared_node_context};
+    return code.includes('return {nativeProcesses,result};')?{nativeProcesses,result:{status:'SUCCEEDED',output}}:nativeProcesses;
+   }
    if(code.includes('function readOutputContext'))return {verified:true,node_selected:shown,node_context:snapshot().prepared_node_context};
    if(!pending)return {status:'SUCCEEDED',output:snapshot()};
    const step=pending;pending=null;const action=step.action;
