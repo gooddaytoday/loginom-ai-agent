@@ -85,6 +85,7 @@ export async function runScenarioTui<Result extends TuiResult>(input: {
     }
     await awaitTurn(1)
     const witness = await beginStudioObservation(display)
+    input.onObservation({ baseline: witness.baseline, graph: null, wizardOpened: false, nodeActivity: false })
     if (!(input.matchesFixture ?? sameScenarioFixture)(input.fixture, witness.baseline))
       throw Error("Studio observer: different scenario opened in CLI")
     send("\u001b[200~" + input.prompt + "\u001b[201~")

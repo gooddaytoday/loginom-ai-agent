@@ -101,7 +101,9 @@ export async function attempt(caseSha: string, caseId: "FILES-01" | "SCN-02" | "
       exactCopyPathInFinalReply: boolean; storageTools: string[]; cliExitCode: number; cliErrorCodes: string[]
     } | null,
     scenario: scenario ? {
-      before: null as GraphObservation | null, after: null as StudioResult["probe"] | null,
+      before: null as GraphObservation | null,
+      opened: null as GraphObservation | null,
+      after: null as StudioResult["probe"] | null,
       cli: null as { cliExitCode: number; cliErrorCodes: string[] } | null,
       package: withLink ? {
         before: null as Awaited<ReturnType<typeof readPackage>> | null,
@@ -193,7 +195,7 @@ export async function attempt(caseSha: string, caseId: "FILES-01" | "SCN-02" | "
         const scenarioReport = report.scenario
         const response = await agent!.scenario(openingPrompt!, prompt, prepared.graph,
           ({ baseline, graph, wizardOpened, nodeActivity }) => {
-            if (baseline) scenarioReport.before = baseline
+            if (baseline) scenarioReport.opened = baseline
             if (graph) scenarioReport.after = { after: graph, activity: { wizardOpened, nodeActivity } }
           }, withLink ? sameRemovalFixture : undefined)
         scenarioReport.cli = { cliExitCode: response.cliExitCode, cliErrorCodes: [] }

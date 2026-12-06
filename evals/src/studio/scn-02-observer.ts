@@ -1,6 +1,7 @@
 import { writeFile } from "node:fs/promises"
 import path from "node:path"
 import { randomBytes } from "node:crypto"
+import { gunzipSync } from "node:zlib"
 import type { GraphObservation } from "./scn-02"
 
 export type WindowObservation = {
@@ -16,7 +17,7 @@ export function readWindowObservation(title: string, nonce: string): WindowObser
   const payload = title.slice(prefix.length).split(" ")[0]!
   if (!/^[\w+/=]+$/u.test(payload) || payload.length > 32_000) return null
   try {
-    const value = JSON.parse(Buffer.from(payload, "base64").toString("utf8"))
+    const value = JSON.parse(gunzipSync(Buffer.from(payload, "base64"), { maxOutputLength: 32_000 }).toString("utf8"))
     const graph = (item: unknown) => item === null || (typeof item === "object" && item !== null &&
       "nodes" in item && Array.isArray(item.nodes) && "links" in item && Array.isArray(item.links) &&
       "ports" in item && Array.isArray(item.ports))
@@ -102,7 +103,7 @@ Gtk.main()
         await display.x("type", "--clearmodifiers", "--delay", "1", "javascript:") === null ||
         await display.x("key", "--clearmodifiers", "ctrl+v", "Return") === null)
         throw Error("Studio observer: private browser interaction failed")
-      for (let retry = 0; retry < 30; retry++) {
+      for (let retry = 0; retry < 50; retry++) {
         const result = readWindowObservation(await display.x("getwindowname", window) ?? "", nonce + "-" + stage)
         if (result) return result
         await Bun.sleep(100)
@@ -138,9 +139,10 @@ function observeStudioGraph(key: string, nonce: string) {
     if (!graph || !Array.isArray(nodes) || !Array.isArray(links) || !(original?.Controller?.FController instanceof app.ModelForm)) return null
     const tid = (cell: any) => graph.view.getState(cell)?.shape?.node?.getAttribute("data-tid")?.split(";Graph;").at(-1)
     const nativePorts = nodes.flatMap(node => (node.FPorts ?? []).flatMap((group: any) => group.FCollection ?? [])
-      .map((port: any) => ({ node: node.FGuid, id: port.FGuid, tid: port.FCell.visible ? tid(port.FCell) ?? null : null })))
+      .map((port: any) => ({ node: node.FGuid, id: port.FGuid, tid: port.FCell?.visible ? tid(port.FCell) ?? null : null })))
     let owner = original.Controller?.Node?.data?.node
-    for (let steps = 0; owner && steps < 32 && !(owner instanceof app.PackageTreeNode); steps++) owner = owner.ParentNode
+    for (let steps = 0; owner && steps < 32 && (!app.PackageTreeNode || !(owner instanceof app.PackageTreeNode)); steps++)
+      owner = owner.ParentNode
     const snapshot = {
       nodes: nodes.map(node => ({ id: node.FGuid, label: node.FLabel.FRawValue, state: node.FState })),
       links: links.map(link => tid(link.FCell)),
@@ -164,14 +166,17 @@ function observeStudioGraph(key: string, nonce: string) {
     wizardOpened ||= [...page.document.querySelectorAll('[data-tid$=";WizrdMCF"],[data-tid$=";WizrdMCF;btnClose"]')]
       .some(element => element.getClientRects().length && page.getComputedStyle(element).visibility !== "hidden")
   }
-  const publish = (stage: string) => {
+  const publish = async (stage: string) => {
     const final = didSwitch ? null : read()
     const text = JSON.stringify({ baseline, graph: final ?? (wizardOpened ? graph : null), wizardOpened, nodeActivity })
-    const payload = page.btoa(String.fromCharCode(...new TextEncoder().encode(text)))
+    // Chrome limits X11 title length. Keep both native graph snapshots in one compressed message.
+    const stream = new Blob([text]).stream().pipeThrough(new CompressionStream("gzip"))
+    const compressed = new Uint8Array(await new Response(stream).arrayBuffer())
+    const payload = page.btoa(String.fromCharCode(...compressed))
     page.document.title = "SCN02-" + nonce + "-" + stage + ":" + payload
     page.setTimeout(() => {
       if (page.document.title.startsWith("SCN02-" + nonce + "-" + stage + ":")) page.document.title = originalTitle
-    }, 3_000)
+    }, 10_000)
   }
   sample()
   const observer = new page.MutationObserver(sample)
