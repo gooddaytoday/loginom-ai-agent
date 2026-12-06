@@ -144,15 +144,20 @@ const maskFailures={
   'gesture changed':/gesture changed/,
   'port changed':/table ports changed/,
 };
-const disconnects=['press','ready'];
+const disconnects=['press','ready','press with replacement','ready with replacement',
+  'press with programmatic','press with duplicate','press with synthetic'];
 for (const direction of ['enter','leave']) for (const windowState of [
-  'hidden picker','temporary ModelForm mask',...disconnects,...Object.keys(maskFailures),
+  'hidden picker','temporary ModelForm mask','owned target icon','foreign target icon',...disconnects,...Object.keys(maskFailures),
   'open picker','unowned picker','.x-window','[role="alertdialog"]','[aria-modal="true"]','.bg-dialog',
 ]) {
   test('linking after '+direction+' on a package opened through the file picker ('+windowState+')', async ()=>{
     const linkMask = windowState==='temporary ModelForm mask'||maskFailures[windowState] ? windowState : null;
-    const disconnectAt = disconnects.includes(windowState)?windowState:null;
-    const browser = nestedWorkspacePage({tablePorts:true,linkMask,disconnectAt});
+    const [phase,foreignStart] = windowState.split(' with ');
+    const disconnectAt = disconnects.includes(windowState)?phase:null;
+    const replaceDrag = foreignStart==='replacement';
+    const targetIcon=windowState.endsWith('target icon')?windowState.split(' ')[0]:null;
+    const browser = nestedWorkspacePage({tablePorts:true,linkMask,disconnectAt,replaceDrag,
+      dragStart:replaceDrag?undefined:foreignStart,targetIcon});
     const op = findStudioOp('dock_scenario_link');
     const loginomUrl = 'https://app.loginom.ai/app/';
     const navigate = (ref,operationId) => browser.execute(makeWorkspacePrepareCode({
@@ -187,7 +192,7 @@ for (const direction of ['enter','leave']) for (const windowState of [
 
     if (windowState==='open picker') browser.pickerComponent.hidden=false;
     if (windowState==='unowned picker') delete browser.receipt.openDialogElement;
-    if (!disconnectAt && !linkMask && !windowState.endsWith('picker')) browser.windows.push({
+    if (!disconnectAt && !linkMask && !targetIcon && !windowState.endsWith('picker')) browser.windows.push({
       selector:windowState,
       closest:()=>null,
       getBoundingClientRect:()=>({x:300,y:200,width:240,height:180}),
@@ -197,6 +202,7 @@ for (const direction of ['enter','leave']) for (const windowState of [
     const originalSession=browser.recovery().session;
     const originalLinks=browser.rawLinks();
     const result = await runtime.runStudioOp(op,linkRequest(state));
+    assert.equal(browser.pressObservationStopped(),true);
     if (disconnectAt) {
       assert.deepEqual(browser.recovery(),{open:true,declined:false,session:originalSession});
       assert.deepEqual(browser.rawLinks(),originalLinks);
@@ -206,16 +212,17 @@ for (const direction of ['enter','leave']) for (const windowState of [
       assert.equal((await runtime.inspect({operationId:request.operation_id})).output.state,'pending');
       assert.deepEqual(await runtime.runStudioOp(op,linkRequest(state)),result);
       await assert.rejects(runtime.runStudioOp(op,{...linkRequest(state),operation_id:'retry-link'}),/pending Dock operation/);
-      assert.deepEqual(browser.gestures,['down','cancel','up']);
+      assert.deepEqual(browser.gestures,foreignStart?['down']:['down','cancel','up']);
+      if (foreignStart) assert.equal(browser.replacementHeld(),true);
       return;
     }
     if (maskFailures[windowState]) browser.clearLinkBlockers();
     const after = structuredClone(await read());
     assert.equal(browser.clicks(),clicks);
-    if (maskFailures[windowState]) {
-      assert.equal(browser.maskShown(),true);
+    if (maskFailures[windowState] || targetIcon==='foreign') {
+      assert.equal(browser.maskShown(),Boolean(linkMask));
       assert.equal(result.status,'AMBIGUOUS',JSON.stringify(result));
-      assert.match(result.error.message,maskFailures[windowState]);
+      assert.match(result.error.message,maskFailures[windowState]??/Both table ports must be visible and reachable/);
       assert.equal(result.cleanup_complete,false);
       assert.deepEqual(after,before);
       assert.equal((await runtime.inspect({operationId:request.operation_id})).output.state,'pending');
@@ -224,7 +231,7 @@ for (const direction of ['enter','leave']) for (const windowState of [
       assert.deepEqual(browser.gestures,windowState==='gesture changed'?['down']:['down','cancel','up']);
       return;
     }
-    if (windowState!=='hidden picker' && !linkMask) {
+    if (windowState!=='hidden picker' && !linkMask && !targetIcon) {
       assert.deepEqual({
         status:result.status, gestures:browser.gestures, graphUnchanged:isDeepStrictEqual(after,before),
       },{status:'NOT_APPLIED',gestures:[],graphUnchanged:true});

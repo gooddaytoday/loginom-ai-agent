@@ -104,6 +104,7 @@ async function connectScenarioPorts(page,task,readGraph,sameGraph,readValidation
     effectPossible=true;
     held=true;
     await page.mouse.down();
+    await binding.evaluate(value=>value.stopObservingPress?.());
     await inspect(false,binding);
     await page.mouse.move(points.target.x,points.target.y,{steps:16});
     let destination=points.target, moved=false;
@@ -163,12 +164,14 @@ async function connectScenarioPorts(page,task,readGraph,sameGraph,readValidation
     if (held && binding) {
       try {
         const cancelled=await binding.evaluate(original=>{
-          const {root,graph,diagram,source,handler,delegation,gesture}=original;
+          const {root,graph,diagram,source,handler,gesture}=original;
+          if (!gesture) return false;
+          const {delegation}=gesture;
           if (root.ownerDocument!==document || !root.isConnected || graph.container!==root
             || diagram.FmxGraph!==graph || graph.connectionHandler!==handler
             || diagram.FHandlers?.FConnectionHandler?.FDelegationHandler!==delegation
             || !graph.isMouseDown || !handler?.first || handler.previous?.cell!==source.cell
-            || delegation?.FMouseDown!==true || (gesture && gesture.first!==handler.first)
+            || delegation.FMouseDown!==true || gesture.first!==handler.first
             || typeof handler.reset!=='function') return false;
           // Reset the bound drag without sending Escape to the focused window.
           handler.reset();
@@ -199,7 +202,10 @@ async function connectScenarioPorts(page,task,readGraph,sameGraph,readValidation
       code:effectPossible?'SCENARIO_LINK_UNCONFIRMED':'SCENARIO_LINK_PREFLIGHT', message:String(error.message).slice(0,240),
     });
   } finally {
-    if (binding) await binding.dispose().catch(()=>{});
+    if (binding) {
+      await binding.evaluate(value=>value.stopObservingPress?.()).catch(()=>{});
+      await binding.dispose().catch(()=>{});
+    }
   }
 }
 
@@ -239,8 +245,7 @@ function inspectScenarioPorts({task,nodes,geometry,capture,binding,drop}) {
       throw Error('The Studio diagram changed during the link gesture');
     if (!graph.isMouseDown || !handler?.first || handler.previous?.cell!==binding.source.cell || delegation?.FMouseDown!==true)
       throw Error('The native link gesture is no longer held');
-    binding.gesture??={first:handler.first};
-    if (binding.handler!==handler || binding.gesture.first!==handler.first || binding.delegation!==delegation)
+    if (binding.handler!==handler || binding.gesture?.first!==handler.first || binding.gesture.delegation!==delegation)
       throw Error('The native link gesture changed');
   }
   const activeBlocker=e=>{
@@ -290,9 +295,12 @@ function inspectScenarioPorts({task,nodes,geometry,capture,binding,drop}) {
     if (links.length!==1 || !links[0].FGuid || cell.target!==target.cell) throw Error('The input link identity is unavailable');
     return cell.source===source.cell && source.cell.edges?.includes(cell) ? links[0].FGuid : null;
   });
-  const point=({drawing})=>{
+  const point=({drawing},dragIcon)=>{
     const box=drawing.getBoundingClientRect(), x=box.x+box.width/2, y=box.y+box.height/2;
-    const hit=document.elementFromPoint(x,y);
+    let hit=document.elementFromPoint(x,y);
+    // The verified drag's selected icon can sit directly over the bound input.
+    if (hit && dragIcon?.contains(hit))
+      hit=document.elementsFromPoint(x,y).find(element=>!dragIcon.contains(element));
     if (!visible(drawing) || !hit || !drawing.contains(hit)) throw Error('Both table ports must be visible and reachable');
     return {x,y};
   };
@@ -302,12 +310,70 @@ function inspectScenarioPorts({task,nodes,geometry,capture,binding,drop}) {
     if (!samePort(binding.source,source) || !samePort(binding.target,target) || incoming.length)
       throw Error('The table ports changed during the link gesture');
     if (drop) {
-      const current=point(target);
-      if (current.x!==drop.x || current.y!==drop.y || handler.error!=null || handler.marker?.validState?.cell!==target.cell
+      if (handler.error!=null || handler.marker?.validState?.cell!==target.cell
         || diagram.FValidatedConnectionsCache?.FCache?.[source.cell.id]?.[target.cell.id]!==true)
         throw Error('The exact table target is not ready');
+      const current=point(target,handler.currentState?.cell===target.cell?handler.selectedIcon?.node:null);
+      if (current.x!==drop.x || current.y!==drop.y) throw Error('The exact table target is not ready');
     }
   }
   const ports={incoming,...(geometry?{source:point(source),target:point(target)}:{})};
-  return capture?{prep,receipt,owner,workflow,tab,model,diagram,graph,form,root:graph.container,handler,delegation,source,target,ports}:ports;
+  if (!capture) return ports;
+  const original={prep,receipt,owner,workflow,tab,model,diagram,graph,form,root:graph.container,handler,source,target,ports};
+  if (graph.isMouseDown || handler?.first || typeof handler?.mouseDown!=='function' || typeof handler.fireEvent!=='function')
+    throw Error('The native connection handler cannot observe a new press');
+
+  // START is also emitted by programmatic starts. Record it inside the native mouseDown that consumes the trusted port event.
+  const {mouseDown,fireEvent}=handler;
+  const ownMouseDown=Object.hasOwn(handler,'mouseDown'), ownFireEvent=Object.hasOwn(handler,'fireEvent');
+  const currentDelegation=()=>diagram.FHandlers?.FConnectionHandler?.FDelegationHandler;
+  let press, started, starts=0;
+  function observeStart(event,...args) {
+    if (this===handler && event?.getName?.()==='start') {
+      starts++;
+      original.gesture=undefined;
+      if (press && starts===1 && this.first && event.getProperty('state')?.cell===source.cell) {
+        started={press,first:this.first};
+        const result=fireEvent.call(this,event,...args);
+        // Studio creates the port delegation while handling START.
+        started.delegation=currentDelegation();
+        return result;
+      }
+    }
+    return fireEvent.call(this,event,...args);
+  }
+  function observeMouseDown(sender,mouseEvent) {
+    const event=mouseEvent?.getEvent?.();
+    if (this!==handler || sender!==graph || this.first || !event?.isTrusted || mouseEvent.isConsumed()
+      || !event.eventPhase || !['pointerdown','mousedown'].includes(event.type) || event.button!==0
+      || !source.drawing.contains(event.target)) return mouseDown.call(this,sender,mouseEvent);
+    press=event;
+    try {
+      const result=mouseDown.call(this,sender,mouseEvent);
+      if (starts===1 && started?.press===event && this.first===started.first && mouseEvent.isConsumed()
+        && started.delegation?.FMouseDown===true && currentDelegation()===started.delegation)
+        original.gesture=started;
+      return result;
+    } finally { press=undefined; }
+  }
+  const timer=setTimeout(()=>original.stopObservingPress(),Math.max(0,task.deadline-Date.now()));
+  original.stopObservingPress=()=>{
+    clearTimeout(timer);
+    if (handler.mouseDown===observeMouseDown) {
+      if (ownMouseDown) handler.mouseDown=mouseDown;
+      else delete handler.mouseDown;
+    }
+    if (handler.fireEvent===observeStart) {
+      if (ownFireEvent) handler.fireEvent=fireEvent;
+      else delete handler.fireEvent;
+    }
+  };
+  try {
+    handler.fireEvent=observeStart;
+    handler.mouseDown=observeMouseDown;
+  } catch (error) {
+    original.stopObservingPress();
+    throw error;
+  }
+  return original;
 }

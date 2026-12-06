@@ -3,7 +3,7 @@ import vm from 'node:vm';
 
 // LAB-1543 DOM: entering keeps TF-1 and changes breadcrumbs; service GUIDs
 // repeat. Leaving can retain the selected owner's breadcrumb.
-export function nestedWorkspacePage({loseReply=false,foreignOwner=false,block=false,trialFail=null,loseDispatchReply=false,entryOnSelection=false,foreignSelection=false,playwrightErrors=false,tablePorts=false,linkMask=null,disconnectAt=null}={}) {
+export function nestedWorkspacePage({loseReply=false,foreignOwner=false,block=false,trialFail=null,loseDispatchReply=false,entryOnSelection=false,foreignSelection=false,playwrightErrors=false,tablePorts=false,linkMask=null,disconnectAt=null,replaceDrag=false,dragStart='press',targetIcon=null}={}) {
   class PackageTreeNode {}; class WorkFlowTreeNode {}; class ModelForm {};
   const prefix='MF;TF-1',tabTid='MF;cntMain;cntWorkspace;Workspace;t.br;tb-1';
   const element=(tid,text='')=>({tid,textContent:text,isConnected:true,getAttribute:()=>tid,
@@ -91,10 +91,14 @@ export function nestedWorkspacePage({loseReply=false,foreignOwner=false,block=fa
   const foreignDialog={...element('foreign-dialog'),selector:'[role="alertdialog"]',closest:()=>null};
   const recoveryDialog={...foreignDialog,tid:'session-recovery'};
   let declined=false;
+  let foreignFirst;
   const disconnect=()=>{
+    if(replaceDrag)foreignFirst=graph.connectionHandler.first={};
     connection.Connected=false;
     windows.push(recoveryDialog);
   };
+  const icon={};
+  let iconShown=false;
   const document={querySelectorAll(q){
     if(q.startsWith('[data-tid^='))return crumbsNow();
     if(q.startsWith('[role='))return [
@@ -104,9 +108,14 @@ export function nestedWorkspacePage({loseReply=false,foreignOwner=false,block=fa
     ];
     return all().filter(e=>q==='[data-tid='+JSON.stringify(e.tid)+']');
   },
-    elementFromPoint:x=>ports().find(({drawing})=>drawing.getBoundingClientRect().x+10===x)?.drawing};
+    elementsFromPoint(x){
+      const drawing=ports().find(({drawing})=>drawing.getBoundingClientRect().x+10===x)?.drawing;
+      return iconShown&&drawing===ports()[1]?.drawing?[icon,drawing]:drawing?[drawing]:[];
+    },
+    elementFromPoint(x){return this.elementsFromPoint(x)[0];}};
   root.ownerDocument=document;
   const releaseListeners=new Map();
+  let originalMouseDown, originalFireEvent;
   const window={
     addEventListener:(type,listener)=>releaseListeners.set(type,listener),
     removeEventListener:(type,listener)=>{
@@ -124,7 +133,7 @@ export function nestedWorkspacePage({loseReply=false,foreignOwner=false,block=fa
   const connection={UserName:'worker',Connected:true,Session:{}};
   app.Application={FInstance:{FMainForm:{Items:{Workspace:workspace},FMapTree:{FServerConnection:connection}}}};
   class BrowserDate extends Date { static now(){return Date.now()+elapsed;} }
-  const context=vm.createContext({document,window,Date:BrowserDate,location:{origin:'https://app.loginom.ai',pathname:'/app/'},getComputedStyle:()=>({visibility:'visible'}),
+  const context=vm.createContext({document,window,Date:BrowserDate,setTimeout,clearTimeout,location:{origin:'https://app.loginom.ai',pathname:'/app/'},getComputedStyle:()=>({visibility:'visible'}),
     __loginomDockPreparationV1:preparation,bg:{app},Ext:{getCmp:id=>id===picker.id?pickerComponent:undefined}});
   const handles=new WeakMap();
   const page={evaluate:(fn,args)=>{
@@ -140,6 +149,12 @@ export function nestedWorkspacePage({loseReply=false,foreignOwner=false,block=fa
       catch(error){if(playwrightErrors)throw Error('page.evaluate: Error: '+error.message+'\n    at eval (eval at evaluate (:291:30), <anonymous>:4:43)');throw error;}
       if(loseDispatchReply&&args?.mode==='dispatch'){loseDispatchReply=false;throw Error('lost dispatch reply');}
       if(disconnectAt==='ready' && args?.context && value?.state==='ready' && connection.Connected)disconnect();
+      if(targetIcon && args?.context && value?.state==='ready'){
+        const handler=graph.connectionHandler;
+        handler.currentState=handler.marker.validState;
+        handler.selectedIcon={node:{contains:e=>targetIcon==='owned'&&e===icon}};
+        iconShown=true;
+      }
       if(linkMask && !linkMaskShown && args?.context && value?.state==='ready' && graph.isMouseDown){
         linkMaskShown=true;
         linkMasked=true;
@@ -193,21 +208,44 @@ export function nestedWorkspacePage({loseReply=false,foreignOwner=false,block=fa
       linkMasked=false;
       if(windows.includes(foreignDialog))windows.splice(windows.indexOf(foreignDialog),1);
     }};
-    graph.connectionHandler={reset(){
-      gestures.push('cancel');
-      this.first=null;
-      this.marker.validState=null;
-    }};
-    diagram.FHandlers={FConnectionHandler:{FDelegationHandler:{FMouseDown:false}}};
+    graph.connectionHandler={
+      mouseDown(_sender,me){
+        this.start(me.getState());
+        me.consume();
+      },
+      start(state){
+        const [{cell:source},{cell:target}]=ports();
+        graph.isMouseDown=true;
+        Object.assign(this,{first:{},previous:state,marker:{validState:{cell:target}}});
+        diagram.FValidatedConnectionsCache={FCache:{[source.id]:{[target.id]:true}}};
+        this.fireEvent({getName:()=>'start',getProperty:name=>name==='state'?state:null});
+      },
+      fireEvent(event){
+        if(event.getName()==='start')diagram.FHandlers.FConnectionHandler.FDelegationHandler={FMouseDown:true};
+      },
+      reset(){
+        gestures.push('cancel');
+        this.first=null;
+        this.marker.validState=null;
+      },
+    };
+    ({mouseDown:originalMouseDown,fireEvent:originalFireEvent}=graph.connectionHandler);
+    diagram.FHandlers={FConnectionHandler:{}};
     page.mouse={
       move:async(...point)=>{moves.push(point);},
       down:async()=>{
         gestures.push('down');
-        const [{cell:source},{cell:target}]=ports();
-        graph.isMouseDown=true;
-        Object.assign(graph.connectionHandler,{first:{},previous:{cell:source},marker:{validState:{cell:target}}});
-        diagram.FHandlers.FConnectionHandler.FDelegationHandler.FMouseDown=true;
-        diagram.FValidatedConnectionsCache={FCache:{[source.id]:{[target.id]:true}}};
+        const [{cell:source,drawing}]=ports();
+        const handler=graph.connectionHandler, state={cell:source};
+        const event={type:'pointerdown',button:0,isTrusted:dragStart!=='synthetic',target:drawing,eventPhase:2};
+        let consumed=false;
+        const me={getEvent:()=>event,getState:()=>state,getCell:()=>source,
+          consume:()=>{consumed=true;},isConsumed:()=>consumed};
+        releaseListeners.get(event.type)?.(event);
+        if(dragStart!=='programmatic')handler.mouseDown(graph,me);
+        if(dragStart==='programmatic'||dragStart==='duplicate')handler.start(state);
+        event.eventPhase=0;
+        if(dragStart!=='press')foreignFirst=handler.first;
         if(disconnectAt==='press')disconnect();
       },
       up:async()=>{
@@ -225,6 +263,10 @@ export function nestedWorkspacePage({loseReply=false,foreignOwner=false,block=fa
   }
   return {page,ref,receipt,preparation,gestures,moves,pickerComponent,windows,maskShown:()=>linkMaskShown,
     recovery:()=>({open:windows.includes(recoveryDialog),declined,session:connection.Session}),
+    pressObservationStopped:()=>graph.connectionHandler.mouseDown===originalMouseDown
+      && graph.connectionHandler.fireEvent===originalFireEvent && releaseListeners.size===0,
+    replacementHeld:()=>foreignFirst && graph.isMouseDown && graph.connectionHandler.first===foreignFirst
+      && diagram.FHandlers.FConnectionHandler.FDelegationHandler.FMouseDown,
     rawLinks:()=>links().map(link=>link.FGuid),
     execute:code=>vm.runInNewContext('('+code+')',{Date:BrowserDate})(page),
     unmask:()=>{masked=false;},
