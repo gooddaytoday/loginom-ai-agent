@@ -1094,6 +1094,118 @@ test("Loginom package picker connects before listing packages and keeps the sele
   await expect.poll(() => calls.indexOf("probe")).toBeGreaterThan(calls.indexOf("save"))
 })
 
+async function openLoginomConnection(page: Page, activity: "package" | "operation" | "idle") {
+  const { onRpc } = loginomSettingsFixture()
+  const time = Date.now()
+  await page.clock.install({ time })
+  await page.clock.pauseAt(time + 10_000)
+
+  let probes = 0
+  let reachable = true
+  const packagePath = "/analyst/Example.lgp"
+  await openSession(page, {
+    name: "Loginom connection",
+    seed: { locale: "ru", storage: { "opencode.e2e.loginom-composer": "1" } },
+    plugins: [loginomProductPlugin],
+    onRpc(request) {
+      if (request.rpcID === "loginom.package-state" && request.method === "snapshot") {
+        const open = activity === "package"
+
+        return { output: {
+          open, path: open ? packagePath : null, modified: open ? false : null,
+          modifiedDetectedAt: null, lastSave: null, staleForSeconds: null,
+        } }
+      }
+
+      if (request.rpcID === "loginom.work" && request.method === "busy" && activity === "operation") {
+        return { output: { busy: {
+          version: 1, active: true, operationId: "execute-1", windowId: "11111111-1111-4111-8111-111111111111",
+        } } }
+      }
+
+      if (request.rpcID === "loginom.connection" && request.method === "probe") {
+        probes += 1
+
+        return { output: { reachable } }
+      }
+
+      return onRpc(request)
+    },
+  })
+
+  const chip = page.getByRole("button", { name: "Подключение Loginom", exact: true })
+  const disconnected = chip.getByText("Не подключён", { exact: true })
+  await expect(chip).toHaveText("Loginom")
+
+  if (activity === "package") await expect(page.getByText(packagePath, { exact: true })).toBeVisible()
+
+  if (activity === "operation") await expect(page.getByText("Агент работает в окне", { exact: true })).toBeVisible()
+
+  return {
+    chip,
+    disconnected,
+    probes: () => probes,
+    setReachable: (value: boolean) => {
+      reachable = value
+    },
+    setHidden: (hidden: boolean) => page.evaluate((value) => {
+      Object.defineProperty(document, "hidden", { configurable: true, value })
+      Object.defineProperty(document, "visibilityState", { configurable: true, value: value ? "hidden" : "visible" })
+      document.dispatchEvent(new Event("visibilitychange"))
+    }, hidden),
+  }
+}
+
+for (const activity of ["package", "operation"] as const) {
+  test(`Loginom connection polls while hidden with an active ${activity}`, async ({ page }) => {
+    const connection = await openLoginomConnection(page, activity)
+    connection.setReachable(false)
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")))
+    await expect(connection.disconnected).toBeVisible()
+
+    await connection.setHidden(true)
+    connection.setReachable(true)
+    await page.clock.fastForward(3_100)
+    await expect(connection.chip).toHaveText("Loginom")
+  })
+}
+
+test("Loginom connection refreshes on visibility return and focus before the next tick", async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  const connection = await openLoginomConnection(page, "package")
+  await connection.setHidden(true)
+  connection.setReachable(false)
+
+  await connection.setHidden(false)
+  await expect(connection.disconnected).toBeVisible()
+
+  await connection.setHidden(true)
+  connection.setReachable(true)
+  // Windows can deliver focus while still reporting the document as occluded.
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")))
+  await expect(connection.chip).toHaveText("Loginom")
+
+  connection.setReachable(false)
+  await connection.setHidden(false)
+  await expect(connection.disconnected).toBeVisible()
+  await page.screenshot({ path: testInfo.outputPath("loginom-disconnected-desktop.png"), animations: "disabled" })
+  await page.setViewportSize({ width: 390, height: 844 })
+  await expect(connection.disconnected).toBeVisible()
+  await page.screenshot({ path: testInfo.outputPath("loginom-disconnected-narrow.png"), animations: "disabled" })
+})
+
+test("Loginom connection skips hidden polls when no package or operation is active", async ({ page }) => {
+  const connection = await openLoginomConnection(page, "idle")
+  await connection.setHidden(true)
+  const before = connection.probes()
+  connection.setReachable(false)
+  await page.clock.fastForward(3_100)
+
+  await connection.setHidden(false)
+  await expect(connection.disconnected).toBeVisible()
+  expect(connection.probes()).toBe(before + 1)
+})
+
 for (const response of ["ready", "starting"] as const) {
   test(`Loginom package picker lists packages after recovery reports ${response}`, async ({ page }) => {
     const { status } = loginomSettingsFixture()

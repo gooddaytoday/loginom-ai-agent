@@ -140,9 +140,10 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   registerNodeContext(ctx)
   setupTurnPresentation(ctx, failure.confirmed)
   windowSetup(ctx)
-  registerPackageWindows(ctx, () => protection.active() !== undefined, packageSchema.openNode)
+  const operationActive = () => protection.active() !== undefined
+  const packageOpen = registerPackageWindows(ctx, operationActive, packageSchema.openNode)
 
-  const connection = createConnection(ctx)
+  const connection = createConnection(ctx, () => packageOpen() || operationActive())
 
   const Documentation = lazy(() => import("./documentation"))
   const [chatAction, setChatAction] = createSignal<ChatAction>()

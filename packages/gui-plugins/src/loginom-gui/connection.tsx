@@ -18,7 +18,7 @@ const isPublicStand = (status: Status) =>
 
 const Settings = lazy(() => import("./page"))
 
-export function createConnection(ctx: Parameters<Plugin.Setup<typeof definition>>[0]) {
+export function createConnection(ctx: Parameters<Plugin.Setup<typeof definition>>[0], hasActiveWork: Accessor<boolean>) {
   // The picker checks its own active account. Reload it when this UI finishes setup or recovery.
   const [connectionVersion, setConnectionVersion] = createSignal(0)
   const service = profileService(ctx, { activated, abandoned })
@@ -89,12 +89,15 @@ export function createConnection(ctx: Parameters<Plugin.Setup<typeof definition>
 
   const settingsOrigin = () => intent()?.source === "settings" || intent()?.source === "picker"
 
-  const refresh = () => {
-    if (confirmingRecovery || document.hidden || !client()) return
+  const refresh = (focused = false) => {
+    if (confirmingRecovery || !client()) return
 
-    const session = current()
+    const sessionMatches = matches(current())
+    const awaitingActivation = page().awaitingActivation
 
-    if (page().awaitingActivation || (!settingsOpen && !settingsOrigin() && (matches(session) || visibleChips > 0)))
+    if (document.hidden && !focused && !awaitingActivation && !(sessionMatches && hasActiveWork())) return
+
+    if (awaitingActivation || (!settingsOpen && !settingsOrigin() && (sessionMatches || visibleChips > 0)))
       dispatch({ type: "refresh", now: Date.now(), background: true, preserveDraft: settingsOpen })
   }
 
@@ -104,12 +107,19 @@ export function createConnection(ctx: Parameters<Plugin.Setup<typeof definition>
       if (intent()?.client !== target) setIntent(undefined)
       refresh()
       const timer = setInterval(refresh, 3000)
-      document.addEventListener("visibilitychange", refresh)
-      window.addEventListener("focus", refresh)
+
+      const onVisibilityChange = () => {
+        if (!document.hidden) refresh()
+      }
+
+      // Windows occlusion can leave document.hidden set when focus returns.
+      const onFocus = () => refresh(true)
+      document.addEventListener("visibilitychange", onVisibilityChange)
+      window.addEventListener("focus", onFocus)
       onCleanup(() => {
         clearInterval(timer)
-        document.removeEventListener("visibilitychange", refresh)
-        window.removeEventListener("focus", refresh)
+        document.removeEventListener("visibilitychange", onVisibilityChange)
+        window.removeEventListener("focus", onFocus)
       })
     },
     { otherwise: () => setIntent(undefined) },
