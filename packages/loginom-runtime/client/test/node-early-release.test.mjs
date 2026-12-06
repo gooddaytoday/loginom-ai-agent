@@ -1,6 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {mkdtemp,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import {createActionRuntime} from '../lib/executor.mjs';
+import {createExecutionJournal} from '../lib/execution-journal.mjs';
+import {createBrowserRecovery} from '../lib/browser-recovery.mjs';
+import {createSerialGate} from '../lib/clipboard.mjs';
 import {releaseNodeTarget} from '../lib/node-target.mjs';
 import {createNodeTargetBrowserAdapter} from '../lib/node-target-browser.mjs';
 import {settleImportMappingRead} from '../lib/node-pending-release.mjs';
@@ -9,7 +15,7 @@ import {runInNewContext} from 'node:vm';
 
 const workflow={workflow_id:'wf',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',prefix:'MF;TF-1',navigation_path:[{tid:'path',label:'Scenario'}]};
 const node={document_id:'doc',workflow_id:'wf',node_id:'created'};
-function fixture(phase='target',type='imports.text'){
+function fixture(phase='target',type='imports.text',now=Date.now){
   const events=[],calls=[],graph={complete:true,interaction_ready:true,document_id:'doc',workflow_ref:workflow,dom_epoch:1,nodes:[],links:[],foreign_links:[]};
   const state={blocked:false,fail:true,graph};
   const ok=()=>({verified:true,cleanup_complete:true,effect_possible:false});
@@ -24,7 +30,7 @@ function fixture(phase='target',type='imports.text'){
   const request={operation_id:'apply',contract_revision:'1.0.0',document_id:'doc',workflow_ref:workflow,
     target:{kind:'new',type,label:'Target',position:{x:320,y:280}},inputs:[],mode:'test',parameters:{},mappings:[],finish:'execute',
     read:{ports:[],sample_rows:0,require_exact_numbers:false},budgets:{configure_ms:10000,execute_ms:10000,total_ms:30000}};
-  const runtime=createActionRuntime({pinned:{actions:new Map(),selectors:new Map(),pins:{}},browserRecovery:true,
+  const runtime=createActionRuntime({pinned:{actions:new Map(),selectors:new Map(),pins:{}},browserRecovery:true,now,
     execute:async code=>{if(state.receiptResult&&code.includes('receipt_read'))return {status:'SUCCEEDED',action_key:'operation.receipt',action_revision:'1',
       operation_id:'apply',phase:'observed',effect_possible:false,output:state.receiptResult,error:null,trace:[]};throw Error('Unexpected browser transport');},nodeTargetAdapterFactory:()=>adapter,
     nodeApplyHandlers:new Map([[type,{revision:'1',modes:['test'],validate:()=>{},configure:async()=>ok()}]]),
@@ -49,8 +55,9 @@ function fixture(phase='target',type='imports.text'){
         throw Error('Injected preflight failure before creation');
       }}:{}),
       ...(phase==='target_release_hook'?{releaseBeforeTarget:async({deadline})=>{
-        state.releaseCalls=(state.releaseCalls??0)+1;assert.ok(deadline>Date.now());
+        state.releaseCalls=(state.releaseCalls??0)+1;assert.ok(deadline>now());
         if(!state.allowChildRelease)throw Error('child still unsettled');
+        state.onChildRelease?.(deadline);
         operation.preTargetGraph=structuredClone(graph);operation.cleanupConfirmed=true;
       }}:{}),
       ...(phase==='target_import_read'?{settleBeforeTarget:(receipt,ctx)=>state.settleImportRead?.(receipt,ctx)??settleImportMappingRead({operation,receipt,channel:{
@@ -69,6 +76,7 @@ function fixture(phase='target',type='imports.text'){
       if(state.fail&&phase==='target'&&event.phase==='node_phase_completed'&&event.receipt?.phase==='target')throw Error('Injected target acknowledgement failure');
       if(phase==='target_pending'&&event.phase==='node_target_checkpoint'&&event.target_state.pending)throw Error('Injected graph checkpoint failure');
       if(state.failReleaseAck&&event.phase==='node_operation_released')throw Error('Injected release acknowledgement failure');
+      if(state.ack)return state.ack(event);
       return event;
     }});
   return {runtime,state,request,adapter,events,calls};
@@ -203,6 +211,49 @@ for(const type of ['imports.text','exports.text','programming.javascript'])test(
   assert.equal(verified.status,'continuable');assert.equal(verified.next_step.tool,'dock_node_apply');
   assert.doesNotThrow(()=>f.runtime.assertPreparationAllowed());
   assert.deepEqual(f.calls,['create']);
+});
+
+test('finish uses the same deadline for pre-target child release and graph proof',async()=>{
+  let clock=50_000, childDeadline, workflowReads=0;
+  const f=fixture('target_release_hook','imports.text',()=>clock);await stop(f);
+  assert.equal((await release(f)).error.code,'NODE_RELEASE_REFUSED');
+  const {step}=f.runtime.browserRecoveryBasis('apply');
+  assert.equal((await f.runtime.browserRecoveryHandoff('apply')).stopped,true);
+  const verifyWorkflow=f.adapter.verifyWorkflow;
+  f.adapter.verifyWorkflow=(...args)=>{workflowReads++;return verifyWorkflow(...args);};
+  f.state.allowChildRelease=true;
+  f.state.onChildRelease=deadline=>{childDeadline=deadline;clock=50_050;};
+  const result=await f.runtime.verifyBrowserRecovery({operationId:'apply',step,attested:{},remainingMs:50});
+  assert.equal(result.status,'unresolved');
+  assert.equal(childDeadline,50_050);
+  assert.equal(workflowReads,0);
+  await assert.rejects(f.runtime.inspect({operationId:'apply'}),/Browser recovery holds the page/);
+});
+
+test('a timely exact journal acknowledgement continues the same early target',async t=>{
+  const directory=await mkdtemp(join(tmpdir(),'dock-recovery-ack-target-'));
+  t.after(()=>rm(directory,{recursive:true,force:true}));
+  const record=createExecutionJournal({directory,metadata:{sessionId:'test-recovery-ack-target'}});
+  const f=fixture('target');await stop(f);f.state.blocked=true;
+  assert.equal((await release(f)).output.next_step.tool,'dock_browser_recovery');
+  const recovery=createBrowserRecovery({enabled:true,gate:createSerialGate(),executor:f.runtime,probe:async()=>({ok:true}),record});
+  const call=async args=>JSON.parse((await recovery.call('dock_browser_recovery',{operation_id:'apply',...args})).content[0].text);
+  assert.equal((await call({action:'start'})).phase,'browser');
+  f.state.blocked=false;
+  let saved;
+  f.state.ack=async event=>{
+    if(event.phase!=='browser_recovery_receipt')return event;
+    saved=await record(event);
+    return saved;
+  };
+  const ended=await call({action:'finish',actions_performed:['Reviewed https://fixture.test']});
+  assert.equal(saved.receipt.attested_by_model.actions_performed[0],'Reviewed https://fixture.test/');
+  assert.equal(ended.verification.status,'continuable',ended.verification.reason);
+  assert.equal(ended.phase,'dock');
+  assert.equal(ended.verification.original_operation.operation_id,'apply');
+  assert.equal(ended.verification.next_step.tool,'dock_node_apply');
+  assert.deepEqual(f.calls,['create']);
+  assert.equal(f.runtime.hasUnsettledWork(),false);
 });
 
 test('release acknowledgement failure keeps the operation and gate',async()=>{
@@ -523,4 +574,74 @@ for(const transport of [false,true])test('LAB-506 mask refusal releases settled 
   const result=await release(f);assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
   f.runtime.assertPreparationAllowed();
  }
+});
+
+function connectedExport(record){
+ const f=fixture('target','exports.text');
+ const source={document_id:'doc',workflow_id:'wf',node_id:'source'};
+ f.state.graph.nodes.push({ref:source,type:'imports.text',label:'Source',position:{x:80,y:80},inputs:[],outputs:[0],locked:false});
+ f.request.target.label='Node https://fixture.test';
+ f.request.inputs=[{source,output:0,input:0}];
+ f.adapter.mutate=async effect=>{
+  f.calls.push(effect.kind);
+  if(effect.kind==='create')f.state.graph.nodes.push({ref:{...node},type:effect.parameters.type,label:effect.parameters.label,
+   position:effect.parameters.position,inputs:[0],outputs:[],locked:false});
+  if(effect.kind==='connect')f.state.graph.links.push(structuredClone(effect.parameters.edge));
+  return {status:'SUCCEEDED',cleanup_complete:true};
+ };
+ f.state.ack=async event=>record(event);
+ return f;
+}
+
+test('an exact target receipt continues the created and connected node',async t=>{
+ const directory=await mkdtemp(join(tmpdir(),'dock-target-effect-exact-'));
+ t.after(()=>rm(directory,{recursive:true,force:true}));
+ const record=createExecutionJournal({directory,metadata:{sessionId:'test-target-effect-exact'}});
+ const f=connectedExport(record);
+ await stop(f);
+ assert.deepEqual(f.calls,['create','connect']);
+ assert.equal(f.state.graph.links[0].target,node.node_id);
+ assert.equal(f.state.graph.nodes.find(item=>item.ref.node_id===node.node_id).label,'Node https://fixture.test');
+ f.state.blocked=true;
+ assert.equal((await release(f)).error.code,'NODE_RELEASE_REFUSED');
+ const recovery=createBrowserRecovery({enabled:true,gate:createSerialGate(),executor:f.runtime,probe:async()=>({ok:true}),record});
+ const call=async args=>JSON.parse((await recovery.call('dock_browser_recovery',{operation_id:'apply',...args})).content[0].text);
+ assert.equal((await call({action:'start'})).phase,'browser');
+ f.state.blocked=false;
+ const ended=await call({action:'finish',actions_performed:['Returned to the graph']});
+ assert.equal(ended.verification.status,'continuable',ended.verification.reason);
+ assert.match(ended.verification.next_step.instruction,/"node_id":"created"/);
+ assert.equal(f.calls.filter(kind=>kind==='create').length,1);
+ assert.equal(f.calls.filter(kind=>kind==='connect').length,1);
+ f.state.fail=false;
+ f.runtime.startNodeApply({...f.request,operation_id:'continue',target:{kind:'existing',type:'exports.text',ref:{...node}}});
+ const continued=await f.runtime.waitNodeApply('continue',{timeoutMs:1000});
+ assert.equal(continued.outcome.output.node?.node_id,node.node_id,JSON.stringify({status:continued.outcome.status,phase:continued.outcome.output.pending_phase,node:continued.outcome.output.node,calls:f.calls,error:continued.outcome.error}));
+ assert.equal(f.calls.filter(kind=>kind==='create').length,1);
+ assert.equal(f.calls.filter(kind=>kind==='connect').length,1);
+ assert.equal(f.state.graph.nodes.filter(item=>item.type==='exports.text').length,1);
+});
+
+for(const fault of ['missing','inexact'])test('a quiet graph with '+(fault==='inexact'?'an inexact':'a missing')+' target receipt cannot create or connect again',async t=>{
+ const directory=await mkdtemp(join(tmpdir(),'dock-target-effect-'+fault+'-'));
+ t.after(()=>rm(directory,{recursive:true,force:true}));
+ const record=createExecutionJournal({directory,metadata:{sessionId:'test-target-effect-'+fault}});
+ const f=connectedExport(record);
+ f.state.ack=async event=>{
+  const saved=await record(event);
+  const connected=event.phase==='node_target_checkpoint'&&event.target_state?.receipts?.some(item=>item.kind==='connect');
+  if(!connected)return saved;
+  if(fault==='missing')return null;
+  return {...saved,target_state:{...saved.target_state,targetId:'other-node'}};
+ };
+ await stop(f);
+ assert.deepEqual(f.calls,['create','connect']);
+ assert.equal(f.state.graph.links[0].target,node.node_id);
+ f.runtime.startNodeApply({...f.request,operation_id:'again'});
+ const again=await f.runtime.waitNodeApply('again',{timeoutMs:1000});
+ assert.equal(again.outcome,null);
+ assert.equal(again.error.code,'NODE_WORKER_REJECTED');
+ assert.match(again.error.message,/pending/);
+ assert.deepEqual(f.calls,['create','connect']);
+ assert.equal(f.state.graph.nodes.filter(item=>item.type==='exports.text').length,1);
 });

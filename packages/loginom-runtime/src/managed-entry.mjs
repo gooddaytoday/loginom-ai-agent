@@ -145,7 +145,7 @@ async function handle(message) {
       if (state.starting) throw Error("LOGINOM_ALREADY_STARTED")
       state.starting = true
       const input = message.input
-      const { acceptanceCleanupPackage, closeSavedPackageOnShutdown, browserRecovery, validationHttpCache } = validateStartInput(input)
+      const { acceptanceCleanupPackage, acceptanceProbe, closeSavedPackageOnShutdown, browserRecovery, validationHttpCache } = validateStartInput(input)
       state.owner = { chat: input.chat, generation: input.generation }
       state.startupStateDir = input.stateDir
       state.startupStarted = performance.now()
@@ -223,6 +223,7 @@ async function handle(message) {
         // Acceptance-only shutdown cleanup; the bridge binds it to the observed
         // prepared account, so no replay login account is needed here.
         acceptanceCleanupPackage,
+        ...(acceptanceProbe?.condition === "P5" ? { acceptanceSaveReadPackage: acceptanceProbe.packagePath } : { acceptanceProbe }),
         closeSavedPackageOnShutdown,
         browserRecovery,
         storageDirectories: {
@@ -247,6 +248,8 @@ async function handle(message) {
       const [browserClientTransport, browserServerTransport] = InMemoryTransport.createLinkedPair()
       await state.browserServer.connect(browserServerTransport)
       state.bridge = await createBridge(config, session, { browserTransport: browserClientTransport,
+        owner: () => state.owner,
+        browserSecrets: [input.connection.username, input.connection.password, input.connection.apiKey],
         reauthenticateReload: binding => reauthenticateReloadedPage(authenticated.context, input.connection, binding),
         startup: { deadline, signal: state.startupController.signal, onFailure: (error, detail) => {
           state.startupDiagnostics.push({ ...detail, error: startupDiagnostic(error,
@@ -351,6 +354,17 @@ async function handle(message) {
       state.bridge?.cancelArtifactDeliveries?.()
       state.controller?.abort()
       send({ id: message.id, result: { interrupted: true } })
+      return
+    }
+    if (message.operation === "run-released") {
+      const input = message.input ?? {}
+      const owner = state.owner
+      if (!owner || input.chat !== owner.chat || input.generation !== owner.generation) {
+        send({ id: message.id, result: { released: false } })
+        return
+      }
+      const released = state.bridge?.runReleased ? await state.bridge.runReleased() : { released: false }
+      send({ id: message.id, result: { released: released?.released === true } })
       return
     }
     if (message.operation !== "call" || state.controller) throw Error("LOGINOM_REQUEST_INVALID")

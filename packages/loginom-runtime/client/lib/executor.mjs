@@ -3,6 +3,7 @@ import {createRedactor} from './redact.mjs';
 import {browserDownloadsPath} from './browser-downloads.mjs';
 import {journalCopy} from './execution-journal.mjs';
 import {readSavedPackageState} from './package-persistence.mjs';
+import {RecoveryDispatchExpired} from './recovery-time.mjs';
 import {requireStorageDestination,requireExportDestination,storageTidSuffix,createServerSourceRegistry,createServerDownloadRegistry,requireServerDownloadFormat,serverDownloadTools,storageListPattern,listStorageDirectory,readStorageDestination} from './storage-policy.mjs';
 import {preflightExcelExportDestination} from './exports-excel-procedure.mjs';
 import {buildNodeReadRequest,NODE_READ_MODE} from './node-read-contract.mjs';
@@ -11,7 +12,8 @@ import {makeArtifactDiscoveryDownloadCode,verifiedDiscoveryReference,completePac
 import {createArtifactDelivery} from './artifact-delivery.mjs';
 import {findNativeStorageRow} from './text-export-output.mjs';
 import { prepareNodeTarget, inspectNodeTarget, releaseNodeTarget, verifyPendingWorkflowReceipt, proveReloadedNode } from './node-target.mjs';
-import {isPythonInputOpening,settledPythonInputOpening,NODE_RELEASE_BUDGET_MS} from './node-pending-release.mjs';
+import {captureExecutionBaseline} from './node-execution-evidence.mjs';
+import {isPythonInputOpening,settledPythonInputOpening,NODE_RELEASE_BUDGET_MS,verifyRecoveredTableOutput} from './node-pending-release.mjs';
 import { createNodeTargetBrowserAdapter } from './node-target-browser.mjs';
 import {normalizeVariablesToTableLinkGraph} from './variables-vartodata-target.mjs';
 import { NODE_ADD_ONLY_MODE, validateNodeTargetRequest } from './node-contracts.mjs';
@@ -24,7 +26,7 @@ import { makeWorkspaceUiCode, validateUiAction, uiActionSchema } from './workspa
 import { createObservationPages } from './observation-pages.mjs';
 import { makeWorkspaceBootstrapCode, packageReadOnlyAdvice } from './workspace.mjs';
 import { createNodeProcedure } from './node-procedure.mjs';
-import { applyNode, validateNodeApplyRequest, reconcileNodeWorkflow, releaseNodeApply, NodeVariableInputError } from './node-apply.mjs';
+import { applyNode, validateNodeApplyRequest, reconcileNodeWorkflow, releaseNodeApply, nodePhaseMayHaveLaunched, NodeVariableInputError } from './node-apply.mjs';
 import {reconcileOutputMappingPhase} from './node-output-mapping-recovery.mjs';
 import {reconcileInputMappingPhase} from './node-input-mapping-recovery.mjs';
 import { createNodeOperationRunner } from './node-operation-runner.mjs';
@@ -2183,16 +2185,23 @@ export function parseCapabilityResult(response,{redactor}={}) {
 export function createActionRuntime({ pinned, execute, artifactStore, allowCandidate = false, onRecord = async () => {}, redactor, now = Date.now, targetBuild = pinned?.compatibility?.loginom_build, targetOrigin, getNodeContractPins = () => pinned.pins, nodeTargetAdapterFactory = createNodeTargetBrowserAdapter,
   javascriptSourceAdapterFactory = createJavascriptManagedSourceAdapter,
   nodeApplyHandlers = new Map(), nodeApplyDriverFactory, getStorageBinding = () => null, getPreparationReceipt = () => null,
-  browserRecovery = false, probePreparedPage, reopenNodePackage, cacheDirectory, serverSourceCache = true }) {
+  browserRecovery = false, acceptanceProbe, probePreparedPage, reopenNodePackage, cacheDirectory, serverSourceCache = true }) {
   if (!pinned?.actions || !pinned?.selectors) throw new Error('A verified pinned action catalog is required');
   const executeBrowser=execute;
-  execute=async(...args)=>{
+  execute=async(code,options,operation)=>{
+    // Child drivers share the original operation's verification deadline.
+    const deadline=operation?.browserRecoveryDeadline;
+    if(deadline!==undefined){
+      const remaining=deadline-now();
+      if(remaining<=0)throw new RecoveryDispatchExpired();
+      options={...options,timeout:Math.min(options?.timeout??60_000,remaining)};
+    }
     let result;
-    try{result=await executeBrowser(...args);}
+    try{result=await executeBrowser(code,options);}
     catch(error){
       // Export and delivery callers can replace the exception during recovery.
       // Persist its cause here while the original transport error still exists.
-      if(args[0].includes('async function browserArtifactDownload('))try{
+      if(code.includes('async function browserArtifactDownload('))try{
         await onRecord({phase:'browser_capability_failed',cause:operationFailureDiagnostic(error,{downloadCause:true,redactor})});
       }catch{}
       throw error;
@@ -2216,6 +2225,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
   let running = false;
   const operations = new Map();
   const auxiliary = new Map();
+  const probe = acceptanceProbe && { ...acceptanceProbe };
   const observations = createObservationPages();
   const serverSources=createServerSourceRegistry({getBinding:getStorageBinding});
   const currentSource=ref=>{
@@ -2450,7 +2460,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       receipt_id: reference.id, receipt_signature: reference.signature, receipt_read: true, operation_id: operation.id })})`;
     // Leave time for the original Loginom reconnect guard to return its verdict.
     const value = await execute(code, { timeout: filterReconnectPending(operation) ? 20000 : 10000,
-      ...(['package.save_as','package.save_checkpoint'].includes(operation.action.action_key) ? { storageSession: 'save-reconcile' } : {}) });
+      ...(['package.save_as','package.save_checkpoint'].includes(operation.action.action_key) ? { storageSession: 'save-reconcile' } : {}) },operation);
     assertActionOutcome(value);
     const state = value.output;
     if (state?.state === 'completed') {
@@ -2545,7 +2555,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
   const nodeTargetRecord=event=>onRecord({...event,action_key:'node.target.internal',action_revision:'1'});
   const targetAdapter=operation=>nodeTargetAdapterFactory({execute:async(code,options)=>{
     const wrapped='async page => {const base={action_key:"node.target.transport",action_revision:"1",operation_id:'+JSON.stringify(operation.id)+',phase:"observed",effect_possible:false,trace:[]};try{return {...base,status:"SUCCEEDED",error:null,output:{value:await ('+code+')(page)}};}catch(error){return {...base,status:"FAILED",output:{},error:{code:"NODE_TARGET_TRANSPORT",message:String(error.message).slice(0,500)}};}}';
-    const response=await execute(wrapped,options);if(response.status!=='SUCCEEDED')throw new Error(response.error?.message??'Node target transport failed');return response.output.value;
+    const response=await execute(wrapped,options,operation);if(response.status!=='SUCCEEDED')throw new Error(response.error?.message??'Node target transport failed');return response.output.value;
   },pinned,origin:targetOrigin,build:targetBuild,record:nodeTargetRecord,
     requireNoNativeWindow:operation.parameters?.mode===NODE_ADD_ONLY_MODE});
   const nodeApplyOutcome=(operation,result)=>({status:result.status,action_key:'node.apply',
@@ -2782,8 +2792,8 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     &&operation.nodeApply.request.target.type==='transform.filter_data';
   const filterReconnectPending=operation=>filterConfigure(operation)
     &&operation.outcome?.error?.cause?.code==='LOGINOM_RECONNECT_PENDING';
-  const earlyRelease=(operation,signal)=>earlyNodePhase(operation)?async()=>{
-    const deadline=now()+NODE_RELEASE_BUDGET_MS;
+  const earlyRelease=(operation,signal,verificationDeadline)=>earlyNodePhase(operation)?async()=>{
+    const deadline=verificationDeadline??now()+NODE_RELEASE_BUDGET_MS;
     await operation.nodeApplyDrivers?.releaseBeforeTarget?.({signal,deadline});
     return releaseNodeTarget({operation,adapter:operation.nodeTargetAdapter,
       record:nodeTargetRecord,readReceipt:ref=>readReceipt(operation,ref),
@@ -2953,6 +2963,12 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         requires:['fresh_same_node_and_settled_open_receipt'],provides:['continuation_of_original_operation'],
         instruction:'Reobserve the original node; retry only opening if no wizard is open, otherwise continue its owned wizard.'},...(release?[release]:[])],internal_resume_available:true};
     }
+    if(operation.nodeApplyDrivers?.canResumeStartedExport?.(operation.nodeApply)){
+      const release=nodeReleaseStep(operation);
+      return {recovery_options:['resume',...(release?['abandon_operation']:[])],next_steps:[{tool:'dock_node_resume',arguments:{operation_id:operation.id},required_fields:[],
+        requires:['original_export_execution_group'],provides:['continuation_of_original_operation'],
+        instruction:'Resume the original export to verify its execution and read its file. If verification fails, release the operation.'},...(release?[release]:[])],internal_resume_available:true};
+    }
     if(operation.action.capability==='node.apply'&&operation.nodeApply?.pending?.phase==='finish'&&!operation.nodeApply.finish_resume_refused
       &&typeof operation.nodeApplyDrivers?.verifyPendingFinish==='function'&&!operation.transportUncertain){
       const release=nodeReleaseStep(operation);
@@ -3046,6 +3062,22 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       kind: 'node', document_id: state.node.document_id, workflow_id: state.node.workflow_id, node_id: state.node.node_id,
       node_type: state.request.target.type, phase: state.pending.phase };
   };
+  function importProbeStep(operation) {
+    const step=nodeRecoveryStep(operation);
+    if(step?.kind!=='node'||step.phase!=='open'||step.node_type!=='imports.text')return;
+    if(operation.id===probe.operationId)return !probe.attempted?{step_key:step.key}:undefined;
+    const state=operation.nodeApply;
+    if(probe.firstStep!==step.key||state.request.target.kind!=='existing'||state.request.finish!=='done'
+      ||state.phases.find(p=>p.phase==='source')?.value.source?.sha256!==probe.inputSha256)return;
+    for(const [id,{outcome}] of auxiliary){
+      if(outcome?.action_key!=='operation.recover')continue;
+      const original=outcome.output?.original_outcome;
+      if(outcome.status==='SUCCEEDED'&&outcome.output?.resolution==='released_after_proof'
+        &&outcome.operation_id===probe.operationId&&outcome.recovery_operation_id===id&&original?.output.released_phase===step.phase
+        &&['document_id','workflow_id','node_id'].every(k=>original.output.node?.[k]===step[k]))
+        return {step_key:step.key,previous_operation_id:probe.operationId,recovery_operation_id:id};
+    }
+  }
   const failureCode = operation => operation?.outcome?.error?.cause?.code ?? operation?.outcome?.error?.code ?? null;
   function exportRecoveryTrigger(operation) {
     const state = operation?.nodeApply;
@@ -3123,11 +3155,14 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         requested_finish: request.finish, error: structuredClone(operation.outcome?.error ?? null),
         ...(operation.releaseRefused ? { ui_blocker: operation.releaseRefused.ui_blocker ?? operation.releaseRefused.message } : {}),
         how: 'Leave node views and visualizers through the scenario breadcrumb (Сценарий); never close workspace tabs or the package.',
-        required_result: 'Leave this node unlocked on the quiet graph with no wizard, dialog or mask open'
-          + (trigger.reason === 'REPEATED_PHASE_FAILURE' ? ', its settings and ports completed as in the original request'
-            + (request.finish === 'execute' ? ' and the node executed' : '') : '') + '.' } };
+        required_result: 'Leave this node unlocked on the quiet graph with no wizard, dialog or mask open.'
+          + (trigger.reason === 'REPEATED_PHASE_FAILURE'
+            ? nodePhaseMayHaveLaunched(trigger.step.phase, request.finish)
+              ? ' The original execution may already have started. Do not click Execute or start this node again.'
+              : ' Complete the settings and ports in the original request before returning to the graph.'
+            : '') } };
     },
-    async browserRecoveryHandoff(operationId) {
+    async browserRecoveryHandoff(operationId,{signal}={}) {
       const operation = operations.get(operationId);
       if (!operation || operation.storageDownloadNavigation || pending !== operation && !exportRecoveryTrigger(operation))
         return { stopped: false, reason: 'The operation is no longer eligible for browser recovery' };
@@ -3154,65 +3189,131 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       // Completion stops the callback; UI cleanup is proved afresh after browser recovery.
       if (state?.state !== 'none' && state?.state !== 'completed')
         return { stopped: false, reason: 'The last browser receipt is ' + (state?.state ?? 'unavailable') };
+      const stopped=operation.nodeApply,request=stopped.request,channel=operation.nodeApplyDrivers?.recoveryChannel;
+      if(channel&&stopped.execution.status==='not_requested'&&stopped.execution.execution_id===null
+        &&request.target.kind==='existing'&&request.finish==='execute'&&request.read.ports.length
+        &&!request.read.variable_ports?.length&&['open','configure'].includes(stopped.pending?.phase)
+        &&!Object.hasOwn(operation,'recoveryBaseline')){
+        const deadline=now()+10000,previous=operation.deadline;
+        operation.recoveryBaseline=null;
+        try{
+          let snapshot;
+          try{snapshot=await channel({...request,node:stopped.node,signal,deadline}).readExistingProcesses();}
+          catch(error){operation.transportUncertain=true;throw error;}
+          // A completed inventory that is not a baseline still allows the ordinary handoff.
+          try{if(now()<deadline)operation.recoveryBaseline=captureExecutionBaseline(snapshot,stopped.node);}
+          catch{operation.recoveryBaseline=null;}
+        }finally{operation.deadline=previous;}
+        signal?.throwIfAborted();
+      }
       leased = operation.id;
       return { stopped: true, proof: { receipt_id: operation.lastReceipt?.id ?? null, receipt_state: state.state,
-        cleanup_complete: state.receipt?.cleanup_complete ?? null } };
+        cleanup_complete: state.receipt?.cleanup_complete ?? null,
+        ...(operation.recoveryBaseline?{execution_baseline:structuredClone(operation.recoveryBaseline)}:{}) } };
     },
-    async verifyBrowserRecovery({ operationId, step, attested, signal }) {
+    async verifyBrowserRecovery({ operationId, step, attested, signal, remainingMs }) {
       const operation = operations.get(operationId);
       if (!operation || leased !== operationId) throw new Error('The browser lease does not belong to this operation');
-      if (step.kind === 'export') return verifyRecoveredExport(operation, step, attested, signal);
+      if (step.kind === 'export') return verifyRecoveredExport(operation, step, attested, signal, remainingMs);
       if (pending !== operation) throw new Error('The browser lease does not belong to this pending operation');
+      if (running) throw new Error('Another Dock action is still running');
       const code = failureCode(operation), reason = operation.browserRecoveryReason;
       running = true;
       let result;
       const receiptBefore = operation.lastReceipt;
       const journal = { started: false };
+      const checkOutput=Object.hasOwn(operation,'recoveryBaseline');
+      const releaseMs=Number.isFinite(remainingMs)?Math.min(Math.max(0,remainingMs),NODE_RELEASE_BUDGET_MS):NODE_RELEASE_BUDGET_MS;
+      const deadline=now()+releaseMs;
+      // Keep release private until the browser recovery receipt is acknowledged.
+      const releaseOperation={...operation,nodeApply:{...operation.nodeApply}};
+      const verifyOwnership=()=>{
+        signal?.throwIfAborted();
+        if(pending!==operation||leased!==operationId)throw Error('Recovery verification ownership changed');
+      };
+      const verifyBoundary=()=>{
+        verifyOwnership();
+        if(now()>=deadline)throw Error('Recovery verification deadline elapsed');
+      };
+      let recoveredOutput;
       try {
+        verifyBoundary();
+        operation.browserRecoveryDeadline=deadline;
         observations.clear();
         // Release-proof runs even when the stopped phase has no own verifier;
         // the stopped procedure and its predicate are not called again (§8).
         const drivers = operation.nodeApplyDrivers;
-        result = await releaseNodeApply({ operation, handlers: nodeApplyHandlers, signal,
-          record: event => { journal.started = true; return onRecord(event); },
-          releaseBeforeTarget:earlyRelease(operation,signal),
-          drivers: { ...drivers, releasePending: drivers.recoveryReleasePending ?? drivers.releasePending } });
+        result = await releaseNodeApply({ operation:releaseOperation, handlers: nodeApplyHandlers, signal, deadline,
+          record: event => { verifyBoundary(); journal.started = true; return onRecord(event); },
+          releaseBeforeTarget:earlyRelease(operation,signal,deadline),
+          drivers: { ...drivers, releasePending: async (state,ctx)=>{
+            const release=drivers.recoveryReleasePending??drivers.releasePending;
+            const proof=await release(state,ctx);
+            if(!checkOutput)return proof;
+            verifyBoundary();
+            if(proof?.verified!==true||proof.cleanup_complete!==true||proof.node_context?.surface!=='graph'
+              ||proof.node_context.locked!==false||!['document_id','workflow_id','node_id'].every(k=>proof.node_context[k]===state.node[k]))
+              throw Error('Quiet graph proof differs from the stopped node');
+            const channel=drivers.recoveryChannel({...state.request,node:state.node,signal,deadline});
+            recoveredOutput=await verifyRecoveredTableOutput({operation,channel,baseline:operation.recoveryBaseline,proof,deadline,signal,now});
+            return proof;
+          } } });
       } catch (error) {
         // Only a refusal before any gesture, or after gestures whose own receipts settled with cleanup,
         // is a settled unresolved result; anything else leaves the release outcome unknown.
         const gestured = operation.lastReceipt !== receiptBefore;
         const receipt = gestured && !operation.transportUncertain ? await readReceipt(operation).catch(() => null) : null;
-        const uncertainRelease = operation.transportUncertain === true || journal.started
+        const uncertainRelease = operation.transportUncertain === true || checkOutput && operation.portReadCleanupComplete === false || journal.started
           || gestured && (receipt?.state !== 'completed' || receipt.receipt?.cleanup_complete !== true);
         return { status: 'unresolved', facts: [], reason: String(error?.message ?? error).slice(0, 1000), uncertain: uncertainRelease };
-      } finally { running = false; }
+      } finally {
+        delete operation.browserRecoveryDeadline;
+        running = false;
+      }
+      // The deadline governs browser proof, which is already acknowledged in the release journal.
+      verifyOwnership();
       const request = operation.nodeApply.request;
-      const readable = step.kind!=='node_target'&&reason === 'REPEATED_PHASE_FAILURE' && !['programming.javascript', 'exports.text'].includes(request.target.type);
+      const readable = checkOutput||step.kind!=='node_target'&&reason === 'REPEATED_PHASE_FAILURE' && !['programming.javascript', 'exports.text'].includes(request.target.type);
       const receipt = { id: operation.id + ':br' + (++recoverySequence), kind: 'browser_recovery', status: 'continuable',
         source_operation_id: operation.id, step: structuredClone(step), reason,
         facts: [step.kind==='node_target'?'pretarget_released_on_quiet_graph':'node_released_on_quiet_graph', 'no_wizard_dialog_or_mask'], attested_by_model: structuredClone(attested),
         node: structuredClone(result.node), request: structuredClone(request),
         configuration: structuredClone(result.configuration), execution: structuredClone(result.execution) };
+      if(checkOutput){
+        receipt.recovered_output=recoveredOutput;
+        if(recoveredOutput)receipt.facts.push('fresh_owned_execution_verified','requested_table_schemas_verified');
+      }
       receipt.next_step = readable ? { tool: 'dock_node_read', original_operation_id: operation.id,
-        instruction: 'The step was completed in the browser and the runtime proved the node rests on the quiet graph. Execute and read '
-          + 'it with dock_node_read using a NEW operation_id and source_operation_id:"' + receipt.id + '"; the read establishes the '
-          + 'fresh execution and observed output schema. Do not re-apply the failed procedure.' } : result.next_step;
+        instruction: (checkOutput?(recoveredOutput?'The new execution and requested table schemas were verified. '
+          :'A fresh execution with every requested table schema was not verified. A current read cannot establish recovery freshness. ')
+          +'The original settings remain unverified. Do not execute the node again. ':'')
+          +'The runtime verified that the same node rests unlocked on the quiet graph. To read an already active result '
+          + 'or wait for an already running execution, call dock_node_read with a NEW operation_id and source_operation_id:"'
+          + receipt.id + '" and use the default execution policy. Do not re-apply the failed procedure.' } : result.next_step;
       const event = { operation_id: operation.id, action_key: 'node.apply', action_revision: request.contract_revision,
         phase: 'browser_recovery_receipt', receipt };
+      const expected=fingerprint('ack',journalCopy(event));
       const ack = await onRecord(event);
-      if (!ack || fingerprint('ack', Object.fromEntries(Object.keys(event).map(k => [k, ack[k]]))) !== fingerprint('ack', event))
+      if (!ack || fingerprint('ack', Object.fromEntries(Object.keys(event).map(k => [k, ack[k]]))) !== expected)
         throw new Error('Browser recovery receipt journal acknowledgement differs');
-      // The lock is released only after the receipt is durable.
-      operation.outcome = nodeApplyOutcome(operation, result); operation.cleanupConfirmed = true;
-      // Redelivery of the original request reports its own failure and the linked recovery.
-      operation.outcome.output.browser_recovery = { receipt_id: receipt.id, status: receipt.status, facts: receipt.facts };
-      await remember(operation, 'operation_abandoned', operation.outcome);
-      pending = null; nodeJobs.settle(operation.id, operation.outcome);
+      verifyOwnership();
+      const outcome=nodeApplyOutcome(operation,result);
+      outcome.output.browser_recovery={receipt_id:receipt.id,status:receipt.status,facts:receipt.facts};
+      if(checkOutput){
+        outcome.output.next_step=receipt.next_step;
+        releaseOperation.nodeApply.result.next_step=receipt.next_step;
+        releaseOperation.nodeApply.result.browser_recovery=outcome.output.browser_recovery;
+      }
+      await remember(operation,'operation_abandoned',outcome);
+      // A late cancellation cannot leave the durable abandonment pending in memory.
+      operation.nodeApply=releaseOperation.nodeApply;
+      operation.outcome=outcome;operation.cleanupConfirmed=true;
+      pending=null;nodeJobs.settle(operation.id,outcome);
       recoveryReceipts.set(receipt.id, receipt);
       recoveredSteps.set(step.key, { operation_id: operation.id, code, receipt_id: receipt.id });
       leased = null;
       return { status: 'continuable', facts: receipt.facts, receipt_id: receipt.id, next_step: receipt.next_step,
-        original_operation: { operation_id: operation.id, status: operation.outcome.status, phase: operation.outcome.phase,
+        ...(checkOutput?{recovered_output:recoveredOutput}:{}), original_operation: { operation_id: operation.id, status: operation.outcome.status, phase: operation.outcome.phase,
           configuration: receipt.configuration, execution: receipt.execution } };
     },
     async stopBrowserRecovery({ operationId, uncertain }) {
@@ -3223,12 +3324,12 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     },
   };
   // The original export stays FAILED; the recovery receipt carries the byte-verified file.
-  async function verifyRecoveredExport(operation, step, attested, signal) {
+  async function verifyRecoveredExport(operation, step, attested, signal, remainingMs) {
     running = true;
     let file;
     try {
       observations.clear();
-      file = await operation.nodeApplyDrivers.recoveryReadExport(operation.nodeApply, { signal });
+      file = await operation.nodeApplyDrivers.recoveryReadExport(operation.nodeApply, { signal, remainingMs });
     } catch (error) {
       // Only a refusal that restored the quiet graph is settled; any other failure leaves storage gestures unknown.
       return { status: 'unresolved', facts: [], reason: String(error?.message ?? error).slice(0, 1000),
@@ -3244,7 +3345,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     const event = { operation_id: operation.id, action_key: 'node.apply', action_revision: operation.nodeApply.request.contract_revision,
       phase: 'browser_recovery_receipt', receipt };
     const ack = await onRecord(event);
-    if (!ack || fingerprint('ack', Object.fromEntries(Object.keys(event).map(k => [k, ack[k]]))) !== fingerprint('ack', event))
+    if (!ack || fingerprint('ack', Object.fromEntries(Object.keys(event).map(k => [k, ack[k]]))) !== fingerprint('ack', journalCopy(event)))
       throw new Error('Browser recovery receipt journal acknowledgement differs');
     operation.exportRecovered = true;
     if (operation.outcome?.output) {
@@ -3297,7 +3398,8 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     const openContinuation=operation?.nodeApply?.pending?.phase==='open'&&!operation.transportUncertain
       &&typeof operation.nodeApplyDrivers?.verifyPendingOpen==='function';
     const finishContinuation=operation?.nodeApply?.pending?.phase==='finish'&&!operation.transportUncertain
-      &&!operation.nodeApply.finish_resume_refused&&typeof operation.nodeApplyDrivers?.verifyPendingFinish==='function';
+      &&!operation.nodeApply.finish_resume_refused&&(typeof operation.nodeApplyDrivers?.verifyPendingFinish==='function'
+        ||operation.nodeApplyDrivers?.canResumeStartedExport?.(operation.nodeApply));
     return !operation||pending!==operation||!configureContinuation&&!openContinuation&&!finishContinuation&&(!!operation.nodeApply?.pending||!operation.cleanupConfirmed);
   };
   const nodeJobs=createNodeOperationRunner({run:(request,options)=>runtime.runNodeApply(request,options),
@@ -3739,6 +3841,19 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       if(!['source','context'].includes(args.kind)){
         if(sourceReads.busy||sourceReads.unsettled)throw Error('JavaScript source read retains the Dock browser');
         if(sourceReads.has(args.operation_id))throw Error('Operation ID belongs to a JavaScript read');
+        if(args.execution==='execute'){
+          // Reading an active output preserves its execution and cannot settle an earlier unknown launch.
+          let sourceId=args.source_operation_id;
+          while(sourceId){
+            const operation=operations.get(sourceId), recovery=recoveryReceipts.get(sourceId);
+            if(operation&&recovery)throw Error('Cannot execute from an ambiguous source operation ID');
+            if(recovery&&Object.hasOwn(recovery,'recovered_output'))throw Error('Cannot execute again from this browser recovery receipt');
+            if(recovery?.execution?.status==='unknown')throw Error('Cannot execute after recovery with unknown execution');
+            const request=operation?.parameters??recovery?.request;
+            if(request?.mode!==NODE_READ_MODE||request.parameters.execution_policy!=='existing')break;
+            sourceId=request.parameters.source_operation_id;
+          }
+        }
         const read=buildNodeReadRequest(args,operations.get(args.source_operation_id)??recoveryReceipts.get(args.source_operation_id),{saves:[...operations.values()]});
         // Completed node receipts retain their original navigation. Follow our
         // verified Save chain, including a native-identity-verified reopen.
@@ -4557,7 +4672,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
               options.onPendingReconnect=wrap(withBrowserReceipt('('+JSON.stringify(refusal)+')',{receipt_namespace:receiptNamespace,
                 receipt_id:reference.id,receipt_signature:reference.signature,operation_id:reference.operation_id}));
             }
-            const response=await execute(wrap(code),options);
+            const response=await execute(wrap(code),options,operation);
             if(response.status!=='SUCCEEDED')throw new Error(response.error?.message??'Node driver transport failed');
             return response.output.value;
           };
@@ -4714,7 +4829,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         operations.set(operation.id,operation);pending=operation;observations.clear();
         let result;
         try{result=await applyNode({request,operation,handlers:nodeApplyHandlers,drivers:operation.nodeApplyDrivers,
-          record:onRecord,signal,stopSignal,now,resume,deadlineAt:admissionDeadline,admissionUncertainty});}
+          record:onRecord,signal,stopSignal,now,resume,deadlineAt:admissionDeadline,admissionUncertainty,probe,importProbeStep});}
         catch(error){
           // Keep the claimed ID even if the first phase could not be started.
           // A reused ID must never silently acquire a different request.

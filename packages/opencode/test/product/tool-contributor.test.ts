@@ -2,7 +2,13 @@ import { describe, expect, test } from "bun:test"
 import { dockBootstrapTools } from "@loginom-ai-agent/loginom-host/dock-catalog"
 import { Effect } from "effect"
 import type { Tool as AITool } from "ai"
-import type { ListToolsResult } from "@modelcontextprotocol/sdk/types.js"
+import { Image } from "@/image/image"
+import { LayerNode } from "@opencode-ai/core/effect/layer-node"
+import { SessionV1 } from "@opencode-ai/core/v1/session"
+import { Config } from "@/config/config"
+import { TestConfig } from "../fixture/config"
+import { createHash } from "node:crypto"
+import type { CallToolResult, ListToolsResult } from "@modelcontextprotocol/sdk/types.js"
 import { MessageID, SessionID } from "@/session/schema"
 import type { TaskScope } from "@/session/task-scope"
 import type { Provider } from "@/provider/provider"
@@ -29,7 +35,7 @@ function setup(options: {
   image?: boolean
   fail?: boolean
   catalog?: ListToolsResult["tools"]
-  result?: { content: { type: "text"; text: string }[]; _meta?: Record<string, unknown> }
+  result?: Pick<CallToolResult, "content" | "_meta">
 }) {
   const requested: string[] = []
   const status: { failure?: string } = {}
@@ -75,11 +81,12 @@ describe("toolContributor", () => {
       ' {"state":"settled","status":"SUCCEEDED","output":{"file_artifacts":[{"artifact_id":"csv-1","destination":"/server/result.csv"}]}}\n'
     const content = [{ type: "text" as const, text }]
     const files = [{ artifact_id: "csv-1", path: "/runtime/result.csv", name: "result.csv" }]
+    const recovery = { operation_id: "op-export", attempt_id: "attempt-export", phase: "dock" }
     const execute = async (outputFiles?: typeof files) => {
       const run = setup({
         profile: "loginom-automation",
         catalog: catalogOf(["dock_node_wait"]),
-        result: { content, ...(outputFiles ? { _meta: { outputFiles } } : {}) },
+        result: { content, ...(outputFiles ? { _meta: { outputFiles, browserRecovery: recovery } } : {}) },
       })
       await run.run()
       const tool = run.tools.loginom_dock_node_wait
@@ -96,6 +103,7 @@ describe("toolContributor", () => {
     const result = await execute(files)
     expect(base.metadata.outputFiles).toBeUndefined()
     expect(result.metadata.outputFiles).toEqual(files)
+    expect(result.metadata.browserRecovery).toEqual(recovery)
     expect(result.output).toBe(text)
     expect(result.output).toBe(base.output)
     expect(JSON.stringify(result.content)).toBe(JSON.stringify(base.content))
@@ -134,6 +142,54 @@ describe("toolContributor", () => {
     const run = setup({ profile: "default" })
     await run.run()
     expect(Object.keys(run.tools)).toEqual(["loginom_find"])
+  })
+
+  test("a screenshot retains its original file digest and part ID across normalization", async () => {
+    const { PhotonImage } = await import("@silvia-odwyer/photon-node")
+    const source = new PhotonImage(
+      Uint8Array.from({ length: 40_000 }, (_, i) =>
+        i % 4 === 3 ? 255 : Math.floor((Math.sin(i + 1) + 1) * 11_111) % 256,
+      ),
+      100,
+      100,
+    )
+    const bytes = Buffer.from(source.get_bytes())
+    source.free()
+    const data = bytes.toString("base64")
+    const content = [{ type: "image" as const, mimeType: "image/png", data }]
+    const run = setup({ profile: "loginom-automation", image: true, result: { content } })
+    await run.run()
+    const result = (await run.tools.loginom_browser_take_screenshot.execute!(
+      {},
+      { toolCallId: "shot", messages: [] },
+    )) as {
+      attachments: SessionV1.FilePart[]
+      metadata: Record<string, unknown>
+      content: typeof content
+    }
+    const [file] = result.attachments
+    expect(file).toMatchObject({ messageID: taskMessageID, sessionID, url: `data:image/png;base64,${data}` })
+    expect(result.metadata.screenshotFiles).toEqual([
+      {
+        partID: file.id,
+        mime: "image/png",
+        bytes: bytes.length,
+        sha256: createHash("sha256").update(bytes).digest("hex"),
+      },
+    ])
+    expect(result.content).toEqual(content)
+    const limit = TestConfig.layer({
+      get: () => Effect.succeed({ attachment: { image: { max_width: 72, max_base64_bytes: 17_000 } } }),
+    })
+    const resized = await Effect.runPromise(
+      Image.Service.use((service) => service.normalize(file)).pipe(
+        Effect.provide(LayerNode.compile(Image.node, [[Config.node, limit]])),
+      ),
+    )
+    expect(resized).toMatchObject({ id: file.id, messageID: taskMessageID, sessionID, mime: "image/jpeg" })
+    const image = PhotonImage.new_from_byteslice(Buffer.from(resized.url.slice(resized.url.indexOf(",") + 1), "base64"))
+    expect(image.get_width()).toBe(72)
+    image.free()
   })
 
   test("a screenshot tool is offered only to a model that accepts images", async () => {

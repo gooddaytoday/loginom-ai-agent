@@ -1,7 +1,6 @@
 import { createHash } from 'node:crypto';
 import { readFile, readdir, realpath, stat } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { parseDocument } from 'yaml';
 
 // Shared by Host verification and the bundled runtime. Revision depends only
 // on this skill's sorted relative paths and actual file hashes.
@@ -27,10 +26,7 @@ export function bundledSkillInventory(files) {
   });
 }
 
-// Host discovery and every bridge mode share the same installed-bundle contract.
-// The manifest is a corruption check, not a signature against writers of the installation.
-export async function verifyBundledSkills(resources, { mode = 'installed' } = {}) {
-  if (!['installed', 'source'].includes(mode)) throw Error('LOGINOM_SKILL_RESOURCES_INVALID');
+async function readBundledSkillResources(resources) {
   if (typeof resources !== 'string' || !isAbsolute(resources) || !(await stat(resources)).isDirectory())
     throw Error('LOGINOM_SKILL_RESOURCES_INVALID');
   const root = await realpath(resources);
@@ -64,6 +60,21 @@ export async function verifyBundledSkills(resources, { mode = 'installed' } = {}
       throw Error('LOGINOM_SKILL_HASH_MISMATCH');
     contents.set(file.path, bytes.toString('utf8'));
   }
+  return { root, entries, skills, listed, contents };
+}
+
+// Evals preflight verifies resource bytes without loading the runtime's YAML parser.
+export async function verifyBundledSkillDigests(resources) {
+  const { skills } = await readBundledSkillResources(resources);
+  return skills;
+}
+
+// Host discovery and every bridge mode share the same installed-bundle contract.
+// The manifest detects corrupt resources and cannot authenticate the installation writer.
+export async function verifyBundledSkills(resources, { mode = 'installed' } = {}) {
+  if (!['installed', 'source'].includes(mode)) throw Error('LOGINOM_SKILL_RESOURCES_INVALID');
+  const { root, entries, skills, listed, contents } = await readBundledSkillResources(resources);
+  const { parseDocument } = await import('yaml');
   for (const entry of entries.filter(file => /^skills\/[^/]+\/SKILL\.md$/.test(file.path))) {
     const directory = join(root, dirname(entry.path));
     const header = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(contents.get(entry.path))?.[1];

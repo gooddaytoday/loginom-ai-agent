@@ -201,7 +201,7 @@ export async function reconcileNodeWorkflow({operation,adapter,record,now=Date.n
 }
 
 export async function applyNode({request, operation, handlers, drivers, record,
-  signal, stopSignal, now=Date.now, resume=false, deadlineAt=Infinity, admissionUncertainty}) {
+  signal, stopSignal, now=Date.now, resume=false, deadlineAt=Infinity, admissionUncertainty, probe, importProbeStep}) {
   request=structuredClone(request);
   const {graph,handler}=validateNodeApplyRequest(request,handlers);
   requireValue(operation.id===request.operation_id, 'node.apply operation identity differs');
@@ -224,13 +224,14 @@ export async function applyNode({request, operation, handlers, drivers, record,
   };
   let state=operation.nodeApply;
   let continuingConfigure=false;
-  let continuingOpen=false,openRecovery,continuingFinish=false;
+  let continuingOpen=false,openRecovery,continuingFinish=false,startedExportFinish;
   if(state) {
     requireValue(state.signature===signature, 'node.apply operation ID was used with different parameters or handler');
     continuingConfigure=resume&&state.pending?.phase==='configure'&&request.target.type==='transform.date_time'
       &&typeof drivers.verifyPendingConfigure==='function';
     continuingOpen=resume&&state.pending?.phase==='open'&&typeof drivers.verifyPendingOpen==='function';
-    continuingFinish=resume&&state.pending?.phase==='finish'&&typeof drivers.verifyPendingFinish==='function';
+    const continuingExport=resume&&drivers.canResumeStartedExport?.(state);
+    continuingFinish=resume&&state.pending?.phase==='finish'&&(continuingExport||typeof drivers.verifyPendingFinish==='function');
     if(state.pending&&!continuingConfigure&&!continuingOpen&&!continuingFinish)throw Error('Inspect the unresolved original node phase before continuing');
     if(state.result)return structuredClone(state.result);
     requireValue(resume && (state.cleanup_complete===true||continuingConfigure||continuingOpen||continuingFinish), 'Explicit inspected resume is required');
@@ -241,6 +242,8 @@ export async function applyNode({request, operation, handlers, drivers, record,
       openRecovery=await drivers.verifyPendingOpen(state,{signal});
       requireValue(openRecovery?.verified===true&&typeof openRecovery.wizard_open==='boolean','Original open boundary is not verified');
       await acknowledge({phase:'node_open_recovery_checked',signature,receipt_id:state.pending.receipt_id,recovery:openRecovery});
+    }else if(continuingExport){
+      startedExportFinish=await drivers.resumeStartedExport(state,{signal});
     }else if(continuingFinish){
       // A refused finish proof is final for this operation; only release remains.
       const recovery=await drivers.verifyPendingFinish(state,{signal}).catch(error=>{state.finish_resume_refused=true;throw error;});
@@ -472,6 +475,28 @@ export async function applyNode({request, operation, handlers, drivers, record,
     }
     requireValue(value?.verified===true && value.cleanup_complete===true, 'Node phase did not verify '+name);
     verify(value);
+    const step=probe?.condition==='P2'&&name==='open'?importProbeStep(operation):null;
+    if(probe?.operationId===operation.id&&!probe.attempted||step?.recovery_operation_id){
+      const stop=async details=>{
+        probe.attempted=true;
+        if(step?.recovery_operation_id)delete probe.firstStep;
+        const ack=await acknowledge({phase:'acceptance_fault_triggered',condition:probe.condition,target_phase:name,
+          receipt_id:pending.receipt_id,node:state.node,...details}).catch(()=>null);
+        if(ack&&step&&!step.recovery_operation_id)probe.firstStep=step.step_key;
+        if(ack)throw Error(name==='finish'?'The export execution acknowledgement was unavailable':'The wizard opening acknowledgement was unavailable');
+      };
+      if((probe.condition==='P1'||step)&&name==='open'&&value.node_context?.verified===true&&value.node_context.surface==='wizard'
+        &&['document_id','workflow_id','node_id'].every(k=>value.node_context[k]===state.node[k]))
+        await stop({input_sha256:probe.inputSha256,code:'NODE_APPLY_STOPPED',...step});
+      if(probe.condition==='P3'&&name==='finish'&&value.execution_started===true&&value.execution_group?.execution_id===value.execution_id
+        &&['document_id','workflow_id','node_id'].every(k=>value.execution_group.node?.[k]===state.node[k])){
+        const configuration=state.phases.find(p=>p.phase==='configure')?.value.configuration;
+        const destination=probe.packagePath.slice(0,-4)+'.result.csv';
+        if(configuration?.destination===destination&&configuration.configured?.destination_check?.verified===true
+          &&configuration.configured.destination_check.destination===destination)
+          await stop({destination,execution_id:value.execution_id,group_record_id:value.execution_group.group_record_id});
+      }
+    }
     const receipt={phase:name,receipt_id:pending.receipt_id,status:'verified',effect_possible:value.effect_possible===true,value:structuredClone(value)};
     await acknowledge({phase:'node_phase_completed',signature,receipt});
     // Anticipated mutation is uncertainty until the verified receipt arrives.
@@ -529,7 +554,7 @@ export async function applyNode({request, operation, handlers, drivers, record,
       await phase('workflow',ctx=>drivers.activateWorkflow({...ctx,waitForActive:true}));
     // File verification does not infer identity from the displayed path. The
     // driver checks an already completed upload/inspect/verify receipt chain.
-    await phase('source',ctx=>drivers.verifySource(request.parameters,ctx),{mutation:false});
+    const source=await phase('source',ctx=>drivers.verifySource(request.parameters,ctx),{mutation:false});
     if(drivers.activateWorkflow)await phase('workflow',ctx=>drivers.activateWorkflow(ctx));
     const target=await phase('target',ctx=>drivers.prepareTarget(graph,ctx),{verify:value=>{
       requireValue(value.node?.document_id===request.document_id&&value.node.workflow_id===request.workflow_ref.workflow_id
@@ -547,6 +572,12 @@ export async function applyNode({request, operation, handlers, drivers, record,
       state.result=structuredClone(result);
       return result;
     }
+    // One admitted operation owns one immutable target. A later export to the
+    // same filename cannot inherit this assignment if the first stops early.
+    if((probe?.condition==='P3'||probe?.condition==='P4')&&!probe.operationId&&request.target.type==='exports.text'&&request.finish==='execute'
+      &&request.parameters.destination===probe.packagePath.slice(0,-4)+'.result.csv')probe.operationId=operation.id;
+    if((probe?.condition==='P1'||probe?.condition==='P2')&&!probe.operationId&&request.target.type==='imports.text'&&request.finish==='done'
+      &&source.source?.sha256===probe.inputSha256)probe.operationId=operation.id;
     if(!readingOnly){
     await phase('input_mapping',ctx=>drivers.mapPorts(request.mappings.filter(m=>m.direction==='input'),ctx));
     await phase('open',ctx=>openRecovery?.wizard_open?openRecovery.value:drivers.openWizard(ctx));
@@ -588,8 +619,8 @@ export async function applyNode({request, operation, handlers, drivers, record,
     if((!separateOutput||request.finish!=='close')&&!javascriptConfigurationOnly)
       await phase('output_mapping',ctx=>drivers.mapPorts(request.mappings.filter(m=>m.direction==='output'),ctx));
     }
-    const finish=await phase('finish',ctx=>(readingOnly||separateOutput&&request.finish!=='close')
-      ?drivers.finishGraph(request.finish,ctx):drivers.finish(request.finish,ctx),{verify:value=>{
+    const finish=await phase('finish',ctx=>startedExportFinish??((readingOnly||separateOutput&&request.finish!=='close')
+      ?drivers.finishGraph(request.finish,ctx):drivers.finish(request.finish,ctx)),{verify:value=>{
       requireValue(value.mode===request.finish, 'Wrong wizard finish mode');
       if(readingOnly)requireValue(value.settings_applied===false,'Output read must not apply node settings');
       if(existingOutputRead)requireValue(value.execution_started===false&&id(value.execution_id),'Current-output reading must preserve its native execution without Execute');
@@ -613,7 +644,16 @@ export async function applyNode({request, operation, handlers, drivers, record,
       if(terminal)return terminal;
       // Output reading has its own work (formats, paging, restoration). The
       // configuration limit does not cap it; the total operation deadline still does.
-      const output=await phase('read',ctx=>drivers.readOutput(request.read,ctx),{budget:request.budgets.total_ms,mutation:request.read.ports.length>0||request.read.variable_ports?.length>0||handler.fileOutput===true,verify:value=>requireValue(
+      const output=await phase('read',ctx=>{
+        if(probe?.condition==='P4'&&probe.operationId===operation.id)ctx.refuseAssignedExportRow=async file=>{
+          if(probe.attempted||file.destination!==request.parameters.destination||state.execution.status!=='completed'
+            ||file.execution_id!==state.execution.execution_id||!['document_id','workflow_id','node_id'].every(k=>file[k]===state.node[k]))return false;
+          probe.attempted=true;
+          return !!await acknowledge({phase:'acceptance_fault_triggered',condition:'P4',target_phase:'read',step:'first_file_row',
+            receipt_id:ctx.receipt_id,node:state.node,destination:file.destination,execution_id:file.execution_id}).catch(()=>null);
+        };
+        return drivers.readOutput(request.read,ctx);
+      },{budget:request.budgets.total_ms,mutation:request.read.ports.length>0||request.read.variable_ports?.length>0||handler.fileOutput===true,verify:value=>requireValue(
         value.execution_id===state.execution.execution_id && ['partial','complete'].includes(value.status)
         && typeof value.evidence_ref==='string' && value.evidence_ref.length>0 && Array.isArray(value.ports)
         && value.ports.length===request.read.ports.length
@@ -767,7 +807,7 @@ export async function applyNode({request, operation, handlers, drivers, record,
  * release proof clears the phase; verified phases keep their facts, while an
  * unverified commit or launch is reported as unknown rather than inferred.
  */
-export async function releaseNodeApply({operation,handlers,drivers,record,signal,releaseBeforeTarget,failure,cancelledRead=false}) {
+export async function releaseNodeApply({operation,handlers,drivers,record,signal,deadline,releaseBeforeTarget,failure,cancelledRead=false}) {
   const state=operation.nodeApply,pending=state?.pending??(!state?.node&&state?.target_reconciled?{phase:'target'}:null),request=state?.request;
   requireValue(!cancelledRead||pending?.phase==='read'&&request?.mode===NODE_READ_MODE
     &&request.target.type==='programming.javascript','Only a stopped JavaScript output reread can complete as cancelled');
@@ -801,12 +841,12 @@ export async function releaseNodeApply({operation,handlers,drivers,record,signal
   requireValue(pending&&state.node&&!state.result&&typeof drivers?.releasePending==='function',
     'Release proof unavailable: no stopped phase of a known node with a release verifier');
   const {handler}=validateNodeApplyRequest(request,handlers);
-  const proof=await drivers.releasePending(state,{signal});
+  const proof=await drivers.releasePending(state,{signal,deadline});
   requireValue(proof?.verified===true&&proof.cleanup_complete===true
     &&['document_id','workflow_id','node_id'].every(k=>proof.node_context?.[k]===state.node[k]),'Release proof differs from the stopped node');
   const verified=name=>state.phases.some(p=>p.phase===name);
   const committed=request.finish!=='close'&&(verified('finish')||handler.output_wizard==='separate'&&verified('node_finish')&&verified('output_mapping'));
-  const launch=['materialization_start','materialization_execute','execute'].includes(pending.phase)||pending.phase==='finish'&&request.finish==='execute';
+  const launch=nodePhaseMayHaveLaunched(pending.phase,request.finish);
   const readingOnly=request.mode===NODE_READ_MODE||isUnchangedTextImportExecution(request)||handler?.unchangedExecution?.(request)===true||isUnchangedTransformExecution(request,handler);
   // Export release proves only workspace cleanup. An unconfirmed launch may
   // already have written a file; never infer its settings or offer a replay.
@@ -856,6 +896,10 @@ export async function releaseNodeApply({operation,handlers,drivers,record,signal
   requireValue(saved&&hash(Object.fromEntries(Object.keys(event).map(k=>[k,saved[k]])))===hash(journalCopy(event)),'Node phase journal acknowledgement differs');
   state.pending=null;state.cleanup_complete=true;state.effect_possible=true;state.result=structuredClone(result);
   return result;
+}
+
+export function nodePhaseMayHaveLaunched(phase,finish) {
+  return ['materialization_start','materialization_execute','execute'].includes(phase)||phase==='finish'&&finish==='execute';
 }
 
 function correctNodeRequest(request,node,exportConflict=false) {

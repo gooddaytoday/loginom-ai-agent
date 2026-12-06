@@ -4,6 +4,8 @@ export function bundledSkillInventory(files: { path: string; sha256: string }[])
   digest: string
 }[]
 
+export function verifyBundledSkillDigests(resources: string): Promise<ReturnType<typeof bundledSkillInventory>>
+
 export function verifyBundledSkills(resources: string, options?: { mode?: "installed" | "source" }): Promise<{
   name: string
   files: { path: string; sha256: string }[]

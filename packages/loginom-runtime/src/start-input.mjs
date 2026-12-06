@@ -33,13 +33,22 @@ export function validateStartInput(input) {
   const validationHttpCache = input.validationHttpCache === undefined ? false : input.validationHttpCache
   if (typeof validationHttpCache !== "boolean" || (validationHttpCache && (input.validation !== true || input.chat === "readiness")))
     throw Error("LOGINOM_START_INVALID")
-  if (
-    cleanup !== null &&
-    (typeof cleanup !== "string" ||
-      cleanup.length > 1024 ||
-      !packagePath.test(cleanup) ||
-      cleanup.split("/").some((segment) => segment === "." || segment === ".."))
-  )
-    throw Error("LOGINOM_START_INVALID")
-  return { acceptanceCleanupPackage: cleanup, closeSavedPackageOnShutdown, browserRecovery, validationHttpCache }
+  if (cleanup !== null && !validAcceptancePackage(cleanup)) throw Error("LOGINOM_START_INVALID")
+  const acceptanceProbe = input.acceptanceProbe
+  if (acceptanceProbe !== undefined && (!validAcceptanceProbe(acceptanceProbe) ||
+    input.validation === true || !/^[a-f0-9]{64}$/.test(input.chat) || !input.connection?.username ||
+    !acceptanceProbe.packagePath.startsWith(`/${input.connection.username}/`))) throw Error("LOGINOM_START_INVALID")
+  return { acceptanceCleanupPackage: cleanup, closeSavedPackageOnShutdown, browserRecovery, validationHttpCache,
+    ...(acceptanceProbe !== undefined ? { acceptanceProbe } : {}) }
+}
+
+export function validAcceptanceProbe(value) {
+  if (!value || !validAcceptancePackage(value.packagePath)) return false
+  if (value.condition === "P1" || value.condition === "P2") return Object.keys(value).length === 3 && typeof value.inputSha256 === "string" && /^[a-f0-9]{64}$/.test(value.inputSha256)
+  return Object.keys(value).length === 2 && ["P3", "P4", "P5"].includes(value.condition)
+}
+
+function validAcceptancePackage(path) {
+  return typeof path === "string" && path.length <= 1024 && packagePath.test(path) &&
+    !path.split("/").some(segment => segment === "." || segment === "..")
 }

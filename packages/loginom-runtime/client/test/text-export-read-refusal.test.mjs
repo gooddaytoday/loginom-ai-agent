@@ -9,7 +9,7 @@ import {Page,runtime} from './support/executor-fixture.mjs';
 
 const node={document_id:'doc',workflow_id:'wf',node_id:'export'};
 const workflow={workflow_id:'wf',prefix:'MF;TF-1',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',navigation_path:[{tid:'path',label:'Scenario'}]};
-const binding={...node,session_id:'session',destination:'/user/result.csv',execution_id:'exec'};
+const binding={...node,session_id:'session',destination:'/user/task.result.csv',execution_id:'exec'};
 const download=()=>({operation_id:'export-op:export-download',action_key:'artifact.download',phase:'requesting',
  status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true,error:{code:'DOWNLOAD_GESTURE_NOT_CONFIRMED'},
  trace:[{event:'download_gesture_result',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true,error_code:'UI_EPOCH_CHANGED'}]});
@@ -50,15 +50,15 @@ async function stoppedExport(proof,options={}){
  let operation;
  const graph={complete:true,document_id:'doc',workflow_ref:workflow,nodes:[{ref:node,type:'exports.text',label:'Export',position:{x:104,y:104},inputs:[],outputs:[]}],links:[],foreign_links:[]};
  const ok=async()=>({verified:true,cleanup_complete:true,effect_possible:false});
- const f=runtime(page,{onRecord:async e=>e,nodeTargetAdapterFactory:()=>({observe:async()=>structuredClone(graph),preflight:ok,positionMatches:()=>true}),
+ const f=runtime(page,{...(options.probe?{now:Date.now}:{}),acceptanceProbe:options.probe,onRecord:options.onRecord??(async e=>e),nodeTargetAdapterFactory:()=>({observe:async()=>structuredClone(graph),preflight:ok,positionMatches:()=>true}),
   nodeApplyHandlers:new Map([['exports.text',{revision:'1',modes:['delimited'],fileOutput:true,validate:()=>{},configure:ok}]]),
   nodeApplyDriverFactory:({operation:op})=>{operation=op;return {verifyContinuation:async()=>true,verifySource:ok,mapPorts:ok,openWizard:ok,
    finish:async mode=>({verified:true,cleanup_complete:true,mode,execution_id:'exec',execution_started:true}),
    waitExecution:async()=>({verified:true,cleanup_complete:true,status:'completed',execution_id:'exec'}),
-   readOutput:async()=>{op.cleanupConfirmed=options.cleanup!==false;op.transportUncertain=options.uncertain===true;
-    throw Object.assign(Error('Native export download unconfirmed'),{nodePhaseRefusal:proof});}};}});
+   readOutput:options.readOutput??(async()=>{op.cleanupConfirmed=options.cleanup!==false;op.transportUncertain=options.uncertain===true;
+    throw Object.assign(Error('Native export download unconfirmed'),{nodePhaseRefusal:proof});})};}});
  f.startNodeApply({operation_id:'export-op',contract_revision:'1.0.0',document_id:'doc',workflow_ref:workflow,
-  target:{kind:'existing',type:'exports.text',ref:node},inputs:[],mode:'delimited',parameters:{},mappings:[],finish:'execute',
+  target:{kind:'existing',type:'exports.text',ref:node},inputs:[],mode:'delimited',parameters:{destination:binding.destination},mappings:[],finish:'execute',
   read:{ports:[],sample_rows:0,require_exact_numbers:false},budgets:{configure_ms:10000,execute_ms:10000,total_ms:30000}});
  const job=await f.waitNodeApply('export-op',{timeoutMs:1000});
  assert.ok(job.outcome,JSON.stringify(job));
@@ -95,19 +95,25 @@ for(const fault of ['binding','execution','lease','restore','cleanup','transport
  assert.equal(saved.operation_id,'export-op');assert.equal(saved.status,'AMBIGUOUS');assert.equal(page.storage.size,0);
 });
 
-for(const kind of ['success','download_refusal','ambiguous_download','download_transport','open_files','root_stale',
- 'return_tab_observation','download_select','directory_navigation','storage_scroll','unknown_scroll','unclean_scroll','changed_scroll','scroll_unobserved','foreign_storage',
+for(const kind of ['success','late_file_rows','late_file_second_table','late_file_scan_retry','late_file_package','late_file_folder','late_file_workflow','late_file_tab','late_file_document','late_file_cancelled','late_file_deadline','P4','download_refusal','ambiguous_download','download_transport','open_files','root_stale',
+ 'return_tab_observation','download_select','directory_navigation','no_scroll_owner','folder_end','storage_scroll','unknown_scroll','unclean_scroll','changed_scroll','scroll_unobserved','foreign_storage',
  'mutating','unknown_gesture','foreign_graph','locked_graph','graph_dialog','changed_workflow','graph_wizard','graph_mask','root_only','truncated_masks','journal_failure','lease_failure',
  'return_tabs_stale','return_tabs_foreign','return_tabs_document','return_tabs_other','return_tabs_exhausted',
  'return_tabs_active','return_tabs_package','return_tabs_deadline','return_tabs_cancelled',
  'observation_initial','observation_time','observation_document','observation_root','observation_duplicate','observation_folder','observation_name','observation_time_exhausted','observation_work','observation_elements','observation_traversal','observation_missing_trace','observation_mixed_limits','observation_action','observation_phase','observation_gesture','observation_incomplete','observation_ambiguous','observation_unclean','observation_preconditions','observation_transport','observation_deadline','observation_cancelled',
- 'verified_return_observation','retain_failure','retain_private','offscreen_refresh','offscreen_refresh_refused','offscreen_refresh_duplicate'])test('native export read and real save: '+kind,async()=>{
- const success=['success','return_tabs_stale','observation_time','offscreen_refresh'].includes(kind),storage=kind.includes('scroll')||kind==='foreign_storage';
- const downloadSucceeded=success||kind.startsWith('return_tabs_')||['verified_return_observation','retain_failure','retain_private'].includes(kind);
+ 'verified_return_observation','retain_failure','retain_private','retain_storage_private','offscreen_refresh','offscreen_refresh_refused','offscreen_refresh_duplicate'])test('native export read and real save: '+kind,()=>checkNativeExportRead(kind));
+test('export survives a missing offscreen refresh diagnostic',()=>checkNativeExportRead('offscreen_refresh','export_file_refresh_geometry'));
+test('export survives a missing scan refusal diagnostic',()=>checkNativeExportRead('observation_time','export_file_observation_scan_refused'));
+for(const fault of [undefined,'export_file_observation_unsettled'])test('unsettled file table restores its graph: '+(fault?'diagnostic failed':'diagnostic recorded'),()=>checkNativeExportRead('unsettled_table',fault));
+test('export stays pending without its verified bytes receipt',()=>checkNativeExportRead('success','export_file_bytes_verified'));
+test('retained export stays pending without its completion receipt',()=>checkNativeExportRead('success','export_file_read_completed'));
+async function checkNativeExportRead(kind,journalFault){
+ const success=['success','late_file_rows','late_file_second_table','late_file_scan_retry','return_tabs_stale','observation_time','offscreen_refresh'].includes(kind),storage=kind.includes('scroll')||['foreign_storage','folder_end'].includes(kind);
+ const downloadSucceeded=kind==='P4'||success||kind.startsWith('return_tabs_')||kind==='verified_return_observation'||kind.startsWith('retain_');
  const blocked=['mutating','unknown_gesture','foreign_graph','locked_graph','graph_dialog','changed_workflow','graph_wizard','graph_mask','root_only','truncated_masks','journal_failure','lease_failure','return_tabs_document','return_tabs_exhausted','return_tabs_deadline','return_tabs_cancelled','observation_deadline','observation_cancelled','observation_document'].includes(kind);
- let observationAttempts=0;
+ let observationAttempts=0,outputRowSearches=0,emptyTableReads=0;
  let files=false,downloads=0,releases=0,retained=0,failed=false,tabReads=0,freshRoots=0;const gestures=[],records=[];
- let scrollTop=0,observationFailed=false,directory=kind==='directory_navigation'?'/':'/user';
+ let faultObserved=false,scrollTop=0,observationFailed=false,directory=kind==='directory_navigation'?'/':'/user';
  const filesWorkflow={workflow_id:'files',prefix:'MF;TF-2',tab_tid:'files-tab'},targetOrigin='https://loginom.invalid';
  const element=(tid,ref=tid,extra={})=>({tid,ref:'ui-'+ref.replace(/[^a-zA-Z0-9-]/g,'-'),allowed_actions:['click'],...extra});
  const snapshot=()=>({authenticated:true,origin:targetOrigin,loginom_build:'7.4',dom_epoch:{document:failed&&kind==='return_tabs_document'?'foreign-browser':'browser',revision:1},
@@ -122,24 +128,27 @@ for(const kind of ['success','download_refusal','ambiguous_download','download_t
    ...(kind.startsWith('offscreen_refresh')?[element('MF;TF-2;cnrNaviMode;b.s_Сервер>Файлы'),...(kind==='offscreen_refresh_duplicate'?[element('MF;TF-2;cnrNaviMode;b.s_Сервер>Файлы','duplicate-files')]:[])]:[]),
    element('MF;TF-2;FileStorageForm;pnlFileStorage;tbl','file-table'),
    ...(kind==='directory_navigation'||kind.startsWith('offscreen_refresh')?[element('MF;TF-2;FileStorageForm;colName_'+storageTidSuffix('user'),'folder',{label:'user',storage_entry:{kind:'folder'},allowed_actions:['double_click']})]:[]),
-   ...(storage?[element('MF;TF-2;FileStorageForm;colName_other','other',{label:'other',interaction:{state:'point_observed'},
-    scroll:{ref:'ui-scroll-owner',top:kind==='changed_scroll'?999:scrollTop,max_top:3000},allowed_actions:['scroll']})]
-    :[element('MF;TF-2;FileStorageForm;colName_'+storageTidSuffix('result.csv'),'csv',{label:'result.csv',storage_entry:{bytes:57},allowed_actions:['click','double_click']})])]},
+   ...(kind==='no_scroll_owner'?[]:storage?[element('MF;TF-2;FileStorageForm;colName_other','other',{label:'other',interaction:{state:'point_observed'},
+    scroll:{ref:'ui-scroll-owner',top:kind==='changed_scroll'?999:scrollTop,max_top:kind==='folder_end'?0:3000},allowed_actions:['scroll']})]
+    :[element('MF;TF-2;FileStorageForm;colName_'+storageTidSuffix('task.result.csv'),'csv',{label:'task.result.csv',storage_entry:{bytes:57},allowed_actions:['click','double_click']})])]},
   file_storage:files?{status:'observed',directory}:undefined});
  const options={operation:{id:'export-op'},targetOrigin,targetBuild:'7.4',storageDirectories:{packages:'/user',inputs:'/user',exports:'/user'},
-  onRecord:async e=>{records.push(e);if(kind==='journal_failure'&&e.phase==='export_file_read_refused_restored')throw Error('journal unavailable');return e;},receiptOptions:()=>({}),
+  onRecord:async e=>{
+   if(journalFault===e.phase&&!faultObserved){faultObserved=true;throw Error('journal write failed');}
+   records.push(e);if(kind==='journal_failure'&&e.phase==='export_file_read_refused_restored')throw Error('journal unavailable');return e;},receiptOptions:()=>({}),
   artifactStore:{outputSessionId:'session',stageOutput:async b=>{assert.deepEqual(b,binding);return {artifact_id:'artifact',path:'/private/download.csv',
    release:async()=>{if(kind==='lease_failure')throw Error('lease unavailable');releases++;},retain:async()=>{
-    if(kind==='retain_failure')throw Error('Artifact size or SHA does not match the admitted identity');
+    if(kind==='retain_failure')throw Object.assign(Error('Artifact size or SHA does not match the admitted identity'),{code:'OTHER_ERROR',storage_entry:{reason:'folder_end'}});
+    if(kind==='retain_storage_private')throw Object.assign(Error('private /token/path'),{code:'STORAGE_ENTRY_UNAVAILABLE',storage_entry:{reason:'/token/path'}});
     if(kind==='retain_private')throw Object.assign(new TypeError('private /token/path'),{code:'private-unsafe'});
-    assert.ok(success);retained++;},
-   verify:async()=>{assert.ok(downloadSucceeded);return {artifact_id:'artifact',bytes:57,sha256:'abc'};}};}},
+    assert.ok(downloadSucceeded);retained++;},
+   verify:async()=>{assert.ok(downloadSucceeded);return {artifact_id:'artifact',bytes:57,sha256:'a'.repeat(64)};}};}},
   execute:async code=>{
    if(code.startsWith('async page=>page.evaluate(({tid,ref})'))return {viewport:{width:1024,height:633},ancestors:[]};
    if(code.includes('async function browserArtifactDownload')){
     downloads++;if(kind==='download_transport'){failed=true;throw Error('download call unconfirmed');}
     if(downloadSucceeded)return {operation_id:'export-op:export-download',action_key:'artifact.download',status:'SUCCEEDED',cleanup_complete:true,
-     output:{destination:binding.destination,artifact_id:'artifact',download_completed:true,output_binding:binding,suggested_name:'result.csv'}};
+     output:{destination:binding.destination,artifact_id:'artifact',download_completed:true,output_binding:binding,suggested_name:'task.result.csv'}};
     failed=true;const d=download();if(['ambiguous_download','download_select'].includes(kind)){d.status='AMBIGUOUS';d.effect_possible=true;d.cleanup_complete=false;}
     if(kind==='download_select'){d.phase='selecting';d.error.code='UI_SCAN_LIMIT';}
     return d;
@@ -148,6 +157,7 @@ for(const kind of ['success','download_refusal','ambiguous_download','download_t
     {...node,...(failed&&kind==='foreign_graph'?{node_id:'other'}:{}),verified:true,surface:'graph',locked:failed&&kind==='locked_graph'};
    const match=code.match(/\)\(page, (\{"mode":[\s\S]*?\}), (?:async )?function readPreparedNodeContext/);
    assert.ok(match,'known native observation or gesture');const task=JSON.parse(match[1]);
+   if(task.discover_roots&&task.storage_name==='task.result.csv')outputRowSearches++;
    if(task.mode==='act'){
     const receipt=code.match(/\)\(page, (\{"operation_id":[^\n]*?\}), \(\) =>/);
     assert.ok(receipt,'export navigation uses a browser receipt');
@@ -179,7 +189,8 @@ for(const kind of ['success','download_refusal','ambiguous_download','download_t
     if(tid===workflow.tab_tid){files=false;if(kind==='return_tab_observation')return {status:'AMBIGUOUS',action_key:'ui.act',cleanup_complete:false,error:{code:'UI_SCAN_LIMIT'}};}
     return {status:'SUCCEEDED',effect_possible:true,cleanup_complete:true};
    }
-   if(kind==='observation_initial'&&observationAttempts===0||files&&kind.startsWith('observation_')&&task.root_ref==='ui-csv'&&downloads===0){
+   if(kind==='observation_initial'&&observationAttempts===0||files&&kind.startsWith('observation_')&&task.root_ref==='ui-csv'&&downloads===0
+    ||kind==='late_file_scan_retry'&&task.root_ref==='ui-file-table'&&observationAttempts===0){
     observationAttempts++;
     if(kind==='observation_transport')throw Error('transport unavailable');
     if(!['observation_time','observation_document','observation_root','observation_duplicate','observation_folder','observation_name'].includes(kind)||observationAttempts===1){
@@ -212,6 +223,28 @@ for(const kind of ['success','download_refusal','ambiguous_download','download_t
    }
    if(files&&failed&&kind==='scroll_unobserved'&&!observationFailed){observationFailed=true;throw Error('Export scroll outcome is not freshly observed');}
    const output=snapshot();
+   if(files&&kind==='unsettled_table'){
+    output.ui.elements=output.ui.elements.filter(e=>e.ref!=='ui-csv');
+    if(task.root_ref==='ui-file-table')output.file_storage.status='unobserved';
+   }
+   if(kind.startsWith('late_file_')&&files&&emptyTableReads<2){
+    output.ui.elements=output.ui.elements.filter(e=>e.ref!=='ui-csv');
+    if(task.root_ref==='ui-file-table'){
+     emptyTableReads++;
+     if(task.storage_name==='task.result.csv'&&(kind!=='late_file_second_table'||emptyTableReads===2))output.file_storage.requested_file_cached=true;
+    }
+   }
+   if(kind==='late_file_scan_retry'&&task.discover_roots&&task.storage_name)output.ui.elements=output.ui.elements.filter(e=>e.ref==='ui-csv');
+   if(files&&emptyTableReads){
+    if(kind==='late_file_rows')output.active_tab_ref='ui-remounted-files-tab';
+    if(kind==='late_file_package')output.package_identity={name:'other'};
+    if(kind==='late_file_folder')output.file_storage.directory='/other';
+    if(kind==='late_file_workflow')output.workflow_ref.prefix='MF;TF-other';
+    if(kind==='late_file_tab')output.workflow_ref.tab_tid='other-tab';
+    if(kind==='late_file_document')output.dom_epoch.document='other-document';
+    if(kind==='late_file_cancelled')cancellation.abort(Error('caller stopped'));
+    if(kind==='late_file_deadline'&&ctx.deadline>Date.now()+4000)ctx.deadline=Date.now()+3000;
+   }
    if(files&&observationAttempts&&kind==='observation_document')output.dom_epoch.document='foreign-browser';
    if(files&&observationAttempts&&kind==='observation_duplicate')output.ui.elements.push({...output.ui.elements.find(e=>e.ref==='ui-csv'),ref:'ui-duplicate'});
    if(files&&observationAttempts&&kind==='observation_root')output.ui.elements=output.ui.elements.filter(e=>e.ref!=='ui-csv');
@@ -231,9 +264,59 @@ for(const kind of ['success','download_refusal','ambiguous_download','download_t
    return {status:'SUCCEEDED',output};
   }};
  const cancellation=new AbortController();
- const ctx={...node,node,workflow_ref:workflow,execution:{status:'completed',execution_id:'exec'},deadline:Date.now()+10000,signal:cancellation.signal};
- const result=await readNativeExportFile(options,ctx,{destination:'/user/result.csv',configured:{destination_check:{verified:true,destination:'/user/result.csv',existed:false}}},
-  {verified:true,owner_verified:true,status:'completed',execution_id:'exec'}).catch(e=>e);
+ const ctx={...node,node,workflow_ref:workflow,execution:{status:'completed',execution_id:'exec'},deadline:Date.now()+(kind==='unsettled_table'?45000:10000),signal:cancellation.signal};
+ const read=context=>readNativeExportFile(options,context,{destination:binding.destination,configured:{destination_check:{verified:true,destination:binding.destination,existed:false}}},
+  {verified:true,owner_verified:true,status:'completed',execution_id:'exec'});
+ if(kind==='P4'){
+  const {job}=await stoppedExport(undefined,{probe:{condition:'P4',packagePath:'/user/task.lgp'},onRecord:options.onRecord,
+   readOutput:async(_,context)=>({verified:true,cleanup_complete:true,status:'complete',ports:[],execution_id:context.execution.execution_id,evidence_ref:context.receipt_id,file_artifacts:[await read(context)]})});
+  // This fixture has no native finish gesture receipt. The file reader
+  // proves its own cleanup; the enclosing operation still requires that receipt.
+  assert.equal(job.outcome.status,'AMBIGUOUS');assert.equal(job.outcome.output.pending_phase,'read');
+  assert.equal(job.outcome.output.execution.status,'completed');
+  const proof=records.find(e=>e.phase==='export_file_read_refused_restored')?.proof;
+  assert.ok(proof?.lease_released&&proof.restored.quiet&&proof.restored.node_context.node_id===node.node_id);
+  assert.deepEqual([proof.failure.step,proof.failure.code],['file_row_observation','EXPORT_FILE_ROW_UNAVAILABLE']);
+  const marker=records.find(e=>e.phase==='acceptance_fault_triggered');
+  assert.deepEqual([marker.condition,marker.destination,marker.execution_id,marker.node,marker.receipt_id],['P4',binding.destination,'exec',node,'export-op:read']);
+  assert.equal(outputRowSearches,0);assert.equal(downloads,0);assert.equal(releases,1);assert.equal(retained,0);
+  assert.ok(records.indexOf(marker)<records.findIndex(e=>e.phase==='export_file_read_refused_restored'));
+  assert.equal((await read(ctx)).artifact_id,'artifact');assert.equal(outputRowSearches,1);assert.equal(downloads,1);assert.equal(retained,1);return;
+ }
+ const result=await read(ctx).catch(e=>e);
+ if(journalFault)assert.equal(faultObserved,true);
+ if(kind==='success'&&journalFault){
+  assert.ok(result instanceof Error);
+  assert.equal(result.nodePhaseRefusal,undefined);
+  const afterRetain=journalFault==='export_file_read_completed';
+  assert.deepEqual([downloads,retained,releases,files],[1,afterRetain?1:0,0,!afterRetain]);
+  assert.equal(records.some(r=>r.phase==='export_file_bytes_verified'),afterRetain);
+  assert.equal(records.some(r=>r.phase==='export_file_read_completed'),false);
+  const {job}=await stoppedExport(undefined,{readOutput:async()=>{throw result;}});
+  assert.equal(job.outcome.status,'AMBIGUOUS');assert.equal(job.outcome.output.pending_phase,'read');
+  assert.deepEqual(job.outcome.output.output,{status:'not_refreshed',evidence_ref:null,ports:[]});
+  return;
+ }
+ if(kind==='unsettled_table'){
+  assert.deepEqual(result.nodePhaseRefusal?.proof.failure,{step:'storage_navigation',code:null,kind:'Error',reason:null},String(result.stack));
+  assert.equal(records.some(e=>e.phase==='export_file_observation_unsettled'),!journalFault);
+  assert.equal(downloads,0);
+ }
+ if(journalFault&&success){
+  assert.deepEqual([result.destination,result.execution_id,result.bytes,result.sha256,downloads,retained,files],
+   [binding.destination,binding.execution_id,57,'a'.repeat(64),1,1,false],String(result.stack));
+ }
+ if(kind.startsWith('late_file_')&&!success){
+  assert.equal(downloads,0);assert.equal(retained,0);assert.ok(result instanceof Error);
+  if(kind==='late_file_deadline'){assert.equal(result.nodePhaseRefusal?.proof.failure.code,'EXPORT_SEARCH_TIME_EXHAUSTED');assert.equal(files,false);assert.equal(releases,1);}
+  assert.ok(gestures.every(tid=>tid.endsWith('btnFilestorage')||tid.endsWith('btnRefresh')||tid===workflow.tab_tid));return;
+ }
+ if(kind.startsWith('late_file_')&&success){
+  assert.deepEqual([result.destination,result.execution_id,result.bytes,result.sha256],
+   [binding.destination,binding.execution_id,57,'a'.repeat(64)],JSON.stringify(result.nodePhaseRefusal?.proof.failure));
+  assert.equal(downloads,1);
+  assert.deepEqual(gestures,['MF;cntMain;tlbMainToolbar;btnFilestorage',filesWorkflow.prefix+';FileStorageForm;btnRefresh',workflow.tab_tid]);
+ }
  if(success){assert.equal(result.artifact_id,'artifact',String(result.stack));assert.equal(retained,1);assert.equal(releases,0);}
  else if(blocked){assert.ok(result instanceof Error);assert.equal(result.nodePhaseRefusal,undefined);assert.equal(retained,0);
   if(['mutating','unknown_gesture'].includes(kind)){assert.equal(releases,0);assert.equal(gestures.includes(workflow.tab_tid),false);}
@@ -255,16 +338,23 @@ for(const kind of ['success','download_refusal','ambiguous_download','download_t
   assert.equal(gestures.filter(t=>t.endsWith('btnFilestorage')).length,kind==='observation_initial'?0:1,'never repeat the storage-opening gesture');
   assert.equal(downloads,success?1:0);
   const scans=records.filter(r=>r.phase==='export_file_observation_scan_refused');
-  assert.equal(scans.length,kind==='observation_time_exhausted'?3:['observation_time','observation_document','observation_root','observation_duplicate','observation_folder','observation_name','observation_deadline','observation_cancelled'].includes(kind)?1:0);
+  const expected=kind==='observation_time_exhausted'?3:['observation_time','observation_document','observation_root','observation_duplicate','observation_folder','observation_name','observation_deadline','observation_cancelled'].includes(kind)?1:0;
+  assert.equal(scans.length,expected-(journalFault==='export_file_observation_scan_refused'?1:0));
   assert.ok(scans.every(r=>r.scope==='region'&&r.limit_kind==='time'&&r.scan_stage==='controls'));
   if(kind==='observation_time_exhausted')assert.equal(scans.at(-1).retry,false);
  }
  assert.equal(records.some(r=>r.phase==='export_file_bytes_verified'),downloadSucceeded);
  assert.equal(records.some(r=>r.phase==='export_file_read_completed'),success);
+ if(['no_scroll_owner','folder_end'].includes(kind)){
+  assert.equal(downloads,0);
+  assert.deepEqual(records.find(r=>r.phase==='export_file_read_refused_restored').proof.failure,
+   {step:'storage_navigation',code:'STORAGE_ENTRY_UNAVAILABLE',kind:'Error',reason:kind});
+ }
  if(downloadSucceeded&&!success&&!blocked){
   const failure=result.nodePhaseRefusal.proof.failure;
   assert.equal(failure.step,kind==='verified_return_observation'?'return_workspace_roots':kind.startsWith('return_tabs_')?'return_tabs_observation':'retain_file');
-  assert.equal(failure.code,kind==='verified_return_observation'||kind==='return_tabs_other'?'UI_SCAN_LIMIT':kind==='return_tabs_exhausted'?'UI_ROOT_STALE':null);
+  assert.equal(failure.code,{verified_return_observation:'UI_SCAN_LIMIT',return_tabs_other:'UI_SCAN_LIMIT',return_tabs_exhausted:'UI_ROOT_STALE',
+   retain_failure:'OTHER_ERROR',retain_storage_private:'STORAGE_ENTRY_UNAVAILABLE'}[kind]??null);
   assert.equal(failure.kind,kind==='retain_private'?'TypeError':'Error');
   assert.equal(failure.reason,kind==='retain_failure'?'Artifact size or SHA does not match the admitted identity':null);
   assert.deepEqual(records.find(r=>r.phase==='export_file_read_refused_restored').proof.failure,failure);
@@ -289,4 +379,4 @@ for(const kind of ['success','download_refusal','ambiguous_download','download_t
   assert.equal(gestures.filter(t=>t.endsWith('FileStorageForm;colName_user')).length,success?1:0);
   assert.equal(downloads,success?1:0);
  }
-});
+}
