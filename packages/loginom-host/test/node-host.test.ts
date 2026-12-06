@@ -1471,16 +1471,30 @@ test("the Node Host checks live Loginom directly with an environment proxy", asy
 }, 15_000)
 
 test.each([
-  { name: "two four-second reads", own: 4_000, peer: 4_000, access: { kind: "other_conversation", sessionId: "ses_writer" } },
+  {
+    name: "two four-second reads followed by a quick confirmation",
+    own: 4_000, peer: 4_000, confirmation: 0,
+    access: { kind: "other_conversation", sessionId: "ses_writer" },
+  },
   { name: "silent peer", own: 4_000, peer: null, access: { kind: "read_only", lockMarker: "present", ownWindowsChecked: false } },
   { name: "silent current window", own: null, peer: 4_000, access: { kind: "unread" } },
   { name: "two immediate reads", own: 0, peer: 0, access: { kind: "other_conversation", sessionId: "ses_writer" } },
   {
-    name: "observed writer and a silent peer",
+    name: "a silent peer leaves no time to confirm the reported writer",
     own: 0, peer: 0, incompletePeers: true,
-    access: { kind: "other_conversation", sessionId: "ses_writer", ownWindowsChecked: false },
+    access: { kind: "read_only", lockMarker: "present", ownWindowsChecked: false },
   },
-])("Dock prepare enriches its reply within one deadline: $name", async ({ own, peer, incompletePeers, access }) => {
+  {
+    name: "writer releases the package before the current window answers",
+    own: 0, peer: 0, releasesPackage: true,
+    access: { kind: "read_only", lockMarker: "not_observed" },
+  },
+  {
+    name: "writer confirmation uses the remaining budget",
+    own: 4_000, peer: 0, confirmation: null,
+    access: { kind: "read_only", lockMarker: "present", ownWindowsChecked: false },
+  },
+])("Dock prepare enriches its reply within one deadline: $name", async ({ own, peer, confirmation = peer, incompletePeers, releasesPackage, access }) => {
   const directory = await mkdtemp(join(fixture.directory, "prepare-access-"))
   const resources = join(directory, "resources")
   const root = join(directory, "profile")
@@ -1494,8 +1508,11 @@ test.each([
   await symlink(fixture.node, join(resources, "bin", process.platform === "win32" ? "node.exe" : "node"))
   await writeFile(join(resources, "resource-manifest.json"), JSON.stringify({ endpoint: "http://example.test" }))
   await writeFile(join(resources, "runtime/src/managed-entry.mjs"), `
+    import { existsSync, writeFileSync } from 'node:fs';
     let writer, silent;
+    let writerReads = 0;
     const packagePath = ${JSON.stringify(packagePath)};
+    const released = ${JSON.stringify(releasesPackage ? join(directory, "package-released") : null)};
     process.on('message', m => {
       const send = result => process.send({id:m.id,result});
       if (m.operation === 'start') {
@@ -1509,7 +1526,23 @@ test.each([
         ...(!writer && !silent && {packagePath}),
       });
       if (m.operation === 'packageAccess') {
-        const delay = silent ? null : writer ? ${JSON.stringify(peer)} : ${JSON.stringify(own)};
+        if (released) {
+          if (writer) {
+            if (existsSync(released)) return send({packages:[]});
+            send({packages:[{path:packagePath,readOnly:false}]});
+            writeFileSync(released, '');
+            return;
+          }
+          const timer = setInterval(() => {
+            if (!existsSync(released)) return;
+            clearInterval(timer);
+            send({packages:[{path:packagePath,readOnly:true}],lockMarker:'not_observed'});
+          }, 5);
+          return;
+        }
+        if (silent) return;
+        let delay = ${JSON.stringify(own)};
+        if (writer) delay = writerReads++ === 0 ? ${JSON.stringify(peer)} : ${JSON.stringify(confirmation)};
         if (delay === null) return;
         setTimeout(() => send(writer ? {packages:[{path:packagePath,readOnly:false}]}
           : {packages:[{path:packagePath,readOnly:true}],lockMarker:'present'}), delay);

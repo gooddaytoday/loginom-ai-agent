@@ -1789,11 +1789,20 @@ export async function createLoginomHost(options: {
       if ((await service.api.status()).generation !== generation || !live(chat, current)) return unavailable
       const holders = observations.filter((peer) => peer.writes && live(peer.key, peer.child))
       const holder = holders.length === 1 ? holders[0] : undefined
-      if (holder?.sessionId) return {
-        packagePath, kind: "other_conversation", sessionId: holder.sessionId,
-        ...(observations.some((peer) => peer.unread) && { ownWindowsChecked: false }),
-      }
       const lockMarker = observed?.lockMarker ?? "unknown"
+      if (holder?.sessionId) {
+        // A live peer can release the package while the other reads are pending.
+        const runtime = readyRuntimes.get(holder.child)
+        const confirmed = runtime && await observe(runtime)
+        if ((await service.api.status()).generation !== generation || !live(chat, current)) return unavailable
+        if (!confirmed || !live(holder.key, holder.child))
+          return { packagePath, kind: "read_only", lockMarker, ownWindowsChecked: false }
+        if (confirmed.packages.some((pkg) => pkg.path === packagePath && !pkg.readOnly)) return {
+          packagePath, kind: "other_conversation", sessionId: holder.sessionId,
+          ...(observations.some((peer) => peer.unread) && { ownWindowsChecked: false }),
+        }
+        holder.writes = false
+      }
       const ownWindowsChecked =
         observations.every((peer) => peer.writes === false && live(peer.key, peer.child)) &&
         [...children].every(([key, child]) => key === chat || !conversations.has(child) || peers.get(key) === child)
