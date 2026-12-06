@@ -14,6 +14,7 @@ import {preflightBooleanBindings} from '../lib/variable-binding-source.mjs';
 import {booleanBindingSchema} from '../lib/variable-binding-parameters.mjs';
 import {validateGroupingParameters} from '../lib/grouping-parameters.mjs';
 import {validateSortingParameters} from '../lib/sorting-parameters.mjs';
+import {compactNodeResult} from '../lib/user-results.mjs';
 for(const cleanup of [true,false])test('proved native error uses NODE_EXECUTION_FAILED and standard release; cleanup='+cleanup,async()=>{
  const f=fixture(),message='Количество строк (2) в обучающем наборе не должно быть меньше количества коэффициентов (4) модели';
  f.drivers.finish=async()=>{throw Object.assign(Error(message),{nodeExecutionFailure:{code:'NODE_EXECUTION_FAILED',message,native:{source:'loginom_error_toast'}}});};
@@ -47,6 +48,36 @@ function fixture({badPhase,badResult,failJournal,failAfter,signal}={}){
  const run=(r=request(),extra={})=>applyNode({request:r,operation,handlers,drivers,record,signal,now:()=>time,...extra});
  return {run,calls,records,operation,handlers,drivers,setTime:v=>{time=v}};
 }
+test('verified relink receipt survives node checkpoint and compact model delivery',async()=>{
+ const f=fixture(),prepare=f.drivers.prepareTarget,r=request();r.finish='done';r.read.ports=[];
+ const removed={source:'original',output:0,target:'node1',input:0},created={source:'filter',output:1,target:'node1',input:0};
+ f.drivers.prepareTarget=async(...args)=>({...await prepare(...args),target:{replaced_links:[{removed:{...removed,guid:'native-link'},created}]}});
+ const result=await f.run(r);assert.equal(result.status,'SUCCEEDED');
+ assert.deepEqual(result.replaced_links,[{removed,created}]);
+ const reply=compactNodeResult({operation_id:'apply1',state:'settled',outcome:{status:result.status,output:result}});
+ assert.deepEqual(reply.replaced_links,result.replaced_links);
+ const {nodeApplyResultSchema}=await import('../lib/node-result-schema.mjs');
+ const {AjvJsonSchemaValidator}=await import('@modelcontextprotocol/sdk/validation/ajv');
+ const {userResultSchema}=await import('../lib/user-results.mjs');
+ const validator=new AjvJsonSchemaValidator();
+ for(const [schema,value] of [[nodeApplyResultSchema,result],[userResultSchema,reply]]){
+  const validation=validator.getValidator(schema)(value);assert.equal(validation.valid,true,validation.errorMessage);
+ }
+});
+test('successful text preview tells the caller to continue on its existing import node',async()=>{
+ const f=fixture(),r=request();
+ r.parameters={preview_only:true};r.finish='close';r.read.ports=[];
+ f.drivers.finish=async()=>({verified:true,cleanup_complete:true,mode:'close',execution_started:false,
+  settings_applied:false,draft_discarded:true,server_profile:{destination:'/example/input.csv'}});
+ const result=await f.run(r);
+ assert.equal(result.status,'SUCCEEDED');
+ assert.equal(result.node.node_id,'node1');
+ assert.equal(result.configuration.status,'discarded');
+ assert.equal(result.next_step?.tool,'dock_node_apply');
+ assert.match(result.next_step.instruction,/target.kind="existing".*target.ref.*node/);
+ const reply=compactNodeResult({operation_id:r.operation_id,state:'settled',outcome:{status:result.status,output:result}});
+ assert.deepEqual(reply.next_step,result.next_step);
+});
 for(const [type,mode,parameter] of [['transform.group_data','aggregate','/sort_result'],['transform.sorting','keys','/compare_with_locale']])
 test(type+' target preflight retains the builtin source node required by v040',async()=>{
  const f=fixture(),p=request(),source={document_id:'doc',workflow_id:'workflow',node_id:'variables'},table={...source,node_id:'table'};
@@ -143,6 +174,14 @@ for(const mode of ['done','execute'])test('Import reports its observed Finish ca
  assert.match(result.warnings.join(' '),/settings:\{\}/);
  assert.match(result.warnings.join(' '),/node1/);
  assert.deepEqual(await f.run(p),result);
+});
+test('a Text Import caption confirmed on the first apply does not suggest a second apply',async()=>{
+ const f=fixture(),p=request(),finish=f.drivers.finish;
+ f.drivers.finish=async mode=>({...await finish(mode),node_label:p.target.label});
+ const result=await f.run(p);
+ assert.equal(result.status,'SUCCEEDED');
+ assert.match(result.warnings.join(' '),/observed caption "Import"/);
+ assert.doesNotMatch(result.warnings.join(' '),/NEW dock_node_apply/);
 });
 test('full shell orders configuration before execution and binds empty fresh output',async()=>{
  const f=fixture(),r=await f.run();assert.equal(r.status,'SUCCEEDED');assert.equal(r.execution.status,'completed');assert.equal(r.output.ports[0].row_count,0);
@@ -375,6 +414,11 @@ test('source validation preserves a bounded cause and partial effects without fi
  const result=await f.run();assert.equal(result.status,'AMBIGUOUS');assert.equal(result.pending_phase,'configure');
  assert.equal(result.error.cause.code,'WIZARD_SOURCE_VALIDATION_FAILED');assert.equal(result.error.cause.message.length,240);
  assert.ok(!JSON.stringify(result).includes('must not escape'));assert.ok(!f.calls.includes('finish'));
+ const reply=compactNodeResult({operation_id:'apply1',state:'settled',outcome:{status:result.status,effect_possible:true,cleanup_complete:false,error:result.error,output:result}});
+ assert.equal(reply.next_step.tool,'dock_operation_inspect');
+ assert.match(reply.next_step.instruction,/SAME import node/);
+ assert.match(reply.next_step.instruction,/dock_artifact_deliver.*dock_storage_source/);
+ assert.match(reply.next_step.instruction,/XML/);
  const count=f.calls.length;await assert.rejects(f.run(request(),{resume:true}),/unresolved/);assert.equal(f.calls.length,count);
 });
 test('native step diagnostics survive a previously unlisted Loginom failure code',async()=>{
@@ -600,6 +644,31 @@ test('invalid Duplicates input ends conclusively only with durable unchanged-dra
   const r=await f.run(p);assert.equal(r.status,failure==='none'?'FAILED':'AMBIGUOUS',failure);
   assert.equal(r.cleanup_complete,failure==='none',failure);assert.equal(r.pending_phase,failure==='none'?null:'input_mapping',failure);
   assert.ok(!f.calls.includes('configure')&&!f.calls.includes('execute'));
+ }
+});
+
+test('new Join input 0 refusal settles only with owned and durably acknowledged Close',async()=>{
+ for(const fault of [null,'existing','owner','transport','cleanup','journal']){
+  const f=fixture({failJournal:fault==='journal'?'node_phase_refused':undefined}),p=request();
+  const node={document_id:'doc',workflow_id:'workflow',node_id:'node1'};
+  p.target=fault==='existing'?{kind:'existing',type:'transform.join_data',ref:node}:{...p.target,type:'transform.join_data'};
+  p.mode='inner';
+  p.inputs=['left','right'].map((node_id,input)=>({source:{...node,node_id},input,output:0}));
+  f.handlers.set(p.target.type,{...f.handlers.get('imports.text'),modes:['inner']});
+  f.operation.cleanupConfirmed=fault!=='cleanup';
+  f.operation.transportUncertain=fault==='transport';
+  const closed={verified:true,cleanup_complete:true,draft_discarded:true,settings_applied:false,mode:'close',execution_started:false,
+   node_context:{...node,node_id:fault==='owner'?'foreign':node.node_id,verified:true,surface:'graph',locked:false}};
+  f.drivers.mapPorts=async()=>{throw Object.assign(Error('Join input changed after validation'),{nodePhaseRefusal:{
+   phase:'input_mapping',status:'FAILED',effect_possible:true,cleanup_complete:true,settings_unchanged:true,
+   verification:'join_first_input_schema_refused',proof:{closed},
+  }});};
+  const r=await f.run(p);
+  assert.equal(r.status,fault?'AMBIGUOUS':'FAILED',fault);
+  assert.equal(r.effect_possible,true,fault);
+  assert.equal(r.cleanup_complete,!fault,fault);
+  assert.equal(r.pending_phase,fault?'input_mapping':null,fault);
+  assert.ok(!f.calls.includes('open')&&!f.calls.includes('configure')&&!f.calls.includes('execute'));
  }
 });
 
@@ -863,6 +932,7 @@ for(const failure of [null,'owner','operation','mode','settings','digest','close
   const e=Error('JavaScript existing lifecycle preserves observed schema');
   e.nodePhaseRefusal={phase:'target',status:'FAILED',effect_possible:true,cleanup_complete:true,settings_unchanged:true,verification:'javascript_existing_schema_mode_refused',proof:{
    node:p.target.ref,owner:{...p.target.ref,operation_id:p.operation_id,ui_epoch:1},admission_id:'00000000-0000-4000-8000-000000000000',observed_schema_mode:'code',requested_schema_mode:'declared',
+   unconfigured:false,reason:'configured_schema_preserved',
    source_identity:{source_sha256:'a'.repeat(64),source_utf8_bytes:0,source_lf_lines:1},settings:{generation:true,grids:[]},settings_sha256:javascriptSourceSettingsDigest({generation:true,grids:[]}),
    source_read_discard_verified:true,settings_unchanged:true,editor_mutation_started:false,explicit_execute_requested:false}};
   const proof=e.nodePhaseRefusal.proof;
@@ -943,4 +1013,42 @@ for(const owned of [false,true])test('W1 variable output requires an owned compl
 for(const code of ['BINDING_TYPE_MISMATCH','BINDING_NULL_UNSUPPORTED'])test('binding refusal keeps its public reason '+code,async()=>{
  const f=fixture();f.drivers.prepareTarget=async()=>{throw Object.assign(Error(code+': /groups/0/0/value'),{nodePhaseRefusal:{phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true}});};
  const r=await f.run();assert.equal(r.error.code,code);assert.equal(r.status,'NOT_APPLIED');assert.equal(r.effect_possible,false);
+});
+// LAB-1963: a REST variable-port refusal before any gesture keeps no draft; release the node through the same proof.
+for(const fault of [null,'other-node','transport','receipt','effect','phase','journal'])test('REST no-effect variable mapping refusal is released through guarded release: '+fault,async()=>{
+ const f=fixture({failJournal:fault==='journal'?'node_operation_released':undefined}),p=request();p.target.type=fault==='other-node'?'imports.text':'integration.rest_request';p.mode='request';f.handlers.set(p.target.type,{...f.handlers.get('imports.text'),modes:['request']});
+ f.drivers.mapPorts=async()=>{f.operation.lastReceipt={id:'apply1:n8',operation_id:'apply1:n8',action_key:'node.variables.variable_mapping.internal'};
+  if(fault==='transport')f.operation.transportUncertain=true;
+  const effect=fault==='effect';
+  throw Object.assign(Error('Port opening blocked'),{receipt:{operation_id:fault==='receipt'?'other':'apply1:n8',action_key:'node.variables.variable_mapping.internal',phase:fault==='phase'?'variable_mapping_read':'variable_mapping',status:effect?'AMBIGUOUS':'NOT_APPLIED',effect_possible:effect,cleanup_complete:!effect,output:{status:effect?'AMBIGUOUS':'NOT_APPLIED',verified:false,effect_possible:effect,cleanup_complete:!effect,error:'page.evaluate: Error: Port opening blocked'},error:{code:'CROSSTABLE_VARIABLE_STEP_UNCONFIRMED',message:'page.evaluate: Error: Port opening blocked'}}});};
+ f.drivers.releasePending=async()=>{f.calls.push('release-rest-variable-refusal');return {verified:true,cleanup_complete:true,node_context:{document_id:'doc',workflow_id:'workflow',node_id:'node1'},cleanup:{wizard_closed:false}};};
+ const r=await f.run(p);assert.equal(r.status,fault?'AMBIGUOUS':'FAILED',JSON.stringify(r.error));assert.equal(r.cleanup_complete,!fault);assert.equal(r.pending_phase,fault?'input_mapping':null);assert.equal(r.error.code,'NODE_APPLY_STOPPED');
+ assert.equal(f.calls.includes('release-rest-variable-refusal'),!fault||fault==='journal');assert.ok(!f.calls.includes('configure')&&!f.calls.includes('execute'));
+});
+for(const field of ['created','configured','executed','unconnected_verified'])test('add_only needs verified '+field+' in the target receipt',async()=>{
+ const f=fixture(),prepare=f.drivers.prepareTarget;
+ const args={...request(),mode:'add_only',finish:'done',read:{ports:[],sample_rows:0,require_exact_numbers:false}};
+ const target={created:true,configured:false,executed:false,unconnected_verified:true};
+ delete target[field];
+ f.drivers.prepareTarget=async(...parameters)=>({...await prepare(...parameters),target,effect_possible:true});
+ const result=await f.run(args);
+ assert.equal(result.status,'AMBIGUOUS');
+ assert.match(result.error.message,/Creation without configuration was not verified/);
+ assert.ok(!f.records.some(e=>e.phase==='node_checkpoint'));
+ assert.ok(!f.calls.includes('open'));
+});
+
+// LAB-2024: a caption Done did not preserve keeps its own public code. Done has
+// already committed, so the node_finish effect is possible and unresolved.
+test('node_finish caption refusal is public NODE_LABEL_NOT_PRESERVED, never NODE_APPLY_STOPPED',async()=>{
+ const f=fixture();f.handlers.get('imports.text').output_wizard='separate';
+ const message='NODE_LABEL_NOT_PRESERVED: Done left caption "Revenue по Region" instead of target.label';
+ f.drivers.finish=async mode=>{f.calls.push('finish:'+mode);throw Error(message);};f.drivers.finishGraph=async()=>{throw Error('unexpected graph finish');};
+ const result=await f.run();
+ assert.equal(result.error.code,'NODE_LABEL_NOT_PRESERVED');assert.equal(result.error.message,message);
+ assert.equal(result.status,'AMBIGUOUS');assert.equal(result.effect_possible,true);assert.equal(result.pending_phase,'node_finish');
+ assert.deepEqual(f.calls.filter(c=>c.startsWith('finish')),['finish:done']);assert.ok(!f.calls.includes('execute')&&!f.calls.includes('read'));
+ const {nodeApplyResultSchema}=await import('../lib/node-result-schema.mjs');
+ const {AjvJsonSchemaValidator}=await import('@modelcontextprotocol/sdk/validation/ajv');
+ const validation=new AjvJsonSchemaValidator().getValidator(nodeApplyResultSchema)(result);assert.equal(validation.valid,true,validation.errorMessage);
 });

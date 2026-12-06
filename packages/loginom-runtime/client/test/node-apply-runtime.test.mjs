@@ -1,11 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createActionRuntime,parseCapabilityResult} from '../lib/executor.mjs';
+import {validateNodeApplyRequest} from '../lib/node-apply.mjs';
+import {createCandidateNodeSupport} from '../lib/node-support.mjs';
 import vm from 'node:vm';
 import {AjvJsonSchemaValidator} from '@modelcontextprotocol/sdk/validation/ajv';
 import {nodeJobResultSchema,nodeApplyResultSchema} from '../lib/node-result-schema.mjs';
 import {inspectPendingWizardOpen} from '../lib/node-wizard-open.mjs';
 import {preflightCalculatorSource} from '../lib/calculator-preflight.mjs';
+import {prepareImportBinding,settleImportBindingBeforeTarget} from '../lib/import-bindings.mjs';
 import {actions} from './support/executor-fixture.mjs';
 import {compactActionResult,compactNodeResult} from '../lib/user-results.mjs';
 import {mkdtemp,rm} from 'node:fs/promises';
@@ -18,8 +21,8 @@ const workflow={workflow_id:'wf',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br
 const request=()=>({operation_id:'apply',contract_revision:'1.0.0',document_id:'doc',workflow_ref:workflow,
  target:{kind:'new',type:'imports.text',label:'Source',position:{x:320,y:280}},inputs:[],mode:'delimited',parameters:{},mappings:[],finish:'done',
  read:{ports:[],sample_rows:0,require_exact_numbers:false},budgets:{configure_ms:10000,execute_ms:10000,total_ms:30000}});
-function fixture({execute=async()=>{throw Error('Unexpected public transport')},wrapDrivers,now=Date.now,pinnedActions=new Map(),browserRecovery=false,record=async e=>e}={}){
- const calls=[],events=[];const graph={complete:true,document_id:'doc',workflow_ref:workflow,nodes:[],links:[],foreign_links:[]};
+function fixture({execute=async()=>{throw Error('Unexpected public transport')},wrapDrivers,wrapAdapter,now=Date.now,pinnedActions=new Map(),browserRecovery=false,record=async e=>e}={}){
+ const calls=[],events=[];const graph={complete:true,interaction_ready:true,document_id:'doc',workflow_ref:workflow,nodes:[],links:[],foreign_links:[]};
  const adapter={observe:async()=>structuredClone(graph),preflight:async()=>{},positionMatches:(n,p)=>JSON.stringify(n.position)===JSON.stringify(p),reconcile:async()=>({verified:true,cleanup_complete:true}),mutate:async e=>{calls.push(e.kind);if(e.kind==='create')graph.nodes.push({ref:{document_id:'doc',workflow_id:'wf',node_id:'new'},type:e.parameters.type,label:'Source',position:e.parameters.position,inputs:[],outputs:[0]});return {status:'SUCCEEDED',cleanup_complete:true};}};
  const ok=(name,extra={})=>async()=>{calls.push(name);return {verified:true,cleanup_complete:true,effect_possible:false,...extra}};
  const handler={revision:'1',modes:['delimited'],validate:()=>{},configure:ok('configure')};
@@ -28,7 +31,7 @@ function fixture({execute=async()=>{throw Error('Unexpected public transport')},
  let failRecord;
  const handlers=new Map([['imports.text',handler]]);
  const runtime=createActionRuntime({pinned:{actions:pinnedActions,selectors:new Map(),pins:{}},allowCandidate:pinnedActions.size>0,execute,now,
-  browserRecovery,nodeTargetAdapterFactory:()=>adapter,nodeApplyHandlers:handlers,nodeApplyDriverFactory:context=>wrapDrivers?wrapDrivers(context,drivers):drivers,
+  browserRecovery,nodeTargetAdapterFactory:options=>wrapAdapter?wrapAdapter(adapter,options):adapter,nodeApplyHandlers:handlers,nodeApplyDriverFactory:context=>wrapDrivers?wrapDrivers(context,drivers):drivers,
   onRecord:async e=>{events.push(e);if(e.phase===failRecord)throw Error('disk unavailable');return record(e);}});
  return {runtime,adapter,calls,events,graph,drivers,handler,handlers,failRecord:p=>{failRecord=p}};
 }
@@ -75,6 +78,50 @@ for(const variant of ['absent','opened','missing-node','unknown-receipt','change
   assert.throws(()=>f.runtime.assertPreparationAllowed());
  }
 });
+for(const action of ['resume','release'])test('inspect and '+action+' a retained variable mapping under stricter admission',async()=>{
+ const node={document_id:'doc',workflow_id:'wf',node_id:'saved'};
+ let opens=0;
+ const f=fixture({wrapDrivers:(_context,drivers)=>({...drivers,
+  async openWizard(){
+   if(++opens===1)throw Error('original opening reply lost');
+   return {verified:true,cleanup_complete:true};
+  },
+  async verifyPendingOpen(){
+   return {wizard_open:false,verified:true,cleanup_complete:true,effect_possible:false};
+  },
+  async releasePending(){
+   return {verified:true,cleanup_complete:true,node_context:node,cleanup:{wizard_closed:true}};
+  },
+ })});
+ f.graph.nodes.push({ref:node,type:'imports.text',label:'Saved',inputs:[],outputs:[0]});
+ f.handler.variable_inputs={variables:[0]};
+ const r={...request(),target:{kind:'existing',type:'imports.text',ref:node},
+  mappings:[{kind:'variables',direction:'input',port:0}]};
+ f.runtime.startNodeApply(r);
+ const stopped=await f.runtime.waitNodeApply(r.operation_id,{timeoutMs:1000});
+ assert.equal(stopped.outcome.output.pending_phase,'open');
+
+ // Model a stored request whose mapping was accepted before tighter admission.
+ f.handler.variable_inputs={};
+ f.handler.validate=(_parameters,_mode,req)=>assert.deepEqual(req.mappings,[]);
+ assert.throws(()=>f.runtime.startNodeApply({...r,operation_id:'fresh'}),/Unsupported mapping/);
+ const inspected=await f.runtime.inspect({operationId:r.operation_id});
+ assert.equal(inspected.output.state,'pending');
+ if(action==='resume'){
+  f.runtime.startNodeApply({operation_id:r.operation_id},{resume:true});
+  const resumed=await f.runtime.waitNodeApply(r.operation_id,{timeoutMs:1000});
+  assert.equal(resumed.outcome.status,'SUCCEEDED',JSON.stringify(resumed.error??resumed.outcome.error));
+  assert.equal(opens,2);
+ }else{
+  const released=await f.runtime.recover(r.operation_id,{strategy:'abandon_operation',recoveryOperationId:'release'});
+  assert.equal(released.status,'SUCCEEDED');
+  assert.equal(released.output.original_outcome.error.code,'NODE_OPERATION_RELEASED');
+  assert.equal(released.output.original_outcome.cleanup_complete,true);
+  assert.equal(opens,1);
+ }
+ assert.ok(!f.calls.includes('create'));
+});
+
 test('node drivers carry plain observations and typed outcomes through the real bridge parser',async()=>{
  let observed;
  const f=fixture({execute:async code=>{
@@ -147,10 +194,189 @@ test('apply owns the accepted graph driver, inspect and replay under one ID',asy
  const count=f.calls.length;assert.deepEqual(await f.runtime.runNodeApply(request()),result);assert.equal(f.calls.length,count);
  f.runtime.assertPreparationAllowed();assert.ok(!f.runtime.tools.some(t=>t.name.includes('node_apply')));
 });
+test('add_only creates any admitted palette type through the graph without a configuration handler',async()=>{
+ const f=fixture({wrapDrivers:()=>{throw Error('Configuration driver must not be constructed');}});
+ const args={...request(),target:{...request().target,type:'transform.sorting'},mode:'add_only',
+  finish:'done',read:{ports:[],sample_rows:0,require_exact_numbers:false}};
+ await f.runtime.startNodeApply(args);
+ const job=await f.runtime.waitNodeApply(args.operation_id,{timeoutMs:1000});
+ assertJob(job);
+ assert.equal(job.outcome.status,'SUCCEEDED',JSON.stringify(job.outcome));
+ assert.equal(job.outcome.output.configuration.status,'not_requested');
+ assert.deepEqual(job.outcome.output.node,{document_id:'doc',workflow_id:'wf',node_id:'new'});
+ assert.deepEqual(f.calls,['create']);
+ await f.runtime.startNodeApply(args);
+ assert.deepEqual(f.calls,['create']);
+});
+
+function addOnlyWindowFixture(browserRecovery){
+ const f=fixture({browserRecovery}),mutate=f.adapter.mutate;
+ f.adapter.mutate=async effect=>{
+  await mutate(effect);
+  if(effect.parameters.add_only){
+   f.graph.nodes[0].locked=false;
+   return {status:'AMBIGUOUS',cleanup_complete:false,add_only_window_pending:true,add_only_window_node_id:'new'};
+  }
+  return {status:'SUCCEEDED',cleanup_complete:true};
+ };
+ f.adapter.verifyWorkflow=async()=>({status:'SUCCEEDED',verified:true,cleanup_complete:true,effect_possible:false,
+  document_id:'doc',workflow_ref:workflow});
+ f.adapter.reconcile=async()=>({completed:true,verified:true,cleanup_complete:false,
+  receipt:{status:'AMBIGUOUS',cleanup_complete:false,add_only_window_pending:true,add_only_window_node_id:'new'}});
+ return f;
+}
+
+for(const browserRecovery of [false,true])test('add_only pending window tells the user to close it, browser recovery='+browserRecovery,async()=>{
+ const f=addOnlyWindowFixture(browserRecovery);
+ let windowOpen=true;
+ f.adapter.verifyAddOnlyCleanup=async()=>!windowOpen;
+ const args={...request(),mode:'add_only'};
+ await f.runtime.startNodeApply(args);
+ const job=await f.runtime.waitNodeApply(args.operation_id,{timeoutMs:1000});
+ assertJob(job);
+ assert.equal(job.outcome.status,'AMBIGUOUS');
+ assert.equal(job.outcome.cleanup_complete,false);
+ assert.throws(()=>f.runtime.assertPreparationAllowed(),/pending|uncertain/);
+ assert.deepEqual((await f.runtime.inspect({operationId:args.operation_id})).output.recovery_options,['abandon_operation']);
+ const early=await f.runtime.recover(args.operation_id,{strategy:'abandon_operation',recoveryOperationId:'early'});
+ assert.equal(early.status,'AMBIGUOUS');
+ assert.equal(early.output.next_step.tool,'dock_operation_inspect');
+ assert.match(early.output.next_step.instruction,/ask the user to close/i);
+ const waiting=await f.runtime.inspect({operationId:args.operation_id});
+ assert.equal(waiting.output.next_steps[0].tool,'dock_operation_inspect');
+ assert.ok(!waiting.output.next_steps.some(step=>step.tool==='dock_browser_recovery'));
+ if(browserRecovery)assert.throws(()=>f.runtime.browserRecoveryBasis(args.operation_id),/No browser recovery trigger/);
+ windowOpen=false;
+ f.graph.nodes[0].ref.node_id='replacement';
+ assert.equal((await f.runtime.recover(args.operation_id,{strategy:'abandon_operation',recoveryOperationId:'wrong-owner'})).status,'AMBIGUOUS');
+ f.graph.nodes[0].ref.node_id='new';
+ const afterClose=await f.runtime.inspect({operationId:args.operation_id});
+ assert.ok(afterClose.output.recovery_options.includes('abandon_operation'));
+ const released=await f.runtime.recover(args.operation_id,{strategy:'abandon_operation',recoveryOperationId:'release'});
+ assert.equal(released.status,'SUCCEEDED',released.error?.message);
+ assert.equal(released.output.original_outcome.output.node.node_id,'new');
+ f.runtime.assertPreparationAllowed();
+ assert.equal((await f.runtime.runNodeApply({...request(),operation_id:'new-action',
+  target:{kind:'existing',type:'imports.text',ref:{document_id:'doc',workflow_id:'wf',node_id:'new'}}})).status,'SUCCEEDED');
+ assert.equal(f.calls.filter(name=>name==='create').length,1);
+});
+
+test('add_only reload clears stale window advice across release, inspect and browser recovery',async()=>{
+ const f=addOnlyWindowFixture(true);
+ const args={...request(),mode:'add_only'};
+ await f.runtime.startNodeApply(args);
+ const {outcome}=await f.runtime.waitNodeApply(args.operation_id,{timeoutMs:1000});
+ assert.equal(outcome.status,'AMBIGUOUS');
+ assert.equal(outcome.cleanup_complete,false);
+
+ let workflowChecks=0;
+ f.adapter.verifyWorkflow=async()=>{
+  workflowChecks++;
+  return parseCapabilityResult({isError:true,content:[{type:'text',
+   text:'Loginom account or document changed; prepare the workspace again'}]});
+ };
+ const refused=await f.runtime.recover(args.operation_id,{strategy:'abandon_operation',recoveryOperationId:'after-reload'});
+ assert.equal(workflowChecks,1);
+ assert.equal(refused.error.code,'NODE_RELEASE_REFUSED');
+ assert.match(refused.error.message,/LOGINOM_IDENTITY_CHANGED/);
+ assert.match(refused.output.user_action,/open the original scenario/i);
+ assert.equal(refused.output.next_step,undefined);
+ assert.equal(refused.output.original_operation_pending,true);
+
+ const {output:inspection}=await f.runtime.inspect({operationId:args.operation_id});
+ assert.throws(()=>f.runtime.browserRecoveryBasis(args.operation_id),/No browser recovery trigger/);
+ const handoff=await f.runtime.browserRecoveryHandoff(args.operation_id);
+ assert.deepEqual({next_steps:inspection.next_steps,handoff},{
+  next_steps:[],
+  handoff:{stopped:false,reason:'The original target receipt has no confirmed completion and cleanup'},
+ });
+ assert.deepEqual(inspection.recovery_options,[]);
+ assert.equal(inspection.user_action,refused.output.user_action);
+ assert.equal(f.runtime.hasUnsettledWork(),true);
+ assert.deepEqual(f.calls,['create']);
+});
+
 test('validation and missing drivers cannot create a graph or journal effects',async()=>{
  const f=fixture();f.handler.validate=()=>{throw Error('unsupported schema')};await assert.rejects(f.runtime.runNodeApply(request()),/unsupported/);
  assert.equal(f.events.length,0);assert.equal(f.calls.length,0);
 });
+
+const admissionHandlers=createCandidateNodeSupport({}).nodeApplyHandlers;
+const inputSource={document_id:'doc',workflow_id:'wf',node_id:'source'};
+const targetRef={...inputSource,node_id:'existing'};
+const admissionRequest=(type,mode,parameters)=>({
+ ...request(),target:{kind:'new',type},mode,parameters,inputs:[{source:inputSource,output:0,input:0}],
+});
+async function assertAdmissionRefusal(r,error){
+ const f=fixture();
+ f.handlers.set(r.target.type,admissionHandlers.get(r.target.type));
+ await assert.rejects(f.runtime.runNodeApply(r),error);
+ assert.deepEqual(f.events,[]);
+ assert.deepEqual(f.calls,[]);
+ assert.deepEqual(f.graph.nodes,[]);
+}
+
+test('LGD export requires the matching variables link for a new destination binding before target',async()=>{
+ const settings={compression:'lz4',checksum:'none',overwrite:'reject'};
+ const r=admissionRequest('exports.lgd','native',{lgd_export:{...settings,bindings:{destination:{variable:'Path'}}}});
+ const link={source:inputSource,output:0,kind:'variables',input:0};
+ for(const candidate of [r,{...r,variable_inputs:[]}]){
+  await assertAdmissionRefusal(candidate,/destination binding requires variables input 0/);
+ }
+ await assertAdmissionRefusal({...r,variable_inputs:[{...link,kind:'control'}]},
+  /Invalid parameters\.variable_inputs: Unsupported control input 0/);
+ await assertAdmissionRefusal({...r,variable_inputs:[{...link,input:1}]},
+  /Invalid parameters\.variable_inputs: Unsupported variables input 1/);
+ assert.doesNotThrow(()=>validateNodeApplyRequest({...r,variable_inputs:[link]},admissionHandlers,{fresh:true}));
+ assert.doesNotThrow(()=>validateNodeApplyRequest({...r,target:{kind:'existing',type:r.target.type,ref:targetRef},inputs:[]},admissionHandlers,{fresh:true}));
+ const literal={lgd_export:{...settings,destination:'/test-2/output.lgd'}};
+ assert.doesNotThrow(()=>validateNodeApplyRequest({...r,parameters:literal},admissionHandlers,{fresh:true}));
+});
+
+for(const [operator,operand] of [['>','value'],['in','values']])test('new filter requires a control link for a variable '+operand+' before target',async()=>{
+ const condition={field:{kind:'input_field',name:'Amount'},type:'integer',operator,[operand]:{kind:'variable',name:'Limit'}};
+ const r=admissionRequest('transform.filter_data','conditions',{groups:[[condition]]});
+ const link={source:inputSource,output:0,kind:'control',input:0};
+ for(const variant of [r,{...r,variable_inputs:[],bindings:[]}]){
+  await assertAdmissionRefusal(variant,/filter variable operands require control input 0/);
+ }
+ await assertAdmissionRefusal({...r,variable_inputs:[{...link,kind:'variables'}]},
+  /Invalid parameters\.variable_inputs: Unsupported variables input 0/);
+ assert.doesNotThrow(()=>validateNodeApplyRequest({...r,variable_inputs:[link]},admissionHandlers,{fresh:true}));
+ assert.doesNotThrow(()=>validateNodeApplyRequest({...r,target:{kind:'existing',type:r.target.type,ref:targetRef},inputs:[]},admissionHandlers,{fresh:true}));
+ assert.doesNotThrow(()=>validateNodeApplyRequest({...r,finish:'close'},admissionHandlers,{fresh:true}));
+ const literal={groups:[[{...condition,[operand]:operand==='value'?5:[5]}]]};
+ assert.doesNotThrow(()=>validateNodeApplyRequest({...r,parameters:literal},admissionHandlers,{fresh:true}));
+});
+
+test('new filter with explicit bindings remains admissible with a control link',()=>{
+ const r=admissionRequest('transform.filter_data','conditions',{groups:[[{field:{kind:'input_field',name:'Amount'},type:'integer',operator:'>'}]]});
+ r.bindings=[{parameter:'/groups/0/0/value',variable:{kind:'control',input:0,name:'Limit'}}];
+ r.variable_inputs=[{source:inputSource,output:0,kind:'control',input:0}];
+ assert.doesNotThrow(()=>validateNodeApplyRequest(r,admissionHandlers,{fresh:true}));
+});
+
+for(const [type,mode,parameters] of [
+ ['transform.date_time','calendar',{fields:[{field:{kind:'input_field',name:'A'},transformations:[{operation:'year',name:'Year',label:'Year'}]}]}],
+ ['transform.sliding_window','lag',{windows:[{field:'A',history:1,horizon:0}],incomplete_records:'keep_incomplete'}],
+ ['preprocessing.smoothing','hodrick_prescott',{smoothing:[{field:'A',lambda:1}]}],
+ ['preprocessing.sampling','sequential',{count:5,position:'first'}],
+ ['preprocessing.data_partition','sequential',{train_count:5,test_count:3,allocation_order:'test_train_unused'}],
+])test(type+' refuses Close with a table input mapping before target',async()=>{
+ const r=admissionRequest(type,mode,parameters);
+ const mappings=[{direction:'input',port:0,fields:[{source:{kind:'configured_field',name:'A'},name:'Renamed'}]}];
+ const close={...r,finish:'close',mappings};
+ await assertAdmissionRefusal(close,/Close cannot commit input mappings/);
+ const existing={...close,target:{kind:'existing',type,ref:targetRef},parameters:{},inputs:[]};
+ await assertAdmissionRefusal(existing,/Close cannot commit input mappings/);
+ assert.doesNotThrow(()=>validateNodeApplyRequest({...close,mappings:[]},admissionHandlers));
+ assert.doesNotThrow(()=>validateNodeApplyRequest({...r,mappings},admissionHandlers));
+ if(type.startsWith('transform.')||type==='preprocessing.smoothing'){
+  const output=[{direction:'output',port:0,autosync:false}];
+  assert.doesNotThrow(()=>validateNodeApplyRequest({...close,mappings:output},admissionHandlers));
+ }
+});
+
 test('same ID cannot be shared with graph operation or changed handler',async()=>{
  const f=fixture();await f.runtime.runNodeApply(request());
  const {document_id,workflow_ref,target,inputs}=request();
@@ -551,6 +777,70 @@ test('verified unchanged workflow followed by typed preflight refusal frees the 
  invalid=false;const corrected=await f.runtime.runNodeApply({...request(),operation_id:'corrected'});assert.equal(corrected.status,'SUCCEEDED');assert.equal(f.graph.nodes.length,1);
 });
 
+for(const changedGraph of [false,true])test('inactive Import binding source after workflow activation keeps release available; changed graph='+changedGraph,async()=>{
+ const source={document_id:'doc',workflow_id:'wf',node_id:'vars'};
+ const config={targetOrigin:'https://app.loginom.ai',targetBuild:'7.4.2'};
+ let previewReceipt;
+ const f=fixture({execute:async code=>{
+  assert.match(code,/"receipt_read":true/);
+  return {status:'SUCCEEDED',action_key:'operation.receipt',action_revision:'1',operation_id:'apply',phase:'receipt',
+   effect_possible:false,error:null,trace:[],output:{state:'completed',receipt:previewReceipt}};
+ },wrapDrivers:(options,drivers)=>{
+  const importOptions={...options,execute:async()=>{
+   const step=f.events.findLast(event=>event.phase==='node_step_prepared');
+   assert.equal(step.action.verb,'user_runtime_read');
+   previewReceipt={status:'SUCCEEDED',action_key:'node.variables.user_runtime_read.internal',action_revision:'1',
+    operation_id:step.internal_operation_id,phase:'user_runtime_read',effect_possible:false,cleanup_complete:true,error:null,trace:[],
+    output:{verified:true,cleanup_complete:true,effect_possible:false,source_active:false,independent_readback:false,
+     node_context:{...source,verified:true,surface:'graph',locked:false}}};
+   return previewReceipt;
+  }};
+  return {...drivers,beforeTarget:ctx=>prepareImportBinding(importOptions,ctx,config),
+   settleBeforeTarget:(receipt,ctx)=>settleImportBindingBeforeTarget(importOptions,ctx,config,receipt)};
+ }});
+ f.handlers.set('imports.text',admissionHandlers.get('imports.text'));
+ f.graph.interaction_ready=true;
+ f.graph.nodes.push({ref:source,type:'variables.user',inputs:[],outputs:[],locked:false,
+  variable_outputs:[{kind:'variables',port:4,port_guid:'vars-out'}]});
+ const ownedWorkflow={status:'SUCCEEDED',verified:true,document_id:'doc',workflow_ref:workflow,cleanup_complete:true};
+ f.adapter.verifyWorkflow=async()=>({...ownedWorkflow,effect_possible:false});
+ f.adapter.activateWorkflow=async()=>({...ownedWorkflow,effect_possible:true});
+ const r={...request(),variable_inputs:[{source,kind:'variables',input:0,output:4}],
+  parameters:{
+   source:{kind:'verified_delivery',artifact_id:'registry',upload_operation_id:'registry-upload'},
+   settings:{
+    source:{encoding:'UTF-8',rows_to_skip:0,first_line_as_title:true},
+    format:{delimiter:';',decimal_separator:'.',null_marker:'?',text_qualifier:'"'},
+    columns:[{name:'Id',label:'Id',type:'integer',data_kind:'Непрерывный',used:true}],
+   },
+  },
+  bindings:[{parameter:'/settings/source/source_path',variable:{kind:'variables',input:0,name:'RegistryPath'}}]};
+ await f.runtime.startNodeApply(r);
+ const job=await f.runtime.waitNodeApply(r.operation_id,{timeoutMs:1000});
+ assertJob(job);
+ assert.equal(job.outcome.error.code,'BINDING_SOURCE_UNVERIFIED');
+ assert.equal(job.outcome.status,'AMBIGUOUS');
+ assert.equal(job.outcome.effect_possible,true);
+ assert.equal(job.outcome.output.pending_phase,'target');
+ assert.deepEqual((await f.runtime.inspect({operationId:r.operation_id})).output.recovery_options,['abandon_operation']);
+ if(changedGraph)f.graph.nodes[0].label='Changed';
+ const released=await f.runtime.recover(r.operation_id,{strategy:'abandon_operation',recoveryOperationId:'release'});
+ if(changedGraph){
+  assert.equal(released.error.code,'NODE_RELEASE_REFUSED');
+  assert.match(released.error.message,/Pre-target graph differs/);
+  assert.throws(()=>f.runtime.assertPreparationAllowed());
+ }else{
+  assert.equal(released.status,'SUCCEEDED',released.error?.message);
+  const original=released.output.original_outcome;
+  assert.equal(original.status,'FAILED');
+  assert.equal(original.effect_possible,true);
+  assert.equal(original.output.pending_phase,null);
+  assert.equal(original.output.node,null);
+  f.runtime.assertPreparationAllowed();
+ }
+ assert.deepEqual(f.calls,['source']);
+});
+
 for(const fault of ['denied_port','lost_observation'])test('Calculator source preflight preserves the actual pre-gesture boundary: '+fault,async()=>{
  let invalid=true,gestures=0;
  const source={document_id:'doc',workflow_id:'wf',node_id:'source'},port={index:0,native_index:0,active:true,port_guid:'source-output',tid:'MF;TF-1;Graph;Source;Output_Data-0'};
@@ -866,4 +1156,137 @@ test('terminal readback refusal releases the runtime gate and remains stable thr
  assertJob(job);
  const again=await f.runtime.runNodeApply(r);assert.deepEqual(again,job.outcome);assert.deepEqual(f.calls,calls);
  assert.ok(f.events.some(e=>e.phase==='node_checkpoint'&&e.result.status==='FAILED'));
+});
+
+for(const variant of ['autolinks','late-foreign-link','unsettled'])test('add_only proves the quiet unconnected graph: '+variant,async()=>{
+ const f=fixture(),mutate=f.adapter.mutate,observe=f.adapter.observe;
+ const scoped=node_id=>({document_id:'doc',workflow_id:'wf',node_id});
+ const input={source:'source',output:0,target:'new',input:0,native_link_guid:'auto-input'};
+ const output={source:'new',output:0,target:'sink',input:0,native_link_guid:'auto-output'};
+ const variable={source:'source',output:0,target:'new',input:0,kind:'variables',native_link_guid:'auto-variable'};
+ const old={source:'source',output:0,target:'sink',input:0};
+ f.graph.nodes.push(...['source','sink'].map(name=>({ref:scoped(name),type:'transform.calculator',label:name,inputs:[0],outputs:[0]})));
+ f.graph.links.push(old);
+ f.graph.variable_links=[];
+ f.adapter.mutate=async effect=>{
+  if(effect.kind==='create'){
+   const result=await mutate(effect);
+   if(variant==='autolinks'){
+    f.graph.links.push(input,output);
+    f.graph.variable_links.push(variable);
+   }
+   return {...result,after:structuredClone(f.graph),drop_link_guids:[input,output,variable].map(link=>link.native_link_guid)};
+  }
+  const link=effect.parameters.edge,field=link.kind==='variables'?'variable_links':'links';
+  f.graph[field]=f.graph[field].filter(e=>JSON.stringify(e)!==JSON.stringify(link));
+  return mutate(effect);
+ };
+ let readsAfterCreate=0;
+ f.adapter.observe=async()=>{
+  const graph=await observe();
+  if(f.calls.includes('create')&&++readsAfterCreate===2){
+   if(variant==='late-foreign-link')graph.foreign_links=['unowned-tid'];
+   if(variant==='unsettled')graph.interaction_ready=false;
+  }
+  return graph;
+ };
+ const result=await f.runtime.runNodeApply({...request(),mode:'add_only'});
+ if(variant==='autolinks'){
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.deepEqual(f.calls,['create','remove_link','remove_link','remove_link']);
+  assert.deepEqual(f.graph.links,[old]);
+  assert.deepEqual(f.graph.variable_links,[]);
+ }else{
+  assert.equal(result.status,'AMBIGUOUS',JSON.stringify(result));
+  assert.match(result.error.message,/Complete quiet graph/);
+ }
+});
+
+test('add_only rechecks the inspected graph before resuming and never repeats the drop',async()=>{
+ const f=targetRecoveryFixture({fault:'create'});
+ const args={...request(),mode:'add_only'};
+ const paused=await f.runtime.runNodeApply(args);
+ assert.equal(paused.status,'AMBIGUOUS');
+ assert.equal((await f.runtime.inspect({operationId:args.operation_id})).output.internal_resume_available,true);
+ const reads=[],observe=f.adapter.observe;
+ f.adapter.observe=async(...parameters)=>{
+  reads.push(f.calls.length);
+  return observe(...parameters);
+ };
+ f.graph.foreign_links.push('late-foreign-link');
+ const resumed=await f.runtime.runNodeApply(args,{resume:true});
+ assert.equal(resumed.status,'AMBIGUOUS');
+ assert.match(resumed.error.message,/Partial node target graph changed/);
+ assert.deepEqual(reads,[f.calls.length]);
+ assert.equal(f.calls.filter(call=>call==='create').length,1);
+});
+
+test('add_only foreign native window blocks graph confirmation until dismissed',async()=>{
+ let open=false;
+ const f=fixture({wrapAdapter:(adapter,options)=>{
+  const observe=adapter.observe;
+  return {...adapter,observe:async(...args)=>{
+   if(open&&options.requireNoNativeWindow)throw Object.assign(Error('Graph is blocked by an Ext window'),{code:'NODE_ADD_ONLY_GRAPH_BLOCKED'});
+   return observe(...args);
+  }};
+ }});
+ const mutate=f.adapter.mutate;
+ const receipt={status:'AMBIGUOUS',cleanup_complete:true,effect_possible:true};
+ f.adapter.mutate=async effect=>{
+  await mutate(effect);
+  f.graph.nodes[0].locked=false;
+  open=true;
+  return receipt;
+ };
+ f.adapter.reconcile=async()=>({completed:true,verified:true,cleanup_complete:true,receipt});
+ f.adapter.verifyWorkflow=async()=>({status:'SUCCEEDED',verified:true,cleanup_complete:true,effect_possible:false,
+  document_id:'doc',workflow_ref:workflow});
+ const args={...request(),mode:'add_only'};
+ await f.runtime.startNodeApply(args);
+ const {outcome:interrupted}=await f.runtime.waitNodeApply(args.operation_id,{timeoutMs:1000});
+ assert.equal(interrupted.status,'AMBIGUOUS');
+ assert.match(interrupted.error.message,/Graph is blocked/);
+ const stillOpen=await f.runtime.inspect({operationId:args.operation_id});
+ assert.notEqual(stillOpen.output.internal_resume_available,true);
+ assert.equal((await f.runtime.recover(args.operation_id,{strategy:'abandon_operation',recoveryOperationId:'foreign-open'})).status,'AMBIGUOUS');
+ open=false;
+ await f.runtime.inspect({operationId:args.operation_id});
+ const released=await f.runtime.recover(args.operation_id,{strategy:'abandon_operation',recoveryOperationId:'foreign-closed'});
+ assert.equal(released.status,'SUCCEEDED',released.error?.message);
+ assert.equal(released.output.original_outcome.output.node.node_id,'new');
+ assert.doesNotThrow(()=>f.runtime.assertPreparationAllowed());
+ assert.deepEqual(f.calls,['create']);
+});
+
+test('add_only releases rather than resuming when a user linked the node after closing the wizard',async()=>{
+ const f=fixture(),mutate=f.adapter.mutate;
+ const source={document_id:'doc',workflow_id:'wf',node_id:'source'};
+ f.graph.nodes.push({ref:source,type:'imports.text',label:'Source',inputs:[],outputs:[0],locked:false});
+ const receipt={status:'AMBIGUOUS',cleanup_complete:false,add_only_window_pending:true,add_only_window_node_id:'new'};
+ let closed=false;
+ f.adapter.mutate=async effect=>{
+  const result=await mutate(effect);
+  if(effect.kind!=='create')return result;
+  f.graph.nodes.at(-1).locked=false;
+  return receipt;
+ };
+ f.adapter.verifyWorkflow=async()=>({status:'SUCCEEDED',verified:true,cleanup_complete:true,effect_possible:false,
+  document_id:'doc',workflow_ref:workflow});
+ f.adapter.reconcile=async()=>({completed:true,verified:true,cleanup_complete:false,receipt});
+ f.adapter.verifyAddOnlyCleanup=async()=>closed;
+ const args={...request(),mode:'add_only'};
+ await f.runtime.startNodeApply(args);
+ assert.equal((await f.runtime.waitNodeApply(args.operation_id,{timeoutMs:1000})).outcome.status,'AMBIGUOUS');
+ const link={source:'source',output:0,target:'new',input:0,native_link_guid:'user-link'};
+ f.graph.links.push(link);
+ closed=true;
+ const inspected=await f.runtime.inspect({operationId:args.operation_id});
+ assert.equal(inspected.output.internal_resume_available,false);
+ await assert.rejects(f.runtime.runNodeApply(args,{resume:true}),/Resume requires/);
+ assert.deepEqual(f.calls,['create']);
+ assert.deepEqual(f.graph.links,[link]);
+ const released=await f.runtime.recover(args.operation_id,{strategy:'abandon_operation',recoveryOperationId:'keep-user-link'});
+ assert.equal(released.status,'SUCCEEDED',released.error?.message);
+ assert.equal(released.output.original_outcome.output.configuration.status,'unknown');
+ assert.deepEqual(f.graph.links,[link]);
 });

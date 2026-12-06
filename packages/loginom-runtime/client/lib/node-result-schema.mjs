@@ -36,8 +36,11 @@ const treeInstance=object({cell_type:values('null','integer','real','string','bo
  is_null:bool,value:{type:['string','number','boolean','null']},precision:str,representation:str,decimal:str,timezone:str,non_finite:values('NaN','Infinity','-Infinity')},['index','parent','schema_index','path','type']);
 const treePort=object({port:integer,port_guid:str,port_kind:values('tree'),fresh:bool,freshness_basis:values('completed_execution_port_source'),execution_id:str,
  tree:object({schema:{...array(treeSchemaNode),minItems:1,maxItems:256},instances:{...array(treeInstance),minItems:1,maxItems:256},
- complete:{const:true},node_count:{type:'integer',minimum:1,maximum:256},max_depth:{type:'integer',minimum:0,maximum:16},
- limits:object({max_nodes:{const:256},max_depth:{const:16},max_bytes:{const:1048576}})}),sample_complete:{const:true}});
+ complete:bool,node_count:{type:'integer',minimum:1,maximum:256},max_depth:{type:'integer',minimum:0,maximum:16},
+ limits:object({max_nodes:{const:256},max_depth:{const:16},max_bytes:{const:1048576}})}),sample_complete:bool});
+treePort.allOf=[{if:{properties:{sample_complete:{const:true}}},
+ then:{properties:{tree:{properties:{complete:{const:true}}}}},
+ else:{properties:{tree:{properties:{complete:{const:false}}}}}}];
 export const nodeOutputPortSchema=port;
 export const nodeTreeOutputPortSchema=treePort;
 const fileArtifact=object({artifact_id:str,destination:str,bytes:integer,sha256:{type:'string',pattern:'^[a-f0-9]{64}$'},execution_id:str,verification_id:str,
@@ -382,7 +385,10 @@ const variableMappingReadback=object({kind:values('variables','control'),directi
  source_identity_verified:{const:true},independent_readback:{const:true},count:integer,store_count:integer,unique_ids:integer,autosync:bool,
  fields:array(object({id:integer,index:integer,name:str,label:str,type:integer,origin_type:integer,usage:integer,description:str,
   value:{type:['string','number','boolean','null']},is_null:bool,source:nullable(object({id:integer,name:str,label:str,type:integer}))}))});
+const linkEndpoint=object({source:str,output:integer,target:str,input:integer});
+export const replacedLinksSchema=array(object({removed:linkEndpoint,created:linkEndpoint}));
 export const nodeApplyResultSchema=object({operation_id:str,status:values('SUCCEEDED','FAILED','NOT_APPLIED','AMBIGUOUS'),
+ replaced_links:replacedLinksSchema,
  effect_possible:bool,phases:array(receipt),node:nullable(ref),execution,output,
  package_saved:{type:'boolean',const:false},cleanup_complete:bool,warnings:array(str),
  configuration:object({status:values('applied','discarded','not_requested','unknown'),readback:configurationReadback,variable_mappings:array(variableMappingReadback),bindings:{...array(parameterBindingReadback),maxItems:32}},['status']),

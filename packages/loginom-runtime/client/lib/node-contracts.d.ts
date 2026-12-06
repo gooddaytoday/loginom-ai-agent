@@ -8,8 +8,8 @@ export interface Position { x: number; y: number }
 export type NodeTarget<T extends NodeType = NodeType> =
   | {kind: 'new'; type: T; label?: string; position: Position}
   | {kind: 'existing'; type: T; ref: NodeRef; label?: string; position?: Position};
-export interface InputLink { source: NodeRef; output: number; input: number }
-export interface VariableInputLink extends InputLink { kind: 'variables' | 'control' }
+export interface InputLink { source: NodeRef; output: number; input: number; replace_existing?: boolean }
+export interface VariableInputLink extends Omit<InputLink, 'replace_existing'> { kind: 'variables' | 'control' }
 export interface VariableBinding { parameter: string; variable: {kind: 'variables' | 'control'; input: number; name: string} }
 export interface VariableBindingReadback extends VariableBinding {
   mode: 'variable'; row_id: string;
@@ -65,6 +65,7 @@ export interface PhaseReceipt { phase: PhaseName; receipt_id: string; status: 'p
 export interface NodeApplyResult {
   operation_id: string; status: 'SUCCEEDED' | 'FAILED' | 'NOT_APPLIED' | 'AMBIGUOUS'; effect_possible: boolean;
   phases: PhaseReceipt[]; node: NodeRef | null;
+  replaced_links?: {removed: {source: string; output: number; target: string; input: number}; created: {source: string; output: number; target: string; input: number}}[];
   execution: NodeExecution; output: NodeOutput;
   /** A local node checkpoint never proves that the package was saved. */
   package_saved: false; cleanup_complete: boolean; warnings: string[];
@@ -457,8 +458,8 @@ export interface TreeConfigurationReadback {
 }
 export interface TreeNodeOutputPort {
   port: number; port_guid: string; port_kind: 'tree'; fresh: true; execution_id: string;
-  freshness_basis: 'completed_execution_port_source'; sample_complete: true;
-  tree: {complete: true; node_count: number; max_depth: number; limits: {max_nodes: 256; max_depth: 16; max_bytes: 1048576};
+  freshness_basis: 'completed_execution_port_source'; sample_complete: boolean;
+  tree: {complete: boolean; node_count: number; max_depth: number; limits: {max_nodes: 256; max_depth: 16; max_bytes: 1048576};
     schema: Array<{index: number; parent: number | null; path: string; name: string; label: string; type: string; is_container: boolean; is_array: boolean; children: number[]}>;
     instances: Array<{index: number; parent: number | null; schema_index: number; path: string; type: string; children?: number[]; value?: string | number | boolean | null; is_null?: boolean; precision?: string; timezone?: string}>};
 }

@@ -3,8 +3,9 @@ import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import {runInNewContext} from 'node:vm';
 import { createSerialGate } from '../lib/clipboard.mjs';
-import { admitQueuedDock, createBrowserRecovery, parseRecoveryPageProbe, recoveryBrowserTools } from '../lib/browser-recovery.mjs';
+import { admitQueuedDock, createBrowserRecovery, makeRecoveryPageProbeCode, parseRecoveryPageProbe, recoveryBrowserTools } from '../lib/browser-recovery.mjs';
 import { createExecutionJournal } from '../lib/execution-journal.mjs';
 import { createRedactor } from '../lib/redact.mjs';
 
@@ -292,12 +293,21 @@ test('the call and time budget is shared by the step across operation IDs and re
   const refused = await h.recovery.call('dock_browser_recovery', { action: 'start', operation_id: 'op-3' });
   assert.equal(refused.isError, true);
   assert.match(refused.content[0].text, /exhausted/);
+  // Remaining ms_left must not read as a wait-and-retry hint: the refusal names the final exit.
+  const final = body(refused).next_step;
+  assert.equal(final.tool, undefined);
+  assert.match(final.instruction, /never renews/);
+  assert.match(final.instruction, /Do not call dock_browser_recovery start again or dock_operation_recover/);
+  assert.match(final.instruction, /blocker/);
 
   const timed = harness();
   await timed.recovery.call('dock_browser_recovery', { action: 'start', operation_id: 'op-1' });
   timed.clock.value += 600_000;
   assert.equal(body(await timed.recovery.call('browser_click', { target: 'e1' })).stopped.code, 'budget_exhausted');
   assert.deepEqual(timed.calls, []);
+  const timedOut = body(await timed.recovery.call('dock_browser_recovery', { action: 'start', operation_id: 'op-2' }));
+  assert.equal(timedOut.budget.ms_left, 0);
+  assert.match(timedOut.next_step.instruction, /never renews/);
 });
 
 test('a late action reply after stop is not evidence and does not regain the page', async () => {
@@ -346,6 +356,28 @@ test('the page probe accepts only one page on the prepared origin and document',
   assert.equal(parseRecoveryPageProbe(reply({ kind: 'browser_recovery_page', pages: 1, origin: 'https://evil.test', document_id: 'doc' }), binding).ok, false);
   assert.equal(parseRecoveryPageProbe(reply({ kind: 'browser_recovery_page', pages: 1, origin: 'https://app.loginom.ai', document_id: null }), binding).ok, false);
   assert.equal(parseRecoveryPageProbe({ isError: true, content: [] }, binding).ok, false);
+});
+
+test('the real page probe reports a verified reload of the old document only on the bound origin',async()=>{
+  const binding={origin:'https://app.loginom.ai',documentId:'doc'};
+  const document={},browser={document,location:{origin:binding.origin},__loginomDockPreparationV1:{document,id:'doc'}};
+  let navigation='reload',pages=1;
+  browser.performance={getEntriesByType:()=>[{type:navigation}]};
+  const page={isClosed:()=>false,context:()=>({pages:()=>Array(pages).fill(page)}),
+    evaluate:(fn,arg)=>runInNewContext('('+fn.toString()+')(arg)',{...browser,arg})};
+  const probe=runInNewContext(makeRecoveryPageProbeCode());
+  const observe=async()=>parseRecoveryPageProbe({content:[{type:'text',text:await probe(page)}]},binding);
+  assert.deepEqual(await observe(),{ok:true});
+  browser.document={};
+  assert.deepEqual(await observe(),{ok:false,reason:'prepared document changed',reloaded:true});
+  navigation='navigate';
+  assert.deepEqual(await observe(),{ok:false,reason:'prepared document changed'});
+  navigation='reload';
+  pages=2;
+  assert.deepEqual(await observe(),{ok:false,reason:'expected one page, found 2'});
+  pages=1;
+  browser.location.origin='https://away.test';
+  assert.deepEqual(await observe(),{ok:false,reason:'origin changed'});
 });
 
 test('an action whose outcome is unknown keeps Dock blocked after the attempt stops', async () => {

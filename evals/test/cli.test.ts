@@ -316,6 +316,19 @@ test("agentCommand: only configured slot auth can grant the shared directory", (
   expect(agentCommand(config, inherited).env.LOGINOM_AI_AGENT_SHARED_AUTH_DIR).toBeUndefined()
 })
 
+test("the controller registry is absent from both builder and judge environments", async () => {
+  const script = `
+    import { agentCommand } from "./src/cli"
+    import { loadConfig } from "./src/config"
+    import { judgeEnvironment } from "./src/judge"
+    console.log(JSON.stringify([agentCommand(loadConfig(["--dry-run"], {})).env, judgeEnvironment()]
+      .map(env => Object.hasOwn(env, "RUNNER_AUTH_REGISTRY"))))
+  `
+  const output = await Bun.$`${process.execPath} -e ${script}`.cwd(evalsRoot)
+    .env({ ...process.env, RUNNER_AUTH_REGISTRY: "/synthetic/controller.json" }).quiet()
+  expect(JSON.parse(output.stdout.toString())).toEqual([false, false])
+})
+
 test("agentCommand: management children receive HTTP-only mode without inherited credentials", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "evals-management-http-only-"))
   try {

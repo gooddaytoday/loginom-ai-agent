@@ -118,7 +118,7 @@ export function failureKind(input: { exitCode: number; errors: string[]; errorTe
 }
 export type FailureKind = ReturnType<typeof failureKind>
 
-const droppedChildEnv = /^(LOGINOM_|EVAL_|JUDGE_|FAKE_CODEX_)/
+const droppedChildEnv = /^(LOGINOM_|EVAL_|JUDGE_|FAKE_CODEX_|RUNNER_AUTH_)/
 
 function auditSkill(preparations: Part[], expectedDigest?: string): AttemptResult["skill_audit"] {
   if (!expectedDigest) return undefined

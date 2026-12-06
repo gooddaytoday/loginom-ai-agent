@@ -1,4 +1,4 @@
-import {nodeOutputPortSchema} from './node-result-schema.mjs';
+import {nodeOutputPortSchema,replacedLinksSchema} from './node-result-schema.mjs';
 import {budgetUserPreview,previewWireSize,USER_PREVIEW_WIRE_BUDGET} from './user-preview-budget.mjs';
 import {calculatorPrecisionWarnings} from './calculator-precision-warning.mjs';
 const pick = (value, keys) => Object.fromEntries(keys.filter(key => value?.[key] !== undefined).map(key => [key, value[key]]));
@@ -14,7 +14,7 @@ export const userResultSchema = {
     effect_possible: { type: 'boolean' }, cleanup_complete: { type: 'boolean' },
     node: { anyOf: [{ type: 'null' }, { type: 'object', required: ['document_id', 'workflow_id', 'node_id'], additionalProperties: false,
       properties: { document_id: { type: 'string' }, workflow_id: { type: 'string' }, node_id: { type: 'string' } } }] },
-    configuration: { type: 'object' },
+    configuration: { type: 'object' }, replaced_links:replacedLinksSchema,
     execution: { type: ['object', 'null'] }, package_saved: { type: 'boolean' }, browser_recovery: { type: 'object' }, output: { type: 'object', properties:{ports:{type:'array',items:{type:'object',allOf:[{if:{anyOf:['exact_table','read_coverage','read_consistency','cell_precision','binding'].map(k=>({required:[k]}))},then:{...nodeOutputPortSchema,required:[...nodeOutputPortSchema.required,'exact_table','read_coverage','read_consistency','cell_precision','binding']}}]}}}, additionalProperties:true },
     error: { type: ['object', 'null'] }, limitations: { type: 'array', items: { type: 'string' } },
   },
@@ -46,19 +46,20 @@ export function compactNodeRequestFailure(outcome,request={}) {
   const repairHint=missingFinish?finishHint:mappingConflict?mappingHint:exportMappings?exportMappingHint:null;
   if(missingFinish)path='finish';
   if(mappingConflict)path='mappings';
+  const applyStep={tool:'dock_node_apply',original_operation_id:requestedId,
+    instruction:repairHint?repairHint+' No browser recovery is required.':path==='target.label'
+      ?message+'. Keep all other request fields and submit with a NEW operation_id. No browser recovery is required.'
+      :'Correct the indicated request using its schema and submit it with a NEW operation_id. No browser recovery is required.'};
   return {result_version:'user-v1',operation_id:operationId,state:'settled',
     status:pending?'AMBIGUOUS':'NOT_APPLIED',action_key:outcome.action_key,phase:'request_rejected',
     request_rejected:true,effect_possible:pending,cleanup_complete:!pending,
     error:{...outcome.error,...(repairHint?{message:message+'. '+repairHint}:{}),parameter_path:path},output:{},limitations:[],
     next_step:pending?{tool:'dock_operation_inspect',arguments:{operation_id:outcome.operation_id},
       instruction:'Inspect the original operation before continuing; do not repeat a possible effect.'}:
-      path?.startsWith('parameters.')&&typeof request.target?.type==='string'
+      repairHint?applyStep:outcome.next_step??(path?.startsWith('parameters.')&&typeof request.target?.type==='string'
         ?{tool:'dock_action_describe',arguments:{node_types:[request.target.type]},original_operation_id:requestedId,
           instruction:'Read the parameter_schema for this exact node type. Then correct the rejected parameters and submit dock_node_apply with a NEW operation_id. No browser recovery is required.'}
-        :{tool:'dock_node_apply',original_operation_id:requestedId,
-          instruction:repairHint?repairHint+' No browser recovery is required.':path==='target.label'
-            ?message+'. Keep all other request fields and submit with a NEW operation_id. No browser recovery is required.'
-            :'Correct the indicated request using its schema and submit it with a NEW operation_id. No browser recovery is required.'}};
+        :applyStep)};
 }
 
 export function compactNodeResult(result,{wireSize=previewWireSize}={}) {
@@ -100,16 +101,18 @@ export function compactNodeResult(result,{wireSize=previewWireSize}={}) {
         ?'No sorting node was created. First execute/read the SAME upstream node referenced by the rejected inputs[].source and output. Use dock_node_read with a successful local source_operation_id from this preparation; if none exists, use dock_node_apply with its exact existing ref, original type/mode, inputs:[], an empty settings patch from its parameter_schema and finish:"execute". Wait for confirmed success and the needed output, then submit the original sorting request with a NEW operation_id. Do not recreate the source, guess its identity or automatically run REST/JavaScript/export side effects outside the user request. No browser recovery is required.'
         :'Correct the request and submit with a NEW operation_id. No node mutation or browser recovery is required.'}
       :{tool:'dock_operation_inspect',arguments:{operation_id:result.operation_id},instruction:
-        outcome.error?.code==='NODE_APPLY_STOPPED'&&outcome.error.message.startsWith('Node procedure readiness timeout: calculator done available;')
+        (outcome.error??node?.error)?.cause?.code==='WIZARD_SOURCE_VALIDATION_FAILED'
+          ?'Loginom rejected the import source; a package can retain a path from another account. Inspect this original operation and complete its offered release/recovery before another change. Then use dock_artifact_deliver for the user file, or dock_storage_source for an available server file, and configure the SAME import node with its returned node ref, a NEW operation_id and the verified source path. Retain field names/types; do not create another source or edit package XML. If the source file is unavailable, ask the user to supply it; do not Execute or claim the package is saved.'
+          :outcome.error?.code==='NODE_APPLY_STOPPED'&&outcome.error.message.startsWith('Node procedure readiness timeout: calculator done available;')
           ?'The input mapping or node wizard did not expose an authorized Done action. The timeout authorized no new gesture; earlier node/link/mapping effects may remain. Inspect this original operation and follow its offered recovery: abandon_operation with a NEW recovery_operation_id, or dock_browser_recovery when offered after refused release. Do not submit another node operation, recreate the target, or save through this pending operation.'
           :'Inspect the original operation; do not repeat an unresolved effect.'}
-    :null);
+    :deliveredUpload(result,outcome));
   const reply={
     ...(result.upload_operation_id&&result.status?{upload_status:result.status,progress:pick(result,['bytes','total_bytes','percent','elapsed_ms','deadline_at','poll_after_ms'])}:{}),
     result_version: 'user-v1', ...pick(result, ['operation_id', 'attempt', 'state', 'cancel_requested', 'server_stop_requested']),
     ...(result.progress&&(result.state === 'running'||result.outcome==null) ? { progress: result.progress } : {}),
     ...pick(outcome, ['status', 'action_key', 'phase', 'effect_possible', 'cleanup_complete']),
-    ...pick(node, ['node', 'execution', 'package_saved', 'configuration', 'browser_recovery']), output,
+    ...pick(node, ['node', 'execution', 'package_saved', 'configuration', 'browser_recovery', 'replaced_links']), output,
     error: result.error ?? outcome?.error ?? null,
     limitations,
     ...(next?{next_step:next}:{}),
@@ -117,14 +120,26 @@ export function compactNodeResult(result,{wireSize=previewWireSize}={}) {
   // JS configuration/source bindings remain complete; only ordinary analytical
   // rows may be omitted. Native full-table evidence keeps its strict contract.
   if(node?.configuration?.readback?.kind!=='user_variables'&&!node?.configuration?.variable_mappings?.length)budgetUserPreview(reply,
-    {preserveConfiguration:node?.configuration?.readback?.kind==='javascript'||node?.configuration?.bindings!==undefined||data?.javascript_source?.policy==='javascript-module-v1',
+    {allowCompleteTreePreview:node?.configuration?.readback?.kind==='json_to_tree',
+     preserveConfiguration:node?.configuration?.readback?.kind==='javascript'||node?.configuration?.bindings!==undefined||data?.javascript_source?.policy==='javascript-module-v1',
       wireSize:value=>wireSize({...value,limitations:[...value.limitations,...previewLimitations(value.output)]})});
   limitations.push(...previewLimitations(output));
   return reply;
 }
 
+// A verified delivery is consumed by its upload ID, not by the delivery
+// request ID; name the exact value so the first node request can use it.
+function deliveredUpload(result,outcome) {
+  if(!result.upload_operation_id||result.state!=='settled'||outcome?.status!=='SUCCEEDED'||outcome.upload_completion_verified!==true
+    ||outcome.upload_operation_id!==result.upload_operation_id)return null;
+  return {instruction:`To use this file as a node source, use upload_operation_id "${result.upload_operation_id}" (output.upload_operation_id), `
+    +`not the delivery operation_id "${result.operation_id}".`};
+}
+
 function previewLimitations(output) {
   const limitations=[];
+  for(const port of output.ports??[])if(port.port_kind==='tree'&&port.sample_complete===false)
+    limitations.push('Tree preview: '+port.tree.node_count+' instances returned in native order. The exact total was not read. Use the native output port for the full tree.');
   for(const port of output.ports??[])if(Number.isSafeInteger(port.row_count)&&port.sample_rows<port.row_count)
     limitations.push('Output port '+port.port+': only '+port.sample_rows+' of '+port.row_count+' rows returned. Do not report unseen rows or a complete ranking from this preview. Compute report statistics in nodes and request the needed output.');
   for(const port of output.ports??[])if(port.sample?.length){
@@ -152,7 +167,7 @@ export function compactActionResult(result,{wireSize=previewWireSize}={}) {
   if(node?.output?.ports&&wireSize({...copy,result_version:'user-v1'})>USER_PREVIEW_WIRE_BUDGET){
     const preview={output:node.output,limitations:node.warnings??[]};
     node.warnings=preview.limitations;
-    budgetUserPreview(preview,{preserveConfiguration:true,wireSize:()=>wireSize({...copy,result_version:'user-v1'})});
+    budgetUserPreview(preview,{allowCompleteTreePreview:node.configuration?.readback?.kind==='json_to_tree',preserveConfiguration:true,wireSize:()=>wireSize({...copy,result_version:'user-v1'})});
   }
   if (copy.status === 'SUCCEEDED' && ['package.save_as', 'package.save_checkpoint'].includes(copy.action_key)) {
     copy.output = pick(copy.output, ['package_ref', 'reopened', 'workflow_preserved', 'save_completed', 'persisted_content_verified', 'workflow_continuations']);

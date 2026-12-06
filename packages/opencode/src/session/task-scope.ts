@@ -41,14 +41,27 @@ export function visible(input: Input) {
 }
 
 export function derive(input: Input): Info | undefined {
-  return currentTask(input).scope
+  return walk(input).scope
+}
+
+/** An earlier task's applied loginom-automation grant, carried to a current task that has no activation yet. */
+export function inherited(input: Input): Activation | undefined {
+  const { scope, automation } = walk(input)
+  if (scope?.profile === "default" && automation && automation.taskMessageID !== scope.taskMessageID)
+    return automation.grant
 }
 
 // Reuse the same parent/replay and revert rules for tool grants and recovery reminders.
 export function currentTask(input: Input) {
+  const task = walk(input)
+  return { scope: task.scope, messages: task.messages }
+}
+
+function walk(input: Input) {
   const messages: History[] = []
   const tasks = new Map<MessageID, MessageID | undefined>()
   let scope: Info | undefined
+  let automation: { taskMessageID: MessageID; grant: Activation } | undefined
   for (const message of visible(input)) {
     if (message.info.role === "user") {
       const replay = replayOf(message)
@@ -80,10 +93,12 @@ export function currentTask(input: Input) {
             ? part.state.metadata.activation
             : undefined,
       )
-      if (next && HostTaskScope.permits(scope.profile, next.profile)) scope = { ...scope, profile: next.profile }
+      if (!next || !HostTaskScope.permits(scope.profile, next.profile)) continue
+      scope = { ...scope, profile: next.profile }
+      if (next.profile === "loginom-automation") automation = { taskMessageID: scope.taskMessageID, grant: next }
     }
   }
-  return { scope, messages }
+  return { scope, automation, messages }
 }
 
 export function replayOf(message: History): MessageID | undefined {

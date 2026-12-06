@@ -11,6 +11,8 @@ import {nodeResultReply} from '../lib/node-result-reply.mjs';
 import {compactNodeResult,compactActionResult,userResultSchema} from '../lib/user-results.mjs';
 import {actionReply} from '../lib/bridge.mjs';
 import {AjvJsonSchemaValidator} from '@modelcontextprotocol/sdk/validation/ajv';
+import {createSkillLoader} from '../lib/skill.mjs';
+import {createBundledSkillFixture} from './support/bundled-skill-fixture.mjs';
 
 const reply=value=>({content:[{type:'text',text:JSON.stringify(value)}]});
 const bytes=value=>Buffer.byteLength(JSON.stringify(value),'utf8');
@@ -111,6 +113,85 @@ function catalog(types) {
  return userActionInventory({actions:[],node_types:describeNodeTypes(types??[...[...handlers.keys()].filter(t=>t!=='programming.javascript').slice(0,31),'programming.javascript'],
    {...pins,skillRevision:'e'.repeat(64),loginomProfile:pins.compatibilityProfile},new Map(),handlers,'7.4.2'),session_manifest:pins});
 }
+
+async function packedDescribeRecovery(t,types,modes){
+ const resources=await createBundledSkillFixture(t),skill=createSkillLoader({resources:resources.resources});
+ const description=catalog(types);
+ description.node_types=await skill.describeNodes(description.node_types,modes);
+ const original=reply(description),before=JSON.stringify(original);
+ t.diagnostic(types.length+'-card envelope bytes: '+bytes(original));
+ assert.ok(bytes(original)>46000);
+ const refused=boundedUserToolReply(original,{tool:'dock_action_describe',modes});
+ assert.equal(refused.isError,true);
+ const value=JSON.parse(refused.content[0].text),recovery=value.next_step;
+ assert.equal(recovery.undeliverable_requests,undefined);
+ const requests=[recovery.arguments,...recovery.remaining_requests];
+ t.diagnostic('retry requests: '+JSON.stringify(requests));
+ // Every type is requested exactly once, in its original relative order, with
+ // only the original modes it supports.
+ assert.deepEqual(requests.flatMap(request=>request.node_types).sort(),[...types].sort());
+ for(const request of requests){
+  assert.deepEqual(request.node_types,types.filter(type=>request.node_types.includes(type)));
+  assert.deepEqual(request.modes,modes.filter(mode=>request.modes.includes(mode)));
+  const batch=catalog(request.node_types);
+  batch.node_types=await skill.describeNodes(batch.node_types,request.modes);
+  const delivered=reply(batch);
+  assert.notEqual(boundedUserToolReply(delivered,{tool:'dock_action_describe',modes:request.modes}).isError,true);
+  assert.ok(bytes(delivered)<=46000);
+  for(const card of batch.node_types)assert.deepEqual(card,description.node_types.find(node=>node.type===card.type));
+ }
+ assert.equal(JSON.stringify(original),before);
+ return {value,requests};
+}
+
+test('oversized real node cards supply exact deliverable retries with only matching modes',async t=>{
+ const types=['imports.text','programming.javascript','integration.rest_request','transform.calculator'];
+ const modes=['delimited','script','request','expression'];
+ const {requests}=await packedDescribeRecovery(t,types,modes);
+ assert.ok(requests.length>1&&requests.length<types.length,JSON.stringify(requests));
+});
+
+// LAB-2008: six cards were split into six single requests although three fit
+// together (bh-a10, lab2006-1 model.stdout:33, lab2006-3 model.stdout:41).
+test('six-card refusal groups deliverable cards into fewer requests that fit',async t=>{
+ const types=['imports.text','imports.excel','transform.join_data','transform.group_data','transform.sorting','exports.text'];
+ const modes=['delimited','xlsx','inner','aggregate','keys'];
+ const {value,requests}=await packedDescribeRecovery(t,types,modes);
+ assert.ok(requests.length<=3,JSON.stringify(requests));
+ assert.ok(Math.max(...requests.map(request=>request.node_types.length))>=2);
+ assert.match(value.next_step.instruction,new RegExp(`^The 6 deliverable node cards are grouped into ${requests.length} node requests that each fit one reply\\. Run arguments`));
+ assert.match(value.error.message,/next_step groups the cards into requests that fit\./);
+ assert.doesNotMatch(JSON.stringify(value),/fewest|Up to/);
+});
+
+test('an oversized single card is reported without an identical retry or lost modes',()=>{
+ const description=catalog(['imports.text']);
+ description.node_types[0].guidance='"'.repeat(24000);
+ const original=reply(description),before=JSON.stringify(original);
+ const refused=boundedUserToolReply(original,{tool:'dock_action_describe',modes:['delimited']});
+ const next=JSON.parse(refused.content[0].text).next_step;
+ assert.equal(refused.isError,true);assert.equal(next.tool,undefined);assert.equal(next.arguments,undefined);
+ assert.deepEqual(next.undeliverable_requests,[{node_types:['imports.text'],modes:['delimited']}]);
+ // With no deliverable request the refusal does not promise a grouped next_step.
+ const message=JSON.parse(refused.content[0].text).error.message;
+ assert.equal(message,'Description exceeds the delivery budget; no cards delivered. Schemas and rules are intact.');
+ assert.match(next.instruction,/No smaller verified request is available/);
+ assert.equal(JSON.stringify(original),before);
+});
+
+test('mixed overflow splits saving actions from nodes, omits absent modes and does not retry oversized cards',()=>{
+ const description=catalog(['imports.text','transform.calculator']);
+ description.node_types[0].guidance='"'.repeat(24000);
+ description.actions=[{action_key:'package.save_checkpoint',revision:'1',description:'Save the package'}];
+ const refused=boundedUserToolReply(reply(description),{tool:'dock_action_describe'});
+ const next=JSON.parse(refused.content[0].text).next_step;
+ assert.deepEqual(next.arguments,{node_types:['transform.calculator']});
+ assert.deepEqual(next.remaining_requests,[{action_keys:['package.save_checkpoint']}]);
+ assert.deepEqual(next.undeliverable_requests,[{node_types:['imports.text']}]);
+ // A single deliverable card needs no grouping sentence.
+ assert.match(next.instruction,/^Run arguments/);
+ assert.ok(bytes(refused)<2000);
+});
 
 test('model descriptions retain JS schema/pins and route detailed knowledge to the prepared reference',()=>{
  for(const types of [['programming.javascript'],['imports.text','programming.javascript']]){
@@ -226,6 +307,13 @@ test('real bridge MCP protocol retains knowledge after a refused prepare and con
  assert.match(result.stdout,/# fail 0/);
 });
 
+test('bridge describe retries fit and preserve session description admission after a refused batch',async()=>{
+ const result=await promisify(execFile)(process.execPath,['--test','--test-reporter=tap','--experimental-test-module-mocks',
+   new URL('./support/bridge-budget.mjs',import.meta.url).pathname],{maxBuffer:200000,
+   env:{...process.env,NODE_TEST_CONTEXT:undefined,LOGINOM_TEST_DESCRIBE_BATCH:'1'}});
+ assert.match(result.stdout,/# pass 1/);assert.match(result.stdout,/# fail 0/);
+});
+
 test('local open_package delivers its first full knowledge bundle and retains geometry only locally',async()=>{
  const result=await promisify(execFile)(process.execPath,['--test','--test-reporter=tap','--experimental-test-module-mocks',
    new URL('./support/bridge-budget.mjs',import.meta.url).pathname],{maxBuffer:200000,
@@ -247,5 +335,13 @@ test('smoothing HP two-file prepare delivers full knowledge and native workspace
   new URL('./support/bridge-budget.mjs',import.meta.url).pathname],{maxBuffer:200000,
   env:{...process.env,NODE_TEST_CONTEXT:undefined,LOGINOM_TEST_SMOOTHING_HP:'1'}});
  t.diagnostic(result.stdout.match(/smoothing-hp prepare envelope bytes: [0-9]+/)[0]);
+ assert.match(result.stdout,/# pass 1/);assert.match(result.stdout,/# fail 0/);
+});
+
+test('seven-file prepare delivers readiness, original operation and all authorized inputs',async t=>{
+ const result=await promisify(execFile)(process.execPath,['--test','--test-reporter=tap','--experimental-test-module-mocks',
+  new URL('./support/bridge-budget.mjs',import.meta.url).pathname],{maxBuffer:200000,
+  env:{...process.env,NODE_TEST_CONTEXT:undefined,LOGINOM_TEST_SEVEN_FILES:'1'}});
+ t.diagnostic(result.stdout.match(/seven-file prepare envelope bytes: [0-9]+/)[0]);
  assert.match(result.stdout,/# pass 1/);assert.match(result.stdout,/# fail 0/);
 });

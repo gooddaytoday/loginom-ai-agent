@@ -1,5 +1,8 @@
 import {readPreparedNodeContext, validatePreparedNodeContext} from './node-context.mjs';
 import {captureProcessNodeFocus,restoreProcessNodeFocus} from './process-node-focus.mjs';
+import {NODE_TYPES} from './node-contracts.mjs';
+
+const nodeTypesByIcon=Object.fromEntries(Object.values(NODE_TYPES).map(node=>[node.icon_class,node.type]));
 
 // Execution-journal diagnostics only. Never issue refs or classify a window as
 // safe from this read; require the already observed DOM incarnation.
@@ -87,6 +90,40 @@ export function validateUiAction(action, snapshot) {
       if (action.verb==='set_checked' && elements[0].check_state?.kind==='radio' && !action.checked) throw new Error('Select the desired radio option; a radio cannot be independently unchecked');
     }
   }
+  return action;
+}
+
+// Only fixed node procedures can request a batch. The public action schema and
+// its validator continue to accept individual gestures.
+export function validateNodeUiAction(action, snapshot, preparedNodeContext) {
+  if(action?.verb!=='set_wizard_fields')return validateUiAction(action,snapshot);
+  const {wizard:w,prepared_node_context:node}=snapshot??{};
+  if(!preparedNodeContext||node?.verified!==true||node.surface!=='wizard'||w?.status!=='observed'||!w.root_ref
+    ||Object.keys(action).sort().join(',')!=='fields,verb'||!Array.isArray(action.fields)
+    ||action.fields.length<2||action.fields.length>4)
+    throw Error('Wizard field batch requires a prepared owner and two to four fields');
+  const scope=w.stage==='text_import_format'?'import_format':'output_column';
+  const names=action.fields.map(({ref,text,...extra})=>{
+    if(Object.keys(extra).length)throw Error('Unexpected wizard field batch property');
+    validateUiAction({verb:'set_wizard_field',ref,text},snapshot);
+    const {wizard_field:f}=snapshot.ui.elements.find(e=>e.ref===ref);
+    const fields=scope==='import_format'?w.settings?.fields:w.column_parameters?.fields;
+    const field=fields?.[f.name];
+    const bound=scope==='import_format'?f.root_ref===w.root_ref:
+      f.root_ref===w.column_parameters?.root_ref&&f.wizard_root_ref===w.root_ref;
+    if(f.scope!==scope||!bound||!f.owner_ref
+      ||scope==='import_format'&&f.name==='null_marker'&&['null','NULL'].includes(text)
+      ||field?.status!=='observed'||field.truncated===true||field.input_ref!==ref||field.owner_ref!==f.owner_ref)
+      throw Error('Wizard field batch contains an unbound input');
+    return f.name;
+  });
+  if(new Set(names).size!==names.length
+    ||(scope==='import_format'
+      ?w.owner_context?.status!=='observed'||names.some(name=>!['delimiter','text_qualifier','decimal_separator','null_marker'].includes(name))
+        ||names.includes('delimiter')&&names[0]!=='delimiter'
+      :!['output_mapping','input_mapping'].includes(w.stage)||names.join(',')!=='name,label'
+        ||w.column_parameters?.status!=='observed'||!w.column_parameters.root_ref))
+    throw Error('Wizard field batch contains incompatible fields or order');
   return action;
 }
 
@@ -186,7 +223,7 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
       &&['document_id','workflow_id','node_id'].every(k=>typeof previousNode[k]==='string'&&previousNode[k]===nodeContext[k])
       &&typeof previousPort?.port_guid==='string'&&previousPort.port_guid.length>0
       &&typeof previousPort?.opening_operation_id==='string'&&previousPort.opening_operation_id.length>0;
-    const observed = await page.evaluate(({rootRef,discoverRoots,downloadToastObservation,nodeErrorToastObservation,storageName,columnPage,mappingPage,tableFormatPage,cacheReadPredicates,definitionPrefix,preparedWorkflowPath,preparedNodeId,preparedNativeNodeId,preparedGraphTid,preparedPendingWizardNode,preparedNavigationNode,preparedOutputPort,preparedInputPort,preparedNodeWizard,preparedPortReturn}) => {
+    const observed = await page.evaluate(({rootRef,discoverRoots,downloadToastObservation,nodeErrorToastObservation,quietGraphObservation,storageName,columnPage,mappingPage,tableFormatPage,cacheReadPredicates,definitionPrefix,preparedWorkflowPath,preparedNodeId,preparedNativeNodeId,preparedGraphTid,preparedPendingWizardNode,preparedNavigationNode,preparedOutputPort,preparedInputPort,preparedNodeWizard,preparedPortReturn,inventoryTypes}) => {
     try {
     const scanStarted = Date.now(), maxElements = 6000, maxWork = 250000;
     let maxMs = 500;
@@ -382,6 +419,7 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
       ...['GroupDataWizard;pedSortResult','SortingWizard;SortingColumnCollection;chkLocaleAware'].flatMap(base=>['SwitchButton','VariableControl','VariableControl;trg_picker','VariableControl;boundlist'].flatMap(part=>{const owner='[data-tid$=";WizrdMCF;'+base+';'+part+'"]';return [owner,owner+' input',owner+' [data-recordid]'];})),
       ...['edtConnection','edtFileName;ValueControl','edtCodePage;ValueControl','edtRowsToSkip;ValueControl','cbbFileInfoColumnsType;ValueControl','cbbMaxThreadCount;ValueControl'].flatMap(name=>{
         const owner='[data-tid$=";WizrdMCF;ImportTextFilePreviewWizard;'+name+'"]';return [owner,owner+' input',owner+' textarea'];}),
+      '[data-tid$=";WizrdMCF;ImportTextFilePreviewWizard;cntConnection"]',
       '[data-tid$=";WizrdMCF;ImportTextFilePreviewWizard;edtFirstLineAsTitle;ValueControl"]',
       '[data-tid$=";WizrdMCF;ImportTextFilePreviewWizard;edtFirstLineAsTitle;ValueControl;DisplayEl"]',
       ...['',';DisplayEl'].map(suffix=>'[data-tid$=";WizrdMCF;ImportTextFilePreviewWizard;chkParallelProcessing;ValueControl'+suffix+'"]'),
@@ -420,17 +458,47 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
       // cannot be preempted; charge immediately after each native operation.
       const guardSelector=wizardSelectors+',[data-tid="MF;cntMain;tlbMainToolbar;btnAvatar"],.x-tab-active[data-tid],[role="dialog"],.x-window,.bg-dialog,.bg-mask-message,.x-mask-msg,[role="alert"],[role="status"],.bg-message,.x-message-box,.x-form-invalid-under,[data-tid$="FileStorageForm;pnlFileStorage;tbl"]';
       // Checking all ~570 parts against every document element took 114 of
-      // 306 ms per Files read (LAB-1188 profile). A part led by a WizrdMCF tid
-      // matches only that element or its descendant: prefilter those once,
-      // keep other parts verbatim, then apply the full list to candidates.
-      // Same elements, same document order.
-      const guardParts=guardSelector.split(','),plain=value=>value.replace(/"[^"]*"/g,'');
-      const owned=part=>/^\[data-tid[\^$*]?="[^"]*WizrdMCF[^"]*"\]/.test(part)&&!/[>+~:]/.test(plain(part));
-      const guards=guardParts.every(part=>(part.match(/"/g)?.length??0)%2===0)
-        ? [...document.querySelectorAll(['[data-tid*="WizrdMCF"]','[data-tid*="WizrdMCF"] *',...guardParts.filter(part=>!owned(part))].join(','))]
-          .filter(element=>element.matches(guardSelector))
-        : document.querySelectorAll(guardSelector);
-      charge();for (const element of guards)if(addressedImportField(element))include(element);
+      // 306 ms per Files read (LAB-1188 profile). Broaden the wizard tid,
+      // but retain the descendant's selector so preview cells aren't candidates.
+      const guardParts=guardSelector.split(','),wizardTid='[data-tid*="WizrdMCF"]';
+      const guardCandidate=part=>{
+        const leading=/^\[data-tid[\^$*]?="[^"\\]*WizrdMCF[^"\\]*"\]/.exec(part);
+        if(!leading)return part;
+        const tail=part.slice(leading[0].length);
+        if(/^(?:\[data-tid[\^$*]?="[^"\\]*"\])*$/.test(tail))return wizardTid;
+        return /^ [a-z.#][\w.#-]*$/i.test(tail)?wizardTid+tail:part;
+      };
+      const tidPatterns=[],descendantOwners=[],nativeGuards=[],candidateSelectors=new Set();
+      for(const part of guardParts){
+        const literal=preparedNodeWizard&&/^\[data-tid([\^$*]?)="([^"\\\r\n\f\0]+)"\]( \[data-tid\])?$/.exec(part);
+        const descendants=literal?.[3];
+        candidateSelectors.add(descendants?'[data-tid]':guardCandidate(part));
+        if(!literal){nativeGuards.push(part);continue;}
+        const [,operator,value]=literal,escaped=value.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
+        (descendants?descendantOwners:tidPatterns).push((operator===''||operator==='^'?'^':'')+escaped
+          +(operator===''||operator==='$'?'(?![\\s\\S])':''));
+      }
+      const tidGuard=tidPatterns.length?new RegExp(tidPatterns.join('|')):null,nativeGuard=nativeGuards.join(',');
+      const ownerGuard=descendantOwners.length?new RegExp(descendantOwners.join('|')):null;
+      const splitGuards=guardParts.every(part=>(part.match(/"/g)?.length??0)%2===0);
+      const nativeMatches=splitGuards&&(tidGuard||ownerGuard)?new Set(document.querySelectorAll(nativeGuard)):null;
+      charge();
+      const guards=splitGuards
+        ? [...document.querySelectorAll([...candidateSelectors].join(','))]
+          .filter(element=>{
+            const tid=element.getAttribute('data-tid')??'';
+            // querySelectorAll is in document order. Collect typed descendants
+            // from their matching owner before visiting those descendants.
+            // A global "owner [data-tid]" union repeatedly walks the large,
+            // still-mounted import preview to find these unrelated controls.
+            if(ownerGuard?.test(tid)){
+              charge();for(const child of element.querySelectorAll('[data-tid]')){charge();nativeMatches.add(child);}
+            }
+            return addressedImportField(element)
+              &&(nativeMatches?nativeMatches.has(element)||tidGuard?.test(tid):element.matches(nativeGuard));
+          })
+        : [...document.querySelectorAll(guardSelector)].filter(addressedImportField);
+      charge();for (const element of guards)include(element);
       // Ext renders Table modals in a portal outside the owning BrowseView.
       // Include exact view roots as global identity guards, never their trees.
       const tableOwners=document.querySelectorAll('[data-tid$=";ViewsForm;BrowseView"],[data-tid$=";ViewsForm"],[data-tid*=";ViewsForm;BrowseView-"]');
@@ -537,10 +605,13 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
       if (!(box.width > 0 && box.height > 0) && !(graphLink && box.width >= 0 && box.height >= 0 && (box.width > 0 || box.height > 0))) return false;
       return visibleAncestors(element);
     });
+    // A port menu is a floating root outside the prepared graph's detail scan.
+    if(quietGraphObservation&&[...document.querySelectorAll('[data-tid="mn"],.x-menu')].some(visible))
+      return {ui_read_failure:{code:'UI_PORT_MENU_VISIBLE'}};
     const sensitivePattern = /password|passwd|\bpwd\b|secret|token|credential|authorization|api[_ -]?key|private[_ -]?key|one[_ -]?time|\botp\b|парол|секрет|токен/i;
-    // Inline definition pages have no separate port opening. Their native-bound
-    // node wizard and exact current breadcrumb supply the node type, read-only.
-    const inlineDefinitionIcon=(()=>{
+    // The prepared node's own settings wizard, without an opened port: its
+    // native-bound wizard and exact current breadcrumb «…>Node>Настройка».
+    const preparedSettingsCrumb=(()=>{
       if(!preparedNodeWizard||!preparedNodeId||!definitionPrefix||!preparedWorkflowPath?.length||preparedInputPort||preparedOutputPort)return null;
       const panels=tids.get(definitionPrefix+';NavigationBar;NavigationPanel')??[];
       if(panels.length!==1||!visible(panels[0]))return null;
@@ -549,7 +620,13 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
       if(crumbs.length!==count+2||!preparedWorkflowPath.every((c,i)=>getTid(crumbs[i])===c.tid&&crumbs[i].textContent.trim()===c.label)
         ||!getTid(node)?.startsWith(preparedWorkflowPath.at(-1).tid+'>')||getTid(node).slice(preparedWorkflowPath.at(-1).tid.length+1).includes('>')
         ||settings.textContent.trim()!=='Настройка'||getTid(settings)!==getTid(node)+'>Настройка')return null;
-      const icons=[...node.querySelectorAll('[class*="bg-vendor-icon-"]')];charge();
+      return node;
+    })();
+    // Inline definition pages have no separate port opening. The prepared
+    // settings breadcrumb supplies the node type, read-only.
+    const inlineDefinitionIcon=(()=>{
+      if(!preparedSettingsCrumb)return null;
+      const icons=[...preparedSettingsCrumb.querySelectorAll('[class*="bg-vendor-icon-"]')];charge();
       if(icons.length!==1)return null;
       return ['importtextfile','joindata','exporttextfile'].map(n=>'bg-vendor-icon-'+n).find(n=>icons[0].classList.contains(n))??null;
     })();
@@ -815,6 +892,7 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
     // Native type, not an editable graph label, owns the extra script deny.
     // Build once per observation; unconfirmed controls never inherit permission.
     const nativeGraphControls=new Map(),nativeGraphLinks=new Set(),nativeVariablePorts=new Map(),nativeBoundaryRoles=new Map();
+    const nativeInventory=new Map(),nativeInventoryPorts=new Map(),nativeInventoryLinks=new Set();
     const nativeGraphControl=element=>ownedGraph(element)&&!nativeGraphLinks.has(element)
       ?nativeGraphControls.get(element)??{status:'unconfirmed'}:null;
     if(graphQueryable&&graphPrefix){
@@ -845,6 +923,24 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
           if(typeof guid!=='string'||!guid||guid.length>128||guids.get(guid)!==1||!cell||typeof cell!=='object'||cells.get(cell)!==1
             ||typeof icon!=='string'||!/^bg-vendor-icon-[a-z0-9_-]{1,128}$/.test(icon))continue;
           const rendered=getState.call(view,cell),shape=value(value(rendered,'shape'),'node'),tid=getTid(shape);
+          if(inventoryTypes&&/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(guid)){
+            const label=value(node,'FLabel'),labelCell=value(label,'FCell'),geometry=value(cell,'geometry');
+            const caption=value(label,'parent')===node&&value(labelCell,'parent')===cell?value(label,'FRawValue'):null;
+            const connected=unique(shape)&&tid?.startsWith(graphPrefix)&&!sensitive(shape);
+            // A non-rendered native cell can be listed, but has no DOM refs.
+            // Convert its model-space geometry to the canvas' viewport.
+            const scale=value(view,'scale'),translate=value(view,'translate'),box=boxOf(graphContainer);
+            const bounds=connected?boxOf(shape):[
+              scale,translate?.x,translate?.y,geometry?.x,geometry?.y,geometry?.width,geometry?.height,
+            ].every(Number.isFinite)&&scale>0?{
+              x:box.x+(geometry.x+translate.x)*scale-(graphContainer.scrollLeft??0),
+              y:box.y+(geometry.y+translate.y)*scale-(graphContainer.scrollTop??0),
+              width:geometry.width*scale,height:geometry.height*scale,
+            }:null;
+            if(connected||!shape&&typeof caption==='string'&&caption&&!sensitivePattern.test(caption))
+              nativeInventory.set(guid,{key:connected?tid.slice(graphPrefix.length):null,
+                caption:typeof caption==='string'&&!sensitivePattern.test(caption)?caption.slice(0,240):null,bounds,icon});
+          }
           if(!unique(shape)||!tid?.startsWith(graphPrefix))continue;
           const identity=[model,diagram,graph,view,node,cell];
           const data=value(node,'data');if(data&&typeof data==='object')identity.push(data);
@@ -876,6 +972,8 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
             if(!portTid?.startsWith(tid+';'+(type===0?'Input_':'Output_')))continue;
             const portData=value(port,'data');retain(element,[...identity,port,portCell,...(portData&&typeof portData==='object'?[portData]:[])],icon);
             const suffix=portTid.slice(tid.length+1),variable=/^(Input|Output)_Var-(\d+)$/.exec(suffix),control=suffix==='Input_ControlVar';
+            if(nativeInventory.has(guid)&&unique(element)&&!sensitive(element))
+              nativeInventoryPorts.set(port,{key:tid.slice(graphPrefix.length),suffix,type});
             if(unique(element)&&portData&&(variable&&subtype===3&&type===(variable[1]==='Input'?0:1)||control&&subtype===4&&type===0)){
               const inventory=nativeVariablePorts.get(guid)??{variable_inputs:[],variable_outputs:[]};
               inventory[type===0?'variable_inputs':'variable_outputs'].push({kind:control?'control':'variables',native_index:control?0:Number(variable[2]),port_guid:portGuid});
@@ -891,6 +989,10 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
           if(!cell||typeof cell!=='object'||!nodes.includes(value(source,'parent'))||!nodes.includes(value(target,'parent')))continue;
           const element=value(value(getState.call(view,cell),'shape'),'node');
           if(unique(element)&&!nativeGraphControls.has(element))nativeGraphLinks.add(element);
+          const from=nativeInventoryPorts.get(source),to=nativeInventoryPorts.get(target);
+          if(from?.type===1&&to?.type===0&&!from.key.includes('|')&&!to.key.includes('|')
+            &&/^Output_[^;|]+$/.test(from.suffix)&&/^Input_[^;|]+$/.test(to.suffix))
+            nativeInventoryLinks.add(graphPrefix+from.key+'|'+from.suffix+'|'+to.key+'|'+to.suffix);
         }
       }
     }
@@ -1204,7 +1306,8 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
       else if(panels.length===1&&inside(panels[0],panels[0])) {
         const panel=panels[0],crumbs=all.filter(e=>{charge();return panel.contains(e)&&/;cnrNaviMode;b\.s_/.test(getTid(e)??'');});
         const singleInputOverflow=preparedInputPort?.direction==='input'&&preparedInputPort.port===0&&preparedInputPort.native_index===0
-          &&['bg-vendor-icon-ungroupdata','bg-vendor-icon-groupdata','bg-vendor-icon-sorting','bg-vendor-icon-crosstab','bg-vendor-icon-calcdata','bg-vendor-icon-columnflipping','bg-vendor-icon-reformcolumns','bg-vendor-icon-filterdata','bg-vendor-icon-javascript','bg-vendor-icon-clusterization','bg-vendor-icon-linregression','bg-vendor-icon-corranalysis','bg-vendor-icon-logregression','bg-vendor-icon-coarseclasses','bg-vendor-icon-assnrules'].includes(preparedInputPort.node_icon_class)
+          &&['bg-vendor-icon-ungroupdata','bg-vendor-icon-groupdata','bg-vendor-icon-sorting','bg-vendor-icon-crosstab','bg-vendor-icon-calcdata','bg-vendor-icon-columnflipping','bg-vendor-icon-reformcolumns','bg-vendor-icon-filterdata','bg-vendor-icon-javascript','bg-vendor-icon-clusterization','bg-vendor-icon-linregression','bg-vendor-icon-corranalysis','bg-vendor-icon-logregression','bg-vendor-icon-coarseclasses','bg-vendor-icon-assnrules',
+            'bg-vendor-icon-exporttextfile','bg-vendor-icon-exportexcelfile','bg-vendor-icon-exportnative'].includes(preparedInputPort.node_icon_class)
           &&crumbs.length===workflowDepth+4&&crumbs[workflowDepth].querySelectorAll('.'+preparedInputPort.node_icon_class).length===1;
         const hiddenInputNode=e=>singleInputOverflow&&inputOverflowOwner(e)
           &&(!globalThis.bg?.app?.ModelNodeTreeNode||nativeOverflowNode(e))
@@ -1478,6 +1581,7 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
     }
     scanStage='output_definitions';
     const factorLoadingsMapping=factorWizard&&wizard.stage==='binning_ranges_mapping';
+    let wideTextOutputGrid=null;
     if(wizard.status==='observed' && (['output_mapping','input_mapping','field_parameters'].includes(wizard.stage)||factorLoadingsMapping)) {
       const reform=wizard.stage==='field_parameters',columnsKey=reform?'reform_columns':'output_columns';
       const mappingForms=[...[1,2,3,4].map(port=>'DerivedDataSourceMappingEngineOutputPortWizard-'+port),'ColumnsMappingEngineOutputPortWizard','DerivedDataSourceOutputSocketWizard','DataSetOutputSocketWizard','DerivedDataSourceMappingEngineOutputPortWizard','TuneDataSourceMappingWizard','TuneDataSourceInputPortWizard'].filter(name=>
@@ -1534,6 +1638,26 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
       const body=unique('grdTargetColumns;tbl'),filter=unique('TargetFilter'),tableMode=unique('rbTable'),linksMode=unique('rbLinks');
       const roleGrid=forms[0]==='TuneDataSourceInputPortWizard';
       const auto=unique('btnAutoSyncThroughColumns');
+      const boundId=body?.getAttribute('id');
+      const textOutput=preparedNodeWizard && wizard.stage==='output_mapping' && forms[0]==='ColumnsMappingEngineOutputPortWizard';
+      const view=definitionPrefix&&(mappingPage||textOutput)&&boundId?globalThis.Ext?.getCmp?.(boundId):null;
+      const store=view?.el?.dom===body?view.getStore?.():null;
+      const localStore=store?.$className==='Ext.data.Store' && !store.isBufferedStore && !store.isLoading?.();
+      if(textOutput && localStore) {
+        const count=store.getCount?.();
+        if(Number.isInteger(count) && count>64 && count<=1000) {
+          const importForms=document.querySelectorAll('[data-tid='+JSON.stringify(wizard.root_tid+';ImportTextFileParamsWizard')+']');charge();
+          if(importForms.length===1 && wizardForms[0].contains(importForms[0])) {
+            wideTextOutputGrid=body;
+            if(requestedRoot===wizardForms[0]) {
+              // Buffered rows can exhaust the ref cache during a read. Keep
+              // the still-owned root available for the bounded read retry.
+              const liveRef=new WeakRef(requestedRoot);
+              state.refs.delete(rootRef);state.refs.set(rootRef,liveRef);
+            }
+          }
+        }
+      }
       wizard.output_columns.auto_sync=auto?{status:'observed',value:auto.classList.contains('x-btn-pressed'),ref:refOf(auto)}:{status:'unobserved'};
       if(body && filter && tableMode && linksMode) {
         const containers=[...body.querySelectorAll('.x-grid-item-container')];charge();
@@ -1558,7 +1682,6 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
           const container=containers[0],cb=boxOf(container),bb=boxOf(body);
           const direct=[...container.children];charge();
           const bodyChildren=[...body.children];charge();
-          const boundId=body.getAttribute('id');
           const valid=boundId && inside(container,body) && geometryCheck(cb.y,bb.y,'container_top',container) && geometryCheck(cb.x,bb.x,'container_left',container)
             && direct.length===rows.length && direct.every(e=>rows.includes(e))
             && bodyChildren.every(e=>e===container || !visible(e))
@@ -1595,7 +1718,7 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
           const b=boxOf(e),p=boxOf(parent);
           return b.width>0 && b.height>0 && geometryInside(b,p,e,rightTolerance);
         };
-        const container=containers[0],boundId=body?.getAttribute('id');
+        const container=containers[0];
         const noEditors=!all.some(e=>{charge();return ((getTid(e)??'').startsWith(base+'grdTargetColumns;tbl;celleditor')
           || (['EditColumnDefForm','EditTuneColumnDefForm'].some(form=>getTid(e)===wizard.root_tid+';'+form||getTid(e)===form)))&&visible(e);});
         let complete=body && container && containers.length===1 && rows.length>0 && rows.length<=1000 && rows.length===fields.length
@@ -1632,9 +1755,7 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
           && rows.length<=1000 && inputs.length===1 && String(inputs[0].value??'')===''
           && (roleGrid||tableMode?.classList.contains('x-form-cb-checked')) && !linksMode?.classList.contains('x-form-cb-checked')
           && noEditors && !dialogs.length && !select('.bg-mask-message,.x-mask-msg').some(visible)) {
-          const view=globalThis.Ext?.getCmp?.(boundId),store=view?.el?.dom===body?view.getStore?.():null;
-          const records=store?.$className==='Ext.data.Store' && !store.isBufferedStore && !store.isLoading?.()
-            ?store.getData?.()?.items:null;
+          const records=localStore?store.getData?.()?.items:null;
           const grouped=['DerivedDataSourceOutputSocketWizard','DataSetOutputSocketWizard','DerivedDataSourceMappingEngineOutputPortWizard','DerivedDataSourceMappingEngineOutputPortWizard-1'].includes(forms[0]),groupIndices=new Map();
           // Grouped CollectionProxy totals count active fields or retain the
           // last load after a local removal. Accept only a complete unfiltered
@@ -1761,6 +1882,12 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
       }));
       wizard.completion={fields,ready:Object.values(fields).every(f=>f.status==='observed' && !f.truncated && f.enabled && f.value && !/[\0\r\n]/.test(f.value))
         && ['Автоматическая метка','Пользовательская метка'].includes(fields.label_mode.value),settings_applied:false};
+    }
+    if(wizard.status==='observed' && wizard.stage==='python_code') {
+      const buttons=(tids.get(wizard.root_tid+';btnError')??[]).filter(e=>wizardForms[0].contains(e)&&visible(e)&&enabled(e)&&!sensitive(e));
+      const message=buttons.length===1?buttons[0].getAttribute('data-qtip'):null;
+      if(typeof message==='string'&&message.length>0&&message.length<=4096)
+        wizard.python_validation={status:'observed',root_ref:wizard.root_ref,message,source:'loginom_wizard_error_tooltip'};
     }
     if(wizard.status==='observed' && wizard.stage==='calculator') {
       const base=wizard.root_tid+';CalcDataWizard;';
@@ -2070,6 +2197,24 @@ function readRenderedInputMapping(observation) {
       const base=wizard.root_tid+';ImportTextFilePreviewWizard;';
       const fields=Object.fromEntries(Object.entries({source_path:'edtFileName;ValueControl',connection:'edtConnection',
         encoding:'edtCodePage;ValueControl',rows_to_skip:'edtRowsToSkip;ValueControl',file_info:'cbbFileInfoColumnsType;ValueControl',max_threads:'cbbMaxThreadCount;ValueControl'}).map(([name,key])=>{
+        if(name==='connection' && globalThis.bg?.app?.IsFileConnectionHidden===true){
+          const rows=tids.get(base+'cntConnection')??[];
+          const owners=tids.get(base+key)??[];
+          const row=rows[0],owner=owners[0];
+          if(rows.length===1 && owners.length===1 && wizardForms[0].contains(row) && row.contains(owner)
+            && !sensitive(owner) && getComputedStyle(row).display==='none'){
+            const native=globalThis.Ext?.getCmp?.(row.id);
+            const inputs=[...owner.querySelectorAll('input:not([type="hidden"])')];
+            charge(inputs.length);
+            const input=inputs[0];
+            // Loginom hides this native row for the default local file storage.
+            if(native?.el?.dom===row && native.hidden===true && inputs.length===1
+              && !sensitive(input) && input.readOnly && input.value==='Локальное'){
+              return [name,{status:'observed',value:'Локальное',value_length_utf16:'Локальное'.length,
+                truncated:false,enabled:false,read_only:true,value_kind:'default_local_storage'}];
+            }
+          }
+        }
         if(name==='source_path'){
           const switches=(tids.get(base+'edtFileName;SwitchButton')??[]).filter(e=>wizardForms[0].contains(e)&&visible(e));
           const sw=switches.length===1?globalThis.Ext?.getCmp?.(switches[0].id):null;
@@ -2109,7 +2254,9 @@ function readRenderedInputMapping(observation) {
       wizard.import_source={status:'draft_ui_values',settings_applied:false,file_bytes_verified:false,schema_complete:false,fields};
     }
     const wizardFields=new Map(),wizardCombos=new Map();
-    if(wizard.stage==='done'&&inlineDefinitionIcon==='bg-vendor-icon-importtextfile') {
+    // Done «Описание узла» of any prepared node's own settings wizard. Its title
+    // picker exists only where the page renders cbxNodeTitleMode.
+    if(wizard.stage==='done'&&preparedSettingsCrumb) {
       const f=wizard.completion?.fields.label_mode;
       if(f?.status==='observed'&&!f.truncated&&f.enabled)wizardCombos.set(wizard.root_tid+';DoneWizard;cbxNodeTitleMode',
         {name:'label_mode',scope:'node_title',root_ref:wizard.root_ref,owner_ref:f.owner_ref,input_ref:f.input_ref,value:f.value});
@@ -2353,9 +2500,9 @@ function readRenderedInputMapping(observation) {
       if(importFieldBase===columnBase&&definitionElements.length>6000) {
         const error=new Error('Import definition inventory exceeds 1000 fields');error.code='UI_SCAN_LIMIT';error.limit_kind='elements';throw error;
       }
-      // Full native schema validation adds at most 1000 ms for 1000 fields.
-      // Generic scans retain 500 ms, and the element/work limits stay fixed.
-      if(importFieldBase===columnBase)maxMs+=Math.ceil(definitionElements.length/6);
+      // Native hit-testing also scales with the rendered preview. Allow up
+      // to 4 ms per field; generic time and the element/work limits stay fixed.
+      if(importFieldBase===columnBase)maxMs+=4*Math.ceil(definitionElements.length/6);
       const definitionTids=new Map();
       for(const element of definitionElements) {
         const tid=getTid(element),matches=definitionTids.get(tid)??[];matches.push(element);definitionTids.set(tid,matches);
@@ -3457,16 +3604,32 @@ function readRenderedInputMapping(observation) {
       const parent=horizontalOwner(element);
       return parent ? {ref:refOf(parent),left:parent.scrollLeft,max_left:parent.scrollWidth-parent.clientWidth} : null;
     };
-    const interactionOf = (element, accept) => {
+    const scrollHitBounds=memoRead(parent=>{
+      if(!parent||parent===document.body)return {left:-Infinity,right:Infinity,top:-Infinity,bottom:Infinity};
+      const bounds=scrollHitBounds(parent.parentElement),style=getComputedStyle(parent);
+      const clipsX=['auto','scroll','hidden'].includes(style.overflowX);
+      const clipsY=['auto','scroll','hidden'].includes(style.overflowY);
+      if(!clipsX&&!clipsY)return bounds;
+      const box=boxOf(parent);
+      if(![box.x,box.y,box.width,box.height].every(Number.isFinite))return bounds;
+      return {left:clipsX?Math.max(bounds.left,box.x):bounds.left,right:clipsX?Math.min(bounds.right,box.x+box.width):bounds.right,
+        top:clipsY?Math.max(bounds.top,box.y):bounds.top,bottom:clipsY?Math.min(bounds.bottom,box.y+box.height):bounds.bottom};
+    });
+    const interactionOf = (element, accept, clip, centerOnly=false) => {
       const box=boxOf(element), width=globalThis.innerWidth ?? document.documentElement.clientWidth,
         height=globalThis.innerHeight ?? document.documentElement.clientHeight;
       if (![width,height].every(Number.isFinite)) return { state:'unverified', point:null };
       if (box.x>=width || box.y>=height || box.x+box.width<=0 || box.y+box.height<=0) return {state:'outside_viewport',point:null};
-      const left=Math.max(0,box.x),right=Math.min(width,box.x+box.width),top=Math.max(0,box.y),bottom=Math.min(height,box.y+box.height);
+      const left=Math.max(0,box.x,clip?.left??0),right=Math.min(width,box.x+box.width,clip?.right??width),
+        top=Math.max(0,box.y,clip?.top??0),bottom=Math.min(height,box.y+box.height,clip?.bottom??height);
+      if(clip&&(left>=right||top>=bottom))return {state:'point_not_observed',point:null,covering:[]};
       const covering=[],seenCovering=new Set();
-      for (const y of [0.5,0.25,0.75]) for (const x of [0.5,0.25,0.75]) {
+      const fractions=centerOnly?[0.5]:[0.5,0.25,0.75];
+      for (const y of fractions) for (const x of fractions) {
         charge();
-        const point={x:left+(right-left)*x,y:top+(bottom-top)*y},hit=document.elementFromPoint(point.x,point.y);
+        const point=centerOnly?{x:box.x+box.width/2,y:box.y+box.height/2}:{x:left+(right-left)*x,y:top+(bottom-top)*y};
+        if(centerOnly&&(point.x<0||point.x>=width||point.y<0||point.y>=height))break;
+        const hit=document.elementFromPoint(point.x,point.y);
         if (hit && (hit===element || element.contains(hit)) && (!accept || accept(hit))) return {state:'point_observed',point};
         if(hit && !seenCovering.has(hit) && covering.length<3) {
           seenCovering.add(hit);
@@ -3574,18 +3737,26 @@ function readRenderedInputMapping(observation) {
         ||preparedGraphTid&&getTid(element)?.startsWith(preparedGraphTid+';')
           &&/^(?:Input|Output)_(?:Data|Var)-[0-9]+$/.test(getTid(element).slice(preparedGraphTid.length+1))).slice(0,240):[]);
     const retainedControls=new Set([...requiredControls,...controls.filter(element=>!requiredControls.has(element)).slice(0,240-requiredControls.size)]);
+    const wideImport=preparedNodeWizard&&wizard.stage==='text_import_format'&&wizard.import_columns?.truncated===true;
     const elements = controls.filter(element=>retainedControls.has(element)).map(element => {
       const identity = identityOf(element), tag = element.tagName.toLowerCase(), tid = getTid(element);
       const editable = element.matches('textarea,input:not([type="button"]):not([type="submit"]):not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]),[contenteditable="true"]') && !element.readOnly;
-      // Data-preview scrollers carry navigation identity, never row values.
-      const label = tableScrollers.has(state.ids.get(element))||importScroller(element)?'':short(element.getAttribute('aria-label') || element.getAttribute('placeholder') || element.getAttribute('title') || textOf(element));
+      // Scrollers carry navigation identity. The wide mapping grid's label
+      // would otherwise walk every buffered row.
+      const label = tableScrollers.has(state.ids.get(element))||importScroller(element)||element===wideTextOutputGrid?'':short(element.getAttribute('aria-label') || element.getAttribute('placeholder') || element.getAttribute('title') || textOf(element));
       const role = element.getAttribute('role'), kind = /;(?:Input|Output)_/.test(tid ?? '') ? 'port' : editable ? 'field' : /;Graph;/.test(tid ?? '') ? 'graph' : 'control';
       const isEnabled = enabled(element), allowed = identity && isEnabled && !dangerous(element);
       const scroll = scrollOf(element);
       const horizontalScroll=horizontalScrollOf(element);
       // A date string-format cell also holds the flag checkbox image: never
       // choose a point on that image, it would toggle the flag instead of editing.
-      const interaction = interactionOf(element, dateTimeCells.get(state.ids.get(element))?.role==='format_cell' ? hit=>!hit.closest('img.x-grid-checkcolumn') : undefined);
+      const importCell=preparedNodeWizard&&importColumnCellRefs.has(state.ids.get(element));
+      const wideOutputCell=wideTextOutputGrid&&outputColumnCells.has(state.ids.get(element))&&wideTextOutputGrid.contains(element);
+      // The action guard already requires the center for the wizard's fixed
+      // controls. Native hit-testing of addressed cells uses their clipped box.
+      const centerOnly=(wideImport&&!importCell||wideTextOutputGrid&&!wideOutputCell)&&wizardForms[0].contains(element);
+      const interaction = interactionOf(element, dateTimeCells.get(state.ids.get(element))?.role==='format_cell' ? hit=>!hit.closest('img.x-grid-checkcolumn') : undefined,
+        importCell||wideOutputCell?scrollHitBounds(element.parentElement):undefined,centerOnly);
       const checkState=checkStateOf(element);
       const calculatorEditor=calculatorEditorOf(element);
       const combo=comboPart(element);
@@ -3761,18 +3932,30 @@ function readRenderedInputMapping(observation) {
       // A saved node's GUID comes only from the existing native/DOM binding,
       // never from its editable label or an arbitrary DOM attribute.
       const native=node&&nativeGraphControl(node);
+      const inventory=native?.node_id&&nativeInventory.get(native.node_id);
       const variablePorts=native?.node_id&&nativeVariablePorts.get(native.node_id);
       if(variablePorts)for(const ports of Object.values(variablePorts))for(const kind of ['variables','control'])
         ports.filter(p=>p.kind===kind).sort((a,b)=>a.native_index-b.native_index).forEach((p,i)=>{p.port=i;});
       return { node_ref: { kind: 'node', node_label: label, workflow_ref: workflow }, bounding_box: node ? boxOf(node) : null,
         ...(native?.node_id?{node_id:native.node_id}:{}),
+        ...(inventory?{
+          type:nativeBoundaryRoles.get(native.node_id)==='output'?'control.supernode_output':inventoryTypes[native.icon]??native.icon}:{}),
+        ...(inventory?.caption?{label_text:inventory.caption}:{}),
         ...(native?.node_id&&nativeBoundaryRoles.has(native.node_id)?{boundary_role:nativeBoundaryRoles.get(native.node_id)}:{}),
         ...(native?.icon==='bg-vendor-icon-modelvariables'?{type:'variables.user',target_modes:['existing']}:{}),
         ...(variablePorts??{}),
         ports: graphElements.filter(element => (getTid(element) ?? '').startsWith(nodeTid + ';') && /;(?:Input|Output)_[^;]+$/.test(getTid(element)))
           .slice(0, 100).map(element => ({ tid: getTid(element), bounding_box: boxOf(element), ui_ref: refOf(element) })) };
     });
-    const links = [...new Set(graphElements.map(getTid).filter(tid => { const body = tid.slice(graphPrefix.length); return /^[^|]+\|Output_[^;|]+\|[^|]+\|Input_[^;|]+$/.test(body); }))].sort();
+    const missingNodes=[...nativeInventory].filter(([id,entry])=>!observedNodeLabels.includes(entry.key)&&!nodes.some(n=>n.node_id===id));
+    for(const [id,entry] of missingNodes.slice(0,200-nodes.length))nodes.push({
+      node_ref:{kind:'node',...(entry.key?{node_label:entry.key}:{}),workflow_ref:workflow},node_id:id,
+      ...(entry.caption?{label_text:entry.caption}:{}),
+      bounding_box:entry.bounds,type:nativeBoundaryRoles.get(id)==='output'?'control.supernode_output':inventoryTypes[entry.icon]??entry.icon,
+      ports:[],
+    });
+    const links = [...new Set([...graphElements.map(getTid).filter(tid => { const body = tid.slice(graphPrefix.length); return /^[^|]+\|Output_[^;|]+\|[^|]+\|Input_[^;|]+$/.test(body); }),
+      ...nativeInventoryLinks])].sort();
     let packageIdentity = null;
     try {
       const app = globalThis.bg?.app;
@@ -4247,7 +4430,7 @@ function readRenderedInputMapping(observation) {
         ...(definitionPrefix?{scope:omittedRegions.has('table_data_cells')?'node_output_controls':'node_definition_controls',omitted_regions:[...omittedRegions]}:{}) },
       nodes, links: links.slice(0, 500), workarea: workarea ? boxOf(workarea) : null,
       ui: { elements, dialogs: dialogs.slice(0, 12), messages: messages.slice(0, 30), masks: masks.slice(0, 12), table_cells: tableCells,
-        truncated: { elements: !!selectedRoot || controls.length > 240, nodes: !!selectedRoot || observedNodeLabels.length > 200, links: !!selectedRoot || links.length > 500, ports: !!selectedRoot || nodes.some(node => node.ports.length === 100), dialogs: dialogs.length > 12, messages: !!selectedRoot || messages.length > 30, masks: masks.length > 12, table_cells: definitionOnly || !!selectedRoot || cells.length > 120 } } };
+        truncated: { elements: !!selectedRoot || controls.length > 240, nodes: !!selectedRoot || observedNodeLabels.length+missingNodes.length > 200, links: !!selectedRoot || links.length > 500, ports: !!selectedRoot || nodes.some(node => node.ports.length === 100), dialogs: dialogs.length > 12, messages: !!selectedRoot || messages.length > 30, masks: masks.length > 12, table_cells: definitionOnly || !!selectedRoot || cells.length > 120 } } };
     } catch (error) {
       // Playwright serializes thrown Errors without arbitrary properties such
       // as our code. Return a small data envelope across the realm boundary;
@@ -4257,7 +4440,10 @@ function readRenderedInputMapping(observation) {
       return {ui_read_failure:{code,...(code==='UI_SCAN_LIMIT' && ['work','time','elements','traversal'].includes(error?.limit_kind)?{limit_kind:error.limit_kind}:{})
         ,...(['collect','metadata','output_definitions','import_definitions','controls','data_views'].includes(error?.scan_stage)?{scan_stage:error.scan_stage}:{})}};
     }
-  },{downloadToastObservation:task.download_toast_observation===true,nodeErrorToastObservation:task.node_error_toast_observation===true,rootRef:rediscover ? null : postActionRoot ?? task.root_ref ?? task.snapshot?.observation_root?.ref ?? null,discoverRoots:rediscover || task.discover_roots===true,storageName:task.storage_name ?? null,
+  },{downloadToastObservation:task.download_toast_observation===true,nodeErrorToastObservation:task.node_error_toast_observation===true,
+    inventoryTypes:!task.prepared_node_context?task.node_types_by_icon:null,
+    quietGraphObservation:task.quiet_graph_observation===true,
+    rootRef:rediscover ? null : postActionRoot ?? task.root_ref ?? task.snapshot?.observation_root?.ref ?? null,discoverRoots:rediscover || task.discover_roots===true,storageName:task.storage_name ?? null,
     columnPage:task.import_column_page??(task.snapshot?.wizard?.import_columns?.page?{offset:task.snapshot.wizard.import_columns.page.offset,limit:task.snapshot.wizard.import_columns.page.limit}:null),
     mappingPage:task.output_column_page??(task.snapshot?.wizard?.output_columns?.page?{offset:task.snapshot.wizard.output_columns.page.offset,limit:task.snapshot.wizard.output_columns.page.limit}:null),
     tableFormatPage:task.table_format_page??(task.snapshot?.table_settings?.format?.page?{offset:task.snapshot.table_settings.format.page.offset,limit:task.snapshot.table_settings.format.page.limit}:null),
@@ -4344,6 +4530,7 @@ function readRenderedInputMapping(observation) {
       }
       const messages={UI_SCAN_LIMIT:'Workspace scan budget exceeded; use root discovery and a narrower observation',
         UI_ROOT_STALE:'Observed root is detached, hidden, inactive or expired',
+        UI_PORT_MENU_VISIBLE:'A port context menu is visible',
         UI_EPOCH_UNAVAILABLE:'DOM mutation tracking is unavailable',UI_OBSERVATION_FAILED:'Browser observation failed'};
       fail(Object.hasOwn(messages,code)?code:'UI_OBSERVATION_FAILED',messages[code]??messages.UI_OBSERVATION_FAILED);
     }
@@ -4438,7 +4625,7 @@ function readRenderedInputMapping(observation) {
     if(!Object.values(referenceChecks).every(Boolean))record('ui_reference_precondition_refused',{checks:referenceChecks});
     if (!Object.values(referenceChecks).every(Boolean)
       || task.action.verb==='replace_expression' && !same(before.calculator_editor,current.calculator_editor)
-      || task.action.verb==='set_wizard_field' && !same(before.wizard_field,current.wizard_field)
+      || verb==='set_wizard_field' && !same(before.wizard_field,current.wizard_field)
       || task.action.verb==='cancel_expression_parameters' && !same(before.expression_cancel,current.expression_cancel)
       || task.action.verb==='apply_expression_parameters' && !same(before.expression_apply,current.expression_apply)
       || ['apply_output_column','cancel_output_column','apply_reform_column','cancel_reform_column'].includes(task.action.verb) && !same(before.column_close,current.column_close)
@@ -4536,6 +4723,158 @@ function readRenderedInputMapping(observation) {
     if (isGraphLink) record('ui_link_hit_point', { ref: current.ref, source: hit.source, candidates_checked: hit.candidates_checked, point: hit.point });
     return { handle, point: hit.point };
   };
+  const readEpoch=()=>page.evaluate(() => {
+    const state=globalThis[Symbol.for('loginom-dock.workspace-ui.identity.v1')];
+    if (!state?.observer) return null;
+    state.captureMutations(state.observer.takeRecords());
+    return {document:state.epoch,revision:state.revision};
+  });
+  const sameFieldContext=(before,fresh)=>fresh.authenticated && fresh.origin===before.origin && fresh.loginom_build===before.loginom_build
+    && fresh.active_tab_ref===before.active_tab_ref && fresh.dom_epoch.document===before.dom_epoch.document
+    && same(fresh.workflow_ref,before.workflow_ref) && same(fresh.package_identity,before.package_identity)
+    && same(fresh.active_identity,before.active_identity) && same(fresh.prepared_node_context,before.prepared_node_context)
+    && same(fresh.ui.dialogs,before.ui.dialogs) && same(fresh.ui.masks,before.ui.masks);
+
+  const clickAt=async (target,clickCount,button='left')=>{
+    timeout();mouseHeld=true;mouseButton=button;
+    await page.mouse.click(target.point.x,target.point.y,{clickCount,button});
+    mouseHeld=false;
+    if(task.action.verb==='show_process_node')processShowCompleted=true;
+  };
+
+  const writeWizardField=async(current,before,text,target)=>{
+    const first=target.handle;
+    const exportCombo=before.wizard_field.scope==='export_format' && current.ui.elements.find(item=>
+      item.wizard_combo?.kind==='picker' && item.wizard_combo.field.owner_ref===before.wizard_field.owner_ref
+      && item.wizard_combo.field.input_ref===before.ref);
+    const stillOwned=async()=>{
+      const fresh=await readUi(),field=fresh.ui.elements.find(item=>item.ref===before.ref);
+      return fresh.authenticated && fresh.origin===current.origin && fresh.loginom_build===current.loginom_build
+        &&(task.action.verb!=='set_wizard_fields'||sameFieldContext(current,fresh))
+        && same(fresh.workflow_ref,current.workflow_ref) && same(fresh.package_identity,current.package_identity)
+        && same(fresh.active_identity,current.active_identity) && same(fresh.wizard,current.wizard)
+        && same(fresh.ui.dialogs,current.ui.dialogs) && same(fresh.ui.masks,current.ui.masks)
+        && field?.allowed_actions.includes('set_wizard_field') && same(field.wizard_field,before.wizard_field)
+        && field.value===before.value && await first.evaluate(element=>document.activeElement===element);
+    };
+    await clickAt(target,1);
+    if(!await stillOwned())fail('WIZARD_FIELD_CHANGED','Wizard field changed while receiving focus; inspect before retry');
+    await first.press('ControlOrMeta+A',{timeout:timeout()});
+    if(!await stillOwned())fail('WIZARD_FIELD_CHANGED','Wizard field changed before replacement; inspect before retry');
+    timeout();
+    // Prefix keyups can highlight a preset that Tab would then select.
+    if(text && exportCombo)await page.keyboard.insertText(text);
+    else if(text)await page.keyboard.type(text,{delay:0});
+    else await first.press('Backspace',{timeout:timeout()});
+    if(['expression_parameter','output_column','reform_column','import_format','export_format'].includes(before.wizard_field.scope)) {
+      if(!await first.evaluate(element=>document.activeElement===element))fail('WIZARD_FIELD_CHANGED','Wizard field lost focus before edit completion');
+      if(exportCombo) {
+        // Loginom may keep a hidden stale list with the same test ID.
+        const list=page.locator('[data-tid='+JSON.stringify(exportCombo.tid.replace(/;trg_picker$/,';boundlist'))+']').filter({visible:true});
+        if(await list.count()) {
+          await first.press('Escape',{timeout:timeout()});
+          if(await list.count())fail('WIZARD_FIELD_CHANGED','Wizard field list stayed open before edit completion');
+          if(!await first.evaluate(element=>document.activeElement===element))
+            fail('WIZARD_FIELD_CHANGED','Wizard field lost focus before edit completion');
+        }
+      }
+      // Loginom updates a linked display label on input completion.
+      // Commit the draft input before reading coupled parameter values.
+      await first.press('Tab',{timeout:timeout()});
+    }
+  };
+
+  const applyWizardFields=async(initial,targets)=>{
+    const edits=task.action.fields.map(({ref,text})=>({text,input:initial.ui.elements.find(e=>e.ref===ref)}));
+    const scope=edits[0].input.wizard_field.scope,importFormat=scope==='import_format';
+    const fieldsOf=w=>importFormat?w.settings?.fields:w.column_parameters?.fields;
+    const expected=JSON.parse(JSON.stringify(initial.wizard));
+    const applies=(field,text)=>Object.assign(field,{value:text,value_length_utf16:text.length,truncated:false});
+    const requireDraft=(fresh,completed,verifyValues=false)=>{
+      if(!sameFieldContext(initial,fresh))fail('WIZARD_CONTEXT_CHANGED','Wizard owner, package or blockers changed during field apply');
+      if(importFormat)expected.import_columns=fresh.wizard.import_columns;
+      const fields=fieldsOf(expected),actual=fieldsOf(fresh.wizard),page=JSON.parse(JSON.stringify(fresh.wizard));
+      // A name change may update the still-linked label before its own edit.
+      if(!importFormat&&completed===1&&fieldsOf(initial.wizard).label.value===fieldsOf(initial.wizard).name.value
+        &&actual?.label?.value===fields.name.value)applies(fields.label,fields.name.value);
+      for(const {input,text} of edits.slice(0,completed)){
+        const name=input.wizard_field.name,after=fresh.ui.elements.find(e=>e.ref===input.ref);
+        const verifyValue=verifyValues||importFormat&&name==='delimiter';
+        if(!after||!same(after.identity,input.identity)||!same(after.wizard_field,input.wizard_field)
+          ||verifyValue&&(actual?.[name]?.value!==text||after.value!==text||after.value_truncated))
+          fail('WIZARD_FIELD_NOT_CONFIRMED','Wizard draft value was not confirmed: '+name);
+        // The next write still needs a fresh binding. During that preflight,
+        // draft values already written are checked together at the end.
+        if(!verifyValue&&actual?.[name])applies(fieldsOf(page)[name],fields[name].value);
+      }
+      if(!same(expected,page))fail('WIZARD_CONTEXT_CHANGED','Wizard page or unrelated settings changed during field apply');
+    };
+    const settlePreview=async()=>{
+      // A repaint or late loading mask restarts the same quiet window.
+      let epoch=await readEpoch(),stable=0;
+      for(;;){
+        if(epoch?.document!==initial.dom_epoch.document||!same(await boundNode(),initial.prepared_node_context))
+          fail('WIZARD_CONTEXT_CHANGED','Import wizard owner changed during preview settlement');
+        await page.waitForTimeout(Math.min(100,timeout()));
+        const next=await readEpoch();
+        stable=same(epoch,next)?stable+1:0;
+        epoch=next;
+        if(stable<2)continue;
+        const observed=await readUi();
+        if(!sameFieldContext(initial,observed)||same(epoch,observed.dom_epoch))return observed;
+        epoch=observed.dom_epoch;stable=0;
+      }
+    };
+    const first=edits[0];
+    const delimiterChanged=importFormat&&first.input.wizard_field.name==='delimiter'&&first.input.value!==first.text;
+    const prepareNext=async(input,text,name,index)=>{
+      for(let attempt=0;;attempt++){
+        const fresh=await (index===1&&attempt===0&&delimiterChanged?settlePreview():readUi());
+        requireDraft(fresh,index,attempt>0);
+        const before=fresh.ui.elements.find(e=>e.ref===input.ref);
+        if(!before||!same(before.identity,input.identity)||!same(before.wizard_field,input.wizard_field))
+          fail('WIZARD_FIELD_CHANGED','The observed wizard input changed: '+name);
+        // requireDraft has already checked every pending value, including
+        // a label the vendor updated to the new name while still linked.
+        const value=fieldsOf(expected)[name].value;
+        const signature=value===input.value?input.signature:
+          {...input.signature,value,value_length_utf16:value.length,value_truncated:false};
+        const target=await checkedHandle({...input,signature},before,'set_wizard_field');
+        if(before.value===text)return {fresh,before};
+        if(!same(await boundNode(),fresh.prepared_node_context))
+          fail('PREPARED_NODE_CONTEXT_CHANGED','Wizard owner changed while checking field: '+name);
+        const epoch=await readEpoch();
+        if(same(epoch,fresh.dom_epoch))return {fresh,before,target};
+        if(attempt>=2||epoch?.document!==fresh.dom_epoch.document)
+          fail('UI_EPOCH_CHANGED','Wizard changed while checking field: '+name);
+        // Preview may repaint during hit-testing. Rebind only this pending
+        // write after a full owner and draft check. Previous writes stay issued.
+        record('wizard_field_preflight_refreshed',{field:name,attempt:attempt+1});
+        await page.waitForTimeout(Math.min(100,timeout()));
+      }
+    };
+    for(const [index,{input,text}] of edits.entries()){
+      const name=input.wizard_field.name;
+      const {fresh,before,target}=index?await prepareNext(input,text,name,index):{fresh:initial,before:input,target:targets[0]};
+      if(before.value!==text){
+        timeout();phase='applying';effectPossible=true;
+        await writeWizardField(fresh,before,text,target);
+        record('ui_gesture_applied',{verb:task.action.verb,field:name});
+      }
+      applies(fieldsOf(expected)[name],text);
+    }
+    phase='observing';
+    let observed;
+    if(importFormat&&effectPossible){
+      observed=await settlePreview();
+      if(sameFieldContext(initial,observed))record('import_format_input_settled',{settings_applied:false});
+    }else observed=await readUi();
+    requireDraft(observed,edits.length,true);
+    record('wizard_fields_verified',{fields:edits.map(e=>e.input.wizard_field.name),settings_applied:false});
+    timeout();phase='completed';
+    return result('SUCCEEDED',{...observed,gesture_applied:effectPossible,verification_required:true});
+  };
+
   return (async () => {
     let outcome, cleanupComplete = true, refreshedAfterCleanup = false;
     record('ui_observation_started');
@@ -4544,8 +4883,9 @@ function readRenderedInputMapping(observation) {
       if (task.mode === 'observe') {
         phase = 'observed';
         outcome = result('SUCCEEDED', current);
-      } else {
+      } else action: {
         phase = 'preconditions';
+        const fieldBatch=task.action.verb==='set_wizard_fields';
         if(trace.some(e=>e.event==='ui_mask_wait_started'))
           fail('UI_EPOCH_CHANGED','The owned loading mask settled before the gesture; refresh the same target and intent');
         if (!task.snapshot || !same(task.snapshot.origin, current.origin) || current.origin !== task.expected_origin
@@ -4582,10 +4922,13 @@ function readRenderedInputMapping(observation) {
                 &&e.signature?.dialog_ref===current.ui.dialogs[0].ref&&e.allowed_actions.includes('click')).length===1))
             fail('WIZARD_DEACTIVATION_CONTEXT_CHANGED','The exact prepared node deactivation confirmation is unavailable');
         }
-        if(['set_wizard_field','wizard_step','select_wizard_option','apply_expression_parameters','cancel_expression_parameters','open_wizard','begin_wizard','confirm_wizard_deactivation','finish_wizard','execute_wizard','confirm_wizard_close','apply_output_column','cancel_output_column','apply_reform_column','cancel_reform_column'].includes(task.action.verb) && (!same(task.snapshot.wizard,current.wizard)
+        if(fieldBatch&&!sameFieldContext(task.snapshot,current))
+          fail('WIZARD_CONTEXT_CHANGED','Wizard owner, package or blockers changed before field apply');
+        if((fieldBatch||['set_wizard_field','wizard_step','select_wizard_option','apply_expression_parameters','cancel_expression_parameters','open_wizard','begin_wizard','confirm_wizard_deactivation','finish_wizard','execute_wizard','confirm_wizard_close','apply_output_column','cancel_output_column','apply_reform_column','cancel_reform_column'].includes(task.action.verb)) && (!same(task.snapshot.wizard,current.wizard)
           || !same(task.snapshot.active_identity,current.active_identity) || !same(task.snapshot.package_identity,current.package_identity)))
           fail('WIZARD_CONTEXT_CHANGED','Wizard settings or package changed; observe again');
-        const refs = task.action.verb === 'drag' ? [task.action.source_ref, task.action.target_ref] : [task.action.ref];
+        const refs = fieldBatch?task.action.fields.map(f=>f.ref):
+          task.action.verb === 'drag' ? [task.action.source_ref, task.action.target_ref] : [task.action.ref];
         if(refs.some(ref=>current.ui.elements.some(e=>e.ref===ref && ['graph','graph_editor'].includes(e.scope)))
           && !same(task.snapshot.graph_identity,current.graph_identity))fail('UI_CONTEXT_CHANGED','The graph container or native namespace changed; observe again');
         if (current.ui.masks.length) {
@@ -4607,7 +4950,7 @@ function readRenderedInputMapping(observation) {
           const before = task.snapshot.ui.elements.find(element => element.ref === ref);
           const item = current.ui.elements.find(element => element.ref === ref);
           if (!before) fail('UI_REFERENCE_INVALID', 'Action reference is absent from the supplied observation');
-          targets.push(await checkedHandle(before, item));
+          targets.push(await checkedHandle(before,item,fieldBatch?'set_wizard_field':task.action.verb));
         }
         const nodeBeforeGesture=await boundNode();
         if(nodeBeforeGesture && !same(current.prepared_node_context,nodeBeforeGesture)) {
@@ -4623,22 +4966,13 @@ function readRenderedInputMapping(observation) {
           const process=current.ui.elements.find(e=>e.ref===task.action.ref)?.process_menu?.process;
           if(process){processFocusTicket=await captureProcessFocus(page,{binding:task.prepared_node_context,process,origin:task.expected_origin,build:task.expected_build});handles.push(processFocusTicket);}
         }
-        const epochBeforeGesture = await page.evaluate(() => {
-          const state=globalThis[Symbol.for('loginom-dock.workspace-ui.identity.v1')];
-          if (!state?.observer) return null;
-          state.captureMutations(state.observer.takeRecords());
-          return {document:state.epoch,revision:state.revision};
-        });
+        const epochBeforeGesture = await readEpoch();
         if (!same(current.dom_epoch,epochBeforeGesture)) fail('UI_EPOCH_CHANGED','The document changed while checking the target; observe again');
         record('ui_preconditions_verified', { verb: task.action.verb, refs });
+        if(fieldBatch){outcome=await applyWizardFields(current,targets);break action;}
         timeout();phase = 'applying'; effectPossible = true;
         const first = targets[0].handle;
-        const clickTarget = async (clickCount, button = 'left') => {
-          timeout(); mouseHeld = true; mouseButton = button;
-          await page.mouse.click(targets[0].point.x, targets[0].point.y, { clickCount, button });
-          mouseHeld = false;
-          if(task.action.verb==='show_process_node')processShowCompleted=true;
-        };
+        const clickTarget=(clickCount,button)=>clickAt(targets[0],clickCount,button);
         if (task.action.verb === 'click' || ['execute_graph_node', 'deactivate_graph_node','wizard_step','select_wizard_option','apply_expression_parameters','cancel_expression_parameters','open_wizard','begin_wizard','confirm_wizard_deactivation','finish_wizard','execute_wizard','confirm_wizard_close','show_process_node','cancel_process','open_node_views','apply_output_column','cancel_output_column','apply_reform_column','cancel_reform_column'].includes(task.action.verb)) await clickTarget(1);
         else if (task.action.verb === 'double_click' || task.action.verb === 'enter_table') await clickTarget(2);
         else if (task.action.verb === 'right_click') await clickTarget(1, 'right');
@@ -4744,57 +5078,40 @@ function readRenderedInputMapping(observation) {
         }
         else if (task.action.verb === 'set_wizard_field') {
           const before=current.ui.elements.find(item=>item.ref===task.action.ref);
-          const exportCombo=before.wizard_field.scope==='export_format' && current.ui.elements.find(item=>
-            item.wizard_combo?.kind==='picker' && item.wizard_combo.field.owner_ref===before.wizard_field.owner_ref
-            && item.wizard_combo.field.input_ref===before.ref);
-          const stillOwned=async()=>{
-            const fresh=await readUi(),field=fresh.ui.elements.find(item=>item.ref===task.action.ref);
-            return fresh.authenticated && fresh.origin===current.origin && fresh.loginom_build===current.loginom_build
-              && same(fresh.workflow_ref,current.workflow_ref) && same(fresh.package_identity,current.package_identity)
-              && same(fresh.active_identity,current.active_identity) && same(fresh.wizard,current.wizard)
-              && same(fresh.ui.dialogs,current.ui.dialogs) && same(fresh.ui.masks,current.ui.masks)
-              && field?.allowed_actions.includes('set_wizard_field') && same(field.wizard_field,before.wizard_field)
-              && field.value===before.value && await first.evaluate(element=>document.activeElement===element);
-          };
           if(before.value===task.action.text) {
             effectPossible=false;record('ui_state_already_satisfied',{verb:task.action.verb});
-          } else {
-            await clickTarget(1);
-            if(!await stillOwned())fail('WIZARD_FIELD_CHANGED','Wizard field changed while receiving focus; inspect before retry');
-            await first.press('ControlOrMeta+A',{timeout:timeout()});
-            if(!await stillOwned())fail('WIZARD_FIELD_CHANGED','Wizard field changed before replacement; inspect before retry');
-            timeout();
-            // Prefix keyups can highlight a preset that Tab would then select.
-            if(task.action.text && exportCombo)await page.keyboard.insertText(task.action.text);
-            else if(task.action.text)await page.keyboard.type(task.action.text,{delay:0});
-            else await first.press('Backspace',{timeout:timeout()});
-            if(['expression_parameter','output_column','reform_column','import_format','export_format'].includes(before.wizard_field.scope)) {
-              if(!await first.evaluate(element=>document.activeElement===element))fail('WIZARD_FIELD_CHANGED','Wizard field lost focus before edit completion');
-              if(exportCombo) {
-                // Loginom may keep a hidden stale list with the same test ID.
-                const list=page.locator('[data-tid='+JSON.stringify(exportCombo.tid.replace(/;trg_picker$/,';boundlist'))+']').filter({visible:true});
-                if(await list.count()) {
-                  await first.press('Escape',{timeout:timeout()});
-                  if(await list.count())fail('WIZARD_FIELD_CHANGED','Wizard field list stayed open before edit completion');
-                  if(!await first.evaluate(element=>document.activeElement===element))
-                    fail('WIZARD_FIELD_CHANGED','Wizard field lost focus before edit completion');
-                }
-              }
-              // Loginom updates a linked display label on input completion.
-              // Commit the draft input before reading coupled parameter values.
-              await first.press('Tab',{timeout:timeout()});
-            }
-          }
+          } else await writeWizardField(current,before,task.action.text,targets[0]);
         }
         else if (task.action.verb === 'fill') {
           await clickTarget(1);
-          await first.press('ControlOrMeta+A', { timeout: timeout() });
-          if (!(await first.evaluate(element => document.activeElement === element))) fail('UI_FOCUS_CHANGED', 'The observed editor lost keyboard focus');
-          timeout();
-          // Loginom's transient rename editor commits real keyboard input; fill()
-          // alone did not update its component model in live acceptance.
-          if (task.action.text) await page.keyboard.type(task.action.text, { delay: 0 });
-          else await first.press('Backspace', { timeout: timeout() });
+          const dateEditor=current.ui.elements.find(item=>item.ref===task.action.ref)?.date_time_cell;
+          if(dateEditor?.role==='format_editor'){
+            // Input events query the preset list and can expand a valid custom format.
+            const applied=await first.evaluate((input,{text,recordId})=>{
+              const suffix=';tbl;celleditor;FormatStrEditor;cbx';
+              const owner=input.closest('[data-tid$="'+suffix+'"]');
+              if(!owner||document.activeElement!==input||input.readOnly)return false;
+              const gridTid=owner.getAttribute('data-tid').slice(0,-suffix.length);
+              const panel=owner.closest('[data-tid='+JSON.stringify(gridTid)+']');
+              const getCmp=id=>globalThis.Ext?.getCmp?.(id);
+              const grid=panel&&getCmp(panel.id),combo=getCmp(owner.id);
+              const editor=grid?.findPlugin?.('cellediting');
+              const record=editor?.context?.record;
+              if(grid?.el?.dom!==panel||editor?.editing!==true||editor.context.column?.dataIndex!=='DoString'
+                ||!record?.isModel||String(record.internalId)!==recordId||record.data.Func!==18||record.data.ISO8601!==false
+                ||combo?.el?.dom!==owner||combo.inputEl?.dom!==input||combo.forceSelection!==false||typeof combo.setValue!=='function')return false;
+              combo.setValue(text);
+              return input.value===text;
+            },{text:task.action.text,recordId:dateEditor.record_id});
+            if(!applied)fail('DATE_FORMAT_EDITOR_CHANGED','The native date format editor or its exact value changed');
+          } else {
+            await first.press('ControlOrMeta+A', { timeout: timeout() });
+            if (!(await first.evaluate(element => document.activeElement === element))) fail('UI_FOCUS_CHANGED', 'The observed editor lost keyboard focus');
+            timeout();
+            // Transient rename editors need real keyboard input to update their model.
+            if (task.action.text) await page.keyboard.type(task.action.text, { delay: 0 });
+            else await first.press('Backspace', { timeout: timeout() });
+          }
         } else if (task.action.verb === 'drag') {
           await page.mouse.move(targets[0].point.x, targets[0].point.y);
           timeout(); mouseHeld = true;
@@ -4990,10 +5307,13 @@ function readRenderedInputMapping(observation) {
                   const text=root.innerText;
                   return typeof text==='string'&&text.length>0&&text.length<=4096&&!text.includes('\0')?text:null;
                 },dialogTid);
-                const message=await readError(),field=/Ошибка разбора выражения\s*["«]([A-Za-z_][A-Za-z0-9_]{0,127})["»]/.exec(message??'')?.[1];
+                const message=await readError();
+                const quoted=/Ошибка разбора выражения\s*(?:"([^"\r\n]{1,256})"|«([^»\r\n]{1,256})»)/.exec(message??'');
+                const nameOrLabel=quoted?.[1]??quoted?.[2];
+                const expressions=task.snapshot.node_calculator?.expressions?.filter(e=>e.name===nameOrLabel||e.label===nameOrLabel);
                 if(!owned(popup)||popup.ui.masks.length||popup.ui.dialogs.length!==1||popup.ui.dialogs[0].ref!==dialog.ref
                   ||popup.ui.dialogs[0].title!=='Loginom '+current.loginom_build||buttons.length!==1
-                  ||task.snapshot.node_calculator?.verified!==true||!task.snapshot.node_calculator.expressions.some(e=>e.name===field))break;
+                  ||!nameOrLabel||task.snapshot.node_calculator?.verified!==true||expressions?.length!==1)break;
                 const checked=await readUi();
                 if(!owned(checked)||checked.ui.masks.length||!same(checked.ui.dialogs,popup.ui.dialogs)
                   ||!same(checked.dom_epoch,popup.dom_epoch)||await readError()!==message)break;
@@ -5003,7 +5323,7 @@ function readRenderedInputMapping(observation) {
                   state.captureMutations(state.observer.takeRecords());return {document:state.epoch,revision:state.revision};});
                 if(!same(checked.dom_epoch,epoch))fail('UI_EPOCH_CHANGED','Calculator preview error changed before OK');
                 timeout();mouseHeld=true;await page.mouse.click(target.point.x,target.point.y,{clickCount:1,button:'left'});mouseHeld=false;
-                calculatorDialogFailure={status:'observed',root_ref:current.wizard.root_ref,message,field_name:field,source:'loginom_calculator_preview_error_dialog'};
+                calculatorDialogFailure={status:'observed',root_ref:current.wizard.root_ref,message,field_name:expressions[0].name,source:'loginom_calculator_preview_error_dialog'};
                 record('wizard_calculator_preview_error_dismissed',{root_ref:current.wizard.root_ref,message});
               } finally {postActionRoot=wizardRoot;}
               if(calculatorDialogFailure) {
@@ -5088,7 +5408,16 @@ function readRenderedInputMapping(observation) {
             const exactBodies=fresh.ui.elements.filter(e=>e.graph_node?.part==='body'&&e.graph_node.node_label===key);
             const nativeBody=fresh.prepared_node_context?.verified===true&&fresh.prepared_node_context.surface==='graph'
               &&exactBodies.length===1&&exactBodies[0].tid===fresh.prepared_node_context.tid;
+            // LAB-2082: the Join port wizard uses the design name in its path
+            // even when the same native node has the automatic graph caption.
+            const inputOwner=current.prepared_node_context;
+            const joinCaption=inputPort&&nativeBody&&expected===task.join_design_title&&boundKey==='Левое'
+              &&inputOwner?.verified===true&&inputOwner.surface==='wizard'
+              &&inputOwner.input_port?.node_icon_class==='bg-vendor-icon-joindata'
+              &&inputOwner.navigation_node?.tid===finishOwner.node.tid&&inputOwner.navigation_node?.label===expected
+              &&['document_id','workflow_id','node_id'].every(k=>typeof inputOwner[k]==='string'&&inputOwner[k]===bound[k]);
             const matchesText=text=>{const actual=text.replace(/\s/g,''),full=expected.replace(/\s/g,'');
+              if(joinCaption)return actual===boundKey;
               return actual===full||nativeBody&&actual.endsWith('…')&&actual.length>1&&full.startsWith(actual.slice(0,-1));};
             const labels=fresh.ui.elements.filter(e=>e.graph_node?.part==='label'
               && e.graph_node.node_label===key && typeof e.graph_node.label_text==='string'
@@ -5152,6 +5481,10 @@ function readRenderedInputMapping(observation) {
             const variableCaptionAlias=fresh.wizard.stage==='variables_to_table'&&owner.node.label==='Переменные в таблицу'
               &&labels.length===1&&labels[0].signature?.native_graph?.status==='non_script'
               &&labels[0].signature.native_graph.icon==='bg-vendor-icon-variablestodata';
+            const joinCaptionAlias=fresh.wizard.stage==='join'&&opening.node.node_label==='Левое'&&owner.node.label===task.join_design_title
+              &&owner.node.tid===opening.workflow_path.at(-1)?.tid+'>'+task.join_design_title
+              &&labels.length===1&&normalizeLabel(labels[0].label)==='Левое'
+              &&labels[0].signature?.native_graph?.status==='non_script'&&labels[0].signature.native_graph.icon==='bg-vendor-icon-joindata';
             const guidOwnerMatches=task.prepared_node_context&&beforeNode?.verified===true&&afterNode?.verified===true
               &&beforeNode.surface==='graph'&&afterNode.surface==='wizard'
               &&beforeNode.node_id===task.prepared_node_context.node.node_id
@@ -5161,7 +5494,7 @@ function readRenderedInputMapping(observation) {
                 ?typeof beforeNode.pending_wizard_node?.tid==='string'&&beforeNode.pending_wizard_node.tid===owner.node.tid
                   &&beforeNode.pending_wizard_node.label===owner.node.label
                 :labels.length===1&&normalizeLabel(labels[0].label)!==''
-                  &&(normalizeLabel(labels[0].label)===normalizeLabel(owner.node.label)||variableCaptionAlias));
+                  &&(normalizeLabel(labels[0].label)===normalizeLabel(owner.node.label)||variableCaptionAlias||joinCaptionAlias));
             return (guidOwnerMatches||owner.node.tid===opening.workflow_path.at(-1)?.tid+'>'+opening.node.node_label)
               &&same(owner.path.slice(0,-2).map(({tid,label})=>({tid,label})),opening.workflow_path);
           };
@@ -5445,16 +5778,17 @@ function readRenderedInputMapping(observation) {
           // a timeout never grants another gesture or an applied claim.
           for(let attempt=0;attempt<(task.opening_timeout_ms?225:24) && unchangedContext(observed)
             && (!destination(observed.wizard.stage) || observed.ui.masks.length);attempt++) {
-            const calculatorValidation=current.wizard.stage==='calculator';
-            const validation=calculatorValidation?observed.wizard.calculator_validation:observed.wizard.source_validation;
+            const kind=current.wizard.stage==='calculator'?'calculator':current.wizard.stage==='python_code'?'python':'source';
+            const validationKey=kind+'_validation',validation=observed.wizard[validationKey];
             if(!observed.ui.masks.length && observed.wizard.stage===current.wizard.stage
-              && validation?.status==='observed' && validation.root_ref===current.wizard.root_ref) {
+              && validation?.status==='observed' && validation.root_ref===current.wizard.root_ref
+              &&(kind!=='python'||!same(current.wizard.python_validation,validation))) {
               // Confirm the owned error once more without issuing another gesture.
               timeout();await page.waitForTimeout(Math.min(200,timeout()));const fresh=await readStepUi(await readUi());
               if(unchangedContext(fresh) && !fresh.ui.masks.length && fresh.wizard.stage===current.wizard.stage
-                && same(calculatorValidation?fresh.wizard.calculator_validation:fresh.wizard.source_validation,validation)) {
-                observed=fresh;record(calculatorValidation?'wizard_calculator_validation_failed':'wizard_source_validation_failed',validation);
-                fail(calculatorValidation?'WIZARD_CALCULATOR_VALIDATION_FAILED':'WIZARD_SOURCE_VALIDATION_FAILED',validation.message);
+                && same(fresh.wizard[validationKey],validation)) {
+                observed=fresh;record('wizard_'+kind+'_validation_failed',validation);
+                fail('WIZARD_'+kind.toUpperCase()+'_VALIDATION_FAILED',validation.message);
               }
               observed=fresh;
             } else { timeout();await page.waitForTimeout(Math.min(200,timeout()));observed=await readStepUi(await readUi()); }
@@ -5578,6 +5912,8 @@ function readRenderedInputMapping(observation) {
 
 export function makeWorkspaceUiCode(options, { snapshotArgument = false, downloadToastObservation = false } = {}) {
   if (!options || !['observe', 'act'].includes(options.mode)) throw new Error('Workspace UI mode must be observe or act');
+  if(options.quiet_graph_observation!==undefined&&(options.quiet_graph_observation!==true||options.mode!=='observe'||!options.prepared_node_context))
+    throw Error('Quiet graph observation requires a prepared node');
   if(options.deadline!==undefined&&(!Number.isFinite(options.deadline)||options.deadline<=0
     ||options.opening_timeout_ms===undefined&&options.settlement_timeout_ms===undefined&&options.output_settlement_read===undefined))
     throw Error('Absolute node deadline requires a bounded opening or settlement wait');
@@ -5617,8 +5953,10 @@ export function makeWorkspaceUiCode(options, { snapshotArgument = false, downloa
     if(!p || Object.keys(p).sort().join(',')!=='limit,offset' || !Number.isInteger(p.offset) || p.offset<0 || p.offset>=1000
       || !Number.isInteger(p.limit) || p.limit<1 || p.limit>8)throw new Error('Import definition page requires a bounded offset and limit');
   }
-  if (options.mode === 'act') validateUiAction(options.action, options.snapshot);
-  const task = { ...structuredClone(options), kind: 'workspace-ui', ...(downloadToastObservation?{download_toast_observation:true}:{}) };
+  if (options.mode === 'act') validateNodeUiAction(options.action,options.snapshot,options.prepared_node_context);
+  const task = { ...structuredClone(options), join_design_title:NODE_TYPES['transform.join_data'].title, kind: 'workspace-ui',
+    ...(!options.prepared_node_context?{node_types_by_icon:nodeTypesByIcon}:{}),
+    ...(downloadToastObservation?{download_toast_observation:true}:{}) };
   // Trusted composite operations may supply their own fresh native read after
   // a bounded preparatory gesture. This is not a public tool parameter.
   if(snapshotArgument)return `async (page, snapshot) => (${workspaceUiCapability.toString()})(page, {...${JSON.stringify(task)},snapshot}, ${readPreparedNodeContext.toString()}, ${captureProcessNodeFocus.toString()}, ${restoreProcessNodeFocus.toString()})`;

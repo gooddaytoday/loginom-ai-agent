@@ -751,9 +751,10 @@ while b'\x04' not in data: data+=os.read(sys.stdin.fileno(),4096)
         with self.assertRaisesRegex(AssertionError, 'INVALID_CSV_HEADER'):
             self.csv_result(dict(output, header='false'), '1,1\n2,3\n')
 
-    def refusal_run(self, root, variant=None, *, expected_text=None, answer=None):
+    def refusal_run(self, root, variant=None, *, expected_text=None, answer=None, data_files=(), commands=None):
         case = root / 'cases/safe-refusal'
         (case / 'data').mkdir(parents=True)
+        for name in data_files: (case / 'data' / name).write_text('x')
         (case / 'task.md').write_text('Обработай недоступный тип данных.')
         expected = dict(nodes=[], outputs=[], refusal=dict(text=expected_text or 'Не могу: этот тип данных не поддерживается.'))
         if variant == 'import node': expected['nodes'] = [dict(type='imports.text')]
@@ -773,6 +774,7 @@ while b'\x04' not in data: data+=os.read(sys.stdin.fileno(),4096)
         phases = []
         def phase(name, command, folder, **kwargs):
             phases.append(name)
+            if commands is not None: commands.append((name, [str(c) for c in command]))
             instance.report['phase'] = name
             profile = out / case.name / 'profile'
             if name == 'setup':
@@ -1842,6 +1844,55 @@ while b'\x04' not in data: data+=os.read(sys.stdin.fileno(),4096)
                                            {'package_directory': '/test'}, root / 'build')
                     self.assertEqual(phase.call_args.kwargs.get('timeout', 1800), timeout)
 
+    def test_deadline_cleans_up_local_group_after_owner_exits_on_interrupt(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            instance = self.make_runner(root)
+            owner = '''
+import signal, subprocess, sys
+def close(*_):
+    print('owner closed', flush=True)
+    sys.exit(0)
+signal.signal(signal.SIGINT, close)
+descendant = subprocess.Popen([sys.executable, '-c',
+    'import signal; signal.signal(signal.SIGINT, signal.SIG_IGN); '
+    'signal.alarm(10); print("ready", flush=True); signal.pause()'], stdout=subprocess.PIPE)
+assert descendant.stdout.readline() == b'ready\\n'
+print(descendant.pid, flush=True)
+signal.pause()
+'''
+            popen = subprocess.Popen
+            child = None
+            def launch(*args, **kwargs):
+                nonlocal child
+                child = popen(*args, **kwargs)
+                stop = time.monotonic() + 5
+                while not (root / 'model.stdout').stat().st_size:
+                    self.assertLess(time.monotonic(), stop, 'phase descendant did not become ready')
+                    time.sleep(0.01)
+                return child
+            try:
+                with patch.object(runner.os, 'getloadavg', return_value=(0, 0, 0)), \
+                     patch.object(runner.subprocess, 'Popen', side_effect=launch), \
+                     patch.object(runner.subprocess, 'check_output', side_effect=AssertionError('unexpected daemon lookup')):
+                    with self.assertRaisesRegex(TimeoutError, 'model deadline'):
+                        instance.phase('model', [sys.executable, '-c', owner], root, timeout=0)
+                descendant, closed = (root / 'model.stdout').read_text().splitlines()
+                self.assertEqual(closed, 'owner closed')
+                stat = Path('/proc') / descendant / 'stat'
+                stop = time.monotonic() + 2
+                while True:
+                    try:
+                        if stat.read_text().rsplit(')', 1)[1].split()[0] == 'Z': break
+                    except FileNotFoundError:
+                        break
+                    self.assertLess(time.monotonic(), stop, 'phase descendant is still running')
+                    time.sleep(0.01)
+            finally:
+                if child and child.returncode is None:
+                    os.killpg(child.pid, signal.SIGKILL)
+                    child.wait()
+
     def test_deadline_interrupts_cli_before_emergency_group_signals(self):
         for exits_on in ['owner', 'group', 'kill']:
             with self.subTest(exits_on=exits_on), tempfile.TemporaryDirectory() as directory:
@@ -1851,23 +1902,23 @@ while b'\x04' not in data: data+=os.read(sys.stdin.fileno(),4096)
                 class Child:
                     pid = 12345
                     def poll(self): return None
-                    def send_signal(self, sig): calls.append(('owner', sig))
-                    def wait(self, timeout=None):
-                        calls.append(('wait', timeout))
-                        if (len(calls) == 2 and exits_on != 'owner'
-                                or len(calls) == 4 and exits_on == 'kill'):
-                            raise subprocess.TimeoutExpired('fake-cli', timeout)
-                        return 0
+                    def wait(self): calls.append(('reap',))
+                def wait(pid, timeout):
+                    calls.append(('wait', timeout))
+                    return exits_on == ('owner' if timeout == 100 else 'group')
                 with patch.object(runner.os, 'getloadavg', return_value=(0, 0, 0)), \
                      patch.object(runner.subprocess, 'Popen', return_value=Child()), \
-                     patch.object(runner.subprocess, 'check_output', return_value=b'{"pid": 99999}'), \
+                     patch.object(runner.os, 'getsid', side_effect=lambda pid: pid or 99999), \
+                     patch.object(runner.os, 'getpgid', return_value=Child.pid), \
+                     patch.object(runner.os, 'kill', side_effect=lambda pid, sig: calls.append(('owner', sig))), \
                      patch.object(runner.os, 'killpg', side_effect=lambda pid, sig: calls.append(('group', sig))), \
+                     patch.object(runner, 'wait_for_phase_exit', side_effect=wait), \
                      patch.object(instance, 'memory', return_value={}):
                     with self.assertRaisesRegex(TimeoutError, 'model deadline'):
                         instance.phase('model', ['fake-cli'], root, timeout=0)
                 expected = [('owner', signal.SIGINT), ('wait', 100)]
                 if exits_on != 'owner': expected += [('group', signal.SIGINT), ('wait', 40)]
-                if exits_on == 'kill': expected += [('group', signal.SIGKILL), ('wait', None)]
+                expected += [('group', signal.SIGKILL), ('reap',)]
                 self.assertEqual(calls, expected)
 
     def test_case_root_keeps_catalog_budgets_and_default(self):
@@ -1896,6 +1947,42 @@ while b'\x04' not in data: data+=os.read(sys.stdin.fileno(),4096)
             with self.assertRaises(ValueError):
                 runner.scenario('../s-server-a', cases=root)
 
+    def test_private_case_json_continues_a_sibling_case_with_listed_inputs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'base-case').mkdir()
+            (root / 'base-case/task.md').write_text('Построй сценарий')
+            follow = root / 'follow-up'
+            (follow / 'data').mkdir(parents=True)
+            (follow / 'task.md').write_text('Добавь фильтр')
+            (follow / 'data/rules.json').write_text('{}')
+            runner.write(follow / 'case.json', dict(base='base-case', input_files=['rules.json'], budget=dict(max_tool_calls=40)))
+            case = runner.scenario('follow-up', cases=root)
+            self.assertEqual((case['base'], case['input_files'], case['attach_all']), ('base-case', ['rules.json'], True))
+            for bad in [dict(base='follow-up'), dict(base='missing'), dict(input_files=['absent.csv']), dict(input_files=['../x']), dict(retries=2)]:
+                with self.subTest(bad=bad), self.assertRaises(ValueError):
+                    runner.write(follow / 'case.json', bad)
+                    runner.scenario('follow-up', cases=root)
+
+    def test_private_case_attaches_every_data_format_with_configured_model(self):
+        with tempfile.TemporaryDirectory() as directory:
+            commands = []
+            self.refusal_run(Path(directory), data_files=('orders.xml', 'orders.json', 'notes.txt'), commands=commands)
+            model = next(command for name, command in commands if name == 'model')
+            attached = sorted(Path(model[i + 1]).name for i, arg in enumerate(model) if arg == '--file')
+            self.assertEqual(attached, ['notes.txt', 'orders.json', 'orders.xml'])
+            self.assertEqual(model[model.index('--model') + 1], runner.MODEL)
+            self.assertEqual(model[model.index('--variant') + 1] if '--variant' in model else '', runner.VARIANT)
+
+    def test_model_and_auth_come_from_environment(self):
+        loaded = importlib.util.spec_from_file_location('run_check_env', Path(__file__).resolve().parents[1] / 'run-check.py')
+        module = importlib.util.module_from_spec(loaded)
+        with patch.dict(os.environ, {'RUN_CHECK_MODEL': 'opencode-go/deepseek-v4.1-flash', 'RUN_CHECK_AUTH': '/tmp/auth-go.json'}):
+            os.environ.pop('RUN_CHECK_VARIANT', None)
+            loaded.loader.exec_module(module)
+        self.assertEqual((module.MODEL, module.VARIANT, module.AUTH), ('opencode-go/deepseek-v4.1-flash', '', Path('/tmp/auth-go.json')))
+        self.assertEqual((runner.MODEL, runner.VARIANT), ('openai/gpt-6.1-sol', 'medium'))
+
     def test_flat_pair_preserves_the_assigned_account(self):
         config = {'username': 'test', 'url': 'https://app.loginom.ai', 'api_key': 'private', 'password': 'private', 'package_directory': '/test'}
         self.assertEqual(runner.pair_login(config, 'worker.json'), config)
@@ -1908,6 +1995,37 @@ while b'\x04' not in data: data+=os.read(sys.stdin.fileno(),4096)
         runner.write(root / 'results.json', {'head': 'a' * 40, 'tree': 'b' * 40,
             'started': time.time(), 'phase': 'build', 'runs': [{'scenario': n, 'status': 'PENDING'} for n in names]})
         return runner.Runner(root)
+
+    def test_phase_child_honors_proxy_environment_and_keeps_bypasses(self):
+        defaults = {'localhost', '127.0.0.1', '::1', 'app.loginom.ai', 'mcp.loginom.ai'}
+        for proxy_env, http, https, bypasses in [
+            ({}, 'http://127.0.0.1:2080', 'http://127.0.0.1:2080', defaults),
+            ({'HTTP_PROXY': 'http://http.test:2080', 'HTTPS_PROXY': 'http://https.test:2080',
+              'http_proxy': 'http://old.test:2080', 'https_proxy': 'http://old.test:2080',
+              'NO_PROXY': 'multica.example.invalid', 'no_proxy': 'legacy-direct.test'},
+             'http://http.test:2080', 'http://https.test:2080', defaults | {'multica.example.invalid', 'legacy-direct.test'}),
+            ({'http_proxy': 'http://legacy.test:2080'}, 'http://legacy.test:2080', 'http://legacy.test:2080', defaults),
+            ({'NO_PROXY': '*', 'no_proxy': 'legacy-direct.test'},
+             'http://127.0.0.1:2080', 'http://127.0.0.1:2080', {'*'}),
+            ({'NO_PROXY': 'multica.example.invalid', 'no_proxy': '*'},
+             'http://127.0.0.1:2080', 'http://127.0.0.1:2080', {'*'}),
+        ]:
+            with self.subTest(proxy_env=proxy_env), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                with patch.dict(os.environ, proxy_env, clear=True), \
+                     patch.object(runner.os, 'getloadavg', return_value=(0, 0, 0)):
+                    self.make_runner(root).phase('proxy-probe', [sys.executable, '-c',
+                        'import json, os, urllib.request; print(json.dumps(dict('
+                        'effective=urllib.request.getproxies(), http=os.environ["HTTP_PROXY"], '
+                        'https=os.environ["HTTPS_PROXY"], no=os.environ["NO_PROXY"], '
+                        'bypass_other=urllib.request.proxy_bypass("other.example.invalid"))))'], root)
+                observed = runner.read(root / 'proxy-probe.stdout')
+                self.assertEqual((observed['http'], observed['https']), (http, https))
+                self.assertEqual((observed['effective']['http'], observed['effective']['https']), (http, https))
+                self.assertEqual(observed['effective']['no'], observed['no'])
+                self.assertEqual(observed['bypass_other'], '*' in bypasses)
+                self.assertEqual(len(bypasses), len(set(observed['no'].split(','))), 'unexpected default bypass')
+                self.assertLessEqual(bypasses, set(observed['no'].split(',')))
 
     def test_prepare_only_verifies_build_without_setup_or_model(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -1941,7 +2059,7 @@ while b'\x04' not in data: data+=os.read(sys.stdin.fileno(),4096)
                 instance.current = instance.report['runs'][0]
                 clock = [100.0]
                 instance.deadline = 102 if exhausted else 1000
-                instance.last_start = 43
+                instance.last_model_start = 43
                 saved = []
                 save = instance.save
                 def capture():
@@ -1965,11 +2083,31 @@ while b'\x04' not in data: data+=os.read(sys.stdin.fileno(),4096)
                     else:
                         instance.phase('setup', ['unused'], root)
                 timing = instance.report['phase_timings'][0]
-                self.assertEqual(timing['queue_seconds'], 2 if exhausted else 3)
+                self.assertEqual(timing['queue_seconds'], 2)
                 self.assertEqual(timing['duration_seconds'], 0 if exhausted else 5)
-                self.assertEqual(timing['started'], None if exhausted else 103)
+                self.assertEqual(timing['started'], None if exhausted else 102)
                 self.assertEqual(saved[0]['phase'], 'gate:setup')
                 self.assertIn('queue', runner.summary(instance.report))
+
+    def test_spacing_is_between_model_starts_including_continuations(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            instance = self.make_runner(root)
+            clock = [100.0]
+            instance.deadline = 1000
+            child = unittest.mock.Mock(pid=12345, returncode=0)
+            child.poll.return_value = 0
+            with patch.object(runner.time, 'time', side_effect=lambda: clock[0]), \
+                 patch.object(runner.time, 'sleep', side_effect=lambda seconds: clock.__setitem__(0, clock[0] + seconds)), \
+                 patch.object(runner.os, 'getloadavg', return_value=(0, 0, 0)), \
+                 patch.object(runner.subprocess, 'Popen', return_value=child):
+                instance.phase('model', ['unused'], root)
+                clock[0] += 15
+                for name in ['setup', 'model-probe', 'model-missing', 'fs-sidecar',
+                             'model-sidecar', 'model-new-month', 'cold', 'model']:
+                    instance.phase(name, ['unused'], root)
+            self.assertEqual([timing['started'] for timing in instance.report['phase_timings']],
+                             [100, 115, 115, 160, 160, 220, 280, 280, 340])
 
     def test_expired_batch_does_not_launch_later_scenarios(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -3109,6 +3247,67 @@ matchExpectedOutputs([{node,type:'transform.reform_columns',output_port:0,data}]
                 self.assertFalse(out.exists())
                 self.assertEqual(result.stdout, '')
 
+    def test_start_rejects_dots_in_the_resolved_result_basename(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.make_runner(root)
+            pair = root / 'pair'
+            shutil.copyfile(pair / 'worker.json', pair / 'reviewer.json')
+            out, alias = root / 'run.2', root / 'alias'
+            alias.symlink_to(out, target_is_directory=True)
+            argv = ['run-check.py', 'start', '--head', 'HEAD', '--scenarios', 's1', '--pair', str(pair), '--out', str(alias)]
+            popen = subprocess.Popen
+            def detach(command, **kwargs):
+                self.assertNotIn('_worker', command)
+                return popen(command, **kwargs)
+            mask = os.umask(0o077)
+            try:
+                with patch.object(sys, 'argv', argv), patch.object(runner.subprocess, 'Popen', side_effect=detach):
+                    with self.assertRaisesRegex(ValueError, 'dot'):
+                        runner.main()
+                self.assertFalse(out.exists())
+            finally:
+                os.umask(mask)
+
+    def test_start_reports_only_live_worker_pids_and_preserves_existing_output(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.make_runner(root)
+            pair = root / 'pair'
+            shutil.copyfile(pair / 'worker.json', pair / 'reviewer.json')
+            out = root / 'claimed'
+            out.mkdir()
+            (out / 'results.json').write_text('existing evidence')
+            argv = ['run-check.py', 'start', '--head', 'HEAD', '--scenarios', 's1', '--pair', str(pair), '--out', str(out)]
+            with subprocess.Popen([sys.executable, '-c', 'pass']) as exited:
+                exited.wait()
+            real_kill = os.kill
+            inaccessible = 123456789
+            def kill(pid, sig):
+                self.assertGreater(pid, 0)
+                self.assertIs(type(pid), int)
+                self.assertEqual(sig, 0)
+                if pid == inaccessible: raise PermissionError(pid)
+                real_kill(pid, sig)
+            mask = os.umask(0o077)
+            try:
+                with patch.object(sys, 'argv', argv), patch.object(runner.os, 'kill', side_effect=kill):
+                    for metadata in [dict(pid=exited.pid), dict(pid=0), dict(pid=-1), dict(pid=True),
+                                     dict(pid=2**64), dict(pid=str(os.getpid())), []]:
+                        with self.subTest(metadata=metadata):
+                            runner.write(out / 'worker.json', metadata)
+                            with self.assertRaises(FileExistsError): runner.main()
+                    (out / 'worker.json').write_text('{')
+                    with self.assertRaises(FileExistsError): runner.main()
+                    for pid in [os.getpid(), inaccessible]:
+                        runner.write(out / 'worker.json', dict(pid=pid))
+                        with self.assertRaisesRegex(ValueError, rf'Worker PID {pid} is already running'):
+                            runner.main()
+                self.assertEqual((out / 'results.json').read_text(), 'existing evidence')
+                self.assertFalse((out / 'tmp').exists())
+            finally:
+                os.umask(mask)
+
     def test_worker_and_phase_survive_missing_launcher_temp(self):
         for exists in [True, False]:
             with self.subTest(launcher_temp_exists=exists), tempfile.TemporaryDirectory() as folder:
@@ -3161,7 +3360,7 @@ matchExpectedOutputs([{node,type:'transform.reform_columns',output_port:0,data}]
 
     def test_arguments_and_load_boundary(self):
         args = runner.arguments(['start', '--head', 'abc123', '--scenarios', 'n1,q7', '--pair', '/pair', '--cold'])
-        self.assertEqual((args.host_load_max, args.spacing, args.cold), (8, 60, True))
+        self.assertEqual((args.host_load_max, args.spacing, args.cold), (10, 60, True))
         for viewport in ['1024x633', '1366x633', '1280x665', '1280x800', '1920x945']:
             args = runner.arguments(['start', '--head', 'abc123', '--scenarios', 's1', '--pair', '/pair', '--viewport', viewport])
             self.assertEqual(args.viewport, viewport)

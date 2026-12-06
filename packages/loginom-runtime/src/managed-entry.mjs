@@ -11,7 +11,7 @@ import { closeManagedResources } from "./managed-resources-close.mjs"
 import { dashboardStorage } from "./dashboard-storage.mjs"
 import { runtimeCallTimeout } from "./call-timeout.mjs"
 import { createExecutionJournal } from "../client/lib/execution-journal.mjs"
-import { loginBrowser, loginomAddress } from "./connection-check.mjs"
+import { loginBrowser, loginomAddress, reauthenticateReloadedPage } from "./connection-check.mjs"
 import { admitStartupArtifacts, artifactFailure } from "../client/lib/artifacts.mjs"
 import { startupDiagnostic } from "../client/lib/catalog.mjs"
 import { browserDownloadsPath } from "../client/lib/browser-downloads.mjs"
@@ -250,6 +250,7 @@ async function handle(message) {
       state.bridge = await createBridge(config, session, { browserTransport: browserClientTransport,
         owner: () => state.owner,
         browserSecrets: [input.connection.username, input.connection.password, input.connection.apiKey],
+        reauthenticateReload: binding => reauthenticateReloadedPage(authenticated.context, input.connection, binding),
         startup: { deadline, signal: state.startupController.signal, onFailure: (error, detail) => {
           state.startupDiagnostics.push({ ...detail, error: startupDiagnostic(error,
             [input.connection.apiKey, input.connection.password, input.connection.username]) })

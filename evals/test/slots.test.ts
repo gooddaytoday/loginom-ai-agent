@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import { chmod, mkdir, mkdtemp, readdir, rm, symlink, writeFile } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
-import { acquireEnvironmentLeases, loadSlots, parseSlots, reopenEnvironmentLeases } from "../src/slots"
+import { acquireEnvironmentLeases, loadJudgeEnvironment, loadSlots, parseSlots, reopenEnvironmentLeases } from "../src/slots"
 import { globalLockRoot, readLeaseReceipt, readResourceReservation, writeLeaseReceipt } from "../src/lease"
 
 
@@ -50,6 +50,37 @@ test("slots: two different users share one server", async () => {
   const item = await fixture()
   try {
     expect(parseSlots(item.value, 2).slots.map(slot => slot.username)).toEqual(["eval-a", "eval-b"])
+  } finally { await rm(item.root, { recursive: true, force: true }) }
+})
+
+test("private slot files preserve the registered auth bindings of the builder and offline judge", async () => {
+  const item = await fixture()
+  try {
+    const file = path.join(item.root, "slots.json")
+    const judge = { ...item.value.judge, runnerAuthBinding: "fixture-judge" }
+    const runnerAuthBuilders = { a: "fixture-a", b: "fixture-b" }
+    await writeFile(file, JSON.stringify({ ...item.value, judge, runnerAuthBuilders }), { mode: 0o600 })
+    const scoped = await loadSlots(file, 1)
+    expect(scoped).toMatchObject({ judge, runnerAuthBuilders })
+    expect(scoped.slots).toEqual(item.value.slots)
+    expect(await loadJudgeEnvironment(file)).toMatchObject(judge)
+
+    const auth = { sharedDir: path.join(item.root, "shared"), runnerAuthBinding: "shared-builder" }
+    await mkdir(auth.sharedDir, { mode: 0o700 })
+    await writeFile(file, JSON.stringify({ ...item.value, auth }))
+    expect(await loadSlots(file, 2)).toMatchObject({ auth })
+  } finally { await rm(item.root, { recursive: true, force: true }) }
+})
+
+test("slots accept registry aliases and reject competing shared and slot auth bindings", async () => {
+  const item = await fixture()
+  try {
+    const judge = { ...item.value.judge, runnerAuthBinding: "TeamA.judge-01" }
+    expect(parseSlots({ ...item.value, judge }, 1).judge).toEqual(judge)
+    const auth = { sharedDir: path.join(item.root, "shared"), runnerAuthBinding: "shared" }
+    const runnerAuthBuilders = { a: "legacy" }
+    expect(() => parseSlots({ ...item.value, auth, runnerAuthBuilders }, 1)).toThrow("SLOT_RUNNER_AUTH_BINDING")
+    expect(() => parseSlots({ ...item.value, runnerAuthBuilders: { unknown: "legacy" } }, 1)).toThrow("SLOT_RUNNER_AUTH_BINDING")
   } finally { await rm(item.root, { recursive: true, force: true }) }
 })
 

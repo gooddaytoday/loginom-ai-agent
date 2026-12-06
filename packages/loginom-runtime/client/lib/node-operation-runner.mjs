@@ -35,6 +35,10 @@ export function createNodeOperationRunner({run,validate,progress,admitResume}) {
  };
  return Object.freeze({
   has:id=>jobs.has(id),
+  workflow(id){
+   const request=jobs.get(id)?.request;
+   return request?.workflow_ref?structuredClone({document_id:request.document_id,workflow_ref:request.workflow_ref}):null;
+  },
   get busy(){return [...jobs.values()].some(job=>job.state==='running');},
   get active(){const job=[...jobs.values()].find(job=>job.state==='running');return job?snapshot(job):null;},
   get unsettled(){return [...jobs.values()].some(job=>job.state==='running'||job.outcome?.status==='AMBIGUOUS'
@@ -43,7 +47,8 @@ export function createNodeOperationRunner({run,validate,progress,admitResume}) {
    if(closing)throw Error('Node operation runner is closing');
    request=structuredClone(request);checkId(request.operation_id);
    if(resume&&Object.keys(request).length===1)request=structuredClone(find(request.operation_id).request);
-   const signature=digest({request,handler_revision:validate(request)}),old=jobs.get(request.operation_id);
+   const old=jobs.get(request.operation_id);
+   const signature=digest({request,handler_revision:validate(request,{fresh:!old&&!resume})});
    if(old) {
     if(old.signature!==signature)throw Error('Node operation ID was used with different parameters');
     if(!resume||old.state==='running'||old.outcome?.status==='SUCCEEDED'||old.outcome?.output?.execution?.status==='cancelled'

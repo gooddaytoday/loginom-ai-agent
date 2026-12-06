@@ -2,10 +2,33 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { createObservationPages } from '../lib/observation-pages.mjs';
-import { makeWorkspaceUiCode, validateUiAction, workspaceUiCapability, makeBlockingWindowDiagnosticCode } from '../lib/workspace-ui.mjs';
+import { makeWorkspaceUiCode, validateUiAction, validateNodeUiAction, workspaceUiCapability, makeBlockingWindowDiagnosticCode } from '../lib/workspace-ui.mjs';
 import { assertActionOutcome } from '../lib/action-catalog.mjs';
+import { NODE_TYPES } from '../lib/node-contracts.mjs';
 
 import {Page,Element,Document,build,origin,clone,fixtureClock,scriptGraphFixture} from './support/workspace-ui-fixture.mjs';
+
+test('private quiet graph observation refuses only visible port menus even outside the scanned root',async()=>{
+ const page=new Page(),menu=page.add('div','mn');
+ const tid='MF;TF-1;ModelForm;cmpDiagram';
+ page.add('button',tid,'Graph');
+ const observed=await page.observe();
+ const ref=observed.ui.elements.find(element=>element.tid===tid).ref;
+ const node={verified:true,surface:'graph',locked:false,document_id:'doc',workflow_id:'wf',node_id:'node'};
+ const primitive=vm.runInContext('('+workspaceUiCapability.toString()+')',page.context);
+ const read=options=>primitive(page,{mode:'observe',expected_build:build,expected_origin:origin,kind:'workspace-ui',
+  prepared_node_context:{node,workflow_ref:{prefix:'MF;TF-1',navigation_path:[]}},root_ref:ref,...options},async()=>node);
+ assert.equal((await read({})).status,'SUCCEEDED');
+ assert.equal((await read({quiet_graph_observation:true})).error?.code,'UI_PORT_MENU_VISIBLE');
+ menu.attrs.hidden='';
+ assert.equal((await read({quiet_graph_observation:true})).status,'SUCCEEDED');
+ delete menu.attrs.hidden;menu.attrs['data-tid']='different-menu';
+ assert.equal((await read({quiet_graph_observation:true})).status,'SUCCEEDED');
+ menu.attrs.class='x-menu';
+ assert.equal((await read({quiet_graph_observation:true})).error?.code,'UI_PORT_MENU_VISIBLE');
+ menu.attrs.hidden='';
+ assert.equal((await read({quiet_graph_observation:true})).status,'SUCCEEDED');
+});
 
 test('error toast template is private and requires the native error class, component and message structure',async()=>{
  for(const fault of [null,'info','native','messages']) {
@@ -679,6 +702,54 @@ test('failure output observes the graph after finally mouse-up, including effect
   assert.equal(outcome.status, 'AMBIGUOUS'); assert.equal(outcome.cleanup_complete, true);
   assert.deepEqual(outcome.output.nodes.map(node => node.node_ref.node_label), ['Последствие']);
   assert.equal(outcome.output.verification_required, true);
+});
+
+for(const renderLabel of [true,false])test('graph observation lists a manually added native node with '+(renderLabel?'a visible':'a hidden')+' caption',async()=>{
+ const {page,tid:source,node:sourceNode,port:sourcePort,model}=scriptGraphFixture('First','bg-vendor-icon-calcdata');
+ sourceNode.FGuid='42e7502e-9fbb-4bff-8188-2e907fed167c';
+ const before=await page.observe();
+ assert.deepEqual(before.nodes.map(n=>n.node_ref.node_label),['First']);
+ const tid='MF;TF-1;Graph;Manual_Node',link=source+'|Output_Data-0|Manual_Node|Input_Data-0';
+ const box={x:620,y:300,width:90,height:55},body=page.add('g',tid,'',box);
+ const label=page.add('g',tid+';Label;Label','Manual Node');
+ if(!renderLabel)label.attrs.hidden='';
+ const {byTid}=page.graphModels.get(body.parentElement),node=byTid.get(tid);
+ node.FGuid='f4e7502e-9fbb-4bff-8188-2e907fed167c';
+ node.FIconCls='bg-vendor-icon-calcdata';
+ node.FLabel.FRawValue='Manual Node';
+ node.FCell.geometry={x:box.x,y:box.y};
+ const linkShape=page.add('g',link);
+ model.FDiagram.FLinks.FCollection.at(-1).FSourcePort=sourcePort;
+ if(!renderLabel)linkShape.attrs.hidden='';
+ const snapshot=await page.observe();
+ const observed=snapshot.nodes.find(n=>n.node_id===node.FGuid);
+ assert.ok(observed,'native node missing from the model-facing inventory');
+ assert.equal(observed.node_ref.node_label,'Manual_Node');
+ assert.equal(observed.label_text,'Manual Node');
+ assert.equal(observed.type,'transform.calculator');
+ assert.deepEqual(observed.bounding_box,box);
+ assert.ok(snapshot.links.includes(link));
+});
+
+test('model graph inventory reports a native node without a renderer or action refs',async()=>{
+ const {page,body,model,node:rendered}=scriptGraphFixture('Calc_1','bg-vendor-icon-calcdata');
+ rendered.FGuid='f4e7502e-9fbb-4bff-8188-2e907fed167c';
+ rendered.FLabel.FRawValue='Calc_1';
+ const diagram=model.FDiagram;
+ Object.assign(diagram.FmxGraph.view,{scale:2,translate:{x:5,y:10}});
+ const node={FGuid:'42e7502e-9fbb-4bff-8188-2e907fed167c',FIconCls:'bg-vendor-icon-calcdata',
+  FCell:{geometry:{x:500,y:60,width:50,height:30}},FPorts:[]};
+ node.FLabel={parent:node,FCell:{parent:node.FCell},FRawValue:'Calc 1'};
+ diagram.FNodes.FCollection.push(node);
+ const snapshot=await page.observe(),observed=snapshot.nodes.find(n=>n.node_id===node.FGuid);
+ assert.equal(snapshot.nodes.find(n=>n.node_id===rendered.FGuid).node_ref.node_label,'Calc_1');
+ assert.equal(observed.node_ref.node_label,undefined);
+ assert.equal(observed.label_text,'Calc 1');
+ assert.equal(observed.type,'transform.calculator');
+ assert.deepEqual(observed.bounding_box,{x:1010,y:190,width:100,height:60});
+ assert.deepEqual(observed.ports,[]);
+ assert.ok(!snapshot.ui.elements.some(e=>e.signature?.native_graph?.node_id===node.FGuid));
+ assert.equal(body.parentElement,diagram.FmxGraph.container);
 });
 
 test('native Calculator graph captions containing code names remain clickable', async () => {
@@ -1773,6 +1844,165 @@ function importFormatField(page) {
   return {form,owner,input};
 }
 
+async function importFormatBatchFixture() {
+  const page=new Page(), {form,input}=importFormatField(page);
+  const box={x:250,y:100,width:100,height:25};
+  const owner=page.add('div',form.getAttribute('data-tid')+';ImportTextFileParamsWizard;edtDelimiterChar;ValueControl','',box,form);
+  const delimiter=page.add('input',null,'',box,owner);
+  delimiter.value=',';
+  const node={verified:true,surface:'wizard',document_id:'doc',workflow_id:'wf',node_id:'node',tid:form.getAttribute('data-tid')};
+  const primitive=vm.runInContext('('+workspaceUiCapability.toString()+')',page.context);
+  const run=options=>primitive(page,{expected_build:build,expected_origin:origin,kind:'workspace-ui',
+    prepared_node_context:{node,workflow_ref:{prefix:'MF;TF-1',navigation_path:[]}},...options},async()=>structuredClone(node));
+  const snapshot=(await run({mode:'observe'})).output;
+  const field=(name,text)=>({ref:snapshot.wizard.settings.fields[name].input_ref,text});
+  const action={verb:'set_wizard_fields',fields:[field('delimiter',';'),field('null_marker','\\N')]};
+  const act=()=>run({mode:'act',snapshot,action});
+  return {page,input,delimiter,act,node,snapshot,action,run};
+}
+
+test('the private validator binds batch fields, order and values to the observed page',async()=>{
+  const {snapshot,action,node}=await importFormatBatchFixture();
+  snapshot.wizard.owner_context={status:'observed'};
+  assert.doesNotThrow(()=>validateNodeUiAction(action,snapshot,node));
+  assert.throws(()=>validateUiAction(action,snapshot),/Unsupported/);
+  assert.throws(()=>validateNodeUiAction(action,snapshot),/prepared owner/);
+  for(const change of [
+    a=>a.fields.reverse(),
+    a=>a.fields[1]=a.fields[0],
+    a=>a.fields[1].text='NULL',
+    a=>a.fields[1].text='x'.repeat(257),
+    a=>a.fields[1].ref='ui-foreign',
+    (_,s)=>s.wizard.settings.fields.null_marker.owner_ref='ui-foreign',
+    (_,s)=>s.wizard.settings.fields.null_marker.truncated=true,
+    (_,s)=>s.wizard.owner_context.status='unknown',
+    (_,s)=>s.prepared_node_context.surface='graph'
+  ]){
+    const changedAction=clone(action),changedSnapshot=clone(snapshot);
+    change(changedAction,changedSnapshot);
+    assert.throws(()=>validateNodeUiAction(changedAction,changedSnapshot,node));
+  }
+});
+
+test('an owned import page verifies each individual format edit',async()=>{
+  const {page,delimiter,input,run,snapshot}=await importFormatBatchFixture();
+  const writes=[];
+  page.onPress=(key,element)=>{if(key==='Tab')writes.push(element);};
+  const setField=(snapshot,name,text)=>run({mode:'act',snapshot,
+    action:{verb:'set_wizard_field',ref:snapshot.wizard.settings.fields[name].input_ref,text}});
+  const first=await setField(snapshot,'delimiter',';');
+  assert.equal(first.status,'SUCCEEDED',JSON.stringify(first.error));
+  assert.equal(first.output.wizard.settings.fields.delimiter.value,';');
+  assert.equal(first.output.wizard.settings.fields.null_marker.value,'old');
+  assert.deepEqual(writes,[delimiter]);
+  const result=await setField(first.output,'null_marker','\\N');
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
+  assert.deepEqual(writes,[delimiter,input]);
+  assert.equal(result.output.wizard.settings.fields.delimiter.value,';');
+  assert.equal(result.output.wizard.settings.fields.null_marker.value,'\\N');
+  for(const receipt of [first,result])
+    assert.ok(receipt.trace.some(e=>e.event==='wizard_draft_value_verified'&&e.settings_applied===false));
+});
+
+for(const name of ['delimiter','null_marker'])test('an owned import page refuses final readback mismatch for '+name,async()=>{
+  const {page,input,delimiter,act}=await importFormatBatchFixture();
+  page.onPress=(key,element)=>{if(key==='Tab'&&element===input)(name==='delimiter'?delimiter:input).value='wrong';};
+  const result=await act();
+  assert.equal(result.status,'AMBIGUOUS');
+  assert.equal(result.error.code,'WIZARD_FIELD_NOT_CONFIRMED');
+  assert.match(result.error.message,new RegExp(name));
+  assert.equal(page.events.filter(e=>e==='click').length,2);
+  assert.ok(!result.trace.some(e=>e.event==='wizard_fields_verified'));
+});
+
+test('an owned import page confirms the delimiter before touching the next field',async()=>{
+  const {page,input,delimiter,act}=await importFormatBatchFixture();
+  page.onPress=(key,element)=>{if(key==='Tab'&&element===delimiter)delimiter.value='wrong';};
+  const result=await act();
+  assert.equal(result.status,'AMBIGUOUS');
+  assert.equal(result.error.code,'WIZARD_FIELD_NOT_CONFIRMED');
+  assert.match(result.error.message,/delimiter/);
+  assert.equal(input.value,'old');
+  assert.equal(page.events.filter(e=>e==='click').length,1);
+});
+
+test('an owned import page preserves a pending field changed by the application',async()=>{
+  const {page,input,delimiter,act}=await importFormatBatchFixture();
+  page.onPress=(key,element)=>{if(key==='Tab'&&element===delimiter)input.value='app choice';};
+  const result=await act();
+  assert.equal(result.status,'AMBIGUOUS');
+  assert.equal(result.error.code,'WIZARD_CONTEXT_CHANGED');
+  assert.equal(input.value,'app choice');
+  assert.equal(page.events.filter(e=>e==='click').length,1);
+});
+
+test('an owned import page refuses a different signature for the next input',async()=>{
+  const {page,input,delimiter,act}=await importFormatBatchFixture();
+  page.onPress=(key,element)=>{if(key==='Tab'&&element===delimiter)input.attrs.name='foreign-input-signature';};
+  const result=await act();
+  assert.equal(result.status,'AMBIGUOUS');
+  assert.equal(result.error.code,'UI_REFERENCE_STALE');
+  assert.equal(input.value,'old');
+  assert.equal(page.events.filter(e=>e==='click').length,1);
+});
+
+test('an owned import page rechecks native ownership after select all on the second field',async()=>{
+  const {page,input,act,node}=await importFormatBatchFixture();
+  page.onPress=(key,element)=>{if(key==='ControlOrMeta+A'&&element===input)node.node_id='foreign';};
+  const result=await act();
+  assert.equal(result.status,'AMBIGUOUS');
+  assert.equal(result.error.code,'WIZARD_FIELD_CHANGED');
+  assert.equal(input.value,'old');
+  assert.equal(page.events.filter(e=>e==='keyboard_type').length,1);
+});
+
+for(const field of ['delimiter','null_marker'])test('an owned import page waits for consecutive quiet epochs after '+field,async()=>{
+  const {page,input,delimiter,act}=await importFormatBatchFixture();
+  const target=field==='delimiter'?delimiter:input;
+  let waits=0,settling=false,waitsBeforeNext;
+  page.onPress=(key,element)=>{
+    if(key==='Tab'&&element===target){settling=true;target.value='transient';}
+    if(key==='ControlOrMeta+A'&&element===input)waitsBeforeNext=waits;
+  };
+  page.waitForTimeout=async ms=>{
+    page.clock.advance(ms);
+    if(settling&&++waits===2){
+      target.value=field==='delimiter'?';':'\\N';
+      page.mutationObserver.pending.push({type:'attributes',attributeName:'class',target});
+    }
+  };
+  const result=await act();
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
+  if(field==='delimiter')assert.equal(waitsBeforeNext,4);
+  else assert.equal(waits,4);
+  assert.equal(result.trace.filter(e=>e.event==='wizard_fields_verified').length,1);
+});
+
+test('an owned import page stops before the next write when its native owner changes',async()=>{
+  const {page,input,delimiter,act,node}=await importFormatBatchFixture();
+  page.onPress=(key,element)=>{if(key==='Tab'&&element===delimiter)node.node_id='foreign';};
+  const result=await act();
+  assert.equal(result.status,'AMBIGUOUS');
+  assert.equal(result.error.code,'WIZARD_CONTEXT_CHANGED');
+  assert.equal(input.value,'old');
+  assert.equal(page.events.filter(e=>e==='keyboard_type').length,1);
+});
+
+test('an owned import page rechecks a repainted next field without replaying a completed write',async()=>{
+  const {page,input,delimiter,act}=await importFormatBatchFixture();
+  let checks=0;
+  page.beforeHandleGeometry=element=>{
+    if(element===input&&++checks===2)
+      page.mutationObserver.pending.push({type:'attributes',attributeName:'class',target:element});
+  };
+  const writes=[];
+  page.onPress=(key,element)=>{if(key==='Tab')writes.push(element);};
+  const result=await act();
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
+  assert.deepEqual(writes,[delimiter,input]);
+  assert.equal(result.trace.filter(e=>e.event==='wizard_field_preflight_refreshed').length,1);
+});
+
 test('typed wizard field replacement confirms exact draft values without claiming apply',async()=>{
   for(const text of ['\\N','', '\t ']) {
     const page=new Page(),c=importFormatField(page),snapshot=await page.observe();
@@ -1854,6 +2084,33 @@ test('replacement type portal exposes only items owned by the selected field and
  }
 });
 
+for(const mode of ['owned','hidden','foreign','transient'])
+test('Python Next reports only a stable error from the owned wizard: '+mode,async()=>{
+ const page=new Page(),c=wizardStepFixture(page);
+ c.marker.attrs['data-tid']=c.base+';PythonCodeWizard;cmpCodeCM';
+ const snapshot=await page.observe(),button=snapshot.ui.elements.find(e=>e.wizard_step);
+ let error,waits=0;
+ const click=page.mouse.click;
+ page.mouse.click=async(...args)=>{
+  await click(...args);
+  error=page.add('button',c.base+';btnError','Подробнее',undefined,mode==='foreign'?undefined:c.form);
+  error.attrs['data-qtip']='Исполняемый файл python3 не найден';
+  if(mode==='hidden')error.style.display='none';
+ };
+ page.waitForTimeout=async ms=>{
+  page.clock.advance(ms);waits++;
+  if(mode==='transient'&&waits===1){error.remove();c.marker.remove();page.add('div',c.base+';DoneWizard;edtDisplayName','',undefined,c.form);}
+ };
+ const result=await page.act({verb:'wizard_step',ref:button.ref,expected_stage:'done'},snapshot);
+ assert.equal(page.events.filter(e=>e==='click').length,1);
+ if(mode==='owned'){
+  assert.equal(result.error.code,'WIZARD_PYTHON_VALIDATION_FAILED');
+  assert.equal(result.error.message,'Исполняемый файл python3 не найден');
+  assert.equal(waits,1);
+ }else if(mode==='transient')assert.equal(result.status,'SUCCEEDED');
+ else assert.equal(result.error.code,'WIZARD_STEP_NOT_CONFIRMED');
+});
+
 test('calculator Preview rejects a native formula error before Next or Done',async()=>{
  const page=new Page(),c=wizardStepFixture(page);
  c.marker.attrs['data-tid']=c.base+';CalcDataWizard;btnAddExpr';
@@ -1932,7 +2189,7 @@ test('calculator Preview accepts only its native modal and closes with an observ
  }
 });
 
-test('observed Preview parse-error msgbox is read and dismissed before a typed refusal',async()=>{
+test('Journal C Preview parse-error with nested quotes is read and dismissed before a typed refusal',async()=>{
  for(const tid of ['msgbox','msgbox-1','msgbox-12']) for(const fault of ['none','foreign_message','other_field','changed_owner']) {
   const page=new Page(),c=wizardStepFixture(page);c.marker.attrs['data-tid']=c.base+';CalcDataWizard;btnAddExpr';
   page.add('button',c.base+';CalcDataWizard;btnPreview','Предпросмотр',{x:20,y:20,width:90,height:24},c.form);
@@ -1961,6 +2218,43 @@ test('observed Preview parse-error msgbox is read and dismissed before a typed r
   assert.equal(page.events.filter(e=>e==='click').length,fault==='none'?2:1);
   if(fault==='none') {
    assert.equal(result.output.wizard.calculator_validation.field_name,'id');
+   assert.equal(result.output.wizard.calculator_validation.message,message);
+   assert.equal(result.output.ui.dialogs.length,0);
+  }
+ }
+});
+
+test('observed Preview parse-error msgbox is read and dismissed before a typed refusal',async()=>{
+ for(const tid of ['msgbox','msgbox-1','msgbox-12']) for(const fault of ['none','display_label','ambiguous_label','foreign_message','other_field','changed_owner']) {
+  const page=new Page(),c=wizardStepFixture(page);c.marker.attrs['data-tid']=c.base+';CalcDataWizard;btnAddExpr';
+  page.add('button',c.base+';CalcDataWizard;btnPreview','Предпросмотр',{x:20,y:20,width:90,height:24},c.form);
+  const usesLabel=['display_label','ambiguous_label'].includes(fault);
+  const label='Стандартная ошибка доли A';
+  const message='Loginom '+build+' Настройка прервана 1. Ошибка разбора выражения "'+(usesLabel?label:'id')+'" 1.1. Неправильно расставлены скобки Технические подробности OK';
+  const components={};page.context.Ext={getCmp:id=>components[id]};let dialog;
+  const execute=options=>vm.runInContext('('+workspaceUiCapability.toString()+')',page.context)(page,
+   {expected_build:build,expected_origin:origin,prepared_node_context:{node:{node_id:'node'},workflow_ref:{prefix:'MF;TF-1'}},...options},
+   async()=>({verified:true,document_id:'doc',workflow_id:'wf',node_id:'node',surface:'wizard',tid:c.base}));
+  const snapshot=(await execute({mode:'observe'})).output;
+  snapshot.node_calculator={verified:true,expressions:[{name:usesLabel?'se_A':fault==='other_field'?'Other':'id',label,
+   formula:'Sqrt(1/2'},...(fault==='ambiguous_label'?[{name:'se_B',label,formula:'Sqrt(1/3)'}]:[])]};
+  const button=snapshot.ui.elements.find(e=>e.tid.endsWith(';btnPreview')),click=page.mouse.click;
+  page.mouse.click=async(...args)=>{await click(...args);
+   if(dialog){dialog.remove();return;}
+   dialog=page.add('div',tid,'',{x:300,y:200,width:400,height:200});dialog.attrs.class='x-window x-message-box';dialog.id='error-box';dialog.innerText=message;
+   page.add('h1',null,'Loginom '+build,undefined,dialog).attrs.role='heading';
+   page.add('div',null,message,undefined,dialog);
+   page.add('a',tid+';tlb;ok','OK',{x:450,y:350,width:60,height:30},dialog);
+   const box={el:{dom:dialog}};components['error-box']=fault==='changed_owner'?{}:box;
+   page.context.bg.ext={errormessage:{ErrorMsg:{FInstance:{FMessageBox:fault==='foreign_message'?{}:box}}}};
+  };
+  page.waitForTimeout=async ms=>page.clock.advance(ms);
+  const result=await execute({mode:'act',snapshot,action:{verb:'click',ref:button.ref}});
+  const owned=['none','display_label'].includes(fault);
+  assert.equal(result.error.code,owned?'WIZARD_CALCULATOR_VALIDATION_FAILED':'WIZARD_CALCULATOR_PREVIEW_NOT_CONFIRMED',fault+JSON.stringify(result.error));
+  assert.equal(page.events.filter(e=>e==='click').length,owned?2:1);
+  if(owned) {
+   assert.equal(result.output.wizard.calculator_validation.field_name,usesLabel?'se_A':'id');
    assert.equal(result.output.wizard.calculator_validation.message,message);
    assert.equal(result.output.ui.dialogs.length,0);
   }
@@ -3303,19 +3597,86 @@ test('output columns bind names labels and types to real rows, excluding summary
   }
 });
 
+function outputColumnEditorFixture(){
+  const page=new Page(),base='MF;TF-1;WizrdMCF;',form=page.add('div',base.slice(0,-1));
+  page.add('button',base+'DerivedDataSourceOutputSocketWizard;btnAddMappingColumn','',undefined,form);
+  const table=page.add('table',null,'',undefined,form);table.attrs.class='x-grid-item-selected';
+  page.add('td',base+'DerivedDataSourceOutputSocketWizard;colName_Quantity','Quantity',undefined,table);
+  const label=page.add('td',base+'DerivedDataSourceOutputSocketWizard;colDisplayName_Quantity','Quantity|Сумма',undefined,table);
+  page.add('span',null,'',undefined,label).attrs.class='bg-TBGDataType-dtInteger';
+  const dialog=page.add('div',base+'EditColumnDefForm');dialog.attrs.class='x-window';const inputs={};
+  for(const [key,value] of [['edtName','Quantity'],['edtDisplayName','Quantity|Сумма'],['cbxDataType','Целый'],['cbxDataKind','Непрерывный'],['cbxUsageType','Не задано']]) {
+    const owner=page.add('div',base+'EditColumnDefForm;'+key,'',undefined,dialog),input=page.add('input',null,'',undefined,owner);
+    input.value=value;input.box={x:300,y:200+Object.keys(inputs).length*40,width:120,height:25};inputs[key]=input;
+  }
+  return {page,base,form,table,dialog,inputs};
+}
+
+async function observeOutputColumnBatch({page,base},label='Sum'){
+  const full=await page.observe(),root_ref=full.wizard.column_parameters.root_ref;
+  const node={verified:true,surface:'wizard',document_id:'doc',workflow_id:'wf',node_id:'node',tid:base.slice(0,-1)};
+  const binding={node:structuredClone(node),workflow_ref:{prefix:'MF;TF-1',navigation_path:[]}};
+  const primitive=vm.runInContext('('+workspaceUiCapability.toString()+')',page.context);
+  const run=options=>primitive(page,{expected_build:build,expected_origin:origin,prepared_node_context:binding,...options},
+    async()=>structuredClone(node));
+  const snapshot=(await run({mode:'observe',root_ref})).output;
+  const action={verb:'set_wizard_fields',fields:Object.entries({name:'QuantitySum',label}).map(([name,text])=>({
+    ref:snapshot.wizard.column_parameters.fields[name].input_ref,text}))};
+  validateNodeUiAction(action,snapshot,binding);
+  return {node,snapshot,act:()=>run({mode:'act',snapshot,action})};
+}
+
+test('W1 rejects an output batch when the native owner changes on Tab after the name',async()=>{
+  const editor=outputColumnEditorFixture(),{page,inputs}=editor;
+  const {node,act}=await observeOutputColumnBatch(editor);
+  page.onPress=(key,element)=>{if(key==='Tab'&&element===inputs.edtName)node.node_id='foreign';};
+
+  const result=await act();
+  assert.equal(result.status,'AMBIGUOUS');
+  assert.equal(result.error.code,'WIZARD_CONTEXT_CHANGED');
+  assert.equal(result.effect_possible,true);
+  assert.equal(inputs.edtName.value,'QuantitySum');
+  assert.equal(inputs.edtDisplayName.value,'Quantity|Сумма');
+  assert.equal(page.events.filter(event=>event==='click').length,1);
+  assert.equal(page.events.filter(event=>event==='keyboard_type').length,1);
+});
+
+test('W13 refuses a different output batch owner between observation and action in the same DOM epoch',async()=>{
+  const editor=outputColumnEditorFixture(),{page,inputs}=editor;
+  const {node,snapshot,act}=await observeOutputColumnBatch(editor);
+  node.node_id='foreign';
+
+  const result=await act();
+  assert.equal(result.status,'NOT_APPLIED');
+  assert.equal(result.error.code,'WIZARD_CONTEXT_CHANGED');
+  assert.equal(result.effect_possible,false);
+  assert.deepEqual(clone(result.output.dom_epoch),clone(snapshot.dom_epoch));
+  assert.equal(result.output.prepared_node_context.node_id,'foreign');
+  assert.deepEqual(page.events,[]);
+  assert.equal(inputs.edtName.value,'Quantity');
+  assert.equal(inputs.edtDisplayName.value,'Quantity|Сумма');
+});
+
+test('R5 preserves an unlinked output label the application changed to the new name',async()=>{
+  const editor=outputColumnEditorFixture(),{page,inputs}=editor;
+  const {act}=await observeOutputColumnBatch(editor);
+  page.onPress=(key,element)=>{
+    if(key==='Tab'&&element===inputs.edtName)inputs.edtDisplayName.value=inputs.edtName.value;
+  };
+
+  const result=await act();
+  assert.equal(result.status,'AMBIGUOUS');
+  assert.equal(result.error.code,'WIZARD_CONTEXT_CHANGED');
+  assert.equal(inputs.edtName.value,'QuantitySum');
+  assert.equal(inputs.edtDisplayName.value,'QuantitySum');
+  assert.equal(page.events.filter(event=>event==='click').length,1);
+  assert.equal(page.events.filter(event=>event==='keyboard_type').length,1);
+});
+
 test('output column typed editing preserves the selected row and all other parameters',async()=>{
-  for(const mode of ['name','label','linked_name','linked_wrong','unlinked_changed','type_changed','selection_changed','missing_type','combo','combo_kind_changed','combo_busy']) {
-    const page=new Page(),base='MF;TF-1;WizrdMCF;',form=page.add('div',base.slice(0,-1));
-    page.add('button',base+'DerivedDataSourceOutputSocketWizard;btnAddMappingColumn','',undefined,form);
-    const table=page.add('table',null,'',undefined,form);table.attrs.class='x-grid-item-selected';
-    page.add('td',base+'DerivedDataSourceOutputSocketWizard;colName_Quantity','Quantity',undefined,table);
-    const label=page.add('td',base+'DerivedDataSourceOutputSocketWizard;colDisplayName_Quantity','Quantity|Сумма',undefined,table);
-    page.add('span',null,'',undefined,label).attrs.class='bg-TBGDataType-dtInteger';
-    const dialog=page.add('div',base+'EditColumnDefForm');dialog.attrs.class='x-window';const inputs={};
-    for(const [key,value] of [['edtName','Quantity'],['edtDisplayName','Quantity|Сумма'],['cbxDataType','Целый'],['cbxDataKind','Непрерывный'],['cbxUsageType','Не задано']]) {
-      const owner=page.add('div',base+'EditColumnDefForm;'+key,'',undefined,dialog),input=page.add('input',null,'',undefined,owner);
-      input.value=value;input.box={x:300,y:200+Object.keys(inputs).length*40,width:120,height:25};inputs[key]=input;
-    }
+  for(const mode of ['name','label','linked_name','linked_wrong','unlinked_changed','type_changed','selection_changed','missing_type',
+    'combo','combo_kind_changed','combo_busy','batch_linked','batch_linked_satisfied','batch_unlinked_changed','batch_linked_signature_changed']) {
+    const editor=outputColumnEditorFixture(),{page,base,form,table,dialog,inputs}=editor;
     if(mode.startsWith('combo')) {
       const stem=base+'EditColumnDefForm;cbxDataType;';
       const list=page.add('div',stem+'boundlist','',{x:600,y:300,width:140,height:40});
@@ -3333,9 +3694,24 @@ test('output column typed editing preserves the selected row and all other param
       assert.equal(page.events.filter(e=>e==='click').length,mode==='combo_busy'?0:1);
       continue;
     }
-    if(mode.startsWith('linked_'))inputs.edtDisplayName.value='Quantity';
+    if(mode.startsWith('linked_')||mode.startsWith('batch_linked'))inputs.edtDisplayName.value='Quantity';
     if(mode==='missing_type')inputs.cbxDataType.remove();
-    const full=await page.observe(),read=await page.execute({mode:'observe',root_ref:full.wizard.column_parameters.root_ref});
+    if(mode.startsWith('batch_')){
+      const {act}=await observeOutputColumnBatch(editor,mode==='batch_linked_satisfied'?'QuantitySum':'Sum');
+      page.onPress=(key,element)=>{
+        if(key!=='Tab'||element!==inputs.edtName)return;
+        inputs.edtDisplayName.value=mode==='batch_unlinked_changed'?'App choice':'QuantitySum';
+        if(mode==='batch_linked_signature_changed')inputs.edtDisplayName.attrs.name='foreign-signature';
+      };
+      const result=await act();
+      const verified=['batch_linked','batch_linked_satisfied'].includes(mode);
+      assert.equal(result.status,verified?'SUCCEEDED':'AMBIGUOUS',mode+JSON.stringify(result.error));
+      assert.equal(page.events.filter(e=>e==='keyboard_type').length,mode==='batch_linked'?2:1);
+      assert.equal(inputs.edtDisplayName.value,mode==='batch_linked'?'Sum':mode==='batch_unlinked_changed'?'App choice':'QuantitySum');
+      continue;
+    }
+    const full=await page.observe(),root_ref=full.wizard.column_parameters.root_ref;
+    const read=await page.execute({mode:'observe',root_ref});
     const target=read.output.ui.elements.find(e=>e.wizard_field?.scope==='output_column' && e.wizard_field.name===(mode==='label'?'label':'name'));
     if(mode==='missing_type'){assert.equal(target,undefined);continue;}
     assert.ok(target);
@@ -3889,6 +4265,32 @@ function importSourceFixture(page) {
   const display=page.add('span',base+'edtFirstLineAsTitle;ValueControl;DisplayEl','',undefined,header);display.attrs.class='x-form-checkbox';
   return {base,form,inputs,owners,header,native,display};
 }
+
+test('text import observes native local storage when Loginom hides its connection row',async()=>{
+  for(const mode of ['local','external','unverified','duplicate']) {
+    const page=new Page(),c=importSourceFixture(page);
+    const row=page.add('div',c.base+'cntConnection','',undefined,c.form);
+    row.id='connection-row';
+    row.style={display:'none'};
+    c.owners.connection.remove();
+    row.append(c.owners.connection);
+    if(mode==='external')c.inputs.connection.value='FTP';
+    if(mode==='duplicate')page.add('div',c.base+'edtConnection','',undefined,row);
+    page.context.bg.app.IsFileConnectionHidden=true;
+    page.context.Ext={getCmp:id=>id===row.id?{hidden:mode!=='unverified',el:{dom:row}}:null};
+
+    const snapshot=await page.observe();
+    const field=snapshot.wizard.import_source.fields.connection;
+    if(mode!=='local'){
+      assert.notEqual(field.status,'observed',mode);
+      continue;
+    }
+    assert.equal(field.status,'observed');
+    assert.equal(field.value,'Локальное');
+    assert.equal(field.enabled,false);
+    assert.equal(field.input_ref,undefined);
+  }
+});
 
 test('source code page selection verifies the original field after one native choice',async()=>{
   for(const mode of ['applied','delayed','unchanged','replaced']) {
@@ -5871,13 +6273,64 @@ test('native-owned export keeps its hidden node breadcrumb through input, settin
   }
 });
 
+for(const [icon,wizardIndex] of [['exporttextfile',0],['exportexcelfile',1],['exportnative',1]])
+test(icon+' input0/native0 retains guarded Done with overflowing ancestry',async()=>{
+ for(const fault of ['valid','node','port','workflow','opening','index','icon','caption','folder','duplicate','sensitive','hidden']) {
+  const {page,binding,crumbs,panel,opening,preparation}=await exportInputPortOverflowFixture();
+  opening.nativeIndex=opening.port.FPortIndex=0;
+  opening.wizardIndex=wizardIndex;
+  opening.portTree.FIndex=null;
+  opening.node.FIconCls='bg-vendor-icon-'+icon;
+  crumbs[5].children[0].attrs.class=opening.node.FIconCls;
+  const group=opening.portTree.ParentNode,wizardTree=page.app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab().Controller.Node.data.node;
+  const collection={FParentNode:group,FItems:wizardIndex===0?[opening.portTree]:[{FModelNodePort:{}},opening.portTree]};
+  group.FSubNodes=opening.portCollection=collection;opening.portTree.FCollection=collection;
+  opening.nodeTree.FInputPortsRootNode=group;
+  const components=new Map(crumbs.slice(5).map((e,i)=>{
+   e.id='export-ancestry-'+i;e.attrs.id=e.id;
+   return [e.id,{el:{dom:e},_node:{data:{node:[opening.nodeTree,group,opening.portTree,wizardTree][i]}}}];
+  }));
+  page.context.Ext={getCmp:id=>components.get(id)};
+  const wizard=opening.wizard.FView.el.dom;
+  page.document.querySelectorAll('[data-tid="MF;TF-5;WizrdMCF;TuneDataSourceMappingWizard;btnAddMappingColumn"]')[0].remove();
+  const definition=mappingCoverageFixture(page);
+  for(const e of page.document.all())if(e.attrs['data-tid']?.startsWith(definition.base))
+   e.attrs['data-tid']=e.attrs['data-tid'].replace(definition.base,'MF;TF-5;WizrdMCF;TuneDataSourceMappingWizard;').replace('colDefaultUsageType_','colUsageType_');
+  for(const e of [...definition.form.children]){e.remove();wizard.append(e);}
+  definition.form.remove();
+  page.context.innerWidth=1280;page.context.innerHeight=800;
+  page.add('button','MF;TF-5;WizrdMCF;btnDone','Готово',undefined,wizard);
+  for(const i of [5,6]){
+   crumbs[i].style.display='none';crumbs[i].box={x:0,y:0,width:0,height:0};
+   for(const icon of crumbs[i].children)icon.box={x:0,y:0,width:0,height:0};
+  }
+  page.add('span',null,'',{x:0,y:0,width:0,height:0},crumbs[6]).attrs.class='maptree-icon-modelinputports';
+  if(fault==='node')opening.node.FGuid='foreign';
+  if(fault==='port')opening.port.FGuid='foreign';
+  if(fault==='workflow')opening.workflow={};
+  if(fault==='opening')preparation.inputPortOpenReceipts.clear();
+  if(fault==='index')opening.port.FPortIndex=1;
+  if(fault==='icon')crumbs[5].children[0].attrs.class='bg-vendor-icon-calcdata';
+  if(fault==='caption')crumbs[7].ownText='Other source';
+  if(fault==='folder')crumbs[6].ownText='Выходные порты';
+  if(fault==='duplicate')page.add('a',crumbs[5].getAttribute('data-tid'),crumbs[5].ownText,crumbs[5].box,panel);
+  if(fault==='sensitive')crumbs[5].attrs['aria-label']='password';
+  if(fault==='hidden')panel.style.display='none';
+  const result=await page.execute({mode:'observe',prepared_node_context:binding});
+  assert.equal(result.output?.wizard?.input_port_context?.status==='observed',fault==='valid',fault);
+  assert.equal(result.output?.ui?.elements.some(e=>e.allowed_actions.includes('finish_wizard'))??false,fault==='valid',fault);
+  if(fault==='valid')assert.equal(result.output.prepared_node_context.input_port.wizard_index,wizardIndex);
+  assert.deepEqual(page.events,[]);
+ }
+});
+
 test('owned text export input observes its actual hidden data-source caption',async()=>{
   const {page,binding,expectedPort}=await exportInputPortOverflowFixture();
   const full=await page.execute({mode:'observe',prepared_node_context:binding});
   assert.equal(full.status,'SUCCEEDED',JSON.stringify(full.error));
   assert.equal(full.output.wizard.input_port_context.status,'observed');
   assert.equal(full.output.wizard.input_port_context.port_display_label,'Источник данных');
-  assert.deepEqual(full.output.prepared_node_context.input_port,expectedPort);
+  assert.deepEqual(full.output.prepared_node_context.input_port,{...expectedPort,wizard_index:expectedPort.native_index});
   const narrow=await page.execute({mode:'observe',root_ref:full.output.wizard.root_ref,prepared_node_context:binding});
   assert.deepEqual(narrow.output.wizard.input_port_context,full.output.wizard.input_port_context);
   assert.equal(narrow.output.wizard.input_port_context.opening_verified,false);
@@ -6205,10 +6658,15 @@ test('union continues the observed unmapped-variable warning with one fresh Next
 });
 async function inputPortFinishFixture(mode='valid') {
   const clock=fixtureClock(),f=await inputMappingLiveFixture(false,clock.Date),{page,owner,base,nodes}=f;
+  const joinCaption=mode.startsWith('join_caption');
+  const joinIcon=mode==='join_caption_other_component'?'bg-vendor-icon-calcdata':'bg-vendor-icon-joindata';
   const {inputPortBreadcrumbs}=await import('./input-port-breadcrumbs.fixture.mjs');
   const panel=page.add('div','MF;TF-5;NavigationBar;NavigationPanel','',{x:48,y:35,width:1392,height:36});
   const crumbs=inputPortBreadcrumbs.map((n,i)=>{
-    const multiline=mode==='multiline'; const crumb=page.add('a',multiline?n.tid.replace('Revenue','Duplicates:__in:_Key_Sub'):n.tid,multiline&&i===5?'Duplicates: in: Key, Sub':n.label,n.rect,panel),icon={4:'maptree-icon-workflow',5:'bg-vendor-icon-calcdata',8:'maptree-icon-wizard'}[i];
+    const multiline=mode==='multiline';
+    const tid=joinCaption?n.tid.replace('Revenue','Слияние'):multiline?n.tid.replace('Revenue','Duplicates:__in:_Key_Sub'):n.tid;
+    const caption=joinCaption?n.label.replace('Revenue','Слияние'):multiline&&i===5?'Duplicates: in: Key, Sub':n.label;
+    const crumb=page.add('a',tid,caption,n.rect,panel),icon={4:'maptree-icon-workflow',5:joinCaption?joinIcon:'bg-vendor-icon-calcdata',8:'maptree-icon-wizard'}[i];
     if(icon)page.add('span',null,'',{x:n.rect.x+1,y:n.rect.y+1,width:16,height:16},crumb).attrs.class=icon;return crumb;
   });
   const done=page.add('button','MF;TF-5;WizrdMCF;btnDone','Готово',{x:1300,y:950,width:100,height:25},owner);
@@ -6230,10 +6688,11 @@ async function inputPortFinishFixture(mode='valid') {
       prompt.remove();
     }
     owner.remove();for(const c of crumbs.slice(5))c.remove();
-    if(mode==='wrong_workflow')crumbs[4].ownText='Другой сценарий';
+    if(mode==='wrong_workflow'||mode==='join_caption_foreign_workflow')crumbs[4].ownText='Другой сценарий';
     graph=page.add('div','MF;TF-5;ModelForm;cmpDiagram','',{x:48,y:71,width:1392,height:929});
-    const key=mode==='wrong_node'?'Other':mode==='multiline'?'Duplicates:__in:_Key_Sub':mode.startsWith('suffix')?'Revenue@1':'Revenue';node=page.add('g','MF;TF-5;Graph;'+key,'',{x:100,y:200,width:150,height:80},graph);
+    const key=joinCaption?'Левое':mode==='wrong_node'?'Other':mode==='multiline'?'Duplicates:__in:_Key_Sub':mode.startsWith('suffix')?'Revenue@1':'Revenue';node=page.add('g','MF;TF-5;Graph;'+key,'',{x:100,y:200,width:150,height:80},graph);
     label=page.add('span','MF;TF-5;Graph;'+key+';Label;Label',mode==='multiline'?'Duplicates:in: Key, Sub':key,{x:110,y:220,width:120,height:30},node);
+    if(mode==='join_caption_other_text')label.ownText='Правое';
     if(mode.startsWith('suffix')){label.ownText='Revenue';const other=page.add('g','MF;TF-5;Graph;Revenue','',{x:300,y:200,width:150,height:80},graph);page.add('span','MF;TF-5;Graph;Revenue;Label;Label','Revenue',{x:310,y:220,width:120,height:30},other);}
     if(mode.startsWith('ellipsis'))label.ownText=mode==='ellipsis_wrong_text'?'Other…':'Reve…';
     if(mode==='duplicate_node')page.add('g','MF;TF-5;Graph;'+key,'',node.box,graph);
@@ -6251,6 +6710,13 @@ async function inputPortFinishFixture(mode='valid') {
   if((mode.startsWith('ellipsis')&&mode!=='ellipsis_unbound')||mode.startsWith('suffix')||mode.startsWith('late_loading')||mode.startsWith('lost_links_native'))page.execute=async options=>clone(await vm.runInContext('('+workspaceUiCapability.toString()+')',page.context)(page,
     {expected_build:build,expected_origin:origin,...(mode==='late_loading_long'?{settlement_timeout_ms:120000}:{}),prepared_node_context:{node:{node_id:'node'},workflow_ref:{prefix:'MF;TF-5',navigation_path:[]}},...options},
     async()=>({verified:true,node_id:mode==='suffix_wrong_id'||mode==='late_loading_foreign_node'&&waits>=3||mode==='lost_links_native_foreign'&&prompt?'other':'node',surface:graph?'graph':'wizard',tid:graph?(mode==='ellipsis_wrong_body'?'foreign':node.attrs['data-tid']):'MF;TF-5;WizrdMCF',...(!graph?{input_port:{direction:'input',port:0}}:{})})));
+  if(joinCaption)page.execute=async options=>clone(await vm.runInContext('('+workspaceUiCapability.toString()+')',page.context)(page,
+    {expected_build:build,expected_origin:origin,join_design_title:NODE_TYPES['transform.join_data'].title,
+      prepared_node_context:{node:{node_id:'node'},workflow_ref:{prefix:'MF;TF-5',navigation_path:[]}},...options},
+    async()=>({verified:true,document_id:'doc',workflow_id:'flow',node_id:graph&&mode==='join_caption_foreign_node'?'foreign':'node',
+      surface:graph?'graph':'wizard',tid:graph?node.attrs['data-tid']:'MF;TF-5;WizrdMCF',
+      ...(graph?{}:{input_port:{direction:'input',port:0,native_index:0,port_guid:'input-0',opening_operation_id:'open-input',node_icon_class:joinIcon},
+        navigation_node:{tid:crumbs[5].attrs['data-tid'],label:'Слияние'}})})));
   return {...f,done,crumbs,waits:()=>waits};
 }
 
@@ -6352,6 +6818,60 @@ test('typed input-port finish uses one gesture and quiet exact graph return with
     if(mode==='late_body')assert.equal(waits(),5);if(mode==='churn')assert.equal(waits(),12);
   }
 });
+
+for(const fault of ['none','foreign node','foreign workflow','other component','other title']){
+  test('LAB-2082 opens the bound Join wizard from its automatic graph caption: '+fault,async()=>{
+    const icon=fault==='other component'?'bg-vendor-icon-calcdata':'bg-vendor-icon-joindata';
+    const {page,tid,body,node}=scriptGraphFixture('Левое',icon),prefix='MF;TF-1';
+    node.FGuid='node';
+    const panel=page.add('div',prefix+';NavigationBar;NavigationPanel');
+    const crumbs=['Сервер','Пакеты','Package1','Модуль1','Сценарий'];
+    const breadcrumb=prefix+';cnrNaviMode;b.s_';
+    crumbs.forEach((label,i)=>{
+      const element=page.add('a',breadcrumb+crumbs.slice(0,i+1).join('>'),label,undefined,panel);
+      if(i===4)page.add('span',null,'',undefined,element).attrs.class='maptree-icon-workflow';
+    });
+    let opened=false;
+    const binding=async()=>({verified:true,document_id:'doc',workflow_id:'flow',node_id:opened&&fault==='foreign node'?'foreign':'node',
+      surface:opened?'wizard':'graph',tid:opened?prefix+';WizrdMCF':tid,...(opened?{}:{locked:false})});
+    page.execute=async options=>clone(await vm.runInContext('('+workspaceUiCapability.toString()+')',page.context)(page,
+      {expected_build:build,expected_origin:origin,join_design_title:NODE_TYPES['transform.join_data'].title,
+        prepared_node_context:{node:{node_id:'node'},workflow_ref:{prefix,navigation_path:[]}},...options},binding));
+    const snapshot=await page.observe();
+    const settings=snapshot.ui.elements.find(element=>element.wizard_open);
+    assert.ok(settings);
+    const click=page.mouse.click;
+    page.mouse.click=async(...args)=>{
+      await click(...args);
+      opened=true;
+      body.parentElement.remove();
+      const wizard=page.add('div',prefix+';WizrdMCF');
+      page.add('table',prefix+';WizrdMCF;JoinDataWizard;grdSourceColumns;tbl','',undefined,wizard);
+      const name=fault==='other title'?'Другой':'Слияние';
+      const path=crumbs.join('>').replace('Модуль1',fault==='foreign workflow'?'Модуль2':'Модуль1');
+      const owner=page.add('a',breadcrumb+path+'>'+name,name,undefined,panel);
+      page.add('span',null,'',undefined,owner).attrs.class='bg-vendor-icon-joindata';
+      const last=page.add('a',breadcrumb+path+'>'+name+'>Настройка','Настройка',undefined,panel);
+      page.add('span',null,'',undefined,last).attrs.class='maptree-icon-wizard';
+    };
+    const result=await page.act({verb:'begin_wizard',ref:settings.ref},snapshot);
+    assert.equal(page.events.filter(event=>event==='click').length,1);
+    assert.equal(result.status,fault==='none'?'SUCCEEDED':'AMBIGUOUS',JSON.stringify(result.error));
+    assert.equal(result.trace.some(event=>event.event==='wizard_open_verified'),fault==='none');
+  });
+}
+
+for(const mode of ['join_caption','join_caption_foreign_node','join_caption_foreign_workflow','join_caption_other_component','join_caption_other_text']){
+  test('LAB-2082 input Done uses the bound Join graph caption: '+mode,async()=>{
+    const {page}=await inputPortFinishFixture(mode),snapshot=await page.observe();
+    const done=snapshot.ui.elements.find(e=>e.wizard_finish?.mode==='input_port');
+    assert.ok(done,mode);
+    const result=await page.act({verb:'finish_wizard',ref:done.ref},snapshot);
+    assert.equal(page.events.filter(event=>event==='click').length,1);
+    assert.equal(result.status,mode==='join_caption'?'SUCCEEDED':'AMBIGUOUS',JSON.stringify(result.error));
+    assert.equal(result.trace.some(event=>event.event==='input_port_finish_verified'),mode==='join_caption');
+  });
+}
 
 test('input-port Done confirms the exact lost-links question once and retains all refusal cases',async()=>{
   for(const mode of ['lost_links','lost_links_native','lost_links_text','lost_links_title','lost_links_button','lost_links_disabled','lost_links_duplicate','lost_links_workflow','lost_links_mask','lost_links_native_foreign','lost_links_repeat','lost_links_lost_reply']){
@@ -7306,15 +7826,16 @@ test('initial wrong-delimiter layout can be ready without accepting an overlong 
  assert.equal(pending.output.wizard.import_columns.initial_layout.status,'unverified');
 });
 
-function bufferedMappingFixture(fault) {
- const page=new Page(),c=mappingCoverageFixture(page,20);
- const records=c.rows.map((row,i)=>{row.attrs['data-recordid']=String(100+i);return {isModel:true,internalId:100+i,
-  data:{Index:i,Name:'Field'+i,DisplayName:'Field'+i,DataType:4,DataKind:1,DefaultUsageType:0}};});
+function bufferedMappingFixture(fault,{clock,count=20}={}) {
+ const page=new Page({clock}),c=mappingCoverageFixture(page,20);
+ const records=Array.from({length:count},(_,i)=>({isModel:true,internalId:100+i,
+  data:{Index:i,Name:'Field'+i,DisplayName:'Field'+i,DataType:4,DataKind:1,DefaultUsageType:0}}));
+ c.rows.forEach((row,i)=>{row.attrs['data-recordid']=String(records[i].internalId);});
  for(const row of c.rows.slice(12))row.remove();c.container.box.height=12*25;
  const source={items:records},collection={items:records,getSource:()=>source};
- const store={$className:'Ext.data.Store',isLoading:()=>false,getData:()=>collection,getCount:()=>20,getTotalCount:()=>20};
+ const store={$className:'Ext.data.Store',isLoading:()=>false,getData:()=>collection,getCount:()=>count,getTotalCount:()=>count};
  page.context.Ext={getCmp:()=>({el:{dom:c.body},getStore:()=>store})};
- const evaluate=page.evaluate.bind(page);page.evaluate=(fn,arg)=>evaluate(fn,arg&&Object.hasOwn(arg,'mappingPage')?{...arg,definitionPrefix:'MF;TF-1;WizrdMCF'}:arg);
+ const evaluate=page.evaluate.bind(page);page.evaluate=(fn,arg)=>evaluate(fn,arg&&Object.hasOwn(arg,'mappingPage')?{...arg,definitionPrefix:arg.definitionPrefix??'MF;TF-1'}:arg);
  if(fault==='missing_source')c.rows[2].children[2].remove();
  if(fault==='foreign_record')c.rows[2].attrs['data-recordid']='999';
  if(fault==='name_mismatch')records[2].data.Name='Different';
@@ -7339,6 +7860,60 @@ for(const fault of ['foreign_record','name_mismatch','filtered_store','incomplet
   const {page}=bufferedMappingFixture(fault),r=await page.execute({mode:'observe',output_column_page:{offset:0,limit:8}});
   assert.equal(r.output.wizard.output_columns.page.status,'unverified_definition_page');
  });
+
+for(const cost of ['hit tests','descendant selectors','buffered row refs'])test('wide text import keeps output paging within budget for '+cost,async()=>{
+ const clock=fixtureClock(),{page,c}=bufferedMappingFixture(null,{clock:clock.Date,count:1000});
+ const root=c.form.getAttribute('data-tid');
+ page.add('div',root+';ImportTextFileParamsWizard','',undefined,c.form).attrs.class='x-hidden-offsets';
+ c.body.box.height=c.body.clientHeight=150;
+ c.body.scrollHeight=25000;c.body.style.overflowY='auto';
+ page.add('div','Overlay','',{x:100,y:200,width:100,height:25});
+ const hit=page.document.elementFromPoint.bind(page.document);
+ page.document.elementFromPoint=(x,y)=>{
+   if(x>=100&&x<300&&y>=350&&y<400){if(cost==='hit tests')clock.advance(24);return c.form;}
+   return hit(x,y);
+ };
+ const read=options=>vm.runInContext('('+workspaceUiCapability.toString()+')',page.context)(page,
+   {expected_build:build,expected_origin:origin,mode:'observe',
+    prepared_node_context:{node:{node_id:'node'},workflow_ref:{prefix:'MF;TF-1',navigation_path:[]}},...options},
+   async()=>({verified:true,surface:'wizard',node_id:'node',tid:root}));
+ const roots=await read({discover_roots:true});
+ assert.equal(roots.status,'SUCCEEDED',JSON.stringify(roots.trace));
+ const request={root_ref:roots.output.wizard.root_ref,output_column_page:{offset:0,limit:8}};
+ if(cost==='descendant selectors'){
+   const query=page.document.querySelectorAll.bind(page.document);
+   page.document.querySelectorAll=selector=>{
+     if(selector.includes('] [data-tid]'))clock.advance(501);
+     return query(selector);
+   };
+ }
+ if(cost==='buffered row refs'){
+   const initial=await read(request);
+   assert.equal(initial.status,'SUCCEEDED');
+   const state=vm.runInContext("globalThis[Symbol.for('loginom-dock.workspace-ui.identity.v1')]",page.context);
+   const rootRef=state.refs.get(request.root_ref);
+   state.refs.delete(request.root_ref);
+   state.refs.delete(initial.output.wizard.output_columns.auto_sync.ref);
+   state.refs=new Map([[request.root_ref,rootRef],...state.refs]);
+   // Model the cached refs of rows from earlier windows. The next scan
+   // allocates a ref after observing the root, then a fresh read needs it.
+   for(let i=state.refs.size;i<4096;i++)state.refs.set('buffered-'+i,rootRef);
+   assert.equal((await read(request)).status,'SUCCEEDED');
+ }
+ const result=await read(request);
+ assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.trace));
+ const cols=result.output.wizard.output_columns;
+ assert.equal(cols.page.status,'complete_definition_page');
+ assert.equal(cols.page.total_columns,1000);
+ const control=ref=>result.output.ui.elements.find(e=>e.ref===ref);
+ assert.ok(control(cols.definition_scroll_ref).allowed_actions.includes('scroll'));
+ assert.ok(control(cols.fields[1].name_ref).allowed_actions.includes('click'));
+ for(const field of [cols.fields[0],cols.fields[7]]) {
+   const cell=control(field.name_ref);
+   assert.equal(cell.interaction.state,'point_not_observed');
+   assert.deepEqual(Array.from(cell.allowed_actions),[]);
+ }
+});
 
 for(const property of ['name','label'])for(const scoped of [false,true])test('import text editor separates the hidden original from the uncommitted draft: '+property+' (scoped='+scoped+')',async()=>{
  const page=new Page(),c=importCoverageFixture(page,3),row=property==='name'?0:1,cell=c.cols[0].cells[row];
@@ -7916,6 +8491,17 @@ test('graph launch only exposes typed execution for the exact native selected no
  assert.equal(e.graph_execution.node_id,'node-a');assert.throws(()=>validateUiAction({verb:'click',ref:e.ref},r.output));
  const done=await f.execute({mode:'act',action:{verb:'execute_graph_node',ref:e.ref},snapshot:r.output});assert.equal(done.status,'SUCCEEDED');assert.equal(f.page.events.filter(e=>e==='click').length,1);
 });
+test('graph launch geometry drift is refused before the gesture',async()=>{
+ const fixture=graphLaunchFixture(),observed=await fixture.execute({mode:'observe'});
+ const control=observed.output.ui.elements.find(element=>element.tid===fixture.button.attrs['data-tid']);
+ fixture.page.beforeHandleGeometry=element=>{if(element===fixture.button)element.box.x+=2;};
+ const outcome=await fixture.execute({mode:'act',action:{verb:'execute_graph_node',ref:control.ref},snapshot:observed.output});
+ assert.equal(outcome.status,'NOT_APPLIED');assert.equal(outcome.phase,'preconditions');
+ assert.equal(outcome.error.code,'UI_REFERENCE_STALE');assert.equal(outcome.error.message,'Observed control geometry changed');
+ assert.equal(outcome.effect_possible,false);assert.equal(outcome.cleanup_complete,true);
+ assert.equal(outcome.trace.some(entry=>['ui_preconditions_verified','ui_gesture_applied'].includes(entry.event)),false);
+ assert.equal(fixture.page.events.filter(event=>event==='click').length,0);
+});
 test('graph launch refuses a repainted body of the same selected node before the execution gesture',async()=>{
  const f=graphLaunchFixture(),view=f.model.FDiagram.FmxGraph.view,original=view.getState;let reads=0;
  view.getState=()=>{
@@ -7950,6 +8536,7 @@ test('prepared 1000-column import keeps page refs and rejects hidden or sensitiv
  const first=await read(0),last=await read(992);
  assert.equal(first.status,'SUCCEEDED');assert.equal(last.status,'SUCCEEDED');
  assert.equal(first.output.wizard.import_columns.page.total_columns,1000);assert.equal(last.output.wizard.import_columns.page.status,'complete_definition_page');
+ assert.equal(last.output.scan.max_ms,4500);
  assert.equal(first.output.wizard.import_columns.page.schema_id,last.output.wizard.import_columns.page.schema_id);
  assert.deepEqual(last.output.wizard.import_columns.fields.map(f=>f.index),[992,993,994,995,996,997,998,999]);
  assert.ok(last.output.scan.visited_elements<6000);
@@ -7961,6 +8548,80 @@ test('prepared 1000-column import keeps page refs and rejects hidden or sensitiv
  c.cols[999].cells[1].style.display='none';assert.equal((await read(0)).output.wizard.import_columns.page.status,'unverified');
  c.cols[999].cells[1].style.display='block';c.cols[999].cells[1].attrs['aria-label']='password';
  assert.equal((await read(0)).output.wizard.import_columns.page.status,'unverified');
+ page.add('div',c.base+';normalHeaderCt;1000','',undefined,c.header);
+ const overflow=await read(0);
+ assert.equal(overflow.status,'NOT_APPLIED');assert.equal(overflow.effect_possible,false);
+ assert.equal(overflow.error.code,'UI_SCAN_LIMIT');
+ assert.ok(overflow.trace.some(entry=>entry.event==='ui_scan_limit'&&entry.limit_kind==='elements'));
+});
+
+test('wide import configuration and recovery avoid checking the full guards on preview cells',async()=>{
+ const clock=fixtureClock(),page=new Page({clock:clock.Date}),fixture=importCoverageFixture(page,400);
+ const preview=page.add('div',fixture.base.replace(/;grdSettings;.*/,';grdData'),'',undefined,fixture.form);
+ for(let row=0;row<12;row++)for(let column=0;column<400;column++){
+  const tid=preview.attrs['data-tid']+';colValue_'+row+'_'+column;
+  const cell=page.add('div',tid,'',undefined,preview);page.add('span',tid+';Value','1',undefined,cell);
+ }
+ const close=page.add('button','MF;TF-1;WizrdMCF;btnClose','Закрыть',undefined,fixture.form);
+ const binding={node:{node_id:'node'},workflow_ref:{prefix:'MF;TF-1',navigation_path:[]}};
+ const read=options=>vm.runInContext('('+workspaceUiCapability.toString()+')',page.context)(page,
+  {expected_build:build,expected_origin:origin,prepared_node_context:binding,mode:'observe',...options},
+  async()=>({verified:true,surface:'wizard',node_id:'node'}));
+ const matches=Element.prototype.matches;
+ Element.prototype.matches=function(selector){
+  if(selector.startsWith('[data-tid*=";WizrdMCF;PythonColumnsWizard;')&&selector.includes('[role="alert"]'))clock.advance(0.08);
+  return matches.call(this,selector);
+ };
+ try {
+  const roots=await read({discover_roots:true});
+  assert.equal(roots.status,'SUCCEEDED',JSON.stringify(roots.trace));
+  const root_ref=roots.output.wizard.root_ref;
+  const configured=await read({root_ref,import_column_page:{offset:392,limit:8}});
+  assert.equal(configured.status,'SUCCEEDED',JSON.stringify(configured.trace));
+  assert.equal(configured.output.wizard.settings.fields.null_marker.value,'old');
+  assert.equal(configured.output.wizard.import_columns.page.total_columns,400);
+  const recovery=await read({root_ref});
+  assert.equal(recovery.status,'SUCCEEDED',JSON.stringify(recovery.trace));
+  assert.ok(recovery.output.ui.elements.some(element=>element.tid===close.attrs['data-tid']&&element.allowed_actions.includes('click')));
+  const hit=page.document.elementFromPoint.bind(page.document);
+  page.document.elementFromPoint=(x,y)=>x===close.box.x+close.box.width/2&&y===close.box.y+close.box.height/2
+    ?fixture.form:hit(x,y);
+  const coveredCenter=await read({root_ref});
+  assert.equal(coveredCenter.status,'SUCCEEDED');
+  assert.equal(coveredCenter.output.ui.elements.find(element=>element.tid===close.attrs['data-tid']).interaction.state,'point_not_observed');
+  page.document.elementFromPoint=hit;
+  const blocker=page.add('div',null,'Warning',undefined,preview);blocker.attrs.role='dialog';blocker.attrs['aria-label']='Warning';
+  const blocked=await read({root_ref});
+  assert.equal(blocked.status,'SUCCEEDED');assert.deepEqual(Array.from(blocked.output.ui.dialogs,dialog=>dialog.title),['Warning']);
+  blocker.remove();
+  page.add('button',close.attrs['data-tid'],'Duplicate Close',undefined,preview);
+  const ambiguous=await read({root_ref});
+  assert.equal(ambiguous.status,'SUCCEEDED');
+  assert.equal(ambiguous.output.wizard.controls.btnClose.status,'ambiguous');
+ } finally {Element.prototype.matches=matches;}
+});
+
+test('paged import probes native points only inside the rendered definition viewport',async()=>{
+ const clock=fixtureClock(),page=new Page({clock:clock.Date}),fixture=importCoverageFixture(page,400);
+ fixture.body.box.height=50;
+ fixture.body.style.overflowY='hidden';
+ const hit=page.document.elementFromPoint.bind(page.document);
+ page.document.elementFromPoint=(x,y)=>{
+  if(x>=100&&y>=275&&y<350){clock.advance(24);return fixture.form;}
+  return hit(x,y);
+ };
+ const binding={node:{node_id:'node'},workflow_ref:{prefix:'MF;TF-1',navigation_path:[]}};
+ const read=options=>vm.runInContext('('+workspaceUiCapability.toString()+')',page.context)(page,
+  {expected_build:build,expected_origin:origin,prepared_node_context:binding,mode:'observe',...options},
+  async()=>({verified:true,surface:'wizard',node_id:'node'}));
+ const roots=await read({discover_roots:true});
+ const result=await read({root_ref:roots.output.wizard.root_ref,import_column_page:{offset:0,limit:8}});
+ assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.trace));
+ assert.equal(result.output.wizard.import_columns.page.total_columns,400);
+ const refs=result.output.wizard.import_columns.fields[0].cell_refs;
+ const control=property=>result.output.ui.elements.find(element=>element.ref===refs[property]);
+ assert.equal(control('name').interaction.state,'point_observed');
+ assert.equal(control('type').interaction.state,'point_not_observed');
 });
 
 test('a populated console scans nested cell wrappers without quadratic work',async()=>{
@@ -8635,6 +9296,41 @@ for(const suffix of ['', '-1'])test('reform literal node cache picker uses the e
  const click=page.mouse.click;page.mouse.click=async(...args)=>{await click(...args);list.remove();input.value='Выбранные поля';};
  const r=await page.act({verb:'select_wizard_option',ref:selected.ref},narrow.output);
  assert.equal(r.status,'SUCCEEDED',JSON.stringify(r.error));assert.equal(page.events.filter(e=>e==='click').length,1);
+});
+
+test('date string-format editor sets the exact draft without invoking preset search',async()=>{
+ const page=new Page(),base='MF;TF-1;WizrdMCF;DateReformWizard;';
+ page.context.innerWidth=1000;page.context.innerHeight=800;page.viewportSize=()=>({width:1000,height:800});
+ const form=page.add('div','MF;TF-1;WizrdMCF','',{x:10,y:80,width:900,height:500});
+ const root=page.add('div',base.slice(0,-1),'',{x:20,y:90,width:850,height:470},form);
+ const panel=page.add('div',base+'grdDataFormat','',{x:40,y:100,width:710,height:300},root);
+ panel.id='matrix';
+ page.add('div',base+'grdDataFormat;tbl','',{x:40,y:100,width:710,height:280},panel);
+ const editor=page.add('div',base+'grdDataFormat;tbl;celleditor;FormatStrEditor;cbx','',{x:450,y:126,width:180,height:25},panel);
+ editor.id='format-combo';
+ const input=page.add('input',null,'',{x:452,y:128,width:160,height:20},editor);
+ input.attrs.type='text';input.value='';
+ let record={isModel:true,internalId:'r0',data:{Func:18,ISO8601:false}};
+ const grid={el:{dom:panel},findPlugin:()=>({editing:true,context:{column:{dataIndex:'DoString'},record}})};
+ const combo={el:{dom:editor},inputEl:{dom:input},forceSelection:false,
+  setValue:text=>{page.events.push('format_set');input.value=text;}};
+ page.context.Ext={getCmp:id=>({'matrix':grid,'format-combo':combo})[id]};
+
+ const before=await page.observe();
+ const owned=before.ui.elements.find(e=>e.date_time_cell?.role==='format_editor');
+ assert.ok(owned?.allowed_actions.includes('fill'),JSON.stringify({stage:before.wizard.stage,field:owned}));
+ const result=await page.act({verb:'fill',ref:owned.ref,text:'%Y-%m'},before);
+ assert.equal(result.status,'SUCCEEDED');
+ assert.equal(input.value,'%Y-%m');
+ assert.deepEqual(page.events.filter(e=>e==='format_set'||e==='keyboard_type'),['format_set']);
+
+ const click=page.mouse.click;
+ page.mouse.click=async(...args)=>{await click(...args);record={...record,internalId:'other'};};
+ const after=await page.observe();
+ const changed=await page.act({verb:'fill',ref:owned.ref,text:'%Y'},after);
+ assert.equal(changed.error?.code,'DATE_FORMAT_EDITOR_CHANGED');
+ assert.equal(input.value,'%Y-%m');
+ assert.equal(page.events.filter(e=>e==='format_set').length,1);
 });
 
 test('date string-format cell is clicked away from its checkbox image, never on it',async()=>{

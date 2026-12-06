@@ -35,6 +35,12 @@ export const browserRecoveryLimits = Object.freeze({ calls: 30, ms: 600_000, tex
 const leaseReadOnlyTools = new Set(['dock_diagnostics', 'dock_action_describe', 'dock_node_status', 'dock_node_wait',
   'dock_artifact_delivery_status', 'find', 'search', 'read', 'grep', 'glob', 'list', 'tree']);
 
+// Calls and time are spent per step for the whole session; a remaining ms_left never reopens it.
+const exhaustedStep = Object.freeze({ instruction: 'Final for this step: its browser recovery budget never renews; waiting '
+  + 'or a remaining ms_left does not restore it. Do not call dock_browser_recovery start again or dock_operation_recover '
+  + 'for this operation; other Dock changes keep returning it as pending. Report the operation_id, phase and reason '
+  + 'as a blocker and stop.' });
+
 const text = maxLength => ({ type: 'string', minLength: 1, maxLength });
 export const browserRecoveryTool = {
   name: browserRecoveryToolName,
@@ -138,7 +144,8 @@ export function createBrowserRecovery({ enabled, browser, executor, gate, record
       if (basis instanceof Error) return { refused: refusal(basis.message) };
       const budget = budgets.get(basis.step.key) ?? { calls: 0, started_at: null, closed: false };
       if (budget.closed) return { refused: refusal('This step was already completed or stopped without a safe retry; continue through Dock.') };
-      if (exhausted(budget)) return { refused: refusal('The browser recovery budget for this step is exhausted.', { budget: remaining(budget) }) };
+      if (exhausted(budget)) return { refused: refusal('The browser recovery budget for this step is exhausted.',
+        { budget: remaining(budget), next_step: exhaustedStep }) };
       budgets.set(basis.step.key, budget);
       Object.assign(current, { step: basis.step, reason: basis.reason, budget });
       // Every hand-over starts on a confirmed page: a lost boundary is never inherited by a new attempt.
@@ -470,6 +477,7 @@ export function makeRecoveryPageProbeCode({ tabTid = null } = {}) {
     const pages = page.context().pages().filter(item => !item.isClosed()).length;
     const observed = await page.evaluate(tab => ({ origin: location.origin,
       document_id: globalThis.__loginomDockPreparationV1?.document === document ? globalThis.__loginomDockPreparationV1.id : null,
+      reloaded: globalThis.performance?.getEntriesByType?.('navigation')[0]?.type === 'reload',
       tab_present: tab ? !!document.querySelector('[data-tid="' + CSS.escape(tab) + '"]') : null }), ${JSON.stringify(tabTid)});
     return JSON.stringify({ kind: 'browser_recovery_page', pages, ...observed });
   }`;
@@ -486,7 +494,8 @@ export function parseRecoveryPageProbe(response, { origin, documentId, tabTid = 
       if (value?.kind !== 'browser_recovery_page') continue;
       if (value.pages !== 1) return { ok: false, reason: `expected one page, found ${value.pages}` };
       if (value.origin !== origin) return { ok: false, reason: 'origin changed' };
-      if (value.document_id !== documentId) return { ok: false, reason: 'prepared document changed' };
+      if (value.document_id !== documentId) return { ok: false, reason: 'prepared document changed',
+        ...(value.reloaded===true?{reloaded:true}:{}) };
       // Closing the prepared scenario tab changes the workflow context Dock is bound to.
       if (tabTid && value.tab_present !== true) return { ok: false, reason: 'prepared scenario tab closed' };
       return { ok: true };

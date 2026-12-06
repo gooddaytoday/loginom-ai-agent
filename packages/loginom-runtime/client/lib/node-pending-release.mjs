@@ -11,6 +11,30 @@ const sameNode=(context,node)=>context?.verified===true&&['document_id','workflo
 // phase. It never extends that phase or repeats any of its gestures.
 export const NODE_RELEASE_BUDGET_MS=90000;
 
+const inputOpeningReference=operation=>{
+ const ref=operation.lastReceipt;
+ return operation.nodeApply?.pending?.phase==='input_mapping'
+  &&ref?.action_key==='node.input_port.open.internal'&&ref.id===ref.operation_id
+  &&typeof ref.operation_id==='string'&&ref.operation_id.startsWith(operation.id+':n');
+};
+
+export const isPythonInputOpening=operation=>operation.nodeApply?.request?.target?.type==='programming.python'
+ &&inputOpeningReference(operation);
+
+const pythonInputOpeningReceipt=(operation,receipt)=>isPythonInputOpening(operation)
+ &&receipt?.operation_id===operation.lastReceipt.operation_id&&receipt.action_key===operation.lastReceipt.action_key
+ &&receipt.action_revision==='1'&&receipt.phase==='port_open';
+
+export function settledPythonInputOpening(operation,receipt) {
+ if(!pythonInputOpeningReceipt(operation,receipt))return false;
+ const ref=operation.lastReceipt,owner=receipt?.output;
+ const stopped=stoppedInputOpening(operation,receipt);
+ return stopped?.surface==='wizard'&&stopped.port===0&&stopped.native_index===0
+  ||receipt.status==='SUCCEEDED'&&receipt.cleanup_complete===true&&sameNode(owner,operation.nodeApply.node)
+   &&owner.direction==='input'&&owner.port===0&&owner.native_index===0&&typeof owner.port_guid==='string'&&owner.port_guid
+   &&owner.opening_operation_id===ref.operation_id;
+}
+
 // Only completed, synchronous mapping refusals before Done are cancellable.
 // Transport/gesture uncertainty and every other node keep the existing gate.
 export function calculatorVariableMappingRefusal(operation,receipt){
@@ -22,6 +46,18 @@ export function calculatorVariableMappingRefusal(operation,receipt){
   &&receipt.output?.verified===false&&receipt.output.cleanup_complete===false
   &&receipt.error?.code==='CROSSTABLE_VARIABLE_STEP_UNCONFIRMED'
   &&/(?:^|Error: )(?:Foreign variable mapping mask|Unique connected variable source required:|Complete connected field layout required;|Requested variable names collide)/.test(receipt.error.message??'');
+}
+
+// A REST variable-port refusal completed before any gesture (LAB-1963):
+// no wizard draft exists, so only the existing proof-based release applies.
+export function restVariableMappingNoEffectRefusal(operation,receipt){
+ const state=operation.nodeApply,ref=operation.lastReceipt;
+ return !operation.transportUncertain&&state?.request?.target?.type==='integration.rest_request'&&state.pending?.phase==='input_mapping'
+  &&ref?.action_key==='node.variables.variable_mapping.internal'&&typeof ref.operation_id==='string'
+  &&receipt?.operation_id===ref.operation_id&&receipt.action_key===ref.action_key&&receipt.phase==='variable_mapping'
+  &&receipt.status==='NOT_APPLIED'&&receipt.effect_possible===false&&receipt.cleanup_complete===true
+  &&receipt.output?.status==='NOT_APPLIED'&&receipt.output.verified===false&&receipt.output.effect_possible===false&&receipt.output.cleanup_complete===true
+  &&receipt.error?.code==='CROSSTABLE_VARIABLE_STEP_UNCONFIRMED';
 }
 
 // Only a completed single opening click may settle into this node's own
@@ -72,6 +108,30 @@ export class NodeReleaseBlocked extends Error {
  constructor(message,userAction) {super(message);this.userAction=userAction;}
 }
 
+// A variable mapping read can deactivate the Import and leave its draft open.
+// A completed read receipt and the original native graph prove cleanup after
+// Cancel. The failed read itself remains ambiguous.
+export async function settleImportMappingRead({operation,channel,receipt}) {
+ const state=operation.nodeApply,request=state?.request,ref=operation.lastReceipt;
+ if(!['imports.text','imports.excel'].includes(request?.target?.type)||!state.pending||operation.transportUncertain)return;
+ const node=state.node??(state.pending.phase==='target'&&request.target.kind==='existing'?request.target.ref:null);
+ const opening=receipt?.output?.read_opening;
+ if(!node||!ref||ref.action_key!=='node.variables.variable_mapping_read.internal'
+   ||typeof ref.id!=='string'||ref.id!==ref.operation_id||!ref.id.startsWith(operation.id+':n')
+   ||receipt?.operation_id!==ref.id||receipt.action_key!==ref.action_key||receipt.action_revision!=='1'
+   ||receipt.phase!=='variable_mapping_read'||receipt.status!=='AMBIGUOUS'||receipt.effect_possible!==true
+   ||receipt.cleanup_complete!==false||receipt.output.verified!==false||receipt.output.cleanup_complete!==false
+   ||receipt.error?.code!=='CROSSTABLE_VARIABLE_STEP_UNCONFIRMED'
+   ||!opening||!['document_id','workflow_id','node_id'].every(k=>opening.node?.[k]===node[k])
+   ||typeof opening.port_guid!=='string'||!opening.port_guid
+   ||![ref.id+':port',ref.id+':readback:port'].includes(opening.opening_operation_id))return;
+ try{return await channel.releaseImportMappingRead(opening);}
+ catch(error){
+  throw new NodeReleaseBlocked('Import mapping read cleanup is unconfirmed: '+String(error.message).slice(0,300),
+   'Warn the user about discarding unsaved wizard settings. Cancel only this Import input wizard when its owner is identified, then return to the original scenario graph.'+retry);
+ }
+}
+
 // Proves that a stopped node operation no longer holds the workspace: the last
 // browser call settled, only this operation's own draft
 // or output Table view was cleaned up, and the same unlocked node rests on an
@@ -83,12 +143,20 @@ export async function releasePendingNode({operation,channel,readReceipt,restoreR
  requireValue(state?.pending&&node&&!state.result,'Release requires an unresolved phase of a known node');
  requireValue(Number.isFinite(deadline),'Release requires an explicit finite deadline');
  requireValue(!operation.transportUncertain,'The last browser call has not confirmed completion; inspect the operation again later');
- let settleWizard,beforeSettlement,openingConfirmation,draftReceipt=false,variableDraft=false;
+ let settleWizard,beforeSettlement,openingConfirmation,portOpening,releasePortOpening,completedPortOpening;
+ let draftReceipt=false,variableDraft=false,pythonOpeningRefused=false;
+ const bindInputOpening=async(ref,expected)=>{
+  const opening=await channel.reconcileInputPortOpening(ref,expected);
+  requireValue(opening.port_guid===expected.port_guid,'The stopped input opening port identity changed');
+  return opening;
+ };
  if(operation.portReadCleanupComplete!==undefined)requireValue(operation.portReadCleanupComplete===true,
   'The last output-port read has no confirmed settled cleanup');
  if(operation.lastReceipt){
   const response=await readReceipt(operation.lastReceipt);
   const r=response?.receipt;
+  if(response?.state==='completed'&&operation.lastReceipt.operation_id)
+   requireValue(r?.operation_id===operation.lastReceipt.operation_id,'The last wizard receipt identity changed');
   // REST configure never commits Done/Execute. Its completed failure receipt
   // can truthfully retain cleanup=false because the draft is still open.
   // Permit only the existing owned-wizard cancellation and quiet-graph proof;
@@ -98,7 +166,7 @@ export async function releasePendingNode({operation,channel,readReceipt,restoreR
    &&operation.lastReceipt.action_key==='node.rest.configure.internal'&&r.action_key===operation.lastReceipt.action_key
    &&r.phase==='configure'&&r.status==='AMBIGUOUS'&&r.effect_possible===true&&r.cleanup_complete===false
    &&r.output?.verified===false&&r.output.cleanup_complete===false&&r.error?.code==='REST_STEP_UNCONFIRMED';
-  const gestures=r?.trace?.filter(e=>e.event==='ui_gesture_applied')??[];
+  const trace=Array.isArray(r?.trace)?r.trace:[],gestures=trace.filter(e=>e.event==='ui_gesture_applied');
   const exportDraft=state.pending.phase==='configure'&&state.request.target?.type==='exports.text'
    &&operation.lastReceipt.action_key==='node.export.next'&&r?.action_key==='node.export.next'
    &&r.phase==='export_next'&&r.status==='AMBIGUOUS'&&r.effect_possible===true&&r.cleanup_complete===false
@@ -110,12 +178,22 @@ export async function releasePendingNode({operation,channel,readReceipt,restoreR
    &&['wizard_step','set_wizard_field'].includes(gestures[0].verb)
    &&['WIZARD_STEP_NOT_CONFIRMED','WIZARD_FIELD_NOT_CONFIRMED'].includes(r.error?.code);
   variableDraft=calculatorVariableMappingRefusal(operation,r);
-  const draft=restDraft||exportDraft||wizardDraft||variableDraft;
+  const ref=operation.lastReceipt,inputOpening=stoppedInputOpening(operation,r);
+  if(ref.action_key==='node.input_port.open.internal'&&trace.some(e=>e.event==='input_port_menu_closed'
+   ||e.event==='input_port_menu_issued'&&r.cleanup_complete===true&&r.status!=='SUCCEEDED'))
+   requireValue(inputOpening?.surface==='graph','The port-menu cleanup receipt identity changed');
+  if(isPythonInputOpening(operation)){
+   requireValue(pythonInputOpeningReceipt(operation,r),'The original Python input opening receipt is unconfirmed');
+   pythonOpeningRefused=!inputOpening&&r.status==='NOT_APPLIED'&&r.effect_possible===false&&r.cleanup_complete===true;
+   if(r.status==='SUCCEEDED'&&settledPythonInputOpening(operation,r))
+    completedPortOpening={surface:'wizard',port:r.output.port,native_index:r.output.native_index,port_guid:r.output.port_guid};
+   requireValue(inputOpening||pythonOpeningRefused||completedPortOpening,'The original Python input opening receipt is unconfirmed');
+  }
+  const draft=restDraft||exportDraft||wizardDraft||variableDraft||!!inputOpening||!!completedPortOpening;
   draftReceipt=draft;
-  requireValue(response?.state==='completed'&&(r?.cleanup_complete===true||draft),
+  const mappingReadCleanup=response?.state==='completed'&&await settleImportMappingRead({operation,channel,receipt:r});
+  requireValue(response?.state==='completed'&&(r?.cleanup_complete===true||draft||mappingReadCleanup?.cleanup_complete===true),
    'The last browser gesture of this operation has no confirmed cleanup');
-  if(operation.lastReceipt.operation_id)requireValue(response.receipt.operation_id===operation.lastReceipt.operation_id,
-   'The last wizard receipt identity changed');
   const n=r.output?.prepared_node_context,w=r.output?.wizard;
   if(unionWizardOpeningRefusal(operation,r))settleWizard={node:n,graph_only:true,union_opening:true,
    opening_label:n.pending_wizard_node?.label,deadline};
@@ -123,6 +201,10 @@ export async function releasePendingNode({operation,channel,readReceipt,restoreR
   if(draft){
    requireValue(typeof operation.lastReceipt.operation_id==='string'&&r.operation_id===operation.lastReceipt.operation_id,
     'The completed draft receipt identity changed');
+  }
+  if(inputOpening){
+   portOpening=await bindInputOpening(ref,inputOpening);
+   releasePortOpening=()=>channel.reconcileInputPortOpening(ref,inputOpening,{release:true});
   }
   const graphReturn=n?.surface==='graph'&&w?.status==='absent'
     &&['confirm_wizard_close','finish_wizard','execute_wizard'].includes(gestures[0]?.verb);
@@ -145,13 +227,23 @@ export async function releasePendingNode({operation,channel,readReceipt,restoreR
  }
  const cleanup={wizard_closed:false,read_view_restored:false,views_returned:false};
  if(restoreRead)cleanup.read_view_restored=await restoreRead();
+ if(pythonOpeningRefused)return verifyQuietNodeGraph({operation,channel,node,deadline,now,cleanup,openingConfirmation});
  // A heavy wizard can exceed the observation budget; only the user can then
  // cancel it. Its unsaved settings are lost, which the agent must say first.
- const current=await channel.observe({condition:'stopped node release surface',releaseWizard:true,
+ const observeSurface=()=>channel.observe({condition:'stopped node release surface',releaseWizard:true,
   ...(openingConfirmation?{wizardConfirmation:openingConfirmation}:{}),...(settleWizard?{settleWizard}:{}),
   ready:s=>['absent','observed'].includes(s.wizard?.status)}).catch(error=>{
    throw new NodeReleaseBlocked('The Loginom workspace could not be observed for release: '+String(error.message).slice(0,300),
     'Warn the user that unsaved settings of the open wizard will be lost, ask them to close any open Loginom wizard or dialog with its Cancel button and return to this scenario graph.'+retry);});
+ let current=await observeSurface();
+ if(completedPortOpening){
+  // A successful opening already bound the native wizard. Reconcile
+  // its opening only if the draft is still there.
+  if(current.wizard.status==='absent'&&current.prepared_node_context?.surface==='graph')
+   return verifyQuietNodeGraph({operation,channel,node,deadline,now,cleanup,openingConfirmation});
+  portOpening=await bindInputOpening(operation.lastReceipt,completedPortOpening);
+  current=await observeSurface();
+ }
  if(beforeSettlement)requireValue(same(beforeSettlement,await readReleaseGraph(operation,node,settleWizard.deadline,now)),
   'The graph changed while the original wizard gesture settled; no cleanup was authorized');
  if(openingConfirmation){
@@ -165,6 +257,14 @@ export async function releasePendingNode({operation,channel,readReceipt,restoreR
   &&current.prepared_node_context?.input_port?.node_icon_class==='bg-vendor-icon-calcdata'
   &&current.prepared_node_context.input_port.opening_operation_id===operation.lastReceipt.operation_id+':port',
   'The stopped Calculator variable port owner changed');
+ if(portOpening?.surface==='graph')requireValue(current.wizard?.status==='absent'
+  &&sameNode(current.prepared_node_context,node)&&current.prepared_node_context.surface==='graph'
+  &&current.prepared_node_context.locked===false,'The stopped input port is no longer on its original graph');
+ else if(portOpening)requireValue(current.wizard?.status==='observed'&&current.wizard.stage==='input_mapping'
+  &&sameNode(current.prepared_node_context,node)&&current.prepared_node_context.surface==='wizard'
+  &&['direction','port','native_index','port_guid','opening_operation_id'].every(key=>
+   current.prepared_node_context.input_port?.[key]===(key==='direction'?'input':portOpening[key])),
+  'The stopped input port wizard owner changed');
  if(current.wizard.status==='observed'){
   if(current.prepared_node_context?.surface!=='wizard'||!sameNode(current.prepared_node_context,node))
    throw new NodeReleaseBlocked('A Loginom wizard of another node is open',
@@ -178,11 +278,38 @@ export async function releasePendingNode({operation,channel,readReceipt,restoreR
  // visualizers open; return through the observed scenario control only.
  if(current.wizard.status==='absent'&&current.prepared_node_context?.surface==='views'&&sameNode(current.prepared_node_context,node))
   cleanup.views_returned=(await returnFromNodeViews(channel,node)).returned;
- return verifyQuietNodeGraph({operation,channel,node,deadline,now,cleanup,openingConfirmation});
+ const proof=await verifyQuietNodeGraph({operation,channel,node,deadline,now,cleanup,openingConfirmation});
+ if(releasePortOpening)await releasePortOpening();
+ return proof;
 }
 
-// Browser recovery owns manual cleanup; this verifier observes only and never
-// upgrades the original failed receipt or claims that its draft was discarded.
+function stoppedInputOpening(operation,r,{recovered=false}={}){
+ const ref=operation.lastReceipt;
+ if(operation.nodeApply.pending.phase!=='input_mapping'||ref.action_key!=='node.input_port.open.internal'
+  ||typeof ref.operation_id!=='string'||ref.id!==ref.operation_id||!ref.id.startsWith(operation.id+':n')
+  ||r?.action_key!==ref.action_key||r.phase!=='port_open'
+  ||r.output?.verified!==false||r.error?.code!=='OUTPUT_PORT_OPEN_UNCONFIRMED'||!Array.isArray(r.trace))return null;
+ const count=name=>r.trace.filter(e=>e.event==='input_port_'+name).length;
+ const reservations=r.trace.filter(e=>e.event==='input_port_reserved');
+ const reservation=reservations[0],nativeIndex=reservation?.native_index,portGuid=reservation?.port_guid;
+ // Older receipts omitted the logical port. Only their original 0/0 route
+ // can be inferred; the browser still has to match the native receipt.
+ const port=reservation?.port??(nativeIndex===0?0:undefined);
+ if(reservations.length!==1||!Number.isInteger(port)||port<0||port>99
+  ||!Number.isInteger(nativeIndex)||nativeIndex<0||nativeIndex>99||typeof portGuid!=='string'||!portGuid)return null;
+ const opened=count('open_issued'),returned=count('open_returned'),menuIssued=count('menu_issued'),menuClosed=count('menu_closed');
+ const ambiguous=r.status==='AMBIGUOUS'&&r.effect_possible===true&&r.cleanup_complete===false&&r.output.cleanup_complete===false;
+ const cleanMenu=r.status==='NOT_APPLIED'&&r.effect_possible===false&&r.cleanup_complete===true
+  &&r.output.cleanup_complete===true&&r.output.effect_possible===false&&menuIssued===1&&menuClosed===1;
+ if(ambiguous&&opened===1&&(returned===1||recovered&&returned===0)&&menuIssued<=1&&menuClosed===0)
+  return {surface:'wizard',port,native_index:nativeIndex,port_guid:portGuid};
+ if(opened===0&&returned===0&&(cleanMenu||ambiguous&&menuIssued<=1&&menuClosed===0))
+  return {surface:'graph',port,native_index:nativeIndex,port_guid:portGuid};
+ return null;
+}
+
+// Browser recovery owns manual UI cleanup. The verifier can release retained
+// page bookkeeping while leaving the original failed receipt and draft effect unknown.
 export async function verifyRecoveredPendingNode({operation,channel,readReceipt,
  deadline=operation.deadline,now=channel.now??Date.now}) {
  const state=operation.nodeApply,node=state?.node,reference=operation.lastReceipt;
@@ -196,8 +323,17 @@ export async function verifyRecoveredPendingNode({operation,channel,readReceipt,
  requireValue(response?.state==='completed','The last browser call has not confirmed completion');
  requireValue(response.receipt?.operation_id===reference.operation_id&&response.receipt.action_key===reference.action_key,
   'The last browser receipt identity changed');
- return verifyQuietNodeGraph({operation,channel,node,deadline,now,openingConfirmation:false,
+ const receipt=response.receipt;
+ const completedPythonOpening=receipt.status==='SUCCEEDED'&&settledPythonInputOpening(operation,receipt);
+ const stoppedPort=state.pending.phase==='input_mapping'&&!completedPythonOpening
+  &&reference.action_key==='node.input_port.open.internal'
+  &&(receipt.effect_possible===true||Array.isArray(receipt.trace)&&receipt.trace.some(e=>e.event==='input_port_menu_closed'));
+ const opening=stoppedPort&&stoppedInputOpening(operation,receipt,{recovered:true});
+ if(stoppedPort)requireValue(opening,'The stopped input port receipt changed before browser recovery');
+ const proof=await verifyQuietNodeGraph({operation,channel,node,deadline,now,openingConfirmation:false,
   cleanup:{wizard_closed:false,read_view_restored:false,views_returned:false}});
+ if(opening)await channel.reconcileInputPortOpening(reference,opening,{release:true});
+ return proof;
 }
 
 async function verifyQuietNodeGraph({operation,channel,node,deadline,now,cleanup,openingConfirmation}) {
@@ -206,13 +342,13 @@ async function verifyQuietNodeGraph({operation,channel,node,deadline,now,cleanup
   &&sameNode(s.prepared_node_context,node)&&s.prepared_node_context.locked===false
   &&s.ui?.dialogs?.length===0&&s.ui?.masks?.length===0;
  let first;
- try{first=await channel.observe({condition:'released node rests on its unlocked graph',ready:quiet});}
+ try{first=await channel.observe({condition:'released node rests on its unlocked graph',quietGraph:true,ready:quiet});}
  catch(error){
   throw new NodeReleaseBlocked('The node is not on a quiet unlocked graph: '+String(error.message).slice(0,300),
-   'Warn the user that unsaved settings of an open wizard will be lost, ask them to close any open Loginom dialog or wizard with its Cancel button and return to this scenario graph without saving.'+retry);
+   'Ask the user to dismiss any open port context menu. Warn them that unsaved wizard settings will be lost if they use Cancel to close an open Loginom dialog or wizard, then ask them to return to this scenario graph without saving.'+retry);
  }
  const graph=await readReleaseGraph(operation,node,deadline,now);
- const second=await channel.observe({condition:'released node graph remains quiet',ready:quiet});
+ const second=await channel.observe({condition:'released node graph remains quiet',quietGraph:true,ready:quiet});
  requireValue(same(graph,await readReleaseGraph(operation,node,deadline,now))&&same(first.prepared_node_context,second.prepared_node_context),
   'The graph changed during release; inspect the operation again');
  requireValue(graph.nodes.filter(n=>same(n.ref,node)).length===1,'The released node is absent from its graph');

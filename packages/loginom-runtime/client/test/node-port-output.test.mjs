@@ -1,13 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
-import {decodePortCell,makeNodePortOutputCode,readNodePortOutput} from '../lib/node-port-output.mjs';
+import {decodePortCell,makeNodePortOutputCode,readNodePortOutput,variantCapability} from '../lib/node-port-output.mjs';
+import {collectNativeRuntime} from '../lib/collapse-native-runtime.mjs';
+import {nativeRuntimePins} from '../lib/collapse-native-runtime-pins.mjs';
+import {directNativeRuntimePins} from '../lib/direct-source-native-pins.mjs';
 import {decodeVariantFrame} from '../lib/variant-native-decode.mjs';
 import {adaptCell} from '../lib/variant-native-values.mjs';
 
 const portGuid='11111111-1111-1111-1111-111111111111';
 const execution={verified:true,cleanup_complete:true,status:'completed',owner_verified:true,execution_id:'doc:root:1',group_id:'1',process_id:'1.1',process_record_id:'child'};
-function fixture({rows=[[{constructor:{name:'Int64'},toString:()=> '9007199254740993'},1.2345678901234567,'']],types=[4,3,5],clock,treeOutput=false,batch}={}) {
+function fixture({rows=[[{constructor:{name:'Int64'},toString:()=> '9007199254740993'},1.2345678901234567,'']],types=[4,3,5],clock,treeOutput=false,treeRows=1,batch,getValueAsString}={}) {
  const binding={document_id:'doc',workflow_ref:{workflow_id:'flow',prefix:'MF;TF-1',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',navigation_path:[{tid:'MF;TF-1;cnrNaviMode;b.s_Scenario',label:'Scenario'}]},node:{document_id:'doc',workflow_id:'flow',node_id:'node'}};
  const rpcCalls=[],uiCalls=[],disposed=[],elements=new Map();
  const el=tid=>{const e={id:tid,getAttribute:k=>k==='data-tid'?tid:null,classList:{contains:k=>k==='x-tab-active'},getBoundingClientRect:()=>({width:100,height:100}),contains:x=>e===x||e.children?.includes(x)};elements.set(tid,e);return e;};
@@ -24,11 +27,11 @@ function fixture({rows=[[{constructor:{name:'Int64'},toString:()=> '900719925474
   AsVariant:async(row,col)=>{rpcCalls.push([row,col]);helper.$FCacheInitialized=true;helper.$FData??={};return rows[row][col];}});helper.FBaseProxy=dataSource;
  if(batch)dataSource.$.$I=71;
  if(treeOutput){
-  dataSource.$.$I=141;
+  dataSource.$.$I=83;
   const scalar=proxy('leaf',{get_Name:async()=> 'flag',get_DisplayName:async()=> 'Flag',get_IsContainer:async()=>false,get_IsArray:async()=>false,get_DataType:async()=>1});
   const children=proxy('treeChildren',{get_Count:async()=>1,getItem:async()=>scalar});
-  const treeRoot=proxy('treeRoot',{get_Name:async()=> 'Root',get_DisplayName:async()=> 'Root',get_IsContainer:async()=>true,get_IsArray:async()=>false,get_SubNodes:async()=>children});
-  const reader=proxy('treeReader',{GetRowCount:async()=>1,GetContainerExists:async()=>true,AsVariant:async()=>false});
+  const treeRoot=proxy('treeRoot',{get_Name:async()=> 'Root',get_DisplayName:async()=> 'Root',get_IsContainer:async()=>true,get_IsArray:async()=>treeRows>1,get_SubNodes:async()=>children});
+  const reader=proxy('treeReader',{GetRowCount:async()=>treeRows,GetContainerExists:async()=>true,AsVariant:async()=>false});
   dataSource.get_RootNodeDef=async()=>treeRoot;dataSource.GetReader=async()=>reader;
  }
  const output=proxy('output',{$S:session,$:{$OW:0,$O:9},QueryInterface:async()=>dataSource});
@@ -44,7 +47,7 @@ function fixture({rows=[[{constructor:{name:'Int64'},toString:()=> '900719925474
  const prep={document:null,id:'doc',receipts:new Map([['prepared',{phase:'verified',workflowId:'flow',tab,packageNode,nodeTargetWorkflowNode:workflow}]])};
  const document={querySelectorAll:q=>{if(q.startsWith('[data-tid^='))return [crumb];const tid=JSON.parse(q.slice(10,-1));return elements.has(tid)?[elements.get(tid)]:[];}};prep.document=document;
  const app={Version:'7.4.2',PackageTreeNode,WorkFlowTreeNode,ModelForm,Application:{FInstance:{FMainForm:{Items:{Workspace:{getActiveTab:()=>({Controller:{FController:model,Node:{data:{node:workflow}}}})}}}}}};
- const context=vm.createContext({document,bg:{app,IBGDataSource:{},IBGDataTree:{},rpc:{TIBGDataSourceRpcCachedInternal_Proxy:{GetValues:batch}}},Out:class {},location:{origin:'http://example.test'},__loginomDockPreparationV1:prep,Ext:{getCmp:id=>id===tree.id?{getStore:()=>store}:null},TextEncoder,getComputedStyle:()=>({visibility:'visible'}),Date:clock?class extends Date{static now(){return clock.now;}}:Date});
+ const context=vm.createContext({document,bg:{app,IBGDataSource:{},IBGDataTree:{__riid:83},rpc:{TIBGDataSourceRpcCachedInternal_Proxy:{GetValues:batch},TIBGDataSource_Proxy:{prototype:{GetValueAsString:getValueAsString}}}},Out:class {},location:{origin:'http://example.test'},__loginomDockPreparationV1:prep,Ext:{getCmp:id=>id===tree.id?{getStore:()=>store}:null},TextEncoder,getComputedStyle:()=>({visibility:'visible'}),Date:clock?class extends Date{static now(){return clock.now;}}:Date});
  const page={evaluate:async(fn,arg)=>structuredClone(await vm.runInContext('('+fn.toString()+')('+JSON.stringify(arg)+')',context))};
  return {page,binding,columnItems,columns,node,port,portDom,integerColumn,dataSource,helper,child,group,root,store,output,disposed,rpcCalls,uiCalls,run:request=>vm.runInNewContext('('+makeNodePortOutputCode(binding,request,{origin:'http://example.test',build:'7.4.2',deadline:Date.now()+10000})+')')(page)};
 }
@@ -56,6 +59,55 @@ test('tree_io serialized reader retains completed-port ownership and disposes ev
  assert.equal(result.output.freshness_basis,'completed_execution_port_source');assert.equal(result.output.tree.complete,true);
  assert.deepEqual(f.disposed.sort(),['dataSource','leaf','output','treeChildren','treeReader','treeRoot']);
  assert.equal(Object.hasOwn(result.output,'row_count'),false);assert.deepEqual(f.rpcCalls,[]);
+});
+test('schema-only read returns an incomplete port and never acquires an instance reader',async()=>{
+ const f=fixture({treeOutput:true});
+ f.dataSource.GetReader=async()=>assert.fail('schema-only read must skip the instance reader');
+ const result=await f.run({port:0,execution,sampleRows:0,requireExactNumbers:true,treeSchemaOnly:true});
+ assert.equal(result.verified,true,JSON.stringify(result));
+ assert.equal(result.output.sample_complete,false);
+ assert.deepEqual(Object.keys(result.output.tree),['schema']);
+ assert.deepEqual(f.disposed.sort(),['dataSource','leaf','output','treeChildren','treeRoot']);
+});
+
+test('private schema-only requests require tree port 0, zero rows and no windows',()=>{
+ const f=fixture({treeOutput:true}),opts={origin:'http://example.test',build:'7.4.2',deadline:Date.now()+10000};
+ const request={port:0,execution,sampleRows:0,requireExactNumbers:true,treeSchemaOnly:true};
+ for(const extra of [{port:1},{sampleRows:1},{rowOffset:0},{treePreview:true},{treeSchemaOnly:false}]){
+  assert.throws(()=>makeNodePortOutputCode(f.binding,{...request,...extra},opts),/Exact bounded/);
+ }
+});
+
+test('completed native execution returns the ordered first 256 tree instances as a preview',async()=>{
+ for(const rows of [127,257]){
+  const f=fixture({treeOutput:true,treeRows:rows});
+  const result=await f.run({port:0,execution,sampleRows:100,requireExactNumbers:true,treePreview:true});
+  assert.equal(result.verified,true,JSON.stringify(result));
+  assert.equal(result.cleanup_complete,true);
+  assert.equal(result.output.sample_complete,rows===127);
+  const tree=result.output.tree;
+  assert.equal(tree.complete,rows===127);
+  assert.equal(tree.node_count,rows===127?255:256);
+  assert.equal(tree.node_count,tree.instances.length);
+  assert.equal(tree.instances[2].path,'/0/flag');
+  assert.equal(tree.instances.at(-1).path,rows===127?'/126/flag':'/127');
+  assert.ok(tree.instances.every(n=>n.children?.every(i=>tree.instances[i].parent===n.index)??true));
+ }
+});
+
+for(const interfaceId of [141,71,116,undefined])test('tree source rejects an interface other than the requested native tree '+interfaceId,async()=>{
+ const f=fixture({treeOutput:true});f.dataSource.$.$I=interfaceId;
+ const result=await f.run({port:0,execution,sampleRows:0,requireExactNumbers:true});
+ assert.equal(result.verified,false);assert.equal(result.reason,'source_binding');assert.equal(result.cleanup_complete,true);
+ assert.deepEqual(f.disposed.sort(),['dataSource','output']);
+});
+test('tree source keeps session identity and the latest completed execution bound throughout reading',async()=>{
+ for(const [change,cleanup] of [[f=>{f.dataSource.$S={};},true],[f=>{f.dataSource.$.$O++;},true],[f=>{f.child.data.Status=2;},false],[f=>{f.child.data.ModelNode={};},false]]){
+  const f=fixture({treeOutput:true}),get=f.dataSource.get_RootNodeDef;
+  f.dataSource.get_RootNodeDef=async()=>{const root=await get();change(f);return root;};
+  const result=await f.run({port:0,execution,sampleRows:0,requireExactNumbers:true});
+  assert.equal(result.verified,false);assert.equal(result.cleanup_complete,cleanup);assert.equal(Object.hasOwn(result,'output'),false);
+ }
 });
 test('tree_io native schema RPC failure retains server text privately behind its bounded stage',async()=>{
  const f=fixture({treeOutput:true}),get=f.dataSource.get_RootNodeDef;
@@ -108,6 +160,28 @@ test('reads a completed interface 71 table in one server batch at the requested 
  assert.equal(result.verified,true,JSON.stringify(result));assert.equal(result.cleanup_complete,true);
  assert.deepEqual(result.output.sample.map(row=>row.map(cell=>cell.value??null)),[['one',-0,'9007199254740993','two',true],[null,1.2345678901234567,'0','three',null]]);
  assert.equal(result.output.sample[0][1].decimal,'-0');assert.deepEqual(f.rpcCalls,[]);
+});
+
+test('interface 71 reads full text from the bound source when the column only exposes metadata',async()=>{
+ const text='{"response":"'+'я'.repeat(7000)+'"}',prefix=text.slice(0,4999)+'…',calls=[];
+ const f=fixture({rows:[[],[]],types:[4,5],batch:async(_source,_offset,_count,...out)=>{
+  const matrices=[[[false],[false]],[],[],[],[[0]],[[prefix]],[]];
+  out.forEach((arg,i)=>{arg.value=matrices[i];});
+ },getValueAsString:async function(row,column,out){
+  assert.equal(this,f.dataSource);calls.push([row,column]);out.$=text;return true;
+ }});
+ const r=await f.run({port:0,execution,rowOffset:1,sampleRows:1,requireExactNumbers:true});
+ assert.equal(r.verified,true,JSON.stringify(r));assert.equal(r.output.sample[0][1].value,text);
+ assert.deepEqual(calls,[[1,1]]);assert.equal(r.cleanup_complete,true);
+});
+
+test('interface 71 rejects a missing full string without publishing the batch prefix',async()=>{
+ const f=fixture({rows:[[]],types:[5],batch:async(_source,_offset,_count,...out)=>{
+  const matrices=[[[false]],[],[],[],[],[['prefix…']],[]];
+  out.forEach((arg,i)=>{arg.value=matrices[i];});
+ },getValueAsString:async(_row,_column,out)=>{out.$='';return false;}});
+ const r=await f.run({port:0,execution,sampleRows:1,requireExactNumbers:true});
+ assert.equal(r.verified,false);assert.equal(r.output,undefined);assert.equal(r.cleanup_complete,true);
 });
 
 test('does not return a fresh table when the server batch omits a null flag',async()=>{
@@ -494,7 +568,7 @@ test('reader_applies_datetime_limitations_without_downgrading_numeric_precision'
 
 // Keep browser/UI boundaries inert while exercising the actual shared driver
 // lifecycle and the real schema/materialization contracts.
-async function sharedOutputFixture({cross=false,mapped=false,native=false,override=false}={}){
+async function sharedOutputFixture({cross=false,mapped=false,native=false,override=false,autosync}={}){
  const {createTabularTransformNodeSupport}=await import('../lib/calculator-node.mjs');
  const {alignReadSchema}=await import('../lib/node-read-contract.mjs');
  const {materializeCrossTableOutput}=await import('../lib/crosstable-output.mjs');
@@ -523,7 +597,7 @@ async function sharedOutputFixture({cross=false,mapped=false,native=false,overri
   selectPreparedGraphNode:async()=>{},openPreparedWizard:async()=>{},readOutputDefinitionPages:async()=>({fields:schema,total_columns:2}),
   openNewOutputTable:()=>assert.fail('Ordinary read must not open Table'),readCollapseNativeOutput:async()=>{calls.push('native');return {ports:[structuredClone(output)]};}};
  const implementation={type:cross?'transform.cross_table':'transform.group_data',revision:'test',configure:async()=>({configuration}),
-  configureOutput:async()=>({native_mapping:{target_fields:schema}}),...(cross?{materializedSchema:materializeCrossTableOutput}:{}),
+  configureOutput:async()=>({native_mapping:{target_fields:schema,autosync}}),...(cross?{materializedSchema:materializeCrossTableOutput}:{}),
   ...(native?{nativeFullOutput:true}:{}),...(override?{configureAllOutputs:async()=>({verified:true}),readOutputs:async()=>{calls.push('override');return {override:true};}}:{})};
  const support=vm.runInNewContext('('+createTabularTransformNodeSupport.toString()+')',context)({},implementation);
  const ctx={node,document_id:'doc',workflow_ref:{workflow_id:'wf'},deadline:10000,execution:{status:'completed',execution_id:'e'}};
@@ -543,6 +617,33 @@ test('shared ordinary output passes the full execution receipt, preserves exact 
  }
  f.output.schema[1].type='integer';
  await assert.rejects(f.drivers.readOutput({ports:[0],sample_rows:1,require_exact_numbers:true},f.ctx),{code:'NODE_READ_SCHEMA_CHANGED'});
+});
+
+test('shared tabular reads accept native order with autosync and require the complete field schema',async()=>{
+ const read={ports:[0],sample_rows:1,require_exact_numbers:true};
+ const autosynced=await sharedOutputFixture({autosync:true});
+ const ordered=await sharedOutputFixture({autosync:false});
+ const reverse=fields=>fields.toReversed().map((field,index)=>({...field,index}));
+ for(const f of [autosynced,ordered]){
+  f.output.schema=reverse(f.output.schema);
+  f.output.sample=f.output.sample.map(row=>row.toReversed());
+ }
+ const result=await autosynced.drivers.readOutput(read,autosynced.ctx);
+ assert.deepEqual(structuredClone(result.ports[0].schema),reverse(autosynced.schema));
+ assert.deepEqual(result.ports[0].sample,autosynced.output.sample);
+ await assert.rejects(ordered.drivers.readOutput(read,ordered.ctx),/output field order differs/i);
+
+ const [first,second]=autosynced.output.schema;
+ for(const schema of [
+  [first],
+  [first,{...first,index:1}],
+  [first,{...second,name:'Foreign'}],
+  [first,{...second,label:'Foreign'}],
+  [first,{...second,type:'integer'}],
+ ]){
+  autosynced.output.schema=schema;
+  await assert.rejects(autosynced.drivers.readOutput(read,autosynced.ctx),{code:'NODE_READ_SCHEMA_CHANGED'});
+ }
 });
 
 test('shared CrossTable ordinary read materializes its observed schema; native full and overrides retain dispatch',async()=>{
@@ -624,6 +725,29 @@ const observedCapability=tag=>({read:`async(source,options,decode)=>({pending:0,
  const frame=[...${JSON.stringify(collapseObserved[tag][0])},...Array(${48-collapseObserved[tag][0].length}).fill(0)],d=decode(frame,60);
  return {row,column,tag:d.tag,payload:frame.slice(0,d.consumed_bytes),frame_size:60,...(d.tag===7?{civilTime:{value:'2026-11-07T12:00:00.000',timezone:'America/New_York'}}:{})};}})`,
  decode:decodeVariantFrame.toString(),adapt:adaptCell.toString(),collect:'()=>({})',pins:{}});
+test('typed interface71 output passes the shipped per-build pin profiles and its source getter pin to its exact reader',async()=>{
+ const f=fixture({rows:[[false]],types:[6],batch:async(_source,_offset,_count,...out)=>{
+  [ [[false]],[],[],[],[],[],[[false]] ].forEach((value,index)=>{out[index].value=value;});
+ }}),observed=observedCapability(11);
+ // Shipped capability; only the browser transport is replaced by the observed frame.
+ const variant={...variantCapability,decode:observed.decode,adapt:observed.adapt};
+ const expected=JSON.stringify({profiles:{
+  canonical:{...nativeRuntimePins,datetime:{from_oadate:'e35fbf955d5d95bd97724063fb6e40fbdbc6235e4cb34b00860d9611ff75949c',add_bias:'bbabbc4e121b32ea7f93ff900a4fb7cf47ec5853be1a200fc86b993e62262d19'}},
+  compact:{...directNativeRuntimePins,datetime:{from_oadate:'14292d68490bb88f1854f21afa81b1e59ec81176f80c2f7abd37adf722c52ce8',add_bias:'7b799065c792dfb45686d73a8a751a0a0de4ed564827860fa1fa8b2d69fd4486'}}},
+  source:{as_variant:'cbad2c6d75a8fa3b54bc73acc3002172622c8ac329b5be6f505e4440294f855a'}});
+ assert.notEqual(JSON.stringify(nativeRuntimePins.functions),JSON.stringify(directNativeRuntimePins.functions));
+ variant.read=`async(source,options,decode,collect,pins,treePins,sourcePins)=>{
+  if(source.$.$I!==71||options.directSource!==true||options.treeValue||options.variableValue||treePins!==undefined)throw Error('wrong direct source mode');
+  if(JSON.stringify({profiles:pins,source:sourcePins})!==${JSON.stringify(expected)})throw Error('wrong direct source pins');
+  if(collect.toString()!==${JSON.stringify(collectNativeRuntime.toString())})throw Error('wrong runtime collector');
+  return (${observed.read})(source,options,decode);
+ }`;
+ const result=await readNodePortOutput(f.page,f.binding,{port:0,execution,sampleRows:1,requireExactNumbers:true,typedVariants:true},
+  {origin:'http://example.test',build:'7.4.2',deadline:Date.now()+10000},undefined,undefined,undefined,undefined,null,variant);
+ assert.equal(result.verified,true,JSON.stringify(result));assert.equal(result.cleanup_complete,true);
+ assert.equal(result.output.sample[0][0].cell_type,'boolean');assert.equal(result.output.sample[0][0].value,true);
+ assert.deepEqual(f.rpcCalls,[]);assert.ok(f.disposed.includes('dataSource'));
+});
 for(const tag of [1,5,7,8,11,20])test('exact completed-port read keeps value with subtype for observed native tag '+tag,async()=>{
  const options={origin:'http://example.test',build:'7.4.2',deadline:Date.now()+10000},rows=[[1,tag===1?null:'shown']];
  if(tag!==1){

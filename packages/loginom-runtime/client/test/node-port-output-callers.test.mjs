@@ -48,12 +48,27 @@ test('regression reads predictions and only selected coefficients in observed sc
 
 test('filter refuses reordered fields and shared output identities',async()=>{
  const fields=[field,{name:'Other',label:'Other',type:'string',data_kind:'continuous'}];
- const mapped={ports:[0,1].map(port=>({port,native_mapping:{target_fields:fields}}))};
+ const mapped={ports:[0,1].map(port=>({port,native_mapping:{autosync:false,target_fields:fields}}))};
  const reordered=portChannel([fields.toReversed(),fields]);
  await assert.rejects(()=>readFilterOutputs(reordered.channel,{...read,ports:[0]},ctx,mapped),/field order/);
  const duplicate=portChannel([fields,fields]),original=duplicate.channel.readOutputPort;
  duplicate.channel.readOutputPort=async options=>{const result=await original(options);result.output.port_guid='same';return result;};
  await assert.rejects(()=>readFilterOutputs(duplicate.channel,{...read,ports:[0,1]},ctx,mapped),/unexpected identity/);
+});
+
+test('filter accepts native column order on each autosynced port and verifies field identities',async()=>{
+ const fields=[field,{name:'Other',label:'Другое',type:'string',data_kind:'continuous'}];
+ const observed=[fields.toReversed(),fields];
+ const mapped={ports:[0,1].map(port=>({port,native_mapping:{autosync:true,target_fields:fields}}))};
+ const {channel}=portChannel(observed);
+ const result=await readFilterOutputs(channel,{...read,ports:[0,1]},ctx,mapped);
+ assert.deepEqual(result.ports.map(p=>p.schema),observed.map(schema=>schema.map((f,index)=>({...f,index}))));
+ for(const changed of [
+  {...fields[1],label:'Foreign'}, {...fields[1],type:'integer'}, {...fields[1],name:'Foreign'},fields[0],
+ ]){
+  const {channel}=portChannel([[changed,fields[0]]]);
+  await assert.rejects(()=>readFilterOutputs(channel,{...read,ports:[0]},ctx,mapped),{code:'NODE_READ_SCHEMA_CHANGED'});
+ }
 });
 
 test('clustering reads Cluster Distance and permitted passthrough order on requested ports',async()=>{
@@ -70,10 +85,12 @@ test('clustering reads Cluster Distance and permitted passthrough order on reque
  await assert.rejects(()=>readClusteringOutputs(absent.channel,{...read,ports:[0]},ctx,mapped),/Clustering output/);
 });
 
-test('REST actual support reads its fixed schemas without repeating execution or HTTP configuration',async()=>{
+for(const appended of [false,true])test('REST reads native fields after '+(appended?'reenabling descriptions':'initial configuration')+' without repeating HTTP',async()=>{
  const node={document_id:'doc',workflow_id:'flow',node_id:'rest'},calls=[];
  const schemas=[[['RequestID','Идентификатор запроса','integer'],['Response','Ответ сервера','string']],
-  [['RequestID','Идентификатор запроса','integer'],['ErrorCode','Код завершения','integer'],['ErrorDesc','Описание ошибки','string'],['HttpStatusCode','Код состояния HTTP','integer']]]
+  [['RequestID','Идентификатор запроса','integer'],['ErrorCode','Код завершения','integer'],...(appended
+   ?[['HttpStatusCode','Код состояния HTTP','integer'],['ErrorDesc','Описание ошибки','string']]
+   :[['ErrorDesc','Описание ошибки','string'],['HttpStatusCode','Код состояния HTTP','integer']])]]
   .map(schema=>schema.map(([name,label,type],index)=>({index,name,label,type})));
  let httpRequests=0,configurations=0,reading=false;
  const channel={async observe(){if(reading)throw Error('REST reader must not open UI');return {prepared_node_context:node,wizard:{root_tid:'wizard'},ui:{elements:[]}};},
