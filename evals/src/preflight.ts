@@ -281,8 +281,8 @@ async function containerDigest(container: string) {
 
 export async function installedSkillRevision(cliBin: string) {
   const binary = await realpath(path.resolve(evalsRoot, cliBin)).catch(() => { throw new EvalFailure("EVAL_CLI_BIN не найден", 2) })
-  const { verifyBundledSkills } = await import("../../packages/loginom-runtime/client/lib/bundled-skill-manifest.mjs")
-  const skills = await verifyBundledSkills(path.join(path.dirname(path.dirname(binary)), "resources/loginom"))
+  const { verifyBundledSkillDigests } = await import("../../packages/loginom-runtime/client/lib/bundled-skill-manifest.mjs")
+  const skills = await verifyBundledSkillDigests(path.join(path.dirname(path.dirname(binary)), "resources/loginom"))
     .catch(error => { throw new EvalFailure(error.message, 2) })
   const skill = skills.find(skill => skill.name === "loginom-automation")
   if (!skill) throw new EvalFailure("LOGINOM_SKILL_REQUIRED_RESOURCE_MISSING", 2)
