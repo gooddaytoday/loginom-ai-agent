@@ -486,10 +486,10 @@ export function gateRuntime(resources: string, graph?: ReturnType<typeof gateGra
           assert(guid)
           return { id: guid, label }
         })
-        const bytes = await savedGatePackage(nodes)
+        const { bytes, workflowPath } = await savedGatePackage(nodes)
         const savedFile = await readSavedPackageFacts({
           file: { fileExists: true, bytes, mtime: new Date(lastSave.confirmedAt).toISOString() },
-          before: { nodes },
+          before: { nodes, workflowPath },
         })
         const verification = {
           knownSecrets: [],

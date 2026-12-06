@@ -121,13 +121,23 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
   const missingModulePath = "/fixture/packages/missing-module.lgp"
   const acceptanceCases = ["replaced-sized", "replaced-unsized", "restart-sized", "restart-unsized", "restart-peer", "recovery-pending"]
     .map((id) => ({ id, path: "/fixture/packages/" + id + ".lgp", file: join(directory, id + ".lgp") }))
+  const connection = { url: "http://127.0.0.1:1/app/", username: "fixture", apiKey: "fixture", password: "" }
+  const finalizingCopies = [
+    { operation: "pending-finalized-other-sha", baseline: "f".repeat(64), status: "unknown" },
+    { operation: "pending-finalized-copy", status: "applied" },
+  ].map((scenario) => ({
+    ...scenario,
+    journal: packageCopyJournal(join(root, "runtime"), connection, createHash("sha256").update(scenario.operation).digest("hex")),
+  }))
   const copyPreparations = ["published-copy", "changed-copy", "unbound-copy",
-    "pending-copy", "pending-changed-copy", "pending-unbound-copy", "pending-stage-copy", "unsized-copy"].map((operation) => ({
+    "pending-copy", "pending-changed-copy", "pending-unbound-copy", "pending-stage-copy", "unsized-copy",
+    ...finalizingCopies.map(({ operation }) => operation)].map((operation) => ({
     operation,
     original: `/fixture/${operation}.lgp`,
     copy: `/fixture/Копии агента/${operation} — правка агента.lgp`,
     sourceFile: join(directory, `${operation}-original.lgp`),
     copyFile: join(directory, `${operation}-draft.lgp`),
+    finalize: finalizingCopies.find((scenario) => scenario.operation === operation),
   }))
   const publications = join(directory, "publications.txt")
   const remainingStage = join(directory, "remaining-stage")
@@ -329,6 +339,17 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
           writeFileSync(${JSON.stringify(readbackStarted)}, '');
           return;
         }
+        const finalize = input.copy?.missingPaths.length &&
+          copyPreparations.find(item => item.copy === input.packagePath)?.finalize;
+        if (finalize) {
+          // The Host has read the pending snapshot and is waiting for the saved bytes.
+          const {pending} = JSON.parse(readFileSync(finalize.journal, 'utf8'));
+          const finalized = pending.next;
+          if (finalize.baseline) finalized.copy.baseline = finalize.baseline;
+          const temporary = finalize.journal + '.next';
+          writeFileSync(temporary, JSON.stringify(finalized));
+          renameSync(temporary, finalize.journal);
+        }
         const fileAt = path => savedCopies[path] ?? copyFiles[path];
         const exists = path => !!fileAt(path) && existsSync(fileAt(path));
         const unsizedCopyPath = copyPreparations.find(item => item.operation === 'unsized-copy').copy;
@@ -505,7 +526,6 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
   `)
   if (process.platform === "darwin") await buildKeychain(join(resources, "bin"))
   const store = connectionStore(join(root, "connection"), cliCredentials(process.platform, { root, resources }))
-  const connection = { url: "http://127.0.0.1:1/app/", username: "fixture", apiKey: "fixture", password: "" }
   async function activate(generation: number, identity = connection) {
     await store.stage({ ...identity, generation, revision: generation })
     await store.activate(generation)
@@ -945,6 +965,18 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
     expect(await check("unsized-copy", "unsized-copy")).toMatchObject({ status: "applied" })
     expect(await checkBeforeContinue("pending-copy")).toEqual({ ready: true })
     expect(await check("pending-copy", "pending-copy")).toMatchObject({ status: "applied" })
+    for (const { operation, journal, baseline, status } of finalizingCopies) {
+      const { pending } = JSON.parse(await readFile(journal, "utf8"))
+      expect(pending).toMatchObject({ action: "begin", input: { operationId: operation } })
+      const before = pending.next.copy
+      const continued = await checkBeforeContinue(operation)
+      const finalized = JSON.parse(await readFile(journal, "utf8"))
+      expect(finalized).not.toHaveProperty("pending")
+      expect(finalized.copy).toEqual({ ...before, baseline: baseline ?? before.baseline })
+      const outcome = JSON.parse(await readFile(join(root, "write-outcomes", before.beginWriteID + ".json"), "utf8"))
+      expect(outcome).toMatchObject({ status })
+      expect(continued).toEqual(status === "applied" ? { ready: true } : fileBlocksContinue)
+    }
     for (const operation of ["changed-copy", "unbound-copy", "pending-changed-copy", "pending-unbound-copy", "pending-stage-copy"]) {
       expect(await checkBeforeContinue(operation)).toEqual(fileBlocksContinue)
       expect(await check(operation, operation)).toMatchObject({ status: "unknown" })
