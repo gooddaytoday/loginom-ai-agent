@@ -11,6 +11,7 @@ import { LayerNode } from "@opencode/util/effect/layer-node"
 import { AppProcess } from "@opencode/util/process"
 import { Effect, Option, Schema } from "effect"
 import { ChildProcess } from "effect/process"
+import { bundledNodeRelativePath } from "./bundled-node"
 import type { localFiles } from "./local-file"
 
 export const Parameters = Schema.Union([
@@ -182,13 +183,13 @@ async function requireExecutor(resources?: string) {
   const manifest = Schema.decodeUnknownSync(
     Schema.Struct({
       protocol: Schema.Literal(1),
-      node: Schema.Literal("bin/node"),
+      node: Schema.Literal(bundledNodeRelativePath()),
       files: Schema.Array(Schema.Struct({ path: Schema.String, sha256: Schema.String })),
     }),
   )(JSON.parse(await readFile(join(root, "resource-manifest.json"), "utf8")))
-  const node = await realpath(join(root, "bin/node"))
+  const node = await realpath(join(root, manifest.node))
   const inside = relative(root, node)
-  const entry = manifest.files.find((file) => file.path === "bin/node")
+  const entry = manifest.files.find((file) => file.path === manifest.node)
   if (
     !entry ||
     isAbsolute(inside) ||

@@ -27,6 +27,7 @@ import type { WindowIdentity } from "@loginom-ai-agent/loginom-host/window-ident
 import { NetworkMode } from "@loginom-ai-agent/product/network-mode"
 import type { RpcHandlers } from "@opencode/plugin/promise/rpc"
 import { Option, Schema } from "effect"
+import { bundledNodeRelativePath } from "./bundled-node"
 import { PackageSnapshot } from "./package-state-contract"
 import { RunRecoveryStatus } from "./work-contract"
 
@@ -478,7 +479,7 @@ function alive(pid: number) {
 function nodeHost(root: string, resources: string, browserRecovery?: boolean) {
   return () =>
     launchNodeHost({
-      node: join(resources, "bin", process.platform === "win32" ? "node.exe" : "node"),
+      node: join(resources, bundledNodeRelativePath()),
       entry: join(resources, "host", "node-host.mjs"),
       root,
       resources,
