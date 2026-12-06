@@ -1,12 +1,15 @@
 import assert from "node:assert/strict"
 import { createHash } from "node:crypto"
+import { closeSync, openSync } from "node:fs"
 import { networkInterfaces } from "node:os"
 import { mkdir, writeFile } from "node:fs/promises"
 import path from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
-import { chromium, expect } from "@playwright/test"
+import { chromium, expect, type Page } from "@playwright/test"
 import { serveLoginomConnection } from "../../../../packages/loginom-host/test/fixtures/loginom-connection"
+import { redactLogValues } from "../../../../packages/loginom-host/src/local-logs"
 import { gateMessageContents } from "../../../../packages/app/e2e/utils/gate-scenarios"
+import { workingScreen } from "../../../../packages/desktop/test/loginom/docker/working-screen.mjs"
 import { skillDraftPrompt, skillDraftTool } from "../../../../packages/loginom-agent/src/conversation-skill"
 import { scenarios, skillReferenceURI, type PolicyEvidence } from "./scenarios"
 import { fixtureCredentials } from "./fixture-credentials"
@@ -71,6 +74,12 @@ const profile = process.env.GATE_C_PROFILE ?? scenario
 assert(profile === scenario || (scenario === "7" && /^7-(1280|390)-[12]$/.test(profile)))
 const evidence = path.join(output, scenario === "9" ? mode : profile)
 await mkdir(evidence, { recursive: false })
+const stdio = path.join(root, "stdio")
+await mkdir(stdio)
+const secrets = new Set([
+  credentials.password,
+  Buffer.from(credentials.user + ":" + credentials.password).toString("base64"),
+])
 const checks: string[] = []
 const fixtureFile = path.resolve(import.meta.dir, "../../../../packages/loginom-host/test/fixtures/package-docs/demo.lgp")
 const packagePath = "/" + credentials.user + "/Продажи.lgp"
@@ -170,7 +179,42 @@ let captureFailure: (() => Promise<unknown>) | undefined
 let completed = false
 let stage = "model preflight"
 let failedStage: string | undefined
+let launches = 0
+let workingScreens = 0
 const restartPIDs: { before: { desktop: number; service: number }; after: { desktop: number; service: number } }[] = []
+
+async function saveLogs() {
+  assert(root)
+  for (const pattern of ["stdio/*.log", "config/*/logs/**/*.log", "data/*/log/*.log"]) {
+    for (const filename of new Bun.Glob(pattern).scanSync({ cwd: root })) {
+      const target = path.join(evidence, "logs", filename)
+      const raw = await Bun.file(path.join(root, filename)).text()
+      const [redacted] = redactLogValues([raw], [...secrets])
+      assert(typeof redacted === "string")
+      await mkdir(path.dirname(target), { recursive: true })
+      await writeFile(target, redacted, { mode: 0o600 })
+    }
+  }
+}
+
+async function resizePageTo(page: Page, width: number) {
+  await page.setViewportSize({ width, height: 900 })
+  await expect.poll(() => page.evaluate(() => window.innerWidth)).toBe(width)
+}
+
+async function screenshot(page: Page, name: string, widths: readonly number[], failure = false) {
+  const previous = page.viewportSize()?.width ?? 1280
+  for (const width of widths) {
+    await resizePageTo(page, width)
+    await page.screenshot({
+      path: path.join(evidence, name + "-" + width + ".png"),
+      animations: "disabled",
+      ...(failure && { mask: [page.locator("input, textarea, [contenteditable=true]")], maskColor: "#000000" }),
+    })
+  }
+  await resizePageTo(page, previous)
+}
+
 async function stopDesktop() {
   const child = app
   if (!child) return
@@ -191,30 +235,41 @@ async function stopDesktop() {
 async function startDesktop(previousServicePID?: number) {
   assert(root && executable)
   stage = "Desktop startup"
-  app = Bun.spawn([executable, "--remote-debugging-port=" + new URL(debug).port, "--lang=ru", "--disable-background-networking"], {
-    cwd: root,
-    env: {
-      ...process.env,
-      GATE_C_FIXTURE_PASSWORD: undefined,
-      LANGUAGE: "ru",
-      LANG: "ru_RU.UTF-8",
-      LOGINOM_AI_AGENT_DISABLE_MODELS_FETCH: "1",
-      LOGINOM_AI_AGENT_DISABLE_FREE_MODELS: "1",
-      LOGINOM_AI_AGENT_CONFIG_PROJECT_DISABLE: "1",
-      LOGINOM_AI_AGENT_CONFIG_CONTENT: JSON.stringify({
-        model: modelID,
-        small_model: modelID,
-        providers: {
-          test: provider,
-          ...(scenario === "9" && { public: { ...provider, name: "Контрольный провайдер", models: {
-            blocked: { name: "Контрольная внешняя модель", type: "chat" },
-          } } }),
-        },
-      }),
-    },
-    stdout: "ignore",
-    stderr: "ignore",
-  })
+  captureFailure = undefined
+  const prefix = path.join(stdio, "desktop-" + ++launches)
+  const stdout = openSync(prefix + ".stdout.log", "w", 0o600)
+  const stderr = openSync(prefix + ".stderr.log", "w", 0o600)
+  try {
+    app = Bun.spawn([executable, "--remote-debugging-port=" + new URL(debug).port, "--lang=ru", "--disable-background-networking"], {
+      cwd: root,
+      env: {
+        ...process.env,
+        BASH_ENV: path.join(import.meta.dir, "service-stdio.sh"),
+        GATE_C_STDIO: stdio,
+        GATE_C_FIXTURE_PASSWORD: undefined,
+        LANGUAGE: "ru",
+        LANG: "ru_RU.UTF-8",
+        LOGINOM_AI_AGENT_DISABLE_MODELS_FETCH: "1",
+        LOGINOM_AI_AGENT_DISABLE_FREE_MODELS: "1",
+        LOGINOM_AI_AGENT_CONFIG_PROJECT_DISABLE: "1",
+        LOGINOM_AI_AGENT_CONFIG_CONTENT: JSON.stringify({
+          model: modelID,
+          small_model: modelID,
+          providers: {
+            test: provider,
+            ...(scenario === "9" && { public: { ...provider, name: "Контрольный провайдер", models: {
+              blocked: { name: "Контрольная внешняя модель", type: "chat" },
+            } } }),
+          },
+        }),
+      },
+      stdout,
+      stderr,
+    })
+  } finally {
+    closeSync(stdout)
+    closeSync(stderr)
+  }
   const child = app
   let debuggerURL: string | undefined
   await expect.poll(async () => {
@@ -238,6 +293,20 @@ async function startDesktop(previousServicePID?: number) {
   await expect.poll(() => context.pages().some((page) => page.url().includes("index.html")), { timeout: 90_000 }).toBe(true)
   const page = context.pages().find((page) => page.url().includes("index.html"))
   assert(page)
+  captureFailure = () => screenshot(page, "failed-" + (checks.length + 1), [1280, 390], true)
+  stage = "Desktop working screen"
+  const startupError = page.getByRole("heading", { name: /^(Что-то пошло не так|Something went wrong)$/ })
+  let errorShown = false
+  await expect.poll(async () => {
+    errorShown = await startupError.isVisible()
+    return errorShown || await page.evaluate(workingScreen, previousServicePID !== undefined)
+  }, { timeout: 90_000 }).toBe(true)
+  if (errorShown) {
+    stage = "Desktop startup error screen"
+    throw new Error(stage)
+  }
+  workingScreens++
+  console.log("PASS Desktop working screen")
   stage = "Desktop service registration"
   const state = process.env.XDG_STATE_HOME
   assert(state && state.startsWith(root + path.sep))
@@ -250,6 +319,8 @@ async function startDesktop(previousServicePID?: number) {
     if (!data || typeof data !== "object" || !("url" in data) || typeof data.url !== "string") return false
     if (!("password" in data) || typeof data.password !== "string") return false
     if (!("pid" in data) || typeof data.pid !== "number" || data.pid <= 1 || data.pid === previousServicePID) return false
+    secrets.add(data.password)
+    secrets.add(Buffer.from("loginom-ai-agent:" + data.password).toString("base64"))
     registrationState.service = { url: data.url, password: data.password, pid: data.pid }
     return true
   }, { timeout: 90_000 }).toBe(true)
@@ -274,10 +345,7 @@ try {
   modelBodies.length = 0
   discoveries.length = 0
   let desktop = await startDesktop()
-  const resizeTo = async (width: number) => {
-    await desktop.page.setViewportSize({ width, height: 900 })
-    await expect.poll(() => desktop.page.evaluate(() => window.innerWidth)).toBe(width)
-  }
+  const resizeTo = (width: number) => resizePageTo(desktop.page, width)
   stage = "Desktop viewport"
   await resizeTo(width)
   const api = (resource: string, body?: unknown) => fetch(new URL(resource, desktop.serviceURL), {
@@ -293,20 +361,6 @@ try {
     assert(response.ok, method + " returned HTTP " + response.status)
     return (await response.json()).output
   }
-  const screenshot = async (name: string, widths: readonly number[] = scenario === "7" ? [width] : [1280, 390], failure = false) => {
-    const { page } = desktop
-    const previous = page.viewportSize()?.width ?? 1280
-    for (const width of widths) {
-      await resizeTo(width)
-      await page.screenshot({
-        path: path.join(evidence, name + "-" + width + ".png"),
-        animations: "disabled",
-        ...(failure && { mask: [page.locator("input, textarea, [contenteditable=true]")], maskColor: "#000000" }),
-      })
-    }
-    await resizeTo(previous)
-  }
-  captureFailure = () => screenshot("failed-" + (checks.length + 1), [1280, 390], true)
   const check = async (name: string, action: () => Promise<void>) => {
     const previous = stage
     stage = name
@@ -334,7 +388,9 @@ try {
   assert(implementation, "Unknown scenario")
   await implementation({
     get page() { return desktop.page },
-    resize: resizeTo, restart, screenshot, check, api, rpc, loginom, credentials, packagePath, modelName, modelServers, mode, discoveries, policyProbes, policyEvidence,
+    resize: resizeTo, restart,
+    screenshot: (name, widths = scenario === "7" ? [width] : [1280, 390]) => screenshot(desktop.page, name, widths),
+    check, api, rpc, loginom, credentials, packagePath, modelName, modelServers, mode, discoveries, policyProbes, policyEvidence,
     phase: (name) => { stage = name },
     modelRequests: (prompt: string) => modelBodies.filter((body) => isChatRequest(body) && modelPrompt(body) === prompt),
     readPackage: (prompt, operation) => {
@@ -361,9 +417,16 @@ try {
   await stopDesktop()
   await model.stop(true)
   await loginom.close()
+  await saveLogs().catch(() => {
+    failedStage ??= "Desktop log export"
+    console.error("FAIL Desktop log export")
+    completed = false
+    process.exitCode = 1
+  })
   await writeFile(path.join(evidence, "result.json"), JSON.stringify({
     scenario, mode, completed, checks, failedStage, coverage,
     uid: process.getuid?.(), width, model: modelID, modelRequests: modelBodies.length, policyProbes, policyEvidence,
-    loginomRequests: loginom.requests.length, restartPIDs, packageReceipts, modelFaults, exitCode: process.exitCode ?? 0,
+    loginomRequests: loginom.requests.length, launches, workingScreens, restartPIDs, packageReceipts, modelFaults,
+    exitCode: process.exitCode ?? 0,
   }, null, 2) + "\n")
 }
