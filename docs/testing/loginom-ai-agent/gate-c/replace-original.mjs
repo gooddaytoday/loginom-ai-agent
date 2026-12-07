@@ -20,7 +20,7 @@ assert.notEqual(process.getuid(), 0, "Run as an unprivileged user")
 const { loginom } = JSON.parse(await readFile(accountFile, "utf8"))
 assert.equal(loginom.username, account, "Account file differs from the requested account")
 assert.equal(new URL(loginom.url).origin, "https://app.loginom.ai", "Expected the live Loginom stand")
-assert(typeof loginom.password === "string" && loginom.password.length > 0, "Account password is required")
+assert(typeof loginom.password === "string", "Specify a password or an empty string for passwordless login")
 
 const resources = await realpath(resourcesArgument)
 const browserPath = execFileSync(join(resources, "bin/node"), ["--input-type=module", "-e", `
@@ -154,8 +154,9 @@ async function startDesktop() {
   await form.getByRole("textbox", { name: "Адрес", exact: true }).fill(loginom.url)
   await form.getByRole("textbox", { name: "Пользователь", exact: true }).fill(account)
   const noPassword = form.getByRole("checkbox", { name: "Пароль не нужен", exact: true })
-  if (await noPassword.isChecked()) await noPassword.press("Space")
-  await form.getByLabel("Пароль", { exact: true }).fill(loginom.password)
+  const passwordless = loginom.password === ""
+  if ((await noPassword.isChecked()) !== passwordless) await noPassword.press("Space")
+  if (!passwordless) await form.getByLabel("Пароль", { exact: true }).fill(loginom.password)
   await form.getByRole("button", { name: "Сохранить", exact: true }).click()
   await expect(form.getByText(`Подключён как ${account} · папка /${account}`, { exact: true })).toBeVisible(wait)
   await button("Назад в приложение").click()
@@ -169,12 +170,23 @@ async function closeDesktop() {
   if (!application) return
   const instance = application
   application = undefined
-  // Use the ordinary close path so Runtime logs out before the next login.
+  // Guarded quit opens a new Electron window. This fresh profile owns only disposable packages.
+  const confirmQuit = async (window) => {
+    await window.getByRole("heading", { name: "Выйти из приложения?", exact: true }).waitFor({ timeout: 10_000 })
+    await window.getByRole("button", { name: /^(Закрыть без сохранения|Выйти без проверки)$/ }).click({ timeout: 10_000 })
+  }
+  const onWindow = (window) => { void confirmQuit(window).catch(() => {}) }
+  instance.on("window", onWindow)
   try {
-    await bounded(instance.close(), 45_000, "Desktop did not confirm shutdown")
+    await Promise.all([
+      instance.waitForEvent("close", { timeout: 90_000 }),
+      instance.evaluate(({ app }) => app.quit()).catch(() => {}),
+    ])
   } catch (error) {
     instance.process().kill("SIGTERM")
     throw error
+  } finally {
+    instance.off("window", onWindow)
   }
 }
 
@@ -216,6 +228,9 @@ async function prepareVersion(desktop, fixture) {
     copyPath = workspace.package_ref.path
     assert(copyPath?.startsWith(`/${account}/Копии агента/`) && copyPath !== fixture.original,
       "Native editor is not bound to a dedicated working copy")
+    await tool("dock_action_describe", {
+      action_keys: ["package.save_checkpoint"], node_types: ["variables.calculator"], modes: ["expression"],
+    })
     const edit = randomUUID()
     let outcome = await tool("dock_node_apply", {
       operation_id: edit, contract_revision: "1.0.0", document_id: workspace.document_id,
@@ -228,12 +243,12 @@ async function prepareVersion(desktop, fixture) {
     while (outcome.state === "running" && Date.now() < deadline) {
       outcome = await tool("dock_node_wait", { operation_id: edit, timeout_ms: 10_000 })
     }
-    assert.equal(outcome.status, "SUCCEEDED", "Desktop did not confirm the edit")
+    assert.equal(outcome.status, "SUCCEEDED", `Desktop did not confirm the edit (${outcome.error?.code ?? outcome.status})`)
     const saved = await tool("dock_action_run", {
       operation_id: randomUUID(), action_key: "package.save_checkpoint",
       parameters: { path: copyPath, conflict_policy: "replace" },
     })
-    assert.equal(saved.status, "SUCCEEDED", "The working copy was not checkpointed")
+    assert.equal(saved.status, "SUCCEEDED", `The working copy was not checkpointed (${saved.error?.code ?? saved.status})`)
   } finally {
     provider.finish()
   }
@@ -242,12 +257,13 @@ async function prepareVersion(desktop, fixture) {
   await screenshot(page, "before-save" + (step.startsWith("dirty") ? "-dirty" : ""))
   const saved = await action(page, "save-version", () =>
     card.getByRole("button", { name: "Сохранить новой версией", exact: true }).click())
+  if (step === "save-version") report.steps.save = { ...rpcEvidence(saved), recordID: saved.output?.recordID }
   assert.equal(saved.http, 200, outcomeMessage("Save version", saved))
   const version = saved.output?.path
   assertFixtureFile(fixture, version)
   assert.notEqual(version, fixture.original)
   assert.match(saved.output?.recordID ?? "", /^[a-f0-9]{64}$/, "Missing save-version receipt")
-  await expect(card.getByRole("status")).toContainText("Сохранено новой версией:", wait)
+  await expect(card.getByRole("status").filter({ hasText: "Сохранено новой версией:" }), "Saved version status").toBeVisible(wait)
   inspector = await runtimeInspector({ home: desktop.home, resources, origin })
   return { version, copyPath }
 }
@@ -327,7 +343,7 @@ try {
   const versionGraph = await archiveInventory(resources, versionBytes)
   confirmEdit(fixture.inventory, versionGraph)
   assert((await bytes(fixture.original)).equals(fixture.before), "Original changed before replacement")
-  report.steps.save = { http: 200, version, copyPath, sha256: digest(versionBytes), inventory: versionGraph }
+  Object.assign(report.steps.save, { version, copyPath, sha256: digest(versionBytes), inventory: versionGraph })
 
   step = "replace"
   const replacement = await replace(desktop)
@@ -342,14 +358,15 @@ try {
   assert(backupPath !== fixture.original && backupPath !== version)
   assert.equal(replacement.output.path, fixture.original)
   assert.match(replacement.output.recordID ?? "", /^[a-f0-9]{64}$/, "Missing replacement receipt")
-  await expect(desktop.card.getByRole("status")).toContainText("Исходный пакет заменён. Резервная копия:", wait)
+  await expect(desktop.card.getByRole("status").filter({ hasText: "Исходный пакет заменён. Резервная копия:" })).toBeVisible(wait)
   await screenshot(desktop.page, "replaced")
   const after = await bytes(fixture.original)
   const backup = await bytes(backupPath)
   const inventory = await archiveInventory(resources, after)
   const writable = await native(fixture.original, "writable")
   const linked = await native(fixture.dependent, "reference")
-  Object.assign(report.steps.replace, { sha256: digest(after), backupPath, backupSha256: digest(backup), inventory, links: linked, writable })
+  Object.assign(report.steps.replace, { recordID: replacement.output.recordID,
+    sha256: digest(after), backupPath, backupSha256: digest(backup), inventory, links: linked, writable })
   assert(backup.equals(fixture.before), "Backup differs byte-for-byte from original")
   assert.equal(inventory.package, fixture.inventory.package, "Original package GUID changed")
   assert.deepEqual(inventory.modules, versionGraph.modules, "Replaced graph differs from saved editing version")
@@ -366,7 +383,7 @@ try {
   report.steps.restore = rpcEvidence(restored)
   assert.equal(restored.http, 200, outcomeMessage("Restore previous", restored))
   assert.equal(restored.output?.path, fixture.original, "Missing restoration receipt")
-  await expect(desktop.card.getByRole("status")).toHaveText("Прежняя версия восстановлена.", wait)
+  await expect(desktop.card.getByRole("status").filter({ hasText: "Прежняя версия восстановлена." })).toBeVisible(wait)
   await screenshot(desktop.page, "restored")
   const restoredBytes = await bytes(fixture.original)
   assert(restoredBytes.equals(backup), "Restored file differs byte-for-byte from backup")

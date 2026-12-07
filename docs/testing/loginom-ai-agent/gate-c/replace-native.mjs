@@ -200,6 +200,13 @@ export async function runtimeInspector({ home, resources, origin }) {
     await once(socket, "open", { signal: AbortSignal.timeout(5000) })
     assert.equal(await evaluate("process.pid"), pid, "Inspector is not attached to this Runtime")
     const requireFrom = JSON.stringify(join(resources, "runtime/client/package.json"))
+    // Inspector evaluation has no dynamic import callback of its own.
+    const loadModule = `
+      const vm = process.getBuiltinModule("node:vm")
+      const loadModule = (url) => vm.runInThisContext("import(" + JSON.stringify(url) + ")", {
+        importModuleDynamically: vm.constants.USE_MAIN_CONTEXT_DEFAULT_LOADER,
+      })
+    `
     const findPage = `
       const require = process.getBuiltinModule("node:module").createRequire(${requireFrom})
       const { chromium } = require("playwright-core")
@@ -215,15 +222,17 @@ export async function runtimeInspector({ home, resources, origin }) {
       })()`),
       discard: (input) => evaluate(`(async () => {
         ${findPage}
-        const { packageCopyStorage } = await import(${JSON.stringify(pathToFileURL(join(resources, "runtime/src/package-copy-storage.mjs")).href)})
+        ${loadModule}
+        const { packageCopyStorage } = await loadModule(${JSON.stringify(pathToFileURL(join(resources, "runtime/src/package-copy-storage.mjs")).href)})
         const { username, path } = ${JSON.stringify(input)}
         if (!path.startsWith("/" + username + "/gc-")) throw Error("Expected an isolated fixture path")
         await packageCopyStorage(page, { url: page.url(), account: username }).close(path, true)
       })()`),
       bytes: async (input) => Buffer.from(await evaluate(`(async () => {
         ${findPage}
-        const { readStoredPackage } = await import(${JSON.stringify(pathToFileURL(join(resources, "runtime/src/package-folder.mjs")).href)})
-        return await readStoredPackage(page, ${JSON.stringify({ ...input, unsizedStream: true })})
+        ${loadModule}
+        const { readStoredPackage } = await loadModule(${JSON.stringify(pathToFileURL(join(resources, "runtime/src/package-folder.mjs")).href)})
+        return await readStoredPackage(page, { ...${JSON.stringify(input)}, unsizedStream: true, deadline: Date.now() + 55_000 })
       })()`), "base64"),
       close: () => socket.close(),
     }
