@@ -6,10 +6,12 @@ import path from "node:path"
 import { cliCredentials } from "@loginom-ai-agent/loginom-host/connection/cli-credentials"
 import { connectionStore } from "@loginom-ai-agent/loginom-host/connection/connection-store"
 import { credentials, type CredentialCodec } from "@loginom-ai-agent/loginom-host/connection/credentials"
+import { productChannel } from "@loginom-ai-agent/product"
 import release from "../../../../product/loginom-release.json"
 import { writeHelp } from "../../../../loginom-runtime/client/test/support/help-fixture.mjs"
 import { resourceInventory } from "../../../../loginom-runtime/src/resource-inventory.mjs"
 import { secretTool } from "../../../../loginom-host/test/fixtures/secret-tool"
+import { serviceData } from "../service/service-identity"
 import { CredentialMigration } from "./credential-migration"
 
 // Contract (B4.13, decision В-97 п. 4, SEC-01): before the service starts, Desktop moves the connection Desktop 0.4 saved
@@ -347,7 +349,10 @@ describe.skipIf(process.platform !== "linux")("the service after the move", () =
 
     const output = { stdout: path.join(root, "server.out"), stderr: path.join(root, "server.err") }
 
-    const server = Bun.spawn([process.execPath, "src/index.ts", "serve", "--port", "0"], {
+    // Desktop's service is the CLI built for Desktop's channel, a build constant there, so the source CLI gets the same
+    // channel and reads the service directory the move wrote.
+    const define = `LOGINOM_AI_AGENT_CHANNEL=${JSON.stringify(productChannel(import.meta.env.LOGINOM_AI_AGENT_CHANNEL))}`
+    const server = Bun.spawn([process.execPath, "--define", define, "src/index.ts", "serve", "--port", "0"], {
       cwd: cli,
       env: {
         ...process.env,
@@ -446,7 +451,8 @@ async function fixture() {
   return {
     userData,
     source: path.join(userData, "loginom", "connection"),
-    target: path.join(root, "data", "loginom-ai-agent-dev", "loginom", "connection"),
+    // The service directory of the channel under test, as the product resolves it from XDG_DATA_HOME.
+    target: path.join(serviceData(), "loginom", "connection"),
   }
 }
 
