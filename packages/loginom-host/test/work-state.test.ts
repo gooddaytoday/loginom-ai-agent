@@ -36,7 +36,7 @@ test("work state of an unconfigured chat is local and never creates a runtime", 
 
 const storedReviewBytes = Buffer.from("saved review fixture")
 
-async function fixture(desktopWindow = false, coldReviewDelay = 0) {
+async function fixture(desktopWindow = false, coldReviewDelay = 0, viewerStartDelay = 0) {
   const node = process.env.LOGINOM_AI_AGENT_TEST_NODE
   if (!node) throw Error("Set LOGINOM_AI_AGENT_TEST_NODE to the pinned Node binary")
   const directory = await mkdtemp(join(tmpdir(), "loginom-work-state-"))
@@ -65,9 +65,11 @@ async function fixture(desktopWindow = false, coldReviewDelay = 0) {
       const send = result => process.send({ id: message.id, result });
       if (message.operation === 'start' && message.input.validation)
         return send({ protocol: 1, generation: message.input.generation, checked: true });
-      if (message.operation === 'start' && message.input.packagePath)
+      if (message.operation === 'start' && message.input.packagePath) {
+        appendFileSync(${JSON.stringify(viewerEvents)}, 'storage\\n');
         return setTimeout(() => send({ protocol: 1, generation: message.input.generation, chat: message.input.chat,
           packageBytes: ${JSON.stringify(storedReviewBytes.toString("base64"))} }), ${coldReviewDelay});
+      }
       if (message.operation === 'start') {
         chat = message.input.chat;
         viewing = message.input.packageView;
@@ -78,13 +80,16 @@ async function fixture(desktopWindow = false, coldReviewDelay = 0) {
         appendFileSync(${JSON.stringify(launches)}, JSON.stringify({ chat, bounds: message.input.windowBounds }) + '\\n');
         const windowOpenedAt = readFileSync(${JSON.stringify(launches)}, 'utf8').trim().split('\\n').length;
         const ready = () => send({ protocol: 1, generation: message.input.generation, chat: message.input.chat, ready: true, windowOpenedAt });
-        if (message.input.windowBounds) setTimeout(ready, 600);
+        if (viewing && ${viewerStartDelay}) setTimeout(ready, ${viewerStartDelay});
+        else if (message.input.windowBounds) setTimeout(ready, 600);
         else ready();
       }
       if (message.operation === 'showWindow') {
         appendFileSync(${JSON.stringify(launches)}, JSON.stringify({ shown: chat }) + '\\n');
         send('focused');
       }
+      if (message.operation === 'readPackageViewReview')
+        return send(message.input === viewing ? ${JSON.stringify(storedReviewBytes.toString("base64"))} : null);
       if (message.operation === 'placeWindow') {
         appendFileSync(${JSON.stringify(launches)}, JSON.stringify({ placed: chat, bounds: message.input }) + '\\n');
         send('placed');
@@ -161,8 +166,11 @@ async function fixture(desktopWindow = false, coldReviewDelay = 0) {
   }
 }
 
-test("review readback accepts a cold package reader that becomes ready after 31 seconds", async () => {
-  const f = await fixture(false, 31_000)
+test.each([
+  { scenario: "accepts a cold package reader that becomes ready after 31 seconds", opening: false },
+  { scenario: "reuses a starting viewer for the same draft", opening: true },
+])("review readback $scenario", async ({ opening }) => {
+  const f = await (opening ? fixture(false, 0, 600) : fixture(false, 31_000))
   try {
     const connection = { url: "http://example.test", username: "user" }
     const sessionID = SessionID.make("ses_cold_review")
@@ -179,7 +187,14 @@ test("review readback accepts a cold package reader that becomes ready after 31 
       versions: {}, backups: {}, copy: { path: copyPath, original: originalPath, baseline, reviewID, review: revision },
     }))
 
-    expect(await f.host.packageCopyStatus({ sessionID, copyPath, revision, generation: 1 })).toEqual({ kind: "draft" })
+    const viewer = opening ? f.host.openPackageView(1, copyPath) : undefined
+    const status = await f.host.packageCopyStatus({ sessionID, copyPath, revision, generation: 1 })
+
+    expect(status).toEqual({ kind: "draft" })
+    if (viewer) {
+      expect(await viewer).toBe("opened")
+      await expect(access(f.viewerEvents)).rejects.toMatchObject({ code: "ENOENT" })
+    }
   } finally {
     await f.close()
   }

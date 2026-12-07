@@ -259,7 +259,7 @@ export function PackageChangesCard(props: {
       const previous = checkedOutcome()
 
       const confirmed = previous?.kind === "replaced" || previous?.kind === "restored" ? previous
-        : !check && current.outcome.kind === "saved" ? current.outcome
+        : !check && (current.outcome.kind === "saved" || current.outcome.kind === "draft") ? current.outcome
         : undefined
 
       const next = failed && confirmed ? confirmed : outcome

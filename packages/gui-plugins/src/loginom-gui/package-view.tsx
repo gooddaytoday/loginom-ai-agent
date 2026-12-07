@@ -1,4 +1,4 @@
-import { packageViewRpc } from "@loginom-ai-agent/loginom-agent/package-view-contract"
+import { packageViewRpc, packageViewServiceTimeout } from "@loginom-ai-agent/loginom-agent/package-view-contract"
 import { PackageViewRequest, type PackageViewStatus } from "@loginom-ai-agent/loginom-host/package-access"
 import { usePlugin, type ServerRef } from "@opencode/plugin/gui"
 import { Button } from "@opencode/ui/button"
@@ -44,12 +44,13 @@ export function PackageViewButton(props: {
     const { input, server, client } = current
     const [status, setStatus] = createSignal<"loading" | Exclude<typeof PackageViewStatus.Type, "opened">>()
     const controller = new AbortController()
+    // The viewer request outlives this button's status.
     onCleanup(() => controller.abort())
 
     async function open() {
       if (props.disabled || status() === "loading") return
       setStatus("loading")
-      const signal = AbortSignal.any([controller.signal, ctx.signal, AbortSignal.timeout(310_000)])
+      const signal = AbortSignal.any([ctx.signal, AbortSignal.timeout(packageViewServiceTimeout + 30_000)])
 
       try {
         const directory = await profileDirectory(server, signal)

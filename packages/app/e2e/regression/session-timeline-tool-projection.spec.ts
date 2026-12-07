@@ -152,6 +152,70 @@ for (const width of [1440, 390]) {
     ])
   })
 
+  test(`D4c keeps the viewer request through a slow journal refresh and reconnect at ${width}px`, async ({ page }, testInfo) => {
+    const connection = loginomSettingsFixture()
+    const release = Promise.withResolvers<void>()
+    const scoped = Schema.is(Schema.Struct({ input: Schema.Struct({ generation: Schema.Number }) }))
+    let timeOutJournal = false
+
+    const { card, copy, timeline } = await setupPackageChanges(page, {
+      width,
+      async onRpc(request) {
+        if (request.rpcID === "loginom.package-copy" && request.method === "status" &&
+            timeOutJournal && !scoped(request.body)) {
+          timeOutJournal = false
+          // Model the Host's five-second deadline for an unscoped journal read.
+          await once(AbortSignal.timeout(5_100), "abort")
+          return { output: { kind: "unavailable" } }
+        }
+
+        if (request.rpcID === "loginom.window" && request.method === "openPackage") {
+          await release.promise
+          return { output: "opened" }
+        }
+
+        return connection.onRpc?.(request)
+      },
+    })
+
+    const open = card.getByRole("button", { name: "Посмотреть в Loginom" })
+    const save = card.getByRole("button", { name: "Сохранить новой версией" })
+    const progress = card.getByText("Открываем окно Loginom…", { exact: false })
+    const retry = card.getByRole("button", { name: "Повторить проверку" })
+    const stream = await timeline.transport.waitForConnection()
+    const requested = page.waitForRequest((request) =>
+      request.method() === "POST" && new URL(request.url()).pathname.endsWith("/loginom.window/openPackage"),
+    )
+
+    try {
+      await open.click()
+      const request = await requested
+      expect(request.postDataJSON()).toEqual({ input: { path: copy, generation: connection.status.generation } })
+      await expect(progress).toBeVisible()
+
+      timeOutJournal = true
+      await page.evaluate(() => window.dispatchEvent(new Event("focus")))
+      await expect(retry).toBeVisible()
+      await expect(save).toBeVisible()
+      await expect(save).toBeDisabled()
+      await expect(progress).toBeVisible()
+      await progress.scrollIntoViewIfNeeded()
+      await page.screenshot({ path: testInfo.outputPath("viewer-after-slow-journal.png"), animations: "disabled" })
+
+      await timeline.transport.disconnect()
+      await expect(progress).toHaveCount(0)
+      release.resolve()
+      const response = await request.response()
+      expect(await response?.finished()).toBeNull()
+      expect(await response?.json()).toEqual({ output: "opened" })
+      await timeline.transport.waitForConnection({ after: stream.id })
+      await expect(open).toBeEnabled()
+      await expect(card.getByText("Не удалось открыть пакет в Loginom", { exact: false })).toHaveCount(0)
+    } finally {
+      release.resolve()
+    }
+  })
+
   test(`D4c keeps keyboard focus while verifying the Loginom viewer at ${width}px`, async ({ page }, testInfo) => {
     const connection = loginomSettingsFixture()
     const releaseConnection = Promise.withResolvers<void>()
@@ -1050,7 +1114,7 @@ for (const newTimeline of [false, true]) {
   for (const width of [1440, 390]) {
     const viewport = `${newTimeline ? "new" : "original"} timeline at ${width}px`
 
-    test(`focus after actions: moves from the unavailable schema to retry in the ${viewport}`, async ({ page }, testInfo) => {
+    test(`focus after actions: keeps focus on the draft schema after a journal failure in the ${viewport}`, async ({ page }, testInfo) => {
       const { card, failNextStatus } = await setupPackageChanges(page, { width, newTimeline, review: "changes" })
       const save = card.getByRole("button", { name: "Сохранить новой версией", exact: true })
       const schema = card.getByRole("button", { name: "Посмотреть на схеме", exact: true })
@@ -1063,9 +1127,9 @@ for (const newTimeline of [false, true]) {
       await page.evaluate(() => window.dispatchEvent(new Event("focus")))
       const retry = card.getByRole("button", { name: "Повторить проверку", exact: true })
       await expect(retry).toBeVisible()
-      await expect(schema).toHaveCount(0)
-      await expect(retry).toBeFocused()
-      expect(await focusedAXNode(page)).toEqual({ role: "button", name: "Повторить проверку" })
+      await expect(save).toBeDisabled()
+      await expect(schema).toBeFocused()
+      expect(await focusedAXNode(page)).toEqual({ role: "button", name: "Посмотреть на схеме" })
       await page.screenshot({ path: testInfo.outputPath("schema-journal-retry-focus.png"), animations: "disabled" })
     })
 
