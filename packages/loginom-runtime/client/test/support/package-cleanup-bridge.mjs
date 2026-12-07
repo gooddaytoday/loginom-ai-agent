@@ -110,7 +110,7 @@ class ExternalClient {
       if(this.f.scenario==='state-unavailable')throw Error('Read response lost');
       this.f.onSavedState?.();
       value={version:1,session_id:'own-session',document_id:'own-doc',account:'test-2',package_path:this.f.path,
-        modified:(this.f.scenario==='dirty-after-save'||this.f.dirtyAfterSaveAs===true)&&this.f.saves===1,
+        modified:this.f.packageModified??((this.f.scenario==='dirty-after-save'||this.f.dirtyAfterSaveAs===true)&&this.f.saves===1),
         observation:'after_confirmed_save',read_only:true,persisted_content_verified:false};
     }
     else if(this.f.savedFixture && code.includes('function inSavedFileTab')){
@@ -122,8 +122,9 @@ class ExternalClient {
       if(this.f.savedReadRejected)return {isError:true,content:[{type:'text',
         text:'### Error\nError: Tool "browser_run_code_unsafe" does not handle the modal state.'}]};
       if(this.f.savedReadLost)throw Error('Read timed out with native stream cleanup pending');
-      value=this.f.fileMissing?{fileExists:false}:this.f.unknownPresence?{fileExists:null}:{fileExists:true,mtime:'2026-11-27T15:00:00.000Z',
-        size:this.f.savedFixture.length,base64:this.f.savedFixture.toString('base64')};
+      if(this.f.savedReadRequiresSave) value={saveRequired:true};
+      else value=this.f.fileMissing?{fileExists:false}:this.f.unknownPresence?{fileExists:null}:{fileExists:true,
+        mtime:this.f.savedFileMtime??'2026-11-27T15:00:00.000Z',size:this.f.savedFixture.length,base64:this.f.savedFixture.toString('base64')};
     } else if(this.f.savedFixture && code.includes('__loginomDockSavedFileReadV1')){
       value={state:this.f.savedReadDocumentLost?'unavailable':this.f.savedReadReleased?'released':'pending'};
     }
@@ -1839,7 +1840,7 @@ for(const fault of ['none','transport'])test('ambiguous reopen then confirmed ov
 
 for(const scenario of ['different graph','matching graph','matching graph with replacement',
   'checkpoint control','checkpoint replaced before reread','Save As replaced before reread','inspect after replacement','replay after replacement',
-  'separate copy','separate copy after lost binding',
+  'replay with an mtime change','replay with unsaved edits','replay becomes dirty during readback','separate copy','separate copy after lost binding',
   'separate copy after lost binding with replacement','P4a inspect confirms first checkpoint',
   'P4b replay confirms first checkpoint','P6 inspect confirms first checkpoint after replacement','dirty after verified Save As',
   'dirty after replacing saved bytes','dirty after unverified Save As','dirty after preparing again','dirty across runtime restart',
@@ -1873,7 +1874,10 @@ test('checkpoint access for an agent-created package: '+scenario,async t=>{
   const replacedBeforeDirtyCheckpoint=scenario==='dirty after replacing saved bytes';
   const mismatch=scenario==='different graph', dirty=scenario.startsWith('dirty'), separate=scenario.startsWith('separate copy')||!!confirmation;
   const replayAfterReplacement=scenario==='replay after replacement';
-  const checkpointProbe=replayAfterReplacement||['checkpoint control','checkpoint replaced before reread','inspect after replacement'].includes(scenario);
+  const replayMtime=scenario==='replay with an mtime change';
+  const replayDirty=scenario==='replay with unsaved edits'||scenario==='replay becomes dirty during readback';
+  const checkpointProbe=replayAfterReplacement||replayMtime||replayDirty
+    ||['checkpoint control','checkpoint replaced before reread','inspect after replacement'].includes(scenario);
   const replaceBeforeSaveAsRead=scenario==='Save As replaced before reread';
   const graphReadback=checkpointProbe||replaceBeforeSaveAsRead
     ||['different graph','matching graph','matching graph with replacement'].includes(scenario);
@@ -2213,9 +2217,35 @@ test('checkpoint access for an agent-created package: '+scenario,async t=>{
     const parameters={path,conflict_policy:'replace'};
     const save={name:'dock_action_run',arguments:{action_key:'package.save_checkpoint',parameters,operation_id:'first-save'}};
     const checkpoint=await runRuntime(open,save.arguments.action_key,save.arguments.operation_id,packageCopy,undefined,async(client,reply)=>{
-      if (!replayAfterReplacement && scenario!=='inspect after replacement') return;
+      if (!replayAfterReplacement && !replayMtime && !replayDirty && scenario!=='inspect after replacement') return;
       assert.equal(JSON.parse(reply.content[0].text).output.persisted_content_verified,true,JSON.stringify(reply));
       const saves=f.saves;
+      if (replayMtime) {
+        f.savedFileMtime='2026-11-27T15:00:01.000Z';
+        const replay=JSON.parse((await client.callTool(save)).content[0].text);
+        assert.equal(replay.status,'SUCCEEDED');
+        assert.equal(replay.output.persisted_content_verified,true);
+        assert.equal(replay.next_step,undefined);
+        assert.equal(f.saves,saves);
+        return;
+      }
+      if (replayDirty) {
+        f.packageModified=scenario==='replay with unsaved edits';
+        f.savedReadRequiresSave=true;
+        f.savedReadReleased=true;
+        const reads=f.events.filter(event=>event==='saved-file').length;
+        const replay=await client.callTool(save);
+        const [receipt,...notes]=replay.content.filter(block=>block.text?.startsWith('{')).map(block=>JSON.parse(block.text));
+        assert.equal(receipt.status,'SUCCEEDED');
+        assert.equal(receipt.output.persisted_content_verified,false);
+        const steps=[receipt,...notes].flatMap(block=>block.next_step?[block.next_step]:[]);
+        assert.deepEqual(steps.map(step=>({tool:step.tool,...step.arguments})),
+          [{tool:'dock_action_run',action_key:'package.save_checkpoint',parameters}]);
+        assert.equal(f.events.filter(event=>event==='saved-file').length,reads+(f.packageModified?0:1));
+        assert.equal(f.saves,saves);
+        assert.deepEqual(serverBytes,savedFixture);
+        return;
+      }
       if (replayAfterReplacement) {
         const unchanged=JSON.parse((await client.callTool(save)).content[0].text);
         assert.equal(unchanged.output.persisted_content_verified,true);
