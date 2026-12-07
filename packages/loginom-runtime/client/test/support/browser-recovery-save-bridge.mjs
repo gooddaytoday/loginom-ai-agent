@@ -107,10 +107,12 @@ mock.module(new URL('../../lib/workspace.mjs',import.meta.url).href,{namedExport
 mock.module(new URL('../../lib/executor.mjs',import.meta.url).href,{namedExports:{...executor,createActionRuntime:options=>{
   if(f.recoveryPage)return executor.createActionRuntime(options);
   reopenSavedPackage=options.reopenNodePackage;
+  const savedVersions=new Map();
   return {
     tools:[...executor.executorTools,...nodeApiTools],describe:()=>({actions:[],node_types:[],available_node_types:[]}),assertPreparationAllowed(){},hasUnsettledWork:()=>false,hasActiveWork:()=>false,async cleanupServerCache(){},closeArtifactDeliveries:async()=>{},
     nodeFeedFacts:()=>undefined,
     stepCheckBusy:()=>false,stepReceipt:()=>undefined,stepContinuationWindow:()=>undefined,
+    savedVersion:operationId=>savedVersions.get(operationId),
     requestFailure:error=>({status:'FAILED',action_key:'request.validate',action_revision:'1',phase:'request_rejected',
       operation_id:null,effect_possible:false,request_rejected:true,output:{},
       error:{code:'REQUEST_REJECTED',message:error.message},trace:[]}),
@@ -120,6 +122,8 @@ mock.module(new URL('../../lib/executor.mjs',import.meta.url).href,{namedExports
           const destination=parameters.path;
           assert.equal(f.copy.active,destination);
           f.copy.submitSave?.();
+          // Capture the file version at the native write, before later storage reads.
+          if(f.copy.fileVersion) savedVersions.set(operationId,f.copy.fileVersion(destination));
           f.saved={status:'SUCCEEDED',action_key:key,action_revision:'1',operation_id:operationId,phase:'verified',
             effect_possible:true,cleanup_complete:true,error:null,
             trace:[{event:'save_flow_completed'},{event:'open_saved_package_observed'},
@@ -863,7 +867,13 @@ test(`the bridge replaces from a ${source} and restores the previous package`,{t
   assert.equal(originalArchive.length,22078);
   assert.equal(editedArchive.length,20830);
   const files=new Map([[original,originalArchive],[draft,editedArchive]]);
-  f.copy={files,opened:[],active:null,opening:null};
+  const fileVersion=candidate=>{
+    const bytes=files.get(candidate);
+    return bytes===undefined?null:{
+      hash:createHash('sha256').update(bytes).digest('hex'),size:Buffer.byteLength(bytes),mtime:'2026-11-27T15:00:00.000Z',
+    };
+  };
+  f.copy={files,fileVersion,opened:[],active:null,opening:null};
   const directory=await mkdtemp(join(tmpdir(),'package-copy-save-bridge-'));
   t.after(async()=>{delete f.copy;await rm(directory,{recursive:true,force:true});});
   const resources=await createBundledSkillFixture(t);
@@ -871,9 +881,10 @@ test(`the bridge replaces from a ${source} and restores the previous package`,{t
   const file=join(directory,'package-copy.json');
   const session={directory,metadata:{client:'test',sessionId:'own-session',clientRevision:'a'.repeat(64)},async save(){},
     artifactStore:{list:()=>[],async releaseUploads(){}}};
-  const digest=async candidate=>files.has(candidate)?createHash('sha256').update(files.get(candidate)).digest('hex'):null;
+  const digest=async candidate=>fileVersion(candidate)?.hash??null;
   const storage={
     digest,
+    verifiedVersion:async candidate=>fileVersion(candidate),
     read:async candidate=>files.has(candidate)?{hash:await digest(candidate),data:Buffer.from(files.get(candidate)).toString('base64')}:null,
     workspace:async candidate=>f.copy.active===candidate?{
       // Loginom marks renamed packages dirty on writable open, even before user edits.
@@ -972,6 +983,17 @@ test(`the bridge replaces from a ${source} and restores the previous package`,{t
     assert.equal(await digest(draft),savedDigest);
     assert.equal(review,confirmedReview);
     files.set(original,originalArchive);
+    const changedDraft=Buffer.from(editedArchive);
+    changedDraft[0]^=1;
+    files.set(draft,changedDraft);
+    const previousDraftSave=f.saved;
+    const draftRefused=JSON.parse((await saveDraft('changed-draft-save')).content[0].text);
+    assert.equal(draftRefused.status,'NOT_APPLIED');
+    assert.equal(draftRefused.error?.code,'SAVED_PACKAGE_VERSION_UNVERIFIED');
+    assert.equal(f.saved,previousDraftSave);
+    assert.deepEqual(files.get(draft),changedDraft);
+    files.set(draft,editedArchive);
+
     const retried=await saveDraft('retry-after-refusal');
     assert.equal(JSON.parse(retried.content[0].text).status,'SUCCEEDED',JSON.stringify(retried));
     assert.equal(retried._meta?.loginom?.operationId,'retry-after-refusal');
