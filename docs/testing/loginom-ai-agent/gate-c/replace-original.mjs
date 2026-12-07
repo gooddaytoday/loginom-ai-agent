@@ -363,17 +363,16 @@ try {
   const after = await bytes(fixture.original)
   const backup = await bytes(backupPath)
   const inventory = await archiveInventory(resources, after)
-  const writable = await native(fixture.original, "writable")
-  const linked = await native(fixture.dependent, "reference")
   Object.assign(report.steps.replace, { recordID: replacement.output.recordID,
-    sha256: digest(after), backupPath, backupSha256: digest(backup), inventory, links: linked, writable })
+    sha256: digest(after), backupPath, backupSha256: digest(backup), inventory })
   assert(backup.equals(fixture.before), "Backup differs byte-for-byte from original")
   assert.equal(inventory.package, fixture.inventory.package, "Original package GUID changed")
   assert.deepEqual(inventory.modules, versionGraph.modules, "Replaced graph differs from saved editing version")
   assert(after.equals(versionBytes), "Original differs byte-for-byte from the saved editing version")
-  assert.deepEqual(linked, fixture.links, "Native service link changed after replacement")
-  assert((await bytes(fixture.dependent)).equals(fixture.dependentBytes), "Dependent package bytes changed")
-  assert.deepEqual(writable, { readOnly: false, modified: false }, "Original did not reopen cleanly for writing")
+  report.steps.replace.links = await checkLink(fixture)
+  report.steps.replace.writable = await native(fixture.original, "writable")
+  await inspector.discard({ ...identity, path: fixture.original })
+  assert((await bytes(fixture.original)).equals(after), "Writable probe changed the persisted file")
 
   step = "restore"
   const restore = "Вернуть прежнюю версию"
@@ -424,6 +423,9 @@ try {
   assert.equal(report.steps.dirty.nextStep, "close_original_and_retry", "Refusal did not explain how to retry")
   assert.deepEqual(report.steps.dirty.after, dirty, "Unsaved user edit did not survive the refusal")
   await expect(dirtyDesktop.card.getByRole("alert")).toContainText(/исходный пакет занят.*закройте.*повторите действие/i, wait)
+  // Capture the independent restore and dirty-original checks even if reopening marked the package modified.
+  step = "replace: writable"
+  assert.deepEqual(report.steps.replace.writable, { readOnly: false, modified: false }, "Original did not reopen cleanly for writing")
   report.status = "PASS"
 } catch (error) {
   report.failedStep = step

@@ -128,18 +128,12 @@ export function nativeProbe({ origin, username, path, operation, files }) {
       await session.ClosePackage(new Ref(pkg))
       throw Error("Writable package did not attach")
     }
-    try {
-      if (operation === "dirty") {
-        await menu.ShowPackage(item)
-        const unit = await (await pkg.get_ModelUnits()).getItem(0)
-        await unit.set_DisplayName("Несохранённая правка Gate C")
-      }
-      return await readState(node)
-    } finally {
-      if (operation === "writable" && (await map.ClosePackage(node, false, true) === false || nodeAtPath())) {
-        throw Error("Writable package did not close")
-      }
+    if (operation === "dirty") {
+      await menu.ShowPackage(item)
+      const unit = await (await pkg.get_ModelUnits()).getItem(0)
+      await unit.set_DisplayName("Несохранённая правка Gate C")
     }
+    return readState(node)
   })()
 }
 
@@ -170,14 +164,17 @@ export async function runtimeInspector({ home, resources, origin }) {
   const socket = new WebSocket(url)
   // The target PID is checked before invoking any Playwright code.
   let id = 0
-  async function evaluate(expression) {
+  async function evaluate(action, expression) {
     const request = ++id
     return new Promise((resolve, reject) => {
-      const timeout = setTimeout(() => socket.close(), 60_000)
+      const timeout = setTimeout(() => {
+        reject(Error(`Runtime inspector timed out during ${action}`))
+        socket.close()
+      }, 60_000)
       const close = () => {
         clearTimeout(timeout)
         socket.removeEventListener("message", receive)
-        reject(Error("Runtime inspector disconnected"))
+        reject(Error(`Runtime inspector disconnected during ${action}`))
       }
       const receive = (event) => {
         const message = JSON.parse(event.data)
@@ -198,7 +195,7 @@ export async function runtimeInspector({ home, resources, origin }) {
 
   try {
     await once(socket, "open", { signal: AbortSignal.timeout(5000) })
-    assert.equal(await evaluate("process.pid"), pid, "Inspector is not attached to this Runtime")
+    assert.equal(await evaluate("process identity check", "process.pid"), pid, "Inspector is not attached to this Runtime")
     const requireFrom = JSON.stringify(join(resources, "runtime/client/package.json"))
     // Inspector evaluation has no dynamic import callback of its own.
     const loadModule = `
@@ -216,11 +213,11 @@ export async function runtimeInspector({ home, resources, origin }) {
       const [page] = pages
     `
     return {
-      run: (input) => evaluate(`(async () => {
+      run: (input) => evaluate(input.operation, `(async () => {
         ${findPage}
         return await page.evaluate(${nativeProbe.toString()}, ${JSON.stringify(input)})
       })()`),
-      discard: (input) => evaluate(`(async () => {
+      discard: (input) => evaluate("discard unsaved edit", `(async () => {
         ${findPage}
         ${loadModule}
         const { packageCopyStorage } = await loadModule(${JSON.stringify(pathToFileURL(join(resources, "runtime/src/package-copy-storage.mjs")).href)})
@@ -228,7 +225,7 @@ export async function runtimeInspector({ home, resources, origin }) {
         if (!path.startsWith("/" + username + "/gc-")) throw Error("Expected an isolated fixture path")
         await packageCopyStorage(page, { url: page.url(), account: username }).close(path, true)
       })()`),
-      bytes: async (input) => Buffer.from(await evaluate(`(async () => {
+      bytes: async (input) => Buffer.from(await evaluate("read stored package", `(async () => {
         ${findPage}
         ${loadModule}
         const { readStoredPackage } = await loadModule(${JSON.stringify(pathToFileURL(join(resources, "runtime/src/package-folder.mjs")).href)})
