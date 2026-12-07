@@ -45,3 +45,8 @@ OpenAI gpt-6.1-sol/medium). The module heading was orphaned on page 1 while
 its description heading and first paragraph started on page 2. The regression
 requires consecutive headings to stay with the first content line; this is
 reviewed pagination evidence, not a new extraction or Python oracle.
+
+`variables-7.4.2.lgp` is the package saved by Loginom Studio 7.4.2 for LAB-4245 (SHA-256
+`9f6964af5a402235a4d65f4984bb6939bbbe7079d460516796b2b319731bebfd`).
+Its two package variables store defaults under `Value`. `HiddenExample` has
+`Hidden="true"` and `VisibleExample` omits the flag.
