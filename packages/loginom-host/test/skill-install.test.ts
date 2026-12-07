@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { chmod, mkdir, mkdtemp, realpath, rename, rm, stat, symlink } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { dirname, join } from "node:path"
+import { basename, dirname, join } from "node:path"
 import { Flock } from "../../core/src/util/flock"
 import { prepareLocalSkill } from "../src/skill-install/index"
 
@@ -81,7 +81,7 @@ test("local preparation blocks a second skill and linked files outside the sourc
 })
 
 test("replacement never claims a directory containing a different skill", async () => {
-  const root = await mkdtemp(join(tmpdir(), "loginom-install-replace-owner-"))
+  const root = await mkdtemp(join(await realpath(tmpdir()), "loginom-install-replace-owner-"))
   try {
     const source = join(root, "columns")
     const home = join(root, "home")
@@ -146,6 +146,31 @@ test.skipIf(process.platform === "win32")("an unreadable installed directory is 
   }
 })
 
+test.skipIf(process.platform === "win32")("a resource disappearing during installed access reports a changed copy", async () => {
+  const root = await mkdtemp(join(await realpath(tmpdir()), "loginom-install-resource-moved-"))
+  try {
+    const source = join(root, "columns")
+    const home = join(root, "home")
+    const installed = join(home, ".agents/skills/columns")
+    const resource = join(installed, "resource.csv")
+    await Bun.write(join(source, "SKILL.md"), columns + "New")
+    await Bun.write(join(installed, "SKILL.md"), columns + "Old")
+    await Bun.write(resource, "id")
+    await symlink("resource.csv", join(installed, "alias.csv"))
+
+    await expect(prepareLocalSkill(source, home, async () => {}, {
+      lock,
+      async authorizeInstalled(_path, resources) {
+        if (resources.length === 1 && resources[0] === installed)
+          await rename(resource, join(root, "moved"))
+      },
+    })).rejects.toThrow("The installed skill changed while checking read access")
+    expect(await Bun.file(join(installed, "SKILL.md")).text()).toBe(columns + "Old")
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 test("concurrent replacement candidates get consent for the installed revision", async () => {
   const root = await mkdtemp(join(tmpdir(), "loginom-replace-race-"))
   try {
@@ -196,10 +221,21 @@ test("publication failure restores the previous tree and a later attempt recover
     await Bun.write(asset, "candidate")
     const resource = join(first.path, "references/value.md")
 
+    const abandoned = await prepareLocalSkill(source, home, async () => {}, {
+      lock,
+      async move(from, to) {
+        await rename(from, to)
+        if (basename(String(to)) === "next") throw Error("interrupted before saving predecessor")
+      },
+    })
+    await expect(abandoned.publish(abandoned.previous)).rejects.toThrow("interrupted before saving predecessor")
+    await abandoned.dispose()
+    expect(await Bun.file(resource).text()).toBe("previous")
+
     const failed = await prepareLocalSkill(source, home, async () => {}, {
       lock,
       async move(from, to) {
-        if (String(from).includes("draft-") && to === first.path) throw Error("injected publication failure")
+        if (basename(String(from)) === "next" && to === first.path) throw Error("injected publication failure")
         await rename(from, to)
       },
     })
@@ -295,9 +331,15 @@ test("a retry cleans a predecessor only when it recognizes the published revisio
     await expect(candidate.publish(candidate.previous)).rejects.toThrow("interrupted after publishing")
     await candidate.dispose()
     expect(await Bun.file(installed).text()).toBe(published)
+    if (!backup) throw Error("Expected the previous skill copy")
+    const replacement = dirname(backup)
+    const legacy = join(dirname(replacement), candidate.digest)
+    await rename(backup, legacy)
+    await rm(replacement, { recursive: true })
+    backup = legacy
 
     await Bun.write(installed, columns + "Edited externally")
-    await expect(prepare()).rejects.toThrow("the versions were kept")
+    await expect(prepare()).rejects.toThrow("the saved versions were kept")
     expect(await Bun.file(installed).text()).toBe(columns + "Edited externally")
     if (!backup) throw Error("Expected the previous skill copy")
     expect(await Bun.file(join(backup, "SKILL.md")).text()).toBe(columns + "Old copy")
@@ -322,7 +364,7 @@ test("a retry cleans a predecessor only when it recognizes the published revisio
 
     const detached = join(root, "detached")
     await rename(first.path, detached)
-    await expect(prepare()).rejects.toThrow("sales/SKILL.md")
+    await expect(prepare()).rejects.toThrow("the saved versions were kept")
     expect(await Bun.file(nested).text()).toBe(sales)
     expect(await Bun.file(installed).exists()).toBe(false)
     await rename(detached, first.path)
@@ -340,8 +382,8 @@ test("a retry cleans a predecessor only when it recognizes the published revisio
   }
 })
 
-test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
-  "successful replacement is retained when the old copy temporarily cannot be removed",
+for (const failure of ["rename", "remove"] as const) test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+  `a published skill is never rolled back if backup cleanup fails on ${failure}`,
   async () => {
     const root = await mkdtemp(join(tmpdir(), "loginom-install-cleanup-"))
     try {
@@ -357,29 +399,47 @@ test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
 
       await Bun.write(local, columns + "New copy")
       let backup: string | undefined
+      let readonly: string | undefined
+      let leftover: string | undefined
       const candidate = await prepareLocalSkill(source, home, async () => {}, {
         lock,
         async move(from, to) {
           await rename(from, to)
-          if (from === first.path) {
-            backup = String(to)
-            await chmod(dirname(backup), 0o500)
+          if (from === first.path) backup = String(to)
+          if (to === first.path && backup && failure === "rename") {
+            leftover = backup
+            readonly = dirname(backup)
+            await chmod(readonly, 0o500)
+          }
+          if (basename(String(to)) === "retired" && failure === "remove") {
+            leftover = readonly = String(to)
+            await chmod(readonly, 0o500)
           }
         },
       })
       try {
         expect(await candidate.publish(candidate.previous)).toBe("installed")
         expect(await Bun.file(join(first.path, "SKILL.md")).text()).toBe(columns + "New copy")
-        expect(backup).toBeDefined()
-        expect(await stat(backup!).then((info) => info.isDirectory())).toBe(true)
+        expect(leftover).toBeDefined()
+        expect(await stat(leftover!).then((info) => info.isDirectory())).toBe(true)
+        const same = await prepare()
+        try {
+          expect(await same.publish(same.previous)).toBe("already-installed")
+        } finally {
+          await same.dispose()
+        }
       } finally {
-        if (backup) await chmod(dirname(backup), 0o700)
+        if (readonly) await chmod(readonly, 0o700)
         await candidate.dispose()
       }
+      await rm(first.path, { recursive: true })
       const retry = await prepare()
       try {
-        expect(await retry.publish(retry.previous)).toBe("already-installed")
-        await expect(stat(backup!)).rejects.toMatchObject({ code: "ENOENT" })
+        expect(retry.previous).toBeUndefined()
+        await expect(stat(leftover!)).rejects.toMatchObject({ code: "ENOENT" })
+        expect(await Bun.file(join(first.path, "SKILL.md")).exists()).toBe(false)
+        expect(await retry.publish(retry.previous)).toBe("installed")
+        expect(await Bun.file(join(first.path, "SKILL.md")).text()).toBe(columns + "New copy")
       } finally {
         await retry.dispose()
       }

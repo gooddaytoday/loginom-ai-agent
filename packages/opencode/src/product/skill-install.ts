@@ -87,6 +87,11 @@ export const SkillInstallTool = Tool.define(
             }
           }
 
+          const authorizeWrite = (path: string, resources: string[]) =>
+            Effect.gen(function* () {
+              yield* assertExternalDirectoryEffect(ctx, path, { kind: "directory", write: true })
+              yield* askPaths("edit", resources, path)
+            })
           const staging = {
             signal: ctx.abort,
             lock: <T>(name: string, control: string, run: () => Promise<T>) =>
@@ -96,6 +101,8 @@ export const SkillInstallTool = Tool.define(
                 if (resources.includes(path)) yield* assertExternalDirectoryEffect(ctx, path, { kind: "directory" })
                 yield* askPaths("read", resources, path)
               }), ctx.abort).then(() => ctx.abort.throwIfAborted()),
+            authorizeRecovery: (path: string, resources: string[]) =>
+              bridge.promise(authorizeWrite(path, resources), ctx.abort).then(() => ctx.abort.throwIfAborted()),
           }
           return yield* Effect.acquireUseRelease(
             Effect.tryPromise({
@@ -127,28 +134,28 @@ export const SkillInstallTool = Tool.define(
               })
               let previous = candidate.previous
               while (true) {
-                if (previous?.digest === candidate.digest) return yield* result("already-installed")
-                yield* withAbort(assertExternalDirectoryEffect(ctx, candidate.path, { kind: "directory", write: true }))
-                yield* withAbort(askPaths("edit", [...new Set([...candidate.paths, ...(previous?.paths ?? [])])], candidate.path))
-                yield* withAbort(ctx.ask({
-                  permission: "skill_install",
-                  patterns: [candidate.name],
-                  always: [],
-                  metadata: {
-                    operationId: candidate.id,
-                    skillInstall: [
-                      (previous ? "Замена скилла " : "Установка скилла ") + literal(candidate.name),
-                      "Источник: " + literal(source),
-                      ...(prepared.sha ? ["GitHub SHA: " + prepared.sha, "Каталог в репозитории: " + literal(prepared.directory ?? ".")] : []),
-                      ...(previous ? ["Текущая ревизия: " + previous.digest] : []),
-                      "Ревизия копии: " + candidate.digest,
-                      "Описание автора: " + literal(candidate.description),
-                      "Папка установки: " + literal(candidate.path),
-                      "Скилл будет доступен другим агентам, которые используют ~/.agents/skills.",
-                      ...warnings.map((warning) => "Замечание: " + literal(warning)),
-                    ],
-                  },
-                }))
+                if (previous?.digest !== candidate.digest) {
+                  yield* withAbort(authorizeWrite(candidate.path, [...new Set([...candidate.paths, ...(previous?.paths ?? [])])]))
+                  yield* withAbort(ctx.ask({
+                    permission: "skill_install",
+                    patterns: [candidate.name],
+                    always: [],
+                    metadata: {
+                      operationId: candidate.id,
+                      skillInstall: [
+                        (previous ? "Замена скилла " : "Установка скилла ") + literal(candidate.name),
+                        "Источник: " + literal(source),
+                        ...(prepared.sha ? ["GitHub SHA: " + prepared.sha, "Каталог в репозитории: " + literal(prepared.directory ?? ".")] : []),
+                        ...(previous ? ["Текущая ревизия: " + previous.digest] : []),
+                        "Ревизия копии: " + candidate.digest,
+                        "Описание автора: " + literal(candidate.description),
+                        "Папка установки: " + literal(candidate.path),
+                        "Скилл будет доступен другим агентам, которые используют ~/.agents/skills.",
+                        ...warnings.map((warning) => "Замечание: " + literal(warning)),
+                      ],
+                    },
+                  }))
+                }
                 const publication = yield* Effect.tryPromise({ try: () => candidate.publish(previous), catch: (error) => error })
                 if (typeof publication === "string") return yield* result(publication)
                 previous = publication.previous

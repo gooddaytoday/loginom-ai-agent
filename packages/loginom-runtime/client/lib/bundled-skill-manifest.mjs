@@ -115,6 +115,7 @@ export function portableSkillPathError(paths) {
 export async function inspectSkillFolder(directory, { external = false, authorizeRead } = {}) {
   const files = new Map();
   const markdown = new Map();
+  const links = new Map();
   const paths = [];
   const errors = [];
   const root = await realpath(directory).catch(() => undefined);
@@ -136,12 +137,14 @@ export async function inspectSkillFolder(directory, { external = false, authoriz
           errors.push({ code: 'LOGINOM_SKILL_NESTED', path, message: 'Choose one standalone skill directory. Found: SKILL.md, ' + path });
           continue;
         }
-        const absolute = entry.isSymbolicLink() ? await realpath(file) : file;
-        if (outside(relative(root, absolute)) || (entry.isSymbolicLink() && win32.isAbsolute(await readlink(file)))) {
+        const symbolic = entry.isSymbolicLink();
+        const absolute = symbolic ? await realpath(file) : file;
+        if (outside(relative(root, absolute)) || (symbolic && win32.isAbsolute(await readlink(file)))) {
           errors.push({ code: 'LOGINOM_SKILL_RESOURCE_ESCAPE', path, message: 'Link leaves the portable skill folder.' });
           continue;
         }
-        if (!entry.isFile() && !(entry.isSymbolicLink() && (await stat(absolute)).isFile())) continue;
+        if (symbolic) links.set(path, [file, absolute]);
+        if (!entry.isFile() && !(symbolic && (await stat(absolute)).isFile())) continue;
         files.set(path, undefined);
         if (path.endsWith('.md')) markdown.set(path, [file, absolute]);
       }
@@ -153,6 +156,17 @@ export async function inspectSkillFolder(directory, { external = false, authoriz
   const pathError = portableSkillPathError(paths);
   if (pathError) return { errors: [pathError], warnings: [] };
   if (markdown.size) await authorizeRead?.([...new Set([...markdown.values()].flat())]);
+  for (const [path, [file, absolute]] of links) {
+    const target = await realpath(file).catch(() => undefined);
+    const link = await readlink(file).catch(() => undefined);
+    if ((target && outside(relative(root, target))) || (link && win32.isAbsolute(link))) {
+      errors.push({ code: 'LOGINOM_SKILL_RESOURCE_ESCAPE', path, message: 'Link leaves the portable skill folder.' });
+      continue;
+    }
+    if (!link || target !== absolute)
+      errors.push({ code: 'LOGINOM_SKILL_FOLDER_UNREADABLE', path, message: 'Could not read the skill resource.' });
+  }
+  if (errors.length) return { errors, warnings: [] };
   for (const [path, [file, absolute]] of markdown) {
     try {
       if (await realpath(file) !== absolute) throw Error();

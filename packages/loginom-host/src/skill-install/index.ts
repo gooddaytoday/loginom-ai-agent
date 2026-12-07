@@ -80,6 +80,7 @@ export async function prepareLocalSkill(
     signal?: AbortSignal
     move?: typeof rename
     authorizeInstalled?: (path: string, resources: string[]) => Promise<void>
+    authorizeRecovery?: (path: string, resources: string[]) => Promise<void>
   },
 ) {
   const signal = options.signal
@@ -122,15 +123,25 @@ export async function prepareLocalSkill(
     const prepared = await revision(draft, signal)
     const key = name.normalize().toLowerCase()
     const recovery = join(control, "previous-" + createHash("sha256").update(key).digest("hex"))
+    const replacement = join(recovery, "replacement")
+    const next = join(replacement, "next")
+    const predecessor = join(replacement, "previous")
+    const retired = join(replacement, "retired")
     const locked = async <T>(run: () => Promise<T>) => {
       if (await realpath(control) !== control) throw Error("The installation directory changed.")
       return options.lock(key, control, run)
     }
     const admitted = new Set<string>()
+    const restorable = new Set<string>()
     const installedPaths = (root: string, entries: Awaited<ReturnType<typeof tree>>) =>
       readPaths(root, entries).map((resource) => join(path, relative(root, resource)))
-    const readInstalled = async (root: string) => {
-      const changed = () => new InstalledPathsChanged("The installed skill changed while checking read access. Retry the installation.")
+    const changed = () => new InstalledPathsChanged("The installed skill changed while checking read access. Retry the installation.")
+    const readExisting = <T>(read: () => Promise<T>) =>
+      read().catch((error: NodeJS.ErrnoException) => {
+        if (error.code === "ENOENT") throw changed()
+        throw error
+      })
+    const readInstalled = (root: string) => readExisting(async () => {
       if (!admitted.has(path)) throw changed()
       const entries = await tree(root, signal)
       if (installedPaths(root, entries).some((resource) => !admitted.has(resource))) throw changed()
@@ -145,8 +156,8 @@ export async function prepareLocalSkill(
         throw Error((root === path ? "The destination" : "The previous skill copy") +
           " is not a standalone copy of " + name + (nested.length ? ": " + nested.join(", ") : "."))
       return entries
-    }
-    const current = async () => {
+    })
+    const current = () => readExisting(async () => {
       if (!(await directory(skills))) return
       const other = (await readdir(skills)).find((entry) =>
         entry !== name && entry.normalize().toLowerCase() === name.normalize().toLowerCase(),
@@ -154,16 +165,21 @@ export async function prepareLocalSkill(
       if (other) throw Error("Ambiguous skill installation path: " + other)
       if (!(await directory(path))) return
       return revision(path, signal, await readInstalled(path))
-    }
-    const findBackup = async () => {
+    })
+    const findBackup = () => readExisting(async () => {
       if (!(await directory(recovery))) return
-      const backups = await readdir(recovery)
-      if (!backups.length) return
-      if (backups.length !== 1 || !/^[a-f0-9]{64}$/.test(backups[0]))
+      const legacy = (await readdir(recovery)).filter((entry) => entry !== "replacement")
+      const initialized = await directory(replacement)
+      const pending = Boolean(initialized && await directory(next))
+      const previous = initialized && await directory(predecessor) ? predecessor : undefined
+      if (legacy.length > 1 || (legacy.length && (pending || previous || !/^[a-f0-9]{64}$/.test(legacy[0]))))
         throw Error("Ambiguous skill replacement recovery; the saved versions were kept.")
-      const backup = join(recovery, backups[0])
-      if (await directory(backup)) return backup
-    }
+      if (legacy.length) {
+        const path = join(recovery, legacy[0])
+        if (await directory(path)) return { path, pending: false, legacyDigest: legacy[0] }
+      }
+      return { path: previous, pending }
+    })
     const authorize = async (required: string[]) => {
       const remaining = required.filter((resource) => !admitted.has(resource))
       if (!remaining.length) return
@@ -173,41 +189,73 @@ export async function prepareLocalSkill(
     const authorizeCurrent = async () => {
       if (!(await directory(agents)) || !(await directory(control))) throw Error("The installation directory changed.")
       const existing = (await directory(skills)) && (await directory(path)) ? path : undefined
-      const backup = await findBackup()
-      if (!existing && !backup) return
+      const saved = await findBackup()
+      if (!existing && !saved?.path) return
       await authorize([path])
-      for (const root of [existing, backup]) {
+      for (const root of [existing, saved?.path]) {
         if (!root) continue
-        const entries = await tree(root, signal).catch(async (error: NodeJS.ErrnoException) => {
-          if (error.code !== "ENOENT" || await lookup(root)) throw error
-        })
-        if (entries) await authorize(installedPaths(root, entries))
+        const entries = await readExisting(() => tree(root, signal))
+        const paths = installedPaths(root, entries)
+        await authorize(paths)
+        if (!existing && saved?.pending && paths.some((resource) => !restorable.has(resource))) {
+          await options.authorizeRecovery?.(path, paths)
+          paths.forEach((resource) => restorable.add(resource))
+        }
       }
     }
     const withCurrentAccess = async <T>(run: () => Promise<T>) => {
-      await authorizeCurrent()
+      const attempt = async () => {
+        await authorizeCurrent()
+        return locked(run)
+      }
       try {
-        return await locked(run)
+        return await attempt()
       } catch (error) {
         if (!(error instanceof InstalledPathsChanged)) throw error
       }
-      await authorizeCurrent()
-      return locked(run)
+      return attempt()
+    }
+    const cleanRetired = async () => {
+      try {
+        if ((await directory(recovery)) && (await directory(replacement)) && (await directory(retired)))
+          await rm(retired, { recursive: true })
+      } catch {
+        console.warn("Could not remove a retired skill replacement backup")
+      }
+    }
+    const retire = async (backup: string) => {
+      try {
+        await directory(replacement, true)
+        await move(backup, retired)
+      } catch {
+        console.warn("Could not retire a completed skill replacement backup")
+        return
+      }
+      await cleanRetired()
     }
     const recover = async () => {
       if (!(await directory(agents)) || !(await directory(control))) throw Error("The installation directory changed.")
       const existing = await current()
-      const backup = await findBackup()
-      if (!backup) return existing
-      if (existing && existing.digest !== basename(backup))
-        throw Error("An interrupted replacement and a different installed version both exist; the versions were kept.")
-      await readInstalled(backup)
-      if (!existing) {
+      const saved = await findBackup()
+      await cleanRetired()
+      if (!saved) return existing
+      if (!saved.path) {
+        if (saved.pending) await rm(next, { recursive: true })
+        return existing
+      }
+      if ((saved.pending && existing) || (saved.legacyDigest && existing?.digest !== saved.legacyDigest))
+        throw Error("Ambiguous skill replacement recovery; the saved versions were kept.")
+      const entries = await readInstalled(saved.path)
+      if (saved.pending) {
+        if (installedPaths(saved.path, entries).some((resource) => !restorable.has(resource)))
+          throw new InstalledPathsChanged("The previous skill copy changed while checking write access. Retry the installation.")
+        signal?.throwIfAborted()
         await directory(skills, true)
-        await move(backup, path)
+        await move(saved.path, path)
+        await rm(next, { recursive: true })
         return current()
       }
-      await rm(backup, { recursive: true })
+      await retire(saved.path)
       return existing
     }
     const previous = await withCurrentAccess(recover)
@@ -235,6 +283,7 @@ export async function prepareLocalSkill(
           signal?.throwIfAborted()
           const existing = await recover()
           if (existing?.digest === prepared.digest) return "already-installed" as const
+          // A check for an identical copy also comes here. Any changed destination needs fresh consent.
           if (existing?.digest !== approved?.digest) return { previous: existing }
           if ((await revision(draft, signal)).digest !== prepared.digest) throw Error("The prepared skill changed. Prepare it again.")
           signal?.throwIfAborted()
@@ -243,21 +292,24 @@ export async function prepareLocalSkill(
             await move(draft, path)
             return "installed" as const
           }
+          if ((await findBackup())?.path) throw Error("The completed skill replacement backup could not be retired. Retry the installation.")
           await directory(recovery, true)
-          const backup = join(recovery, prepared.digest)
-          await move(path, backup)
+          await directory(replacement, true)
+          await move(draft, next)
+          await move(path, predecessor)
           try {
-            await readInstalled(backup)
+            await readInstalled(predecessor)
             signal?.throwIfAborted()
-            await move(draft, path)
+            // Publishing consumes the pending tree in the same rename.
+            await move(next, path)
           } catch (error) {
-            if (!(await lookup(path))) await move(backup, path)
+            if (!(await lookup(path))) {
+              await move(predecessor, path)
+              await move(next, draft)
+            }
             throw error
           }
-          await rm(backup, { recursive: true }).catch(() => {
-            // Publication succeeded. The next operation can clean up this known predecessor.
-            console.warn("Could not remove a completed skill replacement backup")
-          })
+          await retire(predecessor)
           return "installed" as const
         })
       },

@@ -226,10 +226,35 @@ test.skipIf(process.platform === "win32")("rejects a reference to shared files o
         await symlink("../shared", references)
       },
     })).errors).toMatchObject([
-      { code: "LOGINOM_SKILL_RESOURCE_ESCAPE", path: "SKILL.md" },
+      { code: "LOGINOM_SKILL_RESOURCE_ESCAPE", path: "references" },
     ])
     expect((await validateSkillFolder(folder)).errors).toMatchObject([
       { code: "LOGINOM_SKILL_RESOURCE_ESCAPE", path: "references" },
+    ])
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test.skipIf(process.platform === "win32")("rechecks a linked binary resource after read approval", async () => {
+  const root = await mkdtemp(join(await realpath(tmpdir()), "loginom-skill-asset-link-"))
+  try {
+    const folder = join(root, "columns")
+    const link = join(folder, "assets", "logo.bin")
+    await Bun.write(join(folder, "SKILL.md"),
+      "---\nname: columns\ndescription: Checks columns.\n---\n[Logo](assets/logo.bin)\n")
+    await Bun.write(join(folder, "assets", "local.bin"), new Uint8Array([1]))
+    await Bun.write(join(root, "shared.bin"), new Uint8Array([2]))
+    await symlink("local.bin", link)
+    expect((await validateSkillFolder(folder)).errors).toEqual([])
+
+    expect((await validateSkillFolder(folder, {
+      async authorizeRead() {
+        await rm(link)
+        await symlink("../../shared.bin", link)
+      },
+    })).errors).toMatchObject([
+      { code: "LOGINOM_SKILL_RESOURCE_ESCAPE", path: "assets/logo.bin" },
     ])
   } finally {
     await rm(root, { recursive: true, force: true })

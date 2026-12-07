@@ -50,7 +50,7 @@ import { AppProcess } from "@opencode-ai/core/process"
 import { Truncate } from "@/tool/truncate"
 import { Image } from "@/image/image"
 import { Process } from "@/util/process"
-import { Cause, Effect, Exit, Latch, Layer, Option, Scope, Context, Schema, Types } from "effect"
+import { Cause, Effect, Exit, Fiber, Latch, Layer, Option, Scope, Context, Schema, Types } from "effect"
 import { InstanceState } from "@/effect/instance-state"
 import { TaskTool, type TaskPromptOps } from "@/tool/task"
 import { SessionRunState } from "./run-state"
@@ -160,8 +160,23 @@ const layer = Layer.effect(
       } satisfies TaskPromptOps
     })
 
+    const skillPermissionWaits = yield* InstanceState.make(() =>
+      Effect.sync(() => new Map<Fiber.Fiber<void, never>, SessionID>()),
+    )
+
+    const askSkillCommandPermission = Effect.fnUntraced(function* (input: PermissionV1.AskInput) {
+      const waits = yield* InstanceState.get(skillPermissionWaits)
+      const wait = yield* Effect.forkChild(permission.ask(input).pipe(Effect.orDie))
+      waits.set(wait, input.sessionID)
+      return yield* Fiber.join(wait).pipe(Effect.ensuring(Effect.sync(() => {
+        waits.delete(wait)
+      })))
+    })
+
     const cancel = Effect.fn("SessionPrompt.cancel")(function* (sessionID: SessionID) {
       yield* Effect.logInfo("cancel", { "session.id": sessionID })
+      const waits = yield* InstanceState.get(skillPermissionWaits)
+      for (const [wait, session] of waits) if (session === sessionID) yield* Fiber.interrupt(wait)
       yield* state.cancel(sessionID)
     })
 
@@ -1545,14 +1560,14 @@ const layer = Layer.effect(
       }
 
       if (commandSkill && !commandGrant)
-        yield* permission.ask({
+        yield* askSkillCommandPermission({
           permission: "skill",
           patterns: [cmd.name],
           always: [cmd.name],
           metadata: {},
           sessionID: session.id,
           ruleset: Permission.merge(agent.permission, session.permission ?? [], DashboardSession.dashboardRules(DashboardSession.profile(session))),
-        }).pipe(Effect.orDie)
+        })
       const template = yield* Effect.promise(async () => cmd.template)
       const templateParts = commandSkill
         ? skillSource.commandParts(template, input.arguments)

@@ -4455,3 +4455,64 @@ unix("a skill command delivers literal instructions plus explicit arguments and 
   }),
   30_000,
 )
+
+for (const overlap of [false, true]) it.instance(
+  `cancels a skill command awaiting permission without starting a turn (overlap=${overlap})`, () =>
+  Effect.gen(function* () {
+    const test = yield* TestInstance
+    const name = "cancel-columns"
+    yield* writeText(path.join(test.directory, ".agents/skills", name, "SKILL.md"),
+      `---\nname: ${name}\ndescription: Checks columns.\n---\nCheck the column names.`)
+    const { llm } = yield* useServerConfig((url) => ({ ...providerCfg(url), skills: { paths: [".agents/skills"] } }))
+    const { prompt } = yield* boot()
+    const sessions = yield* Session.Service
+    const permissions = yield* Permission.Service
+    const chat = yield* sessions.create({
+      title: "Cancel before skill permission",
+      permission: [{ permission: "skill", pattern: name, action: "ask" }],
+    })
+    const command = Schema.decodeUnknownSync(SessionPrompt.CommandInput)({
+      sessionID: chat.id, command: name, arguments: "", model: `${ref.providerID}/${ref.modelID}`,
+    })
+    yield* llm.text("done")
+    const waiting = yield* Effect.forkChild(Effect.exit(prompt.command(command)))
+    const request = yield* pollWithTimeout(
+      permissions.list().pipe(Effect.map(items => items.find(item => item.sessionID === chat.id))),
+      "missing skill command permission",
+    )
+    if (overlap) {
+      const events = yield* EventV2Bridge.Service
+      const replying = yield* Deferred.make<void>()
+      const resume = yield* Deferred.make<void>()
+      const off = yield* events.listen((event) => {
+        if (event.type !== Permission.Event.Replied.type ||
+          (event.data as { requestID: string }).requestID !== request.id) return Effect.void
+        return Deferred.succeed(replying, undefined).pipe(Effect.andThen(Deferred.await(resume)))
+      })
+      yield* Effect.addFinalizer(() => off)
+      const reply = yield* Effect.forkChild(permissions.reply({ requestID: request.id, reply: "once" }))
+      yield* awaitWithTimeout(Deferred.await(replying), "permission reply never started publishing")
+      yield* prompt.cancel(chat.id)
+      yield* awaitWithTimeout(Fiber.await(waiting), "cancelled skill command is still waiting for the reply")
+      yield* Deferred.succeed(resume, undefined)
+      yield* Fiber.join(reply)
+    } else {
+      yield* prompt.cancel(chat.id)
+      const lateReply = yield* Effect.exit(permissions.reply({ requestID: request.id, reply: "once" }))
+      expect(Exit.isFailure(lateReply)).toBe(true)
+    }
+    expect(Exit.isFailure(yield* Fiber.join(waiting))).toBe(true)
+    expect(yield* sessions.messages({ sessionID: chat.id })).toHaveLength(0)
+    expect(yield* llm.calls).toBe(0)
+
+    const retry = yield* Effect.forkChild(prompt.command(command))
+    const next = yield* pollWithTimeout(
+      permissions.list().pipe(Effect.map(items => items.find(item => item.sessionID === chat.id))),
+      "missing skill command permission after cancellation",
+    )
+    yield* permissions.reply({ requestID: next.id, reply: "once" })
+    yield* Fiber.join(retry)
+    expect(yield* llm.calls).toBe(1)
+  }),
+  120_000,
+)

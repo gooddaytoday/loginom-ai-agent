@@ -601,7 +601,8 @@ const catalog = testEffect(Layer.mergeAll(
     const command = yield* Command.Service
     const agent = yield* Agent.Service
     const name = "linked-description"
-    const directory = path.join(Global.Path.home, ".agents/skills", name)
+    const home = yield* Effect.promise(() => fs.realpath(Global.Path.home))
+    const directory = path.join(home, ".agents/skills", name)
     const location = path.join(directory, "SKILL.md")
     const resource = path.join(directory, "references/schema.csv")
     yield* Effect.addFinalizer(() => Effect.promise(() => fs.rm(directory, { recursive: true, force: true })))
@@ -628,7 +629,8 @@ catalog.live("refreshes already warm skill, command and agent catalogs after hom
     const command = yield* Command.Service
     const agent = yield* Agent.Service
     const name = "refresh-columns"
-    const directory = path.join(Global.Path.home, ".agents/skills", name)
+    const home = yield* Effect.promise(() => fs.realpath(Global.Path.home))
+    const directory = path.join(home, ".agents/skills", name)
     const location = path.join(directory, "SKILL.md")
     const resource = path.join(directory, "references/columns.md")
     const broken = path.join(path.dirname(directory), "broken-link-fixture")

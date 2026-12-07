@@ -1,6 +1,7 @@
 import { expect, spyOn } from "bun:test"
 import { Cause, Effect, Exit, Fiber, Layer } from "effect"
-import { rm, symlink } from "node:fs/promises"
+import { createHash } from "node:crypto"
+import { realpath, rm, symlink } from "node:fs/promises"
 import { join, relative } from "node:path"
 import { BlobWriter, TextReader, ZipWriter } from "@zip.js/zip.js"
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
@@ -71,7 +72,7 @@ it.live("the chat validates with read permissions and only publishes after one-t
         await Bun.write(resource, "id, amount")
         await Bun.write(join(directory, ".agents/skills/columns/SKILL.md"), "---\nname: columns\ndescription: Project override.\n---\n")
       })
-      const home = Global.Path.home
+      const home = yield* Effect.promise(() => realpath(Global.Path.home))
       const tool = yield* installTool
       expect((yield* toolContributor.definitions("package-docs")).some((item) => item.id === "skill_install")).toBe(false)
       expect((yield* toolContributor.definitions("loginom-dashboard")).some((item) => item.id === "skill_install")).toBe(false)
@@ -208,6 +209,56 @@ it.live("the chat validates with read permissions and only publishes after one-t
   ),
 )
 
+it.instance("requires destination edit access before restoring an interrupted skill replacement", () =>
+  Effect.gen(function* () {
+    const instance = yield* TestInstance
+    const permissions = yield* Permission.Service
+    const tool = yield* installTool
+    const ctx = context(permissions)
+    const home = yield* Effect.promise(() => realpath(Global.Path.home))
+    const name = "recover-columns"
+    const source = join(instance.directory, name)
+    const target = join(home, ".agents/skills", name)
+    const installed = join(target, "SKILL.md")
+    const control = join(home, ".agents/.loginom-skill-install", "previous-" + createHash("sha256").update(name).digest("hex"))
+    const old = join(control, "replacement/previous/SKILL.md")
+    const header = `---\nname: ${name}\ndescription: Check columns.\n---\n`
+    yield* Effect.addFinalizer(() => Effect.promise(async () => {
+      await rm(target, { recursive: true, force: true })
+      await rm(control, { recursive: true, force: true })
+    }))
+    yield* Effect.promise(async () => {
+      await Bun.write(join(source, "SKILL.md"), header + "New")
+      await Bun.write(old, header + "Old")
+      await Bun.write(join(control, "replacement/next/SKILL.md"), header + "New")
+    })
+    const args = { action: "install", source }
+
+    const denied = yield* Effect.exit(tool.execute(args, {
+      ...ctx,
+      ask: (request) => permissions.ask({ ...request, sessionID: ctx.sessionID, ruleset: [
+        { permission: "*", pattern: "*", action: "allow" },
+        { permission: "edit", pattern: "*", action: "deny" },
+      ] }).pipe(Effect.orDie),
+    }))
+    expect(Exit.isFailure(denied) && Cause.squash(denied.cause)).toBeInstanceOf(PermissionV1.DeniedError)
+    expect(yield* Effect.promise(() => Bun.file(installed).exists())).toBe(false)
+    expect(yield* Effect.promise(() => Bun.file(old).text())).toBe(header + "Old")
+
+    const run = yield* Effect.forkChild(Effect.exit(tool.execute(args, ctx)))
+    const consent = yield* Effect.race(
+      pendingConsent(permissions),
+      Fiber.join(run).pipe(Effect.flatMap((exit) => Effect.fail(
+        Exit.isFailure(exit) ? Cause.squash(exit.cause) : Error("Restored without requesting replacement consent"),
+      ))),
+    )
+    expect(yield* Effect.promise(() => Bun.file(installed).text())).toBe(header + "Old")
+    yield* permissions.reply({ requestID: consent.id, reply: "reject" })
+    expect((yield* Fiber.join(run))._tag).toBe("Failure")
+    expect(yield* Effect.promise(() => Bun.file(installed).text())).toBe(header + "Old")
+  }),
+)
+
 it.instance("reports the active home copy after installation and on an identical retry", () =>
   Effect.gen(function* () {
     const instance = yield* TestInstance
@@ -217,8 +268,9 @@ it.instance("reports the active home copy after installation and on an identical
     const agents = yield* Agent.Service
     const name = "review-columns"
     const source = join(instance.directory, name)
-    const installed = join(Global.Path.home, ".agents/skills", name)
-    const other = join(Global.Path.home, ".agents/skills/z-columns-archive")
+    const home = yield* Effect.promise(() => realpath(Global.Path.home))
+    const installed = join(home, ".agents/skills", name)
+    const other = join(home, ".agents/skills/z-columns-archive")
     const override = join(other, "SKILL.md")
     const resource = join(installed, "references/schema.csv")
     yield* Effect.addFinalizer(() => Effect.promise(async () => {
@@ -255,6 +307,22 @@ it.instance("reports the active home copy after installation and on an identical
     expect(retry.status).toBe("already-installed")
     expect(retry.override).toBeUndefined()
     expect((yield* commands.get(name))?.description).toBe("Source skill.")
+
+    const coincidentChange = yield* installTool.pipe(Effect.provideService(Command.Service, {
+      ...commands,
+      get: (name) => commands.get(name).pipe(Effect.tap(() =>
+        Effect.promise(() => Bun.write(resource, "Changed since preparation.\n")),
+      )),
+    }))
+    const reapplied = yield* Effect.forkChild(Effect.exit(coincidentChange.execute(args, ctx)))
+    const outcome = yield* Effect.race(
+      pendingConsent(permissions).pipe(Effect.map((request) => ({ request }))),
+      Fiber.join(reapplied).pipe(Effect.map((exit) => ({ exit }))),
+    )
+    if ("exit" in outcome) throw Error("The changed installed skill was reported as identical")
+    yield* permissions.reply({ requestID: outcome.request.id, reply: "reject" })
+    expect((yield* Fiber.join(reapplied))._tag).toBe("Failure")
+    expect(yield* Effect.promise(() => Bun.file(resource).text())).toBe("Changed since preparation.\n")
   }),
 )
 
@@ -299,7 +367,7 @@ it.instance("a disabled external catalog refuses installation and preserves vali
         },
       }))
       expect(Exit.isFailure(denied)).toBe(true)
-      expect(externalPaths).toEqual([folder])
+      expect(externalPaths).toEqual([yield* Effect.promise(() => realpath(folder))])
     }
   }),
 )
@@ -311,7 +379,7 @@ it.instance("the GitHub tool lists choices and requires consent for the selected
     const ctx = context(permissions)
     const repo = "https://github.com/owner/skills"
     const sha = "a".repeat(40)
-    const folder = join(Global.Path.home, ".agents/skills/github-columns")
+    const folder = join(yield* Effect.promise(() => realpath(Global.Path.home)), ".agents/skills/github-columns")
     yield* Effect.addFinalizer(() => Effect.promise(() => rm(folder, { recursive: true, force: true })))
     const archive = yield* Effect.promise(async () => {
       const writer = new ZipWriter(new BlobWriter())

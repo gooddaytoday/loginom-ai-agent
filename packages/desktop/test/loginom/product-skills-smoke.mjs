@@ -6,6 +6,37 @@ import { basename, dirname, isAbsolute, join } from "node:path"
 import { setTimeout } from "node:timers/promises"
 import { allowLocalGuiWithUnconfiguredHost } from "../../../loginom-host/script/skills-acceptance/renderer-connection.mjs"
 
+function installDiagnosticCollector(expected) {
+  const diagnostics = { remaining: new Set(expected), acknowledged: [], toasts: [] }
+  window.loginomProductSkillDiagnostics = diagnostics
+  const front = '.toast-v2[data-front="true"][data-visible="true"][data-removed="false"]'
+  const seen = new WeakSet()
+  const collect = () => {
+    const toast = document.querySelector(front)
+    if (!toast || seen.has(toast)) return
+    const text = toast.querySelector("[data-description]")?.textContent
+    const close = toast.querySelector("[data-close-button]")
+    if (!text || !close) return
+    seen.add(toast)
+    diagnostics.acknowledged.push(text)
+    diagnostics.toasts.push({ text: toast.textContent, attributes: toast.outerHTML })
+    for (const warning of diagnostics.remaining) {
+      if (text.includes(warning)) diagnostics.remaining.delete(warning)
+    }
+    // Dismiss the visible front toast so the next stacked diagnostic can become visible.
+    close.click()
+    if (!diagnostics.remaining.size) observer.disconnect()
+  }
+  const observer = new MutationObserver(collect)
+  observer.observe(document, {
+    subtree: true,
+    childList: true,
+    characterData: true,
+    attributeFilter: ["data-front", "data-visible", "data-removed"],
+  })
+  collect()
+}
+
 const executable = process.env.LOGINOM_AI_AGENT_TEST_EXECUTABLE
 const driverResources = process.env.LOGINOM_AI_AGENT_TEST_RESOURCES
 const evidence = process.env.LOGINOM_AI_AGENT_TEST_ARTIFACTS
@@ -130,6 +161,14 @@ try {
   const status = await page.evaluate(() => window.api.loginom.read())
   if (status.generation || status.state !== "unconfigured") throw Error("UNCONFIGURED_STATE_INVALID")
   await page.screenshot({ path: join(evidence, "first-launch.png") })
+  if (collisions) {
+    // The setup helper reloads the renderer. Start observing before discovery can emit warnings.
+    await page.addInitScript(installDiagnosticCollector, [
+      ...reservedNames.map((name) => `Ignored external skill '${name}':`),
+      ...reservedNames.map((name) => `Ignored external command '${name}' from config:`),
+      ...(damage ? ["Bundled skills are unavailable. Verify the Loginom resource path or reinstall the application."] : []),
+    ])
+  }
   await allowLocalGuiWithUnconfiguredHost(app, page)
   await form.waitFor({ state: "hidden", timeout: 30000 })
   await page.locator('[data-component="prompt-input"][contenteditable="true"]').waitFor({ timeout: 60000 })
@@ -155,13 +194,7 @@ try {
     await writeFile(join(evidence, "discovery-body.txt"), await page.locator("body").innerText())
     await writeFile(
       join(evidence, "discovery-toasts.json"),
-      JSON.stringify(
-        await page.locator(".toast-v2").evaluateAll((elements) =>
-          elements.map((element) => ({ text: element.textContent, attributes: element.outerHTML })),
-        ),
-        null,
-        2,
-      ),
+      JSON.stringify(await page.evaluate(() => window.loginomProductSkillDiagnostics.toasts), null, 2),
     )
     if (damage && resources !== join(dirname(application), "resources")) throw Error("WRONG_TEST_RESOURCE_ROOT")
     const commandsResponse = await fetch(`${server.url}/command?directory=${encodeURIComponent(workspace)}`, {
@@ -179,29 +212,11 @@ try {
       productCommands.some((command) => command.source !== "skill")
     )
       throw Error("PRODUCT_COMMAND_SOURCE_INVALID")
-    // Only three stacked toasts are visible. Read and dismiss the front diagnostic as a user would.
-    const remaining = new Set([
-      ...reservedNames.map((name) => `Ignored external skill '${name}':`),
-      ...reservedNames.map((name) => `Ignored external command '${name}' from config:`),
-      ...(damage ? ["Bundled skills are unavailable. Verify the Loginom resource path or reinstall the application."] : []),
-    ])
-    const acknowledged = []
-    const front = '.toast-v2[data-front="true"][data-visible="true"][data-removed="false"]'
-    while (remaining.size) {
-      // Read and dismiss the same element before a later diagnostic can move it.
-      const diagnostic = await page.waitForFunction((selector) => {
-        const toast = document.querySelector(selector)
-        const text = toast?.querySelector("[data-description]")?.textContent
-        const close = toast?.querySelector("[data-close-button]")
-        if (!text || !close) return
-        close.click()
-        return text
-      }, front, { timeout: 10000 })
-      const text = await diagnostic.jsonValue()
-      acknowledged.push(text)
-      for (const expected of remaining) {
-        if (text.includes(expected)) remaining.delete(expected)
-      }
+    // The /command request can emit its own warnings, so wait for the full set here.
+    try {
+      await page.waitForFunction(() => window.loginomProductSkillDiagnostics.remaining.size === 0, undefined, { timeout: 10000 })
+    } finally {
+      const acknowledged = await page.evaluate(() => window.loginomProductSkillDiagnostics.acknowledged)
       await writeFile(join(evidence, "acknowledged-diagnostics.json"), JSON.stringify(acknowledged, null, 2))
     }
     await page.screenshot({ path: join(evidence, "skill-diagnostics.png") })
