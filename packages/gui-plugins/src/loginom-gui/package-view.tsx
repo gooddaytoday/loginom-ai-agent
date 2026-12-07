@@ -21,6 +21,8 @@ export function PackageViewButton(props: {
   generation?: number
   server?: ServerRef
   disabled?: boolean
+  checking?: boolean
+  fallback?: { open(button: HTMLButtonElement): void; disabled: boolean; primary: boolean }
 }) {
   const ctx = usePlugin<typeof definition>()
 
@@ -34,58 +36,83 @@ export function PackageViewButton(props: {
       prior?.input.path === next?.input.path && prior?.input.generation === next?.input.generation,
   })
 
+  const viewer = createMemo(() => {
+    const current = target()
+
+    if (!current) return
+
+    const { input, server, client } = current
+    const [status, setStatus] = createSignal<"loading" | Exclude<typeof PackageViewStatus.Type, "opened">>()
+    const controller = new AbortController()
+    onCleanup(() => controller.abort())
+
+    async function open() {
+      if (props.disabled || status() === "loading") return
+      setStatus("loading")
+      const signal = AbortSignal.any([controller.signal, ctx.signal, AbortSignal.timeout(310_000)])
+
+      try {
+        const directory = await profileDirectory(server, signal)
+
+        if (!directory) throw Error("Loginom profile location unavailable")
+        signal.throwIfAborted()
+        const result = await client.rpc(packageViewRpc).openPackage(input, { location: { directory }, signal })
+
+        if (!controller.signal.aborted) setStatus(result === "opened" ? undefined : result)
+      } catch {
+        if (!controller.signal.aborted) setStatus("unavailable")
+      }
+    }
+
+    return { status, open, path: input.path }
+  })
+
+  const message = () => {
+    const status = viewer()?.status()
+
+    return status && status !== "loading" && viewErrors[status]
+  }
+
+  const disabled = () => props.disabled || viewer()?.status() === "loading" || props.fallback?.disabled
+
+  // Verification uses aria-disabled so a keyboard user can keep focus on the same button.
   return (
-    <Show when={target()} keyed>
-      {({ input, server, client }) => {
-        const [status, setStatus] = createSignal<"loading" | Exclude<typeof PackageViewStatus.Type, "opened">>()
-        const message = () => {
-          const current = status()
-          return current && current !== "loading" && viewErrors[current]
-        }
-        const controller = new AbortController()
-        onCleanup(() => controller.abort())
+    <Show when={viewer() || props.fallback || props.checking}>
+      <div class="grid min-w-0 max-w-full justify-items-start gap-1">
+        <Button
+          size="small"
+          data-primary-action={props.fallback?.primary ? "" : undefined}
+          data-journal-action={props.fallback ? "" : undefined}
+          disabled={!props.checking && disabled()}
+          aria-disabled={props.checking || undefined}
+          data-state={props.checking ? "disabled" : undefined}
+          onClick={(event: MouseEvent & { currentTarget: HTMLButtonElement }) => {
+            if (props.checking || disabled()) return
 
-        async function open() {
-          if (props.disabled || status() === "loading") return
-          setStatus("loading")
-          const signal = AbortSignal.any([controller.signal, ctx.signal, AbortSignal.timeout(310_000)])
+            const verified = viewer()
 
-          try {
-            const directory = await profileDirectory(server, signal)
-
-            if (!directory) throw Error("Loginom profile location unavailable")
-            signal.throwIfAborted()
-            const result = await client.rpc(packageViewRpc).openPackage(input, { location: { directory }, signal })
-
-            if (!controller.signal.aborted) setStatus(result === "opened" ? undefined : result)
-          } catch {
-            if (!controller.signal.aborted) setStatus("unavailable")
-          }
-        }
-
-        return (
-          <div class="grid min-w-0 max-w-full justify-items-start gap-1">
-            <Button type="button" size="small" disabled={props.disabled || status() === "loading"} onClick={() => void open()}>
-              {ctx.t("packageView.open")}
-            </Button>
-            <Switch>
-              <Match when={status() === "loading"}>
-                <p role="status" class="max-w-full break-all text-text-weak">
-                  {ctx.t("packageView.loading")} {input.path}
-                </p>
-              </Match>
-              <Match when={message()}>
-                {(text) => (
-                  <p role="alert" class="max-w-full break-words text-text-danger-base">
-                    {ctx.t(text())}
-                    <span class="block break-all">{input.path}</span>
-                  </p>
-                )}
-              </Match>
-            </Switch>
-          </div>
-        )
-      }}
+            if (verified) void verified.open()
+            else props.fallback?.open(event.currentTarget)
+          }}
+        >
+          {ctx.t("packageView.open")}
+        </Button>
+        <Switch>
+          <Match when={viewer()?.status() === "loading"}>
+            <p role="status" class="max-w-full break-all text-text-weak">
+              {ctx.t("packageView.loading")} {viewer()?.path}
+            </p>
+          </Match>
+          <Match when={message()}>
+            {(text) => (
+              <p role="alert" class="max-w-full break-words text-text-danger-base">
+                {ctx.t(text())}
+                <span class="block break-all">{viewer()?.path}</span>
+              </p>
+            )}
+          </Match>
+        </Switch>
+      </div>
     </Show>
   )
 }

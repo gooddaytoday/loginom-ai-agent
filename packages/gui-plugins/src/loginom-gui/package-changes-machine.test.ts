@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { canRecover, initial, loadedOutcome, transition, type Outcome } from "./package-changes-machine"
+import { canRecover, initial, loadedOutcome, transition, verifyViewer, type Outcome } from "./package-changes-machine"
 
 const ready = (outcome: Outcome) => transition(initial, { kind: "loaded", outcome })
 
@@ -12,6 +12,29 @@ const versionID = "b".repeat(64)
 const backupID = "c".repeat(64)
 
 const replacement = { sourcePath: version, fingerprint: "a".repeat(64), recordID: versionID }
+
+test("the viewer waits for the current snapshot and stays bound to its first connection", () => {
+  const owner = 4
+  const outcome = loadedOutcome({ kind: "saved", path: version, name: "Продажи — v2.lgp", recordID: versionID })
+  const check = { owner, outcome }
+  const bound = verifyViewer({ kind: "unbound" }, { kind: "bind", owner })
+  expect(bound.kind).toBe("waiting")
+
+  const checking = verifyViewer(bound, { kind: "check", check })
+  expect(verifyViewer(checking, { kind: "bind", owner: 5 })).toBe(checking)
+  expect(verifyViewer(checking, { kind: "checked", check, outcome: { kind: "unavailable" } }).kind).toBe("failed")
+
+  const retry = { owner, outcome }
+  const retrying = verifyViewer(checking, { kind: "check", check: retry })
+  expect(verifyViewer(retrying, { kind: "checked", check, outcome })).toBe(retrying)
+  const wrongPath = loadedOutcome({ kind: "saved", path: backupPath, name: "Другая версия.lgp", recordID: backupID })
+  const failed = verifyViewer(retrying, { kind: "checked", check: retry, outcome: wrongPath })
+  expect(failed.kind).toBe("failed")
+
+  const finalCheck = { owner, outcome }
+  const rechecking = verifyViewer(failed, { kind: "check", check: finalCheck })
+  expect(verifyViewer(rechecking, { kind: "checked", check: finalCheck, outcome })).toEqual({ kind: "verified", owner })
+})
 
 // Every write of the card: where it starts, its exact retry, and the status a reload reads while it is pending.
 const writes = [

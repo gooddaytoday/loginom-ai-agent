@@ -522,6 +522,9 @@ export function createConnection(ctx: Parameters<Plugin.Setup<typeof definition>
       if (server()?.id === serverID && page().connected && status)
         return { generation: status.generation, url: status.url, username: status.username }
     },
+    packageViewConnectionPending(serverID: string) {
+      return server()?.id === serverID && page().loading
+    },
     refreshFromPicker() {
       if (!settingsOpen && !confirmingRecovery)
         dispatch({ type: "refresh", now: Date.now(), background: true })

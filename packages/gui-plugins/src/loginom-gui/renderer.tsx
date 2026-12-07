@@ -148,7 +148,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   const packageSchema = setupPackageSchema(ctx, replacements, connection.packageViewConnection, connection.watchDiagramConnection)
   registerSteps(ctx, protection, failure.confirmed, packageSchema)
   registerFilesAndSteps(ctx)
-  setupPackageChanges(ctx, packageSchema, replacements, connection.packageViewConnection)
+  setupPackageChanges(ctx, packageSchema, replacements, connection.packageViewConnection, connection.packageViewConnectionPending)
   closeConversation(ctx)
   registerNodeContext(ctx)
   setupTurnPresentation(ctx, failure.confirmed)
