@@ -1838,7 +1838,8 @@ for(const fault of ['none','transport'])test('ambiguous reopen then confirmed ov
 });
 
 for(const scenario of ['different graph','matching graph','matching graph with replacement',
-  'checkpoint control','checkpoint replaced before reread','Save As replaced before reread','inspect after replacement','separate copy','separate copy after lost binding',
+  'checkpoint control','checkpoint replaced before reread','Save As replaced before reread','inspect after replacement','replay after replacement',
+  'separate copy','separate copy after lost binding',
   'separate copy after lost binding with replacement','P4a inspect confirms first checkpoint',
   'P4b replay confirms first checkpoint','P6 inspect confirms first checkpoint after replacement','dirty after verified Save As',
   'dirty after replacing saved bytes','dirty after unverified Save As','dirty after preparing again','dirty across runtime restart',
@@ -1871,7 +1872,8 @@ test('checkpoint access for an agent-created package: '+scenario,async t=>{
   const replacedBeforeInspection=scenario.startsWith('P6');
   const replacedBeforeDirtyCheckpoint=scenario==='dirty after replacing saved bytes';
   const mismatch=scenario==='different graph', dirty=scenario.startsWith('dirty'), separate=scenario.startsWith('separate copy')||!!confirmation;
-  const checkpointProbe=['checkpoint control','checkpoint replaced before reread','inspect after replacement'].includes(scenario);
+  const replayAfterReplacement=scenario==='replay after replacement';
+  const checkpointProbe=replayAfterReplacement||['checkpoint control','checkpoint replaced before reread','inspect after replacement'].includes(scenario);
   const replaceBeforeSaveAsRead=scenario==='Save As replaced before reread';
   const graphReadback=checkpointProbe||replaceBeforeSaveAsRead
     ||['different graph','matching graph','matching graph with replacement'].includes(scenario);
@@ -2208,15 +2210,33 @@ test('checkpoint access for an agent-created package: '+scenario,async t=>{
   }
   if (checkpointProbe) {
     f.checkpointInPlace=true;
-    const checkpoint=await runRuntime(open,'package.save_checkpoint','first-save',packageCopy,undefined,async(client,reply)=>{
-      if (scenario!=='inspect after replacement') return;
+    const parameters={path,conflict_policy:'replace'};
+    const save={name:'dock_action_run',arguments:{action_key:'package.save_checkpoint',parameters,operation_id:'first-save'}};
+    const checkpoint=await runRuntime(open,save.arguments.action_key,save.arguments.operation_id,packageCopy,undefined,async(client,reply)=>{
+      if (!replayAfterReplacement && scenario!=='inspect after replacement') return;
       assert.equal(JSON.parse(reply.content[0].text).output.persisted_content_verified,true,JSON.stringify(reply));
-      serverBytes=f.savedFixture=await packageBytes('other');
-      const inspected=await client.callTool({name:'dock_operation_inspect',arguments:{operation_id:'first-save'}});
-      const {outcome}=JSON.parse(inspected.content[0].text).output;
+      const saves=f.saves;
+      if (replayAfterReplacement) {
+        const unchanged=JSON.parse((await client.callTool(save)).content[0].text);
+        assert.equal(unchanged.output.persisted_content_verified,true);
+      }
+      const replacement=await packageBytes('other');
+      assert.equal(replacement.length,savedFixture.length);
+      assert.notDeepEqual(replacement,savedFixture);
+      serverBytes=f.savedFixture=replacement;
+      const checked=await client.callTool(replayAfterReplacement?save:{name:'dock_operation_inspect',arguments:{operation_id:'first-save'}});
+      const result=JSON.parse(checked.content[0].text);
+      const outcome=replayAfterReplacement?result:result.output.outcome;
       assert.equal(outcome.status,'SUCCEEDED');
-      assert.equal(outcome.output.persisted_content_verified,false);
-    },{path,conflict_policy:'replace'});
+      assert.equal(outcome.output.persisted_content_verified,false,'the replacement cannot be verified by the old Save receipt');
+      if (replayAfterReplacement) {
+        assert.equal(outcome.next_step?.tool,'dock_action_run');
+        assert.equal(outcome.next_step?.arguments.action_key,'package.save_as');
+        assert.equal(outcome.next_step?.arguments.parameters.conflict_policy,'fail');
+      }
+      assert.equal(f.saves,saves);
+      assert.deepEqual(serverBytes,replacement);
+    },parameters);
     assert.equal(checkpoint.action_key,'package.save_checkpoint');
     assert.equal(checkpoint.status,'SUCCEEDED');
     assert.equal(checkpoint.output.persisted_content_verified,scenario!=='checkpoint replaced before reread');

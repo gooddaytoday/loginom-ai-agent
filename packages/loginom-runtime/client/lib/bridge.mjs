@@ -1391,8 +1391,8 @@ export async function createBridge(config, session, { browserTransport: managedB
                     reason:'SAVE_STATE_UNCONFIRMED',instruction:'Start browser recovery for this save yourself; do not ask the user to act in the interface.'}}:{})})});
               }
               if(admission && savedOutcome.operation_id===lastSavedPackage?.operation_id) {
-                const refreshVersion = request.params.name === 'dock_operation_inspect' && admission.confirmedFileVersion;
-                if(!admission.savedGraph || refreshVersion) {
+                // A retained receipt can establish the original Save, but only a fresh read can verify its current file.
+                if(!admission.savedGraph || admission.confirmedFileVersion) {
                   await readSaveGraph(admission,savedOutcome.operation_id,session.metadata.workspacePreparation?.state,
                     !workspaceBindingAdvice && savedOutcome.cleanup_complete===true ? savedState : undefined);
                 } else if (savedFileRead) {
@@ -1418,13 +1418,19 @@ export async function createBridge(config, session, { browserTransport: managedB
             // Keep the native operation receipt for reconciliation. The delivered
             // Save can also attest to the separately verified persisted graph.
             let delivered = outcome;
-            if (userProfile && ownedConfirmation && !copyAction
-                && savedOutcome.operation_id===lastSavedPackage?.operation_id && confirmedSavedFileVersion(admission)
-                && admission.savedFile?.packageGraphMatch === true
+            if (userProfile && ownedConfirmation && !copyAction && savedOutcome.operation_id===lastSavedPackage?.operation_id) {
+              const currentVersion = confirmedSavedFileVersion(admission);
+              const verified = !!currentVersion && admission.savedFile?.packageGraphMatch === true
                 && admission.savedFile.evidence?.workflowGuidMatch === true && admission.savedGraph?.status === 'compared'
-                && !admission.savedGraph.changes.length && !admission.savedGraph.unchecked_sorting.length) {
-              const verified = {...savedOutcome, output:{...savedOutcome.output, persisted_content_verified:true}};
-              delivered = outcome === savedOutcome ? verified : {...outcome, output:{...outcome.output, outcome:verified}};
+                && !admission.savedGraph.changes.length && !admission.savedGraph.unchecked_sorting.length;
+              const unverifiedReplay = saveRequest && !newlyConfirmed && admission.confirmedFileVersion && !currentVersion;
+              if (verified || unverifiedReplay) {
+                const checked = {...savedOutcome, output:{...savedOutcome.output, persisted_content_verified:verified}};
+                if (unverifiedReplay) checked.next_step = {tool:'dock_action_run',
+                  arguments:{action_key:'package.save_as',parameters:{conflict_policy:'fail'}},
+                  instruction:'Версия текущего файла .lgp не подтверждена. Проверьте файл. Чтобы сохранить открытую версию пакета отдельно, укажите новый свободный путь .lgp в своей папке Loginom и новый operation_id.'};
+                delivered = outcome === savedOutcome ? checked : {...outcome, output:{...outcome.output, outcome:checked}};
+              }
             }
             const reply = copyAction ? actionReply(outcome, { userProfile })
               : deliverAction(delivered, request.params.name === 'dock_workspace_observe');
