@@ -1,5 +1,5 @@
 import { closeSync, openSync } from "node:fs"
-import { copyFile, mkdir, mkdtemp, rm } from "node:fs/promises"
+import { chmod, copyFile, mkdir, mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { parseArgs } from "node:util"
@@ -75,6 +75,8 @@ const artifactHash = { deb: await hash(deb), appimage: appimage ? await hash(app
 
 const tests = resolve(import.meta.dir, "..")
 
+const testFiles = ["docker/installed-smoke.mjs", "docker/working-screen.mjs", "shutdown-validation.mjs"]
+
 type Report = (typeof targets)[number] & {
   status: "PASS" | "FAIL"
   phase: string
@@ -98,6 +100,18 @@ for (const target of targets) {
 
   try {
     await copyFile(join(import.meta.dir, "Dockerfile"), join(context, "Dockerfile"))
+
+    // The guest runs as UID 1200, even when the checkout was created under a private umask.
+    const testMount = join(context, "test")
+    await mkdir(join(testMount, "docker"), { recursive: true })
+    await chmod(testMount, 0o755)
+    await chmod(join(testMount, "docker"), 0o755)
+
+    for (const file of testFiles) {
+      const target = join(testMount, file)
+      await copyFile(join(tests, file), target)
+      await chmod(target, 0o644)
+    }
 
     if (target.kind === "deb") await copyFile(deb, join(context, "agent.deb"))
     else await Bun.write(join(context, "depends"), await control("Depends"))
@@ -149,7 +163,7 @@ for (const target of targets) {
         "--security-opt",
         "apparmor=unconfined",
         "--mount",
-        `type=bind,src=${tests},dst=/test,readonly`,
+        `type=bind,src=${testMount},dst=/test,readonly`,
         ...(target.kind === "appimage"
           ? ["--mount", `type=bind,src=${appimage},dst=/artifact/agent.AppImage,readonly`]
           : []),

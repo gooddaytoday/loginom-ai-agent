@@ -5,7 +5,7 @@
 // Runs on the Node bundled with the installed Desktop (`resources/loginom/bin/node[.exe]`, Node 24), on Linux and
 // Windows, as the ordinary user whose profile it is, without XDG or database overrides. The provider key is made up; it
 // is compared, never printed. The Desktop backend password stays in memory.
-//   node live.mjs old --app <Desktop executable> --label <release> --state <dir> [--connection-url <loopback /app/>]
+//   node live.mjs old --app <Desktop executable> --label <release> --state <dir> [--connection-url <loopback /app/> | --connection-fixture-port <port>]
 //   node live.mjs v2 --bin <opencode> --state <dir> --path serve|migrate [--profile <absolute CLI profile root> [--channel dev]]
 import { spawn, spawnSync } from "node:child_process"
 import crypto from "node:crypto"
@@ -15,6 +15,7 @@ import http from "node:http"
 import os from "node:os"
 import path from "node:path"
 import { verifyAttachments } from "./attachments.mjs"
+import { loginPage } from "./loginom-fixture.mjs"
 
 const win = process.platform === "win32"
 const home = os.homedir()
@@ -24,6 +25,7 @@ const args = Object.fromEntries(
     .flatMap((value, index, all) => (value.startsWith("--") ? [[value.slice(2), all[index + 1]]] : [])),
 )
 const KEY = "b33-made-up-provider-key"
+const PASSWORD = "b33-made-up-loginom-password"
 const modelId = args.model ?? "b33stub/b33-model"
 const [PROVIDER, MODEL] = modelId.split("/")
 const SKILL = "b33-sales-summary"
@@ -68,8 +70,12 @@ async function old() {
     skill,
     `---\nname: ${SKILL}\ndescription: Сводка продаж по регионам.\n---\n\nСгруппируй строки по региону.\n`,
   )
-  const connectionURL = args["connection-url"] ?? "http://127.0.0.1:9/"
-  if (args["connection-url"]) {
+  const fixturePort = args["connection-fixture-port"] === undefined ? undefined : Number(args["connection-fixture-port"])
+  if (fixturePort !== undefined && (!Number.isInteger(fixturePort) || fixturePort < 1 || fixturePort > 65535 || args["connection-url"]))
+    throw new Error("provide a valid connection fixture port or --connection-url")
+  const connectionURL = args["connection-url"] ?? `http://127.0.0.1:${fixturePort ?? 9}/${fixturePort ? "app/" : ""}`
+  const fixtureConnection = fixturePort !== undefined || args["connection-url"] !== undefined
+  if (fixtureConnection) {
     const url = new URL(connectionURL)
     const addresses = await lookup(url.hostname, { all: true })
     if (
@@ -83,9 +89,14 @@ async function old() {
   }
   const model = await mock(Number(args["model-port"] ?? 20000 + crypto.randomInt(10000)))
   const report = { label: required("label"), model: modelId, modelPort: model.port, home, places, directories }
-  const app = launch(required("app"), 20000 + crypto.randomInt(10000), path.join(state, "desktop.log"))
+  let localLogin, app, cdp
   try {
-    const cdp = await connect(app.port)
+    if (fixturePort !== undefined) localLogin = await loginomFixture(fixturePort)
+    const env = fixtureConnection
+      ? { ...process.env, LOGINOM_AI_AGENT_KNOWLEDGE_ENDPOINT: `http://127.0.0.1:${model.port}/knowledge` }
+      : process.env
+    app = launch(required("app"), 20000 + crypto.randomInt(10000), path.join(state, "desktop.log"), env)
+    cdp = await connect(app.port)
     // The window's own way to its backend; the password is not written anywhere.
     await until("Desktop preload", 30_000, () =>
       cdp.evaluate("typeof window.api?.awaitInitialization === 'function'", 2_000),
@@ -151,7 +162,7 @@ async function old() {
           const deadline = Date.now() + 540_000
           const check = async (tries) => {
             const attempt = await window.api.loginom
-              .check({ revision: view.revision, url: ${JSON.stringify(connectionURL)}, username: "b33", password: { operation: "replace", value: "b33-made-up-loginom-password" } })
+              .check({ revision: view.revision, url: ${JSON.stringify(connectionURL)}, username: "b33", password: { operation: "replace", value: ${JSON.stringify(PASSWORD)} } })
               .then((value) => ({ ok: true, value, tries }), (error) => ({ ok: false, error: String(error?.message ?? error), tries }))
             if (attempt.ok || Date.now() > deadline) return attempt
             await new Promise((resolve) => setTimeout(resolve, 10_000))
@@ -165,17 +176,42 @@ async function old() {
                 .save({ revision: view.revision, validationId: attempt.value.validationId })
                 .then((value) => ({ ok: true, state: value.state, generation: value.generation, url: value.url, hasPassword: value.hasPassword }), (error) => ({ ok: false, error: String(error?.message ?? error) }))
             : undefined
+          if (${fixtureConnection}) {
+            if (!saved?.ok) throw Error("FIXTURE_CONNECTION_SAVE_FAILED")
+
+            const settle = Date.now() + 30_000
+            let persisted
+
+            while (Date.now() < settle) {
+              const status = await window.api.loginom.read()
+              if (Date.now() < settle && status.generation === 1 && status.hasPassword === true) {
+                persisted = status
+                break
+              }
+              await new Promise((resolve) => setTimeout(resolve, 250))
+            }
+
+            if (!persisted) throw Error("FIXTURE_CONNECTION_DID_NOT_SETTLE")
+
+            Object.assign(saved, { state: persisted.state, generation: persisted.generation, hasPassword: persisted.hasPassword })
+          }
           return { before: { state: view.state, generation: view.generation }, tries: attempt.tries, browser: attempt.ok ? attempt.value.browser : attempt.error, saved }
         })()`,
         // On Windows the host first checks the bundled runtime files; with Defender this takes minutes.
         600_000,
       )
-      .catch((error) => ({ error: String(error.message ?? error) }))
+      .catch((error) => {
+        if (fixtureConnection) throw error
+
+        return { error: String(error.message ?? error) }
+      })
     report.sessions = await collect(call)
     report.modelCalls = model.calls.length
     report.close = await close(cdp, app, server)
   } finally {
-    stop(app)
+    cdp?.socket.close()
+    if (app) stop(app)
+    localLogin?.close()
     model.server.close()
   }
   report.databases = find(home, (name) => /^loginom-ai-agent.*\.db$/.test(name)).map((file) =>
@@ -505,12 +541,61 @@ function listening(child) {
   })
 }
 
+async function requestJSON(request) {
+  const chunks = []
+  for await (const chunk of request) chunks.push(chunk)
+  return JSON.parse(Buffer.concat(chunks).toString())
+}
+
+async function loginomFixture(port) {
+  const server = http.createServer(async (request, response) => {
+    const route = new URL(request.url, "http://127.0.0.1").pathname
+    if (request.method === "GET" && route === "/app/") {
+      response.writeHead(200, { "content-type": "text/html" })
+      return response.end(loginPage())
+    }
+    if (request.method === "POST" && route === "/fixture-logout") {
+      response.writeHead(204)
+      return response.end()
+    }
+    if (request.method === "POST" && route === "/fixture-login") {
+      const input = await requestJSON(request).catch(() => undefined)
+      response.writeHead(input?.username === "b33" && input.password === PASSWORD ? 204 : 403)
+    } else response.writeHead(404)
+    response.end()
+  })
+  await new Promise((resolve, reject) => {
+    server.once("error", reject)
+    server.listen(port, "127.0.0.1", resolve)
+  })
+  return server
+}
+
 // An OpenAI-compatible model that answers by the script embedded in the last user message (as the B3.1 fixtures)
 // and remembers the authorization header of every call in memory.
 async function mock(port) {
   const calls = []
   const server = http.createServer(async (request, response) => {
     const url = new URL(request.url, "http://127.0.0.1")
+    if (url.pathname === "/knowledge" && request.method === "POST") {
+      try {
+        const rpc = await requestJSON(request)
+        if (rpc.id === undefined) {
+          response.writeHead(202)
+          return response.end()
+        }
+        const result = rpc.method === "initialize"
+          ? { protocolVersion: rpc.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "fixture", version: "1" } }
+          : { tools: ["find", "search", "read", "grep", "glob", "list", "tree"].map((name) => ({
+              name, inputSchema: { type: "object" },
+            })) }
+        response.writeHead(200, { "content-type": "application/json" })
+        return response.end(JSON.stringify({ jsonrpc: "2.0", id: rpc.id, result }))
+      } catch {
+        response.writeHead(400)
+        return response.end()
+      }
+    }
     if (url.pathname.endsWith("/models")) {
       response.writeHead(200, { "content-type": "application/json" })
       return response.end(JSON.stringify({ object: "list", data: [{ id: MODEL, object: "model" }] }))
@@ -527,9 +612,7 @@ async function mock(port) {
     }
   })
   async function answer(request, response) {
-    const chunks = []
-    for await (const chunk of request) chunks.push(chunk)
-    const body = JSON.parse(Buffer.concat(chunks).toString())
+    const body = await requestJSON(request)
     if (body.model !== MODEL) {
       response.writeHead(400)
       return response.end("unexpected fixture model")
@@ -642,16 +725,17 @@ async function collect(call) {
   return [...seen.values()]
 }
 
-function launch(executable, port, logFile) {
+function launch(executable, port, logFile, env) {
   const log = fs.openSync(logFile, "w")
   const child = win
-    ? spawn(executable, [`--remote-debugging-port=${port}`], { stdio: ["ignore", log, log], windowsHide: false })
+    ? spawn(executable, [`--remote-debugging-port=${port}`], { stdio: ["ignore", log, log], windowsHide: false, env })
     : spawn(
         "xvfb-run",
         ["-a", "-s", "-screen 0 1280x800x24", executable, "--no-sandbox", `--remote-debugging-port=${port}`],
         {
           stdio: ["ignore", log, log],
           detached: true,
+          env,
         },
       )
   return { child, port, log }

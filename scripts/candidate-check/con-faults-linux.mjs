@@ -130,7 +130,8 @@ async function initialize(name) {
   if (name === "ui02") {
     const trigger = await catalogIndicator("before-save")
     await trigger.click()
-    await expect(page.getByRole("button", { name: /^(Connect|Подключить)$/ })).toBeVisible()
+    const loginomPanel = page.getByLabel("Loginom", { exact: true })
+    await expect(loginomPanel.getByRole("button", { name: /^(Connect|Подключить)$/ })).toBeVisible()
     await screenshot("ui02-public-stand-action")
     await page.keyboard.press("Escape")
   }
@@ -244,7 +245,21 @@ async function con01() {
   await restart()
   assert.equal((await active()).generation, 1)
   await expect(field("Username", "Пользователь")).toHaveValue("first-user")
-  await validated()
+
+  if (process.env.LOGINOM_AI_AGENT_TEST_VERIFY_RUNTIME === "1") {
+    // Observe the cold-start service, since checking before restart uses a different process tree.
+    const { watchRuntime } = await import("./pkg02-runtime-linux.mjs")
+    const runtime = await watchRuntime(join(dirname(executablePath), "resources"), join(evidence, "runtime-paths.json"), backend.pid)
+
+    try {
+      await validated()
+      const userData = await application.evaluate(({ app }) => app.getPath("userData"))
+      await runtime.verify(userData)
+    } finally {
+      runtime.stop()
+    }
+  } else await validated()
+
   const phases = new Set()
   const files = await readdir(profile, { recursive: true })
   for (const file of files.filter((entry) => /\.(?:jsonl|log)$/.test(entry))) {
