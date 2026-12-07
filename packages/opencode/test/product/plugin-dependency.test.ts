@@ -49,43 +49,47 @@ const tuiLayer = (directory: string) =>
 const pluginPackage = await Bun.file(new URL("../../../plugin/package.json", import.meta.url)).json()
 const publicName = "@opencode-ai/plugin"
 
-server.instance("server config requests the public plugin package in the background", () =>
-  Effect.gen(function* () {
-    serverRequests.length = 0
-    const test = yield* TestInstance
-    const fs = yield* FSUtil.Service
-    yield* fs.makeDirectory(`${test.directory}/.loginom-ai-agent`, { recursive: true })
-    yield* Config.use.get()
-    yield* Config.use.waitForDependencies()
-
-    const added = serverRequests.flatMap((request) => request.add)
-    expect(added.length).toBeGreaterThan(0)
-    expect(added.map((item) => item.name)).toEqual(added.map(() => publicName))
-    expect(added.map((item) => item.version)).toEqual(added.map(() => pluginPackage.version))
-  }),
-)
-
-server.instance("a clean standalone CLI installs the plugin SDK once when an extension needs it", () =>
+server.instance("server config with a package manifest installs the public plugin package in the background", () =>
   Effect.gen(function* () {
     const test = yield* TestInstance
     const fs = yield* FSUtil.Service
     const dir = `${test.directory}/.loginom-ai-agent`
     yield* fs.makeDirectory(dir, { recursive: true })
-    const previous = process.env.LOGINOM_AI_AGENT_CLI_ROOT
-    process.env.LOGINOM_AI_AGENT_CLI_ROOT = test.directory
-    try {
-      yield* Config.use.get()
-      const requests = () => serverRequests.filter((request) => request.dir === dir)
-      expect(requests()).toHaveLength(0)
-      yield* Effect.all([Config.use.waitForDependencies(), Config.use.waitForDependencies()], { concurrency: 2 })
-      yield* Config.use.waitForDependencies()
-      expect(requests().map((request) => request.add)).toEqual([[pluginDependency()]])
-    } finally {
-      if (previous === undefined) delete process.env.LOGINOM_AI_AGENT_CLI_ROOT
-      else process.env.LOGINOM_AI_AGENT_CLI_ROOT = previous
-    }
+    yield* fs.writeJson(`${dir}/package.json`, { dependencies: { "local-extension-dependency": "1.0.0" } })
+    yield* Config.use.get()
+    yield* Effect.yieldNow
+
+    expect(serverRequests.filter((request) => request.dir === dir).map((request) => request.add)).toEqual([
+      [pluginDependency()],
+    ])
   }),
 )
+
+for (const mode of ["source server", "standalone CLI"]) {
+  server.instance(`a clean ${mode} installs the plugin SDK once when an extension needs it`, () =>
+    Effect.gen(function* () {
+      const test = yield* TestInstance
+      const fs = yield* FSUtil.Service
+      const dir = `${test.directory}/.loginom-ai-agent`
+      yield* fs.makeDirectory(dir, { recursive: true })
+      const previous = process.env.LOGINOM_AI_AGENT_CLI_ROOT
+      if (mode === "standalone CLI") process.env.LOGINOM_AI_AGENT_CLI_ROOT = test.directory
+      else delete process.env.LOGINOM_AI_AGENT_CLI_ROOT
+      try {
+        yield* Config.use.get()
+        yield* Effect.yieldNow
+        const requests = () => serverRequests.filter((request) => request.dir === dir)
+        expect(requests()).toHaveLength(0)
+        yield* Effect.all([Config.use.waitForDependencies(), Config.use.waitForDependencies()], { concurrency: 2 })
+        yield* Config.use.waitForDependencies()
+        expect(requests().map((request) => request.add)).toEqual([[pluginDependency()]])
+      } finally {
+        if (previous === undefined) delete process.env.LOGINOM_AI_AGENT_CLI_ROOT
+        else process.env.LOGINOM_AI_AGENT_CLI_ROOT = previous
+      }
+    }),
+  )
+}
 
 server.instance("tui config requests the public plugin package in the background", () =>
   Effect.gen(function* () {
