@@ -1250,6 +1250,7 @@ export default {
   "changes.error.notApplied": "Действие не применено. Проверьте пакет в Loginom.",
   "changes.error.tooLarge": "Пакет слишком большой для этого действия.",
   "changes.error.busy": "Пакет занят. Закройте его в Loginom и попробуйте ещё раз.",
+  "changes.error.originalBusy": "Исходный пакет занят. Закройте его в Loginom и повторите действие.",
   "changes.error.exists": "Пакет по этому пути уже существует.",
   "changes.error.forbidden": "Нет прав на это действие.",
   "changes.error.saveForbidden": "Нет прав для сохранения новой версии в папке «{{folder}}».",

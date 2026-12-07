@@ -101,7 +101,12 @@ export function registerPackageCopy(ctx: Plugin.Context, access: {
     const { code, data } = result.value.failure
     switch (code) {
       case "package_busy": {
-        if (data.kind !== "other_conversation") return call.error("package_busy", "Пакет занят.", data)
+        if (data.kind !== "other_conversation") {
+          if (request.action === "replace-original" || request.action === "restore-previous")
+            return call.error("package_busy", "Исходный пакет занят. Закройте его в Loginom и повторите действие.",
+              { ...data, next_step: "close_original_and_retry" })
+          return call.error("package_busy", "Пакет занят.", data)
+        }
         const access = await visiblePackageAccess(
           { packagePath: data.packagePath, kind: data.kind, sessionId: data.sessionID },
           (id) => ctx.session.get({ sessionID: id }),

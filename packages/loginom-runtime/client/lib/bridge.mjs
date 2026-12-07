@@ -513,9 +513,9 @@ export async function createBridge(config, session, { browserTransport: managedB
     server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [...structuredClone(catalog.tools), ...recovery.listTools(browserTools)] }));
     const stateCheck = () => new PackageCopyError('state_check_required');
     const notApplied = () => Object.assign(new PackageCopyError('not_applied'), {noEffect:true});
-    const invokeCopyTool = (name, args, signal) => {
+    const invokeCopyTool = (name, args, signal, bindOpenOnly = false) => {
       if (signal?.aborted) throw notApplied();
-      return callTool({params:{name,arguments:args}}, {signal}, null, undefined, undefined, true);
+      return callTool({params:{name,arguments:args}}, {signal,bindOpenOnly}, null, undefined, undefined, true);
     };
     const forgetCopyPreparation = () => {
       session.metadata.workspaceReady = false;
@@ -578,15 +578,22 @@ export async function createBridge(config, session, { browserTransport: managedB
         await executePackageSave('package.save_checkpoint', path, 'package-copy-checkpoint-' + randomUUID(), signal);
         if ((await copyStorage.workspace(path))?.modified !== false) throw stateCheck();
       },
-      async prepareSave(source, sourceHash, path, previous, signal) {
+      async prepareSave(source, sourceHash, path, previous, signal, savedSource) {
         const prepared = session.metadata.workspacePreparation?.state;
-        if (session.metadata.workspaceReady !== true || prepared?.package_ref?.path !== source
-            || !await copyStorage.workspace(source)) {
+        const opened = await copyStorage.workspace(source);
+        if (session.metadata.workspaceReady !== true || prepared?.package_ref?.path !== source || !opened) {
+          // A writable Open normalizes the internal name of published versions and backups.
+          const openReadOnly = savedSource && !opened;
+          if (openReadOnly) {
+            signal?.throwIfAborted();
+            await copyStorage.openSaveSource(source, sourceHash);
+          }
           const response = await invokeCopyTool('dock_prepare', {
             operation_id:'package-copy-open-' + randomUUID(), intent:'open_package', package_path:source,
-          }, signal);
+          }, signal, openReadOnly);
           const result = JSON.parse(response.content[0].text);
-          if (result.prepared !== true || result.workspace?.package_ref?.path !== source) throw notApplied();
+          if (result.prepared !== true || result.workspace?.package_ref?.path !== source
+              || openReadOnly && result.workspace.package_ref.read_only !== true) throw notApplied();
         }
         async function verify() {
           if ((await copyStorage.workspace(source))?.modified !== false
@@ -821,6 +828,7 @@ export async function createBridge(config, session, { browserTransport: managedB
               async prepare({ recoverOnly, refreshVerified, request: originalRequest }) {
                 if (!config.loginomUrl) throw new Error('Workspace preparation requires the configured Loginom URL');
                 const options = {...workspaceOptions(originalRequest),captureFailure:true,recoverInterruptedRead,
+                  bindOpenOnly:copyAction && extra.bindOpenOnly === true,
                   copySourcePath:edit?.originalPath??null};
                 if(privatePackage){
                   if(recoverOnly)throw Error('Reconcile the original package preparation using its server package_path; do not upload again');

@@ -129,6 +129,37 @@ export function packageCopyStorage(page, {url, account}) {
     }
     if (await digest(target) !== expected || await evaluate('exists', part)) throw uncertain();
   }
+  async function openVerifiedPackage(path, deadline, readOnlyFor, working = false) {
+    let pending;
+    const verified = {verifyVersion:true, oversizedMetadata:true};
+    const missing = () => Error('LOGINOM_PACKAGE_VIEW_FILE_NOT_FOUND');
+    try {
+      const opened = await read(path, maxCopyPackageBytes, {...verified, async withVersion(before) {
+        const readOnly = await readOnlyFor(before);
+        const settleUntil = Math.min(deadline, Date.now() + 5_000);
+        pending = await page.evaluateHandle(native, {...input, mode:'open-view', path, readOnly, working, settleUntil});
+        if (!await pending.evaluate(value => !!value?.show)) {
+          if (!await evaluate('exists', path)) throw missing();
+          throw uncertain();
+        }
+        // Keep the first read share through OpenPackage and confirm the same
+        // bytes and publication mode before exposing the new package.
+        const after = await read(path, 0, verified).catch(() => null);
+        if (!after || after.hash !== before.hash || after.size !== before.size || after.mtime !== before.mtime ||
+            await readOnlyFor(before) !== readOnly)
+          throw Error('LOGINOM_PACKAGE_VIEW_FILE_CHANGED');
+        return {readOnly};
+      }});
+      if (!opened) throw missing();
+      if (!await pending.evaluate(value => value.show())) throw uncertain();
+      return opened;
+    } finally {
+      if (pending) {
+        try { await pending.evaluate(value => value?.release?.()); }
+        finally { await pending.dispose(); }
+      }
+    }
+  }
   return {
     read,
     digest,
@@ -200,36 +231,12 @@ export function packageCopyStorage(page, {url, account}) {
         if (await evaluate('exists', part) || await evaluate('exists', path)) throw uncertain();
       } catch { throw uncertain(); }
     },
-    async openVerifiedView(path, deadline, isPublished) {
-      let pending;
-      const verified = {verifyVersion:true, oversizedMetadata:true};
-      const missing = () => Error('LOGINOM_PACKAGE_VIEW_FILE_NOT_FOUND');
-      try {
-        const opened = await read(path, maxCopyPackageBytes, {...verified, async withVersion(before) {
-          const readOnly = await isPublished(before);
-          const settleUntil = Math.min(deadline, Date.now() + 5_000);
-          pending = await page.evaluateHandle(native, {...input, mode:'open-view', path, readOnly, settleUntil});
-          if (!await pending.evaluate(value => !!value?.show)) {
-            if (!await evaluate('exists', path)) throw missing();
-            throw uncertain();
-          }
-          // Keep the first read share through OpenPackage and confirm the same
-          // bytes and publication mode before exposing the new package.
-          const after = await read(path, 0, verified).catch(() => null);
-          if (!after || after.hash !== before.hash || after.size !== before.size || after.mtime !== before.mtime ||
-              await isPublished(before) !== readOnly)
-            throw Error('LOGINOM_PACKAGE_VIEW_FILE_CHANGED');
-          return {readOnly};
-        }});
-        if (!opened) throw missing();
-        if (!await pending.evaluate(value => value.show())) throw uncertain();
-        return opened;
-      } finally {
-        if (pending) {
-          try { await pending.evaluate(value => value?.release?.()); }
-          finally { await pending.dispose(); }
-        }
-      }
+    openVerifiedView:openVerifiedPackage,
+    openSaveSource(path, expected) {
+      return openVerifiedPackage(path, Date.now() + 5_000, before => {
+        if (before.hash !== expected) throw new PackageCopyError('copy_changed');
+        return true;
+      }, true);
     },
     async close(path, discard) {
       const state = await evaluate('workspace', path);
@@ -259,7 +266,7 @@ export function packageCopyStorage(page, {url, account}) {
   async function digest(path) { return (await read(path, 0, {allowEmpty:path.endsWith('.part')}))?.hash ?? null; }
 }
 
-async function native({origin, pathname, account, mode, path, target, discard, guard, maxSize, verifyVersion, readOnly, settleUntil}) {
+async function native({origin, pathname, account, mode, path, target, discard, guard, maxSize, verifyVersion, readOnly, working, settleUntil}) {
   const app = globalThis.bg?.app;
   const form = app?.Application?.FInstance?.FMainForm;
   const map = form?.FMapTree;
@@ -288,15 +295,16 @@ async function native({origin, pathname, account, mode, path, target, discard, g
   let writing = false;
   try {
     if (mode === 'open-view') {
-      const empty = () => bound() && map.PackageNodes?.Count === 0;
+      const count = working && readOnly ? map.PackageNodes?.Count : 0;
+      const available = () => bound() && map.PackageNodes?.Count === count && !packageNode();
       const homeMask = element => element.matches('.bg-mask-message[data-tid="MF;TF"]:not([role="dialog"],.x-message-box)');
       let blockers = visibleBlockers();
       // The authenticated home tab can still be loading when the file is ready.
-      while (empty() && blockers.length && blockers.every(homeMask) && Date.now() < settleUntil) {
+      while (available() && blockers.length && blockers.every(homeMask) && Date.now() < settleUntil) {
         await new Promise(resolve => setTimeout(resolve, 50));
         blockers = visibleBlockers();
       }
-      if (!empty() || blockers.length) throw Error('Package view workspace unavailable');
+      if (!available() || blockers.length) throw Error('Package view workspace unavailable');
       const menu = form.GetMainMenuForm();
       if (Date.now() >= settleUntil) throw Error('Package view deadline expired');
       const pkg = await session.OpenPackage(path, readOnly, !readOnly);
@@ -304,12 +312,12 @@ async function native({origin, pathname, account, mode, path, target, discard, g
       let attached = false;
       return {
         async show() {
-          if (!empty() || dialogOpen()) throw Error('Package view owner changed');
+          if (!available() || dialogOpen()) throw Error('Package view owner changed');
           await bg.ProxyObjectsHelper.GetObjectId(pkg);
-          if (!empty() || dialogOpen()) throw Error('Package view workspace changed');
+          if (!available() || dialogOpen()) throw Error('Package view workspace changed');
           const item = await menu.AddPackage(pkg);
           const node = packageNode();
-          if (!bound() || map.PackageNodes.Count !== 1 || !item || node?.Package !== pkg || readOnly && node.ReadOnly !== true)
+          if (!bound() || map.PackageNodes.Count !== count + 1 || !item || node?.Package !== pkg || readOnly && node.ReadOnly !== true)
             throw Error('Package view was not attached');
           attached = true;
           await menu.ShowPackage(item);
@@ -317,7 +325,7 @@ async function native({origin, pathname, account, mode, path, target, discard, g
         },
         async release() {
           // A fresh, unattached package was never available for user edits.
-          if (!attached && empty()) await session.ClosePackage(new Ref(pkg));
+          if (!attached && available()) await session.ClosePackage(new Ref(pkg));
         },
       };
     }

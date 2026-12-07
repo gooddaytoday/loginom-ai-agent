@@ -541,10 +541,12 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
     };
     delete next.preparedBackups[path];
     const replacement = {sourcePath:source, fingerprint:input.fingerprint, ...(input.recordID && {recordID:input.recordID})};
-    await replace({path, source, sourceHash, previous, backupPath, next, review, reuseBackup, replacement, result:output});
+    await replace({path, source, sourceHash, previous, backupPath, next, review, reuseBackup, replacement,
+      savedSource:!!version, result:output});
     return output;
 
-    async function replace({path, source, sourceHash, previous, backupPath, next, review, replacement, restore = false, reuseBackup = false, result}) {
+    async function replace({path, source, sourceHash, previous, backupPath, next, review, replacement,
+      restore = false, reuseBackup = false, savedSource = false, result}) {
       if (next.createdPackages?.[path]) {
         next.createdPackages = {...next.createdPackages};
         delete next.createdPackages[path];
@@ -554,7 +556,7 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
       abortBeforeDispatch(signal);
       await storage.close(path, false);
       await unlocked(path);
-      const executeSave = await prepareSave(source, sourceHash, path, previous, signal);
+      const executeSave = await prepareSave(source, sourceHash, path, previous, signal, savedSource || restore);
       if (signal?.aborted) throw notApplied();
       const backupPart = stage(backupPath);
       const oldSidecar = await storage.digest(sidecar(path));
