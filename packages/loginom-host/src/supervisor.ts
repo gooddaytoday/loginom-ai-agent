@@ -438,8 +438,11 @@ async function superviseProcess(
     if (!profile) return acknowledged
     // A kill request or IPC disconnect does not prove that the worker exited.
     if (!(await Promise.race([exited, delay(runtimeExitTimeout, undefined, { ref: false })]))) return false
-    return rm(profile, { recursive: true, force: true, maxRetries: 6, retryDelay: 200 })
-      .then(() => acknowledged, () => false)
+    for (let attempt = 0; attempt < 7; attempt++) {
+      if (attempt) await delay(attempt * 200)
+      if (await rm(profile, { recursive: true, force: true }).then(() => true, () => false)) return acknowledged
+    }
+    return false
   }
   const cancel = () => {
     void close().catch(() => undefined)
