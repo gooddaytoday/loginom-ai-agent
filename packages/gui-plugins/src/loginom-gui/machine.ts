@@ -754,6 +754,7 @@ export function view(state: State) {
   return {
     draft: form?.draft,
     status: form?.status,
+    loading: state.type === "loading",
     awaitingActivation: "submitted" in state && !!state.submitted,
     connected,
     reachable: connected?.reachable === true,

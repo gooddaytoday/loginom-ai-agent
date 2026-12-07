@@ -10,7 +10,9 @@ import type definition from "./index"
 import { stageDEntriesEnabled } from "./catalog"
 import { PackageViewButton, type PackageViewConnection } from "./package-view"
 import type { PackageSchemaNavigation } from "./package-schema/renderer"
-import { canRecover, loadedOutcome, transition, type Action, type Outcome, type Replacement } from "./package-changes-machine"
+import {
+  canRecover, loadedOutcome, transition, verifyViewer, type Action, type Outcome, type Replacement, type ViewerVerification,
+} from "./package-changes-machine"
 import { createPackageChangeActions, type PackageChangeActions } from "./package-changes-model"
 import { comparisonRows, nodeRows, packageChangeDiagram, type ChangesWithSchema, type PackageChanges } from "./package-changes-data"
 import type { FactRow } from "./package-changes-facts"
@@ -88,6 +90,7 @@ export function PackageChangesCard(props: {
   onSaved?: () => void
   openSchema?: (session: MountedSession, changes: ChangesWithSchema, actions: PackageChangeActions, button: HTMLButtonElement) => void
   connection?: PackageViewConnection
+  connectionPending?: (serverID: string) => boolean
   openStoredSchema?: PackageSchemaNavigation["openPackage"]
 }) {
   const ctx = usePlugin<typeof definition>()
@@ -96,6 +99,7 @@ export function PackageChangesCard(props: {
   const schemaOpenerID = () => `loginom-changes-schema-${card().turnID}`
   const actions = props.actions ?? createPackageChangeActions()
   const { state, send, setState } = actions
+
   const session = () => {
     if (props.actionsOnly) {
       const owner = props.session
@@ -137,6 +141,7 @@ export function PackageChangesCard(props: {
 
   onCleanup(() => {
     controller.abort()
+
     if (closeConfirmation && state().kind === "confirming") send({ kind: "cancel" })
     closeConfirmation?.()
   })
@@ -155,28 +160,40 @@ export function PackageChangesCard(props: {
 
   type Connection = NonNullable<ReturnType<typeof connection>>
 
-  const [originalConnection, setOriginalConnection] = createSignal<Connection>()
-  const [previewOwner, setPreviewOwner] = createSignal<Connection>()
+  const [viewerVerification, setViewerVerification] = createSignal<ViewerVerification<Connection>>({ kind: "unbound" })
 
-  createKeyed(connection, (bound) => {
-    if (!originalConnection()) setOriginalConnection(bound)
+  const originalConnection = createMemo(() => {
+    const verification = viewerVerification()
+
+    if (verification.kind !== "unbound") return verification.owner
   })
+
+  const viewerVerified = createMemo(() => viewerVerification().kind === "verified")
+
+  createKeyed(connection, (owner) => setViewerVerification((state) => verifyViewer(state, { kind: "bind", owner })))
 
   // Retry viewer verification when the journal recovers, without rebinding the card.
   createKeyed(() => {
-    const bound = originalConnection()
-    const initial = checkedOutcome()
+    const owner = originalConnection()
+    const outcome = checkedOutcome()
 
-    if (!bound || connection() !== bound || previewOwner() || journal() !== "fresh" || !initial ||
-        initial.kind === "unavailable" || initial.kind === "stale" || initial.kind === "discarded") return
+    if (!owner || connection() !== owner || viewerVerified() || journal() !== "fresh" || !outcome ||
+        !showsActions(outcome)) return
 
-    return { bound, initial }
-  }, ({ bound, initial }) => {
-    void readCopyOutcome(props.session, card(), controller.signal, bound.client).then((outcome) => {
-      if (!controller.signal.aborted && connection() === bound && checkedOutcome() === initial &&
-          initial.kind === outcome.kind && (!("path" in initial) || "path" in outcome && initial.path === outcome.path))
-        setPreviewOwner(bound)
-    }).catch(() => undefined)
+    return { owner, outcome }
+  }, (check) => {
+    setViewerVerification((state) => verifyViewer(state, { kind: "check", check }))
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(30_000)])
+
+    void readCopyOutcome(props.session, card(), signal, check.owner.client).catch((): Outcome => ({ kind: "unavailable" }))
+      .then((outcome) => {
+        if (controller.signal.aborted) return
+
+        const current = connection() === check.owner && checkedOutcome() === check.outcome
+        setViewerVerification((state) => verifyViewer(state, {
+          kind: "checked", check, outcome: current ? outcome : { kind: "unavailable" },
+        }))
+      })
   })
 
   const draftOwner = createMemo(() => {
@@ -191,6 +208,7 @@ export function PackageChangesCard(props: {
     const mountedState = state()
 
     if (mountedState.kind === "working" || mountedState.kind === "opening") send({ kind: "refresh" })
+
     if (mountedState.kind !== "loading" && !replacementRequest()?.check()) void readStatus()
 
     createKeyed(() => state().kind === "loading" && !replacementRequest()?.check(), () => void readStatus())
@@ -240,9 +258,11 @@ export function PackageChangesCard(props: {
 
       const current = state()
       const previous = checkedOutcome()
+
       const confirmed = previous?.kind === "replaced" || previous?.kind === "restored" ? previous
         : !check && current.outcome.kind === "saved" ? current.outcome
         : undefined
+
       const next = failed && confirmed ? confirmed : outcome
       const unchanged = JSON.stringify(next) === JSON.stringify(current.outcome)
 
@@ -302,13 +322,16 @@ export function PackageChangesCard(props: {
   const counts = createMemo(() => display().summary ?? nodeCounts(rows()))
   const comparison = createMemo(() => savedReview() ? undefined : comparisonRows(card().comparison))
   const diagram = createMemo(() => props.openSchema && packageChangeDiagram(display()))
+
   const replacementOutcome = (value: Outcome) =>
     value.kind === "replaced" || value.kind === "restored" || value.kind === "pendingReplace" || value.kind === "pendingRestore"
 
   const outcome = (): Outcome => {
     const checked = checkedOutcome()
+
     if (checked && replacementOutcome(checked)) return checked
     const current = state().outcome
+
     return replacementOutcome(current) ? { kind: "unavailable" } : current
   }
 
@@ -321,14 +344,31 @@ export function PackageChangesCard(props: {
   }
 
   const connected = () => {
-    const owner = previewOwner()
+    const verification = viewerVerification()
 
-    if (owner && connection() === owner) return owner
+    if (verification.kind === "verified" && connection() === verification.owner) return verification.owner
   }
 
-  const conversationPath = () => {
-    if (saved() || (!originalConnection() && !connection())) return viewPath()
+  const viewerChecking = () => {
+    const verification = viewerVerification()
+
+    return (verification.kind === "checking" || verification.kind === "waiting" && journal() !== "failed") &&
+      connection() === verification.owner
   }
+
+  const fallbackViewer = createMemo(() => {
+    const path = viewPath()
+
+    if (outcome().kind === "saved" || originalConnection() || !path) return
+
+    return {
+      disabled: !session(),
+      primary: outcome().kind !== "draft",
+      open(button: HTMLButtonElement) {
+        if (!connection()) void openPackage(path, button)
+      },
+    }
+  })
 
   const saved = () => {
     const value = outcome()
@@ -463,6 +503,7 @@ export function PackageChangesCard(props: {
       if (actionState.kind === "confirming") {
         const restoring = actionState.action === "restore"
         const detail = ctx.t(restoring ? "changes.restoreDetail" : "changes.confirmDetail", { name: card().packageName })
+
         const description = !restoring && stageDEntriesEnabled()
           ? `${detail} ${ctx.t("changes.dependencyReport")} · ${ctx.t("catalog.soon")}`
           : detail
@@ -478,6 +519,7 @@ export function PackageChangesCard(props: {
             danger: true,
           }).finally(() => {
             dispose()
+
             if (closeConfirmation === dispose) closeConfirmation = undefined
           })
         }))
@@ -535,6 +577,7 @@ export function PackageChangesCard(props: {
       const latest = mutatesCopy ? await latestReview(client, sessionID, controller.signal) : undefined
 
       const active = state()
+
       if (active.kind !== "working" || active.action !== action) return
 
       if (controller.signal.aborted || editing() || pendingReplacement() || journal() !== "fresh") {
@@ -566,6 +609,7 @@ export function PackageChangesCard(props: {
 
       if (action === "replace" || action === "restore") {
         const from = actionState.outcome
+
         const write = async () => {
           if (action === "restore") {
             if (from.kind === "replaced" || from.kind === "pendingRestore")
@@ -577,7 +621,9 @@ export function PackageChangesCard(props: {
           let selection: Replacement | undefined
 
           if (from.kind === "pendingReplace") selection = from.selection
+
           if (from.kind === "draft") selection = { sourcePath: card().copyPath, fingerprint: fingerprint ?? revision }
+
           if (from.kind === "saved" && from.fingerprint)
             selection = { sourcePath: from.path, fingerprint: from.fingerprint, recordID: from.recordID }
 
@@ -648,6 +694,7 @@ export function PackageChangesCard(props: {
 
   const status = () => {
     const value = outcome()
+
     if (pendingReplacement() && value.kind !== "replaced" && value.kind !== "restored") return ctx.t("changes.loading")
 
     switch (value.kind) {
@@ -827,21 +874,23 @@ export function PackageChangesCard(props: {
               </Button>
             )}
           </Show>
-          <Show when={conversationPath()} keyed>
+          <Show when={saved()?.path} keyed>
             {(path) => (
               <Button
                 size="small"
-                data-primary-action={outcome().kind === "draft" ? undefined : ""}
+                data-primary-action
                 data-journal-action
                 disabled={!session() || !ready()}
                 onClick={(event: MouseEvent & { currentTarget: HTMLButtonElement }) => void openPackage(path, event.currentTarget)}
               >
-                {ctx.t(saved() ? "changes.open" : "changes.loginom")}
+                {ctx.t("changes.open")}
               </Button>
             )}
           </Show>
-          <Show when={!diagram() && !props.actionsOnly && props.openStoredSchema && connected() && viewPath()}>
-            <Button size="small" onClick={() => {
+          {/* Reserve the stored schema action's space while its connection is being verified. */}
+          <Show when={!diagram() && !props.actionsOnly && props.openStoredSchema && viewPath() &&
+              (connected() || viewerChecking() || !originalConnection() && props.connectionPending?.(props.session.server.id))}>
+            <Button size="small" classList={{ invisible: !connected() }} disabled={!connected()} onClick={() => {
               const owner = session()
               const path = viewPath()
               const connection = connected()
@@ -856,6 +905,8 @@ export function PackageChangesCard(props: {
             path={viewPath()}
             generation={connected()?.generation}
             disabled={!ready()}
+            checking={!!viewPath() && viewerChecking()}
+            fallback={fallbackViewer()}
           />
           <Show when={packageReplacementEnabled && (outcome().kind === "draft" || saved()?.fingerprint)}>
             <Button

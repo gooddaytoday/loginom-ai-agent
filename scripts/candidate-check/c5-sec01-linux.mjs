@@ -4,6 +4,7 @@ import { lookup } from "node:dns/promises"
 import { basename, dirname, join, relative } from "node:path"
 import { _electron, expect } from "../../packages/app/node_modules/@playwright/test/index.mjs"
 import { verifyAttachments } from "../live-profiles/attachments.mjs"
+import { loginPage } from "../live-profiles/loginom-fixture.mjs"
 import { exportDiagnostics, zipCommand } from "./diagnostics-linux.mjs"
 
 const [root, executablePath, ...args] = process.argv.slice(2)
@@ -79,6 +80,21 @@ const network = Bun.serve({
   },
 })
 
+// Released snapshots can have a different port for the model and Loginom fixtures.
+const modelPort = old?.modelPort ?? network.port
+const modelRelay = modelPort !== network.port
+  ? Bun.serve({
+      hostname: "127.0.0.1",
+      port: modelPort,
+      fetch(request) {
+        const path = new URL(request.url).pathname
+        if (!path.startsWith("/v1/")) return new Response(null, { status: 404 })
+        return fetch(new Request(new URL(path, network.url), request))
+      },
+    })
+  : undefined
+const modelOrigin = (modelRelay ?? network).url.origin
+
 const replies = []
 const matches = []
 const seen = new Set()
@@ -88,9 +104,9 @@ let desktop
 let planted
 let step = "starting Desktop"
 try {
-  const modelList = await fetch(`${network.url.origin}/v1/models`).then((response) => response.json())
+  const modelList = await fetch(`${modelOrigin}/v1/models`).then((response) => response.json())
   require(modelList.data[0]?.id === "fixture", "local model fixture is unavailable")
-  const completion = await fetch(`${network.url.origin}/v1/chat/completions`, {
+  const completion = await fetch(`${modelOrigin}/v1/chat/completions`, {
     method: "POST",
     body: JSON.stringify({ model: "fixture" }),
   })
@@ -107,6 +123,7 @@ try {
   process.exitCode = 1
 } finally {
   await closeDesktop().catch(() => {})
+  modelRelay?.stop(true)
   network.stop(true)
 }
 
@@ -350,7 +367,7 @@ async function profileMigration() {
     (entry) =>
       entry.info?.model?.providerID === "test" &&
       entry.info.model.model === "fixture" &&
-      entry.info.providers?.test?.settings?.baseURL === `${network.url.origin}/v1`,
+      entry.info.providers?.test?.settings?.baseURL === `${modelOrigin}/v1`,
   ), "missing the migrated fixture provider")
   const key = JSON.parse(await readFile(join(snapshot, "pristine/data/auth.json"), "utf8")).test?.key
   require(typeof key === "string" && key, "missing the old fixture provider key")
@@ -639,35 +656,4 @@ async function command(program, ...args) {
   const bytes = Buffer.from(await new Response(child.stdout).arrayBuffer())
   require((await child.exited) === 0, `${program} failed`)
   return bytes
-}
-
-function loginPage() {
-  return `<!doctype html><title>Local SEC-01 fixture</title>
-<form id="login">
-  <label data-tid="LoginForm;Login;edtUsername"><input name="username" required></label>
-  <label data-tid="LoginForm;Login;edtPassword"><input name="password" type="password" required></label>
-  <button data-tid="LoginForm;Login;btnLogin">Login</button>
-</form>
-<button id="avatar" data-tid="MF;cntMain;tlbMainToolbar;btnAvatar" hidden>Account</button>
-<button id="logout" data-tid="MF;AppMenuForm;btnLogOut" hidden>Logout</button>
-<script>
-  const login = document.getElementById("login"), avatar = document.getElementById("avatar"), logout = document.getElementById("logout")
-  login.onsubmit = async (event) => {
-    event.preventDefault()
-    const input = Object.fromEntries(new FormData(login))
-    const reply = await fetch("/fixture-login", { method: "POST", body: JSON.stringify(input) })
-    if (!reply.ok) return
-    globalThis.bg = { app: { Application: { FInstance: { FMainForm: { FMapTree: { FServerConnection: { UserName: input.username } } } } } } }
-    login.reset()
-    login.hidden = true
-    avatar.hidden = false
-  }
-  avatar.onclick = () => { logout.hidden = false }
-  logout.onclick = async () => {
-    await fetch("/fixture-logout", { method: "POST" })
-    delete globalThis.bg
-    avatar.hidden = logout.hidden = true
-    login.hidden = false
-  }
-</script>`
 }

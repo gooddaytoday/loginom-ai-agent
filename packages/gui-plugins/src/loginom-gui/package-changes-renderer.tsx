@@ -19,11 +19,13 @@ function setup(
   schema: PackageSchemaNavigation,
   replacements: ReplacementRequests,
   connection: PackageViewConnection,
+  connectionPending: (serverID: string) => boolean,
 ) {
   ctx.add(TurnResultRenderer, {
     render(props) {
       const changes = createMemo(() => {
         let deferred = false
+
         for (const message of props.messages.toReversed()) {
           for (const part of message.content.toReversed()) {
             if (part.type !== "tool" || part.state.status !== "completed") continue
@@ -37,9 +39,11 @@ function setup(
                 deferred,
               }
             }
+
             if (part.state.metadata?.loginomCopyReviewDeferred === true) deferred = true
           }
         }
+
         return { deferred }
       })
 
@@ -58,6 +62,7 @@ function setup(
                       session={props.session}
                       replacements={replacements}
                       connection={connection}
+                      connectionPending={connectionPending}
                       openStoredSchema={schema.openPackage}
                       actions={schema.changeActions(props.session, key)}
                       openSchema={(session, changes, actions, button) => schema.openChanges(session, { key, changes, actions }, button)}
