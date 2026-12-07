@@ -7,6 +7,7 @@ import { makeEventListener } from "@solid-primitives/event-listener"
 import { useNavigate } from "@solidjs/router"
 import { createEffect, createMemo, on, onCleanup, onMount, Show, type Accessor } from "solid-js"
 import { Composer } from "@/composer/composer"
+import { ComposerEditor } from "@/composer/editor/editor"
 import { VoiceComposer } from "@/voice/composer"
 import { useComposerState } from "@/composer/persistence"
 import { createComposerControls } from "@/composer/selection"
@@ -604,6 +605,13 @@ export function ActiveSessionComposerRegion(props: {
           </SessionComposerLane>
           <SessionQueuePanel
             queue={props.model.queue}
+            renderEdit={() => (
+              <ComposerEditor
+                controller={props.model.queueEditor}
+                inlineEditLabel={language.t("session.queue.edit")}
+                suggestionBoundary={props.suggestionBoundary}
+              />
+            )}
             hidden={props.model.region.state.blocked()}
             sendLimit={props.model.composer.modelLimited() ? (props.model.composer.modelStatus ?? {}) : undefined}
           />

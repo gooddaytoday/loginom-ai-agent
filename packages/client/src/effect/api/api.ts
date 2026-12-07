@@ -621,6 +621,17 @@ export type ExperimentalSessionWaitOperation<E = never> = (
   input: ExperimentalSessionWaitInput,
 ) => Effect.Effect<ExperimentalSessionWaitOutput, E>
 
+export type ExperimentalSessionInboxHoldInput = {
+  readonly sessionID: Session.ID
+  readonly token: string
+  readonly active: boolean
+  readonly inboxID?: SessionMessage.ID | undefined
+}
+export type ExperimentalSessionInboxHoldOutput = void
+export type ExperimentalSessionInboxHoldOperation<E = never> = (
+  input: ExperimentalSessionInboxHoldInput,
+) => Effect.Effect<ExperimentalSessionInboxHoldOutput, E>
+
 export type ExperimentalSessionInstructionsEntryListInput = { readonly sessionID: Session.ID }
 export type ExperimentalSessionInstructionsEntryListOutput = ReadonlyArray<InstructionEntry.Info>
 export type ExperimentalSessionInstructionsEntryListOperation<E = never> = (
@@ -1521,6 +1532,7 @@ export interface ExperimentalSessionApi<E = never> {
   }
   readonly skill: ExperimentalSessionSkillOperation<E>
   readonly wait: ExperimentalSessionWaitOperation<E>
+  readonly inbox: { readonly hold: ExperimentalSessionInboxHoldOperation<E> }
   readonly instructions: {
     readonly entry: {
       readonly list: ExperimentalSessionInstructionsEntryListOperation<E>

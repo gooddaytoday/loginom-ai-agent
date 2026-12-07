@@ -1,7 +1,6 @@
 import { Option, Schema } from "effect"
 import type { PromptAttachment, SessionInboxInfo } from "@opencode/client/promise"
 import type { ComposerDelivery } from "@/composer/adapter"
-import type { ComposerStateTarget } from "@/composer/submission-state"
 import type { ContextItem, ImageAttachmentPart, PathAttachmentPart, Prompt } from "@/composer/state"
 import { appendPrompt, clonePrompt, isAttachment, promptLength } from "@/composer/prompt-parts"
 import type { NoteComment, NoteContextItem, TimelineQuoteSource } from "@/composer/schema"
@@ -16,22 +15,11 @@ export type RejectedPromptContext = {
   readonly sources?: readonly { key: string; source: TimelineQuoteSource }[]
 }
 
-export type EditStash = {
-  readonly prompt: Prompt
-  readonly cursor: number
-  readonly mode: "normal" | "shell"
-  readonly retry: ReturnType<ComposerStateTarget["retry"]["current"]>
-  readonly notes?: readonly NoteContextItem[]
-  readonly recovered?: readonly RejectedPromptContext[]
-}
-
-// The queued prompt loaded in the composer. `stash` is the draft the composer held before the first row opened; every
-// way out of the edit puts it back. `pin` tags the media pin started when this row opened.
+// The queued prompt being edited. `pin` tags the media pin started when this row opened.
 export type ActiveEdit = {
   readonly id: string
   readonly item: QueuedPrompt
   readonly pin: number
-  readonly stash: EditStash
 }
 
 export type QueueRow = {
@@ -139,7 +127,7 @@ export type QueueEvent =
       readonly prompt: Prompt
       readonly recovery: RejectedPromptContext
     }
-  | { readonly type: "edit.start"; readonly id: string; readonly reverted: boolean; readonly draft: EditStash }
+  | { readonly type: "edit.start"; readonly id: string; readonly reverted: boolean }
   | { readonly type: "edit.mediaPinned"; readonly attempt: number; readonly blobs: ReadonlyMap<string, BlobReference> }
   | { readonly type: "edit.cancel" }
   | {
@@ -197,10 +185,11 @@ const CONFLICT_TOAST = {
 
 export type QueueEffect =
   | { readonly type: "draft.load"; readonly prompt: Prompt; readonly cursor: number; readonly item: QueuedPrompt }
-  // `keep` is the prompt the edit was loaded from: changes made to it join the restored draft.
-  | { readonly type: "draft.restore"; readonly stash: EditStash; readonly focus: boolean; readonly keep?: QueuedPrompt }
+  // `keep` is the original prompt when an interrupted edit should preserve its changes for recovery.
+  | { readonly type: "edit.close"; readonly focus: boolean; readonly keep?: QueuedPrompt; readonly key?: QueueToastKey }
+  | { readonly type: "edit.recover"; readonly prompt: Prompt; readonly notes: readonly NoteContextItem[]; readonly key?: QueueToastKey }
   | { readonly type: "draft.pinned"; readonly blobs: ReadonlyMap<string, BlobReference> }
-  // `focus: false` after unmount, when the merge lands in the session's saved draft.
+  // `focus: false` lets a completed undo update its saved draft after unmount.
   | {
       readonly type: "draft.merge"
       readonly prompt: Prompt
@@ -245,26 +234,7 @@ export function transitionQueue(state: QueueState, event: QueueEvent): QueueTran
 
   if (event.type === "inbox.synced") return synced(state, event.items)
 
-  if (event.type === "draft.recover") {
-    if (state.status !== "editing" && state.status !== "editing-while-mutating")
-      return changed(state, [event])
-
-    const stash = state.edit.stash
-    const prompt = mergePrompt(stash.prompt, event.prompt)
-
-    return changed({
-      ...state,
-      edit: {
-        ...state.edit,
-        stash: {
-          ...stash,
-          prompt,
-          cursor: promptLength(prompt),
-          recovered: [...(stash.recovered ?? []), event.recovery],
-        },
-      },
-    })
-  }
+  if (event.type === "draft.recover") return changed(state, [event])
 
   if (event.type === "edit.start") return startEdit(state, event)
 
@@ -276,7 +246,7 @@ export function transitionQueue(state: QueueState, event: QueueEvent): QueueTran
   if (event.type === "edit.cancel") {
     if (state.status !== "editing" && state.status !== "editing-while-mutating") return unchanged(state)
 
-    return changed(closeEdit(state), [restore(state.edit, true)])
+    return changed(closeEdit(state), [finishEdit(true)])
   }
 
   if (event.type === "edit.confirm") return confirmEdit(state, event)
@@ -327,7 +297,7 @@ export function transitionQueue(state: QueueState, event: QueueEvent): QueueTran
     // Operations in flight still finish, since the server may already hold half of an edit, but waiting ones never
     // start. An undo stops before its cancel if it can: nothing would show the restored prompt.
     return changed(returning ? { status: "disposed", returning } : { status: "disposed" }, [
-      ...(edit ? [restore(edit, false)] : []),
+      ...(edit ? [finishEdit(false)] : []),
       ...(active?.type === "undo" || active?.type === "remove"
         ? [{ type: "mutation.abort" as const, attempt: active.attempt }]
         : []),
@@ -356,7 +326,7 @@ function settleDisposed(state: Extract<QueueState, { status: "disposed" }>, even
 
   return changed(
     { status: "disposed" },
-    returning.type === "edit" ? [{ type: "draft.merge", prompt: returning.prompt, context: returning.notes, focus: false }] : [],
+    returning.type === "edit" ? [{ type: "edit.recover", prompt: returning.prompt, notes: returning.notes }] : [],
   )
 }
 
@@ -423,8 +393,8 @@ export function viewQueue(
     editing,
     busy: state.status === "mutating" || state.status === "editing-while-mutating",
     undoing: state.status === "mutating" && state.active.type === "undo",
-    delivery: editing ? "queue" : context.working ? context.behavior : "steer",
-    alternate: context.working && !editing ? (context.behavior === "queue" ? "steer" : "queue") : undefined,
+    delivery: context.working ? context.behavior : "steer",
+    alternate: context.working ? (context.behavior === "queue" ? "steer" : "queue") : undefined,
     moved: selectQueueMoved(state),
   }
 }
@@ -458,6 +428,19 @@ export function editingAttempt(state: QueueState) {
   return editOf(state)?.pin
 }
 
+export function holdsQueue(state: QueueState) {
+  if (state.status === "disposed") return state.returning?.type === "edit"
+
+  if (editOf(state)) return true
+
+  if (state.status !== "mutating") return false
+
+  return (
+    (state.active.type === "edit" && state.active.phase === "saving") ||
+    state.pending.some((item) => item.type === "edit")
+  )
+}
+
 function synced(state: LiveQueueState, items: readonly QueuedPrompt[]): QueueTransition {
   if (items === state.items) return unchanged(state)
   const listed = new Set(items.map((item) => item.id))
@@ -481,32 +464,35 @@ function synced(state: LiveQueueState, items: readonly QueuedPrompt[]): QueueTra
 
   if (listed.has(next.edit.id)) return changed(next, cleared)
 
-  // The server delivered or cancelled the prompt being edited: the composer gets its earlier draft back, and keeps
-  // whatever was typed into the edit.
+  // The server delivered or cancelled this row, so preserve any changes for explicit recovery.
   return changed(closeEdit(next), [
     ...cleared,
-    restore(next.edit, true, next.edit.item),
-    { type: "toast", key: "session.queue.noLongerPending" },
+    finishEdit(true, next.edit.item, "session.queue.noLongerPending"),
   ])
 }
 
-function startEdit(state: LiveQueueState, event: Extract<QueueEvent, { type: "edit.start" }>): QueueTransition {
+export function editableQueueItem(state: QueueState, id: string) {
+  if (state.status === "disposed" || (state.status === "mutating" && !isConcurrent(state.active))) return
+
   // Other rows stay editable while an edit, steer or removal is in flight; the row it is changing ignores clicks and
   // shows as pending until the server catches up.
-  if (state.status === "mutating" && !isConcurrent(state.active)) return unchanged(state)
-  const row = selectQueueRows(state).find((entry) => entry.id === event.id)
-  const item = state.items.find((entry) => entry.id === event.id)
+  if (!selectQueueRows(state).some((entry) => entry.id === id && !entry.pending)) return
 
-  if (!row || row.pending || !item) return unchanged(state)
+  return state.items.find((entry) => entry.id === id)
+}
+
+function startEdit(state: LiveQueueState, event: Extract<QueueEvent, { type: "edit.start" }>): QueueTransition {
+  const item = editableQueueItem(state, event.id)
+
+  if (!item) return unchanged(state)
 
   // Re-admitting a queued prompt commits a staged revert, which drops every prompt queued after its boundary.
   if (event.reverted) return changed(state, [{ type: "toast", key: "session.queue.reverted" }])
-  const current = editOf(state)
 
-  if (current?.id === event.id) return unchanged(state)
+  if (editOf(state)?.id === event.id) return unchanged(state)
   const text = queuedPromptText(item)
   const attachments = queuedPromptAttachments(item)
-  const edit = { id: item.id, item, pin: state.seq + 1, stash: current?.stash ?? event.draft }
+  const edit = { id: item.id, item, pin: state.seq + 1 }
 
   // The edit cancels the original once its replacement is admitted, so the draft takes local copies of the queued
   // media as soon as they load.
@@ -538,19 +524,18 @@ function confirmEdit(state: LiveQueueState, event: Extract<QueueEvent, { type: "
 
   if (event.reverted) return changed(state, [{ type: "toast", key: "session.queue.reverted" }])
   const closed = closeEdit(state)
-  // Optimistic: the composer returns to the draft it held before the edit and the strip shows the edited prompt as
-  // pending. A failure hands the edit back to the composer.
-  const restored = restore(state.edit, true)
+  // The row switches to its optimistic value. If saving fails, the changes remain recoverable.
+  const finish = finishEdit(true)
   const raw = promptText(event.prompt)
   const attachments = event.prompt.filter(isAttachment)
   const notes = event.notes ?? []
 
-  if (!raw.trim() && !attachments.length && !notes.length) return changed(closed, [restored])
+  if (!raw.trim() && !attachments.length && !notes.length) return changed(closed, [finish])
   const item = state.items.find((entry) => entry.id === state.edit.id) ?? state.edit.item
   const delivery = event.delivery ?? "queue"
 
   if (isPristine(item, event.prompt, notes))
-    return delivery === "steer" ? enqueue(closed, { type: "steer", id: item.id }, [restored]) : changed(closed, [restored])
+    return delivery === "steer" ? enqueue(closed, { type: "steer", id: item.id }, [finish]) : changed(closed, [finish])
 
   return enqueue(
     closed,
@@ -565,7 +550,7 @@ function confirmEdit(state: LiveQueueState, event: Extract<QueueEvent, { type: "
       text: raw.trim(),
       attachments: attachments.length + notes.length,
     },
-    [restored],
+    [finish],
   )
 }
 
@@ -590,7 +575,7 @@ function reorder(state: LiveQueueState, event: Extract<QueueEvent, { type: "reor
       active,
       pending: [],
     },
-    [...(state.status === "editing" ? [restore(state.edit, true, state.edit.item)] : []), ...start(active)],
+    [...(state.status === "editing" ? [finishEdit(true, state.edit.item)] : []), ...start(active)],
   )
 }
 
@@ -600,7 +585,7 @@ function request(state: LiveQueueState, operation: Extract<QueuedOperation, { ty
   if (!row || row.pending) return unchanged(state)
 
   if ((state.status === "editing" || state.status === "editing-while-mutating") && state.edit.id === operation.id)
-    return enqueue(closeEdit(state), operation, [restore(state.edit, true)])
+    return enqueue(closeEdit(state), operation, [finishEdit(true)])
 
   return enqueue(state, operation)
 }
@@ -688,39 +673,23 @@ function settle(
   }
 
   const hidden = hide(state, event.hidden)
-  // Nothing typed is lost: an edit that never reached the server returns to the composer, merged into what it holds
-  // now, or into the draft an open edit stashed.
   const returned = active.type === "edit" && active.phase === "saving"
-
-  const restored =
-    returned && hidden.state.status === "editing-while-mutating"
-      ? {
-          ...hidden.state,
-          edit: {
-            ...hidden.state.edit,
-            stash: {
-              ...hidden.state.edit.stash,
-              prompt: mergePrompt(hidden.state.edit.stash.prompt, active.prompt),
-              notes: [...(hidden.state.edit.stash.notes ?? []), ...active.notes],
-            },
-          },
-        }
-      : hidden.state
-
-  const next = advance(restored, {})
+  const next = advance(hidden.state, {})
+  const key = event.conflict ? CONFLICT_TOAST[event.conflict] : "common.requestFailed"
 
   return changed(next.state, [
-    ...(event.quiet
-      ? []
-      : [
+    ...(returned
+      ? [
           {
-            type: "toast",
-            key: event.conflict ? CONFLICT_TOAST[event.conflict] : "common.requestFailed",
+            type: "edit.recover",
+            prompt: active.prompt,
+            notes: active.notes,
+            key: event.quiet ? undefined : key,
           } satisfies QueueEffect,
-        ]),
-    ...(returned && restored.status === "mutating"
-      ? [{ type: "draft.merge" as const, prompt: active.prompt, context: active.notes }]
-      : []),
+        ]
+      : event.quiet
+        ? []
+        : [{ type: "toast", key } satisfies QueueEffect]),
     ...hidden.effects,
     ...next.effects,
   ])
@@ -775,7 +744,7 @@ function advance(state: Mutating, moved: Readonly<Record<string, string>>): Queu
     [
       ...clear,
       ...(state.status === "editing-while-mutating" && !isConcurrent(active)
-        ? [restore(state.edit, true, state.edit.item)]
+        ? [finishEdit(true, state.edit.item)]
         : []),
       ...start(active),
     ],
@@ -806,7 +775,7 @@ function enqueue(state: LiveQueueState, operation: QueuedOperation, effects: Que
 
   return changed({ ...base, status: "mutating" }, [
     ...effects,
-    ...(state.status === "editing" ? [restore(state.edit, true, state.edit.item)] : []),
+    ...(state.status === "editing" ? [finishEdit(true, state.edit.item)] : []),
     ...start(active),
   ])
 }
@@ -845,10 +814,8 @@ function closeEdit(state: Extract<QueueState, { edit: ActiveEdit }>): LiveQueueS
   return { ...base, status: "mutating", active: state.active, pending: state.pending }
 }
 
-function restore(edit: ActiveEdit, focus: boolean, keep?: QueuedPrompt): QueueEffect {
-  return keep
-    ? { type: "draft.restore", stash: edit.stash, focus, keep }
-    : { type: "draft.restore", stash: edit.stash, focus }
+function finishEdit(focus: boolean, keep?: QueuedPrompt, key?: QueueToastKey): QueueEffect {
+  return { type: "edit.close", focus, ...(keep && { keep }), ...(key && { key }) }
 }
 
 function editOf(state: QueueState) {

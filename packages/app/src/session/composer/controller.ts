@@ -4,6 +4,7 @@ import type { ComposerControls } from "@/composer/adapter"
 import { setCursorPosition } from "@/composer/editor/dom"
 import { promptLength } from "@/composer/prompt-parts"
 import { createComposerModel } from "@/composer/model"
+import { createMemoryComposerState } from "@/composer/state"
 import { useSettings } from "@/settings/model"
 import { useLanguage } from "@/runtime/i18n/language"
 import { useServer } from "@/runtime/server/current"
@@ -30,6 +31,18 @@ export function createSessionComposerController(input: {
   const focus = useComposerFocus(input.sessionID)
   const region = createSessionComposerRegionController(input.dock)
   const [editor, setEditor] = createSignal<HTMLDivElement>()
+  const [editEditor, setEditEditor] = createSignal<HTMLDivElement>()
+  const editDraft = createMemoryComposerState()
+
+  const focusAt = (element: Accessor<HTMLDivElement | undefined>, cursor: number) => {
+    requestAnimationFrame(() => {
+      const target = element()
+
+      if (!target?.isConnected) return
+      target.focus()
+      setCursorPosition(target, cursor)
+    })
+  }
 
   const background = () => input.dock.state.background.steer(input.sessionID)
 
@@ -48,22 +61,22 @@ export function createSessionComposerController(input: {
   const queue = createSessionQueue({
     sessionID: input.sessionID,
     draft: adapter.state,
+    editDraft,
     working: adapter.working,
     behavior: settings.general.followUpBehavior,
     modelLimited: (): boolean => composer.modelLimited(),
     background,
-    restoreFocus: (cursor) => {
-      const target = editor()
-
-      if (!target) return
-      requestAnimationFrame(() => {
-        target.focus()
-        setCursorPosition(target, cursor)
-      })
-    },
+    restoreFocus: (cursor) => focusAt(editor, cursor),
+    focusEdit: (cursor) => focusAt(editEditor, cursor),
   })
 
-  const composer = createComposerModel(adapter, { queue })
+  const composer = createComposerModel(adapter, { queue: { ...queue, editing: () => undefined } })
+
+  const queueEditor = createComposerModel(
+    { ...adapter, state: editDraft, setEditor: setEditEditor },
+    { queue: { ...queue, alternate: queue.editAlternate }, inlineEdit: true },
+  )
+
   const editable = createMemo(() => region.showComposer() && !region.child())
 
   createEffect(() => {
@@ -107,6 +120,7 @@ export function createSessionComposerController(input: {
   return {
     region,
     queue,
+    queueEditor,
     composer,
     drop: {
       active: () => editable() && composer.state.drag === "active",

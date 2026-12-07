@@ -376,6 +376,7 @@ export const ComposerStore = Persistence.struct({
     Persistence.array(
       Persistence.struct({
         id: Schema.String,
+        unsent: Persistence.optional(Schema.Literal(true)),
         prompt: Prompt,
         context: Persistence.optional(Persistence.array(Schema.Union([FileContextItem, NoteContextItem, QuoteContextItem]))),
         sources: Persistence.optional(

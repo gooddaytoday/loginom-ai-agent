@@ -1720,6 +1720,7 @@ function mockHandlers(
               }),
             },
           })),
+        sessionInboxHold: () => noContent,
         sessionInboxCancel: (ctx) => {
           config.onInboxChange?.({ ...ctx.params, action: "cancel" })
 

@@ -4006,6 +4006,15 @@ export type ExperimentalSessionWaitInput = { readonly sessionID: string }
 
 export type ExperimentalSessionWaitOutput = void
 
+export type ExperimentalSessionInboxHoldInput = {
+  readonly sessionID: string
+  readonly token: string
+  readonly active: boolean
+  readonly inboxID?: string | undefined
+}
+
+export type ExperimentalSessionInboxHoldOutput = void
+
 export type ExperimentalSessionInstructionsEntryListInput = { readonly sessionID: string }
 
 export type ExperimentalSessionInstructionsEntryListOutput = { data: Array<InstructionEntryInfo> }["data"]

@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, For, on, onCleanup, Show, untrack } from "solid-js"
+import { createEffect, createMemo, createSignal, For, on, onCleanup, Show, untrack, type JSX } from "solid-js"
 import { DragDropProvider, PointerSensor } from "@dnd-kit/solid"
 import { isSortable, useSortable } from "@dnd-kit/solid/sortable"
 import { AutoScroller, Feedback, PointerActivationConstraints } from "@dnd-kit/dom"
@@ -35,7 +35,12 @@ import "./queue-panel.css"
 // Pullout above the composer listing the prompts queued behind the current
 // turn. The panel slides under the composer card (negative margin, opaque
 // composer background) so the two read as one attached surface.
-export function SessionQueuePanel(props: { queue: SessionQueueView; hidden?: boolean; sendLimit?: { text?: string } }) {
+export function SessionQueuePanel(props: {
+  queue: SessionQueueView
+  renderEdit?: () => JSX.Element
+  hidden?: boolean
+  sendLimit?: { text?: string }
+}) {
   const language = useLanguage()
 
   let current = createQueuePanelState(
@@ -103,7 +108,7 @@ export function SessionQueuePanel(props: { queue: SessionQueueView; hidden?: boo
             {language.plural("session.queue.count", count())}
           </div>
         </Grow>
-        <Show when={count() > 0 && !props.queue.working()}>
+        <Show when={count() > 0 && !props.queue.working() && !props.queue.editing()}>
           <p role="status" class="px-1.5 py-1 text-[12px] leading-4 text-v2-text-text-muted">
             {language.t("session.queue.waiting")}
           </p>
@@ -162,6 +167,7 @@ export function SessionQueuePanel(props: { queue: SessionQueueView; hidden?: boo
                       row={entry()?.row}
                       index={live().indexOf(id)}
                       sendLimit={props.sendLimit}
+                      renderEdit={props.renderEdit}
                     />
                   </Grow>
                 )
@@ -186,10 +192,11 @@ function SessionQueueRow(props: {
   row: QueueRow | undefined
   index: number
   sendLimit?: { text?: string }
+  renderEdit?: () => JSX.Element
 }) {
   const language = useLanguage()
   const leaving = () => props.index < 0
-  const editing = () => props.queue.editing() === props.id
+  const editing = () => !leaving() && !!props.renderEdit && props.queue.editing() === props.id
   // While the turn is stopped the queue stays parked, so the first prompt
   // shows its actions without hover and its label reads Send: that is how a
   // parked queue resumes.
@@ -203,7 +210,7 @@ function SessionQueueRow(props: {
       return props.index
     },
     get disabled() {
-      return props.queue.busy() || leaving()
+      return props.queue.busy() || leaving() || editing()
     },
   })
 
@@ -217,121 +224,130 @@ function SessionQueueRow(props: {
           data-component={leaving() ? undefined : "session-queue-row"}
           data-leaving={leaving() || undefined}
           aria-busy={leaving() ? undefined : entry().pending}
-          class="group/queue-row mb-px flex h-8 shrink-0 items-center justify-between gap-2 rounded-md py-1 ps-0.5 pe-1"
+          class="group/queue-row mb-px flex shrink-0 items-center justify-between gap-2 rounded-md py-1"
           classList={{
-            "bg-v2-overlay-simple-overlay-hover": editing(),
+            "bg-v2-overlay-simple-overlay-hover px-1": editing(),
+            "h-8 ps-0.5 pe-1": !editing(),
             "opacity-60": sortable.isDragSource(),
           }}
         >
-          <div class="flex min-w-0 flex-1 items-center gap-2">
-            <button
-              ref={sortable.handleRef}
-              type="button"
-              class="grid shrink-0 cursor-grab touch-none grid-cols-2 gap-x-[2px] gap-y-[2.25px] p-1"
-              aria-label={language.t("session.queue.reorder")}
-            >
-              <For each={Array.from({ length: 6 })}>
-                {() => <span class="size-[2px] bg-v2-background-bg-layer-04" />}
-              </For>
-            </button>
-            <div class="flex min-w-0 items-center gap-4">
+          <Show when={!editing()} fallback={props.renderEdit?.()}>
+            <div class="flex min-w-0 flex-1 items-center gap-2">
               <button
+                ref={sortable.handleRef}
                 type="button"
-                data-action="session-queue-edit"
-                dir="auto"
-                title={language.t("session.queue.edit")}
-                aria-disabled={entry().pending}
-                class="flex max-w-full min-w-0 items-center gap-1 self-start rounded-sm text-start text-[13px] font-[440] leading-[var(--line-height-compact)]"
-                classList={{
-                  "text-v2-text-text-faint": editing() || entry().pending,
-                  "cursor-progress": entry().pending,
-                  "cursor-text text-v2-text-text-base hover:bg-v2-overlay-simple-overlay-hover":
-                    !editing() && !entry().pending,
-                }}
-                onClick={() => props.queue.edit(props.id)}
+                class="grid shrink-0 cursor-grab touch-none grid-cols-2 gap-x-[2px] gap-y-[2.25px] p-1"
+                aria-label={language.t("session.queue.reorder")}
               >
-                <Icon name="edit" size="small" class="shrink-0 text-v2-icon-icon-muted" />
-                <span class="min-w-0 truncate">
-                  {entry().text ||
-                    (entry().attachments ? language.plural("session.queue.attachments", entry().attachments) : "")}
-                </span>
+                <For each={Array.from({ length: 6 })}>
+                  {() => <span class="size-[2px] bg-v2-background-bg-layer-04" />}
+                </For>
               </button>
-              <Show when={entry().attachments && entry().text}>
-                <span class="shrink-0 whitespace-nowrap text-[13px] font-[440] leading-[var(--line-height-compact)] text-v2-text-text-muted">
-                  {language.plural("session.queue.attachments", entry().attachments)}
-                </span>
+              <div class="flex min-w-0 items-center gap-4">
+                <button
+                  type="button"
+                  data-action="session-queue-edit"
+                  dir="auto"
+                  title={language.t("session.queue.edit")}
+                  aria-disabled={entry().pending}
+                  class="flex max-w-full min-w-0 items-center gap-1 self-start rounded-sm text-start text-[13px] font-[440] leading-[var(--line-height-compact)]"
+                  classList={{
+                    "text-v2-text-text-faint": entry().pending,
+                    "cursor-progress": entry().pending,
+                    "cursor-text text-v2-text-text-base hover:bg-v2-overlay-simple-overlay-hover":
+                      !entry().pending,
+                  }}
+                  onClick={() => props.queue.edit(props.id)}
+                  onKeyDown={(event) => {
+                    if (event.key !== "Escape" || props.queue.openingEdit() !== props.id) return
+
+                    event.preventDefault()
+                    props.queue.cancelOpeningEdit()
+                  }}
+                >
+                  <Icon name="edit" size="small" class="shrink-0 text-v2-icon-icon-muted" />
+                  <span class="min-w-0 truncate">
+                    {entry().text ||
+                      (entry().attachments ? language.plural("session.queue.attachments", entry().attachments) : "")}
+                  </span>
+                </button>
+                <Show when={entry().attachments && entry().text}>
+                  <span class="shrink-0 whitespace-nowrap text-[13px] font-[440] leading-[var(--line-height-compact)] text-v2-text-text-muted">
+                    {language.plural("session.queue.attachments", entry().attachments)}
+                  </span>
+                </Show>
+              </div>
+            </div>
+            <div
+              data-slot="session-queue-actions"
+              class="flex shrink-0 items-center gap-1"
+              classList={{
+                "opacity-0 focus-within:opacity-100 group-hover/queue-row:opacity-100 [@media(hover:none)]:opacity-100":
+                  !active() && !entry().pending,
+                "pointer-events-none": props.queue.busy() || leaving(),
+              }}
+            >
+              <Show when={entry().pending}>
+                <Loader class="size-3.5 text-v2-text-text-faint" />
+              </Show>
+              <Show when={!entry().pending}>
+                <Tooltip
+                  placement="top"
+                  inactive={props.sendLimit ? !props.sendLimit.text : !props.queue.working()}
+                  triggerTabIndex={props.sendLimit?.text ? 0 : undefined}
+                  value={
+                    props.sendLimit?.text ?? (
+                      <div class="flex items-center gap-4">
+                        <span>{language.t("session.queue.steerTooltip")}</span>
+                        <Show when={props.index === 0}>
+                          <Keybind keys={[formatKeybind("mod", language.t), "↵"]} variant="neutral" />
+                        </Show>
+                      </div>
+                    )
+                  }
+                >
+                  <Button
+                    data-action="session-queue-steer"
+                    type="button"
+                    size="small"
+                    variant="ghost-faint"
+                    icon="arrow-up"
+                    disabled={props.queue.busy() || !!props.sendLimit}
+                    class="gap-0.5 ps-1 ![font-weight:530] [&_[data-slot=icon-svg]]:text-v2-icon-icon-muted"
+                    onClick={() => void props.queue.steer(props.id)}
+                  >
+                    {props.queue.working() ? language.t("session.queue.steer") : language.t("session.queue.send")}
+                  </Button>
+                </Tooltip>
+                <Tooltip placement="top" value={language.t("session.queue.undo")}>
+                  <IconButton
+                    data-action="session-queue-undo"
+                    type="button"
+                    class="rounded-sm"
+                    variant="ghost-muted"
+                    icon={<Icon name="outline-undo" />}
+                    disabled={props.queue.busy()}
+                    aria-label={language.t("session.queue.undo")}
+                    onClick={() => props.queue.undo(props.id)}
+                  />
+                </Tooltip>
+              </Show>
+              <Show when={!entry().pending}>
+                <Tooltip placement="top" value={language.t("session.queue.remove")}>
+                  <IconButton
+                    data-action="session-queue-remove"
+                    type="button"
+                    class="rounded-sm"
+                    variant="ghost-muted"
+                    icon={<Icon name="outline-xmark" />}
+                    disabled={props.queue.busy()}
+                    aria-label={language.t("session.queue.remove")}
+                    onClick={() => void props.queue.remove(props.id)}
+                  />
+                </Tooltip>
               </Show>
             </div>
-          </div>
-          <div
-            data-slot="session-queue-actions"
-            class="flex shrink-0 items-center gap-1"
-            classList={{
-              "opacity-0 focus-within:opacity-100 group-hover/queue-row:opacity-100 [@media(hover:none)]:opacity-100":
-                !active() && !editing() && !entry().pending,
-              "pointer-events-none": props.queue.busy() || leaving(),
-            }}
-          >
-            <Show when={entry().pending}>
-              <Loader class="size-3.5 text-v2-text-text-faint" />
-            </Show>
-            <Show when={!editing() && !entry().pending}>
-              <Tooltip
-                placement="top"
-                inactive={props.sendLimit ? !props.sendLimit.text : !props.queue.working()}
-                triggerTabIndex={props.sendLimit?.text ? 0 : undefined}
-                value={
-                  props.sendLimit?.text ?? (
-                    <div class="flex items-center gap-4">
-                      <span>{language.t("session.queue.steerTooltip")}</span>
-                      <Show when={props.index === 0}>
-                        <Keybind keys={[formatKeybind("mod", language.t), "↵"]} variant="neutral" />
-                      </Show>
-                    </div>
-                  )
-                }
-              >
-                <Button
-                  data-action="session-queue-steer"
-                  type="button"
-                  size="small"
-                  variant="ghost-faint"
-                  icon="arrow-up"
-                  disabled={props.queue.busy() || !!props.sendLimit}
-                  class="gap-0.5 ps-1 ![font-weight:530] [&_[data-slot=icon-svg]]:text-v2-icon-icon-muted"
-                  onClick={() => void props.queue.steer(props.id)}
-                >
-                  {props.queue.working() ? language.t("session.queue.steer") : language.t("session.queue.send")}
-                </Button>
-              </Tooltip>
-              <Tooltip placement="top" value={language.t("session.queue.undo")}>
-                <IconButton
-                  data-action="session-queue-undo"
-                  type="button"
-                  class="rounded-sm"
-                  variant="ghost-muted"
-                  icon={<Icon name="outline-undo" />}
-                  disabled={props.queue.busy()}
-                  aria-label={language.t("session.queue.undo")}
-                  onClick={() => props.queue.undo(props.id)}
-                />
-              </Tooltip>
-            </Show>
-            <Show when={!entry().pending}>
-              <Tooltip placement="top" value={language.t("session.queue.remove")}>
-                <IconButton
-                  data-action="session-queue-remove"
-                  type="button"
-                  class="rounded-sm"
-                  variant="ghost-muted"
-                  icon={<Icon name="outline-xmark" />}
-                  disabled={props.queue.busy()}
-                  aria-label={language.t("session.queue.remove")}
-                  onClick={() => void props.queue.remove(props.id)}
-                />
-              </Tooltip>
-            </Show>
-          </div>
+          </Show>
         </div>
       )}
     </Show>

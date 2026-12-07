@@ -599,6 +599,9 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
           }
         }),
       )
+      .handle("experimental.session.inbox.hold", (ctx) =>
+        pendingMutation(session.holdQueue({ ...ctx.params, ...ctx.payload }), "Pending prompt cannot be held for editing"),
+      )
       .handle(
         "session.inbox.cancel",
         Effect.fn(function* (ctx) {

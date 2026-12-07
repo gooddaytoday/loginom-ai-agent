@@ -101,6 +101,8 @@ import type {
   ExperimentalSessionSkillOutput,
   ExperimentalSessionWaitInput,
   ExperimentalSessionWaitOutput,
+  ExperimentalSessionInboxHoldInput,
+  ExperimentalSessionInboxHoldOutput,
   ExperimentalSessionInstructionsEntryListInput,
   ExperimentalSessionInstructionsEntryListOutput,
   ExperimentalSessionInstructionsEntryPutInput,
@@ -1179,6 +1181,20 @@ export function make(options: ClientOptions) {
             },
             requestOptions,
           ),
+        inbox: {
+          hold: (input: ExperimentalSessionInboxHoldInput, requestOptions?: RequestOptions) =>
+            request<ExperimentalSessionInboxHoldOutput>(
+              {
+                method: "POST",
+                path: `/api/experimental/session/${encodeURIComponent(input.sessionID)}/inbox/hold`,
+                body: { token: input["token"], active: input["active"], inboxID: input["inboxID"] },
+                successStatus: 204,
+                declaredStatuses: [400, 401, 404, 409],
+                empty: true,
+              },
+              requestOptions,
+            ),
+        },
         instructions: {
           entry: {
             list: (input: ExperimentalSessionInstructionsEntryListInput, requestOptions?: RequestOptions) =>

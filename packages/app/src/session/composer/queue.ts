@@ -1,9 +1,11 @@
 import { createEffect, createMemo, createSignal, onCleanup, untrack, type Accessor } from "solid-js"
+import { unwrap } from "solid-js/store"
 import type { PromptAttachment } from "@opencode/client/promise"
 import { SessionMessage } from "@opencode/schema/session-message"
 import { uuid } from "@opencode/util/uuid"
 import type { ComposerDelivery, ComposerQueue, ComposerSession } from "@/composer/adapter"
 import type { ComposerStateTarget } from "@/composer/submission-state"
+import { uploads } from "@/composer/attachments/uploads"
 import { contextItemKey, type NoteContextItem, type TimelineQuoteSource } from "@/composer/schema"
 import type { ContextItem, ImageAttachmentPart, Prompt } from "@/composer/state"
 import { clonePrompt, promptLength } from "@/composer/prompt-parts"
@@ -19,8 +21,10 @@ import { useLanguage } from "@/runtime/i18n/language"
 import { showToast } from "@/shell/notifications/toast"
 import {
   createQueueState,
+  editableQueueItem,
   editingAttempt,
   editingID,
+  holdsQueue,
   isComposerAttachment,
   isPristine,
   mergePrompt,
@@ -34,6 +38,7 @@ import {
   type QueueEffect,
   type QueueEvent,
   type QueueMutationStage,
+  type QueueToastKey,
   type QueuedPrompt,
   type RejectedPromptContext,
 } from "./queue-machine"
@@ -41,10 +46,12 @@ import {
 export function createSessionQueue(input: {
   sessionID: string
   draft: ComposerStateTarget
+  editDraft: ComposerStateTarget
   working: Accessor<boolean>
   behavior: Accessor<ComposerDelivery>
   modelLimited: Accessor<boolean>
   restoreFocus: (cursor: number) => void
+  focusEdit: (cursor: number) => void
   background: NonNullable<ComposerSession["background"]>
 }) {
   const data = useData()
@@ -85,6 +92,55 @@ export function createSessionQueue(input: {
   // The bound on the operation in flight, and each running operation's progress, keyed by attempt.
   let mutationTimer: ReturnType<typeof setTimeout> | undefined
   const runs = new Map<number, MutationProgress>()
+  let opening: { id: string } | undefined
+  let hold: ReturnType<typeof createHold> | undefined
+
+  function createHold() {
+    const target = { sessionID: input.sessionID, token: uuid() }
+    let pending: Promise<void> | undefined
+
+    const acquire = (inboxID?: string) => {
+      const send = () =>
+        server.api.experimental.session.inbox.hold(
+          { ...target, active: true, inboxID },
+          { signal: AbortSignal.timeout(10_000) },
+        )
+
+      const request = pending ? pending.catch(() => undefined).then(send) : send()
+
+      pending = request
+
+      return request.finally(() => {
+        if (pending === request) pending = undefined
+      })
+    }
+
+    const timer = setInterval(() => {
+      if (!pending) void acquire().catch(() => undefined)
+    }, 10_000)
+
+    const stopRenewal = () => clearInterval(timer)
+
+    return {
+      acquire,
+      stopRenewal,
+      release: () => {
+        stopRenewal()
+        // A late acquire must settle before we release its token.
+        void Promise.resolve(pending)
+          .catch(() => undefined)
+          .then(() => server.api.experimental.session.inbox.hold({ ...target, active: false }))
+          .catch(() => undefined)
+      },
+    }
+  }
+
+  const releaseUnusedHold = () => {
+    if (opening || holdsQueue(state())) return
+
+    hold?.release()
+    hold = undefined
+  }
 
   // Effects read and write the composer, so neither the transition nor its effects subscribe the caller.
   const dispatch = (event: QueueEvent) =>
@@ -93,21 +149,30 @@ export function createSessionQueue(input: {
 
       const next = transitionQueue(state(), event)
       setState(next.state)
+      releaseUnusedHold()
       next.effects.forEach(perform)
     })
 
-  const draftNotes = () =>
-    input.draft.context.items().filter(
+  const editNotes = () =>
+    input.editDraft.context.items().filter(
       (item): item is NoteContextItem & { key: string } => item.type === "note" && item.data !== undefined,
     )
 
-  const setDraftNotes = (notes: readonly NoteContextItem[]) => {
-    const context = input.draft.context.items()
-    const ambient = context.filter((item) => item.type !== "note" || item.data === undefined)
+  const saveUnsentEdit = (prompt: Prompt, notes: readonly NoteContextItem[]) => {
+    const id = uuid()
 
-    if (!notes.length && ambient.length === context.length) return
-    input.draft.context.replace([...ambient, ...notes])
+    putSavedEdit({ id, unsent: true, prompt: clonePrompt(prompt), context: [...notes] })
+
+    return id
   }
+
+  const notifyEdit = (key: QueueToastKey, id?: string) =>
+    showToast({
+      title: language.t(key),
+      actions: id
+        ? [{ label: language.t("session.queue.recoverRejected"), onClick: () => void recover(id) }]
+        : undefined,
+    })
 
   const restoreRejectedContext = (recovery: RejectedPromptContext) => {
     const context: ContextItem[] = [...input.draft.context.items()]
@@ -136,45 +201,47 @@ export function createSessionQueue(input: {
 
   const perform = (effect: QueueEffect) => {
     if (effect.type === "draft.load") {
-      input.draft.mode.set("normal")
-      setDraftNotes(queuedPromptNotes(effect.item).map((note) => commentContextItem(note)))
-      input.draft.set(effect.prompt, effect.cursor)
-      input.restoreFocus(effect.cursor)
+      uploads.cancelScope(unwrap(input.editDraft.store[0]()))
+      input.editDraft.context.replace(queuedPromptNotes(effect.item).map((note) => commentContextItem(note)))
+      input.editDraft.set(effect.prompt, effect.cursor)
+      input.focusEdit(effect.cursor)
 
       return
     }
 
-    if (effect.type === "draft.restore") {
-      const current = input.draft.current()
+    if (effect.type === "edit.close") {
+      const current = input.editDraft.current()
+      const notes = editNotes()
+      const saved = effect.keep && !isPristine(effect.keep, current, notes) ? saveUnsentEdit(current, notes) : undefined
 
-      const notes = draftNotes()
-      const keep = effect.keep && !isPristine(effect.keep, current, notes)
-      const prompt = keep ? mergePrompt(effect.stash.prompt, current) : effect.stash.prompt
-      const restoredNotes = effect.stash.notes ?? []
+      uploads.cancelScope(unwrap(input.editDraft.store[0]()))
+      input.editDraft.reset()
+      input.editDraft.context.replace([])
 
-      const cursor = prompt === effect.stash.prompt ? effect.stash.cursor : promptLength(prompt)
-      // The stashed retry fingerprints its own payload, so a merged prompt sends under a new ID.
-      input.draft.mode.set(effect.stash.mode)
-      setDraftNotes(keep ? [...restoredNotes, ...notes] : restoredNotes)
-      input.draft.set(prompt, cursor)
-      effect.stash.recovered?.forEach(restoreRejectedContext)
+      if (effect.focus) input.restoreFocus(input.draft.cursor() ?? promptLength(input.draft.current()))
 
-      if (effect.stash.retry) input.draft.retry.set(effect.stash.retry)
+      if (effect.key || saved) notifyEdit(effect.key ?? "session.queue.noLongerPending", saved)
 
-      if (effect.focus) input.restoreFocus(cursor)
+      return
+    }
+
+    if (effect.type === "edit.recover") {
+      const saved = saveUnsentEdit(effect.prompt, effect.notes)
+
+      if (effect.key) notifyEdit(effect.key, saved)
 
       return
     }
 
     if (effect.type === "draft.pinned") {
-      const current = input.draft.current()
-      input.draft.set(
+      const current = input.editDraft.current()
+      input.editDraft.set(
         current.map((part) => {
           const blob = part.type === "image" ? effect.blobs.get(part.id) : undefined
 
           return blob && part.type === "image" ? { ...part, blob } : part
         }),
-        input.draft.cursor() ?? promptLength(current),
+        input.editDraft.cursor() ?? promptLength(current),
       )
 
       return
@@ -555,15 +622,25 @@ export function createSessionQueue(input: {
 
   createEffect(() => {
     const items = queued()
+    const openingID = opening?.id
+
+    if (openingID && !items.some((item) => item.id === openingID)) opening = undefined
+
     dispatch({ type: "inbox.synced", items })
   })
 
   const findRecoverableEdit = async (signal: AbortSignal) => {
+    const unsent = savedEdits().find((item) => item.unsent && !restoring.has(item.id))
+
+    if (unsent) return unsent
+
     const { sessionID } = input
     const pending = await server.api.session.inbox.list({ sessionID }, { signal })
 
     for (const edit of savedEdits()) {
       if (restoring.has(edit.id) || pending.some((item) => item.id === edit.id)) continue
+
+      if (edit.unsent) return edit
 
       try {
         await server.api.session.message.get({ sessionID, messageID: edit.id }, { signal })
@@ -633,45 +710,69 @@ export function createSessionQueue(input: {
   onCleanup(() => {
     stopRecoveryEvents()
     recoveryLifetime.abort()
+    opening = undefined
+    hold?.stopRenewal()
     dispatch({ type: "dispose" })
   })
 
   const reverted = () => !!data.session.get(input.sessionID)?.revert
 
   const edit = (id: string) => {
-    const draft = input.draft.current()
+    if (editingID(state()) === id || opening?.id === id) return true
 
-    dispatch({
-      type: "edit.start",
-      id,
-      reverted: reverted(),
-      draft: {
-        prompt: clonePrompt(draft),
-        cursor: input.draft.cursor() ?? promptLength(draft),
-        mode: input.draft.mode.current(),
-        retry: input.draft.retry.current(),
-        notes: draftNotes(),
+    if (!editableQueueItem(state(), id)) return false
+
+    if (reverted()) {
+      dispatch({ type: "edit.start", id, reverted: true })
+
+      return false
+    }
+
+    const attempt = { id }
+    opening = attempt
+    hold ??= createHold()
+
+    void hold.acquire(id).then(
+      () => {
+        if (opening !== attempt) return
+        opening = undefined
+        dispatch({ type: "edit.start", id, reverted: reverted() })
       },
-    })
+      (error) => {
+        if (opening !== attempt) return
+        opening = undefined
+        releaseUnusedHold()
 
-    return editingID(state()) === id
+        const conflict = error instanceof Error && error.name === "ConflictError"
+        showToast({ title: language.t(conflict ? "session.queue.noLongerPending" : "common.requestFailed") })
+
+        if (conflict) {
+          data.session.pending.invalidate(input.sessionID)
+          void data.session.pending.sync(input.sessionID).catch(() => undefined)
+        }
+      },
+    )
+
+    return true
   }
 
   const confirmEdit: ComposerQueue["confirmEdit"] = (delivery, check) => {
     const attempt = editingAttempt(state())
 
     if (attempt === undefined) return
-    const notes = draftNotes()
+    const notes = editNotes()
     const isCurrent = () => editingAttempt(state()) === attempt
 
-    const confirm = () =>
+    const confirm = () => {
+      opening = undefined
       dispatch({
         type: "edit.confirm",
         delivery,
         reverted: reverted(),
-        prompt: clonePrompt(input.draft.current()),
+        prompt: clonePrompt(input.editDraft.current()),
         notes,
       })
+    }
 
     if (notes.length) return check({ notes, isCurrent, confirm })
     confirm()
@@ -684,8 +785,14 @@ export function createSessionQueue(input: {
     recover,
     count: () => view().rows.length,
     delivery: () => view().delivery,
-    alternate: () => (view().editing && draftNotes().length ? "steer" : view().alternate),
+    alternate: () => view().alternate,
+    editAlternate: () => (editNotes().length ? ("steer" as const) : undefined),
     editing: () => view().editing,
+    openingEdit: () => opening?.id,
+    cancelOpeningEdit: () => {
+      opening = undefined
+      releaseUnusedHold()
+    },
     confirmEdit,
     cancelEdit: () => dispatch({ type: "edit.cancel" }),
     editFirst: () => {
@@ -718,7 +825,17 @@ type MutationProgress = { controller: AbortController; hidden: string[]; stage: 
 // The slice of the queue the panel renders and drives. Without `moved`, a replaced row closes and its replacement opens.
 export type SessionQueueView = Pick<
   SessionQueue,
-  "rows" | "editing" | "working" | "busy" | "steer" | "remove" | "undo" | "edit" | "reorder"
+  | "rows"
+  | "editing"
+  | "openingEdit"
+  | "cancelOpeningEdit"
+  | "working"
+  | "busy"
+  | "steer"
+  | "remove"
+  | "undo"
+  | "edit"
+  | "reorder"
 > &
   Partial<Pick<SessionQueue, "moved">>
 

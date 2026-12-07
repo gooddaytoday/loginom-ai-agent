@@ -587,6 +587,25 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
       ),
     )
     .add(
+      HttpApiEndpoint.post("experimental.session.inbox.hold", "/api/experimental/session/:sessionID/inbox/hold", {
+        params: { sessionID: Session.ID },
+        payload: Schema.Struct({
+          token: Schema.String.check(Schema.isUUID()),
+          active: Schema.Boolean,
+          inboxID: Schema.optional(SessionMessage.ID),
+        }),
+        success: HttpApiSchema.NoContent,
+        error: [ConflictError, SessionNotFoundError],
+      }).annotateMerge(
+        OpenApi.annotations({
+          identifier: "experimental.session.inbox.hold",
+          summary: "Hold automatic queue delivery",
+          description:
+            "Experimental: may change without compatibility guarantees. Acquire or renew a 30-second hold on queued user input, or release it early. To open an edit, pass inboxID to acquire the hold only if that user input is still queued. The hold is process-local and does not delay steering input.",
+        }),
+      ),
+    )
+    .add(
       HttpApiEndpoint.delete("session.inbox.cancel", "/api/session/:sessionID/inbox/:inboxID", {
         params: { sessionID: Session.ID, inboxID: SessionMessage.ID },
         success: HttpApiSchema.NoContent,

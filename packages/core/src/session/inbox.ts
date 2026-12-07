@@ -583,6 +583,7 @@ export const has = Effect.fn("SessionInbox.has")(function* (
   sessionID: SessionSchema.ID,
   scope: Scope,
   type?: "user",
+  inboxID?: SessionMessage.ID,
 ) {
   const row = yield* db
     .select({ id: SessionInboxTable.id })
@@ -590,6 +591,7 @@ export const has = Effect.fn("SessionInbox.has")(function* (
     .where(
       and(
         eq(SessionInboxTable.session_id, sessionID),
+        inboxID === undefined ? undefined : eq(SessionInboxTable.id, inboxID),
         type === undefined ? undefined : eq(SessionInboxTable.type, type),
         scope === "input"
           ? or(eq(SessionInboxTable.delivery, "steer"), eq(SessionInboxTable.delivery, "queue"))
@@ -650,7 +652,7 @@ const publish = Effect.fn("SessionInbox.publish")(function* (
 
 /**
  * Promotes pending input into visible messages and returns the promoted count,
- * or undefined when the runner must first handle a pending control.
+ * undefined for a pending control, or "held" when queued user input must wait.
  * Steered compaction takes priority over pending prompts, without crossing a move.
  * Only the "input" scope may fall through to one queued input.
  */
@@ -660,6 +662,7 @@ export const promote = Effect.fn("SessionInbox.promote")(function* (
   sessionID: SessionSchema.ID,
   scope: Promotable,
   check?: CheckDelivery,
+  deferQueuedDelivery?: () => boolean,
 ) {
   return yield* serialized(
     sessionID,
@@ -673,6 +676,7 @@ export const promote = Effect.fn("SessionInbox.promote")(function* (
       const queued = yield* firstQueued(db, sessionID)
       if (!queued) return 0
       if (isControl(queued)) return undefined
+      if (queued.type === "user" && deferQueuedDelivery?.()) return "held" as const
       const promoted = yield* publish(db, bus, sessionID, [queued], check)
       const rows = beforeControl(yield* pendingSteers(db, sessionID))
       return promoted + (yield* publish(db, bus, sessionID, rows, check))

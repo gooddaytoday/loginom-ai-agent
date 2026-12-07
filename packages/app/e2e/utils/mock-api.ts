@@ -567,6 +567,13 @@ const Group = HttpApiGroup.make("mock")
     }),
   )
   .add(
+    HttpApiEndpoint.post("sessionInboxHold", "/api/experimental/session/:sessionID/inbox/hold", {
+      params: SessionParams,
+      payload: Schema.Struct({ token: Schema.String, active: Schema.Boolean, inboxID: Schema.optional(Schema.String) }),
+      success: NoContent,
+    }),
+  )
+  .add(
     HttpApiEndpoint.delete("sessionInboxCancel", "/api/session/:sessionID/inbox/:inboxID", {
       params: { ...SessionParams, inboxID: Schema.String },
       success: NoContent,
