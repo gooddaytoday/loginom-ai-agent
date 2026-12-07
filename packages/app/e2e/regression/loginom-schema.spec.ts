@@ -524,6 +524,10 @@ for (const width of [1440, 390]) {
     await changed.getByRole("button", { name: group }).click()
     const table = schema.getByRole("table", { name: recorded })
     await expect(table.getByRole("row", { name: input }).getByRole("cell")).toHaveText(beforeAfter, { useInnerText: true })
+    const schemaCard = schema.getByRole("region", { name: "Изменения пакета" })
+    await expect(schemaCard.getByRole("button", { name: "Сохранить новой версией" })).toBeEnabled()
+    await expect(schemaCard.getByRole("button", { name: "Заменить исходный…" }))
+      .toHaveCount(packageReplacementEnabled ? 1 : 0)
     await page.screenshot({ path: testInfo.outputPath(`d4a-schema-${width}.png`), animations: "disabled" })
 
     await asBefore.click()
