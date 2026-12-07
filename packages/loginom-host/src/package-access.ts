@@ -12,7 +12,7 @@ export const PackageViewRequest = Schema.Struct({
   path: PackagePath,
   generation: Schema.Int.check(Schema.isGreaterThan(0)),
 })
-export const PackageViewStatus = Schema.Literals(["opened", "session-limit", "unavailable"])
+export const PackageViewStatus = Schema.Literals(["opened", "session-limit", "file-changed", "file-not-found", "unavailable"])
 const LockMarker = Schema.Literals(["present", "not_observed", "unknown"])
 export const PackageObservation = Schema.NullOr(Schema.Struct({
   packages: Schema.Array(Schema.Struct({ path: PackagePath, readOnly: Schema.Boolean })).check(Schema.isMaxLength(256)),

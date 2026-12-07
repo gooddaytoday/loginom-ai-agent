@@ -1,32 +1,42 @@
 import { createHash } from "node:crypto"
-import { readFile } from "node:fs/promises"
+import { readFile, readdir } from "node:fs/promises"
 import { join, posix } from "node:path"
 import { loginomAddress } from "./connection-check.mjs"
 
 const ZIP_END = 0x06054b50
 const ZIP_END_SIZE = 22
 const MAX_ZIP_COMMENT = 65535
-const PUBLICATION_MARKER = /\nLoginom AI Agent publication [a-f0-9]{64}$/
+const PUBLICATION_MARKER = /\nLoginom AI Agent publication ([a-f0-9]{64})$/
 
-// Keep ZIP members unchanged. The archive comment follows the bytes when the
-// publication is moved, so even identical edits produce different receipts.
-export function packagePublication(data, recordID) {
+function zipCommentStart(data) {
   const first = Math.max(0, data.length - ZIP_END_SIZE - MAX_ZIP_COMMENT)
   for (let end = data.length - ZIP_END_SIZE; end >= first; end--) {
     if (data.readUInt32LE(end) !== ZIP_END) continue
     const commentStart = end + ZIP_END_SIZE
     const size = data.readUInt16LE(end + 20)
-    if (commentStart + size !== data.length || data.readUInt16LE(end + 4) !== 0 ||
-        data.readUInt16LE(end + 6) !== 0 || data.readUInt16LE(end + 8) !== data.readUInt16LE(end + 10)) continue
-    const old = data.subarray(commentStart)
-    const marker = PUBLICATION_MARKER.exec(old.toString("latin1"))
-    const prefix = marker ? old.subarray(0, marker.index) : old
-    const receipt = Buffer.from("\nLoginom AI Agent publication " + recordID)
-    if (prefix.length + receipt.length > MAX_ZIP_COMMENT) return undefined
-    const bytes = Buffer.concat([data.subarray(0, commentStart), prefix, receipt])
-    bytes.writeUInt16LE(prefix.length + receipt.length, end + 20)
-    return { bytes, hash: createHash("sha256").update(bytes).digest("hex") }
+    if (commentStart + size === data.length && data.readUInt16LE(end + 4) === 0 &&
+        data.readUInt16LE(end + 6) === 0 && data.readUInt16LE(end + 8) === data.readUInt16LE(end + 10)) return commentStart
   }
+}
+
+export function packagePublicationRecordID(data) {
+  const start = zipCommentStart(data)
+  if (start !== undefined) return PUBLICATION_MARKER.exec(data.toString("latin1", start))?.[1]
+}
+
+// Keep ZIP members unchanged. The archive comment follows the bytes when the
+// publication is moved, so even identical edits produce different receipts.
+export function packagePublication(data, recordID) {
+  const start = zipCommentStart(data)
+  if (start === undefined) return undefined
+  const old = data.subarray(start)
+  const marker = PUBLICATION_MARKER.exec(old.toString("latin1"))
+  const prefix = marker ? old.subarray(0, marker.index) : old
+  const receipt = Buffer.from("\nLoginom AI Agent publication " + recordID)
+  if (prefix.length + receipt.length > MAX_ZIP_COMMENT) return undefined
+  const bytes = Buffer.concat([data.subarray(0, start), prefix, receipt])
+  bytes.writeUInt16LE(prefix.length + receipt.length, start - 2)
+  return { bytes, hash: createHash("sha256").update(bytes).digest("hex") }
 }
 
 export function packageCopyScope({ url, username }) {
@@ -43,6 +53,25 @@ export async function readPackageCopyJournal(file) {
     if (error.code !== "ENOENT") throw error
     return { versions: {}, backups: {} }
   })
+}
+
+export async function readPackageViewRecords(stateDir, connection, path) {
+  const scope = join(stateDir, "package-copies", packageCopyScope(connection))
+  const chats = await readdir(scope, { withFileTypes: true }).catch(error => {
+    if (error.code !== "ENOENT") throw error
+    return []
+  })
+  const records = []
+  for (const chat of chats) {
+    if (!chat.isDirectory()) continue
+    const state = await readPackageCopyJournal(packageCopyJournal(stateDir, connection, chat.name))
+    if (state.pending?.paths?.includes(path)) throw Error("LOGINOM_PACKAGE_VIEW_FILE_CHANGED")
+    if (!Object.hasOwn(state.versions ?? {}, path)) continue
+    const record = state.versions[path]
+    if (!record?.undone && /^[a-f0-9]{64}$/.test(record?.recordID) && /^[a-f0-9]{64}$/.test(record?.hash))
+      records.push({ recordID: record.recordID, hash: record.hash })
+  }
+  return records
 }
 
 export function packageCopyPaths(state, request) {
