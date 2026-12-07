@@ -17,8 +17,8 @@ describe("SkillPlugin.Plugin", () => {
       expect(yield* skill.list()).toContainEqual(
         expect.objectContaining({
           name: "customize-opencode",
-          description: expect.stringMatching(/opencode's own configuration.*use loginom-create-skill when available/),
-          content: expect.stringContaining("load `loginom-create-skill`"),
+          description: expect.stringMatching(/opencode's own configuration.*authoring.*loginom-create-skill.*installation.*loginom-install-skill/),
+          content: expect.stringMatching(/configure skill discovery.*authoring.*loginom-create-skill.*installation.*loginom-install-skill/s),
         }),
       )
     }),

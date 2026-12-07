@@ -1,13 +1,11 @@
 ---
 name: loginom-create-skill
-description: Creates, validates, installs, and revises portable Agent Skills for Loginom AI Agent. Use when asked to write a reusable SKILL.md, install a skill from a local folder or GitHub, or update and reinstall a skill. OpenCode configuration belongs to customize-opencode.
+description: Creates, revises, and validates portable Agent Skills for Loginom AI Agent. Use when asked to write a reusable SKILL.md, fix an existing skill's instructions or resources, or check an authoring folder.
 ---
 
-# Create and install a Loginom skill
+# Create or revise a Loginom skill
 
-- **«Создай скилл для проверки обязательных колонок»** — write a portable folder in the project or the location the user chose, run `skill_install` with `action: "validate"`, then try it on a small table with a known missing column. Leave it in the authoring folder.
-- **«Установи скилл из этой папки / по этой ссылке GitHub»** — call `skill_install` with `action: "install"` and the folder or URL as `source`. Use the returned candidate and confirmation flow. Installation copies one skill to `~/.agents/skills`, shared with compatible agents.
-- **«Исправь скилл и переустанови»** — edit the separate authoring copy, validate and repeat the example. Then use the same install action and let the user decide on the proposed replacement. For «создай и установи», finish the creation checks first.
+For «Создай скилл для проверки обязательных колонок», write a portable folder in the project or at the user's chosen location. Validate it and try it on a small table with a known missing column. For a revision, work on the separate authoring copy.
 
 ## Author a folder
 
@@ -19,8 +17,8 @@ description: Creates, validates, installs, and revises portable Agent Skills for
 
 Optional YAML fields are `license`, `compatibility`, string-valued `metadata` and experimental text `allowed-tools`. The rules above work offline. For more detail see the [Agent Skills specification](https://agentskills.io/specification) and [authoring practices](https://agentskills.io/skill-creation/best-practices).
 
-## Installation and product inclusion
+## Handoff
 
-Use the installation tool for publication. If it offers a choice, show the candidate names and folders through the standard question. Respect the user's decision on each confirmation. Once installed, try the skill in chat. It can be discovered from the next message or the next time the user opens `/`.
+Leave the result in the authoring folder by default. When the user also asks to install or reinstall it, finish the creation checks first. Then load `loginom-install-skill` and use the validated folder as the source.
 
 Inclusion in the product bundle is a separate owner decision. Give the owner the portable folder and test result. Product maintainers add it under `packages/product/skills`, reserve its name and run the source and installed resource checks.

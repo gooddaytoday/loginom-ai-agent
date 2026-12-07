@@ -18,8 +18,9 @@ test("only a complete skill publication request requires one-time confirmation",
   }
 })
 
-test("authoring skill has a reserved product name", () => {
+test("skill authoring and installation have reserved product names", () => {
   expect(isReservedSkillName("loginom-create-skill")).toBe(true)
+  expect(isReservedSkillName("loginom-install-skill")).toBe(true)
   expect(isReservedSkillName("check-columns")).toBe(false)
 })
 

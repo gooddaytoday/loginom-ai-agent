@@ -160,9 +160,10 @@ Shape notes worth being explicit about:
 
 ## Skills
 
-Use this section to configure skill discovery. For authoring or installing
-Loginom Agent Skills, load `loginom-create-skill` if it is available. The shared
-user location for installed Loginom skills is `~/.agents/skills/<name>/SKILL.md`.
+Use this section to configure skill discovery. For authoring a Loginom Agent
+Skill, load `loginom-create-skill` when available. For installation, load
+`loginom-install-skill` when available. The shared user location for installed
+Loginom skills is `~/.agents/skills/<name>/SKILL.md`.
 
 Register additional discovery locations via `skills.paths` (scanned recursively
 for `**/SKILL.md`) and `skills.urls` (each URL serves a list of skills).
