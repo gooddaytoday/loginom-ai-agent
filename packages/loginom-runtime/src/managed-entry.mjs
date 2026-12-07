@@ -305,7 +305,8 @@ async function handle(message) {
       const browserProfile =
         process.platform === "win32" ? input.windowsBrowserProfile ?? await mkdtemp(join(tmpdir(), "lb"))
           : join(directory, "browser-profile")
-      state.browserProfile = process.platform === "win32" && (!input.windowsBrowserProfile || !packageReader) ? browserProfile : undefined
+      // Only Runtime-created profiles belong to managed resource cleanup.
+      state.browserProfile = process.platform === "win32" && input.windowsBrowserProfile === undefined ? browserProfile : undefined
       await startupPhase({ phase: "runtime.profile", status: "ready", duration_ms: Math.round(performance.now() - profileStarted) })
       const knownSecrets = [input.connection.apiKey, input.connection.password]
       const login = {

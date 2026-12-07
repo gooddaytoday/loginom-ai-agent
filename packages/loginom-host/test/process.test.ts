@@ -1,5 +1,8 @@
-import { expect, test } from "bun:test"
-import { mkdir, mkdtemp, readFile, realpath, rename, rm, stat, symlink, writeFile } from "node:fs/promises"
+import { expect, spyOn, test } from "bun:test"
+import childProcess from "node:child_process"
+import type { ChildProcess, ForkOptions } from "node:child_process"
+import { once } from "node:events"
+import { mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, symlink, writeFile } from "node:fs/promises"
 import { basename, dirname, join, resolve } from "node:path"
 import { tmpdir } from "node:os"
 import { supervise } from "../src/supervisor"
@@ -245,7 +248,7 @@ test.skipIf(process.platform !== "win32")(
       const fixture = await windowsRuntime(root, mode)
       const child = await supervise(launch(directory, node, fixture.entry, root))
       const reported = await fixture.reported()
-      // The second Runtime skips close; Host kills it after the 15 s reply and 5 s exit allowances.
+      // The second Runtime skips close; Host kills it when the 15 s reply allowance expires.
       const close = await child.close().then(() => "closed", (error: Error) => error.message)
       // Resolve a drive-relative report against the Runtime's own drive, as Runtime did.
       const profile = resolve(directory, reported.profile)
@@ -259,6 +262,121 @@ test.skipIf(process.platform !== "win32")(
     ])
   }),
   60_000,
+)
+
+test.skipIf(process.platform !== "win32")(
+  "Windows Runtime starts with UNC TEMP and TMP or an unavailable first local root",
+  () => windowsFixture(async (directory, node) => {
+    const unc = String.raw`\\fixture.invalid\share\Temp`
+    const localAppData = join(directory, "app")
+    const temp = join(directory, "temp")
+    await mkdir(localAppData)
+    await mkdir(temp)
+    for (const roots of [
+      { TEMP: unc, TMP: unc, expected: join(localAppData, "LoginomAIAgentTemp") },
+      { TEMP: join(directory, "missing"), TMP: temp, expected: temp },
+    ]) {
+      const fixture = await windowsRuntime(directory, "acknowledge")
+      const input = launch(directory, node, fixture.entry, roots.TMP, roots.TEMP)
+      const child = await supervise({ ...input, environment: { ...input.environment, LOCALAPPDATA: localAppData } })
+      const reported = await fixture.reported()
+      await child.close()
+      expect(reported.existed).toBe(true)
+      expect(dirname(reported.profile)).toBe(await realpath(roots.expected))
+      await expect(stat(reported.profile)).rejects.toMatchObject({ code: "ENOENT" })
+    }
+  }),
+  15_000,
+)
+
+test.skipIf(process.platform !== "win32")(
+  "Windows Host logs the cleanup timeout and preserves the profile without exit confirmation",
+  () => windowsFixture(async (directory, node) => {
+    const fixture = await windowsRuntime(directory, "acknowledge")
+    const processes: { fork(entry: string, args: string[], options: ForkOptions): ChildProcess } = childProcess
+    const originalFork = processes.fork
+    const workerExited = Promise.withResolvers<void>()
+    const watch = spyOn(processes, "fork").mockImplementation((entry, args, options) => {
+      const worker = originalFork(entry, args, options)
+      worker.on("exit", () => workerExited.resolve())
+      const originalOnce = worker.once.bind(worker)
+      // Let the real worker exit but withhold exit confirmation from the supervisor.
+      spyOn(worker, "once").mockImplementation((event, listener) =>
+        event === "exit" ? worker : originalOnce(event, listener))
+      return worker
+    })
+    const child = await (async () => {
+      try {
+        return await supervise(launch(directory, node, fixture.entry, directory))
+      } finally {
+        watch.mockRestore()
+      }
+    })()
+    const { profile } = await fixture.reported()
+    await expect(child.close()).rejects.toThrow("LOGINOM_RUNTIME_CLEANUP_FAILED")
+    await workerExited.promise
+    const deadline = AbortSignal.timeout(2_000)
+    while (true) {
+      deadline.throwIfAborted()
+      const diagnostic = (await readdir(directory)).find((name) => /^runtime-close-.*\.json$/.test(name))
+      if (diagnostic) {
+        expect(await Bun.file(join(directory, diagnostic)).json()).toMatchObject({
+          closed_ack: true, exit_code: null, exit_signal: null, cleanup_timeout: true,
+        })
+        break
+      }
+      await Bun.sleep(20)
+    }
+    expect(await readFile(join(profile, "Default", "Cookies"), "utf8")).toBe("owned")
+  }),
+  15_000,
+)
+
+test.skipIf(process.platform !== "win32")(
+  "the real managed Runtime leaves the Host-provided Windows profile after close",
+  () => windowsFixture(async (directory, node) => {
+    const profile = join(directory, "owned")
+    await mkdir(profile)
+    const source = new URL("../../loginom-runtime/src/managed-entry.mjs", import.meta.url)
+    const entry = join(directory, "managed.mjs")
+    await writeFile(entry, `
+      import { registerHooks } from 'node:module';
+      const resources = ${JSON.stringify(new URL("resources.mjs", source).href)};
+      const login = ${JSON.stringify(new URL("connection-check.mjs", source).href)};
+      registerHooks({ load(url, context, next) {
+        if (url === resources) return { shortCircuit: true, format: 'module',
+          source: 'export async function verifyResources() { return {manifestHash:"fixture",manifest:{}} }' };
+        if (url === login) return { shortCircuit: true, format: 'module', source: \`
+          import { writeFile } from 'node:fs/promises';
+          import { join } from 'node:path';
+          export const loginomAddress = url => url;
+          export const reauthenticateReloadedPage = () => {};
+          export const loginBrowser = async ({ profile }) => writeFile(join(profile, "Cookies"), "owned");
+        \` };
+        return next(url, context);
+      } });
+      await import(${JSON.stringify(source.href)});
+    `)
+    const child = childProcess.fork(entry, [], { execPath: node, stdio: ["ignore", "ignore", "ignore", "ipc"] })
+    const exited = once(child, "exit")
+    try {
+      const input = launch(directory, node, entry, directory)
+      const started = once(child, "message", { signal: AbortSignal.timeout(5_000) })
+      child.send({ operation: "start", id: "start", input: {
+        ...input, protocol: 1, validation: true, windowsBrowserProfile: profile,
+      } })
+      expect((await started)[0]).toMatchObject({ id: "start", result: { checked: true } })
+      const closed = once(child, "message", { signal: AbortSignal.timeout(5_000) })
+      child.send({ operation: "close", id: "close" })
+      expect((await closed)[0]).toMatchObject({ id: "close", result: { closed: true } })
+      expect(await Promise.race([exited, Bun.sleep(5_000).then(() => "still running")])).toEqual([0, null])
+      expect(await readFile(join(profile, "Cookies"), "utf8")).toBe("owned")
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL")
+      await exited
+    }
+  }),
+  20_000,
 )
 
 test.skipIf(process.platform !== "win32")(
