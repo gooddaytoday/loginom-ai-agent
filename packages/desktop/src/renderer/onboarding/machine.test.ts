@@ -56,6 +56,7 @@ describe("first-launch onboarding", () => {
     const sidecar = { url: "http://127.0.0.1:4096", pid: 100 }
     const replaced = { ...sidecar, pid: 200 }
     const transport = new ClientError("Transport", { cause: new TypeError("Failed to fetch") })
+
     const run = replay([
       ...finished,
       { type: "seed.failed", error: transport, revealed: false, sidecar },

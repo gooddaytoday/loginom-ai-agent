@@ -213,6 +213,7 @@ function step(state: StartupState, event: StartupEvent): StartupTransition {
 
   if (state.status === "failed") {
     const resume = state.resume
+
     if (!resume) return unchanged(state)
 
     if (event.type === "sidecar.changed" && !sameSidecar(resume.sidecar, event.data))
@@ -228,6 +229,7 @@ function step(state: StartupState, event: StartupEvent): StartupTransition {
     // The interface is still mounted and can finish preloading its route and restoring tabs.
     if (event.type === "route.preloaded" || event.type === "route.changed" || event.type === "tabs.ready") {
       const next = step(resume, event).state
+
       if (next.status === "hydrating" && next !== resume) return to({ ...state, resume: next })
     }
 

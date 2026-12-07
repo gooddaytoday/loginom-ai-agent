@@ -272,6 +272,7 @@ describe("desktop startup", () => {
 
   test("keeps a non-transport onboarding failure visible after the sidecar moves", () => {
     const error = new ClientError("UnexpectedStatus", { detail: "401" })
+
     const result = replay(
       [...mounted, { type: "startup.failed", error, sidecar }, { type: "sidecar.changed", data: moved }],
       start({ firstLaunch: true }).state,

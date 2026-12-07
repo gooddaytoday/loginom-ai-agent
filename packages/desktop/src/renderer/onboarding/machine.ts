@@ -106,6 +106,7 @@ export function transitionOnboarding<Tab>(
 
     case "seed.failed":
       if (state.status !== "seeding") return unchanged(state)
+
       if (
         event.revealed ||
         !event.sidecar ||
