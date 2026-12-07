@@ -171,7 +171,7 @@ test("managed validation journals navigation when it times out", browserTest, as
   await fixture.close()
 })
 
-test("a viewer startup refusal records its phase and reason after login", {
+for (const throwing of [false, true]) test(`a viewer startup refusal records fixed codes after login (exception=${throwing})`, {
   ...browserTest,
   skip: browserTest.skip || (!process.env.DISPLAY && !process.env.WAYLAND_DISPLAY),
 }, async t => {
@@ -180,10 +180,22 @@ test("a viewer startup refusal records its phase and reason after login", {
     response.end(`<button data-tid="MF;cntMain;tlbMainToolbar;btnAvatar" id="avatar" onclick="logout.hidden = false">User</button>
       <button data-tid="MF;AppMenuForm;btnLogOut" id="logout" hidden onclick="signOut()">Log out</button>
       <label data-tid="LoginForm;Login;edtUsername" id="loginForm" hidden>Login <input></label>
-      <div role="dialog">SYNTHETIC_PRIVATE_DIALOG</div>
+      <div data-tid="MF;cntMain;cntWorkspace;Workspace;t.br;tb" class="x-tab-active">Home</div>
+      <button data-tid="MF;TF;HomePage;btnCreateUnsavedPackage">New package</button>
+      ${throwing ? "" : '<div role="dialog">SYNTHETIC_PRIVATE_DIALOG</div>'}
       <script>
         const map = { PackageNodes: { Count: 0 }, FServerConnection: {
-          UserName: "secret-user", Connected: true, Session: { get_FileStorage: () => ({ FileExists: () => false }) },
+          UserName: "secret-user", Connected: true, Session: { get_FileStorage: () => ({
+            FileExists(path) {
+              if (${throwing} && path.endsWith("/Copy.lgp")) {
+                const error = new Error("SYNTHETIC_PRIVATE_DIALOG")
+                error.code = "SYNTHETIC_PRIVATE_CODE"
+                error.stack = "SYNTHETIC_PRIVATE_STACK"
+                throw error
+              }
+              return false
+            },
+          }) },
         } }
         window.bg = { app: { Version: "7.4.2", Application: { FInstance: {
           FMainForm: { FReconnecting: false, FMapTree: map },
@@ -211,7 +223,13 @@ test("a viewer startup refusal records its phase and reason after login", {
   const phases = await fixture.phases()
   assert.ok(phases.some(row => row.phase === "login" && row.status === "ready"))
   assert.equal(failure.phase, "package-view.open")
-  assert.equal(failure.error.cause.code, "UI_BLOCKED")
-  assert.equal(failure.error.cause.phase, "workspace_entry_ready")
-  assert.doesNotMatch(journal, /secret-user|secret-password|secret-key|SYNTHETIC_PRIVATE_DIALOG/)
+  const privateData = /secret-user|secret-password|secret-key|SYNTHETIC_PRIVATE_/
+  assert.ok(!privateData.test(journal), "startup journal contains data from the exception or dialog")
+  assert.ok(!privateData.test(JSON.stringify(reply)), "startup diagnostics sent to Host contain private data")
+  const reason = throwing ? "PREPARATION_INTERRUPTED" : "UI_BLOCKED"
+  const phase = throwing ? "check_missing_package" : "workspace_entry_ready"
+  assert.deepEqual(failure.error, {
+    code: "LOGINOM_PACKAGE_VIEW_FAILED", message: "LOGINOM_PACKAGE_VIEW_FAILED",
+    cause: { code: reason, message: reason, phase },
+  })
 })

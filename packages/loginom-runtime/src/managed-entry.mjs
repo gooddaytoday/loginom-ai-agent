@@ -1147,18 +1147,26 @@ async function handle(message) {
       state.updateWindow?.()
     }
   } catch (error) {
+    const packageViewOpening = message.operation === "start" && state.startupPhase === "package-view.open"
+    let startError
+    if (message.operation === "start") {
+      if (packageViewOpening) {
+        const { packageViewOpenDiagnostic } = await import("./package-view.mjs")
+        startError = packageViewOpenDiagnostic(error)
+      } else {
+        startError = startupDiagnostic(error, [message.input?.connection?.apiKey, message.input?.connection?.password,
+          message.input?.connection?.username])
+      }
+    }
     if (message.operation === "start" && state.startupStateDir) {
       await appendFile(join(state.startupStateDir, "startup-failures.jsonl"), JSON.stringify({ version: 1,
         recorded_at: new Date().toISOString(), generation: state.owner.generation, chat: state.owner.chat,
         phase: state.startupPhase, elapsed_ms: Math.round(performance.now() - state.startupStarted),
-        error: startupDiagnostic(error, [message.input?.connection?.apiKey, message.input?.connection?.password,
-          message.input?.connection?.username]),
+        error: startError,
       }) + "\n", { mode: 0o600 }).catch(() => undefined)
     }
     if (message.operation === "start" && !state.startupDiagnostics.length)
-      state.startupDiagnostics.push({ phase: "runtime.start", retry: false,
-        error: startupDiagnostic(error, [message.input?.connection?.apiKey, message.input?.connection?.password,
-          message.input?.connection?.username]) })
+      state.startupDiagnostics.push({ phase: "runtime.start", retry: false, error: startError })
     if (message.operation === "start" && error?.cause?.login) {
       // Validation deletes its generations/chat profile. Retain only the
       // sanitized login failure at the private state root, outside that tree.
@@ -1172,7 +1180,8 @@ async function handle(message) {
     const code = error === sampleCleanupUnconfirmed ? error.message
       : error?.message !== sampleCleanupUnconfirmed.message && /^(?:LOGINOM|DASHBOARD)_[A-Z_]+$/.test(error?.message ?? "")
         ? error.message : "LOGINOM_RUNTIME_FAILED"
-    send({ id: message.id, ...(artifactFailure(error) ?? { error: code }),
+    const failure = packageViewOpening ? { error: startError.code } : artifactFailure(error) ?? { error: code }
+    send({ id: message.id, ...failure,
       ...(message.operation === "close" && code === "LOGINOM_RUNTIME_CLEANUP_FAILED" && error.audit_error
         ? { audit_error: error.audit_error } : {}),
       ...(message.operation === "start" ? { startupDiagnostics: state.startupDiagnostics.splice(0) } : {}) },

@@ -52,13 +52,42 @@ export async function showPackageViewProgress(page, url, path) {
   await page.evaluate(installControls, { ...input, blank: true })
 }
 
-function openFailure(code, phase, preparationError) {
+const openCodes = new Set([
+  "LOGINOM_PACKAGE_VIEW_FAILED", "LOGINOM_PACKAGE_VIEW_FILE_CHANGED", "LOGINOM_PACKAGE_VIEW_FILE_NOT_FOUND",
+  "LOGINOM_HOST_CLOSED",
+])
+const preparationCodes = new Set([
+  "ACCOUNT_MISMATCH", "AUTHENTICATION_REQUIRED", "DEADLINE", "DOCUMENT_LOST", "FOREIGN_PAGE",
+  "FOREIGN_WORKFLOW_CHANGED", "LOGINOM_DISCONNECTED", "LOGIN_REJECTED", "NATIVE_MESSAGE_BOX_BLOCKED",
+  "OPERATION_CONFLICT", "PACKAGE_NOT_ACTIVE", "PACKAGE_NOT_PERSISTED", "PACKAGE_OPEN_REJECTED",
+  "PACKAGE_PATH_MISMATCH", "PREPARATION_INTERRUPTED", "PREVIOUS_ATTEMPT_NOT_COMPLETED", "READ_ONLY_MISMATCH",
+  "RECEIPT_LOST", "RECEIPT_MISSING", "STORAGE_IDENTITY_CHANGED", "UI_BLOCKED", "UI_BUILD_MISMATCH",
+  "UNSAVED_CHANGES", "WORKFLOW_CHANGED", "WORKFLOW_LOST", "WORKSPACE_CHANGED",
+])
+const preparationPhases = new Set([
+  "check_missing_package", "effect", "exact_workflow_ready", "login_or_workspace", "lookup", "navigate",
+  "open_dialog", "open_package_dialog", "open_submit", "package_filename_fill", "package_menu_action",
+  "package_menu_ready", "package_open_click", "packages_menu_click", "page", "reserve", "restore_reserve",
+  "restore_settle", "ui_build", "workspace_entry_ready",
+])
+
+function openFailure(code, phase) {
   return Error("LOGINOM_PACKAGE_VIEW_FAILED", {
-    cause: {
-      code, message: code, phase: preparationError?.stage ?? phase,
-      ...(preparationError && { cause: { code: preparationError.code, message: preparationError.message } }),
-    },
+    cause: { code, phase },
   })
+}
+
+// Both Runtime and Host persist these diagnostics. Only copy values from the fixed lists.
+export function packageViewOpenDiagnostic(error) {
+  const message = error?.message
+  const code = openCodes.has(message) ? message : "LOGINOM_RUNTIME_FAILED"
+  const diagnostic = { code, message: code }
+  if (code !== "LOGINOM_PACKAGE_VIEW_FAILED") return diagnostic
+
+  const { code: preparationCode, phase: preparationPhase } = error.cause ?? {}
+  const reason = preparationCodes.has(preparationCode) ? preparationCode : "PREPARATION_FAILED"
+  const phase = preparationPhases.has(preparationPhase) ? preparationPhase : "prepare"
+  return { ...diagnostic, cause: { code: reason, message: reason, phase } }
 }
 
 export function packageView(page, { stateDir, connection, path, chat, deadline, manifestUri, manifestSha256, requestClose }) {
@@ -121,7 +150,7 @@ export function packageView(page, { stateDir, connection, path, chat, deadline, 
         operationId: randomUUID(), packagePath: path, bindOpenOnly: opened !== undefined, timeoutMs: Math.max(1, Math.min(120_000, deadline - Date.now())),
       })
       if (prepared.status !== "READY")
-        throw openFailure(prepared.reason ?? prepared.status, prepared.phase, prepared.preparation_error)
+        throw openFailure(prepared.reason, prepared.preparation_error?.stage ?? prepared.phase)
       if (prepared.loginom_account !== connection.username) throw openFailure("ACCOUNT_MISMATCH", prepared.phase)
       if (prepared.package_ref?.persisted !== true) throw openFailure("PACKAGE_NOT_PERSISTED", prepared.phase)
       if (prepared.package_ref.path !== path) throw openFailure("PACKAGE_PATH_MISMATCH", prepared.phase)
