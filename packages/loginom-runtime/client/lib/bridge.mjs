@@ -1908,7 +1908,7 @@ export async function createBridge(config, session, { browserTransport: managedB
       hasActiveWork: () => !clipboardUncertain && (!!actionRuntime?.hasActiveWork() || recovery.unsettled()),
       cancelArtifactDeliveries: () => actionRuntime?.cancelArtifactDeliveries(),
       hasReadCleanupPending: () => !!savedFileRead || interruptedOpen,
-      hasUnsettledWork: () => !!actionRuntime?.hasUnsettledWork() || recovery.unsettled() || clipboardUncertain || heldLeases.size > 0, close({deadline, closeOuterBrowser, inputLocked = false}={}) {
+      hasUnsettledWork: () => !!actionRuntime?.hasUnsettledWork() || recovery.unsettled() || clipboardUncertain || heldLeases.size > 0, close({deadline, closeOuterBrowser, browserClosed = false, inputLocked = false}={}) {
       shutdownStarted = true;
       closing ??= (async () => {
         const normalCleanup = config.closeSavedPackageOnShutdown === true;
@@ -2083,6 +2083,7 @@ export async function createBridge(config, session, { browserTransport: managedB
           if (auditError) cleanup = {status:'BLOCKED', reason:'CLEANUP_EVIDENCE_UNCONFIRMED'};
           else if (lifecycleCleanupFailed) cleanup = {status:'BLOCKED', reason:'CLEANUP_OR_OPERATION_UNCONFIRMED'};
           else if (!cleanup && !prepared?.attempted) cleanup = {status:'SKIPPED_UNPREPARED', session_id:session.metadata.sessionId};
+          else if (!cleanup && browserClosed) cleanup = {status:'BLOCKED', reason:'BROWSER_CLOSED'};
           else if (!cleanup) {
             try {
               // Draining a locally cancelled worker does not resolve an unknown

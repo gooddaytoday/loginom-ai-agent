@@ -1304,7 +1304,7 @@ const cases=['success','unprepared','no-save','native-blocked','busy','dirty-aft
 const productCases=['product-success','product-unsettled','product-gate-unsettled','product-native-blocked','product-evidence-directory','product-journal-directory','product-no-save','product-multiple-paths','product-busy','product-native-error','product-native-malformed'];
 for(const mode of ['isolated','product','normal'])for(const scenario of mode==='isolated'?cases:mode==='product'?productCases:[...cases,
   'latest-same-path','older-save-retry','inspected-older-save','failed-new-save','mutated-after-save',
-  'foreign-path','foreign-account','discard-receipt','changed-document','normal-evidence-directory','normal-journal-directory','normal-slow-receipt',
+  'foreign-path','foreign-account','discard-receipt','changed-document','browser-closed-after-save','normal-evidence-directory','normal-journal-directory','normal-slow-receipt',
   'normal-receipt-rename-error','normal-receipt-rename-stalled','probe-terminal-stage-error','probe-terminal-stage-stalled',
   'terminal-rename-ack-delayed','terminal-rename-ack-failed','terminal-rename-stalled','terminal-rename-error',
   'terminal-rename-witness-eio','terminal-rename-witness-stalled','terminal-rename-both-witnesses-stalled','terminal-rename-ack-after-deadline','terminal-rename-commit-after-deadline',
@@ -1646,7 +1646,8 @@ for(const mode of ['isolated','product','normal'])for(const scenario of mode==='
       assert.equal(receipt.audit_error?.code,stalled?'CLEANUP_AUDIT_DEADLINE':'CLEANUP_AUDIT_WRITE_FAILED');
       return;
     }
-    const first=bridge.close();assert.equal(bridge.close(),first);const result=await first;
+    const first=bridge.close({browserClosed:scenario==='browser-closed-after-save'});
+    assert.equal(bridge.close(),first);const result=await first;
     if(scenario==='normal-evidence-directory'){
       const journal=(await readFile(join(directory,'execution-events.jsonl'),'utf8')).trim().split('\n').map(JSON.parse);
       assert.equal(journal.some(row=>row.event==='managed_saved_package_cleanup'&&row.cleanup?.status==='SUCCEEDED'),false);
@@ -1677,6 +1678,12 @@ for(const mode of ['isolated','product','normal'])for(const scenario of mode==='
       const journal=(await readFile(join(directory,'execution-events.jsonl'),'utf8')).trim().split('\n').map(JSON.parse);
       assert.equal(journal.filter(row=>row.event==='managed_saved_package_cleanup').length,1);
       assert.equal(journal.some(row=>row.event==='isolated_package_cleanup'),false);
+    }
+    if(scenario==='browser-closed-after-save'){
+      assert.equal(receipt.status,'BLOCKED');assert.equal(receipt.reason,'BROWSER_CLOSED');
+      assert.equal(result.browser_transport_closed,true);
+      assert.equal(f.events.includes('package-cleanup'),false);
+      return;
     }
     if(['success','unprepared','dirty-after-save','state-unavailable','product-success','latest-same-path','older-save-retry','inspected-older-save','failed-new-save'].includes(scenario)){
       assert.equal(result.browser_transport_closed,true);assert.equal(result.clipboard_leases_retained,0);

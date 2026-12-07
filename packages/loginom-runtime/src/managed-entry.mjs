@@ -74,6 +74,7 @@ const state = {
   updateWindow: undefined,
   session: undefined,
   browser: undefined,
+  browserClosed: false,
   packageStorage: undefined,
   packageAction: false,
   packageReleased: false,
@@ -232,6 +233,7 @@ async function handle(message) {
   if (!message || typeof message !== "object" || typeof message.id !== "string" || typeof message.operation !== "string") return
   try {
     if (state.closing && message.operation !== "close") throw Error("LOGINOM_RUNTIME_CLOSING")
+    if (state.browserClosed && message.operation !== "close") throw Error("LOGINOM_RUNTIME_UNAVAILABLE")
     if (state.packageQuit && !["close", "releasePackageQuit", "packageState", "work", "interrupt"].includes(message.operation))
       throw Error("LOGINOM_RUNTIME_CLOSING")
     if (message.operation === "start") {
@@ -424,6 +426,13 @@ async function handle(message) {
           })
         } })
       state.browser = authenticated.context
+      let chatReady = false
+      if (input.chatRuntime === true) authenticated.context.on("close", () => {
+        if (state.closing || state.browserClosed) return
+        state.browserClosed = true
+        if (!chatReady) return
+        send({ browserClosed: true })
+      })
       const loginomUrl = loginomAddress(input.connection.url)
       const address = new URL(loginomUrl)
       state.owner.origin = address.origin
@@ -523,6 +532,8 @@ async function handle(message) {
       state.client = new Client({ name: "loginom-ai-agent-host", version: "0.1.0" })
       await state.bridge.server.connect(serverTransport)
       await state.client.connect(clientTransport)
+      if (state.browserClosed) throw Error("LOGINOM_RUNTIME_UNAVAILABLE")
+      chatReady = true
       send({
         id: message.id,
         startupDiagnostics: state.startupDiagnostics.splice(0),
@@ -1059,6 +1070,8 @@ async function handle(message) {
       if (graphBefore) send({ id: message.id, progress: { graphBefore } })
       const before = state.session.metadata.workspacePreparation
       const { name, arguments: args, packageArtifact, scanReceipt, writeReceipt, observeOnly } = message.input
+      const browserClosedDuringRead = async () => state.browserClosed && name === "dock_prepare"
+        && (await import("../client/lib/write-outcome.mjs")).isReadCall(message.input)
       let dispatched = false
       const copyWriteID = writeReceipt?.owner === state.owner.attempt ? writeReceipt.copyWriteID : undefined
       const reply = await toolInvocation.run({ invocation: message.input.invocation, copyWriteID }, () => withStepProgress({
@@ -1086,7 +1099,24 @@ async function handle(message) {
         if (name === "dock_node_read" && Array.isArray(message.input.approvedReadExports))
           return state.bridge.readApprovedExports(args, message.input.approvedReadExports, options)
         return state.client.callTool({ name, arguments: args }, undefined, options)
-      }, controller.signal, checkedCopy)))
+      }, controller.signal, checkedCopy))).catch(async error => {
+        if (!await browserClosedDuringRead()) throw error
+      })
+      if (await browserClosedDuringRead()) {
+        send({ id: message.id, result: {
+          result: { content: [{ type: "text", text: JSON.stringify({
+            prepared: false,
+            code: "BROWSER_CLOSED",
+            message: "The Loginom browser closed during workspace preparation.",
+            next_step: { tool: "dock_prepare",
+              instruction: "Repeat preparation with intent open_package and the exact path of the saved package." },
+          }) }] },
+          prepared: false,
+          recoveryPending: state.bridge.hasUnsettledWork(),
+          activeWork: false,
+        } })
+        return
+      }
       const result = withUploadFeedFields(name, reply, state.uploadReceiptScope)
       if (writeReceipt?.saveProof && writeReceipt.owner === state.owner.attempt) {
         const { recordSavedWriteProof } = await import("./saved-copy-readback.mjs")

@@ -630,6 +630,7 @@ export async function createLoginomHost(options: {
         headless: !packageView && (packageStorage || (purpose === "chat" ? options.headless === true : (options.preflightHeadless ?? true))),
         desktopWindow,
         windowBounds,
+        chatRuntime: purpose === "chat",
         closeSavedPackageOnShutdown: !packageView && !validation && !packageStorage && options.closeSavedPackageOnShutdown === true,
         browserRecovery: !packageView && !validation && !packageStorage && options.browserRecovery === true,
         environment,
@@ -1798,7 +1799,8 @@ export async function createLoginomHost(options: {
       return result
     },
     hasRuntime(generation: number, chat: string) {
-      return generations.get(generation)?.children.has(chat) === true
+      const child = generations.get(generation)?.children.get(chat)
+      return child !== undefined && !readyRuntimes.get(child)?.browserClosed()
     },
     reserveBrowserDispatch,
     async assertBrowserDispatchIdle(runtime: Runtime) {
@@ -1991,7 +1993,14 @@ export async function createLoginomHost(options: {
       if (packageQuit) throw Error("LOGINOM_RUNTIME_UNAVAILABLE")
       const current = generations.get(generation)
       if (!current) throw new Error("LOGINOM_GENERATION_UNAVAILABLE")
-      const previous = current.children.get(chat)
+      let previous = current.children.get(chat)
+      const owner = previous && readyRuntimes.get(previous)
+      if (owner?.browserClosed()) {
+        await owner.exited
+        if (closingPackages || packageQuit) throw Error("LOGINOM_RUNTIME_UNAVAILABLE")
+        if (generations.get(generation) !== current) throw Error("LOGINOM_GENERATION_UNAVAILABLE")
+        previous = current.children.get(chat)
+      }
       if (previous) {
         if (conversations.has(previous) && !conversations.get(previous) && Schema.is(SessionID)(sessionID)) {
           conversations.set(previous, sessionID)
