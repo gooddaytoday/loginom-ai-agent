@@ -358,7 +358,7 @@ async function handle(message) {
           const packageBytes = await loginBrowser({ ...login, validationLogout: true, reportSessionLimit: true,
             readAuthenticated: (page, readDeadline) => packageReader.readStoredPackage(page, {
               ...owner, path: input.packagePath, signal: state.startupController.signal, deadline: readDeadline,
-              unsizedStream: input.packageDownload === true,
+              unsizedStream: true,
             }),
           })
           send({ id: message.id, result: { packageBytes, protocol: 1, generation: input.generation } })
