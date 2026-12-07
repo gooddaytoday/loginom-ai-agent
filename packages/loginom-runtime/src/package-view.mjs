@@ -76,7 +76,7 @@ export function packageView(page, { stateDir, connection, path, chat, deadline, 
       })
       await update("Открываем пакет…", true, true)
       const pinned = await pinActionCatalog(null, { manifestUri, manifestSha256, allowCandidate: true, releases: BUNDLED_CATALOG_RELEASES })
-      const opened = packageVersionPath(path) ? await storage.openVerifiedView(path, async ({ hash, data }) => {
+      const opened = packageVersionPath(path) ? await storage.openVerifiedView(path, deadline, async ({ hash, data }) => {
         // A save can confirm this path before the reader acquires its file share.
         const records = await readPackageViewRecords(stateDir, connection, path)
         const recordID = data && packagePublicationRecordID(Buffer.from(data, "base64"))

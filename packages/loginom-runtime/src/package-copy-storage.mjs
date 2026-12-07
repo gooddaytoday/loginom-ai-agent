@@ -200,14 +200,15 @@ export function packageCopyStorage(page, {url, account}) {
         if (await evaluate('exists', part) || await evaluate('exists', path)) throw uncertain();
       } catch { throw uncertain(); }
     },
-    async openVerifiedView(path, isPublished) {
+    async openVerifiedView(path, deadline, isPublished) {
       let pending;
       const verified = {verifyVersion:true, oversizedMetadata:true};
       const missing = () => Error('LOGINOM_PACKAGE_VIEW_FILE_NOT_FOUND');
       try {
         const opened = await read(path, maxCopyPackageBytes, {...verified, async withVersion(before) {
           const readOnly = await isPublished(before);
-          pending = await page.evaluateHandle(native, {...input, mode:'open-view', path, readOnly});
+          const settleUntil = Math.min(deadline, Date.now() + 5_000);
+          pending = await page.evaluateHandle(native, {...input, mode:'open-view', path, readOnly, settleUntil});
           if (!await pending.evaluate(value => !!value?.show)) {
             if (!await evaluate('exists', path)) throw missing();
             throw uncertain();
@@ -258,7 +259,7 @@ export function packageCopyStorage(page, {url, account}) {
   async function digest(path) { return (await read(path, 0, {allowEmpty:path.endsWith('.part')}))?.hash ?? null; }
 }
 
-async function native({origin, pathname, account, mode, path, target, discard, guard, maxSize, verifyVersion, readOnly}) {
+async function native({origin, pathname, account, mode, path, target, discard, guard, maxSize, verifyVersion, readOnly, settleUntil}) {
   const app = globalThis.bg?.app;
   const form = app?.Application?.FInstance?.FMainForm;
   const map = form?.FMapTree;
@@ -281,13 +282,21 @@ async function native({origin, pathname, account, mode, path, target, discard, g
     if (matches.length > 1) throw Error('Package identity ambiguous');
     return matches[0];
   };
-  const dialogOpen = () => [...document.querySelectorAll('[role="dialog"],.x-message-box,.bg-mask-message,.x-mask-msg')]
-    .some(element => !!element.getBoundingClientRect().width && getComputedStyle(element).visibility !== 'hidden');
+  const visibleBlockers = () => [...document.querySelectorAll('[role="dialog"],.x-message-box,.bg-mask-message,.x-mask-msg')]
+    .filter(element => !!element.getBoundingClientRect().width && getComputedStyle(element).visibility !== 'hidden');
+  const dialogOpen = () => visibleBlockers().length > 0;
   let writing = false;
   try {
     if (mode === 'open-view') {
       const empty = () => bound() && map.PackageNodes?.Count === 0;
-      if (!empty() || dialogOpen()) throw Error('Package view workspace unavailable');
+      const homeMask = element => element.matches('.bg-mask-message[data-tid="MF;TF"]:not([role="dialog"],.x-message-box)');
+      let blockers = visibleBlockers();
+      // The authenticated home tab can still be loading when the file is ready.
+      while (empty() && blockers.length && blockers.every(homeMask) && Date.now() < settleUntil) {
+        await new Promise(resolve => setTimeout(resolve, 50));
+        blockers = visibleBlockers();
+      }
+      if (!empty() || blockers.length) throw Error('Package view workspace unavailable');
       const menu = form.GetMainMenuForm();
       const pkg = await session.OpenPackage(path, readOnly, !readOnly);
       if (!pkg) throw Error('Package view open failed');

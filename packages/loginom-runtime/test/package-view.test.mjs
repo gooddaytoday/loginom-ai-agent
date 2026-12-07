@@ -101,9 +101,11 @@ test("the viewer closes its package and checks both lock names before verified l
 const savedPath = "/fixture/Copy — v2.lgp"
 for (const {
   title, path = savedPath, registered = savedPath, edited = false,
-  change, differentConnection, differentRecord, replaceOriginal, journalChange, oversized,
+  change, differentConnection, differentRecord, replaceOriginal, journalChange, oversized, homeBlocker,
 } of [
   { title: "a published version closes without prompting after opening" },
+  { title: "a publication opens after the authenticated home loading mask disappears", homeBlocker: "loading" },
+  { title: "a native confirmation blocks opening and stays visible", homeBlocker: "dialog" },
   { title: "closing a viewer leaves a real unsaved edit in Loginom", path: "/fixture/Копии агента/Copy.lgp", edited: true },
   { title: "replacing a version-named original keeps it editable in the viewer", path: "/fixture/Продажи — v2.lgp", edited: true, replaceOriginal: true },
   { title: "a byte-for-byte copy of a publication in another folder can be edited", path: "/fixture/other/Copy — v2.lgp", edited: true },
@@ -172,9 +174,10 @@ for (const {
       </section>` }))
     await showPackageViewProgress(page, url, path)
     await page.goto(url)
-    await page.evaluate(({ path, initial, replacement, dirtyOnWritableOpen, journalChange, removed, oversized }) => {
+    await page.evaluate(({ path, initial, replacement, dirtyOnWritableOpen, journalChange, removed, oversized, homeBlocker }) => {
       const files = globalThis.fixtureFiles = new Map([[path, initial]])
       let journalConfirmed = false
+      let blocker
       let pendingPackage
       let node
       let modified = false
@@ -197,7 +200,7 @@ for (const {
       }
       const session = {
         async OpenPackage(file, readOnly) {
-          if (file !== path) throw Error("wrong package")
+          if (file !== path || blocker?.isConnected) throw Error("package is not ready to open")
           if (removed) {
             files.delete(file)
             return null
@@ -234,6 +237,18 @@ for (const {
               Attributes: 0, Time: new Date(0),
             }),
             OpenFile: async name => {
+              if (homeBlocker && !blocker) {
+                blocker = document.createElement("div")
+                blocker.className = "bg-mask-message"
+                blocker.dataset.tid = "MF;TF"
+                blocker.textContent = homeBlocker === "loading" ? "Loading" : "Confirm an action"
+                if (homeBlocker === "loading") setTimeout(() => blocker.remove(), 1500)
+                else {
+                  blocker.classList.add("x-message-box")
+                  blocker.setAttribute("role", "dialog")
+                }
+                document.body.append(blocker)
+              }
               const snapshot = files.get(name)
               let offset = 0
               return { async ReadBuffer(buffer) {
@@ -314,7 +329,7 @@ for (const {
     }, {
       path, initial: [...(journalChange === "stale" ? priorVersion : journalChange === "new" ? ordinary : version)],
       replacement: journalChange && journalChange !== "after-open" ? [...marked] : replacement && [...replacement],
-      dirtyOnWritableOpen: !edited, journalChange, removed: change === "deleted", oversized,
+      dirtyOnWritableOpen: !edited, journalChange, removed: change === "deleted", oversized, homeBlocker,
     })
     let viewPath = path
     if (replaceOriginal) {
@@ -349,6 +364,12 @@ for (const {
       manifestUri: `${ACTION_CATALOG_ROOT}/releases/${release}/manifest.json`,
       manifestSha256: createHash("sha256").update(manifest).digest("hex"),
     })
+    if (homeBlocker === "dialog") {
+      await assert.rejects(view.open(), { code: "state_check_required" })
+      assert.equal(await page.getByText("Diagram", { exact: true }).isVisible(), false)
+      assert.equal(await page.getByRole("dialog").isVisible(), true)
+      return
+    }
     if (change || journalChange === "after-open") {
       await assert.rejects(view.open(), {
         message: change === "deleted" ? "LOGINOM_PACKAGE_VIEW_FILE_NOT_FOUND" : "LOGINOM_PACKAGE_VIEW_FILE_CHANGED",
