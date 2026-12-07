@@ -61,6 +61,38 @@ test("the connection indicator follows Loginom reachability while the host stays
   expect(view(restored)).toMatchObject({ reachable: true })
 })
 
+test("a status read replays the last return trigger once, including after a failed read", () => {
+  const refreshing = transition(form(), { type: "refresh", now: 2000, background: true }).state
+  const started = transition(refreshing, { type: "statusStarted", attempt: refreshing.attempt }).state
+  const hidden = transition(started, { type: "refreshOnReturn", trigger: "visibility" })
+  const focused = transition(hidden.state, { type: "refreshOnReturn", trigger: "focus" })
+
+  expect(hidden.effects).toEqual([])
+  expect(focused.effects).toEqual([])
+
+  const reply = { type: "status", attempt: started.attempt, now: 2001, result: undefined } as const
+  const settled = transition(focused.state, reply)
+
+  expect(view(settled.state)).toMatchObject({ busy: false, issue: "unavailable" })
+  expect(settled.effects).toEqual([{ type: "refreshOnReturn", attempt: settled.state.attempt, trigger: "focus" }])
+  expect(transition(settled.state, reply).effects).toEqual([])
+})
+
+test("changing targets or disposing discards a return trigger from the old status read", () => {
+  const loading = transition(initial, { type: "target", available: true, now: 0 }).state
+  const started = transition(loading, { type: "statusStarted", attempt: loading.attempt }).state
+  const pending = transition(started, { type: "refreshOnReturn", trigger: "visibility" }).state
+
+  const reply = { type: "status", now: 1000, attempt: started.attempt, result: { ok: true, value: fresh } } as const
+  const disposed = transition(pending, { type: "disposed" }).state
+  expect(transition(disposed, reply)).toEqual({ state: disposed, effects: [] })
+
+  const switched = transition(pending, { type: "target", available: true, now: 500 }).state
+  const newRead = transition(switched, { type: "statusStarted", attempt: switched.attempt }).state
+  expect(transition(newRead, reply)).toEqual({ state: newRead, effects: [] })
+  expect(transition(newRead, { ...reply, attempt: newRead.attempt }).effects).toEqual([])
+})
+
 const validation = { ok: true, value: { validationId: "checked", expiresAt: 5000 } } as const
 
 test("local package restoration only publishes the current read", () => {
@@ -409,6 +441,24 @@ test("a lost Save reply refreshes the revision before another check", () => {
   expect(check(current).effects).toMatchObject([{ type: "check", input: { revision: 1, username: "next-user" } }])
 })
 
+test("confirmed recovery supersedes a background status read for the same revision", () => {
+  const pending = { ...fresh, revision: 1, state: "recoverable-error", failed: true,
+    recoveryPending: true, recoveryToken: "fixture-recovery" } satisfies Status
+
+  const refreshing = transition(form(pending), { type: "refresh", now: 2000, background: true }).state
+  const started = transition(refreshing, { type: "statusStarted", attempt: refreshing.attempt }).state
+
+  const input = { revision: pending.revision, token: pending.recoveryToken }
+  const stale = transition(started, { type: "recover", input: { ...input, token: "old-token" } })
+  expect(stale.state).toBe(started)
+
+  const recovering = transition(started, { type: "recover", input })
+  expect(recovering.effects).toEqual([{ type: "cancel" }, { type: "recover", attempt: recovering.state.attempt, input }])
+  expect(transition(recovering.state, {
+    type: "status", attempt: started.attempt, now: 2001, result: { ok: true, value: pending },
+  })).toEqual({ state: recovering.state, effects: [] })
+})
+
 test("ready cannot continue a recovery after its request failed or its revision changed", () => {
   const pending = { ...fresh, revision: 1, generation: 1, state: "recoverable-error", failed: true,
     recoveryPending: true, recoveryToken: "fixture-recovery" } satisfies Status
@@ -574,10 +624,12 @@ test("ignores an obsolete file count after another conversation is selected", ()
     type: "ask",
     prompt: { type: "deleteConversation", id: "first", title: "Первый" },
   })
+
   const second = transitionSidebarAction(first.state, {
     type: "ask",
     prompt: { type: "deleteConversation", id: "second", title: "Второй" },
   })
+
   const late = transitionSidebarAction(second.state, { type: "counted", attempt: first.state.attempt, count: 12 })
 
   expect(late.state).toEqual(second.state)
@@ -603,6 +655,7 @@ test("presents a failed project move in the form or as a notification", () => {
   const prompt = { type: "moveNew", id: "chat", title: "Отчёт" } as const
   const editing = transitionSidebarAction(initialSidebarAction, { type: "ask", prompt }).state
   const saving = transitionSidebarAction(editing, { type: "submit", value: "План", files: false }).state
+
   const failed = transitionSidebarAction(saving, {
     type: "completed",
     attempt: saving.attempt,

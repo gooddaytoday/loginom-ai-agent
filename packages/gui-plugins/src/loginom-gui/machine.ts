@@ -321,22 +321,28 @@ type SavedIdentity = Pick<Status, "revision" | "url" | "username" | "hasPassword
 
 type Submitted = SavedIdentity | { kind: "recovery"; revision: number }
 
+type ReturnTrigger = "visibility" | "focus"
+
+type StatusRead = { statusRead?: { pendingRefresh?: ReturnTrigger } }
+
 type State = { attempt: number } & (
   | { type: "disposed" }
   | { type: "unavailable"; issue?: "secretServiceUnavailable" }
-  | { type: "loading"; until: number; starting: boolean }
+  | (StatusRead & { type: "loading"; until: number; starting: boolean })
   | (Form & { type: "editing"; issue?: Issue | "restoreTimedOut"; submitted?: Submitted })
   | (Form & { type: "checking"; submit: "check" | "save" })
   | (Form & { type: "verified"; validation: Validation })
   | (Form & { type: "saving"; submitted: SavedIdentity })
-  | (Form & { type: "refreshing"; issue?: Issue; edited: boolean; background?: boolean; submitted?: Submitted })
-  | (Form & { type: "applying"; until: number; edited: boolean; submitted?: Submitted })
+  | (Form & StatusRead & { type: "refreshing"; issue?: Issue; edited: boolean; background?: boolean; submitted?: Submitted })
+  | (Form & StatusRead & { type: "applying"; until: number; edited: boolean; submitted?: Submitted })
 )
 
 type Event =
   | { type: "target"; available: boolean; now: number }
   | { type: "disposed" }
   | { type: "refresh"; now: number; background?: boolean; preserveDraft?: boolean; retryProfile?: true }
+  | { type: "refreshOnReturn"; trigger: ReturnTrigger }
+  | { type: "statusStarted"; attempt: number }
   | { type: "reset"; blank?: boolean }
   | { type: "acknowledge" }
   | { type: "recover"; input: Recovery }
@@ -350,6 +356,7 @@ type Event =
 
 type Effect =
   | { type: "cancel" }
+  | { type: "refreshOnReturn"; attempt: number; trigger: ReturnTrigger }
   | { type: "status"; attempt: number; delay?: number; timeout?: number; retryProfile?: true }
   | { type: "acknowledge"; attempt: number; id: string }
   | { type: "recover"; attempt: number; input: Recovery }
@@ -415,7 +422,33 @@ function draftCandidate(current: Form): Candidate | { issue: Issue } {
   return { issue: "passwordRequired" }
 }
 
+function canReadStatus(state: State) {
+  return state.type === "loading" || state.type === "applying" || state.type === "refreshing"
+}
+
+function recoveryForm(state: State) {
+  if (state.type !== "editing" && !(state.type === "refreshing" && state.background)) return
+
+  if (state.status.recoveryPending && state.status.recoveryToken) return state
+}
+
 export function transition(state: State, event: Event): Transition {
+  if (event.type !== "status" || event.attempt !== state.attempt || !canReadStatus(state) || !state.statusRead)
+    return advance(state, event)
+
+  const { statusRead, ...current } = state
+  const next = advance(current, event)
+  const trigger = statusRead.pendingRefresh
+
+  if (!trigger) return next
+
+  return {
+    state: next.state,
+    effects: [...next.effects, { type: "refreshOnReturn", attempt: next.state.attempt, trigger }],
+  }
+}
+
+function advance(state: State, event: Event): Transition {
   const attempt = state.attempt + 1
   const keep = { state, effects: [] }
 
@@ -449,6 +482,17 @@ export function transition(state: State, event: Event): Transition {
       return { state: { type: "disposed", attempt }, effects: [{ type: "cancel" }] }
     case "target":
       return event.available ? load(event.now) : { state: { type: "unavailable", attempt }, effects: [{ type: "cancel" }] }
+    case "statusStarted":
+      if (event.attempt !== state.attempt || !canReadStatus(state) || state.statusRead) return keep
+
+      return { state: { ...state, statusRead: {} }, effects: [] }
+    case "refreshOnReturn":
+      if (!canReadStatus(state) || !state.statusRead)
+        return { state, effects: [{ type: "refreshOnReturn", attempt: state.attempt, trigger: event.trigger }] }
+
+      if (state.statusRead.pendingRefresh === event.trigger) return keep
+
+      return { state: { ...state, statusRead: { pendingRefresh: event.trigger } }, effects: [] }
     case "refresh":
       if (state.type === "unavailable") return load(event.now, event.retryProfile)
 
@@ -483,22 +527,27 @@ export function transition(state: State, event: Event): Transition {
       }
     }
 
-    case "recover":
-      if (state.type !== "editing" || !state.status.recoveryPending || state.status.revision !== event.input.revision ||
-        state.status.recoveryToken !== event.input.token)
+    case "recover": {
+      const current = recoveryForm(state)
+
+      if (!current || current.status.revision !== event.input.revision || current.status.recoveryToken !== event.input.token)
         return keep
+
+      const recover = { type: "recover", attempt, input: event.input } satisfies Effect
 
       return {
         state: {
-          ...state,
           type: "refreshing",
           attempt,
+          status: current.status,
+          draft: current.draft,
           edited: false,
-          issue: undefined,
-          submitted: state.submitted ?? { kind: "recovery", revision: event.input.revision },
+          submitted: current.submitted ?? { kind: "recovery", revision: event.input.revision },
         },
-        effects: [{ type: "recover", attempt, input: event.input }],
+        effects: current.type === "refreshing" ? [{ type: "cancel" }, recover] : [recover],
       }
+    }
+
     case "application":
       if (state.type !== "applying" && state.type !== "editing") return keep
 
@@ -569,13 +618,7 @@ export function transition(state: State, event: Event): Transition {
 
       if (event.type === "recovered" && state.type !== "refreshing") return keep
 
-      if (
-        event.type === "status" &&
-        state.type !== "loading" &&
-        state.type !== "applying" &&
-        state.type !== "refreshing"
-      )
-        return keep
+      if (event.type === "status" && !canReadStatus(state)) return keep
       const reply = event.result
       const result = !reply || "state" in reply ? ({ ok: false, issue: "unavailable" } as const) : reply
 
@@ -761,6 +804,7 @@ export function view(state: State) {
     message: message(state),
     pendingCleanupFailed: form?.status.pendingCleanupFailed,
     canAcknowledge: state.type === "editing" && !!state.status.pendingNotice,
+    canRecover: !!recoveryForm(state),
     waitingTasks: state.type === "applying" ? waitingTasks(state.status) : 0,
     fieldErrors: {
       url: issue === "invalidAddress" || issue === "loginUnavailable" ? issue : undefined,
