@@ -79,6 +79,8 @@ export function rpcFailure(failure: typeof RpcError.Type | undefined, action?: A
       return "stale"
     case "not_applied":
       return "notApplied"
+    case "replacement_disabled":
+      return "replacementDisabled"
     case "package_too_large":
       return "tooLarge"
     default:

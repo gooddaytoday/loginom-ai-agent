@@ -1,5 +1,6 @@
 import { createKeyed, usePlugin, type MountedSession } from "@opencode/plugin/gui"
 import { nodeCounts } from "@loginom-ai-agent/loginom-host/package-review"
+import { packageReplacementEnabled } from "@loginom-ai-agent/product"
 import { Button } from "@opencode/ui/button"
 import { actionCardFocusClass, holdActionFocus, preserveFocusOnUnmount } from "@opencode/ui/focus"
 import { Collapsible } from "@opencode/ui/collapsible"
@@ -671,9 +672,13 @@ export function PackageChangesCard(props: {
       case "pendingUndo":
         return ctx.t("changes.pendingUndo")
       case "pendingReplace":
-        return ctx.t("changes.pendingReplace")
+        return packageReplacementEnabled
+          ? ctx.t("changes.pendingReplace")
+          : `${ctx.t("changes.pendingReplace")} ${ctx.t("changes.error.replacementDisabled")}`
       case "pendingRestore":
-        return ctx.t("changes.pendingRestore")
+        return packageReplacementEnabled
+          ? ctx.t("changes.pendingRestore")
+          : `${ctx.t("changes.pendingRestore")} ${ctx.t("changes.error.replacementDisabled")}`
     }
   }
 
@@ -795,12 +800,12 @@ export function PackageChangesCard(props: {
                 {ctx.t("changes.checkSave")}
               </Button>
             </Match>
-            <Match when={outcome().kind === "pendingReplace" && freshActions()}>
+            <Match when={packageReplacementEnabled && outcome().kind === "pendingReplace" && freshActions()}>
               <Button size="small" variant="contrast" data-primary-action data-journal-action disabled={disabled("replace")} onClick={() => void act("replace")}>
                 {ctx.t("changes.resumeReplace")}
               </Button>
             </Match>
-            <Match when={outcome().kind === "pendingRestore" && freshActions()}>
+            <Match when={packageReplacementEnabled && outcome().kind === "pendingRestore" && freshActions()}>
               <Button size="small" variant="contrast" data-primary-action data-journal-action disabled={disabled("restore")} onClick={() => void act("restore")}>
                 {ctx.t("changes.resumeRestore")}
               </Button>
@@ -852,7 +857,7 @@ export function PackageChangesCard(props: {
             generation={connected()?.generation}
             disabled={!ready()}
           />
-          <Show when={outcome().kind === "draft" || saved()?.fingerprint}>
+          <Show when={packageReplacementEnabled && (outcome().kind === "draft" || saved()?.fingerprint)}>
             <Button
               size="small"
               variant="ghost"
@@ -884,7 +889,7 @@ export function PackageChangesCard(props: {
                 {ctx.t("changes.undo")}
               </Button>
             </Match>
-            <Match when={outcome().kind === "replaced"}>
+            <Match when={packageReplacementEnabled && outcome().kind === "replaced"}>
               <Button
                 size="small"
                 variant="ghost"

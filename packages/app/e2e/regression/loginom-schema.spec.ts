@@ -1,3 +1,4 @@
+import { packageReplacementEnabled } from "@loginom-ai-agent/product"
 import { expect, test } from "@playwright/test"
 import { openConversationDiagram, openLoginomSchemaConversation, packageFinding } from "../utils/loginom-schema"
 import { holdRoute, sessionHref } from "../utils/app"
@@ -583,6 +584,7 @@ for (const width of [1440, 390]) {
   })
 
   test(`retries a replacement interrupted before dispatch and recovers after dispatch at ${width}px`, async ({ page }) => {
+    test.skip(!packageReplacementEnabled, "скрыто в 0.5.0")
     const { card, calls, copy, interruptLatestReview, interruptReplacementReply, revision, sessionID } =
       await setupPackageChanges(page, { review: "changes", width })
 
