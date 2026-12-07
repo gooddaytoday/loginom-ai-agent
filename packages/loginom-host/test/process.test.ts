@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { mkdir, mkdtemp, readFile, realpath, rename, rm, stat, symlink, writeFile } from "node:fs/promises"
-import { basename, dirname, join } from "node:path"
+import { basename, dirname, join, resolve } from "node:path"
 import { tmpdir } from "node:os"
 import { supervise } from "../src/supervisor"
 
@@ -238,19 +238,25 @@ const launch = (directory: string, node: string, entry: string, root: string, te
 test.skipIf(process.platform !== "win32")(
   "Host removes the Windows profile it created after a ready Runtime exits, with or without a close reply",
   () => windowsFixture(async (directory, node) => {
+    const observed = []
     for (const mode of ["acknowledge", "ignore-close"] as const) {
       const root = join(directory, mode)
       await mkdir(root)
       const fixture = await windowsRuntime(root, mode)
       const child = await supervise(launch(directory, node, fixture.entry, root))
       const reported = await fixture.reported()
-      expect({ mode, existed: reported.existed, root: dirname(reported.profile) }).toEqual({ mode, existed: true, root })
-      expect(reported.profile).toMatch(/^[A-Za-z]:\\/)
       // The second Runtime skips close; Host kills it after the 15 s reply and 5 s exit allowances.
-      if (mode === "acknowledge") await child.close()
-      else await expect(child.close()).rejects.toThrow("LOGINOM_RUNTIME_CLEANUP_FAILED")
-      await expect(stat(reported.profile)).rejects.toMatchObject({ code: "ENOENT" })
+      const close = await child.close().then(() => "closed", (error: Error) => error.message)
+      // Resolve a drive-relative report against the Runtime's own drive, as Runtime did.
+      const profile = resolve(directory, reported.profile)
+      observed.push({ mode, close, existed: reported.existed, root: dirname(profile),
+        qualified: /^[A-Za-z]:\\/.test(reported.profile), removed: await stat(profile).then(() => false, () => true) })
     }
+    expect(observed).toEqual([
+      { mode: "acknowledge", close: "closed", existed: true, root: join(directory, "acknowledge"), qualified: true, removed: true },
+      { mode: "ignore-close", close: "LOGINOM_RUNTIME_CLEANUP_FAILED", existed: true, root: join(directory, "ignore-close"),
+        qualified: true, removed: true },
+    ])
   }),
   60_000,
 )
@@ -270,9 +276,12 @@ test.skipIf(process.platform !== "win32")(
       await rename(root, root + "-moved")
       await symlink(victim, root, "junction")
       await writeFile(fixture.go, "")
-      expect(await startup).toMatchObject({ cleanupConfirmed: false })
-      expect(await readFile(join(victim, name, "sentinel"), "utf8")).toBe("user data")
-      expect(await readFile(join(root + "-moved", name, "Default", "Cookies"), "utf8")).toBe("owned")
+      const error = await startup
+      expect({
+        cleanupConfirmed: error instanceof Error && "cleanupConfirmed" in error ? error.cleanupConfirmed : error,
+        sentinel: await readFile(join(victim, name, "sentinel"), "utf8").catch(() => "removed through the junction"),
+        profile: await readFile(join(root + "-moved", name, "Default", "Cookies"), "utf8").catch(() => "missing"),
+      }).toEqual({ cleanupConfirmed: false, sentinel: "user data", profile: "owned" })
     } finally {
       await writeFile(fixture.go, "")
       await startup
@@ -321,10 +330,11 @@ test.skipIf(process.platform !== "win32")(
       const elapsed = performance.now() - started
       expect(elapsed).toBeGreaterThan(3_000)
       expect(elapsed).toBeLessThan(9_000)
-      expect(await readFile(join(reported.profile, "Default", "Cookies"), "utf8")).toBe("owned")
     } finally {
       expect(await lock.release()).toBe(0)
     }
+    // Read only after release: the holder opened the file with no sharing.
+    expect(await readFile(join(reported.profile, "Default", "Cookies"), "utf8")).toBe("owned")
   }),
   35_000,
 )

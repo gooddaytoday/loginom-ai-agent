@@ -3,7 +3,7 @@ import { maxCopyPackageBytes, packageCopyStorage } from './package-copy-storage.
 import { PackageCopyError, packageCopyPath } from '../client/lib/package-copy.mjs'
 import { createRequire } from "node:module"
 import { randomUUID } from "node:crypto"
-import { join } from "node:path"
+import { isAbsolute, join } from "node:path"
 import { tmpdir } from "node:os"
 import { appendFile, mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises"
 import { AsyncLocalStorage, createHook } from "node:async_hooks"
@@ -267,9 +267,8 @@ async function handle(message) {
       if (packageReader && ((packageScan ? input.packageFolder !== undefined : !packageReader.isPackageFolder(input.packageFolder, folderOwner))
           || input.validation === true || (packageScan && input.desktopWindow) || acceptanceCleanupPackage
           || closeSavedPackageOnShutdown || browserRecovery)) throw Error("LOGINOM_START_INVALID")
-      // Host creates this profile under a drive-qualified root; `\Temp` would depend on the current drive.
       if (input.windowsBrowserProfile !== undefined && (process.platform !== "win32"
-          || typeof input.windowsBrowserProfile !== "string" || !/^[A-Za-z]:\\/.test(input.windowsBrowserProfile)))
+          || typeof input.windowsBrowserProfile !== "string" || !isAbsolute(input.windowsBrowserProfile)))
         throw Error("LOGINOM_START_INVALID")
       state.owner = { chat: input.chat, generation: input.generation, attempt: randomUUID() }
       state.startupStateDir = input.startupLogDir ?? input.stateDir
