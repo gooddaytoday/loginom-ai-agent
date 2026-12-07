@@ -248,7 +248,7 @@ test.skipIf(process.platform !== "win32")(
       const fixture = await windowsRuntime(root, mode)
       const child = await supervise(launch(directory, node, fixture.entry, root))
       const reported = await fixture.reported()
-      // The second Runtime skips close; Host kills it when the 15 s reply allowance expires.
+      // The second Runtime skips close; Host kills it during the shared cleanup budget.
       const close = await child.close().then(() => "closed", (error: Error) => error.message)
       // Resolve a drive-relative report against the Runtime's own drive, as Runtime did.
       const profile = resolve(directory, reported.profile)

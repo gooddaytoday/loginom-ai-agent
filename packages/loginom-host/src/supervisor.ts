@@ -397,12 +397,12 @@ async function superviseProcess(
       const kill = () => { if (!child.killed) child.kill("SIGKILL") }
       try {
         // Windows shares one local cleanup budget between actual exit, profile
-        // verification and removal. A missing close reply has used its grace.
+        // verification and removal.
         const cleanupDeadline = browserProfile ? performance.now() + runtimeExitTimeout : undefined
         const waitForExit = () => expired ? Promise.race([exited, expired]) : exited
         // Preserve the Runtime's 3 s exit fallback and leave time to confirm a forced exit.
         const exitGrace = cleanupDeadline === undefined ? runtimeExitTimeout
-          : response.error === "LOGINOM_RUNTIME_TIMEOUT" ? 0 : runtimeExitTimeout - 500
+          : response.error === "LOGINOM_RUNTIME_TIMEOUT" ? closeReplyAllowance : runtimeExitTimeout - 500
         const gracefulExit = expired && cleanupDeadline === undefined ? await waitForExit()
           : await beforeCleanupDeadline(performance.now() + exitGrace, waitForExit)
         if (!gracefulExit) kill()
