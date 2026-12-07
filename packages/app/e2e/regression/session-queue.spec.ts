@@ -7,6 +7,7 @@ import { SessionMessage } from "@opencode/schema/session-message"
 import { timelinePresets } from "@opencode/session-ui/timeline/detail"
 import { Schema } from "effect"
 import { holdRoute, provider, seed, SERVER } from "../utils/app"
+import { MockInboxConflict } from "../utils/mock-api"
 import type { MockServerConfig } from "../utils/mock-server"
 import { installSseTransport } from "../utils/sse-transport"
 import { chooseUserMessageAction, openUserMessageMenu } from "../utils/timeline"
@@ -1401,6 +1402,57 @@ for (const race of ["delivery event", "save conflict"] as const) {
   })
 }
 
+for (const outcome of ["still queued", "already delivered"] as const) {
+  test(`opening a queue editor waits for the server when the row is ${outcome}`, async ({ page }) => {
+    const original = "check the result"
+    const draft = "my in-progress draft"
+    const mock = createQueueMock([original, "next queued prompt"])
+    const view = await openQueue(page, mock)
+    const path = new RegExp(`/api/experimental/session/${sessionID}/inbox/hold([?]|$)`)
+
+    await page.route(path, async (route) => {
+      const { active, inboxID } = route.request().postDataJSON()
+
+      if (active && inboxID && !mock.rows.some((row) => row.id === inboxID)) {
+        const conflict = new MockInboxConflict({ resource: inboxID, message: "Inbox item is no longer pending" })
+
+        return route.fulfill({
+          status: 409,
+          json: Schema.encodeSync(MockInboxConflict)(conflict),
+        })
+      }
+
+      return route.fulfill({ status: 204 })
+    })
+
+    const hold = await holdRoute(page, path, { method: "POST" })
+
+    await view.input.fill(draft)
+    await view.rows.getByText(original, { exact: true }).click()
+    const request = await hold.arrived
+
+    await expect(view.editInput).toHaveCount(0)
+    await expect(view.input).toHaveText(draft)
+    expect(request.postDataJSON()).toMatchObject({ active: true, inboxID: "inb_seed_1" })
+
+    // Let delivery win without notifying the browser, so only the server can reject this stale row.
+    if (outcome === "already delivered") mock.rows.shift()
+
+    hold.release()
+
+    if (outcome === "already delivered") {
+      await expect(page.getByText("This message has already been sent or removed from the queue")).toBeVisible()
+      await expect(view.rows.locator('[data-action="session-queue-edit"]')).toHaveText(["next queued prompt"])
+      await expect(view.editInput).toHaveCount(0)
+    } else {
+      await expect(view.editInput).toBeFocused()
+      await expect(view.editInput).toHaveText(original)
+    }
+
+    await expect(view.input).toHaveText(draft)
+  })
+}
+
 for (const key of ["Enter", "Escape"] as const) {
   test(`a finished turn waits for ${key} in the queue editor`, async ({ page }) => {
     const original = "check the result"
@@ -1420,7 +1472,7 @@ for (const key of ["Enter", "Escape"] as const) {
 
     const view = await openQueue(page, mock)
 
-    await page.route(`**/api/session/${sessionID}/inbox/hold`, async (route) => {
+    await page.route(`**/api/experimental/session/${sessionID}/inbox/hold`, async (route) => {
       held = route.request().postDataJSON().active === true
       await route.fulfill({ status: 204 })
 

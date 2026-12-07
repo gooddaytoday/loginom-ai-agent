@@ -65,8 +65,6 @@ import type {
   SessionDiffOutput,
   SessionInboxListInput,
   SessionInboxListOutput,
-  SessionInboxHoldInput,
-  SessionInboxHoldOutput,
   SessionInboxCancelInput,
   SessionInboxCancelOutput,
   SessionInboxEditInput,
@@ -109,6 +107,8 @@ import type {
   ExperimentalSessionSkillOutput,
   ExperimentalSessionWaitInput,
   ExperimentalSessionWaitOutput,
+  ExperimentalSessionInboxHoldInput,
+  ExperimentalSessionInboxHoldOutput,
   ExperimentalSessionInstructionsEntryListInput,
   ExperimentalSessionInstructionsEntryListOutput,
   ExperimentalSessionInstructionsEntryPutInput,
@@ -665,14 +665,6 @@ const EndpointSessionInboxList = (raw: RawClient["server.session"]) => (input: S
     ),
   )
 
-const EndpointSessionInboxHold = (raw: RawClient["server.session"]) => (input: SessionInboxHoldInput) =>
-  preserveEffect<SessionInboxHoldOutput>()(
-    raw["session.inbox.hold"]({
-      params: { sessionID: input["sessionID"] },
-      payload: { token: input["token"], active: input["active"] },
-    }).pipe(Effect.mapError(mapClientError)),
-  )
-
 const EndpointSessionInboxCancel = (raw: RawClient["server.session"]) => (input: SessionInboxCancelInput) =>
   preserveEffect<SessionInboxCancelOutput>()(
     raw["session.inbox.cancel"]({ params: { sessionID: input["sessionID"], inboxID: input["inboxID"] } }).pipe(
@@ -814,7 +806,6 @@ const adaptGroupSession = (raw: RawClient["server.session"]) => ({
   diff: EndpointSessionDiff(raw),
   inbox: {
     list: EndpointSessionInboxList(raw),
-    hold: EndpointSessionInboxHold(raw),
     cancel: EndpointSessionInboxCancel(raw),
     edit: EndpointSessionInboxEdit(raw),
     update: EndpointSessionInboxUpdate(raw),
@@ -901,6 +892,15 @@ const EndpointExperimentalSessionWait = (raw: RawClient["server.session"]) => (i
     raw["session.wait"]({ params: { sessionID: input["sessionID"] } }).pipe(Effect.mapError(mapClientError)),
   )
 
+const EndpointExperimentalSessionInboxHold =
+  (raw: RawClient["server.session"]) => (input: ExperimentalSessionInboxHoldInput) =>
+    preserveEffect<ExperimentalSessionInboxHoldOutput>()(
+      raw["experimental.session.inbox.hold"]({
+        params: { sessionID: input["sessionID"] },
+        payload: { token: input["token"], active: input["active"], inboxID: input["inboxID"] },
+      }).pipe(Effect.mapError(mapClientError)),
+    )
+
 const EndpointExperimentalSessionInstructionsEntryList =
   (raw: RawClient["server.session"]) => (input: ExperimentalSessionInstructionsEntryListInput) =>
     preserveEffect<ExperimentalSessionInstructionsEntryListOutput>()(
@@ -947,6 +947,7 @@ const adaptGroupExperimentalSession = (raw: RawClient["server.session"]) => ({
   tree: { get: EndpointExperimentalSessionTreeGet(raw), remove: EndpointExperimentalSessionTreeRemove(raw) },
   skill: EndpointExperimentalSessionSkill(raw),
   wait: EndpointExperimentalSessionWait(raw),
+  inbox: { hold: EndpointExperimentalSessionInboxHold(raw) },
   instructions: {
     entry: {
       list: EndpointExperimentalSessionInstructionsEntryList(raw),

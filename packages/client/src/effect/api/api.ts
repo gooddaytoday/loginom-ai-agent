@@ -308,12 +308,6 @@ export type SessionInboxListOperation<E = never> = (
   input: SessionInboxListInput,
 ) => Effect.Effect<SessionInboxListOutput, E>
 
-export type SessionInboxHoldInput = { readonly sessionID: Session.ID; readonly token: string; readonly active: boolean }
-export type SessionInboxHoldOutput = void
-export type SessionInboxHoldOperation<E = never> = (
-  input: SessionInboxHoldInput,
-) => Effect.Effect<SessionInboxHoldOutput, E>
-
 export type SessionInboxCancelInput = { readonly sessionID: Session.ID; readonly inboxID: SessionMessage.ID }
 export type SessionInboxCancelOutput = void
 export type SessionInboxCancelOperation<E = never> = (
@@ -458,7 +452,6 @@ export interface SessionApi<E = never> {
   readonly diff: SessionDiffOperation<E>
   readonly inbox: {
     readonly list: SessionInboxListOperation<E>
-    readonly hold: SessionInboxHoldOperation<E>
     readonly cancel: SessionInboxCancelOperation<E>
     readonly edit: SessionInboxEditOperation<E>
     readonly update: SessionInboxUpdateOperation<E>
@@ -627,6 +620,17 @@ export type ExperimentalSessionWaitOutput = void
 export type ExperimentalSessionWaitOperation<E = never> = (
   input: ExperimentalSessionWaitInput,
 ) => Effect.Effect<ExperimentalSessionWaitOutput, E>
+
+export type ExperimentalSessionInboxHoldInput = {
+  readonly sessionID: Session.ID
+  readonly token: string
+  readonly active: boolean
+  readonly inboxID?: SessionMessage.ID | undefined
+}
+export type ExperimentalSessionInboxHoldOutput = void
+export type ExperimentalSessionInboxHoldOperation<E = never> = (
+  input: ExperimentalSessionInboxHoldInput,
+) => Effect.Effect<ExperimentalSessionInboxHoldOutput, E>
 
 export type ExperimentalSessionInstructionsEntryListInput = { readonly sessionID: Session.ID }
 export type ExperimentalSessionInstructionsEntryListOutput = ReadonlyArray<InstructionEntry.Info>
@@ -1528,6 +1532,7 @@ export interface ExperimentalSessionApi<E = never> {
   }
   readonly skill: ExperimentalSessionSkillOperation<E>
   readonly wait: ExperimentalSessionWaitOperation<E>
+  readonly inbox: { readonly hold: ExperimentalSessionInboxHoldOperation<E> }
   readonly instructions: {
     readonly entry: {
       readonly list: ExperimentalSessionInstructionsEntryListOperation<E>

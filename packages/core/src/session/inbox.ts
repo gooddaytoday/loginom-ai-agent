@@ -583,6 +583,7 @@ export const has = Effect.fn("SessionInbox.has")(function* (
   sessionID: SessionSchema.ID,
   scope: Scope,
   type?: "user",
+  inboxID?: SessionMessage.ID,
 ) {
   const row = yield* db
     .select({ id: SessionInboxTable.id })
@@ -590,6 +591,7 @@ export const has = Effect.fn("SessionInbox.has")(function* (
     .where(
       and(
         eq(SessionInboxTable.session_id, sessionID),
+        inboxID === undefined ? undefined : eq(SessionInboxTable.id, inboxID),
         type === undefined ? undefined : eq(SessionInboxTable.type, type),
         scope === "input"
           ? or(eq(SessionInboxTable.delivery, "steer"), eq(SessionInboxTable.delivery, "queue"))

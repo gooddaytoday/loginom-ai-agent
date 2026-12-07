@@ -471,14 +471,20 @@ function synced(state: LiveQueueState, items: readonly QueuedPrompt[]): QueueTra
   ])
 }
 
-function startEdit(state: LiveQueueState, event: Extract<QueueEvent, { type: "edit.start" }>): QueueTransition {
+export function editableQueueItem(state: QueueState, id: string) {
+  if (state.status === "disposed" || (state.status === "mutating" && !isConcurrent(state.active))) return
+
   // Other rows stay editable while an edit, steer or removal is in flight; the row it is changing ignores clicks and
   // shows as pending until the server catches up.
-  if (state.status === "mutating" && !isConcurrent(state.active)) return unchanged(state)
-  const row = selectQueueRows(state).find((entry) => entry.id === event.id)
-  const item = state.items.find((entry) => entry.id === event.id)
+  if (!selectQueueRows(state).some((entry) => entry.id === id && !entry.pending)) return
 
-  if (!row || row.pending || !item) return unchanged(state)
+  return state.items.find((entry) => entry.id === id)
+}
+
+function startEdit(state: LiveQueueState, event: Extract<QueueEvent, { type: "edit.start" }>): QueueTransition {
+  const item = editableQueueItem(state, event.id)
+
+  if (!item) return unchanged(state)
 
   // Re-admitting a queued prompt commits a staged revert, which drops every prompt queued after its boundary.
   if (event.reverted) return changed(state, [{ type: "toast", key: "session.queue.reverted" }])

@@ -59,8 +59,6 @@ import type {
   SessionDiffOutput,
   SessionInboxListInput,
   SessionInboxListOutput,
-  SessionInboxHoldInput,
-  SessionInboxHoldOutput,
   SessionInboxCancelInput,
   SessionInboxCancelOutput,
   SessionInboxEditInput,
@@ -103,6 +101,8 @@ import type {
   ExperimentalSessionSkillOutput,
   ExperimentalSessionWaitInput,
   ExperimentalSessionWaitOutput,
+  ExperimentalSessionInboxHoldInput,
+  ExperimentalSessionInboxHoldOutput,
   ExperimentalSessionInstructionsEntryListInput,
   ExperimentalSessionInstructionsEntryListOutput,
   ExperimentalSessionInstructionsEntryPutInput,
@@ -913,18 +913,6 @@ export function make(options: ClientOptions) {
             },
             requestOptions,
           ).then((value) => value.data),
-        hold: (input: SessionInboxHoldInput, requestOptions?: RequestOptions) =>
-          request<SessionInboxHoldOutput>(
-            {
-              method: "POST",
-              path: `/api/session/${encodeURIComponent(input.sessionID)}/inbox/hold`,
-              body: { token: input["token"], active: input["active"] },
-              successStatus: 204,
-              declaredStatuses: [400, 401, 404],
-              empty: true,
-            },
-            requestOptions,
-          ),
         cancel: (input: SessionInboxCancelInput, requestOptions?: RequestOptions) =>
           request<SessionInboxCancelOutput>(
             {
@@ -1193,6 +1181,20 @@ export function make(options: ClientOptions) {
             },
             requestOptions,
           ),
+        inbox: {
+          hold: (input: ExperimentalSessionInboxHoldInput, requestOptions?: RequestOptions) =>
+            request<ExperimentalSessionInboxHoldOutput>(
+              {
+                method: "POST",
+                path: `/api/experimental/session/${encodeURIComponent(input.sessionID)}/inbox/hold`,
+                body: { token: input["token"], active: input["active"], inboxID: input["inboxID"] },
+                successStatus: 204,
+                declaredStatuses: [400, 401, 404, 409],
+                empty: true,
+              },
+              requestOptions,
+            ),
+        },
         instructions: {
           entry: {
             list: (input: ExperimentalSessionInstructionsEntryListInput, requestOptions?: RequestOptions) =>

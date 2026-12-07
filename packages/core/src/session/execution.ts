@@ -10,12 +10,20 @@ import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { SessionEvent } from "./event.js"
 import { SessionInbox } from "./inbox.js"
 import { SessionHistory } from "./history.js"
+import { SessionMessage } from "./message.js"
 import { SubagentReport } from "./execution/subagent-report.js"
 import { SessionRunCoordinator } from "./run-coordinator.js"
 import { SessionRunner } from "./runner/index.js"
 import { SessionSchema } from "./schema.js"
 import { SessionStore } from "./store.js"
 import { toSessionError } from "./to-session-error.js"
+
+export type QueueHold = {
+  readonly sessionID: SessionSchema.ID
+  readonly token: string
+  readonly active: boolean
+  readonly inboxID?: SessionMessage.ID
+}
 
 export interface Interface {
   /** Snapshots active execution owned by this process. */
@@ -33,7 +41,7 @@ export interface Interface {
    */
   readonly wake: (sessionID: SessionSchema.ID, scope?: "queue") => Effect.Effect<void>
   /** Temporarily defer automatic delivery of queued user input. An owner may renew or release its hold. */
-  readonly holdQueue?: (sessionID: SessionSchema.ID, token: string, active: boolean) => Effect.Effect<void>
+  readonly holdQueue?: (input: QueueHold) => Effect.Effect<boolean>
   /**
    * Interrupt active work owned by this process. Idle interruption is a no-op. Resolves once
    * the interruption is accepted; cleanup settles asynchronously in the execution fiber.
@@ -122,25 +130,32 @@ export const layer = Layer.effect(
         }),
       ).pipe(Effect.andThen(resumeDeferred(id)))
 
-    const holdQueue = (id: SessionSchema.ID, token: string, active: boolean) =>
+    const holdQueue = ({ sessionID, token, active, inboxID }: QueueHold) =>
       Effect.uninterruptible(
         active
           ? SessionInbox.serialized(
-              id,
+              sessionID,
               Effect.gen(function* () {
-                const owners = holds.get(id) ?? new Map<string, symbol>()
+                // Validate an opening edit under the same lock used to promote queued input.
+                if (inboxID && !(yield* SessionInbox.has(db, sessionID, "queue", "user", inboxID))) return false
+
+                const owners = holds.get(sessionID) ?? new Map<string, symbol>()
                 const ticket = Symbol()
 
                 owners.set(token, ticket)
-                holds.set(id, owners)
+                holds.set(sessionID, owners)
                 yield* FiberMap.run(
                   expiry,
-                  `${id}:${token}`,
-                  Effect.sleep("30 seconds").pipe(Effect.andThen(releaseHold(id, token, ticket)), Effect.interruptible),
+                  `${sessionID}:${token}`,
+                  Effect.sleep("30 seconds").pipe(
+                    Effect.andThen(releaseHold(sessionID, token, ticket)),
+                    Effect.interruptible,
+                  ),
                 )
+                return true
               }),
             )
-          : releaseHold(id, token),
+          : releaseHold(sessionID, token).pipe(Effect.as(true)),
       )
 
     const subagentReport = SubagentReport.make({

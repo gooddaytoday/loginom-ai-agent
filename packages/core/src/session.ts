@@ -196,11 +196,7 @@ export interface Interface {
   readonly inbox: (sessionID: SessionSchema.ID) => Effect.Effect<SessionInbox.Info[], NotFoundError>
   /** Experimental: {@link Interface.inbox} with files stored in `blob` left as `media:` refs when the session's location enables `experimental.media_blob`. */
   readonly inboxWithRefs: (sessionID: SessionSchema.ID) => Effect.Effect<SessionInbox.MediaInfo[], NotFoundError>
-  readonly holdQueue: (input: {
-    sessionID: SessionSchema.ID
-    token: string
-    active: boolean
-  }) => Effect.Effect<void, NotFoundError>
+  readonly holdQueue: (input: SessionExecution.QueueHold) => Effect.Effect<void, NotFoundError | InboxConflictError>
   readonly cancelInbox: (input: InboxItemRef) => Effect.Effect<void, NotFoundError | InboxConflictError>
   /** Replaces the contents of a still-queued user prompt in its original FIFO position. */
   readonly editInbox: (
@@ -596,7 +592,10 @@ const layer = Layer.effect(
       }),
       holdQueue: Effect.fn("Session.holdQueue")(function* (input) {
         yield* result.get(input.sessionID)
-        yield* (execution.holdQueue?.(input.sessionID, input.token, input.active) ?? Effect.void)
+        const held = yield* (execution.holdQueue?.(input) ?? Effect.succeed(true))
+
+        if (!held && input.inboxID)
+          return yield* new InboxConflictError({ sessionID: input.sessionID, inboxID: input.inboxID })
       }),
       cancelInbox: (input) => sessions.forSession(input.sessionID).cancelInbox(input.inboxID),
       editInbox: (input) => sessions.forSession(input.sessionID).editInbox(input.inboxID, input),

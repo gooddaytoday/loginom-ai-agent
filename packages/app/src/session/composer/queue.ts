@@ -21,6 +21,7 @@ import { useLanguage } from "@/runtime/i18n/language"
 import { showToast } from "@/shell/notifications/toast"
 import {
   createQueueState,
+  editableQueueItem,
   editingAttempt,
   editingID,
   holdsQueue,
@@ -91,43 +92,54 @@ export function createSessionQueue(input: {
   // The bound on the operation in flight, and each running operation's progress, keyed by attempt.
   let mutationTimer: ReturnType<typeof setTimeout> | undefined
   const runs = new Map<number, MutationProgress>()
-  let hold: { stopRenewal: VoidFunction; release: VoidFunction } | undefined
+  let opening: { id: string } | undefined
+  let hold: ReturnType<typeof createHold> | undefined
 
-  const syncHold = (needed: boolean) => {
-    if (!needed) {
-      hold?.release()
-      hold = undefined
-
-      return
-    }
-
-    if (hold) return
+  function createHold() {
     const target = { sessionID: input.sessionID, token: uuid() }
-    let request: Promise<void> | undefined
+    let pending: Promise<void> | undefined
 
-    const renew = () => {
-      if (request) return
-      request = server.api.session.inbox
-        .hold({ ...target, active: true })
-        .catch(() => undefined)
-        .finally(() => {
-          request = undefined
-        })
+    const acquire = (inboxID?: string) => {
+      const send = () =>
+        server.api.experimental.session.inbox.hold(
+          { ...target, active: true, inboxID },
+          { signal: AbortSignal.timeout(10_000) },
+        )
+
+      const request = pending ? pending.catch(() => undefined).then(send) : send()
+
+      pending = request
+
+      return request.finally(() => {
+        if (pending === request) pending = undefined
+      })
     }
 
-    renew()
-    const timer = setInterval(renew, 10_000)
+    const timer = setInterval(() => {
+      if (!pending) void acquire().catch(() => undefined)
+    }, 10_000)
+
     const stopRenewal = () => clearInterval(timer)
 
-    hold = {
+    return {
+      acquire,
       stopRenewal,
       release: () => {
         stopRenewal()
-        void Promise.resolve(request)
-          .then(() => server.api.session.inbox.hold({ ...target, active: false }))
+        // A late acquire must settle before we release its token.
+        void Promise.resolve(pending)
+          .catch(() => undefined)
+          .then(() => server.api.experimental.session.inbox.hold({ ...target, active: false }))
           .catch(() => undefined)
       },
     }
+  }
+
+  const releaseUnusedHold = () => {
+    if (opening || holdsQueue(state())) return
+
+    hold?.release()
+    hold = undefined
   }
 
   // Effects read and write the composer, so neither the transition nor its effects subscribe the caller.
@@ -137,7 +149,7 @@ export function createSessionQueue(input: {
 
       const next = transitionQueue(state(), event)
       setState(next.state)
-      syncHold(holdsQueue(next.state))
+      releaseUnusedHold()
       next.effects.forEach(perform)
     })
 
@@ -694,6 +706,7 @@ export function createSessionQueue(input: {
   onCleanup(() => {
     stopRecoveryEvents()
     recoveryLifetime.abort()
+    opening = undefined
     hold?.stopRenewal()
     dispatch({ type: "dispose" })
   })
@@ -701,9 +714,42 @@ export function createSessionQueue(input: {
   const reverted = () => !!data.session.get(input.sessionID)?.revert
 
   const edit = (id: string) => {
-    dispatch({ type: "edit.start", id, reverted: reverted() })
+    if (editingID(state()) === id || opening?.id === id) return true
 
-    return editingID(state()) === id
+    if (!editableQueueItem(state(), id)) return false
+
+    if (reverted()) {
+      dispatch({ type: "edit.start", id, reverted: true })
+
+      return false
+    }
+
+    const attempt = { id }
+    opening = attempt
+    hold ??= createHold()
+
+    void hold.acquire(id).then(
+      () => {
+        if (opening !== attempt) return
+        opening = undefined
+        dispatch({ type: "edit.start", id, reverted: reverted() })
+      },
+      (error) => {
+        if (opening !== attempt) return
+        opening = undefined
+        releaseUnusedHold()
+
+        const conflict = error instanceof Error && error.name === "ConflictError"
+        showToast({ title: language.t(conflict ? "session.queue.noLongerPending" : "common.requestFailed") })
+
+        if (conflict) {
+          data.session.pending.invalidate(input.sessionID)
+          void data.session.pending.sync(input.sessionID).catch(() => undefined)
+        }
+      },
+    )
+
+    return true
   }
 
   const confirmEdit: ComposerQueue["confirmEdit"] = (delivery, check) => {
@@ -713,7 +759,8 @@ export function createSessionQueue(input: {
     const notes = editNotes()
     const isCurrent = () => editingAttempt(state()) === attempt
 
-    const confirm = () =>
+    const confirm = () => {
+      opening = undefined
       dispatch({
         type: "edit.confirm",
         delivery,
@@ -721,6 +768,7 @@ export function createSessionQueue(input: {
         prompt: clonePrompt(input.editDraft.current()),
         notes,
       })
+    }
 
     if (notes.length) return check({ notes, isCurrent, confirm })
     confirm()
@@ -737,7 +785,10 @@ export function createSessionQueue(input: {
     editAlternate: () => (editNotes().length ? ("steer" as const) : undefined),
     editing: () => view().editing,
     confirmEdit,
-    cancelEdit: () => dispatch({ type: "edit.cancel" }),
+    cancelEdit: () => {
+      opening = undefined
+      dispatch({ type: "edit.cancel" })
+    },
     editFirst: () => {
       const first = view().rows[0]
 

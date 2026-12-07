@@ -3565,10 +3565,10 @@
         "summary": "List session inbox"
       }
     },
-    "/api/session/{sessionID}/inbox/hold": {
+    "/api/experimental/session/{sessionID}/inbox/hold": {
       "post": {
         "tags": ["session"],
-        "operationId": "session.inbox.hold",
+        "operationId": "experimental.session.inbox.hold",
         "parameters": [
           {
             "name": "sessionID",
@@ -3613,9 +3613,19 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "ConflictError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConflictErrorEncoded"
+                }
+              }
+            }
           }
         },
-        "description": "Acquire or renew a 30-second hold on queued user input, or release it early. The hold is process-local and does not delay steering input.",
+        "description": "Experimental: may change without compatibility guarantees. Acquire or renew a 30-second hold on queued user input, or release it early. To open an edit, pass inboxID to acquire the hold only if that user input is still queued. The hold is process-local and does not delay steering input.",
         "summary": "Hold automatic queue delivery",
         "requestBody": {
           "content": {
@@ -3630,6 +3640,16 @@
                   },
                   "active": {
                     "type": "boolean"
+                  },
+                  "inboxID": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/components/schemas/Session.Message.ID"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
                   }
                 },
                 "required": ["token", "active"],

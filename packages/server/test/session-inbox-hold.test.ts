@@ -48,17 +48,24 @@ const setup = Effect.gen(function* () {
     model: model.ref,
     location: Location.Ref.make({ directory: AbsolutePath.make(project.path) }),
   })
-  const request = (path: string, method: "POST" | "PUT", body: object) =>
+  const request = (path: string, method: "POST" | "PUT", body: object, status = 204) =>
     Effect.promise(async () => {
-      const response = await server.fetch(`http://test.local/api/session/${sessionID}/inbox/${path}`, {
+      const response = await server.fetch(`http://test.local/api/${path}`, {
         method,
         headers: { "content-type": "application/json" },
         body: JSON.stringify(body),
       })
-      expect(response.status).toBe(204)
+      expect(response.status).toBe(status)
     })
   const token = crypto.randomUUID()
-  const hold = (active: boolean, owner = token) => request("hold", "POST", { token: owner, active })
+  const hold = (active: boolean, options?: { token?: string; inboxID?: string; status?: number }) =>
+    request(
+      `experimental/session/${sessionID}/inbox/hold`,
+      "POST",
+      { token: options?.token ?? token, active, inboxID: options?.inboxID },
+      options?.status,
+    )
+  const edit = (inboxID: string, text: string) => request(`session/${sessionID}/inbox/${inboxID}`, "PUT", { text })
   const nextTexts = llm
     .requests()
     .pipe(
@@ -76,7 +83,7 @@ const setup = Effect.gen(function* () {
   yield* sessions.prompt({ sessionID, text: "Current turn" })
   yield* gate.started
 
-  return { sessions, sessionID, llm, gate, request, hold, nextTexts, inbox: sessions.inbox(sessionID) }
+  return { sessions, sessionID, llm, gate, edit, hold, nextTexts, inbox: sessions.inbox(sessionID) }
 })
 
 for (const close of ["save", "cancel", "expiry"] as const) {
@@ -84,11 +91,11 @@ for (const close of ["save", "cancel", "expiry"] as const) {
 
   test(`resumes a held queue in order after editor ${close}`, () =>
     Effect.gen(function* () {
-      const { sessions, sessionID, gate, request, hold, nextTexts, inbox } = yield* setup
+      const { sessions, sessionID, gate, edit, hold, nextTexts, inbox } = yield* setup
       const first = yield* sessions.prompt({ sessionID, text: "Original", delivery: "queue" })
       const second = yield* sessions.prompt({ sessionID, text: "Next", delivery: "queue" })
 
-      yield* hold(true)
+      yield* hold(true, { inboxID: first.id })
       yield* gate.release
       yield* sessions.wait(sessionID)
 
@@ -98,11 +105,11 @@ for (const close of ["save", "cancel", "expiry"] as const) {
       if (close === "save") {
         const secondEditor = crypto.randomUUID()
 
-        yield* hold(true, secondEditor)
+        yield* hold(true, { token: secondEditor, inboxID: second.id })
         yield* hold(false)
         expect(yield* nextTexts).toEqual([["Current turn"]])
-        yield* request(first.id, "PUT", { text: "Edited" })
-        yield* hold(false, secondEditor)
+        yield* edit(first.id, "Edited")
+        yield* hold(false, { token: secondEditor })
       } else if (close === "expiry") {
         yield* TestClock.adjust("25 seconds")
         yield* hold(true)
@@ -127,7 +134,7 @@ it.live("allows a steer during an edit and keeps the queue parked after Stop", (
     const { sessions, sessionID, llm, gate, hold, nextTexts, inbox } = yield* setup
     const queued = yield* sessions.prompt({ sessionID, text: "Park this", delivery: "queue" })
 
-    yield* hold(true)
+    yield* hold(true, { inboxID: queued.id })
     yield* gate.release
     yield* sessions.wait(sessionID)
 
@@ -142,5 +149,23 @@ it.live("allows a steer during an edit and keeps the queue parked after Stop", (
 
     expect(yield* nextTexts).toEqual([["Current turn"], ["Current turn", "Steer while editing"]])
     expect((yield* inbox).map((item) => item.id)).toEqual([queued.id])
+  }),
+)
+
+it.live("rejects opening an edit for an already delivered row without holding the queue", () =>
+  Effect.gen(function* () {
+    const { sessions, sessionID, gate, hold, nextTexts } = yield* setup
+    const original = yield* sessions.prompt({ sessionID, text: "Original", delivery: "queue" })
+
+    yield* gate.release
+    yield* sessions.wait(sessionID)
+
+    expect(yield* nextTexts).toEqual([["Current turn"], ["Current turn", "Original"]])
+    yield* hold(true, { inboxID: original.id, status: 409 })
+
+    yield* sessions.prompt({ sessionID, text: "Next", delivery: "queue" })
+    yield* sessions.wait(sessionID)
+
+    expect(yield* nextTexts).toEqual([["Current turn"], ["Current turn", "Original"], ["Current turn", "Original", "Next"]])
   }),
 )

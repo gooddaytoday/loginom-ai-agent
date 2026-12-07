@@ -3602,10 +3602,6 @@ export type SessionInboxListInput = { readonly sessionID: string }
 
 export type SessionInboxListOutput = { data: Array<SessionInboxInfo> }["data"]
 
-export type SessionInboxHoldInput = { readonly sessionID: string; readonly token: string; readonly active: boolean }
-
-export type SessionInboxHoldOutput = void
-
 export type SessionInboxCancelInput = { readonly sessionID: string; readonly inboxID: string }
 
 export type SessionInboxCancelOutput = void
@@ -4009,6 +4005,15 @@ export type ExperimentalSessionSkillOutput = void
 export type ExperimentalSessionWaitInput = { readonly sessionID: string }
 
 export type ExperimentalSessionWaitOutput = void
+
+export type ExperimentalSessionInboxHoldInput = {
+  readonly sessionID: string
+  readonly token: string
+  readonly active: boolean
+  readonly inboxID?: string | undefined
+}
+
+export type ExperimentalSessionInboxHoldOutput = void
 
 export type ExperimentalSessionInstructionsEntryListInput = { readonly sessionID: string }
 

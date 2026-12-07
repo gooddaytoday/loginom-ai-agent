@@ -575,10 +575,10 @@
       "notes": {
         "packages/core/src/session/execution.ts": "LAB-4242: hold automatic queue delivery while a client edits, expire its hold after disconnect, and resume the queue only when a successful execution deferred it.",
         "packages/core/src/session/inbox.ts": "LAB-4242: check the edit hold under the same lock as queued input promotion.",
-        "packages/protocol/src/groups/session.ts": "LAB-4242: expose a renewable session queue hold and its explicit release.",
-        "packages/server/test/session-inbox-hold.test.ts": "LAB-4242: verify delivery and FIFO after save, cancel and lease expiry using the server routes and fake model.",
+        "packages/protocol/src/groups/session.ts": "LAB-4242: expose an experimental renewable queue hold with explicit release and an optional queued row precondition for opening an edit.",
+        "packages/server/test/session-inbox-hold.test.ts": "LAB-4242: verify FIFO after save, cancel and lease expiry and reject holds for a delivered row using the server routes and fake model.",
         "packages/app/src/session/composer/controller.ts": "LAB-4237: keep the main composer draft separate from the queue row editor.",
-        "packages/app/src/session/composer/queue*.ts": "LAB-4237: edit in a separate draft. LAB-4242: hold automatic delivery through the save and store a lost edit separately until the user restores it.",
+        "packages/app/src/session/composer/queue*.ts": "LAB-4237: edit in a separate draft. LAB-4242: open an edit only after the server holds queued delivery, keep the hold through save, and store a lost edit separately until the user restores it.",
         "packages/app/src/session/composer/queue-panel.tsx": "LAB-4237: render the editor and its controls in the selected queue row.",
         "packages/app/src/composer/editor/editor.tsx": "LAB-2621: read history mode on resize without creating an unowned Solid computation. LAB-3372: Identify the toolbar and sizing element so a narrow new conversation can wrap its controls. LAB-3366: Return focus to the add-menu trigger before launching a contributed action. LAB-4237: reuse the rich-text input in a compact queue editor with Save and Cancel.",
         "packages/app/src/composer/model.ts": "LAB-4237: keep queue edit submission scoped to its own editor.",
