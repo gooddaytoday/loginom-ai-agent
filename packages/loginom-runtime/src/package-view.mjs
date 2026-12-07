@@ -5,6 +5,7 @@ import { packageCopyPath, packageVersionPath } from "../client/lib/package-copy.
 import { loginomAddress, logoutLoginom } from "./connection-check.mjs"
 import { packagePublicationRecordID, readPackageViewRecords } from "./package-copy-source.mjs"
 import { packageCopyStorage } from "./package-copy-storage.mjs"
+import { showBrowserWindow } from "./browser-window.mjs"
 
 function installControls({ origin, pathname, path, blank = false }) {
   if (!(location.origin === origin && location.pathname === pathname || blank && location.href === "about:blank")) return
@@ -61,32 +62,64 @@ export function packageView(page, { stateDir, connection, path, chat, deadline, 
   let ready = false
   let pendingClose
   let pendingRead
-  let windowClosing = false
+  let loggingOut = false
   let closed
   const showCloseFailure = () =>
     update("Закрытие не подтверждено. Завершите работу с пакетом и повторите.", { guarded: true, enabled: true }).catch(() => undefined)
 
-  const closeFromWindow = async () => {
-    if (closed || pendingClose || windowClosing) return
-    if (!ready) return requestClose()
-
-    windowClosing = true
-    try {
-      await update("Закрываем пакет…", { guarded: true, prompting: true })
-      await pendingRead?.catch(() => undefined)
-      // Only a close requested in the window can ask the user about unsaved edits.
-      if (await storage.close(path, false, { prompt: true }) === false) {
-        await update("Пакет открыт в Loginom", { guarded: true, enabled: true })
-        return
+  const close = (deadline, { manual = false, focus = false } = {}) => {
+    if (closed) return Promise.resolve(closed)
+    if (pendingClose)
+      return pendingClose.manual && !manual ? Promise.resolve("viewer-open") : pendingClose.result
+    const result = (async () => {
+      await update("Закрываем пакет…", { guarded: ready, enabled: ready, closing: true }).catch(() => undefined)
+      await pendingRead?.result.catch(() => undefined)
+      const onPrompt = async () => {
+        await update("Закрываем пакет…", { guarded: true, prompting: true })
+        await showBrowserWindow(page)
       }
-    } catch {
-      await showCloseFailure()
-      return
-    } finally {
-      windowClosing = false
-    }
-
-    requestClose()
+      const outcome = await storage.close(path, false, { viewer: true, prompt: manual, onPrompt })
+      if (outcome === "viewer-open") {
+        await update("Закройте открытые пакеты в этом окне Loginom и повторите действие.", { guarded: true, enabled: true })
+        if (focus) await showBrowserWindow(page)
+        return outcome
+      }
+      if (outcome === false) {
+        await update("Пакет открыт в Loginom", { guarded: true, enabled: true })
+        return "cancelled"
+      }
+      // The authenticated viewer still serves saved bytes while the dialog is open.
+      loggingOut = true
+      await pendingRead?.result.catch(() => undefined)
+      const locked = await storage.busy(path)
+      await update("Выходим из Loginom…", { enabled: ready, closing: true }).catch(() => undefined)
+      await logoutLoginom(page, connection, deadline ?? Date.now() + 38_000, { requireEmpty: true })
+      closed = locked ? "busy" : "closed"
+      return closed
+    })().catch(async error => {
+      if (ready) await showCloseFailure()
+      throw error
+    }).finally(() => {
+      loggingOut = false
+      pendingClose = undefined
+    })
+    pendingClose = { manual, result }
+    return result
+  }
+  const closeFromWindow = async () => {
+    if (closed || pendingClose) return
+    if (!ready) return requestClose()
+    const result = await close(undefined, { manual: true }).catch(() => undefined)
+    if (result === "closed" || result === "busy") requestClose()
+  }
+  const readReview = file => {
+    if (!ready || closed || loggingOut || !packageCopyPath(file)) return null
+    if (pendingRead?.file === file) return pendingRead.result
+    if (pendingRead) return pendingRead.result.catch(() => undefined).then(() => readReview(file))
+    const result = storage.read(file, 2 * 1024 * 1024).then(value => value?.data ?? null)
+      .finally(() => { pendingRead = undefined })
+    pendingRead = { file, result }
+    return result
   }
   return {
     async open() {
@@ -119,28 +152,7 @@ export function packageView(page, { stateDir, connection, path, chat, deadline, 
       ready = true
       await update("Пакет открыт в Loginom", { guarded: true, enabled: true })
     },
-    readReview(file) {
-      if (!ready || closed || pendingClose || windowClosing || pendingRead || !packageCopyPath(file)) return null
-      return pendingRead = storage.read(file, 2 * 1024 * 1024).then(value => value?.data ?? null)
-        .finally(() => { pendingRead = undefined })
-    },
-    close(deadline = Date.now() + 38_000) {
-      if (closed) return Promise.resolve(closed)
-      if (windowClosing) return Promise.reject(Error("LOGINOM_PACKAGE_VIEW_CLOSE_BLOCKED"))
-      return pendingClose ??= (async () => {
-        // Loginom must release the file while the authenticated session can still inspect storage.
-        await update("Закрываем пакет и выходим из Loginom…", { guarded: ready, enabled: ready, closing: true }).catch(() => undefined)
-        await pendingRead?.catch(() => undefined)
-        await storage.close(path, false)
-        const locked = await storage.busy(path)
-        await update("Выходим из Loginom…", { enabled: ready, closing: true }).catch(() => undefined)
-        await logoutLoginom(page, connection, deadline, { requireEmpty: true })
-        closed = locked ? "busy" : "closed"
-        return closed
-      })().catch(async error => {
-        if (ready) await showCloseFailure()
-        throw error
-      }).finally(() => { pendingClose = undefined })
-    },
+    readReview,
+    close,
   }
 }

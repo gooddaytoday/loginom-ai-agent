@@ -136,7 +136,10 @@ export const packageStateRpc = Rpc.define({
         },
       },
     },
-    prepareQuit: { input: Schema.toStandardSchemaV1(PreparePackageQuit, strict), output: { type: "boolean" } },
+    prepareQuit: {
+      input: Schema.toStandardSchemaV1(PreparePackageQuit, strict),
+      output: { anyOf: [{ type: "boolean" }, { type: "string", const: "viewer-open" }] },
+    },
     releaseQuit: { input: quitRequest, output: { type: "boolean" } },
     save: {
       ...action,

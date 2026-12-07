@@ -319,17 +319,21 @@ export function packageCopyStorage(page, {url, account}) {
         }
       }
     },
-    async close(path, discard, { prompt = false } = {}) {
-      const state = await evaluate('workspace', path);
+    async close(path, discard, { viewer = false, prompt = false, onPrompt } = {}) {
+      const state = await evaluate('workspace', path, {viewer, prompt});
+      if (state === 'viewer-open') return state;
       if (!state) return;
       if (state.running || state.modified && !discard && !prompt)
         throw new PackageCopyError('package_busy', {packagePath:path, kind:'read_only', lockMarker:'unknown'});
-      const handle = await page.evaluateHandle(native, {...input, mode:'close', path, discard, prompt});
+      const handle = await page.evaluateHandle(native, {...input, mode:'close', path, discard, viewer, prompt});
       try {
-        if (!await handle.evaluate(value => !!value?.closed))
+        const closing = await handle.evaluate(value => value?.closed ? {modified:value.modified} : value === 'viewer-open' ? value : null);
+        if (closing === 'viewer-open') return closing;
+        if (!closing)
           throw Object.assign(new PackageCopyError('not_applied'), {noEffect:true});
         const reply = handle.evaluate(async value => await value.closed === true && value.bound()).catch(() => false);
-        // Close may ask about the one owned draft. All other prompts remain in Loginom.
+        if (closing.modified && prompt && !discard) await onPrompt?.();
+        // An authorized discard may answer only the prompt for the owned draft.
         if (state.modified && discard) {
           const no = page.locator('[data-tid^="msgbox"][data-tid$="tlb;no"]:visible');
           const message = page.locator('[data-tid^="msgbox"][data-tid$="cnt;cnt;cmp"]:visible');
@@ -352,7 +356,7 @@ export function packageCopyStorage(page, {url, account}) {
   async function digest(path) { return (await read(path, 0, {allowEmpty:path.endsWith('.part')}))?.hash ?? null; }
 }
 
-async function native({origin, pathname, account, mode, path, target, discard, prompt, guard, guardTarget, maxSize, verifyVersion, readOnly, settleUntil, expectedVersion}) {
+async function native({origin, pathname, account, mode, path, target, discard, viewer, prompt, guard, guardTarget, maxSize, verifyVersion, readOnly, settleUntil, expectedVersion}) {
   const app = globalThis.bg?.app;
   const form = app?.Application?.FInstance?.FMainForm;
   const map = form?.FMapTree;
@@ -416,6 +420,10 @@ async function native({origin, pathname, account, mode, path, target, discard, p
     }
     if (mode === 'workspace' || mode === 'close') {
       const node = packageNode();
+      const viewerBlocked = () => viewer && (map.PackageNodes.Count !== (node ? 1 : 0) || dialogOpen() ||
+        node && !prompt && node.ReadOnly !== true);
+      // Only a gesture inside the viewer may start a native save dialog.
+      if (viewerBlocked()) return 'viewer-open';
       if (!node) return null;
       const {Package:pkg} = node;
       const modified = await session.IsPackageModified(pkg);
@@ -423,8 +431,10 @@ async function native({origin, pathname, account, mode, path, target, discard, p
       if (!bound() || packageNode() !== node || node.Package !== pkg || typeof modified !== 'boolean'
           || typeof running !== 'boolean' || typeof node.ReadOnly !== 'boolean') throw Error('Package identity changed');
       if (mode === 'workspace') return {modified, running, name:node.DisplayName, readOnly:node.ReadOnly};
-      if (running || modified && !discard && !prompt || dialogOpen()) return {error:'not_applied', noEffect:true};
-      return {bound, closed:Promise.resolve(map.ClosePackage(node, false, true)).catch(() => false)};
+      if (viewerBlocked()) return 'viewer-open';
+      if (running || modified && !discard && !prompt || dialogOpen())
+        return {error:'not_applied', noEffect:true};
+      return {bound, modified, closed:Promise.resolve(map.ClosePackage(node, false, true)).catch(() => false)};
     }
     const storage = await session.get_FileStorage();
     const call = async (method, ...args) => {

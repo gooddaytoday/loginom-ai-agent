@@ -265,7 +265,8 @@ export async function preparePackageQuit(attempt: string, uncheckedSessions?: re
   }
   try {
     const input = uncheckedSessions?.length ? { attempt, uncheckedSessions } : attempt
-    return await request("package.quit.prepare", input, 8000).catch(() => false) === true
+    const result = await request("package.quit.prepare", input, 8000).catch(() => false)
+    return result === "viewer-open" ? result : result === true
   } finally {
     if (current.packageQuit === attempt) current.packageQuit = undefined
   }
