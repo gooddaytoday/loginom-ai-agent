@@ -42,13 +42,15 @@ export const CopyRequest = Schema.Union([
 ])
 export type CopyRequest = typeof CopyRequest.Type
 
+const CloseOriginal = Schema.optionalKey(Schema.Literal("close_original_and_retry"))
 export const CopyBusy = Schema.Union([
   Schema.Struct({ packagePath: PackagePath, kind: Schema.Literal("other_conversation"), sessionID: SessionID }),
-  Schema.Struct({ packagePath: PackagePath, kind: Schema.Literal("other_loginom_session") }),
+  Schema.Struct({ packagePath: PackagePath, kind: Schema.Literal("other_loginom_session"), next_step: CloseOriginal }),
   Schema.Struct({
     packagePath: PackagePath,
     kind: Schema.Literal("read_only"),
     lockMarker: Schema.Literals(["not_observed", "unknown"]),
+    next_step: CloseOriginal,
   }),
 ])
 
@@ -68,7 +70,7 @@ const CopyFailures = Schema.Union([
   Schema.Struct({ code: Schema.Literal("path_exists"), data: CopyExists }),
   Schema.Struct({ code: Schema.Literal("access_denied"), data: CopyAccessDenied }),
   CopyRollbackBlocked,
-  Schema.Struct({ code: Schema.Literals(["copy_missing", "copy_changed", "not_applied", "package_too_large", "state_check_required"]), data: CopyEmpty }),
+  Schema.Struct({ code: Schema.Literals(["copy_missing", "copy_changed", "package_identity_mismatch", "original_recovered", "not_applied", "package_too_large", "state_check_required"]), data: CopyEmpty }),
 ])
 export const CopyReply = Schema.Union([
   Schema.Struct({ output: Schema.Unknown, changedPath: Schema.optionalKey(PackagePath) }),
@@ -89,15 +91,17 @@ const SavedCopyReview = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("changed"), value: PackageReview }),
   Schema.Struct({ kind: Schema.Literal("unavailable") }),
 ])
+const recoveryNotice = { recovered: Schema.optionalKey(CopyRestore) }
 export const CopyStatus = Schema.Union([
-  Schema.Struct({ kind: Schema.Literal("draft"), review: Schema.optionalKey(SavedCopyReview) }),
+  Schema.Struct({ kind: Schema.Literal("draft"), review: Schema.optionalKey(SavedCopyReview), ...recoveryNotice }),
   Schema.Struct({ kind: Schema.Literals(["discarded", "stale", "unavailable"]) }),
   Schema.Struct({ kind: Schema.Literal("pending"), action: Schema.Literal("discard") }),
   Schema.Struct({ kind: Schema.Literal("pending"), action: Schema.Literal("save-version"), fingerprint: Schema.optionalKey(CopyRevision) }),
   Schema.Struct({ kind: Schema.Literal("pending"), action: Schema.Literal("undo-save"), ...CopyUndoTarget }),
   Schema.Struct({ kind: Schema.Literal("pending"), action: Schema.Literal("replace-original"), ...ReviewedReplacementSelection }),
   Schema.Struct({ kind: Schema.Literal("pending"), action: Schema.Literal("restore-previous"), ...CopyRestoreTarget }),
-  SavedVersion,
-  Schema.Struct({ kind: Schema.Literal("replaced"), ...CopyReplacement.fields }),
+  Schema.Struct({ ...SavedVersion.fields, ...recoveryNotice }),
+  Schema.Struct({ kind: Schema.Literal("replaced"), ...CopyReplacement.fields, ...recoveryNotice }),
   Schema.Struct({ kind: Schema.Literal("restored"), ...CopyRestore.fields }),
+  Schema.Struct({ kind: Schema.Literal("recovered"), ...CopyRestore.fields }),
 ])

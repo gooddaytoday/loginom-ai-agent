@@ -1,10 +1,24 @@
 import { createHash } from 'node:crypto';
 import { PackageCopyError, packageCopyPath } from '../client/lib/package-copy.mjs';
+import { normalizePackageGuid, withSavedPackage } from '../client/lib/saved-package-reader.mjs';
 import { packagePublication } from './package-copy-source.mjs';
 
 const uncertain = () => new PackageCopyError('state_check_required');
 export const maxCopyPackageBytes = 32 * 1024 * 1024;
 const PUBLICATION_CHUNK = 512 * 1024;
+// PackageInfo binary stream header through the Guid field type (16 bytes follow).
+const packageInfoGuidHeader = Buffer.from('424742c301000000010b5061636b616765496e666f000504477569640b', 'hex');
+
+function binaryPackageGuid(bytes) {
+  if (!bytes || bytes.length < packageInfoGuidHeader.length + 16) return;
+  const data = Buffer.from(bytes);
+  if (!data.subarray(0, packageInfoGuidHeader.length).equals(packageInfoGuidHeader)) return;
+  const guid = data.subarray(packageInfoGuidHeader.length, packageInfoGuidHeader.length + 16);
+  return [[0, 4], [4, 6], [6, 8], [8, 10], [10, 16]].map(([start, end], index) => {
+    const field = guid.subarray(start, end);
+    return (index < 3 ? field.reverse() : field).toString('hex');
+  }).join('-');
+}
 
 // This private driver uses the managed browser that already owns the Loginom session.
 export function packageCopyStorage(page, {url, account}) {
@@ -13,7 +27,7 @@ export function packageCopyStorage(page, {url, account}) {
   async function evaluate(mode, path, extra) {
     const result = await page.evaluate(native, {...input, mode, path, ...extra});
     if (result?.error) {
-      const data = result.error === 'package_busy' ? {packagePath:path, kind:'other_loginom_session'}
+      const data = result.error === 'package_busy' ? {packagePath:extra?.guardTarget ? extra.target : path, kind:'other_loginom_session'}
         : result.error === 'path_exists' ? {path:extra?.target ?? path}
         : result.error === 'access_denied' && mode === 'move' && packageCopyPath(extra?.target) ? {path:extra.target}
         : {};
@@ -142,6 +156,80 @@ export function packageCopyStorage(page, {url, account}) {
       return publishStaged(target, expected, part, tombstone, signal, () => evaluate('copy', source, {target:part}),
         async () => await digest(source) === expected);
     },
+    async checkReplacementIdentity(source, hash, path, previous) {
+      const guid = async (file, expected) => {
+        const current = await read(file, maxCopyPackageBytes, {verifyVersion:true});
+        if (current?.hash !== expected) throw new PackageCopyError('copy_changed');
+        return withSavedPackage(Buffer.from(current.data, 'base64'), 1024 * 1024, async ({xml, member}) => {
+          const value = (await xml('PackageInfo.xml'))?.getAttribute('Guid');
+          const id = value && normalizePackageGuid(value);
+          return id && id === binaryPackageGuid(await member('PackageInfo.bin')) ? id : undefined;
+        }).catch(() => undefined);
+      };
+      const from = await guid(source, hash);
+      if (!from || from !== await guid(path, previous)) throw new PackageCopyError('package_identity_mismatch');
+    },
+    async replaceFile({source, path, staged, displaced, tombstone}, hash, previous, signal) {
+      const current = await digest(path);
+      const old = await digest(displaced);
+      const prepared = await digest(staged);
+      if (current === previous && old === null && await digest(tombstone) === null) {
+        if (current === hash && prepared === null) return;
+        if (await digest(source) !== hash) throw new PackageCopyError('copy_changed');
+        if (prepared === null) await evaluate('copy', source, {target:staged});
+        if (await digest(staged) !== hash || await digest(source) !== hash) throw uncertain();
+        try {
+          await evaluate('capture-ready', path, {target:displaced, guard:true});
+          const version = await read(path, 0, {verifyVersion:true});
+          if (version?.hash !== previous) throw Object.assign(new PackageCopyError('copy_changed'), {noEffect:true});
+          if (signal?.aborted) throw Object.assign(new PackageCopyError('not_applied'), {noEffect:true});
+          await evaluate('move', path, {target:displaced, guard:true, expectedVersion:{size:version.size,mtime:version.mtime}});
+        } catch (error) {
+          if (error?.noEffect === true) await removeStagedCopy(staged, hash, tombstone);
+          throw error;
+        }
+        // The digest check before MoveFile cannot rule out a competing save in between.
+        if (await digest(displaced) !== previous) {
+          await evaluate('move', displaced, {target:path, guardTarget:true});
+          await removeStagedCopy(staged, hash, tombstone);
+          throw new PackageCopyError('copy_changed');
+        }
+      } else if (current === hash && prepared === null) {
+        if (old !== null || await digest(tombstone) !== null) await removeStagedCopy(displaced, previous, tombstone);
+        return;
+      } else if (current !== null || old !== previous || prepared !== hash) throw uncertain();
+
+      // Once the old file has been captured, settle this admitted write or leave it recoverable.
+      try { await evaluate('move', staged, {target:path, guardTarget:true}); }
+      catch (error) {
+        if (error.noEffect === true && !await evaluate('exists', path) && await digest(displaced) === previous) {
+          await evaluate('move', displaced, {target:path, guardTarget:true});
+          await removeStagedCopy(staged, hash, tombstone);
+        }
+        throw error;
+      }
+      if (await digest(path) !== hash || await evaluate('exists', staged)) throw uncertain();
+      await removeStagedCopy(displaced, previous, tombstone);
+    },
+    async recoverReplacement({path, staged, displaced, tombstone}, {from, hash}, wanted) {
+      const current = await digest(path);
+      if (current === null) {
+        const capture = from === tombstone ? tombstone : displaced;
+        if (from !== capture && await digest(capture) === null) {
+          if (await digest(from) !== hash) throw uncertain();
+          await evaluate('copy', from, {target:capture});
+        }
+        if (await digest(capture) !== hash) throw uncertain();
+        await evaluate('move', capture, {target:path, guardTarget:true});
+      }
+      if (await digest(path) !== hash) throw uncertain();
+      // Only remove the staged version whose exact bytes were admitted.
+      const prepared = await digest(staged);
+      const cleanup = await digest(tombstone);
+      if (prepared === wanted && cleanup === null || prepared === null && cleanup === wanted)
+        await removeStagedCopy(staged, wanted, tombstone);
+      if (await digest(path) !== hash) throw uncertain();
+    },
     async preparePublication(source, expected, recordID) {
       const publication = await publicationBytes(source, expected, recordID);
       // Journal the prefix at each WriteBuffer boundary before opening the stream.
@@ -259,7 +347,7 @@ export function packageCopyStorage(page, {url, account}) {
   async function digest(path) { return (await read(path, 0, {allowEmpty:path.endsWith('.part')}))?.hash ?? null; }
 }
 
-async function native({origin, pathname, account, mode, path, target, discard, guard, maxSize, verifyVersion, readOnly, settleUntil}) {
+async function native({origin, pathname, account, mode, path, target, discard, guard, guardTarget, maxSize, verifyVersion, readOnly, settleUntil, expectedVersion}) {
   const app = globalThis.bg?.app;
   const form = app?.Application?.FInstance?.FMainForm;
   const map = form?.FMapTree;
@@ -270,14 +358,14 @@ async function native({origin, pathname, account, mode, path, target, discard, g
     && form.FReconnecting === false && form.FMapTree === map && map.FServerConnection === connection
     && connection.Connected === true && connection.UserName === account && connection.Session === session && !!session;
   if (!bound()) return {error:'state_check_required'};
-  const packageNode = () => {
+  const packageNode = (file = path) => {
     const nodes = map.PackageNodes;
     if (!Number.isSafeInteger(nodes?.Count) || nodes.Count < 0 || nodes.Count > 256) throw Error('Package inventory unavailable');
     const matches = [];
     for (let i = 0; i < nodes.Count; i++) {
       const node = nodes.Items(i);
       if (typeof node?.PackageFileName === 'string'
-        && '/' + node.PackageFileName.replaceAll('\\', '/').replace(/^\/+/, '') === path) matches.push(node);
+        && '/' + node.PackageFileName.replaceAll('\\', '/').replace(/^\/+/, '') === file) matches.push(node);
     }
     if (matches.length > 1) throw Error('Package identity ambiguous');
     return matches[0];
@@ -345,10 +433,10 @@ async function native({origin, pathname, account, mode, path, target, discard, g
       if (typeof result !== 'boolean') throw Error('Unknown file state');
       return result;
     };
-    const busy = async () => {
-      const slash = path.lastIndexOf('/');
-      return !!packageNode() || await bool('FileExists', path.slice(0,slash+1) + '.' + path.slice(slash+1) + '.lck')
-        || await bool('FileExists', path + '.lck');
+    const busy = async (file = path) => {
+      const slash = file.lastIndexOf('/');
+      return !!packageNode(file) || await bool('FileExists', file.slice(0,slash+1) + '.' + file.slice(slash+1) + '.lck')
+        || await bool('FileExists', file + '.lck');
     };
     if (mode === 'exists') return bool('FileExists', path);
     if (mode === 'busy') return busy();
@@ -413,9 +501,17 @@ async function native({origin, pathname, account, mode, path, target, discard, g
       writing = true;
       if (await bool('CopyFile', path, target, false, false)) return true;
     }
-    if (mode === 'move') {
-      if (guard && await busy()) return {error:'package_busy', noEffect:true};
+    if (mode === 'move' || mode === 'capture-ready') {
+      if (guard && await busy() || guardTarget && await busy(target)) return {error:'package_busy', noEffect:true};
       if (await bool('FileExists', target)) return {error:'path_exists', noEffect:true};
+      if (mode === 'capture-ready') return true;
+      if (expectedVersion) {
+        const info = await call('GetFileInfo', path);
+        try {
+          if (!info || await info.Size !== expectedVersion.size || (await info.Time)?.toISOString() !== expectedVersion.mtime)
+            return {error:'copy_changed', noEffect:true};
+        } finally { if (info) await ReleaseObject(info, true); }
+      }
       writing = true;
       if (await bool('MoveFile', path, target, false)) return true;
     }

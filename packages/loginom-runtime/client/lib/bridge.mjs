@@ -578,35 +578,6 @@ export async function createBridge(config, session, { browserTransport: managedB
         await executePackageSave('package.save_checkpoint', path, 'package-copy-checkpoint-' + randomUUID(), signal);
         if ((await copyStorage.workspace(path))?.modified !== false) throw stateCheck();
       },
-      async prepareSave(source, sourceHash, path, previous, signal) {
-        const prepared = session.metadata.workspacePreparation?.state;
-        if (session.metadata.workspaceReady !== true || prepared?.package_ref?.path !== source
-            || !await copyStorage.workspace(source)) {
-          const response = await invokeCopyTool('dock_prepare', {
-            operation_id:'package-copy-open-' + randomUUID(), intent:'open_package', package_path:source,
-          }, signal);
-          const result = JSON.parse(response.content[0].text);
-          if (result.prepared !== true || result.workspace?.package_ref?.path !== source) throw notApplied();
-        }
-        async function verify() {
-          if ((await copyStorage.workspace(source))?.modified !== false
-              || await copyStorage.digest(source) !== sourceHash || await copyStorage.digest(path) !== previous) throw notApplied();
-          if (await copyStorage.busy(path)) throw Object.assign(
-            new PackageCopyError('package_busy', {packagePath:path, kind:'other_loginom_session'}), {noEffect:true});
-        }
-        await verify();
-        return async id => {
-          await verify();
-          await executePackageSave('package.save_as', path, id + '-save', signal);
-          // The verified Save As ended the source binding. Release its
-          // preparation receipt so the next operation can open its own source.
-          forgetCopyPreparation();
-          if (await copyStorage.digest(path.slice(0,-4) + '.~lgp') !== previous) throw stateCheck();
-          const hash = await copyStorage.digest(path);
-          if (!hash) throw stateCheck();
-          return hash;
-        };
-      },
     });
     function checkedCopyFailure(error) {
       const path=error.data.packagePath;
@@ -1827,7 +1798,8 @@ export async function createBridge(config, session, { browserTransport: managedB
         const closing = action === 'undo-save' && input.path === active
           || action === 'discard' && await copies.draftFor(active);
         const result = await copies.execute(action, input, signal, undefined, onFileChanged);
-        if(closing||action==='restore-previous'&&active&&result.path===active)await resetSchemaCounts(signal);
+        const replacedActive = (action === 'replace-original' || action === 'restore-previous') && result.path === active;
+        if (closing || replacedActive) await resetSchemaCounts(signal);
         if (action === 'open') {
           if (active && active !== result.path && (await copyStorage.workspace(active))?.modified) throw notApplied();
           const response = await invokeCopyTool('dock_prepare', {
@@ -1836,7 +1808,7 @@ export async function createBridge(config, session, { browserTransport: managedB
           const proof = JSON.parse(response.content[0].text);
           if (proof.prepared !== true || proof.workspace?.package_ref?.path !== result.path) throw notApplied();
         }
-        if (closing) forgetCopyPreparation();
+        if (closing || replacedActive) forgetCopyPreparation();
         return result;
       },
       acceptPackageCopyPublication(input, signal) {

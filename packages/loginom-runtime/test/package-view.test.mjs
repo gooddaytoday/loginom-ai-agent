@@ -273,6 +273,7 @@ for (const {
               files.set(target, files.get(source))
               return files.delete(source)
             },
+            DeleteFile: async name => files.delete(name),
           }
         },
       }
@@ -336,17 +337,11 @@ for (const {
     let viewPath = path
     if (replaceOriginal) {
       const storage = packageCopyStorage(page, { url, account: connection.username })
+      storage.checkReplacementIdentity = async () => {} // This fixture uses a minimal ZIP end record.
       const copies = createPackageCopy({
         file: journal, root: "/fixture", storage,
         record: async () => {},
         checkpoint: async () => {},
-        prepareSave: async (source, _hash, target) => async () => {
-          await page.evaluate(({ source, target }) => {
-            fixtureFiles.set(target.slice(0, -4) + ".~lgp", fixtureFiles.get(target))
-            fixtureFiles.set(target, fixtureFiles.get(source).slice())
-          }, { source, target })
-          return storage.digest(target)
-        },
       })
       const draft = await copies.execute("begin", { originalPath: path })
       await page.evaluate(({ draft, bytes }) => { fixtureFiles.set(draft, bytes) },

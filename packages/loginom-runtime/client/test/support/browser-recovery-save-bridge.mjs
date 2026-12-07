@@ -852,7 +852,8 @@ for (const releaseAt of [449_999, 450_000, 'storage error']) {
   });
 }
 
-test('the bridge restores the backup of a conversation-owned package after confirmed replacement',{timeout:6000},async t=>{
+for (const source of ['draft', 'saved version'])
+test(`the bridge replaces from a ${source} and restores the previous package`,{timeout:6000},async t=>{
   f.lost=false;
   f.stateReads=1;
   const original='/test-2/packages/Plan.lgp';
@@ -874,7 +875,16 @@ test('the bridge restores the backup of a conversation-owned package after confi
   const storage={
     digest,
     read:async candidate=>files.has(candidate)?{hash:await digest(candidate),data:Buffer.from(files.get(candidate)).toString('base64')}:null,
-    workspace:async candidate=>f.copy.active===candidate?{modified:false}:null,
+    workspace:async candidate=>f.copy.active===candidate?{
+      // Loginom marks renamed packages dirty on writable open, even before user edits.
+      modified:/ — (?:v2|до правки)\.lgp$/u.test(candidate),
+    }:null,
+    checkReplacementIdentity:async()=>{},
+    replaceFile:async ({source,path},hash,previous)=>{
+      assert.equal(await digest(source),hash);
+      assert.equal(await digest(path),previous);
+      files.set(path,files.get(source));
+    },
     busy:async candidate=>f.copy.active===candidate,
     close:async candidate=>{if(f.copy.active===candidate)f.copy.active=null;},
     ensureDirectory:async()=>{},
@@ -989,20 +999,27 @@ test('the bridge restores the backup of a conversation-owned package after confi
     assert.deepEqual(await readUnits(files.get(version.path)),await readUnits(editedArchive));
     assert.deepEqual(await bridge.packageCopy('open',{path:version.path},signal),{path:version.path});
     assert.equal(f.copy.active,version.path);
-    await bridge.packageCopy('undo-save',{path:version.path,recordID:version.recordID},signal);
-    assert.equal(files.has(version.path),false);
-    const replaced=await bridge.packageCopy('replace-original',{confirmed:true,sourcePath:draft,fingerprint:review.revision},signal);
+    let replaced;
+    if (source==='draft') {
+      await bridge.packageCopy('undo-save',{path:version.path,recordID:version.recordID},signal);
+      assert.equal(files.has(version.path),false);
+      replaced=await bridge.packageCopy('replace-original',{confirmed:true,sourcePath:draft,fingerprint:review.revision},signal);
+    } else {
+      // The working draft is active when the user confirms the new version.
+      const saved=await digest(version.path);
+      await client.callTool({name:'dock_prepare',arguments:{intent:'open_package',package_path:draft,operation_id:'back-to-draft'}});
+      assert.equal(f.copy.active,draft);
+      replaced=await bridge.packageCopy('replace-original',{
+        confirmed:true,sourcePath:version.path,fingerprint:version.fingerprint,recordID:version.recordID,
+      },signal);
+      assert.equal(await digest(version.path),saved);
+    }
     assert.equal(replaced.path,original);
-    assert.equal(files.get(original),editedArchive);
+    assert.deepEqual(await readUnits(files.get(original)),await readUnits(editedArchive));
     assert.equal(files.get(replaced.backupPath),originalArchive);
-    const {lastSave}=await bridge.packageState(undefined,false);
-    assert.equal(lastSave?.path,original);
     assert.deepEqual(await bridge.packageCopy('restore-previous',{backupPath:replaced.backupPath,recordID:replaced.recordID},signal),{path:original});
     assert.equal(files.get(original),originalArchive);
-    const restored=await bridge.packageState(undefined,false);
-    assert.equal(restored.lastSave?.path,original);
-    assert.ok(restored.lastSave.confirmedAt>=lastSave.confirmedAt);
-    assert.deepEqual(f.copy.opened,[original,original,draft,version.path,draft,replaced.backupPath]);
+    if (source==='saved version') assert.equal(f.copy.active,draft);
     const shared='/common/Team/Shared.lgp';
     files.set(shared,'shared original');
     const prepared=await client.callTool({name:'dock_prepare',arguments:{

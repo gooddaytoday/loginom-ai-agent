@@ -182,7 +182,7 @@ export async function readPackageCopyStatus(file, { copyPath, revision }) {
       : { kind: "unavailable" }
   }
   if (pending?.action === "restore-previous") {
-    const backupPath = pending.nativeSave?.backupPath
+    const backupPath = (pending.fileReplacement ?? pending.nativeSave)?.backupPath
     const backup = state.backups[backupPath]
     if (backup?.review === revision)
       return { kind: "pending", action: "restore-previous", backupPath, recordID: copyRecordID(backupPath, backup) }
@@ -197,19 +197,24 @@ export async function readPackageCopyStatus(file, { copyPath, revision }) {
       return { kind: "pending", action: "save-version", fingerprint: pending.input.fingerprint }
     return { kind: "pending", action: pending.action }
   }
+  const recovery = state.lastReplacementRecovery
+  const recovered = !pending && recovery && recovery.review === revision && recovery.outcome === "rolled_back"
+    ? { path: recovery.path } : undefined
+  if (recovered && recovery.conflict) return { kind: "recovered", ...recovered }
+  const notice = recovered && { recovered }
   const backup = Object.entries(state.backups).find(([, value]) => value.review === revision)
   if (backup) return backup[1].restored
     ? { kind: "restored", path: backup[1].original }
-    : { kind: "replaced", path: backup[1].original, backupPath: backup[0], recordID: copyRecordID(...backup) }
+    : { kind: "replaced", path: backup[1].original, backupPath: backup[0], recordID: copyRecordID(...backup), ...notice }
   const version = Object.entries(state.versions).find(([, value]) => value.review === revision && !value.undone)
   if (version && !version[1].sourceHash) return { kind: "unavailable" }
   if (version) return {
     kind: "saved", path: version[0], name: posix.basename(version[0]),
     ...(version[1].fingerprint && { fingerprint: version[1].fingerprint }),
-    recordID: copyRecordID(...version),
+    recordID: copyRecordID(...version), ...notice,
   }
   if (copy?.path !== copyPath || copy?.version || copy?.replacement || pending) return { kind: "stale" }
   if (copy?.discarded) return { kind: copy.discardedReview === revision ? "discarded" : "stale" }
   if (copy.reviewID && copy.review !== revision) return { kind: "stale" }
-  return { kind: "draft" }
+  return { kind: "draft", ...notice }
 }

@@ -1,8 +1,7 @@
 import type { CopyStatus } from "@loginom-ai-agent/loginom-host/package-copy"
 
 export type Outcome =
-  | { kind: "draft" }
-  | Extract<Status, { kind: "saved" | "replaced" }>
+  | Extract<Status, { kind: "draft" | "saved" | "replaced" | "recovered" }>
   | { kind: "restored"; path: string }
   | { kind: "discarded" }
   | { kind: "stale" }
@@ -19,7 +18,7 @@ export type Replacement = Omit<Extract<Status, { action: "replace-original" }>, 
 
 export type Action = "save" | "checkSave" | "undo" | "replace" | "restore" | "discard"
 
-type Failure = "busy" | "exists" | "forbidden" | "saveForbidden" | "noCopy" | "stale" | "unconfirmed" | "notApplied" | "tooLarge" | "preflight"
+type Failure = "busy" | "originalBusy" | "exists" | "forbidden" | "saveForbidden" | "noCopy" | "stale" | "unconfirmed" | "notApplied" | "tooLarge" | "preflight" | "identityMismatch" | "originalRecovered"
 
 export type State = { outcome: Outcome; openFailed?: boolean } & (
   | { kind: "loading" }
@@ -170,6 +169,8 @@ export function transition(state: State, event: Event): State {
 
   if (event.kind === "failure") {
     let outcome = state.outcome
+
+    if (event.failure === "originalRecovered") outcome = { kind: "stale" }
 
     if (event.failure === "unconfirmed") {
       if (state.action === "save")

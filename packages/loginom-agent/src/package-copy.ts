@@ -38,6 +38,8 @@ const errors = {
   access_denied: standard(CopyAccessDenied),
   copy_missing: empty,
   copy_changed: empty,
+  package_identity_mismatch: empty,
+  original_recovered: empty,
   not_applied: empty,
   package_too_large: empty,
   state_check_required: empty,
@@ -101,7 +103,12 @@ export function registerPackageCopy(ctx: Plugin.Context, access: {
     const { code, data } = result.value.failure
     switch (code) {
       case "package_busy": {
-        if (data.kind !== "other_conversation") return call.error("package_busy", "Пакет занят.", data)
+        if (data.kind !== "other_conversation") {
+          if (request.action === "replace-original" || request.action === "restore-previous")
+            return call.error("package_busy", "Исходный пакет занят. Закройте его в Loginom и повторите действие.",
+              { ...data, next_step: "close_original_and_retry" })
+          return call.error("package_busy", "Пакет занят.", data)
+        }
         const access = await visiblePackageAccess(
           { packagePath: data.packagePath, kind: data.kind, sessionId: data.sessionID },
           (id) => ctx.session.get({ sessionID: id }),
@@ -122,6 +129,10 @@ export function registerPackageCopy(ctx: Plugin.Context, access: {
         return call.error(code, "Копия пакета не найдена.", {})
       case "copy_changed":
         return call.error(code, "Пакет изменился после сверки карточки.", {})
+      case "package_identity_mismatch":
+        return call.error(code, "Не удалось подтвердить, что версия относится к исходному пакету. Проверьте GUID пакета в XML и BIN.", {})
+      case "original_recovered":
+        return call.error(code, "Исходный пакет восстановлен после прерванной операции. Для повторной замены нужна актуальная сверка.", {})
       case "not_applied":
         return call.error(code, "Операция не применена. Проверьте доступность пакета и его текущую версию.", {})
       case "package_too_large":

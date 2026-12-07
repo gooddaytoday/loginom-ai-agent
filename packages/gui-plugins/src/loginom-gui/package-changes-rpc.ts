@@ -2,6 +2,7 @@ import { PackagePath } from "@loginom-ai-agent/loginom-host/package-access"
 import { Option, Schema } from "effect"
 import {
   CopyAccessDenied,
+  CopyBusy,
   CopySaveCheckRequest,
   CopyEmpty,
   CopyReplacement,
@@ -60,13 +61,16 @@ export const decodeEmpty = Schema.decodeUnknownSync(CopyEmpty, { onExcessPropert
 const RpcError = Schema.Struct({ type: Schema.String, data: Schema.optionalKey(Schema.Unknown) })
 
 const decodeAccessDenied = Schema.decodeUnknownOption(CopyAccessDenied)
+const decodeBusy = Schema.decodeUnknownOption(CopyBusy)
 
 export const decodeRpcError = Schema.decodeUnknownOption(RpcError)
 
 export function rpcFailure(failure: typeof RpcError.Type | undefined, action?: Action) {
   switch (failure?.type) {
-    case "package_busy":
-      return "busy"
+    case "package_busy": {
+      const busy = Option.getOrUndefined(decodeBusy(failure.data))
+      return busy?.kind !== "other_conversation" && busy?.next_step === "close_original_and_retry" ? "originalBusy" : "busy"
+    }
     case "path_exists":
       return "exists"
     case "access_denied":
@@ -77,6 +81,10 @@ export function rpcFailure(failure: typeof RpcError.Type | undefined, action?: A
       return "noCopy"
     case "copy_changed":
       return "stale"
+    case "package_identity_mismatch":
+      return "identityMismatch"
+    case "original_recovered":
+      return "originalRecovered"
     case "not_applied":
       return "notApplied"
     case "package_too_large":
