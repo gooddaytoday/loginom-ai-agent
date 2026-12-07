@@ -985,6 +985,14 @@ test('unknown prepared workflow advises only the last confirmed Save of its own 
     assert.equal(retry.operationId,ambiguous.operationId);
     assert.deepEqual(retry.verificationRequest,{...ambiguous.verificationRequest,original:false});
     assert.equal((await refusal()).arguments.package_path,secondPath);
+    const otherSave=structuredClone(f.receipts.get('ambiguous-save'));
+    otherSave.output.package_ref={...otherSave.output.package_ref,path:secondPath,active_identity:secondPath};
+    f.inspection={status:'SUCCEEDED',action_key:'operation.inspect',operation_id:'ambiguous-save',
+      output:{state:'resolved',cleanup_confirmed:true,outcome:otherSave}};
+    const otherInspection=await client.callTool({name:'dock_operation_inspect',arguments:{operation_id:'ambiguous-save'}});
+    assert.equal(otherInspection._meta?.loginom?.receiptWindow,undefined);
+    assert.equal(otherInspection._meta?.loginom?.evidence,undefined);
+    f.inspection=undefined;
     const reconciled=await client.callTool({name:'dock_operation_inspect',arguments:{operation_id:'ambiguous-save'}});
     assert.deepEqual(reconciled._meta.loginom.evidence,[{kind:'saved',path}]);
     assert.equal(reconciled._meta.loginom.operationId,'ambiguous-save');

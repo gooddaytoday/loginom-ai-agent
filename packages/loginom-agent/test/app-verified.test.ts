@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { Schema } from "effect"
-import { request } from "../src/app-verified-contract"
+import { Report, request } from "../src/app-verified-contract"
 import { appVerifiedHandler, appVerifiedSummary } from "../src/app-verified"
 import type { LoginomEvidence, LoginomMetadata } from "../src/loginom-metadata"
 
@@ -75,6 +75,84 @@ type Gap = ReturnType<typeof appVerifiedSummary>["notVerified"][number]
 const notRequested = (reason: Gap["reason"]): Gap => ({ reason, status: "notRequested" })
 const unconfirmed = (reason: Gap["reason"], call?: Gap["call"]): Gap => ({ reason, status: "unconfirmed", call })
 const ref = (messageID: string, toolCallID: string) => ({ messageID, toolCallID })
+
+function ambiguousSave(id: string, original = true) {
+  return {
+    type: "assistant",
+    id,
+    content: [
+      {
+        type: "tool" as const,
+        id: id + "-tool",
+        name: "loginom_dock_action_run",
+        state: {
+          status: "error",
+          input: { action_key: "package.save_checkpoint", parameters: { path: saved.path } },
+          metadata: {
+            generation: 4,
+            loginom: {
+              v: 1,
+              operationId: "save-1",
+              state: "settled",
+              status: "AMBIGUOUS",
+              kind: "save",
+              verificationRequest: { kind: "save", original, ...order, startSequence: 5 },
+            },
+          },
+        },
+      },
+    ],
+  }
+}
+
+test("a later turn reports when its inspection confirms the original ambiguous Save", () => {
+  const window = { ...order, startSequence: 5, confirmedSequence: 12 }
+  const inspection = step("inspection", "save-1", saved, window, "inspection")
+  const history = [user("first"), ambiguousSave("save"), user("second"), inspection]
+  const first = appVerifiedSummary(history, "first")
+  expect(first.facts).toEqual([])
+  expect(first.notVerified).toContainEqual(unconfirmed("noSaveReceipt", ref("save", "save-tool")))
+
+  const second = appVerifiedSummary(history, "second")
+  expect(second.facts).toContainEqual({
+    evidence: saved,
+    source: { operationId: "save-1", ...ref("inspection", "inspection-tool") },
+    saveConfirmedLater: true,
+  })
+  expect(second.notVerified.some(({ reason }) => reason === "noSaveReceipt")).toBe(false)
+})
+
+test.each([
+  { title: "another operation", operationId: "foreign-save", path: saved.path },
+  { title: "another file", operationId: "save-1", path: "/analyst/other.lgp" },
+])("an inspection of $title does not confirm the earlier Save", ({ operationId, path }) => {
+  const window = { ...order, startSequence: 5, confirmedSequence: 12 }
+  const history = [
+    user("first"),
+    ambiguousSave("save"),
+    user("second"),
+    step("inspection", operationId, { ...saved, path }, window, "inspection"),
+  ]
+  const report = appVerifiedSummary(history, "second")
+  expect(report.facts).toEqual([])
+  expect(report.notVerified).toContainEqual(notRequested("noSaveReceipt"))
+})
+
+test("replaying or inspecting an already resolved Save does not add another turn summary fact", () => {
+  const window = { ...order, startSequence: 5, confirmedSequence: 12 }
+  const first = [user("first"), ambiguousSave("save")]
+  const replay = step("replay", "save-1", saved, window, "replay")
+  expect(appVerifiedSummary([...first, user("second"), replay], "second").facts).toEqual([])
+
+  const history = [
+    ...first,
+    user("second"),
+    step("inspection", "save-1", saved, window, "inspection"),
+    user("third"),
+    step("reinspect", "save-1", saved, window, "inspection"),
+  ]
+  expect(appVerifiedSummary(history, "third").facts).toEqual([])
+})
 
 test("saved-file evidence belongs to the original Save turn, not a later inspection or replay", () => {
   const evidence = [saved, reopened, fileFound, savedFileRead]
@@ -336,6 +414,9 @@ test("summary RPC reads only the confirmed session in its Location", async () =>
 
       return sessionID === input.sessionID
     },
+    async function* () {
+      throw new Error("A turn without a late inspection must not read earlier messages")
+    },
   )
 
   expect((await run(input)).facts.map(({ evidence }) => evidence)).toEqual([saved])
@@ -350,40 +431,36 @@ test("summary RPC reads only the confirmed session in its Location", async () =>
   expect(reads).toBe(1)
 })
 
+test("summary RPC confirms Save using older stored messages and returns the inspection as its source", async () => {
+  const input = Schema.decodeUnknownSync(request)({ sessionID: "ses_session", promptID: "msg_second" })
+  const inspection = step("inspection", "save-1", saved, { ...order, startSequence: 5, confirmedSequence: 12 }, "inspection")
+  const run = appVerifiedHandler(
+    { turnMessages: async () => [user(input.promptID), inspection] },
+    async () => true,
+    async function* (sessionID, before) {
+      expect({ sessionID, before }).toEqual({ sessionID: input.sessionID, before: input.promptID })
+      yield [{ type: "assistant", id: "intervening" }]
+      yield [ambiguousSave("save")]
+      throw new Error("The confirmed inspection needs no older history")
+    },
+  )
+
+  const report = Schema.decodeUnknownSync(Report)(await run(input))
+  expect(report.facts).toEqual([{
+    evidence: saved,
+    source: { operationId: "save-1", ...ref("inspection", "inspection-tool") },
+    saveConfirmedLater: true,
+  }])
+})
+
 test("a late Save receipt resolves the original and does not count an ambiguous replay as another attempt", () => {
   const admission = { ...order, startSequence: 5 }
-  const ambiguous = (id: string, original: boolean) => ({
-    type: "assistant",
-    id,
-    content: [
-      {
-        type: "tool" as const,
-        id: id + "-tool",
-        name: "loginom_dock_action_run",
-        state: {
-          status: "error",
-          input: { action_key: "package.save_checkpoint" },
-          metadata: {
-            generation: 4,
-            loginom: {
-              v: 1,
-              operationId: "save-1",
-              state: "settled",
-              status: "AMBIGUOUS",
-              kind: "save",
-              verificationRequest: { kind: "save", original, ...admission },
-            },
-          },
-        },
-      },
-    ],
-  })
   const inspect = (id: string, operationId: string, window: typeof admission) =>
     step(id, operationId, saved, { ...window, confirmedSequence: 12 }, "inspection")
   const history = [
     user("prompt"),
-    ambiguous("save", true),
-    ambiguous("retry", false),
+    ambiguousSave("save"),
+    ambiguousSave("retry", false),
     inspect("other-operation", "foreign-save", admission),
     inspect("other-runtime", "save-1", { ...admission, runtimeId: "c58fbbe2-0983-44dc-ba70-abfcd876c880" }),
     inspect("other-document", "save-1", { ...admission, documentId: "foreign" }),
@@ -407,13 +484,12 @@ test("a late Save receipt resolves the original and does not count an ambiguous 
     )
     expect(verified.notVerified.some(({ reason }) => reason === "noSaveReceipt")).toBe(false)
     expect(verified.notVerified.some(({ reason }) => reason === "noSavedFileReadReceipt")).toBe(false)
-    expect(appVerifiedSummary([...history, user("next"), confirmation], "next").facts).toEqual([])
   }
   const confirmed = step("save", "save-1", saved, { ...admission, confirmedSequence: 12 })
   expect(appVerifiedSummary([user("prompt"), confirmed, user("next"), replay], "next").notVerified)
     .toContainEqual(notRequested("noSaveReceipt"))
-  expect(appVerifiedSummary([user("prompt"), replay, ambiguous("save", true)], "prompt").facts)
-    .toEqual(appVerifiedSummary([user("prompt"), ambiguous("save", true), replay], "prompt").facts)
+  expect(appVerifiedSummary([user("prompt"), replay, ambiguousSave("save")], "prompt").facts)
+    .toEqual(appVerifiedSummary([user("prompt"), ambiguousSave("save"), replay], "prompt").facts)
   const legacy = step("old-format", "save-1", saved, { ...admission, confirmedSequence: 12 }, "unmarked")
   expect(appVerifiedSummary([user("next"), legacy], "next").facts).toEqual([])
 })

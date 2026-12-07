@@ -16,6 +16,7 @@ export const summaryFact = Schema.Struct({
   evidence: LoginomEvidence,
   source,
   savePathConfirmed: Schema.optional(Schema.Literal(true)),
+  saveConfirmedLater: Schema.optional(Schema.Literal(true)),
   relativeToSave: Schema.optional(
     Schema.Struct({
       timing: Schema.Literals(["before", "after"]),

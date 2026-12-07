@@ -86,7 +86,9 @@ function AppVerified(input: TurnResultProps) {
                               class={verificationLink}
                               onClick={() => input.revealTool(fact.source)}
                             >
-                              {loginomStepPhrase(ctx, fact.evidence, { savePathConfirmed: fact.savePathConfirmed })}
+                              {fact.saveConfirmedLater
+                                ? ctx.t("verified.saveConfirmedLater")
+                                : loginomStepPhrase(ctx, fact.evidence, { savePathConfirmed: fact.savePathConfirmed })}
                             </button>
                             <Show when={fact.relativeToSave}>
                               {(save) => (
