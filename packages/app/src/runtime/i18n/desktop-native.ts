@@ -263,6 +263,8 @@ export const DESKTOP_NATIVE_ENGLISH = {
     "CLI installed to {{path}}\n\nRestart your terminal to use the 'loginom-ai-agent' command.",
   "desktop.cli.failed.title": "Installation Failed",
   "desktop.cli.failed.message": "Failed to install CLI: {{error}}",
+  "desktop.cli.stageBusy":
+    "Could not update the staged CLI. Close other Loginom AI Agent windows and any running CLI processes, then try again.",
 
   "desktop.diagnostics.cancel": "Cancel",
   "desktop.diagnostics.dumps.include": "Include crash dumps",

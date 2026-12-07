@@ -124,7 +124,7 @@ describe("service-identity", () => {
     const services = await Promise.all(files.map((file) => liveService(file)))
     const registrations = await Promise.all(files.map((file) => fs.readFile(file, "utf8")))
 
-    await desktop({ LOGINOM_AI_AGENT_CHANNEL: "dev", XDG_STATE_HOME: root }, true)
+    await desktop({ LOGINOM_AI_AGENT_CHANNEL: "dev", XDG_STATE_HOME: root }, "claim-and-stop")
 
     // `stopService` returns once the pid is gone, but on Windows this process may record the exit a moment later.
     const exit = (service: (typeof services)[number], wait: number) =>
@@ -206,6 +206,29 @@ describe("service owner", () => {
     expect(await fs.readdir(path.dirname(file))).toEqual(["service-desktop.owner"])
   })
 
+  test.each(["missing", "predecessor"] as const)(
+    "a restart before taking ownership keeps the service (owner: %s)",
+    async (owner) => {
+      const root = await temporary("desktop-service-unclaimed-")
+      const window = { LOGINOM_AI_AGENT_CHANNEL: "dev", XDG_STATE_HOME: root }
+      const registration = path.join(root, "loginom-ai-agent-dev", "service-desktop.json")
+      const ownerFile = path.join(root, "loginom-ai-agent-dev", "service-desktop.owner")
+      const service = await liveService(registration)
+      const registered = await fs.readFile(registration, "utf8")
+      const previous = owner === "predecessor" ? await claim(window) : undefined
+
+      // A restart from the startup error screen quits before this Desktop has claimed a service.
+      await desktop(window, "stop")
+
+      expect(await Bun.file(registration + ".soft-stop").exists()).toBe(false)
+      expect(await Bun.file(registration + ".signal").exists()).toBe(false)
+      expect(service.exitCode).toBeNull()
+      expect(await fs.readFile(registration, "utf8")).toBe(registered)
+
+      if (previous) expect(await fs.readFile(ownerFile, "utf8")).toBe(String(previous.pid))
+    },
+  )
+
   test("a quit takes its claim back, and leaves the owner of every other service", async () => {
     const root = await temporary("desktop-service-owner-quit-")
     const own = path.join(root, "loginom-ai-agent-dev", "service-desktop.owner")
@@ -216,9 +239,11 @@ describe("service owner", () => {
     ]
 
     await Promise.all(
-      [own, ...foreign].map((file) => fs.mkdir(path.dirname(file), { recursive: true }).then(() => fs.writeFile(file, "1"))),
+      [own, ...foreign].map((file) =>
+        fs.mkdir(path.dirname(file), { recursive: true }).then(() => fs.writeFile(file, "1")),
+      ),
     )
-    await desktop({ LOGINOM_AI_AGENT_CHANNEL: "dev", XDG_STATE_HOME: root }, true)
+    await desktop({ LOGINOM_AI_AGENT_CHANNEL: "dev", XDG_STATE_HOME: root }, "claim-and-stop")
 
     expect(await Bun.file(own).exists()).toBe(false)
     expect(await Promise.all(foreign.map((file) => Bun.file(file).exists()))).toEqual([true, true])
@@ -322,14 +347,15 @@ async function temporary(prefix: string) {
   return root
 }
 
-async function desktop(env: Record<string, string>, quit = false) {
+async function desktop(env: Record<string, string>, quit?: "stop" | "claim-and-stop") {
   const home = await temporary("desktop-service-identity-home-")
 
   // `inherited`: this product's variables the window keeps once the module is loaded, which the service inherits.
-  // `quit`: the window first stops its service, as the app does when it quits.
+  // `quit`: simulate exit with or without a successful startup claim.
   const script = `
-    const { serviceEnvironment, serviceFile, stopService } = await import("./service-identity")
-    if (${quit}) await stopService()
+    const { claimService, serviceEnvironment, serviceFile, stopService } = await import("./service-identity")
+    if (${quit === "claim-and-stop"}) await claimService()
+    if (${quit !== undefined}) await stopService()
     const inherited = Object.fromEntries(Object.entries(process.env).filter(([name]) => name.startsWith("LOGINOM_AI_AGENT_")))
     console.log(JSON.stringify({ file: serviceFile(), env: serviceEnvironment(${JSON.stringify(version)}), inherited }))
   `

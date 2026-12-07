@@ -1099,6 +1099,8 @@ export const dict = {
     "CLI установлен в {{path}}\n\nПерезапустите терминал, чтобы использовать команду 'loginom-ai-agent'.",
   "desktop.cli.failed.title": "Не удалось установить",
   "desktop.cli.failed.message": "Не удалось установить CLI: {{error}}",
+  "desktop.cli.stageBusy":
+    "Не удалось обновить файл CLI. Закройте другие окна Loginom AI Agent и завершите запущенные процессы CLI, затем повторите попытку.",
   "command.project.copyID": "Копировать идентификатор проекта",
   "command.session.copyID": "Копировать идентификатор разговора",
   "command.session.rename": "Переименовать разговор",
