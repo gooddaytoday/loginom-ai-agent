@@ -5,7 +5,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import { createHash, randomUUID } from 'node:crypto';
+import { Uint8ArrayReader, Uint8ArrayWriter, ZipReader, ZipWriter } from '@zip.js/zip.js';
 import { createPackageCopy, PackageCopyError } from '../client/lib/package-copy.mjs';
+import { child, items, withSavedPackage } from '../client/lib/saved-package-reader.mjs';
 import { replacementFingerprint } from '../src/package-copy-source.mjs';
 import { packageCopyStorage } from '../src/package-copy-storage.mjs';
 import { readPackageCopyStatus } from '../src/package-copy-source.mjs';
@@ -101,6 +103,7 @@ async function fixture(t, {originalBytes = 'original package', copyBytes = edite
       return {evaluate:(fn, extra) => evaluate(fn, value, extra), dispose:async () => {}};
     },
   }, {url:'http://localhost/', account:'user'});
+  if (typeof originalBytes === 'string') storage.checkReplacementIdentity = async () => {};
   const save = {
     checkpoint: async () => {},
     prepareSave: async (source, sourceHash, path, previous) => {
@@ -137,6 +140,125 @@ async function fixture(t, {originalBytes = 'original package', copyBytes = edite
     storage.workspace = path => path === openCopy ? Promise.resolve({modified}) : originalWorkspace(path);
     return server.execute('review', {path:copy});
   }};
+}
+
+const stageDFixtures = new URL('../../../docs/testing/loginom-ai-agent/stage-d/fixtures/', import.meta.url);
+
+async function changePackageInfo(bytes, from, to) {
+  const reader = new ZipReader(new Uint8ArrayReader(new Uint8Array(bytes)), {useWebWorkers:false});
+  const writer = new ZipWriter(new Uint8ArrayWriter(), {useWebWorkers:false});
+  for (const entry of await reader.getEntries()) {
+    if (entry.directory) continue;
+    let data = await entry.getData(new Uint8ArrayWriter());
+    if (entry.filename === 'PackageInfo.xml') {
+      const xml = new TextDecoder().decode(data);
+      assert.ok(xml.includes(from));
+      data = new TextEncoder().encode(xml.replace(from, to));
+    }
+    await writer.add(entry.filename, new Uint8ArrayReader(data));
+  }
+  await reader.close();
+  return Buffer.from(await writer.close());
+}
+
+async function packageIdentities(bytes) {
+  return withSavedPackage(bytes, 1024 * 1024, async ({xml, units}) => ({
+    guid:(await xml('PackageInfo.xml')).getAttribute('Guid'),
+    modules:await Promise.all((await units()).map(async unit => {
+      const model = await xml(unit + '/Unit.xml');
+      return {id:(await xml(unit + '/Info.xml')).getAttribute('Guid'), nodes:items(child(child(model, 'WorkFlow'), 'Nodes'))
+        .map(node => node.getAttribute('Guid'))};
+    })),
+  }));
+}
+
+for (const action of ['replace-original', 'restore-previous']) {
+  test(`Stage D ${action} keeps the original package, module and node GUIDs and verifies exact bytes`, async t => {
+    const originalBytes = await readFile(new URL('Продажи.lgp', stageDFixtures));
+    const copyBytes = await changePackageInfo(originalBytes, 'Name="Продажи"', 'Name="Продажи_правка"');
+    const {files, save, server, review, status} = await fixture(t, {originalBytes, copyBytes});
+    const originalIDs = await packageIdentities(originalBytes);
+    const dependent = await readFile(new URL('Города — неделя.lgp', stageDFixtures));
+    const reference = await withSavedPackage(dependent, 1024 * 1024, async ({xml}) =>
+      child(items(await xml('References.xml'))[0], 'Name').getAttribute('Guid'));
+    assert.equal(reference, originalIDs.guid);
+    assert.ok(originalIDs.modules.every(module => module.id && module.nodes.every(Boolean)));
+    const {revision} = await review();
+    const version = await server.execute('save-version', {revision});
+    const replacement = {confirmed:true, sourcePath:version.path, fingerprint:version.fingerprint, recordID:version.recordID};
+    const saveAs = save.prepareSave;
+    save.prepareSave = async (...args) => {
+      const nativeWrite = await saveAs(...args);
+      return async () => {
+        const [source] = args;
+        await nativeWrite();
+        if (action === 'replace-original' || source === backupPath) {
+          files.set(original, await changePackageInfo(files.raw(source), originalIDs.guid, randomUUID()));
+          if (action === 'restore-previous') throw Error('Native Save As lost its active tab after writing');
+          return createHash('sha256').update(files.raw(original)).digest('hex');
+        }
+        files.set(original, files.raw(source));
+        return createHash('sha256').update(files.raw(original)).digest('hex');
+      };
+    };
+    const replaced = await server.execute('replace-original', replacement);
+    assert.equal(await status(revision).then(result => result.kind), 'replaced');
+    assert.deepEqual(await packageIdentities(files.raw(original)), originalIDs);
+    assert.equal(await packageIdentities(files.raw(original)).then(result => result.guid), reference);
+    assert.deepEqual(files.raw(original), files.raw(version.path));
+    assert.deepEqual(files.raw(backupPath), originalBytes);
+    if (action === 'restore-previous') {
+      assert.deepEqual(await server.execute('restore-previous', {backupPath, recordID:replaced.recordID}), {path:original});
+      assert.deepEqual(await status(revision), {kind:'restored', path:original});
+      assert.deepEqual(await packageIdentities(files.raw(original)), originalIDs);
+      assert.deepEqual(files.raw(original), files.raw(backupPath));
+    }
+  });
+}
+
+test('a saved version with another package GUID cannot replace the original', async t => {
+  const originalBytes = await readFile(new URL('Продажи.lgp', stageDFixtures));
+  const {guid} = await packageIdentities(originalBytes);
+  const copyBytes = await changePackageInfo(originalBytes, guid, randomUUID());
+  const {files, server, review, status} = await fixture(t, {originalBytes, copyBytes});
+  const {revision} = await review();
+  const version = await server.execute('save-version', {revision});
+  await assert.rejects(server.execute('replace-original', {
+    confirmed:true, sourcePath:version.path, fingerprint:version.fingerprint, recordID:version.recordID,
+  }), {code:'copy_changed'});
+  assert.deepEqual(files.raw(original), originalBytes);
+  assert.equal(files.has(backupPath), false);
+  assert.deepEqual(await status(revision), {kind:'saved', ...version});
+});
+
+for (const competingSave of [false, true]) {
+  test(`replacement preserves the old bytes when capture ${competingSave ? 'races a competing save' : 'loses its reply'}`, async t => {
+    const {copy, files, native, review, runtime, server, status} = await fixture(t);
+    const {revision} = await review();
+    const selection = {confirmed:true, sourcePath:copy, fingerprint:revision};
+    const {MoveFile} = native;
+    native.MoveFile = (from, to, overwrite) => {
+      if (from !== original) return MoveFile(from, to, overwrite);
+      if (competingSave) files.set(original, 'external save');
+      const moved = MoveFile(from, to, overwrite);
+      if (!competingSave) throw Error('capture reply lost');
+      return moved;
+    };
+    await assert.rejects(server.execute('replace-original', selection), {code:'state_check_required'});
+    native.MoveFile = MoveFile;
+    assert.equal(files.get(backupPath), 'original package');
+    if (competingSave) {
+      assert.equal(files.get(original), 'external save');
+      await assert.rejects(runtime().execute('replace-original', selection), {code:'state_check_required'});
+      assert.equal(files.get(original), 'external save');
+    } else {
+      assert.equal(files.has(original), false);
+      const receipt = await runtime().execute('replace-original', selection);
+      assert.equal(files.get(original), edited);
+      assert.deepEqual(await status(revision), {kind:'replaced', ...receipt});
+    }
+    assert.equal([...files.keys()].some(path => path.endsWith('.part')), false);
+  });
 }
 
 test('a checked source must still match before creating or reusing its draft', async t => {
@@ -681,23 +803,20 @@ test('an earlier restoration card cannot act on a newer replacement that reused 
 });
 
 test('a restore with a lost reply confirms the same backup without another write', async t => {
-  const {copy, files, review, runtime, save, server, status, storage} = await fixture(t);
+  const {copy, files, native, review, runtime, server, status} = await fixture(t);
   const {revision} = await review();
   const {recordID} = await server.execute('replace-original', {confirmed:true, sourcePath:copy, fingerprint:revision});
-  const prepareSave = save.prepareSave;
-  const digest = storage.digest;
+  const {MoveFile, FileExists} = native;
   let writes = 0;
-  save.prepareSave = async (...input) => {
-    const write = await prepareSave(...input);
-    return async () => {
-      writes++;
-      await write();
-      storage.digest = async () => { throw Error('connection lost during confirmation'); };
-      throw Error('Save reply lost');
-    };
+  native.MoveFile = (from, to, overwrite) => {
+    const result = MoveFile(from, to, overwrite);
+    if (to !== original) return result;
+    writes++;
+    native.FileExists = () => { throw Error('connection lost during confirmation'); };
+    throw Error('Move reply lost');
   };
   await assert.rejects(server.execute('restore-previous', {backupPath, recordID}), {code:'state_check_required'});
-  storage.digest = digest;
+  native.FileExists = FileExists;
   assert.equal(files.get(original), 'original package');
   assert.equal(writes, 1);
 
@@ -1021,8 +1140,8 @@ test('a readable common source is copied into the private drafts directory', asy
 });
 
 
-test('a staged backup is recovered and a rejected Save reuses its published backup', async t => {
-  const {copy, files, native, runtime, server, save} = await fixture(t);
+test('a staged backup is recovered and a refused replacement reuses its published backup', async t => {
+  const {copy, files, native, runtime, server} = await fixture(t);
   const move = native.MoveFile.bind(native);
   native.MoveFile = (part, to, overwrite) => {
     if (to === backupPath) throw Error('disconnected before publishing backup');
@@ -1033,15 +1152,16 @@ test('a staged backup is recovered and a rejected Save reuses its published back
   assert.equal(files.get(original), 'original package');
   assert.equal(files.has(backupPath), false);
   assert.equal([...files.keys()].filter(path => path.endsWith('.part')).length, 1);
-  native.MoveFile = move;
-  const prepareSave = save.prepareSave;
-  save.prepareSave = async () => async () => { throw Object.assign(new PackageCopyError('not_applied'), {noEffect:true}); };
+  native.MoveFile = (from, to, overwrite) => {
+    if (from === original) throw Error('System error, (OS Code 13): Permission denied');
+    return move(from, to, overwrite);
+  };
   for (let attempt = 0; attempt < 2; attempt++)
-    await assert.rejects(runtime().execute('replace-original', confirmation), {code:'not_applied'});
+    await assert.rejects(runtime().execute('replace-original', confirmation), {code:'access_denied'});
   assert.deepEqual([...files.keys()].filter(path => path.includes('до правки')), [backupPath]);
   assert.equal([...files.keys()].some(path => path.endsWith('.part')), false);
   assert.equal(files.get(backupPath), 'original package');
-  save.prepareSave = prepareSave;
+  native.MoveFile = move;
   assert.equal((await runtime().execute('replace-original', confirmation)).backupPath, backupPath);
   assert.equal(files.get(original), edited);
 });

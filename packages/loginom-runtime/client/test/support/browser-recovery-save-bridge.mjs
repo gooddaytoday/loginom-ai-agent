@@ -44,7 +44,7 @@ class ExternalClient {
     } else if(code.includes("action_key:'workspace.reload_graph'"))
       value={status:'SUCCEEDED',action_key:'workspace.reload_graph',action_revision:'1',operation_id:'reload',
         phase:'observed',effect_possible:false,error:null,trace:[],output:{package_modified:false}};
-    else if(code.includes('"bindOpenOnly":true')&&!f.copy){
+    else if(code.includes('"bindOpenOnly":true')){
       const {operationId}=JSON.parse(code.slice(code.lastIndexOf('(page, {')+7,-1));
       value={status:'READY',authenticated:true,target_verified:true,target,loginom_account:'test-2',
         document_id:'own-doc',operation_id:operationId,created_draft:false,effect_possible:false,
@@ -52,19 +52,16 @@ class ExternalClient {
         package_ref:{path,persisted:true,read_only:false}};
     }
     else if(code.includes('async function prepareWorkspace')){
-      const {operationId,packagePath,bindOpenOnly}=JSON.parse(code.slice(code.lastIndexOf('(page, {')+7,-1));
+      const {operationId,packagePath}=JSON.parse(code.slice(code.lastIndexOf('(page, {')+7,-1));
       if(f.copy){
         assert.equal(packagePath,f.copy.opening ?? null);
-        if(bindOpenOnly) assert.equal(f.copy.active,packagePath);
-        else {
-          f.copy.active=packagePath;
-          f.copy.opened.push(packagePath);
-        }
+        f.copy.active=packagePath;
+        f.copy.opened.push(packagePath);
       }
       value={status:'READY',authenticated:true,target_verified:true,target:f.catalog.compatibility,loginom_account:'test-2',
         operation_id:operationId,document_id:!f.copy&&packagePath?'replacement-doc':'own-doc',created_draft:!packagePath,effect_possible:true,
         workflow_ref:{tab_tid:'own-tab',prefix:'own',workflow_id:'own-workflow',navigation_path:[]},
-        package_ref:{path:packagePath,persisted:packagePath!==null,...(f.copy&&{read_only:f.copy.readOnly===packagePath})}};
+        package_ref:{path:packagePath,persisted:packagePath!==null,...(f.copy&&{read_only:false})}};
     } else if(code.includes('async function observeGeometry'))value={version:1,source:'prepare_same_browser_page',observed:{document_id:'own-doc'}};
     else if(f.copyBlock&&code.includes("action_key:'workspace.step'"))
       value={status:'SUCCEEDED',action_key:'workspace.step',action_revision:'1',phase:'observed',
@@ -880,13 +877,13 @@ test(`the bridge replaces from a ${source} and restores the previous package`,{t
     read:async candidate=>files.has(candidate)?{hash:await digest(candidate),data:Buffer.from(files.get(candidate)).toString('base64')}:null,
     workspace:async candidate=>f.copy.active===candidate?{
       // Loginom marks renamed packages dirty on writable open, even before user edits.
-      modified:f.copy.readOnly!==candidate && / — (?:v2|до правки)\.lgp$/u.test(candidate),
+      modified:/ — (?:v2|до правки)\.lgp$/u.test(candidate),
     }:null,
-    openSaveSource:async (candidate,expected)=>{
-      assert.equal(await digest(candidate),expected);
-      f.copy.active=candidate;
-      f.copy.readOnly=candidate;
-      f.copy.opened.push(candidate);
+    checkReplacementIdentity:async()=>{},
+    replaceFile:async ({source,path},hash,previous)=>{
+      assert.equal(await digest(source),hash);
+      assert.equal(await digest(path),previous);
+      files.set(path,files.get(source));
     },
     busy:async candidate=>f.copy.active===candidate,
     close:async candidate=>{if(f.copy.active===candidate)f.copy.active=null;},
@@ -1020,14 +1017,9 @@ test(`the bridge replaces from a ${source} and restores the previous package`,{t
     assert.equal(replaced.path,original);
     assert.deepEqual(await readUnits(files.get(original)),await readUnits(editedArchive));
     assert.equal(files.get(replaced.backupPath),originalArchive);
-    const {lastSave}=await bridge.packageState(undefined,false);
-    assert.equal(lastSave?.path,original);
     assert.deepEqual(await bridge.packageCopy('restore-previous',{backupPath:replaced.backupPath,recordID:replaced.recordID},signal),{path:original});
     assert.equal(files.get(original),originalArchive);
-    const restored=await bridge.packageState(undefined,false);
-    assert.equal(restored.lastSave?.path,original);
-    assert.ok(restored.lastSave.confirmedAt>=lastSave.confirmedAt);
-    if (source==='draft') assert.deepEqual(f.copy.opened,[original,original,draft,version.path,draft,replaced.backupPath]);
+    if (source==='saved version') assert.equal(f.copy.active,draft);
     const shared='/common/Team/Shared.lgp';
     files.set(shared,'shared original');
     const prepared=await client.callTool({name:'dock_prepare',arguments:{

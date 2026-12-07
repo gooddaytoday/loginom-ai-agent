@@ -182,7 +182,7 @@ export async function readPackageCopyStatus(file, { copyPath, revision }) {
       : { kind: "unavailable" }
   }
   if (pending?.action === "restore-previous") {
-    const backupPath = pending.nativeSave?.backupPath
+    const backupPath = (pending.fileReplacement ?? pending.nativeSave)?.backupPath
     const backup = state.backups[backupPath]
     if (backup?.review === revision)
       return { kind: "pending", action: "restore-previous", backupPath, recordID: copyRecordID(backupPath, backup) }

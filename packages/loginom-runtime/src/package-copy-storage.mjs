@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { PackageCopyError, packageCopyPath } from '../client/lib/package-copy.mjs';
+import { normalizePackageGuid, withSavedPackage } from '../client/lib/saved-package-reader.mjs';
 import { packagePublication } from './package-copy-source.mjs';
 
 const uncertain = () => new PackageCopyError('state_check_required');
@@ -13,7 +14,7 @@ export function packageCopyStorage(page, {url, account}) {
   async function evaluate(mode, path, extra) {
     const result = await page.evaluate(native, {...input, mode, path, ...extra});
     if (result?.error) {
-      const data = result.error === 'package_busy' ? {packagePath:path, kind:'other_loginom_session'}
+      const data = result.error === 'package_busy' ? {packagePath:extra?.guardTarget ? extra.target : path, kind:'other_loginom_session'}
         : result.error === 'path_exists' ? {path:extra?.target ?? path}
         : result.error === 'access_denied' && mode === 'move' && packageCopyPath(extra?.target) ? {path:extra.target}
         : {};
@@ -129,37 +130,6 @@ export function packageCopyStorage(page, {url, account}) {
     }
     if (await digest(target) !== expected || await evaluate('exists', part)) throw uncertain();
   }
-  async function openVerifiedPackage(path, deadline, readOnlyFor, working = false) {
-    let pending;
-    const verified = {verifyVersion:true, oversizedMetadata:true};
-    const missing = () => Error('LOGINOM_PACKAGE_VIEW_FILE_NOT_FOUND');
-    try {
-      const opened = await read(path, maxCopyPackageBytes, {...verified, async withVersion(before) {
-        const readOnly = await readOnlyFor(before);
-        const settleUntil = Math.min(deadline ?? Infinity, Date.now() + 5_000);
-        pending = await page.evaluateHandle(native, {...input, mode:'open-view', path, readOnly, working, settleUntil});
-        if (!await pending.evaluate(value => !!value?.show)) {
-          if (!await evaluate('exists', path)) throw missing();
-          throw uncertain();
-        }
-        // Keep the first read share through OpenPackage and confirm the same
-        // bytes and publication mode before exposing the new package.
-        const after = await read(path, 0, verified).catch(() => null);
-        if (!after || after.hash !== before.hash || after.size !== before.size || after.mtime !== before.mtime ||
-            await readOnlyFor(before) !== readOnly)
-          throw Error('LOGINOM_PACKAGE_VIEW_FILE_CHANGED');
-        return {readOnly};
-      }});
-      if (!opened) throw missing();
-      if (!await pending.evaluate(value => value.show())) throw uncertain();
-      return opened;
-    } finally {
-      if (pending) {
-        try { await pending.evaluate(value => value?.release?.()); }
-        finally { await pending.dispose(); }
-      }
-    }
-  }
   return {
     read,
     digest,
@@ -172,6 +142,59 @@ export function packageCopyStorage(page, {url, account}) {
     copy(source, target, expected, part, tombstone, signal) {
       return publishStaged(target, expected, part, tombstone, signal, () => evaluate('copy', source, {target:part}),
         async () => await digest(source) === expected);
+    },
+    async checkReplacementIdentity(source, hash, path, previous) {
+      const guid = async (file, expected) => {
+        const current = await read(file, maxCopyPackageBytes, {verifyVersion:true});
+        if (current?.hash !== expected) return;
+        return withSavedPackage(Buffer.from(current.data, 'base64'), 1024 * 1024, async ({xml}) => {
+          const value = (await xml('PackageInfo.xml'))?.getAttribute('Guid');
+          const id = value && normalizePackageGuid(value);
+          return /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id ?? '') ? id : undefined;
+        }).catch(() => undefined);
+      };
+      const from = await guid(source, hash);
+      if (!from || from !== await guid(path, previous)) throw new PackageCopyError('copy_changed');
+    },
+    async replaceFile({source, path, staged, displaced, tombstone}, hash, previous, signal) {
+      const current = await digest(path);
+      const old = await digest(displaced);
+      const prepared = await digest(staged);
+      if (current === previous && old === null && await digest(tombstone) === null) {
+        if (current === hash && prepared === null) return;
+        if (await digest(source) !== hash) throw new PackageCopyError('copy_changed');
+        if (prepared === null) await evaluate('copy', source, {target:staged});
+        if (await digest(staged) !== hash || await digest(source) !== hash) throw uncertain();
+        try {
+          if (signal?.aborted) throw Object.assign(new PackageCopyError('not_applied'), {noEffect:true});
+          if (await digest(path) !== previous) throw Object.assign(new PackageCopyError('copy_changed'), {noEffect:true});
+          await evaluate('move', path, {target:displaced, guard:true});
+        } catch (error) {
+          if (error.noEffect === true) await removeStagedCopy(staged, hash, tombstone);
+          throw error;
+        }
+        // The digest check before MoveFile cannot rule out a competing save in between.
+        if (await digest(displaced) !== previous) {
+          await evaluate('move', displaced, {target:path, guardTarget:true});
+          await removeStagedCopy(staged, hash, tombstone);
+          throw new PackageCopyError('copy_changed');
+        }
+      } else if (current === hash && prepared === null) {
+        if (old !== null || await digest(tombstone) !== null) await removeStagedCopy(displaced, previous, tombstone);
+        return;
+      } else if (current !== null || old !== previous || prepared !== hash) throw uncertain();
+
+      // Once the old file has been captured, settle this admitted write or leave it recoverable.
+      try { await evaluate('move', staged, {target:path, guardTarget:true}); }
+      catch (error) {
+        if (error.noEffect === true && !await evaluate('exists', path) && await digest(displaced) === previous) {
+          await evaluate('move', displaced, {target:path, guardTarget:true});
+          await removeStagedCopy(staged, hash, tombstone);
+        }
+        throw error;
+      }
+      if (await digest(path) !== hash || await evaluate('exists', staged)) throw uncertain();
+      await removeStagedCopy(displaced, previous, tombstone);
     },
     async preparePublication(source, expected, recordID) {
       const publication = await publicationBytes(source, expected, recordID);
@@ -231,12 +254,36 @@ export function packageCopyStorage(page, {url, account}) {
         if (await evaluate('exists', part) || await evaluate('exists', path)) throw uncertain();
       } catch { throw uncertain(); }
     },
-    openVerifiedView:openVerifiedPackage,
-    openSaveSource(path, expected) {
-      return openVerifiedPackage(path, undefined, before => {
-        if (before.hash !== expected) throw new PackageCopyError('copy_changed');
-        return true;
-      }, true);
+    async openVerifiedView(path, deadline, isPublished) {
+      let pending;
+      const verified = {verifyVersion:true, oversizedMetadata:true};
+      const missing = () => Error('LOGINOM_PACKAGE_VIEW_FILE_NOT_FOUND');
+      try {
+        const opened = await read(path, maxCopyPackageBytes, {...verified, async withVersion(before) {
+          const readOnly = await isPublished(before);
+          const settleUntil = Math.min(deadline, Date.now() + 5_000);
+          pending = await page.evaluateHandle(native, {...input, mode:'open-view', path, readOnly, settleUntil});
+          if (!await pending.evaluate(value => !!value?.show)) {
+            if (!await evaluate('exists', path)) throw missing();
+            throw uncertain();
+          }
+          // Keep the first read share through OpenPackage and confirm the same
+          // bytes and publication mode before exposing the new package.
+          const after = await read(path, 0, verified).catch(() => null);
+          if (!after || after.hash !== before.hash || after.size !== before.size || after.mtime !== before.mtime ||
+              await isPublished(before) !== readOnly)
+            throw Error('LOGINOM_PACKAGE_VIEW_FILE_CHANGED');
+          return {readOnly};
+        }});
+        if (!opened) throw missing();
+        if (!await pending.evaluate(value => value.show())) throw uncertain();
+        return opened;
+      } finally {
+        if (pending) {
+          try { await pending.evaluate(value => value?.release?.()); }
+          finally { await pending.dispose(); }
+        }
+      }
     },
     async close(path, discard) {
       const state = await evaluate('workspace', path);
@@ -266,7 +313,7 @@ export function packageCopyStorage(page, {url, account}) {
   async function digest(path) { return (await read(path, 0, {allowEmpty:path.endsWith('.part')}))?.hash ?? null; }
 }
 
-async function native({origin, pathname, account, mode, path, target, discard, guard, maxSize, verifyVersion, readOnly, working, settleUntil}) {
+async function native({origin, pathname, account, mode, path, target, discard, guard, guardTarget, maxSize, verifyVersion, readOnly, settleUntil}) {
   const app = globalThis.bg?.app;
   const form = app?.Application?.FInstance?.FMainForm;
   const map = form?.FMapTree;
@@ -277,14 +324,14 @@ async function native({origin, pathname, account, mode, path, target, discard, g
     && form.FReconnecting === false && form.FMapTree === map && map.FServerConnection === connection
     && connection.Connected === true && connection.UserName === account && connection.Session === session && !!session;
   if (!bound()) return {error:'state_check_required'};
-  const packageNode = () => {
+  const packageNode = (file = path) => {
     const nodes = map.PackageNodes;
     if (!Number.isSafeInteger(nodes?.Count) || nodes.Count < 0 || nodes.Count > 256) throw Error('Package inventory unavailable');
     const matches = [];
     for (let i = 0; i < nodes.Count; i++) {
       const node = nodes.Items(i);
       if (typeof node?.PackageFileName === 'string'
-        && '/' + node.PackageFileName.replaceAll('\\', '/').replace(/^\/+/, '') === path) matches.push(node);
+        && '/' + node.PackageFileName.replaceAll('\\', '/').replace(/^\/+/, '') === file) matches.push(node);
     }
     if (matches.length > 1) throw Error('Package identity ambiguous');
     return matches[0];
@@ -295,16 +342,15 @@ async function native({origin, pathname, account, mode, path, target, discard, g
   let writing = false;
   try {
     if (mode === 'open-view') {
-      const count = working && readOnly ? map.PackageNodes?.Count : 0;
-      const available = () => bound() && map.PackageNodes?.Count === count && !packageNode();
+      const empty = () => bound() && map.PackageNodes?.Count === 0;
       const homeMask = element => element.matches('.bg-mask-message[data-tid="MF;TF"]:not([role="dialog"],.x-message-box)');
       let blockers = visibleBlockers();
       // The authenticated home tab can still be loading when the file is ready.
-      while (available() && blockers.length && blockers.every(homeMask) && Date.now() < settleUntil) {
+      while (empty() && blockers.length && blockers.every(homeMask) && Date.now() < settleUntil) {
         await new Promise(resolve => setTimeout(resolve, 50));
         blockers = visibleBlockers();
       }
-      if (!available() || blockers.length) throw Error('Package view workspace unavailable');
+      if (!empty() || blockers.length) throw Error('Package view workspace unavailable');
       const menu = form.GetMainMenuForm();
       if (Date.now() >= settleUntil) throw Error('Package view deadline expired');
       const pkg = await session.OpenPackage(path, readOnly, !readOnly);
@@ -312,12 +358,12 @@ async function native({origin, pathname, account, mode, path, target, discard, g
       let attached = false;
       return {
         async show() {
-          if (!available() || dialogOpen()) throw Error('Package view owner changed');
+          if (!empty() || dialogOpen()) throw Error('Package view owner changed');
           await bg.ProxyObjectsHelper.GetObjectId(pkg);
-          if (!available() || dialogOpen()) throw Error('Package view workspace changed');
+          if (!empty() || dialogOpen()) throw Error('Package view workspace changed');
           const item = await menu.AddPackage(pkg);
           const node = packageNode();
-          if (!bound() || map.PackageNodes.Count !== count + 1 || !item || node?.Package !== pkg || readOnly && node.ReadOnly !== true)
+          if (!bound() || map.PackageNodes.Count !== 1 || !item || node?.Package !== pkg || readOnly && node.ReadOnly !== true)
             throw Error('Package view was not attached');
           attached = true;
           await menu.ShowPackage(item);
@@ -325,7 +371,7 @@ async function native({origin, pathname, account, mode, path, target, discard, g
         },
         async release() {
           // A fresh, unattached package was never available for user edits.
-          if (!attached && available()) await session.ClosePackage(new Ref(pkg));
+          if (!attached && empty()) await session.ClosePackage(new Ref(pkg));
         },
       };
     }
@@ -353,10 +399,10 @@ async function native({origin, pathname, account, mode, path, target, discard, g
       if (typeof result !== 'boolean') throw Error('Unknown file state');
       return result;
     };
-    const busy = async () => {
-      const slash = path.lastIndexOf('/');
-      return !!packageNode() || await bool('FileExists', path.slice(0,slash+1) + '.' + path.slice(slash+1) + '.lck')
-        || await bool('FileExists', path + '.lck');
+    const busy = async (file = path) => {
+      const slash = file.lastIndexOf('/');
+      return !!packageNode(file) || await bool('FileExists', file.slice(0,slash+1) + '.' + file.slice(slash+1) + '.lck')
+        || await bool('FileExists', file + '.lck');
     };
     if (mode === 'exists') return bool('FileExists', path);
     if (mode === 'busy') return busy();
@@ -422,7 +468,7 @@ async function native({origin, pathname, account, mode, path, target, discard, g
       if (await bool('CopyFile', path, target, false, false)) return true;
     }
     if (mode === 'move') {
-      if (guard && await busy()) return {error:'package_busy', noEffect:true};
+      if (guard && await busy() || guardTarget && await busy(target)) return {error:'package_busy', noEffect:true};
       if (await bool('FileExists', target)) return {error:'path_exists', noEffect:true};
       writing = true;
       if (await bool('MoveFile', path, target, false)) return true;
