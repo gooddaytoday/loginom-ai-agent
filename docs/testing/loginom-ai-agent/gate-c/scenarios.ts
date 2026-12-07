@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { mkdir, writeFile } from "node:fs/promises"
 import path from "node:path"
-import { expect, type Page } from "@playwright/test"
+import { expect, type Locator, type Page } from "@playwright/test"
 import { gateMessageContents, gateToolReceipts } from "../../../../packages/app/e2e/utils/gate-scenarios"
 import type { serveLoginomConnection } from "../../../../packages/loginom-host/test/fixtures/loginom-connection"
 import type { fixtureCredentials } from "./fixture-credentials"
@@ -54,10 +54,11 @@ async function timelineTurn(page: Page, prompt: string) {
   return timeline(page).locator("[data-message-id=" + JSON.stringify(id) + "]")
 }
 
-async function send(page: Page, prompt: string) {
+async function send(page: Page, prompt: string, readyAttachment?: Locator) {
   await expect(editor(page)).toBeEditable(timeout)
   await editor(page).fill(prompt)
   await expect(editor(page)).toHaveText(prompt, timeout)
+  if (readyAttachment) await expect(readyAttachment).toBeVisible(timeout)
   await page.locator('[data-action="composer-submit"]:visible').click(timeout)
 }
 
@@ -164,9 +165,46 @@ async function scenario1(run: Run) {
     await connect(run)
     await screenshot("connected")
   })
-  await check("Первый разговор и запрос к test/test-model", async () => {
+  await check("Первый разговор с CSV и запрос к test/test-model", async () => {
     await newConversation(page)
-    await turn(run, "Коротко расскажи, как начать анализ продаж.")
+    const prompt = "Коротко расскажи, как начать анализ продаж."
+    const filename = "sales-demo.csv"
+    const ready = page.locator(
+      '[data-component="composer-attachments"] [data-component="attachment-card"]:not([data-slot="composer-upload"] *)',
+    ).getByText(filename, { exact: true })
+    await page.locator('input[type="file"]').first().setInputFiles({
+      name: filename,
+      mimeType: "text/csv",
+      buffer: Buffer.from("region,amount\nNorth,100\n"),
+    })
+    await expect(ready).toBeVisible(timeout)
+    const [submission] = await Promise.all([
+      page.waitForResponse(
+        (response) =>
+          response.request().method() === "POST" && /^\/api\/session\/[^/]+\/prompt$/.test(new URL(response.url()).pathname),
+        timeout,
+      ),
+      send(page, prompt, ready),
+    ])
+    assert(submission.ok(), "The Desktop service did not accept the prompt")
+    const rows = await timelineTurn(page, prompt)
+    await expect(rows.getByText(fixtureAnswer, { exact: true }).first()).toBeVisible(timeout)
+
+    const historyPath = new URL(submission.url()).pathname.replace(/\/prompt$/, "/message?type=user&limit=1")
+    const response = await run.api(historyPath)
+    assert(response.ok, "Could not read the retained user message")
+    const history: unknown = await response.json()
+    assert(history && typeof history === "object" && "data" in history && Array.isArray(history.data))
+    const [message]: unknown[] = history.data
+    expect(message).toMatchObject({
+      type: "user",
+      metadata: {
+        displayText: prompt,
+        attachments: [{ name: filename, path: expect.stringMatching(/\/sales-demo\.csv$/) }],
+      },
+    })
+    assert(message && typeof message === "object" && "text" in message && typeof message.text === "string")
+    assert(run.modelRequests(message.text).length > 0, "The user turn was not observed by test/test-model")
     await screenshot("first-answer")
   })
 }
