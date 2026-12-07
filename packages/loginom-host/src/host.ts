@@ -1756,39 +1756,74 @@ export async function createLoginomHost(options: {
       const current = children.get(chat)
       const live = (key: string, child: Promise<Runtime>) =>
         children.get(key) === child && !lost.has(key) && !stale.has(key)
-      if (!current || !live(chat, current) || !readyRuntimes.has(current) || conversations.get(current) !== sessionID)
+      const currentRuntime = current && readyRuntimes.get(current)
+      if (!current || !currentRuntime || !live(chat, current) || conversations.get(current) !== sessionID)
         return unavailable
-      const observe = async (child: Promise<Runtime>, path?: string) => {
+      const deadline = performance.now() + 5_000
+      // Leave time to check the selected writer after every other read has settled.
+      const discoveryDeadline = deadline - 500
+      const observe = async (runtime: Runtime, until: number, path?: string) => {
+        const remaining = Math.ceil(until - performance.now())
+        if (remaining <= 0) return null
         try {
-          const runtime = await child
-          return Schema.decodeUnknownSync(PackageObservation)(
-            await runtime.request("packageAccess", path ? { packagePath: path } : undefined, 5_000),
-          )
+          const value = await runtime.request("packageAccess", path ? { packagePath: path } : undefined, remaining)
+          if (performance.now() >= until) return null
+          return Schema.decodeUnknownSync(PackageObservation)(value)
         } catch {
           return null
         }
       }
-      const observed = observedBusy ? null : await observe(current, packagePath)
+      const writesPackage = (seen: typeof PackageObservation.Type | undefined) =>
+        seen?.packages.some((pkg) => pkg.path === packagePath && !pkg.readOnly)
+      const own = observedBusy ? null : observe(currentRuntime, discoveryDeadline, packagePath)
+      const readPeers = async () => {
+        const peers = new Map([...children].filter(([key, child]) => key !== chat && conversations.has(child)))
+        const observations = await Promise.all([...peers].map(async ([key, child]) => {
+          const runtime = live(key, child) && readyRuntimes.get(child)
+          const seen = runtime ? await observe(runtime, discoveryDeadline) : undefined
+          return { key, child, sessionId: conversations.get(child), writes: writesPackage(seen), unread: seen === null }
+        }))
+        return { peers, observations }
+      }
+      const peerReads = readPeers()
+      const observed = await own
       if ((await service.api.status()).generation !== generation || !live(chat, current)) return unavailable
+      if (observed === null && !observedBusy) return { packagePath, kind: "unread" }
       const target = observed?.packages.find((pkg) => pkg.path === packagePath)
       if (!target && !observedBusy) return unavailable
       if (target?.readOnly === false) return { packagePath, kind: "writable" }
-      const peers = new Map([...children].filter(([key, child]) => key !== chat && conversations.has(child)))
-      const observations = await Promise.all([...peers].map(async ([key, child]) => {
-        const seen = readyRuntimes.has(child) && live(key, child) ? await observe(child) : null
-        const writes = seen?.packages.some((pkg) => pkg.path === packagePath && !pkg.readOnly)
-        return { key, child, sessionId: conversations.get(child), writes }
-      }))
+      const initial = await peerReads
+      if ((await service.api.status()).generation !== generation || !live(chat, current)) return unavailable
+      const lockMarker = observed?.lockMarker ?? "unknown"
+      const sawWriter = initial.observations.some((peer) => peer.writes)
+      // The lock can move to a window that reported no writer during the first reads.
+      const { peers, observations } = sawWriter || lockMarker === "present" ? await readPeers() : initial
       if ((await service.api.status()).generation !== generation || !live(chat, current)) return unavailable
       const holders = observations.filter((peer) => peer.writes && live(peer.key, peer.child))
-      const holder = holders.length === 1 ? holders[0] : undefined
-      if (holder?.sessionId) return { packagePath, kind: "other_conversation", sessionId: holder.sessionId }
-      const lockMarker = observed?.lockMarker ?? "unknown"
+      const candidates = holders.length ? holders : initial.observations.filter((peer) =>
+        peer.writes && live(peer.key, peer.child) &&
+        observations.some((latest) => latest.child === peer.child && latest.unread),
+      )
+      const holder = candidates.length === 1 ? candidates[0] : undefined
+      if (holder?.sessionId) {
+        const runtime = readyRuntimes.get(holder.child)
+        const confirmed = runtime && await observe(runtime, deadline)
+        if ((await service.api.status()).generation !== generation || !live(chat, current)) return unavailable
+        if (!writesPackage(confirmed) || !live(holder.key, holder.child))
+          return { packagePath, kind: "read_only", lockMarker, ownWindowsChecked: false }
+        return {
+          packagePath, kind: "other_conversation", sessionId: holder.sessionId,
+          ...(observations.some((peer) => peer.child !== holder.child && peer.unread) && { ownWindowsChecked: false }),
+        }
+      }
+      const locked = observedBusy || lockMarker === "present"
+      // A vanished writer and an observed lock leave ownership unresolved.
       const ownWindowsChecked =
+        !(locked && sawWriter) &&
         observations.every((peer) => peer.writes === false && live(peer.key, peer.child)) &&
         [...children].every(([key, child]) => key === chat || !conversations.has(child) || peers.get(key) === child)
       if (!ownWindowsChecked) return { packagePath, kind: "read_only", lockMarker, ownWindowsChecked }
-      if (observedBusy || lockMarker === "present") return { packagePath, kind: "other_loginom_session" }
+      if (locked) return { packagePath, kind: "other_loginom_session" }
       return { packagePath, kind: "read_only", lockMarker }
     },
     placeWindow(input: WindowPlacement) {

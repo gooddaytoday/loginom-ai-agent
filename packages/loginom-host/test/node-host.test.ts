@@ -1470,6 +1470,177 @@ test("the Node Host checks live Loginom directly with an environment proxy", asy
   }
 }, 15_000)
 
+test.each([
+  {
+    name: "two four-second reads followed by a quick confirmation",
+    own: 4_000, peer: 4_000, confirmation: 0,
+    access: { kind: "other_conversation", sessionId: "ses_writer" },
+  },
+  { name: "silent peer", own: 4_000, peer: null, access: { kind: "read_only", lockMarker: "present", ownWindowsChecked: false } },
+  { name: "silent current window", own: null, peer: 4_000, access: { kind: "unread" } },
+  { name: "two immediate reads", own: 0, peer: 0, access: { kind: "other_conversation", sessionId: "ses_writer" } },
+  {
+    name: "a writer can be confirmed when a peer never answers",
+    own: 0, peer: 0, otherBehavior: "silent",
+    access: { kind: "other_conversation", sessionId: "ses_writer", ownWindowsChecked: false },
+  },
+  {
+    name: "writer releases while a second peer is still answering",
+    own: 0, peer: 0, otherBehavior: "release-before-reply",
+    access: { kind: "read_only", lockMarker: "present", ownWindowsChecked: false },
+  },
+  {
+    name: "stable writer is retained when a second peer stops answering",
+    own: 0, peer: 0, otherBehavior: "silent-after-first",
+    access: { kind: "other_conversation", sessionId: "ses_writer", ownWindowsChecked: false },
+  },
+  {
+    name: "writer releases the package before the current window answers",
+    own: 0, peer: 0, transition: "release",
+    access: { kind: "read_only", lockMarker: "not_observed" },
+  },
+  {
+    name: "writer hands off the package to another window before the current window answers",
+    own: 0, peer: 0, transition: "handoff",
+    access: { kind: "other_conversation", sessionId: "ses_successor" },
+  },
+  {
+    name: "another window acquires the package after both peers initially report no writer",
+    own: 0, peer: 0, transition: "acquire",
+    access: { kind: "other_conversation", sessionId: "ses_successor" },
+  },
+  {
+    name: "the writer disappears but the current window still sees a lock marker",
+    own: 0, peer: 0, transition: "unresolved",
+    access: { kind: "read_only", lockMarker: "present", ownWindowsChecked: false },
+  },
+  {
+    name: "final writer confirmation uses the remaining budget",
+    own: 4_000, peer: 0, verification: null,
+    access: { kind: "read_only", lockMarker: "present", ownWindowsChecked: false },
+  },
+])("Dock prepare enriches its reply within one deadline: $name", async ({
+  own, peer, confirmation = peer, verification = confirmation, otherBehavior, transition, access,
+}) => {
+  const directory = await mkdtemp(join(fixture.directory, "prepare-access-"))
+  const resources = join(directory, "resources")
+  const root = join(directory, "profile")
+  const packagePath = "/user/shared/plan.lgp"
+  const writer = "ses_writer"
+  const writerChat = createHash("sha256").update(writer).digest("hex")
+  const successor = transition === "handoff" || transition === "acquire"
+  const other = successor ? "ses_successor" : "ses_silent"
+  const otherChat = createHash("sha256").update(other).digest("hex")
+  await stageKnowledgeFixture(resources)
+  await mkdir(join(resources, "bin"))
+  await symlink(fixture.node, join(resources, "bin", process.platform === "win32" ? "node.exe" : "node"))
+  await writeFile(join(resources, "resource-manifest.json"), JSON.stringify({ endpoint: "http://example.test" }))
+  await writeFile(join(resources, "runtime/src/managed-entry.mjs"), `
+    import { existsSync, writeFileSync } from 'node:fs';
+    let writer, other;
+    let writerReads = 0, otherReads = 0;
+    const packagePath = ${JSON.stringify(packagePath)};
+    const writerRead = ${JSON.stringify(transition ? join(directory, "writer-read") : null)};
+    const successorRead = ${JSON.stringify(successor ? join(directory, "successor-read") : null)};
+    const initialWriter = ${transition !== "acquire"};
+    const lockMarker = ${JSON.stringify(transition === "release" ? "not_observed" : "present")};
+    const otherBehavior = ${JSON.stringify(otherBehavior ?? null)};
+    const writerReported = ${JSON.stringify(join(directory, "writer-reported"))};
+    const writerReleased = ${JSON.stringify(join(directory, "writer-released"))};
+    process.on('message', m => {
+      const send = result => process.send({id:m.id,result});
+      if (m.operation === 'start') {
+        writer = m.input.chat === ${JSON.stringify(writerChat)};
+        other = m.input.chat === ${JSON.stringify(otherChat)};
+        return send({protocol:1,generation:m.input.generation,chat:m.input.chat,ready:true});
+      }
+      if (m.operation === 'call') return send({
+        result:{content:[{type:'text',text:'Prepared'}],_meta:{loginomFields:{verificationStale:true}}},
+        recoveryPending:false,
+        ...(!writer && !other && {packagePath}),
+      });
+      if (m.operation === 'packageAccess') {
+        if (writerRead) {
+          if (writer) {
+            if (existsSync(writerRead)) return send({packages:[]});
+            send({packages:initialWriter ? [{path:packagePath,readOnly:false}] : []});
+            writeFileSync(writerRead, '');
+            return;
+          }
+          if (other) {
+            if (existsSync(successorRead)) return send({packages:[{path:packagePath,readOnly:false}]});
+            send({packages:[]});
+            writeFileSync(successorRead, '');
+            return;
+          }
+          const timer = setInterval(() => {
+            if (!existsSync(writerRead) || (successorRead && !existsSync(successorRead))) return;
+            clearInterval(timer);
+            send({packages:[{path:packagePath,readOnly:true}],lockMarker});
+          }, 5);
+          return;
+        }
+        if (other) {
+          if (otherBehavior === 'silent') return;
+          if (++otherReads === 1) return send({packages:[]});
+          if (otherBehavior === 'silent-after-first') return;
+          const timer = setInterval(() => {
+            if (!existsSync(writerReported)) return;
+            clearInterval(timer);
+            writeFileSync(writerReleased, '');
+            send({packages:[]});
+          }, 5);
+          return;
+        }
+        let delay = ${JSON.stringify(own)};
+        if (writer) {
+          const delays = ${JSON.stringify([peer, confirmation, verification])};
+          delay = delays[writerReads++];
+        }
+        if (delay === null) return;
+        setTimeout(() => {
+          if (!writer) return send({packages:[{path:packagePath,readOnly:true}],lockMarker:'present'});
+          send({packages:existsSync(writerReleased) ? [] : [{path:packagePath,readOnly:false}]});
+          if (writerReads === 2 && otherBehavior === 'release-before-reply') writeFileSync(writerReported, '');
+        }, delay);
+      }
+      if (m.operation === 'close') process.send({id:m.id,result:{closed:true}},()=>process.disconnect());
+    });
+  `)
+  await mkdir(root, { mode: 0o700 })
+  if (process.platform === "darwin") await buildKeychain(join(resources, "bin"))
+  const store = connectionStore(join(root, "connection"), cliCredentials(process.platform, { root, resources }))
+  await store.stage({ generation: 1, revision: 1, url: "http://example.test", username: "user", apiKey: "", password: "" })
+  await store.activate(1)
+  const host = await launchNodeHost({ node: fixture.node, entry: fixture.entry, root, resources, headless: true })
+  const prepare = async (session: string) => {
+    await host.request("acquire", { run: session, session })
+    await host.request("scope", {
+      run: session, mode: "bind", scope: { taskMessageID: "msg_original", profile: "loginom-automation" },
+    })
+    try {
+      const started = performance.now()
+      const reply = await host.request("call", { run: session, name: "dock_prepare", args: {}, userMessage: "msg_original" })
+      return { reply, elapsed: performance.now() - started }
+    } finally {
+      await host.request("release", { run: session })
+    }
+  }
+  try {
+    await host.request("connection.ready", {})
+    await prepare(writer)
+    if (otherBehavior || successor) await prepare(other)
+    const { reply, elapsed } = await prepare("ses_reader")
+    expect(elapsed).toBeLessThan(6_500)
+    expect(reply).toEqual({
+      content: [{ type: "text", text: "Prepared" }],
+      _meta: { loginomFields: { verificationStale: true, packageAccess: { packagePath, ...access } } },
+    })
+  } finally {
+    await host.close()
+  }
+}, 15_000)
+
 test("package recheck finds another conversation and reports incomplete observations", async () => {
   const directory = await mkdtemp(join(fixture.directory, "package-recheck-"))
   const resources = join(directory, "resources")
