@@ -151,6 +151,84 @@ for (const width of [1440, 390]) {
       { input: { path: copy, generation: 4 } },
     ])
   })
+
+  test(`D4c keeps keyboard focus while verifying the Loginom viewer at ${width}px`, async ({ page }, testInfo) => {
+    const connection = loginomSettingsFixture()
+    const releaseConnection = Promise.withResolvers<void>()
+    const releaseVerification = Promise.withResolvers<void>()
+    const verificationStarted = Promise.withResolvers<void>()
+    const isReviewRead = Schema.is(Schema.Struct({ input: Schema.Struct({ generation: Schema.Number }) }))
+    const requests: unknown[] = []
+    let connectionReleased = false
+
+    const { card, calls, copy } = await setupPackageChanges(page, {
+      width,
+      async onRpc(request) {
+        if (request.rpcID === "loginom.connection" && request.method === "status") {
+          await releaseConnection.promise
+        }
+
+        if (request.rpcID === "loginom.package-copy" && request.method === "status" && connectionReleased &&
+            !isReviewRead(request.body)) {
+          verificationStarted.resolve()
+          await releaseVerification.promise
+        }
+
+        if (request.rpcID === "loginom.window" && request.method === "openPackage") {
+          requests.push(request.body)
+
+          return { output: "opened" }
+        }
+
+        return connection.onRpc?.(request)
+      },
+    })
+
+    const save = card.getByRole("button", { name: "Сохранить новой версией" })
+    const open = card.getByRole("button", { name: "Посмотреть в Loginom" })
+
+    try {
+      await expect(save).toBeEnabled()
+      await save.focus()
+      await page.keyboard.press("Tab")
+      await expect(open).toBeFocused()
+      const opener = await open.elementHandle()
+
+      if (!opener) throw new Error("Missing Loginom viewer button")
+
+      const position = () => card.evaluate((region, button) => {
+        const bounds = button.getBoundingClientRect()
+        const cardBounds = region.getBoundingClientRect()
+
+        return { left: Math.round(bounds.left - cardBounds.left), top: Math.round(bounds.top - cardBounds.top) }
+      }, opener)
+
+      const before = await position()
+      connectionReleased = true
+      releaseConnection.resolve()
+      await verificationStarted.promise
+      await expect(open).toBeFocused()
+      await expect(open).toBeDisabled()
+      expect(await position()).toEqual(before)
+      await open.press("Enter")
+      expect(requests).toEqual([])
+      expect(calls).toEqual([])
+      await page.screenshot({ path: testInfo.outputPath("viewer-verifying.png") })
+
+      releaseVerification.resolve()
+      await expect(open).toBeEnabled()
+      await expect(open).toBeFocused()
+      expect(await open.evaluate((button, original) => button === original, opener)).toBe(true)
+      expect(await position()).toEqual(before)
+      await page.screenshot({ path: testInfo.outputPath("viewer-verified.png") })
+      await open.press("Enter")
+      await expect.poll(() => requests).toEqual([{ input: { path: copy, generation: 4 } }])
+      expect(calls).toEqual([])
+    } finally {
+      releaseConnection.resolve()
+      releaseVerification.resolve()
+    }
+  })
 }
 
 import { mockWorkspace } from "../utils/workspace"
@@ -322,12 +400,15 @@ for (const newTimeline of [false, true]) {
         try {
           await save.click()
           await expect.poll(() => checkingMessages).toBe(true)
+
           const status = wrongConnection ? undefined : page.waitForResponse((response) =>
             new URL(response.url()).pathname.endsWith("/loginom.package-copy/status") &&
             atNewGeneration(response.request().postDataJSON()),
           )
+
           connected = { ...connected, ...changes, generation: 5 }
           await page.evaluate(() => window.dispatchEvent(new Event("focus")))
+
           if (status) expect((await status).ok()).toBe(true)
           else await expect(reason).toBeVisible()
           await expect(viewer).toHaveCount(0)
@@ -1665,6 +1746,7 @@ for (const newTimeline of [false, true]) {
       const scoped = Schema.is(Schema.Struct({ input: Schema.Struct({ generation: Schema.Number }) }))
       const opened: unknown[] = []
       let accountJournalUnavailable = true
+
       const connectionReady = page.waitForResponse((response) =>
         new URL(response.url()).pathname.endsWith("/loginom.connection/status"))
 
@@ -1677,6 +1759,7 @@ for (const newTimeline of [false, true]) {
 
           if (request.rpcID === "loginom.window" && request.method === "openPackage") {
             opened.push(request.body)
+
             return { output: "opened" }
           }
 
@@ -1770,6 +1853,7 @@ for (const newTimeline of [false, true]) {
       const releaseDraft = Promise.withResolvers<void>()
       const releaseReplacement = Promise.withResolvers<void>()
       const state = packageChangesState()
+
       const { card, calls, copy, backup, revision, sessionID } = await setupPackageChanges(page, {
         newTimeline,
         width,
@@ -1797,6 +1881,7 @@ for (const newTimeline of [false, true]) {
 
         await page.route(journal, async (route) => {
           const outcome = state.outcome
+
           if (outcome.kind === "draft") {
             draftPending = true
             await releaseDraft.promise

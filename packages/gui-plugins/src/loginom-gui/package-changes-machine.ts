@@ -42,6 +42,35 @@ export type Event =
 
 export const initial: State = { kind: "loading", outcome: { kind: "unavailable" } }
 
+type ViewerCheck<Owner> = { owner: Owner; outcome: Outcome }
+
+export type ViewerVerification<Owner> =
+  | { kind: "unbound" }
+  | { kind: "waiting" | "failed" | "verified"; owner: Owner }
+  | { kind: "checking"; owner: Owner; check: ViewerCheck<Owner> }
+
+export function verifyViewer<Owner>(
+  state: ViewerVerification<Owner>,
+  event:
+    | { kind: "bind"; owner: Owner }
+    | { kind: "check"; check: ViewerCheck<Owner> }
+    | { kind: "checked"; check: ViewerCheck<Owner>; outcome: Outcome },
+): ViewerVerification<Owner> {
+  if (event.kind === "bind") return state.kind === "unbound" ? { kind: "waiting", owner: event.owner } : state
+
+  if (state.kind === "unbound" || state.kind === "verified" || event.check.owner !== state.owner) return state
+
+  if (event.kind === "check") return { kind: "checking", owner: state.owner, check: event.check }
+
+  if (state.kind !== "checking" || state.check !== event.check) return state
+
+  const expected = event.check.outcome
+  const actual = event.outcome
+  const matches = expected.kind === actual.kind && (!("path" in expected) || "path" in actual && expected.path === actual.path)
+
+  return { kind: matches ? "verified" : "failed", owner: state.owner }
+}
+
 // A write whose reply was lost is reloaded as `pending` with the parameters of its exact retry.
 export function loadedOutcome(status: Status): Outcome {
   if (status.kind !== "pending") return status
