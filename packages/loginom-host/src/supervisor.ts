@@ -287,6 +287,7 @@ async function superviseProcess(
   const startupFailure: { value?: ReturnType<typeof knowledgeStartupFailure> } = {}
   let validationChecked = false
   let browserClosed = false
+  const browserLossReady = Promise.withResolvers<void>()
   let runtimeSessionId: string | undefined
   const exited = new Promise<{ code: number | null; signal: string | null }>((resolve) => {
     child.once("exit", (code, signal) => resolve({ code, signal }))
@@ -301,20 +302,21 @@ async function superviseProcess(
       request.reject(new Error("LOGINOM_RUNTIME_DISCONNECTED"))
     })
     pending.clear()
+    reportDrainedBrowserLoss()
   }
   child.on("disconnect", fail)
   child.on("exit", fail)
   child.on("error", fail)
-  function closeLostBrowser() {
+  function reportDrainedBrowserLoss() {
     // Let an admitted tool report its outcome before starting the close deadline.
     if (browserClosed && ![...pending.values()].some((request) => request.operation === "call"))
-      void close().catch(() => undefined)
+      browserLossReady.resolve()
   }
   child.on("message", async (message) => {
     if (!message || typeof message !== "object") return
     if ("browserClosed" in message && message.browserClosed === true) {
       browserClosed = true
-      closeLostBrowser()
+      reportDrainedBrowserLoss()
       return
     }
     if ("windowSnapshot" in message) {
@@ -330,7 +332,7 @@ async function superviseProcess(
     }
     pending.delete(message.id)
     clearTimeout(request.timer)
-    closeLostBrowser()
+    reportDrainedBrowserLoss()
     // Setup may close an admitted knowledge child while its background catalog
     // is still loading. That acknowledged owner cancellation is not a failed start.
     if ("startupDiagnostics" in message && Array.isArray(message.startupDiagnostics)
@@ -373,7 +375,7 @@ async function superviseProcess(
       const timer = setTimeout(() => {
         pending.delete(id)
         reject(new Error("LOGINOM_RUNTIME_TIMEOUT"))
-        closeLostBrowser()
+        reportDrainedBrowserLoss()
       }, timeout)
       pending.set(id, { operation, resolve, reject, timer, progress })
       child.send({ id, operation, input: value }, (error) => {
@@ -473,7 +475,7 @@ async function superviseProcess(
         /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(ready.runtimeSessionId)) {
       runtimeSessionId = ready.runtimeSessionId
     }
-    return { ready, request, close, exited, browserClosed: () => browserClosed }
+    return { ready, request, close, exited, browserClosed: () => browserClosed, browserLossReady: browserLossReady.promise }
   } catch (cause) {
     await appendFile(startupFailures, JSON.stringify({ version: 1,
       recorded_at: new Date().toISOString(), phase: "runtime.start", generation: input.generation, pid: child.pid,

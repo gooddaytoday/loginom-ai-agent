@@ -411,6 +411,7 @@ async function handle(message) {
       const { createBridge } = await import("../client/lib/bridge.mjs")
       state.windowControl = Boolean(input.desktopWindow && !login.headless)
       let openedAt
+      let chatReady = false
       const authenticated = await loginBrowser({ ...login, keepOpen: true, downloadsPath:browserDownloadsPath(directory),
         onWindowPage: async (page) => {
           state.windowPage = page
@@ -421,18 +422,18 @@ async function handle(message) {
         onContextCreated: context => {
           openedAt = Date.now()
           state.browser = context
+          state.browserClosed = false
+          if (input.chatRuntime === true) context.on("close", () => {
+            if (state.browser !== context || state.closing || state.browserClosed) return
+            state.browserClosed = true
+            if (chatReady) send({ browserClosed: true })
+          })
           observeLoginomReplies(context, new URL(input.connection.url).origin, () => {
             state.lastLoginomReplyAt = Date.now()
           })
         } })
       state.browser = authenticated.context
-      let chatReady = false
-      if (input.chatRuntime === true) authenticated.context.on("close", () => {
-        if (state.closing || state.browserClosed) return
-        state.browserClosed = true
-        if (!chatReady) return
-        send({ browserClosed: true })
-      })
+      if (state.browserClosed) throw Error("LOGINOM_RUNTIME_UNAVAILABLE")
       const loginomUrl = loginomAddress(input.connection.url)
       const address = new URL(loginomUrl)
       state.owner.origin = address.origin

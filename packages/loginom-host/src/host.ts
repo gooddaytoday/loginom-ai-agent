@@ -423,6 +423,7 @@ export async function createLoginomHost(options: {
   const decodeWindow = Schema.decodeUnknownOption(Schema.NullOr(WindowSnapshot))
   const readyRuntimes = new WeakMap<Promise<Runtime>, Runtime>()
   const closingRuntimes = new WeakMap<Runtime, Promise<void>>()
+  const pendingRuntimeClosures = new Set<Promise<void>>()
   const exitedRuntimes = new WeakSet<Runtime>()
   function retain(generation: { connection: ActiveConnection; children: Map<string, Promise<Runtime>> }, chat: string, child: Promise<Runtime>) {
     const tracked = child.then((runtime) => {
@@ -443,12 +444,14 @@ export async function createLoginomHost(options: {
           const closing = runtime.close().catch((error: unknown) => {
             if (options.closeSavedPackageOnShutdown === true) shutdown.failed = true
             throw error
-          })
+          }).finally(() => pendingRuntimeClosures.delete(closing))
           closingRuntimes.set(ready, closing)
+          if (options.closeSavedPackageOnShutdown === true) pendingRuntimeClosures.add(closing)
           return closing
         },
       }
       readyRuntimes.set(tracked, ready)
+      void runtime.browserLossReady.then(() => ready.close()).catch(() => undefined)
       if (conversations.get(tracked) && windowSnapshots.has(tracked))
         void activeWindowsChanged(generation.connection.generation)
       return ready
@@ -1368,6 +1371,8 @@ export async function createLoginomHost(options: {
       await verifiedResources
       await Promise.allSettled([...dashboardOperations.values(), packageTail])
       await service.close()
+      // An exited runtime may already have left its generation while close verifies its ACK.
+      await Promise.allSettled(pendingRuntimeClosures)
       // Startup failures and retired or unexpectedly exited children retain
       // cleanup uncertainty even if a later runtime succeeds.
       if (startupCleanup.failed || shutdown.failed || validationCache.failed) throw new Error("LOGINOM_RUNTIME_CLEANUP_FAILED")
@@ -1731,8 +1736,10 @@ export async function createLoginomHost(options: {
             const runtime = await runtimeForShutdown(child)
             if (!runtime) return
             // Close already cancels active work and rejects new IPC requests.
-            return closingRuntimes.get(runtime) ?? runtime.request("interrupt").catch((error: unknown) => {
-              const closing = closingRuntimes.get(runtime)
+            const closingRuntime = () => closingRuntimes.get(runtime) ??
+              (runtime.browserClosed() ? runtime.browserLossReady.then(() => runtime.close()) : undefined)
+            return closingRuntime() ?? runtime.request("interrupt").catch((error: unknown) => {
+              const closing = closingRuntime()
               if (closing) return closing
               throw error
             })
