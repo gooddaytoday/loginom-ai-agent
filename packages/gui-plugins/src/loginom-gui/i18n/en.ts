@@ -1235,6 +1235,7 @@ export default {
   "changes.checkSave": "Check save",
   "changes.partialDetails": "Some details were omitted. The totals include all changes.",
   "changes.error.notApplied": "The action was not applied. Check the package in Loginom.",
+  "changes.error.replacementDisabled": "Replacing the original package and restoring the previous version are unavailable in version 0.5.0.",
   "changes.error.tooLarge": "The package is too large for this action.",
   "changes.error.busy": "The package is busy. Close it in Loginom and try again.",
   "changes.error.exists": "A package already exists at this path.",

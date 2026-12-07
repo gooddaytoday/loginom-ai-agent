@@ -430,6 +430,36 @@ it.live(
 )
 
 it.live(
+  "the release refuses package replacement and restore before sending a write to the Host",
+  () =>
+    Effect.gen(function* () {
+      const host = scriptedHost()
+      const test = yield* boot(undefined, { catalog: "missing", host })
+      const sessionID = yield* test.create("package replacement disabled")
+      yield* test.skills
+      const at = `location[directory]=${encodeURIComponent(test.directory)}`
+      const requests = [
+        { action: "replace-original", sourcePath: "/user/copy.lgp", fingerprint: "a".repeat(64), confirmed: true },
+        { action: "restore-previous", backupPath: "/user/backup.lgp", recordID: "b".repeat(64) },
+      ]
+
+      for (const { action, ...target } of requests) {
+        const response = yield* test.post(`/api/rpc/loginom.package-copy/${action}?${at}`, {
+          input: { sessionID, ...target },
+        })
+        expect(response.status).toBe(400)
+        expect(yield* Effect.promise(() => response.json())).toMatchObject({
+          _tag: "RpcError",
+          type: "replacement_disabled",
+          message: "Замена исходного пакета и возврат прежней версии недоступны в версии 0.5.0.",
+        })
+      }
+      expect(host.requests("packageCopy")).toHaveLength(0)
+    }).pipe(Effect.provideService(Flag.Overrides, undefined)),
+  timeout,
+)
+
+it.live(
   "package copy undo and discard require an explicit target and forward it to the Host",
   () =>
     Effect.gen(function* () {

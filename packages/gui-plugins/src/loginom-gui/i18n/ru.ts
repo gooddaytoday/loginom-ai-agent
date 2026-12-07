@@ -1248,6 +1248,7 @@ export default {
   "changes.checkSave": "Проверить сохранение",
   "changes.partialDetails": "В списке только часть изменений. Итоги учитывают все.",
   "changes.error.notApplied": "Действие не применено. Проверьте пакет в Loginom.",
+  "changes.error.replacementDisabled": "Замена исходного пакета и возврат прежней версии недоступны в версии 0.5.0.",
   "changes.error.tooLarge": "Пакет слишком большой для этого действия.",
   "changes.error.busy": "Пакет занят. Закройте его в Loginom и попробуйте ещё раз.",
   "changes.error.exists": "Пакет по этому пути уже существует.",

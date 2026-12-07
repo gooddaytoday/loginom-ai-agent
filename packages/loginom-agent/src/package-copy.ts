@@ -24,6 +24,7 @@ import type { RpcCallContext } from "@opencode/plugin/promise/rpc"
 import { SessionID } from "@opencode/schema/session-id"
 import { Option, Schema } from "effect"
 import { PackagePath } from "@loginom-ai-agent/loginom-host/package-access"
+import { packageReplacementEnabled } from "@loginom-ai-agent/product"
 import { showWindow } from "./browser-window"
 import { ServiceHost } from "./host"
 import { visiblePackageAccess } from "./package-access"
@@ -42,6 +43,7 @@ const errors = {
   package_too_large: empty,
   state_check_required: empty,
 }
+const replacementErrors = { ...errors, replacement_disabled: empty }
 const rpc = {
   id: "loginom.package-copy",
   methods: {
@@ -53,12 +55,12 @@ const rpc = {
     "replace-original": {
       input: standard(Schema.Struct({ sessionID: SessionID, confirmed: Schema.Literal(true), ...ReplacementSelection })),
       output: standard(CopyReplacement),
-      errors,
+      errors: replacementErrors,
     },
     "restore-previous": {
       input: standard(Schema.Struct({ ...target, ...RestoreSelection })),
       output: standard(CopyRestore),
-      errors,
+      errors: replacementErrors,
     },
     discard: { input: standard(Schema.Struct({ ...target, ...CopyReviewSelection })), output: empty, errors },
   },
@@ -66,6 +68,7 @@ const rpc = {
 } as const
 
 const unknownState = "Не удалось подтвердить состояние пакета. Проверьте пакет в Loginom."
+const replacementDisabled = "Замена исходного пакета и возврат прежней версии недоступны в версии 0.5.0."
 
 export function registerPackageCopy(ctx: Plugin.Context, access: {
   owns: (sessionID: SessionID) => Promise<boolean>
@@ -140,26 +143,14 @@ export function registerPackageCopy(ctx: Plugin.Context, access: {
       execute(sessionID, { action: "save-version", ...selection }, CopyVersion, call),
     open: ({ sessionID, path }, call) => execute(sessionID, { action: "open", path }, CopyRestore, call),
     "undo-save": ({ sessionID, ...target }, call) => execute(sessionID, { action: "undo-save", ...target }, CopyEmpty, call),
-    "replace-original": ({ sessionID, ...selection }, call) =>
-      execute(
-        sessionID,
-        {
-          action: "replace-original",
-          ...selection,
-        },
-        CopyReplacement,
-        call,
-      ),
-    "restore-previous": ({ sessionID, ...target }, call) =>
-      execute(
-        sessionID,
-        {
-          action: "restore-previous",
-          ...target,
-        },
-        CopyRestore,
-        call,
-      ),
+    "replace-original": async ({ sessionID, ...selection }, call) => {
+      if (!packageReplacementEnabled) return call.error("replacement_disabled", replacementDisabled, {})
+      return execute(sessionID, { action: "replace-original", ...selection }, CopyReplacement, call)
+    },
+    "restore-previous": async ({ sessionID, ...target }, call) => {
+      if (!packageReplacementEnabled) return call.error("replacement_disabled", replacementDisabled, {})
+      return execute(sessionID, { action: "restore-previous", ...target }, CopyRestore, call)
+    },
     discard: ({ sessionID, ...selection }, call) => execute(sessionID, { action: "discard", ...selection }, CopyEmpty, call),
   })
 }

@@ -1,4 +1,5 @@
 import { decodeLoginomMetadata, type LoginomMetadata } from "@loginom-ai-agent/loginom-agent/loginom-metadata"
+import { packageReplacementEnabled } from "@loginom-ai-agent/product"
 import { expect, test, type Page } from "@playwright/test"
 import type { JsonValue, OpenCodeEvent, SessionMessageInfo } from "@opencode/client/promise"
 import { timelinePresets } from "@opencode/session-ui/timeline/detail"
@@ -39,6 +40,8 @@ import {
   userMessage,
   userText,
 } from "../utils/timeline"
+
+const replacementHidden = "скрыто в 0.5.0"
 
 for (const width of [1440, 390]) {
   test(`D4c keeps an open conversation diagram on its original connection at ${width}px`, async ({ page }, testInfo) => {
@@ -111,6 +114,9 @@ for (const width of [1440, 390]) {
 
     const open = card.getByRole("button", { name: "Посмотреть в Loginom" })
     await expect(open).toBeVisible()
+    await expect(card.getByRole("button", { name: "Сохранить новой версией" })).toBeEnabled()
+    await expect(card.getByRole("button", { name: "Заменить исходный…" }))
+      .toHaveCount(packageReplacementEnabled ? 1 : 0)
     await open.scrollIntoViewIfNeeded()
     await page.screenshot({ path: testInfo.outputPath("view-card.png") })
     const progress = card.getByText("Открываем окно Loginom…", { exact: false })
@@ -278,14 +284,17 @@ test("D4c refreshes a manual Save comparison and recovers publication after relo
   await checkSave.click()
   await expect.poll(() => calls).toContainEqual({ method: "check-save", input: { sessionID, copyPath: copy, revision, fingerprint } })
   await expect(card.getByRole("status")).toContainText(version)
-  await card.getByRole("button", { name: "Заменить исходный…" }).click()
-  await page
-    .getByRole("dialog", { name: "Заменить исходный пакет?" })
-    .getByRole("button", { name: "Заменить", exact: true })
-    .click()
-  await expect.poll(() => calls).toContainEqual({
-    method: "replace-original",
-    input: { sessionID, sourcePath: version, fingerprint: savedFingerprint, recordID: savedRecordID, confirmed: true },
+  await test.step("replaces the original with the recovered publication", async (step) => {
+    step.skip(!packageReplacementEnabled, replacementHidden)
+    await card.getByRole("button", { name: "Заменить исходный…" }).click()
+    await page
+      .getByRole("dialog", { name: "Заменить исходный пакет?" })
+      .getByRole("button", { name: "Заменить", exact: true })
+      .click()
+    await expect.poll(() => calls).toContainEqual({
+      method: "replace-original",
+      input: { sessionID, sourcePath: version, fingerprint: savedFingerprint, recordID: savedRecordID, confirmed: true },
+    })
   })
 })
 
@@ -754,6 +763,7 @@ test("an older tab cannot undo a publication saved again at the same path", asyn
 })
 
 test("confirms replacement on a narrow screen and restores the previous version", async ({ page }, testInfo) => {
+  test.skip(!packageReplacementEnabled, replacementHidden)
   const { card, calls, sessionID, backup, revision, copy, backupRecordID } = await setupPackageChanges(page, {
     width: 390,
     legacySchemaUrl: true,
@@ -943,6 +953,7 @@ for (const width of [1440, 390]) {
   })
 
   test(`focus after actions: restoring the previous version moves focus to the new action at ${width}px`, async ({ page }) => {
+    test.skip(!packageReplacementEnabled, replacementHidden)
     const { card } = await setupPackageChanges(page, { width })
     await card.getByRole("button", { name: "Заменить исходный…" }).click()
     await page.getByRole("dialog", { name: "Заменить исходный пакет?" })
@@ -983,6 +994,7 @@ for (const newTimeline of [false, true]) {
     test(`focus after actions: restores focus after cancelling restore during a journal read in the ${viewport}`, async ({
       page,
     }, testInfo) => {
+      test.skip(!packageReplacementEnabled, replacementHidden)
       const { card, calls } = await setupPackageChanges(page, { width, newTimeline })
       await card.getByRole("button", { name: "Заменить исходный…" }).press("Enter")
       await page.getByRole("dialog", { name: "Заменить исходный пакет?" })
@@ -1118,6 +1130,7 @@ for (const newTimeline of [false, true]) {
     test(`focus after actions: moves to the timeline when late text invalidates confirmation in the ${viewport}`, async ({
       page,
     }, testInfo) => {
+      test.skip(!packageReplacementEnabled, replacementHidden)
       const { card, calls, timeline } = await setupPackageChanges(page, { width, newTimeline, openReply: "new-text" })
       const replace = card.getByRole("button", { name: "Заменить исходный…" })
       const transcript = page.getByRole("region", { name: "Прокручиваемое содержимое" })
@@ -1147,7 +1160,8 @@ for (const width of [1280, 390]) {
     const publish = card.getByRole("button", { name: "Сохранить новой версией" })
     const replace = card.getByRole("button", { name: "Заменить исходный…" })
     await expect(publish).toBeEnabled()
-    await expect(replace).toBeEnabled()
+    if (packageReplacementEnabled) await expect(replace).toBeEnabled()
+    else await expect(replace).toHaveCount(0)
     await card.scrollIntoViewIfNeeded()
     await page.screenshot({ path: testInfo.outputPath(`save-review-deferred-${width}.png`), animations: "disabled" })
 
@@ -1281,20 +1295,29 @@ test("keeps the only changed setting in a large package and replaces from the ve
   await card.getByRole("button", { name: "Открыть", exact: true }).click()
   await card.getByRole("button", { name: "Посмотреть в Loginom" }).click()
   await expect.poll(() => viewerCalls).toEqual([{ input: { path: version, generation: 4 } }])
-  await card.getByRole("button", { name: "Заменить исходный…" }).click()
-  await page
-    .getByRole("dialog", { name: "Заменить исходный пакет?" })
-    .getByRole("button", { name: "Заменить", exact: true })
-    .click()
-  await expect(card.getByRole("status")).toContainText("Исходный пакет заменён.")
-  expect(calls).toEqual([
+  const savedAndOpened = [
     { method: "save-version", input: { sessionID, revision } },
     { method: "open", input: { sessionID, path: version } },
-    {
-      method: "replace-original",
-      input: { sessionID, sourcePath: version, fingerprint: savedFingerprint, recordID: savedRecordID, confirmed: true },
-    },
-  ])
+  ]
+  expect(calls).toEqual(savedAndOpened)
+  const replace = card.getByRole("button", { name: "Заменить исходный…" })
+  await expect(replace).toHaveCount(packageReplacementEnabled ? 1 : 0)
+  await test.step("replaces the original with the displayed version", async (step) => {
+    step.skip(!packageReplacementEnabled, replacementHidden)
+    await replace.click()
+    await page
+      .getByRole("dialog", { name: "Заменить исходный пакет?" })
+      .getByRole("button", { name: "Заменить", exact: true })
+      .click()
+    await expect(card.getByRole("status")).toContainText("Исходный пакет заменён.")
+    expect(calls).toEqual([
+      ...savedAndOpened,
+      {
+        method: "replace-original",
+        input: { sessionID, sourcePath: version, fingerprint: savedFingerprint, recordID: savedRecordID, confirmed: true },
+      },
+    ])
+  })
 })
 
 test("shows a change to the hidden part of the import URL without displaying it", async ({ page }) => {
@@ -1485,7 +1508,11 @@ for (const outcome of [
       },
     })
 
-    await card.getByRole("button", { name: "Посмотреть в Loginom" }).click()
+    const viewer = card.getByRole("button", { name: "Посмотреть в Loginom" })
+    await expect(viewer).toBeEnabled()
+    await expect(card.getByRole("button", { name: "Вернуть прежнюю версию" }))
+      .toHaveCount(packageReplacementEnabled && outcome.kind === "replaced" ? 1 : 0)
+    await viewer.click()
     await expect.poll(() => calls).toEqual([{ input: { path: outcome.path, generation: 4 } }])
   })
 }
@@ -1576,6 +1603,7 @@ for (const reload of [false, true]) {
 for (const published of [false, true]) {
   for (const reload of [false, true]) {
     test(`finishes an interrupted replacement from a ${published ? "saved version" : "draft"} ${reload ? "after reloading" : "in the current card"}`, async ({ page }, testInfo) => {
+      test.skip(!packageReplacementEnabled, replacementHidden)
       const { card, calls, revision, copy, version, savedFingerprint, savedRecordID, sessionID, statusReads, backup } =
         await setupPackageChanges(page, { interruptedReplace: true, width: reload ? 390 : 1280 })
 
@@ -1617,6 +1645,7 @@ for (const published of [false, true]) {
 
 for (const reload of [false, true]) {
   test(`checks an interrupted restore ${reload ? "after reloading" : "in the current card"}`, async ({ page }, testInfo) => {
+    test.skip(!packageReplacementEnabled, replacementHidden)
     const { card, calls, revision, copy, sessionID, statusReads, backup, backupRecordID } =
       await setupPackageChanges(page, { interruptedRestore: true, width: reload ? 390 : 1280 })
 
@@ -1652,6 +1681,7 @@ for (const newTimeline of [false, true]) {
     for (const firstTab of ["draft", "replaced", "reload before restore", "reload after restore"] as const) {
       const beforeReturn = firstTab === "draft" ? "draft" : "replaced"
       test(`keeps the other tab's restore after a late replacement reply (${firstTab}, ${newTimeline ? "new timeline" : "original timeline"}, ${width}px)`, async ({ page, context }, testInfo) => {
+        test.skip(!packageReplacementEnabled, replacementHidden)
         const commit = Promise.withResolvers<void>()
         const reply = Promise.withResolvers<void>()
 
@@ -1788,6 +1818,7 @@ for (const newTimeline of [false, true]) {
     })
 
     test(`applies the replacement journal after returning from the diagram (${newTimeline ? "new timeline" : "original timeline"}, ${width}px)`, async ({ page }, testInfo) => {
+      test.skip(!packageReplacementEnabled, replacementHidden)
       const connection = loginomSettingsFixture()
       const releaseJournal = Promise.withResolvers<void>()
       const state = packageChangesState()
@@ -1849,6 +1880,7 @@ for (const newTimeline of [false, true]) {
     })
 
     test(`keeps a confirmed replacement when a refocus overlaps an older journal read (${newTimeline ? "new timeline" : "original timeline"}, ${width}px)`, async ({ page }, testInfo) => {
+      test.skip(!packageReplacementEnabled, replacementHidden)
       const commit = Promise.withResolvers<void>()
       const releaseDraft = Promise.withResolvers<void>()
       const releaseReplacement = Promise.withResolvers<void>()
@@ -1924,6 +1956,7 @@ for (const newTimeline of [false, true]) {
     })
 
     test(`keeps the other tab's restore while opening a replaced package (${newTimeline ? "new timeline" : "original timeline"}, ${width}px)`, async ({ page, context }, testInfo) => {
+      test.skip(!packageReplacementEnabled, replacementHidden)
       const openReply = Promise.withResolvers<void>()
       const state = packageChangesState()
       const options = { newTimeline, width, review: "changes", state } as const
@@ -1975,6 +2008,7 @@ for (const newTimeline of [false, true]) {
 for (const newTimeline of [false, true]) {
   for (const width of [1440, 390]) {
     test(`keeps the replacement receipt after a failed focus refresh (${newTimeline ? "new timeline" : "original timeline"}, ${width}px)`, async ({ page }, testInfo) => {
+      test.skip(!packageReplacementEnabled, replacementHidden)
       const journalStarted = Promise.withResolvers<void>()
       const journalReply = Promise.withResolvers<void>()
 
@@ -2026,6 +2060,7 @@ for (const newTimeline of [false, true]) {
       ["failed", "restored", "replaced"],
     ] as const) {
       test(`keeps the external restore receipt after a failed focus refresh, ${replyOrder.join(" → ")} (${newTimeline ? "new timeline" : "original timeline"}, ${width}px)`, async ({ page }, testInfo) => {
+        test.skip(!packageReplacementEnabled, replacementHidden)
         const state = packageChangesState()
         const replacedStarted = Promise.withResolvers<void>()
         const restoredStarted = Promise.withResolvers<void>()
@@ -2119,6 +2154,7 @@ for (const newTimeline of [false, true]) {
     for (const width of [1440, 390]) {
       for (const status503 of [false, true]) {
         test(`keeps the journal-confirmed replacement after a late ${failedReplaceResponse}, ${status503 ? "status 503" : "status available"} (${newTimeline ? "new timeline" : "original timeline"}, ${width}px)`, async ({ page }, testInfo) => {
+          test.skip(!packageReplacementEnabled, replacementHidden)
           const response = Promise.withResolvers<void>()
           const state = packageChangesState()
 
@@ -2194,6 +2230,7 @@ for (const newTimeline of [false, true]) {
 
 for (const newTimeline of [false, true]) {
   test(`keeps the confirmation active when final reply text is replayed (${newTimeline ? "new timeline" : "original timeline"})`, async ({ page }) => {
+    test.skip(!packageReplacementEnabled, replacementHidden)
     const { card, calls, copy, revision, sessionID, statusReads, timeline } = await setupPackageChanges(page, {
       newTimeline,
       width: page.viewportSize()?.width,
@@ -2232,6 +2269,7 @@ for (const newTimeline of [false, true]) {
 
   for (const openReply of ["empty-text", "new-text"] as const) {
     test(`closes the old confirmation when late reply text arrives (${openReply}, ${newTimeline ? "new timeline" : "original timeline"})`, async ({ page }, testInfo) => {
+      test.skip(!packageReplacementEnabled, replacementHidden)
       const { card, calls, copy, revision, sessionID, statusReads, timeline } = await setupPackageChanges(page, {
         newTimeline,
         openReply,
@@ -2275,6 +2313,7 @@ for (const newTimeline of [false, true]) {
   for (const width of [1440, 390]) {
     for (const openReply of ["empty-text", "new-text"] as const) {
       test(`shows the result of an in-flight replacement after late reply text (${openReply}, ${newTimeline ? "new timeline" : "original timeline"}, ${width}px)`, async ({ page }, testInfo) => {
+        test.skip(!packageReplacementEnabled, replacementHidden)
         const response = Promise.withResolvers<void>()
 
         const { card, calls, copy, backup, revision, sessionID, timeline } = await setupPackageChanges(page, {
@@ -2319,6 +2358,7 @@ for (const newTimeline of [false, true]) {
 
     for (const failedReplaceResponse of ["disconnect", "unavailable"] as const) {
       test(`keeps an uncertain replacement after viewing the schema (${failedReplaceResponse}, ${newTimeline ? "new timeline" : "original timeline"}, ${width}px)`, async ({ page }, testInfo) => {
+        test.skip(!packageReplacementEnabled, replacementHidden)
         const response = Promise.withResolvers<void>()
         const state = packageChangesState()
 
@@ -2442,6 +2482,7 @@ test("keeps actions above all 150 changed node rows on a narrow screen", async (
 })
 
 test("keeps the draft when Loginom says the package is busy", async ({ page }) => {
+  test.skip(!packageReplacementEnabled, replacementHidden)
   const { card, calls, sessionID, revision, copy } = await setupPackageChanges(page, { busy: true })
   await card.getByRole("button", { name: "Заменить исходный…" }).click()
   await page
@@ -2489,9 +2530,9 @@ for (const newTimeline of [false, true]) {
 
     const actions = [
       save,
-      card.getByRole("button", { name: "Заменить исходный…" }),
       card.getByRole("button", { name: "Отменить изменения" }),
     ]
+    const replace = card.getByRole("button", { name: "Заменить исходный…" })
 
     await expect(card.getByRole("status")).toHaveText(copy)
     await card.scrollIntoViewIfNeeded()
@@ -2503,12 +2544,15 @@ for (const newTimeline of [false, true]) {
     }
 
     for (const action of actions) await expect(action).toHaveCount(0)
+    await expect(replace).toHaveCount(0)
     expect(calls).toEqual([])
     await page.screenshot({ path: info.outputPath(`package-changes-during-edit-${width}.png`), animations: "disabled" })
 
     await interruptContinuation()
 
     for (const action of actions) await expect(action).toBeEnabled()
+    if (packageReplacementEnabled) await expect(replace).toBeEnabled()
+    else await expect(replace).toHaveCount(0)
     await expect(card.getByRole("alert")).toHaveCount(0)
     await card.scrollIntoViewIfNeeded()
     await page.screenshot({ path: info.outputPath(`package-changes-unlocked-after-stop-${width}.png`), animations: "disabled" })
@@ -2530,6 +2574,7 @@ test("does not send a package mutation from a superseded turn", async ({ page })
 })
 
 test("does not report replacement when the confirmed revision has changed", async ({ page }) => {
+  test.skip(!packageReplacementEnabled, replacementHidden)
   const { card, calls, sessionID, revision, copy } = await setupPackageChanges(page, { changed: true })
   const replace = card.getByRole("button", { name: "Заменить исходный…" })
   await replace.click()

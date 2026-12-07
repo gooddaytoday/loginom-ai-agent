@@ -3,6 +3,9 @@ declare const LOGINOM_AI_AGENT_UPDATE_FEED: string | null
 declare const LOGINOM_AI_AGENT_UPDATE_GITHUB_API: string | null
 declare const LOGINOM_AI_AGENT_UPDATE_GITHUB_DOWNLOAD: string | null
 
+// Release switch for the 0.5.0 fallback to PR #1956.
+export const packageReplacementEnabled = false
+
 export const Product = Object.freeze({
   name: "Loginom AI Agent",
   defaultLocale: "ru",
