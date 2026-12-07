@@ -596,6 +596,7 @@
       "version": "0.1.0",
       "dependencies": {
         "@loginom-ai-agent/product": "workspace:*",
+        "@loginom-ai-agent/runtime": "workspace:*",
         "@opencode-ai/schema": "workspace:*",
         "@xmldom/xmldom": "0.8.15",
         "@zip.js/zip.js": "2.7.62",
@@ -617,6 +618,7 @@
       "version": "0.1.0",
       "dependencies": {
         "marked": "catalog:",
+        "yaml": "2.9.1",
       },
     },
     "packages/opencode": {

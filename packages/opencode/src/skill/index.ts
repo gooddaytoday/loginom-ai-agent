@@ -109,10 +109,17 @@ const add = Effect.fnUntraced(function* (
   events: EventV2Bridge.Service["Service"],
   origin: { source: Info["source"]; digest?: string } = { source: "config" },
 ) {
-  const match = yield* Effect.tryPromise(() => realpath(location)).pipe(
+  const resolved = yield* Effect.tryPromise(async () => {
+    const file = await realpath(location)
+    if (file === location) return { file, entry: file }
+    // Resources are relative to the folder containing SKILL.md, even when it links elsewhere.
+    const entry = path.join(await realpath(path.dirname(location)), path.basename(location))
+    return { file, entry }
+  }).pipe(
     Effect.catch(() => Effect.succeed(undefined)),
   )
-  if (!match || state.paths.has(match)) return
+  if (!resolved || state.paths.has(resolved.file)) return
+  const match = resolved.file
   state.paths.add(match)
   const md = yield* Effect.tryPromise({
     try: async () => await skillSource.portable(match) ?? ConfigMarkdown.parse(match),
@@ -146,11 +153,11 @@ const add = Effect.fnUntraced(function* (
     })
   }
 
-  state.dirs.add(path.dirname(match))
+  state.dirs.add(path.dirname(resolved.entry))
   state.skills[md.data.name] = {
     name: md.data.name,
     description: md.data.description,
-    location: match,
+    location: resolved.entry,
     content: md.content,
     ...origin,
   }

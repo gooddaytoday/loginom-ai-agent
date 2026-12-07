@@ -208,6 +208,56 @@ it.live("the chat validates with read permissions and only publishes after one-t
   ),
 )
 
+it.instance("reports the active home copy after installation and on an identical retry", () =>
+  Effect.gen(function* () {
+    const instance = yield* TestInstance
+    const permissions = yield* Permission.Service
+    const skills = yield* Skill.Service
+    const commands = yield* Command.Service
+    const agents = yield* Agent.Service
+    const name = "review-columns"
+    const source = join(instance.directory, name)
+    const installed = join(Global.Path.home, ".agents/skills", name)
+    const other = join(Global.Path.home, ".agents/skills/z-columns-archive")
+    const override = join(other, "SKILL.md")
+    const resource = join(installed, "references/schema.csv")
+    yield* Effect.addFinalizer(() => Effect.promise(async () => {
+      await rm(other, { recursive: true, force: true })
+      await rm(installed, { recursive: true, force: true })
+    }))
+    const skillHeader = (description: string) => `---\nname: ${name}\ndescription: ${description}\n---\n`
+    yield* Effect.promise(async () => {
+      await Bun.write(join(source, "SKILL.md"), skillHeader("Source skill.") + "[Schema](references/schema.csv)")
+      await Bun.write(join(source, "references/schema.csv"), "id\n")
+    })
+
+    yield* skills.refresh(Effect.andThen(commands.invalidate(), agents.invalidate()))
+    expect(yield* commands.get(name)).toBeUndefined()
+    const before = yield* agents.get("build")
+    expect(Permission.evaluate("external_directory", resource, before!.permission).action).not.toBe("allow")
+    const tool = yield* installTool
+    const ctx = context(permissions)
+    const args = { action: "install", source }
+    const run = yield* Effect.forkChild(tool.execute(args, ctx))
+    const consent = yield* pendingConsent(permissions)
+    yield* Effect.promise(() => Bun.write(override, skillHeader("Other home copy.")))
+    yield* permissions.reply({ requestID: consent.id, reply: "once" })
+
+    expect(JSON.parse((yield* Fiber.join(run)).output)).toMatchObject({ status: "installed", path: installed, override })
+    expect((yield* skills.require(name)).location).toBe(override)
+    expect((yield* commands.get(name))?.description).toBe("Other home copy.")
+    const after = yield* agents.get("build")
+    expect(Permission.evaluate("external_directory", resource, after!.permission).action).toBe("allow")
+    expect(JSON.parse((yield* tool.execute(args, ctx)).output)).toMatchObject({ status: "already-installed", override })
+
+    yield* Effect.promise(() => rm(other, { recursive: true }))
+    const retry = JSON.parse((yield* tool.execute(args, ctx)).output)
+    expect(retry.status).toBe("already-installed")
+    expect(retry.override).toBeUndefined()
+    expect((yield* commands.get(name))?.description).toBe("Source skill.")
+  }),
+)
+
 it.instance("a disabled external catalog refuses installation and preserves validation permissions", () =>
   Effect.gen(function* () {
     const instance = yield* TestInstance

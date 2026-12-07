@@ -594,6 +594,34 @@ const catalog = testEffect(Layer.mergeAll(
   testInstanceStoreLayer,
 ))
 
+;(process.platform === "win32" ? catalog.instance.skip : catalog.instance)(
+  "uses the skill folder as the resource root when SKILL.md links to another file",
+  () => Effect.gen(function* () {
+    const skill = yield* Skill.Service
+    const command = yield* Command.Service
+    const agent = yield* Agent.Service
+    const name = "linked-description"
+    const directory = path.join(Global.Path.home, ".agents/skills", name)
+    const location = path.join(directory, "SKILL.md")
+    const resource = path.join(directory, "references/schema.csv")
+    yield* Effect.addFinalizer(() => Effect.promise(() => fs.rm(directory, { recursive: true, force: true })))
+    yield* Effect.promise(async () => {
+      await Bun.write(path.join(directory, "docs/guide.txt"),
+        `---\nname: ${name}\ndescription: Check a schema.\n---\nRead [the schema](references/schema.csv).`)
+      await Bun.write(resource, "id\n")
+      await fs.symlink("docs/guide.txt", location)
+    })
+
+    const discovered = yield* skill.require(name)
+    expect(discovered.location).toBe(location)
+    expect(discovered.content).toContain("(references/schema.csv)")
+    const slash = yield* command.get(name)
+    expect(slash?.template).toContain(`Base directory for this skill: ${directory}\n`)
+    const build = yield* agent.get("build")
+    expect(Permission.evaluate("external_directory", resource, build!.permission).action).toBe("allow")
+  }),
+)
+
 catalog.live("refreshes already warm skill, command and agent catalogs after home changes", () =>
   provideTmpdirInstance(() => Effect.gen(function* () {
     const skill = yield* Skill.Service

@@ -1,7 +1,8 @@
 import { randomUUID, createHash } from "node:crypto"
 import { createReadStream } from "node:fs"
-import { cp, lstat, mkdir, mkdtemp, readdir, readlink, realpath, rename, rm } from "node:fs/promises"
+import { cp, lstat, mkdir, mkdtemp, readFile, readdir, readlink, realpath, rename, rm } from "node:fs/promises"
 import { basename, isAbsolute, join, relative, sep, win32 } from "node:path"
+import { isAdditionalSkillFile, readSkillHeader } from "../../../loginom-runtime/client/lib/bundled-skill-manifest.mjs"
 import { validateSkillFolder } from "../bundled-skills"
 
 const lookup = (path: string) =>
@@ -55,11 +56,9 @@ class InstalledPathsChanged extends Error {}
 const readPaths = (root: string, entries: Awaited<ReturnType<typeof tree>>) =>
   [...new Set([root, ...[...entries.values()].flatMap((item) => [item.absolute, item.canonical])])]
 
-async function revision(root: string, signal?: AbortSignal, admitted?: Set<string>) {
+async function revision(root: string, signal?: AbortSignal, checked?: Awaited<ReturnType<typeof tree>>) {
   const hash = createHash("sha256")
-  const entries = await tree(root, signal)
-  if (admitted && readPaths(root, entries).some((path) => !admitted.has(path)))
-    throw new InstalledPathsChanged("The installed skill changed while checking read access. Retry the installation.")
+  const entries = checked ?? await tree(root, signal)
   for (const name of [...entries.keys()].sort()) {
     const resource = entries.get(name)!
     const mode = resource.kind === "file" ? (await lstat(resource.absolute)).mode & 0o111 : 0
@@ -116,33 +115,45 @@ export async function prepareLocalSkill(
         return true
       },
     })
-    const preparedTree = await tree(draft, signal)
-    const preparedEntries = [...preparedTree.keys()]
-    const nested = [...preparedTree].flatMap(([path, item]) =>
-      path !== "SKILL.md" && item.kind !== "directory" && basename(path).toLowerCase() === "skill.md"
-        ? [path] : [],
-    )
-    if (nested.length) throw Error("Choose one standalone skill directory. Found: " + ["SKILL.md", ...nested].join(", "))
     const validated = await validateSkillFolder(draft, { external: true })
     if (!validated.data || validated.errors.length) throw Error(validated.errors.map((item) => item.message).join("\n"))
     const name = validated.data.name
     const path = join(skills, name)
-    const digest = (await revision(draft, signal)).digest
+    const prepared = await revision(draft, signal)
     const key = name.normalize().toLowerCase()
     const recovery = join(control, "previous-" + createHash("sha256").update(key).digest("hex"))
     const locked = async <T>(run: () => Promise<T>) => {
       if (await realpath(control) !== control) throw Error("The installation directory changed.")
       return options.lock(key, control, run)
     }
-    const current = async (admitted: Set<string>) => {
+    const admitted = new Set<string>()
+    const installedPaths = (root: string, entries: Awaited<ReturnType<typeof tree>>) =>
+      readPaths(root, entries).map((resource) => join(path, relative(root, resource)))
+    const readInstalled = async (root: string) => {
+      const changed = () => new InstalledPathsChanged("The installed skill changed while checking read access. Retry the installation.")
+      if (!admitted.has(path)) throw changed()
+      const entries = await tree(root, signal)
+      if (installedPaths(root, entries).some((resource) => !admitted.has(resource))) throw changed()
+      const skill = entries.get("SKILL.md")
+      const nested = [...entries].flatMap(([path, item]) =>
+        item.kind !== "directory" && isAdditionalSkillFile(path) ? [path] : [],
+      )
+      const metadata = skill && (await lstat(skill.canonical)).isFile()
+        ? await readSkillHeader(await readFile(skill.canonical, { encoding: "utf8", signal }))
+        : undefined
+      if (metadata?.name !== name || nested.length)
+        throw Error((root === path ? "The destination" : "The previous skill copy") +
+          " is not a standalone copy of " + name + (nested.length ? ": " + nested.join(", ") : "."))
+      return entries
+    }
+    const current = async () => {
       if (!(await directory(skills))) return
       const other = (await readdir(skills)).find((entry) =>
         entry !== name && entry.normalize().toLowerCase() === name.normalize().toLowerCase(),
       )
       if (other) throw Error("Ambiguous skill installation path: " + other)
       if (!(await directory(path))) return
-      if (!admitted.has(path)) throw new InstalledPathsChanged("The installed skill appeared while checking read access. Retry the installation.")
-      return revision(path, signal, admitted)
+      return revision(path, signal, await readInstalled(path))
     }
     const findBackup = async () => {
       if (!(await directory(recovery))) return
@@ -151,10 +162,8 @@ export async function prepareLocalSkill(
       if (backups.length !== 1 || !/^[a-f0-9]{64}$/.test(backups[0]))
         throw Error("Ambiguous skill replacement recovery; the saved versions were kept.")
       const backup = join(recovery, backups[0])
-      if (!(await directory(backup))) throw Error("The previous skill copy is unavailable.")
-      return backup
+      if (await directory(backup)) return backup
     }
-    const admitted = new Set<string>()
     const authorize = async (required: string[]) => {
       const remaining = required.filter((resource) => !admitted.has(resource))
       if (!remaining.length) return
@@ -163,10 +172,17 @@ export async function prepareLocalSkill(
     }
     const authorizeCurrent = async () => {
       if (!(await directory(agents)) || !(await directory(control))) throw Error("The installation directory changed.")
-      const existing = (await directory(skills)) && (await directory(path)) ? path : await findBackup()
-      if (!existing) return
+      const existing = (await directory(skills)) && (await directory(path)) ? path : undefined
+      const backup = await findBackup()
+      if (!existing && !backup) return
       await authorize([path])
-      await authorize(readPaths(existing, await tree(existing, signal)).map((resource) => join(path, relative(existing, resource))))
+      for (const root of [existing, backup]) {
+        if (!root) continue
+        const entries = await tree(root, signal).catch(async (error: NodeJS.ErrnoException) => {
+          if (error.code !== "ENOENT" || await lookup(root)) throw error
+        })
+        if (entries) await authorize(installedPaths(root, entries))
+      }
     }
     const withCurrentAccess = async <T>(run: () => Promise<T>) => {
       await authorizeCurrent()
@@ -180,17 +196,17 @@ export async function prepareLocalSkill(
     }
     const recover = async () => {
       if (!(await directory(agents)) || !(await directory(control))) throw Error("The installation directory changed.")
-      const existing = await current(admitted)
+      const existing = await current()
       const backup = await findBackup()
       if (!backup) return existing
+      if (existing && existing.digest !== basename(backup))
+        throw Error("An interrupted replacement and a different installed version both exist; the versions were kept.")
+      await readInstalled(backup)
       if (!existing) {
-        if (!admitted.has(path)) throw new InstalledPathsChanged("The previous skill copy appeared while checking read access. Retry the installation.")
         await directory(skills, true)
         await move(backup, path)
-        return current(admitted)
+        return current()
       }
-      if (existing.digest !== basename(backup))
-        throw Error("An interrupted replacement and a different installed version both exist; the versions were kept.")
       await rm(backup, { recursive: true })
       return existing
     }
@@ -199,7 +215,7 @@ export async function prepareLocalSkill(
       id: randomUUID(),
       source,
       path,
-      paths: [path, ...preparedEntries.map((entry) => join(path, entry))],
+      paths: prepared.paths.map((entry) => join(path, relative(draft, entry))),
       name,
       description: validated.data.description,
       warnings: [
@@ -211,16 +227,16 @@ export async function prepareLocalSkill(
           ? ["Declared tools (permissions unchanged): " + validated.data["allowed-tools"]]
           : []),
       ],
-      digest,
+      digest: prepared.digest,
       previous,
       dispose,
       publish(approved: typeof previous) {
         return withCurrentAccess(async () => {
           signal?.throwIfAborted()
           const existing = await recover()
-          if (existing?.digest === digest) return "already-installed" as const
+          if (existing?.digest === prepared.digest) return "already-installed" as const
           if (existing?.digest !== approved?.digest) return { previous: existing }
-          if ((await revision(draft, signal)).digest !== digest) throw Error("The prepared skill changed. Prepare it again.")
+          if ((await revision(draft, signal)).digest !== prepared.digest) throw Error("The prepared skill changed. Prepare it again.")
           signal?.throwIfAborted()
           await directory(skills, true)
           if (!existing) {
@@ -228,9 +244,10 @@ export async function prepareLocalSkill(
             return "installed" as const
           }
           await directory(recovery, true)
-          const backup = join(recovery, digest)
+          const backup = join(recovery, prepared.digest)
           await move(path, backup)
           try {
+            await readInstalled(backup)
             signal?.throwIfAborted()
             await move(draft, path)
           } catch (error) {

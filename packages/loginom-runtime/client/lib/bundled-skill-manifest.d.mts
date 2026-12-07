@@ -19,6 +19,10 @@ type SkillMetadata = { name: string; description: string; [key: string]: unknown
 
 type SkillDiagnostic = { code: string; message: string; path?: string }
 
+export function portableSkillPathError(paths: Iterable<string>): SkillDiagnostic | undefined
+
+export function isAdditionalSkillFile(path: string): boolean
+
 export function inspectSkillFolder(directory: string, options?: {
   external?: boolean
   authorizeRead?: (paths: string[]) => Promise<void>

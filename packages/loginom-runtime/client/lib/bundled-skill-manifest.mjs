@@ -89,9 +89,33 @@ function outside(path) {
   return isAbsolute(path) || path === '..' || path.startsWith('..' + sep);
 }
 
+export function isAdditionalSkillFile(path) {
+  return path !== 'SKILL.md' && posix.basename(path).toLowerCase() === 'skill.md';
+}
+
+export function portableSkillPathError(paths) {
+  const names = new Map();
+  for (const path of paths) {
+    let prefix = '';
+    for (const part of path.split('/')) {
+      if (/[<>:"|?*\\\p{Cc}]/u.test(part) || /[. ]$/.test(part)
+        || /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i.test(part))
+        return { code: 'LOGINOM_SKILL_NONPORTABLE_PATH', path, message: 'Non-portable resource path in the selected skill: ' + path };
+      prefix += (prefix ? '/' : '') + part;
+      const key = prefix.normalize().toLowerCase();
+      const previous = names.get(key);
+      if (previous && previous !== prefix)
+        return { code: 'LOGINOM_SKILL_AMBIGUOUS_PATH', path: prefix,
+          message: 'Ambiguous paths in the selected skill: ' + previous + ' and ' + prefix };
+      names.set(key, prefix);
+    }
+  }
+}
+
 export async function inspectSkillFolder(directory, { external = false, authorizeRead } = {}) {
   const files = new Map();
   const markdown = new Map();
+  const paths = [];
   const errors = [];
   const root = await realpath(directory).catch(() => undefined);
   try {
@@ -100,11 +124,16 @@ export async function inspectSkillFolder(directory, { external = false, authoriz
 
     async function visit(parent) {
       for (const entry of await readdir(parent, { withFileTypes: true })) {
-        if (entry.name === '.git') continue;
+        if (entry.name.toLowerCase() === '.git') continue;
         const file = join(parent, entry.name);
         const path = relative(root, file).split(sep).join('/');
+        paths.push(path);
         if (entry.isDirectory()) {
           await visit(file);
+          continue;
+        }
+        if (isAdditionalSkillFile(path)) {
+          errors.push({ code: 'LOGINOM_SKILL_NESTED', path, message: 'Choose one standalone skill directory. Found: SKILL.md, ' + path });
           continue;
         }
         const absolute = entry.isSymbolicLink() ? await realpath(file) : file;
@@ -121,6 +150,8 @@ export async function inspectSkillFolder(directory, { external = false, authoriz
     errors.push({ code: 'LOGINOM_SKILL_FOLDER_UNREADABLE', message: 'Could not read the skill folder or one of its resources.' });
   }
   if (!root || errors.length) return { errors, warnings: [] };
+  const pathError = portableSkillPathError(paths);
+  if (pathError) return { errors: [pathError], warnings: [] };
   if (markdown.size) await authorizeRead?.([...new Set([...markdown.values()].flat())]);
   for (const [path, [file, absolute]] of markdown) {
     try {

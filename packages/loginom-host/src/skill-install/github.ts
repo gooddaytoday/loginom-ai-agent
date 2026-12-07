@@ -4,7 +4,7 @@ import { basename, dirname, join, posix, win32 } from "node:path"
 import { tmpdir } from "node:os"
 import { Writable } from "node:stream"
 import { BlobReader, TextWriter, ZipReader, type Entry } from "@zip.js/zip.js"
-import { readSkillHeader } from "../../../loginom-runtime/client/lib/bundled-skill-manifest.mjs"
+import { portableSkillPathError, readSkillHeader } from "../../../loginom-runtime/client/lib/bundled-skill-manifest.mjs"
 import { prepareLocalSkill } from "./index"
 
 type GitHubOptions = Parameters<typeof prepareLocalSkill>[3] & {
@@ -15,6 +15,8 @@ const web = "https://github.com"
 const archiveOrigin = "https://codeload.github.com"
 const maxArchiveSize = 512 * 1024 * 1024
 const maxSkillSize = 512 * 1024 * 1024
+const maxPreviewFileSize = 256 * 1024
+const maxPreviewSize = 4 * 1024 * 1024
 
 function repository(source: string) {
   const url = URL.parse(source)
@@ -146,18 +148,33 @@ export async function prepareGitHubSkill(source: string, home: string, options: 
           const folder = posix.dirname(path)
           return folder !== "." && !skills.some(([other]) => other !== path && other.startsWith(folder + "/"))
         })
-        const alternatives = await Promise.all(standalone.map(async ([path, entry]) => {
+        const alternatives: { name: string; directory: string; source: string }[] = []
+        let remaining = maxPreviewSize
+        for (const [path, entry] of standalone) {
+          options.signal?.throwIfAborted()
           const directory = posix.dirname(path)
-          const info = entry.uncompressedSize <= 256 * 1024 && (mode(entry) & 0o170000) !== 0o120000
-            ? await readSkillHeader(await entry.getData!(new TextWriter(), { signal: options.signal, checkSignature: true }))
-            : undefined
-          return {
-            name: info?.name ?? directory,
+          const length = entry.uncompressedSize
+          let name = directory
+          if (length > 0 && length <= Math.min(maxPreviewFileSize, remaining) && (mode(entry) & 0o170000) !== 0o120000) {
+            remaining -= length
+            const bytes = new Uint8Array(length)
+            let offset = 0
+            await entry.getData!(new WritableStream<Uint8Array>({
+              write(chunk) {
+                if (offset + chunk.byteLength > bytes.length) throw Error("Invalid GitHub skill header size.")
+                bytes.set(chunk, offset)
+                offset += chunk.byteLength
+              },
+            }), { signal: options.signal, checkSignature: true })
+            name = (await readSkillHeader(new TextDecoder().decode(bytes.subarray(0, offset))))?.name ?? directory
+          }
+          alternatives.push({
+            name,
             directory,
             source: web + "/" + spec.slug + "/tree/" + selected.sha
-              + (directory === "." ? "" : "/" + directory.split("/").map(encodeURIComponent).join("/")),
-          }
-        }))
+              + "/" + directory.split("/").map(encodeURIComponent).join("/"),
+          })
+        }
         return { sha: selected.sha, alternatives }
       }
       const directory = posix.dirname(skills[0][0])
@@ -166,20 +183,8 @@ export async function prepareGitHubSkill(source: string, home: string, options: 
       if (pack.reduce((total, [, entry]) => total + entry.uncompressedSize, 0) > maxSkillSize)
         throw Error("The selected skill exceeds the 512 MiB unpacked size limit.")
       const folder = directory === "." ? spec.repo : basename(directory)
-      const names = new Map<string, string>()
-      for (const name of [folder, ...pack.map(([path]) => path)]) {
-        let prefix = ""
-        for (const part of name.split("/")) {
-          if (/[<>:"|?*\\\p{Cc}]/u.test(part) || /[. ]$/.test(part) ||
-            /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i.test(part))
-            throw Error("Non-portable resource path in the selected skill.")
-          prefix += "/" + part
-          const key = prefix.normalize().toLowerCase()
-          const previous = names.get(key)
-          if (previous && previous !== prefix) throw Error("Ambiguous paths in the selected skill.")
-          names.set(key, prefix)
-        }
-      }
+      const pathError = portableSkillPathError(pack.map(([path]) => folder + "/" + path))
+      if (pathError) throw Error(pathError.message)
       const destination = join(temporary, "skill", folder)
       await mkdir(destination, { recursive: true })
       const links: { filename: string; target: string }[] = []

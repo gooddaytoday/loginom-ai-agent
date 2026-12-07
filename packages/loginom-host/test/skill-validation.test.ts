@@ -32,6 +32,38 @@ test("validates and repairs a portable skill without writing to its tree", async
   }
 })
 
+test("validation identifies an additional skill inside the authoring folder", async () => {
+  const root = await mkdtemp(join(tmpdir(), "loginom-skill-validation-nested-"))
+  try {
+    const directory = join(root, "columns")
+    const nested = "examples/sales/skill.md"
+    await Bun.write(join(directory, "SKILL.md"), "---\nname: columns\ndescription: Checks columns.\n---\n")
+    await Bun.write(join(directory, nested), "---\nname: sales\ndescription: Checks sales.\n---\n")
+    expect((await validateSkillFolder(directory)).errors).toEqual([
+      expect.objectContaining({ code: "LOGINOM_SKILL_NESTED", path: nested }),
+    ])
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test.skipIf(process.platform !== "linux")("validation rejects paths that collide on a case-insensitive filesystem", async () => {
+  const root = await mkdtemp(join(tmpdir(), "loginom-skill-path-collision-"))
+  try {
+    const directory = join(root, "columns")
+    await Bun.write(join(directory, "SKILL.md"), "---\nname: columns\ndescription: Checks columns.\n---\n")
+    await Bun.write(join(directory, "References/Columns.txt"), "id")
+    await Bun.write(join(directory, "references/amount.txt"), "amount")
+    for (const external of [false, true]) {
+      expect((await validateSkillFolder(directory, { external })).errors).toEqual([
+        expect.objectContaining({ code: "LOGINOM_SKILL_AMBIGUOUS_PATH", path: expect.stringMatching(/^references$/i) }),
+      ])
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 test("strict validation checks reference links and ignores links shown as code", async () => {
   const root = await mkdtemp(join(tmpdir(), "loginom-skill-links-"))
   try {

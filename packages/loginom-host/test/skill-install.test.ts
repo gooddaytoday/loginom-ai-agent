@@ -80,6 +80,50 @@ test("local preparation blocks a second skill and linked files outside the sourc
   }
 })
 
+test("replacement never claims a directory containing a different skill", async () => {
+  const root = await mkdtemp(join(tmpdir(), "loginom-install-replace-owner-"))
+  try {
+    const source = join(root, "columns")
+    const home = join(root, "home")
+    const directory = join(home, ".agents/skills/columns")
+    const existing = join(directory, "SKILL.md")
+    const nested = join(directory, "sales/SKILL.md")
+    const sales = columns.replace("name: columns", "name: sales")
+    await Bun.write(join(source, "SKILL.md"), columns + "New version")
+    const prepare = async () => {
+      const candidate = await prepareLocalSkill(source, home, async () => {}, { lock })
+      await candidate.dispose()
+    }
+
+    await Bun.write(nested, sales)
+    await expect(prepare()).rejects.toThrow("The destination is not a standalone copy of columns")
+    expect(await Bun.file(nested).text()).toBe(sales)
+
+    await Bun.write(existing, sales)
+    await rm(join(directory, "sales"), { recursive: true })
+    await expect(prepare()).rejects.toThrow("The destination is not a standalone copy of columns")
+    expect(await Bun.file(existing).text()).toBe(sales)
+
+    await Bun.write(existing, columns)
+    const candidate = await prepareLocalSkill(source, home, async () => {}, {
+      lock,
+      async move(from, to) {
+        if (from === directory) await Bun.write(nested, sales)
+        await rename(from, to)
+      },
+    })
+    try {
+      await expect(candidate.publish(candidate.previous)).rejects.toThrow("sales/SKILL.md")
+      expect(await Bun.file(existing).text()).toBe(columns)
+      expect(await Bun.file(nested).text()).toBe(sales)
+    } finally {
+      await candidate.dispose()
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 test.skipIf(process.platform === "win32")("an unreadable installed directory is authorized before its entries are resolved", async () => {
   const root = await mkdtemp(join(await realpath(tmpdir()), "loginom-install-root-access-"))
   try {
@@ -259,6 +303,31 @@ test("a retry cleans a predecessor only when it recognizes the published revisio
     expect(await Bun.file(join(backup, "SKILL.md")).text()).toBe(columns + "Old copy")
 
     await Bun.write(installed, published)
+    const nested = join(backup, "sales", "SKILL.md")
+    const sales = columns.replace("name: columns", "name: sales")
+    await Bun.write(nested, sales)
+    const prepareWithoutBackupAccess = async () => {
+      const prepared = await prepareLocalSkill(source, home, async () => {}, {
+        lock,
+        async authorizeInstalled(_path, resources) {
+          if (resources.includes(join(first.path, "sales", "SKILL.md"))) throw Error("backup read denied")
+        },
+      })
+      await prepared.dispose()
+    }
+    await expect(prepareWithoutBackupAccess()).rejects.toThrow("backup read denied")
+    await expect(prepare()).rejects.toThrow("sales/SKILL.md")
+    expect(await Bun.file(nested).text()).toBe(sales)
+    expect(await Bun.file(installed).text()).toBe(published)
+
+    const detached = join(root, "detached")
+    await rename(first.path, detached)
+    await expect(prepare()).rejects.toThrow("sales/SKILL.md")
+    expect(await Bun.file(nested).text()).toBe(sales)
+    expect(await Bun.file(installed).exists()).toBe(false)
+    await rename(detached, first.path)
+    await rm(dirname(nested), { recursive: true })
+
     const retry = await prepare()
     try {
       expect(await retry.publish(retry.previous)).toBe("already-installed")

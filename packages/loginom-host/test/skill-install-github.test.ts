@@ -18,6 +18,7 @@ test("fixes the GitHub revision and strips read authorization at the archive red
   const writer = new ZipWriter(new BlobWriter())
   await writer.add("owner-repo-a/skills/columns/SKILL.md", new TextReader(header("columns") + "[Schema](references/table.md)"))
   await writer.add("owner-repo-a/skills/columns/references/table.md", new TextReader("id, amount"))
+  await writer.add("owner-repo-a/skills/columns/Columns/example.csv", new TextReader("id, amount"))
   await writer.add("owner-repo-a/notes/Release: June.md", new TextReader("Release notes"))
   const archive = await writer.close()
   const credentials: { origin: string; authorized: boolean }[] = []
@@ -56,6 +57,7 @@ test("fixes the GitHub revision and strips read authorization at the archive red
       expect(credentials.filter((item) => item.origin === "cdn")).toEqual([{ origin: "cdn", authorized: false }])
       expect(await result.candidate.publish(undefined)).toBe("installed")
       expect(await Bun.file(join(home, ".agents/skills/columns/references/table.md")).text()).toBe("id, amount")
+      expect(await Bun.file(join(home, ".agents/skills/columns/Columns/example.csv")).text()).toBe("id, amount")
     } finally {
       await result.candidate.dispose()
     }
@@ -101,6 +103,34 @@ test("returns choices pinned to the default branch revision and refuses ambiguou
     expect(await Bun.file(join(home, ".agents/skills/columns/SKILL.md")).exists()).toBe(false)
   } finally {
     server.stop()
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
+test("keeps all pinned choices when their GitHub headers exceed the preview budget", async () => {
+  const home = await mkdtemp(join(tmpdir(), "loginom-github-choice-budget-"))
+  try {
+    const writer = new ZipWriter(new BlobWriter())
+    for (let i = 0; i < 17; i++) {
+      await writer.add(
+        `owner-repo-a/skills/folder-${i}/SKILL.md`,
+        new TextReader(header(`declared-${i}`).padEnd(256 * 1024, "\n")),
+      )
+    }
+    const archive = await writer.close()
+    const result = await prepareGitHubSkill(`https://github.com/owner/repo/tree/${sha}/skills`, home, {
+      lock,
+      fetch: async (url) => url.pathname.includes("/commits/") ? Response.json({ sha }) : new Response(archive),
+    })
+    expect(result.alternatives).toHaveLength(17)
+    expect(result.alternatives?.[0]?.name).toBe("declared-0")
+    expect(result.alternatives?.[15]?.name).toBe("declared-15")
+    expect(result.alternatives?.[16]).toEqual({
+      name: "skills/folder-16",
+      directory: "skills/folder-16",
+      source: `https://github.com/owner/repo/tree/${sha}/skills/folder-16`,
+    })
+  } finally {
     await rm(home, { recursive: true, force: true })
   }
 })

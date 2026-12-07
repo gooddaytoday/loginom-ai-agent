@@ -6,6 +6,7 @@ import { Global } from "@opencode-ai/core/global"
 import { validateSkillFolder } from "@loginom-ai-agent/loginom-host/bundled-skills"
 import { githubSkillURL, prepareGitHubSkill } from "@loginom-ai-agent/loginom-host/skill-install/github"
 import { prepareLocalSkill } from "@loginom-ai-agent/loginom-host/skill-install/index"
+import { Agent } from "@/agent/agent"
 import { Command } from "@/command"
 import { EffectBridge } from "@/effect/bridge"
 import { InstanceState } from "@/effect/instance-state"
@@ -26,6 +27,7 @@ export const SkillInstallTool = Tool.define(
     const flags = yield* RuntimeFlags.Service
     const skills = yield* Skill.Service
     const commands = yield* Command.Service
+    const agents = yield* Agent.Service
     return {
       description: "Validate a portable Agent Skill folder without installing it. For a requested installation, pass a local folder or an HTTPS GitHub URL. If several candidates are returned, ask the user to choose and pass its exact returned URL. Publication requires one-time approval.",
       parameters: Parameters,
@@ -109,22 +111,23 @@ export const SkillInstallTool = Tool.define(
                 output: JSON.stringify({ status: "choose", sha: prepared.sha, candidates: prepared.alternatives, message: "Choose a self-contained folder. A parent with nested skills cannot be installed as one skill." }),
                 metadata: {},
               }
-              const active = yield* skills.get(candidate.name)
-              const override = active?.source === "project" || active?.source === "config" || active?.source === "url"
-                ? active.location
-                : undefined
               const command = yield* commands.get(candidate.name)
               const warnings = command && command.source !== "skill"
                 ? [...candidate.warnings, `/${candidate.name} still runs the existing ${command.source === "mcp" ? "MCP prompt" : "command"}.`]
                 : candidate.warnings
-              const result = (status: string) => ({
-                title: "Install skill",
-                output: JSON.stringify({ status, name: candidate.name, path: candidate.path, sha: prepared.sha, warnings, override }),
-                metadata: {},
+              const result = Effect.fnUntraced(function* (status: string) {
+                yield* skills.refresh(Effect.andThen(commands.invalidate(), agents.invalidate()))
+                const active = yield* skills.get(candidate.name)
+                const override = active && relative(candidate.path, active.location) !== "SKILL.md" ? active.location : undefined
+                return {
+                  title: "Install skill",
+                  output: JSON.stringify({ status, name: candidate.name, path: candidate.path, sha: prepared.sha, warnings, override }),
+                  metadata: {},
+                }
               })
               let previous = candidate.previous
               while (true) {
-                if (previous?.digest === candidate.digest) return result("already-installed")
+                if (previous?.digest === candidate.digest) return yield* result("already-installed")
                 yield* withAbort(assertExternalDirectoryEffect(ctx, candidate.path, { kind: "directory", write: true }))
                 yield* withAbort(askPaths("edit", [...new Set([...candidate.paths, ...(previous?.paths ?? [])])], candidate.path))
                 yield* withAbort(ctx.ask({
@@ -147,7 +150,7 @@ export const SkillInstallTool = Tool.define(
                   },
                 }))
                 const publication = yield* Effect.tryPromise({ try: () => candidate.publish(previous), catch: (error) => error })
-                if (typeof publication === "string") return result(publication)
+                if (typeof publication === "string") return yield* result(publication)
                 previous = publication.previous
               }
             }),
