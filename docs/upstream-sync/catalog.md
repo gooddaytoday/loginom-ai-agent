@@ -131,4 +131,4 @@
 - **Компоненты.** `packages/core/**`, `schema`, `server`, `sdk`, `sdk-next`, `cli`, `enterprise`, `script`; 47 файлов.
 - **Проверка при обновлении.** `packages/core/test/flag-identity.test.ts` (унаследованные `OPENCODE_*` не влияют на конфигурацию и пути), `packages/product/test/names.test.ts` (нет чтений `OPENCODE_*`, кроме ключей сторонних провайдеров), `bun test` в `packages/core`; шаг `compat` (`envLiterals`, `opencodeEnvFiles`).
 - **Политика.** `merge` + `apply-identity.py` для нового кода.
-- В `core/src/plugin/skill.ts` и общем тексте `customize-opencode` настройка OpenCode отделена от авторства Loginom-скиллов. Оба бэкенда регистрируют одно описание; указание на создателя действует, когда он есть в каталоге.
+- Оба бэкенда регистрируют общее описание `customize-opencode` из `core/src/plugin/skill.ts`. Этот скилл помогает настроить OpenCode и направляет запросы о создании и установке к `loginom-create-skill` и `loginom-install-skill`, когда они доступны.
