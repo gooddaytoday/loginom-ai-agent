@@ -640,6 +640,7 @@ export default {
   "windows.busy": "окно занято",
   "package.working": "Рабочий пакет",
   "packageView.open": "Посмотреть в Loginom",
+  "packageView.checking": "Проверяется сохранённая версия пакета.",
   "packageView.loading": "Открываем окно Loginom…",
   "packageView.sessionLimit": "Сейчас заняты все сессии Loginom вашей организации",
   "packageView.fileNotFound": "Файл пакета не найден по этому пути.",
