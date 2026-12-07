@@ -273,6 +273,8 @@ export const DESKTOP_NATIVE_ENGLISH = {
   "desktop.recovery.action.keepWaiting": "Keep Waiting",
   "desktop.recovery.action.quit": "Quit",
   "desktop.recovery.loadFailed": "Loginom AI Agent failed to load",
+  "desktop.recovery.inputMethod":
+    "Could not prepare the Linux input method directory at {{directory}}. Check that you can create and write to this directory, then relaunch the app.",
   "desktop.recovery.terminated": "Loginom AI Agent window terminated unexpectedly",
   "desktop.recovery.unresponsive": "Loginom AI Agent is not responding",
   "desktop.recovery.unresponsive.detail": "You can relaunch the app, open the logs, or keep waiting.",

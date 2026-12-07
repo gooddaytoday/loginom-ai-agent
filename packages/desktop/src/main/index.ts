@@ -1,10 +1,13 @@
 // Imported first so its evaluation stamps the moment Electron handed control to this module.
 import { marks } from "./lifecycle/marks"
-import { app } from "electron"
+import { app, dialog } from "electron"
 import { acquireApplicationLock, configureApplication } from "./lifecycle/configure"
 import { captureOpenUrl, captureSecondInstance } from "./lifecycle/deep-link"
 import { LoginomResources } from "./loginom/resources"
-import { join } from "node:path"
+import { mkdir } from "node:fs/promises"
+import { homedir } from "node:os"
+import { isAbsolute, join } from "node:path"
+import { setTimeout as delay } from "node:timers/promises"
 import { markCrashSession, monitorMainCrashes } from "./native/crash-logging"
 import { logFiles, writeCrash } from "./native/log-files"
 import { startSidecarProbe } from "./service/sidecar-probe"
@@ -45,6 +48,33 @@ else if (acquireApplicationLock()) {
   // module graph evaluates on the same thread Chromium needs to finish initialising.
   void app.whenReady().then(async () => {
     marks.ready = Date.now()
+    if (
+      process.platform === "linux" &&
+      process.env.DISPLAY &&
+      !process.env.WAYLAND_DISPLAY &&
+      !process.env.IBUS_ADDRESS_FILE
+    ) {
+      const config = process.env.XDG_CONFIG_HOME
+      const directory = join(config && isAbsolute(config) ? config : join(homedir(), ".config"), "ibus", "bus")
+      // GTK can deadlock on the first text focus while IBus installs a GIO watch in a missing directory.
+      const deadline = new AbortController()
+      const prepared = await Promise.race([
+        mkdir(directory, { recursive: true, mode: 0o700 }).then(
+          () => true,
+          () => false,
+        ),
+        delay(3_000, false, { signal: deadline.signal, ref: false }),
+      ]).finally(() => deadline.abort())
+      if (!prepared) {
+        const { nativeT } = await import("./native/translations")
+        dialog.showErrorBox(
+          nativeT("desktop.recovery.loadFailed"),
+          nativeT("desktop.recovery.inputMethod", { directory }),
+        )
+        app.exit(1)
+        return
+      }
+    }
     registerStorageSnapshotHandler()
     createEarlyWindow()
     marks.window = Date.now()
