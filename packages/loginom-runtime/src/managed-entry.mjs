@@ -496,8 +496,6 @@ async function handle(message) {
               const nativeError = receipt.error?.source === "loginom" ? receipt.error : undefined
               result = withLoginomMetadata(reply, {
                 receipt: nativeError ? { ...receipt, error: undefined } : receipt,
-                evidence: receipt.evidence,
-                receiptWindow: receipt.receiptWindow,
               })
               const snapshot = state.protectedOperation.snapshot()
               const busy = snapshot?.operationId === receipt.operationId ? snapshot : undefined
