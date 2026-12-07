@@ -136,7 +136,7 @@ export function packageCopyStorage(page, {url, account}) {
     try {
       const opened = await read(path, maxCopyPackageBytes, {...verified, async withVersion(before) {
         const readOnly = await readOnlyFor(before);
-        const settleUntil = Math.min(deadline, Date.now() + 5_000);
+        const settleUntil = Math.min(deadline ?? Infinity, Date.now() + 5_000);
         pending = await page.evaluateHandle(native, {...input, mode:'open-view', path, readOnly, working, settleUntil});
         if (!await pending.evaluate(value => !!value?.show)) {
           if (!await evaluate('exists', path)) throw missing();
@@ -233,7 +233,7 @@ export function packageCopyStorage(page, {url, account}) {
     },
     openVerifiedView:openVerifiedPackage,
     openSaveSource(path, expected) {
-      return openVerifiedPackage(path, Date.now() + 5_000, before => {
+      return openVerifiedPackage(path, undefined, before => {
         if (before.hash !== expected) throw new PackageCopyError('copy_changed');
         return true;
       }, true);
