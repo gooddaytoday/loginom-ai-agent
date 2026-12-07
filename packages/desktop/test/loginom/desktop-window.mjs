@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process"
 import { readFileSync } from "node:fs"
-import { copyFile, cp, glob, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:fs/promises"
+import { copyFile, cp, glob, mkdir, mkdtemp, readFile, rename, rm, stat, symlink, writeFile } from "node:fs/promises"
 import { createServer } from "node:http"
 import { createRequire } from "node:module"
 import { tmpdir } from "node:os"
@@ -222,6 +222,21 @@ test("first launch offers Restart after the provider catalog keeps timing out", 
   await expect(page.getByRole("button", { name: /^(Restart|Перезапустить)$/ })).toBeVisible({ timeout: 8_000 })
   await expectWindow(page.locator('[data-component="startup-overlay"]')).toBeHidden()
 })
+
+test(
+  "X11 opens Settings and a new conversation with no IBus configuration",
+  { skip: process.platform !== "linux" },
+  async (t) => {
+    const { page, profile } = await launch(t)
+    const sidebar = page.locator(desktopSidebar)
+    await expectWindow(page.getByText(homeTitle)).toBeVisible()
+    expect((await stat(join(profile, "config", "ibus", "bus"))).isDirectory()).toBe(true)
+    await sidebar.getByRole("button", { name: settingsLabel }).click()
+    await expectWindow(page.getByTestId("settings-screen")).toBeVisible()
+    await sidebar.getByRole("button", { name: /^(New conversation|New session|Новый разговор)$/ }).click()
+    await expectWindow(page.locator('[data-component="composer-editor"]')).toBeEditable()
+  },
+)
 
 test("settings-ux: open Loginom from the sidebar, check and save settings", async (t) => {
   const { page } = await launch(t)
