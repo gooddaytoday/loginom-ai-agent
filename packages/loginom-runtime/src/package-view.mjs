@@ -6,7 +6,6 @@ import { loginomAddress, logoutLoginom } from "./connection-check.mjs"
 import { packagePublicationRecordID, readPackageViewRecords } from "./package-copy-source.mjs"
 import { packageCopyStorage } from "./package-copy-storage.mjs"
 import { showBrowserWindow } from "./browser-window.mjs"
-import { packageViewPromptTimeout } from "./short-login-timeouts.mjs"
 
 function installControls({ origin, pathname, path, blank = false }) {
   if (!(location.origin === origin && location.pathname === pathname || blank && location.href === "about:blank")) return
@@ -68,22 +67,30 @@ export function packageView(page, { stateDir, connection, path, chat, deadline, 
   const showCloseFailure = () =>
     update("Закрытие не подтверждено. Завершите работу с пакетом и повторите.", { guarded: true, enabled: true }).catch(() => undefined)
 
-  const close = (deadline, { promptUntil } = {}) => {
+  const close = (deadline, { manual = false, focus = false } = {}) => {
     if (closed) return Promise.resolve(closed)
-    return pendingClose ??= (async () => {
+    if (pendingClose)
+      return pendingClose.manual && !manual ? Promise.resolve("viewer-open") : pendingClose.result
+    const result = (async () => {
       await update("Закрываем пакет…", { guarded: ready, enabled: ready, closing: true }).catch(() => undefined)
-      await pendingRead?.catch(() => undefined)
+      await pendingRead?.result.catch(() => undefined)
       const onPrompt = async () => {
         await update("Закрываем пакет…", { guarded: true, prompting: true })
         await showBrowserWindow(page)
       }
-      if (await storage.close(path, false, { promptUntil, onPrompt }) === false) {
+      const outcome = await storage.close(path, false, { viewer: true, prompt: manual, onPrompt })
+      if (outcome === "viewer-open") {
+        await update("Закройте открытые пакеты в этом окне Loginom и повторите действие.", { guarded: true, enabled: true })
+        if (focus) await showBrowserWindow(page)
+        return outcome
+      }
+      if (outcome === false) {
         await update("Пакет открыт в Loginom", { guarded: true, enabled: true })
         return "cancelled"
       }
       // The authenticated viewer still serves saved bytes while the dialog is open.
       loggingOut = true
-      await pendingRead?.catch(() => undefined)
+      await pendingRead?.result.catch(() => undefined)
       const locked = await storage.busy(path)
       await update("Выходим из Loginom…", { enabled: ready, closing: true }).catch(() => undefined)
       await logoutLoginom(page, connection, deadline ?? Date.now() + 38_000, { requireEmpty: true })
@@ -96,12 +103,23 @@ export function packageView(page, { stateDir, connection, path, chat, deadline, 
       loggingOut = false
       pendingClose = undefined
     })
+    pendingClose = { manual, result }
+    return result
   }
   const closeFromWindow = async () => {
     if (closed || pendingClose) return
     if (!ready) return requestClose()
-    const result = await close(undefined, { promptUntil: Date.now() + packageViewPromptTimeout }).catch(() => undefined)
+    const result = await close(undefined, { manual: true }).catch(() => undefined)
     if (result === "closed" || result === "busy") requestClose()
+  }
+  const readReview = file => {
+    if (!ready || closed || loggingOut || !packageCopyPath(file)) return null
+    if (pendingRead?.file === file) return pendingRead.result
+    if (pendingRead) return pendingRead.result.catch(() => undefined).then(() => readReview(file))
+    const result = storage.read(file, 2 * 1024 * 1024).then(value => value?.data ?? null)
+      .finally(() => { pendingRead = undefined })
+    pendingRead = { file, result }
+    return result
   }
   return {
     async open() {
@@ -134,11 +152,7 @@ export function packageView(page, { stateDir, connection, path, chat, deadline, 
       ready = true
       await update("Пакет открыт в Loginom", { guarded: true, enabled: true })
     },
-    readReview(file) {
-      if (!ready || closed || loggingOut || pendingRead || !packageCopyPath(file)) return null
-      return pendingRead = storage.read(file, 2 * 1024 * 1024).then(value => value?.data ?? null)
-        .finally(() => { pendingRead = undefined })
-    },
+    readReview,
     close,
   }
 }

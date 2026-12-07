@@ -4,6 +4,7 @@ import { decodeRpcError, rpcFailure } from "./package-changes-rpc"
 
 test.each([
   ["package_busy", { packagePath: "/user/Plan.lgp", kind: "other_loginom_session" }, "busy"],
+  ["package_busy", { packagePath: "/user/Plan.lgp", kind: "viewer_open" }, "viewerOpen"],
   ["package_busy", {
     packagePath: "/user/Plan.lgp", kind: "other_loginom_session", next_step: "close_original_and_retry",
   }, "originalBusy"],

@@ -2,7 +2,6 @@ import type { OpenCode } from "@opencode/client"
 import { randomUUID } from "node:crypto"
 import { setTimeout } from "node:timers/promises"
 import { Schema } from "effect"
-import { packageViewCloseTimeout } from "../../../../loginom-runtime/src/short-login-timeouts.mjs"
 
 const Inventory = Schema.Array(
   Schema.Struct({
@@ -54,7 +53,7 @@ function packageTarget(entry: Entry) {
 export async function confirmPackageQuit(input: {
   rpc: Pick<ReturnType<typeof OpenCode.make>["rpc"], "call">
   ask: (prompt: QuitPrompt, choices: readonly Decision[]) => Promise<Decision>
-  failed: (key: "saveFailed" | "saveUnknown" | "discardFailed" | "changed") => Promise<void>
+  failed: (key: "saveFailed" | "saveUnknown" | "discardFailed" | "changed" | "viewerOpen") => Promise<void>
 }) {
   const rpcID = "loginom.package-state"
 
@@ -80,16 +79,16 @@ export async function confirmPackageQuit(input: {
   const seal = async (uncheckedSessions: string[]) => {
     const target = { rpcID, input: { attempt: randomUUID() } }
 
-    const confirmed = await input.rpc.call({
+    const result = await input.rpc.call({
       ...target,
       method: "prepareQuit",
       input: { ...target.input, ...(uncheckedSessions.length && { uncheckedSessions }) },
-    }, { signal: AbortSignal.timeout(packageViewCloseTimeout + 10_500) })
-      .then(({ output }) => output === true, () => false)
+    }, { signal: AbortSignal.timeout(10500) })
+      .then(({ output }) => output, () => false)
 
-    if (confirmed) return true
+    if (result === true) return true
     await input.rpc.call({ ...target, method: "releaseQuit" }, { signal: AbortSignal.timeout(2000) }).catch(() => undefined)
-    await input.failed("changed")
+    await input.failed(result === "viewer-open" ? "viewerOpen" : "changed")
 
     return false
   }

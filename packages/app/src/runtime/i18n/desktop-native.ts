@@ -295,6 +295,7 @@ export const DESKTOP_NATIVE_ENGLISH = {
   "desktop.loginom.quit.quitUnchecked": "Quit Without Checking",
   "desktop.loginom.quit.cancel": "Cancel",
   "desktop.loginom.quit.changed": "Quit cancelled: Loginom packages changed or could not be checked. Check the Loginom windows and try again.",
+  "desktop.loginom.quit.viewerOpen": "Close the open packages in the Loginom viewer and try quitting again.",
   "desktop.loginom.quit.discardFailed": "Quit cancelled: Loginom could not close all open packages.",
   "desktop.loginom.quit.saveFailed":
     "Quit cancelled: Loginom did not confirm all saves. Save the packages in Loginom first. For a new package, use Save As and choose a path.",

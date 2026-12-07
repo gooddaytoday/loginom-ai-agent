@@ -37,7 +37,7 @@ test("the viewer closes its package and checks both lock names before verified l
       await page.reload()
       await page.evaluate(({ path, foreignLock, dirty }) => {
         const events = []
-        const node = { Package: {}, PackageFileName: path, ReadOnly: foreignLock, HasRunningNodes: () => false }
+        const node = { Package: {}, PackageFileName: path, ReadOnly: !dirty, HasRunningNodes: () => false }
         let open = true
         let authenticated = true
         const session = {
@@ -64,6 +64,7 @@ test("the viewer closes its package and checks both lock names before verified l
         } } } }
         globalThis.serverReceipts = events
         globalThis.fixtureDirty = dirty
+        globalThis.closeFixturePackage = () => { open = false }
         const [avatar, logout, login] = document.querySelectorAll("button,label")
         avatar.onclick = () => { logout.hidden = false }
         logout.onclick = () => {
@@ -75,13 +76,13 @@ test("the viewer closes its package and checks both lock names before verified l
       }, { path, foreignLock: foreignLock === true, dirty: dirty === true })
       const view = packageView(page, { connection: { url, username: "fixture" }, path })
       if (dirty) {
-        await assert.rejects(view.close(), { code: "package_busy" })
+        assert.equal(await view.close(), "viewer-open")
         const managed = { packageView: view, browser: { close: () => page.close() } }
         await assert.rejects(closeManagedResources(managed, []), { message: "LOGINOM_PACKAGE_VIEW_CLOSE_BLOCKED" })
         assert.equal(page.isClosed(), false)
         assert.deepEqual(await page.evaluate(() => globalThis.serverReceipts), [])
         assert.equal(await page.getByLabel("Login").isVisible(), false)
-        await page.evaluate(() => { globalThis.fixtureDirty = false })
+        await page.evaluate(() => globalThis.closeFixturePackage())
         await closeManagedResources(managed, [])
         assert.equal(page.isClosed(), true)
         continue
@@ -101,7 +102,7 @@ test("the viewer closes its package and checks both lock names before verified l
 const savedPath = "/fixture/Copy — v2.lgp"
 for (const {
   title, path = savedPath, registered = savedPath, edited = false,
-  change, differentConnection, differentRecord, replaceOriginal, journalChange, oversized, homeBlocker, closeChoice, externalClose, expiredClose,
+  change, differentConnection, differentRecord, replaceOriginal, journalChange, oversized, homeBlocker, closeChoice, manualClose,
 } of [
   { title: "a published version closes without prompting after opening" },
   { title: "a publication opens after the authenticated home loading mask disappears", homeBlocker: "loading" },
@@ -110,12 +111,8 @@ for (const {
   { title: "closing a viewer leaves a real unsaved edit in Loginom", path: "/fixture/Копии агента/Copy.lgp", edited: true },
   { title: "closing an editable copy lets Loginom discard its modified-on-open state", path: "/fixture/Копии агента/Copy.lgp", closeChoice: "No" },
   { title: "closing a viewer lets Loginom save a real edit after cancelling once", path: "/fixture/Copy.lgp", edited: true, closeChoice: "Yes" },
-  { title: "an external close prompts for an editable package and can be retried after Cancel", path: "/fixture/Copy.lgp",
-    edited: true, closeChoice: "Yes", externalClose: true },
-  { title: "an expired viewer close dismisses the save prompt and preserves the edit", path: "/fixture/Copy.lgp",
-    edited: true, expiredClose: "visible" },
-  { title: "a save prompt mounted after the close deadline cannot save", path: "/fixture/Copy.lgp",
-    edited: true, expiredClose: "late" },
+  { title: "an external close leaves the English confirmation to the user", path: "/fixture/Copy.lgp", manualClose: "english", closeChoice: "Yes" },
+  { title: "an external close leaves a window containing multiple packages to the user", path: "/fixture/Copy.lgp", manualClose: "multiple" },
   { title: "replacing a version-named original keeps it editable in the viewer", path: "/fixture/Продажи — v2.lgp", edited: true, replaceOriginal: true },
   { title: "a byte-for-byte copy of a publication in another folder can be edited", path: "/fixture/other/Copy — v2.lgp", edited: true },
   { title: "a filename and hash bound to another connection cannot select read-only", differentConnection: true, edited: true },
@@ -183,7 +180,7 @@ for (const {
       </section>` }))
     await showPackageViewProgress(page, url, path)
     await page.goto(url)
-    await page.evaluate(({ path, initial, replacement, dirtyOnWritableOpen, journalChange, removed, oversized, homeBlocker, latePrompt }) => {
+    await page.evaluate(({ path, initial, replacement, dirtyOnWritableOpen, journalChange, removed, oversized, homeBlocker, manualClose }) => {
       const files = globalThis.fixtureFiles = new Map([[path, initial]])
       let journalConfirmed = false
       let blocker
@@ -287,16 +284,18 @@ for (const {
       }
       const map = {
         FServerConnection: { UserName: "fixture", Session: session, get Connected() { return authenticated } },
-        PackageNodes: { get Count() { return Number(Boolean(node)) }, Items: () => node },
+        PackageNodes: {
+          get Count() { return Number(Boolean(node)) + Number(Boolean(globalThis.secondFixturePackage)) },
+          Items: index => index === 0 && node ? node : globalThis.secondFixturePackage,
+        },
         async ClosePackage(closingNode) {
           if (closingNode !== node) return false
           if (modified) {
-            if (latePrompt) await new Promise(resolve => { globalThis.showFixtureClosePrompt = resolve })
             const dialog = document.createElement("section")
             dialog.setAttribute("role", "dialog")
             const message = document.createElement("p")
             message.dataset.tid = "msgbox;cnt;cnt;cmp"
-            message.textContent = 'Сохранить изменения в пакете "Copy"?'
+            message.textContent = manualClose === "english" ? 'Save changes to package "Copy"?' : 'Сохранить изменения в пакете "Copy"?'
             dialog.append(message)
             const choice = await new Promise(resolve => {
               for (const label of ["Yes", "No", "Cancel"]) {
@@ -307,8 +306,6 @@ for (const {
                 dialog.append(button)
               }
               document.body.append(dialog)
-              // Attempt an answer in the same task as the late dialog mount.
-              if (latePrompt) dialog.querySelector('[data-tid="msgbox;tlb;yes"]').click()
             })
             dialog.remove()
             if (choice === "Cancel") return false
@@ -365,7 +362,7 @@ for (const {
       path, initial: [...(journalChange === "stale" ? priorVersion : journalChange === "new" ? ordinary : version)],
       replacement: journalChange && journalChange !== "after-open" ? [...marked] : replacement && [...replacement],
       dirtyOnWritableOpen: !edited, journalChange, removed: change === "deleted", oversized, homeBlocker,
-      latePrompt: expiredClose === "late",
+      manualClose,
     })
     let viewPath = path
     if (replaceOriginal) {
@@ -436,65 +433,49 @@ for (const {
       const edit = page.getByRole("button", { name: "Edit workflow" })
       assert.equal(await edit.isEnabled(), true)
       await edit.click()
-      await assert.rejects(view.close(), { code: "package_busy" })
+      assert.equal(await view.close(), "viewer-open")
       assert.equal(await page.getByText("Edited diagram", { exact: true }).isVisible(), true)
       assert.equal(await page.getByLabel("Login").isVisible(), false)
       if (!oversized) assert.equal(await view.readReview(path), version.toString("base64"))
     }
-    if (expiredClose) {
-      const prompt = page.getByRole("dialog").filter({ hasText: /Сохранить изменения в пакете/ })
-      await page.clock.install({ time: Date.now() })
-      const result = view.close(undefined, { promptUntil: Date.now() + 5000 })
-      void result.catch(() => {})
-      try {
-        if (expiredClose === "late") {
-          await page.waitForFunction(() => typeof globalThis.showFixtureClosePrompt === "function", undefined, { timeout: 5000 })
-          await page.clock.fastForward(6000)
-          await page.evaluate(() => globalThis.showFixtureClosePrompt())
-        } else {
-          await Promise.race([prompt.waitFor({ timeout: 5000 }), result])
-          await page.clock.fastForward(6000)
-        }
-        await prompt.waitFor({ state: "hidden", timeout: 3000 })
-        assert.equal(await result, "cancelled")
-        assert.deepEqual(await page.evaluate(path => globalThis.fixtureFiles.get(path), path), [...version])
-        assert.equal(await page.getByText("Edited diagram", { exact: true }).isVisible(), true)
-        assert.equal(await page.getByLabel("Login").isVisible(), false)
-      } finally {
-        if (await prompt.isVisible()) await prompt.getByRole("button", { name: "Cancel" }).click()
-      }
-    } else if (closeChoice) {
+    if (manualClose) {
+      if (manualClose === "multiple") await page.evaluate(() => {
+        globalThis.secondFixturePackage = { PackageFileName: "/fixture/Other.lgp", ReadOnly: false }
+      })
+      const dialog = page.getByRole("dialog")
+      assert.equal(await view.close(undefined, { focus: true }), "viewer-open")
+      assert.equal(await dialog.isVisible(), false)
+      assert.equal(await page.getByLabel("Login").isVisible(), false)
+      assert.match(await page.getByRole("status").innerText(), /Закройте открытые пакеты/)
+      if (manualClose === "multiple") return
+    }
+    if (closeChoice) {
       const close = page.getByRole("button", { name: "Закрыть окно" })
-      const prompt = page.getByRole("dialog").filter({ hasText: /Сохранить изменения в пакете/ })
+      const prompt = page.getByRole("dialog").filter({ hasText: /Сохранить изменения в пакете|Save changes to package/ })
       const startClose = async () => {
-        if (externalClose) {
-          const result = view.close(undefined, { promptUntil: Date.now() + 5000 })
-          await Promise.race([prompt.waitFor({ timeout: 5000 }), result])
-          return { result }
-        }
         await close.click()
         await prompt.waitFor({ timeout: 5000 })
-        return { result: closedFromWindow.promise }
       }
-      let closing = await startClose()
+      await startClose()
       assert.equal(await page.locator("#loginom-package-view").isVisible(), false)
-      if (path.includes("/Копии агента/"))
-        assert.equal(await view.readReview(path), version.toString("base64"))
+      if (path.includes("/Копии агента/")) {
+        const reads = await Promise.all([view.readReview(path), view.readReview(path)])
+        assert.deepEqual(reads, [version.toString("base64"), version.toString("base64")])
+      }
       if (edited) {
-        const cleanup = externalClose ? assert.rejects(
+        assert.equal(await view.close(), "viewer-open")
+        await assert.rejects(
           closeManagedResources({ packageView: view, browser: { close: () => page.close() } }, []),
           { message: "LOGINOM_PACKAGE_VIEW_CLOSE_BLOCKED" },
-        ) : undefined
+        )
         await prompt.getByRole("button", { name: "Cancel" }).click()
-        if (externalClose) assert.equal(await closing.result, "cancelled")
-        await cleanup
         await page.getByText("Пакет открыт в Loginom", { exact: true }).waitFor()
         assert.equal(await page.getByText("Edited diagram", { exact: true }).isVisible(), true)
         assert.equal(await page.getByLabel("Login").isVisible(), false)
-        closing = await startClose()
+        await startClose()
       }
       await prompt.getByRole("button", { name: closeChoice }).click()
-      assert.equal(await closing.result, "closed")
+      assert.equal(await closedFromWindow.promise, "closed")
       assert.equal(await page.getByLabel("Login").isVisible(), true)
       const saved = await page.evaluate(path => globalThis.fixtureFiles.get(path), path)
       assert.deepEqual(saved, closeChoice === "Yes" ? [...version, 0x7f] : [...version])

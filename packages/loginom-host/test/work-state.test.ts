@@ -116,19 +116,18 @@ async function fixture(desktopWindow = false, coldReviewDelay = 0) {
         process.send({ id: message.id, result: true }, () => process.disconnect());
       }
       if (message.operation === 'closePackageView') {
-        if (!viewing || !(Number.isSafeInteger(message.input) && message.input > Date.now()) && existsSync(${JSON.stringify(dirtyViewer)}))
+        if (!viewing)
           return process.send({ id: message.id, error: 'LOGINOM_PACKAGE_VIEW_CLOSE_BLOCKED' });
-        if (existsSync(${JSON.stringify(dirtyViewer)}) && readFileSync(${JSON.stringify(dirtyViewer)}, 'utf8') === 'unsaved')
-          return send('cancelled');
         if (existsSync(${JSON.stringify(dirtyViewer)}) && readFileSync(${JSON.stringify(dirtyViewer)}, 'utf8') === 'hold') {
           const watcher = watch(${JSON.stringify(dirtyViewer)}, () => {
             if (readFileSync(${JSON.stringify(dirtyViewer)}, 'utf8') !== 'cancel') return;
             watcher.close();
-            send('cancelled');
+            send('viewer-open');
           });
           appendFileSync(${JSON.stringify(viewerEvents)}, 'prompt\\n');
           return;
         }
+        if (existsSync(${JSON.stringify(dirtyViewer)})) return send('viewer-open');
         appendFileSync(${JSON.stringify(viewerEvents)}, 'logout\\n');
         return send('closed');
       }
@@ -203,9 +202,9 @@ test("review readback accepts a cold package reader that becomes ready after 31 
   }
 }, 65_000)
 
-test("the open original keeps the draft review readable while Desktop waits for the close prompt", async () => {
+test("the open original keeps the draft review readable while Desktop waits for the close check", async () => {
   const f = await fixture()
-  let quitting: Promise<boolean> | undefined
+  let quitting: ReturnType<typeof f.host.preparePackageQuit> | undefined
   try {
     const { originalPath, input } = await writeDraftReview(f.root, SessionID.make("ses_quit_review"))
     await Bun.write(f.dirtyViewer, "hold")
@@ -222,13 +221,25 @@ test("the open original keeps the draft review readable while Desktop waits for 
       watcher.close()
     }
     expect(await readFile(f.viewerEvents, "utf8")).toBe("prompt\n")
-    expect(await f.host.packageCopyStatus(input)).toEqual({ kind: "draft" })
+    expect(await Promise.all([f.host.packageCopyStatus(input), f.host.packageCopyStatus(input)]))
+      .toEqual([{ kind: "draft" }, { kind: "draft" }])
   } finally {
     if (quitting) {
       await Bun.write(f.dirtyViewer, "cancel")
-      expect(await quitting).toBe(false)
+      expect(await quitting).toBe("viewer-open")
     }
     await rm(f.dirtyViewer, { force: true })
+    await f.close()
+  }
+}, 20_000)
+
+test("a viewer without review bytes falls back to the saved file during ordinary work", async () => {
+  const f = await fixture()
+  try {
+    const { input } = await writeDraftReview(f.root, SessionID.make("ses_viewer_review_fallback"))
+    expect(await f.host.openPackageView(1, input.copyPath)).toBe("opened")
+    expect(await f.host.packageCopyStatus(input)).toEqual({ kind: "draft" })
+  } finally {
     await f.close()
   }
 }, 20_000)
@@ -262,7 +273,7 @@ test.each([
   }
 }, 20_000)
 
-test("viewer confirmation lets replacement and app quit proceed, while Cancel keeps the viewer open", async () => {
+test("a writable viewer asks for manual close before replacement or Desktop quit", async () => {
   const f = await fixture()
   const path = "/user/package.lgp"
   const switchConnection = async () => {
@@ -279,7 +290,7 @@ test("viewer confirmation lets replacement and app quit proceed, while Cancel ke
   try {
     await Bun.write(f.dirtyViewer, "unsaved")
     expect(await f.host.openPackageView(1, path)).toBe("opened")
-    expect(await f.host.preparePackageQuit("dirty-preview")).toBe(false)
+    expect(await f.host.preparePackageQuit("dirty-preview")).toBe("viewer-open")
     await expect(f.host.close()).rejects.toThrow("LOGINOM_PACKAGE_VIEW_CLOSE_BLOCKED")
     await switchConnection()
     expect(await f.host.api.status()).toMatchObject({ generation: 1, username: "user" })
@@ -295,6 +306,8 @@ test("viewer confirmation lets replacement and app quit proceed, while Cancel ke
 
     await Bun.write(f.dirtyViewer, "discard")
     expect(await f.host.openPackageView(connection.generation, path)).toBe("opened")
+    expect(await f.host.closeOwnedPackageView(connection.generation, path, true)).toBe("viewer-open")
+    await rm(f.dirtyViewer)
     expect(await f.host.closeOwnedPackageView(connection.generation, path, true)).toBe("closed")
     expect(await f.host.openPackageView(connection.generation, path)).toBe("opened")
     expect(await f.host.preparePackageQuit("confirmed-preview")).toBe(true)

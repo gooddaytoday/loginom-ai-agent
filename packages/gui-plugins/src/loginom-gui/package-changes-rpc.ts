@@ -61,6 +61,7 @@ export const decodeEmpty = Schema.decodeUnknownSync(CopyEmpty, { onExcessPropert
 const RpcError = Schema.Struct({ type: Schema.String, data: Schema.optionalKey(Schema.Unknown) })
 
 const decodeAccessDenied = Schema.decodeUnknownOption(CopyAccessDenied)
+
 const decodeBusy = Schema.decodeUnknownOption(CopyBusy)
 
 export const decodeRpcError = Schema.decodeUnknownOption(RpcError)
@@ -69,8 +70,12 @@ export function rpcFailure(failure: typeof RpcError.Type | undefined, action?: A
   switch (failure?.type) {
     case "package_busy": {
       const busy = Option.getOrUndefined(decodeBusy(failure.data))
-      return busy?.kind !== "other_conversation" && busy?.next_step === "close_original_and_retry" ? "originalBusy" : "busy"
+
+      if (busy?.kind === "viewer_open") return "viewerOpen"
+
+      return busy && "next_step" in busy && busy.next_step === "close_original_and_retry" ? "originalBusy" : "busy"
     }
+
     case "path_exists":
       return "exists"
     case "access_denied":

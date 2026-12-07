@@ -44,6 +44,7 @@ export type CopyRequest = typeof CopyRequest.Type
 
 const CloseOriginal = Schema.optionalKey(Schema.Literal("close_original_and_retry"))
 export const CopyBusy = Schema.Union([
+  Schema.Struct({ packagePath: PackagePath, kind: Schema.Literal("viewer_open") }),
   Schema.Struct({ packagePath: PackagePath, kind: Schema.Literal("other_conversation"), sessionID: SessionID }),
   Schema.Struct({ packagePath: PackagePath, kind: Schema.Literal("other_loginom_session"), next_step: CloseOriginal }),
   Schema.Struct({

@@ -1239,6 +1239,7 @@ export default {
   "changes.error.tooLarge": "The package is too large for this action.",
   "changes.error.busy": "The package is busy. Close it in Loginom and try again.",
   "changes.error.originalBusy": "The original package is busy. Close it in Loginom and try again.",
+  "changes.error.viewerOpen": "Close the open packages in the Loginom viewer and try again.",
   "changes.error.exists": "A package already exists at this path.",
   "changes.error.forbidden": "You do not have permission for this action.",
   "changes.error.saveForbidden": "You do not have permission to save a new version in “{{folder}}”.",

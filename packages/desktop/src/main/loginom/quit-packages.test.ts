@@ -13,11 +13,13 @@ const conversation = (modified: boolean | null) => ({
 
 test("Desktop quits without a dialog when package inventory becomes available with no packages", async () => {
   let initializing = true
+
   const allowed = await confirmPackageQuit({
     rpc: {
       call: async ({ method }) => {
         if (method === "prepareQuit") return { output: true }
         expect(method).toBe("active")
+
         if (!initializing) return { output: [] }
         initializing = false
         throw Object.assign(new Error("RPC is unavailable"), { type: "rpc.unavailable" })
@@ -28,6 +30,31 @@ test("Desktop quits without a dialog when package inventory becomes available wi
   })
 
   expect(allowed).toBe(true)
+})
+
+test("Desktop tells the user to close the Loginom viewer before quitting", async () => {
+  const notices: string[] = []
+  const requests: string[] = []
+
+  const allowed = await confirmPackageQuit({
+    rpc: {
+      call: async ({ method }) => {
+        requests.push(method)
+
+        if (method === "active") return { output: [] }
+
+        if (method === "prepareQuit") return { output: "viewer-open" }
+
+        return { output: true }
+      },
+    },
+    ask: async () => { throw Error("Unexpected quit dialog") },
+    failed: async (key) => { notices.push(key) },
+  })
+
+  expect(allowed).toBe(false)
+  expect(requests).toEqual(["active", "prepareQuit", "releaseQuit"])
+  expect(notices).toEqual(["viewerOpen"])
 })
 
 test.each(["quitUnchecked", "cancel"] as const)("Desktop honors %s when package inventory fails", async (decision) => {
@@ -41,6 +68,7 @@ test.each(["quitUnchecked", "cancel"] as const)("Desktop honors %s when package 
     ask: async (prompt, choices) => {
       expect(prompt).toEqual({ kind: "unknown" })
       expect(choices).toEqual(["quitUnchecked", "cancel"])
+
       return decision
     },
     failed: async (key) => { throw Error(key) },
@@ -55,30 +83,40 @@ test.each([
   { name: "a new package after confirmation", choice: "discard", newPackage: true, allowed: false },
 ] as const)("incomplete inventory protects known unsaved packages: $name", async (row) => {
   const prompts: string[] = []
+
   const inventory = [
     { ...conversation(true), sessionID: "ses_other", state: null },
     conversation(true),
   ]
+
   const closed: unknown[] = []
   const notices: string[] = []
+
   const allowed = await confirmPackageQuit({
     rpc: {
       call: async ({ method, input }) => {
         if (method === "active") return { output: inventory }
+
         if (method === "prepareQuit") return { output: true }
         expect(method).toBe("close")
         closed.push(input)
+
         return { output: { status: "closed" } }
       },
     },
     ask: async ({ kind }, choices) => {
       prompts.push(kind)
+
       if (kind === "unsaved") {
         expect(choices).toEqual(["save", "discard", "cancel"])
+
         return row.choice
       }
+
       expect(choices).toEqual(["quitUnchecked", "cancel"])
+
       if (row.newPackage) inventory.push({ ...conversation(true), sessionID: "ses_new" })
+
       return "quitUnchecked"
     },
     failed: async (key) => { notices.push(key) },
@@ -97,6 +135,7 @@ test.each([true, false])("partial inventory checks whether A was edited again wh
   const saved: unknown[] = []
   const notices: string[] = []
   const preparations: unknown[] = []
+
   const allowed = await confirmPackageQuit({
     rpc: {
       call: async ({ method, input }) => {
@@ -106,13 +145,17 @@ test.each([true, false])("partial inventory checks whether A was edited again wh
           case "save": {
             const target = saved.length ? b : a
             expect(input).toMatchObject({ sessionID: target.sessionID })
+
             if (target === b) a.state.modified = editedAgain
             target.state.modified = false
             saved.push(target.sessionID)
+
             return { output: { status: "saved", lastSave: { path: target.state.path, confirmedAt: 101 } } }
           }
+
           case "prepareQuit":
             preparations.push(input)
+
             return { output: !a.state.modified && !b.state.modified }
           case "releaseQuit":
             return { output: true }
@@ -216,6 +259,7 @@ test.each([
         requests.push(request.method)
 
         if (request.method === "active") return { output: [conversation(row.modified)] }
+
         if (request.method === "prepareQuit") return { output: true }
 
         const target = { sessionID: "ses_chat", path, targetId: "original" }
@@ -244,26 +288,34 @@ test.each([
 test.each(["during-dialog", "replacement", "after-close", "after-clean-inventory", "foreign"])(
   "Desktop does not quit when an unapproved package is present: %s",
   async (when) => {
-    let inventory = [{ ...conversation(when !== "after-clean-inventory"), ...(when === "foreign" ? { state: null } : {}) }]
+    const initial = conversation(when !== "after-clean-inventory")
+    let inventory = [when === "foreign" ? { ...initial, state: null } : initial]
     const closed: unknown[] = []
     const attempts: unknown[] = []
     const released: unknown[] = []
     const notices: string[] = []
+
     const allowed = await confirmPackageQuit({
       rpc: {
         call: async (request) => {
           if (request.method === "active") return { output: inventory }
+
           if (request.method === "close") {
             closed.push(request.input)
             inventory = [{ ...conversation(true), sessionID: "new_session" }]
+
             return { output: { status: "closed" } }
           }
+
           if (request.method === "releaseQuit") {
             released.push(request.input)
+
             return { output: true }
           }
+
           expect(request.method).toBe("prepareQuit")
           attempts.push(request.input)
+
           return { output: false }
         },
       },
@@ -271,14 +323,19 @@ test.each(["during-dialog", "replacement", "after-close", "after-clean-inventory
         if (when === "foreign") {
           expect(kind).toBe("unknown")
           expect(choices).toEqual(["quitUnchecked", "cancel"])
+
           return "cancel"
         }
+
         if (when === "during-dialog") inventory = [...inventory, { ...conversation(true), sessionID: "new_session" }]
+
         if (when === "replacement") inventory = [{ ...conversation(true), state: { ...conversation(true).state, targetId: "replacement" } }]
+
         return "discard"
       },
       failed: async (key) => { notices.push(key) },
     })
+
     expect(allowed).toBe(false)
     expect(closed).toHaveLength(when === "after-close" ? 1 : 0)
     expect(attempts).toHaveLength(when === "after-close" || when === "after-clean-inventory" ? 1 : 0)
@@ -289,6 +346,7 @@ test.each(["during-dialog", "replacement", "after-close", "after-clean-inventory
 
 test.each(["discard", "cancel"] as const)("Desktop asks about each package by name, second choice: %s", async (second) => {
   const otherPath = "C:\\packages\\other.lgp"
+
   const inventory = [
     { ...conversation(true), workspaceID: "wrk_first" },
     {
@@ -299,20 +357,26 @@ test.each(["discard", "cancel"] as const)("Desktop asks about each package by na
       state: { open: true, path: otherPath, modified: true, targetId: "other-instance" },
     },
   ]
+
   const prompts: unknown[] = []
   const actions: unknown[] = []
+
   const allowed = await confirmPackageQuit({
     rpc: {
       call: async ({ method, location, input }) => {
         if (method === "active") return { output: inventory }
         actions.push({ method, location, ...(method !== "prepareQuit" && { input }) })
+
         if (method === "save") return { output: { status: "saved", lastSave: { path, confirmedAt: 101 } } }
+
         if (method === "close") return { output: { status: "closed" } }
+
         return { output: true }
       },
     },
     ask: async (prompt) => {
       prompts.push(prompt)
+
       return prompts.length === 1 ? "save" : second
     },
     failed: async (key) => { throw Error(key) },

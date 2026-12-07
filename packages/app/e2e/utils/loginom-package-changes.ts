@@ -46,6 +46,7 @@ const decodeRequest = Schema.decodeUnknownOption(Schema.Struct({ input: Schema.J
 const decodeRecord = Schema.decodeUnknownOption(Schema.Struct({ recordID: Schema.String }))
 
 const decodePath = Schema.decodeUnknownOption(Schema.Struct({ path: Schema.String }))
+
 const decodeSaveSelection = Schema.decodeUnknownOption(Schema.Struct({ fingerprint: Schema.optionalKey(Schema.String) }))
 
 const evidence = (executionId: string, rowCount: number) => ({
@@ -99,7 +100,7 @@ export async function setupPackageChanges(
   page: Page,
   options: {
     width?: number
-    busy?: boolean
+    busy?: "other_loginom_session" | "viewer_open"
     stale?: boolean
     stopped?: "idle" | "assistant"
     running?: boolean
@@ -134,6 +135,7 @@ export async function setupPackageChanges(
   const calls: { method: string; input: unknown }[] = []
   let statusReads = 0
   const state = options.state ?? packageChangesState()
+
   const recordInterruptedReplace = (outcome: CopyOutcome) => {
     state.outcome = {
       kind: "pending",
@@ -226,6 +228,7 @@ export async function setupPackageChanges(
   const savedReceipt = (operationId: string) => ({
     v: 1, operationId, state: "settled", status: "SUCCEEDED", kind: "save", evidence: [{ kind: "saved", path: copy }],
   })
+
   const messages = [
     userMessage([userText("Внеси улучшения в сценарий продаж.")]),
     assistantMessage([
@@ -328,7 +331,7 @@ export async function setupPackageChanges(
         return new MockRpcError({
           type: "package_busy",
           message: "Пакет занят.",
-          data: { packagePath: original, kind: "other_loginom_session" },
+          data: { packagePath: original, kind: options.busy },
         })
 
       if (method === "replace-original" && options.changed)

@@ -2565,20 +2565,35 @@ test("keeps actions above all 150 changed node rows on a narrow screen", async (
   await expect(save).toBeInViewport()
 })
 
-test("keeps the draft when Loginom says the package is busy", async ({ page }) => {
-  const { card, calls, sessionID, revision, copy } = await setupPackageChanges(page, { busy: true })
-  await card.getByRole("button", { name: "Заменить исходный…" }).click()
-  await page
-    .getByRole("dialog", { name: "Заменить исходный пакет?" })
-    .getByRole("button", { name: "Заменить", exact: true })
-    .click()
-  await expect(card.getByRole("alert")).toHaveText("Пакет занят. Закройте его в Loginom и попробуйте ещё раз.")
-  await expect(card.getByRole("button", { name: "Сохранить новой версией" })).toBeEnabled()
-  await expect(card.getByRole("button", { name: "Вернуть прежнюю версию" })).toHaveCount(0)
-  expect(calls).toEqual([
-    { method: "replace-original", input: { sessionID, sourcePath: copy, fingerprint: revision, confirmed: true } },
-  ])
-})
+for (const [busy, text] of [
+  ["other_loginom_session", "Пакет занят. Закройте его в Loginom и попробуйте ещё раз."],
+  ["viewer_open", "Закройте открытые пакеты в окне просмотра Loginom и повторите действие."],
+] as const) {
+  test(`D4c keeps the draft after replacement is blocked by ${busy}`, async ({ page }, testInfo) => {
+    const { card, calls, sessionID, revision, copy } = await setupPackageChanges(page, { busy })
+    await card.getByRole("button", { name: "Заменить исходный…" }).click()
+    await page
+      .getByRole("dialog", { name: "Заменить исходный пакет?" })
+      .getByRole("button", { name: "Заменить", exact: true })
+      .click()
+
+    const notice = card.getByRole("alert")
+    await expect(notice).toHaveText(text)
+    await expect(card.getByRole("button", { name: "Сохранить новой версией" })).toBeEnabled()
+    await expect(card.getByRole("button", { name: "Вернуть прежнюю версию" })).toHaveCount(0)
+    expect(calls).toEqual([
+      { method: "replace-original", input: { sessionID, sourcePath: copy, fingerprint: revision, confirmed: true } },
+    ])
+
+    if (busy === "viewer_open") {
+      for (const width of [1280, 390]) {
+        await page.setViewportSize({ width, height: 900 })
+        await notice.scrollIntoViewIfNeeded()
+        await page.screenshot({ path: testInfo.outputPath(`viewer-open-${width}.png`), animations: "disabled" })
+      }
+    }
+  })
+}
 
 for (const newTimeline of [false, true]) {
   const name = newTimeline ? "new timeline" : "original timeline"
