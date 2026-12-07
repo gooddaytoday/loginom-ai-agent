@@ -613,17 +613,21 @@
         "packages/desktop/src/main/service/background-service-machine.test.ts",
         "packages/desktop/src/main/service/desktop-cli.ts",
         "packages/desktop/src/main/service/cli-stages.ts",
-        "packages/desktop/src/main/service/cli-stages.test.ts"
+        "packages/desktop/src/main/service/cli-stages.test.ts",
+        "packages/desktop/src/main/service/service-identity.ts",
+        "packages/desktop/src/main/service/service-identity.test.ts"
       ],
       "notes": {
         "packages/client/src/service.ts": "LAB-3292: let callers opt out of competing service starts.",
         "packages/client/src/effect/service.ts": "LAB-3292: honor the competing-start option in the Effect client.",
         "packages/client/src/promise/service.ts": "LAB-3292: honor the competing-start option in the Promise client.",
-        "packages/desktop/src/main/service/background-service.ts": "LAB-3292: use a single contender and decode the migration error from service stderr. LAB-3816: gate Windows adoption on proxy detection, compare the incumbent's proxy route including exclusions, and retry while the Location registers its status RPC.",
+        "packages/desktop/src/main/service/background-service.ts": "LAB-3292: use a single contender and decode the migration error from service stderr. LAB-3816: gate Windows adoption on proxy detection, compare the incumbent's proxy route including exclusions, and retry while the Location registers its status RPC. LAB-4224: log when shutdown leaves an unowned service running.",
         "packages/desktop/src/main/service/background-service-machine.ts": "LAB-3292: keep the migration failure for the lifetime of the Desktop connection.",
         "packages/desktop/src/main/service/desktop-cli.ts": "LAB-4224: validate the staged CLI through the staging module before returning the packaged command.",
-        "packages/desktop/src/main/service/cli-stages.ts": "LAB-4224: validate staged bytes by SHA-256, replace a stale CLI atomically, and report a blocked replacement.",
+        "packages/desktop/src/main/service/cli-stages.ts": "LAB-4224: validate staged bytes by SHA-256 with 1 MiB reads, replace a stale CLI atomically, and report a blocked replacement.",
         "packages/desktop/src/main/service/cli-stages.test.ts": "LAB-4224: cover same-version refresh, reuse, and recovery after a blocked replacement.",
+        "packages/desktop/src/main/service/service-identity.ts": "LAB-4224: stop a service only when this Desktop claimed it and still owns it.",
+        "packages/desktop/src/main/service/service-identity.test.ts": "LAB-4224: keep a running, unclaimed service and its registration when restarting from a startup failure.",
         "packages/client/package.json": "LAB-3228: run client tests with both the default and browser Solid store conditions.",
         "packages/cli/src/services/service-registration.ts": "LAB-2976: distinguish a live owner's registration conflict so the contender can recognize an incumbent published during startup.",
         "packages/cli/test/service.test.ts": "LAB-2976: publish a competing registration after the contender's missed probe and check that it leaves the incumbent running.",
@@ -821,7 +825,7 @@
     {
       "id": "CAT-34",
       "title": "Desktop quit confirmation before stopping the background service (S10-11)",
-      "note": "Shared Russian runtime strings are classified by CAT-25; keep the S10-11 keys documented here.",
+      "note": "Shared Russian runtime strings are classified by CAT-25; keep the S10-11 keys documented here. LAB-4224: packages/app/src/runtime/i18n/desktop-native.ts explains how to recover from a blocked CLI update.",
       "paths": [
         "packages/desktop/src/main/lifecycle/index.ts",
         "packages/desktop/src/main/lifecycle/machine.ts",
@@ -838,7 +842,7 @@
       "notes": {
         "packages/desktop/src/main/lifecycle/index.ts": "LAB-2869: close the renderer windows before stopping the service on quit so they release their event streams and pending requests.",
         "packages/desktop/src/main/loginom/quit-packages.ts": "LAB-2856: retry inventory while the Location RPC registers. After approval of incomplete inventory, keep the final quit barrier for every Runtime outside the unreadable conversations.",
-        "packages/app/src/runtime/i18n/desktop-native.ts": "LAB-2856: add the quit-without-checking label, with Russian copy in CAT-25. LAB-3578: name the window reload action in the native menu. LAB-4224: explain how to recover from a blocked CLI update.",
+        "packages/app/src/runtime/i18n/desktop-native.ts": "LAB-2856: add the quit-without-checking label, with Russian copy in CAT-25. LAB-3578: name the window reload action in the native menu.",
         "packages/desktop/test/loginom/desktop-window.mjs": "LAB-2856: verify that closing the last window stops the service and exercise both quit dialogs. LAB-3202: send clicks from the Electron main process because the quit dialog closes on selection. LAB-3236: distinguish a running service from an exited process awaiting reaping on Linux. LAB-3292: exercise the recovery actions, both localized guide links, complete Desktop restart, a documented retry after restoring 0.4, split database files and unreadable SQLite in a built app. LAB-3726: check Desktop logs on a normal close and on an unexpected service loss. LAB-3817: open the first-launch draft after a transient catalog timeout and offer Restart on a persistent timeout with a mounted project row.",
         "packages/desktop/test/system-proxy.fixture.ts": "LAB-3816: verify Windows proxy timeout and retry, changed and direct routes, added and removed proxy exclusions, and adoption once a cold Location publishes proxy status."
       }

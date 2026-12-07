@@ -76,7 +76,11 @@ export const layer = Layer.effect(
         // Loginom AI Agent (B4.10): the app's quit waits for this stop (`lifecycle/index.ts`).
         stop: Effect.logInfo("stopping v2 CLI background service").pipe(
           Effect.andThen(Effect.tryPromise(stopService)),
-          Effect.andThen(Effect.logInfo("v2 CLI background service stopped")),
+          Effect.flatMap((stopped) =>
+            stopped
+              ? Effect.logInfo("v2 CLI background service stopped")
+              : Effect.logInfo("v2 CLI background service stop skipped", { reason: "no active claim" }),
+          ),
           Effect.catch((error) => Effect.logError("failed to stop v2 CLI background service", { error })),
         ),
       }),

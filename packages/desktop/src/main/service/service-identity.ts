@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs"
-import { mkdir, rename, rm, writeFile } from "node:fs/promises"
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises"
 import { homedir } from "node:os"
 import path from "node:path"
 import { productChannel, productSlug } from "@loginom-ai-agent/product"
@@ -52,6 +52,8 @@ export function ownerFile() {
   return path.join(path.dirname(serviceFile()), `service-${identity}.owner`)
 }
 
+let claimedOwner: string | undefined
+
 export async function claimService() {
   const file = ownerFile()
   const temp = `${file}.${process.pid}.tmp`
@@ -59,6 +61,7 @@ export async function claimService() {
   await mkdir(path.dirname(file), { recursive: true })
   await writeFile(temp, String(process.pid))
   await rename(temp, file)
+  claimedOwner = file
 }
 
 export function ownerEnvironment() {
@@ -96,16 +99,35 @@ export function serviceData() {
 }
 
 /**
- * Stops Desktop's own service, the one registered in `serviceFile()`, when the app quits (B4.10): the stop request of
- * B2.3b first, which lets the service close its plugins and Loginom runtimes on Windows too, then SIGTERM and SIGKILL if
- * it does not answer or exit in time. The service of OpenCode, of a CLI profile or of another channel is not touched.
+ * Stops a service this Desktop claimed. Startup can fail before the claim while its predecessor's service is still
+ * registered. Leave that service and its owner file alone. For our service, the existing stop request lets it close
+ * its plugins and Loginom runtimes (B4.10).
  */
 export async function stopService() {
+  const owner = ownerFile()
+  const file = serviceFile()
+
+  if (claimedOwner !== owner) return false
+
   const { Service } = await import("@opencode/client/service")
 
-  await Service.stop({ file: serviceFile() })
-  // Nobody owns a service that is gone; a service of another window must not find this window's pid.
-  await rm(ownerFile(), { force: true })
+  if (!(await stillOwnsService(owner))) return false
+
+  await Service.stop({ file })
+
+  if (await stillOwnsService(owner)) await rm(owner, { force: true })
+  claimedOwner = undefined
+
+  return true
+}
+
+async function stillOwnsService(file: string) {
+  const owner = await readFile(file, "utf8").catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return undefined
+    throw error
+  })
+
+  return owner === String(process.pid)
 }
 
 /**

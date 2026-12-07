@@ -48,7 +48,7 @@ export const installCli = Effect.fn("DesktopCli.install")(function* (input: {
 })
 
 function sha256(fs: FileSystem.FileSystem, file: string) {
-  return fs.stream(file).pipe(
+  return fs.stream(file, { chunkSize: 1024 * 1024 }).pipe(
     Stream.runFold(
       () => createHash("sha256"),
       (hash, chunk) => hash.update(chunk),
