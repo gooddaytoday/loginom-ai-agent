@@ -647,7 +647,9 @@ export function PackageChangesCard(props: {
 
   const status = () => {
     const value = outcome()
+
     if (pendingReplacement() && value.kind !== "replaced" && value.kind !== "restored") return ctx.t("changes.loading")
+
     if ("recovered" in value && value.recovered) return ctx.t("changes.recovered")
 
     switch (value.kind) {
