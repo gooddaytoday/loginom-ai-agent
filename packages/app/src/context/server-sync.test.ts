@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import type { OpencodeClient } from "@opencode-ai/sdk/v2/client"
 import type {
+  CommandInfo,
   McpListInput,
   McpResourceCatalogInput,
   SessionApi,
@@ -10,12 +11,48 @@ import type {
 import { QueryClient } from "@tanstack/solid-query"
 import { canDisposeDirectory, pickDirectoriesToEvict } from "./global-sync/eviction"
 import { estimateRootSessionTotal, loadRootSessions } from "./global-sync/session-load"
-import { loadActiveSessionsQuery, loadMcpQuery, loadMcpResourcesQuery, seedActiveSessionStatuses } from "./server-sync"
+import { createCommandRefresh, loadActiveSessionsQuery, loadMcpQuery, loadMcpResourcesQuery, seedActiveSessionStatuses } from "./server-sync"
 import { ServerScope } from "@/utils/server-scope"
 import { createServerSession } from "./server-session"
 import type { ServerApi } from "@/utils/server"
 
 type McpApi = ServerApi["mcp"]
+
+describe("command catalog refresh", () => {
+  const commands = (name: string): CommandInfo[] => [{ name, template: name }]
+
+  test("keeps the newest catalog per directory when responses finish in reverse order", async () => {
+    const older = Promise.withResolvers<CommandInfo[]>()
+    const newer = Promise.withResolvers<CommandInfo[]>()
+    const requests = [older, newer]
+    const commandRefresh = createCommandRefresh((directory) =>
+      directory === "/other" ? Promise.resolve(commands("other")) : requests.shift()!.promise,
+    )
+    const catalog = new Map<string, CommandInfo[]>()
+    const a = commandRefresh.refresh("/repo", (value) => catalog.set("/repo", value))
+    const b = commandRefresh.refresh("/repo", (value) => catalog.set("/repo", value))
+    await commandRefresh.refresh("/other", (value) => catalog.set("/other", value))
+
+    newer.resolve(commands("new"))
+    await b
+    older.resolve(commands("old"))
+    await a
+
+    expect(catalog.get("/repo")).toEqual(commands("new"))
+    expect(catalog.get("/other")).toEqual(commands("other"))
+  })
+
+  test("discards pending data when the directory store is disposed", async () => {
+    const first = Promise.withResolvers<CommandInfo[]>()
+    const commandRefresh = createCommandRefresh(() => first.promise)
+    const received: CommandInfo[][] = []
+    const refresh = commandRefresh.refresh("/repo", (value) => received.push(value))
+    commandRefresh.discard("/repo")
+    first.resolve(commands("stale"))
+    await refresh
+    expect(received).toEqual([])
+  })
+})
 
 describe("MCP queries", () => {
   test("loads current servers for the requested location", async () => {
