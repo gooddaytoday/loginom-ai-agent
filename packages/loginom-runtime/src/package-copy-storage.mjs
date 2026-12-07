@@ -319,18 +319,18 @@ export function packageCopyStorage(page, {url, account}) {
         }
       }
     },
-    async close(path, discard) {
+    async close(path, discard, { prompt = false } = {}) {
       const state = await evaluate('workspace', path);
       if (!state) return;
-      if (state.running || state.modified && !discard)
+      if (state.running || state.modified && !discard && !prompt)
         throw new PackageCopyError('package_busy', {packagePath:path, kind:'read_only', lockMarker:'unknown'});
-      const handle = await page.evaluateHandle(native, {...input, mode:'close', path, discard});
+      const handle = await page.evaluateHandle(native, {...input, mode:'close', path, discard, prompt});
       try {
         if (!await handle.evaluate(value => !!value?.closed))
           throw Object.assign(new PackageCopyError('not_applied'), {noEffect:true});
         const reply = handle.evaluate(async value => await value.closed === true && value.bound()).catch(() => false);
         // Close may ask about the one owned draft. All other prompts remain in Loginom.
-        if (state.modified) {
+        if (state.modified && discard) {
           const no = page.locator('[data-tid^="msgbox"][data-tid$="tlb;no"]:visible');
           const message = page.locator('[data-tid^="msgbox"][data-tid$="cnt;cnt;cmp"]:visible');
           const text = await message.innerText({timeout:5_000});
@@ -340,14 +340,19 @@ export function packageCopyStorage(page, {url, account}) {
             throw uncertain();
           await no.click({timeout:5_000});
         }
-        if (!await reply || await evaluate('workspace', path)) throw uncertain();
+        const closed = await reply;
+        if (!closed) {
+          if (prompt && await evaluate('workspace', path)) return false;
+          throw uncertain();
+        }
+        if (await evaluate('workspace', path)) throw uncertain();
       } finally { await handle.dispose(); }
     },
   };
   async function digest(path) { return (await read(path, 0, {allowEmpty:path.endsWith('.part')}))?.hash ?? null; }
 }
 
-async function native({origin, pathname, account, mode, path, target, discard, guard, guardTarget, maxSize, verifyVersion, readOnly, settleUntil, expectedVersion}) {
+async function native({origin, pathname, account, mode, path, target, discard, prompt, guard, guardTarget, maxSize, verifyVersion, readOnly, settleUntil, expectedVersion}) {
   const app = globalThis.bg?.app;
   const form = app?.Application?.FInstance?.FMainForm;
   const map = form?.FMapTree;
@@ -418,7 +423,7 @@ async function native({origin, pathname, account, mode, path, target, discard, g
       if (!bound() || packageNode() !== node || node.Package !== pkg || typeof modified !== 'boolean'
           || typeof running !== 'boolean' || typeof node.ReadOnly !== 'boolean') throw Error('Package identity changed');
       if (mode === 'workspace') return {modified, running, name:node.DisplayName, readOnly:node.ReadOnly};
-      if (running || modified && !discard || dialogOpen()) return {error:'not_applied', noEffect:true};
+      if (running || modified && !discard && !prompt || dialogOpen()) return {error:'not_applied', noEffect:true};
       return {bound, closed:Promise.resolve(map.ClosePackage(node, false, true)).catch(() => false)};
     }
     const storage = await session.get_FileStorage();
