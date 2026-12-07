@@ -1,11 +1,18 @@
 import { expect, spyOn, test } from "bun:test"
 import childProcess from "node:child_process"
 import type { ChildProcess, ForkOptions } from "node:child_process"
-import { once } from "node:events"
-import { mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, symlink, writeFile } from "node:fs/promises"
+import { EventEmitter, once } from "node:events"
+import fs from "node:fs/promises"
+import { copyFile, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, symlink, writeFile } from "node:fs/promises"
 import { basename, dirname, join, resolve } from "node:path"
 import { tmpdir } from "node:os"
 import { supervise } from "../src/supervisor"
+import { createLoginomHost } from "../src/host"
+import { loginomHostPort } from "../src/host-port"
+import { transport } from "../src/transport"
+import { connectionStore } from "../src/connection/connection-store"
+import { credentials } from "../src/connection/credentials"
+import { stageKnowledgeFixture, waitForKnowledge } from "./fixtures/knowledge"
 
 // This child exercises the actual private transport independently of network/browser fixtures.
 test("private process transport preserves spaces and Unicode, rejects wrong generation and shuts down", async () => {
@@ -377,6 +384,157 @@ test.skipIf(process.platform !== "win32")(
     }
   }),
   20_000,
+)
+
+test.skipIf(process.platform !== "win32")(
+  "the next dock_prepare starts a fresh Runtime and sweeps a locked profile after Host SIGKILL",
+  () => windowsFixture(async (directory, node) => {
+    const resources = join(directory, "resources")
+    const root = join(directory, "host")
+    const temp = join(directory, "temp")
+    const unowned = join(temp, "lbOther1")
+    const report = join(directory, "first.json")
+    const fail = join(directory, "fail")
+    await mkdir(unowned, { recursive: true })
+    await writeFile(join(unowned, "sentinel"), "unowned")
+    await mkdir(join(resources, "bin"), { recursive: true })
+    await copyFile(node, join(resources, "bin", "node.exe"))
+    await stageKnowledgeFixture(resources)
+    await writeFile(join(resources, "resource-manifest.json"), "{}")
+    await writeFile(join(resources, "runtime/src/managed-entry.mjs"), `
+      import { existsSync, mkdirSync, renameSync, writeFileSync } from 'node:fs';
+      import { join } from 'node:path';
+      const report = ${JSON.stringify(report)};
+      const fail = ${JSON.stringify(fail)};
+      process.on('message', async ({ id, operation, input }) => {
+        if (operation === 'start') {
+          const profile = input.windowsBrowserProfile;
+          if (!existsSync(report)) {
+            setInterval(() => {}, 1000);
+            mkdirSync(join(profile, 'Default'));
+            writeFileSync(join(profile, 'Default', 'Cookies'), 'owned');
+            writeFileSync(report + '.tmp', JSON.stringify({ profile, pid: process.pid }));
+            renameSync(report + '.tmp', report);
+            while (!existsSync(fail)) await new Promise(resolve => setTimeout(resolve, 20));
+            process.send({ id, error: 'LOGINOM_RUNTIME_FAILED' }, () => process.disconnect());
+            return;
+          }
+          process.send({ id, result: { protocol: 1, generation: input.generation, chat: input.chat, ready: true } });
+        }
+        if (operation === 'call' && input.name === 'dock_prepare')
+          process.send({ id, result: { result: { prepared: true, pid: process.pid }, recoveryPending: false } });
+        if (operation === 'close') process.send({ id, result: { closed: true } }, () => process.disconnect());
+      });
+    `)
+    const codec = credentials("linux")
+    const store = connectionStore(join(root, "connection"), codec)
+    await store.stage({ generation: 1, revision: 1, url: "http://example.test", username: "test", password: "", apiKey: "" })
+    await store.activate(1)
+    const host = await createLoginomHost({ root, resources, codec, strictRecovery: true, headless: true,
+      environment: { ...process.env, TEMP: temp, TMP: temp } })
+    const requests = new EventEmitter()
+    const replies = new EventEmitter()
+    const port = loginomHostPort(
+      { postMessage: (value) => replies.emit("message", { data: value }), on: requests.on.bind(requests), start() {} },
+      host,
+    )
+    const client = transport({
+      postMessage: (value) => requests.emit("message", { data: value }), on: replies.on.bind(replies), start() {},
+    })
+    let first: Promise<unknown> | undefined
+    try {
+      await waitForKnowledge(host)
+      await client.request("acquire", { run: "one", session: "chat" })
+      await client.request("scope", {
+        run: "one", mode: "bind", scope: { taskMessageID: "msg_original", profile: "loginom-automation" },
+      })
+      const prepare = () => client.request("call", {
+        run: "one", name: "dock_prepare", args: { intent: "new_draft", timeout_ms: 20_000 }, userMessage: "msg_original",
+      })
+      const attempted = prepare()
+      first = attempted.catch(() => undefined)
+      const reported = AbortSignal.timeout(10_000)
+      while (!(await Bun.file(report).exists())) {
+        reported.throwIfAborted()
+        await Bun.sleep(20)
+      }
+      const { pid, profile } = await Bun.file(report).json()
+      const lock = holdLock(join(profile, "Default", "Cookies"), directory)
+      try {
+        await lock.held()
+        await writeFile(fail, "")
+        await expect(attempted).rejects.toThrow("LOGINOM_RUNTIME_CLEANUP_FAILED")
+      } finally {
+        await lock.release()
+      }
+      const runtime = join(root, "runtime")
+      const diagnostic = (await readdir(runtime)).find((name) => name.startsWith(`runtime-close-${pid}-`) && name.endsWith(".json"))
+      expect(diagnostic).toBeDefined()
+      expect(await Bun.file(join(runtime, diagnostic ?? "")).json()).toMatchObject({ closed_ack: false, exit_signal: "SIGKILL" })
+      expect(await readFile(join(profile, "Default", "Cookies"), "utf8")).toBe("owned")
+      const replacement = await prepare()
+      expect(replacement).toMatchObject({ prepared: true, pid: expect.any(Number) })
+      expect(replacement).not.toMatchObject({ pid })
+      // A replacement process performed the call, while the stale profile was swept.
+      await expect(stat(profile)).rejects.toMatchObject({ code: "ENOENT" })
+      expect(await readFile(join(unowned, "sentinel"), "utf8")).toBe("unowned")
+      await expect(host.close()).rejects.toThrow("LOGINOM_RUNTIME_CLEANUP_FAILED")
+      const healthyClose = (await readdir(runtime)).find((name) =>
+        name.startsWith("runtime-close-") && name.endsWith(".json") && name !== diagnostic)
+      expect(await Bun.file(join(runtime, healthyClose ?? "")).json()).toMatchObject({ closed_ack: true, exit_code: 0 })
+    } finally {
+      await writeFile(fail, "")
+      await first
+      client.close()
+      await port.close().catch(() => undefined)
+      await host.close().catch(() => undefined)
+    }
+  }),
+  40_000,
+)
+
+test.skipIf(process.platform !== "win32").each(["deadline", "abort"] as const)(
+  "Windows profile allocation leaves no worker or profile after startup %s",
+  (mode) => windowsFixture(async (directory, node) => {
+    const temp = join(directory, "temp")
+    await mkdir(temp)
+    const fixture = await windowsRuntime(directory, "acknowledge")
+    const mutations: { mkdtemp(path: string): Promise<string> } = fs
+    const original = mutations.mkdtemp
+    const entered = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const finished = Promise.withResolvers<string>()
+    const stalled = spyOn(mutations, "mkdtemp").mockImplementation(async (path) => {
+      entered.resolve()
+      await release.promise
+      const created = await original(path)
+      finished.resolve(created)
+      return created
+    })
+    const controller = new AbortController()
+    const startup = supervise({ ...launch(directory, node, fixture.entry, temp, temp),
+      startupDeadline: Date.now() + (mode === "deadline" ? 1_000 : 10_000) }, controller.signal)
+    const refused = startup.catch((error: unknown) => error)
+    try {
+      await entered.promise
+      if (mode === "abort") controller.abort(new Error("fixture abort"))
+      expect(await refused).toMatchObject(mode === "abort"
+        ? { message: "fixture abort", cancelled: true, cleanupConfirmed: true }
+        : { message: "LOGINOM_RUNTIME_TIMEOUT", cleanupConfirmed: true })
+      expect(await readdir(temp)).toEqual([])
+    } finally {
+      stalled.mockRestore()
+      release.resolve()
+    }
+    const created = await finished.promise
+    const deadline = AbortSignal.timeout(5_000)
+    while (await stat(created).then(() => true, () => false)) {
+      deadline.throwIfAborted()
+      await Bun.sleep(20)
+    }
+    expect(await Bun.file(join(directory, "report.json")).exists()).toBe(false)
+  }),
+  15_000,
 )
 
 test.skipIf(process.platform !== "win32")(

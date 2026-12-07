@@ -1,13 +1,46 @@
 import fs from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { dirname, join } from "node:path"
+import { basename, dirname, join } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
+import { Option, Schema } from "effect"
 
-type BrowserProfile = { root: string; path: string; rootId: string; id: string }
+const Profile = Schema.Struct({ root: Schema.String, path: Schema.String, rootId: Schema.String, id: Schema.String })
+type BrowserProfile = typeof Profile.Type
+const readProfile = Schema.decodeUnknownOption(Schema.fromJsonString(Profile))
+const retirementMarker = /^browser-retirement-[0-9a-f-]{36}\.json$/
+const retiring = new Set<string>()
 
 const driveQualified = /^[A-Za-z]:[\\/]/
 
-export async function ownWindowsBrowserProfile(environment: NodeJS.ProcessEnv) {
+export async function prepareWindowsBrowserProfile(
+  environment: NodeJS.ProcessEnv,
+  stateDir: string,
+  deadline: number,
+  signal?: AbortSignal,
+) {
+  const stop = new AbortController()
+  const allocation = signal ? AbortSignal.any([signal, stop.signal]) : stop.signal
+  let pending: Promise<BrowserProfile> | undefined
+  let profile: BrowserProfile | undefined
+  try {
+    profile = await beforeCleanupDeadline(deadline, () => {
+      pending = (async () => {
+        await sweepBrowserProfiles(stateDir, Math.min(deadline, performance.now() + 1_000), allocation)
+        return ownWindowsBrowserProfile(environment, allocation)
+      })()
+      return pending
+    }, signal)
+    return profile
+  } finally {
+    if (!profile) {
+      stop.abort()
+      // An already dispatched mkdtemp can finish after the caller has returned.
+      void pending?.then(discardEmptyProfile).catch(() => undefined)
+    }
+  }
+}
+
+async function ownWindowsBrowserProfile(environment: NodeJS.ProcessEnv, signal: AbortSignal) {
   const candidates = [
     { root: environment.TEMP },
     { root: environment.TMP },
@@ -15,52 +48,117 @@ export async function ownWindowsBrowserProfile(environment: NodeJS.ProcessEnv) {
     { root: tmpdir() },
   ]
   for (const { root, appFallback } of candidates) {
+    signal.throwIfAborted()
     if (!root || !driveQualified.test(root)) continue
     const profile = await (async () => {
-      if (!appFallback) return ownBrowserProfile(root)
+      if (!appFallback) return ownBrowserProfile(root, signal)
       const parent = await fs.realpath(root)
       if (!driveQualified.test(parent)) return
+      signal.throwIfAborted()
       const path = join(parent, "LoginomAIAgentTemp")
       await fs.mkdir(path, { mode: 0o700 }).catch((error: unknown) => {
         if (!error || typeof error !== "object" || !("code" in error) || error.code !== "EEXIST") throw error
       })
-      if (await fs.realpath(path) === path) return ownBrowserProfile(path)
+      if (await fs.realpath(path) === path) return ownBrowserProfile(path, signal)
     })().catch(() => undefined)
     if (profile) return profile
   }
   throw Error("LOGINOM_RUNTIME_FAILED")
 }
 
-export async function ownBrowserProfile(root: string) {
+export async function ownBrowserProfile(root: string, signal?: AbortSignal) {
+  signal?.throwIfAborted()
   const parent = await fs.realpath(root)
   if (process.platform === "win32" && !driveQualified.test(parent)) throw Error("LOGINOM_RUNTIME_FAILED")
   const rootStats = await fs.lstat(parent, { bigint: true })
   if (!plainDirectory(rootStats)) throw Error("LOGINOM_RUNTIME_FAILED")
   const rootId = identity(rootStats)
-  const created = await fs.mkdtemp(join(parent, "lb"))
-  const stats = await fs.lstat(created, { bigint: true })
-  const path = await fs.realpath(created)
-  if (dirname(path) !== parent || !plainDirectory(stats) || !(await sameDirectory(parent, rootId)))
-    throw Error("LOGINOM_RUNTIME_FAILED")
-  return { root: parent, path, rootId, id: identity(stats) } satisfies BrowserProfile
+  signal?.throwIfAborted()
+  const path = await fs.mkdtemp(join(parent, "lb"))
+  const stats = await fs.lstat(path, { bigint: true })
+  if (!plainDirectory(stats)) throw Error("LOGINOM_RUNTIME_FAILED")
+  const profile = { root: parent, path, rootId, id: identity(stats) }
+  try {
+    if (dirname(path) !== parent || await fs.realpath(path) !== path || !(await sameDirectory(parent, rootId)))
+      throw Error("LOGINOM_RUNTIME_FAILED")
+    signal?.throwIfAborted()
+    return profile
+  } catch (error) {
+    await discardEmptyProfile(profile)
+    throw error
+  }
 }
 
-export async function beforeCleanupDeadline<T>(deadline: number, work: () => Promise<T>) {
+async function discardEmptyProfile(profile: BrowserProfile) {
+  if (dirname(profile.path) !== profile.root || !(await sameDirectory(profile.root, profile.rootId))) return
+  const stats = await fs.lstat(profile.path, { bigint: true }).catch(() => undefined)
+  if (stats && plainDirectory(stats) && identity(stats) === profile.id)
+    await fs.rmdir(profile.path).catch(() => undefined)
+}
+
+export async function beforeCleanupDeadline<T>(deadline: number, work: () => Promise<T>, signal?: AbortSignal) {
   const left = deadline - performance.now()
-  if (left <= 0) return
-  let timer: ReturnType<typeof setTimeout> | undefined
-  const expired = new Promise<undefined>((resolve) => { timer = setTimeout(resolve, Math.ceil(left), undefined) })
+  if (left <= 0 || signal?.aborted) return
+  const expired = Promise.withResolvers<undefined>()
+  const expire = () => expired.resolve(undefined)
+  const timer = setTimeout(expire, Math.ceil(left))
+  signal?.addEventListener("abort", expire, { once: true })
   try {
-    const result = await Promise.race([work(), expired])
-    if (performance.now() < deadline) return result
+    const result = await Promise.race([work(), expired.promise])
+    if (!signal?.aborted && performance.now() < deadline) return result
   } finally {
     clearTimeout(timer)
+    signal?.removeEventListener("abort", expire)
   }
+}
+
+// Only confirmed Runtime exit makes a profile eligible for a later sweep.
+// The marker lives in Host state, outside the Chromium profile and TEMP.
+export async function retireClosedBrowserProfile(profile: BrowserProfile, stateDir: string, attempt: string, deadline: number) {
+  const marker = join(stateDir, `browser-retirement-${attempt}.json`)
+  const temporary = marker + ".tmp"
+  retiring.add(marker)
+  try {
+    const recorded = fs.writeFile(temporary, JSON.stringify(profile), { flag: "wx", mode: 0o600 })
+      .then(() => fs.rename(temporary, marker))
+      .catch(() => undefined)
+    const removed = await retireBrowserProfile(profile, deadline)
+    await beforeCleanupDeadline(deadline, () => removed
+      ? recorded.then(() => fs.unlink(marker).catch(() => undefined))
+      : recorded)
+    return removed
+  } finally {
+    retiring.delete(marker)
+  }
+}
+
+function sweepBrowserProfiles(stateDir: string, deadline: number, signal: AbortSignal) {
+  return beforeCleanupDeadline(deadline, async () => {
+    const names = await fs.readdir(stateDir).catch(() => [])
+    for (const name of names) {
+      if (signal.aborted || performance.now() >= deadline) return
+      if (!retirementMarker.test(name)) continue
+      const marker = join(stateDir, name)
+      if (retiring.has(marker)) continue
+      const markerDeadline = Math.min(deadline, performance.now() + 250)
+      await beforeCleanupDeadline(markerDeadline, async () => {
+        const stats = await fs.lstat(marker).catch(() => undefined)
+        if (!stats?.isFile() || stats.isSymbolicLink() || stats.size > 16_384 || signal.aborted || performance.now() >= markerDeadline) return
+        const profile = readProfile(await fs.readFile(marker, "utf8").catch(() => ""))
+        if (Option.isNone(profile) || signal.aborted) return
+        const { root, path } = profile.value
+        if (!driveQualified.test(root) || dirname(path) !== root || !/^lb[a-z0-9]{6}$/i.test(basename(path))) return
+        if (await retireBrowserProfile(profile.value, markerDeadline, 1) &&
+          performance.now() < markerDeadline && !signal.aborted)
+          await fs.unlink(marker).catch(() => undefined)
+      }, signal)
+    }
+  }, signal)
 }
 
 // Call only after confirmed worker exit. A missing profile counts as removed
 // only while its root still has the recorded identity.
-export function retireBrowserProfile(profile: BrowserProfile, deadline = performance.now() + 5_000) {
+export function retireBrowserProfile(profile: BrowserProfile, deadline = performance.now() + 5_000, attempts = 7) {
   return beforeCleanupDeadline(deadline, async () => {
     for (let attempt = 1; performance.now() < deadline; attempt++) {
       if (!(await sameDirectory(profile.root, profile.rootId))) return false
@@ -69,9 +167,9 @@ export function retireBrowserProfile(profile: BrowserProfile, deadline = perform
       if (stats === null) return true
       if (!stats || !plainDirectory(stats) || identity(stats) !== profile.id || await fs.realpath(profile.path).catch(() => undefined) !== profile.path)
         return false
-      if (attempt > 7 || performance.now() >= deadline) break
+      if (attempt > attempts || performance.now() >= deadline) break
       const removed = await removeDirectory(profile.path, deadline).then(() => true, () => false)
-      if (!removed && attempt < 7) await delay(Math.max(0, Math.min(attempt * 200, deadline - performance.now())))
+      if (!removed && attempt < attempts) await delay(Math.max(0, Math.min(attempt * 200, deadline - performance.now())))
     }
     return performance.now() < deadline ? false : undefined
   })

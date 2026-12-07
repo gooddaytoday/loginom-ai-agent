@@ -2,7 +2,7 @@ import childProcess from "node:child_process"
 import { randomUUID } from "node:crypto"
 import { appendFile, mkdir, rename, rm, writeFile } from "node:fs/promises"
 import { isAbsolute, join } from "node:path"
-import { beforeCleanupDeadline, ownWindowsBrowserProfile, retireBrowserProfile, retirePickerProfile } from "./browser-profile"
+import { beforeCleanupDeadline, prepareWindowsBrowserProfile, retireClosedBrowserProfile, retirePickerProfile } from "./browser-profile"
 import { hostError, hostException } from "./errors"
 import { runtimeNoProxyKey } from "./system-proxy/environment"
 import { startupDiagnostic } from "../../loginom-runtime/client/lib/catalog.mjs"
@@ -189,7 +189,7 @@ export async function supervise(input: Launch, signal?: AbortSignal, onWindow?: 
       diagnosticSecrets: [input.connection.apiKey, input.connection.password, input.connection.username] },
     { ...input, environment: undefined, closeDiagnosticsDir: undefined, protocol: 1,
       ...(input.validation ? { validationJournalByHost: true } : {}), ...(onWindow ? { observeWindow: true } : {}) },
-    Math.max(1, Math.min(input.packageView ? packageViewStartupTimeout : input.validation ? 210_000 : 120_000,
+    Math.max(0, Math.min(input.packageView ? packageViewStartupTimeout : input.validation ? 210_000 : 120_000,
       (input.startupDeadline ?? Infinity) - Date.now())),
     signal,
     // Both short sessions may have already submitted a login when cancelled.
@@ -251,6 +251,7 @@ async function superviseProcess(
   onWindow?: (value: unknown) => void,
   ownsBrowserProfile = false,
 ) {
+  const startupDeadline = performance.now() + timeout
   if (signal?.aborted) throw RuntimeStartupError.cancelledBeforeSpawn(signal)
   if (![input.node, input.entry, input.stateDir].every(isAbsolute)) throw new Error("LOGINOM_ABSOLUTE_PATH_REQUIRED")
   await mkdir(input.stateDir, { recursive: true, mode: 0o700 })
@@ -270,11 +271,17 @@ async function superviseProcess(
     if (attemptPath) await rename(attemptPath + ".expected", attemptPath + ".cancelled-before-spawn").catch(() => undefined)
     throw RuntimeStartupError.cancelledBeforeSpawn(signal)
   }
-  // Created atomically just before spawn; every later exit goes through close().
   const environment = runtimeEnvironment(input.environment ?? process.env)
-  const browserProfile = ownsBrowserProfile ? await ownWindowsBrowserProfile(environment).catch((cause: unknown) => {
-    throw new RuntimeStartupError(new Error("LOGINOM_RUNTIME_FAILED", { cause }), true)
-  }) : undefined
+  const browserProfile = ownsBrowserProfile
+    ? await prepareWindowsBrowserProfile(environment, input.stateDir, startupDeadline, signal).catch((cause: unknown) => {
+        throw new RuntimeStartupError(new Error("LOGINOM_RUNTIME_FAILED", { cause }), true)
+      })
+    : undefined
+  if (ownsBrowserProfile && !browserProfile) {
+    if (attemptPath) void rename(attemptPath + ".expected", attemptPath + ".cancelled-before-spawn").catch(() => undefined)
+    if (signal?.aborted) throw RuntimeStartupError.cancelledBeforeSpawn(signal)
+    throw new RuntimeStartupError(new Error("LOGINOM_RUNTIME_TIMEOUT"), true)
+  }
   const child = childProcess.fork(input.entry, [], {
     execPath: input.node,
     execArgv: ["--use-system-ca"],
@@ -420,7 +427,7 @@ async function superviseProcess(
                 .then((results) => results.map((result) => result.status === "fulfilled"))
             : exit ? Promise.all(pickerProfiles.map((path) => retirePickerProfile(path, cleanupDeadline))) : [],
           browserProfile && cleanupDeadline !== undefined
-            ? exit ? retireBrowserProfile(browserProfile, cleanupDeadline) : undefined
+            ? exit ? retireClosedBrowserProfile(browserProfile, input.stateDir, attemptId, cleanupDeadline) : undefined
             : true,
         ])
         const cleanupTimedOut = cleanupDeadline !== undefined &&
@@ -471,7 +478,8 @@ async function superviseProcess(
   const started = performance.now()
   try {
     signal?.throwIfAborted()
-    const ready = await request("start", browserProfile ? { ...start, windowsBrowserProfile: browserProfile.path } : start, timeout)
+    const startTimeout = browserProfile ? Math.max(1, Math.ceil(startupDeadline - performance.now())) : timeout
+    const ready = await request("start", browserProfile ? { ...start, windowsBrowserProfile: browserProfile.path } : start, startTimeout)
     signal?.throwIfAborted()
     if (
       !ready ||

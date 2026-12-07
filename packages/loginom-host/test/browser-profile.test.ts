@@ -146,3 +146,19 @@ test.each(["lstat", "realpath", "readdir"] as const)("a stalled %s expires witho
     await Bun.sleep(20)
     expect(await Bun.file(cookie).text()).toBe("owned")
   }))
+
+test("failed profile validation removes only the empty directory just created", () =>
+  fixture(async (directory) => {
+    const original = fs.realpath
+    const reads: { realpath(path: PathLike): Promise<string> } = fs
+    const failed = spyOn(reads, "realpath").mockImplementation((path) =>
+      typeof path === "string" && basename(path).startsWith("lb")
+        ? Promise.reject(new Error("Cannot resolve the new profile"))
+        : original(path))
+    try {
+      await expect(ownBrowserProfile(directory)).rejects.toThrow("Cannot resolve the new profile")
+      expect(await readdir(directory)).toEqual([])
+    } finally {
+      failed.mockRestore()
+    }
+  }))
