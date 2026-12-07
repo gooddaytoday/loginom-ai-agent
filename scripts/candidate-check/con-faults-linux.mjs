@@ -130,7 +130,8 @@ async function initialize(name) {
   if (name === "ui02") {
     const trigger = await catalogIndicator("before-save")
     await trigger.click()
-    await expect(page.getByRole("button", { name: /^(Connect|Подключить)$/ })).toBeVisible()
+    const loginomPanel = page.getByLabel("Loginom", { exact: true })
+    await expect(loginomPanel.getByRole("button", { name: /^(Connect|Подключить)$/ })).toBeVisible()
     await screenshot("ui02-public-stand-action")
     await page.keyboard.press("Escape")
   }
@@ -570,6 +571,7 @@ try {
     page = undefined
     profile = join(evidence, name)
     workspace = join(profile, "workspace")
+    let runtime
     try {
       currentStep = "create isolated profile"
       await mkdir(profile)
@@ -596,12 +598,22 @@ try {
         assert.equal((await fetch(new URL("/package-list?folder=/first-user", fixture.url))).status, 503)
       }
       const requestStart = fixture.requests.length
+      // PKG-02 uses the same successful sign-in with an installed DEB or extracted AppImage.
+      if (name === "con01-ready" && process.env.LOGINOM_AI_AGENT_TEST_VERIFY_RUNTIME === "1") {
+        const { watchRuntime } = await import("./pkg02-runtime-linux.mjs")
+        runtime = await watchRuntime(join(dirname(executablePath), "resources"), join(evidence, "runtime-paths.json"))
+      }
       currentStep = "initial settings save"
       await initialize(name)
       currentStep = name
       if (name === "ui02") await ui02()
-      else if (name === "con01-ready") await con01()
-      else if (name === "con02-files-503") await con02(requestStart)
+      else if (name === "con01-ready") {
+        await con01()
+        if (runtime) {
+          const userData = await application.evaluate(({ app }) => app.getPath("userData"))
+          await runtime.verify(backend.pid, userData)
+        }
+      } else if (name === "con02-files-503") await con02(requestStart)
       else if (name === "con03") await con03()
       else if (name === "con04") await con04()
       else if (name === "con07") await con07()
@@ -622,6 +634,7 @@ try {
       await screenshot(`${name}-failed`).catch(() => {})
       process.exitCode = 1
     } finally {
+      runtime?.stop()
       await closeApplication().catch((error) => {
         console.error(`${name}: ${error.message}`)
         process.exitCode = 1

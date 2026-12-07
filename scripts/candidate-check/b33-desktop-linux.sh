@@ -1,18 +1,23 @@
 #!/usr/bin/env bash
 # B3.3: run as an ordinary user in a Linux environment with only loopback and a working Chromium sandbox.
-# Usage: b33-desktop-linux.sh <packaged-desktop> <snapshots-dir> <work-dir>
+# Usage: b33-desktop-linux.sh <packaged-desktop> <snapshots-dir> <work-dir> [release ...]
 # Each snapshot directory holds old.json, pristine/{data,config}, and the released Desktop connection directory.
 set -euo pipefail
 
-if [[ $# != 3 ]]; then
-  echo "Usage: b33-desktop-linux.sh <packaged-desktop> <snapshots-dir> <work-dir>" >&2
+if [[ $# -lt 3 ]]; then
+  echo "Usage: b33-desktop-linux.sh <packaged-desktop> <snapshots-dir> <work-dir> [release ...]" >&2
   exit 2
 fi
 here=$(dirname "$(realpath "$0")")
 app=$(realpath "$1")
 snapshots=$(realpath "$2")
 releases=(0.3.9 0.4.3 0.4.5)
+if (( $# > 3 )); then releases=("${@:4}"); fi
 for release in "${releases[@]}"; do
+  case "$release" in
+    0.3.9|0.4.3|0.4.5) ;;
+    *) printf 'Unsupported Desktop snapshot release: %s\n' "$release" >&2; exit 2 ;;
+  esac
   snapshot="$snapshots/$release"
   if [[ ! -s "$snapshot/pristine/data/loginom-ai-agent.db" || ! -d "$snapshot/pristine/config" ||
         ! -s "$snapshot/connection/connection.json" ]] ||

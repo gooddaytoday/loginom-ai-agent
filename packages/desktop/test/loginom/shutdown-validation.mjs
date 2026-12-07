@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process"
+import { execFileSync, spawn } from "node:child_process"
 import { once } from "node:events"
 import { existsSync, openSync, readFileSync } from "node:fs"
 import { readdir, readFile, stat, writeFile } from "node:fs/promises"
@@ -13,6 +13,7 @@ import { setTimeout as sleep } from "node:timers/promises"
 // the service again. 5 s after the exit nothing of the run is left: not the service, its Node host or the Host's
 // runtimes and browsers, not Electron; the registration file is gone, the service and DevTools ports are closed. A
 // connection the first launch had (the Host starts Help for it) must be there on every relaunch.
+// LOGINOM_AI_AGENT_TEST_QUIT=alt-f4 selects the native matrix check in a prepared Xvfb/Fluxbox session.
 const root = process.env.LOGINOM_AI_AGENT_INSTALL_ROOT
 
 const slug = process.env.LOGINOM_AI_AGENT_TEST_SLUG
@@ -27,6 +28,10 @@ if (!Number.isSafeInteger(runs) || runs < 1) throw Error("LOGINOM_AI_AGENT_TEST_
 
 const report = process.env.LOGINOM_AI_AGENT_TEST_REPORT
 
+const quitMode = process.env.LOGINOM_AI_AGENT_TEST_QUIT
+
+if (quitMode !== undefined && quitMode !== "alt-f4") throw Error("Unsupported LOGINOM_AI_AGENT_TEST_QUIT")
+
 const home = homedir()
 
 const registration = join(home, ".local/state", slug, "service-desktop.json")
@@ -40,7 +45,7 @@ const observations = []
 const previous = { service: 0, help: undefined }
 
 try {
-  for (const quit of ["close", "sigterm"])
+  for (const quit of quitMode === "alt-f4" ? [quitMode] : ["close", "sigterm"])
     for (let run = 1; run <= runs; run++) observations.push(await launch(quit, run))
 } catch (error) {
   observations.push({ status: "FAIL", failure: error.message })
@@ -110,9 +115,12 @@ async function launch(quit, run) {
 
     if (previous.help !== undefined && help !== previous.help) throw Error("CONNECTION_NOT_KEPT")
     observation.before = roles(before)
+
+    if (quit === "alt-f4") await nativeWindow(app.pid, run, observation)
     const quitted = Date.now()
 
-    if (quit === "close") await evaluate("setTimeout(() => window.close(), 50), true")
+    if (quit === "alt-f4") x11("xdotool", "key", "alt+F4")
+    else if (quit === "close") await evaluate("setTimeout(() => window.close(), 50)")
     else process.kill(app.pid, "SIGTERM")
 
     const [code, signal] = await Promise.race([
@@ -153,6 +161,76 @@ async function launch(quit, run) {
 
     return observation
   }
+}
+
+function x11(command, ...args) {
+  return execFileSync(command, args, { encoding: "utf8", timeout: 5000 }).trim()
+}
+
+async function nativeWindow(pid, run, observation) {
+  const wm = x11("xprop", "-root", "_NET_SUPPORTING_WM_CHECK").match(/0x[0-9a-f]+/)?.[0]
+
+  if (!wm || !x11("xprop", "-id", wm, "_NET_WM_NAME").includes("Fluxbox")) throw Error("FLUXBOX_NOT_READY")
+
+  const window = await until("WORKING_WINDOW_NOT_FOUND", 30_000, async () =>
+    x11("xdotool", "search", "--onlyvisible", "--pid", String(pid)).split("\n").find(Boolean),
+  )
+
+  x11("xdotool", "windowactivate", "--sync", window)
+  const active = x11("xprop", "-root", "_NET_ACTIVE_WINDOW").match(/0x[0-9a-f]+/)?.[0]
+
+  if (Number(active) !== Number(window) || Number(x11("xdotool", "getwindowfocus")) !== Number(window))
+    throw Error("X11_WINDOW_NOT_FOCUSED")
+
+  if (run === 1) {
+    x11("xdotool", "windowsize", "--sync", window, "1280", "820")
+    await until("SETTINGS_BUTTON_NOT_FOUND", 5000, () => clickVisible("#vertical-tabs-sidebar button", /^(Settings|Настройки)$/))
+    await until("SETTINGS_NOT_SHOWN", 5000, () => evaluate(`Boolean(document.querySelector('[data-testid="settings-screen"]'))`, true))
+
+    if (!(await clickVisible('[data-testid="settings-screen"] [role=tab][data-value="about"]', /./))) {
+      await until("SETTINGS_MENU_NOT_FOUND", 5000, () => clickVisible(".settings-mobile-menu-trigger", /./))
+      await until("ABOUT_TAB_NOT_FOUND", 5000, () => clickVisible(".settings-mobile-menu [role=menuitemradio]", /^(Help|Справка)$/))
+    }
+
+    observation.about = await until("ABOUT_VERSION_NOT_FOUND", 5000, () => evaluate(
+      `[...document.querySelectorAll(".settings-about-version")].find(element => element.getClientRects().length)?.textContent?.trim()`, true,
+    ))
+    const version = (await readFile(join(root, "resources/loginom-ai-agent-cli.version"), "utf8")).trim()
+
+    if (!version || !observation.about.endsWith(` ${version}`)) throw Error("ABOUT_VERSION_MISMATCH")
+
+    if (report) x11("scrot", "-o", `${report}.about.png`)
+    await clickVisible('[data-testid="settings-screen"] button', /^(Back to app|Назад в приложение)$/)
+    x11("xdotool", "windowmove", "--sync", window, "40", "30")
+    x11("xdotool", "windowsize", "--sync", window, "1040", "720")
+    await evaluate('localStorage.setItem("opencode-color-scheme", "dark")', true)
+    await sleep(500)
+  }
+
+  observation.geometry = x11("xdotool", "getwindowgeometry", "--shell", window).split("\n")
+    .filter((line) => /^(WIDTH|HEIGHT)=/.test(line))
+
+  if (!observation.geometry.includes("HEIGHT=720") || !observation.geometry.includes("WIDTH=1040"))
+    throw Error("WINDOW_SIZE_NOT_KEPT")
+
+  if (run > 1) {
+    observation.theme = await evaluate('document.documentElement.getAttribute("data-color-scheme")', true)
+
+    if (observation.theme !== "dark") throw Error("THEME_NOT_KEPT")
+  }
+
+  if (report) x11("scrot", "-o", `${report}.close-${run}.png`)
+}
+
+function clickVisible(selector, text) {
+  return evaluate(`(() => {
+    const element = [...document.querySelectorAll(${JSON.stringify(selector)})].find(candidate =>
+      candidate.getClientRects().length && ${text}.test(candidate.textContent.trim() || candidate.getAttribute("aria-label") || ""),
+    )
+    if (!element) return false
+    element.click()
+    return true
+  })()`, true)
 }
 
 // The window's own log of this launch says that it reached the service.
@@ -272,22 +350,33 @@ async function listening(ports) {
   return ports.filter((port) => open.has(port))
 }
 
-async function evaluate(expression) {
+async function evaluate(expression, readValue = false) {
   const targets = await (
     await fetch(`http://127.0.0.1:${debug}/json/list`, { signal: AbortSignal.timeout(2000) })
   ).json()
 
-  await Promise.all(
-    targets
-      .filter((item) => item.type === "page" && !item.url.startsWith("devtools://"))
-      .map(async (target) => {
-        const socket = new WebSocket(target.webSocketDebuggerUrl)
-        await once(socket, "open")
-        socket.send(JSON.stringify({ id: 1, method: "Runtime.evaluate", params: { expression } }))
-        await sleep(300)
-        socket.close()
-      }),
-  )
+  const pages = targets.filter((item) => item.type === "page" && !item.url.startsWith("devtools://"))
+
+  if (readValue && pages.length !== 1) throw Error("RENDERER_NOT_FOUND")
+
+  const values = await Promise.all(pages.map(async (target) => {
+    const socket = new WebSocket(target.webSocketDebuggerUrl)
+
+    try {
+      await once(socket, "open")
+      const pending = readValue ? once(socket, "message") : undefined
+      socket.send(JSON.stringify({ id: 1, method: "Runtime.evaluate", params: { expression, returnByValue: readValue } }))
+
+      if (!pending) return await sleep(300)
+      const [reply] = await Promise.race([pending, sleep(5000, [undefined], { ref: false })])
+
+      return reply && JSON.parse(reply.data).result?.result?.value
+    } finally {
+      socket.close()
+    }
+  }))
+
+  return values[0]
 }
 
 async function until(code, timeout, probe) {
