@@ -1478,20 +1478,23 @@ export async function createLoginomHost(options: {
               const aborted = Promise.withResolvers<never>()
               const listener = addAbortListener(signal, () => aborted.reject(signal.reason))
               try {
-                runtime = await Promise.race([view.runtime, aborted.promise])
+                // A failed start can still leave time to read the stored package.
+                runtime = await Promise.race([view.runtime.catch(() => undefined), aborted.promise])
               } finally {
                 listener[Symbol.dispose]()
               }
+            }
+            if (runtime) {
               if (view.closing || current.packageViews.get(viewPath) !== view) return null
+              const remaining = Math.ceil(deadline - performance.now())
+              if (remaining <= 0) return null
+              const result = await runtime.request("readPackageViewReview", canonical(path), Math.min(8000, remaining))
+              if (typeof result === "string" && result.length <= Math.ceil((2 * 1024 * 1024) / 3) * 4) {
+                const bytes = Buffer.from(result, "base64")
+                if (bytes.length && bytes.toString("base64") === result) return bytes
+              }
+              if (current.packageViews.get(viewPath) === view) return null
             }
-            const remaining = Math.ceil(deadline - performance.now())
-            if (remaining <= 0) return null
-            const result = await runtime.request("readPackageViewReview", canonical(path), Math.min(8000, remaining))
-            if (typeof result === "string" && result.length <= Math.ceil((2 * 1024 * 1024) / 3) * 4) {
-              const bytes = Buffer.from(result, "base64")
-              if (bytes.length && bytes.toString("base64") === result) return bytes
-            }
-            if (current.packageViews.get(viewPath) === view) return null
           }
           const alias = path.startsWith(home) ? "/user/" + path.slice(home.length) : path
           return storedPackageBytes({ path: alias, generation }, signal)

@@ -152,11 +152,12 @@ for (const width of [1440, 390]) {
     ])
   })
 
-  test(`D4c keeps the viewer request through a slow journal refresh and reconnect at ${width}px`, async ({ page }, testInfo) => {
+  test(`D4c keeps the pending viewer and its first result through a slow journal refresh and reconnect at ${width}px`, async ({ page }, testInfo) => {
     const connection = loginomSettingsFixture()
     const release = Promise.withResolvers<void>()
     const scoped = Schema.is(Schema.Struct({ input: Schema.Struct({ generation: Schema.Number }) }))
     let timeOutJournal = false
+    let openRequests = 0
 
     const { card, copy, timeline } = await setupPackageChanges(page, {
       width,
@@ -170,8 +171,9 @@ for (const width of [1440, 390]) {
         }
 
         if (request.rpcID === "loginom.window" && request.method === "openPackage") {
+          openRequests++
           await release.promise
-          return { output: "opened" }
+          return { output: "session-limit" }
         }
 
         return connection.onRpc?.(request)
@@ -188,6 +190,7 @@ for (const width of [1440, 390]) {
     )
 
     try {
+      const originalButton = await open.evaluateHandle((button) => button)
       await open.click()
       const request = await requested
       expect(request.postDataJSON()).toEqual({ input: { path: copy, generation: connection.status.generation } })
@@ -203,14 +206,23 @@ for (const width of [1440, 390]) {
       await page.screenshot({ path: testInfo.outputPath("viewer-after-slow-journal.png"), animations: "disabled" })
 
       await timeline.transport.disconnect()
-      await expect(progress).toHaveCount(0)
+      await timeline.transport.waitForConnection({ after: stream.id })
+      expect(await originalButton.evaluate((button) => button.isConnected)).toBe(false)
+      await expect(open).toBeVisible()
+      await expect(open).toBeDisabled()
+      await expect(progress).toContainText(copy)
+      await open.evaluate((button: HTMLButtonElement) => button.click())
+
       release.resolve()
       const response = await request.response()
       expect(await response?.finished()).toBeNull()
-      expect(await response?.json()).toEqual({ output: "opened" })
-      await timeline.transport.waitForConnection({ after: stream.id })
+      const alert = card.getByRole("alert")
+      await expect(alert).toContainText("Сейчас заняты все сессии Loginom вашей организации")
+      await expect(alert).toContainText(copy)
       await expect(open).toBeEnabled()
-      await expect(card.getByText("Не удалось открыть пакет в Loginom", { exact: false })).toHaveCount(0)
+      expect(openRequests).toBe(1)
+      await alert.scrollIntoViewIfNeeded()
+      await page.screenshot({ path: testInfo.outputPath("viewer-session-limit-after-reconnect.png"), animations: "disabled" })
     } finally {
       release.resolve()
     }

@@ -75,8 +75,10 @@ async function fixture(desktopWindow = false, coldReviewDelay = 0, viewerStartDe
         viewing = message.input.packageView;
         if (viewing === '/user/changing.lgp')
           return process.send({ id: message.id, error: 'LOGINOM_PACKAGE_VIEW_FILE_CHANGED' });
-        if (viewing === '/user/missing.lgp')
-          return process.send({ id: message.id, error: 'LOGINOM_PACKAGE_VIEW_FILE_NOT_FOUND' });
+        if (viewing === '/user/missing.lgp') {
+          const refuse = () => process.send({ id: message.id, error: 'LOGINOM_PACKAGE_VIEW_FILE_NOT_FOUND' });
+          return ${viewerStartDelay} ? setTimeout(refuse, ${viewerStartDelay}) : refuse();
+        }
         appendFileSync(${JSON.stringify(launches)}, JSON.stringify({ chat, bounds: message.input.windowBounds }) + '\\n');
         const windowOpenedAt = readFileSync(${JSON.stringify(launches)}, 'utf8').trim().split('\\n').length;
         const ready = () => send({ protocol: 1, generation: message.input.generation, chat: message.input.chat, ready: true, windowOpenedAt });
@@ -167,16 +169,17 @@ async function fixture(desktopWindow = false, coldReviewDelay = 0, viewerStartDe
 }
 
 test.each([
-  { scenario: "accepts a cold package reader that becomes ready after 31 seconds", opening: false },
-  { scenario: "reuses a starting viewer for the same draft", opening: true },
-])("review readback $scenario", async ({ opening }) => {
-  const f = await (opening ? fixture(false, 0, 600) : fixture(false, 31_000))
+  { scenario: "accepts a cold package reader that becomes ready after 31 seconds", viewerResult: undefined },
+  { scenario: "reuses a starting viewer for the same draft", viewerResult: "opened" },
+  { scenario: "reads the stored draft after a viewer refuses to open", viewerResult: "file-not-found" },
+])("review readback $scenario", async ({ viewerResult }) => {
+  const f = await (viewerResult ? fixture(false, 0, 600) : fixture(false, 31_000))
   try {
     const connection = { url: "http://example.test", username: "user" }
     const sessionID = SessionID.make("ses_cold_review")
     const chat = createHash("sha256").update(sessionID).digest("hex")
     const file = packageCopyJournal(join(f.root, "runtime"), connection, chat)
-    const copyPath = "/user/Copy.lgp"
+    const copyPath = viewerResult === "file-not-found" ? "/user/missing.lgp" : "/user/Copy.lgp"
     const originalPath = "/user/Original.lgp"
     const baseline = "a".repeat(64)
     const reviewID = "b".repeat(64)
@@ -187,13 +190,14 @@ test.each([
       versions: {}, backups: {}, copy: { path: copyPath, original: originalPath, baseline, reviewID, review: revision },
     }))
 
-    const viewer = opening ? f.host.openPackageView(1, copyPath) : undefined
+    const viewer = viewerResult ? f.host.openPackageView(1, copyPath) : undefined
     const status = await f.host.packageCopyStatus({ sessionID, copyPath, revision, generation: 1 })
 
     expect(status).toEqual({ kind: "draft" })
-    if (viewer) {
-      expect(await viewer).toBe("opened")
-      await expect(access(f.viewerEvents)).rejects.toMatchObject({ code: "ENOENT" })
+    if (viewerResult) {
+      expect(await viewer).toBe(viewerResult)
+      if (viewerResult === "opened") await expect(access(f.viewerEvents)).rejects.toMatchObject({ code: "ENOENT" })
+      else expect(await readFile(f.viewerEvents, "utf8")).toContain("storage\n")
     }
   } finally {
     await f.close()

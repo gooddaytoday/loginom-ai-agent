@@ -1,9 +1,10 @@
 import { packageViewRpc, packageViewServiceTimeout } from "@loginom-ai-agent/loginom-agent/package-view-contract"
 import { PackageViewRequest, type PackageViewStatus } from "@loginom-ai-agent/loginom-host/package-access"
-import { usePlugin, type ServerRef } from "@opencode/plugin/gui"
+import { Contract, usePlugin, type Plugin, type ServerRef } from "@opencode/plugin/gui"
 import { Button } from "@opencode/ui/button"
 import { Schema } from "effect"
-import { createMemo, createSignal, Match, onCleanup, Show, Switch } from "solid-js"
+import { createMemo, Match, Show, Switch } from "solid-js"
+import { createStore } from "solid-js/store"
 import type definition from "./index"
 import { profileDirectory } from "./profile-service"
 
@@ -13,6 +14,29 @@ const viewErrors = {
   "session-limit": "packageView.sessionLimit",
   unavailable: "packageView.unavailable",
 } as const
+
+type ViewStatus = "loading" | Exclude<typeof PackageViewStatus.Type, "opened">
+
+function createViewStatuses() {
+  return createStore<Record<string, ViewStatus | undefined>>({})
+}
+
+const PackageViewStatuses = Contract.define<
+  { forClient(client: ServerRef["client"]): ReturnType<typeof createViewStatuses> },
+  "loginom-gui.package-view-statuses"
+>("loginom-gui.package-view-statuses")
+
+export function registerPackageViews(ctx: Parameters<Plugin.Setup<typeof definition>>[0]) {
+  const clients = new WeakMap<ServerRef["client"], ReturnType<typeof createViewStatuses>>()
+
+  ctx.provide(PackageViewStatuses, {
+    forClient(client) {
+      const state = clients.get(client) ?? createViewStatuses()
+      clients.set(client, state)
+      return state
+    },
+  })
+}
 
 export type PackageViewConnection = (serverID: string) => { generation: number; url: string; username: string } | undefined
 
@@ -25,6 +49,7 @@ export function PackageViewButton(props: {
   fallback?: { open(button: HTMLButtonElement): void; disabled: boolean; primary: boolean }
 }) {
   const ctx = usePlugin<typeof definition>()
+  const viewStatuses = ctx.use(PackageViewStatuses)
 
   const target = createMemo(() => {
     const server = props.server
@@ -38,31 +63,33 @@ export function PackageViewButton(props: {
 
   const viewer = createMemo(() => {
     const current = target()
+    const shared = viewStatuses()
 
-    if (!current) return
+    if (!current || shared.status !== "active") return
 
     const { input, server, client } = current
-    const [status, setStatus] = createSignal<"loading" | Exclude<typeof PackageViewStatus.Type, "opened">>()
-    const controller = new AbortController()
-    // The viewer request outlives this button's status.
-    onCleanup(() => controller.abort())
+    // Buttons for the same package share the request across mounts and event-stream reconnects.
+    const [statuses, setStatus] = shared.value.forClient(client)
+    const key = JSON.stringify([server.id, input.generation, input.path])
+    const status = () => statuses[key]
 
     async function open() {
-      if (props.disabled || status() === "loading") return
-      setStatus("loading")
+      if (ctx.signal.aborted || props.disabled || status() === "loading") return
+      setStatus(key, "loading")
       const signal = AbortSignal.any([ctx.signal, AbortSignal.timeout(packageViewServiceTimeout + 30_000)])
+      let result: typeof PackageViewStatus.Type
 
       try {
         const directory = await profileDirectory(server, signal)
 
         if (!directory) throw Error("Loginom profile location unavailable")
         signal.throwIfAborted()
-        const result = await client.rpc(packageViewRpc).openPackage(input, { location: { directory }, signal })
-
-        if (!controller.signal.aborted) setStatus(result === "opened" ? undefined : result)
+        result = await client.rpc(packageViewRpc).openPackage(input, { location: { directory }, signal })
       } catch {
-        if (!controller.signal.aborted) setStatus("unavailable")
+        result = "unavailable"
       }
+
+      if (!ctx.signal.aborted) setStatus(key, result === "opened" ? undefined : result)
     }
 
     return { status, open, path: input.path }
