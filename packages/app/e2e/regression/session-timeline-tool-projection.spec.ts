@@ -84,7 +84,7 @@ for (const width of [1440, 390]) {
     await page.screenshot({ path: testInfo.outputPath(`diagram-${width}.png`) })
   })
 
-  test(`D4c opens the selected Loginom revision at ${width}px`, async ({ page }, testInfo) => {
+  test(`D4c waits past the request queue's 60-second deadline for Loginom at ${width}px`, async ({ page }, testInfo) => {
     const connection = loginomSettingsFixture()
     const requests: unknown[] = []
     const release = Promise.withResolvers<void>()
@@ -114,6 +114,7 @@ for (const width of [1440, 390]) {
     await open.scrollIntoViewIfNeeded()
     await page.screenshot({ path: testInfo.outputPath("view-card.png") })
     const progress = card.getByText("Открываем окно Loginom…", { exact: false })
+    await page.clock.install()
     await open.click()
 
     try {
@@ -121,6 +122,7 @@ for (const width of [1440, 390]) {
       await expect.poll(() => requests).toEqual([{ input: { path: copy, generation: 4 } }])
       const observed = statusReads
       await expect.poll(() => statusReads).toBeGreaterThan(observed)
+      await page.clock.runFor(61_000)
       await expect(progress).toBeVisible()
       await progress.scrollIntoViewIfNeeded()
       await page.screenshot({ path: testInfo.outputPath("view-loading.png") })

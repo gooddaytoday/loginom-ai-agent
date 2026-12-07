@@ -1,5 +1,6 @@
 import { packageViewRpc, packageViewServiceTimeout } from "@loginom-ai-agent/loginom-agent/package-view-contract"
 import { PackageViewRequest, type PackageViewStatus } from "@loginom-ai-agent/loginom-host/package-access"
+import { LONG_REQUEST_HEADER } from "@opencode/client/promise/api"
 import { Contract, usePlugin, type Plugin, type ServerRef } from "@opencode/plugin/gui"
 import { Button } from "@opencode/ui/button"
 import { Schema } from "effect"
@@ -84,7 +85,11 @@ export function PackageViewButton(props: {
 
         if (!directory) throw Error("Loginom profile location unavailable")
         signal.throwIfAborted()
-        result = await client.rpc(packageViewRpc).openPackage(input, { location: { directory }, signal })
+        result = await client.rpc(packageViewRpc).openPackage(input, {
+          location: { directory },
+          signal,
+          headers: { [LONG_REQUEST_HEADER]: "1" },
+        })
       } catch {
         result = "unavailable"
       }

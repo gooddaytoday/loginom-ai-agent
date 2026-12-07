@@ -52,6 +52,15 @@ export async function showPackageViewProgress(page, url, path) {
   await page.evaluate(installControls, { ...input, blank: true })
 }
 
+function openFailure(code, phase, preparationError) {
+  return Error("LOGINOM_PACKAGE_VIEW_FAILED", {
+    cause: {
+      code, message: code, phase: preparationError?.stage ?? phase,
+      ...(preparationError && { cause: { code: preparationError.code, message: preparationError.message } }),
+    },
+  })
+}
+
 export function packageView(page, { stateDir, connection, path, chat, deadline, manifestUri, manifestSha256, requestClose }) {
   const url = loginomAddress(connection.url)
   const address = new URL(url)
@@ -108,13 +117,15 @@ export function packageView(page, { stateDir, connection, path, chat, deadline, 
         return records.some(record => record.recordID === recordID && record.hash === hash)
       }) : undefined
       const prepared = await prepareSavedWorkspace(page, {
-        loginomUrl: url, compatibility: pinned.compatibility, sessionId: chat,
+        loginomUrl: url, compatibility: pinned.compatibility, sessionId: chat, captureFailure: true,
         operationId: randomUUID(), packagePath: path, bindOpenOnly: opened !== undefined, timeoutMs: Math.max(1, Math.min(120_000, deadline - Date.now())),
       })
-      if (prepared.status !== "READY" || prepared.loginom_account !== connection.username ||
-          prepared.package_ref?.persisted !== true || prepared.package_ref.path !== path ||
-          opened?.readOnly && prepared.package_ref.read_only !== true)
-        throw Error("LOGINOM_PACKAGE_VIEW_FAILED")
+      if (prepared.status !== "READY")
+        throw openFailure(prepared.reason ?? prepared.status, prepared.phase, prepared.preparation_error)
+      if (prepared.loginom_account !== connection.username) throw openFailure("ACCOUNT_MISMATCH", prepared.phase)
+      if (prepared.package_ref?.persisted !== true) throw openFailure("PACKAGE_NOT_PERSISTED", prepared.phase)
+      if (prepared.package_ref.path !== path) throw openFailure("PACKAGE_PATH_MISMATCH", prepared.phase)
+      if (opened?.readOnly && prepared.package_ref.read_only !== true) throw openFailure("READ_ONLY_MISMATCH", prepared.phase)
       assertCatalogTarget(pinned, prepared.target)
       ready = true
       await update("Пакет открыт в Loginom", { guarded: true, enabled: true })

@@ -336,7 +336,11 @@ async function handle(message) {
           ...input, path, deadline, manifestUri: input.actionManifestUri, manifestSha256: input.actionManifestSha256,
           requestClose: () => send({ windowSnapshot: { kind: "close-package-view" } }),
         })
+        const opening = performance.now()
+        await startupPhase({ phase: "package-view.open", status: "starting" })
+        state.startupController.signal.throwIfAborted()
         await state.packageView.open()
+        await startupPhase({ phase: "package-view.open", status: "ready", duration_ms: Math.round(performance.now() - opening) })
         send({ id: message.id, result: { ready: true, protocol: 1, generation: input.generation, chat: input.chat } })
         return
       }
