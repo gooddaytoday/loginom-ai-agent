@@ -296,12 +296,35 @@ export function PackageChangesCard(props: {
     })
   }
 
-  const [draftStatus, setDraftStatus] = createSignal<{ owner: Connection; value: ReturnType<typeof decodeStatus> }>()
+  const replacementOutcome = (value: Outcome) =>
+    value.kind === "replaced" || value.kind === "restored" || value.kind === "pendingReplace" || value.kind === "pendingRestore"
+
+  const outcome = (): Outcome => {
+    const checked = checkedOutcome()
+
+    if (checked && replacementOutcome(checked)) return checked
+    const current = state().outcome
+
+    return replacementOutcome(current) ? { kind: "unavailable" } : current
+  }
+
+  const reviewKey = createMemo(() => {
+    const kind = outcome().kind
+    const owner = draftOwner()
+
+    if (owner && (kind === "draft" || kind === "saved" || kind === "replaced" || kind === "restored"))
+      return { owner, kind, revision: card().revision }
+  }, undefined, {
+    equals: (prior, next) => prior?.owner === next?.owner && prior?.kind === next?.kind && prior?.revision === next?.revision,
+  })
+
+  type ReviewKey = NonNullable<ReturnType<typeof reviewKey>>
+  const [draftStatus, setDraftStatus] = createSignal<{ key: ReviewKey; value: ReturnType<typeof decodeStatus> }>()
 
   const checkedDraft = () => {
     const status = draftStatus()
 
-    if (status && status.owner === draftOwner()) return status.value
+    if (status && status.key === reviewKey()) return status.value
   }
 
   const savedReview = () => {
@@ -321,18 +344,6 @@ export function PackageChangesCard(props: {
   const counts = createMemo(() => display().summary ?? nodeCounts(rows()))
   const comparison = createMemo(() => savedReview() ? undefined : comparisonRows(card().comparison))
   const diagram = createMemo(() => props.openSchema && packageChangeDiagram(display()))
-
-  const replacementOutcome = (value: Outcome) =>
-    value.kind === "replaced" || value.kind === "restored" || value.kind === "pendingReplace" || value.kind === "pendingRestore"
-
-  const outcome = (): Outcome => {
-    const checked = checkedOutcome()
-
-    if (checked && replacementOutcome(checked)) return checked
-    const current = state().outcome
-
-    return replacementOutcome(current) ? { kind: "unavailable" } : current
-  }
 
   const viewPath = () => {
     const value = outcome()
@@ -445,39 +456,46 @@ export function PackageChangesCard(props: {
     }
   }
 
-  let reviewRead: { owner: Connection; result: Promise<ReturnType<typeof decodeStatus>> } | undefined
+  let reviewRead: { key: ReviewKey; result: Promise<ReturnType<typeof decodeStatus>> } | undefined
 
-  function refreshReview(owner: Connection) {
-    if (reviewRead?.owner === owner) return reviewRead.result
+  function refreshReview(key: ReviewKey) {
+    if (reviewRead?.key === key) return reviewRead.result
 
-    const { copyPath, revision } = card()
+    const { owner, revision } = key
+    const { copyPath } = card()
     const current = props.session
 
     const result = owner.client.rpc(packageCopy).status({ sessionID: current.id, copyPath, revision, generation: owner.generation }, {
       signal: controller.signal, location: { directory: current.directory },
     }).then(decodeStatus).catch(() => ({ kind: "unavailable" } as const)).then((status) => {
-      if (!controller.signal.aborted && draftOwner() === owner && card().revision === revision)
-        setDraftStatus({ owner, value: status })
+      if (!controller.signal.aborted && reviewKey() === key && key.kind === "draft")
+        setDraftStatus({ key, value: status })
 
       return status
     }).finally(() => {
       if (reviewRead?.result === result) reviewRead = undefined
     })
 
-    reviewRead = { owner, result }
+    reviewRead = { key, result }
 
     return result
   }
 
-  createKeyed(() => outcome().kind === "draft" && draftOwner(), (owner) => {
+  createKeyed(reviewKey, (key) => {
+    if (key.kind !== "draft") {
+      void refreshReview(key)
+      return
+    }
+
     const refresh = () => {
-      if (!document.hidden) void refreshReview(owner)
+      if (!document.hidden) void refreshReview(key)
     }
 
     refresh()
     window.addEventListener("focus", refresh)
     document.addEventListener("visibilitychange", refresh)
     onCleanup(() => {
+      setDraftStatus(undefined)
       window.removeEventListener("focus", refresh)
       document.removeEventListener("visibilitychange", refresh)
     })
@@ -540,7 +558,8 @@ export function PackageChangesCard(props: {
       const draft = actionState.outcome.kind === "draft"
       const owner = draft ? draftOwner() : connected()
       const previous = display().revision
-      const checked = owner && draft ? await refreshReview(owner) : undefined
+      const key = draft ? reviewKey() : undefined
+      const checked = key?.kind === "draft" ? await refreshReview(key) : undefined
       const refreshed = checked?.kind === "draft" ? checked.review : undefined
       // Runtime checks these exact bytes again before publishing, even if the separate review read failed.
       const saveWithExistingReview = action === "save" && refreshed?.kind === "unavailable"
@@ -776,7 +795,7 @@ export function PackageChangesCard(props: {
           {(version) => <>{" "}<span class="block [overflow-wrap:anywhere]">{version().path}</span></>}
         </Show>
       </p>
-      <Show when={journal() === "failed"}>
+      <Show when={journal() === "failed" || (journal() === "fresh" && savedReview()?.kind === "unavailable")}>
         <Button
           size="small"
           class="justify-self-start"
@@ -784,7 +803,11 @@ export function PackageChangesCard(props: {
           data-journal-action
           onClick={() => {
             holdFocus()
-            void readStatus()
+            void readStatus().then(() => {
+              const key = reviewKey()
+
+              if (key) return refreshReview(key)
+            })
           }}
         >
           {ctx.t("changes.retryStatus")}

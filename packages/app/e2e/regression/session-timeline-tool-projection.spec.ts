@@ -292,20 +292,109 @@ test("D4c refreshes a manual Save comparison and recovers publication after relo
 test("D4c saves the confirmed draft if the separate review cannot be refreshed", async ({ page }) => {
   const connection = loginomSettingsFixture()
   const review = Schema.is(Schema.Struct({ input: Schema.Struct({ generation: Schema.Number }) }))
+  const state = packageChangesState()
+  let confirmedReview = false
 
   const { card, calls, revision } = await setupPackageChanges(page, {
+    state,
     onRpc(request) {
-      if (request.rpcID === "loginom.package-copy" && request.method === "status" && review(request.body))
+      if (request.rpcID === "loginom.package-copy" && request.method === "status" && review(request.body)) {
+        if (state.outcome.kind === "saved") {
+          confirmedReview = true
+          return
+        }
+        return { output: { kind: "draft", review: { kind: "unavailable" } } }
+      }
+
+      return connection.onRpc?.(request)
+    },
+  })
+
+  const warning = card.getByText(/Не удалось проверить сохранённую копию/)
+  await expect(warning).toBeVisible()
+  await card.getByRole("button", { name: "Сохранить новой версией" }).click()
+  await expect.poll(() => calls).toContainEqual({ method: "save-version", input: { sessionID, revision } })
+  await expect(card.getByText("Продажи — v2.lgp", { exact: true })).toBeVisible()
+  await expect(warning).toHaveCount(0)
+  await expect.poll(() => confirmedReview).toBe(true)
+})
+
+for (const kind of ["replaced", "restored"]) {
+  test(`D4c clears the unavailable review after the journal confirms ${kind}`, async ({ page }) => {
+    const connection = loginomSettingsFixture()
+    const review = Schema.is(Schema.Struct({ input: Schema.Struct({ generation: Schema.Number }) }))
+    const state = packageChangesState()
+    const started = Promise.withResolvers<void>()
+    const lateRead = Promise.withResolvers<void>()
+    let holdDraftRead = false
+    let confirmedReview = false
+
+    const { card, original, backup, backupRecordID } = await setupPackageChanges(page, {
+      state,
+      async onRpc(request) {
+        if (request.rpcID === "loginom.package-copy" && request.method === "status" && review(request.body)) {
+          if (state.outcome.kind !== "draft") {
+            confirmedReview = true
+            return
+          }
+          if (holdDraftRead) {
+            started.resolve()
+            await lateRead.promise
+          }
+          return { output: { kind: "draft", review: { kind: "unavailable" } } }
+        }
+        return connection.onRpc?.(request)
+      },
+    })
+
+    const warning = card.getByText(/Не удалось проверить сохранённую копию/)
+    await expect(warning).toBeVisible()
+    holdDraftRead = true
+    const staleRequest = page.waitForRequest((request) =>
+      new URL(request.url()).pathname.endsWith("/loginom.package-copy/status") && review(request.postDataJSON()),
+    )
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")))
+    await started.promise
+    try {
+      state.outcome = kind === "replaced"
+        ? { kind, path: original, backupPath: backup, recordID: backupRecordID }
+        : { kind, path: original }
+      await page.evaluate(() => window.dispatchEvent(new Event("focus")))
+      await expect(card.getByText(kind === "replaced" ? /Исходный пакет заменён/ : /Прежняя версия восстановлена/)).toBeVisible()
+      await expect(warning).toHaveCount(0)
+      await expect.poll(() => confirmedReview).toBe(true)
+      lateRead.resolve()
+      const response = await (await staleRequest).response()
+      await response?.finished()
+    } finally {
+      lateRead.resolve()
+    }
+    await expect(warning).toHaveCount(0)
+  })
+}
+
+test("D4c retries the background review as well as the journal", async ({ page }) => {
+  const connection = loginomSettingsFixture()
+  const review = Schema.is(Schema.Struct({ input: Schema.Struct({ generation: Schema.Number }) }))
+  let reviewAvailable = false
+
+  const { card, calls, statusReads } = await setupPackageChanges(page, {
+    onRpc(request) {
+      if (request.rpcID === "loginom.package-copy" && request.method === "status" && review(request.body) && !reviewAvailable)
         return { output: { kind: "draft", review: { kind: "unavailable" } } }
 
       return connection.onRpc?.(request)
     },
   })
 
-  await expect(card.getByText(/Не удалось проверить сохранённую копию/)).toBeVisible()
-  await card.getByRole("button", { name: "Сохранить новой версией" }).click()
-  await expect.poll(() => calls).toContainEqual({ method: "save-version", input: { sessionID, revision } })
-  await expect(card.getByText("Продажи — v2.lgp", { exact: true })).toBeVisible()
+  const warning = card.getByText(/Не удалось проверить сохранённую копию/)
+  await expect(warning).toBeVisible()
+  const beforeRetry = statusReads()
+  reviewAvailable = true
+  await card.getByRole("button", { name: "Повторить проверку" }).click()
+  await expect(warning).toHaveCount(0)
+  expect(statusReads() - beforeRetry).toBeGreaterThanOrEqual(2)
+  expect(calls).toEqual([])
 })
 
 function waitForDraftStatus(page: Page, generation: number) {

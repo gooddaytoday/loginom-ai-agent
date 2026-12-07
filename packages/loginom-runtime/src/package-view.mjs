@@ -31,8 +31,10 @@ function installControls({ origin, pathname, path, blank = false }) {
       event.preventDefault()
       event.returnValue = true
     }
-    globalThis.loginomPackageViewState = ({ text, guarded, enabled, closing }) => {
+    globalThis.loginomPackageViewState = ({ text, guarded, enabled, closing, prompting }) => {
       detail.textContent = text
+      // The panel sits above Loginom's native confirmation dialog.
+      panel.hidden = prompting
       close.hidden = !enabled
       close.disabled = closing
       if (guarded) addEventListener("beforeunload", beforeUnload)
@@ -54,14 +56,37 @@ export function packageView(page, { stateDir, connection, path, chat, deadline, 
   const url = loginomAddress(connection.url)
   const address = new URL(url)
   const storage = packageCopyStorage(page, { url, account: connection.username })
-  const update = (text, guarded = false, enabled = false, closing = false) =>
-    page.evaluate(input => globalThis.loginomPackageViewState?.(input), { text, guarded, enabled, closing })
+  const update = (text, { guarded = false, enabled = false, closing = false, prompting = false } = {}) =>
+    page.evaluate(input => globalThis.loginomPackageViewState?.(input), { text, guarded, enabled, closing, prompting })
   let ready = false
   let pendingClose
   let pendingRead
+  let windowClosing = false
   let closed
+  const showCloseFailure = () =>
+    update("Закрытие не подтверждено. Завершите работу с пакетом и повторите.", { guarded: true, enabled: true }).catch(() => undefined)
+
   const closeFromWindow = async () => {
-    if (!closed) requestClose()
+    if (closed || pendingClose || windowClosing) return
+    if (!ready) return requestClose()
+
+    windowClosing = true
+    try {
+      await update("Закрываем пакет…", { guarded: true, prompting: true })
+      await pendingRead?.catch(() => undefined)
+      // Only a close requested in the window can ask the user about unsaved edits.
+      if (await storage.close(path, false, { prompt: true }) === false) {
+        await update("Пакет открыт в Loginom", { guarded: true, enabled: true })
+        return
+      }
+    } catch {
+      await showCloseFailure()
+      return
+    } finally {
+      windowClosing = false
+    }
+
+    requestClose()
   }
   return {
     async open() {
@@ -74,7 +99,7 @@ export function packageView(page, { stateDir, connection, path, chat, deadline, 
         await dialog.dismiss().catch(() => undefined)
         if (dialog.type() === "beforeunload") await closeFromWindow()
       })
-      await update("Открываем пакет…", true, true)
+      await update("Открываем пакет…", { guarded: true, enabled: true })
       const pinned = await pinActionCatalog(null, { manifestUri, manifestSha256, allowCandidate: true, releases: BUNDLED_CATALOG_RELEASES })
       const opened = packageVersionPath(path) ? await storage.openVerifiedView(path, deadline, async ({ hash, data }) => {
         // A save can confirm this path before the reader acquires its file share.
@@ -92,27 +117,28 @@ export function packageView(page, { stateDir, connection, path, chat, deadline, 
         throw Error("LOGINOM_PACKAGE_VIEW_FAILED")
       assertCatalogTarget(pinned, prepared.target)
       ready = true
-      await update("Пакет открыт в Loginom", true, true)
+      await update("Пакет открыт в Loginom", { guarded: true, enabled: true })
     },
     readReview(file) {
-      if (!ready || closed || pendingClose || pendingRead || !packageCopyPath(file)) return null
+      if (!ready || closed || pendingClose || windowClosing || pendingRead || !packageCopyPath(file)) return null
       return pendingRead = storage.read(file, 2 * 1024 * 1024).then(value => value?.data ?? null)
         .finally(() => { pendingRead = undefined })
     },
     close(deadline = Date.now() + 38_000) {
       if (closed) return Promise.resolve(closed)
+      if (windowClosing) return Promise.reject(Error("LOGINOM_PACKAGE_VIEW_CLOSE_BLOCKED"))
       return pendingClose ??= (async () => {
         // Loginom must release the file while the authenticated session can still inspect storage.
-        await update("Закрываем пакет и выходим из Loginom…", ready, ready, true).catch(() => undefined)
+        await update("Закрываем пакет и выходим из Loginom…", { guarded: ready, enabled: ready, closing: true }).catch(() => undefined)
         await pendingRead?.catch(() => undefined)
         await storage.close(path, false)
         const locked = await storage.busy(path)
-        await update("Выходим из Loginom…", false, ready, true).catch(() => undefined)
+        await update("Выходим из Loginom…", { enabled: ready, closing: true }).catch(() => undefined)
         await logoutLoginom(page, connection, deadline, { requireEmpty: true })
         closed = locked ? "busy" : "closed"
         return closed
       })().catch(async error => {
-        if (ready) await update("Закрытие не подтверждено. Завершите работу с пакетом и повторите.", true, true).catch(() => undefined)
+        if (ready) await showCloseFailure()
         throw error
       }).finally(() => { pendingClose = undefined })
     },
