@@ -262,7 +262,7 @@ function SessionQueueRow(props: {
                     if (event.key !== "Escape" || props.queue.openingEdit() !== props.id) return
 
                     event.preventDefault()
-                    props.queue.cancelEdit()
+                    props.queue.cancelOpeningEdit()
                   }}
                 >
                   <Icon name="edit" size="small" class="shrink-0 text-v2-icon-icon-muted" />

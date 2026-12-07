@@ -56,6 +56,7 @@ export type ComposerQueue = {
   editing: Accessor<string | undefined>
   // Inbox ID of the queued prompt whose edit is waiting for the server hold.
   openingEdit: () => string | undefined
+  cancelOpeningEdit: () => void
   confirmEdit: (delivery: ComposerDelivery, check: (edit: ComposerQueueEdit) => void) => void
   cancelEdit: () => void
   // Requests an edit of the first queued prompt. Returns false when it cannot be edited.

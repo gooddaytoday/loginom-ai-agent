@@ -789,11 +789,12 @@ export function createSessionQueue(input: {
     editAlternate: () => (editNotes().length ? ("steer" as const) : undefined),
     editing: () => view().editing,
     openingEdit: () => opening?.id,
-    confirmEdit,
-    cancelEdit: () => {
+    cancelOpeningEdit: () => {
       opening = undefined
-      dispatch({ type: "edit.cancel" })
+      releaseUnusedHold()
     },
+    confirmEdit,
+    cancelEdit: () => dispatch({ type: "edit.cancel" }),
     editFirst: () => {
       const first = view().rows[0]
 
@@ -824,7 +825,17 @@ type MutationProgress = { controller: AbortController; hidden: string[]; stage: 
 // The slice of the queue the panel renders and drives. Without `moved`, a replaced row closes and its replacement opens.
 export type SessionQueueView = Pick<
   SessionQueue,
-  "rows" | "editing" | "openingEdit" | "cancelEdit" | "working" | "busy" | "steer" | "remove" | "undo" | "edit" | "reorder"
+  | "rows"
+  | "editing"
+  | "openingEdit"
+  | "cancelOpeningEdit"
+  | "working"
+  | "busy"
+  | "steer"
+  | "remove"
+  | "undo"
+  | "edit"
+  | "reorder"
 > &
   Partial<Pick<SessionQueue, "moved">>
 

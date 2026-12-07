@@ -1521,6 +1521,55 @@ for (const entry of ["shortcut", "row button"] as const) {
   })
 }
 
+test("Escape cancels opening the second queue editor and keeps the first edit", async ({ page }) => {
+  const first = "first queued prompt"
+  const second = "second queued prompt"
+  const edited = "my unsaved edit of the first prompt"
+  const draft = "my in-progress draft"
+  const mock = createQueueMock([first, second])
+  const view = await openQueue(page, mock)
+  const firstEditor = view.rows.nth(0).getByRole("textbox")
+  const secondButton = view.rows.getByRole("button", { name: second, exact: true })
+
+  await view.input.fill(draft)
+  await view.rows.getByRole("button", { name: first, exact: true }).click()
+  await expect(firstEditor).toBeFocused()
+  await firstEditor.fill(edited)
+
+  const hold = await holdRoute(page, queueHoldPath, { method: "POST" })
+
+  await secondButton.click()
+  const request = await hold.arrived
+  const { token } = request.postDataJSON()
+
+  expect(request.postDataJSON()).toEqual({ active: true, token, inboxID: "inb_seed_2" })
+  await secondButton.press("Escape")
+  const acknowledged = page.waitForResponse((response) => response.request() === request)
+
+  hold.release()
+  expect((await acknowledged).status()).toBe(204)
+
+  await expect(firstEditor).toHaveText(edited)
+  await expect(secondButton).toBeVisible()
+  await expect(view.input).toHaveText(draft)
+
+  const save = await holdRoute(page, new RegExp(`/api/session/${sessionID}/inbox/inb_seed_1([?]|$)`), { method: "PUT" })
+
+  await firstEditor.press("Enter")
+  await save.arrived
+  expect(hold.requests.map((request) => request.postDataJSON())).toEqual([
+    { active: true, token, inboxID: "inb_seed_2" },
+  ])
+  save.release()
+
+  await expect.poll(() => mock.edits.map(({ text }) => text)).toEqual([edited])
+  await expect(view.rows.locator('[data-action="session-queue-edit"]')).toHaveText([edited, second])
+  await expect.poll(() => hold.requests.map((request) => request.postDataJSON())).toEqual([
+    { active: true, token, inboxID: "inb_seed_2" },
+    { active: false, token },
+  ])
+})
+
 test("Enter during a queue editor opening preserves the draft and waits for acknowledgement", async ({ page }) => {
   const original = "check the result"
   const draft = "my in-progress draft"

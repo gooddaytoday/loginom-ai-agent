@@ -155,7 +155,7 @@ function ComposerDocksPreview(props: DockArgs) {
     rows: () => state.rows.map((index) => ({ id: `queued_${index}`, text: prompts[index]!, attachments: 0 })),
     editing: () => undefined,
     openingEdit: () => undefined,
-    cancelEdit() {},
+    cancelOpeningEdit() {},
     working: () => true,
     busy: () => false,
     steer: async (id) => dequeue(id),

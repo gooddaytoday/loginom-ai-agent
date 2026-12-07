@@ -238,6 +238,7 @@ function ComposerStory(props: {
               alternate: () => props.alternate,
               editing: () => undefined,
               openingEdit: () => undefined,
+              cancelOpeningEdit() {},
               confirmEdit() {},
               undoing: () => false,
               cancelEdit() {},
