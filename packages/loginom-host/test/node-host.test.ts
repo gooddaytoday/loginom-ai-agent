@@ -1480,9 +1480,19 @@ test.each([
   { name: "silent current window", own: null, peer: 4_000, access: { kind: "unread" } },
   { name: "two immediate reads", own: 0, peer: 0, access: { kind: "other_conversation", sessionId: "ses_writer" } },
   {
-    name: "a silent peer leaves no time to confirm the reported writer",
-    own: 0, peer: 0, incompletePeers: true,
+    name: "a writer can be confirmed when a peer never answers",
+    own: 0, peer: 0, otherBehavior: "silent",
+    access: { kind: "other_conversation", sessionId: "ses_writer", ownWindowsChecked: false },
+  },
+  {
+    name: "writer releases while a second peer is still answering",
+    own: 0, peer: 0, otherBehavior: "release-before-reply",
     access: { kind: "read_only", lockMarker: "present", ownWindowsChecked: false },
+  },
+  {
+    name: "stable writer is retained when a second peer stops answering",
+    own: 0, peer: 0, otherBehavior: "silent-after-first",
+    access: { kind: "other_conversation", sessionId: "ses_writer", ownWindowsChecked: false },
   },
   {
     name: "writer releases the package before the current window answers",
@@ -1505,12 +1515,12 @@ test.each([
     access: { kind: "read_only", lockMarker: "present", ownWindowsChecked: false },
   },
   {
-    name: "writer confirmation uses the remaining budget",
-    own: 4_000, peer: 0, confirmation: null,
+    name: "final writer confirmation uses the remaining budget",
+    own: 4_000, peer: 0, verification: null,
     access: { kind: "read_only", lockMarker: "present", ownWindowsChecked: false },
   },
 ])("Dock prepare enriches its reply within one deadline: $name", async ({
-  own, peer, confirmation = peer, incompletePeers, transition, access,
+  own, peer, confirmation = peer, verification = confirmation, otherBehavior, transition, access,
 }) => {
   const directory = await mkdtemp(join(fixture.directory, "prepare-access-"))
   const resources = join(directory, "resources")
@@ -1528,12 +1538,15 @@ test.each([
   await writeFile(join(resources, "runtime/src/managed-entry.mjs"), `
     import { existsSync, writeFileSync } from 'node:fs';
     let writer, other;
-    let writerReads = 0;
+    let writerReads = 0, otherReads = 0;
     const packagePath = ${JSON.stringify(packagePath)};
     const writerRead = ${JSON.stringify(transition ? join(directory, "writer-read") : null)};
     const successorRead = ${JSON.stringify(successor ? join(directory, "successor-read") : null)};
     const initialWriter = ${transition !== "acquire"};
     const lockMarker = ${JSON.stringify(transition === "release" ? "not_observed" : "present")};
+    const otherBehavior = ${JSON.stringify(otherBehavior ?? null)};
+    const writerReported = ${JSON.stringify(join(directory, "writer-reported"))};
+    const writerReleased = ${JSON.stringify(join(directory, "writer-released"))};
     process.on('message', m => {
       const send = result => process.send({id:m.id,result});
       if (m.operation === 'start') {
@@ -1567,12 +1580,29 @@ test.each([
           }, 5);
           return;
         }
-        if (other) return;
+        if (other) {
+          if (otherBehavior === 'silent') return;
+          if (++otherReads === 1) return send({packages:[]});
+          if (otherBehavior === 'silent-after-first') return;
+          const timer = setInterval(() => {
+            if (!existsSync(writerReported)) return;
+            clearInterval(timer);
+            writeFileSync(writerReleased, '');
+            send({packages:[]});
+          }, 5);
+          return;
+        }
         let delay = ${JSON.stringify(own)};
-        if (writer) delay = writerReads++ === 0 ? ${JSON.stringify(peer)} : ${JSON.stringify(confirmation)};
+        if (writer) {
+          const delays = ${JSON.stringify([peer, confirmation, verification])};
+          delay = delays[writerReads++];
+        }
         if (delay === null) return;
-        setTimeout(() => send(writer ? {packages:[{path:packagePath,readOnly:false}]}
-          : {packages:[{path:packagePath,readOnly:true}],lockMarker:'present'}), delay);
+        setTimeout(() => {
+          if (!writer) return send({packages:[{path:packagePath,readOnly:true}],lockMarker:'present'});
+          send({packages:existsSync(writerReleased) ? [] : [{path:packagePath,readOnly:false}]});
+          if (writerReads === 2 && otherBehavior === 'release-before-reply') writeFileSync(writerReported, '');
+        }, delay);
       }
       if (m.operation === 'close') process.send({id:m.id,result:{closed:true}},()=>process.disconnect());
     });
@@ -1599,7 +1629,7 @@ test.each([
   try {
     await host.request("connection.ready", {})
     await prepare(writer)
-    if (incompletePeers || successor) await prepare(other)
+    if (otherBehavior || successor) await prepare(other)
     const { reply, elapsed } = await prepare("ses_reader")
     expect(elapsed).toBeLessThan(6_500)
     expect(reply).toEqual({

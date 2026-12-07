@@ -1138,16 +1138,16 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
             openedSavedPackage: opensSavedPackage,
             stableRead: readCall && !reopensWorkflow && !result.recoveryPending,
           })
+          const packageReview = "packageCopyReview" in result
+            ? await import("./package-review-project")
+              .then(({ projectPackageReview }) => projectPackageReview(result.packageCopyReview))
+              .catch(() => undefined)
+            : undefined
           const candidate = input.name === prepareTool.name && "packagePath" in result
             ? { sessionID: run.sessionID, packagePath: result.packagePath }
             : undefined
           const packageAccess = Schema.is(PackageRecheck)(candidate)
             ? await service.packageAccess(candidate, { chat: run.chat, generation: lease.generation }).catch(() => undefined)
-            : undefined
-          const packageReview = "packageCopyReview" in result
-            ? await import("./package-review-project")
-              .then(({ projectPackageReview }) => projectPackageReview(result.packageCopyReview))
-              .catch(() => undefined)
             : undefined
           let body = result.result
           if (Schema.is(DockReply)(body)) {

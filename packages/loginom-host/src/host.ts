@@ -1760,25 +1760,28 @@ export async function createLoginomHost(options: {
       if (!current || !currentRuntime || !live(chat, current) || conversations.get(current) !== sessionID)
         return unavailable
       const deadline = performance.now() + 5_000
-      const observe = async (runtime: Runtime, path?: string) => {
-        const remaining = Math.ceil(deadline - performance.now())
+      // Leave time to check the selected writer after every other read has settled.
+      const discoveryDeadline = deadline - 500
+      const observe = async (runtime: Runtime, until: number, path?: string) => {
+        const remaining = Math.ceil(until - performance.now())
         if (remaining <= 0) return null
         try {
           const value = await runtime.request("packageAccess", path ? { packagePath: path } : undefined, remaining)
-          if (performance.now() >= deadline) return null
+          if (performance.now() >= until) return null
           return Schema.decodeUnknownSync(PackageObservation)(value)
         } catch {
           return null
         }
       }
-      const own = observedBusy ? null : observe(currentRuntime, packagePath)
+      const writesPackage = (seen: typeof PackageObservation.Type | undefined) =>
+        seen?.packages.some((pkg) => pkg.path === packagePath && !pkg.readOnly)
+      const own = observedBusy ? null : observe(currentRuntime, discoveryDeadline, packagePath)
       const readPeers = async () => {
         const peers = new Map([...children].filter(([key, child]) => key !== chat && conversations.has(child)))
         const observations = await Promise.all([...peers].map(async ([key, child]) => {
           const runtime = live(key, child) && readyRuntimes.get(child)
-          const seen = runtime ? await observe(runtime) : undefined
-          const writes = seen?.packages.some((pkg) => pkg.path === packagePath && !pkg.readOnly)
-          return { key, child, sessionId: conversations.get(child), writes, unread: seen === null }
+          const seen = runtime ? await observe(runtime, discoveryDeadline) : undefined
+          return { key, child, sessionId: conversations.get(child), writes: writesPackage(seen), unread: seen === null }
         }))
         return { peers, observations }
       }
@@ -1797,10 +1800,21 @@ export async function createLoginomHost(options: {
       const { peers, observations } = sawWriter || lockMarker === "present" ? await readPeers() : initial
       if ((await service.api.status()).generation !== generation || !live(chat, current)) return unavailable
       const holders = observations.filter((peer) => peer.writes && live(peer.key, peer.child))
-      const holder = holders.length === 1 ? holders[0] : undefined
-      if (holder?.sessionId && performance.now() < deadline) return {
-        packagePath, kind: "other_conversation", sessionId: holder.sessionId,
-        ...(observations.some((peer) => peer.unread) && { ownWindowsChecked: false }),
+      const candidates = holders.length ? holders : initial.observations.filter((peer) =>
+        peer.writes && live(peer.key, peer.child) &&
+        observations.some((latest) => latest.child === peer.child && latest.unread),
+      )
+      const holder = candidates.length === 1 ? candidates[0] : undefined
+      if (holder?.sessionId) {
+        const runtime = readyRuntimes.get(holder.child)
+        const confirmed = runtime && await observe(runtime, deadline)
+        if ((await service.api.status()).generation !== generation || !live(chat, current)) return unavailable
+        if (!writesPackage(confirmed) || !live(holder.key, holder.child))
+          return { packagePath, kind: "read_only", lockMarker, ownWindowsChecked: false }
+        return {
+          packagePath, kind: "other_conversation", sessionId: holder.sessionId,
+          ...(observations.some((peer) => peer.child !== holder.child && peer.unread) && { ownWindowsChecked: false }),
+        }
       }
       const locked = observedBusy || lockMarker === "present"
       // A vanished writer and an observed lock leave ownership unresolved.
