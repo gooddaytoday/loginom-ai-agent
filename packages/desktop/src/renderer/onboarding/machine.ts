@@ -10,8 +10,13 @@ import { sameSidecar } from "../startup/initialization"
 export type OnboardingState =
   | { readonly status: "waiting" }
   | { readonly status: "finishing" }
-  | { readonly status: "seeding"; readonly directory: string }
-  | { readonly status: "waiting-for-sidecar"; readonly directory: string; readonly sidecar: ServerReadyData }
+  | { readonly status: "seeding"; readonly directory: string; readonly replacements: number }
+  | {
+      readonly status: "waiting-for-sidecar"
+      readonly directory: string
+      readonly sidecar: ServerReadyData
+      readonly replacements: number
+    }
   | { readonly status: "drafting" }
   | { readonly status: "done" }
   | { readonly status: "disposed" }
@@ -54,6 +59,8 @@ const DONE: OnboardingState = Object.freeze({ status: "done" })
 
 const DISPOSED: OnboardingState = Object.freeze({ status: "disposed" })
 
+const MAX_SIDECAR_REPLACEMENTS = 2
+
 export function createOnboardingState(pending: boolean): OnboardingState {
   return pending ? { status: "waiting" } : DONE
 }
@@ -82,7 +89,7 @@ export function transitionOnboarding<Tab>(
       if (!event.directory) return settled()
 
       return {
-        state: { status: "seeding", directory: event.directory },
+        state: { status: "seeding", directory: event.directory, replacements: 0 },
         effects: [{ type: "seed-project", directory: event.directory }],
       }
 
@@ -109,6 +116,7 @@ export function transitionOnboarding<Tab>(
 
       if (
         event.revealed ||
+        state.replacements >= MAX_SIDECAR_REPLACEMENTS ||
         !event.sidecar ||
         !(event.error instanceof ClientError) ||
         event.error.reason !== "Transport"
@@ -117,7 +125,12 @@ export function transitionOnboarding<Tab>(
 
       // Main has already finished onboarding. Keep the directory so recovery resumes with the service request.
       return {
-        state: { status: "waiting-for-sidecar", directory: state.directory, sidecar: event.sidecar },
+        state: {
+          status: "waiting-for-sidecar",
+          directory: state.directory,
+          sidecar: event.sidecar,
+          replacements: state.replacements,
+        },
         effects: [{ type: "fail-startup", error: event.error, sidecar: event.sidecar }],
       }
 
@@ -125,7 +138,7 @@ export function transitionOnboarding<Tab>(
       if (state.status !== "waiting-for-sidecar" || sameSidecar(state.sidecar, event.data)) return unchanged(state)
 
       return {
-        state: { status: "seeding", directory: state.directory },
+        state: { status: "seeding", directory: state.directory, replacements: state.replacements + 1 },
         effects: [{ type: "seed-project", directory: state.directory }],
       }
 

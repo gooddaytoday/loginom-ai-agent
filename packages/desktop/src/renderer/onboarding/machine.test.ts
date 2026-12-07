@@ -75,6 +75,33 @@ describe("first-launch onboarding", () => {
     ])
   })
 
+  test("requires a manual restart after two replacement services fail", () => {
+    const first = { url: "http://127.0.0.1:4096", pid: 100 }
+    const second = { ...first, pid: 200 }
+    const third = { ...first, pid: 300 }
+    const fourth = { ...first, pid: 400 }
+    const transport = new ClientError("Transport", { detail: "Failed to fetch" })
+
+    const run = replay([
+      ...finished,
+      { type: "seed.failed", error: transport, revealed: false, sidecar: first },
+      { type: "sidecar.changed", data: second },
+      { type: "seed.failed", error: transport, revealed: false, sidecar: second },
+      { type: "sidecar.changed", data: third },
+      { type: "seed.failed", error: transport, revealed: false, sidecar: third },
+      { type: "sidecar.changed", data: fourth },
+    ])
+
+    expect(run.effects.slice(finished.length)).toEqual([
+      [{ type: "fail-startup", error: transport, sidecar: first }],
+      [{ type: "seed-project", directory }],
+      [{ type: "fail-startup", error: transport, sidecar: second }],
+      [{ type: "seed-project", directory }],
+      [{ type: "fail-startup", error: transport }],
+      [],
+    ])
+  })
+
   test("settles without a project when the window does not trigger onboarding", () => {
     const run = replay([
       { type: "tabs.hydrated", shouldTrigger: false },

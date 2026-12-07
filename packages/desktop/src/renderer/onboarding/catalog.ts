@@ -1,4 +1,4 @@
-import { isServiceUnavailableError } from "@opencode/client"
+import { ClientError, isServiceUnavailableError } from "@opencode/client"
 
 const RETRY_BUDGET_MS = 30_000
 
@@ -17,6 +17,9 @@ export async function syncOnboardingCatalogs(catalogs: readonly (() => Promise<v
 
         return
       } catch (error) {
+        // A transport failure can only trigger recovery once the other catalogs have ruled out a terminal error.
+        if (error instanceof ClientError && error.reason === "Transport") return error
+
         if (
           stopped ||
           !isServiceUnavailableError(error) ||
@@ -37,7 +40,10 @@ export async function syncOnboardingCatalogs(catalogs: readonly (() => Promise<v
   }
 
   try {
-    await Promise.race([Promise.all(catalogs.map(load)), deadline.promise])
+    const results = await Promise.race([Promise.all(catalogs.map(load)), deadline.promise])
+    const transportFailure = results.find((result) => result !== undefined)
+
+    if (transportFailure) throw transportFailure
   } finally {
     stopped = true
     clearTimeout(timer)

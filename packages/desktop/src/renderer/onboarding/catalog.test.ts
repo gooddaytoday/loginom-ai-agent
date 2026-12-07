@@ -20,7 +20,7 @@ afterEach(() => {
 
 const flush = () => new Promise<void>((resolve) => setImmediate(resolve))
 
-function setup(respond: (path: string) => Response) {
+function setup(respond: (path: string) => Response | Promise<Response>) {
   const requests: string[] = []
 
   const client = OpenCode.make({
@@ -145,4 +145,22 @@ test("does not retry HTTP 401 even when its body describes a plugin timeout", as
   expect(requests).toEqual(["/api/provider", "/api/model"])
   expect(failure).toMatchObject(pluginTimeout)
   expect(failure).toHaveProperty("httpStatus", 401)
+})
+
+test("reports a delayed model authorization error after the provider request loses transport", async () => {
+  const model = Promise.withResolvers<Response>()
+
+  const { requests, sync } = setup((path) => {
+    if (path === "/api/provider") throw new TypeError("Failed to fetch")
+
+    return model.promise
+  })
+
+  const result = Promise.allSettled([sync()])
+  await flush()
+  // oxlint-disable-next-line anti-slop-effect/no-manual-tagged-construction -- Wire response decoded by the real client.
+  model.resolve(Response.json({ _tag: "UnauthorizedError", message: "Unauthorized" }, { status: 401 }))
+
+  expect(await result).toMatchObject([{ status: "rejected", reason: { name: "UnauthorizedError", httpStatus: 401 } }])
+  expect(requests).toEqual(["/api/provider", "/api/model"])
 })
