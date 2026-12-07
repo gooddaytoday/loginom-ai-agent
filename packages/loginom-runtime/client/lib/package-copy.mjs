@@ -727,30 +727,19 @@ export function createPackageCopy({ file, root, storage, checkpoint, record }) {
     rememberCreatedPackage(path, version) {
       return enqueue(async () => {
         const state = await read();
-        if (state.pending) return;
-        const createdPackages = {...state.createdPackages};
-        const verified = isVerifiedFileVersion(version)
-          && sameFileVersion(version, await storage.verifiedVersion(path).catch(() => null));
-        // A confirmed Save owns the edit path. Only a pinned version grants overwrite.
-        createdPackages[path] = verified ? version : true;
-        if (createdPackages[path] !== state.createdPackages?.[path])
-          await persist({...state, createdPackages});
-        return verified ? 'verified' : 'owned';
-      });
-    },
-    hasCreatedPackage(path) {
-      return enqueue(async () => {
-        const {createdPackages, pending} = await read();
-        const entry = createdPackages?.[path];
-        // Earlier development builds stored a bare hash without a verified Save.
-        return !pending && (entry === true || isVerifiedFileVersion(entry));
+        if (state.pending || !isVerifiedFileVersion(version)
+            || !sameFileVersion(version, await storage.verifiedVersion(path).catch(() => null))) return false;
+        const previous = state.createdPackages?.[path];
+        if (previous?.proof !== 'native_save' || !sameFileVersion(version, previous))
+          await persist({...state, createdPackages:{...state.createdPackages, [path]:{...version, proof:'native_save'}}});
+        return true;
       });
     },
     matchesCreatedPackageVersion(path) {
       return enqueue(async () => {
         const {createdPackages, pending} = await read();
         const expected = createdPackages?.[path];
-        if (pending || !isVerifiedFileVersion(expected)) return false;
+        if (pending || expected?.proof !== 'native_save' || !isVerifiedFileVersion(expected)) return false;
         return sameFileVersion(expected, await storage.verifiedVersion(path));
       });
     },
