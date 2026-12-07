@@ -267,8 +267,8 @@ async function handle(message) {
       if (packageReader && ((packageScan ? input.packageFolder !== undefined : !packageReader.isPackageFolder(input.packageFolder, folderOwner))
           || input.validation === true || (packageScan && input.desktopWindow) || acceptanceCleanupPackage
           || closeSavedPackageOnShutdown || browserRecovery)) throw Error("LOGINOM_START_INVALID")
-      if (input.packageBrowserProfile !== undefined && (!packageReader || process.platform !== "win32"
-          || typeof input.packageBrowserProfile !== "string" || !isAbsolute(input.packageBrowserProfile)))
+      if (input.windowsBrowserProfile !== undefined && (process.platform !== "win32"
+          || typeof input.windowsBrowserProfile !== "string" || !isAbsolute(input.windowsBrowserProfile)))
         throw Error("LOGINOM_START_INVALID")
       state.owner = { chat: input.chat, generation: input.generation, attempt: randomUUID() }
       state.startupStateDir = input.startupLogDir ?? input.stateDir
@@ -302,9 +302,9 @@ async function handle(message) {
       // state path is already close to MAX_PATH on Windows, so a valid profile
       // can otherwise fail before Loginom authentication even starts.
       const browserProfile =
-        process.platform === "win32" ? input.packageBrowserProfile ?? await mkdtemp(join(tmpdir(), "lb"))
+        process.platform === "win32" ? input.windowsBrowserProfile ?? await mkdtemp(join(tmpdir(), "lb"))
           : join(directory, "browser-profile")
-      state.browserProfile = process.platform === "win32" && !input.packageBrowserProfile ? browserProfile : undefined
+      state.browserProfile = process.platform === "win32" && (!input.windowsBrowserProfile || !packageReader) ? browserProfile : undefined
       await startupPhase({ phase: "runtime.profile", status: "ready", duration_ms: Math.round(performance.now() - profileStarted) })
       const knownSecrets = [input.connection.apiKey, input.connection.password]
       const login = {

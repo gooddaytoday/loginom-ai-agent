@@ -135,6 +135,12 @@ const reasons: Record<string, string> = {
 // Private IPC carries only allowlisted details.
 export function hostFailure(value: unknown) {
   const error = hostError(value)
+  if (error === "LOGINOM_RUNTIME_CLEANUP_FAILED") {
+    return { error, details: {
+      reason: "Не удалось подтвердить очистку временных ресурсов Loginom.",
+      next_step: "Сохраните открытые изменения, закройте окно Loginom и перезапустите Loginom AI Agent. Затем повторите подготовку.",
+    } }
+  }
   const source = value && typeof value === "object" && "details" in value ? value.details : undefined
   if (error === "LOGINOM_CALL_UNCERTAIN" && source && typeof source === "object" &&
     "checkWriteOutcome" in source && source.checkWriteOutcome === true) {

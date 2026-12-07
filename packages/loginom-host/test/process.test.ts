@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
-import { mkdtemp, rm, writeFile } from "node:fs/promises"
-import { join } from "node:path"
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises"
+import { dirname, join, relative } from "node:path"
 import { tmpdir } from "node:os"
 import { supervise } from "../src/supervisor"
 
@@ -135,3 +135,90 @@ test("IPC disconnect rejects in-flight requests even while the runtime stays ali
     await rm(directory, { recursive: true, force: true })
   }
 }, 12000)
+
+
+test.skipIf(process.platform !== "win32")(
+  "failed startup removes only the owned browser profile after worker exit and a delayed lock release",
+  async () => {
+    const directory = await mkdtemp(join(tmpdir(), "loginom-startup-profile-"))
+    const node = process.env.LOGINOM_AI_AGENT_TEST_NODE
+    const windows = process.env.SystemRoot
+    if (!node || !windows) throw Error("Set LOGINOM_AI_AGENT_TEST_NODE and SystemRoot")
+    const entry = join(directory, "child.mjs")
+    const started = join(directory, "started")
+    const locked = join(directory, "locked")
+    const release = join(directory, "release")
+    const abort = new AbortController()
+    await writeFile(entry, `
+      import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
+      import { join } from 'node:path';
+      process.on('message', ({ operation, input }) => {
+        if (operation !== 'start') return;
+        const profile = input.windowsBrowserProfile;
+        if (!profile) process.exit(2);
+        mkdirSync(profile);
+        writeFileSync(join(profile, 'lock'), 'owned');
+        writeFileSync(${JSON.stringify(started + '.tmp')}, process.pid + '\\n' + profile);
+        renameSync(${JSON.stringify(started + '.tmp')}, ${JSON.stringify(started)});
+      });
+    `)
+    const startup = supervise({
+      node, entry, resources: directory, stateDir: directory, generation: 1, chat: "profile",
+      environment: { ...process.env, TEMP: directory },
+      connection: { apiKey: "", password: "", url: "https://example.test", username: "test" },
+    }, abort.signal).then(() => null, (error: unknown) => error)
+    const waitFor = async (path: string) => {
+      const deadline = AbortSignal.timeout(8_000)
+      while (!(await Bun.file(path).exists())) {
+        deadline.throwIfAborted()
+        await Bun.sleep(20)
+      }
+    }
+    try {
+      await waitFor(started)
+      const [pid, profile] = (await readFile(started, "utf8")).split("\n")
+      expect(profile).toBeDefined()
+      if (!profile) throw Error("Runtime did not report its test profile")
+      expect(relative(directory, dirname(profile))).toBe("")
+      const lockScript = `
+        $ErrorActionPreference = 'Stop'
+        $handle = [IO.File]::Open($env:LOGINOM_TEST_LOCK_FILE, 'Open', 'ReadWrite', 'None')
+        try {
+          [IO.File]::WriteAllText($env:LOGINOM_TEST_LOCKED, 'held')
+          $deadline = (Get-Date).AddSeconds(10)
+          while (!(Test-Path -LiteralPath $env:LOGINOM_TEST_RELEASE) -and (Get-Date) -lt $deadline) {
+            Start-Sleep -Milliseconds 50
+          }
+        } finally { $handle.Dispose() }
+      `
+      const holder = Bun.spawn(
+        [join(windows, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
+          "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(lockScript, "utf16le").toString("base64")],
+        {
+          env: { ...process.env, LOGINOM_TEST_LOCK_FILE: join(profile, "lock"), LOGINOM_TEST_LOCKED: locked, LOGINOM_TEST_RELEASE: release },
+          stdout: "ignore", stderr: "ignore",
+        },
+      )
+      try {
+        await waitFor(locked)
+        const worker = Number(pid)
+        expect(Number.isSafeInteger(worker) && worker > 0).toBe(true)
+        process.kill(worker, "SIGKILL")
+        await Bun.sleep(650)
+        await writeFile(release, "")
+        expect(await holder.exited).toBe(0)
+        expect(await startup).toMatchObject({ cleanupConfirmed: false })
+        await expect(stat(profile)).rejects.toMatchObject({ code: "ENOENT" })
+        expect(await Bun.file(started).exists()).toBe(true)
+      } finally {
+        await writeFile(release, "")
+        await holder.exited
+      }
+    } finally {
+      abort.abort()
+      await startup
+      await rm(directory, { recursive: true, force: true })
+    }
+  },
+  35_000,
+)

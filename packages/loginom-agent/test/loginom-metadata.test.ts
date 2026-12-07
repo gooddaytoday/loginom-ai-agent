@@ -172,6 +172,15 @@ test("Dock attaches a safe host code when the host refuses a call before produci
   })
 })
 
+test("Dock tells the user how to recover from unconfirmed Runtime cleanup", () => {
+  const error = dockHostFailure(new Error("LOGINOM_RUNTIME_CLEANUP_FAILED"), 4)
+  expect(error.metadata).toMatchObject({ loginomHostError: "LOGINOM_RUNTIME_CLEANUP_FAILED" })
+  const [, details] = error.message.split(": ", 2)
+  expect(JSON.parse(details ?? "{}")).toMatchObject({
+    next_step: expect.stringContaining("перезапустите Loginom AI Agent"),
+  })
+})
+
 test("Dock keeps the Host's correlation reference with either form of uncertain write reply", async () => {
   const operationRef = "a".repeat(64)
   const error = dockHostFailure({

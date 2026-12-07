@@ -1,8 +1,9 @@
 import { fork } from "node:child_process"
-import { randomUUID } from "node:crypto"
+import { randomBytes, randomUUID } from "node:crypto"
 import { appendFile, mkdir, rename, rm, writeFile } from "node:fs/promises"
 import { isAbsolute, join } from "node:path"
 import { tmpdir } from "node:os"
+import { setTimeout as delay } from "node:timers/promises"
 import { hostError, hostException } from "./errors"
 import { runtimeNoProxyKey } from "./system-proxy/environment"
 import { startupDiagnostic } from "../../loginom-runtime/client/lib/catalog.mjs"
@@ -182,16 +183,18 @@ export async function supervise(input: Launch, signal?: AbortSignal, onWindow?: 
   const picker = input.packageFolder !== undefined || input.packageScan === true
   if ((picker || input.validation) && (!Number.isSafeInteger(input.generation) || input.generation < 1 || !/^[a-zA-Z0-9_-]{1,160}$/.test(input.chat)))
     throw Error("LOGINOM_START_INVALID")
-  const packageBrowserProfile = picker && process.platform === "win32" ? join(tmpdir(), "lb" + randomUUID()) : undefined
+  const environment = process.platform === "win32" ? runtimeEnvironment(input.environment ?? process.env) : undefined
+  const temp = environment?.TEMP ?? environment?.TMP ?? tmpdir()
+  const windowsBrowserProfile = environment && join(isAbsolute(temp) ? temp : tmpdir(), "lb" + randomBytes(8).toString("hex"))
   const pickerProfiles = picker ? [
     join(input.stateDir, "generations", String(input.generation), "chats", input.chat),
-    ...(packageBrowserProfile ? [packageBrowserProfile] : []),
+    ...(windowsBrowserProfile ? [windowsBrowserProfile] : []),
   ] : []
   // Browser validation follows the separate local Help check in Host.
-  const runtime = await superviseProcess(
+  const { closeFailedStartup, ...runtime } = await superviseProcess(
     { ...input, validationChat: input.validation ? input.chat : undefined,
       diagnosticSecrets: [input.connection.apiKey, input.connection.password, input.connection.username] },
-    { ...input, packageBrowserProfile, environment: undefined, closeDiagnosticsDir: undefined, protocol: 1,
+    { ...input, windowsBrowserProfile, environment: undefined, closeDiagnosticsDir: undefined, protocol: 1,
       ...(input.validation ? { validationJournalByHost: true } : {}), ...(onWindow ? { observeWindow: true } : {}) },
     Math.max(1, Math.min(input.packageView ? packageViewStartupTimeout : input.validation ? 210_000 : 120_000,
       (input.startupDeadline ?? Infinity) - Date.now())),
@@ -201,6 +204,7 @@ export async function supervise(input: Launch, signal?: AbortSignal, onWindow?: 
       : input.closeSavedPackageOnShutdown === true || input.acceptanceCleanupPackage || input.packageView ? guardedCloseTimeout : 15_000,
     pickerProfiles,
     onWindow,
+    picker ? undefined : windowsBrowserProfile,
   )
   const ready = runtime.ready
   if (
@@ -212,18 +216,14 @@ export async function supervise(input: Launch, signal?: AbortSignal, onWindow?: 
           ? !("checked" in ready) || ready.checked !== true
           : !("ready" in ready) || ready.ready !== true || !("chat" in ready) || ready.chat !== input.chat
   ) {
-    const cleanupConfirmed = await runtime.close().then(
-      () => true,
-      () => false,
-    )
-    throw new RuntimeStartupError(new Error("LOGINOM_HANDSHAKE_INVALID"), cleanupConfirmed)
+    throw new RuntimeStartupError(new Error("LOGINOM_HANDSHAKE_INVALID"), await closeFailedStartup())
   }
   return runtime
 }
 
 export async function superviseKnowledge(input: KnowledgeLaunch, signal?: AbortSignal) {
   if (!isAbsolute(input.helpRoot)) throw new Error("LOGINOM_ABSOLUTE_PATH_REQUIRED")
-  const runtime = await superviseProcess(
+  const { closeFailedStartup, ...runtime } = await superviseProcess(
     input,
     {
       protocol: 1,
@@ -235,11 +235,7 @@ export async function superviseKnowledge(input: KnowledgeLaunch, signal?: AbortS
   )
   const ready = runtime.ready
   if (!("started" in ready) || ready.started !== true) {
-    const cleanupConfirmed = await runtime.close().then(
-      () => true,
-      () => false,
-    )
-    throw new RuntimeStartupError(new Error("LOGINOM_HANDSHAKE_INVALID"), cleanupConfirmed)
+    throw new RuntimeStartupError(new Error("LOGINOM_HANDSHAKE_INVALID"), await closeFailedStartup())
   }
   return { ...runtime, ready }
 }
@@ -252,6 +248,7 @@ async function superviseProcess(
   closeTimeout = 5000,
   pickerProfiles: readonly string[] = [],
   onWindow?: (value: unknown) => void,
+  startupBrowserProfile?: string,
 ) {
   if (signal?.aborted) throw RuntimeStartupError.cancelledBeforeSpawn(signal)
   if (![input.node, input.entry, input.stateDir].every(isAbsolute)) throw new Error("LOGINOM_ABSOLUTE_PATH_REQUIRED")
@@ -435,6 +432,15 @@ async function superviseProcess(
     })()
     return closing.promise
   }
+  async function closeFailedStartup() {
+    const acknowledged = await close().then(() => true, () => false)
+    const profile = startupBrowserProfile
+    if (!profile) return acknowledged
+    // A kill request or IPC disconnect does not prove that the worker exited.
+    if (!(await Promise.race([exited, delay(runtimeExitTimeout, undefined, { ref: false })]))) return false
+    return rm(profile, { recursive: true, force: true, maxRetries: 6, retryDelay: 200 })
+      .then(() => acknowledged, () => false)
+  }
   const cancel = () => {
     void close().catch(() => undefined)
   }
@@ -459,16 +465,13 @@ async function superviseProcess(
         /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(ready.runtimeSessionId)) {
       runtimeSessionId = ready.runtimeSessionId
     }
-    return { ready, request, close, exited }
+    return { ready, request, close, closeFailedStartup, exited }
   } catch (cause) {
     await appendFile(startupFailures, JSON.stringify({ version: 1,
       recorded_at: new Date().toISOString(), phase: "runtime.start", generation: input.generation, pid: child.pid,
       elapsed_ms: Math.round(performance.now() - started), error: startupDiagnostic(cause, input.diagnosticSecrets),
     }) + "\n", { mode: 0o600 }).catch(() => undefined)
-    const cleanupConfirmed = await close().then(
-      () => true,
-      () => false,
-    )
+    const cleanupConfirmed = await closeFailedStartup()
     // A closed worker does not certify server logout.
     const logoutUnconfirmed = pickerProfiles.length > 0 && cause instanceof Error && cause.message === "LOGINOM_LOGOUT_UNCONFIRMED"
     const cancelled = signal?.aborted === true && !logoutUnconfirmed
