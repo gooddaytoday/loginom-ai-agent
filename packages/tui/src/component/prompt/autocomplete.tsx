@@ -646,10 +646,7 @@ export function Autocomplete(props: {
   }))
 
   function show(mode: "@" | "/") {
-    if (mode === "/")
-      void sdk.client.command.list({ workspace: project.workspace.current() }).then((result) => {
-        if (result.data) sync.set("command", result.data)
-      }).catch(() => {})
+    if (mode === "/") void sync.command.refresh().catch(() => {})
     setStore({
       visible: mode,
       index: props.input().cursorOffset,

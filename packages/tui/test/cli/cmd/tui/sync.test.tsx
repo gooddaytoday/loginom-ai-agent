@@ -2,7 +2,7 @@
 import { describe, expect, test } from "bun:test"
 import { createDefaultOpenTuiKeymap } from "@opentui/keymap/opentui"
 import { useRenderer } from "@opentui/solid"
-import { onCleanup, Show } from "solid-js"
+import { onCleanup, onMount, Show } from "solid-js"
 import { tmpdir } from "../../../fixture/fixture"
 import { createTuiResolvedConfig } from "../../../fixture/tui-runtime"
 import { directory, json, mount, wait } from "./sync-fixture"
@@ -31,7 +31,8 @@ describe("tui sync", () => {
   test("auto mode replies to ordinary requests and leaves skill installation pending", async () => {
     await using tmp = await tmpdir()
     await Bun.write(`${tmp.path}/kv.json`, "{}")
-    const replies: string[] = []
+    const replies: { path: string; body: unknown }[] = []
+    const themeReady = Promise.withResolvers<void>()
     const request = {
       id: "per_install",
       sessionID: "ses_skill",
@@ -41,8 +42,17 @@ describe("tui sync", () => {
       metadata: { operationId: "prepared", skillInstall: ["Install check-columns", "Revision: chosen-revision"] },
     }
 
-    function RenderPermission() {
+    function PendingPermission() {
       const sync = useSync()
+      onMount(themeReady.resolve)
+      return (
+        <Show when={sync.data.permission[request.sessionID]?.[0]}>
+          {(pending) => <PermissionPrompt request={pending()} />}
+        </Show>
+      )
+    }
+
+    function RenderPermission() {
       const config = createTuiResolvedConfig()
       const renderer = useRenderer()
       const keymap = createDefaultOpenTuiKeymap(renderer)
@@ -52,9 +62,7 @@ describe("tui sync", () => {
           <TuiConfigProvider config={config}>
             <ThemeProvider mode="dark">
               <LocationProvider>
-                <Show when={sync.data.permission[request.sessionID]?.[0]}>
-                  {(pending) => <PermissionPrompt request={pending()} />}
-                </Show>
+                <PendingPermission />
               </LocationProvider>
             </ThemeProvider>
           </TuiConfigProvider>
@@ -62,9 +70,9 @@ describe("tui sync", () => {
       )
     }
 
-    const { app, emit, sync } = await mount((url) => {
-      if (!url.pathname.startsWith("/permission/")) return
-      replies.push(url.pathname)
+    const { app, emit, sync } = await mount(async (url, request) => {
+      if (request.method !== "POST" || !url.pathname.startsWith("/permission/")) return
+      replies.push({ path: url.pathname, body: await request.json() })
       return json(true)
     }, tmp.path, { auto: true, render: RenderPermission })
 
@@ -79,7 +87,8 @@ describe("tui sync", () => {
       })
       await wait(() => sync.data.permission[request.sessionID]?.length === 1 && replies.length > 0)
       expect(sync.data.permission[request.sessionID]).toEqual([request])
-      expect(replies).toEqual(["/permission/per_read/reply"])
+      expect(replies).toEqual([{ path: "/permission/per_read/reply", body: { reply: "once" } }])
+      await themeReady.promise
       const frame = await app.waitForFrame((frame) => frame.includes("Revision: chosen-revision"))
       expect(frame).toContain("Install check-columns")
       expect(frame).toContain("Allow once")
@@ -87,8 +96,67 @@ describe("tui sync", () => {
       expect(frame).not.toContain("Allow always")
       app.mockInput.pressEnter()
       await wait(() => replies.length === 2)
-      expect(replies[1]).toBe("/permission/per_install/reply")
+      expect(replies[1]).toEqual({ path: "/permission/per_install/reply", body: { reply: "once" } })
     } finally {
+      app.renderer.destroy()
+    }
+  })
+
+  test("keeps the newest command catalog when overlapping requests finish out of order", async () => {
+    await using tmp = await tmpdir()
+    await Bun.write(`${tmp.path}/kv.json`, "{}")
+    const older = Promise.withResolvers<Response>()
+    const newer = Promise.withResolvers<Response>()
+    const requests = [older, newer]
+    let hold = false
+    const { app, sync } = await mount((url) => {
+      if (url.pathname === "/command" && hold) return requests.shift()?.promise
+    }, tmp.path)
+
+    try {
+      hold = true
+      await sync.bootstrap()
+      await wait(() => requests.length === 1)
+      const refresh = sync.command.refresh()
+      await wait(() => requests.length === 0)
+      newer.resolve(json([{ name: "new-skill", source: "skill" }]))
+      await refresh
+      expect(sync.data.command[0]?.name).toBe("new-skill")
+
+      sync.set("status", "partial")
+      older.resolve(json([{ name: "old-skill", source: "skill" }]))
+      await wait(() => sync.status === "complete")
+      expect(sync.data.command[0]?.name).toBe("new-skill")
+    } finally {
+      older.resolve(json([]))
+      newer.resolve(json([]))
+      app.renderer.destroy()
+    }
+  })
+
+  test("ignores a command response from the previous workspace", async () => {
+    await using tmp = await tmpdir()
+    await Bun.write(`${tmp.path}/kv.json`, "{}")
+    const older = Promise.withResolvers<Response>()
+    let requested = false
+    const { app, project, sync } = await mount((url) => {
+      if (url.pathname === "/experimental/workspace") return json([{ id: "ws_previous" }, { id: "ws_current" }])
+      if (url.pathname === "/command" && url.searchParams.get("workspace") === "ws_previous") {
+        requested = true
+        return older.promise
+      }
+    }, tmp.path)
+
+    try {
+      project.workspace.set("ws_previous")
+      const refresh = sync.command.refresh()
+      await wait(() => requested)
+      project.workspace.set("ws_current")
+      older.resolve(json([{ name: "previous-skill", source: "skill" }]))
+      await refresh
+      expect(sync.data.command).toEqual([])
+    } finally {
+      older.resolve(json([]))
       app.renderer.destroy()
     }
   })
