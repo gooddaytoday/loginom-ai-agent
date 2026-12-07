@@ -216,6 +216,21 @@ for (const action of ['replace-original', 'restore-previous']) {
   });
 }
 
+test('package, module and node GUIDs stay the same before replacement, after replacement and after restore', async t => {
+  const originalBytes = await readFile(new URL('Продажи.lgp', stageDFixtures));
+  const copyBytes = await changePackageInfo(originalBytes, 'Name="Продажи"', 'Name="Продажи_правка"');
+  const {files, server, review} = await fixture(t, {originalBytes, copyBytes});
+  const before = await packageIdentities(files.raw(original));
+  const {revision} = await review();
+  const version = await server.execute('save-version', {revision});
+  const replaced = await server.execute('replace-original', {
+    confirmed:true, sourcePath:version.path, fingerprint:version.fingerprint, recordID:version.recordID,
+  });
+  assert.deepEqual(await packageIdentities(files.raw(original)), before);
+  await server.execute('restore-previous', {backupPath:replaced.backupPath, recordID:replaced.recordID});
+  assert.deepEqual(await packageIdentities(files.raw(original)), before);
+});
+
 test('a saved version with another package GUID cannot replace the original', async t => {
   const originalBytes = await readFile(new URL('Продажи.lgp', stageDFixtures));
   const {guid} = await packageIdentities(originalBytes);
