@@ -62,12 +62,15 @@ export function loadConfig(argv: string[], env: Env = process.env) {
   if (campaignControl.some(value => value !== undefined) && (campaignValues[0] === undefined ||
     !campaignControl.slice(0, 2).every(value => typeof value === "string" && path.isAbsolute(value)) || !/^[a-f0-9]{64}$/.test(campaignControl[2] ?? "")))
     throw new EvalFailure("EVAL_CAMPAIGN_CONTROL: требуются journal/lock с абсолютными путями, manifest SHA-256 и состояние admissions", 2)
+  const probeTasks = new Map((["P1", "P2", "P3", "P4", "P5"] as const).flatMap(condition =>
+    (env[`EVAL_CAMPAIGN_${condition}_TASKS`] || "").split(",").filter(Boolean).map(task => [task, condition] as const)))
   const providerId = env.EVAL_AGENT_PROVIDER_ID
   return {
     parallel,
     campaign: campaignValues[0] === undefined ? undefined : { consecutiveErrors: Number(campaignValues[0]), errorLimit: Number(campaignValues[1]),
       lastProgressAt: Number(campaignValues[2]), noProgressMs: Number(campaignValues[3]),
-      ...(campaignControl[0] === undefined ? {} : { control: { journalFile: campaignControl[0], lockFile: campaignControl[1]!, manifestHash: campaignControl[2]! } }) },
+      ...(campaignControl[0] === undefined ? {} : { control: { journalFile: campaignControl[0], lockFile: campaignControl[1]!, manifestHash: campaignControl[2]!,
+        ...(probeTasks.size ? { probeTasks } : {}) } }) },
     slotsFile,
     resourceBudgetFile: env.EVAL_RESOURCE_BUDGET_FILE ? path.resolve(evalsRoot, env.EVAL_RESOURCE_BUDGET_FILE) : undefined,
     dryRun,
@@ -102,7 +105,7 @@ export function loadConfig(argv: string[], env: Env = process.env) {
       storageDir: env.LOGINOM_STORAGE_DIR ?? "/workdir/UserStorage/user",
     },
     dock: {
-      apiKey: agentless ? "" : required("LOGINOM_DOCK_API_KEY", true),
+      apiKey: agentless ? "" : required("LOGINOM_DOCK_API_KEY", mode !== "binary"),
       baseUrl: env.LOGINOM_DOCK_BASE_URL ?? "https://loginom.duckdns.org",
     },
     agent: {

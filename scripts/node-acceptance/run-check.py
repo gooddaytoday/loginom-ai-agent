@@ -1631,7 +1631,7 @@ def arguments(argv=None):
     start.add_argument('--cold', action='store_true')
     start.add_argument('--viewport', choices=['1024x633', '1366x633', '1280x665', '1280x800', '1920x945'], default='1280x800')
     start.add_argument('--case-root', type=Path, help='Private external task.md/expected.json/case.json fixtures; oracle is never sent')
-    start.add_argument('--host-load-max', type=float, default=8)
+    start.add_argument('--host-load-max', type=float, default=10)
     start.add_argument('--spacing', type=float, default=60)
     start.add_argument('--out', type=Path)
     wait = commands.add_parser('wait')
@@ -2205,17 +2205,35 @@ def downloaded_csv(profile, destination):
     return files[0]
 
 
+def wait_for_phase_exit(pid, timeout):
+    # Keep the leader unreaped so the group ID cannot be reused during teardown.
+    end = time.monotonic() + timeout
+    while os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is None:
+        remaining = end - time.monotonic()
+        if remaining <= 0: return False
+        time.sleep(min(0.1, remaining))
+    return True
+
+
 class Runner:
     def __init__(self, directory):
         self.out = directory
         self.report = read(directory / 'results.json')
         self.options = read(directory / 'request.json')
         self.deadline = self.report['started'] + 85 * 60
-        self.last_start = 0
+        self.last_model_start = 0
         self.current = None
         self.env = {k: v for k, v in os.environ.items() if not k.startswith(('MULTICA_', 'CODEX_'))}
         self.env['LOGINOM_AI_AGENT_ACCEPTANCE_VIEWPORT'] = self.options.get('viewport', '1280x800')
-        self.env.update(LOGINOM_AI_AGENT_EXPERIMENTAL_WEBSOCKETS='false', HTTP_PROXY='http://127.0.0.1:2080', HTTPS_PROXY='http://127.0.0.1:2080', NO_PROXY='localhost,127.0.0.1,::1,app.loginom.ai,mcp.loginom.ai,mas.kartamyshev.dev')
+        proxy = self.env.get('HTTP_PROXY') or self.env.get('http_proxy') or 'http://127.0.0.1:2080'
+        https_proxy = self.env.get('HTTPS_PROXY') or self.env.get('https_proxy') or proxy
+        direct_hosts = 'localhost,127.0.0.1,::1,app.loginom.ai,mcp.loginom.ai'
+        inherited_bypasses = (self.env.get('NO_PROXY', '').strip(), self.env.get('no_proxy', '').strip())
+        bypasses = '*' if '*' in inherited_bypasses else ','.join(dict.fromkeys(
+            host.strip() for entries in (direct_hosts, *inherited_bypasses)
+            for host in entries.split(',') if host.strip()))
+        self.env.update(LOGINOM_AI_AGENT_EXPERIMENTAL_WEBSOCKETS='false', HTTP_PROXY=proxy, http_proxy=proxy,
+                        HTTPS_PROXY=https_proxy, https_proxy=https_proxy, NO_PROXY=bypasses, no_proxy=bypasses)
 
     def memory(self, pid):
         # Observe only descendants of the exact command we launched. Never keep
@@ -2256,11 +2274,14 @@ class Runner:
         self.report['phase_folder'] = str(folder)
         self.save()
         try:
+            model_phase = name in ('model', 'model-missing', 'model-sidecar', 'model-new-month')
+            spacing = self.options['spacing'] if model_phase else 0
             while True:
                 if time.time() >= self.deadline: raise TimeoutError('load/spacing budget')
-                if load_ready(os.getloadavg(), self.options['host_load_max']) and time.time() - self.last_start >= self.options['spacing']: break
+                if load_ready(os.getloadavg(), self.options['host_load_max']) and time.time() - self.last_model_start >= spacing: break
                 time.sleep(1)
-            self.last_start = timing['started'] = time.time()
+            timing['started'] = time.time()
+            if model_phase: self.last_model_start = timing['started']
             self.report['phase'] = name
             if self.current is not None:
                 self.current.setdefault('started', timing['started'])
@@ -2278,19 +2299,19 @@ class Runner:
                     loads.write(json.dumps({'at': time.time(), 'phase': name, 'load': os.getloadavg(), 'rss_bytes': self.memory(child.pid)}) + '\n')
                     loads.flush()
                     if time.time() >= end:
-                        daemon = json.loads(subprocess.check_output(['multica', 'daemon', 'status', '--output', 'json']))
-                        assert child.pid != daemon['pid'], 'Cannot terminate daemon'
-                        # The CLI owns runtime close/ACK. Let it close children
-                        # before interrupting the whole process group.
-                        child.send_signal(signal.SIGINT)
-                        # Host teardown already allows up to 90 seconds.
-                        try: child.wait(timeout=100)
-                        except subprocess.TimeoutExpired:
-                            os.killpg(child.pid, signal.SIGINT)
-                            try: child.wait(timeout=40)
-                            except subprocess.TimeoutExpired:
-                                os.killpg(child.pid, signal.SIGKILL)
-                                child.wait()
+                        pid = child.pid
+                        if pid in (os.getsid(0), os.getpgrp()) or (os.getsid(pid), os.getpgid(pid)) != (pid, pid):
+                            raise RuntimeError('Cannot terminate an unowned phase group')
+                        try:
+                            # The CLI owns runtime close/ACK, which may take 90 seconds.
+                            os.kill(pid, signal.SIGINT)
+                            if not wait_for_phase_exit(pid, 100):
+                                os.killpg(pid, signal.SIGINT)
+                                wait_for_phase_exit(pid, 40)
+                        finally:
+                            try: os.killpg(pid, signal.SIGKILL)
+                            except ProcessLookupError: pass
+                            child.wait()
                         raise TimeoutError(name + ' deadline')
                     try: child.wait(timeout=1)
                     except subprocess.TimeoutExpired: pass
@@ -3612,6 +3633,20 @@ class Runner:
             self.save()
 
 
+def active_worker_pid(out):
+    metadata = out / 'worker.json'
+    try:
+        value = read(metadata) if metadata.is_file() else None
+    except (OSError, ValueError):
+        return None
+    pid = value.get('pid') if isinstance(value, dict) else None
+    if type(pid) is not int or pid <= 0: return None
+    try: os.kill(pid, 0)
+    except (ProcessLookupError, OverflowError): return None
+    except PermissionError: pass  # The process is live even when we cannot signal it.
+    return pid
+
+
 def main():
     os.umask(0o077)
     args = arguments()
@@ -3648,9 +3683,16 @@ def main():
     # Chromium also puts its Unix singleton socket under TMPDIR. Keep the
     # default short enough even when the checkout is in a deep task directory.
     out = (args.out or Path.home() / '.cache/loginom-runs' / str(time.time_ns())).expanduser().resolve()
+    if '.' in out.name:
+        raise ValueError(f'Run directory basename must not contain a dot: {out.name}')
     if not args.case_root and any(name in D87 for name in names) and (out == REPO or REPO in out.parents):
         raise ValueError('D87 result directory and generated data must be outside Git checkout')
-    out.mkdir(parents=True)
+    try:
+        out.mkdir(parents=True)
+    except FileExistsError:
+        if pid := active_worker_pid(out):
+            raise ValueError(f'Worker PID {pid} is already running for {out}') from None
+        raise
     temporary = out / 'tmp'
     temporary.mkdir()
     # Detached workers outlive the task that owns the inherited temp directory.

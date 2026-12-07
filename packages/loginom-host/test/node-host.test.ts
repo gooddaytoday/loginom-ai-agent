@@ -135,6 +135,16 @@ test("bundled Node host handshakes without Electron, manages its profile and clo
   await expect(host.request("connection.status", {})).rejects.toThrow("LOGINOM_HOST_CLOSED")
 }, 15_000)
 
+test("private CLI startup can bind its P5 package to a single new session", async () => {
+  const host = await launchNodeHost({ node: fixture.node, entry: fixture.entry, root: join(fixture.directory, "p5"),
+    resources: fixture.directory, headless: true, acceptanceProbe: { condition: "P5", packagePath: "/user/task.lgp" } })
+  try {
+    expect(await host.request("acceptance.bindProbe", "session-one")).toBe(true)
+    const error = await host.request("acceptance.bindProbe", "session-two").catch((error: Error) => error.message)
+    expect(error).toBe("LOGINOM_HANDSHAKE_INVALID")
+  } finally { await host.close() }
+}, 15_000)
+
 test("host startup permits readiness after 30 seconds and still closes completely", async () => {
   const entry = join(fixture.directory, "slow-start.mjs")
   await writeFile(

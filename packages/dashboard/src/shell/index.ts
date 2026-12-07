@@ -115,7 +115,7 @@ function start() {
       try {
         const selected = studio.tableNode(visual)
         if (!selected) {
-          note.textContent = "Dashboard для этого узла недоступен"
+          note.textContent = dashboardLabel + " для этого узла недоступен"
           return
         }
         const node = selected
@@ -142,7 +142,7 @@ function start() {
           if (result !== null) supported = result
           if (!result) throw Error(result === null
             ? "Хост dashboard недоступен"
-            : "Dashboard открывается в Chrome, Edge или Яндекс Браузере на Chromium 152 и новее")
+            : dashboardLabel + " открывается в Chrome, Edge или Яндекс Браузере на Chromium 152 и новее")
         }
         function prepare(after?: () => Promise<void>) {
           const task = pending.then(async () => {
@@ -438,7 +438,7 @@ function start() {
                 discard()
                 if (dashboard) return
                 if (lookup.hash === initialHash) silentUrl = src
-                note.textContent = "Dashboard не ответил"
+                note.textContent = dashboardLabel + " не ответил"
                 if (studioHttpsPort) {
                   const link = element("a", "Открыть Studio по HTTPS")
                   link.href = `https://${location.hostname}:${studioHttpsPort}/app/`

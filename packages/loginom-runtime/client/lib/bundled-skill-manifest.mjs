@@ -1,8 +1,6 @@
 import { createHash } from 'node:crypto';
 import { readFile, readdir, readlink, realpath, stat } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep, win32 } from 'node:path';
-import { marked } from 'marked';
-import { parseDocument } from 'yaml';
 
 // Shared by Host verification and the bundled runtime. Revision depends only
 // on this skill's sorted relative paths and actual file hashes.
@@ -28,10 +26,7 @@ export function bundledSkillInventory(files) {
   });
 }
 
-// Host discovery and every bridge mode share the same installed-bundle contract.
-// The manifest is a corruption check, not a signature against writers of the installation.
-export async function verifyBundledSkills(resources, { mode = 'installed' } = {}) {
-  if (!['installed', 'source'].includes(mode)) throw Error('LOGINOM_SKILL_RESOURCES_INVALID');
+async function readBundledSkillResources(resources) {
   if (typeof resources !== 'string' || !isAbsolute(resources) || !(await stat(resources)).isDirectory())
     throw Error('LOGINOM_SKILL_RESOURCES_INVALID');
   const root = await realpath(resources);
@@ -65,6 +60,20 @@ export async function verifyBundledSkills(resources, { mode = 'installed' } = {}
       throw Error('LOGINOM_SKILL_HASH_MISMATCH');
     contents.set(file.path, bytes.toString('utf8'));
   }
+  return { root, entries, skills, contents };
+}
+
+// Evals preflight verifies resource bytes without loading the runtime's parsers.
+export async function verifyBundledSkillDigests(resources) {
+  const { skills } = await readBundledSkillResources(resources);
+  return skills;
+}
+
+// Host discovery and every bridge mode share the same installed-bundle contract.
+// The manifest detects corrupt resources and cannot authenticate the installation writer.
+export async function verifyBundledSkills(resources, { mode = 'installed' } = {}) {
+  if (!['installed', 'source'].includes(mode)) throw Error('LOGINOM_SKILL_RESOURCES_INVALID');
+  const { root, entries, skills, contents } = await readBundledSkillResources(resources);
   for (const entry of entries.filter(file => /^skills\/[^/]+\/SKILL\.md$/.test(file.path))) {
     const prefix = dirname(entry.path) + '/';
     const files = new Map(entries.filter(file => file.path.startsWith(prefix))
@@ -137,7 +146,7 @@ async function validateSkillFiles(directoryName, files, { external = false, sour
   const invalid = message => ({ code: 'LOGINOM_SKILL_FRONTMATTER_INVALID', path: 'SKILL.md', message });
   const format = message => (external ? warnings : errors).push(invalid(message));
   const content = files.get('SKILL.md');
-  const header = skillHeader(content);
+  const header = await skillHeader(content);
   if (!header) {
     errors.push(invalid('SKILL.md needs a valid YAML header with a safe name and a non-empty text description.'));
     return { errors, warnings };
@@ -164,6 +173,7 @@ async function validateSkillFiles(directoryName, files, { external = false, sour
   const generated = typeof data.metadata?.['loginom-generated'] === 'string' ? data.metadata['loginom-generated'] : undefined;
   const deferred = source && generated ? resourcePath('SKILL.md', generated) : undefined;
   if (generated && !external) await requireResource('SKILL.md', generated);
+  const { marked } = await import('marked');
   for (const [path, markdown] of files) {
     if (!path.endsWith('.md') || markdown === undefined) continue;
     const targets = new Set();
@@ -195,24 +205,25 @@ async function validateSkillFiles(directoryName, files, { external = false, sour
   }
 }
 
-function skillHeader(content) {
+async function skillHeader(content) {
   const frontmatter = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(content);
-  const data = frontmatter && parseMetadata(frontmatter[1]);
+  const data = frontmatter && await parseMetadata(frontmatter[1]);
   if (data && typeof data.name === 'string' && safeName(data.name)
     && typeof data.description === 'string' && data.description.trim())
     return { data, bodyStart: frontmatter[0].length };
 }
 
-export function readSkillHeader(content) {
-  return skillHeader(content)?.data;
+export async function readSkillHeader(content) {
+  return (await skillHeader(content))?.data;
 }
 
-export function readSkillDocument(content) {
-  const header = skillHeader(content);
+export async function readSkillDocument(content) {
+  const header = await skillHeader(content);
   if (header) return { data: header.data, content: content.slice(header.bodyStart) };
 }
 
-function parseMetadata(header) {
+async function parseMetadata(header) {
+  const { parseDocument } = await import('yaml');
   const document = parseDocument(header, { stringKeys: true });
   if (document.errors.length || document.warnings.length) return;
   try {

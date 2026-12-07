@@ -1,0 +1,422 @@
+#!/usr/bin/python3 -I
+"""Use the authorization registered for an installed runner client."""
+
+import argparse
+from contextlib import contextmanager
+import fcntl
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import re
+import signal
+import stat
+import subprocess
+import sys
+import time
+import uuid
+
+
+REGISTRY = "/etc/loginom-runner-auth/registry.json"
+ROLES = ("runtime", "builder", "judge")
+USABLE = ("ready", "refresh_required")
+ALIAS = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+CODEX_FILE_STORAGE = ["-c", 'cli_auth_credentials_store="file"']
+
+
+class Invalid(Exception):
+    pass
+
+
+def require(condition):
+    if not condition:
+        raise Invalid()
+
+
+def private_read(file, owners, allowed_bits):
+    require(file.is_absolute() and file.resolve() == file)
+    fd = os.open(file, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd) as stream:
+        info = os.fstat(stream.fileno())
+        require(stat.S_ISREG(info.st_mode) and info.st_uid in owners
+                and not (stat.S_IMODE(info.st_mode) & ~allowed_bits) and info.st_nlink == 1)
+        document = stream.read(1024 * 1024 + 1)
+        require(len(document) <= 1024 * 1024)
+        return json.loads(document)
+
+
+def private_dir(directory, uid):
+    require(directory.is_absolute() and directory.resolve() == directory)
+    info = directory.stat()
+    require(stat.S_ISDIR(info.st_mode) and info.st_uid == uid and stat.S_IMODE(info.st_mode) == 0o700)
+
+
+def read_registry():
+    file = Path(os.environ.get("RUNNER_AUTH_REGISTRY", REGISTRY))
+    require(not file.parent.stat().st_mode & 0o022)
+    data = private_read(file, (0, os.getuid()), 0o640)
+    profiles = data["profiles"]
+    require(isinstance(profiles, list))
+    ids, families, stores, bindings = set(), {}, {}, {}
+    for row in profiles:
+        for field in ("id", "binding", "account", "family"):
+            require(ALIAS.fullmatch(row[field]))
+        require(row["id"] not in ids)
+        ids.add(row["id"])
+        require(row["role"] in ROLES and type(row["uid"]) is int and row["uid"] >= 0)
+        require(row["kind"] in {"runtime": ("codex",), "judge": ("codex",), "builder": ("legacy", "shared")}[row["role"]])
+        store = Path(row["store"])
+        require(store.is_absolute() and ".." not in store.parts)
+        key = (row["role"], row["binding"])
+        scope = (row["account"], row["uid"], row["kind"], row.get("principal"),
+                 row.get("taskRoot"), row.get("taskSource"), row.get("taskFallback", False))
+        require(bindings.setdefault(key, scope) == scope)
+        family = (row["uid"], str(store), row["role"], row["kind"], row["account"], row.get("principal"))
+        require(families.setdefault(row["family"], family) == family)
+        require(stores.setdefault(store, row["family"]) == row["family"])
+        for key in ("launch", "probe", "enroll"):
+            command = row.get(key)
+            if command is not None:
+                require(isinstance(command, list) and bool(command)
+                        and all(isinstance(part, str) and "\x00" not in part for part in command)
+                        and os.path.isabs(command[0]))
+        require(("launch" in row) == (row["role"] == "runtime"))
+        require(row["kind"] == "legacy" or isinstance(row.get("principal"), str) and bool(row["principal"]))
+        if "taskRoot" in row or "taskSource" in row:
+            require(row["role"] == "runtime" and Path(row["taskRoot"]).is_absolute()
+                    and Path(row["taskSource"]).is_absolute() and type(row.get("taskFallback", False)) is bool)
+            canonical = (row["taskRoot"], row["taskSource"], row["launch"], row["principal"])
+            require(bindings.setdefault(("task", row["binding"]), canonical) == canonical)
+        require(set(row.get("env", {})) <= {"HOME", "CODEX_HOME", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY",
+               "http_proxy", "https_proxy", "no_proxy", "LOGINOM_AI_AGENT_CLI_PROFILE",
+               "LOGINOM_AI_AGENT_SHARED_AUTH_DIR", "LOGINOM_AI_AGENT_EXPERIMENTAL_WEBSOCKETS"})
+        require(all(os.path.isabs(row["env"][key]) for key in row.get("env", {})
+                    if key in {"HOME", "CODEX_HOME", "LOGINOM_AI_AGENT_CLI_PROFILE", "LOGINOM_AI_AGENT_SHARED_AUTH_DIR"}))
+        if row["kind"] == "codex" and row.get("env", {}).get("CODEX_HOME", str(store)) != str(store):
+            raise Invalid()
+    states = data.get("stateByUid")
+    state = states.get(str(os.getuid())) if states is not None else data["state"]
+    return Path(state) if state else None, profiles, data.get("inventoryOnly") is True
+
+
+def client_env(row):
+    env = os.environ.copy()
+    for key in ("RUNNER_AUTH_REGISTRY", "CODEX_API_KEY", "OPENAI_API_KEY", "OPENAI_ACCESS_TOKEN",
+                "CODEX_ACCESS_TOKEN", "OPENAI_IDENTITY_TOKEN_FILE", "OPENAI_IDENTITY_PROVIDER_ID",
+                "OPENAI_WORKLOAD_IDENTITY_PROVIDER",
+                "LOGINOM_AI_AGENT_AUTH_CONTENT", "LOGINOM_AI_AGENT_SHARED_AUTH_DIR"):
+        env.pop(key, None)
+    env.update(row.get("env", {}))
+    env["NO_COLOR"] = "1"
+    if row["kind"] == "codex":
+        env["CODEX_HOME"] = row["store"]
+    if row["kind"] == "shared":
+        env["LOGINOM_AI_AGENT_SHARED_AUTH_DIR"] = row["store"]
+    return env
+
+
+def probe_client(row):
+    command = row["probe"] + (CODEX_FILE_STORAGE if row["role"] == "runtime" else [])
+    with subprocess.Popen(command, env=client_env(row), stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,
+                          text=True) as child:
+        try:
+            stdout, stderr = child.communicate(timeout=8)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(child.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            raise
+        return child.returncode, stdout, stderr
+
+
+def probe(row):
+    if row["uid"] != os.getuid():
+        return "unverified"
+    if row.get("blocked"):
+        return "blocked"
+    store = Path(row["store"])
+    try:
+        private_dir(store, row["uid"])
+        if row["kind"] != "shared":
+            directory = store / "data" if row["kind"] == "legacy" else store
+            private_dir(directory, row["uid"])
+            auth = private_read(directory / "auth.json", (row["uid"],), 0o600)
+            if row["kind"] == "legacy":
+                auth = auth.get("openai")
+                if auth is None:
+                    return "enrollment_required"
+                if auth.get("type") != "oauth" or not auth.get("refresh"):
+                    return "blocked"
+                if row.get("principal") and auth.get("accountId") != row["principal"]:
+                    return "blocked"
+                expires = auth["expires"]
+                require(type(expires) in (float, int) and math.isfinite(expires))
+                return "refresh_required" if not auth.get("access") or expires <= time.time() * 1000 else "ready"
+            tokens = auth.get("tokens", {})
+            if auth.get("auth_mode") not in (None, "chatgpt") or tokens.get("account_id") != row["principal"]:
+                return "blocked"
+        code, stdout, stderr = probe_client(row)
+        if row["kind"] == "codex":
+            output = (stdout + stderr).strip()
+            return "ready" if code == 0 and output == "Logged in using ChatGPT" else "unverified"
+        status = json.loads(stdout)
+        require(status["format"] == "shared-oauth-status-v1" and status["provider"] == "openai")
+        if code == 2 and status["status"] == "not_ready":
+            if status["code"] == "SHARED_AUTH_OAUTH_REQUIRED" and not (store / "auth.json").exists():
+                return "enrollment_required"
+            if status["code"] in ("SHARED_AUTH_CHECK_FAILED", "SHARED_AUTH_LOCK_TIMEOUT"):
+                return "unverified"
+            return "blocked"
+        require(code == 0 and status["status"] == "ready" and uuid.UUID(status["generation"])
+                and type(status["refresh_required"]) is bool)
+        if status["principal_sha256"] != row["principal"]:
+            return "blocked"
+        return "refresh_required" if status["refresh_required"] else "ready"
+    except FileNotFoundError as error:
+        expected = store / "auth.json" if row["kind"] == "codex" else store / "data" / "auth.json"
+        return "enrollment_required" if error.filename == str(expected) and row["kind"] != "shared" else "unverified"
+    except (Invalid, OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError,
+            subprocess.TimeoutExpired):
+        return "unverified"
+
+
+@contextmanager
+def lock(state, key, *, create=True):
+    require(state is not None)
+    private_dir(state, os.getuid())
+    path = state / key
+    try:
+        fd = os.open(path, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK | (os.O_CREAT if create else 0), 0o600)
+    except FileNotFoundError:
+        yield None
+        return
+    try:
+        info = os.fstat(fd)
+        require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()
+                and stat.S_IMODE(info.st_mode) == 0o600 and info.st_nlink == 1)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            yield False
+            return
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def filtered_status(state, row):
+    if row["uid"] != os.getuid():
+        return "unverified"
+    if row["role"] != "runtime":
+        return probe(row)
+    if state is None:
+        return "unverified"
+    with lock(state, f"family-{row['family']}", create=False) as held:
+        if held is False:
+            return "busy"
+        status = probe(row)
+        if status != "enrollment_required":
+            return status
+        with lock(state, f"enroll-runtime-{row['binding']}", create=False) as enrollment:
+            return "enrolling" if enrollment is False else status
+
+
+def launch(command, env, locks):
+    child = None
+    pending = []
+
+    def relay(number, _frame):
+        if child is None:
+            pending.append(number)
+        else:
+            child.send_signal(number)
+
+    handled = [signal.SIGTERM, signal.SIGINT, signal.SIGHUP]
+    saved = [signal.signal(number, relay) for number in handled]
+    try:
+        child = subprocess.Popen(command, env=env, pass_fds=locks)
+        for number in pending:
+            child.send_signal(number)
+        status = child.wait()
+        return status if status >= 0 else 128 - status
+    finally:
+        for number, previous in zip(handled, saved):
+            signal.signal(number, previous)
+
+
+def multica_home(row):
+    root = Path(row["taskRoot"])
+    home = Path(os.environ["CODEX_HOME"])
+    require(root.is_absolute() and home.is_absolute() and home.resolve() == home)
+    segments = home.relative_to(root).parts
+    require(len(segments) == 3 and segments[-1] == "codex-home")
+    for path in (root, home.parent.parent, home.parent, home):
+        info = path.stat()
+        require(stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid() and not info.st_mode & 0o022)
+    return home
+
+
+def launch_runtime(state, rows, args):
+    if args in (["debug", "models"], ["debug", "models", "--bundled"]):
+        return launch_selected(state, rows, args)
+    require(args[:3] == ["app-server", "--listen", "stdio://"]
+            and not any(arg == "--listen" or arg.startswith("--listen=") for arg in args[3:]))
+    if "taskRoot" not in rows[0]:
+        return launch_selected(state, rows, args)
+    home = multica_home(rows[0])
+    key = hashlib.sha256(os.fsencode(home)).hexdigest()
+    with lock(state, f"task-{key}") as task:
+        if task is False:
+            return report("busy")
+        allowed = {Path(row["store"]) / "auth.json" for row in rows}
+        allowed.add(Path(rows[0]["taskSource"]) / "auth.json")
+        link = home / "auth.json"
+        if link.is_symlink():
+            require(link.resolve() in allowed)
+        else:
+            require(not link.exists())
+        return launch_selected(state, rows, args, home, task)
+
+
+def launch_selected(state, rows, args, home=None, task=None):
+    statuses = []
+    for row in rows:
+        with lock(state, f"family-{row['family']}") as held:
+            status = "busy" if held is False else probe(row)
+            if status in USABLE:
+                env = client_env(row)
+                inherited = (held,)
+                if home is not None:
+                    link = home / "auth.json"
+                    target = Path(row["store"]) / "auth.json"
+                    if link.resolve() != target:
+                        staged = home / f".auth-link-{uuid.uuid4()}"
+                        staged.symlink_to(target)
+                        try:
+                            staged.replace(link)
+                        finally:
+                            staged.unlink(missing_ok=True)
+                    env["CODEX_HOME"] = str(home)
+                    inherited = (held, task)
+                return launch(row["launch"] + args + CODEX_FILE_STORAGE, env, inherited)
+            statuses.append(status)
+    return report_preflight(statuses)
+
+
+def report_preflight(statuses):
+    return report(next((status for status in ("unverified", "enrolling", "blocked", "enrollment_required", "busy")
+                        if status in statuses), "blocked"))
+
+
+def report(status):
+    print(f"runner-auth: {status}", file=sys.stderr)
+    return 75 if status in ("busy", "enrolling", "unverified") else 2
+
+
+def enroll(state, rows, binding, replace):
+    if not (sys.stdin.isatty() and sys.stdout.isatty() and sys.stderr.isatty()):
+        return report("terminal_required")
+    with lock(state, f"enroll-runtime-{binding}") as enrollment:
+        if enrollment is False:
+            return report("enrolling")
+        for row in rows:
+            if replace:
+                break
+            with lock(state, f"family-{row['family']}") as held:
+                if held is False:
+                    continue
+                status = probe(row)
+                if status in USABLE:
+                    return 0
+                if status == "unverified":
+                    return report(status)
+        for row in rows:
+            if "enroll" not in row or replace and row["id"] != replace:
+                continue
+            with lock(state, f"family-{row['family']}") as held:
+                if held is False:
+                    if replace:
+                        return report("busy")
+                    continue
+                status = probe(row)
+                if not replace and status != "enrollment_required":
+                    continue
+                if replace and (status == "unverified" or row.get("blocked")):
+                    return report(status)
+                result = launch(row["enroll"] + CODEX_FILE_STORAGE, client_env(row), (enrollment, held))
+                if result:
+                    return result
+                status = probe(row)
+                return 0 if status in USABLE else report(status)
+    return report("blocked" if replace else "unverified")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="action", required=True)
+    commands.add_parser("list")
+    for action in ("check", "run", "inspect", "enroll"):
+        sub = commands.add_parser(action)
+        sub.add_argument("--role", choices=ROLES, default="runtime")
+        sub.add_argument("--binding", required=True)
+        if action == "check":
+            sub.add_argument("--expect-store")
+        if action in ("run", "inspect"):
+            sub.add_argument("client_args", nargs=argparse.REMAINDER)
+        if action == "enroll":
+            sub.add_argument("--replace")
+    args = parser.parse_args()
+    state, profiles, inventory_only = read_registry()
+    if args.action == "list":
+        rows = []
+        for row in profiles:
+            try:
+                status = filtered_status(state, row)
+            except (OSError, Invalid):
+                status = "unverified"
+            rows.append({"id": row["id"], "role": row["role"], "account": row["account"], "status": status})
+        print(json.dumps({"profiles": rows}))
+        return 0
+    if inventory_only:
+        return report("blocked")
+    selected = [row for row in profiles if row["role"] == args.role and row["binding"] == args.binding
+                and row["uid"] == os.getuid()]
+    if args.role == "runtime":
+        selected = [row for row in selected if "taskRoot" not in row or row.get("taskFallback")
+                    or row["store"] == row["taskSource"]]
+    if args.action != "check" and args.role != "runtime":
+        return report("blocked")
+    if args.action == "check" and args.expect_store:
+        expected = Path(args.expect_store)
+        require(expected.is_absolute() and expected.resolve() == expected)
+        selected = [row for row in selected if row["store"] == str(expected)]
+    if not selected:
+        return report("blocked")
+    if args.action == "enroll":
+        return enroll(state, selected, args.binding, args.replace)
+    if args.action in ("run", "inspect"):
+        client_args = args.client_args[1:] if args.client_args[:1] == ["--"] else args.client_args
+    if args.action == "inspect":
+        if client_args not in (["--version"], ["--help"]):
+            return report("blocked")
+        row = selected[0]
+        return launch(row["launch"] + client_args, client_env(row), ())
+    if args.action == "run":
+        return launch_runtime(state, selected, client_args)
+    statuses = []
+    for row in selected:
+        status = filtered_status(state, row)
+        if status in USABLE:
+            return 0
+        statuses.append(status)
+    return report_preflight(statuses)
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (Invalid, OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError):
+        sys.exit(report("unverified"))

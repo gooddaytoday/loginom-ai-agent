@@ -8,7 +8,7 @@ import {verifiedNativeReadRefusal,verifiedExportReadRefusal,verifiedJavascriptUi
 import {verifiedJavascriptExistingSchemaRefusal} from './javascript-existing-schema-refusal.mjs';
 import {verifiedJavascriptWizardRefusal} from './javascript-wizard-recovery.mjs';
 import {verifiedJavascriptSourcePolicyRefusal,verifiedJavascriptEffectsSourceRefusal,JAVASCRIPT_EFFECTS_REQUIRE_DECLARED_OUTPUT} from './javascript-source-policy-refusal.mjs';
-import {NODE_CONTRACT_REVISION, validateNodeTargetRequest} from './node-contracts.mjs';
+import {NODE_ADD_ONLY_MODE, NODE_CONTRACT_REVISION, validateNodeTargetRequest} from './node-contracts.mjs';
 import {NODE_READ_MODE,nodeReadHandler,isUnchangedTextImportExecution,isUnchangedTransformExecution} from './node-read-contract.mjs';
 
 const stable = v => Array.isArray(v) ? v.map(stable) : v && typeof v === 'object'
@@ -17,6 +17,7 @@ const hash = v => createHash('sha256').update(JSON.stringify(stable(v))).digest(
 const requireValue = (v, message) => { if (!v) throw Error(message); };
 const object = (v, keys) => requireValue(v && typeof v === 'object' && !Array.isArray(v)
   && Object.keys(v).length === keys.length && keys.every(k => Object.hasOwn(v,k)), 'Invalid node.apply contract');
+const addOnlyHandler=Object.freeze({revision:'add-only-v1'});
 const id = v => typeof v === 'string' && /^[A-Za-z0-9_.:-]{1,128}$/.test(v);
 
 export class NodeVariableInputError extends Error {
@@ -66,6 +67,21 @@ export function validateNodeApplyRequest(request, handlers, {fresh=false}={}) {
     'Unsupported node.apply operation ID or contract revision');
   const graph = Object.fromEntries(['document_id','workflow_ref','target','inputs',...(Object.hasOwn(request,'variable_inputs')?['variable_inputs']:[])].map(k=>[k,request[k]]));
   validateNodeTargetRequest(graph);
+  object(request.budgets, ['configure_ms','execute_ms','total_ms']);
+  requireValue(Object.values(request.budgets).every(v=>Number.isInteger(v) && v>=1 && v<=1800000)
+    && request.budgets.total_ms>=Math.max(request.budgets.configure_ms,request.budgets.execute_ms), 'Invalid node budgets');
+  if(request.mode===NODE_ADD_ONLY_MODE){
+    object(request.parameters,[]);
+    object(request.read,['ports','sample_rows','require_exact_numbers',...(Object.hasOwn(request.read??{},'variable_ports')?['variable_ports']:[])]);
+    requireValue(request.target.kind==='new'&&request.finish==='done'
+      &&!request.inputs.length&&!request.variable_inputs?.length&&!request.bindings?.length
+      &&Array.isArray(request.mappings)&&!request.mappings.length
+      &&Array.isArray(request.read.ports)&&!request.read.ports.length&&request.read.sample_rows===0
+      &&request.read.require_exact_numbers===false
+      &&(request.read.variable_ports===undefined||Array.isArray(request.read.variable_ports)&&!request.read.variable_ports.length),
+      'Invalid add_only request: use a new target, finish:"done", parameters:{}, and no links, mappings or reads');
+    return {graph,handler:addOnlyHandler};
+  }
   const installed = handlers.get(request.target.type);
   requireValue(!request.bindings?.length||installed?.binding_schema&&request.mode!==NODE_READ_MODE,'BINDING_PARAMETER_UNSUPPORTED: bindings require a registered configuration mode');
   const handler = installed && request.mode===NODE_READ_MODE ? nodeReadHandler(installed) : installed;
@@ -129,9 +145,6 @@ export function validateNodeApplyRequest(request, handlers, {fresh=false}={}) {
     &&new Set(request.read.variable_ports).size===request.read.variable_ports.length&&request.read.variable_ports.every(p=>Number.isInteger(p)&&p>=0&&p<100)
     &&(request.finish==='execute'||request.mode===NODE_READ_MODE||request.target.type==='variables.user'||request.read.variable_ports.length===0),'Invalid variable output read request');
   requireValue(request.finish==='execute'||request.mode===NODE_READ_MODE||request.read.ports.length===0, 'Invalid parameters.read.ports: Done and Close require an empty list; choose finish=execute to read fresh output');
-  object(request.budgets, ['configure_ms','execute_ms','total_ms']);
-  requireValue(Object.values(request.budgets).every(v=>Number.isInteger(v) && v>=1 && v<=1800000)
-    && request.budgets.total_ms>=Math.max(request.budgets.configure_ms,request.budgets.execute_ms), 'Invalid node budgets');
   const legacyRequest=hasVariableMappings?{...request,mappings:request.mappings.filter(m=>m.kind===undefined)}:request;
   const capabilities=variableInputCapabilities(handler,request.mode);
   if(fresh)validateFreshVariableInputs(request,capabilities,request.mappings.filter(m=>m.kind!==undefined));
@@ -188,7 +201,7 @@ export async function reconcileNodeWorkflow({operation,adapter,record,now=Date.n
 }
 
 export async function applyNode({request, operation, handlers, drivers, record,
-  signal, stopSignal, now=Date.now, resume=false, deadlineAt=Infinity}) {
+  signal, stopSignal, now=Date.now, resume=false, deadlineAt=Infinity, admissionUncertainty, probe, importProbeStep}) {
   request=structuredClone(request);
   const {graph,handler}=validateNodeApplyRequest(request,handlers);
   requireValue(operation.id===request.operation_id, 'node.apply operation identity differs');
@@ -211,13 +224,14 @@ export async function applyNode({request, operation, handlers, drivers, record,
   };
   let state=operation.nodeApply;
   let continuingConfigure=false;
-  let continuingOpen=false,openRecovery,continuingFinish=false;
+  let continuingOpen=false,openRecovery,continuingFinish=false,startedExportFinish;
   if(state) {
     requireValue(state.signature===signature, 'node.apply operation ID was used with different parameters or handler');
     continuingConfigure=resume&&state.pending?.phase==='configure'&&request.target.type==='transform.date_time'
       &&typeof drivers.verifyPendingConfigure==='function';
     continuingOpen=resume&&state.pending?.phase==='open'&&typeof drivers.verifyPendingOpen==='function';
-    continuingFinish=resume&&state.pending?.phase==='finish'&&typeof drivers.verifyPendingFinish==='function';
+    const continuingExport=resume&&drivers.canResumeStartedExport?.(state);
+    continuingFinish=resume&&state.pending?.phase==='finish'&&(continuingExport||typeof drivers.verifyPendingFinish==='function');
     if(state.pending&&!continuingConfigure&&!continuingOpen&&!continuingFinish)throw Error('Inspect the unresolved original node phase before continuing');
     if(state.result)return structuredClone(state.result);
     requireValue(resume && (state.cleanup_complete===true||continuingConfigure||continuingOpen||continuingFinish), 'Explicit inspected resume is required');
@@ -228,6 +242,8 @@ export async function applyNode({request, operation, handlers, drivers, record,
       openRecovery=await drivers.verifyPendingOpen(state,{signal});
       requireValue(openRecovery?.verified===true&&typeof openRecovery.wizard_open==='boolean','Original open boundary is not verified');
       await acknowledge({phase:'node_open_recovery_checked',signature,receipt_id:state.pending.receipt_id,recovery:openRecovery});
+    }else if(continuingExport){
+      startedExportFinish=await drivers.resumeStartedExport(state,{signal});
     }else if(continuingFinish){
       // A refused finish proof is final for this operation; only release remains.
       const recovery=await drivers.verifyPendingFinish(state,{signal}).catch(error=>{state.finish_resume_refused=true;throw error;});
@@ -238,12 +254,20 @@ export async function applyNode({request, operation, handlers, drivers, record,
     delete state.verified_refusal;
     delete state.export_destination_conflict;
   } else {
-    signal?.throwIfAborted();
+    if(!admissionUncertainty)signal?.throwIfAborted();
     state={signature,handler_revision:handler.revision,request:structuredClone(request),phases:[],pending:null,
       node:null,execution:{status:'not_requested',execution_id:null},output:{status:'not_refreshed',evidence_ref:null,ports:[]},
       effect_possible:false,cleanup_complete:true,resumes:0,started_at:now(),deadline:Math.min(deadlineAt,now()+request.budgets.total_ms)};
     await acknowledge({phase:'node_apply_prepared',signature,request:structuredClone(request),deadline_at:state.deadline});
     operation.nodeApply=state;
+    if(admissionUncertainty){
+      // Source navigation ran before the node acquired its gate. Journal the
+      // effect even if the owning call was cancelled or its budget elapsed.
+      state.pending={phase:'source',receipt_id:operation.id+':source',deadline:admissionUncertainty.deadline,
+        effect_possible:true,before_node:null};
+      state.effect_possible=true;state.cleanup_complete=false;
+      await acknowledge({phase:'node_phase_prepared',signature,receipt:state.pending});
+    }
   }
   const context=()=>({operation_id:operation.id,document_id:request.document_id,workflow_ref:request.workflow_ref,
     node:state.node,execution:state.execution,deadline:state.deadline,signal,stopSignal});
@@ -377,7 +401,15 @@ export async function applyNode({request, operation, handlers, drivers, record,
         state.effect_possible=true;state.pending=null;state.cleanup_complete=true;state.verified_refusal=true;
         state.export_destination_conflict=refusal.verification==='text_export_conflict_rejected';
       }
-      const inputRefusal={'research.quality':'quality_input_validation_refused','research.duplicates':'duplicates_input_validation_refused','exports.excel':'excel_export_binding_refused','exports.text':'text_export_binding_refused'}[request.target.type];
+      const joinClosed=refusal?.proof?.closed;
+      const joinInputRefusal=name==='input_mapping'&&request.target.type==='transform.join_data'&&request.target.kind==='new'
+        &&operation.cleanupConfirmed===true&&!operation.transportUncertain
+        &&joinClosed?.verified===true&&joinClosed.cleanup_complete===true&&joinClosed.mode==='close'
+        &&joinClosed.draft_discarded===true&&joinClosed.settings_applied===false&&joinClosed.execution_started===false
+        &&joinClosed.node_context?.verified===true&&joinClosed.node_context.surface==='graph'&&joinClosed.node_context.locked===false
+        &&['document_id','workflow_id','node_id'].every(k=>joinClosed.node_context[k]===state.node?.[k]);
+      const inputRefusal=joinInputRefusal?'join_first_input_schema_refused':
+        {'research.quality':'quality_input_validation_refused','research.duplicates':'duplicates_input_validation_refused','exports.excel':'excel_export_binding_refused','exports.text':'text_export_binding_refused'}[request.target.type];
       if(name==='input_mapping'&&inputRefusal&&refusal?.phase===name
         &&refusal.status==='FAILED'&&refusal.effect_possible===true&&refusal.cleanup_complete===true
         &&(['exports.excel','exports.text'].includes(request.target.type)?refusal.settings_unchanged===false&&refusal.input_saved===true:refusal.settings_unchanged===true)
@@ -443,6 +475,28 @@ export async function applyNode({request, operation, handlers, drivers, record,
     }
     requireValue(value?.verified===true && value.cleanup_complete===true, 'Node phase did not verify '+name);
     verify(value);
+    const step=probe?.condition==='P2'&&name==='open'?importProbeStep(operation):null;
+    if(probe?.operationId===operation.id&&!probe.attempted||step?.recovery_operation_id){
+      const stop=async details=>{
+        probe.attempted=true;
+        if(step?.recovery_operation_id)delete probe.firstStep;
+        const ack=await acknowledge({phase:'acceptance_fault_triggered',condition:probe.condition,target_phase:name,
+          receipt_id:pending.receipt_id,node:state.node,...details}).catch(()=>null);
+        if(ack&&step&&!step.recovery_operation_id)probe.firstStep=step.step_key;
+        if(ack)throw Error(name==='finish'?'The export execution acknowledgement was unavailable':'The wizard opening acknowledgement was unavailable');
+      };
+      if((probe.condition==='P1'||step)&&name==='open'&&value.node_context?.verified===true&&value.node_context.surface==='wizard'
+        &&['document_id','workflow_id','node_id'].every(k=>value.node_context[k]===state.node[k]))
+        await stop({input_sha256:probe.inputSha256,code:'NODE_APPLY_STOPPED',...step});
+      if(probe.condition==='P3'&&name==='finish'&&value.execution_started===true&&value.execution_group?.execution_id===value.execution_id
+        &&['document_id','workflow_id','node_id'].every(k=>value.execution_group.node?.[k]===state.node[k])){
+        const configuration=state.phases.find(p=>p.phase==='configure')?.value.configuration;
+        const destination=probe.packagePath.slice(0,-4)+'.result.csv';
+        if(configuration?.destination===destination&&configuration.configured?.destination_check?.verified===true
+          &&configuration.configured.destination_check.destination===destination)
+          await stop({destination,execution_id:value.execution_id,group_record_id:value.execution_group.group_record_id});
+      }
+    }
     const receipt={phase:name,receipt_id:pending.receipt_id,status:'verified',effect_possible:value.effect_possible===true,value:structuredClone(value)};
     await acknowledge({phase:'node_phase_completed',signature,receipt});
     // Anticipated mutation is uncertainty until the verified receipt arrives.
@@ -491,6 +545,7 @@ export async function applyNode({request, operation, handlers, drivers, record,
       return null;
   };
   try {
+    if(admissionUncertainty)throw admissionUncertainty.error;
     // Builtin variables prove their source by reading the prepared graph. An
     // upload may have selected Files; activate only its still-owned inactive tab
     // in the existing workflow phase before that read, never inside readGraph.
@@ -499,11 +554,30 @@ export async function applyNode({request, operation, handlers, drivers, record,
       await phase('workflow',ctx=>drivers.activateWorkflow({...ctx,waitForActive:true}));
     // File verification does not infer identity from the displayed path. The
     // driver checks an already completed upload/inspect/verify receipt chain.
-    await phase('source',ctx=>drivers.verifySource(request.parameters,ctx),{mutation:false});
+    const source=await phase('source',ctx=>drivers.verifySource(request.parameters,ctx),{mutation:false});
     if(drivers.activateWorkflow)await phase('workflow',ctx=>drivers.activateWorkflow(ctx));
-    const target=await phase('target',ctx=>drivers.prepareTarget(graph,ctx),{verify:value=>requireValue(
-      value.node?.document_id===request.document_id && value.node.workflow_id===request.workflow_ref.workflow_id
-      && id(value.node.node_id), 'Target phase returned a foreign node')});state.node=target.node;
+    const target=await phase('target',ctx=>drivers.prepareTarget(graph,ctx),{verify:value=>{
+      requireValue(value.node?.document_id===request.document_id&&value.node.workflow_id===request.workflow_ref.workflow_id
+        &&id(value.node.node_id), 'Target phase returned a foreign node');
+      if(request.mode===NODE_ADD_ONLY_MODE)requireValue(value.target?.created===true&&value.target.configured===false
+        &&value.target.executed===false&&value.target.unconnected_verified===true,
+        'Creation without configuration was not verified');
+    }});state.node=target.node;
+    if(request.mode===NODE_ADD_ONLY_MODE){
+      const result={operation_id:operation.id,status:'SUCCEEDED',effect_possible:state.effect_possible,
+        phases:state.phases.map(({value,...p})=>p),node:state.node,execution:state.execution,output:state.output,
+        package_saved:false,cleanup_complete:true,warnings:[],configuration:{status:'not_requested'},
+        checkpoint_kind:'local_node_checkpoint',persisted_package_verified:false};
+      await acknowledge({phase:'node_checkpoint',signature,result});
+      state.result=structuredClone(result);
+      return result;
+    }
+    // One admitted operation owns one immutable target. A later export to the
+    // same filename cannot inherit this assignment if the first stops early.
+    if((probe?.condition==='P3'||probe?.condition==='P4')&&!probe.operationId&&request.target.type==='exports.text'&&request.finish==='execute'
+      &&request.parameters.destination===probe.packagePath.slice(0,-4)+'.result.csv')probe.operationId=operation.id;
+    if((probe?.condition==='P1'||probe?.condition==='P2')&&!probe.operationId&&request.target.type==='imports.text'&&request.finish==='done'
+      &&source.source?.sha256===probe.inputSha256)probe.operationId=operation.id;
     if(!readingOnly){
     await phase('input_mapping',ctx=>drivers.mapPorts(request.mappings.filter(m=>m.direction==='input'),ctx));
     await phase('open',ctx=>openRecovery?.wizard_open?openRecovery.value:drivers.openWizard(ctx));
@@ -545,8 +619,8 @@ export async function applyNode({request, operation, handlers, drivers, record,
     if((!separateOutput||request.finish!=='close')&&!javascriptConfigurationOnly)
       await phase('output_mapping',ctx=>drivers.mapPorts(request.mappings.filter(m=>m.direction==='output'),ctx));
     }
-    const finish=await phase('finish',ctx=>(readingOnly||separateOutput&&request.finish!=='close')
-      ?drivers.finishGraph(request.finish,ctx):drivers.finish(request.finish,ctx),{verify:value=>{
+    const finish=await phase('finish',ctx=>startedExportFinish??((readingOnly||separateOutput&&request.finish!=='close')
+      ?drivers.finishGraph(request.finish,ctx):drivers.finish(request.finish,ctx)),{verify:value=>{
       requireValue(value.mode===request.finish, 'Wrong wizard finish mode');
       if(readingOnly)requireValue(value.settings_applied===false,'Output read must not apply node settings');
       if(existingOutputRead)requireValue(value.execution_started===false&&id(value.execution_id),'Current-output reading must preserve its native execution without Execute');
@@ -570,7 +644,16 @@ export async function applyNode({request, operation, handlers, drivers, record,
       if(terminal)return terminal;
       // Output reading has its own work (formats, paging, restoration). The
       // configuration limit does not cap it; the total operation deadline still does.
-      const output=await phase('read',ctx=>drivers.readOutput(request.read,ctx),{budget:request.budgets.total_ms,mutation:request.read.ports.length>0||request.read.variable_ports?.length>0||handler.fileOutput===true,verify:value=>requireValue(
+      const output=await phase('read',ctx=>{
+        if(probe?.condition==='P4'&&probe.operationId===operation.id)ctx.refuseAssignedExportRow=async file=>{
+          if(probe.attempted||file.destination!==request.parameters.destination||state.execution.status!=='completed'
+            ||file.execution_id!==state.execution.execution_id||!['document_id','workflow_id','node_id'].every(k=>file[k]===state.node[k]))return false;
+          probe.attempted=true;
+          return !!await acknowledge({phase:'acceptance_fault_triggered',condition:'P4',target_phase:'read',step:'first_file_row',
+            receipt_id:ctx.receipt_id,node:state.node,destination:file.destination,execution_id:file.execution_id}).catch(()=>null);
+        };
+        return drivers.readOutput(request.read,ctx);
+      },{budget:request.budgets.total_ms,mutation:request.read.ports.length>0||request.read.variable_ports?.length>0||handler.fileOutput===true,verify:value=>requireValue(
         value.execution_id===state.execution.execution_id && ['partial','complete'].includes(value.status)
         && typeof value.evidence_ref==='string' && value.evidence_ref.length>0 && Array.isArray(value.ports)
         && value.ports.length===request.read.ports.length
@@ -603,11 +686,12 @@ export async function applyNode({request, operation, handlers, drivers, record,
         Object.fromEntries(['source','output','target','input'].map(f=>[f,r[k][f]]))])))}:{}),
       execution:state.execution,output:state.output,package_saved:false,cleanup_complete:true,
       warnings:request.target.type==='imports.text'&&typeof finish.node_label==='string'
-        ?['Import node '+JSON.stringify(state.node)+' has observed caption '+JSON.stringify(finish.node_label)+' after Finish. '
-          +'Loginom may replace its default caption with the source filename. If the user requested a different caption, including “Текстовый файл”, '
+        ?['Import node '+JSON.stringify(state.node)+' has observed caption '+JSON.stringify(finish.node_label)+' after Finish.'
+          +(request.target.label!==undefined&&finish.node_label!==request.target.label&&request.parameters.settings?.node_title===undefined
+          ?' If the user requested a different caption, '
           +'use a NEW dock_node_apply operation_id on this SAME existing node with target.label set to the requested caption, '
-          +'parameters:{settings:{}}, inputs:[], mappings:[], finish:"execute" and read.ports:[0]. This preserves the saved import configuration without uploading again. '
-          +'Otherwise report this actual caption.']:[],
+          +'parameters:{settings:{}}, inputs:[], mappings:[], finish:"execute" and read.ports:[0]. This preserves the saved import configuration without uploading again.'
+          :'')]:[],
       configuration:{status:readingOnly?'not_requested':request.finish==='close'?'discarded':'applied'},
       checkpoint_kind:request.finish==='close'?'local_node_cancellation':'local_node_checkpoint',persisted_package_verified:false};
     if(request.target.kind==='new'&&request.parameters.preview_only===true&&state.output?.server_profile)result.next_step={
@@ -713,7 +797,7 @@ export async function applyNode({request, operation, handlers, drivers, record,
         instruction:'FS/Fetch scripts need declared output columns before execution. Submit a NEW operation_id: configure a NEW JavaScript node with parameters.schema_mode:"declared" and complete columns, retaining the intended source and inputs, then finish:"execute". Existing-node requests cannot change schema mode. Alternatively configure the SAME target with finish:"done", read:{ports:[],sample_rows:0,require_exact_numbers:false} and no coverage. Other import admission rules still apply.'}}:{}),
       pending_phase:state.pending?.phase??null,error:state.javascript_wizard_refusal&&state.verified_refusal
         ?{code:'JAVASCRIPT_WIZARD_SOURCE_REJECTED',message:String(error.message).slice(0,1000),native:state.javascript_wizard_refusal.native}
-        :{code:state.existing_read_refusal?error.code:state.javascript_declared_output_required?JAVASCRIPT_EFFECTS_REQUIRE_DECLARED_OUTPUT:error.nodeExecutionFailure?.code??/^(BINDING_PARAMETER_UNSUPPORTED|BINDING_CONFLICT|BINDING_VARIABLE_MISSING|BINDING_TYPE_MISMATCH|BINDING_NULL_UNSUPPORTED|BINDING_VALUE_INVALID|BINDING_PORT_MISMATCH|BINDING_SOURCE_UNVERIFIED|UNION_AUTO_MATCH_AMBIGUOUS|LOGINOM_IMPORT_SCHEMA_CHANGED|LOGINOM_ROW_COUNT_MISMATCH|LOGINOM_ROW_COUNT_UNAVAILABLE|LOGINOM_FILE_CHANGED):/.exec(String(error.message))?.[1]??'NODE_APPLY_STOPPED',message:String(error.message).slice(0,1000),
+        :{code:state.existing_read_refusal?error.code:state.javascript_declared_output_required?JAVASCRIPT_EFFECTS_REQUIRE_DECLARED_OUTPUT:error.nodeExecutionFailure?.code??/^(BINDING_PARAMETER_UNSUPPORTED|BINDING_CONFLICT|BINDING_VARIABLE_MISSING|BINDING_TYPE_MISMATCH|BINDING_NULL_UNSUPPORTED|BINDING_VALUE_INVALID|BINDING_PORT_MISMATCH|BINDING_SOURCE_UNVERIFIED|UNION_AUTO_MATCH_AMBIGUOUS|LOGINOM_IMPORT_SCHEMA_CHANGED|LOGINOM_ROW_COUNT_MISMATCH|LOGINOM_ROW_COUNT_UNAVAILABLE|LOGINOM_FILE_CHANGED|NODE_LABEL_NOT_PRESERVED):/.exec(String(error.message))?.[1]??'NODE_APPLY_STOPPED',message:String(error.message).slice(0,1000),
         ...(typeof error.receipt?.error?.code==='string'&&typeof error.receipt.error.message==='string'?{cause:{code:error.receipt.error.code.slice(0,120),
           message:String(error.receipt.error.message??'').slice(0,240)}}:{})}};
   }
@@ -723,7 +807,7 @@ export async function applyNode({request, operation, handlers, drivers, record,
  * release proof clears the phase; verified phases keep their facts, while an
  * unverified commit or launch is reported as unknown rather than inferred.
  */
-export async function releaseNodeApply({operation,handlers,drivers,record,signal,releaseBeforeTarget,failure,cancelledRead=false}) {
+export async function releaseNodeApply({operation,handlers,drivers,record,signal,deadline,releaseBeforeTarget,failure,cancelledRead=false}) {
   const state=operation.nodeApply,pending=state?.pending??(!state?.node&&state?.target_reconciled?{phase:'target'}:null),request=state?.request;
   requireValue(!cancelledRead||pending?.phase==='read'&&request?.mode===NODE_READ_MODE
     &&request.target.type==='programming.javascript','Only a stopped JavaScript output reread can complete as cancelled');
@@ -735,7 +819,7 @@ export async function releaseNodeApply({operation,handlers,drivers,record,signal
         &&proof.node?.workflow_id===request.workflow_ref.workflow_id&&id(proof.node.node_id)), 'Pre-target release proof differs');
     const result={operation_id:operation.id,status:'FAILED',effect_possible:state.effect_possible,
       phases:state.phases.map(({value,...p})=>p),node:proof.node,execution:state.execution,output:state.output,
-      package_saved:false,cleanup_complete:true,configuration:{status:'not_requested'},warnings:proof.warnings??[],
+      package_saved:false,cleanup_complete:true,configuration:{status:request.mode===NODE_ADD_ONLY_MODE&&proof.node?'unknown':'not_requested'},warnings:proof.warnings??[],
       checkpoint_kind:'local_node_released',persisted_package_verified:false,pending_phase:null,released_phase:pending.phase,
       error:{code:'NODE_OPERATION_RELEASED',message:'Early node phase released after confirmed browser completion and a quiet original graph; the stopped phase was not repeated.'},
       next_step:request.mode===NODE_READ_MODE?{tool:'dock_node_read',original_operation_id:operation.id,
@@ -757,12 +841,12 @@ export async function releaseNodeApply({operation,handlers,drivers,record,signal
   requireValue(pending&&state.node&&!state.result&&typeof drivers?.releasePending==='function',
     'Release proof unavailable: no stopped phase of a known node with a release verifier');
   const {handler}=validateNodeApplyRequest(request,handlers);
-  const proof=await drivers.releasePending(state,{signal});
+  const proof=await drivers.releasePending(state,{signal,deadline});
   requireValue(proof?.verified===true&&proof.cleanup_complete===true
     &&['document_id','workflow_id','node_id'].every(k=>proof.node_context?.[k]===state.node[k]),'Release proof differs from the stopped node');
   const verified=name=>state.phases.some(p=>p.phase===name);
   const committed=request.finish!=='close'&&(verified('finish')||handler.output_wizard==='separate'&&verified('node_finish')&&verified('output_mapping'));
-  const launch=['materialization_start','materialization_execute','execute'].includes(pending.phase)||pending.phase==='finish'&&request.finish==='execute';
+  const launch=nodePhaseMayHaveLaunched(pending.phase,request.finish);
   const readingOnly=request.mode===NODE_READ_MODE||isUnchangedTextImportExecution(request)||handler?.unchangedExecution?.(request)===true||isUnchangedTransformExecution(request,handler);
   // Export release proves only workspace cleanup. An unconfirmed launch may
   // already have written a file; never infer its settings or offer a replay.
@@ -812,6 +896,10 @@ export async function releaseNodeApply({operation,handlers,drivers,record,signal
   requireValue(saved&&hash(Object.fromEntries(Object.keys(event).map(k=>[k,saved[k]])))===hash(journalCopy(event)),'Node phase journal acknowledgement differs');
   state.pending=null;state.cleanup_complete=true;state.effect_possible=true;state.result=structuredClone(result);
   return result;
+}
+
+export function nodePhaseMayHaveLaunched(phase,finish) {
+  return ['materialization_start','materialization_execute','execute'].includes(phase)||phase==='finish'&&finish==='execute';
 }
 
 function correctNodeRequest(request,node,exportConflict=false) {

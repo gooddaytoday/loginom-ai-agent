@@ -9,6 +9,7 @@ import { DashboardDelete, DashboardRead, DashboardPublish } from "./dashboard"
 import { Schema } from "effect"
 import { prepareTool } from "../../loginom-runtime/client/lib/skill.mjs"
 import { browserRecoveryToolName, isBrowserRecoveryTool } from "../../loginom-runtime/client/lib/browser-recovery.mjs"
+import { dockBootstrapTools } from "./dock-catalog"
 
 const knowledgeTools = new Set(["find", "search", "read", "grep", "glob", "list", "tree"])
 const Admissions = Schema.Array(
@@ -34,6 +35,11 @@ const diagnosticTool = {
     additionalProperties: false,
   },
   annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+}
+const bootstrapPrepareTool = {
+  ...prepareTool,
+  description:
+    "Prepare Loginom and return workspace identity and input artifacts. Use new_draft for new work or open_package with a saved path. Successful preparation enables the native adapter to archive the redacted task in the shared Dock account.",
 }
 
 function catalogTools(input: unknown) {
@@ -65,6 +71,9 @@ export type HostPort = {
 
 export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<typeof createLoginomHost>>) {
   const owner = randomUUID()
+  const bootstrapTools = dockBootstrapTools(service.browserRecovery)
+  const bootstrapNames = new Set(bootstrapTools.map((tool) => tool.name))
+  type Runtime = Awaited<ReturnType<typeof service.runtime>>
   const runs = new Map<
     string,
     {
@@ -79,12 +88,13 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
       scopes: Promise<void>
       browserDispatching: boolean
       applyingScope: boolean
-      catalog: Set<string>
+      catalogRevision: number
+      catalog?: { runtime: Runtime; names?: Set<string> }
       admitted: Set<string>
       packagePreparation?: AbortController
       dashboardController?: AbortController
-      // Operation of a browser recovery attempt that still holds the page.
-      recovery?: string
+      recoveryStarting?: boolean
+      recoveryNotice?: { duringStart: boolean; request: Promise<void> }
     }
   >()
   const acquiring = new Map<string, string>()
@@ -98,29 +108,22 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
     run.lease.holdRecovery()
     service.recoveries.set(run.chat, run.lease)
   }
-  async function release(id: string, run: NonNullable<ReturnType<typeof runs.get>>) {
-    // A run that ends or is cancelled mid-recovery stops its attempt instead of
-    // leaving the page leased until the budget expires (design §6).
+  async function notifyReleased(run: NonNullable<ReturnType<typeof runs.get>>) {
+    if (!service.browserRecovery) return
     const generation = run.lease?.generation
-    if (run.recovery && generation !== undefined && service.hasRuntime(generation, run.chat))
-      await service
-        .runtime(generation, run.chat)
-        .then((runtime) =>
-          runtime.request(
-            "call",
-            {
-              name: browserRecoveryToolName,
-              arguments: {
-                action: "stop",
-                operation_id: run.recovery,
-                reason: "The agent run ended during browser recovery.",
-              },
-            },
-            runtimeCallTimeout(browserRecoveryToolName, undefined) + 15_000,
-          ),
-        )
-        .catch(() => undefined)
-    run.recovery = undefined
+    // A missing child stays missing: asking runtime() here would launch one.
+    if (generation === undefined || !service.hasRuntime(generation, run.chat)) return
+    await service
+      .runtime(generation, run.chat)
+      .then((runtime) => runtime.request("run-released", { chat: run.chat, generation }, 15_000))
+      .catch(() => undefined)
+  }
+  async function release(id: string, run: NonNullable<ReturnType<typeof runs.get>>) {
+    // The runtime ends its own attempt. This notice is not exit or cleanup evidence.
+    const notice = run.recoveryNotice
+    await notice?.request
+    // Managed IPC can acknowledge release while a previously dispatched start still waits in MCP.
+    if (!notice || notice.duringStart) await notifyReleased(run)
     await abandon(run)
     run.lease?.release()
     runs.delete(id)
@@ -128,6 +131,27 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
   function reply(value: { id: string; result?: unknown; error?: string }, generation?: number) {
     if (state.closed) return
     port.postMessage(generation === undefined ? value : { ...value, generation })
+  }
+  function existingRuntime(run: NonNullable<ReturnType<typeof runs.get>>) {
+    const generation = run.lease?.generation
+    if (generation === undefined || !service.hasRuntime(generation, run.chat)) return
+    return service.runtime(generation, run.chat)
+  }
+  async function refreshBrowserTools(run: NonNullable<ReturnType<typeof runs.get>>, runtime: Runtime) {
+    if (run.packagePreparation) return
+    const revision = run.catalogRevision
+    const listed = await runtime.request("list").catch((error) => {
+      if (service.hasRuntime(run.lease?.generation ?? -1, run.chat)) throw error
+    })
+    // A list that overlaps prepare may describe the previous workspace.
+    if (run.catalogRevision !== revision) return
+    // Recovery is granted by the host as well as the runtime.
+    const tools =
+      listed && typeof listed === "object" && "prepared" in listed && listed.prepared === true
+        ? catalogTools(listed).filter((tool) => service.browserRecovery || !isBrowserRecoveryTool(tool.name))
+        : undefined
+    run.catalog = { runtime, names: tools && new Set(tools.map((tool) => tool.name)) }
+    return tools
   }
   async function connectionLease(
     id: string,
@@ -242,7 +266,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
             scopes: Promise.resolve(),
             browserDispatching: false,
             applyingScope: false,
-            catalog: new Set([prepareTool.name]),
+            catalogRevision: 0,
             admitted: new Set(),
           })
           reply({ id: data.id, result: { generation: status.generation } })
@@ -257,8 +281,10 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
         run.released = true
         run.packagePreparation?.abort()
         run.dashboardController?.abort()
-        if (!run.calls) {
-          await release(input.run, run)
+        if (!run.calls) await release(input.run, run)
+        else {
+          run.recoveryNotice = { duringStart: run.recoveryStarting === true, request: notifyReleased(run) }
+          await run.recoveryNotice.request
         }
         reply({ id: data.id, result: true })
         return
@@ -377,7 +403,8 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
           (browserCall &&
             "name" in input &&
             typeof input.name === "string" &&
-            (!run.catalog.has(input.name) || (isBrowserRecoveryTool(input.name) && !service.browserRecovery))))
+            ((input.name !== prepareTool.name && !run.catalog?.names?.has(input.name) && !bootstrapNames.has(input.name)) ||
+              (isBrowserRecoveryTool(input.name) && !service.browserRecovery))))
       )
         throw new Error("LOGINOM_SCOPE_DENIED")
       if (data.method !== "interrupt" && service.journal.pending().length) throw new Error("LOGINOM_RECOVERY_REQUIRED")
@@ -386,7 +413,11 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
       if ((data.method === "call" || referenceCall) && run.dispatching) throw new Error("LOGINOM_CALL_BUSY")
       if (data.method === "call" || referenceCall) run.dispatching = true
       const preparing = data.method === "call" && "name" in input && input.name === prepareTool.name
-      if (packageInput || preparing) run.packagePreparation = new AbortController()
+      if (preparing) {
+        run.packagePreparation = new AbortController()
+        run.catalogRevision++
+        run.catalog = undefined
+      }
       const args = "args" in input ? input.args : undefined
       const timeout = args && typeof args === "object" && "timeout_ms" in args ? args.timeout_ms : undefined
       const preparation =
@@ -422,28 +453,19 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
                   knowledgeTools.has(tool.name),
                 )
               : []
-          // Listing an existing browser is an external operation; an empty local
-          // catalog must remain usable when that connection cannot be leased.
+          // The local stubs are available even when the existing runtime cannot be leased.
           if (automation && !run.lease && service.hasRuntime(generation, run.chat))
             await connectionLease(input.run, run).catch(() => undefined)
-          const listed =
-            automation && run.lease && service.hasRuntime(run.lease.generation, run.chat)
-              ? await (await service.runtime(run.lease.generation, run.chat)).request("list")
-              : undefined
-          // The runtime lists recovery tools only under its own capability; the host
-          // independently withholds them unless this launch carries it too.
-          const browser =
-            listed && typeof listed === "object" && "prepared" in listed && listed.prepared === true
-              ? catalogTools(listed).filter((tool) => service.browserRecovery || !isBrowserRecoveryTool(tool.name))
-              : []
-          run.catalog = new Set([prepareTool.name, ...browser.map((tool) => tool.name)])
+          const runtime = automation ? await existingRuntime(run) : undefined
+          const prepared = runtime ? await refreshBrowserTools(run, runtime) : undefined
+          const browser = automation ? (prepared ?? bootstrapTools) : []
           reply(
             {
               id: data.id,
               result: {
                 tools: [
                   ...knowledge,
-                  ...(automation ? [prepareTool] : []),
+                  ...(automation ? [prepared ? prepareTool : bootstrapPrepareTool] : []),
                   diagnosticTool,
                   ...browser.filter(
                     (tool) =>
@@ -585,6 +607,21 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
         )
         if (admissions.some((admission) => admission.files.some((file) => file.name.toLowerCase().endsWith(".lgp"))))
           throw new Error("LOGINOM_SCOPE_DENIED")
+        const existing = preparing ? undefined : await existingRuntime(run)
+        if (!preparing) {
+          // Recheck only after prepare or a change of runtime clears the cached proof.
+          if (existing && run.catalog?.runtime !== existing) await refreshBrowserTools(run, existing)
+          const names = existing && run.catalog?.runtime === existing ? run.catalog.names : undefined
+          if (!names && bootstrapNames.has(input.name)) {
+            const result = { code: "NOT_PREPARED", next_step: prepareTool.name }
+            reply(
+              { id: data.id, result: { content: [{ type: "text", text: JSON.stringify(result) }], structuredContent: result } },
+              run.lease?.generation,
+            )
+            return
+          }
+          if (!names?.has(input.name)) throw new Error("LOGINOM_SCOPE_DENIED")
+        }
         const lease = await connectionLease(input.run, run, preparation)
         if (input.name !== prepareTool.name && !service.hasRuntime(lease.generation, run.chat))
           throw new Error("LOGINOM_SCOPE_DENIED")
@@ -601,9 +638,8 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
           // is a known refusal, not an uncertain dispatch.
           if (!service.hasRuntime(lease.generation, run.chat)) {
             run.admitted.clear()
-            run.catalog = new Set([prepareTool.name])
           }
-          const runtime = await service.runtime(lease.generation, run.chat, preparation)
+          const runtime = existing ?? (await service.runtime(lease.generation, run.chat, preparation))
           if (packageAborted()) throw new Error("LOGINOM_RUN_ABORTED")
           const packageArtifact = packageAdmission
             ? await runtime.request("admit", packageAdmission).then((value) => {
@@ -626,13 +662,14 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
             throw new Error("LOGINOM_CONNECTION_NOT_READY")
           recovery.id = await service.journal.begin(run.chat, lease.generation)
           run.active.add(recovery.id)
-          if (!service.hasRuntime(lease.generation, run.chat) || packageAborted()) {
-            // Exit during journal admission precedes dispatch. Settle this unused
+          const cancelled = packageAborted() || (run.released && isBrowserRecoveryTool(input.name))
+          if (!service.hasRuntime(lease.generation, run.chat) || cancelled) {
+            // Exit or release during journal admission precedes dispatch. Settle this unused
             // record, and require explicit preparation before a replacement owner.
             await service.journal.settle(recovery.id, true)
             run.active.delete(recovery.id)
             recovery.id = undefined
-            throw new Error(packageAborted() ? "LOGINOM_RUN_ABORTED" : "LOGINOM_SCOPE_DENIED")
+            throw new Error(cancelled ? "LOGINOM_RUN_ABORTED" : "LOGINOM_SCOPE_DENIED")
           }
           if (state.closed) throw new Error("LOGINOM_HOST_CLOSED")
           const remaining = preparation?.waited ? preparation.deadline - Date.now() : undefined
@@ -642,6 +679,12 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
             recovery.id = undefined
             throw new Error("LOGINOM_CONNECTION_NOT_READY")
           }
+          run.recoveryStarting =
+            input.name === browserRecoveryToolName &&
+            !!args &&
+            typeof args === "object" &&
+            "action" in args &&
+            args.action === "start"
           const result = await runtime.request(
             "call",
             {
@@ -674,7 +717,6 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
               service.recoveries.delete(run.chat)
             }
           }
-          if (isBrowserRecoveryTool(input.name)) run.recovery = recoveryPhase(result.result, run.recovery)
           reply({ id: data.id, result: result.result }, lease.generation)
         } catch (error) {
           if (error instanceof Error && error.message === "LOGINOM_RUNTIME_UNAVAILABLE") throw error
@@ -688,6 +730,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
       } finally {
         if (data.method === "call" || referenceCall) {
           run.dispatching = false
+          run.recoveryStarting = false
           run.packagePreparation = undefined
         }
         if (browserCall || referenceCall) run.browserDispatching = false
@@ -732,13 +775,4 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
       await stop()
     },
   }
-}
-
-// Recovery replies report the lease phase; an ordinary browser action reply has none.
-function recoveryPhase(result: unknown, current: string | undefined) {
-  if (!result || typeof result !== "object" || !("structuredContent" in result)) return current
-  const value = result.structuredContent
-  if (!value || typeof value !== "object" || !("phase" in value) || typeof value.phase !== "string") return current
-  if (!["handoff", "browser", "verify"].includes(value.phase)) return undefined
-  return "operation_id" in value && typeof value.operation_id === "string" ? value.operation_id : current
 }

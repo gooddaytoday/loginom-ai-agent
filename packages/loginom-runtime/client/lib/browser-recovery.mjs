@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from 'node:util';
+import { journalCopy } from './execution-journal.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 
 // Temporary browser recovery: the same model receives a fixed allowlist of
@@ -45,7 +47,8 @@ export const browserRecoveryTool = {
   description: 'Temporary browser recovery for one failed Dock step. Call start only when a Dock result names this tool in next_step. '
     + 'While the phase is browser, use the listed browser_* tools in the same Loginom tab to complete exactly that step, '
     + 'one action per response, reading subtrees with browser_snapshot target/depth or browser_find. Then call finish with '
-    + 'what you did; the runtime verifies the result and returns control to Dock. Call stop when no justified next action remains.',
+    + 'what you did; finish counts as one of the 30 calls. The runtime verifies the result and returns control to Dock. '
+    + 'When calls_left is 1, finish instead of another gesture. Call stop when no justified next action remains.',
   inputSchema: { type: 'object', additionalProperties: false, required: ['action', 'operation_id'], properties: {
     action: { enum: ['start', 'finish', 'stop'] },
     operation_id: text(200),
@@ -58,7 +61,7 @@ export const browserRecoveryTool = {
 };
 
 export function createBrowserRecovery({ enabled, browser, executor, gate, record, probe, now = Date.now,
-  limits = browserRecoveryLimits }) {
+  limits = browserRecoveryLimits, owner = () => ({ chat: null, generation: null }) }) {
   const budgets = new Map();
   let attempt = null;
   // A browser action with an unknown outcome blocks Dock until the session is recovered.
@@ -89,14 +92,25 @@ export function createBrowserRecovery({ enabled, browser, executor, gate, record
     unsettled() {
       return !!uncertain || holding();
     },
+    leaseTicket,
+    sameLease,
+    // The reply reports only whether this owner still held the attempt. It is not an exit or cleanup receipt.
+    async runReleased() {
+      const who = owner() ?? {};
+      if (!holding() || attempt.chat !== (who.chat ?? null) || attempt.generation !== (who.generation ?? null))
+        return { released: false };
+      await stopAttempt('run_released', 'The agent run ended during browser recovery.');
+      return { released: true };
+    },
     async call(name, args, extra) {
-      if (!enabled) return refusal('Browser recovery is unavailable in this build.');
-      if (name !== browserRecoveryToolName) return browserCall(name, args ?? {}, extra);
-      const input = requireInput(args ?? {});
-      if (typeof input === 'string') return refusal(input);
-      if (input.action === 'start') return start(input, extra);
-      if (input.action === 'finish') return finish(input, extra);
-      return stop(input, input.reason ?? 'Stopped by the model.');
+      const pending = dispatch(name, args, extra);
+      // start installs its owner synchronously. Never attribute a late reply to a replacement attempt.
+      const owner = attempt;
+      const result = await pending;
+      if (!owner || (owner !== attempt && owner.phase === 'handoff')) return result;
+      return { ...result, _meta: { ...result._meta, browserRecovery: {
+        attempt_id: owner.id, operation_id: owner.operation_id, phase: owner.phase,
+      } } };
     },
     async close() {
       if (!holding() || attempt.phase === 'stopping') return;
@@ -104,13 +118,25 @@ export function createBrowserRecovery({ enabled, browser, executor, gate, record
     },
   };
 
+  function dispatch(name, args, extra) {
+    if (!enabled) return refusal('Browser recovery is unavailable in this build.');
+    if (name !== browserRecoveryToolName) return browserCall(name, args ?? {}, extra);
+    const input = requireInput(args ?? {});
+    if (typeof input === 'string') return refusal(input);
+    if (input.action === 'start') return start(input, extra);
+    if (input.action === 'finish') return finish(input, extra);
+    return stop(input, input.reason ?? 'Stopped by the model.');
+  }
+
   async function start(input, extra) {
     if (uncertain) return refusal('A browser recovery action has an unknown outcome; Dock stays blocked in this session.', { uncertain });
     if (holding())
       return refusal(`Browser recovery for operation ${attempt.operation_id} is already in phase ${attempt.phase}.`, view());
     // The attempt holds the page from its first moment; basis and handoff run in one gate turn.
     const previous = attempt;
+    const who = owner() ?? {};
     const current = attempt = { id: randomUUID(), operation_id: input.operation_id, phase: 'handoff', step: null, reason: null,
+      chat: who.chat ?? null, generation: who.generation ?? null,
       budget: { calls: 0, started_at: null, closed: false } };
     const outcome = await track(gate(async () => {
       if (attempt !== current || uncertain) return { refused: refusal('Browser recovery state changed before its start.') };
@@ -162,8 +188,10 @@ export function createBrowserRecovery({ enabled, browser, executor, gate, record
     if (refused) return refused;
     if (exhausted(attempt.budget)) return stopAttempt('budget_exhausted', 'The browser recovery budget for this step is exhausted.');
     const current = attempt;
+    const ticket = leaseTicket();
     const outcome = await track(gate(async () => {
       // A gesture queued behind another one is admitted only against the state that one left.
+      if (!sameLease(ticket)) return { refused: refusal('The queued browser command is no longer current.') };
       const late = admission(name, current) ?? (exhausted(current.budget) ? refusal('The browser recovery budget for this step is exhausted.') : null);
       if (late) return { refused: late };
       current.budget.calls++;
@@ -186,7 +214,8 @@ export function createBrowserRecovery({ enabled, browser, executor, gate, record
       await journal({ phase: 'browser_recovery_action', attempt_id: current.id, operation_id: current.operation_id, tool: name,
         arguments_sha256: sha256(JSON.stringify(args)), is_error: response.error ? null : response.value?.isError === true,
         transport_error: response.error ? String(response.error.message) : null, page,
-        content: describeContent(response.value?.content), budget: remaining(current.budget) });
+        content: describeContent(response.value?.content), budget: remaining(current.budget) },
+        page.ok === true ? response.value?.content?.filter(block => block.type === 'text').map(block => block.text) : undefined);
       return { ...response, page };
     }));
     if (outcome.refused) return outcome.refused;
@@ -196,7 +225,7 @@ export function createBrowserRecovery({ enabled, browser, executor, gate, record
     if (outcome.error) return stopAttempt('browser_unavailable', 'The browser action outcome is unknown: ' + outcome.error.message);
     if (current.pageLost) return stopAttempt('page_changed', `The Loginom page changed outside recovery bounds: ${current.pageLost}.`);
     const result = boundText(outcome.value, limits.textBytes);
-    result.content.push({ type: 'text', text: JSON.stringify({ browser_recovery: remaining(current.budget) }) });
+    result.content.push({ type: 'text', text: JSON.stringify({ browser_recovery: publishedBudget(current.budget) }) });
     return result;
   }
 
@@ -204,19 +233,28 @@ export function createBrowserRecovery({ enabled, browser, executor, gate, record
     const refused = admission(browserRecoveryToolName, attempt);
     if (refused) return refused;
     if (attempt.operation_id !== input.operation_id) return refusal('finish requires the browser phase of this operation.', view());
+    if (exhausted(attempt.budget)) return stopAttempt('budget_exhausted', 'The browser recovery budget for this step is exhausted.');
     const current = attempt;
+    const ticket = leaseTicket();
     const attested = { actions_performed: input.actions_performed ?? [], expected_result: input.expected_result ?? null,
       browser_settings: input.browser_settings ?? [] };
     // Admission, the phase change and the verifier share one gate turn: a finish queued behind an
     // unknown outcome or a lost page never runs the verifier or its release.
     const outcome = await track(gate(async () => {
+      if (!sameLease(ticket)) return { late: refusal('The queued browser command is no longer current.') };
       const late = admission(browserRecoveryToolName, current);
       if (late) return { late };
+      if (exhausted(current.budget)) return { exhausted: true };
+      // Допущенный finish — один из 30 вызовов, включая повтор после unresolved.
+      current.budget.calls++;
       current.phase = 'verify';
       await journal({ phase: 'browser_recovery_attested', attempt_id: current.id, operation_id: current.operation_id,
         attested_by_model: attested });
+      // Запись attestation может дойти ровно до deadline. Счётчик вызовов здесь уже увеличен и не годится как проверка времени.
+      const msLeft = remaining(current.budget).ms_left;
+      if (msLeft === 0) return { exhausted: true };
       const verification = await Promise.resolve().then(() => executor.verifyBrowserRecovery({ operationId: current.operation_id,
-        step: current.step, attested, signal: extra?.signal })).catch(error => ({ status: 'unresolved', facts: [],
+        step: current.step, attested, signal: extra?.signal, remainingMs: msLeft })).catch(error => ({ status: 'unresolved', facts: [],
           reason: error.message, uncertain: true }));
       // The verifier's own release gestures may end with an unknown outcome too.
       if (verification.uncertain) uncertain ??= { operation_id: current.operation_id, tool: browserRecoveryToolName,
@@ -233,6 +271,7 @@ export function createBrowserRecovery({ enabled, browser, executor, gate, record
       }
       return { verification, status };
     }));
+    if (outcome.exhausted) return stopAttempt('budget_exhausted', 'The browser recovery budget for this step is exhausted.');
     if (outcome.late) {
       if (attempt !== current || !(uncertain || current.pageLost)) return outcome.late;
       return uncertain ? stopAttempt('browser_unavailable', 'A browser action outcome is unknown: ' + uncertain.reason)
@@ -257,10 +296,16 @@ export function createBrowserRecovery({ enabled, browser, executor, gate, record
     return stopAttempt('model_stopped', reason);
   }
 
-  async function stopAttempt(code, reason, extra = {}) {
+  function stopAttempt(code, reason, extra = {}) {
     const current = attempt;
+    if (current.stop) return current.stop;
     // Still holding: a dispatched action or verification settles first and decides whether the page may return to Dock.
     current.phase = 'stopping';
+    current.stop = finishStop(current, code, reason, extra);
+    return current.stop;
+  }
+
+  async function finishStop(current, code, reason, extra) {
     if (inflight) await inflight.catch(() => undefined);
     // Safe completion only: the runtime may cancel its own unapplied draft; unknown effects stay locked.
     const cleanup = await Promise.resolve().then(() => executor.stopBrowserRecovery({ operationId: current.operation_id,
@@ -279,8 +324,14 @@ export function createBrowserRecovery({ enabled, browser, executor, gate, record
   }
 
   // Evidence that cannot be written leaves the outcome unproven: it blocks like an unknown effect.
-  async function journal(event) {
-    try { return await record(event); }
+  async function journal(event, textBlocks) {
+    try {
+      const expected=event.phase==='browser_recovery_handoff'&&event.proof?.execution_baseline?journalCopy(event):null;
+      const ack=await record(event,textBlocks);
+      if(expected&&(!ack||!isDeepStrictEqual(expected,Object.fromEntries(Object.keys(expected).map(k=>[k,ack[k]])),true)))
+        throw Error('Browser recovery handoff journal acknowledgement differs');
+      return ack;
+    }
     catch (error) {
       uncertain ??= { operation_id: event.operation_id, tool: null, reason: 'Journal write failed: ' + String(error.message).slice(0, 400) };
       throw error;
@@ -294,6 +345,17 @@ export function createBrowserRecovery({ enabled, browser, executor, gate, record
 
   function holding() {
     return ['handoff', 'browser', 'verify', 'stopping'].includes(attempt?.phase);
+  }
+
+  function leaseTicket() {
+    const who = owner() ?? {};
+    return { attempt: attempt?.id ?? null, generation: who.generation ?? null, phase: attempt?.phase ?? 'dock' };
+  }
+
+  function sameLease(ticket) {
+    if (!ticket || typeof ticket !== 'object') return false;
+    const live = leaseTicket();
+    return ticket.attempt === live.attempt && ticket.generation === live.generation && ticket.phase === live.phase;
   }
 
   // One rule for every entry: an unknown outcome or a lost page boundary admits nothing more.
@@ -315,7 +377,14 @@ export function createBrowserRecovery({ enabled, browser, executor, gate, record
 
   function view(of = attempt) {
     if (!of) return { phase: 'dock' };
-    return { phase: of.phase, operation_id: of.operation_id, reason: of.reason, step: of.step, budget: remaining(of.budget) };
+    return { phase: of.phase, operation_id: of.operation_id, reason: of.reason, step: of.step, budget: publishedBudget(of.budget) };
+  }
+
+  function publishedBudget(budget) {
+    const left = remaining(budget);
+    if (left.calls_left === 1)
+      left.hint = 'One call remains. Use it for dock_browser_recovery finish; another gesture leaves no finish.';
+    return left;
   }
 
   function exhausted(budget) {
@@ -326,6 +395,17 @@ export function createBrowserRecovery({ enabled, browser, executor, gate, record
     return { calls_left: Math.max(0, limits.calls - budget.calls),
       ms_left: budget.started_at === null ? limits.ms : Math.max(0, limits.ms - (now() - budget.started_at)) };
   }
+}
+
+export function admitQueuedDock(recovery, name, operation) {
+  const ticket = recovery.leaseTicket();
+  return async () => {
+    if (!recovery.sameLease(ticket))
+      throw new Error('The queued Dock command is no longer current.');
+    if (recovery.refusesDock(name))
+      throw new Error('Browser recovery holds the page. Finish or stop dock_browser_recovery before further Dock actions.');
+    return operation();
+  };
 }
 
 function requireInput(args) {
@@ -397,6 +477,7 @@ export function makeRecoveryPageProbeCode({ tabTid = null } = {}) {
     const pages = page.context().pages().filter(item => !item.isClosed()).length;
     const observed = await page.evaluate(tab => ({ origin: location.origin,
       document_id: globalThis.__loginomDockPreparationV1?.document === document ? globalThis.__loginomDockPreparationV1.id : null,
+      reloaded: globalThis.performance?.getEntriesByType?.('navigation')[0]?.type === 'reload',
       tab_present: tab ? !!document.querySelector('[data-tid="' + CSS.escape(tab) + '"]') : null }), ${JSON.stringify(tabTid)});
     return JSON.stringify({ kind: 'browser_recovery_page', pages, ...observed });
   }`;
@@ -413,7 +494,8 @@ export function parseRecoveryPageProbe(response, { origin, documentId, tabTid = 
       if (value?.kind !== 'browser_recovery_page') continue;
       if (value.pages !== 1) return { ok: false, reason: `expected one page, found ${value.pages}` };
       if (value.origin !== origin) return { ok: false, reason: 'origin changed' };
-      if (value.document_id !== documentId) return { ok: false, reason: 'prepared document changed' };
+      if (value.document_id !== documentId) return { ok: false, reason: 'prepared document changed',
+        ...(value.reloaded===true?{reloaded:true}:{}) };
       // Closing the prepared scenario tab changes the workflow context Dock is bound to.
       if (tabTid && value.tab_present !== true) return { ok: false, reason: 'prepared scenario tab closed' };
       return { ok: true };

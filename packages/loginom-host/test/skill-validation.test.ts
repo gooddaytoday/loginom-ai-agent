@@ -126,11 +126,11 @@ test("rejects reserved names while returning the original Markdown body for disc
     const folder = join(root, name)
     const content = `---\r\nname: ${name}\r\ndescription: Example.\r\n---\r\n\r\n# Body\r\n`
     await Bun.write(join(folder, "SKILL.md"), content)
-    expect(readSkillDocument(content)).toEqual({
+    expect(await readSkillDocument(content)).toEqual({
       data: { name, description: "Example." },
       content: "\r\n# Body\r\n",
     })
-    expect(readSkillDocument("Missing frontmatter")).toBeUndefined()
+    expect(await readSkillDocument("Missing frontmatter")).toBeUndefined()
     expect((await validateSkillFolder(folder, { external: true })).errors).toMatchObject([
       { code: "LOGINOM_SKILL_NAME_RESERVED", path: "SKILL.md" },
     ])

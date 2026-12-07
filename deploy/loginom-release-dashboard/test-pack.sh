@@ -7,7 +7,7 @@ scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
 
 base=loginom-release-7.4.2-6e72ef0f1824
-dashboard=loginom-dashboard-c74c2d1dd4d18dfd.tar.gz
+dashboard=loginom-dashboard-74d224066546bd97.tar.gz
 name="$base-dashboard-m7.tar"
 "$here/pack-loginom-with-dashboard.sh" "$1" "$2" "$scratch/first"
 "$here/pack-loginom-with-dashboard.sh" "$1" "$2" "$scratch/second"

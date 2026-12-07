@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createNodeProcedure } from '../lib/node-procedure.mjs';
+import { RecoveryDispatchExpired } from '../lib/recovery-time.mjs';
 import { validateTextImportRequest } from '../lib/text-import-procedure.mjs';
 import { readOutputDefinitionPages } from '../lib/import-definition-pages.mjs';
 
@@ -126,6 +127,55 @@ test('journal failure prevents mutation', async () => {
   await assert.rejects(f.channel.act({ verb: 'click', ref: 'ui-button' }), /disk failure/);
   assert.ok(!f.events.includes('mutated'));
 });
+
+for(const fault of [null,'missing verification','missing acknowledgement','foreign acknowledgement'])
+  test('batch readback requires proof and its journal acknowledgement: '+fault,async()=>{
+    const workflow={workflow_id:'wf',prefix:'MF;TF-1',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',navigation_path:[{tid:'flow',label:'Scenario'}]};
+    const node={document_id:'doc',workflow_id:'wf',node_id:'node'};
+    const preparedNodeContext={document_id:'doc',workflow_ref:workflow,node};
+    const fields=['delimiter','null_marker'];
+    const refOf=name=>'ui-'+name.replace('_','-');
+    const state={origin:'http://example.test',loginom_build:'7.4.2',workflow_ref:workflow,
+      dom_epoch:{document:'dom',revision:1},scan:{complete:true},prepared_node_context:{...node,verified:true,surface:'wizard'},
+      wizard:{status:'observed',stage:'text_import_format',root_ref:'ui-root',owner_context:{status:'observed'},
+        settings:{fields:Object.fromEntries(fields.map(name=>[name,{status:'observed',input_ref:refOf(name),owner_ref:'ui-owner-'+name}]))}},
+      ui:{dialogs:[],masks:[],truncated:{dialogs:false,masks:false},
+        elements:[{ref:'ui-next',allowed_actions:['click']},...fields.map(name=>({ref:refOf(name),allowed_actions:['set_wizard_field'],
+          wizard_field:{name,scope:'import_format',root_ref:'ui-root',owner_ref:'ui-owner-'+name}}))]}};
+    let reads=0,gestures=0;
+    const channel=createNodeProcedure({operation:{id:'batch',deadline:10000,action:{action_key:'node.apply',revision:'1'}},
+      preparedNodeContext,targetOrigin:state.origin,targetBuild:state.loginom_build,now:()=>1,
+      wrapMutation:(_,ref)=>ref,execute:async ref=>{
+        if(typeof ref==='string'){reads++;return {status:'SUCCEEDED',output:structuredClone(state)};}
+        gestures++;
+        return {status:'SUCCEEDED',operation_id:ref.id,action_key:'ui.act',cleanup_complete:true,effect_possible:true,
+          output:structuredClone(state),trace:fault==='missing verification'?[]:[{event:'wizard_fields_verified'}]};
+      },record:async event=>{
+        const ack=structuredClone(event);
+        if(ack.phase==='node_step_completed'&&gestures===1){
+          if(fault==='missing acknowledgement')delete ack.outcome.output;
+          if(fault==='foreign acknowledgement')ack.outcome.operation_id='foreign';
+        }
+        return ack;
+      }});
+    const observe=()=>channel.observe({condition:'wizard ready',ready:()=>true});
+    const next=()=>channel.act({verb:'click',ref:'ui-next'});
+    await observe();
+    const initialReads=reads;
+    const batch=channel.act({verb:'set_wizard_fields',fields:fields.map((name,i)=>({ref:refOf(name),text:i?'?':';'}))});
+    if(fault){
+      await assert.rejects(batch,/durable completion receipt/);
+      await assert.rejects(next(),/fresh internal observation/);
+      assert.equal(gestures,1);
+      assert.equal(reads,initialReads);
+      await observe();
+    }else await batch;
+    const readsBeforeNext=reads;
+    await next();
+    assert.equal(gestures,2);
+    assert.equal(readsBeforeNext>initialReads,!!fault);
+    assert.equal(reads,readsBeforeNext);
+  });
 test('transport uncertainty retains unresolved cleanup', async () => {
   const f = fixture({ executeFailure: true }); await f.channel.observe({ condition: 'button usable', ready: s => s.ui.elements.some(e => e.ref === 'ui-button') });
   await assert.rejects(f.channel.act({ verb: 'click', ref: 'ui-button' }), /transport/);
@@ -570,6 +620,95 @@ function processLockFixture(onProcessRead,{deadline=10000}={}) {
   }});
  return {channel,records,timeouts,state,get reads(){return reads},get gestures(){return gestures},get clock(){return clock}};
 }
+
+test('execution polling batches the native read before the scoped UI read and retains the readiness deadline',async()=>{
+ const binding={document_id:'doc',workflow_ref:{workflow_id:'flow',prefix:'MF;TF-1',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',navigation_path:[{tid:'crumb',label:'Scenario'}]},node:{document_id:'doc',workflow_id:'flow',node_id:'node'}};
+ const node={verified:true,...binding.node,surface:'graph',tid:'MF;TF-1;Graph;JS',locked:false};
+ const state={origin:'http://example.test',loginom_build:'7.4.2',workflow_ref:binding.workflow_ref,dom_epoch:{document:'dom',revision:1},
+  prepared_node_context:node,scan:{complete:true},wizard:{status:'absent'},ui:{elements:[{tid:'MF;ConsoleForm',ref:'ui-console'}],masks:[],dialogs:[],truncated:{dialogs:false,masks:false}}};
+ const records=[],transports=[];
+ const controller=new AbortController();
+ let now=0,foreign=false,lastRead,retryAt,afterWait;
+ const channel=createNodeProcedure({operation:{id:'execution',deadline:1600,action:{action_key:'node.apply',revision:'1'}},
+  preparedNodeContext:binding,targetOrigin:state.origin,targetBuild:state.loginom_build,signal:controller.signal,
+  now:()=>now,wait:async ms=>{now+=ms;afterWait?.()},record:async r=>{records.push(r);return structuredClone(r)},
+  execute:async code=>{
+   transports.push(code);
+   const result={status:'SUCCEEDED',output:structuredClone(state)};
+   result.output.dom_epoch.revision=now;
+   if(code.includes('"discover_roots":true'))return result;
+   const group={process_id:'1',record_id:'group',parent_id:null,state:'pending_or_failed'};
+   const nativeProcesses={verified:true,node_context:{...node,node_id:foreign?'foreign':node.node_id},processes:[
+    {...group,...(now>=200?{owner:{verified:true,node_id:node.node_id,source:'native_process_model_identity'}}:{})},
+   ]};
+   if(!code.includes('function workspaceUiCapability'))return nativeProcesses;
+   assert.ok(code.indexOf('async function readNodeProcesses')>=0);
+   assert.ok(code.indexOf('async function readNodeProcesses')<code.indexOf('function workspaceUiCapability'));
+   assert.match(code,/"root_ref":"ui-console"/);
+   if(now===retryAt)return {result:{status:'NOT_APPLIED',action_key:'workspace.observe',phase:'observing',
+    effect_possible:false,cleanup_complete:true,error:{code:'UI_ROOT_STALE'}},nativeProcesses};
+   lastRead=result;
+   return {result,nativeProcesses};
+  }});
+ const options={condition:'owned execution group',timeoutMs:350,readProcesses:true,pollExecution:true};
+ const ready=await channel.observe({...options,ready:()=>now>=300});
+ assert.equal(now,300);
+ assert.equal(ready.node_processes.verified,true);
+ assert.equal(transports.length,8);
+ const samples=records.filter(e=>e.phase==='node_observation_sample');
+ assert.deepEqual(samples.map(e=>e.sample),[0,1,2]);
+ assert.deepEqual(samples.map(e=>e.attempts),[1,3,4]);
+ assert.deepEqual(samples.map(e=>e.outcome.output.dom_epoch.revision),[0,200,300]);
+ assert.equal(samples[0].outcome.output.node_processes.processes[0].owner,undefined);
+ assert.equal(samples[1].outcome.output.node_processes.processes[0].owner.node_id,node.node_id);
+ assert.equal(records.at(-1).readiness.timeout_ms,350);
+ assert.equal(records.at(-1).outcome.output.dom_epoch.revision,300);
+ assert.equal(records.at(-1).attempts,4);
+ foreign=true;
+ await assert.rejects(channel.observe({...options,ready:()=>true}),/context changed/);
+ foreign=false;
+ const beforeTimeout=records.length;
+ await assert.rejects(channel.observe({...options,timeoutMs:250,ready:()=>false}),/readiness timeout/);
+ assert.equal(now,550);
+ assert.deepEqual(records.slice(beforeTimeout).filter(e=>e.phase==='node_observation_sample').map(e=>e.sample),[0]);
+ assert.equal(records.at(-1).phase,'node_observation_timeout');
+ assert.equal(records.at(-1).elapsed_ms,250);
+ assert.equal(records.at(-1).outcome.output.dom_epoch.revision,500);
+ assert.equal(records.at(-1).attempts,3);
+ await assert.rejects(channel.act({verb:'click',ref:'ui-console'}),/fresh internal observation/);
+
+ const waitError=Error('Execution group replaced while waiting');
+ await assert.rejects(channel.observe({...options,ready:()=>{
+  if(now===750)throw waitError;
+  return false;
+ }}),error=>error===waitError);
+ assert.equal(records.at(-1).phase,'node_observation_failed');
+ assert.equal(records.at(-1).sample,1);
+ assert.equal(records.at(-1).attempts,3);
+ assert.equal(records.at(-1).outcome.output.dom_epoch.revision,650);
+
+ retryAt=950;
+ const beforeRetry=records.length;
+ await assert.rejects(channel.observe({...options,ready:()=>{if(now===1050)throw waitError;return false}}),error=>error===waitError);
+ const afterRetry=records.slice(beforeRetry);
+ assert.deepEqual(afterRetry.map(e=>[e.phase,e.sample,e.attempts]),[
+  ['node_observation_sample',0,1],['node_observation_root_refreshed',1,3],
+ ]);
+
+ afterWait=()=>{
+  if(now!==1250)return;
+  lastRead.output.dom_epoch.revision=-1;
+  controller.abort(Error('local cancel after duplicate sample'));
+ };
+ const beforeCancel=records.length;
+ await assert.rejects(channel.observe({...options,ready:()=>false}),error=>error===controller.signal.reason);
+ assert.deepEqual(records.slice(beforeCancel).map(e=>e.phase),['node_observation_sample','node_observation_interrupted']);
+ const interrupted=records.at(-1);
+ assert.equal(interrupted.sample,1);
+ assert.equal(interrupted.attempts,2);
+ assert.equal(interrupted.outcome.output.dom_epoch.revision,1150);
+ assert.equal(interrupted.effect_possible,false);
+});
 
 for(const locked of [false,true])test('process observation discards a lock-only transition to '+locked+' and rereads',async()=>{
  const f=processLockFixture((n,node)=>{if(!n){node.locked=locked;node.tid='MF;TF-1;Graph;JS'};});
@@ -1271,13 +1410,13 @@ test('root refusal retains bounded code and trace without payloads, retries or u
  assert.ok(!f.events.includes('mutated'));
 });
 
-function portReadFixture({signal,afterDispatch,executeFailure,envelope,now=()=>1,onRecord}={}) {
+function portReadFixture({signal,beforeDispatch,afterDispatch,executeFailure,envelope,now=()=>1,onRecord}={}) {
  const binding={document_id:'doc',workflow_ref:{workflow_id:'flow',prefix:'MF;TF-1',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',navigation_path:[{tid:'MF;TF-1;cnrNaviMode;b.s_Scenario',label:'Scenario'}]},node:{document_id:'doc',workflow_id:'flow',node_id:'node'}};
  const request={port:0,sampleRows:1,requireExactNumbers:true,execution:{verified:true,owner_verified:true,status:'completed',execution_id:'doc:root:1',process_id:'1.1',process_record_id:'child'}};
  const records=[],calls=[],operation={id:'read-port',deadline:10000,cleanupConfirmed:true,action:{action_key:'node.apply',revision:'1'}};
  const result={verified:true,cleanup_complete:true,node_context:{verified:true,document_id:'doc',workflow_id:'flow',node_id:'node'},output:{port:0,port_guid:'11111111-1111-1111-1111-111111111111',fresh:true,execution_id:'doc:root:1',freshness_basis:'completed_execution_port_source',schema:[],sample:[],row_count:0,sample_rows:0,sample_complete:true,precision:{numbers_verified:true,limitations:[]}}};
  const channel=createNodeProcedure({operation,preparedNodeContext:binding,targetOrigin:'http://example.test',targetBuild:'7.4.2',signal,now,
-  record:async r=>{await onRecord?.(r);records.push(r);return structuredClone(r)},wrapMutation:()=>{throw Error('Unexpected mutation')},execute:async(code,options)=>{calls.push({code,options});if(executeFailure)throw Error('transport');afterDispatch?.();return envelope??result;}});
+  record:async r=>{await onRecord?.(r);records.push(r);return structuredClone(r)},wrapMutation:()=>{throw Error('Unexpected mutation')},execute:async(code,options)=>{beforeDispatch?.();calls.push({code,options});if(executeFailure)throw Error('transport');afterDispatch?.();return envelope??result;}});
  return {channel,operation,request,records,calls,result};
 }
 test('direct output read dispatches once and journals only confirmed bounded result',async()=>{
@@ -1305,6 +1444,18 @@ test('direct output cancellation before dispatch publishes nothing and makes no 
   await assert.rejects(f.channel.readOutputPort(f.request),/cancelled/);
   assert.equal(f.calls.length,0);assert.equal(f.records.length,0);assert.equal(f.operation.cleanupConfirmed,true);
   assert.equal(f.operation.portReadCleanupComplete,previous);
+ }
+});
+
+test('direct output expiry before dispatch retains the previous cleanup proof',async()=>{
+ for(const previous of [undefined,true,false]){
+  const f=portReadFixture({beforeDispatch:()=>{throw new RecoveryDispatchExpired();}});
+  if(previous!==undefined)f.operation.portReadCleanupComplete=previous;
+  await assert.rejects(f.channel.readOutputPort(f.request),RecoveryDispatchExpired);
+  assert.equal(f.calls.length,0);assert.equal(f.records.length,0);
+  assert.equal(f.operation.portReadCleanupComplete,previous);
+  assert.equal(f.operation.cleanupConfirmed,true);
+  assert.notEqual(f.operation.transportUncertain,true);
  }
 });
 

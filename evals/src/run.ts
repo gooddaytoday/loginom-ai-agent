@@ -103,6 +103,7 @@ async function executeRunBody(config: EvalConfig, controller: AbortController) {
           initialInfraAttempt: history.initial,
           judge: settings,
           skipJudge: config.skipJudge,
+          expectedSkillDigest: config.agent.cliMode === "binary" ? environment.dock?.skillRevision ?? undefined : undefined,
           evaluationHash,
         })
         if (retry === 0) attempts.push(result)
@@ -206,6 +207,15 @@ async function executeRunBody(config: EvalConfig, controller: AbortController) {
   return { code: state.stopped ? 1 : 0, runDir }
 }
 
+export async function campaignProbe(condition: string | undefined, packagePath: string, files: string[]) {
+  if (!condition) return
+  if (condition !== "P1" && condition !== "P2") return { condition, packagePath }
+  const csv = files.filter(file => /\.csv$/i.test(file))
+  if (csv.length !== 1) throw new EvalFailure("Для назначенной пробы текстового импорта нужен однозначный входной CSV", 2)
+  const inputSha256 = new Bun.CryptoHasher("sha256").update(await Bun.file(csv[0]!).bytes()).digest("hex")
+  return { condition, packagePath, inputSha256 }
+}
+
 export async function runAttempt(input: {
   config: EvalConfig
   command: AgentCommand
@@ -222,6 +232,7 @@ export async function runAttempt(input: {
   skipJudge: boolean
   judge?: JudgeSettings
   judgeGate?: ReturnType<typeof createJudgeGate>
+  expectedSkillDigest?: string
   evaluationHash?: string
 }): Promise<{ result: AttemptResult; stop: boolean }> {
   const base: AttemptResult = {
@@ -273,9 +284,12 @@ async function attemptBody(input: Parameters<typeof runAttempt>[0], base: Attemp
   const storageBefore = config.dryRun ? [] : await storageEntryExists(input.source, `${name}.result.csv`)
     .then(exists => exists ? [`${name}.result.csv`] : [], () => null)
   const since = Date.now()
+  const condition = input.slot && config.campaign?.control?.probeTasks?.get(task.id)
   const run = await runAgent({
     command: input.command,
+    expectedSkillDigest: input.expectedSkillDigest,
     taskId: task.id,
+    acceptanceProbe: await campaignProbe(condition, packagePath, files),
     model: config.agent.model,
     variant: config.agent.variant,
     profileDir: config.dryRun ? undefined : config.profileDir,
@@ -370,6 +384,7 @@ async function attemptBody(input: Parameters<typeof runAttempt>[0], base: Attemp
     },
     action_manifest_sha256: run.actionManifestSha256 ?? null,
     skill_revision: run.skillRevision ?? null,
+    ...(run.skillAudit !== undefined ? { skill_audit: run.skillAudit } : {}),
     session_id: run.sessionId ?? null,
     errors: base.errors,
     stderr_head: run.stderrHead.trim() ? run.stderrHead : null,

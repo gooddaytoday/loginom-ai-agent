@@ -1,4 +1,5 @@
 import { skillSource } from "@/product/skill-source"
+import { BrowserRecovery } from "./browser-recovery"
 import { attachmentResolver } from "@/product/attachment-resolver"
 import { turnLifecycle } from "@/product/turn-lifecycle"
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
@@ -1138,7 +1139,7 @@ const layer = Layer.effect(
       function* (sessionID: SessionID) {
         yield* attachmentResolver.retainCompacted(db, fsys, sessionID)
 
-        const turn = yield* turnLifecycle.acquireRun({ sessionID, sessions, agents, permission })
+        const turn = yield* turnLifecycle.acquireRun({ sessionID, sessions, agents, permission, skills })
         const ctx = yield* InstanceState.context
         let structured: unknown
         let step = 0
@@ -1218,7 +1219,7 @@ const layer = Layer.effect(
 
           if (task?.type === "compaction") {
             const result = yield* compaction.process({
-              messages: msgs,
+              messages: BrowserRecovery.project(msgs),
               parentID: lastUser.id,
               sessionID,
               auto: task.auto,
@@ -1339,13 +1340,15 @@ const layer = Layer.effect(
               sys.environment(model),
               instruction.system().pipe(Effect.orDie),
               toolPolicy.allowsMcp(base) ? sys.mcp(agent, session.permission) : Effect.succeed(""),
-              MessageV2.toModelMessagesEffect(msgs, model),
+              MessageV2.toModelMessagesEffect(
+                BrowserRecovery.project(msgs, { sessionID, messages: history, revert: session.revert, base }), model,
+              ),
             ])
             const system = [
               ...env,
               ...instructions,
               ...(mcpInstructions ? [mcpInstructions] : []),
-              ...turn.system(),
+              ...turn.system(Object.keys(tools)),
               ...(skillInstructions ? [skillInstructions] : []),
             ]
             const format = lastUser.format ?? { type: "text" as const }

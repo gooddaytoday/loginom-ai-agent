@@ -149,7 +149,7 @@ export async function prepareGitHubSkill(source: string, home: string, options: 
         const alternatives = await Promise.all(standalone.map(async ([path, entry]) => {
           const directory = posix.dirname(path)
           const info = entry.uncompressedSize <= 256 * 1024 && (mode(entry) & 0o170000) !== 0o120000
-            ? readSkillHeader(await entry.getData!(new TextWriter(), { signal: options.signal, checkSignature: true }))
+            ? await readSkillHeader(await entry.getData!(new TextWriter(), { signal: options.signal, checkSignature: true }))
             : undefined
           return {
             name: info?.name ?? directory,

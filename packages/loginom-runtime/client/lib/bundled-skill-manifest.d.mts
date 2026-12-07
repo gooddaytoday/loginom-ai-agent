@@ -4,6 +4,8 @@ export function bundledSkillInventory(files: { path: string; sha256: string }[])
   digest: string
 }[]
 
+export function verifyBundledSkillDigests(resources: string): Promise<ReturnType<typeof bundledSkillInventory>>
+
 export function verifyBundledSkills(resources: string, options?: { mode?: "installed" | "source" }): Promise<{
   name: string
   files: { path: string; sha256: string }[]
@@ -26,6 +28,6 @@ export function inspectSkillFolder(directory: string, options?: {
   warnings: SkillDiagnostic[]
 }>
 
-export function readSkillHeader(content: string): SkillMetadata | undefined
+export function readSkillHeader(content: string): Promise<SkillMetadata | undefined>
 
-export function readSkillDocument(content: string): { data: SkillMetadata; content: string } | undefined
+export function readSkillDocument(content: string): Promise<{ data: SkillMetadata; content: string } | undefined>

@@ -160,7 +160,7 @@ export function createNodeReadDrivers(options,{targetOrigin,targetBuild,redactor
     const result=await channel.readOutputPort({port,execution,sampleRows:read.sample_rows,requireExactNumbers:read.require_exact_numbers});
     const output=result.output;
     if(output.port_kind==='tree'){
-     need(request.target.type==='trees.from_json'&&output.tree?.complete===true
+     need(request.target.type==='trees.from_json'&&typeof output.tree?.complete==='boolean'&&output.sample_complete===output.tree.complete
       &&JSON.stringify(output.tree.schema)===JSON.stringify(schema),'Retained tree schema changed');
      ports.push(output);continue;
     }
@@ -186,9 +186,9 @@ export function createNodeReadDrivers(options,{targetOrigin,targetBuild,redactor
   // stay blocked; this route never restarts an uncertain execution automatically.
   verifyContinuation:async()=>false,
    releasePendingPhases:javascript?['read']:['finish','read'],
-   async releasePending(state,{signal}={}){
+   async releasePending(state,{signal,deadline:releaseDeadline}={}){
     need((javascript?['read']:['finish','read']).includes(state.pending?.phase),'Only a stopped output-read finish or read can be released here');
-    const deadline=now()+NODE_RELEASE_BUDGET_MS;
+    const deadline=releaseDeadline??now()+NODE_RELEASE_BUDGET_MS;
     enter({signal,deadline,document_id:state.request.document_id,
      workflow_ref:state.request.workflow_ref,node:state.node});
     return releasePendingNode({operation,channel,deadline,now,readReceipt:options.readReceipt});
@@ -196,8 +196,7 @@ export function createNodeReadDrivers(options,{targetOrigin,targetBuild,redactor
   ...(!javascript?{
    // Browser recovery runs the same proof for any stopped phase: the model, not
    // this driver, restored the page, and the proof rechecks the quiet graph.
-   async recoveryReleasePending(state,{signal}={}){
-    const deadline=now()+NODE_RELEASE_BUDGET_MS;
+   async recoveryReleasePending(state,{signal,deadline=now()+NODE_RELEASE_BUDGET_MS}={}){
     enter({signal,deadline,document_id:state.request.document_id,
      workflow_ref:state.request.workflow_ref,node:state.node});
     return releasePendingNode({operation,channel,deadline,now,readReceipt:options.readReceipt});

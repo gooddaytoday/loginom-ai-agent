@@ -52,7 +52,7 @@ async function prepareQueryEncoder(options,ctx,config){
     ?adapter.choosePosition(value,graph,deadline,signal,parent.position?[parent.position]:[])
     :adapter.choosePosition(value,graph,deadline,signal)}};
  const support=createJavascriptCodeNodeSupport({...config,redactor:config.redactor??createRedactor()});
- const drivers=support.nodeApplyDriverFactory({...options,operation});
+ const drivers=support.nodeApplyDriverFactory({...options,operation,receiptOwner:options.operation});
  const child={operation,drivers,handlers:support.nodeApplyHandlers,result:null};
  options.operation.restQueryEncoder=child;
  const {graph}=validateNodeApplyRequest(request,support.nodeApplyHandlers);
@@ -218,7 +218,7 @@ export function createRestRequestNodeSupport(config){
     'query encoder release owner differs');
    need(!original.transportUncertain,'query encoder transport remains uncertain');
    const result=original.nodeApply?.result??(child.result?.cleanup_complete===true&&child.result.pending_phase===null?child.result:null)??await releaseNodeApply({operation:original,
-    handlers:child.handlers,drivers:child.drivers,record:options.onRecord,signal,
+    handlers:child.handlers,drivers:child.drivers,record:options.onRecord,signal,deadline:options.operation.browserRecoveryDeadline,
     releaseBeforeTarget:()=>releaseNodeTarget({operation:original,adapter:original.nodeTargetAdapter,
      record:options.onRecord,readReceipt:options.readReceipt,deadline,signal,now:options.now})});
    need(result.cleanup_complete===true&&result.pending_phase===null,'query encoder release remains unresolved');

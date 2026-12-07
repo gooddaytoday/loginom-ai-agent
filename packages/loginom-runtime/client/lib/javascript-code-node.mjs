@@ -114,7 +114,7 @@ export function createJavascriptCodeNodeSupport({targetOrigin,targetBuild,redact
     parameter_schema:javascriptParametersSchema,output_wizard:'separate',materialize_output:true,fullUiOutput:true,
     validate:validateJavascriptCodeRequest,configure:(ctx,parameters,drivers)=>drivers.configureJavascript(ctx,parameters),
     configurationReadback:javascriptCodeReadback}]]);
-  const nodeApplyDriverFactory=({operation,execute,onRecord,now,receiptOptions,readReceipt})=>{
+  const nodeApplyDriverFactory=({operation,receiptOwner,execute,onRecord,now,receiptOptions,readReceipt})=>{
     if(operation.parameters.mode===NODE_READ_MODE)return createNodeReadDrivers({operation,execute,onRecord,now,receiptOptions},
       {targetOrigin,targetBuild,redactor});
     const request=operation.parameters;
@@ -129,7 +129,7 @@ export function createJavascriptCodeNodeSupport({targetOrigin,targetBuild,redact
         if(owner)need(['document_id','workflow_id','node_id'].every(key=>owner[key]===ctx.node[key]),
           'JavaScript Code node owner changed');
         owner??={...initialOwner,node_id:ctx.node.node_id};
-        channel??=createNodeProcedure({operation,execute,record:onRecord,now,maxSteps:4096,targetOrigin,targetBuild,settleReportedErrorToast:true,
+        channel??=createNodeProcedure({operation,receiptOwner,execute,record:onRecord,now,maxSteps:4096,targetOrigin,targetBuild,settleReportedErrorToast:true,
           signal:{throwIfAborted:()=>signal?.throwIfAborted(),get aborted(){return signal?.aborted;},get reason(){return signal?.reason;}},
           preparedNodeContext:{document_id:ctx.document_id,workflow_ref:ctx.workflow_ref,node:ctx.node},
           wrapMutation:(code,reference)=>withBrowserReceipt('('+code+')(page)',{
@@ -318,18 +318,25 @@ export function createJavascriptCodeNodeSupport({targetOrigin,targetBuild,redact
         enter(ctx);need(admitted&&inputMapping,'JavaScript source/input admission unavailable');
         const preserveSchema=existingBaseline&&!existingBaseline.unconfigured;
         const schema_mode=preserveSchema?existingBaseline.schema_mode:request.parameters.schema_mode;
-        if(existingBaseline?.unconfigured){
+        const target=operation.targetPhase;
+        const [input]=request.inputs;
+        const tableConnected=existingBaseline&&input&&target?.completed===true&&!target.pending
+          &&target.receipts.some(effect=>effect.kind==='connect'&&effect.verified===true
+            &&same(effect.parameters.edge,{source:input.source.node_id,output:input.output,target:owner.node_id,input:input.input}));
+        if(existingBaseline?.unconfigured||tableConnected){
           existingGraphBaseline=await graph(ctx);
-          if(request.inputs.length&&operation.targetPhase?.result?.effects?.some(effect=>effect.kind==='connect'&&effect.verified===true)){
-            // The verified table connection can populate the source grid.
-            // Pin the fresh settings and the original source before editing.
-            const stableSettings=settings=>({...settings,grids:settings.grids.filter(grid=>!grid.tid.endsWith(';grdSourceColumns;tbl'))});
+          if(tableConnected){
+            verifyJavascriptMappingGraph(target.final_graph,existingGraphBaseline,nodeRef(owner));
+            // The verified connection can populate the input fields. Preserve
+            // grid identity, output fields, generation mode and the source digest.
+            const stableSettings=settings=>({...settings,grids:settings.grids.map(grid=>
+              grid.tid.endsWith(';grdSourceColumns;tbl')?{...grid,fields:[]}:grid)});
             const previous=stableSettings(sourceSnapshot.settings);
             const fresh=policyAdmission('existing',owner,ctx.deadline,admitted.previous_source);
             const receipt=await fresh.admit({});
             const baseline=javascriptExistingLifecycleBaseline({receipt,snapshot:sourceSnapshot,parameters:{},owner});
-            need(baseline.unconfigured&&same(previous,stableSettings(sourceSnapshot.settings)),
-              'JavaScript unconfigured settings changed after connecting the table input');
+            need(baseline.unconfigured===existingBaseline.unconfigured&&same(previous,stableSettings(sourceSnapshot.settings)),
+              'JavaScript existing settings changed after connecting the table input');
             existingBaseline=baseline;
           }
         }
@@ -504,7 +511,7 @@ export function createJavascriptCodeNodeSupport({targetOrigin,targetBuild,redact
       // be read. Release proves cleanup only, never completion or a replay.
       // The retained REST child also uses the independently settled Done.
       releasePendingPhases:['target','input_mapping','open','configure','materialization_start'],
-      async releasePending(state,{signal:releaseSignal}={}) {
+      async releasePending(state,{signal:releaseSignal,deadline:releaseDeadline}={}) {
         const afterDone=['node_finish','materialization_start','finish'].includes(state.pending?.phase)&&committed?.owned_done_settled===true
           &&(state.pending.phase==='node_finish'||state.pending.phase==='materialization_start'&&materializationSettled
             ||state.pending.phase==='finish'&&finalExecutionSettled)
@@ -513,7 +520,7 @@ export function createJavascriptCodeNodeSupport({targetOrigin,targetBuild,redact
         need(['input_mapping','open','configure'].includes(state.pending?.phase)
           ||state.pending?.phase==='target'&&state.pending.boundary_settled===true||afterDone,
           'Only a stopped JavaScript draft or settled Done with no unresolved source opening can be released here');
-        const deadline=now()+NODE_RELEASE_BUDGET_MS;
+        const deadline=releaseDeadline??now()+NODE_RELEASE_BUDGET_MS;
         enter({signal:releaseSignal,deadline,document_id:state.request.document_id,
           workflow_ref:state.request.workflow_ref,node:state.node});
         return releasePendingNode({operation,channel,deadline,now,readReceipt});
