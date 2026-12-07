@@ -319,6 +319,7 @@ export function PackageChangesCard(props: {
   })
 
   type ReviewKey = NonNullable<ReturnType<typeof reviewKey>>
+
   const [draftStatus, setDraftStatus] = createSignal<{ key: ReviewKey; value: ReturnType<typeof decodeStatus> }>()
 
   const checkedDraft = () => {
@@ -484,6 +485,7 @@ export function PackageChangesCard(props: {
   createKeyed(reviewKey, (key) => {
     if (key.kind !== "draft") {
       void refreshReview(key)
+
       return
     }
 
@@ -495,7 +497,6 @@ export function PackageChangesCard(props: {
     window.addEventListener("focus", refresh)
     document.addEventListener("visibilitychange", refresh)
     onCleanup(() => {
-      setDraftStatus(undefined)
       window.removeEventListener("focus", refresh)
       document.removeEventListener("visibilitychange", refresh)
     })
@@ -799,7 +800,6 @@ export function PackageChangesCard(props: {
         <Button
           size="small"
           class="justify-self-start"
-          data-primary-action
           data-journal-action
           onClick={() => {
             holdFocus()

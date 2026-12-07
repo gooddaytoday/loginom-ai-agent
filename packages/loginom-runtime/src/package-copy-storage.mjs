@@ -319,17 +319,19 @@ export function packageCopyStorage(page, {url, account}) {
         }
       }
     },
-    async close(path, discard, { prompt = false } = {}) {
+    async close(path, discard, { prompt = false, onPrompt } = {}) {
       const state = await evaluate('workspace', path);
       if (!state) return;
       if (state.running || state.modified && !discard && !prompt)
         throw new PackageCopyError('package_busy', {packagePath:path, kind:'read_only', lockMarker:'unknown'});
       const handle = await page.evaluateHandle(native, {...input, mode:'close', path, discard, prompt});
       try {
-        if (!await handle.evaluate(value => !!value?.closed))
+        const closing = await handle.evaluate(value => value?.closed ? {modified:value.modified} : null);
+        if (!closing)
           throw Object.assign(new PackageCopyError('not_applied'), {noEffect:true});
         const reply = handle.evaluate(async value => await value.closed === true && value.bound()).catch(() => false);
-        // Close may ask about the one owned draft. All other prompts remain in Loginom.
+        if (closing.modified && prompt && !discard) await onPrompt?.();
+        // An authorized discard may answer only the prompt for the owned draft.
         if (state.modified && discard) {
           const no = page.locator('[data-tid^="msgbox"][data-tid$="tlb;no"]:visible');
           const message = page.locator('[data-tid^="msgbox"][data-tid$="cnt;cnt;cmp"]:visible');
@@ -424,7 +426,7 @@ async function native({origin, pathname, account, mode, path, target, discard, p
           || typeof running !== 'boolean' || typeof node.ReadOnly !== 'boolean') throw Error('Package identity changed');
       if (mode === 'workspace') return {modified, running, name:node.DisplayName, readOnly:node.ReadOnly};
       if (running || modified && !discard && !prompt || dialogOpen()) return {error:'not_applied', noEffect:true};
-      return {bound, closed:Promise.resolve(map.ClosePackage(node, false, true)).catch(() => false)};
+      return {bound, modified, closed:Promise.resolve(map.ClosePackage(node, false, true)).catch(() => false)};
     }
     const storage = await session.get_FileStorage();
     const call = async (method, ...args) => {

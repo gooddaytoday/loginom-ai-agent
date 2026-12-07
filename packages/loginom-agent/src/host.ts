@@ -30,7 +30,7 @@ import { Option, Schema } from "effect"
 import { bundledNodeRelativePath } from "./bundled-node"
 import { PackageSnapshot } from "./package-state-contract"
 import { RunRecoveryStatus } from "./work-contract"
-import { packageViewStartupTimeout, shortLoginShutdownTimeout } from "../../loginom-runtime/src/short-login-timeouts.mjs"
+import { packageViewCloseTimeout, packageViewStartupTimeout, shortLoginShutdownTimeout } from "../../loginom-runtime/src/short-login-timeouts.mjs"
 
 export type Lease = NonNullable<Awaited<ReturnType<typeof LoginomHost.acquire>>>
 export type Connection = {
@@ -265,7 +265,7 @@ export async function preparePackageQuit(attempt: string, uncheckedSessions?: re
   }
   try {
     const input = uncheckedSessions?.length ? { attempt, uncheckedSessions } : attempt
-    return await request("package.quit.prepare", input, 8000).catch(() => false) === true
+    return await request("package.quit.prepare", input, packageViewCloseTimeout + 8_000).catch(() => false) === true
   } finally {
     if (current.packageQuit === attempt) current.packageQuit = undefined
   }

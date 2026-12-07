@@ -2,6 +2,7 @@ import type { OpenCode } from "@opencode/client"
 import { randomUUID } from "node:crypto"
 import { setTimeout } from "node:timers/promises"
 import { Schema } from "effect"
+import { packageViewCloseTimeout } from "../../../../loginom-runtime/src/short-login-timeouts.mjs"
 
 const Inventory = Schema.Array(
   Schema.Struct({
@@ -31,14 +32,18 @@ const SaveReply = Schema.Union([
 ])
 
 type Decision = "save" | "discard" | "quitUnchecked" | "cancel"
+
 type QuitPrompt = { kind: "unsaved"; name: string | null; conversation: string | null } | { kind: "unknown" }
+
 const ClosedReply = Schema.Struct({ status: Schema.Literal("closed") })
 
 type Entry = (typeof Inventory.Type)[number]
 
 function packageTarget(entry: Entry) {
   const { directory, workspaceID, sessionID, state } = entry
+
   if (!directory || state?.open !== true || state.modified !== true || !state.targetId) return
+
   return {
     location: { directory },
     input: { sessionID, path: state.path, targetId: state.targetId, ...(workspaceID && { workspaceID }) },
@@ -74,15 +79,18 @@ export async function confirmPackageQuit(input: {
 
   const seal = async (uncheckedSessions: string[]) => {
     const target = { rpcID, input: { attempt: randomUUID() } }
+
     const confirmed = await input.rpc.call({
       ...target,
       method: "prepareQuit",
       input: { ...target.input, ...(uncheckedSessions.length && { uncheckedSessions }) },
-    }, { signal: AbortSignal.timeout(10500) })
+    }, { signal: AbortSignal.timeout(packageViewCloseTimeout + 10_500) })
       .then(({ output }) => output === true, () => false)
+
     if (confirmed) return true
     await input.rpc.call({ ...target, method: "releaseQuit" }, { signal: AbortSignal.timeout(2000) }).catch(() => undefined)
     await input.failed("changed")
+
     return false
   }
 
@@ -115,6 +123,7 @@ export async function confirmPackageQuit(input: {
   for (const { target, decision } of choices) {
     if (decision !== "save") continue
     const { location, input: action } = target
+
     const result = await input.rpc
       .call(
         { rpcID, method: "save", location, input: action },
@@ -124,13 +133,16 @@ export async function confirmPackageQuit(input: {
       .catch(() => undefined)
 
     if (result?.status === "clean") continue
+
     if (result?.status === "saved" && result.lastSave.path === action.path) continue
     const unknown = !result || result.status === "unknown" || result.status === "saved"
     await input.failed(unknown ? "saveUnknown" : "saveFailed")
+
     return false
   }
 
   const discards = choices.filter(({ decision }) => decision === "discard")
+
   if (discards.length) {
     const current = await read()
 
@@ -143,10 +155,12 @@ export async function confirmPackageQuit(input: {
         previous.directory === entry.directory && previous.workspaceID === entry.workspaceID)
     })) {
       await input.failed("changed")
+
       return false
     }
 
     const currentTargets = current.map(packageTarget)
+
     const results = await Promise.allSettled(discards.values()
       .filter(({ target }) => currentTargets.some((entry) => entry && samePackage(entry, target)))
       .map(async ({ target: { location, input: action }, decision }) => {
@@ -154,10 +168,13 @@ export async function confirmPackageQuit(input: {
           { rpcID, method: "close", location, input: { ...action, decision } },
           { signal: AbortSignal.timeout(145_000) },
         )
+
         Schema.decodeUnknownSync(ClosedReply)(output)
       }))
+
     if (results.some((result) => result.status === "rejected")) {
       await input.failed("discardFailed")
+
       return false
     }
   }

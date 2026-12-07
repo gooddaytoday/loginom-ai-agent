@@ -522,10 +522,15 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
             ? undefined
             : await service.copyWriteTarget(lease.generation, run.chat, mutation)
           if (target && mutation.action !== "save-version") {
+            const prompt = mutation.action === "replace-original" || mutation.action === "restore-previous"
             for (const path of target.paths) {
               if (cancelled || state.closed || run.released) break
-              const closed = await service.closeOwnedPackageView(lease.generation, path)
+              const closed = await service.closeOwnedPackageView(lease.generation, path, prompt)
               if (closed === "closed") continue
+              if (closed === "cancelled") {
+                reply({ id: data.id, result: notApplied }, lease.generation)
+                return
+              }
               reply({ id: data.id, result: { failure: { code: "package_busy", data: {
                 packagePath: path, ...(closed === "busy" ? { kind: "other_loginom_session" }
                   : { kind: "read_only", lockMarker: "unknown" }),

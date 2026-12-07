@@ -289,20 +289,22 @@ test("D4c refreshes a manual Save comparison and recovers publication after relo
   })
 })
 
-test("D4c saves the confirmed draft if the separate review cannot be refreshed", async ({ page }) => {
+test("D4c keeps one primary action and clears the review warning through save, replace and restore", async ({ page }, testInfo) => {
   const connection = loginomSettingsFixture()
   const review = Schema.is(Schema.Struct({ input: Schema.Struct({ generation: Schema.Number }) }))
   const state = packageChangesState()
-  let confirmedReview = false
+  const confirmedReviews = new Set<string>()
 
-  const { card, calls, revision } = await setupPackageChanges(page, {
+  const { card, calls, revision, backup } = await setupPackageChanges(page, {
     state,
     onRpc(request) {
       if (request.rpcID === "loginom.package-copy" && request.method === "status" && review(request.body)) {
-        if (state.outcome.kind === "saved") {
-          confirmedReview = true
+        if (state.outcome.kind !== "draft") {
+          confirmedReviews.add(state.outcome.kind)
+
           return
         }
+
         return { output: { kind: "draft", review: { kind: "unavailable" } } }
       }
 
@@ -312,11 +314,36 @@ test("D4c saves the confirmed draft if the separate review cannot be refreshed",
 
   const warning = card.getByText(/Не удалось проверить сохранённую копию/)
   await expect(warning).toBeVisible()
-  await card.getByRole("button", { name: "Сохранить новой версией" }).click()
+  const save = card.getByRole("button", { name: "Сохранить новой версией" })
+  await expect(save).toHaveAttribute("data-variant", "contrast")
+  await expect(card.getByRole("button", { name: "Повторить проверку" })).toBeVisible()
+  await expect(card.locator("[data-primary-action]")).toHaveCount(1)
+
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({ width, height: 900 })
+    await save.scrollIntoViewIfNeeded()
+    await page.screenshot({ path: testInfo.outputPath(`package-review-${width}.png`), animations: "disabled" })
+  }
+
+  await save.click()
   await expect.poll(() => calls).toContainEqual({ method: "save-version", input: { sessionID, revision } })
   await expect(card.getByText("Продажи — v2.lgp", { exact: true })).toBeVisible()
   await expect(warning).toHaveCount(0)
-  await expect.poll(() => confirmedReview).toBe(true)
+  await expect.poll(() => confirmedReviews.has("saved")).toBe(true)
+
+  await card.getByRole("button", { name: "Заменить исходный…" }).click()
+  await page.getByRole("dialog", { name: "Заменить исходный пакет?" })
+    .getByRole("button", { name: "Заменить", exact: true }).click()
+  await expect(card.getByRole("status")).toHaveText(`Исходный пакет заменён. Резервная копия: ${backup}`)
+  await expect(warning).toHaveCount(0)
+  await expect.poll(() => confirmedReviews.has("replaced")).toBe(true)
+
+  await card.getByRole("button", { name: "Вернуть прежнюю версию" }).click()
+  await page.getByRole("dialog", { name: "Вернуть прежнюю версию?" })
+    .getByRole("button", { name: "Вернуть прежнюю версию", exact: true }).click()
+  await expect(card.getByRole("status")).toHaveText("Прежняя версия восстановлена.")
+  await expect(warning).toHaveCount(0)
+  await expect.poll(() => confirmedReviews.has("restored")).toBe(true)
 })
 
 for (const kind of ["replaced", "restored"]) {
@@ -335,14 +362,18 @@ for (const kind of ["replaced", "restored"]) {
         if (request.rpcID === "loginom.package-copy" && request.method === "status" && review(request.body)) {
           if (state.outcome.kind !== "draft") {
             confirmedReview = true
+
             return
           }
+
           if (holdDraftRead) {
             started.resolve()
             await lateRead.promise
           }
+
           return { output: { kind: "draft", review: { kind: "unavailable" } } }
         }
+
         return connection.onRpc?.(request)
       },
     })
@@ -350,11 +381,14 @@ for (const kind of ["replaced", "restored"]) {
     const warning = card.getByText(/Не удалось проверить сохранённую копию/)
     await expect(warning).toBeVisible()
     holdDraftRead = true
+
     const staleRequest = page.waitForRequest((request) =>
       new URL(request.url()).pathname.endsWith("/loginom.package-copy/status") && review(request.postDataJSON()),
     )
+
     await page.evaluate(() => window.dispatchEvent(new Event("focus")))
     await started.promise
+
     try {
       state.outcome = kind === "replaced"
         ? { kind, path: original, backupPath: backup, recordID: backupRecordID }
@@ -369,6 +403,7 @@ for (const kind of ["replaced", "restored"]) {
     } finally {
       lateRead.resolve()
     }
+
     await expect(warning).toHaveCount(0)
   })
 }

@@ -115,8 +115,10 @@ async function fixture(desktopWindow = false, coldReviewDelay = 0) {
         process.send({ id: message.id, result: true }, () => process.disconnect());
       }
       if (message.operation === 'closePackageView') {
-        if (!viewing || existsSync(${JSON.stringify(dirtyViewer)}))
+        if (!viewing || message.input !== true && existsSync(${JSON.stringify(dirtyViewer)}))
           return process.send({ id: message.id, error: 'LOGINOM_PACKAGE_VIEW_CLOSE_BLOCKED' });
+        if (existsSync(${JSON.stringify(dirtyViewer)}) && readFileSync(${JSON.stringify(dirtyViewer)}, 'utf8') === 'unsaved')
+          return send('cancelled');
         appendFileSync(${JSON.stringify(viewerEvents)}, 'logout\\n');
         return send('closed');
       }
@@ -214,7 +216,7 @@ test.each([
   }
 }, 20_000)
 
-test("a dirty viewer blocks app quit and connection retirement until its changes are saved", async () => {
+test("viewer confirmation lets replacement and app quit proceed, while Cancel keeps the viewer open", async () => {
   const f = await fixture()
   const path = "/user/package.lgp"
   const switchConnection = async () => {
@@ -245,9 +247,12 @@ test("a dirty viewer blocks app quit and connection retirement until its changes
     expect(connection.generation).toBeGreaterThan(1)
     expect(await readFile(f.viewerEvents, "utf8")).toBe("logout\nexit\n")
 
+    await Bun.write(f.dirtyViewer, "discard")
     expect(await f.host.openPackageView(connection.generation, path)).toBe("opened")
-    expect(await f.host.preparePackageQuit("clean-preview")).toBe(true)
-    expect(await readFile(f.viewerEvents, "utf8")).toBe("logout\nexit\nlogout\nexit\n")
+    expect(await f.host.closeOwnedPackageView(connection.generation, path, true)).toBe("closed")
+    expect(await f.host.openPackageView(connection.generation, path)).toBe("opened")
+    expect(await f.host.preparePackageQuit("confirmed-preview")).toBe(true)
+    expect(await readFile(f.viewerEvents, "utf8")).toBe("logout\nexit\n".repeat(3))
   } finally {
     await rm(f.dirtyViewer, { force: true })
     await f.close()

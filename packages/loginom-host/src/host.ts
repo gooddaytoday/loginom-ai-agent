@@ -31,7 +31,7 @@ import { decodeBusySnapshot } from "./step-progress"
 import { decodeFolderListings, decodePackageStorageListing, Package, packageConnectionError, ReadFolder, StoredPackage } from "./package-folder"
 import { readReferenceTarget, scanPackageReferences } from "./package-references"
 import { ReadReferences, referencesNotChecked } from "./package-references-contract"
-import { packageViewStartupTimeout, shortLoginShutdownTimeout } from "../../loginom-runtime/src/short-login-timeouts.mjs"
+import { packageViewCloseTimeout, packageViewStartupTimeout, shortLoginShutdownTimeout } from "../../loginom-runtime/src/short-login-timeouts.mjs"
 import { UploadInput, validUpload } from "./package-upload"
 import { BrowserPID, startupWindowBounds, type WindowBounds, type WindowChat, type WindowPlacement } from "./browser-window"
 import { maxPackageBytes, type PackageWorkflow, savedPackageSchema, windowPackageSchema } from "./package-schema"
@@ -395,7 +395,7 @@ export async function createLoginomHost(options: {
       },
     )
   type Runtime = Awaited<ReturnType<typeof supervise>>
-  type PackageViewClose = "closed" | "busy" | "unavailable"
+  type PackageViewClose = "closed" | "busy" | "cancelled" | "unavailable"
   type PackageView = { runtime: Promise<Runtime>; ready?: Runtime; closing?: Promise<PackageViewClose> }
   async function readRuntimeWork(child: Promise<Runtime>) {
     const result = await (await child).request("work", undefined, 5000)
@@ -1059,12 +1059,13 @@ export async function createLoginomHost(options: {
     return `/${current.connection.username}`
   }
 
-  function closePackageView(views: Map<string, PackageView>, path: string): Promise<PackageViewClose> {
+  function closePackageView(views: Map<string, PackageView>, path: string, prompt = false): Promise<PackageViewClose> {
     const view = views.get(path)
     if (!view) return Promise.resolve("closed")
     return view.closing ??= (async () => {
       const runtime = await view.runtime
-      const result = await runtime.request("closePackageView", undefined, 40_000)
+      const result = await runtime.request("closePackageView", prompt, prompt ? packageViewCloseTimeout : 40_000)
+      if (result === "cancelled") return result
       if (result !== "closed" && result !== "busy") return "unavailable"
       try {
         await runtime.close()
@@ -1078,11 +1079,11 @@ export async function createLoginomHost(options: {
     })().catch(() => "unavailable" as const).finally(() => { view.closing = undefined })
   }
 
-  async function closePackageViews(owners: Iterable<{ packageViews: Map<string, PackageView> }> = generations.values()) {
+  async function closePackageViews(owners: Iterable<{ packageViews: Map<string, PackageView> }> = generations.values(), prompt = false) {
     const views = [...owners].flatMap(({ packageViews }) => [...packageViews].map(([path, view]) =>
-      view.ready ? closePackageView(packageViews, path) : Promise.resolve("unavailable")))
+      view.ready ? closePackageView(packageViews, path, prompt) : Promise.resolve("unavailable")))
     const results = await Promise.all(views)
-    return results.every((result) => result !== "unavailable")
+    return results.every((result) => result === "closed" || result === "busy")
   }
 
   let preparingShutdown: Promise<boolean> | undefined
@@ -1225,7 +1226,7 @@ export async function createLoginomHost(options: {
           }
           const [results, viewersClosed] = await Promise.all([
             Promise.all(ready.map((child) => child.request("preparePackageQuit", attempt, 6000).catch(() => false))),
-            Promise.race([closePackageViews(), setTimeout(6000, false, { ref: false })]),
+            closePackageViews(generations.values(), true),
           ])
           if (viewersClosed && packageQuit === lock && !lock.cancelled && !unavailable() && results.every((result) => result === true))
             return true
@@ -1469,13 +1470,13 @@ export async function createLoginomHost(options: {
         const signal = AbortSignal.timeout(packageCopyReviewTimeout)
         const read = async (path: string) => {
           const view = current.packageViews.get(viewPath)
-          if (view?.ready && !view.closing) {
-            const result = await view.ready.request("readPackageViewReview", canonical(path), 8000)
+          if (view?.ready) {
+            const result = await view.ready.request("readPackageViewReview", canonical(path), 8000).catch(() => null)
             if (typeof result === "string" && result.length <= Math.ceil((2 * 1024 * 1024) / 3) * 4) {
               const bytes = Buffer.from(result, "base64")
               if (bytes.length && bytes.toString("base64") === result) return bytes
             }
-            if (current.packageViews.get(viewPath) === view) return null
+            if (current.packageViews.get(viewPath) === view && !view.closing) return null
           }
           const alias = path.startsWith(home) ? "/user/" + path.slice(home.length) : path
           return storedPackageBytes({ path: alias, generation }, signal)
@@ -1948,11 +1949,11 @@ export async function createLoginomHost(options: {
         lease.release()
       }
     },
-    closeOwnedPackageView(generation: number, path: string): Promise<PackageViewClose> {
+    closeOwnedPackageView(generation: number, path: string, prompt: boolean): Promise<PackageViewClose> {
       const owner = generations.get(generation)
       if (!owner) return Promise.resolve("unavailable")
       const canonical = path.startsWith("/user/") ? `/${owner.connection.username}/${path.slice(6)}` : path
-      return closePackageView(owner.packageViews, canonical)
+      return closePackageView(owner.packageViews, canonical, prompt)
     },
     checkStepState,
     async workState(generation: number, chat: string) {
