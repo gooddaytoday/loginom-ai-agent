@@ -406,9 +406,10 @@ test.skipIf(process.platform !== "win32")(
       import { join } from 'node:path';
       const report = ${JSON.stringify(report)};
       const fail = ${JSON.stringify(fail)};
+      let profile;
       process.on('message', async ({ id, operation, input }) => {
         if (operation === 'start') {
-          const profile = input.windowsBrowserProfile;
+          profile = input.windowsBrowserProfile;
           if (!existsSync(report)) {
             setInterval(() => {}, 1000);
             mkdirSync(join(profile, 'Default'));
@@ -422,8 +423,10 @@ test.skipIf(process.platform !== "win32")(
           process.send({ id, result: { protocol: 1, generation: input.generation, chat: input.chat, ready: true } });
         }
         if (operation === 'call' && input.name === 'dock_prepare')
-          process.send({ id, result: { result: { prepared: true, pid: process.pid }, recoveryPending: false } });
-        if (operation === 'close') process.send({ id, result: { closed: true } }, () => process.disconnect());
+          process.send({ id, result: { result: { prepared: true, profile }, recoveryPending: false } });
+        if (operation === 'close') {
+          process.send({ id, result: { closed: true } }, () => setTimeout(() => process.disconnect(), 100));
+        }
       });
     `)
     const codec = credentials("linux")
@@ -467,17 +470,25 @@ test.skipIf(process.platform !== "win32")(
       } finally {
         await lock.release()
       }
-      const runtime = join(root, "runtime")
-      const diagnostic = (await readdir(runtime)).find((name) => name.startsWith(`runtime-close-${pid}-`) && name.endsWith(".json"))
-      expect(diagnostic).toBeDefined()
-      expect(await Bun.file(join(runtime, diagnostic ?? "")).json()).toMatchObject({ closed_ack: false, exit_signal: "SIGKILL" })
       expect(await readFile(join(profile, "Default", "Cookies"), "utf8")).toBe("owned")
       const replacement = await prepare()
-      expect(replacement).toMatchObject({ prepared: true, pid: expect.any(Number) })
-      expect(replacement).not.toMatchObject({ pid })
-      // A replacement process performed the call, while the stale profile was swept.
       await expect(stat(profile)).rejects.toMatchObject({ code: "ENOENT" })
+      const liveProfiles = (await readdir(temp)).filter((name) => name !== basename(unowned))
+      expect(liveProfiles).toHaveLength(1)
+      const live = join(temp, liveProfiles[0])
+      expect(live).not.toBe(profile)
+      expect(replacement).toEqual({ prepared: true, profile: live })
       expect(await readFile(join(unowned, "sentinel"), "utf8")).toBe("unowned")
+
+      const runtime = join(root, "runtime")
+      const evidence = AbortSignal.timeout(5_000)
+      let diagnostic: string | undefined
+      while (!diagnostic) {
+        evidence.throwIfAborted()
+        diagnostic = (await readdir(runtime)).find((name) => name.startsWith(`runtime-close-${pid}-`) && name.endsWith(".json"))
+        if (!diagnostic) await Bun.sleep(20)
+      }
+      expect(await Bun.file(join(runtime, diagnostic)).json()).toMatchObject({ closed_ack: false, exit_signal: "SIGKILL" })
       await expect(host.close()).rejects.toThrow("LOGINOM_RUNTIME_CLEANUP_FAILED")
       const healthyClose = (await readdir(runtime)).find((name) =>
         name.startsWith("runtime-close-") && name.endsWith(".json") && name !== diagnostic)
