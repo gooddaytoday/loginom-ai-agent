@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import { createHash, randomUUID } from "node:crypto"
+import { watch } from "node:fs"
 import { access, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { tmpdir } from "node:os"
@@ -54,7 +55,7 @@ async function fixture(desktopWindow = false, coldReviewDelay = 0) {
   await Bun.write(
     join(resources, "runtime/src/managed-entry.mjs"),
     `
-    import { appendFileSync, existsSync, readFileSync } from 'node:fs';
+    import { appendFileSync, existsSync, readFileSync, watch } from 'node:fs';
     let work = { activeWork: false, unsettledWork: false, dispatching: false };
     let chat;
     let emptyWindow = false;
@@ -115,13 +116,25 @@ async function fixture(desktopWindow = false, coldReviewDelay = 0) {
         process.send({ id: message.id, result: true }, () => process.disconnect());
       }
       if (message.operation === 'closePackageView') {
-        if (!viewing || message.input !== true && existsSync(${JSON.stringify(dirtyViewer)}))
+        if (!viewing || !(Number.isSafeInteger(message.input) && message.input > Date.now()) && existsSync(${JSON.stringify(dirtyViewer)}))
           return process.send({ id: message.id, error: 'LOGINOM_PACKAGE_VIEW_CLOSE_BLOCKED' });
         if (existsSync(${JSON.stringify(dirtyViewer)}) && readFileSync(${JSON.stringify(dirtyViewer)}, 'utf8') === 'unsaved')
           return send('cancelled');
+        if (existsSync(${JSON.stringify(dirtyViewer)}) && readFileSync(${JSON.stringify(dirtyViewer)}, 'utf8') === 'hold') {
+          const watcher = watch(${JSON.stringify(dirtyViewer)}, () => {
+            if (readFileSync(${JSON.stringify(dirtyViewer)}, 'utf8') !== 'cancel') return;
+            watcher.close();
+            send('cancelled');
+          });
+          appendFileSync(${JSON.stringify(viewerEvents)}, 'prompt\\n');
+          return;
+        }
         appendFileSync(${JSON.stringify(viewerEvents)}, 'logout\\n');
         return send('closed');
       }
+      if (message.operation === 'readPackageViewReview')
+        return send(viewing === '/user/Original.lgp' && message.input === '/user/Copy.lgp'
+          ? ${JSON.stringify(storedReviewBytes.toString("base64"))} : null);
       if (message.operation === 'close') {
         if (viewing) appendFileSync(${JSON.stringify(viewerEvents)}, 'exit\\n');
         process.send({ id: message.id, result: { closed: true } }, () => process.disconnect());
@@ -163,29 +176,62 @@ async function fixture(desktopWindow = false, coldReviewDelay = 0) {
   }
 }
 
+async function writeDraftReview(root: string, sessionID: SessionID) {
+  const connection = { url: "http://example.test", username: "user" }
+  const chat = createHash("sha256").update(sessionID).digest("hex")
+  const file = packageCopyJournal(join(root, "runtime"), connection, chat)
+  const copyPath = "/user/Copy.lgp"
+  const originalPath = "/user/Original.lgp"
+  const baseline = "a".repeat(64)
+  const reviewID = "b".repeat(64)
+  const copyHash = createHash("sha256").update(storedReviewBytes).digest("hex")
+  const revision = replacementFingerprint({ originalPath, copyPath, originalHash: baseline, copyHash, reviewID })
+  await mkdir(dirname(file), { recursive: true })
+  await writeFile(file, JSON.stringify({
+    versions: {}, backups: {}, copy: { path: copyPath, original: originalPath, baseline, reviewID, review: revision },
+  }))
+  return { originalPath, input: { sessionID, copyPath, revision, generation: 1 } }
+}
+
 test("review readback accepts a cold package reader that becomes ready after 31 seconds", async () => {
   const f = await fixture(false, 31_000)
   try {
-    const connection = { url: "http://example.test", username: "user" }
-    const sessionID = SessionID.make("ses_cold_review")
-    const chat = createHash("sha256").update(sessionID).digest("hex")
-    const file = packageCopyJournal(join(f.root, "runtime"), connection, chat)
-    const copyPath = "/user/Copy.lgp"
-    const originalPath = "/user/Original.lgp"
-    const baseline = "a".repeat(64)
-    const reviewID = "b".repeat(64)
-    const copyHash = createHash("sha256").update(storedReviewBytes).digest("hex")
-    const revision = replacementFingerprint({ originalPath, copyPath, originalHash: baseline, copyHash, reviewID })
-    await mkdir(dirname(file), { recursive: true })
-    await writeFile(file, JSON.stringify({
-      versions: {}, backups: {}, copy: { path: copyPath, original: originalPath, baseline, reviewID, review: revision },
-    }))
-
-    expect(await f.host.packageCopyStatus({ sessionID, copyPath, revision, generation: 1 })).toEqual({ kind: "draft" })
+    const { input } = await writeDraftReview(f.root, SessionID.make("ses_cold_review"))
+    expect(await f.host.packageCopyStatus(input)).toEqual({ kind: "draft" })
   } finally {
     await f.close()
   }
 }, 65_000)
+
+test("the open original keeps the draft review readable while Desktop waits for the close prompt", async () => {
+  const f = await fixture()
+  let quitting: Promise<boolean> | undefined
+  try {
+    const { originalPath, input } = await writeDraftReview(f.root, SessionID.make("ses_quit_review"))
+    await Bun.write(f.dirtyViewer, "hold")
+    await Bun.write(f.viewerEvents, "")
+    expect(await f.host.packageCopyStatus(input)).toEqual({ kind: "draft" })
+    expect(await f.host.openPackageView(1, originalPath)).toBe("opened")
+
+    const watcher = watch(f.viewerEvents)
+    try {
+      const prompted = once(watcher, "change", { signal: AbortSignal.timeout(5_000) })
+      quitting = f.host.preparePackageQuit("review-with-original-open")
+      await prompted
+    } finally {
+      watcher.close()
+    }
+    expect(await readFile(f.viewerEvents, "utf8")).toBe("prompt\n")
+    expect(await f.host.packageCopyStatus(input)).toEqual({ kind: "draft" })
+  } finally {
+    if (quitting) {
+      await Bun.write(f.dirtyViewer, "cancel")
+      expect(await quitting).toBe(false)
+    }
+    await rm(f.dirtyViewer, { force: true })
+    await f.close()
+  }
+}, 20_000)
 
 test("reopening the same saved package focuses the existing viewer", async () => {
   const f = await fixture()

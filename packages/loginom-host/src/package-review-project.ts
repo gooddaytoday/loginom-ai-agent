@@ -27,21 +27,21 @@ export async function refreshPackageReview(
   copyPath: string,
   revision: string,
   journal: unknown,
-  read: (path: string) => Promise<Buffer | null>,
+  read: (path: string, originalPath: string) => Promise<Buffer | null>,
 ) {
   const unavailable = { kind: "unavailable" as const }
   const entry = Option.getOrUndefined(Schema.decodeUnknownOption(draftReview)(journal))?.copy
   if (!entry || entry.path !== copyPath || entry.review !== revision) return unavailable
 
-  const copy = await read(copyPath)
+  const originalPath = entry.original
+  const copy = await read(copyPath, originalPath)
   if (!copy) return unavailable
 
-  const originalPath = entry.original
   const copyHash = createHash("sha256").update(copy).digest("hex")
   const current = replacementFingerprint({ originalPath, copyPath, originalHash: entry.baseline, copyHash, reviewID: entry.reviewID })
   if (current === revision) return
 
-  const original = await read(originalPath)
+  const original = await read(originalPath, originalPath)
   if (!original || createHash("sha256").update(original).digest("hex") !== entry.baseline) return unavailable
 
   const value = await projectPackageReview({

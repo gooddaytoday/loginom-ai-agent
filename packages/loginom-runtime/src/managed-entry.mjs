@@ -573,7 +573,9 @@ async function handle(message) {
         send({ id: message.id, result: await showBrowserWindow(state.windowPage, process.platform, state.startupController.signal) })
         return
       }
-      const result = message.operation === "closePackageView" ? await state.packageView.close(undefined, { prompt: message.input === true })
+      const result = message.operation === "closePackageView" ? await state.packageView.close(undefined, {
+        promptUntil: Number.isSafeInteger(message.input) ? message.input : undefined,
+      })
         : message.operation === "readPackageViewReview" ? await state.packageView.readReview(message.input) : undefined
       if (result === undefined) throw Error("LOGINOM_REQUEST_INVALID")
       send({ id: message.id, result })

@@ -101,7 +101,7 @@ test("the viewer closes its package and checks both lock names before verified l
 const savedPath = "/fixture/Copy — v2.lgp"
 for (const {
   title, path = savedPath, registered = savedPath, edited = false,
-  change, differentConnection, differentRecord, replaceOriginal, journalChange, oversized, homeBlocker, closeChoice, externalClose,
+  change, differentConnection, differentRecord, replaceOriginal, journalChange, oversized, homeBlocker, closeChoice, externalClose, expiredClose,
 } of [
   { title: "a published version closes without prompting after opening" },
   { title: "a publication opens after the authenticated home loading mask disappears", homeBlocker: "loading" },
@@ -112,6 +112,10 @@ for (const {
   { title: "closing a viewer lets Loginom save a real edit after cancelling once", path: "/fixture/Copy.lgp", edited: true, closeChoice: "Yes" },
   { title: "an external close prompts for an editable package and can be retried after Cancel", path: "/fixture/Copy.lgp",
     edited: true, closeChoice: "Yes", externalClose: true },
+  { title: "an expired viewer close dismisses the save prompt and preserves the edit", path: "/fixture/Copy.lgp",
+    edited: true, expiredClose: "visible" },
+  { title: "a save prompt mounted after the close deadline cannot save", path: "/fixture/Copy.lgp",
+    edited: true, expiredClose: "late" },
   { title: "replacing a version-named original keeps it editable in the viewer", path: "/fixture/Продажи — v2.lgp", edited: true, replaceOriginal: true },
   { title: "a byte-for-byte copy of a publication in another folder can be edited", path: "/fixture/other/Copy — v2.lgp", edited: true },
   { title: "a filename and hash bound to another connection cannot select read-only", differentConnection: true, edited: true },
@@ -179,7 +183,7 @@ for (const {
       </section>` }))
     await showPackageViewProgress(page, url, path)
     await page.goto(url)
-    await page.evaluate(({ path, initial, replacement, dirtyOnWritableOpen, journalChange, removed, oversized, homeBlocker }) => {
+    await page.evaluate(({ path, initial, replacement, dirtyOnWritableOpen, journalChange, removed, oversized, homeBlocker, latePrompt }) => {
       const files = globalThis.fixtureFiles = new Map([[path, initial]])
       let journalConfirmed = false
       let blocker
@@ -287,17 +291,24 @@ for (const {
         async ClosePackage(closingNode) {
           if (closingNode !== node) return false
           if (modified) {
+            if (latePrompt) await new Promise(resolve => { globalThis.showFixtureClosePrompt = resolve })
             const dialog = document.createElement("section")
             dialog.setAttribute("role", "dialog")
-            dialog.textContent = "Save changes to Copy?"
+            const message = document.createElement("p")
+            message.dataset.tid = "msgbox;cnt;cnt;cmp"
+            message.textContent = 'Сохранить изменения в пакете "Copy"?'
+            dialog.append(message)
             const choice = await new Promise(resolve => {
               for (const label of ["Yes", "No", "Cancel"]) {
                 const button = document.createElement("button")
+                button.dataset.tid = `msgbox;tlb;${label.toLowerCase()}`
                 button.textContent = label
                 button.onclick = () => resolve(label)
                 dialog.append(button)
               }
               document.body.append(dialog)
+              // Attempt an answer in the same task as the late dialog mount.
+              if (latePrompt) dialog.querySelector('[data-tid="msgbox;tlb;yes"]').click()
             })
             dialog.remove()
             if (choice === "Cancel") return false
@@ -354,6 +365,7 @@ for (const {
       path, initial: [...(journalChange === "stale" ? priorVersion : journalChange === "new" ? ordinary : version)],
       replacement: journalChange && journalChange !== "after-open" ? [...marked] : replacement && [...replacement],
       dirtyOnWritableOpen: !edited, journalChange, removed: change === "deleted", oversized, homeBlocker,
+      latePrompt: expiredClose === "late",
     })
     let viewPath = path
     if (replaceOriginal) {
@@ -429,12 +441,34 @@ for (const {
       assert.equal(await page.getByLabel("Login").isVisible(), false)
       if (!oversized) assert.equal(await view.readReview(path), version.toString("base64"))
     }
-    if (closeChoice) {
+    if (expiredClose) {
+      const prompt = page.getByRole("dialog").filter({ hasText: /Сохранить изменения в пакете/ })
+      await page.clock.install({ time: Date.now() })
+      const result = view.close(undefined, { promptUntil: Date.now() + 5000 })
+      void result.catch(() => {})
+      try {
+        if (expiredClose === "late") {
+          await page.waitForFunction(() => typeof globalThis.showFixtureClosePrompt === "function", undefined, { timeout: 5000 })
+          await page.clock.fastForward(6000)
+          await page.evaluate(() => globalThis.showFixtureClosePrompt())
+        } else {
+          await Promise.race([prompt.waitFor({ timeout: 5000 }), result])
+          await page.clock.fastForward(6000)
+        }
+        await prompt.waitFor({ state: "hidden", timeout: 3000 })
+        assert.equal(await result, "cancelled")
+        assert.deepEqual(await page.evaluate(path => globalThis.fixtureFiles.get(path), path), [...version])
+        assert.equal(await page.getByText("Edited diagram", { exact: true }).isVisible(), true)
+        assert.equal(await page.getByLabel("Login").isVisible(), false)
+      } finally {
+        if (await prompt.isVisible()) await prompt.getByRole("button", { name: "Cancel" }).click()
+      }
+    } else if (closeChoice) {
       const close = page.getByRole("button", { name: "Закрыть окно" })
-      const prompt = page.getByRole("dialog").filter({ hasText: "Save changes to Copy?" })
+      const prompt = page.getByRole("dialog").filter({ hasText: /Сохранить изменения в пакете/ })
       const startClose = async () => {
         if (externalClose) {
-          const result = view.close(undefined, { prompt: true })
+          const result = view.close(undefined, { promptUntil: Date.now() + 5000 })
           await Promise.race([prompt.waitFor({ timeout: 5000 }), result])
           return { result }
         }

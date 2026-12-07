@@ -31,7 +31,7 @@ import { decodeBusySnapshot } from "./step-progress"
 import { decodeFolderListings, decodePackageStorageListing, Package, packageConnectionError, ReadFolder, StoredPackage } from "./package-folder"
 import { readReferenceTarget, scanPackageReferences } from "./package-references"
 import { ReadReferences, referencesNotChecked } from "./package-references-contract"
-import { packageViewCloseTimeout, packageViewStartupTimeout, shortLoginShutdownTimeout } from "../../loginom-runtime/src/short-login-timeouts.mjs"
+import { packageViewCloseTimeout, packageViewPromptTimeout, packageViewStartupTimeout, shortLoginShutdownTimeout } from "../../loginom-runtime/src/short-login-timeouts.mjs"
 import { UploadInput, validUpload } from "./package-upload"
 import { BrowserPID, startupWindowBounds, type WindowBounds, type WindowChat, type WindowPlacement } from "./browser-window"
 import { maxPackageBytes, type PackageWorkflow, savedPackageSchema, windowPackageSchema } from "./package-schema"
@@ -1064,7 +1064,8 @@ export async function createLoginomHost(options: {
     if (!view) return Promise.resolve("closed")
     return view.closing ??= (async () => {
       const runtime = await view.runtime
-      const result = await runtime.request("closePackageView", prompt, prompt ? packageViewCloseTimeout : 40_000)
+      const promptUntil = prompt ? Date.now() + packageViewPromptTimeout : undefined
+      const result = await runtime.request("closePackageView", promptUntil, prompt ? packageViewCloseTimeout : 40_000)
       if (result === "cancelled") return result
       if (result !== "closed" && result !== "busy") return "unavailable"
       try {
@@ -1466,18 +1467,21 @@ export async function createLoginomHost(options: {
       if (input.generation !== undefined && status.kind === "draft") {
         const home = `/${current.connection.username}/`
         const canonical = (path: string) => path.startsWith("/user/") ? home + path.slice(6) : path
-        const viewPath = canonical(input.copyPath)
+        const copyViewPath = canonical(input.copyPath)
         const signal = AbortSignal.timeout(packageCopyReviewTimeout)
-        const read = async (path: string) => {
-          const view = current.packageViews.get(viewPath)
-          if (view?.ready) {
+        const read = async (path: string, originalPath: string) => {
+          let hasOpenView = false
+          for (const viewPath of [copyViewPath, canonical(originalPath)]) {
+            const view = current.packageViews.get(viewPath)
+            if (!view?.ready) continue
             const result = await view.ready.request("readPackageViewReview", canonical(path), 8000).catch(() => null)
             if (typeof result === "string" && result.length <= Math.ceil((2 * 1024 * 1024) / 3) * 4) {
               const bytes = Buffer.from(result, "base64")
               if (bytes.length && bytes.toString("base64") === result) return bytes
             }
-            if (current.packageViews.get(viewPath) === view && !view.closing) return null
+            if (current.packageViews.get(viewPath) === view && !view.closing) hasOpenView = true
           }
+          if (hasOpenView) return null
           const alias = path.startsWith(home) ? "/user/" + path.slice(home.length) : path
           return storedPackageBytes({ path: alias, generation }, signal)
         }

@@ -319,12 +319,13 @@ export function packageCopyStorage(page, {url, account}) {
         }
       }
     },
-    async close(path, discard, { prompt = false, onPrompt } = {}) {
+    async close(path, discard, { promptUntil, onPrompt } = {}) {
+      const prompt = promptUntil !== undefined;
       const state = await evaluate('workspace', path);
       if (!state) return;
       if (state.running || state.modified && !discard && !prompt)
         throw new PackageCopyError('package_busy', {packagePath:path, kind:'read_only', lockMarker:'unknown'});
-      const handle = await page.evaluateHandle(native, {...input, mode:'close', path, discard, prompt});
+      const handle = await page.evaluateHandle(native, {...input, mode:'close', path, discard, promptUntil});
       try {
         const closing = await handle.evaluate(value => value?.closed ? {modified:value.modified} : null);
         if (!closing)
@@ -354,7 +355,7 @@ export function packageCopyStorage(page, {url, account}) {
   async function digest(path) { return (await read(path, 0, {allowEmpty:path.endsWith('.part')}))?.hash ?? null; }
 }
 
-async function native({origin, pathname, account, mode, path, target, discard, prompt, guard, guardTarget, maxSize, verifyVersion, readOnly, settleUntil, expectedVersion}) {
+async function native({origin, pathname, account, mode, path, target, discard, promptUntil, guard, guardTarget, maxSize, verifyVersion, readOnly, settleUntil, expectedVersion}) {
   const app = globalThis.bg?.app;
   const form = app?.Application?.FInstance?.FMainForm;
   const map = form?.FMapTree;
@@ -377,9 +378,57 @@ async function native({origin, pathname, account, mode, path, target, discard, p
     if (matches.length > 1) throw Error('Package identity ambiguous');
     return matches[0];
   };
-  const visibleBlockers = () => [...document.querySelectorAll('[role="dialog"],.x-message-box,.bg-mask-message,.x-mask-msg')]
-    .filter(element => !!element.getBoundingClientRect().width && getComputedStyle(element).visibility !== 'hidden');
+  const visible = element => !!element.getBoundingClientRect().width && getComputedStyle(element).visibility !== 'hidden';
+  const dialogSelector = '[role="dialog"],.x-message-box';
+  const visibleBlockers = () => [...document.querySelectorAll(`${dialogSelector},.bg-mask-message,.x-mask-msg`)].filter(visible);
   const dialogOpen = () => visibleBlockers().length > 0;
+  const watchClosePrompt = (node, pkg) => {
+    let cancelSent = false;
+    let cancelling = false;
+    const ownedDialog = () => {
+      if (!bound() || map.PackageNodes.Count !== 1 || packageNode() !== node || node.Package !== pkg) return;
+      const messages = [...document.querySelectorAll('[data-tid^="msgbox"][data-tid$="cnt;cnt;cmp"]')].filter(visible);
+      if (messages.length !== 1) return;
+      const [message] = messages;
+      const name = message.textContent?.trim().match(/^Сохранить изменения в пакете ["«](.+)["»]\?$/i)?.[1];
+      if (!name || name !== node.DisplayName && name !== node.PackageName) return;
+      return message.closest(dialogSelector);
+    };
+    const cancel = dialog => {
+      if (cancelSent || !dialog) return;
+      const buttons = [...dialog.querySelectorAll('[data-tid^="msgbox"][data-tid$="tlb;cancel"]')].filter(visible);
+      const [button] = buttons;
+      if (buttons.length !== 1 || !(button instanceof HTMLElement) ||
+          button.closest('[disabled],[aria-disabled="true"],.x-item-disabled,.x-btn-disabled')) return;
+      cancelSent = true;
+      cancelling = true;
+      try { button.click(); } finally { cancelling = false; }
+    };
+    // Keep ownership through a late dialog mount, including when Chromium delayed the timer.
+    const observer = new MutationObserver(() => cancel(ownedDialog()));
+    const timer = setTimeout(() => {
+      observer.observe(document.body, {
+        subtree:true, childList:true, characterData:true, attributes:true,
+        attributeFilter:['class', 'style', 'hidden', 'disabled', 'aria-disabled'],
+      });
+      cancel(ownedDialog());
+    }, Math.max(0, promptUntil - Date.now()));
+    const guardChoice = event => {
+      if (cancelling || Date.now() < promptUntil) return;
+      const dialog = ownedDialog();
+      if (!dialog || !event.type.startsWith('key') && !(event.target instanceof Node && dialog.contains(event.target))) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      cancel(dialog);
+    };
+    const events = ['click', 'mousedown', 'mouseup', 'keydown', 'keyup'];
+    for (const type of events) addEventListener(type, guardChoice, true);
+    return () => {
+      clearTimeout(timer);
+      observer.disconnect();
+      for (const type of events) removeEventListener(type, guardChoice, true);
+    };
+  };
   let writing = false;
   try {
     if (mode === 'open-view') {
@@ -425,8 +474,16 @@ async function native({origin, pathname, account, mode, path, target, discard, p
       if (!bound() || packageNode() !== node || node.Package !== pkg || typeof modified !== 'boolean'
           || typeof running !== 'boolean' || typeof node.ReadOnly !== 'boolean') throw Error('Package identity changed');
       if (mode === 'workspace') return {modified, running, name:node.DisplayName, readOnly:node.ReadOnly};
-      if (running || modified && !discard && !prompt || dialogOpen()) return {error:'not_applied', noEffect:true};
-      return {bound, modified, closed:Promise.resolve(map.ClosePackage(node, false, true)).catch(() => false)};
+      const prompt = promptUntil !== undefined;
+      if (running || modified && !discard && !prompt || prompt && Date.now() >= promptUntil || dialogOpen())
+        return {error:'not_applied', noEffect:true};
+      const stopWatching = prompt ? watchClosePrompt(node, pkg) : undefined;
+      const close = async () => {
+        try { return await map.ClosePackage(node, false, true); }
+        catch { return false; }
+        finally { stopWatching?.(); }
+      };
+      return {bound, modified, closed:close()};
     }
     const storage = await session.get_FileStorage();
     const call = async (method, ...args) => {
