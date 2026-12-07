@@ -41,9 +41,39 @@ let step = "fixture"
 let application, inspector
 const wait = { timeout: 240_000 }
 const provider = oracleProvider({ directory: root, apiKey: "fixture-key" })
-const modelBase = provider.config.provider.test.options.baseURL
-assert.equal(new URL(modelBase).hostname, "127.0.0.1")
+const oracleBase = provider.config.provider.test.options.baseURL
+assert.equal(new URL(oracleBase).hostname, "127.0.0.1")
+const modelServer = gateModel(oracleBase)
+const modelBase = `http://127.0.0.1:${modelServer.port}/v1`
 const model = "test/test-model"
+
+function gateModel(oracleBase) {
+  return Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    idleTimeout: 255,
+    async fetch(request) {
+      if (request.method !== "POST" || new URL(request.url).pathname !== "/v1/chat/completions") {
+        return new Response(null, { status: 404 })
+      }
+      const payload = await request.text()
+      const body = JSON.parse(payload)
+      assert.equal(body.model, "test-model", "Unexpected model requested")
+      if (body.tools?.length > 0) {
+        return fetch(oracleBase + "/chat/completions", {
+          method: "POST", headers: { "content-type": "application/json" }, body: payload, signal: request.signal,
+        })
+      }
+      // Title and other requests without tools must leave the queued tool for the conversation.
+      const chunk = (delta, reason) => `data: ${JSON.stringify({
+        id: "gate-c", object: "chat.completion.chunk", model: body.model,
+        choices: [{ index: 0, delta, finish_reason: reason }],
+      })}\n\n`
+      return new Response(chunk({ role: "assistant", content: "Gate C" }, null) +
+        chunk({}, "stop") + "data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } })
+    },
+  })
+}
 
 function desktopEnvironment(profile) {
   return Object.fromEntries(["HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "XDG_RUNTIME_DIR"]
@@ -384,6 +414,7 @@ try {
   report.error = [loginom.password, loginom.api_key].filter(Boolean).reduce((line, secret) => line.replaceAll(secret, "[redacted]"), message)
   process.exitCode = 1
 } finally {
+  modelServer.stop(true)
   provider.stop()
   try {
     await closeDesktop()
