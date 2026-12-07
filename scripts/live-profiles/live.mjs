@@ -89,14 +89,14 @@ async function old() {
   }
   const model = await mock(Number(args["model-port"] ?? 20000 + crypto.randomInt(10000)))
   const report = { label: required("label"), model: modelId, modelPort: model.port, home, places, directories }
-  let localLogin, app
+  let localLogin, app, cdp
   try {
     if (fixturePort !== undefined) localLogin = await loginomFixture(fixturePort)
     const env = fixtureConnection
       ? { ...process.env, LOGINOM_AI_AGENT_KNOWLEDGE_ENDPOINT: `http://127.0.0.1:${model.port}/knowledge` }
       : process.env
     app = launch(required("app"), 20000 + crypto.randomInt(10000), path.join(state, "desktop.log"), env)
-    const cdp = await connect(app.port)
+    cdp = await connect(app.port)
     // The window's own way to its backend; the password is not written anywhere.
     await until("Desktop preload", 30_000, () =>
       cdp.evaluate("typeof window.api?.awaitInitialization === 'function'", 2_000),
@@ -176,28 +176,40 @@ async function old() {
                 .save({ revision: view.revision, validationId: attempt.value.validationId })
                 .then((value) => ({ ok: true, state: value.state, generation: value.generation, url: value.url, hasPassword: value.hasPassword }), (error) => ({ ok: false, error: String(error?.message ?? error) }))
             : undefined
-          if (saved?.ok && ${fixtureConnection}) {
+          if (${fixtureConnection}) {
+            if (!saved?.ok) throw Error("FIXTURE_CONNECTION_SAVE_FAILED")
+
             const settle = Date.now() + 30_000
+            let persisted
+
             while (Date.now() < settle) {
               const status = await window.api.loginom.read()
-              if (status.generation === 1 && status.hasPassword) {
-                Object.assign(saved, { state: status.state, generation: status.generation, hasPassword: true })
+              if (Date.now() < settle && status.generation === 1 && status.hasPassword === true) {
+                persisted = status
                 break
               }
               await new Promise((resolve) => setTimeout(resolve, 250))
             }
-            if (saved.generation !== 1 || !saved.hasPassword) throw Error("FIXTURE_CONNECTION_DID_NOT_SETTLE")
+
+            if (!persisted) throw Error("FIXTURE_CONNECTION_DID_NOT_SETTLE")
+
+            Object.assign(saved, { state: persisted.state, generation: persisted.generation, hasPassword: persisted.hasPassword })
           }
           return { before: { state: view.state, generation: view.generation }, tries: attempt.tries, browser: attempt.ok ? attempt.value.browser : attempt.error, saved }
         })()`,
         // On Windows the host first checks the bundled runtime files; with Defender this takes minutes.
         600_000,
       )
-      .catch((error) => ({ error: String(error.message ?? error) }))
+      .catch((error) => {
+        if (fixtureConnection) throw error
+
+        return { error: String(error.message ?? error) }
+      })
     report.sessions = await collect(call)
     report.modelCalls = model.calls.length
     report.close = await close(cdp, app, server)
   } finally {
+    cdp?.socket.close()
     if (app) stop(app)
     localLogin?.close()
     model.server.close()
