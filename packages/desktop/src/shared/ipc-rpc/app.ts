@@ -4,6 +4,7 @@ import { LegacyMigrationFailure } from "@opencode/schema/legacy-migration-failur
 
 const ServerReadyData = Schema.Struct({
   url: Schema.String,
+  pid: Schema.optional(Schema.Int),
 })
 
 export const DesktopLegacyMigrationFailure = Schema.Struct({

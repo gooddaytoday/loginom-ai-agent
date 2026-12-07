@@ -1,3 +1,7 @@
+import { ClientError } from "@opencode/client"
+import type { ServerReadyData } from "../../shared/ipc-contract"
+import { sameSidecar } from "../startup/initialization"
+
 /**
  * First-launch onboarding in one window: once its tabs are restored it tells main whether to create the default
  * project, adds that project, then opens a draft in it. Startup keeps the splash up for it, but the hydration timeout
@@ -7,6 +11,7 @@ export type OnboardingState =
   | { readonly status: "waiting" }
   | { readonly status: "finishing" }
   | { readonly status: "seeding"; readonly directory: string }
+  | { readonly status: "waiting-for-sidecar"; readonly directory: string; readonly sidecar: ServerReadyData }
   | { readonly status: "drafting" }
   | { readonly status: "done" }
   | { readonly status: "disposed" }
@@ -18,7 +23,13 @@ export type OnboardingEvent<Tab> =
   | { readonly type: "finish.succeeded"; readonly directory: string | null }
   | { readonly type: "finish.failed"; readonly error: unknown; readonly revealed: boolean }
   | { readonly type: "seed.succeeded"; readonly revealed: boolean; readonly canOpenDraft: boolean }
-  | { readonly type: "seed.failed"; readonly error: unknown; readonly revealed: boolean }
+  | {
+      readonly type: "seed.failed"
+      readonly error: unknown
+      readonly revealed: boolean
+      readonly sidecar?: ServerReadyData
+    }
+  | { readonly type: "sidecar.changed"; readonly data: ServerReadyData }
   | { readonly type: "draft.succeeded"; readonly tab: Tab; readonly revealed: boolean }
   | { readonly type: "draft.failed"; readonly error: unknown; readonly revealed: boolean }
   | { readonly type: "disposed" }
@@ -31,7 +42,7 @@ export type OnboardingEffect<Tab> =
   /** Startup may hide the splash. */
   | { readonly type: "notify-settled" }
   /** Startup shows the error page. */
-  | { readonly type: "fail-startup"; readonly error: unknown }
+  | { readonly type: "fail-startup"; readonly error: unknown; readonly sidecar?: ServerReadyData }
   | { readonly type: "show-error-toast"; readonly error: unknown }
 
 export type OnboardingTransition<Tab> = {
@@ -47,7 +58,7 @@ export function createOnboardingState(pending: boolean): OnboardingState {
   return pending ? { status: "waiting" } : DONE
 }
 
-// The run only moves forward, one step at a time, so each result names the step it ends and is ignored in any other.
+// Only one step runs at a time, so each result names the step it ends and is ignored in any other.
 export function transitionOnboarding<Tab>(
   state: OnboardingState,
   event: OnboardingEvent<Tab>,
@@ -94,7 +105,28 @@ export function transitionOnboarding<Tab>(
       return state.status === "finishing" ? failed(event) : unchanged(state)
 
     case "seed.failed":
-      return state.status === "seeding" ? failed(event) : unchanged(state)
+      if (state.status !== "seeding") return unchanged(state)
+      if (
+        event.revealed ||
+        !event.sidecar ||
+        !(event.error instanceof ClientError) ||
+        event.error.reason !== "Transport"
+      )
+        return failed(event)
+
+      // Main has already finished onboarding. Keep the directory so recovery resumes with the service request.
+      return {
+        state: { status: "waiting-for-sidecar", directory: state.directory, sidecar: event.sidecar },
+        effects: [{ type: "fail-startup", error: event.error, sidecar: event.sidecar }],
+      }
+
+    case "sidecar.changed":
+      if (state.status !== "waiting-for-sidecar" || sameSidecar(state.sidecar, event.data)) return unchanged(state)
+
+      return {
+        state: { status: "seeding", directory: state.directory },
+        effects: [{ type: "seed-project", directory: state.directory }],
+      }
 
     case "draft.failed":
       return state.status === "drafting" ? failed(event) : unchanged(state)
@@ -103,6 +135,8 @@ export function transitionOnboarding<Tab>(
 
 /** The step that waits for the window's tabs to be restored before the run starts. */
 export const selectOnboardingWaiting = (state: OnboardingState) => state.status === "waiting"
+
+export const selectOnboardingWaitingForSidecar = (state: OnboardingState) => state.status === "waiting-for-sidecar"
 
 function settled<Tab>(): OnboardingTransition<Tab> {
   return { state: DONE, effects: [{ type: "notify-settled" }] }

@@ -1,12 +1,14 @@
 import { ServerConnection, useCurrentRoute, useGlobal, useLanguage, useServers, useTabs } from "@opencode/app/desktop"
 import { showToast } from "@opencode/ui/toast"
 import { createEffect, createSignal, onCleanup, untrack } from "solid-js"
+import type { ServerReadyData } from "../../shared/ipc-contract"
 import type { ElectronAPI } from "../api-types"
 import type { StartupEvent } from "../startup/machine"
 import { syncOnboardingCatalogs } from "./catalog"
 import {
   createOnboardingState,
   selectOnboardingWaiting,
+  selectOnboardingWaitingForSidecar,
   transitionOnboarding,
   type OnboardingEffect,
   type OnboardingEvent,
@@ -16,6 +18,7 @@ export function DesktopFirstLaunchOnboarding(props: {
   api: ElectronAPI
   initialUrl: string
   pending: boolean
+  sidecar: ServerReadyData | undefined
   /** Startup already shows the app. */
   revealed: boolean
   dispatch: (event: StartupEvent) => void
@@ -83,26 +86,30 @@ export function DesktopFirstLaunchOnboarding(props: {
       case "seed-project": {
         console.info("[desktop-onboarding] starting first launch draft", { directory: effect.directory })
         const directory = effect.directory
+        const attemptedSidecar = props.sidecar
 
         // Load the initial provider/model state before the draft transition exposes the composer.
-        return void Promise.try(() => {
-          const ctx = global.serverCtx(sidecar)
+        // Let the server client's reactive endpoint update run before issuing the requests.
+        return void Promise.resolve()
+          .then(() => {
+            const ctx = global.serverCtx(sidecar)
 
-          if (!ctx) return
+            if (!ctx) return
 
-          const location = { directory }
+            const location = { directory }
 
-          return Promise.all([
-            ctx.projects.add(directory),
-            syncOnboardingCatalogs(
-              [() => ctx.data.location.provider.sync(location), () => ctx.data.location.model.sync(location)],
-              () => props.dispatch({ type: "onboarding.catalog-retrying" }),
-            ),
-          ])
-        }).then(
-          () => dispatch({ type: "seed.succeeded", revealed: revealed(), canOpenDraft: canOpenDraft() }),
-          (error) => dispatch({ type: "seed.failed", error, revealed: revealed() }),
-        )
+            return Promise.all([
+              ctx.projects.add(directory),
+              syncOnboardingCatalogs(
+                [() => ctx.data.location.provider.sync(location), () => ctx.data.location.model.sync(location)],
+                () => props.dispatch({ type: "onboarding.catalog-retrying" }),
+              ),
+            ])
+          })
+          .then(
+            () => dispatch({ type: "seed.succeeded", revealed: revealed(), canOpenDraft: canOpenDraft() }),
+            (error) => dispatch({ type: "seed.failed", error, revealed: revealed(), sidecar: attemptedSidecar }),
+          )
       }
 
       case "open-draft":
@@ -119,7 +126,7 @@ export function DesktopFirstLaunchOnboarding(props: {
 
       // A failure before the app shows reaches its recovery screen.
       case "fail-startup":
-        return props.dispatch({ type: "startup.failed", error: effect.error })
+        return props.dispatch({ type: "startup.failed", error: effect.error, sidecar: effect.sidecar })
 
       case "show-error-toast":
         return showToast({
@@ -144,6 +151,12 @@ export function DesktopFirstLaunchOnboarding(props: {
           server.list.every(ServerConnection.builtin),
       ),
     })
+  })
+
+  createEffect(() => {
+    if (!selectOnboardingWaitingForSidecar(state()) || !props.sidecar) return
+
+    dispatch({ type: "sidecar.changed", data: props.sidecar })
   })
 
   onCleanup(() => dispatch({ type: "disposed" }))

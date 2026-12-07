@@ -28,9 +28,9 @@ export function onChange(listener: () => void) {
   return () => void listeners.delete(listener)
 }
 
-/** What the renderer learns about the sidecar: its origin, never its credential. */
+/** What the renderer learns about the sidecar: its origin and process identity, never its credential. */
 export function ready(data: Data): ServerReadyData {
-  return { url: data.url }
+  return { url: data.url, pid: data.pid }
 }
 
 /** The Basic credential for a request to the sidecar origin, or undefined for any other URL. */

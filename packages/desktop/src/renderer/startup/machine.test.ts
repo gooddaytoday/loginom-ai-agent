@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test"
+import { ClientError } from "@opencode/client"
 import {
   createStartupState,
   FADE_TIMEOUT_MS,
@@ -17,9 +18,11 @@ import {
   type StartupState,
 } from "./machine"
 
-const sidecar = { url: "http://127.0.0.1:4096" }
+const sidecar = { url: "http://127.0.0.1:4096", pid: 100 }
 
-const moved = { url: "http://127.0.0.1:5096" }
+const moved = { url: "http://127.0.0.1:5096", pid: 200 }
+
+const replaced = { url: sidecar.url, pid: moved.pid }
 
 function start(input: { firstLaunch?: boolean; preview?: boolean; reducedMotion?: boolean; initialUrl?: string } = {}) {
   return createStartupState({
@@ -227,6 +230,55 @@ describe("desktop startup", () => {
     expect(selectSidecar(early.state)).toBe(moved)
     expect(late.state.status).toBe("fading")
     expect(selectSidecar(late.state)).toBe(moved)
+  })
+
+  test.each([
+    ["a different address", moved],
+    ["the same address", replaced],
+  ])("resumes first-launch hydration when the failed service is replaced at %s", (_label, next) => {
+    const before = replay([...mounted, { type: "tabs.ready" }], start({ firstLaunch: true }).state)
+    const error = new ClientError("Transport", { cause: new TypeError("Failed to fetch") })
+    const failed = transitionStartup(before.state, { type: "startup.failed", error, sidecar })
+    expect(failed.state.status).toBe("failed")
+    expect(selectStartupFailure(failed.state)?.error).toBe(error)
+    expect(selectInterfaceMounted(failed.state)).toBe(true)
+    expect(transitionStartup(failed.state, { type: "sidecar.changed", data: { ...sidecar } }).state).toBe(failed.state)
+
+    const recovered = transitionStartup(failed.state, { type: "sidecar.changed", data: next })
+    expect(selectSidecar(recovered.state)).toBe(next)
+    expect(selectStartupFailure(recovered.state)).toBeUndefined()
+    expect(selectFirstLaunch(recovered.state)).toBe(true)
+    expect(selectOverlayMounted(recovered.state)).toBe(true)
+    expect(recovered.effects).toEqual(hydration)
+
+    const completed = replay([{ type: "onboarding.settled" }, { type: "overlay.transition-ended" }], recovered.state)
+    expect(selectStartupRevealed(completed.state)).toBe(true)
+  })
+
+  test("keeps using the replacement when the old service's request fails late", () => {
+    const result = replay(
+      [
+        ...mounted,
+        { type: "sidecar.changed", data: replaced },
+        { type: "startup.failed", error: new ClientError("Transport"), sidecar },
+      ],
+      start({ firstLaunch: true }).state,
+    )
+
+    expect(selectStartupFailure(result.state)).toBeUndefined()
+    expect(selectSidecar(result.state)).toBe(replaced)
+    expect(selectOverlayMounted(result.state)).toBe(true)
+  })
+
+  test("keeps a non-transport onboarding failure visible after the sidecar moves", () => {
+    const error = new ClientError("UnexpectedStatus", { detail: "401" })
+    const result = replay(
+      [...mounted, { type: "startup.failed", error, sidecar }, { type: "sidecar.changed", data: moved }],
+      start({ firstLaunch: true }).state,
+    )
+
+    expect(selectStartupFailure(result.state)?.error).toBe(error)
+    expect(selectInterfaceMounted(result.state)).toBe(false)
   })
 
   test.each([

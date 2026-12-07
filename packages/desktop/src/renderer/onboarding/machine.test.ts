@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test"
+import { ClientError } from "@opencode/client"
 import {
   createOnboardingState,
   selectOnboardingWaiting,
@@ -49,6 +50,28 @@ describe("first-launch onboarding", () => {
       [{ type: "select-draft", tab }, { type: "notify-settled" }],
     ])
     expect(run.state.status).toBe("done")
+  })
+
+  test("seeds the same project after a transport failure once the sidecar moves", () => {
+    const sidecar = { url: "http://127.0.0.1:4096", pid: 100 }
+    const replaced = { ...sidecar, pid: 200 }
+    const transport = new ClientError("Transport", { cause: new TypeError("Failed to fetch") })
+    const run = replay([
+      ...finished,
+      { type: "seed.failed", error: transport, revealed: false, sidecar },
+      { type: "sidecar.changed", data: { ...sidecar } },
+      { type: "sidecar.changed", data: replaced },
+      { type: "sidecar.changed", data: replaced },
+      { type: "seed.succeeded", revealed: false, canOpenDraft: true },
+    ])
+
+    expect(run.effects.slice(finished.length)).toEqual([
+      [{ type: "fail-startup", error: transport, sidecar }],
+      [],
+      [{ type: "seed-project", directory }],
+      [],
+      [{ type: "open-draft", directory }],
+    ])
   })
 
   test("settles without a project when the window does not trigger onboarding", () => {

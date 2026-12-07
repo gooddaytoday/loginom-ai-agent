@@ -38,6 +38,6 @@ export function createSidecarResolver(input: {
   }
 }
 
-function sameSidecar(current: SidecarData | undefined, next: SidecarData) {
-  return current?.url === next.url
+export function sameSidecar(current: SidecarData | undefined, next: SidecarData) {
+  return current?.url === next.url && current.pid === next.pid
 }
