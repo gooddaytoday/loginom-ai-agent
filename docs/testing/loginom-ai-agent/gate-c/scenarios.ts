@@ -288,6 +288,11 @@ async function scenario7(run: Run) {
     await catalog(page)
     await expect(page.getByRole("article").getByRole("heading")).toHaveText([
       "Построить сценарий Loginom", "Документировать", "Создать дашборд", "Проверить",
+      "Улучшить",
+      "Проверить на эталоне",
+      "Сравнить версии",
+      "Собрать пакет из SQL",
+      "Внешнее обогащение данных",
     ], timeout)
     const tier = page.getByRole("group", { name: "Кто подготовил" })
     await tier.getByRole("button", { name: "Сообщество", exact: true }).click()
@@ -603,8 +608,8 @@ async function scenario10(run: Run) {
     await expect(picker).toBeHidden(timeout)
     await expect(exact(page, file).first()).toBeVisible(timeout)
     assert(run.loginom.requests.some((request) => request.path === "/package-list"))
-    await expect(exact(page, "Скачайте пакет из Loginom и прикрепите локальный файл .lgp, чтобы проверить его."))
-      .toBeVisible(timeout)
+    const actions = page.getByRole("group", { name: "Что сделать с пакетом", exact: true })
+    await expect(actions.getByRole("button", { name: "Выбрать файл с компьютера", exact: true })).toBeVisible(timeout)
     await screenshot("attachment-selection")
   })
 }
