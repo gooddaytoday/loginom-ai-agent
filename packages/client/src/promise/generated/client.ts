@@ -59,6 +59,8 @@ import type {
   SessionDiffOutput,
   SessionInboxListInput,
   SessionInboxListOutput,
+  SessionInboxHoldInput,
+  SessionInboxHoldOutput,
   SessionInboxCancelInput,
   SessionInboxCancelOutput,
   SessionInboxEditInput,
@@ -911,6 +913,18 @@ export function make(options: ClientOptions) {
             },
             requestOptions,
           ).then((value) => value.data),
+        hold: (input: SessionInboxHoldInput, requestOptions?: RequestOptions) =>
+          request<SessionInboxHoldOutput>(
+            {
+              method: "POST",
+              path: `/api/session/${encodeURIComponent(input.sessionID)}/inbox/hold`,
+              body: { token: input["token"], active: input["active"] },
+              successStatus: 204,
+              declaredStatuses: [400, 401, 404],
+              empty: true,
+            },
+            requestOptions,
+          ),
         cancel: (input: SessionInboxCancelInput, requestOptions?: RequestOptions) =>
           request<SessionInboxCancelOutput>(
             {

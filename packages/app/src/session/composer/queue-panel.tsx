@@ -108,7 +108,7 @@ export function SessionQueuePanel(props: {
             {language.plural("session.queue.count", count())}
           </div>
         </Grow>
-        <Show when={count() > 0 && !props.queue.working()}>
+        <Show when={count() > 0 && !props.queue.working() && !props.queue.editing()}>
           <p role="status" class="px-1.5 py-1 text-[12px] leading-4 text-v2-text-text-muted">
             {language.t("session.queue.waiting")}
           </p>

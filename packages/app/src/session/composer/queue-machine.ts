@@ -185,10 +185,11 @@ const CONFLICT_TOAST = {
 
 export type QueueEffect =
   | { readonly type: "draft.load"; readonly prompt: Prompt; readonly cursor: number; readonly item: QueuedPrompt }
-  // `keep` is the original prompt when an interrupted edit should merge changes into the main draft.
-  | { readonly type: "edit.close"; readonly focus: boolean; readonly keep?: QueuedPrompt }
+  // `keep` is the original prompt when an interrupted edit should preserve its changes for recovery.
+  | { readonly type: "edit.close"; readonly focus: boolean; readonly keep?: QueuedPrompt; readonly key?: QueueToastKey }
+  | { readonly type: "edit.recover"; readonly prompt: Prompt; readonly notes: readonly NoteContextItem[]; readonly key?: QueueToastKey }
   | { readonly type: "draft.pinned"; readonly blobs: ReadonlyMap<string, BlobReference> }
-  // `focus: false` lets the merge update the main draft without taking focus from a different editor.
+  // `focus: false` lets a completed undo update its saved draft after unmount.
   | {
       readonly type: "draft.merge"
       readonly prompt: Prompt
@@ -325,7 +326,7 @@ function settleDisposed(state: Extract<QueueState, { status: "disposed" }>, even
 
   return changed(
     { status: "disposed" },
-    returning.type === "edit" ? [{ type: "draft.merge", prompt: returning.prompt, context: returning.notes, focus: false }] : [],
+    returning.type === "edit" ? [{ type: "edit.recover", prompt: returning.prompt, notes: returning.notes }] : [],
   )
 }
 
@@ -427,6 +428,19 @@ export function editingAttempt(state: QueueState) {
   return editOf(state)?.pin
 }
 
+export function holdsQueue(state: QueueState) {
+  if (state.status === "disposed") return state.returning?.type === "edit"
+
+  if (editOf(state)) return true
+
+  if (state.status !== "mutating") return false
+
+  return (
+    (state.active.type === "edit" && state.active.phase === "saving") ||
+    state.pending.some((item) => item.type === "edit")
+  )
+}
+
 function synced(state: LiveQueueState, items: readonly QueuedPrompt[]): QueueTransition {
   if (items === state.items) return unchanged(state)
   const listed = new Set(items.map((item) => item.id))
@@ -450,11 +464,10 @@ function synced(state: LiveQueueState, items: readonly QueuedPrompt[]): QueueTra
 
   if (listed.has(next.edit.id)) return changed(next, cleared)
 
-  // The server delivered or cancelled this row, so preserve any changes in the main draft.
+  // The server delivered or cancelled this row, so preserve any changes for explicit recovery.
   return changed(closeEdit(next), [
     ...cleared,
-    finishEdit(true, next.edit.item),
-    { type: "toast", key: "session.queue.noLongerPending" },
+    finishEdit(true, next.edit.item, "session.queue.noLongerPending"),
   ])
 }
 
@@ -505,7 +518,7 @@ function confirmEdit(state: LiveQueueState, event: Extract<QueueEvent, { type: "
 
   if (event.reverted) return changed(state, [{ type: "toast", key: "session.queue.reverted" }])
   const closed = closeEdit(state)
-  // The row switches to its optimistic value. If saving fails, the changes go to the main draft.
+  // The row switches to its optimistic value. If saving fails, the changes remain recoverable.
   const finish = finishEdit(true)
   const raw = promptText(event.prompt)
   const attachments = event.prompt.filter(isAttachment)
@@ -656,26 +669,21 @@ function settle(
   const hidden = hide(state, event.hidden)
   const returned = active.type === "edit" && active.phase === "saving"
   const next = advance(hidden.state, {})
+  const key = event.conflict ? CONFLICT_TOAST[event.conflict] : "common.requestFailed"
 
   return changed(next.state, [
-    ...(event.quiet
-      ? []
-      : [
-          {
-            type: "toast",
-            key: event.conflict ? CONFLICT_TOAST[event.conflict] : "common.requestFailed",
-          } satisfies QueueEffect,
-        ]),
     ...(returned
       ? [
           {
-            type: "draft.merge",
+            type: "edit.recover",
             prompt: active.prompt,
-            context: active.notes,
-            focus: editOf(next.state) ? false : undefined,
+            notes: active.notes,
+            key: event.quiet ? undefined : key,
           } satisfies QueueEffect,
         ]
-      : []),
+      : event.quiet
+        ? []
+        : [{ type: "toast", key } satisfies QueueEffect]),
     ...hidden.effects,
     ...next.effects,
   ])
@@ -800,8 +808,8 @@ function closeEdit(state: Extract<QueueState, { edit: ActiveEdit }>): LiveQueueS
   return { ...base, status: "mutating", active: state.active, pending: state.pending }
 }
 
-function finishEdit(focus: boolean, keep?: QueuedPrompt): QueueEffect {
-  return keep ? { type: "edit.close", focus, keep } : { type: "edit.close", focus }
+function finishEdit(focus: boolean, keep?: QueuedPrompt, key?: QueueToastKey): QueueEffect {
+  return { type: "edit.close", focus, ...(keep && { keep }), ...(key && { key }) }
 }
 
 function editOf(state: QueueState) {

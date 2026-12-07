@@ -520,6 +520,7 @@
         "packages/core/src/session/session.ts",
         "packages/core/src/session/execution.ts",
         "packages/core/src/session/run-coordinator.ts",
+        "packages/core/src/session/runner/index.ts",
         "packages/core/src/session/runner/llm.ts",
         "packages/core/src/session/subagent-job.ts",
         "packages/core/src/session/inbox.ts",
@@ -531,8 +532,13 @@
         "packages/schema/src/session-event.ts",
         "packages/schema/test/event-manifest.test.ts",
         "packages/protocol/openapi.json",
+        "packages/protocol/src/groups/session.ts",
         "packages/client/src/effect/api/api.ts",
         "packages/client/src/effect/generated/client.ts",
+        "packages/client/src/promise/generated/client.ts",
+        "packages/client/src/promise/generated/types.ts",
+        "packages/server/src/handlers/session.ts",
+        "packages/server/test/session-inbox-hold.test.ts",
         "packages/server/test/media.test.ts",
         "packages/client/src/solid/data.ts",
         "packages/client/test/solid-inbox-race.test.ts",
@@ -551,6 +557,7 @@
         "packages/server/test/loginom-access.test.ts",
         "packages/app/src/composer/editor/editor.tsx",
         "packages/app/src/composer/model.ts",
+        "packages/app/src/composer/schema.ts",
         "packages/app/src/composer/adapter.ts",
         "packages/app/src/composer/composer-touch.stories.tsx",
         "packages/app/src/session/composer/controller.ts",
@@ -566,12 +573,16 @@
         "packages/app/e2e/utils/mock-server.ts"
       ],
       "notes": {
+        "packages/core/src/session/execution.ts": "LAB-4242: hold automatic queue delivery while a client edits, expire its hold after disconnect, and resume the queue only when a successful execution deferred it.",
+        "packages/core/src/session/inbox.ts": "LAB-4242: check the edit hold under the same lock as queued input promotion.",
+        "packages/protocol/src/groups/session.ts": "LAB-4242: expose a renewable session queue hold and its explicit release.",
+        "packages/server/test/session-inbox-hold.test.ts": "LAB-4242: verify delivery and FIFO after save, cancel and lease expiry using the server routes and fake model.",
         "packages/app/src/session/composer/controller.ts": "LAB-4237: keep the main composer draft separate from the queue row editor.",
-        "packages/app/src/session/composer/queue*.ts": "LAB-4237: edit in a separate draft and return unsaved changes to the main composer if the server removes the row or rejects the save.",
+        "packages/app/src/session/composer/queue*.ts": "LAB-4237: edit in a separate draft. LAB-4242: hold automatic delivery through the save and store a lost edit separately until the user restores it.",
         "packages/app/src/session/composer/queue-panel.tsx": "LAB-4237: render the editor and its controls in the selected queue row.",
         "packages/app/src/composer/editor/editor.tsx": "LAB-2621: read history mode on resize without creating an unowned Solid computation. LAB-3372: Identify the toolbar and sizing element so a narrow new conversation can wrap its controls. LAB-3366: Return focus to the add-menu trigger before launching a contributed action. LAB-4237: reuse the rich-text input in a compact queue editor with Save and Cancel.",
         "packages/app/src/composer/model.ts": "LAB-4237: keep queue edit submission scoped to its own editor.",
-        "packages/app/e2e/regression/session-queue.spec.ts": "LAB-3611: Open Loginom packages through the Tabs drawer at narrow widths, dismiss the revert toast between actions, and verify pending steer text at each layout. Keep opening the package after the warning covered on desktop. LAB-4237: check localised inline editing and preservation of the main draft at desktop and mobile widths."
+        "packages/app/e2e/regression/session-queue.spec.ts": "LAB-3611: Open Loginom packages through the Tabs drawer at narrow widths, dismiss the revert toast between actions, and verify pending steer text at each layout. Keep opening the package after the warning covered on desktop. LAB-4237: check localised inline editing at desktop and mobile widths. LAB-4242: verify deferred delivery and the exact next draft submitted after a delivery or save conflict."
       }
     },
     {

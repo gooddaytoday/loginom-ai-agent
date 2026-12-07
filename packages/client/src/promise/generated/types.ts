@@ -3602,6 +3602,10 @@ export type SessionInboxListInput = { readonly sessionID: string }
 
 export type SessionInboxListOutput = { data: Array<SessionInboxInfo> }["data"]
 
+export type SessionInboxHoldInput = { readonly sessionID: string; readonly token: string; readonly active: boolean }
+
+export type SessionInboxHoldOutput = void
+
 export type SessionInboxCancelInput = { readonly sessionID: string; readonly inboxID: string }
 
 export type SessionInboxCancelOutput = void

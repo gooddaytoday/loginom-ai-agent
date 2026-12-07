@@ -308,6 +308,12 @@ export type SessionInboxListOperation<E = never> = (
   input: SessionInboxListInput,
 ) => Effect.Effect<SessionInboxListOutput, E>
 
+export type SessionInboxHoldInput = { readonly sessionID: Session.ID; readonly token: string; readonly active: boolean }
+export type SessionInboxHoldOutput = void
+export type SessionInboxHoldOperation<E = never> = (
+  input: SessionInboxHoldInput,
+) => Effect.Effect<SessionInboxHoldOutput, E>
+
 export type SessionInboxCancelInput = { readonly sessionID: Session.ID; readonly inboxID: SessionMessage.ID }
 export type SessionInboxCancelOutput = void
 export type SessionInboxCancelOperation<E = never> = (
@@ -452,6 +458,7 @@ export interface SessionApi<E = never> {
   readonly diff: SessionDiffOperation<E>
   readonly inbox: {
     readonly list: SessionInboxListOperation<E>
+    readonly hold: SessionInboxHoldOperation<E>
     readonly cancel: SessionInboxCancelOperation<E>
     readonly edit: SessionInboxEditOperation<E>
     readonly update: SessionInboxUpdateOperation<E>

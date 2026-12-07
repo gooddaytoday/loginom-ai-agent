@@ -137,7 +137,7 @@ describe("queue edit lifecycle", () => {
 
     expect(result.state.status).toBe("idle")
     expect(closes(result.effects)).toEqual([
-      { type: "edit.close", focus: true, keep: one },
+      { type: "edit.close", focus: true, keep: one, key: "session.queue.noLongerPending" },
     ])
   })
 
@@ -153,7 +153,7 @@ describe("queue edit lifecycle", () => {
 
     expect(delivered.state).toMatchObject({ status: "mutating", active: { type: "edit", original: "inb_2" } })
     expect(closes(delivered.effects)).toEqual([
-      { type: "edit.close", focus: true, keep: one },
+      { type: "edit.close", focus: true, keep: one, key: "session.queue.noLongerPending" },
     ])
   })
 
@@ -168,7 +168,7 @@ describe("queue edit lifecycle", () => {
     expect(closes(result.effects)).toEqual([{ type: "edit.close", focus: true }])
   })
 
-  test("a failed edit that never reached the server returns to the composer", () => {
+  test("a failed edit that never reached the server stays recoverable", () => {
     const sent = replay(createQueueState([one, two]), [
       { type: "edit.start", id: "inb_1", reverted: false },
       { type: "edit.confirm", reverted: false, prompt: prompt("inb_1 edited") },
@@ -178,14 +178,19 @@ describe("queue edit lifecycle", () => {
     const failed = transitionQueue(sent.state, { type: "mutation.failed", attempt, hidden: [] })
 
     expect(failed.state.status).toBe("idle")
-    expect(failed.effects).toContainEqual({ type: "draft.merge", prompt: prompt("inb_1 edited"), context: [] })
+    expect(failed.effects).toContainEqual({
+      type: "edit.recover",
+      prompt: prompt("inb_1 edited"),
+      notes: [],
+      key: "common.requestFailed",
+    })
     expect(rowIDs(failed.state)).toEqual(["inb_1", "inb_2"])
 
     // Once every replacement is admitted, a failure leaves the edit with the server.
     const admitted = transitionQueue(sent.state, { type: "mutation.admitted", attempt })
     const late = transitionQueue(admitted.state, { type: "mutation.failed", attempt, hidden: [] })
 
-    expect(late.effects.some((effect) => effect.type === "draft.merge")).toBe(false)
+    expect(late.effects.some((effect) => effect.type === "edit.recover")).toBe(false)
   })
 })
 
@@ -344,7 +349,7 @@ describe("stale results", () => {
       expect(transitionQueue(disposed.state, event)).toEqual({ state: disposed.state, effects: [] })
   })
 
-  test("an edit the server never admitted before dispose returns to the saved draft if it then fails", () => {
+  test("an edit that fails after dispose stays separately recoverable", () => {
     const sent = replay(createQueueState([one]), [
       { type: "edit.start", id: "inb_1", reverted: false },
       { type: "edit.confirm", reverted: false, prompt: prompt("inb_1 edited") },
@@ -354,7 +359,7 @@ describe("stale results", () => {
     const attempt = runs(sent.effects)[0].attempt
 
     expect(transitionQueue(sent.state, { type: "mutation.failed", attempt, hidden: [] }).effects).toEqual([
-      { type: "draft.merge", prompt: prompt("inb_1 edited"), context: [], focus: false },
+      { type: "edit.recover", prompt: prompt("inb_1 edited"), notes: [] },
     ])
 
     const admitted = transitionQueue(sent.state, { type: "mutation.admitted", attempt }).state
@@ -409,7 +414,7 @@ describe("an operation past its bound", () => {
     const attempt = runs(sent.effects)[0].attempt
     const waiting = transitionQueue(sent.state, { type: "mutation.timed-out", attempt, hidden: [], stage: "committed" })
 
-    // The replacement may already be delivered: the composer must not get the edit back while it may have gone out.
+    // The replacement may already be delivered, so recovery waits for the server outcome.
     expect(waiting.state).toBe(sent.state)
     expect(waiting.effects).toEqual([])
 
@@ -418,15 +423,16 @@ describe("an operation past its bound", () => {
 
     expect(
       transitionQueue(admitted, { type: "mutation.failed", attempt, hidden: [] }).effects.some(
-        (effect) => effect.type === "draft.merge",
+        (effect) => effect.type === "edit.recover",
       ),
     ).toBe(false)
 
-    // Refused, it really did not go out, so it returns to the composer.
+    // A refusal makes the edit recoverable.
     expect(transitionQueue(waiting.state, { type: "mutation.failed", attempt, hidden: [] }).effects).toContainEqual({
-      type: "draft.merge",
+      type: "edit.recover",
       prompt: prompt("inb_1 edited"),
-      context: [],
+      notes: [],
+      key: "common.requestFailed",
     })
   })
 
@@ -481,7 +487,7 @@ describe("an operation past its bound", () => {
 
     expect(timedOut.state.status).toBe("idle")
     expect(timedOut.effects).not.toContainEqual({ type: "toast", key: "common.requestFailed" })
-    expect(timedOut.effects.some((effect) => effect.type === "draft.merge")).toBe(false)
+    expect(timedOut.effects.some((effect) => effect.type === "edit.recover")).toBe(false)
   })
 })
 

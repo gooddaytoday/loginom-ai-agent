@@ -1,6 +1,6 @@
 export * as SessionExecution from "./execution.js"
 
-import { Cause, Context, Effect, Exit, Layer } from "effect"
+import { Cause, Context, Effect, Exit, FiberMap, Layer } from "effect"
 import { SessionStatusEvent } from "@opencode/schema/session-status-event"
 import { Bus } from "../bus.js"
 import { Database } from "../database/database.js"
@@ -32,6 +32,8 @@ export interface Interface {
    * Those admitted after the stop was accepted can wake a new turn when cleanup finishes.
    */
   readonly wake: (sessionID: SessionSchema.ID, scope?: "queue") => Effect.Effect<void>
+  /** Temporarily defer automatic delivery of queued user input. An owner may renew or release its hold. */
+  readonly holdQueue?: (sessionID: SessionSchema.ID, token: string, active: boolean) => Effect.Effect<void>
   /**
    * Interrupt active work owned by this process. Idle interruption is a no-op. Resolves once
    * the interruption is accepted; cleanup settles asynchronously in the execution fiber.
@@ -93,6 +95,54 @@ export const layer = Layer.effect(
     const holder: {
       coordinator?: SessionRunCoordinator.Coordinator<SessionSchema.ID, SessionRunner.RunError, InterruptReason>
     } = {}
+    const holds = new Map<SessionSchema.ID, Map<string, symbol>>()
+    const deferred = new Map<SessionSchema.ID, { ready: boolean }>()
+    const expiry = yield* FiberMap.make<string>()
+
+    const resumeDeferred = Effect.fnUntraced(function* (id: SessionSchema.ID) {
+      const parked = deferred.get(id)
+      if (holds.has(id) || !parked?.ready) return
+      const pending = yield* SessionInbox.has(db, id, "queue", "user")
+
+      // A stop or a new turn can supersede this wake during the inbox read.
+      if (holds.has(id) || deferred.get(id) !== parked) return
+      deferred.delete(id)
+      if (pending && holder.coordinator) yield* holder.coordinator.wake(id, "queue")
+    })
+
+    const releaseHold = (id: SessionSchema.ID, token: string, expected?: symbol) =>
+      SessionInbox.serialized(
+        id,
+        Effect.sync(() => {
+          const owners = holds.get(id)
+
+          if (!owners || (expected !== undefined && owners.get(token) !== expected)) return
+          owners.delete(token)
+          if (!owners.size) holds.delete(id)
+        }),
+      ).pipe(Effect.andThen(resumeDeferred(id)))
+
+    const holdQueue = (id: SessionSchema.ID, token: string, active: boolean) =>
+      Effect.uninterruptible(
+        active
+          ? SessionInbox.serialized(
+              id,
+              Effect.gen(function* () {
+                const owners = holds.get(id) ?? new Map<string, symbol>()
+                const ticket = Symbol()
+
+                owners.set(token, ticket)
+                holds.set(id, owners)
+                yield* FiberMap.run(
+                  expiry,
+                  `${id}:${token}`,
+                  Effect.sleep("30 seconds").pipe(Effect.andThen(releaseHold(id, token, ticket)), Effect.interruptible),
+                )
+              }),
+            )
+          : releaseHold(id, token),
+      )
+
     const subagentReport = SubagentReport.make({
       store,
       jobs,
@@ -121,6 +171,11 @@ export const layer = Layer.effect(
           continuation,
           promotable,
           stepped,
+          deferQueuedDelivery: () => {
+            if (!holds.has(sessionID)) return false
+            deferred.set(sessionID, { ready: false })
+            return true
+          },
           interruption: () => interruption(sessionID),
         }),
       ).pipe(
@@ -156,14 +211,21 @@ export const layer = Layer.effect(
       drain: (sessionID, force, promotable, continuation) =>
         drain(sessionID, force, continuation ? { step: 1 } : undefined, promotable),
       hasSteeringWork: (sessionID) => SessionInbox.has(db, sessionID, "steer"),
-      succeededWhileIdle: (sessionID) =>
-        reportLifecycle(sessionID, bus.publish(SessionStatusEvent.Status, { sessionID, status: { type: "idle" } })),
+      succeededWhileIdle: Effect.fnUntraced(function* (sessionID: SessionSchema.ID) {
+        const parked = deferred.get(sessionID)
+
+        yield* reportLifecycle(sessionID, bus.publish(SessionStatusEvent.Status, { sessionID, status: { type: "idle" } }))
+        if (!parked || deferred.get(sessionID) !== parked) return
+        parked.ready = true
+        yield* resumeDeferred(sessionID)
+      }),
       // One terminal observation per busy period, covering every coalesced drain.
       settled: (sessionID, exit, reason) =>
         reportLifecycle(
           sessionID,
           Effect.gen(function* () {
             const outcome = terminal(exit, reason)
+            if (outcome.type !== "succeeded") deferred.delete(sessionID)
             if (outcome.type === "interrupted" && outcome.reason === "shutdown") {
               subagentReport.clear(sessionID)
               // Shutdown keeps the claim and the running Job row for restart continuity.
@@ -196,6 +258,7 @@ export const layer = Layer.effect(
       interrupt: (sessionID, options) =>
         Effect.gen(function* () {
           const interrupted = yield* coordinator.interrupt(sessionID, "user")
+          if (interrupted) deferred.delete(sessionID)
           if (!options?.resume) return interrupted
           // Resume steering input and between-turn control work from the interrupted
           // intent. Queued next-turn prompts stay parked: a steer-scoped drain never
@@ -224,6 +287,7 @@ export const layer = Layer.effect(
             return
           yield* coordinator.wake(sessionID, scope)
         }),
+      holdQueue,
       awaitIdle: coordinator.awaitIdle,
     })
   }),

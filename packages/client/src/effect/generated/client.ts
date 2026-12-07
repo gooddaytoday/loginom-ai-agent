@@ -65,6 +65,8 @@ import type {
   SessionDiffOutput,
   SessionInboxListInput,
   SessionInboxListOutput,
+  SessionInboxHoldInput,
+  SessionInboxHoldOutput,
   SessionInboxCancelInput,
   SessionInboxCancelOutput,
   SessionInboxEditInput,
@@ -663,6 +665,14 @@ const EndpointSessionInboxList = (raw: RawClient["server.session"]) => (input: S
     ),
   )
 
+const EndpointSessionInboxHold = (raw: RawClient["server.session"]) => (input: SessionInboxHoldInput) =>
+  preserveEffect<SessionInboxHoldOutput>()(
+    raw["session.inbox.hold"]({
+      params: { sessionID: input["sessionID"] },
+      payload: { token: input["token"], active: input["active"] },
+    }).pipe(Effect.mapError(mapClientError)),
+  )
+
 const EndpointSessionInboxCancel = (raw: RawClient["server.session"]) => (input: SessionInboxCancelInput) =>
   preserveEffect<SessionInboxCancelOutput>()(
     raw["session.inbox.cancel"]({ params: { sessionID: input["sessionID"], inboxID: input["inboxID"] } }).pipe(
@@ -804,6 +814,7 @@ const adaptGroupSession = (raw: RawClient["server.session"]) => ({
   diff: EndpointSessionDiff(raw),
   inbox: {
     list: EndpointSessionInboxList(raw),
+    hold: EndpointSessionInboxHold(raw),
     cancel: EndpointSessionInboxCancel(raw),
     edit: EndpointSessionInboxEdit(raw),
     update: EndpointSessionInboxUpdate(raw),

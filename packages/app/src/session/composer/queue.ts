@@ -23,6 +23,7 @@ import {
   createQueueState,
   editingAttempt,
   editingID,
+  holdsQueue,
   isComposerAttachment,
   isPristine,
   mergePrompt,
@@ -36,6 +37,7 @@ import {
   type QueueEffect,
   type QueueEvent,
   type QueueMutationStage,
+  type QueueToastKey,
   type QueuedPrompt,
   type RejectedPromptContext,
 } from "./queue-machine"
@@ -89,6 +91,44 @@ export function createSessionQueue(input: {
   // The bound on the operation in flight, and each running operation's progress, keyed by attempt.
   let mutationTimer: ReturnType<typeof setTimeout> | undefined
   const runs = new Map<number, MutationProgress>()
+  let hold: { stopRenewal: VoidFunction; release: VoidFunction } | undefined
+
+  const syncHold = (needed: boolean) => {
+    if (!needed) {
+      hold?.release()
+      hold = undefined
+
+      return
+    }
+
+    if (hold) return
+    const target = { sessionID: input.sessionID, token: uuid() }
+    let request: Promise<void> | undefined
+
+    const renew = () => {
+      if (request) return
+      request = server.api.session.inbox
+        .hold({ ...target, active: true })
+        .catch(() => undefined)
+        .finally(() => {
+          request = undefined
+        })
+    }
+
+    renew()
+    const timer = setInterval(renew, 10_000)
+    const stopRenewal = () => clearInterval(timer)
+
+    hold = {
+      stopRenewal,
+      release: () => {
+        stopRenewal()
+        void Promise.resolve(request)
+          .then(() => server.api.session.inbox.hold({ ...target, active: false }))
+          .catch(() => undefined)
+      },
+    }
+  }
 
   // Effects read and write the composer, so neither the transition nor its effects subscribe the caller.
   const dispatch = (event: QueueEvent) =>
@@ -97,6 +137,7 @@ export function createSessionQueue(input: {
 
       const next = transitionQueue(state(), event)
       setState(next.state)
+      syncHold(holdsQueue(next.state))
       next.effects.forEach(perform)
     })
 
@@ -104,6 +145,22 @@ export function createSessionQueue(input: {
     input.editDraft.context.items().filter(
       (item): item is NoteContextItem & { key: string } => item.type === "note" && item.data !== undefined,
     )
+
+  const saveUnsentEdit = (prompt: Prompt, notes: readonly NoteContextItem[]) => {
+    const id = uuid()
+
+    putSavedEdit({ id, unsent: true, prompt: clonePrompt(prompt), context: [...notes] })
+
+    return id
+  }
+
+  const notifyEdit = (key: QueueToastKey, id?: string) =>
+    showToast({
+      title: language.t(key),
+      actions: id
+        ? [{ label: language.t("session.queue.recoverRejected"), onClick: () => void recover(id) }]
+        : undefined,
+    })
 
   const restoreRejectedContext = (recovery: RejectedPromptContext) => {
     const context: ContextItem[] = [...input.draft.context.items()]
@@ -143,15 +200,23 @@ export function createSessionQueue(input: {
     if (effect.type === "edit.close") {
       const current = input.editDraft.current()
       const notes = editNotes()
-
-      if (effect.keep && !isPristine(effect.keep, current, notes))
-        perform({ type: "draft.merge", prompt: current, context: notes, focus: false })
+      const saved = effect.keep && !isPristine(effect.keep, current, notes) ? saveUnsentEdit(current, notes) : undefined
 
       uploads.cancelScope(unwrap(input.editDraft.store[0]()))
       input.editDraft.reset()
       input.editDraft.context.replace([])
 
       if (effect.focus) input.restoreFocus(input.draft.cursor() ?? promptLength(input.draft.current()))
+
+      if (effect.key || saved) notifyEdit(effect.key ?? "session.queue.noLongerPending", saved)
+
+      return
+    }
+
+    if (effect.type === "edit.recover") {
+      const saved = saveUnsentEdit(effect.prompt, effect.notes)
+
+      if (effect.key) notifyEdit(effect.key, saved)
 
       return
     }
@@ -549,11 +614,17 @@ export function createSessionQueue(input: {
   })
 
   const findRecoverableEdit = async (signal: AbortSignal) => {
+    const unsent = savedEdits().find((item) => item.unsent && !restoring.has(item.id))
+
+    if (unsent) return unsent
+
     const { sessionID } = input
     const pending = await server.api.session.inbox.list({ sessionID }, { signal })
 
     for (const edit of savedEdits()) {
       if (restoring.has(edit.id) || pending.some((item) => item.id === edit.id)) continue
+
+      if (edit.unsent) return edit
 
       try {
         await server.api.session.message.get({ sessionID, messageID: edit.id }, { signal })
@@ -623,6 +694,7 @@ export function createSessionQueue(input: {
   onCleanup(() => {
     stopRecoveryEvents()
     recoveryLifetime.abort()
+    hold?.stopRenewal()
     dispatch({ type: "dispose" })
   })
 

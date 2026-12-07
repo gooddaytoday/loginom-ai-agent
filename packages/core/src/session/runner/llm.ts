@@ -82,6 +82,11 @@ const layer = Layer.effect(
       yield* settleStaleCompactions(sessionID)
       yield* settleStaleToolCalls(sessionID)
 
+      const idleHook = () =>
+        SessionBackground.outstanding(jobs, store, sessionID).pipe(
+          Effect.flatMap((background) => hooks.trigger("session", "experimental.idle", { sessionID, background })),
+        )
+
       const advanceToStep = Effect.fn("SessionRunner.advanceToStep")(() =>
         Effect.uninterruptibleMask((restore) =>
           Effect.gen(function* () {
@@ -182,13 +187,7 @@ const layer = Layer.effect(
                 // Control-only drains such as a manual compaction never ran the model, so they skip the hook.
                 if (pending || !stepped) return DrainResult.Complete()
                 // The Session would go idle; a plugin may admit input to keep this execution working.
-                yield* restore(
-                  SessionBackground.outstanding(jobs, store, sessionID).pipe(
-                    Effect.flatMap((background) =>
-                      hooks.trigger("session", "experimental.idle", { sessionID, background }),
-                    ),
-                  ),
-                )
+                yield* restore(idleHook())
                 if (!(yield* SessionInbox.has(db, sessionID, "input"))) return DrainResult.Complete()
                 continue
               }
@@ -201,7 +200,9 @@ const layer = Layer.effect(
                     sessionID,
                     entering && !continuing ? promotable : "steer",
                     (metadata) => PluginProduct.checkPromptDelivery(rpc, sessionID, metadata),
+                    input.deferQueuedDelivery,
                   )
+                  if (promoted === "held") return promoted
                   // A control admitted during context preparation owns this boundary.
                   if (promoted === undefined) return undefined
                   // An inbox mutation can remove the last eligible input during preparation.
@@ -214,6 +215,11 @@ const layer = Layer.effect(
                   return { _tag: "Ready" as const, context: yield* context.load(selected) }
                 }),
               )
+              if (ready === "held") {
+                if (stepped) yield* restore(idleHook())
+                if (yield* SessionInbox.has(db, sessionID, "steer")) continue
+                return DrainResult.Complete()
+              }
               if (ready) return ready
             }
           }),
