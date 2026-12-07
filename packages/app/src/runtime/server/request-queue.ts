@@ -46,6 +46,7 @@ export function createRequestQueue(input: {
   const base = input.fetch
   const now = input.now ?? Date.now
   const log = input.log ?? ((message, data) => console.warn(`[server-request-queue] ${message}`, data))
+  const lifetime = new AbortController()
   let queue = createRequestQueueState()
   let watcher: ReturnType<typeof setTimeout> | undefined
   // Callers suspended until their queued request gets a slot, and the controllers of requests in flight.
@@ -154,10 +155,12 @@ export function createRequestQueue(input: {
         kind.setup || longRequest ? setupHeadersTimeoutMs : headersTimeoutMs,
       )
 
-      return base(new Request(request, {
-        signal: controller.signal,
-        cache: uncachedRead ? "no-store" : request.cache,
-      })).finally(() => {
+      return base(
+        new Request(request, {
+          signal: AbortSignal.any([controller.signal, lifetime.signal]),
+          cache: uncachedRead ? "no-store" : request.cache,
+        }),
+      ).finally(() => {
         clearTimeout(timer)
         request.signal.removeEventListener("abort", abort)
         controllers.delete(id)
@@ -173,7 +176,10 @@ export function createRequestQueue(input: {
     inflight: () => selectInflightCount(queue),
     queued: () => selectQueuedCount(queue),
     /** Cancels every queued and in-flight request; later requests reject at once. */
-    dispose: () => dispatch({ type: "disposed" }),
+    dispose() {
+      lifetime.abort(aborted())
+      dispatch({ type: "disposed" })
+    },
   }
 }
 

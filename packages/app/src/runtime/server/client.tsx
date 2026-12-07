@@ -11,7 +11,13 @@ import { createRefCountMap } from "@/runtime/server/refcount"
 import { createRequestQueue } from "@/runtime/server/request-queue"
 import { ServerScope } from "@/runtime/server/scope"
 import { useServer } from "./current"
-import { createEndpointSyncState, transitionEndpointSync, type EndpointSyncEvent } from "./server-sync/endpoint-machine"
+import {
+  copyEndpoint,
+  createEndpointSyncState,
+  sameEndpoint,
+  transitionEndpointSync,
+  type EndpointSyncEvent,
+} from "./server-sync/endpoint-machine"
 
 type OpenCodeEventMap = { [Type in OpenCodeEvent["type"]]: Extract<OpenCodeEvent, { type: Type }> }
 
@@ -83,7 +89,13 @@ const unready = { url: "http://127.0.0.1:0" }
 
 function createServerSdkContextBase(server: ServerConnection.Any, scope: ServerScope): ServerSDKBase {
   const platform = usePlatform()
-  const transport = createServerTransport({ http: ServerConnection.http(server) ?? unready, fetch: platform.fetch })
+
+  const transport = createServerTransport({
+    http: ServerConnection.http(server) ?? unready,
+    fetch: platform.fetch,
+    sidecar: server.type === "sidecar",
+  })
+
   const media = createMediaCache(() => transport.api)
   const serverKey = ServerConnection.key(server)
   setMediaBlobLoader(serverKey, (uri) => media.load(uri))
@@ -148,7 +160,7 @@ function createServerSdkContextBase(server: ServerConnection.Any, scope: ServerS
         () => {
           const http = ServerConnection.http(server)
 
-          return http && `${http.url}\0${http.password ?? ""}`
+          return http && `${http.url}\0${http.password ?? ""}\0${http.pid ?? ""}`
         },
         () => {
           const http = ServerConnection.http(server)
@@ -207,10 +219,6 @@ function resolveEndpoint(
   return undefined
 }
 
-function sameEndpoint(a: ServerConnection.HttpBase, b: ServerConnection.HttpBase) {
-  return a.url === b.url && a.password === b.password
-}
-
 /** A server's HTTP client, rebuilt when its endpoint changes. */
 export interface ServerTransport {
   /** Rebuilds the client for a new endpoint and returns it. */
@@ -228,23 +236,27 @@ export interface ServerTransport {
 export function createServerTransport(input: {
   http: ServerConnection.HttpBase
   fetch?: typeof globalThis.fetch
+  sidecar?: boolean
 }): ServerTransport {
-  const queue = createRequestQueue({ fetch: input.fetch ?? globalThis.fetch })
+  const createQueue = () => createRequestQueue({ fetch: input.fetch ?? globalThis.fetch })
 
-  // Keeps the endpoint as plain values: a plugin's endpoint can be a store proxy that already reads the next password,
-  // and the client built here keeps the one it started with.
-  const build = (input: ServerConnection.HttpBase) => {
-    const http = { url: input.url, password: input.password }
+  const build = (endpoint: ServerConnection.HttpBase, queue: ReturnType<typeof createQueue>) => {
+    const http = copyEndpoint(endpoint)
 
-    return { http, api: createApiForServer({ server: http, fetch: queue.fetch }) }
+    return { http, queue, api: createApiForServer({ server: http, fetch: queue.fetch }) }
   }
 
-  const state = { current: build(input.http) }
+  const state = { current: build(input.http, createQueue()), disposed: false }
 
   return {
     update(http: ServerConnection.HttpBase) {
-      if (sameEndpoint(http, state.current.http)) return state.current.api
-      state.current = build(http)
+      if (state.disposed || sameEndpoint(http, state.current.http)) return state.current.api
+
+      const previous = state.current.queue
+      state.current = build(http, input.sidecar ? createQueue() : previous)
+
+      // The ready sidecar replaces its predecessor even when it listens on the same origin.
+      if (input.sidecar) previous.dispose()
 
       return state.current.api
     },
@@ -257,7 +269,10 @@ export function createServerTransport(input: {
     get api() {
       return state.current.api
     },
-    dispose: queue.dispose,
+    dispose() {
+      state.disposed = true
+      state.current.queue.dispose()
+    },
   }
 }
 

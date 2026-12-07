@@ -8,8 +8,6 @@ import type { SidecarCredentials } from "./sidecar-credentials"
 
 type Data = SidecarCredentials.Data
 
-type Connection = Data & { readonly pid?: number }
-
 /** `initial` may adopt a service the entry module found; `reconnect` always runs `Service.ensure`. */
 export type ConnectMode = "initial" | "reconnect"
 
@@ -59,10 +57,10 @@ export type Event =
   | { readonly type: "connection.requested"; readonly reply: Reply }
   | { readonly type: "reconnect.requested"; readonly reply: Reply }
   | { readonly type: "waiter.cancelled"; readonly reply: Reply }
-  | { readonly type: "probe.succeeded"; readonly attempt: number; readonly data: Connection }
-  | { readonly type: "connect.succeeded"; readonly attempt: number; readonly data: Connection }
+  | { readonly type: "probe.succeeded"; readonly attempt: number; readonly data: Data }
+  | { readonly type: "connect.succeeded"; readonly attempt: number; readonly data: Data }
   | { readonly type: "connect.failed"; readonly attempt: number; readonly error: Error }
-  | { readonly type: "verify.succeeded"; readonly attempt: number; readonly data: Connection }
+  | { readonly type: "verify.succeeded"; readonly attempt: number; readonly data: Data }
   | { readonly type: "verify.failed"; readonly attempt: number; readonly error: Error }
   | { readonly type: "service.replacing"; readonly attempt: number }
   | { readonly type: "service.exited"; readonly result: ServiceExit }
@@ -351,7 +349,7 @@ function without(replies: readonly Reply[], reply: Reply) {
 }
 
 function same(a: Data, b: Data) {
-  return a.url === b.url && a.password === b.password
+  return a.url === b.url && a.password === b.password && a.pid === b.pid
 }
 
 function unchanged(state: State): Transition {
@@ -365,8 +363,8 @@ function unchanged(state: State): Transition {
  */
 export const make = Effect.fn("BackgroundServiceMachine.make")(function* (input: {
   /** The compatible service the entry module found, if any. */
-  readonly probe: Effect.Effect<Connection | undefined, unknown>
-  readonly ensure: (mode: ConnectMode, replacing: () => void) => Effect.Effect<Connection, unknown>
+  readonly probe: Effect.Effect<Data | undefined, unknown>
+  readonly ensure: (mode: ConnectMode, replacing: () => void) => Effect.Effect<Data, unknown>
   readonly watch?: (pid: number, report: (result: ServiceExit) => void) => () => void
   readonly reportExit?: (result: ServiceExit) => void
   /** Called when the active service changes. */

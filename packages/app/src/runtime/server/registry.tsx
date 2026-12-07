@@ -151,7 +151,7 @@ export function resolveVisibleServers(input: {
 export namespace ServerConnection {
   type Base = { displayName?: string; label?: string }
 
-  export type HttpBase = typeof ServerHttpBase.Type
+  export type HttpBase = typeof ServerHttpBase.Type & { readonly pid?: number }
 
   // Regular web connections
   export type Http = typeof ServerHttp.Type
@@ -207,7 +207,7 @@ export namespace ServerConnection {
     conn.type === "plugin" && conn.authenticate(onConnected)
 
   /** The endpoint to probe, show or call; undefined while a contributed server is not ready. */
-  export const http = (conn: Any) => {
+  export const http = (conn: Any): HttpBase | undefined => {
     if (conn.type !== "plugin") return conn.http
 
     return conn.status.type === "ready" ? conn.status.http : undefined

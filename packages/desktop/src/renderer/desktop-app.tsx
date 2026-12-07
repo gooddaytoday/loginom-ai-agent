@@ -5,6 +5,7 @@ import {
   AppBaseProviders,
   AppInterface,
   currentRoute,
+  ErrorPage,
   PlatformProvider,
   preloadRoute,
   ServerConnection,
@@ -37,6 +38,7 @@ import {
   selectSplashDeep,
   selectStartupFailure,
   selectStartupLocale,
+  selectStartupRecoverable,
   selectStartupRevealed,
   transitionStartup,
   type StartupEffect,
@@ -70,6 +72,7 @@ export function DesktopApp(props: { api: ElectronAPI; version: string }) {
 
   function DesktopShell() {
     const pluginServers = usePluginServers()
+    const recovering = () => selectStartupRecoverable(startup.state())
 
     createEffect(() => {
       if (pluginServers.ready()) startup.dispatch({ type: "plugin-servers.ready" })
@@ -85,7 +88,7 @@ export function DesktopApp(props: { api: ElectronAPI; version: string }) {
         return data ? sidecarHttp(data) : undefined
       },
       undefined,
-      { equals: (a, b) => a?.url === b?.url },
+      { equals: (a, b) => a?.url === b?.url && a?.pid === b?.pid },
     )
 
     // One connection for the window's lifetime: the server SDK follows its `http` to a new origin in place.
@@ -111,6 +114,9 @@ export function DesktopApp(props: { api: ElectronAPI; version: string }) {
       <>
         <Show when={selectStartupFailure(startup.state())} keyed>
           {(failure) => {
+            // Keep the sidecar event stream and the in-flight onboarding state alive behind the error screen.
+            if (recovering()) return <ErrorPage error={localServerStartupError(failure.error)} />
+
             if (isLegacyMigrationFailure(failure.error))
               return <LegacyMigrationRecovery failure={failure.error} api={props.api} />
 
@@ -118,22 +124,25 @@ export function DesktopApp(props: { api: ElectronAPI; version: string }) {
           }}
         </Show>
         <Show when={selectInterfaceMounted(startup.state())}>
-          <AppInterface servers={servers()} router={router}>
-            <DesktopStartupReady dispatch={startup.dispatch} />
-            <DesktopFirstLaunchOnboarding
-              api={props.api}
-              initialUrl={initialUrl}
-              pending={selectFirstLaunch(startup.state())}
-              revealed={selectStartupRevealed(startup.state())}
-              dispatch={startup.dispatch}
-            />
-            <DesktopEffects api={props.api} />
-            <Suspense fallback={null}>
-              <Show when={activeSidecar()} keyed>
-                {(server) => <MigrationStatus server={server} />}
-              </Show>
-            </Suspense>
-          </AppInterface>
+          <div class={recovering() ? "hidden" : "contents"}>
+            <AppInterface servers={servers()} router={router}>
+              <DesktopStartupReady dispatch={startup.dispatch} />
+              <DesktopFirstLaunchOnboarding
+                api={props.api}
+                initialUrl={initialUrl}
+                pending={selectFirstLaunch(startup.state())}
+                sidecar={selectSidecar(startup.state())}
+                revealed={selectStartupRevealed(startup.state())}
+                dispatch={startup.dispatch}
+              />
+              <DesktopEffects api={props.api} />
+              <Suspense fallback={null}>
+                <Show when={activeSidecar()} keyed>
+                  {(server) => <MigrationStatus server={server} />}
+                </Show>
+              </Suspense>
+            </AppInterface>
+          </div>
         </Show>
       </>
     )

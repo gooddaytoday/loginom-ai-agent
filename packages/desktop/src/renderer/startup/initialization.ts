@@ -17,7 +17,7 @@ export function localServerStartupError(cause: unknown) {
 // The main process adds Authorization to sidecar requests (`wireRendererHeaders`); the renderer never
 // holds the password, and its GETs carry only CORS-safelisted headers so they skip the preflight.
 export function sidecarHttp(data: SidecarData) {
-  return { url: data.url }
+  return { url: data.url, pid: data.pid }
 }
 
 export function createSidecarResolver(input: {
@@ -38,6 +38,6 @@ export function createSidecarResolver(input: {
   }
 }
 
-function sameSidecar(current: SidecarData | undefined, next: SidecarData) {
-  return current?.url === next.url
+export function sameSidecar(current: SidecarData | undefined, next: SidecarData) {
+  return current?.url === next.url && current.pid === next.pid
 }

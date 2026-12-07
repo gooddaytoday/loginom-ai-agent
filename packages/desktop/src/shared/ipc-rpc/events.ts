@@ -75,9 +75,10 @@ export class PluginMenubarItemsChanged extends Schema.TaggedClass<PluginMenubarI
   { items: Schema.Array(PluginMenubarItem) },
 ) {}
 
-// Main adopted another background service origin; every window moves its sidecar requests to it.
+// Main adopted another background service, which may reuse the same origin.
 export class SidecarChanged extends Schema.TaggedClass<SidecarChanged>()("SidecarChanged", {
   url: Schema.String,
+  pid: Schema.optional(Schema.Int),
 }) {}
 
 export const DesktopEvent = Schema.Union([

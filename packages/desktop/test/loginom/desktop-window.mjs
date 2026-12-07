@@ -223,6 +223,73 @@ test("first launch offers Restart after the provider catalog keeps timing out", 
   await expectWindow(page.locator('[data-component="startup-overlay"]')).toBeHidden()
 })
 
+test("first launch replaces a service while its model catalog request is still pending", async (t) => {
+  const { app, page, profile, servicePids } = await launch(t, { firstLaunch: true })
+  const documents = await app.evaluate(({ app }) => app.getPath("documents"))
+  expect(documents.startsWith(profile + sep)).toBe(true)
+
+  const isCatalog = (url) =>
+    (url.pathname === "/api/provider" || url.pathname === "/api/model") &&
+    dirname(url.searchParams.get("location[directory]") ?? "") === documents
+
+  const releaseModel = Promise.withResolvers()
+  let provider
+  let model
+
+  await page.route(isCatalog, async (route) => {
+    const request = route.request()
+
+    if (new URL(request.url()).pathname === "/api/provider" && !provider) {
+      provider = request
+
+      return route.abort("connectionreset")
+    }
+
+    if (new URL(request.url()).pathname === "/api/model" && !model) {
+      model = request
+      await releaseModel.promise
+
+      return route.abort("connectionreset").catch(() => undefined)
+    }
+
+    return route.continue()
+  })
+
+  try {
+    const failed = page.waitForEvent("requestfailed", { predicate: (request) => request === provider, timeout })
+    await writeFile(join(profile, "start-service"), "")
+    await failed
+    await expect.poll(() => model?.url(), { timeout }).toBeDefined()
+
+    const pid = Number((await readFile(servicePids, "utf8")).trim())
+    expect(Number.isSafeInteger(pid) && pid > 1).toBe(true)
+
+    const cancelled = page.waitForEvent("requestfailed", { predicate: (request) => request === model, timeout })
+
+    const retried = page.waitForResponse(
+      (response) => {
+        const url = new URL(response.url())
+        const original = new URL(provider.url())
+
+        return (
+          url.pathname === original.pathname &&
+          url.search === original.search &&
+          url.origin !== original.origin &&
+          response.ok()
+        )
+      },
+      { timeout },
+    )
+
+    process.kill(pid, "SIGKILL")
+    await Promise.all([cancelled, retried])
+    await expectWindow(page.locator('[data-component="composer-editor"]')).toBeEditable()
+    await expectWindow(page.locator('[data-component="startup-overlay"]')).toBeHidden()
+  } finally {
+    releaseModel.resolve()
+  }
+})
+
 test("settings-ux: open Loginom from the sidebar, check and save settings", async (t) => {
   const { page } = await launch(t)
   const url = "https://loginom.example.invalid/"

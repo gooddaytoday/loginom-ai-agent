@@ -69,8 +69,7 @@ export const layer = Layer.effect(
         reportExit: (result) => writeCrash("background service exited unexpectedly", result),
         publish: (data) => {
           SidecarCredentials.set(data)
-          // Every window moves its requests and event stream to the new origin, not only the one that reconnected.
-          const event = new SidecarChanged({ url: data.url })
+          const event = new SidecarChanged(SidecarCredentials.ready(data))
           getMainWindows().forEach((win) => emitIpcEvent(win.webContents, event))
         },
         // Loginom AI Agent (B4.10): the app's quit waits for this stop (`lifecycle/index.ts`).

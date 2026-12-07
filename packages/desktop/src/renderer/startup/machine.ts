@@ -1,6 +1,7 @@
 import type { LayoutRoute, Locale } from "@opencode/app/desktop"
+import { ClientError } from "@opencode/client"
 import type { ServerReadyData } from "../../shared/ipc-contract"
-import { localServerStartupError } from "./initialization"
+import { localServerStartupError, sameSidecar } from "./initialization"
 
 /**
  * How long the window waits for the local server before it shows the error page. Main bounds its own start (two
@@ -24,6 +25,22 @@ export type LocaleGate = { readonly settled: false } | { readonly settled: true;
 /** Only the first-launch onboarding preview (`LOGINOM_AI_AGENT_TEST_ONBOARDING` on `/`) waits for the wordmark to draw. */
 export type DrawingPhase = "not-needed" | "pending" | "running" | "done"
 
+type HydratingStartup = {
+  readonly status: "hydrating"
+  readonly initialUrl: string
+  readonly reducedMotion: boolean
+  readonly route: LayoutRoute
+  readonly firstLaunch: boolean
+  readonly locale: LocaleGate
+  readonly themeApplied: boolean
+  readonly sidecar: ServerReadyData
+  readonly routePreloaded: boolean
+  readonly onboardingDone: boolean
+  readonly onboardingRetryStarted: boolean
+  readonly tabsReady: boolean
+  readonly drawing: DrawingPhase
+}
+
 /**
  * The window's startup splash, from the first render to the revealed app. The app interface mounts once the server,
  * the first-launch decision, the locale and the plugin servers are known (`hydrating`); the splash fades out once the
@@ -45,21 +62,7 @@ export type StartupState =
       readonly routePreloaded: boolean
       readonly drawing: DrawingPhase
     }
-  | {
-      readonly status: "hydrating"
-      readonly initialUrl: string
-      readonly reducedMotion: boolean
-      readonly route: LayoutRoute
-      readonly firstLaunch: boolean
-      readonly locale: LocaleGate
-      readonly themeApplied: boolean
-      readonly sidecar: ServerReadyData
-      readonly routePreloaded: boolean
-      readonly onboardingDone: boolean
-      readonly onboardingRetryStarted: boolean
-      readonly tabsReady: boolean
-      readonly drawing: DrawingPhase
-    }
+  | HydratingStartup
   | {
       readonly status: "fading"
       readonly initialUrl: string
@@ -80,6 +83,7 @@ export type StartupState =
       readonly status: "failed"
       /** `undefined` when the error boundary already caught the error itself. */
       readonly failure: { readonly error: unknown } | undefined
+      readonly resume?: HydratingStartup
       readonly locale: LocaleGate
       readonly themeApplied: boolean
     }
@@ -104,7 +108,7 @@ export type StartupEvent =
   | { readonly type: "hydration.timed-out" }
   | { readonly type: "onboarding.timed-out" }
   | { readonly type: "fade.timed-out" }
-  | { readonly type: "startup.failed"; readonly error: unknown }
+  | { readonly type: "startup.failed"; readonly error: unknown; readonly sidecar?: ServerReadyData }
   | { readonly type: "boundary.tripped" }
   | { readonly type: "disposed" }
 
@@ -176,13 +180,14 @@ export function transitionStartup(state: StartupState, event: StartupEvent): Sta
 
   // The theme notification and the phase timer follow from the state itself, so every path keeps them in step.
   const timer = activeTimer(next.state)
+  const restartHydration = event.type === "sidecar.changed" && state.status === "hydrating" && !state.onboardingDone
 
   return {
     state: next.state,
     effects: [
       ...next.effects,
       ...(themeNotified(state) || !themeNotified(next.state) ? [] : [{ type: "notify-theme-ready" } as const]),
-      ...(timer === activeTimer(state)
+      ...(timer === activeTimer(state) && !restartHydration
         ? []
         : [
             { type: "cancel-timer" } as const,
@@ -207,10 +212,36 @@ function step(state: StartupState, event: StartupEvent): StartupTransition {
     return state.status === "booting" ? mount({ ...state, locale }) : to({ ...state, locale })
   }
 
-  if (state.status === "failed") return unchanged(state)
+  if (state.status === "failed") {
+    const resume = state.resume
+
+    if (!resume) return unchanged(state)
+
+    if (event.type === "sidecar.changed" && !sameSidecar(resume.sidecar, event.data))
+      return to({
+        ...resume,
+        sidecar: event.data,
+        themeApplied: state.themeApplied,
+        onboardingRetryStarted: false,
+        // The error screen removes the splash. A preview drawing in progress starts again on recovery.
+        drawing: resume.drawing === "running" ? "pending" : resume.drawing,
+      })
+
+    // The interface is still mounted and can finish preloading its route and restoring tabs.
+    if (event.type === "route.preloaded" || event.type === "route.changed" || event.type === "tabs.ready") {
+      const next = step(resume, event).state
+
+      if (next.status === "hydrating" && next !== resume) return to({ ...state, resume: next })
+    }
+
+    return unchanged(state)
+  }
 
   if (event.type === "sidecar.changed") {
-    if (state.sidecar?.url === event.data.url) return unchanged(state)
+    if (sameSidecar(state.sidecar, event.data)) return unchanged(state)
+
+    if (state.status === "hydrating" && !state.onboardingDone)
+      return to({ ...state, sidecar: event.data, onboardingRetryStarted: false })
 
     return state.status === "booting" ? mount({ ...state, sidecar: event.data }) : to({ ...state, sidecar: event.data })
   }
@@ -235,7 +266,27 @@ function step(state: StartupState, event: StartupEvent): StartupTransition {
   }
 
   // Once the app shows, a late startup failure must not replace the working window with the error page.
-  if (event.type === "startup.failed") return fail(state, { error: event.error })
+  if (event.type === "startup.failed") {
+    if (
+      state.status === "hydrating" &&
+      !state.onboardingDone &&
+      event.sidecar &&
+      event.error instanceof ClientError &&
+      event.error.reason === "Transport"
+    ) {
+      if (!sameSidecar(state.sidecar, event.sidecar)) return to({ ...state, onboardingRetryStarted: false })
+
+      return to({
+        status: "failed",
+        failure: { error: event.error },
+        resume: state,
+        locale: state.locale,
+        themeApplied: state.themeApplied,
+      })
+    }
+
+    return fail(state, { error: event.error })
+  }
 
   if (event.type === "drawing.started")
     return state.drawing === "pending" ? to({ ...state, drawing: "running" }) : unchanged(state)
@@ -418,21 +469,34 @@ export function selectStartupFailure(state: StartupState) {
   return state.status === "failed" ? state.failure : undefined
 }
 
+export function selectStartupRecoverable(state: StartupState) {
+  return state.status === "failed" && state.resume !== undefined
+}
+
 /** The splash is fading out or gone, so the user can see and use the app. */
 export function selectStartupRevealed(state: StartupState) {
   return state.status === "fading" || state.status === "revealed"
 }
 
 export function selectInterfaceMounted(state: StartupState) {
-  return state.status === "hydrating" || state.status === "fading" || state.status === "revealed"
+  return (
+    state.status === "hydrating" ||
+    state.status === "fading" ||
+    state.status === "revealed" ||
+    selectStartupRecoverable(state)
+  )
 }
 
 export function selectSidecar(state: StartupState) {
-  return state.status === "failed" || state.status === "disposed" ? undefined : state.sidecar
+  if (state.status === "failed") return state.resume?.sidecar
+
+  return state.status === "disposed" ? undefined : state.sidecar
 }
 
 /** Whether this window runs first-launch onboarding, read once when the app interface mounts. */
 export function selectFirstLaunch(state: StartupState) {
+  if (state.status === "failed") return state.resume?.firstLaunch ?? false
+
   return (state.status === "hydrating" || state.status === "fading" || state.status === "revealed") && state.firstLaunch
 }
 

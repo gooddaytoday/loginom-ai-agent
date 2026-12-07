@@ -2,6 +2,8 @@ export { AppBaseProviders, AppInterface, preloadRoute } from "./app"
 
 export { useCommand } from "./shell/commands/command"
 
+export { ErrorPage } from "./shell/errors/error"
+
 export { currentRoute, type LayoutRoute, useCurrentRoute } from "./shell/state/layout"
 
 export { loadLocaleDict, normalizeLocale, type Locale, useLanguage } from "./runtime/i18n/language"

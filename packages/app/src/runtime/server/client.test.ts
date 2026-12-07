@@ -129,3 +129,57 @@ test("rotates the HTTP client with the endpoint", async () => {
     },
   ])
 })
+
+test("aborts a pending model response when the desktop service is replaced on the same origin", async () => {
+  const http = { url: "http://127.0.0.1:4100", pid: 100 }
+  const first = Promise.withResolvers<Request>()
+  const requests: string[] = []
+
+  const transport = createServerTransport({
+    http,
+    sidecar: true,
+    fetch: Object.assign(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const request = new Request(input, init)
+        const path = new URL(request.url).pathname
+        requests.push(path)
+
+        if (path === "/api/model")
+          return new Response(
+            new ReadableStream(
+              {
+                start(controller) {
+                  request.signal.addEventListener("abort", () => controller.error(request.signal.reason), {
+                    once: true,
+                  })
+                },
+                pull() {
+                  first.resolve(request)
+                },
+              },
+              { highWaterMark: 0 },
+            ),
+            { headers: { "content-type": "application/json" } },
+          )
+
+        return Response.json({ location: { directory: "/project" }, data: [] })
+      },
+      { preconnect() {} },
+    ),
+  })
+
+  try {
+    const location = { directory: "/project" }
+    const pending = Promise.allSettled([transport.api.model.list({ location })])
+    const request = await first.promise
+
+    transport.update({ ...http, pid: 200 })
+
+    expect(request.signal.aborted).toBe(true)
+    await expect(transport.api.provider.list({ location })).resolves.toMatchObject({ data: [] })
+    expect(await pending).toMatchObject([{ status: "rejected", reason: { reason: "Transport" } }])
+    expect(requests).toEqual(["/api/model", "/api/provider"])
+  } finally {
+    transport.dispose()
+  }
+})
