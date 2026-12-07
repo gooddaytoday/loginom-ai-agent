@@ -599,18 +599,18 @@ export async function createBridge(config, session, { browserTransport: managedB
       return pkg?.persisted === true && pkg.read_only !== true && packageCopyPath(pkg.path)
         && copies.matchesCreatedPackageVersion(pkg.path, openedVersion).catch(() => false);
     }
-    function rememberCreatedWorkspace(prepared, sequence, binding) {
+    function rememberCreatedWorkspace(prepared, binding) {
       if (!Number.isSafeInteger(binding?.id) || prepared !== session.metadata.workspacePreparation?.state) return;
-      createdWorkspace = {sequence, path:prepared.package_ref.path, documentID:prepared.document_id, bindingId:binding.id};
+      createdWorkspace = {path:prepared.package_ref.path, documentID:prepared.document_id, bindingId:binding.id};
     }
     async function ownsCreatedWorkspace(prepared, signal) {
       const owner = createdWorkspace;
       const pkg = prepared?.package_ref;
       const samePreparedPackage = owner && pkg?.persisted === true && pkg.read_only !== true
         && pkg.path === owner.path && prepared.document_id === owner.documentID;
-      if (!samePreparedPackage || owner.sequence <= packageSaveFloor) return false;
+      if (!samePreparedPackage) return false;
       const binding = await readEditBinding(prepared, signal);
-      return binding?.id === owner.bindingId && owner === createdWorkspace && owner.sequence > packageSaveFloor
+      return binding?.id === owner.bindingId && owner === createdWorkspace
         && prepared === session.metadata.workspacePreparation?.state;
     }
     let verifiedCreatedOpen;
@@ -639,7 +639,7 @@ export async function createBridge(config, session, { browserTransport: managedB
       const currentPreparation = floor === packageSaveFloor && prepared === session.metadata.workspacePreparation?.state;
       if (!versionMatches || !currentPreparation) return;
       // Keep edit access on this tab even if a later overwrite check fails.
-      rememberCreatedWorkspace(prepared, receiptSequence.next(), binding);
+      rememberCreatedWorkspace(prepared, binding);
       return 'created_version';
     }
     async function matchesDirtySaveVersion(prepared) {
@@ -888,6 +888,9 @@ export async function createBridge(config, session, { browserTransport: managedB
                   && (state.operation_id !== previous?.operation_id || state.document_id !== previous?.state?.document_id)) {
                 packageSaveFloor = receiptOrdinal;
                 const path = preparationRequest.package_path;
+                // Edit access follows the live package across repeated Prepare calls.
+                if (createdWorkspace && (createdWorkspace.documentID !== state.document_id || createdWorkspace.path !== path))
+                  createdWorkspace = null;
                 if (verifiedOpen || verifiedCreatedOpen?.documentId !== state.document_id || verifiedCreatedOpen?.path !== path)
                   verifiedCreatedOpen = verifiedOpen;
                 openedPackage = preparationRequest.intent === 'open_package' && state.package_ref?.persisted === true
@@ -917,7 +920,7 @@ export async function createBridge(config, session, { browserTransport: managedB
                     && state.document_id === admission.document_id && state.loginom_account === binding.account
                     && state.workflow_ref.workflow_id === admission.workflow_id && state.workflow_ref.tab_tid === binding.tabTid
                     && path === admission.path && state.package_ref.persisted === true && state.package_ref.read_only !== true) {
-                  rememberCreatedWorkspace(state,admission.sequence,await readEditBinding(state, extra.signal));
+                  rememberCreatedWorkspace(state,await readEditBinding(state, extra.signal));
                   const version=admission.confirmedFileVersion;
                   const savedState=version && await readSavedState(admission).catch(()=>null);
                   if (savedState?.modified === false) {
@@ -1390,7 +1393,7 @@ export async function createBridge(config, session, { browserTransport: managedB
             if (newlyConfirmed && admission.tracksCreatedPackage && savedOutcome.cleanup_complete === true) {
               const bound = normalizedWorkspace ?? (!rebind && session.metadata.workspacePreparation?.state);
               if (bound?.package_ref?.path === admission.path)
-                rememberCreatedWorkspace(bound,admission.sequence,await readEditBinding(bound, extra.signal));
+                rememberCreatedWorkspace(bound,await readEditBinding(bound, extra.signal));
             }
             if (userProfile && newlyConfirmed)
               for (const continuation of saveContinuations) userWorkflows.remember(continuation);

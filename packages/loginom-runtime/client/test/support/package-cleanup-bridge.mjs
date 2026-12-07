@@ -75,6 +75,10 @@ class ExternalClient {
         tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-5',prefix:'MF;TF-5'});
       if(this.f.openNavigationPath)value.workflow_ref.navigation_path=this.f.openNavigationPath;
       if(this.f.alreadyOpen&&this.f.scenario==='opened-clean')value.effect_possible=false;
+      if(request.operationId==='repeat-open'){
+        value.operation_id=request.operationId;
+        value.workflow_ref.workflow_id='reprepared-workflow';
+      }
       if(['draft-navigated','draft-nav-refused','draft-nav-exit'].some(p=>this.f.scenario.startsWith(p)))value.package_ref={path:null,persisted:false};
       if(this.f.native)value={status:'NOT_READY',reason:'PACKAGE_OPEN_REJECTED',phase:'exact_workflow_ready',
         target,authenticated:true,created_draft:false,effect_possible:true,operation_id:'prepare',session_id:'own-session'};
@@ -104,7 +108,9 @@ class ExternalClient {
     }
     else if(code.includes("action_key:'workspace.edit_binding'"))value={
       status:'SUCCEEDED',phase:'observed',action_key:'workspace.edit_binding',action_revision:'1',
-      effect_possible:false,error:null,trace:[],output:{id:this.f.nativePackageId??1,fresh:this.f.freshOpen},
+      effect_possible:false,error:null,trace:[],
+      output:this.f.editBindingDirty&&code.includes('"requireClean":true')
+        ? null : {id:this.f.nativePackageId??1,fresh:this.f.freshOpen},
     };
     else if(this.f.manualGraph&&code.includes("action_key:'workspace.step'"))value={
       status:'SUCCEEDED',phase:'observed',action_key:'workspace.step',action_revision:'1',
@@ -1855,6 +1861,8 @@ for(const scenario of ['different graph','matching graph','matching graph with r
   'an already-open package after restart requires a copy even if the file is verified',
   'Loginom restart reuses the tab ID with a different package instance',
   'Save As from a verified reopened tab','Save As from a verified reopened tab after a disk change',
+  'Save As from a verified reopened tab after repeating Prepare',
+  'Save As from a verified reopened tab after repeating Prepare and a disk change',
   'legacy unverified Save requires a copy','legacy unbound file version requires a copy',
   'Save As inspect with different bytes at the first observation',
   'Save As inspect with different bytes at confirmation','Save As inspect without version evidence',
@@ -1877,7 +1885,8 @@ test('checkpoint access for an agent-created package: '+scenario,async t=>{
   const alreadyOpenAfterRestart=scenario.startsWith('an already-open package after restart');
   const reusedTabAfterLoginomRestart=scenario.startsWith('Loginom restart reuses the tab ID');
   const saveFromReopenedTab=scenario.startsWith('Save As from a verified reopened tab');
-  const diskChangeWithOpenTab=scenario==='Save As from a verified reopened tab after a disk change';
+  const diskChangeWithOpenTab=saveFromReopenedTab&&scenario.endsWith('a disk change');
+  const repeatOpen=saveFromReopenedTab&&scenario.includes('repeating Prepare');
   const saveAsAdvice=scenario==='what to do after an unverified replacement refusal';
   const replacedBeforeInspection=scenario.startsWith('P6');
   const replacedBeforeDirtyCheckpoint=scenario==='dirty after replacing saved bytes';
@@ -1987,6 +1996,17 @@ test('checkpoint access for an agent-created package: '+scenario,async t=>{
   }
   const followupAllowed=scenario==='dirty after verified Save As';
   const open={intent:'open_package',package_path:path};
+  async function prepareAgain(client,workspace){
+    f.alreadyOpen=true;
+    const reply=await client.callTool({name:'dock_prepare',arguments:{...open,operation_id:'repeat-open'}});
+    const next=JSON.parse(reply.content[0].text).workspace;
+    assert.equal(next?.status,'READY',reply.content[0].text);
+    assert.equal(next.effect_possible,false);
+    assert.equal(next.document_id,workspace.document_id);
+    assert.equal(next.workflow_ref.tab_tid,workspace.workflow_ref.tab_tid);
+    assert.equal(next.package_ref.path,workspace.package_ref.path);
+    return next;
+  }
   const finishSave=dirty&&scenario!=='dirty across runtime restart'?async(client,reply)=>{
     const advice=JSON.parse(reply.content.find(block=>block.text?.startsWith('{"kind":"dock_saved_package_state"')).text);
     assert.equal(advice.modified,true);
@@ -2178,6 +2198,8 @@ test('checkpoint access for an agent-created package: '+scenario,async t=>{
       // The Loginom session and package instance changed while the tab ID and file path stayed the same.
       f.nativePackageId=2;
       assertCopyRequired(await editNode(client,workspace,'edit-replaced-tab'));
+      const rebound=await prepareAgain(client,workspace);
+      assertCopyRequired(await editNode(client,rebound,'edit-reprepared-replaced-tab'));
     });
     assert.equal(saved.status,'NOT_APPLIED',JSON.stringify(saved));
     assert.equal(f.saves,1);
@@ -2192,6 +2214,10 @@ test('checkpoint access for an agent-created package: '+scenario,async t=>{
       const firstEdit=await editNode(client,workspace,'edit-verified-version');
       assert.equal(firstEdit.structuredContent?.status,'SUCCEEDED',JSON.stringify(firstEdit));
       if(changedFile)serverBytes=f.savedFixture=changedFile;
+      if(repeatOpen){
+        f.editBindingDirty=true;
+        workspace=await prepareAgain(client,workspace);
+      }
       nextEdit=await editNode(client,workspace,'edit-same-tab-again');
       if(changedFile){
         const reply=await client.callTool({name:'dock_action_run',arguments:{
