@@ -27,6 +27,8 @@ for (const scenario of ["foreign-socket", "natural-exit", "browser-log", "reply-
   await mkdir(join(directory, "client/lib"), { recursive: true })
   for (const name of ["artifact-delivery-timeout", "browser-downloads", "step-progress", "package-copy", "loginom-feed-metadata"])
     await copyFile(new URL(`../client/lib/${name}.mjs`, import.meta.url), join(directory, "client/lib", `${name}.mjs`))
+  await writeFile(join(directory, "client/lib/saved-package-reader.mjs"),
+    `export * from ${JSON.stringify(new URL("../client/lib/saved-package-reader.mjs", import.meta.url).href)};`)
   const files = {
     "src/resources.mjs": "export async function verifyResources() { return {manifestHash:'fixture',manifest:{}} }",
     "src/connection-check.mjs": `import { writeFile } from 'node:fs/promises';
