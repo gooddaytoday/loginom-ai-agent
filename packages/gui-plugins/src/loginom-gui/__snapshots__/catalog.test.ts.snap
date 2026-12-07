@@ -17,7 +17,7 @@ exports[`loginom-automation: catalog permissions and compatibility against the s
     "  package-docs; обычные справочные вопросы используют Help без этого skill.",
     "  Каждый запрос о сценарии или пакете Loginom начинай с активации этого skill:",
     "  разрешение действует только на текущий запрос.",
-    "compatibility: Loginom AI Agent Linux Desktop и standalone CLI; Loginom 7.4.2, управляемый runtime user-v1 и справка Loginom Dock.",
+    "compatibility: Loginom AI Agent Desktop (Linux x64, Windows x64, macOS arm64) и standalone CLI; Loginom 7.4.2, управляемый runtime user-v1 и справка Loginom Dock.",
   ],
   "ru": {
     "can": "Подсказать агенту, как собрать сценарий с помощью разрешённых инструментов Loginom.",
@@ -49,7 +49,7 @@ exports[`package-docs: catalog permissions and compatibility against the shipped
     "  Пакет не изменяется; браузер и поиск пакета на сервере запрещены.",
     "  Если известен только серверный путь, сразу запросить локальный .lgp.",
     "  Справка Loginom из поставки нужна для описания назначения обработчиков.",
-    "compatibility: Loginom AI Agent Linux Desktop и standalone CLI с package_docs_run; локальный .lgp и справка Loginom из поставки. Генератор использует поставляемый Node, без Python, LibreOffice и браузера.",
+    "compatibility: Loginom AI Agent Desktop (Linux x64, Windows x64, macOS arm64) и standalone CLI с package_docs_run; локальный .lgp и справка Loginom из поставки. Генератор использует поставляемый Node, без Python, LibreOffice и браузера.",
     "metadata:",
     "  loginom-generated: scripts/package-docs.mjs",
   ],
