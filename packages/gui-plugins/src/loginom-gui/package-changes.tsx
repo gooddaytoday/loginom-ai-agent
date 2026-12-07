@@ -316,7 +316,7 @@ export function PackageChangesCard(props: {
 
     if (value.kind === "draft") return card().copyPath
 
-    if (value.kind === "saved" || value.kind === "replaced" || value.kind === "restored") return value.path
+    if (value.kind === "saved" || value.kind === "replaced" || value.kind === "restored" || value.kind === "recovered") return value.path
   }
 
   const connected = () => {
@@ -648,6 +648,7 @@ export function PackageChangesCard(props: {
   const status = () => {
     const value = outcome()
     if (pendingReplacement() && value.kind !== "replaced" && value.kind !== "restored") return ctx.t("changes.loading")
+    if ("recovered" in value && value.recovered) return ctx.t("changes.recovered")
 
     switch (value.kind) {
       case "draft":
@@ -658,6 +659,8 @@ export function PackageChangesCard(props: {
         return ctx.t("changes.replaced", { path: value.backupPath })
       case "restored":
         return ctx.t("changes.restored")
+      case "recovered":
+        return ctx.t("changes.error.originalRecovered")
       case "discarded":
         return ctx.t("changes.discarded")
       case "stale":

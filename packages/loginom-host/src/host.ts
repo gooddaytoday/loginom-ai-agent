@@ -1512,7 +1512,9 @@ export async function createLoginomHost(options: {
       }
       for (const entry of writes.pending(chat)) {
         const action = entry.operation === "dock_prepare" ? "begin"
-          : entry.operation === "packageCopy.save-version" ? "save-version" : undefined
+          : entry.operation === "packageCopy.save-version" ? "save-version"
+          : entry.operation === "packageCopy.replace-original" ? "replace-original"
+          : entry.operation === "packageCopy.restore-previous" ? "restore-previous" : undefined
         if (!action || !entry.copyRetryKey || entry.copyScope !== scope || entry.server !== server ||
             !writes.reserveCheck(entry)) continue
         try {
@@ -1520,6 +1522,7 @@ export async function createLoginomHost(options: {
             id: entry.id, action, retryKey: entry.copyRetryKey, operationId: entry.receipt.operationID,
           }, 75_000).catch(() => undefined)
           if (result === "rolled_back") await writes.finish(entry, "not_applied")
+          else if (result === "applied") await writes.finish(entry, "applied")
           else if (result !== "not_applicable") {
             if (Schema.is(Schema.Struct({ failure: CopyRollbackBlocked }))(result)) return result.failure
             return { code: "state_check_required" as const, data: {} }

@@ -1,4 +1,4 @@
-import { copyRecordID, copyRevision, packageCopySaveKey, pendingReplacement, readPackageCopyJournal, readPackageCopyStatus, replacementCard, replacementFingerprint } from '../../src/package-copy-source.mjs';
+import { copyRecordID, copyRevision, legacyCopyTarget, packageCopySaveKey, pendingReplacement, readPackageCopyJournal, readPackageCopyStatus, replacementCard, replacementFingerprint } from '../../src/package-copy-source.mjs';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { mkdir, open, rename } from 'node:fs/promises';
 import { posix, dirname } from 'node:path';
@@ -29,6 +29,12 @@ const abortBeforeDispatch = signal => {
 const busy = path => new PackageCopyError('package_busy', {packagePath:path, kind:'other_loginom_session'});
 const stage = path => posix.join(posix.dirname(path), '.agent-copy-' + randomUUID() + '.part');
 const isStagedCopyWrite = action => action === 'begin' || action === 'save-version';
+const isReplacement = action => action === 'replace-original' || action === 'restore-previous';
+function replacementRetryKey(state, action, input) {
+  const omitRecord = legacyCopyTarget(state, {action,...input});
+  return createHash('sha256').update(JSON.stringify(['packageCopy', {action,...input}],
+    (field, value) => omitRecord && field === 'recordID' ? undefined : value)).digest('hex');
+}
 function cleanupPath(part, id) {
   if (!/^package-copy-[a-f0-9-]{36}$/.test(id)) throw uncertain();
   // The journal's operation ID lets the next attempt find the same file after a lost reply.
@@ -147,6 +153,38 @@ export function createPackageCopy({ file, root, storage, checkpoint, record }) {
     await persist(settled);
     return settled;
   }
+  async function recoverReplacement(state, observed) {
+    const {pending, ...previous} = state;
+    const {fileReplacement, before, after, id, action} = pending;
+    const {path, backupPath, displaced, tombstone} = fileReplacement;
+    let recovery = pending.recovery;
+    if (!recovery) {
+      // The displaced path belongs to this admission. A different hash here is
+      // the newer original captured by MoveFile, so it takes precedence over the backup.
+      const from = observed[displaced] !== null ? displaced
+        : observed[tombstone] === before[path] ? tombstone
+        : observed[backupPath] === after[backupPath] ? backupPath : undefined;
+      if (!from) throw uncertain();
+      recovery = {from, hash:observed[from]};
+      pending.recovery = recovery;
+      // If the recovery move itself loses its reply, verify that same hash on retry.
+      await persist({...previous, pending});
+    }
+    await storage.recoverReplacement(fileReplacement, recovery, after[path]);
+    const backupVerified = await storage.digest(backupPath) === after[backupPath];
+    const restored = action === 'restore-previous' && recovery.hash === after[path] && backupVerified;
+    const settled = restored ? pending.next : previous;
+    if (action === 'replace-original' && backupVerified && recovery.hash === before[path])
+      settled.preparedBackups = {...previous.preparedBackups, [path]:{path:backupPath, hash:before[path]}};
+    const receipt = {id, action, path, hash:recovery.hash, review:pending.review ?? previous.backups?.[backupPath]?.review,
+      retryKey:replacementRetryKey(state, action, pending.input),
+      outcome:restored ? 'applied' : 'rolled_back', conflict:!restored && recovery.hash !== before[path]};
+    settled.lastReplacementRecovery = receipt;
+    await event(pending, restored ? 'package_copy_reconciled' : 'package_copy_not_applied',
+      {reason:'original_recovered', sha256:recovery.hash});
+    await persist(settled);
+    return settled;
+  }
   async function reconcile(state, retry, signal, autoRollback = true) {
     const {pending, ...previous} = state;
     if (!pending) return state;
@@ -171,6 +209,15 @@ export function createPackageCopy({ file, root, storage, checkpoint, record }) {
       const rolledBack = await rollbackStagedWrite(state).catch(rollbackFailure);
       if (rolledBack) return rolledBack;
     }
+    if (fileReplacement && autoRollback && !signal?.aborted) {
+      const {path, backupPath, displaced, tombstone} = fileReplacement;
+      if (pending.recovery || !await storage.exists(path)) {
+        // Repair the original even when the version being installed has changed or disappeared.
+        const observed = {};
+        if (!pending.recovery) for (const file of [displaced, tombstone, backupPath]) observed[file] = await storage.digest(file);
+        return recoverReplacement(state, observed).catch(rollbackFailure);
+      }
+    }
     const backupStage = pending.nativeSave && !pending.nativeSave.restore && pending.backupOnly;
     const part = fileReplacement?.backupPart ?? (isStagedCopyWrite(pending.action) || backupStage ? pending.paths.at(-1) : undefined);
     const paths = Object.keys(pending.before);
@@ -187,8 +234,12 @@ export function createPackageCopy({ file, root, storage, checkpoint, record }) {
     const verification = pending.nativeSave;
     const applied = stagingSettled && matches(pending.after) && (!verification || pending.verifiedHash
       || observed[verification.path] !== pending.before[verification.path]);
-    const before = stagingSettled && matches(pending.before);
-    const backupOnly = stagingSettled && matches(pending.backupOnly);
+    // A competing save detected before capture can change only the original.
+    // All staged paths must still be empty before clearing the admission.
+    const currentOriginal = fileReplacement && observed[fileReplacement.path];
+    const originalUncaptured = currentOriginal && {[fileReplacement.path]:currentOriginal};
+    const before = stagingSettled && matches({...pending.before, ...originalUncaptured});
+    const backupOnly = stagingSettled && pending.backupOnly && matches({...pending.backupOnly, ...originalUncaptured});
     if (!applied && (!before && !backupOnly || pending.closesDraft)) {
       if (retry?.action !== pending.action || signal?.aborted ||
           pending.review && ['discard', 'save-version'].includes(pending.action) && retry.input.revision !== pending.review ||
@@ -298,8 +349,9 @@ export function createPackageCopy({ file, root, storage, checkpoint, record }) {
   }
   async function run(action, input = {}, signal, beginWriteID, onFileChanged) {
     abortBeforeDispatch(signal);
-    const journal = await read();
+    let journal = await read();
     if (action === 'check-save') {
+      if (journal.pending?.fileReplacement) journal = await reconcile(journal, undefined, signal);
       const {pending} = journal;
       if (pending && (pending.action !== 'save-version' || pending.review !== input.revision ||
           pending.input?.fingerprint !== input.fingerprint || journal.copy?.path !== input.copyPath)) throw copyChanged();
@@ -316,6 +368,9 @@ export function createPackageCopy({ file, root, storage, checkpoint, record }) {
     }
     // The optional review on a Save reply has no budget to reconcile other writes.
     const state = action === 'review' && input.deadlineAt !== undefined ? journal : await reconcile(journal, {action, input}, signal);
+    const recovery = state.lastReplacementRecovery;
+    if (recovery?.conflict && recovery.action === action && recovery.retryKey === replacementRetryKey(state, action, input))
+      throw new PackageCopyError('original_recovered');
     const operationId = action === 'save-version' ? input.operationId : undefined;
     if (operationId && state.saveVersionResults && Object.hasOwn(state.saveVersionResults, operationId))
       return state.saveVersionResults[operationId];
@@ -571,6 +626,7 @@ export function createPackageCopy({ file, root, storage, checkpoint, record }) {
 
     async function replace({path, source, sourceHash, previous, backupPath, next, review, replacement,
       restore = false, reuseBackup = false, result}) {
+      if (next.lastReplacementRecovery?.path === path) delete next.lastReplacementRecovery;
       if (next.createdPackages?.[path]) {
         next.createdPackages = {...next.createdPackages};
         delete next.createdPackages[path];
@@ -617,8 +673,17 @@ export function createPackageCopy({ file, root, storage, checkpoint, record }) {
     rollback({id, action, retryKey, operationId}, signal) {
       return enqueue(async () => {
         abortBeforeDispatch(signal);
-        if (typeof id !== 'string' || !isStagedCopyWrite(action)) return 'not_applicable';
+        if (typeof id !== 'string' || (!isStagedCopyWrite(action) && !isReplacement(action))) return 'not_applicable';
         const state = await read();
+        if (isReplacement(action)) {
+          const {pending, lastReplacementRecovery} = state;
+          if (!pending && lastReplacementRecovery?.retryKey === retryKey) return lastReplacementRecovery.outcome;
+          if (pending?.action !== action || !pending.fileReplacement ||
+              retryKey !== replacementRetryKey(state, action, pending.input) ||
+              !pending.recovery && await storage.exists(pending.fileReplacement.path)) return 'not_applicable';
+          const settled = await reconcile(state, undefined, signal);
+          return settled.lastReplacementRecovery?.id === pending.id ? settled.lastReplacementRecovery.outcome : 'not_applicable';
+        }
         if (state.lastRolledBackWrite === id) return 'rolled_back';
         const {pending} = state;
         if (pending?.action !== action) return 'not_applicable';

@@ -38,6 +38,8 @@ const errors = {
   access_denied: standard(CopyAccessDenied),
   copy_missing: empty,
   copy_changed: empty,
+  package_identity_mismatch: empty,
+  original_recovered: empty,
   not_applied: empty,
   package_too_large: empty,
   state_check_required: empty,
@@ -127,6 +129,10 @@ export function registerPackageCopy(ctx: Plugin.Context, access: {
         return call.error(code, "Копия пакета не найдена.", {})
       case "copy_changed":
         return call.error(code, "Пакет изменился после сверки карточки.", {})
+      case "package_identity_mismatch":
+        return call.error(code, "Не удалось подтвердить, что версия относится к исходному пакету. Проверьте GUID пакета в XML и BIN.", {})
+      case "original_recovered":
+        return call.error(code, "Исходный пакет восстановлен после прерванной операции. Для повторной замены нужна актуальная сверка.", {})
       case "not_applied":
         return call.error(code, "Операция не применена. Проверьте доступность пакета и его текущую версию.", {})
       case "package_too_large":

@@ -81,6 +81,10 @@ export function rpcFailure(failure: typeof RpcError.Type | undefined, action?: A
       return "noCopy"
     case "copy_changed":
       return "stale"
+    case "package_identity_mismatch":
+      return "identityMismatch"
+    case "original_recovered":
+      return "originalRecovered"
     case "not_applied":
       return "notApplied"
     case "package_too_large":

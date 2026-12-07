@@ -24,28 +24,29 @@ export async function withSavedPackage(bytes, xmlBudget, read, limitError='PACKA
       if(xmlBudget!==undefined&&members.has(name))throw Error('Duplicate saved package member');
       members.set(name,entry);
     }
-    const xml=async name=>{
+    const member=async name=>{
       signal?.throwIfAborted();
       const entry=members.get(normalized(name));
       if(!entry?.getData)return undefined;
-      const bounded=xmlBudget!==undefined;
-      let bytes;
-      if(!bounded)bytes=await entry.getData(new Uint8ArrayWriter());
-      else{
-        xmlBudget-=entry.uncompressedSize;
-        if(xmlBudget<0)throw Error(limitError);
-        bytes=new Uint8Array(entry.uncompressedSize);
-        let offset=0;
-        await entry.getData(new WritableStream({write(chunk){
-          if(offset+chunk.byteLength>bytes.byteLength)throw Error(limitError);
-          bytes.set(chunk,offset);
-          offset+=chunk.byteLength;
-        }}),{checkSignature:true,signal});
-        if(offset!==bytes.byteLength)throw Error('PACKAGE_DOCS_XML_INVALID');
-      }
+      if(xmlBudget===undefined)return entry.getData(new Uint8ArrayWriter());
+      xmlBudget-=entry.uncompressedSize;
+      if(xmlBudget<0)throw Error(limitError);
+      const bytes=new Uint8Array(entry.uncompressedSize);
+      let offset=0;
+      await entry.getData(new WritableStream({write(chunk){
+        if(offset+chunk.byteLength>bytes.byteLength)throw Error(limitError);
+        bytes.set(chunk,offset);
+        offset+=chunk.byteLength;
+      }}),{checkSignature:true,signal});
+      if(offset!==bytes.byteLength)throw Error('PACKAGE_DOCS_XML_INVALID');
+      return bytes;
+    };
+    const xml=async name=>{
+      const bytes=await member(name);
+      if(!bytes)return undefined;
       const text=new TextDecoder('utf-8',{fatal:true}).decode(bytes);
       const fail=()=>{throw Error('PACKAGE_DOCS_XML_INVALID');};
-      if(bounded&&/<!DOCTYPE/i.test(text))fail();
+      if(xmlBudget!==undefined&&/<!DOCTYPE/i.test(text))fail();
       return new DOMParser({errorHandler:{warning:fail,error:fail,fatalError:fail}})
         .parseFromString(text,'application/xml').documentElement;
     };
@@ -61,7 +62,7 @@ export async function withSavedPackage(bytes, xmlBudget, read, limitError='PACKA
         return match?[match[1]]:[];
       }))].sort();
     };
-    return await read({xml,units,has:name=>members.has(normalized(name))});
+    return await read({xml,member,units,has:name=>members.has(normalized(name))});
   } finally {await zip.close();}
 }
 

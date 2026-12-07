@@ -11,6 +11,8 @@ test.each([
   ["access_denied", {}, "forbidden"],
   ["copy_missing", {}, "noCopy"],
   ["copy_changed", {}, "stale"],
+  ["package_identity_mismatch", {}, "identityMismatch"],
+  ["original_recovered", {}, "originalRecovered"],
   ["state_check_required", {}, "unconfirmed"],
 ])("uses the server RPC type %s", (type, data, expected) => {
   const failure = Option.getOrUndefined(decodeRpcError({ type, message: "Loginom", data }))
