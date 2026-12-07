@@ -9,6 +9,7 @@ import { chmod, copyFile, cp, mkdir, mkdtemp, readFile, readdir, rm, stat, write
 import { basename, dirname, join } from "node:path"
 import { tmpdir } from "node:os"
 import { fileURLToPath } from "node:url"
+import { ACTION_CATALOG_ROOT } from "../client/lib/action-catalog.mjs"
 
 const browserTest = {
   skip: (process.platform !== "linux" || !process.env.LOGINOM_DOCK_TEST_BROWSER) && "Linux fixture: set LOGINOM_DOCK_TEST_BROWSER to pinned Chromium",
@@ -168,4 +169,67 @@ test("managed validation journals navigation when it times out", browserTest, as
   const journal = await fixture.phases()
   assert.deepEqual(journal.filter(row => row.phase === "login.navigation").map(row => row.status), ["starting", "failed"])
   await fixture.close()
+})
+
+for (const throwing of [false, true]) test(`a viewer startup refusal records fixed codes after login (exception=${throwing})`, {
+  ...browserTest,
+  skip: browserTest.skip || (!process.env.DISPLAY && !process.env.WAYLAND_DISPLAY),
+}, async t => {
+  const fixture = await managedLogin(t, (_request, response) => {
+    response.setHeader("Content-Type", "text/html")
+    response.end(`<button data-tid="MF;cntMain;tlbMainToolbar;btnAvatar" id="avatar" onclick="logout.hidden = false">User</button>
+      <button data-tid="MF;AppMenuForm;btnLogOut" id="logout" hidden onclick="signOut()">Log out</button>
+      <label data-tid="LoginForm;Login;edtUsername" id="loginForm" hidden>Login <input></label>
+      <div data-tid="MF;cntMain;cntWorkspace;Workspace;t.br;tb" class="x-tab-active">Home</div>
+      <button data-tid="MF;TF;HomePage;btnCreateUnsavedPackage">New package</button>
+      ${throwing ? "" : '<div role="dialog">SYNTHETIC_PRIVATE_DIALOG</div>'}
+      <script>
+        const map = { PackageNodes: { Count: 0 }, FServerConnection: {
+          UserName: "secret-user", Connected: true, Session: { get_FileStorage: () => ({
+            FileExists(path) {
+              if (${throwing} && path.endsWith("/Copy.lgp")) {
+                const error = new Error("SYNTHETIC_PRIVATE_DIALOG")
+                error.code = "SYNTHETIC_PRIVATE_CODE"
+                error.stack = "SYNTHETIC_PRIVATE_STACK"
+                throw error
+              }
+              return false
+            },
+          }) },
+        } }
+        window.bg = { app: { Version: "7.4.2", Application: { FInstance: {
+          FMainForm: { FReconnecting: false, FMapTree: map },
+        } } } }
+        function signOut() {
+          avatar.hidden = logout.hidden = true
+          loginForm.hidden = false
+        }
+      </script>`)
+  })
+  const release = "2026.11.16-rest-save-linux-candidate"
+  const manifest = await readFile(new URL(`../executor/catalog-releases/${release}/manifest.json`, import.meta.url))
+  const reply = await fixture.start({}, {
+    validation: false,
+    headless: false,
+    packageView: "/secret-user/Copy.lgp",
+    actionManifestUri: `${ACTION_CATALOG_ROOT}/releases/${release}/manifest.json`,
+    actionManifestSha256: createHash("sha256").update(manifest).digest("hex"),
+  })
+  await fixture.close()
+
+  const journal = await readFile(join(fixture.stateDir, "startup-failures.jsonl"), "utf8")
+  const [failure] = journal.trim().split("\n").map(line => JSON.parse(line))
+  assert.equal(reply.error, "LOGINOM_PACKAGE_VIEW_FAILED", JSON.stringify(failure.error))
+  const phases = await fixture.phases()
+  assert.ok(phases.some(row => row.phase === "login" && row.status === "ready"))
+  assert.equal(failure.phase, "package-view.open")
+  const privateData = /secret-user|secret-password|secret-key|SYNTHETIC_PRIVATE_/
+  assert.ok(!privateData.test(journal), "startup journal contains data from the exception or dialog")
+  assert.ok(!privateData.test(JSON.stringify(reply)), "startup diagnostics sent to Host contain private data")
+  const reason = throwing ? "PREPARATION_INTERRUPTED" : "UI_BLOCKED"
+  const phase = throwing ? "check_missing_package" : "workspace_entry_ready"
+  assert.deepEqual(failure.error, {
+    code: "LOGINOM_PACKAGE_VIEW_FAILED", message: "LOGINOM_PACKAGE_VIEW_FAILED",
+    cause: { code: reason, message: reason, phase },
+  })
 })

@@ -3,6 +3,7 @@ import { appendFile, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeF
 import { basename, dirname, isAbsolute, join, posix, relative, sep } from "node:path"
 import { tmpdir } from "node:os"
 import { createHash, randomUUID } from "node:crypto"
+import { addAbortListener } from "node:events"
 import { setTimeout } from "node:timers/promises"
 import { SessionID } from "@opencode/schema/session-id"
 import { PackageObservation, PackagePath, type PackageAccess, type PackageRecheck } from "./package-access"
@@ -1467,15 +1468,33 @@ export async function createLoginomHost(options: {
         const canonical = (path: string) => path.startsWith("/user/") ? home + path.slice(6) : path
         const viewPath = canonical(input.copyPath)
         const signal = AbortSignal.timeout(packageCopyReviewTimeout)
+        const deadline = performance.now() + packageCopyReviewTimeout
         const read = async (path: string) => {
           const view = current.packageViews.get(viewPath)
-          if (view?.ready && !view.closing) {
-            const result = await view.ready.request("readPackageViewReview", canonical(path), 8000)
-            if (typeof result === "string" && result.length <= Math.ceil((2 * 1024 * 1024) / 3) * 4) {
-              const bytes = Buffer.from(result, "base64")
-              if (bytes.length && bytes.toString("base64") === result) return bytes
+          if (view && !view.closing) {
+            let runtime = view.ready
+            if (!runtime) {
+              signal.throwIfAborted()
+              const aborted = Promise.withResolvers<never>()
+              const listener = addAbortListener(signal, () => aborted.reject(signal.reason))
+              try {
+                // A failed start can still leave time to read the stored package.
+                runtime = await Promise.race([view.runtime.catch(() => undefined), aborted.promise])
+              } finally {
+                listener[Symbol.dispose]()
+              }
             }
-            if (current.packageViews.get(viewPath) === view) return null
+            if (runtime) {
+              if (view.closing || current.packageViews.get(viewPath) !== view) return null
+              const remaining = Math.ceil(deadline - performance.now())
+              if (remaining <= 0) return null
+              const result = await runtime.request("readPackageViewReview", canonical(path), Math.min(8000, remaining))
+              if (typeof result === "string" && result.length <= Math.ceil((2 * 1024 * 1024) / 3) * 4) {
+                const bytes = Buffer.from(result, "base64")
+                if (bytes.length && bytes.toString("base64") === result) return bytes
+              }
+              if (current.packageViews.get(viewPath) === view) return null
+            }
           }
           const alias = path.startsWith(home) ? "/user/" + path.slice(home.length) : path
           return storedPackageBytes({ path: alias, generation }, signal)

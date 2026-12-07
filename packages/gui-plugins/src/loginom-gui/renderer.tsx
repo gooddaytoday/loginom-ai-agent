@@ -55,6 +55,7 @@ import type { CheckConversation } from "./package-check"
 import { PackageCheckResult, readCheckReport } from "./package-check-result"
 import { remember } from "./package-model"
 import { watchPackageSelection, watchPackageVariables } from "./package-selection"
+import { registerPackageViews } from "./package-view"
 import PermissionPrompt from "./permission-dock"
 import { permissionDescription } from "./permission-model"
 import { LoginomRepeatDock } from "./repeat-dock"
@@ -134,6 +135,7 @@ function Navigation(props: {
 
 const setup: Plugin.Setup<typeof definition> = (ctx) => {
   setupAppVerified(ctx)
+  registerPackageViews(ctx)
   ctx.add(TimelineInstructionSource, "api/loginom-profile")
 
   const failure = registerStepFailure(ctx)

@@ -30,7 +30,7 @@ import { Option, Schema } from "effect"
 import { bundledNodeRelativePath } from "./bundled-node"
 import { PackageSnapshot } from "./package-state-contract"
 import { RunRecoveryStatus } from "./work-contract"
-import { packageViewStartupTimeout, shortLoginShutdownTimeout } from "../../loginom-runtime/src/short-login-timeouts.mjs"
+import { packageViewServiceTimeout } from "./package-view-contract"
 
 export type Lease = NonNullable<Awaited<ReturnType<typeof LoginomHost.acquire>>>
 export type Connection = {
@@ -400,7 +400,7 @@ export async function windowRequest(method: "window.place" | "window.show", inpu
 
 export async function openPackageView(input: typeof PackageViewRequest.Type): Promise<typeof PackageViewStatus.Type> {
   if (!connected()) return "unavailable"
-  const result = await request("window.openPackage", input, packageViewStartupTimeout + shortLoginShutdownTimeout)
+  const result = await request("window.openPackage", input, packageViewServiceTimeout)
     .catch(() => undefined)
   return Schema.is(PackageViewStatus)(result) ? result : "unavailable"
 }
