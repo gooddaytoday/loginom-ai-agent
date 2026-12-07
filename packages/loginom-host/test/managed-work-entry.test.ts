@@ -93,6 +93,9 @@ async function managedFixture() {
       new URL("../../loginom-runtime/client/lib/package-copy.mjs", import.meta.url),
       "utf8",
     ),
+    "runtime/client/lib/saved-package-reader.mjs": `export * from ${JSON.stringify(
+      new URL("../../loginom-runtime/client/lib/saved-package-reader.mjs", import.meta.url).href,
+    )};`,
     "runtime/src/protected-operation.mjs": await readFile(
       new URL("../../loginom-runtime/src/protected-operation.mjs", import.meta.url), "utf8",
     ),
