@@ -220,9 +220,12 @@ async function openQueue(
   if (followUpBehavior) options.seed = { ...options.seed, settings: { general: { followUpBehavior } } }
   const { push } = await openSession(page, options)
   const composer = page.locator('[data-component="composer"]')
+  const editForm = page.locator('[data-component="session-queue-edit-form"]')
 
   return {
     composer,
+    editForm,
+    editInput: editForm.getByRole("textbox"),
     input: composer.locator('[data-component="composer-editor"]'),
     rows: page.locator('[data-component="session-queue-row"]'),
     push,
@@ -617,9 +620,9 @@ test.describe("touch keyboard", () => {
     await expect(view.input).toBeEmpty()
 
     await view.rows.filter({ hasText: "check the logs" }).locator('[data-action="session-queue-edit"]').tap()
-    await expect(view.input).toHaveText(/check the logs/)
-    await expect(bar.getByRole("button", { name: "Save", exact: true })).toBeVisible()
-    await bar.getByRole("button", { name: "Cancel", exact: true }).tap()
+    await expect(view.editInput).toHaveText(/check the logs/)
+    await expect(view.editForm.getByRole("button", { name: "Save", exact: true })).toBeVisible()
+    await view.editForm.getByRole("button", { name: "Cancel", exact: true }).tap()
     await expect(view.input).toBeEmpty()
     await expect(view.rows).toHaveText(/check the logs/)
   })
@@ -861,7 +864,7 @@ for (const count of [2, 6]) {
     expect(mock.changes).toEqual(order.map((_, index) => ({ inboxID: `inb_seed_${index + 1}`, action: "cancel" })))
     // The handoff must leave actions targeting the new inbox IDs, not the optimistic row keys.
     await view.rows.getByText(order[0], { exact: true }).click()
-    await expect(view.input).toHaveText(order[0])
+    await expect(view.editInput).toHaveText(order[0])
   })
 }
 
@@ -947,10 +950,10 @@ test("a failed queue edit keeps the original row and returns the edit draft", as
 
   const view = await openQueue(page, mock)
   await view.rows.getByText(order[1], { exact: true }).click()
-  await expect(view.input).toBeFocused()
-  await view.input.press("End")
-  await view.input.pressSequentially(", edited")
-  await view.input.press("Enter")
+  await expect(view.editInput).toBeFocused()
+  await view.editInput.press("End")
+  await view.editInput.pressSequentially(", edited")
+  await view.editInput.press("Enter")
 
   await expect(page.getByText("Request failed")).toBeVisible()
   await expect(view.rows.locator('[data-action="session-queue-edit"]')).toHaveText(order)
@@ -959,44 +962,65 @@ test("a failed queue edit keeps the original row and returns the edit draft", as
   expect(mock.changes).toEqual([])
 })
 
-test("editing restores the existing draft and replaces only the original queue position", async ({ page }) => {
-  const mock = createQueueMock(["first queued prompt", "tighten the error copy", "third queued prompt"])
-  const view = await openQueue(page, mock)
-  const original = view.rows.getByText("tighten the error copy", { exact: true })
-  await expect(original).toBeVisible()
+for (const width of [1440, 1280, 390]) {
+  test(`edits a queued correction in its row at ${width}px`, async ({ page }, testInfo) => {
+    await page.setViewportSize({ width, height: 844 })
+    await page.emulateMedia({ reducedMotion: "reduce" })
+    const original = "Проверь настройки выгрузки"
+    const replacement = `${original} и добавь пример`
+    const draft = "Черновик следующей поправки"
+    const mock = createQueueMock(["Уточни условия фильтра", original, "Сравни число строк"])
+    const view = await openQueue(page, mock, "queue", undefined, "running", undefined, { seed: { locale: "ru" } })
+    const row = view.rows.nth(1)
+    const edit = row.getByRole("button", { name: original, exact: true })
+    const editor = row.getByRole("textbox", { name: "Изменить поправку", exact: true })
+    const save = row.getByRole("button", { name: "Сохранить", exact: true })
+    const cancel = row.getByRole("button", { name: "Отмена", exact: true })
 
-  await view.input.fill("my in-progress draft")
-  await original.click()
-  await expect(view.input).toHaveText("tighten the error copy")
-  await expect(view.input).toBeFocused()
-  await view.input.press("Escape")
-  await expect(view.input).toHaveText("my in-progress draft")
+    await view.input.fill(draft)
+    await edit.click()
+    await expect(editor).toBeFocused()
+    await expect(editor).toHaveText(original)
+    await expect(view.input).toHaveText(draft)
+    await expect(editor).toBeInViewport({ ratio: 1 })
+    await expect(save).toBeInViewport({ ratio: 1 })
+    await expect(cancel).toBeInViewport({ ratio: 1 })
+    await editor.press("End")
+    await editor.pressSequentially(" и добавь пример")
+    await editor.press("Escape")
+    await expect(edit).toBeVisible()
+    await expect(view.input).toHaveText(draft)
+    expect(mock.edits).toEqual([])
 
-  await original.click()
-  await expect(view.input).toHaveText("tighten the error copy")
-  await expect(view.input).toBeFocused()
-  // fill() on a composer that holds text can append, so extend the loaded text instead.
-  await view.input.press("End")
-  await view.input.pressSequentially(" and add a retry hint")
-  await expect(view.input).toHaveText("tighten the error copy and add a retry hint")
-  await view.input.press("Enter")
+    await edit.click()
+    await expect(editor).toBeFocused()
+    await editor.press("End")
+    await editor.pressSequentially(" и добавь пример")
+    await expect(editor).toHaveText(replacement)
 
-  await expect(view.rows.locator('[data-action="session-queue-edit"]')).toHaveText([
-    "first queued prompt",
-    "tighten the error copy and add a retry hint",
-    "third queued prompt",
-  ])
-  await expect(view.input).toHaveText("my in-progress draft")
-  await expect
-    .poll(() => mock.rows.map((row) => [row.id, row.payload.text]))
-    .toEqual([
-      ["inb_seed_1", "first queued prompt"],
-      ["inb_seed_2", "tighten the error copy and add a retry hint"],
-      ["inb_seed_3", "third queued prompt"],
+    if (width !== 1440)
+      await page.screenshot({ path: testInfo.outputPath(`queue-edit-${width}.png`), animations: "disabled" })
+
+    if (width === 1280) await save.click()
+    else await editor.press("Enter")
+
+    await expect(view.rows.locator('[data-action="session-queue-edit"]')).toHaveText([
+      "Уточни условия фильтра",
+      replacement,
+      "Сравни число строк",
     ])
-  expect(mock.prompts).toEqual([])
-  expect(mock.changes).toEqual([])
-})
+    await expect(view.input).toHaveText(draft)
+    await expect
+      .poll(() => mock.rows.map(({ id, payload }) => [id, payload.text]))
+      .toEqual([
+        ["inb_seed_1", "Уточни условия фильтра"],
+        ["inb_seed_2", replacement],
+        ["inb_seed_3", "Сравни число строк"],
+      ])
+    expect(mock.prompts).toEqual([])
+    expect(mock.changes).toEqual([])
+  })
+}
 
 test("an open queue updates in place when another client edits a queued prompt", async ({ page, browser, baseURL }) => {
   const mock = createQueueMock(["First prompt", "Check the logs", "Last prompt"])
@@ -1010,9 +1034,9 @@ test("an open queue updates in place when another client edits a queued prompt",
     await expect(rows).toHaveText(["First prompt", "Check the logs", "Last prompt"])
 
     await editor.rows.getByText("Check the logs", { exact: true }).click()
-    await expect(editor.input).toBeFocused()
-    await editor.input.press("End")
-    await editor.input.pressSequentially(" before retrying")
+    await expect(editor.editInput).toBeFocused()
+    await editor.editInput.press("End")
+    await editor.editInput.pressSequentially(" before retrying")
 
     const saved = page.waitForResponse(
       (response) =>
@@ -1020,7 +1044,7 @@ test("an open queue updates in place when another client edits a queued prompt",
         new URL(response.url()).pathname === `/api/session/${sessionID}/inbox/inb_seed_2`,
     )
 
-    await editor.input.press("Enter")
+    await editor.editInput.press("Enter")
     expect((await saved).status()).toBe(204)
     await expect(rows).toHaveText(["First prompt", "Check the logs", "Last prompt"])
 
@@ -1094,21 +1118,21 @@ for (const delivery of ["queue", "steer", "remove chip"] as const) {
     await view.input.fill("my existing draft")
     await view.input.press("ControlOrMeta+ArrowUp")
     await expect(chip).toBeVisible()
-    await expect(view.input).toHaveText("")
+    await expect(view.editInput).toHaveText("")
 
     if (delivery === "remove chip") await chip.getByRole("button", { name: "Remove node", exact: true }).click()
 
     const edit = "Explain the calculation."
     const submit = delivery === "steer" ? "ControlOrMeta+Enter" : "Enter"
 
-    await view.input.fill(edit)
+    await view.editInput.fill(edit)
 
     if (delivery !== "remove chip") {
-      await view.input.press(submit)
+      await view.editInput.press(submit)
       await expect(
         page.getByText("This conversation is linked to a different Loginom package. Remove the node to send."),
       ).toBeVisible()
-      await expect(view.input).toHaveText(edit)
+      await expect(view.editInput).toHaveText(edit)
       await expect(chip).toBeVisible()
       await expect(view.rows).toHaveCount(2)
       expect(checks).toBe(1)
@@ -1119,7 +1143,7 @@ for (const delivery of ["queue", "steer", "remove chip"] as const) {
       path = node.path
     }
 
-    await view.input.press(submit)
+    await view.editInput.press(submit)
     await expect(view.input).toHaveText("my existing draft")
     await expect(chip).toHaveCount(0)
 
@@ -1235,8 +1259,9 @@ for (const { submission, recovery, extra } of [
       await expect(comment).toHaveCount(0)
     }
 
-    await view.input.fill(question)
-    await view.input.press("Enter")
+    const target = editing ? view.editInput : view.input
+    await target.fill(question)
+    await target.press("Enter")
 
     if (!editing) {
       await expect(rows).toHaveText([question])
@@ -1353,8 +1378,8 @@ test("a queued prompt the server delivers mid-edit returns the draft typed befor
 
   await view.input.fill("my in-progress draft")
   await view.rows.getByText("tighten the error copy", { exact: true }).click()
-  await expect(view.input).toHaveText("tighten the error copy")
-  await expect(view.input).toBeFocused()
+  await expect(view.editInput).toHaveText("tighten the error copy")
+  await expect(view.editInput).toBeFocused()
 
   // The running turn ends and the server delivers the prompt being edited.
   const [delivered] = mock.rows.splice(1, 1)
@@ -1371,13 +1396,13 @@ for (const key of ["Enter", "ControlOrMeta+Enter"] as const) {
     const mock = createQueueMock(["first queued prompt", "second queued prompt"])
     const view = await openQueue(page, mock, "queue")
     await view.rows.getByText("second queued prompt", { exact: true }).click()
-    await expect(view.input).toHaveText("second queued prompt")
-    await expect(view.input).toBeFocused()
-    await view.input.press("End")
-    await view.input.pressSequentially(", edited")
+    await expect(view.editInput).toHaveText("second queued prompt")
+    await expect(view.editInput).toBeFocused()
+    await view.editInput.press("End")
+    await view.editInput.pressSequentially(", edited")
     // The server delivers the original before the edit lands; this client has not heard yet.
     mock.rows.splice(1, 1)
-    await view.input.press(key)
+    await view.editInput.press(key)
 
     await expect(page.getByText("This message has already been sent or removed from the queue")).toBeVisible()
     await expect(view.input).toHaveText("second queued prompt, edited")
@@ -1437,13 +1462,13 @@ for (const key of ["Enter", "ControlOrMeta+Enter"] as const) {
     const texts = view.rows.locator('[data-action="session-queue-edit"]')
 
     await view.rows.getByText("second queued prompt", { exact: true }).click()
-    await expect(view.input).toHaveText("second queued prompt")
-    await expect(view.composer.getByRole("img", { name: "shot.png" })).toBeVisible()
-    await expect(view.input).toBeFocused()
-    await expect(view.composer.getByRole("button", { name: "Save", exact: true })).toBeVisible()
-    await view.input.press("End")
-    await view.input.pressSequentially(", edited")
-    await view.input.press(key)
+    await expect(view.editInput).toHaveText("second queued prompt")
+    await expect(view.editForm.getByRole("img", { name: "shot.png" })).toBeVisible()
+    await expect(view.editInput).toBeFocused()
+    await expect(view.editForm.getByRole("button", { name: "Save", exact: true })).toBeVisible()
+    await view.editInput.press("End")
+    await view.editInput.pressSequentially(", edited")
+    await view.editInput.press(key)
     await save.arrived
 
     // The composer is free at once and the strip shows the edit, pending, in the original's place.
@@ -1456,11 +1481,11 @@ for (const key of ["Enter", "ControlOrMeta+Enter"] as const) {
     await edited.locator('[data-action="session-queue-edit"]').click({ force: true })
     await expect(view.input).toHaveText("")
     await view.rows.getByText("first queued prompt", { exact: true }).click()
-    await expect(view.input).toHaveText("first queued prompt")
-    await expect(view.input).toBeFocused()
-    await view.input.press("End")
-    await view.input.pressSequentially(", edited too")
-    await view.input.press("Enter")
+    await expect(view.editInput).toHaveText("first queued prompt")
+    await expect(view.editInput).toBeFocused()
+    await view.editInput.press("End")
+    await view.editInput.pressSequentially(", edited too")
+    await view.editInput.press("Enter")
     await expect(view.input).toHaveText("")
     await expect(texts).toHaveText(["first queued prompt, edited too", "second queued prompt, edited"])
 
@@ -1494,12 +1519,11 @@ test("editing drops a file whose mention was deleted and keeps unmentioned conte
   ]
   const view = await openQueue(page, mock)
   await view.rows.getByText("inspect @main.ts here", { exact: true }).click()
-  await expect(view.input).toHaveText("inspect @main.ts here")
-  // The edit focuses the composer a frame after loading it; keys sent earlier miss it.
-  await expect(view.input).toBeFocused()
-  await view.input.press("ControlOrMeta+a")
-  await view.input.pressSequentially("inspect here")
-  await view.input.press("Enter")
+  await expect(view.editInput).toHaveText("inspect @main.ts here")
+  await expect(view.editInput).toBeFocused()
+  await view.editInput.press("ControlOrMeta+a")
+  await view.editInput.pressSequentially("inspect here")
+  await view.editInput.press("Enter")
 
   await expect.poll(() => mock.edits.length).toBe(1)
   expect(mock.edits[0].files?.map((file) => file.uri)).toEqual(["file:///repo/notes.md"])
@@ -1530,11 +1554,11 @@ test("editing a comment-only prompt keeps its notes once", async ({ page }) => {
   const view = await openQueue(page, mock)
   // The queue counts the context file; the existing editor still loads its model-visible note as text.
   await view.rows.getByRole("button", { name: "1 attachment", exact: true }).click()
-  await expect(view.input).toHaveText(note)
-  await view.input.press("End")
-  await view.input.pressSequentially(", please")
-  await expect(view.input).toHaveText(`${note}, please`)
-  await view.input.press("Enter")
+  await expect(view.editInput).toHaveText(note)
+  await view.editInput.press("End")
+  await view.editInput.pressSequentially(", please")
+  await expect(view.editInput).toHaveText(`${note}, please`)
+  await view.editInput.press("Enter")
 
   await expect.poll(() => mock.edits.length).toBe(1)
   expect(mock.edits[0].text).toBe(`${note}, please`)

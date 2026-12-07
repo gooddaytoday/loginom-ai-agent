@@ -566,8 +566,12 @@
         "packages/app/e2e/utils/mock-server.ts"
       ],
       "notes": {
-        "packages/app/src/composer/editor/editor.tsx": "LAB-2621: read history mode on resize without creating an unowned Solid computation. LAB-3372: Identify the toolbar and sizing element so a narrow new conversation can wrap its controls. LAB-3366: Return focus to the add-menu trigger before launching a contributed action.",
-        "packages/app/e2e/regression/session-queue.spec.ts": "LAB-3611: Open Loginom packages through the Tabs drawer at narrow widths, dismiss the revert toast between actions, and verify pending steer text at each layout. Keep opening the package after the warning covered on desktop."
+        "packages/app/src/session/composer/controller.ts": "LAB-4237: keep the main composer draft separate from the queue row editor.",
+        "packages/app/src/session/composer/queue*.ts": "LAB-4237: edit in a separate draft and return unsaved changes to the main composer if the server removes the row or rejects the save.",
+        "packages/app/src/session/composer/queue-panel.tsx": "LAB-4237: render the editor and its controls in the selected queue row.",
+        "packages/app/src/composer/editor/editor.tsx": "LAB-2621: read history mode on resize without creating an unowned Solid computation. LAB-3372: Identify the toolbar and sizing element so a narrow new conversation can wrap its controls. LAB-3366: Return focus to the add-menu trigger before launching a contributed action. LAB-4237: reuse the rich-text input in a compact queue editor with Save and Cancel.",
+        "packages/app/src/composer/model.ts": "LAB-4237: keep queue edit submission scoped to its own editor.",
+        "packages/app/e2e/regression/session-queue.spec.ts": "LAB-3611: Open Loginom packages through the Tabs drawer at narrow widths, dismiss the revert toast between actions, and verify pending steer text at each layout. Keep opening the package after the warning covered on desktop. LAB-4237: check localised inline editing and preservation of the main draft at desktop and mobile widths."
       }
     },
     {
@@ -1156,7 +1160,7 @@
         "packages/app/src/providers/models/select-dialog-machine.ts": "LAB-3644: carry the chosen provider through the drawer close transition.",
         "packages/app/src/composer/submit.ts": "LAB-3365: share the submission text extraction with the composer validation.",
         "packages/app/src/runtime/server/runtime.tsx": "LAB-2386: give each lookup its own deadline when checking whether a missing message belongs to a deleted conversation.",
-        "packages/app/src/session/composer/region.tsx": "LAB-2985: use the same todo reader as the Files and steps panel. LAB-3660: give the open mobile drawer priority over Escape navigation to the parent session. The session summary e2e test covers the child route at 390 px.",
+        "packages/app/src/session/composer/region.tsx": "LAB-2985: use the same todo reader as the Files and steps panel. LAB-3660: give the open mobile drawer priority over Escape navigation to the parent session. The session summary e2e test covers the child route at 390 px. LAB-4237: mount the compact composer editor inside the queue row.",
         "packages/session-ui/src/message/message-content.tsx": "LAB-2985: show the localized fork explanation in the menu so it is available on touch screens and to screen readers. LAB-3010 uses the visible and accessible fork explanation from PR #1674.",
         "packages/app/e2e/regression/timeline-geometry.spec.ts": "LAB-3233: Keep the grouped calls in an open step and check the same summary label measured by the visual probe. LAB-3283: check the accessible tool group and verify that both grouped and separate live commentary links open by mouse and can be reached by Tab at desktop and narrow widths.",
         "packages/session-ui/src/timeline-next/row.tsx": "Г1: expose controls on standalone tool rows during an active turn. LAB-3283: keep visible tools, groups, and assistant text interactive and accessible during the live turn.",

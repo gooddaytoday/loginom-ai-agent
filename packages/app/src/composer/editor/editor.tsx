@@ -95,6 +95,7 @@ export type ComposerEditorProps = {
   controller: ComposerEditorModel
   disabled?: boolean
   readOnly?: boolean
+  inlineEditLabel?: string
   borderUnderlay?: boolean
   class?: string
   modelControl?: JSX.Element
@@ -171,9 +172,13 @@ export function ComposerEditor(props: ComposerEditorProps) {
 
   onMount(() => {
     const observer = new ResizeObserver(updateOverflow)
-    observer.observe(controlsViewport)
-    observer.observe(controlsContent)
-    updateOverflow()
+
+    if (!props.inlineEditLabel) {
+      observer.observe(controlsViewport)
+      observer.observe(controlsContent)
+      updateOverflow()
+    }
+
     // Typing and width changes both resize the editor, so it is the only element that needs watching.
     const scrollObserver = new ResizeObserver(updateScroll)
 
@@ -265,18 +270,20 @@ export function ComposerEditor(props: ComposerEditorProps) {
       </Show>
       <form
         ref={composer}
-        data-component="composer"
+        data-component={props.inlineEditLabel ? "session-queue-edit-form" : "composer"}
         data-dock-border-underlay={props.borderUnderlay ? "true" : undefined}
-        class="group/composer relative w-full overflow-clip rounded-xl bg-v2-background-bg-base"
+        class="group/composer relative w-full"
         style={{ height: historyHeight() === undefined ? undefined : `${historyHeight()}px` }}
         classList={{
-          "shadow-[var(--v2-elevation-raised)]": !props.borderUnderlay,
+          "overflow-clip rounded-xl bg-v2-background-bg-base": !props.inlineEditLabel,
+          "shadow-[var(--v2-elevation-raised)]": !props.inlineEditLabel && !props.borderUnderlay,
+          "flex flex-wrap items-end gap-1": !!props.inlineEditLabel,
           "flex flex-col": historyHeight() !== undefined,
         }}
         onSubmit={(event) => {
           event.preventDefault()
 
-          if (!props.disabled) props.controller.submit()
+          if (!props.disabled && (!props.inlineEditLabel || props.controller.canSubmit())) props.controller.submit()
         }}
         onDragEnter={props.controller.onDragEnter}
         onDragOver={props.controller.onDragOver}
@@ -287,7 +294,10 @@ export function ComposerEditor(props: ComposerEditorProps) {
           data-slot="composer-content"
           data-history-preview={historyHeight() !== undefined ? "" : undefined}
           class="min-h-0"
-          classList={{ "flex-1 overflow-y-auto no-scrollbar": historyHeight() !== undefined }}
+          classList={{
+            "flex-1 overflow-y-auto no-scrollbar": historyHeight() !== undefined,
+            "min-w-0 flex-[1_1_10rem]": !!props.inlineEditLabel,
+          }}
           style={{ "--composer-fade-bottom": `${fadeBottom()}px` }}
           onScroll={updateScroll}
         >
@@ -321,7 +331,9 @@ export function ComposerEditor(props: ComposerEditorProps) {
             data-scrollable
             class="relative overflow-y-auto"
             classList={{
-              "max-h-[180px]": historyHeight() === undefined,
+              "max-h-[180px]": !props.inlineEditLabel && historyHeight() === undefined,
+              "max-h-24 rounded-md border border-v2-border-border-base bg-v2-background-bg-base focus-within:border-v2-border-border-strong":
+                !!props.inlineEditLabel,
               "grid grid-cols-[minmax(0,1fr)]": !!placeholder(),
             }}
             onScroll={updateScroll}
@@ -335,18 +347,20 @@ export function ComposerEditor(props: ComposerEditorProps) {
               data-component="composer-editor"
               role="textbox"
               aria-multiline="true"
-              aria-label={i18n.t("ui.promptInput.label")}
+              aria-label={props.inlineEditLabel ?? i18n.t("ui.promptInput.label")}
               aria-controls={state.popover.type === "history" ? suggestionsID : undefined}
               dir={mode() === "normal" ? "auto" : "ltr"}
               contenteditable={!props.disabled && !props.readOnly}
               autocapitalize={mode() === "normal" ? "sentences" : "off"}
               autocorrect={mode() === "normal" ? "on" : "off"}
-              enterkeyhint={touch() ? "enter" : undefined}
+              enterkeyhint={props.inlineEditLabel ? "done" : touch() ? "enter" : undefined}
               spellcheck={mode() === "normal"}
               // @ts-expect-error
               autocomplete="off"
-              class="relative z-10 block w-full whitespace-pre-wrap bg-transparent ps-4 pe-[var(--composer-scroll-end)] pt-4 pb-2 text-[13px] font-[440] leading-5 text-v2-text-text-base focus:outline-none [&_[data-mention=file]]:text-syntax-property [&_[data-mention=agent]]:text-syntax-type [&_[data-mention=reference]]:text-v2-text-text-muted"
+              class="relative z-10 block w-full whitespace-pre-wrap bg-transparent text-[13px] font-[440] leading-5 text-v2-text-text-base focus:outline-none [&_[data-mention=file]]:text-syntax-property [&_[data-mention=agent]]:text-syntax-type [&_[data-mention=reference]]:text-v2-text-text-muted"
               classList={{
+                "ps-4 pe-[var(--composer-scroll-end)] pt-4 pb-2": !props.inlineEditLabel,
+                "min-h-8 px-2 py-1.5": !!props.inlineEditLabel,
                 "font-mono! tracking-[-0.04px]": mode() === "shell",
                 "opacity-50": props.disabled,
                 "col-start-1 row-start-1": !!placeholder(),
@@ -385,7 +399,8 @@ export function ComposerEditor(props: ComposerEditorProps) {
                 // also reports Shift on Return whenever autocapitalization arms it, which used to flip Return
                 // between sending and a newline. Only a hardware keyboard (an iPad's) has Cmd or Ctrl, and
                 // Cmd+Return sends there.
-                if (touch() && event.key === "Enter" && !event.metaKey && !event.ctrlKey) return
+                if (!props.inlineEditLabel && touch() && event.key === "Enter" && !event.metaKey && !event.ctrlKey)
+                  return
 
                 // Capture the opening footprint before the controller applies its first history preview.
                 const height =
@@ -411,6 +426,7 @@ export function ComposerEditor(props: ComposerEditorProps) {
                   if (event.repeat) return
 
                   if (view.submit.queue?.editing()) {
+                    if (props.inlineEditLabel && !props.controller.canSubmit()) return
                     // Plain queued drafts save even on Mod+Enter. A structured note also supports steering its saved edit.
                     props.controller.submit(mod && !touch() && view.submit.queue.alternate() === "steer"
                       ? { alternate: true }
@@ -462,7 +478,7 @@ export function ComposerEditor(props: ComposerEditorProps) {
               }}
               onFocus={() => props.controller.dispatch({ type: "focus.editor" })}
             />
-            <Show when={!props.controller.value()}>
+            <Show when={!props.inlineEditLabel && !props.controller.value()}>
               <div
                 dir={mode() === "normal" ? "auto" : "ltr"}
                 class="pointer-events-none ps-4 pe-[var(--composer-scroll-end)] pt-4 text-[13px] font-[440] leading-5 text-v2-text-text-faint"
@@ -483,131 +499,157 @@ export function ComposerEditor(props: ComposerEditorProps) {
           </div>
         </div>
 
-        <div
-          data-slot="composer-toolbar"
-          class="flex h-11 shrink-0 items-center px-2"
-          classList={{ hidden: touch() && mode() === "shell" }}
-        >
-          <Show when={!touch()}>
+        <Show
+          when={props.inlineEditLabel}
+          fallback={
             <div
-              class="flex shrink-0 items-center"
-              aria-hidden={mode() === "shell"}
-              inert={mode() === "shell" ? true : undefined}
-              style={buttons()}
+              data-slot="composer-toolbar"
+              class="flex h-11 shrink-0 items-center px-2"
+              classList={{ hidden: touch() && mode() === "shell" }}
             >
-              <ComposerEditorAddMenu
-                disabled={view.draftOnly || mode() === "shell"}
-                title={i18n.t("ui.promptInput.add")}
-                keybind={props.attachKeybind ?? ["Mod", "U"]}
-                attachLabel={i18n.t("ui.promptInput.attachments")}
-                attachShortcut={props.attachShortcut ?? "Mod+U"}
-                commandsLabel={i18n.t("ui.promptInput.commands")}
-                contextLabel={i18n.t("ui.promptInput.context")}
-                shellLabel={i18n.t("ui.promptInput.shell")}
-                onAttach={props.controller.attach}
-                onCommands={props.controller.openCommands}
-                onContext={props.controller.openContext}
-                onShell={props.controller.openShell}
-                addItems={props.addItems}
-              />
-            </div>
-          </Show>
-          <div
-            ref={controlsViewport}
-            data-slot="composer-controls"
-            data-overflow-start={overflow.start}
-            data-overflow-end={overflow.end}
-            class="h-full min-w-0 flex-1 overflow-x-auto overscroll-x-contain no-scrollbar"
-            classList={{ "ms-1 me-3": !touch() }}
-            onScroll={updateOverflow}
-            // Chromium leaves a partly visible control where it is when it takes focus, cut off by the edge.
-            onFocusIn={() => document.activeElement?.scrollIntoView({ block: "nearest", inline: "nearest" })}
-            aria-hidden={mode() === "shell"}
-            inert={mode() === "shell" ? true : undefined}
-            style={buttons()}
-          >
-            <div
-              ref={controlsContent}
-              data-slot="composer-controls-content"
-              class="flex h-full w-max min-w-full items-center gap-0.5"
-            >
-              {props.toolbar}
-              <Show when={view.agent} keyed>
-                {(control) => (
-                  <ComposerEditorConfiguredSelect
-                    fitMenuToOptions
-                    title={i18n.t("ui.promptInput.chooseAgent")}
-                    keybind={["Mod", "."]}
-                    control={control}
-                  />
-                )}
-              </Show>
-              <Show when={props.modelControlsVisible ?? true}>
-                {props.modelControl}
-                <Show when={view.variant} keyed>
-                  {(control) => (
-                    <Show when={control.options().length > 1}>
-                      <ComposerEditorConfiguredSelect
-                        mobileDrawer
-                        title={i18n.t("ui.promptInput.chooseVariant")}
-                        keybind={["Shift", "Mod", "D"]}
-                        control={control}
-                        class={control.current() === "default" ? "composer-variant-default" : undefined}
-                      />
-                    </Show>
-                  )}
-                </Show>
-              </Show>
-            </div>
-          </div>
-          <Show when={!touch()}>
-            <div data-slot="composer-actions" class="flex shrink-0 items-center">
-              <Show when={mode() === "normal"}>
-                <ComposerEditorAlternateDelivery
-                  controller={props.controller}
-                  keybind={props.alternateKeybind ?? ["Mod", "Enter"]}
-                  firstKeybind={props.queueFirstKeybind ?? ["Alt", "Enter"]}
-                  firstLabel={props.queueFirstLabel}
-                />
-              </Show>
-              <Show when={mode() === "shell"}>
-                <Button
-                  data-action="composer-exit-shell"
-                  type="button"
-                  variant="ghost-faint"
-                  size="small"
-                  class="me-3 gap-1.5 px-1.5"
-                  onClick={() => {
-                    props.controller.dispatch({ type: "mode.normal" })
-                    props.controller.restoreFocus()
-                  }}
+              <Show when={!touch()}>
+                <div
+                  class="flex shrink-0 items-center"
+                  aria-hidden={mode() === "shell"}
+                  inert={mode() === "shell" ? true : undefined}
+                  style={buttons()}
                 >
-                  {i18n.t("ui.promptInput.exitShell")}
-                  <span class="hidden sm:block">
-                    <Keybind keys={props.exitShellKeybind ?? ["ESC"]} variant="neutral" />
-                  </span>
-                </Button>
+                  <ComposerEditorAddMenu
+                    disabled={view.draftOnly || mode() === "shell"}
+                    title={i18n.t("ui.promptInput.add")}
+                    keybind={props.attachKeybind ?? ["Mod", "U"]}
+                    attachLabel={i18n.t("ui.promptInput.attachments")}
+                    attachShortcut={props.attachShortcut ?? "Mod+U"}
+                    commandsLabel={i18n.t("ui.promptInput.commands")}
+                    contextLabel={i18n.t("ui.promptInput.context")}
+                    shellLabel={i18n.t("ui.promptInput.shell")}
+                    onAttach={props.controller.attach}
+                    onCommands={props.controller.openCommands}
+                    onContext={props.controller.openContext}
+                    onShell={props.controller.openShell}
+                    addItems={props.addItems}
+                  />
+                </div>
               </Show>
-              <ComposerEditorSubmitButton
-                mode={mode()}
-                stopping={view.submit.stopping()}
-                busy={view.submit.busy?.() ?? false}
-                disabled={!props.controller.canSubmit()}
-                sendLabel={composerSendLabel(view, mode(), i18n.t)}
-                labeled={
-                  mode() === "normal" &&
-                  !!(view.submit.queue?.editing() || view.submit.queue?.alternate()) &&
-                  props.controller.canSubmit()
-                }
-                stopLabel={i18n.t("ui.promptInput.stop")}
-                onSubmit={() => props.controller.submit()}
-                onStop={props.controller.stop}
-              />
+              <div
+                ref={controlsViewport}
+                data-slot="composer-controls"
+                data-overflow-start={overflow.start}
+                data-overflow-end={overflow.end}
+                class="h-full min-w-0 flex-1 overflow-x-auto overscroll-x-contain no-scrollbar"
+                classList={{ "ms-1 me-3": !touch() }}
+                onScroll={updateOverflow}
+                // Chromium leaves a partly visible control where it is when it takes focus, cut off by the edge.
+                onFocusIn={() => document.activeElement?.scrollIntoView({ block: "nearest", inline: "nearest" })}
+                aria-hidden={mode() === "shell"}
+                inert={mode() === "shell" ? true : undefined}
+                style={buttons()}
+              >
+                <div
+                  ref={controlsContent}
+                  data-slot="composer-controls-content"
+                  class="flex h-full w-max min-w-full items-center gap-0.5"
+                >
+                  {props.toolbar}
+                  <Show when={view.agent} keyed>
+                    {(control) => (
+                      <ComposerEditorConfiguredSelect
+                        fitMenuToOptions
+                        title={i18n.t("ui.promptInput.chooseAgent")}
+                        keybind={["Mod", "."]}
+                        control={control}
+                      />
+                    )}
+                  </Show>
+                  <Show when={props.modelControlsVisible ?? true}>
+                    {props.modelControl}
+                    <Show when={view.variant} keyed>
+                      {(control) => (
+                        <Show when={control.options().length > 1}>
+                          <ComposerEditorConfiguredSelect
+                            mobileDrawer
+                            title={i18n.t("ui.promptInput.chooseVariant")}
+                            keybind={["Shift", "Mod", "D"]}
+                            control={control}
+                            class={control.current() === "default" ? "composer-variant-default" : undefined}
+                          />
+                        </Show>
+                      )}
+                    </Show>
+                  </Show>
+                </div>
+              </div>
+              <Show when={!touch()}>
+                <div data-slot="composer-actions" class="flex shrink-0 items-center">
+                  <Show when={mode() === "normal"}>
+                    <ComposerEditorAlternateDelivery
+                      controller={props.controller}
+                      keybind={props.alternateKeybind ?? ["Mod", "Enter"]}
+                      firstKeybind={props.queueFirstKeybind ?? ["Alt", "Enter"]}
+                      firstLabel={props.queueFirstLabel}
+                    />
+                  </Show>
+                  <Show when={mode() === "shell"}>
+                    <Button
+                      data-action="composer-exit-shell"
+                      type="button"
+                      variant="ghost-faint"
+                      size="small"
+                      class="me-3 gap-1.5 px-1.5"
+                      onClick={() => {
+                        props.controller.dispatch({ type: "mode.normal" })
+                        props.controller.restoreFocus()
+                      }}
+                    >
+                      {i18n.t("ui.promptInput.exitShell")}
+                      <span class="hidden sm:block">
+                        <Keybind keys={props.exitShellKeybind ?? ["ESC"]} variant="neutral" />
+                      </span>
+                    </Button>
+                  </Show>
+                  <ComposerEditorSubmitButton
+                    mode={mode()}
+                    stopping={view.submit.stopping()}
+                    busy={view.submit.busy?.() ?? false}
+                    disabled={!props.controller.canSubmit()}
+                    sendLabel={composerSendLabel(view, mode(), i18n.t)}
+                    labeled={
+                      mode() === "normal" &&
+                      !!(view.submit.queue?.editing() || view.submit.queue?.alternate()) &&
+                      props.controller.canSubmit()
+                    }
+                    stopLabel={i18n.t("ui.promptInput.stop")}
+                    onSubmit={() => props.controller.submit()}
+                    onStop={props.controller.stop}
+                  />
+                </div>
+              </Show>
             </div>
-          </Show>
-        </div>
+          }
+        >
+          <div class="flex shrink-0 items-center gap-1">
+            <Button
+              type="submit"
+              variant="neutral"
+              size="small"
+              class="min-h-8"
+              disabled={!props.controller.canSubmit()}
+            >
+              {i18n.t("ui.promptInput.saveQueued")}
+            </Button>
+            <Button
+              type="button"
+              variant="ghost-faint"
+              size="small"
+              class="min-h-8"
+              onClick={() => view.submit.queue?.cancelEdit()}
+            >
+              {i18n.t("ui.common.cancel")}
+            </Button>
+          </div>
+        </Show>
       </form>
-      <Show when={touch()}>
+      <Show when={!props.inlineEditLabel && touch()}>
         <Show
           when={dock()}
           fallback={<ComposerEditorTouchBar controller={props.controller} addItems={props.addItems} />}

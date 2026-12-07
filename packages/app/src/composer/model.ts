@@ -58,7 +58,7 @@ const sendFailedTitle = {
 
 export function createComposerModel(
   adapter: ComposerAdapter,
-  options?: { queue?: ComposerQueue },
+  options?: { queue?: ComposerQueue; inlineEdit?: boolean },
 ): ComposerModel & { readonly modelLimited: () => boolean } {
   const sdk = useWorkspaceLocation()
   const data = useData()
@@ -610,6 +610,8 @@ export function createComposerModel(
             return
           }
 
+          if (options?.inlineEdit) return
+
           // With no draft to send, the explicit alternate shortcut acts on the next queued prompt.
           // Plain Enter, touch's primary send and an empty shell composer still do nothing.
           if (submitOptions?.alternate && mode() === "normal" && blank()) {
@@ -713,38 +715,40 @@ export function createComposerModel(
     },
   })
 
-  command.register("composer-editor", () => [
-    {
-      id: "file.attach",
-      title: language.t("prompt.action.attachFile"),
-      category: language.t("command.category.file"),
-      keybind: "mod+u",
-      editable: true,
-      disabled: mode() !== "normal",
-      onSelect: () => controller.attach(),
-    },
-    {
-      id: "prompt.mode.toggle",
-      title: language.t("command.prompt.mode.toggle"),
-      category: language.t("command.category.session"),
-      keybind: "mod+shift+x",
-      onSelect: () => void controller.dispatch({ type: mode() === "normal" ? "mode.shell" : "mode.normal" }),
-    },
-    {
-      id: "prompt.mode.shell",
-      title: language.t("command.prompt.mode.shell"),
-      category: language.t("command.category.session"),
-      disabled: mode() === "shell",
-      onSelect: () => void controller.dispatch({ type: "mode.shell" }),
-    },
-    {
-      id: "prompt.mode.normal",
-      title: language.t("command.prompt.mode.normal"),
-      category: language.t("command.category.session"),
-      disabled: mode() === "normal",
-      onSelect: () => void controller.dispatch({ type: "mode.normal" }),
-    },
-  ])
+  if (!options?.inlineEdit) {
+    command.register("composer-editor", () => [
+      {
+        id: "file.attach",
+        title: language.t("prompt.action.attachFile"),
+        category: language.t("command.category.file"),
+        keybind: "mod+u",
+        editable: true,
+        disabled: mode() !== "normal",
+        onSelect: () => controller.attach(),
+      },
+      {
+        id: "prompt.mode.toggle",
+        title: language.t("command.prompt.mode.toggle"),
+        category: language.t("command.category.session"),
+        keybind: "mod+shift+x",
+        onSelect: () => void controller.dispatch({ type: mode() === "normal" ? "mode.shell" : "mode.normal" }),
+      },
+      {
+        id: "prompt.mode.shell",
+        title: language.t("command.prompt.mode.shell"),
+        category: language.t("command.category.session"),
+        disabled: mode() === "shell",
+        onSelect: () => void controller.dispatch({ type: "mode.shell" }),
+      },
+      {
+        id: "prompt.mode.normal",
+        title: language.t("command.prompt.mode.normal"),
+        category: language.t("command.category.session"),
+        disabled: mode() === "normal",
+        onSelect: () => void controller.dispatch({ type: "mode.normal" }),
+      },
+    ])
+  }
 
   // SAFETY: the `model` getter defined on the controller above completes `ComposerModel`.
   return Object.assign(model as ComposerModel, { modelLimited, extension })

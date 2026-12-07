@@ -5,7 +5,6 @@ import {
   selectQueueRows,
   transitionQueue,
   viewQueue,
-  type EditStash,
   type QueueEffect,
   type QueueEvent,
   type QueueState,
@@ -22,13 +21,6 @@ const item = (id: string, text = `${id} text`): QueuedPrompt => ({
 })
 
 const prompt = (content: string): Prompt => [{ type: "text", content, start: 0, end: content.length }]
-
-const draft = (content: string): EditStash => ({
-  prompt: prompt(content),
-  cursor: content.length,
-  mode: "normal",
-  retry: undefined,
-})
 
 // Replays events through the pure transition, collecting every effect in order.
 function replay(state: QueueState, events: QueueEvent[]) {
@@ -47,7 +39,7 @@ function replay(state: QueueState, events: QueueEvent[]) {
 const runs = (effects: readonly QueueEffect[]) =>
   effects.flatMap((effect) => (effect.type === "mutation.run" ? [effect.operation] : []))
 
-const restores = (effects: readonly QueueEffect[]) => effects.filter((effect) => effect.type === "draft.restore")
+const closes = (effects: readonly QueueEffect[]) => effects.filter((effect) => effect.type === "edit.close")
 
 const rowIDs = (state: QueueState) => selectQueueRows(state).map((row) => row.id)
 
@@ -108,7 +100,6 @@ test("steer-first ignores an open edit and a disposed or empty queue", () => {
     type: "edit.start",
     id: one.id,
     reverted: false,
-    draft: draft("my draft"),
   }).state
 
   const disposed = transitionQueue(createQueueState([one, two]), { type: "dispose" }).state
@@ -121,76 +112,65 @@ test("steer-first ignores an open edit and a disposed or empty queue", () => {
   }
 })
 
-describe("an edit always returns the draft it replaced", () => {
-  test("recovering a rejected edit while another row is open appends to the stashed draft", () => {
-    const editing = transitionQueue(createQueueState([two]), {
-      type: "edit.start",
-      id: two.id,
-      reverted: false,
-      draft: draft("my unsent draft"),
-    })
+describe("queue edit lifecycle", () => {
+  test("recovering a rejected edit updates the main draft while the row stays open", () => {
+    const editing = transitionQueue(createQueueState([two]), { type: "edit.start", id: two.id, reverted: false })
 
-    const recovery = { id: one.id, context: [{ type: "quote", text: "original", commentID: "quote1" }] } as const
-
-    const recovered = transitionQueue(editing.state, {
+    const event = {
       type: "draft.recover",
       prompt: prompt("rejected update"),
-      recovery,
-    })
+      recovery: { id: one.id, context: [{ type: "quote", text: "original", commentID: "quote1" }] },
+    } satisfies QueueEvent
 
-    expect(recovered.effects).toEqual([])
+    const recovered = transitionQueue(editing.state, event)
+
+    expect(recovered.effects).toEqual([event])
     expect(viewQueue(recovered.state, { working: true, behavior: "queue" }).editing).toBe(two.id)
-    const cancelled = transitionQueue(recovered.state, { type: "edit.cancel" })
-
-    expect(restores(cancelled.effects)[0]?.stash).toMatchObject({
-      prompt: [{ content: "my unsent draft" }, { content: "\n\n" }, { content: "rejected update" }],
-      recovered: [recovery],
-    })
-    expect(rowIDs(cancelled.state)).toEqual([two.id])
+    expect(rowIDs(recovered.state)).toEqual([two.id])
   })
 
   test("when the server delivers the prompt being edited", () => {
     const result = replay(createQueueState([one, two]), [
-      { type: "edit.start", id: "inb_1", reverted: false, draft: draft("my unsent draft") },
+      { type: "edit.start", id: "inb_1", reverted: false },
       { type: "inbox.synced", items: [two] },
     ])
 
     expect(result.state.status).toBe("idle")
-    expect(restores(result.effects)).toEqual([
-      { type: "draft.restore", stash: draft("my unsent draft"), focus: true, keep: one },
+    expect(closes(result.effects)).toEqual([
+      { type: "edit.close", focus: true, keep: one },
     ])
   })
 
   test("when the server delivers it while another row's edit is in flight", () => {
     const result = replay(createQueueState([one, two]), [
-      { type: "edit.start", id: "inb_2", reverted: false, draft: draft("") },
+      { type: "edit.start", id: "inb_2", reverted: false },
       { type: "edit.confirm", reverted: false, prompt: prompt("inb_2 edited") },
-      { type: "edit.start", id: "inb_1", reverted: false, draft: draft("my unsent draft") },
+      { type: "edit.start", id: "inb_1", reverted: false },
     ])
 
     expect(result.state.status).toBe("editing-while-mutating")
     const delivered = transitionQueue(result.state, { type: "inbox.synced", items: [two] })
 
     expect(delivered.state).toMatchObject({ status: "mutating", active: { type: "edit", original: "inb_2" } })
-    expect(restores(delivered.effects)).toEqual([
-      { type: "draft.restore", stash: draft("my unsent draft"), focus: true, keep: one },
+    expect(closes(delivered.effects)).toEqual([
+      { type: "edit.close", focus: true, keep: one },
     ])
   })
 
-  test("switching rows keeps the draft from before the first edit", () => {
+  test("switching rows lets the user cancel the new edit", () => {
     const result = replay(createQueueState([one, two]), [
-      { type: "edit.start", id: "inb_1", reverted: false, draft: draft("original draft") },
-      { type: "edit.start", id: "inb_2", reverted: false, draft: draft("inb_1 text") },
+      { type: "edit.start", id: "inb_1", reverted: false },
+      { type: "edit.start", id: "inb_2", reverted: false },
       { type: "edit.cancel" },
     ])
 
     expect(result.state.status).toBe("idle")
-    expect(restores(result.effects)).toEqual([{ type: "draft.restore", stash: draft("original draft"), focus: true }])
+    expect(closes(result.effects)).toEqual([{ type: "edit.close", focus: true }])
   })
 
   test("a failed edit that never reached the server returns to the composer", () => {
     const sent = replay(createQueueState([one, two]), [
-      { type: "edit.start", id: "inb_1", reverted: false, draft: draft("") },
+      { type: "edit.start", id: "inb_1", reverted: false },
       { type: "edit.confirm", reverted: false, prompt: prompt("inb_1 edited") },
     ])
 
@@ -250,16 +230,16 @@ describe("queue changes run one at a time", () => {
 
   test("confirming an unchanged edit during another save leaves it in the queue", () => {
     const result = replay(createQueueState([one, two]), [
-      { type: "edit.start", id: "inb_2", reverted: false, draft: draft("") },
+      { type: "edit.start", id: "inb_2", reverted: false },
       { type: "edit.confirm", reverted: false, prompt: prompt("inb_2 edited") },
-      { type: "edit.start", id: "inb_1", reverted: false, draft: draft("my draft") },
+      { type: "edit.start", id: "inb_1", reverted: false },
       { type: "edit.confirm", reverted: false, prompt: prompt("inb_1 text") },
     ])
 
     expect(result.state).toMatchObject({ status: "mutating", pending: [] })
     expect(rowIDs(result.state)).toEqual(["inb_1", "inb_2"])
     expect(runs(result.effects).map((operation) => operation.type)).toEqual(["edit"])
-    expect(restores(result.effects).at(-1)).toEqual({ type: "draft.restore", stash: draft("my draft"), focus: true })
+    expect(closes(result.effects).at(-1)).toEqual({ type: "edit.close", focus: true })
   })
 })
 
@@ -302,7 +282,7 @@ describe("optimistic rows", () => {
 
   test("an edit in flight shows on its row as pending", () => {
     const result = replay(createQueueState([one, two]), [
-      { type: "edit.start", id: "inb_1", reverted: false, draft: draft("") },
+      { type: "edit.start", id: "inb_1", reverted: false },
       { type: "edit.confirm", reverted: false, prompt: prompt("inb_1 edited") },
     ])
 
@@ -312,7 +292,7 @@ describe("optimistic rows", () => {
     ])
     // A pending row cannot be opened again.
     expect(
-      transitionQueue(result.state, { type: "edit.start", id: "inb_1", reverted: false, draft: draft("") }).state,
+      transitionQueue(result.state, { type: "edit.start", id: "inb_1", reverted: false }).state,
     ).toBe(result.state)
   })
 })
@@ -323,7 +303,6 @@ describe("stale results", () => {
       type: "edit.start",
       id: "inb_1",
       reverted: false,
-      draft: draft(""),
     })
 
     if (opened.state.status !== "editing") throw new Error("The row did not open")
@@ -331,7 +310,7 @@ describe("stale results", () => {
     const blobs = new Map()
 
     const switched = replay(opened.state, [
-      { type: "edit.start", id: "inb_2", reverted: false, draft: draft("") },
+      { type: "edit.start", id: "inb_2", reverted: false },
       { type: "edit.mediaPinned", attempt, blobs },
     ])
 
@@ -345,7 +324,7 @@ describe("stale results", () => {
     const editing = replay(createQueueState([one, two, three]), [
       { type: "steer.requested", id: "inb_2" },
       { type: "remove.requested", id: "inb_3" },
-      { type: "edit.start", id: "inb_1", reverted: false, draft: draft("my draft") },
+      { type: "edit.start", id: "inb_1", reverted: false },
     ])
 
     const attempt = runs(editing.effects)[0].attempt
@@ -353,7 +332,7 @@ describe("stale results", () => {
 
     expect(disposed.state).toEqual({ status: "disposed" })
     expect(disposed.effects).toEqual([
-      { type: "draft.restore", stash: draft("my draft"), focus: false },
+      { type: "edit.close", focus: false },
       { type: "timer.clearAll" },
     ])
     expect(viewQueue(disposed.state, { working: true, behavior: "queue" })).toMatchObject({ rows: [], busy: false })
@@ -367,7 +346,7 @@ describe("stale results", () => {
 
   test("an edit the server never admitted before dispose returns to the saved draft if it then fails", () => {
     const sent = replay(createQueueState([one]), [
-      { type: "edit.start", id: "inb_1", reverted: false, draft: draft("") },
+      { type: "edit.start", id: "inb_1", reverted: false },
       { type: "edit.confirm", reverted: false, prompt: prompt("inb_1 edited") },
       { type: "dispose" },
     ])
@@ -423,7 +402,7 @@ describe("an operation past its bound", () => {
 
   test("an edit whose write outcome is unknown waits for the server", () => {
     const sent = replay(createQueueState([one, two]), [
-      { type: "edit.start", id: "inb_1", reverted: false, draft: draft("") },
+      { type: "edit.start", id: "inb_1", reverted: false },
       { type: "edit.confirm", reverted: false, prompt: prompt("inb_1 edited") },
     ])
 
@@ -487,7 +466,7 @@ describe("an operation past its bound", () => {
 
   test("an edit the server holds whose queue re-read stalled counts as done", () => {
     const sent = replay(createQueueState([one]), [
-      { type: "edit.start", id: "inb_1", reverted: false, draft: draft("") },
+      { type: "edit.start", id: "inb_1", reverted: false },
       { type: "edit.confirm", reverted: false, prompt: prompt("inb_1 edited") },
     ])
 
@@ -510,7 +489,7 @@ test("a staged revert refuses edits and reorders", () => {
   const state = createQueueState([one, two])
 
   for (const event of [
-    { type: "edit.start", id: "inb_1", reverted: true, draft: draft("") },
+    { type: "edit.start", id: "inb_1", reverted: true },
     { type: "reorder.requested", inboxIDs: ["inb_2", "inb_1"], reverted: true },
   ] satisfies QueueEvent[]) {
     const result = transitionQueue(state, event)
@@ -522,7 +501,7 @@ test("a staged revert refuses edits and reorders", () => {
 
 test("undo waits for an idle queue and refuses shell mode", () => {
   const state = createQueueState([one, two])
-  const editing = transitionQueue(state, { type: "edit.start", id: "inb_2", reverted: false, draft: draft("") })
+  const editing = transitionQueue(state, { type: "edit.start", id: "inb_2", reverted: false })
 
   expect(transitionQueue(editing.state, { type: "undo.requested", id: "inb_1", mode: "normal" }).state).toBe(
     editing.state,

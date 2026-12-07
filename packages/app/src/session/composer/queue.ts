@@ -1,9 +1,11 @@
 import { createEffect, createMemo, createSignal, onCleanup, untrack, type Accessor } from "solid-js"
+import { unwrap } from "solid-js/store"
 import type { PromptAttachment } from "@opencode/client/promise"
 import { SessionMessage } from "@opencode/schema/session-message"
 import { uuid } from "@opencode/util/uuid"
 import type { ComposerDelivery, ComposerQueue, ComposerSession } from "@/composer/adapter"
 import type { ComposerStateTarget } from "@/composer/submission-state"
+import { uploads } from "@/composer/attachments/uploads"
 import { contextItemKey, type NoteContextItem, type TimelineQuoteSource } from "@/composer/schema"
 import type { ContextItem, ImageAttachmentPart, Prompt } from "@/composer/state"
 import { clonePrompt, promptLength } from "@/composer/prompt-parts"
@@ -41,10 +43,12 @@ import {
 export function createSessionQueue(input: {
   sessionID: string
   draft: ComposerStateTarget
+  editDraft: ComposerStateTarget
   working: Accessor<boolean>
   behavior: Accessor<ComposerDelivery>
   modelLimited: Accessor<boolean>
   restoreFocus: (cursor: number) => void
+  focusEdit: (cursor: number) => void
   background: NonNullable<ComposerSession["background"]>
 }) {
   const data = useData()
@@ -96,18 +100,10 @@ export function createSessionQueue(input: {
       next.effects.forEach(perform)
     })
 
-  const draftNotes = () =>
-    input.draft.context.items().filter(
+  const editNotes = () =>
+    input.editDraft.context.items().filter(
       (item): item is NoteContextItem & { key: string } => item.type === "note" && item.data !== undefined,
     )
-
-  const setDraftNotes = (notes: readonly NoteContextItem[]) => {
-    const context = input.draft.context.items()
-    const ambient = context.filter((item) => item.type !== "note" || item.data === undefined)
-
-    if (!notes.length && ambient.length === context.length) return
-    input.draft.context.replace([...ambient, ...notes])
-  }
 
   const restoreRejectedContext = (recovery: RejectedPromptContext) => {
     const context: ContextItem[] = [...input.draft.context.items()]
@@ -136,45 +132,39 @@ export function createSessionQueue(input: {
 
   const perform = (effect: QueueEffect) => {
     if (effect.type === "draft.load") {
-      input.draft.mode.set("normal")
-      setDraftNotes(queuedPromptNotes(effect.item).map((note) => commentContextItem(note)))
-      input.draft.set(effect.prompt, effect.cursor)
-      input.restoreFocus(effect.cursor)
+      uploads.cancelScope(unwrap(input.editDraft.store[0]()))
+      input.editDraft.context.replace(queuedPromptNotes(effect.item).map((note) => commentContextItem(note)))
+      input.editDraft.set(effect.prompt, effect.cursor)
+      input.focusEdit(effect.cursor)
 
       return
     }
 
-    if (effect.type === "draft.restore") {
-      const current = input.draft.current()
+    if (effect.type === "edit.close") {
+      const current = input.editDraft.current()
+      const notes = editNotes()
 
-      const notes = draftNotes()
-      const keep = effect.keep && !isPristine(effect.keep, current, notes)
-      const prompt = keep ? mergePrompt(effect.stash.prompt, current) : effect.stash.prompt
-      const restoredNotes = effect.stash.notes ?? []
+      if (effect.keep && !isPristine(effect.keep, current, notes))
+        perform({ type: "draft.merge", prompt: current, context: notes, focus: false })
 
-      const cursor = prompt === effect.stash.prompt ? effect.stash.cursor : promptLength(prompt)
-      // The stashed retry fingerprints its own payload, so a merged prompt sends under a new ID.
-      input.draft.mode.set(effect.stash.mode)
-      setDraftNotes(keep ? [...restoredNotes, ...notes] : restoredNotes)
-      input.draft.set(prompt, cursor)
-      effect.stash.recovered?.forEach(restoreRejectedContext)
+      uploads.cancelScope(unwrap(input.editDraft.store[0]()))
+      input.editDraft.reset()
+      input.editDraft.context.replace([])
 
-      if (effect.stash.retry) input.draft.retry.set(effect.stash.retry)
-
-      if (effect.focus) input.restoreFocus(cursor)
+      if (effect.focus) input.restoreFocus(input.draft.cursor() ?? promptLength(input.draft.current()))
 
       return
     }
 
     if (effect.type === "draft.pinned") {
-      const current = input.draft.current()
-      input.draft.set(
+      const current = input.editDraft.current()
+      input.editDraft.set(
         current.map((part) => {
           const blob = part.type === "image" ? effect.blobs.get(part.id) : undefined
 
           return blob && part.type === "image" ? { ...part, blob } : part
         }),
-        input.draft.cursor() ?? promptLength(current),
+        input.editDraft.cursor() ?? promptLength(current),
       )
 
       return
@@ -639,20 +629,7 @@ export function createSessionQueue(input: {
   const reverted = () => !!data.session.get(input.sessionID)?.revert
 
   const edit = (id: string) => {
-    const draft = input.draft.current()
-
-    dispatch({
-      type: "edit.start",
-      id,
-      reverted: reverted(),
-      draft: {
-        prompt: clonePrompt(draft),
-        cursor: input.draft.cursor() ?? promptLength(draft),
-        mode: input.draft.mode.current(),
-        retry: input.draft.retry.current(),
-        notes: draftNotes(),
-      },
-    })
+    dispatch({ type: "edit.start", id, reverted: reverted() })
 
     return editingID(state()) === id
   }
@@ -661,7 +638,7 @@ export function createSessionQueue(input: {
     const attempt = editingAttempt(state())
 
     if (attempt === undefined) return
-    const notes = draftNotes()
+    const notes = editNotes()
     const isCurrent = () => editingAttempt(state()) === attempt
 
     const confirm = () =>
@@ -669,7 +646,7 @@ export function createSessionQueue(input: {
         type: "edit.confirm",
         delivery,
         reverted: reverted(),
-        prompt: clonePrompt(input.draft.current()),
+        prompt: clonePrompt(input.editDraft.current()),
         notes,
       })
 
@@ -684,7 +661,8 @@ export function createSessionQueue(input: {
     recover,
     count: () => view().rows.length,
     delivery: () => view().delivery,
-    alternate: () => (view().editing && draftNotes().length ? "steer" : view().alternate),
+    alternate: () => view().alternate,
+    editAlternate: () => (editNotes().length ? ("steer" as const) : undefined),
     editing: () => view().editing,
     confirmEdit,
     cancelEdit: () => dispatch({ type: "edit.cancel" }),
