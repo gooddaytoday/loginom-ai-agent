@@ -900,6 +900,13 @@ async function prepareWorkspace(page, options) {
       if(!copySource&&Date.now()>=deadline)return {error:'UI_BLOCKED'};
       const button=copySource?clickable(pickerTid+';btnOpen',element):null;
       if(copySource&&!button)return {waiting:true};
+      // Edit recovery needs a newly loaded package, with no other instance at this path.
+      const inventory=mainForm.FMapTree?.PackageNodes;
+      if(pickerField(element)?.value===options.packagePath && Number.isSafeInteger(inventory?.Count)
+          && inventory.Count>=0 && inventory.Count<=256 && typeof inventory.Items==='function') {
+        const packages=Array.from({length:inventory.Count},(_,i)=>inventory.Items(i));
+        if(!packages.some(node=>savedPath(node?.PackageFileName)===options.packagePath)) current.openPackagesBefore=packages;
+      }
       if(copySource){
         current.phase='effect_possible';
         current.packageGesture=true;
@@ -1044,6 +1051,13 @@ async function prepareWorkspace(page, options) {
       if (options.intent==='new_draft' && path) return {error:'EXPECTED_UNSAVED_DRAFT'};
       if (options.intent==='open_package' && path!==options.packagePath) return null;
       if (!current) return {error:'RECEIPT_MISSING'};
+      if(!current.tab && current.openSubmitted && current.openPackagesBefore && !current.openPackagesBefore.includes(packageNode)
+          && !current.before.includes(tab)
+          && card?.tab?.el?.dom===tab && path && serverConnection?.Connected===true && mainForm.FReconnecting!==true
+          && current.openConnection===serverConnection && current.openServerSession===serverConnection.Session) {
+        current.freshOpenProxy=packageNode.Package;
+      }
+      delete current.openPackagesBefore;
       current.tab=tab;current.packageNode=packageNode;current.crumbs=crumbs;current.phase='verified';
       if(knownWorkflow){
         current.nodeTargetWorkflowNode=knownWorkflow.nodeTargetWorkflowNode;
@@ -1689,6 +1703,57 @@ export function makeWorkspaceStepCode({loginomUrl,build,sessionId,workflowRef,re
     return {status:'SUCCEEDED',phase:'observed',action_key:'workspace.step',action_revision:'1',
       effect_possible:false,error:null,trace:[],output:state};
   }`;
+}
+
+export function makeWorkspaceEditBindingCode({loginomUrl, sessionId, prepared, requireClean = false}) {
+  const {origin, pathname} = new URL(loginomUrl);
+  const {document_id, loginom_account, operation_id, workflow_ref, package_ref, target} = prepared;
+  const options = {origin, pathname, sessionId, requireClean, documentId:document_id, account:loginom_account,
+    operationId:operation_id, workflowId:workflow_ref.workflow_id, tabTid:workflow_ref.tab_tid,
+    path:package_ref.path, build:target.loginom_build};
+  return `async page=>({status:'SUCCEEDED',phase:'observed',action_key:'workspace.edit_binding',action_revision:'1',
+    effect_possible:false,error:null,trace:[],output:await page.evaluate(${readWorkspaceEditBinding.toString()},${JSON.stringify(options)})})`;
+}
+
+async function readWorkspaceEditBinding({origin, pathname, sessionId, requireClean, documentId, account, operationId, workflowId, tabTid, path, build}) {
+  const snapshot = () => {
+    const state = globalThis.__loginomDockPreparationV1, app = globalThis.bg?.app;
+    const main = app?.Application?.FInstance?.FMainForm, connection = main?.FMapTree?.FServerConnection;
+    const session = connection?.Session;
+    if(location.origin!==origin || location.pathname!==pathname || app?.Version!==build
+        || state?.document!==document || state.id!==documentId || main?.FReconnecting===true
+        || connection?.Connected!==true || connection.UserName!==account || !session) return;
+    const tabs = document.querySelectorAll('[data-tid='+JSON.stringify(tabTid)+']');
+    if(tabs.length!==1) return;
+    const tab = tabs[0], workspace = main.Items?.Workspace, active = workspace?.getActiveTab?.();
+    const card = active?.tab?.el?.dom===tab ? active : workspace?.items?.items?.find(card=>card.tab?.el?.dom===tab);
+    let node = card?.Controller?.Node?.data?.node;
+    for(let depth=0; node && !(node instanceof app.PackageTreeNode) && depth<32; depth++) node=node.ParentNode;
+    if(!(node instanceof app.PackageTreeNode) || !node.Package || node.ReadOnly===true
+        || typeof node.PackageFileName!=='string' || '/'+node.PackageFileName.replaceAll('\\','/').replace(/^\/+/, '')!==path) return;
+    const matches = receipt => receipt?.phase==='verified' && receipt.workflowId===workflowId
+      && receipt.tab===tab && receipt.packageNode===node && JSON.parse(receipt.request).session===sessionId
+      && (receipt.stepSession?.connection ?? receipt.openConnection)===connection
+      && (receipt.stepSession?.nativeSession ?? receipt.openServerSession)===session
+      && (receipt.stepSession ? receipt.stepSession.remote : receipt.openRemoteSession)===connection.FRemoteSession
+      && (receipt.stepSession ? receipt.stepSession.local : receipt.openLocalSession)===connection.FSession;
+    if(![...state.receipts.values()].some(matches)) return;
+    const proxy = node.Package, bindings = state.editBindings ??= new WeakMap();
+    let binding = bindings.get(tab);
+    if(!binding || binding.node!==node || binding.proxy!==proxy || binding.session!==session || binding.connection!==connection
+        || binding.remote!==connection.FRemoteSession || binding.local!==connection.FSession) {
+      state.editSequence=(state.editSequence??0)+1;
+      binding = {id:state.editSequence,node,proxy,session,connection,remote:connection.FRemoteSession,local:connection.FSession};
+      bindings.set(tab,binding);
+    }
+    const opening = state.receipts.get(operationId);
+    return {binding, fresh:matches(opening) && opening.freshOpenProxy===proxy};
+  };
+  const observed = snapshot();
+  if(!observed) return null;
+  const {binding, fresh} = observed;
+  if(requireClean && (await binding.session.IsPackageModified(binding.proxy)!==false || snapshot()?.binding!==binding)) return null;
+  return {id:binding.id, fresh};
 }
 
 export function parseWorkspacePreparation(response, onNativeStepOwner) {

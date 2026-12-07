@@ -4,7 +4,7 @@ import {mkdtemp,readFile,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import { runInNewContext, createContext, runInContext } from 'node:vm';
-import { makeWorkspacePrepareCode, makeWorkspaceBootstrapCode, makeWorkspaceStepCode, parseWorkspacePreparation, prepareSavedWorkspace, prepareWorkspaceSession, requirePreparedWorkspace } from '../lib/workspace.mjs';
+import { makeWorkspacePrepareCode, makeWorkspaceBootstrapCode, makeWorkspaceEditBindingCode, makeWorkspaceStepCode, parseWorkspacePreparation, prepareSavedWorkspace, prepareWorkspaceSession, requirePreparedWorkspace } from '../lib/workspace.mjs';
 import { createPackageStateReader } from '../lib/package-state.mjs';
 import {readGraph} from '../lib/node-target-browser.mjs';
 import {NODE_TYPES} from '../lib/node-contracts.mjs';
@@ -1029,6 +1029,39 @@ test('bindOpenOnly binds the active saved package without any package gesture',a
   const replay=await execute(fixture,{intent:'open_package',operationId:'cleanup-rebind-1',packagePath:'/user/B.lgp',timeoutMs:500,bindOpenOnly:true});
   assert.equal(replay.status,'NOT_READY');assert.equal(replay.reason,'OPERATION_CONFLICT');assert.equal(replay.effect_possible,false);
   assert.deepEqual(fixture.events,['navigate']);
+});
+
+test('a replaced Loginom package cannot reuse edit proof for the same tab and path',async()=>{
+  const fixture=pageFixture({authenticated:true,nativeWorkflow:true});
+  const {FServerConnection:connection}=fixture.context.bg.app.Application.FInstance.FMainForm.FMapTree;
+  const packagePath='/user/B.lgp', open={intent:'open_package',packagePath};
+  const click=fixture.openButton.click;
+  fixture.openButton.click=()=>{click();fixture.activeTab().workflowNode.ParentNode.Package={};};
+  connection.Session.IsPackageModified=async()=>false;
+  const observe=async prepared=>(await runInNewContext(makeWorkspaceEditBindingCode({
+    loginomUrl:'http://loginom.example/app',sessionId:'standalone',prepared,requireClean:true,
+  }))(fixture.page)).output;
+
+  const first=await execute(fixture,{...open,operationId:'fresh-open'});
+  assert.equal(first.status,'READY',JSON.stringify(first));
+  const original=await observe(first);
+  assert.equal(original?.fresh,true);
+  assert.equal((await observe(first))?.id,original.id);
+  connection.Session.IsPackageModified=async()=>true;
+  assert.equal(await observe(first),null);
+
+  await fixture.replaceActivePackage(packagePath);
+  fixture.activeTab().workflowNode.ParentNode.Package={};
+  connection.Session={...connection.Session,IsPackageModified:async()=>false};
+  assert.equal(await observe(first),null);
+  const second=await execute(fixture,{...open,operationId:'bind-replacement'});
+  assert.equal(second.status,'READY',JSON.stringify(second));
+  assert.equal(second.workflow_ref.tab_tid,first.workflow_ref.tab_tid);
+  assert.equal(second.package_ref.path,first.package_ref.path);
+  const replacement=await observe(second);
+  assert.equal(replacement?.fresh,false);
+  assert.notEqual(replacement.id,original.id);
+  assert.equal(fixture.events.filter(e=>e==='open_package').length,1);
 });
 
 test('reload opens the exact saved path with its native read-only state in the authenticated account',async()=>{

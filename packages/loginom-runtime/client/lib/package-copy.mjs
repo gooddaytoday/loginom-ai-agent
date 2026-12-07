@@ -50,6 +50,10 @@ const isVerifiedFileVersion = version => typeof version?.hash === 'string' && ty
   && Number.isSafeInteger(version.size) && version.size > 0;
 const sameFileVersion = (expected, observed) => observed?.hash === expected.hash
   && observed.size === expected.size && observed.mtime === expected.mtime;
+const createdFileVersion = ({createdPackages, pending}, path) => {
+  const version = createdPackages?.[path];
+  return !pending && version?.proof === 'native_save' && isVerifiedFileVersion(version) ? version : undefined;
+};
 const sameBackup = (path, record, recordID) =>
   recordID === undefined ? record && !record.recordID : sameRecord(path, record, recordID);
 
@@ -735,13 +739,28 @@ export function createPackageCopy({ file, root, storage, checkpoint, record }) {
         return true;
       });
     },
-    matchesCreatedPackageVersion(path) {
+    matchesCreatedPackageVersion(path, openedVersion) {
       return enqueue(async () => {
-        const {createdPackages, pending} = await read();
-        const expected = createdPackages?.[path];
-        if (pending || expected?.proof !== 'native_save' || !isVerifiedFileVersion(expected)) return false;
-        return sameFileVersion(expected, await storage.verifiedVersion(path));
+        const expected = createdFileVersion(await read(), path);
+        return !!expected && (!openedVersion || sameFileVersion(expected, openedVersion))
+          && sameFileVersion(expected, await storage.verifiedVersion(path));
       });
+    },
+    async openCreatedPackage(path, prepare) {
+      const expected = await enqueue(async () => createdFileVersion(await read(), path)).catch(() => undefined);
+      let opening;
+      // The storage driver holds its deny-write share until preparation returns.
+      const verified = expected && await Promise.resolve().then(() => storage.read(path, 0, {
+        verifyVersion: true,
+        async withVersion(version) {
+          if (!sameFileVersion(expected, version)) return false;
+          opening = prepare(true);
+          await opening;
+          return version;
+        },
+      })).catch(() => false);
+      const result = await (opening ?? prepare(false));
+      return {...result, version: verified || undefined};
     },
     editAccess(path) {
       return enqueue(async () => {

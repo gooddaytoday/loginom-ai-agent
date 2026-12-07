@@ -62,6 +62,8 @@ class ExternalClient {
     else if(code.includes('async function prepareWorkspace')){
       this.f.preparing?.resolve();
       await this.f.finishPreparation?.promise;
+      const request=JSON.parse(code.slice(code.lastIndexOf('(page, ')+7,-1));
+      this.f.freshOpen=request.intent==='open_package'&&!request.bindOpenOnly&&!this.f.alreadyOpen;
       value={status:'READY',authenticated:true,target_verified:true,
       target,loginom_account:'test-2',document_id:'own-doc',created_draft:!this.f.scenario.startsWith('opened-'),ownership_verified:!this.f.scenario.startsWith('opened-'),effect_possible:true,workflow_ref:{tab_tid:'own-tab',prefix:'own',workflow_id:'own-workflow',navigation_path:[]},package_ref:this.f.scenario.startsWith('opened-')?{path,persisted:true}:{path:null,...(this.f.finishPreparation?{persisted:false}:{})}};
       if(this.f.manualGraph){
@@ -72,6 +74,7 @@ class ExternalClient {
       if(this.f.saveAsInPlace)Object.assign(value.workflow_ref,{
         tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-5',prefix:'MF;TF-5'});
       if(this.f.openNavigationPath)value.workflow_ref.navigation_path=this.f.openNavigationPath;
+      if(this.f.alreadyOpen&&this.f.scenario==='opened-clean')value.effect_possible=false;
       if(['draft-navigated','draft-nav-refused','draft-nav-exit'].some(p=>this.f.scenario.startsWith(p)))value.package_ref={path:null,persisted:false};
       if(this.f.native)value={status:'NOT_READY',reason:'PACKAGE_OPEN_REJECTED',phase:'exact_workflow_ready',
         target,authenticated:true,created_draft:false,effect_possible:true,operation_id:'prepare',session_id:'own-session'};
@@ -99,6 +102,10 @@ class ExternalClient {
           workflow_ref:{...value.workflow_ref,tab_tid:this.f.drafts.get(o.operationId)}};
       }
     }
+    else if(code.includes("action_key:'workspace.edit_binding'"))value={
+      status:'SUCCEEDED',phase:'observed',action_key:'workspace.edit_binding',action_revision:'1',
+      effect_possible:false,error:null,trace:[],output:{id:this.f.nativePackageId??1,fresh:this.f.freshOpen},
+    };
     else if(this.f.manualGraph&&code.includes("action_key:'workspace.step'"))value={
       status:'SUCCEEDED',phase:'observed',action_key:'workspace.step',action_revision:'1',
       effect_possible:false,error:null,trace:[],output:this.f.manualGraph,
@@ -1845,6 +1852,8 @@ for(const scenario of ['different graph','matching graph','matching graph with r
   'PROBE2 direct','PROBE2 inspect','PROBE2 replay',
   'restart after recovering first checkpoint binding','restart after inspected first checkpoint',
   'restart after inspected Save As in place','replacement after restart requires a copy',
+  'an already-open package after restart requires a copy even if the file is verified',
+  'Loginom restart reuses the tab ID with a different package instance',
   'Save As from a verified reopened tab','Save As from a verified reopened tab after a disk change',
   'legacy unverified Save requires a copy','legacy unbound file version requires a copy',
   'Save As inspect with different bytes at the first observation',
@@ -1865,6 +1874,8 @@ test('checkpoint access for an agent-created package: '+scenario,async t=>{
   const legacyFileVersion=scenario==='legacy unbound file version requires a copy';
   const legacyRecord=legacyFileVersion||scenario==='legacy unverified Save requires a copy';
   const replacementAfterRestart=scenario==='replacement after restart requires a copy';
+  const alreadyOpenAfterRestart=scenario.startsWith('an already-open package after restart');
+  const reusedTabAfterLoginomRestart=scenario.startsWith('Loginom restart reuses the tab ID');
   const saveFromReopenedTab=scenario.startsWith('Save As from a verified reopened tab');
   const diskChangeWithOpenTab=scenario==='Save As from a verified reopened tab after a disk change';
   const saveAsAdvice=scenario==='what to do after an unverified replacement refusal';
@@ -1901,8 +1912,9 @@ test('checkpoint access for an agent-created package: '+scenario,async t=>{
   const saveGraph={workflowPath:[moduleId],nodes:[calculator],links:[],modules:[{id:moduleId,name:mismatch?'Unrelated':'Unit1',label:'Module',
     workflow:{nodes:[calculator],serviceNodes:[],links:[],serviceLinks:[]}}]};
   const f=current={scenario:'draft-navigated',events:[],busy:false,saves:0,path,receipts:new Map(),catalog,savedFixture,saveGraph,
+    alreadyOpen:alreadyOpenAfterRestart,
     confirmation,restartConfirmation:restartConfirmation||restartAfterBinding||inspectAfterSave||replacementAfterRestart
-      ||legacyRecord||firstCheckpointControl||saveFromReopenedTab,
+      ||legacyRecord||firstCheckpointControl||saveFromReopenedTab||alreadyOpenAfterRestart||reusedTabAfterLoginomRestart,
     saveAsInPlace:inspectSaveAs,nativeSavedVersions:new Map(),
     versionInOriginalReceipt:(inspectAfterSave&&!missingSaveVersion)||replacedBeforeInspection,
     loseId:confirmation||inspectAfterSave?'first-save':undefined,
@@ -1921,6 +1933,7 @@ test('checkpoint access for an agent-created package: '+scenario,async t=>{
   const packageCopy={file:join(directory,'chat','package-copy.json'),root:'/test-2',storage:{
     digest:async file=>file===path?serverHash():null,
     verifiedVersion:async file=>file===path?{hash:serverHash(),size:serverBytes.length,mtime:'2026-11-27T15:00:00.000Z'}:null,
+    async read(file,_limit,{withVersion}){return withVersion(await this.verifiedVersion(file));},
   }};
   if (replaceBeforeSaveAsRead || scenario==='checkpoint replaced before reread') {
     const replacement=await packageBytes('other');
@@ -2157,6 +2170,19 @@ test('checkpoint access for an agent-created package: '+scenario,async t=>{
   }
   if(replacedBeforeBinding||confirmation||saveAsAdvice) return;
   f.scenario='opened-clean';
+  if(reusedTabAfterLoginomRestart){
+    f.openNavigationPath=[{tid:'own;module',label:'Module'},{tid:'own;workflow',label:'Workflow'}];
+    const saved=await runRuntime(open,'package.save_checkpoint','overwrite-from-replaced-tab',packageCopy,async(client,workspace)=>{
+      const edited=await editNode(client,workspace,'edit-original-tab');
+      assert.equal(edited.structuredContent?.status,'SUCCEEDED',JSON.stringify(edited));
+      // The Loginom session and package instance changed while the tab ID and file path stayed the same.
+      f.nativePackageId=2;
+      assertCopyRequired(await editNode(client,workspace,'edit-replaced-tab'));
+    });
+    assert.equal(saved.status,'NOT_APPLIED',JSON.stringify(saved));
+    assert.equal(f.saves,1);
+    return;
+  }
   if(saveFromReopenedTab){
     f.openNavigationPath=[{tid:'own;module',label:'Module'},{tid:'own;workflow',label:'Workflow'}];
     const changedFile=diskChangeWithOpenTab?await packageBytes('other'):null;
@@ -2186,7 +2212,7 @@ test('checkpoint access for an agent-created package: '+scenario,async t=>{
     assert.deepEqual(serverBytes,changedFile??savedFixture);
     return;
   }
-  if(restartAfterBinding||inspectAfterSave||replacementAfterRestart||legacyRecord){
+  if(restartAfterBinding||inspectAfterSave||replacementAfterRestart||legacyRecord||alreadyOpenAfterRestart){
     f.openNavigationPath=[{tid:'own;module',label:'Module'},{tid:'own;workflow',label:'Workflow'}];
     const replacement=replacementAfterRestart?await packageBytes('other'):null;
     if(replacement)serverBytes=f.savedFixture=replacement;
@@ -2194,7 +2220,7 @@ test('checkpoint access for an agent-created package: '+scenario,async t=>{
       const recorded=legacyFileVersion?await packageCopy.storage.verifiedVersion(path):true;
       await writeFile(packageCopy.file,JSON.stringify({createdPackages:{[path]:recorded}}));
     }
-    const copyRequired=replacementAfterRestart||legacyRecord||inspectUnverifiedSaveAs;
+    const copyRequired=replacementAfterRestart||legacyRecord||inspectUnverifiedSaveAs||alreadyOpenAfterRestart;
     const savesBeforeRestart=f.saves;
     const saved=await runRuntime(open,'package.save_checkpoint','continued-save',packageCopy,async(client,workspace)=>{
       const edited=await editNode(client,workspace,'edit-after-restart');
