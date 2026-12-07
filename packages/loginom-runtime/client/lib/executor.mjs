@@ -2952,7 +2952,11 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     if (observed?.pendingRelease === true) operation.saveVersionRelease = receiptNamespace+'/'+operation.id;
     const version = observed?.version;
     const file = version?.file;
-    if (acceptVersion && outcome.status === 'SUCCEEDED' && outcome.cleanup_complete === true
+    // The native write may finish before a later step leaves Save ambiguous.
+    const writeCompleted = outcome.status === 'SUCCEEDED' && outcome.cleanup_complete === true
+      || outcome.status === 'AMBIGUOUS' && outcome.effect_possible === true
+        && outcome.trace.some(event => event.event === 'save_flow_completed' && event.path === operation.parameters.path);
+    if (acceptVersion && writeCompleted && observed?.pendingRelease !== true
       && version?.operationId === operation.id && version.path === operation.parameters.path
       && file && Number.isSafeInteger(file.size) && file.size > 0
       && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(file.mtime)
@@ -3035,7 +3039,8 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       if (receipt.action_key === operation.action.action_key && receipt.status === 'SUCCEEDED' && operation.action.output_schema) {
         validateActionParameters(operation.action.output_schema, receipt.output, 'output');
       }
-      retainSaveEvidence(operation, receipt);
+      const originalWrite = reference.id === operation.id && reference.action_key === operation.action.action_key;
+      retainSaveEvidence(operation, receipt, originalWrite);
       maskSavedGraphMismatch(receipt);
     }
     return state;
@@ -3186,8 +3191,11 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     phase:result.status==='SUCCEEDED'?'node_ready':result.checkpoint_kind==='local_node_released'?'node_released':result.pending_phase??'node_incomplete',
     effect_possible:result.effect_possible,cleanup_complete:result.cleanup_complete,
     output:structuredClone(result),error:result.error??null,trace:[]});
-  const inspectInputPortOpening=async(operation,signal)=>{
-    if(!operation.transportUncertain||!isRecoverableInputOpening(operation))return;
+  const hasPendingPreflightClose=operation=>!!operation.preflightCloseReceipt&&operation.preflightCloseReceipt===operation.lastReceipt;
+  const inspectNodeReleaseReceipt=async(operation,signal)=>{
+    if(!operation.transportUncertain)return;
+    const close=hasPendingPreflightClose(operation);
+    if(!close&&!isRecoverableInputOpening(operation))return;
     running=true;
     try{
       // A lost MCP reply can leave a completed browser receipt. Inspection
@@ -3195,7 +3203,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       // rebind and close the port wizard if it is open.
       const state=await readReceipt(operation,operation.lastReceipt,signal).catch(()=>null);
       signal?.throwIfAborted();
-      if(state?.state!=='completed'||!settledRecoverableInputOpening(operation,state.receipt))return;
+      if(state?.state!=='completed'||!close&&!settledRecoverableInputOpening(operation,state.receipt))return;
       await remember(operation,'receipt_recovered',state.receipt);
       operation.transportUncertain=false;
       operation.cleanupConfirmed=state.receipt.cleanup_complete===true;
@@ -3236,7 +3244,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     if(running)return failed(operation,'OPERATION_STILL_PENDING','The original node operation is not yet confirmed. Inspect its operation_id after the active Dock call completes; do not repeat effects.');
     if(operation.retainedDraftChanged)return structuredClone(operation.outcome);
     if(await inspectChangedNodeDocument(operation,signal))return structuredClone(operation.outcome);
-    if(!nodeJobs.busy)await inspectInputPortOpening(operation);
+    if(!nodeJobs.busy)await inspectNodeReleaseReceipt(operation,signal);
     if(operation.storageAdmissionChild?.transportUncertain){
       const child=operation.storageAdmissionChild;
       running=true;
@@ -3447,7 +3455,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     const deadline=now()+NODE_RELEASE_BUDGET_MS;
     await operation.nodeApplyDrivers?.releaseBeforeTarget?.({signal,deadline});
     return releaseNodeTarget({operation,adapter:operation.nodeTargetAdapter,
-      record:nodeTargetRecord,readReceipt:ref=>readReceipt(operation,ref),
+      record:nodeTargetRecord,readReceipt:ref=>readReceipt(operation,ref,signal,deadline),
       settleChild:operation.nodeApplyDrivers?.settleBeforeTarget,deadline,signal,now});
   }:undefined;
   const nodeReleaseStep=operation=>!operation.transportUncertain&&!nodeJobs.busy&&(earlyNodePhase(operation)
@@ -3583,8 +3591,8 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     if(running||nodeJobs.busy)throw new Error('Another Dock action is still running');
     const draftKey=await checkDraftBeforeRelease(operation,signal);
     if(running||nodeJobs.busy||pending!==operation)throw new Error('The stopped Dock operation is no longer available for release');
-    if(operation.transportUncertain&&isRecoverableInputOpening(operation)){
-      await inspectInputPortOpening(operation);
+    if(operation.transportUncertain&&(hasPendingPreflightClose(operation)||isRecoverableInputOpening(operation))){
+      await inspectNodeReleaseReceipt(operation,signal);
       signal?.throwIfAborted();
       if(running||nodeJobs.busy||pending!==operation)throw new Error('The stopped Dock operation is no longer available for release');
     }
@@ -3649,7 +3657,8 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         const windowStep=addOnlyWindowStep(operation);
         const nextStep=windowStep??(waitingForLoginom?{
           instruction:'Wait for the original Loginom session to reconnect. Then call dock_operation_recover with abandon_operation for the original operation_id and a NEW recovery_operation_id. If the original session cannot reconnect, report the operation as blocked.'
-        }:trigger?browserRecoveryNext(operation,trigger):null);
+        }:trigger?browserRecoveryNext(operation,trigger)
+          :earlyNodePhase(operation)&&operation.releaseRefused?.userOnly?{instruction:userAction}:null);
         returned={status:'AMBIGUOUS',action_key:'operation.recover',action_revision:'1',operation_id:operation.id,phase:'release_refused',
           effect_possible:true,trace:[],recovery_operation_id:recoveryOperationId,
           error:{code:'NODE_RELEASE_REFUSED',message},
@@ -4067,7 +4076,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     }
     // The browser receipt can settle transport while the host write is still pending.
     if(observeOnly&&operation.transportUncertain&&!running&&!leased&&!nodeJobs.busy)
-      await inspectInputPortOpening(operation,signal);
+      await inspectNodeReleaseReceipt(operation,signal);
     const outcome=observeOnly?undefined:await reconcilePending(signal,{ deadlineAt });
     if(!retainedWorkspace||pending!==operation||operation.action.capability!=='node.apply'||operation.transportUncertain
       ||operation.releaseRefused?.identityChanged||operation.retainedDraftChanged)return view(operation,outcome);
@@ -5559,7 +5568,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
           // Internal node readers return both typed action outcomes and plain
           // native observations. The real bridge accepts typed envelopes only;
           // unwrap their value locally, preserving the driver's original data.
-          const executeNodeScript=async(code,{fillOperationId,...options}={})=>{
+          const executeNodeScript=async(code,{fillOperationId,inputCloseOperationId,...options}={})=>{
             const wrap=script=>'async page => {const base={action_key:"node.apply.transport",action_revision:"1",operation_id:'+JSON.stringify(operation.id)+',phase:"transport",effect_possible:true,trace:[]};try{return {...base,status:"SUCCEEDED",error:null,output:{value:await ('+script+')(page)}};}catch(error){return {...base,status:"FAILED",cleanup_complete:false,output:{},error:{code:"NODE_APPLY_TRANSPORT",message:String(error.message).slice(0,500)}};}}';
             const reference=operation.lastReceipt;
             if(fillOperationId&&filterConfigure(operation)&&reference?.id===fillOperationId&&reference.action_key==='ui.act'){
@@ -5571,9 +5580,22 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
               options.onPendingReconnect=wrap(withBrowserReceipt('('+JSON.stringify(refusal)+')',{receipt_namespace:receiptNamespace,
                 receipt_id:reference.id,receipt_signature:reference.signature,operation_id:reference.operation_id}));
             }
-            const response=await execute(wrap(code),options);
-            if(response.status!=='SUCCEEDED')throw new Error(response.error?.message??'Node driver transport failed');
-            const result=response.output.value;
+            let result;
+            try{
+              const response=await execute(wrap(code),options);
+              if(response.status!=='SUCCEEDED')throw new Error(response.error?.message??'Node driver transport failed');
+              result=response.output.value;
+            }catch(error){
+              const target=operation.targetPhase;
+              if(!inputCloseOperationId||reference?.id!==inputCloseOperationId||reference.action_key!=='ui.act'
+                ||request.target.kind!=='existing'||!target?.last_graph||target.baseline)throw error;
+              // Look up this Close before the procedure treats its transport as uncertain.
+              operation.preflightCloseReceipt=reference;
+              const state=await readReceipt(operation,reference,signal,operation.deadline).catch(()=>null);
+              signal?.throwIfAborted();
+              if(state?.state!=='completed')throw error;
+              result=state.receipt;
+            }
             if(result?.operation_id===reference?.id&&result?.action_key===reference?.action_key){
               if(['RETAINED_DRAFT_CHANGED','RETAINED_STEP_CHANGED'].includes(result?.error?.code)){
                 if(operation.releaseDraftKey)markEditedDraft(operation.id,'release_gesture_guard');
@@ -5694,7 +5716,9 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
               }
             };
             try{
-              const checkpointPreflight=graph.target.kind==='new'&&['transform.cross_table','transform.calculator','preprocessing.data_recovery'].includes(graph.target.type)
+              const checkpointPreflight=(graph.target.kind==='new'&&['transform.cross_table','transform.calculator','preprocessing.data_recovery'].includes(graph.target.type)
+                ||graph.target.kind==='existing'&&['transform.union_data','transform.col_union_data','transform.enrich_data',
+                  'transform.replace_columns','transform.join_data','transform.ungroup_data'].includes(graph.target.type))
                 &&!operation.targetPhase?.baseline&&typeof operation.nodeApplyDrivers.beforeTarget==='function';
               if(!checkpointPreflight)await sourcePreflight();
               const targetRequest=preflight?.target_inputs?{...graph,inputs:preflight.target_inputs}:graph;

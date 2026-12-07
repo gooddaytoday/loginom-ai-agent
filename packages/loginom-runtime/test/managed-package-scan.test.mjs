@@ -16,6 +16,7 @@ async function loginomFixture(evidence, logout) {
   let url, loggedIn = true
   class PrivilegeError extends Error {}
   const archive = [0x50, 0x4b, 0x03, 0x04, 0xff]
+  const filePath = logout === "review" ? "/common/Example.lgp" : "/granted/Example.lgp"
   const storage = {
     FileInfoList: {
       GetDirectoryItems(path) {
@@ -29,11 +30,11 @@ async function loginomFixture(evidence, logout) {
       },
     },
     GetFileInfo(path) {
-      assert.equal(path, "/granted/Example.lgp")
+      assert.equal(path, filePath)
       return { Size: archive.length }
     },
     OpenFile(path, mode) {
-      assert.equal(path, "/granted/Example.lgp")
+      assert.equal(path, filePath)
       assert.equal(mode, 0)
       return { ReadBuffer: (output) => output.set(archive) }
     },
@@ -90,10 +91,11 @@ async function loginomFixture(evidence, logout) {
   }
 }
 
-for (const logout of ["confirmed", "refused", "hidden"]) test({
+for (const logout of ["confirmed", "refused", "hidden", "review"]) test({
   confirmed: "managed scan serves read-only storage over IPC and confirms logout before close",
   refused: "managed scan refuses a close ACK when guarded logout fails",
   hidden: "managed scan refuses a close ACK when Log out is not visible",
+  review: "background package review reads an unsized stream and logs out",
 }[logout],
   { timeout: 20_000 }, async (context) => {
   const directory = await mkdtemp(join(tmpdir(), "managed-package-scan-"))
@@ -136,11 +138,23 @@ for (const logout of ["confirmed", "refused", "hidden"]) test({
     assert.equal(reply.id, operation)
     return reply
   }
-  assert.deepEqual(await request("start", {
+  const start = {
     protocol: 1, generation: 2, chat: "fixture", stateDir: join(directory, "state"), resources: directory,
-    packageScan: true, headless: true,
+    headless: true,
     connection: { url: "http://127.0.0.1", username: "fixture", password: "", apiKey: "" },
-  }), { id: "start", result: { packageScan: true, protocol: 1, generation: 2 } })
+  }
+  if (logout === "review") {
+    assert.deepEqual(await request("start", {
+      ...start, packageFolder: "/common", packagePath: "/common/Example.lgp",
+    }), { id: "start", result: { packageBytes: "UEsDBP8=", protocol: 1, generation: 2 } })
+    assert.equal(await readFile(evidence, "utf8"), "logout\nbrowser closed\n")
+    assert.deepEqual(await request("close"), { id: "close", result: { closed: true } })
+    assert.deepEqual(await exited, [0, null])
+    return
+  }
+
+  assert.deepEqual(await request("start", { ...start, packageScan: true }),
+    { id: "start", result: { packageScan: true, protocol: 1, generation: 2 } })
   assert.deepEqual(await request("packageList", "/"), { id: "packageList", result: { folder: "/", slow: false, entries: [
     { kind: "folder", name: "common", path: "/common" },
     { kind: "folder", name: "granted", path: "/granted" },

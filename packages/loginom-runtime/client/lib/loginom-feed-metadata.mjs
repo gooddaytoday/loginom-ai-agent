@@ -220,7 +220,12 @@ export function withLoginomMetadata(reply, {
   const fieldsByPriority = Object.entries(LOGINOM_METADATA_FIELD_MAX_BYTES)
     .sort(([a], [b]) => Number(Object.hasOwn(lists, a)) - Number(Object.hasOwn(lists, b)));
   for (const [key, limit] of fieldsByPriority) {
-    let value = fields[key] !== undefined ? fields[key] : existing?.[key] === undefined ? receipt?.[key] : undefined;
+    const receiptValue = receipt?.[key];
+    let value = fields[key] !== undefined ? fields[key] : existing?.[key] === undefined ? receiptValue : undefined;
+    if (key === 'evidence' || key === 'receiptWindow') {
+      // Remove the sibling-field fallback for older runtimes after 0.5.x.
+      value = receiptValue === undefined ? fields[key] : receiptValue;
+    }
     if (key === 'manualEdits') {
       if (fields.manualEdits !== undefined) value = manualEditSummary(fields.manualEdits, omitted);
       else if (migrateEdits) value = migratedEdits;

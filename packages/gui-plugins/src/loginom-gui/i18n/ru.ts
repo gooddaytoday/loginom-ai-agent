@@ -108,6 +108,7 @@ export const dict = {
   "verified.executed.activeWorkflow": "Запуск в рабочем пакете завершён",
   "verified.executed.package": "Запуск пакета завершён",
   "verified.saveCompleted": "Сохранение пакета завершено",
+  "verified.saveConfirmedLater": "Сохранено (подтверждено позже)",
   "verified.saved": "Пакет сохранён по пути {{path}}",
   "verified.reopenedGraphRead.activeWorkflow": "После повторного открытия прочитана схема активного сценария · узлов: {{nodeCount}}",
   "verified.reopenedGraphRead.package": "После повторного открытия прочитана схема пакета · узлов: {{nodeCount}}",
