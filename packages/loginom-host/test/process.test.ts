@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises"
-import { dirname, join, relative } from "node:path"
+import { mkdir, mkdtemp, readFile, realpath, rename, rm, stat, symlink, writeFile } from "node:fs/promises"
+import { basename, dirname, join } from "node:path"
 import { tmpdir } from "node:os"
 import { supervise } from "../src/supervisor"
 
@@ -136,89 +136,195 @@ test("IPC disconnect rejects in-flight requests even while the runtime stays ali
   }
 }, 12000)
 
-
-test.skipIf(process.platform !== "win32")(
-  "failed startup removes only the owned browser profile after worker exit and a delayed lock release",
-  async () => {
-    const directory = await mkdtemp(join(tmpdir(), "loginom-startup-profile-"))
-    const node = process.env.LOGINOM_AI_AGENT_TEST_NODE
-    const windows = process.env.SystemRoot
-    if (!node || !windows) throw Error("Set LOGINOM_AI_AGENT_TEST_NODE and SystemRoot")
-    const entry = join(directory, "child.mjs")
-    const started = join(directory, "started")
-    const locked = join(directory, "locked")
-    const release = join(directory, "release")
-    const abort = new AbortController()
-    await writeFile(entry, `
-      import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
-      import { join } from 'node:path';
-      process.on('message', ({ operation, input }) => {
-        if (operation !== 'start') return;
+// Windows Runtime fixture: reports the Host-provided browser profile, writes a
+// Chromium-style file there and never removes the profile itself.
+async function windowsRuntime(directory: string, mode: "acknowledge" | "ignore-close" | "fail-start" | "no-start-reply") {
+  const report = join(directory, "report.json")
+  const go = join(directory, "go")
+  const entry = join(directory, mode + ".mjs")
+  await writeFile(entry, `
+    import { existsSync, mkdirSync, renameSync, writeFileSync } from 'node:fs';
+    import { join } from 'node:path';
+    setInterval(() => {}, 1000);
+    const mode = ${JSON.stringify(mode)};
+    process.on('message', async ({ id, operation, input }) => {
+      if (operation === 'start') {
         const profile = input.windowsBrowserProfile;
-        if (!profile) process.exit(2);
-        mkdirSync(profile);
-        writeFileSync(join(profile, 'lock'), 'owned');
-        writeFileSync(${JSON.stringify(started + '.tmp')}, process.pid + '\\n' + profile);
-        renameSync(${JSON.stringify(started + '.tmp')}, ${JSON.stringify(started)});
-      });
-    `)
-    const startup = supervise({
-      node, entry, resources: directory, stateDir: directory, generation: 1, chat: "profile",
-      environment: { ...process.env, TEMP: directory },
-      connection: { apiKey: "", password: "", url: "https://example.test", username: "test" },
-    }, abort.signal).then(() => null, (error: unknown) => error)
-    const waitFor = async (path: string) => {
-      const deadline = AbortSignal.timeout(8_000)
-      while (!(await Bun.file(path).exists())) {
+        const existed = typeof profile === 'string' && existsSync(profile);
+        if (typeof profile === 'string') {
+          mkdirSync(join(profile, 'Default'), { recursive: true });
+          writeFileSync(join(profile, 'Default', 'Cookies'), 'owned');
+        }
+        writeFileSync(${JSON.stringify(report + ".tmp")}, JSON.stringify({ pid: process.pid, profile, existed }));
+        renameSync(${JSON.stringify(report + ".tmp")}, ${JSON.stringify(report)});
+        if (mode === 'no-start-reply') return;
+        if (mode === 'fail-start') {
+          while (!existsSync(${JSON.stringify(go)})) await new Promise((resolve) => setTimeout(resolve, 20));
+          process.send({ id, error: 'LOGINOM_RUNTIME_FAILED' });
+          return;
+        }
+        process.send({ id, result: { protocol: 1, generation: input.generation, chat: input.chat, ready: true } });
+      }
+      if (operation === 'close' && mode !== 'ignore-close') process.send({ id, result: { closed: true } }, () => process.exit(0));
+    });
+  `)
+  const reported = async () => {
+    const deadline = AbortSignal.timeout(10_000)
+    while (!(await Bun.file(report).exists())) {
+      deadline.throwIfAborted()
+      await Bun.sleep(20)
+    }
+    return (await Bun.file(report).json()) as { pid: number; profile: string; existed: boolean }
+  }
+  return { entry, go, reported }
+}
+
+async function windowsFixture(run: (directory: string, node: string) => Promise<void>) {
+  const node = process.env.LOGINOM_AI_AGENT_TEST_NODE
+  if (!node || !process.env.SystemRoot) throw Error("Set LOGINOM_AI_AGENT_TEST_NODE and SystemRoot")
+  // GitHub runners name TEMP with 8.3 short names; the Host reports real paths.
+  const directory = await realpath(await mkdtemp(join(tmpdir(), "loginom-windows-profile-")))
+  try {
+    await run(directory, node)
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
+}
+
+function holdLock(file: string, directory: string) {
+  const locked = join(directory, "locked")
+  const release = join(directory, "release")
+  const script = `
+    $ErrorActionPreference = 'Stop'
+    $handle = [IO.File]::Open($env:LOGINOM_TEST_LOCK_FILE, 'Open', 'ReadWrite', 'None')
+    try {
+      [IO.File]::WriteAllText($env:LOGINOM_TEST_LOCKED, 'held')
+      $deadline = (Get-Date).AddSeconds(20)
+      while (!(Test-Path -LiteralPath $env:LOGINOM_TEST_RELEASE) -and (Get-Date) -lt $deadline) {
+        Start-Sleep -Milliseconds 50
+      }
+    } finally { $handle.Dispose() }
+  `
+  const holder = Bun.spawn(
+    [join(process.env.SystemRoot ?? "", "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
+      "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")],
+    {
+      env: { ...process.env, LOGINOM_TEST_LOCK_FILE: file, LOGINOM_TEST_LOCKED: locked, LOGINOM_TEST_RELEASE: release },
+      stdout: "ignore", stderr: "ignore",
+    },
+  )
+  return {
+    async held() {
+      const deadline = AbortSignal.timeout(10_000)
+      while (!(await Bun.file(locked).exists())) {
         deadline.throwIfAborted()
         await Bun.sleep(20)
       }
+    },
+    async release() {
+      await writeFile(release, "")
+      return holder.exited
+    },
+  }
+}
+
+// By default TEMP is drive-relative: it would resolve against different drives in Host and Runtime.
+const launch = (directory: string, node: string, entry: string, root: string, temp = root.slice(2)) => ({
+  node, entry, resources: directory, stateDir: directory, generation: 1, chat: "profile",
+  environment: { ...process.env, TEMP: temp, TMP: root },
+  connection: { apiKey: "", password: "", url: "https://example.test", username: "test" },
+})
+
+test.skipIf(process.platform !== "win32")(
+  "Host removes the Windows profile it created after a ready Runtime exits, with or without a close reply",
+  () => windowsFixture(async (directory, node) => {
+    for (const mode of ["acknowledge", "ignore-close"] as const) {
+      const root = join(directory, mode)
+      await mkdir(root)
+      const fixture = await windowsRuntime(root, mode)
+      const child = await supervise(launch(directory, node, fixture.entry, root))
+      const reported = await fixture.reported()
+      expect({ mode, existed: reported.existed, root: dirname(reported.profile) }).toEqual({ mode, existed: true, root })
+      expect(reported.profile).toMatch(/^[A-Za-z]:\\/)
+      // The second Runtime skips close; Host kills it after the 15 s reply and 5 s exit allowances.
+      if (mode === "acknowledge") await child.close()
+      else await expect(child.close()).rejects.toThrow("LOGINOM_RUNTIME_CLEANUP_FAILED")
+      await expect(stat(reported.profile)).rejects.toMatchObject({ code: "ENOENT" })
     }
+  }),
+  60_000,
+)
+
+test.skipIf(process.platform !== "win32")(
+  "failed startup keeps a Windows profile whose TEMP parent became a junction",
+  () => windowsFixture(async (directory, node) => {
+    const root = join(directory, "temp")
+    const victim = join(directory, "victim")
+    await mkdir(root)
+    const fixture = await windowsRuntime(directory, "fail-start")
+    const startup = supervise(launch(directory, node, fixture.entry, root, root)).then(() => null, (error: unknown) => error)
     try {
-      await waitFor(started)
-      const [pid, profile] = (await readFile(started, "utf8")).split("\n")
-      expect(profile).toBeDefined()
-      if (!profile) throw Error("Runtime did not report its test profile")
-      expect(relative(directory, dirname(profile))).toBe("")
-      const lockScript = `
-        $ErrorActionPreference = 'Stop'
-        $handle = [IO.File]::Open($env:LOGINOM_TEST_LOCK_FILE, 'Open', 'ReadWrite', 'None')
-        try {
-          [IO.File]::WriteAllText($env:LOGINOM_TEST_LOCKED, 'held')
-          $deadline = (Get-Date).AddSeconds(10)
-          while (!(Test-Path -LiteralPath $env:LOGINOM_TEST_RELEASE) -and (Get-Date) -lt $deadline) {
-            Start-Sleep -Milliseconds 50
-          }
-        } finally { $handle.Dispose() }
-      `
-      const holder = Bun.spawn(
-        [join(windows, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
-          "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(lockScript, "utf16le").toString("base64")],
-        {
-          env: { ...process.env, LOGINOM_TEST_LOCK_FILE: join(profile, "lock"), LOGINOM_TEST_LOCKED: locked, LOGINOM_TEST_RELEASE: release },
-          stdout: "ignore", stderr: "ignore",
-        },
-      )
-      try {
-        await waitFor(locked)
-        const worker = Number(pid)
-        expect(Number.isSafeInteger(worker) && worker > 0).toBe(true)
-        process.kill(worker, "SIGKILL")
-        await Bun.sleep(650)
-        await writeFile(release, "")
-        expect(await holder.exited).toBe(0)
-        expect(await startup).toMatchObject({ cleanupConfirmed: false })
-        await expect(stat(profile)).rejects.toMatchObject({ code: "ENOENT" })
-        expect(await Bun.file(started).exists()).toBe(true)
-      } finally {
-        await writeFile(release, "")
-        await holder.exited
-      }
+      const name = basename((await fixture.reported()).profile)
+      await mkdir(join(victim, name), { recursive: true })
+      await writeFile(join(victim, name, "sentinel"), "user data")
+      await rename(root, root + "-moved")
+      await symlink(victim, root, "junction")
+      await writeFile(fixture.go, "")
+      expect(await startup).toMatchObject({ cleanupConfirmed: false })
+      expect(await readFile(join(victim, name, "sentinel"), "utf8")).toBe("user data")
+      expect(await readFile(join(root + "-moved", name, "Default", "Cookies"), "utf8")).toBe("owned")
     } finally {
-      abort.abort()
+      await writeFile(fixture.go, "")
       await startup
-      await rm(directory, { recursive: true, force: true })
     }
-  },
+  }),
+  30_000,
+)
+
+test.skipIf(process.platform !== "win32")(
+  "failed startup removes the Windows profile after worker exit and a delayed lock release",
+  () => windowsFixture(async (directory, node) => {
+    const root = join(directory, "temp")
+    await mkdir(root)
+    const fixture = await windowsRuntime(directory, "no-start-reply")
+    const startup = supervise(launch(directory, node, fixture.entry, root)).then(() => null, (error: unknown) => error)
+    const reported = await fixture.reported()
+    const lock = holdLock(join(reported.profile, "Default", "Cookies"), directory)
+    try {
+      await lock.held()
+      process.kill(reported.pid, "SIGKILL")
+      await Bun.sleep(650)
+      expect(await lock.release()).toBe(0)
+      expect(await startup).toMatchObject({ cleanupConfirmed: false })
+      await expect(stat(reported.profile)).rejects.toMatchObject({ code: "ENOENT" })
+    } finally {
+      await lock.release()
+      await startup
+    }
+  }),
+  35_000,
+)
+
+test.skipIf(process.platform !== "win32")(
+  "a Windows profile lock that outlasts the removal budget fails cleanup on time",
+  () => windowsFixture(async (directory, node) => {
+    const root = join(directory, "temp")
+    await mkdir(root)
+    const fixture = await windowsRuntime(directory, "acknowledge")
+    const child = await supervise(launch(directory, node, fixture.entry, root))
+    const reported = await fixture.reported()
+    const lock = holdLock(join(reported.profile, "Default", "Cookies"), directory)
+    try {
+      await lock.held()
+      const started = performance.now()
+      await expect(child.close()).rejects.toThrow("LOGINOM_RUNTIME_CLEANUP_FAILED")
+      const elapsed = performance.now() - started
+      expect(elapsed).toBeGreaterThan(3_000)
+      expect(elapsed).toBeLessThan(9_000)
+      expect(await readFile(join(reported.profile, "Default", "Cookies"), "utf8")).toBe("owned")
+    } finally {
+      expect(await lock.release()).toBe(0)
+    }
+  }),
   35_000,
 )
