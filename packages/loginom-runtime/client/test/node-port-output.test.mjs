@@ -52,6 +52,18 @@ function fixture({rows=[[{constructor:{name:'Int64'},toString:()=> '900719925474
  return {page,binding,columnItems,columns,node,port,portDom,integerColumn,dataSource,helper,child,group,root,store,output,disposed,rpcCalls,uiCalls,run:request=>vm.runInNewContext('('+makeNodePortOutputCode(binding,request,{origin:'http://example.test',build:'7.4.2',deadline:Date.now()+10000})+')')(page)};
 }
 
+test('a replaced active port refuses before acquiring native data',async()=>{
+ const f=fixture(),request={port:0,execution,sampleRows:1,requireExactNumbers:true};
+ const foreign=await f.run({...request,expectedPortGuid:'foreign'});
+ assert.equal(foreign.reason,'port_binding_changed');
+ assert.equal(foreign.cleanup_complete,true);
+ assert.deepEqual(f.rpcCalls,[]);
+ assert.deepEqual(f.disposed,[]);
+ const owned=await f.run({...request,expectedPortGuid:f.port.FGuid});
+ assert.equal(owned.verified,true,JSON.stringify(owned));
+ assert.equal(owned.output.port_guid,f.port.FGuid);
+});
+
 test('tree_io serialized reader retains completed-port ownership and disposes every acquired proxy',async()=>{
  const f=fixture({treeOutput:true}),result=await f.run({port:0,execution,sampleRows:0,requireExactNumbers:true});
  assert.equal(result.verified,true,JSON.stringify(result));assert.equal(result.cleanup_complete,true);

@@ -19,6 +19,7 @@ export function createNodeReadDrivers(options,{targetOrigin,targetBuild,redactor
  const {operation,execute,onRecord,now,receiptOptions}=options;
  const request=operation.parameters,javascript=request.target.type==='programming.javascript';
  const existing=request.mode==='read_existing_output'&&request.parameters.execution_policy==='existing';
+ const conditionSource=existing?request.parameters.condition_source:undefined;
  const unchangedImport=isUnchangedTextImportExecution(request)||handler?.unchangedExecution?.(request)===true,unchangedTransform=isUnchangedTransformExecution(request,handler);
  const unchanged=unchangedImport||unchangedTransform;
  const owner=javascript?{document_id:request.document_id,workflow_id:request.workflow_ref.workflow_id,
@@ -62,7 +63,11 @@ export function createNodeReadDrivers(options,{targetOrigin,targetBuild,redactor
      catch(error){refuse('NODE_OUTPUT_NOT_FRESH',String(error.message)+'. No Execute was sent. Ask whether to execute the node.');}
      const identity=execution.execution_id?JSON.stringify([execution.execution_id,execution.process_record_id]):null;
      if(pinned&&identity&&pinned!==identity)refuse('NODE_OUTPUT_NOT_FRESH','The native running execution was replaced. No Execute was sent.');
-     if(execution.status==='completed')return verified({settings_changed:false,execution_started:false,execution_id:execution.execution_id});
+     if(execution.status==='completed'){
+      if(conditionSource&&execution.execution_id!==conditionSource.execution_id)
+       refuse('NODE_OUTPUT_NOT_FRESH','The native execution differs from the original Condition execution. No Execute was sent.');
+      return verified({settings_changed:false,execution_started:false,execution_id:execution.execution_id});
+     }
      if(identity)pinned=identity;
     }
     pending();
@@ -157,7 +162,8 @@ export function createNodeReadDrivers(options,{targetOrigin,targetBuild,redactor
    for(const port of read.ports){
     const schema=unchanged?null:request.parameters.schemas.find(s=>s.port===port)?.schema;
     need(schema||schema===null&&(unchanged||request.parameters.observed_schema===true),'Retained output schema missing');
-    const result=await channel.readOutputPort({port,execution,sampleRows:read.sample_rows,requireExactNumbers:read.require_exact_numbers});
+    const result=await channel.readOutputPort({port,execution,sampleRows:read.sample_rows,requireExactNumbers:read.require_exact_numbers,
+     ...(conditionSource?{expectedPortGuid:conditionSource.port_guid}:{})});
     const output=result.output;
     if(output.port_kind==='tree'){
      need(request.target.type==='trees.from_json'&&typeof output.tree?.complete==='boolean'&&output.sample_complete===output.tree.complete

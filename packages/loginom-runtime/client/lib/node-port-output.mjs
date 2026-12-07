@@ -349,7 +349,8 @@ export function decodePortCell(raw,type) {
 
 export function makeNodePortOutputCode(binding,request,options,quality=null) {
  validatePreparedNodeContext(binding);
- if(!request||!['execution,port,requireExactNumbers,sampleRows','execution,port,requireExactNumbers,rowOffset,sampleRows'].includes(Object.keys(request).filter(k=>!['typedVariants','variantEmptyIsNull','treeSchemaOnly','treePreview'].includes(k)).sort().join(','))
+ if(!request||!['execution,port,requireExactNumbers,sampleRows','execution,port,requireExactNumbers,rowOffset,sampleRows'].includes(Object.keys(request).filter(k=>!['typedVariants','variantEmptyIsNull','treeSchemaOnly','treePreview','expectedPortGuid'].includes(k)).sort().join(','))
+  ||Object.hasOwn(request,'expectedPortGuid')&&(typeof request.expectedPortGuid!=='string'||!request.expectedPortGuid)
   ||Object.hasOwn(request,'treeSchemaOnly')&&(request.treeSchemaOnly!==true||request.port!==0||request.sampleRows!==0
    ||Object.hasOwn(request,'rowOffset'))
   ||Object.hasOwn(request,'treePreview')&&(request.treePreview!==true||request.port!==0
@@ -376,6 +377,8 @@ export async function readNodePortOutput(page,binding,request,options,readNode=r
  const target=inventory.ports?.find(p=>p.index===request.port);
  if(!inventory.verified||JSON.stringify(inventory.node_context)!==JSON.stringify(before))return {verified:false,cleanup_complete:false,reason:'output_context'};
  if(!target?.active)return {verified:false,cleanup_complete:true,reason:'inactive_output'};
+ if(request.expectedPortGuid!==undefined&&target.port_guid!==request.expectedPortGuid)
+  return {verified:false,cleanup_complete:true,reason:'port_binding_changed'};
  if((request.treeSchemaOnly||request.treePreview)&&target.kind!=='tree')return {verified:false,cleanup_complete:true,reason:'not_a_tree_output'};
  const result=await page.evaluate(async ({binding:b,request:q,options:o,before,target,decoder,treeReader,quality,variant})=>{
   const decode=eval(' ('+decoder+')'),readTree=eval(' ('+treeReader+')');

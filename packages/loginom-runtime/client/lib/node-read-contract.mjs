@@ -37,8 +37,10 @@ export function isUnchangedTextImportExecution(request){
   &&!Array.isArray(request.parameters.settings)&&Object.keys(request.parameters.settings).length===0
   &&Array.isArray(request.read?.ports)&&request.read.ports.length===1&&request.read.ports[0]===0;
 }
-function retainedMappingSchemas(node,sourceId,type){
+function retainedMappingSchemas(node,sourceId,type,condition){
  const r=node.configuration?.readback;
+ if(condition)need(r?.kind==='control_condition'&&r.mode==='variable_branch',
+  'Invalid parameters.source_operation_id: verified Condition configuration required');
  if(!r)return [];
  const javascript=r.kind==='javascript';
  if(type==='control.loop')need(r.kind==='loop'&&(r.mode==='group_rows'&&r.group_size===1&&r.iteration_identifiers===false||r.mode==='for'&&Number.isSafeInteger(r.count)&&r.count>0&&r.variable?.type==='integer'&&typeof r.iteration_identifiers==='boolean')
@@ -48,6 +50,9 @@ function retainedMappingSchemas(node,sourceId,type){
  // REST retains connection settings at Done, not an output-mapping wizard.
  // Its table schemas must still come from the completed output below.
  const rest=type==='integration.rest_request'&&r.kind==='rest_request';
+ // Condition passes through its input table. The configure and finish receipts
+ // prove the branch setup, and the execution readback supplies the table schema.
+ const requiredPhases=rest?['configure','node_finish']:condition?['configure','finish']:['finish','output_mapping'];
  const skippedMaterialization=javascript&&r.schema_mode==='declared'
   &&['materialization_start','materialization_execute'].every(name=>r.receipt_ids?.includes(sourceId+':'+name)&&node.phases?.filter(p=>p.phase===name
    &&p.receipt_id===sourceId+':'+name&&p.status==='not_requested'&&p.effect_possible===false).length===1);
@@ -56,12 +61,12 @@ function retainedMappingSchemas(node,sourceId,type){
   &&r.values_are===(javascript?'independent_owned_source_readback':'observed_ui_values')
   &&['document_id','workflow_id','node_id'].every(k=>r.node?.[k]===node.node[k])
   &&Array.isArray(r.receipt_ids)&&r.receipt_ids.length>0&&new Set(r.receipt_ids).size===r.receipt_ids.length
-  &&(rest?['configure','node_finish']:['finish','output_mapping']).every(phase=>r.receipt_ids.includes(sourceId+':'+phase))
+  &&requiredPhases.every(phase=>r.receipt_ids.includes(sourceId+':'+phase))
   &&r.receipt_ids.every(id=>node.phases?.filter(p=>p.receipt_id===id&&id===sourceId+':'+p.phase
    &&(p.status==='verified'||skippedMaterialization&&['materialization_start','materialization_execute'].includes(p.phase)
     &&p.status==='not_requested'&&p.effect_possible===false)).length===1),
-  'Invalid parameters.source_operation_id: output mapping readback ownership or receipts differ');
- if(rest)return [];
+  'Invalid parameters.source_operation_id: '+(condition?'Condition configuration':'output mapping')+' readback ownership or receipts differ');
+ if(rest||condition)return [];
  if(javascript)need(['code','declared'].includes(r.schema_mode)&&r.settings_preserved===true
   &&r.wizard_commit_verified===true&&r.execution_effects?.explicit_execute_requested===true
   &&r.execution_effects.internal_execution_started===null
@@ -81,6 +86,28 @@ function retainedMappingSchemas(node,sourceId,type){
   need(schema.length>0,'Invalid parameters.source_operation_id: empty retained output schema');
   return {port:m.port,schema};
  });
+}
+function retainedConditionSource(request,node,sourceId,ports){
+ const {output,execution}=node;
+ const activity=output?.branch_activity;
+ const active=Array.isArray(activity)?activity.find(branch=>branch?.executed===true):undefined;
+ const port=output?.ports?.[0];
+ const execution_id=execution.execution_id;
+ need(request.operation_id===sourceId&&node.operation_id===sourceId&&request.target.kind==='existing'
+  &&request.finish==='execute'&&request.document_id===node.node.document_id&&request.workflow_ref?.workflow_id===node.node.workflow_id
+  &&['document_id','workflow_id','node_id'].every(key=>typeof node.node[key]==='string'&&node.node[key]&&request.target.ref?.[key]===node.node[key])
+  &&typeof execution_id==='string'&&execution_id.length>0&&output?.execution_id===execution_id
+  &&['execute','read'].every(phase=>node.phases.filter(p=>p.phase===phase&&p.receipt_id===sourceId+':'+phase&&p.status==='verified').length===1)
+  &&output.evidence_ref===sourceId+':read'&&Array.isArray(activity)&&activity.length===2
+  &&[0,1].every(index=>activity.filter(branch=>branch?.port===index&&typeof branch.executed==='boolean').length===1)
+  &&activity.filter(branch=>branch.executed).length===1
+  &&output.ports?.length===1&&port?.port===active.port&&request.read?.ports?.length===1&&request.read.ports[0]===active.port
+  &&port.fresh===true&&port.execution_id===execution_id&&typeof port.port_guid==='string'&&port.port_guid.length>0,
+  'Invalid parameters.source_operation_id: Condition branch ownership or receipts differ');
+ need(ports.every(index=>index===0||index===1),'Invalid parameters.read.ports: choose ports of the completed Condition');
+ const blocked=ports.find(index=>index!==active.port);
+ need(blocked===undefined,'Condition output '+blocked+' did not execute: its branch was not selected (blocked). branch_activity shows which branch ran; read only that port.');
+ return {execution_id,port_guid:port.port_guid};
 }
 export function buildNodeReadRequest(args,source,{saves=[]}={}){
  if(source?.kind==='browser_recovery')return buildRecoveredReadRequest(args,source);
@@ -111,6 +138,7 @@ export function buildNodeReadRequest(args,source,{saves=[]}={}){
   &&node.execution?.status==='completed'&&node.node&&!['exports.text','exports.excel','exports.lgd'].includes(request?.target?.type),
   'Invalid parameters.source_operation_id: a completed local table node operation with confirmed cleanup is required');
  const javascript=request.target.type==='programming.javascript';
+ const condition=request.target.type==='control.condition'&&request.mode==='variable_branch'&&args.execution!=='execute';
  const readback=node.configuration?.readback;
  if(javascript)need(readback?.kind==='javascript', 'JavaScript output reread requires source-bound admission');
  const previews=node.output?.ports?.map(p=>({port:p.port,schema:p.port_kind==='tree'?p.tree.schema:p.schema}))??[];
@@ -118,7 +146,8 @@ export function buildNodeReadRequest(args,source,{saves=[]}={}){
  // original operation requested no preview. Native freshness and table-schema
  // comparison remain mandatory in the read driver; callers cannot supply this.
  const crossPolicy=retainCrossTableReadPolicy(source,args.source_operation_id);
- const retained=request.target.type==='transform.cross_table'||previews.length===0&&node.output?.variable_ports?.length?[]:retainedMappingSchemas(node,args.source_operation_id,request.target.type);
+ const retained=request.target.type==='transform.cross_table'||!condition&&previews.length===0&&node.output?.variable_ports?.length?[]
+  :retainedMappingSchemas(node,args.source_operation_id,request.target.type,condition);
  // JS binds to the owned full mapping even when an earlier preview exists.
  const schemas=javascript?retained:[...previews,...retained.filter(p=>!previews.some(s=>s.port===p.port))];
  const observedVariables=node.output?.variable_ports??[];
@@ -127,6 +156,7 @@ export function buildNodeReadRequest(args,source,{saves=[]}={}){
   'Invalid parameters.read.variable_ports: choose complete variable outputs of the executed source');
  need(schemas?.length>0||variablePorts.length>0,'Invalid parameters.source_operation_id: the source operation has no verified table output or variable output');
  const ports=args.read?.ports??schemas.map(p=>p.port);
+ const conditionSource=condition?retainedConditionSource(request,node,args.source_operation_id,ports):null;
  need((ports.length>0||variablePorts.length>0)&&ports.every(p=>schemas.some(s=>s.port===p)),
   'Invalid parameters.read.ports: choose ports present in the completed source result');
  const budget=args.budget_ms??300000;
@@ -135,6 +165,7 @@ export function buildNodeReadRequest(args,source,{saves=[]}={}){
   target:{kind:'existing',type:request.target.type,...(args.execution==='execute'&&request.target.label!==undefined?{label:request.target.label}:{}),ref:structuredClone(node.node)},inputs:[],
   mode:NODE_READ_MODE,parameters:{source_operation_id:args.source_operation_id,execution_policy:args.execution??'existing',schemas:structuredClone(schemas.filter(p=>ports.includes(p.port))),
    ...(crossPolicy?{cross_table_policy:crossPolicy}:{}),
+   ...(conditionSource?{condition_source:conditionSource}:{}),
    ...(javascript?{javascript_source:javascriptReadSourceBinding(readback.source)}:{})},
   mappings:[],finish:args.execution==='execute'?'execute':'done',read:{ports:structuredClone(ports),...(variablePorts.length?{variable_ports:structuredClone(variablePorts)}:{}),sample_rows:args.read?.sample_rows??10,require_exact_numbers:args.read?.require_exact_numbers??false},
   budgets:{configure_ms:budget,execute_ms:budget,total_ms:budget}};
@@ -171,7 +202,7 @@ export function nodeReadHandler(handler){
    const javascript=request.target.type==='programming.javascript';
    const observed=parameters?.observed_schema===true;
    need(parameters&&(parameters.execution_policy===undefined||['existing','execute'].includes(parameters.execution_policy))
-    &&Object.keys(parameters).filter(k=>k!=='execution_policy').sort().join(',')===(javascript?'javascript_source,schemas,source_operation_id':parameters.cross_table_policy?'cross_table_policy,schemas,source_operation_id':observed?'observed_schema,schemas,source_operation_id':'schemas,source_operation_id')
+    &&Object.keys(parameters).filter(k=>k!=='execution_policy').sort().join(',')===(javascript?'javascript_source,schemas,source_operation_id':parameters.cross_table_policy?'cross_table_policy,schemas,source_operation_id':parameters.condition_source?'condition_source,schemas,source_operation_id':observed?'observed_schema,schemas,source_operation_id':'schemas,source_operation_id')
     &&typeof parameters.source_operation_id==='string'
     &&Array.isArray(parameters.schemas)&&parameters.schemas.length===request.read.ports.length&&(parameters.schemas.length>0||request.read.variable_ports?.length>0),
     'Verified local output schemas required');
@@ -180,6 +211,10 @@ export function nodeReadHandler(handler){
     &&parameters.cross_table_policy.configuration?.category_mode==='sliding'
     &&['document_id','workflow_id','node_id'].every(k=>parameters.cross_table_policy.node?.[k]===request.target.ref[k]),
     'Internal CrossTable read policy owner differs');
+   if(parameters.condition_source)need(request.target.type==='control.condition'&&parameters.execution_policy==='existing'
+    &&parameters.schemas.length===1&&Object.keys(parameters.condition_source).sort().join(',')==='execution_id,port_guid'
+    &&['execution_id','port_guid'].every(key=>typeof parameters.condition_source[key]==='string'&&parameters.condition_source[key].length>0),
+    'Condition reread requires the retained execution and port identity');
    if(javascript){
     javascriptReadSourceBinding({sha256:parameters.javascript_source?.source_sha256,
      utf8_bytes:parameters.javascript_source?.source_utf8_bytes,lf_lines:parameters.javascript_source?.source_lf_lines});
