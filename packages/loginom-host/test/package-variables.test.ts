@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import { TextReader, Uint8ArrayWriter, ZipWriter } from "@zip.js/zip.js"
+import { readFile } from "node:fs/promises"
 import { extractPackageVariables } from "../src/package-docs/extract"
 
 async function packageFixture(variables?: string, unit?: string) {
@@ -74,6 +75,21 @@ test("withholds hidden or unverified values while preserving the definitions", a
   expect(result.definitions?.map(({ name }) => name)).toEqual(["explicit", "unknown", "conflicting"])
   expect(result.defaultsCoverage).toBe("partial")
   expect(result.defaults).toEqual([])
+})
+
+test("reads visible defaults and withholds hidden defaults in a package saved by Loginom 7.4.2", async () => {
+  const bytes = await readFile(new URL("./fixtures/package-docs/variables-7.4.2.lgp", import.meta.url))
+  const result = await extractPackageVariables(bytes)
+  expect(result).toMatchObject({
+    source: "saved",
+    definitionsCoverage: "complete",
+    definitions: [
+      { name: "HiddenExample", type: "dtString" },
+      { name: "VisibleExample", type: "dtString" },
+    ],
+    defaultsCoverage: "partial",
+    defaults: [{ name: "VisibleExample", value: "visible-default" }],
+  })
 })
 
 test("distinguishes an unread registry from a verified empty registry", async () => {

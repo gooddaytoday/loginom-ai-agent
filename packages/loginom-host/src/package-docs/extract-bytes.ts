@@ -263,7 +263,10 @@ const packageVariablesProjectionLimit = 256 * 1024
 
 export async function extractPackageVariables(bytes: Uint8Array) {
   return withSavedPackage(bytes, 16 * 1024 * 1024, async ({ xml, units }) => {
-    if ((await xml("PackageInfo.xml"))?.localName !== "PackageInfo") throw Error("PACKAGE_DOCS_PACKAGE_INFO_MISSING")
+    const info = await xml("PackageInfo.xml")
+    if (info?.localName !== "PackageInfo") throw Error("PACKAGE_DOCS_PACKAGE_INFO_MISSING")
+    // Loginom 7.4.2 saves package variable values under Value and omits Hidden on visible entries.
+    const usesNativeVariableValues = info.getAttribute("ApplicationVersion") === "7.4.2"
     const registry = await xml("Variables.xml")
     const elements = registry?.localName === "Variables" ? child(registry, "Elements") : undefined
     const definitions: { name: string; type: string }[] = []
@@ -273,7 +276,7 @@ export async function extractPackageVariables(bytes: Uint8Array) {
     const registrations = children(elements)
     for (const entry of registrations) {
       const name = entry.getAttribute("Name")
-      if (name && !explicitlyVisible(entry)) nonPublic.add(name)
+      if (name && !visiblePackageVariable(entry, usesNativeVariableValues)) nonPublic.add(name)
     }
     const framing = { output: { snapshot: { source: "saved", definitionsCoverage: "unavailable",
       defaultsCoverage: "unavailable", usagesCoverage: "partial", definitions: null, defaults: null, usages: [], truncated: false } } }
@@ -298,7 +301,7 @@ export async function extractPackageVariables(bytes: Uint8Array) {
       }
       packageNames.add(name)
       if (!definitionsTruncated) definitionsTruncated = !append(definitions, { name, type })
-      const value = child(entry, "DefaultValue")
+      const value = child(entry, "DefaultValue") ?? (usesNativeVariableValues ? child(entry, "Value") : undefined)
       if (value?.hasAttribute("Value")) {
         if (nonPublic.has(name)) defaultsWithheld = true
         else if (!defaultsTruncated) defaultsTruncated = !append(defaults, { name, value: value.getAttribute("Value") ?? "" })
@@ -365,9 +368,11 @@ export async function extractPackageVariables(bytes: Uint8Array) {
   }, "PACKAGE_VARIABLES_XML_LIMIT")
 }
 
-function explicitlyVisible(entry: XmlElement) {
+function visiblePackageVariable(entry: XmlElement, usesNativeVariableValues: boolean) {
   const flags = ["Hidden", "IsHidden"].filter((name) => entry.hasAttribute(name)).map((name) => entry.getAttribute(name))
-  return flags.length > 0 && flags.every((flag) => flag === "false" || flag === "0")
+  if (flags.length) return flags.every((flag) => flag === "false" || flag === "0")
+  return usesNativeVariableValues && entry.localName === "Item" &&
+    !child(entry, "DefaultValue") && child(entry, "Value")?.hasAttribute("Value") === true
 }
 
 function namedPort(ports: XmlElement | undefined, name: string) {
