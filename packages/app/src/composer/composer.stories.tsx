@@ -237,6 +237,7 @@ function ComposerStory(props: {
               delivery: () => (props.alternate === "queue" ? "steer" : "queue"),
               alternate: () => props.alternate,
               editing: () => undefined,
+              openingEdit: () => undefined,
               confirmEdit() {},
               undoing: () => false,
               cancelEdit() {},

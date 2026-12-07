@@ -80,10 +80,13 @@ test("exposes every standard HTTP API group", () => {
     "tree",
     "skill",
     "wait",
+    "inbox",
     "instructions",
     "log",
   ])
   expect(Object.keys(client.experimental.session.tree)).toEqual(["get", "remove"])
+  expect(Object.keys(client.experimental.session.inbox)).toEqual(["hold"])
+  expect(client.session.inbox).not.toHaveProperty("hold")
   expect(client.session).not.toHaveProperty("tree")
   expect(Object.keys(client.experimental.voice)).toEqual(["models", "session"])
   expect(Object.keys(client.experimental.usage)).toEqual(["limits"])

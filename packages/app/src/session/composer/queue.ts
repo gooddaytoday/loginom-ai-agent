@@ -622,6 +622,10 @@ export function createSessionQueue(input: {
 
   createEffect(() => {
     const items = queued()
+    const openingID = opening?.id
+
+    if (openingID && !items.some((item) => item.id === openingID)) opening = undefined
+
     dispatch({ type: "inbox.synced", items })
   })
 
@@ -784,6 +788,7 @@ export function createSessionQueue(input: {
     alternate: () => view().alternate,
     editAlternate: () => (editNotes().length ? ("steer" as const) : undefined),
     editing: () => view().editing,
+    openingEdit: () => opening?.id,
     confirmEdit,
     cancelEdit: () => {
       opening = undefined
@@ -819,7 +824,7 @@ type MutationProgress = { controller: AbortController; hidden: string[]; stage: 
 // The slice of the queue the panel renders and drives. Without `moved`, a replaced row closes and its replacement opens.
 export type SessionQueueView = Pick<
   SessionQueue,
-  "rows" | "editing" | "working" | "busy" | "steer" | "remove" | "undo" | "edit" | "reorder"
+  "rows" | "editing" | "openingEdit" | "cancelEdit" | "working" | "busy" | "steer" | "remove" | "undo" | "edit" | "reorder"
 > &
   Partial<Pick<SessionQueue, "moved">>
 

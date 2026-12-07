@@ -258,6 +258,12 @@ function SessionQueueRow(props: {
                       !entry().pending,
                   }}
                   onClick={() => props.queue.edit(props.id)}
+                  onKeyDown={(event) => {
+                    if (event.key !== "Escape" || props.queue.openingEdit() !== props.id) return
+
+                    event.preventDefault()
+                    props.queue.cancelEdit()
+                  }}
                 >
                   <Icon name="edit" size="small" class="shrink-0 text-v2-icon-icon-muted" />
                   <span class="min-w-0 truncate">

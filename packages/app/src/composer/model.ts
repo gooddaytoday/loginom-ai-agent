@@ -601,7 +601,7 @@ export function createComposerModel(
           if (!available() || slashDisabledReason()) return
           const queue = options?.queue
 
-          if (queue?.undoing()) return
+          if (queue?.undoing() || queue?.openingEdit()) return
 
           if (queue?.editing()) {
             if (!modelLimited() && submitView().canSubmit)

@@ -530,9 +530,11 @@ export function createComposerEditor(input: {
       return true
     }
 
-    if (event.key === "Escape" && input.view.submit.queue?.editing()) {
+    const queue = input.view.submit.queue
+
+    if (event.key === "Escape" && (queue?.openingEdit() || queue?.editing())) {
       event.preventDefault()
-      input.view.submit.queue.cancelEdit()
+      queue.cancelEdit()
 
       return true
     }

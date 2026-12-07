@@ -1402,18 +1402,23 @@ for (const race of ["delivery event", "save conflict"] as const) {
   })
 }
 
-for (const outcome of ["still queued", "already delivered"] as const) {
+const queueHoldPath = new RegExp(`/api/experimental/session/${sessionID}/inbox/hold([?]|$)`)
+
+for (const outcome of [
+  "still queued",
+  "already delivered",
+  "delivered by an event",
+  "queued after the turn ends",
+] as const) {
   test(`opening a queue editor waits for the server when the row is ${outcome}`, async ({ page }) => {
     const original = "check the result"
     const draft = "my in-progress draft"
     const mock = createQueueMock([original, "next queued prompt"])
     const view = await openQueue(page, mock)
-    const path = new RegExp(`/api/experimental/session/${sessionID}/inbox/hold([?]|$)`)
-
-    await page.route(path, async (route) => {
+    await page.route(queueHoldPath, async (route) => {
       const { active, inboxID } = route.request().postDataJSON()
 
-      if (active && inboxID && !mock.rows.some((row) => row.id === inboxID)) {
+      if (outcome === "already delivered" && active && inboxID && !mock.rows.some((row) => row.id === inboxID)) {
         const conflict = new MockInboxConflict({ resource: inboxID, message: "Inbox item is no longer pending" })
 
         return route.fulfill({
@@ -1425,7 +1430,7 @@ for (const outcome of ["still queued", "already delivered"] as const) {
       return route.fulfill({ status: 204 })
     })
 
-    const hold = await holdRoute(page, path, { method: "POST" })
+    const hold = await holdRoute(page, queueHoldPath, { method: "POST" })
 
     await view.input.fill(draft)
     await view.rows.getByText(original, { exact: true }).click()
@@ -1438,11 +1443,36 @@ for (const outcome of ["still queued", "already delivered"] as const) {
     // Let delivery win without notifying the browser, so only the server can reject this stale row.
     if (outcome === "already delivered") mock.rows.shift()
 
+    // The browser may observe delivery before it receives an already accepted hold response.
+    if (outcome === "delivered by an event") {
+      const [delivered] = mock.rows.splice(0, 1)
+
+      mock.emit("session.inbox.delivered", { sessionID, inboxID: delivered.id })
+      await expect(view.rows.locator('[data-action="session-queue-edit"]')).toHaveText(["next queued prompt"])
+    }
+
+    if (outcome === "queued after the turn ends") {
+      const firstAction = view.rows.first().locator('[data-action="session-queue-steer"]')
+
+      await expect(firstAction).toHaveText("Steer")
+      mock.emit("session.execution.succeeded", { sessionID })
+      await expect(firstAction).toHaveText("Send")
+    }
+
+    await expect(view.editInput).toHaveCount(0)
     hold.release()
 
     if (outcome === "already delivered") {
       await expect(page.getByText("This message has already been sent or removed from the queue")).toBeVisible()
       await expect(view.rows.locator('[data-action="session-queue-edit"]')).toHaveText(["next queued prompt"])
+      await expect(view.editInput).toHaveCount(0)
+    } else if (outcome === "delivered by an event") {
+      const { token } = request.postDataJSON()
+
+      await expect.poll(() => hold.requests.map((entry) => entry.postDataJSON())).toEqual([
+        { active: true, token, inboxID: "inb_seed_1" },
+        { active: false, token },
+      ])
       await expect(view.editInput).toHaveCount(0)
     } else {
       await expect(view.editInput).toBeFocused()
@@ -1452,6 +1482,68 @@ for (const outcome of ["still queued", "already delivered"] as const) {
     await expect(view.input).toHaveText(draft)
   })
 }
+
+for (const entry of ["shortcut", "row button"] as const) {
+  test(`Escape cancels a queue editor opening from the ${entry} without stopping the turn`, async ({ page }) => {
+    const original = "check the result"
+    const draft = "my in-progress draft"
+    const mock = createQueueMock([original, "next queued prompt"])
+    const view = await openQueue(page, mock)
+    const hold = await holdRoute(page, queueHoldPath, { method: "POST" })
+    const row = view.rows.getByRole("button", { name: original, exact: true })
+    const interrupts: string[] = []
+
+    page.on("request", (request) => {
+      if (new URL(request.url()).pathname.endsWith(`/${sessionID}/interrupt`)) interrupts.push(request.url())
+    })
+
+    await view.input.fill(draft)
+    if (entry === "shortcut") await view.input.press("ControlOrMeta+ArrowUp")
+    else await row.click()
+    const request = await hold.arrived
+    const token = request.postDataJSON().token
+
+    await expect(view.editInput).toHaveCount(0)
+    await (entry === "shortcut" ? view.input : row).press("Escape")
+    const acknowledged = page.waitForResponse((response) => response.request() === request)
+
+    hold.release()
+    expect((await acknowledged).status()).toBe(204)
+
+    expect(interrupts).toEqual([])
+    await expect.poll(() => hold.requests.map((request) => request.postDataJSON())).toEqual([
+      { active: true, token, inboxID: "inb_seed_1" },
+      { active: false, token },
+    ])
+    await expect(view.editInput).toHaveCount(0)
+    await expect(view.input).toHaveText(draft)
+    await expect(view.rows.first().locator('[data-action="session-queue-steer"]')).toHaveText("Steer")
+  })
+}
+
+test("Enter during a queue editor opening preserves the draft and waits for acknowledgement", async ({ page }) => {
+  const original = "check the result"
+  const draft = "my in-progress draft"
+  const mock = createQueueMock([original, "next queued prompt"])
+  const view = await openQueue(page, mock, "queue")
+  const hold = await holdRoute(page, queueHoldPath, { method: "POST" })
+
+  await view.input.fill(draft)
+  await view.input.press("ControlOrMeta+ArrowUp")
+  await hold.arrived
+  await view.input.press("Enter")
+  await view.input.press("ControlOrMeta+Enter")
+
+  await expect(view.input).toHaveText(draft)
+  await expect(view.editInput).toHaveCount(0)
+  hold.release()
+
+  await expect(view.editInput).toBeFocused()
+  await expect(view.editInput).toHaveText(original)
+  await expect(view.input).toHaveText(draft)
+  expect(mock.prompts).toEqual([])
+  expect(mock.edits).toEqual([])
+})
 
 for (const key of ["Enter", "Escape"] as const) {
   test(`a finished turn waits for ${key} in the queue editor`, async ({ page }) => {

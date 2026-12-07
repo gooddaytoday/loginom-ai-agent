@@ -556,6 +556,7 @@
         "packages/server/test/loginom-local-file.test.ts",
         "packages/server/test/loginom-access.test.ts",
         "packages/app/src/composer/editor/editor.tsx",
+        "packages/app/src/composer/editor/interaction.ts",
         "packages/app/src/composer/model.ts",
         "packages/app/src/composer/schema.ts",
         "packages/app/src/composer/adapter.ts",
@@ -578,11 +579,12 @@
         "packages/protocol/src/groups/session.ts": "LAB-4242: expose an experimental renewable queue hold with explicit release and an optional queued row precondition for opening an edit.",
         "packages/server/test/session-inbox-hold.test.ts": "LAB-4242: verify FIFO after save, cancel and lease expiry and reject holds for a delivered row using the server routes and fake model.",
         "packages/app/src/session/composer/controller.ts": "LAB-4237: keep the main composer draft separate from the queue row editor.",
-        "packages/app/src/session/composer/queue*.ts": "LAB-4237: edit in a separate draft. LAB-4242: open an edit only after the server holds queued delivery, keep the hold through save, and store a lost edit separately until the user restores it.",
-        "packages/app/src/session/composer/queue-panel.tsx": "LAB-4237: render the editor and its controls in the selected queue row.",
+        "packages/app/src/session/composer/queue*.ts": "LAB-4237: edit in a separate draft. LAB-4242: open only after the server holds queued delivery, cancel a pending open on Escape or removal, release a stale hold, and keep a lost edit available for explicit recovery.",
+        "packages/app/src/session/composer/queue-panel.tsx": "LAB-4237: render the editor and its controls in the selected queue row. LAB-4242: cancel an opening edit when Escape is pressed on its row button.",
         "packages/app/src/composer/editor/editor.tsx": "LAB-2621: read history mode on resize without creating an unowned Solid computation. LAB-3372: Identify the toolbar and sizing element so a narrow new conversation can wrap its controls. LAB-3366: Return focus to the add-menu trigger before launching a contributed action. LAB-4237: reuse the rich-text input in a compact queue editor with Save and Cancel.",
-        "packages/app/src/composer/model.ts": "LAB-4237: keep queue edit submission scoped to its own editor.",
-        "packages/app/e2e/regression/session-queue.spec.ts": "LAB-3611: Open Loginom packages through the Tabs drawer at narrow widths, dismiss the revert toast between actions, and verify pending steer text at each layout. Keep opening the package after the warning covered on desktop. LAB-4237: check localised inline editing at desktop and mobile widths. LAB-4242: verify deferred delivery and the exact next draft submitted after a delivery or save conflict."
+        "packages/app/src/composer/editor/interaction.ts": "LAB-4242: let Escape cancel an opening queue edit before the shortcut can interrupt a running turn.",
+        "packages/app/src/composer/model.ts": "LAB-4237: keep queue edit submission scoped to its own editor. LAB-4242: defer submit while the queue editor awaits the server hold.",
+        "packages/app/e2e/regression/session-queue.spec.ts": "LAB-3611: Open Loginom packages through the Tabs drawer at narrow widths, dismiss the revert toast between actions, and verify pending steer text at each layout. Keep opening the package after the warning covered on desktop. LAB-4237: check localised inline editing at desktop and mobile widths. LAB-4242: check delayed opening, deferred delivery and the next draft after a delivery or save conflict."
       }
     },
     {
@@ -818,7 +820,7 @@
         "packages/ui/src/overlays/dialog/dialog.tsx"
       ],
       "notes": {
-        "packages/client/test/promise.test.ts": "LAB-3817: verify that declared Promise client errors retain their response status as metadata and keep the error body.",
+        "packages/client/test/promise.test.ts": "LAB-3817: verify that declared Promise client errors retain their response status as metadata and keep the error body. LAB-4242: verify that the client exposes the queue hold under experimental.session.inbox.",
         "packages/httpapi-codegen/src/index.ts": "LAB-3817: emit the actual response status as metadata on decoded Promise client errors.",
         "packages/ui/src/overlays/dialog/dialog.tsx": "LAB-3325: use the stack's Escape handler after nested dismissable layers and keep standalone dialogs open during IME composition.",
         "packages/app/src/session/timeline/controller.tsx": "LAB-3643: close the session confirmation by its layer ID while the nested decision exits.",

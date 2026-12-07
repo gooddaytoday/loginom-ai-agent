@@ -13,6 +13,8 @@ const prompts = [
 const view = (count: () => number): SessionQueueView => ({
   rows: () => prompts.slice(0, count()).map((text, index) => ({ id: `queued_${index}`, text, attachments: 0 })),
   editing: () => undefined,
+  openingEdit: () => undefined,
+  cancelEdit() {},
   working: () => true,
   busy: () => false,
   steer: async () => undefined,

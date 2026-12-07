@@ -120,6 +120,7 @@ function TouchComposer(props: { state: State }) {
     delivery: () => (props.state === "queue" ? ("queue" as const) : ("steer" as const)),
     alternate: () => (props.state === "queue" ? ("steer" as const) : ("queue" as const)),
     editing: () => (props.state === "editing" ? "inb_story_editing" : undefined),
+    openingEdit: () => undefined,
     confirmEdit: () => record("Edited queued prompt"),
     cancelEdit: () => record("Cancelled the edit"),
     editFirst: () => false,
