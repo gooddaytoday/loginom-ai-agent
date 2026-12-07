@@ -1,15 +1,101 @@
 import { describe, expect, test } from "bun:test"
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { NodeFileSystem, NodePath } from "@effect/platform-node"
-import { Effect, Layer } from "effect"
+import { Effect, FileSystem, Layer, PlatformError } from "effect"
 
-import { cleanStages } from "./cli-stages"
+import { cleanStages, installCli } from "./cli-stages"
 import { stageDirectory } from "./cli-version"
 
 // The file name of the CLI that Desktop 0.4 ran its service from (v0.4.0:packages/desktop/src/main/background-cli.ts).
 const bundledCli = "loginom-ai-agent-cli"
+
+describe("installCli", () => {
+  const layer = Layer.mergeAll(NodeFileSystem.layer, NodePath.layer)
+
+  function fixture() {
+    const userData = mkdtempSync(path.join(tmpdir(), "opencode-cli-install-"))
+    const source = path.join(userData, "bundled-cli")
+
+    return {
+      source,
+      install: installCli({ source, version: "0.5.0", userData, executable: bundledCli }),
+      dispose: () => rmSync(userData, { recursive: true, force: true }),
+    }
+  }
+
+  test("replaces a staged CLI when the same version ships different bytes", async () => {
+    const cli = fixture()
+    const install = () => Effect.runPromise(cli.install.pipe(Effect.provide(layer)))
+
+    try {
+      writeFileSync(cli.source, "old binary")
+      const staged = await install()
+      writeFileSync(cli.source, "new binary")
+      const modified = new Date("2025-01-01T00:00:00Z")
+      utimesSync(cli.source, modified, modified)
+      utimesSync(staged, modified, modified)
+
+      expect(readFileSync(await install(), "utf8")).toBe("new binary")
+    } finally {
+      cli.dispose()
+    }
+  })
+
+  test("keeps the existing staged file when the bundled bytes match", async () => {
+    const cli = fixture()
+    const install = () => Effect.runPromise(cli.install.pipe(Effect.provide(layer)))
+
+    try {
+      writeFileSync(cli.source, "same binary")
+      const staged = await install()
+      const modified = new Date("2025-01-01T00:00:00Z")
+      utimesSync(staged, modified, modified)
+      const before = statSync(staged)
+
+      expect(await install()).toBe(staged)
+      const after = statSync(staged)
+      expect(after.ino).toBe(before.ino)
+      expect(after.mtimeMs).toBe(before.mtimeMs)
+    } finally {
+      cli.dispose()
+    }
+  })
+
+  test("reports a blocked replacement and keeps the old CLI until retry", async () => {
+    const cli = fixture()
+    const install = () => Effect.runPromise(cli.install.pipe(Effect.provide(layer)))
+
+    try {
+      writeFileSync(cli.source, "old binary")
+      const staged = await install()
+      writeFileSync(cli.source, "new binary")
+
+      const locked = Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+
+        return yield* cli.install.pipe(
+          Effect.provideService(FileSystem.FileSystem, {
+            ...fs,
+            rename: () =>
+              Effect.fail(
+                // oxlint-disable-next-line anti-slop-effect/no-manual-tagged-construction -- The platform error factory requires a reason tag.
+                PlatformError.systemError({ module: "FileSystem", method: "rename", _tag: "PermissionDenied" }),
+              ),
+          }),
+        )
+      })
+
+      await expect(Effect.runPromise(locked.pipe(Effect.provide(layer)))).rejects.toThrow(/close.*CLI.*try again/i)
+      expect(readFileSync(staged, "utf8")).toBe("old binary")
+      expect(readdirSync(path.dirname(staged))).toEqual([bundledCli])
+      expect(readFileSync(await install(), "utf8")).toBe("new binary")
+    } finally {
+      cli.dispose()
+    }
+  })
+})
 
 describe("cleanStages", () => {
   test.each([
