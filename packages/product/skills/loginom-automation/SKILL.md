@@ -8,7 +8,7 @@ description: >-
   package-docs; обычные справочные вопросы используют Help без этого skill.
   Каждый запрос о сценарии или пакете Loginom начинай с активации этого skill:
   разрешение действует только на текущий запрос.
-compatibility: Loginom AI Agent Linux Desktop и standalone CLI; Loginom 7.4.2, управляемый runtime user-v1 и справка Loginom Dock.
+compatibility: Loginom AI Agent Desktop (Linux x64, Windows x64, macOS arm64) и standalone CLI; Loginom 7.4.2, управляемый runtime user-v1 и справка Loginom Dock.
 ---
 
 # Построение сценария Loginom
