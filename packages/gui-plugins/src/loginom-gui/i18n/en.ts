@@ -634,6 +634,7 @@ export default {
   "windows.busy": "window busy",
   "package.working": "Working package",
   "packageView.open": "View in Loginom",
+  "packageView.checking": "Checking the saved package version.",
   "packageView.loading": "Opening the Loginom window…",
   "packageView.sessionLimit": "All Loginom sessions for your organization are currently in use",
   "packageView.fileNotFound": "The package file was not found at this path.",

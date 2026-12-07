@@ -85,6 +85,8 @@ export function PackageViewButton(props: {
           data-journal-action={props.fallback ? "" : undefined}
           disabled={!props.checking && disabled()}
           aria-disabled={props.checking || undefined}
+          aria-busy={props.checking || undefined}
+          aria-description={props.checking ? ctx.t("packageView.checking") : undefined}
           data-state={props.checking ? "disabled" : undefined}
           onClick={(event: MouseEvent & { currentTarget: HTMLButtonElement }) => {
             if (props.checking || disabled()) return

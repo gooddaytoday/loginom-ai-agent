@@ -209,6 +209,8 @@ for (const width of [1440, 390]) {
       await verificationStarted.promise
       await expect(open).toBeFocused()
       await expect(open).toBeDisabled()
+      await expect(open).toHaveAttribute("aria-busy", "true")
+      await expect(open).toHaveAccessibleDescription("Проверяется сохранённая версия пакета.")
       expect(await position()).toEqual(before)
       await open.press("Enter")
       expect(requests).toEqual([])
@@ -218,6 +220,8 @@ for (const width of [1440, 390]) {
       releaseVerification.resolve()
       await expect(open).toBeEnabled()
       await expect(open).toBeFocused()
+      await expect(open).not.toHaveAttribute("aria-busy", "true")
+      await expect(open).toHaveAccessibleDescription("")
       expect(await open.evaluate((button, original) => button === original, opener)).toBe(true)
       expect(await position()).toEqual(before)
       await page.screenshot({ path: testInfo.outputPath("viewer-verified.png") })
