@@ -462,8 +462,8 @@ const layer = Layer.effect(
               Effect.forkDetach,
               Effect.cached,
             )
-          // A clean standalone profile only needs the SDK when a plugin or custom tool loads.
-          if (!process.env.LOGINOM_AI_AGENT_CLI_ROOT || (yield* fs.existsSafe(path.join(dir, "package.json")))) yield* dep
+          // A clean profile only needs the SDK when a plugin or custom tool loads.
+          if (yield* fs.existsSafe(path.join(dir, "package.json"))) yield* dep
           deps.push(dep)
 
           result.command = mergeDeep(result.command ?? {}, yield* Effect.promise(() => ConfigCommand.load(dir)))
