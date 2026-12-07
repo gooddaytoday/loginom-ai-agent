@@ -1840,7 +1840,10 @@ for(const fault of ['none','transport'])test('ambiguous reopen then confirmed ov
 
 for(const scenario of ['different graph','matching graph','matching graph with replacement',
   'checkpoint control','checkpoint replaced before reread','Save As replaced before reread','inspect after replacement','replay after replacement',
-  'replay with an mtime change','replay with unsaved edits','replay becomes dirty during readback','separate copy','separate copy after lost binding',
+  'replay with an mtime change','replay with unsaved edits','replay becomes dirty during readback',
+  'replay dirty draft file changed before replay','replay dirty draft file changed after replay',
+  'replay dirty draft file version unavailable','replay dirty draft file unchanged',
+  'replay dirty created package file changed during replay readback','separate copy','separate copy after lost binding',
   'separate copy after lost binding with replacement','P4a inspect confirms first checkpoint',
   'P4b replay confirms first checkpoint','P6 inspect confirms first checkpoint after replacement','dirty after verified Save As',
   'dirty after replacing saved bytes','dirty after unverified Save As','dirty after preparing again','dirty across runtime restart',
@@ -1876,7 +1879,10 @@ test('checkpoint access for an agent-created package: '+scenario,async t=>{
   const replayAfterReplacement=scenario==='replay after replacement';
   const replayMtime=scenario==='replay with an mtime change';
   const replayDirty=scenario==='replay with unsaved edits'||scenario==='replay becomes dirty during readback';
-  const checkpointProbe=replayAfterReplacement||replayMtime||replayDirty
+  const dirtyDraftReplay=scenario.startsWith('replay dirty draft file');
+  const dirtyCreatedReplacement=scenario==='replay dirty created package file changed during replay readback';
+  const dirtyReplayConflict=dirtyDraftReplay||dirtyCreatedReplacement;
+  const checkpointProbe=replayAfterReplacement||replayMtime||replayDirty||dirtyReplayConflict
     ||['checkpoint control','checkpoint replaced before reread','inspect after replacement'].includes(scenario);
   const replaceBeforeSaveAsRead=scenario==='Save As replaced before reread';
   const graphReadback=checkpointProbe||replaceBeforeSaveAsRead
@@ -2213,13 +2219,80 @@ test('checkpoint access for an agent-created package: '+scenario,async t=>{
     return;
   }
   if (checkpointProbe) {
+    if (dirtyDraftReplay) {
+      const journal=JSON.parse(await readFile(packageCopy.file,'utf8'));
+      await writeFile(packageCopy.file,JSON.stringify({...journal,copy:{
+        original:secondPath,path,baseline:serverHash(),reviewID:'a'.repeat(64),revision:'b'.repeat(64),
+      }}));
+    }
     f.checkpointInPlace=true;
     const parameters={path,conflict_policy:'replace'};
     const save={name:'dock_action_run',arguments:{action_key:'package.save_checkpoint',parameters,operation_id:'first-save'}};
     const checkpoint=await runRuntime(open,save.arguments.action_key,save.arguments.operation_id,packageCopy,undefined,async(client,reply)=>{
-      if (!replayAfterReplacement && !replayMtime && !replayDirty && scenario!=='inspect after replacement') return;
+      if (!replayAfterReplacement && !replayMtime && !replayDirty && !dirtyReplayConflict && scenario!=='inspect after replacement') return;
       assert.equal(JSON.parse(reply.content[0].text).output.persisted_content_verified,true,JSON.stringify(reply));
       const saves=f.saves;
+      if (dirtyReplayConflict) {
+        const replacement=await packageBytes('other');
+        assert.equal(replacement.length,savedFixture.length);
+        const changeAfterReplay=scenario.endsWith('changed after replay');
+        const versionUnavailable=scenario.endsWith('version unavailable');
+        const unchanged=scenario.endsWith('file unchanged');
+        f.packageModified=dirtyDraftReplay;
+        f.savedReadRequiresSave=f.savedReadReleased=true;
+        if (versionUnavailable) packageCopy.storage.verifiedVersion=async()=>{throw Error('Storage read unavailable');};
+        else if (!changeAfterReplay && !unchanged) serverBytes=f.savedFixture=replacement;
+        // A dispatched overwrite would persist the edits and erase the replacement.
+        f.onSave=()=>{
+          if (f.path===path) serverBytes=f.savedFixture=savedFixture;
+        };
+        const repeated=await client.callTool(save);
+        const [receipt,...notes]=repeated.content.filter(block=>block.text?.startsWith('{')).map(block=>JSON.parse(block.text));
+        assert.equal(receipt.status,'SUCCEEDED');
+        assert.equal(receipt.output.persisted_content_verified,false);
+        const state=notes.find(block=>block.kind==='dock_saved_package_state');
+        assert.equal(state.modified,true);
+        const steps=[receipt,...notes].flatMap(block=>block.next_step?[block.next_step]:[]);
+        if (changeAfterReplay || unchanged) {
+          assert.deepEqual(steps.map(step=>step.arguments),[{action_key:'package.save_checkpoint',parameters}]);
+          if (unchanged) {
+            const [step]=steps;
+            const checkpoint=await client.callTool({name:step.tool,arguments:{...step.arguments,operation_id:'save-verified-draft'}});
+            assert.equal(JSON.parse(checkpoint.content[0].text).status,'SUCCEEDED',checkpoint.content[0].text);
+            assert.equal(f.saves,saves+1);
+            return;
+          }
+          serverBytes=f.savedFixture=replacement;
+        } else if (dirtyDraftReplay) {
+          assert.deepEqual(steps,[]);
+          assert.match(state.instruction,/Сохранить как/);
+        } else {
+          assert.deepEqual(steps.map(step=>step.arguments),
+            [{action_key:'package.save_as',parameters:{conflict_policy:'fail'}}]);
+        }
+        assert.equal(f.saves,saves);
+        for (const action_key of ['package.save_checkpoint','package.save_as']) {
+          const attempt=await client.callTool({name:'dock_action_run',arguments:{
+            operation_id:'overwrite-after-replay-'+action_key,action_key,parameters}});
+          const refused=JSON.parse(attempt.content[0].text);
+          assert.equal(refused.status,'NOT_APPLIED',attempt.content[0].text);
+          assert.equal(refused.effect_possible,false);
+          assert.equal(refused.error?.code,'SAVED_PACKAGE_VERSION_UNVERIFIED');
+          if (dirtyDraftReplay) assert.match(refused.error.message,/Сохранить как/);
+        }
+        assert.equal(f.saves,saves);
+        assert.deepEqual(serverBytes,versionUnavailable?savedFixture:replacement);
+        if (dirtyCreatedReplacement) {
+          const [step]=steps;
+          const copied=await client.callTool({name:step.tool,arguments:{...step.arguments,operation_id:'save-other-path',
+            parameters:{...step.arguments.parameters,path:secondPath}}});
+          const result=JSON.parse(copied.content[0].text);
+          assert.equal(result.status,'SUCCEEDED',copied.content[0].text);
+          assert.equal(result.output.package_ref.path,secondPath);
+          assert.deepEqual(serverBytes,replacement);
+        }
+        return;
+      }
       if (replayMtime) {
         f.savedFileMtime='2026-11-27T15:00:01.000Z';
         const replay=JSON.parse((await client.callTool(save)).content[0].text);

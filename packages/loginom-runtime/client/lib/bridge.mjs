@@ -629,11 +629,17 @@ export async function createBridge(config, session, { browserTransport: managedB
         return 'created_version';
       }
     }
-    async function matchesDirtySaveVersion(prepared) {
+    const saveVersionUnverified = 'Версия пакета после сохранения не подтверждена по содержимому файла. Сохраните пакет отдельной копией или проверьте файл.';
+    const draftVersionUnverified = 'Версия файла рабочей копии не подтверждена. Попросите пользователя сохранить открытый пакет под новым именем через «Сохранить как» в Loginom.';
+    const separateSaveStep = {tool:'dock_action_run',arguments:{action_key:'package.save_as',parameters:{conflict_policy:'fail'}},
+      instruction:'Укажите новый свободный путь .lgp в своей папке Loginom и новый operation_id.'};
+    async function matchesAdmittedSaveVersion(save) {
+      return !!save.confirmedFileVersion
+        && isDeepStrictEqual(save.confirmedFileVersion,await copyStorage?.verifiedVersion?.(save.path).catch(()=>null));
+    }
+    function matchesDirtySaveVersion(prepared) {
       const save=saveAdmissions.get(lastConfirmedSave?.operation_id);
-      const version=save?.confirmedFileVersion;
-      return save?.followupPreparation === prepared && version
-        && isDeepStrictEqual(version,await packageCopy.storage.verifiedVersion(save.path).catch(()=>null));
+      return save?.followupPreparation === prepared && matchesAdmittedSaveVersion(save);
     }
     const recordCreatedPackage = async (path, operationId, version) => {
       const recorded=await copies.rememberCreatedPackage(path,version).catch(()=> 'write_failed');
@@ -1167,8 +1173,12 @@ export async function createBridge(config, session, { browserTransport: managedB
             if (!(request.params.name === 'dock_workspace_observe' && args.scope === 'bootstrap')) requirePreparedWorkspace(session.metadata);
             const saveRequest=request.params.name==='dock_action_run'
               &&['package.save_as','package.save_checkpoint'].includes(args.action_key);
+            if(saveRequest&&savedFileRead&&args.operation_id!==savedFileRead.operationId&&!(await savedFileReleased()))
+              return actionReply({status:'NOT_APPLIED',action_key:args.action_key,action_revision:'1',
+                operation_id:args.operation_id??null,phase:'preconditions',effect_possible:false,cleanup_complete:true,
+                error:savedFileCleanupError(),output:{blocked_by_operation_id:savedFileRead.operationId}},{userProfile});
             let tracksCreatedPackage = false;
-            let copyDraft = false;
+            let copyDraftRevision;
             // A user-confirmed quit Save checkpoints only the pinned native package.
             // Agent tool Saves still require an owned copy.
             if (copies && !copyAction && saveRequest) {
@@ -1179,25 +1189,29 @@ export async function createBridge(config, session, { browserTransport: managedB
                 tracksCreatedPackage = active === destination && await matchesCreatedPackageVersion(prepared);
               } else {
                 const access = await packageEditAccess(prepared);
+                if (access === 'draft') {
+                  copyDraftRevision = (await copies.draftFor(active))?.revision;
+                  if (!copyDraftRevision) throw stateCheck();
+                }
                 const created = access === 'created' || access === 'created_version';
                 const separateCopy = created && args.action_key === 'package.save_as'
                   && args.parameters?.conflict_policy === 'fail'
                   && packageCopyPath(destination) && destination.startsWith(packageCopy.root + '/');
                 const overwritesCreated = created && active === destination;
-                const retainedSave = overwritesCreated && saveAdmissions.get(args.operation_id);
+                const retainedSave = active === destination && saveAdmissions.get(args.operation_id);
                 // The executor validates the fingerprint of a retained Save and only reconciles or replays it.
                 const replay = retainedSave && retainedSave.path === destination
                   && actionRuntime.stepReceipt(args.operation_id)?.action_key === args.action_key;
-                if (overwritesCreated && !replay && access !== 'created_version'
+                const priorDraftSave = copyDraftRevision && active === destination && !replay
+                  && [...saveAdmissions.values()].findLast(save=>save.copyDraftRevision===copyDraftRevision && save.path===active && save.confirmed);
+                const unverifiedDraft = priorDraftSave && !await matchesAdmittedSaveVersion(priorDraftSave);
+                if (unverifiedDraft || (overwritesCreated && !replay && access !== 'created_version'
                     && !await matchesCreatedPackageVersion(prepared)
-                    && !(args.action_key === 'package.save_checkpoint' && await matchesDirtySaveVersion(prepared))) {
+                    && !(args.action_key === 'package.save_checkpoint' && await matchesDirtySaveVersion(prepared)))) {
                   return actionReply({status:'NOT_APPLIED',action_key:args.action_key,action_revision:'1',
                     operation_id:args.operation_id??null,phase:'preconditions',effect_possible:false,cleanup_complete:true,
-                    error:{code:'SAVED_PACKAGE_VERSION_UNVERIFIED',
-                      message:'Версия пакета после сохранения не подтверждена по содержимому файла. Сохраните пакет отдельной копией или проверьте файл.'},
-                    output:{},next_step:{tool:'dock_action_run',
-                      arguments:{action_key:'package.save_as',parameters:{conflict_policy:'fail'}},
-                      instruction:'Укажите новый свободный путь .lgp в своей папке Loginom и новый operation_id.'}},{userProfile});
+                    error:{code:'SAVED_PACKAGE_VERSION_UNVERIFIED',message:unverifiedDraft?draftVersionUnverified:saveVersionUnverified},
+                    output:{},...(!unverifiedDraft && {next_step:separateSaveStep})},{userProfile});
                 }
                 if (!access || (active && destination !== active && !separateCopy)) {
                   const message = 'Save requires the owned agent copy. Use the package card to replace an original.';
@@ -1215,13 +1229,8 @@ export async function createBridge(config, session, { browserTransport: managedB
                   args = {...args, parameters:{...args.parameters, conflict_policy:'fail'}};
                 }
                 tracksCreatedPackage = access === 'new' || created;
-                copyDraft = access === 'draft';
               }
             }
-            if(saveRequest&&savedFileRead&&args.operation_id!==savedFileRead.operationId&&!(await savedFileReleased()))
-              return actionReply({status:'NOT_APPLIED',action_key:args.action_key,action_revision:'1',
-                operation_id:args.operation_id??null,phase:'preconditions',effect_possible:false,cleanup_complete:true,
-                error:savedFileCleanupError(),output:{blocked_by_operation_id:savedFileRead.operationId}},{userProfile});
             if(userProfile&&saveRequest&&args.action_key==='package.save_checkpoint'
               &&session.metadata.workspacePreparation?.state?.package_ref?.read_only===true){
               return actionReply({status:'NOT_APPLIED',action_key:args.action_key,action_revision:'1',
@@ -1231,7 +1240,7 @@ export async function createBridge(config, session, { browserTransport: managedB
             const operationId=saveRequest&&args.operation_id===undefined?randomUUID():args.operation_id;
             const newSave=saveRequest&&!saveAdmissions.has(operationId);
             const saveAdmission=newSave?{
-              sequence:receiptSequence.next(),action_key:args.action_key,path:args.parameters?.path,tracksCreatedPackage,copyDraft,quit:quitSave!==undefined,
+              sequence:receiptSequence.next(),action_key:args.action_key,path:args.parameters?.path,tracksCreatedPackage,copyDraftRevision,quit:quitSave!==undefined,
               document_id:session.metadata.workspacePreparation?.state?.document_id,
               workflow_id:session.metadata.workspacePreparation?.state?.workflow_ref?.workflow_id}:null;
             if(quitSave)quitSave.dispatched=true;
@@ -1368,8 +1377,10 @@ export async function createBridge(config, session, { browserTransport: managedB
               for (const continuation of saveContinuations) userWorkflows.remember(continuation);
             const latestOwnedSave = userProfile && ownedConfirmation && !copyAction
               && savedOutcome.operation_id === lastSavedPackage?.operation_id;
-            const replayVersion = latestOwnedSave && saveRequest && !newlyConfirmed ? admission.confirmedFileVersion : undefined;
+            const replayedSave = latestOwnedSave && saveRequest && !newlyConfirmed;
+            const replayVersion = replayedSave ? admission.confirmedFileVersion : undefined;
             let replayedContentMatches;
+            let replayNeedsCopy = false;
             const saveNotes = [];
             if(normalizedWorkspace)saveNotes.push({type:'text',text:JSON.stringify({kind:'dock_saved_package_workspace',
               document_id:normalizedWorkspace.document_id,workflow_ref:normalizedWorkspace.workflow_ref,package_ref:normalizedWorkspace.package_ref,
@@ -1395,11 +1406,11 @@ export async function createBridge(config, session, { browserTransport: managedB
               if(admission && savedOutcome.operation_id===lastSavedPackage?.operation_id) {
                 // A retained receipt can establish the original Save, but only a fresh read can verify its current file.
                 if(!admission.savedGraph || admission.confirmedFileVersion) {
-                  const dirtyReplay = replayVersion && savedState?.modified === true;
+                  const dirtyReplay = replayedSave && savedState?.modified === true;
                   const readback=await readSaveGraph(admission,savedOutcome.operation_id,session.metadata.workspacePreparation?.state,
                     !dirtyReplay && !workspaceBindingAdvice && savedOutcome.cleanup_complete===true ? savedState : undefined);
                   if (dirtyReplay && savedFileRead) await savedFileReleased();
-                  if (replayVersion && readback?.saveRequired) savedState={...savedState,modified:true};
+                  if (replayedSave && readback?.saveRequired) savedState={...savedState,modified:true};
                   if (replayVersion && readback?.bytes) {
                     const hash=admission.savedFile?.evidence?.file.hash ?? createHash('sha256').update(readback.bytes).digest('hex');
                     replayedContentMatches=readback.bytes.length===replayVersion.size && hash===replayVersion.hash;
@@ -1426,6 +1437,12 @@ export async function createBridge(config, session, { browserTransport: managedB
               }
               if (savedState) {
                 const advice=savedPackageStateAdvice(savedState,savedOutcome);
+                replayNeedsCopy = replayedContentMatches === false || (replayedSave && savedState.modified
+                  && (savedFileRead || savedOutcome.cleanup_complete !== true || !await matchesAdmittedSaveVersion(admission)));
+                if (replayNeedsCopy) {
+                  delete advice.next_step;
+                  advice.instruction = admission.copyDraftRevision ? draftVersionUnverified : saveVersionUnverified;
+                }
                 await recordExecution({phase:'saved_package_state_observed',operation_id:savedOutcome.operation_id,state:savedState,advice}).catch(()=>{});
                 saveNotes.splice(stateNoteIndex,0,{type:'text',text:JSON.stringify(advice)});
               }
@@ -1439,11 +1456,9 @@ export async function createBridge(config, session, { browserTransport: managedB
               const verified = sameFile && admission.savedFile?.packageGraphMatch === true
                 && admission.savedFile.evidence?.workflowGuidMatch === true && admission.savedGraph?.status === 'compared'
                 && !admission.savedGraph.changes.length && !admission.savedGraph.unchecked_sorting.length;
-              if (verified || replayVersion) {
+              if (verified || replayedSave) {
                 const checked = {...savedOutcome, output:{...savedOutcome.output, persisted_content_verified:verified}};
-                if (replayedContentMatches === false) checked.next_step = {tool:'dock_action_run',
-                  arguments:{action_key:'package.save_as',parameters:{conflict_policy:'fail'}},
-                  instruction:'Текущий файл .lgp расходится с квитанцией Save или отсутствует. Проверьте файл. Чтобы сохранить открытую версию пакета отдельно, укажите новый свободный путь .lgp в своей папке Loginom и новый operation_id.'};
+                if (replayNeedsCopy && !admission.copyDraftRevision) checked.next_step = separateSaveStep;
                 delivered = outcome === savedOutcome ? checked : {...outcome, output:{...outcome.output, outcome:checked}};
               }
             }
@@ -1470,7 +1485,7 @@ export async function createBridge(config, session, { browserTransport: managedB
             const retryCopyReview = request.params.name === 'dock_operation_inspect' && admission?.copyReviewDeferred &&
               admission.sequence > packageSaveFloor && admission.document_id === session.metadata.workspacePreparation?.state?.document_id;
             if (presentCopyReview && copies && userProfile && !copyAction && ownedConfirmation &&
-                (newlyConfirmed || retryCopyReview) && (admission.copyDraft || quitSave) &&
+                (newlyConfirmed || retryCopyReview) && (admission.copyDraftRevision || quitSave) &&
                 lastConfirmedSave?.operation_id === confirmedSave.operation_id &&
                 session.metadata.workspacePreparation?.state?.package_ref?.path === admission.path &&
                 outcomeVerification(confirmedSave, pinnedActions.actions.get(confirmedSave.action_key)).domain_effect.state === 'verified') {
@@ -1493,7 +1508,7 @@ export async function createBridge(config, session, { browserTransport: managedB
               } catch {
                 deferred = 'comparison_failed';
               } finally { reviewingSaveID = undefined; }
-              admission.copyReviewDeferred = admission.copyDraft && deferred !== undefined && !extra.signal.aborted;
+              admission.copyReviewDeferred = admission.copyDraftRevision && deferred !== undefined && !extra.signal.aborted;
               if (admission.copyReviewDeferred) {
                 reply._meta = {...reply._meta, loginomCopyReviewDeferred:true};
                 reply.content.push({type:'text', text:JSON.stringify({kind:'dock_saved_package_comparison', status:'deferred', reason:deferred,
