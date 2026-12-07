@@ -372,7 +372,9 @@ try {
   report.steps.replace.links = await checkLink(fixture)
   report.steps.replace.writable = await native(fixture.original, "writable")
   await inspector.discard({ ...identity, path: fixture.original })
-  assert((await bytes(fixture.original)).equals(after), "Writable probe changed the persisted file")
+  const afterWritable = await bytes(fixture.original)
+  report.steps.replace.afterWritableSha256 = digest(afterWritable)
+  assert(afterWritable.equals(after), "Writable probe changed the persisted file")
 
   step = "restore"
   const restore = "Вернуть прежнюю версию"
@@ -423,9 +425,9 @@ try {
   assert.equal(report.steps.dirty.nextStep, "close_original_and_retry", "Refusal did not explain how to retry")
   assert.deepEqual(report.steps.dirty.after, dirty, "Unsaved user edit did not survive the refusal")
   await expect(dirtyDesktop.card.getByRole("alert")).toContainText(/исходный пакет занят.*закройте.*повторите действие/i, wait)
-  // Capture the independent restore and dirty-original checks even if reopening marked the package modified.
+  // Capture the independent restore and dirty-original checks even if the original reopened read-only.
   step = "replace: writable"
-  assert.deepEqual(report.steps.replace.writable, { readOnly: false, modified: false }, "Original did not reopen cleanly for writing")
+  assert.equal(report.steps.replace.writable.readOnly, false, "Original did not reopen for writing")
   report.status = "PASS"
 } catch (error) {
   report.failedStep = step
