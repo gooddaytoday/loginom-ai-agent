@@ -147,6 +147,48 @@ test("profile resource cache rechecks changed metadata and invalidates across ve
   }
 })
 
+test("a full pass checks empty, small and streamed files before publishing a profile cache", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "loginom-cache-full-"))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const root = join(directory, "resources")
+  const cachePath = join(directory, "profile", "resources.json")
+  await mkdir(root)
+  const payloads = new Map([
+    ["node", Buffer.from("Node fixture")],
+    ["browser", Buffer.from("browser fixture")],
+    ["empty", Buffer.alloc(0)],
+    ["small", Buffer.alloc(64 * 1024, 1)],
+    ["large", Buffer.alloc(256 * 1024 + 1, 2)],
+  ])
+  const files = []
+  for (const [path, content] of payloads) {
+    await writeFile(join(root, path), content)
+    files.push({ path, sha256: createHash("sha256").update(content).digest("hex") })
+  }
+  await writeFile(
+    join(root, "resource-manifest.json"),
+    JSON.stringify({ protocol: 1, nodeVersion: process.versions.node, node: "node", browser: "browser", files }),
+  )
+  const options = { nodePath: join(root, "node"), cachePath, requireCache: true }
+  for (const path of ["small", "large"]) {
+    const original = payloads.get(path)
+    await writeFile(join(root, path), Buffer.alloc(original.length, 3))
+    await assert.rejects(verifyResources(root, options), { message: "LOGINOM_RESOURCE_HASH_MISMATCH" })
+    await assert.rejects(stat(cachePath), { code: "ENOENT" })
+    await writeFile(join(root, path), original)
+  }
+  assert.deepEqual((await verifyResources(root, options)).verification, {
+    mode: "full",
+    hashedFiles: files.length,
+    cachedFiles: 0,
+  })
+  assert.deepEqual((await verifyResources(root, options)).verification, {
+    mode: "metadata",
+    hashedFiles: 0,
+    cachedFiles: files.length,
+  })
+})
+
 test("a cached file whose only changed metadata is its file ID is hashed again", async () => {
   const directory = await mkdtemp(join(tmpdir(), "loginom-cache-ino-"))
   const root = join(directory, "resources"),
