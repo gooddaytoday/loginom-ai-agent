@@ -105,6 +105,7 @@ for (const {
 } of [
   { title: "a published version closes without prompting after opening" },
   { title: "a publication opens after the authenticated home loading mask disappears", homeBlocker: "loading" },
+  { title: "a publication does not open when the home loading mask disappears after the deadline", homeBlocker: "late" },
   { title: "a native confirmation blocks opening and stays visible", homeBlocker: "dialog" },
   { title: "closing a viewer leaves a real unsaved edit in Loginom", path: "/fixture/Копии агента/Copy.lgp", edited: true },
   { title: "replacing a version-named original keeps it editable in the viewer", path: "/fixture/Продажи — v2.lgp", edited: true, replaceOriginal: true },
@@ -200,6 +201,7 @@ for (const {
       }
       const session = {
         async OpenPackage(file, readOnly) {
+          globalThis.openCalls = (globalThis.openCalls ?? 0) + 1
           if (file !== path || blocker?.isConnected) throw Error("package is not ready to open")
           if (removed) {
             files.delete(file)
@@ -241,9 +243,9 @@ for (const {
                 blocker = document.createElement("div")
                 blocker.className = "bg-mask-message"
                 blocker.dataset.tid = "MF;TF"
-                blocker.textContent = homeBlocker === "loading" ? "Loading" : "Confirm an action"
+                blocker.textContent = homeBlocker === "dialog" ? "Confirm an action" : "Loading"
                 if (homeBlocker === "loading") setTimeout(() => blocker.remove(), 1500)
-                else {
+                if (homeBlocker === "dialog") {
                   blocker.classList.add("x-message-box")
                   blocker.setAttribute("role", "dialog")
                 }
@@ -359,11 +361,29 @@ for (const {
       version = Buffer.from((await storage.read(published.path, 1024)).data, "base64")
       viewPath = (await copies.execute("open", { path: replaced.path })).path
     }
+    const deadline = Date.now() + (homeBlocker === "late" ? 900 : 8_000)
     const view = packageView(page, {
-      stateDir, connection, path: viewPath, chat: "viewer-fixture", deadline: Date.now() + 8_000,
+      stateDir, connection, path: viewPath, chat: "viewer-fixture", deadline,
       manifestUri: `${ACTION_CATALOG_ROOT}/releases/${release}/manifest.json`,
       manifestSha256: createHash("sha256").update(manifest).digest("hex"),
     })
+    if (homeBlocker === "late") {
+      const removedAt = page.evaluate(deadline => new Promise(resolve => {
+        // Keep the renderer busy across the deadline so a pending wait resumes after the mask disappears.
+        setTimeout(() => {
+          while (Date.now() < deadline + 60) {}
+          document.querySelector('.bg-mask-message[data-tid="MF;TF"]').remove()
+          resolve(Date.now())
+        }, Math.max(0, deadline - 100 - Date.now()))
+      }), deadline)
+      const error = await view.open().then(() => null, error => error)
+      assert.ok(await removedAt > deadline)
+      assert.equal(await page.evaluate(() => globalThis.openCalls ?? 0), 0, "Loginom must receive no native open request")
+      assert.equal(error?.code, "state_check_required")
+      assert.equal(await page.getByText("Diagram", { exact: true }).isVisible(), false)
+      assert.equal(await view.close(), "closed")
+      return
+    }
     if (homeBlocker === "dialog") {
       await assert.rejects(view.open(), { code: "state_check_required" })
       assert.equal(await page.getByText("Diagram", { exact: true }).isVisible(), false)

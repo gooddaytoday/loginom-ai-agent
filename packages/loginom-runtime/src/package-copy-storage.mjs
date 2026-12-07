@@ -298,6 +298,7 @@ async function native({origin, pathname, account, mode, path, target, discard, g
       }
       if (!empty() || blockers.length) throw Error('Package view workspace unavailable');
       const menu = form.GetMainMenuForm();
+      if (Date.now() >= settleUntil) throw Error('Package view deadline expired');
       const pkg = await session.OpenPackage(path, readOnly, !readOnly);
       if (!pkg) throw Error('Package view open failed');
       let attached = false;
