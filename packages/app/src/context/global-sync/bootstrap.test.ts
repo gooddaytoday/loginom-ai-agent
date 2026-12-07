@@ -101,12 +101,6 @@ describe("bootstrapDirectory", () => {
         },
         session: { status: async () => ({ data: {} }) },
         vcs: { get: async () => ({ data: undefined }) },
-        command: {
-          list: async () => {
-            mcpReads.push("command")
-            return { data: [] }
-          },
-        },
         permission: { list: async () => ({ data: [] }) },
         question: { list: async () => ({ data: [] }) },
         v2: { reference: { list: async () => ({ data: { data: [] } }) } },
@@ -131,6 +125,9 @@ describe("bootstrapDirectory", () => {
       setStore,
       vcsCache: { setStore() {} } as unknown as VcsCache,
       loadSessions() {},
+      async refreshCommands() {
+        mcpReads.push("command")
+      },
       translate: (key) => key,
       queryClient: new QueryClient(),
       protocol: Promise.resolve("v1"),
@@ -170,6 +167,9 @@ describe("bootstrapDirectory", () => {
       setStore,
       vcsCache: { setStore() {} } as unknown as VcsCache,
       loadSessions() {},
+      async refreshCommands() {
+        throw new Error("commands should not be refreshed without MCP")
+      },
       translate: (key) => key,
       queryClient: new QueryClient(),
       protocol: Promise.resolve("v2"),

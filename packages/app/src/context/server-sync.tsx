@@ -49,6 +49,7 @@ import { createHomeSessionIndexCache } from "./global-sync/home-session-index"
 import { persisted } from "@/utils/persist"
 import type { ServerApi } from "@/utils/server"
 import type {
+  CommandInfo,
   McpListInput,
   McpListOutput,
   McpResource,
@@ -173,6 +174,31 @@ export function seedActiveSessionStatuses(
     if (session.data.session_status[sessionID] !== undefined) continue
     const status = active[sessionID]
     session.set("session_status", sessionID, status?.type === "running" ? { type: "busy" } : status)
+  }
+}
+
+export function createCommandRefresh(load: (directory: string) => Promise<CommandInfo[]>) {
+  const requests = new Map<string, symbol>()
+  return {
+    async refresh(directory: string, apply: (commands: CommandInfo[]) => void) {
+      const key = directoryKey(directory)
+      const request = Symbol()
+      requests.set(key, request)
+      try {
+        const commands = await load(directory)
+        if (requests.get(key) === request) apply(commands)
+      } catch (error) {
+        if (requests.get(key) === request) throw error
+      } finally {
+        if (requests.get(key) === request) requests.delete(key)
+      }
+    },
+    discard(directory: string) {
+      requests.delete(directoryKey(directory))
+    },
+    clear() {
+      requests.clear()
+    },
   }
 }
 
@@ -353,10 +379,12 @@ export function createServerSyncContextInner(serverSDK: ServerSDK) {
     bootstrapInstance,
   })
 
+  const commandRefresh = createCommandRefresh((directory) =>
+    loadCommands(directory, serverSDK.api.command, sdkFor(directory), serverSDK.protocol),
+  )
   const refreshCommands = async (directory: string) => {
     const [, setStore] = children.child(directory, { bootstrap: false })
-    const commands = await loadCommands(directory, serverSDK.api.command, sdkFor(directory), serverSDK.protocol)
-    setStore("command", commands)
+    await commandRefresh.refresh(directory, (commands) => setStore("command", commands))
   }
 
   const children = createChildStoreManager({
@@ -381,6 +409,7 @@ export function createServerSyncContextInner(serverSDK: ServerSDK) {
     onDispose: (directory) => {
       const key = directoryKey(directory)
       queue.clear(key)
+      commandRefresh.discard(key)
       sessionMeta.delete(key)
       sdkCache.delete(key)
       clearProviderRev(serverSDK.scope, key)
@@ -501,6 +530,9 @@ export function createServerSyncContextInner(serverSDK: ServerSDK) {
         setStore: child[1],
         vcsCache: cache,
         loadSessions,
+        refreshCommands: async () => {
+          if (children.children[key] === child) await refreshCommands(directory)
+        },
         translate: language.t,
         queryClient,
         session,
@@ -627,6 +659,7 @@ export function createServerSyncContextInner(serverSDK: ServerSDK) {
 
   onCleanup(unsub)
   onCleanup(() => {
+    commandRefresh.clear()
     queue.dispose()
   })
   onCleanup(() => {
