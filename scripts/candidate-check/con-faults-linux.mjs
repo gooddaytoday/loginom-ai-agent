@@ -245,7 +245,21 @@ async function con01() {
   await restart()
   assert.equal((await active()).generation, 1)
   await expect(field("Username", "Пользователь")).toHaveValue("first-user")
-  await validated()
+
+  if (process.env.LOGINOM_AI_AGENT_TEST_VERIFY_RUNTIME === "1") {
+    // Observe the cold-start service, since checking before restart uses a different process tree.
+    const { watchRuntime } = await import("./pkg02-runtime-linux.mjs")
+    const runtime = await watchRuntime(join(dirname(executablePath), "resources"), join(evidence, "runtime-paths.json"), backend.pid)
+
+    try {
+      await validated()
+      const userData = await application.evaluate(({ app }) => app.getPath("userData"))
+      await runtime.verify(userData)
+    } finally {
+      runtime.stop()
+    }
+  } else await validated()
+
   const phases = new Set()
   const files = await readdir(profile, { recursive: true })
   for (const file of files.filter((entry) => /\.(?:jsonl|log)$/.test(entry))) {
@@ -571,7 +585,6 @@ try {
     page = undefined
     profile = join(evidence, name)
     workspace = join(profile, "workspace")
-    let runtime
     try {
       currentStep = "create isolated profile"
       await mkdir(profile)
@@ -598,22 +611,12 @@ try {
         assert.equal((await fetch(new URL("/package-list?folder=/first-user", fixture.url))).status, 503)
       }
       const requestStart = fixture.requests.length
-      // PKG-02 uses the same successful sign-in with an installed DEB or extracted AppImage.
-      if (name === "con01-ready" && process.env.LOGINOM_AI_AGENT_TEST_VERIFY_RUNTIME === "1") {
-        const { watchRuntime } = await import("./pkg02-runtime-linux.mjs")
-        runtime = await watchRuntime(join(dirname(executablePath), "resources"), join(evidence, "runtime-paths.json"))
-      }
       currentStep = "initial settings save"
       await initialize(name)
       currentStep = name
       if (name === "ui02") await ui02()
-      else if (name === "con01-ready") {
-        await con01()
-        if (runtime) {
-          const userData = await application.evaluate(({ app }) => app.getPath("userData"))
-          await runtime.verify(backend.pid, userData)
-        }
-      } else if (name === "con02-files-503") await con02(requestStart)
+      else if (name === "con01-ready") await con01()
+      else if (name === "con02-files-503") await con02(requestStart)
       else if (name === "con03") await con03()
       else if (name === "con04") await con04()
       else if (name === "con07") await con07()
@@ -634,7 +637,6 @@ try {
       await screenshot(`${name}-failed`).catch(() => {})
       process.exitCode = 1
     } finally {
-      runtime?.stop()
       await closeApplication().catch((error) => {
         console.error(`${name}: ${error.message}`)
         process.exitCode = 1
