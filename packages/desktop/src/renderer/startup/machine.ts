@@ -180,13 +180,14 @@ export function transitionStartup(state: StartupState, event: StartupEvent): Sta
 
   // The theme notification and the phase timer follow from the state itself, so every path keeps them in step.
   const timer = activeTimer(next.state)
+  const restartHydration = event.type === "sidecar.changed" && state.status === "hydrating" && !state.onboardingDone
 
   return {
     state: next.state,
     effects: [
       ...next.effects,
       ...(themeNotified(state) || !themeNotified(next.state) ? [] : [{ type: "notify-theme-ready" } as const]),
-      ...(timer === activeTimer(state)
+      ...(timer === activeTimer(state) && !restartHydration
         ? []
         : [
             { type: "cancel-timer" } as const,
@@ -238,6 +239,9 @@ function step(state: StartupState, event: StartupEvent): StartupTransition {
 
   if (event.type === "sidecar.changed") {
     if (sameSidecar(state.sidecar, event.data)) return unchanged(state)
+
+    if (state.status === "hydrating" && !state.onboardingDone)
+      return to({ ...state, sidecar: event.data, onboardingRetryStarted: false })
 
     return state.status === "booting" ? mount({ ...state, sidecar: event.data }) : to({ ...state, sidecar: event.data })
   }

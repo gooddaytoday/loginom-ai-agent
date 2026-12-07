@@ -10,7 +10,12 @@ import { sameSidecar } from "../startup/initialization"
 export type OnboardingState =
   | { readonly status: "waiting" }
   | { readonly status: "finishing" }
-  | { readonly status: "seeding"; readonly directory: string; readonly replacements: number }
+  | {
+      readonly status: "seeding"
+      readonly directory: string
+      readonly sidecar: ServerReadyData | undefined
+      readonly replacements: number
+    }
   | {
       readonly status: "waiting-for-sidecar"
       readonly directory: string
@@ -25,23 +30,32 @@ export type OnboardingState =
 // shows Home with no tabs, as nothing such as a deep link opened one meanwhile.
 export type OnboardingEvent<Tab> =
   | { readonly type: "tabs.hydrated"; readonly shouldTrigger: boolean }
-  | { readonly type: "finish.succeeded"; readonly directory: string | null }
+  | {
+      readonly type: "finish.succeeded"
+      readonly directory: string | null
+      readonly sidecar: ServerReadyData | undefined
+    }
   | { readonly type: "finish.failed"; readonly error: unknown; readonly revealed: boolean }
-  | { readonly type: "seed.succeeded"; readonly revealed: boolean; readonly canOpenDraft: boolean }
+  | {
+      readonly type: "seed.succeeded"
+      readonly revealed: boolean
+      readonly canOpenDraft: boolean
+      readonly attempt: number
+    }
   | {
       readonly type: "seed.failed"
       readonly error: unknown
       readonly revealed: boolean
-      readonly sidecar?: ServerReadyData
+      readonly attempt: number
     }
-  | { readonly type: "sidecar.changed"; readonly data: ServerReadyData }
+  | { readonly type: "sidecar.changed"; readonly data: ServerReadyData; readonly revealed: boolean }
   | { readonly type: "draft.succeeded"; readonly tab: Tab; readonly revealed: boolean }
   | { readonly type: "draft.failed"; readonly error: unknown; readonly revealed: boolean }
   | { readonly type: "disposed" }
 
 export type OnboardingEffect<Tab> =
   | { readonly type: "finish-onboarding"; readonly shouldTrigger: boolean }
-  | { readonly type: "seed-project"; readonly directory: string }
+  | { readonly type: "seed-project"; readonly directory: string; readonly attempt: number }
   | { readonly type: "open-draft"; readonly directory: string }
   | { readonly type: "select-draft"; readonly tab: Tab }
   /** Startup may hide the splash. */
@@ -88,13 +102,10 @@ export function transitionOnboarding<Tab>(
 
       if (!event.directory) return settled()
 
-      return {
-        state: { status: "seeding", directory: event.directory, replacements: 0 },
-        effects: [{ type: "seed-project", directory: event.directory }],
-      }
+      return seed(event.directory, event.sidecar, 0)
 
     case "seed.succeeded":
-      if (state.status !== "seeding") return unchanged(state)
+      if (state.status !== "seeding" || event.attempt !== state.replacements) return unchanged(state)
 
       // Once the app shows, the user may already be somewhere else: the project is added, but no draft opens.
       if (event.revealed || !event.canOpenDraft) return settled()
@@ -112,12 +123,12 @@ export function transitionOnboarding<Tab>(
       return state.status === "finishing" ? failed(event) : unchanged(state)
 
     case "seed.failed":
-      if (state.status !== "seeding") return unchanged(state)
+      if (state.status !== "seeding" || event.attempt !== state.replacements) return unchanged(state)
 
       if (
         event.revealed ||
         state.replacements >= MAX_SIDECAR_REPLACEMENTS ||
-        !event.sidecar ||
+        !state.sidecar ||
         !(event.error instanceof ClientError) ||
         event.error.reason !== "Transport"
       )
@@ -128,19 +139,21 @@ export function transitionOnboarding<Tab>(
         state: {
           status: "waiting-for-sidecar",
           directory: state.directory,
-          sidecar: event.sidecar,
+          sidecar: state.sidecar,
           replacements: state.replacements,
         },
-        effects: [{ type: "fail-startup", error: event.error, sidecar: event.sidecar }],
+        effects: [{ type: "fail-startup", error: event.error, sidecar: state.sidecar }],
       }
 
     case "sidecar.changed":
-      if (state.status !== "waiting-for-sidecar" || sameSidecar(state.sidecar, event.data)) return unchanged(state)
+      if (state.status !== "seeding" && state.status !== "waiting-for-sidecar") return unchanged(state)
 
-      return {
-        state: { status: "seeding", directory: state.directory, replacements: state.replacements + 1 },
-        effects: [{ type: "seed-project", directory: state.directory }],
-      }
+      if (sameSidecar(state.sidecar, event.data)) return unchanged(state)
+
+      if (state.replacements >= MAX_SIDECAR_REPLACEMENTS)
+        return failed({ error: new ClientError("Transport"), revealed: event.revealed })
+
+      return seed(state.directory, event.data, state.replacements + 1)
 
     case "draft.failed":
       return state.status === "drafting" ? failed(event) : unchanged(state)
@@ -150,7 +163,19 @@ export function transitionOnboarding<Tab>(
 /** The step that waits for the window's tabs to be restored before the run starts. */
 export const selectOnboardingWaiting = (state: OnboardingState) => state.status === "waiting"
 
-export const selectOnboardingWaitingForSidecar = (state: OnboardingState) => state.status === "waiting-for-sidecar"
+export const selectOnboardingSeeding = (state: OnboardingState) =>
+  state.status === "seeding" || state.status === "waiting-for-sidecar"
+
+function seed<Tab>(
+  directory: string,
+  sidecar: ServerReadyData | undefined,
+  attempt: number,
+): OnboardingTransition<Tab> {
+  return {
+    state: { status: "seeding", directory, sidecar, replacements: attempt },
+    effects: [{ type: "seed-project", directory, attempt }],
+  }
+}
 
 function settled<Tab>(): OnboardingTransition<Tab> {
   return { state: DONE, effects: [{ type: "notify-settled" }] }

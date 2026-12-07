@@ -5,13 +5,20 @@ const RETRY_BUDGET_MS = 30_000
 const RETRY_DELAY_MS = 1_000
 
 /** Recheck only the catalog that timed out, with one budget starting at the first plugin timeout. */
-export async function syncOnboardingCatalogs(catalogs: readonly (() => Promise<void>)[], onRetry: () => void) {
+export async function syncOnboardingCatalogs(
+  catalogs: readonly (() => Promise<void>)[],
+  onRetry: () => void,
+  signal?: AbortSignal,
+) {
+  signal?.throwIfAborted()
   const deadline = Promise.withResolvers<never>()
+  const abort = () => deadline.reject(signal?.reason)
+  signal?.addEventListener("abort", abort, { once: true })
   let timer: ReturnType<typeof setTimeout> | undefined
   let stopped = false
 
   async function load(catalog: () => Promise<void>) {
-    while (!stopped) {
+    while (!stopped && !signal?.aborted) {
       try {
         await catalog()
 
@@ -22,6 +29,7 @@ export async function syncOnboardingCatalogs(catalogs: readonly (() => Promise<v
 
         if (
           stopped ||
+          signal?.aborted ||
           !isServiceUnavailableError(error) ||
           !("httpStatus" in error) ||
           error.httpStatus !== 503 ||
@@ -47,5 +55,6 @@ export async function syncOnboardingCatalogs(catalogs: readonly (() => Promise<v
   } finally {
     stopped = true
     clearTimeout(timer)
+    signal?.removeEventListener("abort", abort)
   }
 }

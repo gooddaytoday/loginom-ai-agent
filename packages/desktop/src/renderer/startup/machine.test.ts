@@ -268,6 +268,7 @@ describe("desktop startup", () => {
     expect(selectStartupFailure(result.state)).toBeUndefined()
     expect(selectSidecar(result.state)).toBe(replaced)
     expect(selectOverlayMounted(result.state)).toBe(true)
+    expect(result.effects.at(-2)).toEqual(hydration)
   })
 
   test("keeps a non-transport onboarding failure visible after the sidecar moves", () => {

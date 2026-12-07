@@ -15,6 +15,8 @@ const tab: Tab = { draftID: "draft" }
 
 const directory = "/Users/me/Documents/OpenCode"
 
+const sidecar = { url: "http://127.0.0.1:4096", pid: 100 }
+
 const error = new Error("timed out")
 
 // Folds events through the machine and keeps the effects of each step.
@@ -32,20 +34,20 @@ function replay(events: readonly OnboardingEvent<Tab>[], from: OnboardingState =
 // A fresh install on Home: main creates the default project.
 const finished: OnboardingEvent<Tab>[] = [
   { type: "tabs.hydrated", shouldTrigger: true },
-  { type: "finish.succeeded", directory },
+  { type: "finish.succeeded", directory, sidecar },
 ]
 
 describe("first-launch onboarding", () => {
   test("adds the default project and opens a draft in it behind the splash", () => {
     const run = replay([
       ...finished,
-      { type: "seed.succeeded", revealed: false, canOpenDraft: true },
+      { type: "seed.succeeded", revealed: false, canOpenDraft: true, attempt: 0 },
       { type: "draft.succeeded", tab, revealed: false },
     ])
 
     expect(run.effects).toEqual([
       [{ type: "finish-onboarding", shouldTrigger: true }],
-      [{ type: "seed-project", directory }],
+      [{ type: "seed-project", directory, attempt: 0 }],
       [{ type: "open-draft", directory }],
       [{ type: "select-draft", tab }, { type: "notify-settled" }],
     ])
@@ -53,30 +55,29 @@ describe("first-launch onboarding", () => {
   })
 
   test("seeds the same project after a transport failure once the sidecar moves", () => {
-    const sidecar = { url: "http://127.0.0.1:4096", pid: 100 }
     const replaced = { ...sidecar, pid: 200 }
     const transport = new ClientError("Transport", { cause: new TypeError("Failed to fetch") })
 
     const run = replay([
       ...finished,
-      { type: "seed.failed", error: transport, revealed: false, sidecar },
-      { type: "sidecar.changed", data: { ...sidecar } },
-      { type: "sidecar.changed", data: replaced },
-      { type: "sidecar.changed", data: replaced },
-      { type: "seed.succeeded", revealed: false, canOpenDraft: true },
+      { type: "seed.failed", error: transport, revealed: false, attempt: 0 },
+      { type: "sidecar.changed", data: { ...sidecar }, revealed: false },
+      { type: "sidecar.changed", data: replaced, revealed: false },
+      { type: "sidecar.changed", data: replaced, revealed: false },
+      { type: "seed.succeeded", revealed: false, canOpenDraft: true, attempt: 1 },
     ])
 
     expect(run.effects.slice(finished.length)).toEqual([
       [{ type: "fail-startup", error: transport, sidecar }],
       [],
-      [{ type: "seed-project", directory }],
+      [{ type: "seed-project", directory, attempt: 1 }],
       [],
       [{ type: "open-draft", directory }],
     ])
   })
 
   test("requires a manual restart after two replacement services fail", () => {
-    const first = { url: "http://127.0.0.1:4096", pid: 100 }
+    const first = sidecar
     const second = { ...first, pid: 200 }
     const third = { ...first, pid: 300 }
     const fourth = { ...first, pid: 400 }
@@ -84,28 +85,45 @@ describe("first-launch onboarding", () => {
 
     const run = replay([
       ...finished,
-      { type: "seed.failed", error: transport, revealed: false, sidecar: first },
-      { type: "sidecar.changed", data: second },
-      { type: "seed.failed", error: transport, revealed: false, sidecar: second },
-      { type: "sidecar.changed", data: third },
-      { type: "seed.failed", error: transport, revealed: false, sidecar: third },
-      { type: "sidecar.changed", data: fourth },
+      { type: "seed.failed", error: transport, revealed: false, attempt: 0 },
+      { type: "sidecar.changed", data: second, revealed: false },
+      { type: "seed.failed", error: transport, revealed: false, attempt: 1 },
+      { type: "sidecar.changed", data: third, revealed: false },
+      { type: "seed.failed", error: transport, revealed: false, attempt: 2 },
+      { type: "sidecar.changed", data: fourth, revealed: false },
     ])
 
     expect(run.effects.slice(finished.length)).toEqual([
       [{ type: "fail-startup", error: transport, sidecar: first }],
-      [{ type: "seed-project", directory }],
+      [{ type: "seed-project", directory, attempt: 1 }],
       [{ type: "fail-startup", error: transport, sidecar: second }],
-      [{ type: "seed-project", directory }],
+      [{ type: "seed-project", directory, attempt: 2 }],
       [{ type: "fail-startup", error: transport }],
       [],
+    ])
+  })
+
+  test("prepares the project on the replacement while the old service still has a catalog request pending", () => {
+    const replacement = { ...sidecar, pid: 200 }
+
+    const run = replay([
+      ...finished,
+      { type: "sidecar.changed", data: replacement, revealed: false },
+      { type: "seed.failed", error: new ClientError("Transport"), revealed: false, attempt: 0 },
+      { type: "seed.succeeded", canOpenDraft: true, revealed: false, attempt: 1 },
+    ])
+
+    expect(run.effects.slice(finished.length)).toEqual([
+      [{ type: "seed-project", directory, attempt: 1 }],
+      [],
+      [{ type: "open-draft", directory }],
     ])
   })
 
   test("settles without a project when the window does not trigger onboarding", () => {
     const run = replay([
       { type: "tabs.hydrated", shouldTrigger: false },
-      { type: "finish.succeeded", directory: null },
+      { type: "finish.succeeded", directory: null, sidecar },
     ])
 
     expect(run.effects.at(-1)).toEqual([{ type: "notify-settled" }])
@@ -113,15 +131,18 @@ describe("first-launch onboarding", () => {
   })
 
   test.each([
-    ["the app shows while the project is added", [{ type: "seed.succeeded", revealed: true, canOpenDraft: true }]],
+    [
+      "the app shows while the project is added",
+      [{ type: "seed.succeeded", revealed: true, canOpenDraft: true, attempt: 0 }],
+    ],
     [
       "a deep link opens a tab while the project is added",
-      [{ type: "seed.succeeded", revealed: false, canOpenDraft: false }],
+      [{ type: "seed.succeeded", revealed: false, canOpenDraft: false, attempt: 0 }],
     ],
     [
       "the app shows while the draft opens",
       [
-        { type: "seed.succeeded", revealed: false, canOpenDraft: true },
+        { type: "seed.succeeded", revealed: false, canOpenDraft: true, attempt: 0 },
         { type: "draft.succeeded", tab, revealed: true },
       ],
     ],
@@ -138,7 +159,7 @@ describe("first-launch onboarding", () => {
     ["adding the project fails", finished, "seed.failed"],
     [
       "opening the draft fails",
-      [...finished, { type: "seed.succeeded", revealed: false, canOpenDraft: true }],
+      [...finished, { type: "seed.succeeded", revealed: false, canOpenDraft: true, attempt: 0 }],
       "draft.failed",
     ],
   ] satisfies [string, OnboardingEvent<Tab>[], "finish.failed" | "seed.failed" | "draft.failed"][])(
@@ -147,10 +168,10 @@ describe("first-launch onboarding", () => {
       const before = replay(events).state
 
       // On dev a failure after the hydration timeout showed the app replaced the working window with the error page.
-      expect(transitionOnboarding(before, { type, error, revealed: false }).effects).toEqual([
+      expect(transitionOnboarding(before, { type, error, revealed: false, attempt: 0 }).effects).toEqual([
         { type: "fail-startup", error },
       ])
-      expect(transitionOnboarding(before, { type, error, revealed: true }).effects).toEqual([
+      expect(transitionOnboarding(before, { type, error, revealed: true, attempt: 0 }).effects).toEqual([
         { type: "show-error-toast", error },
       ])
     },
@@ -160,7 +181,7 @@ describe("first-launch onboarding", () => {
     ["waiting for tabs", []],
     ["finishing", [{ type: "tabs.hydrated", shouldTrigger: true }]],
     ["adding the project", finished],
-    ["opening the draft", [...finished, { type: "seed.succeeded", revealed: false, canOpenDraft: true }]],
+    ["opening the draft", [...finished, { type: "seed.succeeded", revealed: false, canOpenDraft: true, attempt: 0 }]],
   ] satisfies [string, OnboardingEvent<Tab>[]][])(
     "ignores every late result once disposed while %s",
     (_name, events) => {
@@ -170,10 +191,10 @@ describe("first-launch onboarding", () => {
       const late = replay(
         [
           { type: "tabs.hydrated", shouldTrigger: true },
-          { type: "finish.succeeded", directory },
-          { type: "seed.succeeded", revealed: false, canOpenDraft: true },
+          { type: "finish.succeeded", directory, sidecar },
+          { type: "seed.succeeded", revealed: false, canOpenDraft: true, attempt: 0 },
           { type: "draft.succeeded", tab, revealed: false },
-          { type: "seed.failed", error, revealed: false },
+          { type: "seed.failed", error, revealed: false, attempt: 0 },
         ],
         disposed,
       )
@@ -189,6 +210,8 @@ describe("first-launch onboarding", () => {
 
     expect(transitionOnboarding(finishing, { type: "tabs.hydrated", shouldTrigger: false }).state).toBe(finishing)
     expect(transitionOnboarding(finishing, { type: "draft.succeeded", tab, revealed: false }).state).toBe(finishing)
-    expect(transitionOnboarding(finishing, { type: "seed.failed", error, revealed: false }).state).toBe(finishing)
+    expect(transitionOnboarding(finishing, { type: "seed.failed", error, revealed: false, attempt: 0 }).state).toBe(
+      finishing,
+    )
   })
 })

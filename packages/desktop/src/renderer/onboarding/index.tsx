@@ -8,7 +8,7 @@ import { syncOnboardingCatalogs } from "./catalog"
 import {
   createOnboardingState,
   selectOnboardingWaiting,
-  selectOnboardingWaitingForSidecar,
+  selectOnboardingSeeding,
   transitionOnboarding,
   type OnboardingEffect,
   type OnboardingEvent,
@@ -36,6 +36,7 @@ export function DesktopFirstLaunchOnboarding(props: {
   const [state, setState] = createSignal(createOnboardingState(untrack(() => props.pending)))
   // Events an effect raises wait until every effect of the event before them ran.
   const queue: OnboardingEvent<Draft>[] = []
+  let catalogAttempt: AbortController | undefined
 
   const revealed = () => untrack(() => props.revealed)
   const canOpenDraft = () => untrack(() => route().type === "home" && tabs.store.length === 0)
@@ -79,36 +80,52 @@ export function DesktopFirstLaunchOnboarding(props: {
         })
 
         return void props.api.finishFirstLaunchOnboarding(effect.shouldTrigger).then(
-          (directory) => dispatch({ type: "finish.succeeded", directory }),
+          (directory) => dispatch({ type: "finish.succeeded", directory, sidecar: props.sidecar }),
           (error) => dispatch({ type: "finish.failed", error, revealed: revealed() }),
         )
 
       case "seed-project": {
         console.info("[desktop-onboarding] starting first launch draft", { directory: effect.directory })
         const directory = effect.directory
-        const attemptedSidecar = props.sidecar
+        catalogAttempt?.abort()
+        const controller = new AbortController()
+        catalogAttempt = controller
 
         // Load the initial provider/model state before the draft transition exposes the composer.
         // Let the server client's reactive endpoint update run before issuing the requests.
         return void Promise.resolve()
           .then(() => {
+            controller.signal.throwIfAborted()
             const ctx = global.serverCtx(sidecar)
 
             if (!ctx) return
 
             const location = { directory }
 
+            // A replacement can arrive before the cancelled loads settle or the event stream invalidates their cache.
+            if (effect.attempt > 0) {
+              ctx.data.location.provider.invalidate(location)
+              ctx.data.location.model.invalidate(location)
+            }
+
             return Promise.all([
               ctx.projects.add(directory),
               syncOnboardingCatalogs(
                 [() => ctx.data.location.provider.sync(location), () => ctx.data.location.model.sync(location)],
                 () => props.dispatch({ type: "onboarding.catalog-retrying" }),
+                controller.signal,
               ),
             ])
           })
           .then(
-            () => dispatch({ type: "seed.succeeded", revealed: revealed(), canOpenDraft: canOpenDraft() }),
-            (error) => dispatch({ type: "seed.failed", error, revealed: revealed(), sidecar: attemptedSidecar }),
+            () =>
+              dispatch({
+                type: "seed.succeeded",
+                revealed: revealed(),
+                canOpenDraft: canOpenDraft(),
+                attempt: effect.attempt,
+              }),
+            (error) => dispatch({ type: "seed.failed", error, revealed: revealed(), attempt: effect.attempt }),
           )
       }
 
@@ -126,6 +143,8 @@ export function DesktopFirstLaunchOnboarding(props: {
 
       // A failure before the app shows reaches its recovery screen.
       case "fail-startup":
+        catalogAttempt?.abort()
+
         return props.dispatch({ type: "startup.failed", error: effect.error, sidecar: effect.sidecar })
 
       case "show-error-toast":
@@ -154,12 +173,15 @@ export function DesktopFirstLaunchOnboarding(props: {
   })
 
   createEffect(() => {
-    if (!selectOnboardingWaitingForSidecar(state()) || !props.sidecar) return
+    if (!selectOnboardingSeeding(state()) || !props.sidecar) return
 
-    dispatch({ type: "sidecar.changed", data: props.sidecar })
+    dispatch({ type: "sidecar.changed", data: props.sidecar, revealed: revealed() })
   })
 
-  onCleanup(() => dispatch({ type: "disposed" }))
+  onCleanup(() => {
+    catalogAttempt?.abort()
+    dispatch({ type: "disposed" })
+  })
 
   return null
 }

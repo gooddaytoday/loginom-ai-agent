@@ -88,7 +88,7 @@ export function DesktopApp(props: { api: ElectronAPI; version: string }) {
         return data ? sidecarHttp(data) : undefined
       },
       undefined,
-      { equals: (a, b) => a?.url === b?.url },
+      { equals: (a, b) => a?.url === b?.url && a?.pid === b?.pid },
     )
 
     // One connection for the window's lifetime: the server SDK follows its `http` to a new origin in place.
