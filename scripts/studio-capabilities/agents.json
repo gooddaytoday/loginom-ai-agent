@@ -5,7 +5,7 @@
     "model": "gpt-6.2-astra",
     "thinking_level": "ultra",
     "service_tier": "default",
-    "runtime_name": "Codex (studio-local-work)",
+    "runtime_name": "Codex (lg-pc)",
     "skills": ["ponytail"]
   },
   {
@@ -39,7 +39,7 @@
     "name": "Ревьюер кода Cursor",
     "provider": "cursor",
     "service_tier": "",
-    "runtime_name": "Cursor (manual-testing-local)",
+    "runtime_name": "Cursor (home-notebook)",
     "skills": ["review-bugbot", "review-security"]
   },
   {
@@ -48,6 +48,6 @@
     "model": "gpt-6.2-sol",
     "thinking_level": "max",
     "service_tier": "default",
-    "runtime_name": "Codex (studio-local-work)"
+    "runtime_name": "Codex (runner-3)"
   }
 ]
