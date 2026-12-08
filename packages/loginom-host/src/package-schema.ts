@@ -68,13 +68,14 @@ function normalizedLink(value: typeof link.Type) {
   }
 }
 
-type Workflow = Pick<PackageStructure["modules"][number], "workflow_nodes" | "links" | "submodels" | "notes">
+type Workflow = Pick<PackageStructure["modules"][number], "workflow_nodes" | "links" | "submodels" | "notes" | "variable_source_guid">
 type SavedNode = typeof node.Type &
   Pick<Workflow["workflow_nodes"][number], "filter_conditions" | "grouping_fields" | "sorting_keys" | "calculated_fields" | "calculator_null_tests" | "text_import">
 type SavedWorkflow = {
   key: string[]
   label: string
   has_notes: boolean
+  variable_source_guid?: string
   nodes: SavedNode[]
   links: (typeof link.Type)[]
   submodels: SavedWorkflow[]
@@ -109,12 +110,20 @@ function redactTextImportSource(value: string) {
   return safeSources.join("|")
 }
 
-function savedWorkflow(workflow: Workflow, key: string[], label: string): SavedWorkflow {
+function reviewExpression(expression: string) {
+  return expression.replace(/"(?:\\[\s\S]|""|[^"\\])*(?:"|$)|'(?:\\[\s\S]|''|[^'\\])*(?:'|$)|`(?:\\[\s\S]|[^`\\])*(?:`|$)|\/\/[^\r\n]*|\/\*[\s\S]*?(?:\*\/|$)/g,
+    (part) => part.startsWith("/") ? " " : '"…"')
+}
+
+function savedWorkflow(workflow: Workflow, key: string[], label: string, review: boolean): SavedWorkflow {
   return {
     key,
     label,
     has_notes: workflow.notes.length > 0,
+    ...(review && workflow.variable_source_guid && { variable_source_guid: guid(workflow.variable_source_guid) ?? undefined }),
     nodes: workflow.workflow_nodes.map((entry) => {
+      const expressions: { Name: string; Expression: string }[] = review && typeof entry.settings_main.Expressions === "string"
+        ? JSON.parse(entry.settings_main.Expressions) : []
       const fileOrUrl = entry.text_import?.file_or_url
       const textImport =
         fileOrUrl === undefined
@@ -136,6 +145,11 @@ function savedWorkflow(workflow: Workflow, key: string[], label: string): SavedW
         ...(entry.filter_conditions ? { filter_conditions: entry.filter_conditions } : {}),
         ...(entry.grouping_fields ? { grouping_fields: entry.grouping_fields } : {}),
         ...(entry.sorting_keys ? { sorting_keys: entry.sorting_keys } : {}),
+        ...(review && entry.duplicate_columns && { duplicate_columns: entry.duplicate_columns }),
+        ...(expressions.length && { review_expressions: expressions.slice(0, 64).map((expression) => {
+          const structure = reviewExpression(expression.Expression)
+          return { field: expression.Name, structure: structure.slice(0, 2048), truncated: structure.length > 2048 }
+        }) }),
         ...(entry.calculated_fields ? { calculated_fields: entry.calculated_fields } : {}),
         ...(entry.calculator_null_tests ? { calculator_null_tests: entry.calculator_null_tests } : {}),
         ...(textImport ? { text_import: textImport } : {}),
@@ -148,12 +162,12 @@ function savedWorkflow(workflow: Workflow, key: string[], label: string): SavedW
       }),
     ),
     submodels: workflow.submodels.map((model, index) =>
-      savedWorkflow(model, [...key, guid(model.guid) ?? String(index)], model.label),
+      savedWorkflow(model, [...key, guid(model.guid) ?? String(index)], model.label, review),
     ),
   }
 }
 
-export async function savedPackageSchema(name: string, bytes: Uint8Array, signal?: AbortSignal) {
+export async function savedPackageSchema(name: string, bytes: Uint8Array, signal?: AbortSignal, review = false) {
   if (bytes.byteLength > maxPackageBytes) throw Error("PACKAGE_SCHEMA_TOO_LARGE")
   const { extractPackageBytes } = await import("./package-docs/extract-bytes")
   const structure = await extractPackageBytes(name, bytes, { xmlBudget: maxPackageBytes, includeTextImport: true, signal })
@@ -164,7 +178,7 @@ export async function savedPackageSchema(name: string, bytes: Uint8Array, signal
     complete: true as const,
     package: { name: structure.package.name, guid: guid(structure.package.guid) },
     workflows: structure.modules.map((module) =>
-      savedWorkflow(module, [guid(module.guid) ?? module.id], module.display_name || module.name),
+      savedWorkflow(module, [guid(module.guid) ?? module.id], module.display_name || module.name, review),
     ),
   } satisfies SavedPackageSnapshot
   if (new TextEncoder().encode(JSON.stringify(snapshot)).byteLength > maxSchemaBytes) throw Error("PACKAGE_SCHEMA_TOO_LARGE")

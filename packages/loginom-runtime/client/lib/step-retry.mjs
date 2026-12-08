@@ -3,8 +3,9 @@ import {sameDomainGraph} from './node-target.mjs';
 import {editedDraftAdvice} from './workspace.mjs';
 
 const idPattern=/^[A-Za-z0-9_.:-]{1,128}$/;
-export function stepWriteTool(name,args) {
+export function stepWriteTool(name,args,checkedTrial=false) {
   return ['dock_node_apply','dock_node_delete','dock_node_resume'].includes(name)
+    ||checkedTrial&&name==='dock_node_read'&&args?.execution==='execute'
     ||name==='dock_action_run'&&['package.save_checkpoint','package.save_as'].includes(args?.action_key);
 }
 
@@ -97,8 +98,8 @@ export function createStepRetry({workspace,observe,receipt,rebound,checkContinua
     delete step.continuation;
   }
 
-  function admit(name,args) {
-    if(!stepWriteTool(name,args))return;
+  function admit(name,args,checkedTrial=false) {
+    if(!stepWriteTool(name,args,checkedTrial))return;
     const id=args?.operation_id;
     const original=steps.get(id);
     if(original&&isEditedDraft?.(id))refuseDraft(original);

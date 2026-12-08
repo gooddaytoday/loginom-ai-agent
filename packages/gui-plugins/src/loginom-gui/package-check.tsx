@@ -181,7 +181,7 @@ export default function PackageCheck(props: {
       signal.throwIfAborted()
 
       const start = (sessionID: string, directory: string) => runner.startCheck(
-        { sessionID, source: checked, goal: checkGoal, locale: ctx.locale.locale().startsWith("ru") ? "ru" : "en" },
+        { sessionID, source: checked, ...(checked.kind === "loginom" && { trial: true as const }), goal: checkGoal, locale: ctx.locale.locale().startsWith("ru") ? "ru" : "en" },
         { location: { directory }, ...request(160_000) },
       )
 
@@ -325,11 +325,11 @@ export default function PackageCheck(props: {
               </div>
               <div>
                 <dt class="font-medium">{t("docs.can")}</dt>
-                <dd>{t("check.can")}</dd>
+                <dd>{t(source()?.kind === "loginom" ? "check.canTrial" : "check.can")}</dd>
               </div>
               <div>
                 <dt class="font-medium">{t("docs.cannot")}</dt>
-                <dd>{t("check.cannot")}</dd>
+                <dd>{t(source()?.kind === "loginom" ? "check.cannotTrial" : "check.cannot")}</dd>
               </div>
               <div>
                 <dt class="font-medium">{t("docs.modelSees")}</dt>

@@ -45,6 +45,8 @@ const node = Schema.Struct({
   calculated_fields: Schema.optionalKey(Schema.Array(Schema.Struct({
     field: Schema.String, operation: Schema.Literals(["row_number", "expression"]),
   }))),
+  review_expressions: Schema.optionalKey(Schema.Array(Schema.Struct({ field: Schema.String, structure: Schema.String, truncated: Schema.Boolean }))),
+  duplicate_columns: Schema.optionalKey(Schema.Array(Schema.Struct({ field: Schema.String, usage: Schema.String }))),
   calculator_null_tests: Schema.optionalKey(Schema.Array(Schema.Struct({
     output: Schema.String,
     fields: Schema.Array(Schema.String),
@@ -86,6 +88,7 @@ export type Port = typeof port.Type
 export type Workflow = Graph & {
   readonly key: readonly string[]
   readonly label: string
+  readonly variable_source_guid?: string
   readonly has_notes?: boolean
   readonly submodels: readonly Workflow[]
 }
@@ -94,6 +97,7 @@ const saved: Schema.Codec<Workflow> = Schema.Struct({
   ...graph.fields,
   key: Schema.Array(Schema.String),
   label: Schema.String,
+  variable_source_guid: Schema.optionalKey(Schema.String),
   has_notes: Schema.optionalKey(Schema.Boolean),
   submodels: Schema.Array(Schema.suspend((): Schema.Codec<Workflow> => saved)),
 })

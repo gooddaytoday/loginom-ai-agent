@@ -203,7 +203,7 @@ export async function dockTools(input: {
 
   const forget = (sessionID: string) => catalogs.delete(sessionID)
 
-  return { refresh, hide, system, forget }
+  return { refresh, hide, system, forget, bind }
 
   async function images(model: Model.Ref | undefined) {
     if (!model) return false

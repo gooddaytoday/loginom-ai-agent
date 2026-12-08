@@ -1080,6 +1080,13 @@ async function handle(message) {
               if (upload) send({ id: message.id, progress: { upload } })
             } : undefined,
           })
+        if (checkedCopy?.trialNode !== undefined) {
+          if (name !== "dock_node_read" || args?.execution !== "execute" || args.source_operation_id !== checkedCopy.trialNode)
+            throw Error("LOGINOM_REQUEST_INVALID")
+          return state.bridge.runCheckedTrial(args, checkedCopy, {
+            ...options, signal: AbortSignal.any([controller.signal, AbortSignal.timeout(options.timeout)]),
+          })
+        }
         if (checkedCopy && name === "dock_prepare") return state.bridge.prepareCheckedPackage(args, checkedCopy.sha256, options)
         if (scanReceipt !== undefined) return state.bridge.applyWithScanReceipt(args, scanReceipt, options)
         if (observeOnly === true && name === "dock_operation_inspect") return state.bridge.inspectWithoutRecovery(args, options)

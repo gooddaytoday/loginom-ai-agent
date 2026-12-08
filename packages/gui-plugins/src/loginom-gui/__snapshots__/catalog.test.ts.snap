@@ -97,8 +97,8 @@ exports[`loginom-dashboard: catalog permissions and compatibility against the sh
 exports[`package-linter: catalog permissions and compatibility against the shipped skill 1`] = `
 {
   "en": {
-    "can": "Read the selected package and report findings linked to the diagram.",
-    "cannot": "Change the scenario or run its calculations.",
+    "can": "Review the saved logic and run a diagnostic calculation on a working copy in Loginom when needed.",
+    "cannot": "Modify the original package or apply changes before your decision.",
     "compatibility": "Works with local .lgp files and saved packages in Loginom.",
   },
   "frontmatter": [
@@ -113,8 +113,8 @@ exports[`package-linter: catalog permissions and compatibility against the shipp
     "}",
   ],
   "ru": {
-    "can": "Прочитать выбранный пакет и составить отчёт с переходом к замечаниям на схеме.",
-    "cannot": "Изменить сценарий или выполнить вычисления в нём.",
+    "can": "Проверить логику пакета и при необходимости выполнить расчёт на рабочей копии в Loginom.",
+    "cannot": "Менять исходный пакет или применять правки до вашего решения.",
     "compatibility": "Работает с локальными .lgp и сохранёнными пакетами в Loginom.",
   },
   "rules": [

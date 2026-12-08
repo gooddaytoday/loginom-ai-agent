@@ -33,6 +33,11 @@ export function PackageCheckResult(props: {
           {t(props.report.source === "loginom" ? "packages.fromLoginom" : "packages.fromComputer")}
         </p>
       </div>
+      <For each={props.report.trials}>{(trial) => (
+        <p class="break-words text-sm">{trial.status === "completed"
+          ? t("check.trialResult", { node: trial.nodeLabel ?? trial.nodeGuid, path: trial.copyPath, count: trial.rowCount })
+          : t("check.trialUnconfirmed", { node: trial.nodeLabel ?? trial.nodeGuid, reason: trial.reason })}</p>
+      )}</For>
       <Show when={props.report.findings.length}>
         <p class="font-medium">{t("check.summary", { findings: props.report.findings.length, edits: canPlan() ? edits().length : 0 })}</p>
         <table class="block w-full text-left text-sm sm:table sm:table-fixed">

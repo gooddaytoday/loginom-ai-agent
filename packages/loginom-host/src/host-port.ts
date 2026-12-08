@@ -931,7 +931,8 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
         const approvedReadExports = exportRead && "approvedReadExports" in input
           ? Schema.decodeUnknownSync(ReadExports)(input.approvedReadExports)
           : undefined
-        const stepWrite = stepWriteTool(input.name, args)
+        const checkedCopy = "checkedCopy" in input ? Schema.decodeUnknownSync(CheckedCopy)(input.checkedCopy) : undefined
+        const stepWrite = stepWriteTool(input.name, args, !!checkedCopy?.trialNode)
         const lost = lostStepReplies.get(run.chat)
         if (stepWrite && lost) throw uncertainCall(lost.operationId)
         const copyPreparation = input.name === prepareTool.name && args && typeof args === "object" &&
@@ -989,7 +990,6 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
           )
             throw new Error("LOGINOM_CONNECTION_NOT_READY")
           const invocation = "invocation" in input ? Schema.decodeUnknownSync(Invocation)(input.invocation) : undefined
-          const checkedCopy = "checkedCopy" in input ? Schema.decodeUnknownSync(CheckedCopy)(input.checkedCopy) : undefined
           const server = writes ? service.writeServer(lease.generation) : undefined
           if (writes && server) {
             const intent = Schema.decodeUnknownSync(WriteIntent)(await runtime.request("write-outcome.prepare", {

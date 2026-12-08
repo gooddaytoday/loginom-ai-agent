@@ -51,6 +51,7 @@ import { ServiceHost } from "./host"
 import { windowsRpc } from "./windows-rpc"
 import { localFiles } from "./local-file"
 import { nodeOutputRpc, readNodeOutput, type ReadNodeOutputMessage } from "./node-output"
+import { runPackageTrial } from "./package-trial"
 import guidedReview from "../../product/skills/package-linter/references/guided-review.md" with { type: "text" }
 import { checkAfterCopyRefusal, checkedImprovementGuidance, checkKey, checkPrompt, clearPackageCheck, decodeCheck, improvementKey, packageCheck, prepareCheck } from "./package-check"
 import { CheckedPlan, improveCheckMarker } from "@loginom-ai-agent/loginom-host/package-check-rpc"
@@ -627,6 +628,22 @@ export default (
       editor.add(packageCheck(ctx, async (sessionID) => {
         const active = await ctx.session.experimental.activePrompt({ sessionID })
         if (await deliveredProfile(sessionID, active) === "package-check") return active
+      }, async (source, node, call) => {
+        const user = await task(call.sessionID)
+        const active = async () => {
+          const prompt = await ctx.session.experimental.activePrompt({ sessionID: call.sessionID })
+          return !!user && prompt.user?.id === user && !prompt.steering && !prompt.inherited &&
+            await deliveredProfile(call.sessionID, prompt) === "package-check"
+        }
+        if (!await active()) throw Error("PACKAGE_CHECK_SCOPE_DENIED")
+        for (const action of [serverPackageCopyPermission.action, "loginom_dock_node_read"]) {
+          const denied = await rules(call, action)
+          if (denied) throw denied
+        }
+        const lease = await hold(call.sessionID)
+        if (!lease) throw Error("LOGINOM_HOST_NOT_READY")
+        await dock.bind(lease, user, "loginom-automation")
+        return runPackageTrial(lease, user, source, node, call, active)
       }))
     })
 
@@ -982,7 +999,7 @@ export default (
         const session = await readSession(sessionID)
         return session?.location.directory === directory && session.location.workspaceID === undefined
       }),
-      startCheck: async ({ sessionID, source, goal, locale }, { signal }) => {
+      startCheck: async ({ sessionID, source, goal, locale, trial }, { signal }) => {
         if (dashboard() || checking.has(sessionID)) return { granted: false }
         checking.add(sessionID)
         const key = crypto.randomUUID()
@@ -1008,7 +1025,7 @@ export default (
           if (!await eligible()) return { granted: false }
           const check = await prepareCheck(source, signal)
           signal.throwIfAborted()
-          await ctx.storage.set(storageKey, check)
+          await ctx.storage.set(storageKey, { ...check, ...(trial && check.checkedSource && { trial }) })
           prepared = true
           let stale = false
           pending.set(key, { sessionID, profile: "package-check", admit: async () => {

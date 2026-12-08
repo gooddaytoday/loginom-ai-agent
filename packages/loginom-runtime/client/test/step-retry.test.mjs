@@ -295,3 +295,19 @@ test('a mismatching Save retains the unknown outcome and refuses a new write',as
   assert.equal((await f.retry.check('save',signal)).retryAvailable,false);
   assert.equal(f.retry.admit(save,{operation_id:'new',action_key:'package.save_checkpoint'}).blocked.operationId,'save');
 });
+
+test('a checked calculation settles its original step when the native wait completes',async()=>{
+  const f=fixture();
+  const args={operation_id:'trial',execution:'execute'};
+  assert.equal(f.retry.admit('dock_node_read',args),undefined);
+  const admission=f.retry.admit('dock_node_read',args,true);
+  assert.ok(admission.step);
+  const running={content:[],structuredContent:{operation_id:'trial',state:'running'}};
+  await f.retry.finish('dock_node_read',args,running,admission.step,signal);
+  f.receipts.set('trial',{status:'SUCCEEDED',effect_possible:true,cleanup_complete:true});
+  const wait={content:[],structuredContent:{operation_id:'trial',state:'settled'}};
+  const result=await f.retry.finish('dock_node_wait',args,wait,undefined,signal);
+  assert.equal(result._meta.loginomFields.operationId,'trial');
+  assert.equal(result._meta.loginomFields.step.outcome,'completed');
+  assert.ok(f.retry.admit('dock_node_read',{...args,operation_id:'next'},true).step);
+});
