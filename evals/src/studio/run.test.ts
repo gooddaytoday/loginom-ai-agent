@@ -30,6 +30,15 @@ test("selects SCN-03 alone by ID and with the earlier case by area", () => {
     { id: "SCN-02", area: "scenario-canvas" }, target,
   ])
   expect(JSON.parse(list().stdout.toString()).map((entry: { id: string }) => entry.id)).toEqual([
-    "FILES-01", "SCN-02", "SCN-03",
+    "FILES-01", "SCN-02", "SCN-03", "VAR-05",
   ])
+})
+
+test("selects VAR-05 by ID and by variables area", () => {
+  const target = { id: "VAR-05", area: "variables" }
+  for (const args of [["--id", "VAR-05"], ["--area", "variables"]]) {
+    const result = list(...args)
+    expect(result.exitCode).toBe(0)
+    expect(JSON.parse(result.stdout.toString())).toEqual([target])
+  }
 })

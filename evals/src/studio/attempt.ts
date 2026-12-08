@@ -80,7 +80,12 @@ async function readPackage(input: StudioInput, name: string) {
   }
 }
 
-export async function attempt(caseSha: string, caseId: "FILES-01" | "SCN-02" | "SCN-03" = "FILES-01", probe = false) {
+export async function attempt(caseSha: string, caseId: "FILES-01" | "SCN-02" | "SCN-03" | "VAR-05" = "FILES-01", probe = false) {
+  if (caseId === "VAR-05") return {
+    caseId, area: "variables", caseSha, outcome: "ERROR" as const,
+    reasons: ["VAR-05 is available for local verification. The live attempt is pending."],
+    cleanup: { studioFolder: null, localAttempt: null },
+  }
   const productSha = probe ? null : required("STUDIO_EVAL_PRODUCT_SHA")
   const scenario = caseId !== "FILES-01" ? "scenario.lgp" : undefined
   const withLink = caseId === "SCN-03"
