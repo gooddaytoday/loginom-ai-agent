@@ -54,7 +54,7 @@ test("saved schema reports text-import settings without attributing them to othe
   expect(nodes.find((node) => node.type === "TBGExportTextFile")).not.toHaveProperty("text_import")
 })
 
-async function savedWithTextImports(nodes: string) {
+async function savedWithNodes(nodes: string) {
   const zip = new ZipWriter(new Uint8ArrayWriter())
   await zip.add("PackageInfo.xml", new TextReader('<PackageInfo Name="Fixture"/>'), { useWebWorkers: false })
   await zip.add(
@@ -69,9 +69,38 @@ async function savedWithTextImports(nodes: string) {
   return savedPackageSchema("import.lgp", await zip.close())
 }
 
+test("saved analysis evidence keeps sorting keys and direct null tests without exposing formulas", async () => {
+  const schema = await savedWithNodes(`
+    <Item Name="Ordering"><Component><Engine xsi:type="TBGSortingEngine"><SortingColumns>
+      <Item Name="source_row"/><Item Name="amount" SortDirection="sdDesc"/>
+    </SortingColumns></Engine></Component></Item>
+    <Item Name="Rules"><Component><Engine xsi:type="TBGCalcData"><Expressions>
+      <Item Name="clean_cents" Expression="If(IsNull(raw_cents), 0, raw_cents)"/>
+      <Item Name="quoted" Expression="&quot;IsNull(fixture_literal)&quot;"/>
+      <Item Name="commented" Expression="1 // IsNull(fixture_comment)"/>
+    </Expressions></Engine></Component></Item>
+  `)
+  const [sort, calc] = schema.workflows[0].nodes
+
+  expect(sort.sorting_keys).toEqual([
+    { field: "source_row", direction: "ascending" },
+    { field: "amount", direction: "descending" },
+  ])
+  expect(calc.calculator_null_tests).toEqual([{ output: "clean_cents", fields: ["raw_cents"] }])
+  expect(JSON.stringify(schema)).not.toContain("fixture_literal")
+  expect(JSON.stringify(schema)).not.toContain("fixture_comment")
+
+  const native = await saved("fixtures/calibration/abc-pareto-groups/reference.lgp")
+
+  expect(native.workflows.flatMap((workflow) => workflow.nodes.map((node) => node.sorting_keys))).toContainEqual([
+    { field: "annual_revenue", direction: "descending" },
+    { field: "item_id", direction: "ascending" },
+  ])
+})
+
 test("saved schema keeps the file URL and explicit separator without inferring missing settings", async () => {
   const url = "https://example.invalid/" + "a".repeat(500)
-  const schema = await savedWithTextImports(`
+  const schema = await savedWithNodes(`
     <Item Name="With source">
       <Component><Engine xsi:type="TBGImportTextFile" FileName="${url}" DelimiterChar="&#9;"/></Component>
     </Item>
@@ -100,7 +129,7 @@ test("saved schema omits URL secrets and discards the ambiguous tail after a que
     "https://[invalid]/malformed.csv?token=fixture-sensitive-malformed",
     ["https://example.invalid/public.csv", local].join("|"),
   ]
-  const schema = await savedWithTextImports(
+  const schema = await savedWithNodes(
     sources
       .map(
         (source, index) => `
