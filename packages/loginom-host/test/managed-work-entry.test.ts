@@ -43,6 +43,7 @@ async function managedFixture() {
   const snapshot = { document: "fixture-doc", workflow: "fixture-workflow", nodes: [], links: [] }
   const snapshotHold = join(directory, "hold-snapshot")
   const snapshotRelease = join(directory, "release-snapshot")
+  const browserEvents = join(directory, "browser-events.jsonl")
   const src = join(directory, "runtime/src")
   const files = {
     "runtime/src/managed-entry.mjs": await readFile(
@@ -122,8 +123,17 @@ async function managedFixture() {
       import { EventEmitter } from 'node:events';
       import { readFileSync } from 'node:fs';
       export const loginomAddress = value => value;
+      export let browserContext;
       export const loginBrowser = async ({ onContextCreated, onWindowPage }) => {
-        const context = Object.assign(new EventEmitter(), { pages: () => [], close: async () => {} });
+        const context = browserContext = Object.assign(new EventEmitter(), {
+          closed: false,
+          pages: () => [],
+          async close() {
+            if (this.closed) return;
+            this.closed = true;
+            this.emit('close');
+          },
+        });
         const pages = [];
         onContextCreated?.(context);
         let bounds = { left: 0, top: 0, width: 1600, height: 900, windowState: 'maximized' };
@@ -200,6 +210,8 @@ async function managedFixture() {
         };
         await onWindowPage?.(page);
         context.emit('response', { url: () => 'http://example.test/app/', fromServiceWorker: () => false });
+        if (JSON.parse(readFileSync(${JSON.stringify(work)}, 'utf8')).closeBeforeLoginReturns)
+          await context.close();
         return { context, page };
       };
       export const reauthenticateReloadedPage = async () => { throw Error('work state fixture does not log in again'); };`,
@@ -343,8 +355,11 @@ async function managedFixture() {
           ? {content:[{type:'text', text:JSON.stringify({operation_id:operationId,
               output:{state:'resolved', outcome:reviewingSave}})}]}
           : undefined,
-        server: { connect: async () => {} }, close: async ({ inputLocked }) => ({
+        server: { connect: async () => {} }, close: async ({ inputLocked, browserClosed }) => ({
           browser_transport_closed: true, browser_process_terminated: true, clipboard_leases_retained: 0,
+          ...(browserClosed && work().unconfirmedBrowserLossCleanup && {
+            package_cleanup: { policy: 'last_confirmed_own_save', status: 'BLOCKED', reason: 'BROWSER_CLOSED' },
+          }),
           ...(work().logoutAfterSave && {
             package_cleanup: { policy: 'last_confirmed_own_save', status: 'SUCCEEDED',
               package_closed: true, logged_out: inputLocked === true },
@@ -466,7 +481,7 @@ async function managedFixture() {
       } }`,
     "runtime/client/node_modules/@modelcontextprotocol/sdk/package.json": JSON.stringify({ type: "commonjs" }),
     "runtime/client/node_modules/@modelcontextprotocol/sdk/client/index.js": `
-      const { existsSync, readFileSync, writeFileSync } = require('node:fs');
+      const { appendFileSync, existsSync, readFileSync, writeFileSync } = require('node:fs');
       let nextObservation = 0;
       exports.Client = class {
         async connect() {} async close() {}
@@ -478,6 +493,25 @@ async function managedFixture() {
         }
         async callTool(input, _unused, { signal }) {
           if (input.name === 'dock_artifact_delivery_status') return input.arguments.reply;
+          if (typeof input.arguments?.operation_id === 'string' && input.arguments.operation_id.startsWith('rec02-')) {
+            const { browserContext } = await import('../../../../../src/connection-check.mjs');
+            const read = input.name === 'dock_prepare' && input.arguments.intent === 'open_package'
+              && input.arguments.copy_for_edit !== true;
+            appendFileSync(${JSON.stringify(browserEvents)}, JSON.stringify({ browser: process.pid, read }) + '\\n');
+            if (browserContext.closed) return { isError: true, content: [{type:'text',text:'Loginom workspace preparation failed'}] };
+            if (input.arguments.operation_id === 'rec02-read-interrupted') {
+              await browserContext.close();
+              if (signal.aborted) throw signal.reason;
+              return { content: [{type:'text',text:JSON.stringify({prepared:false, workspace:{reason:'PREPARATION_INTERRUPTED'}})}] };
+            }
+            if (input.arguments.operation_id === 'rec02-write-interrupted') {
+              await browserContext.close();
+              throw Error('Target page, context or browser has been closed');
+            }
+            const { markPrepared } = await import('../../../../lib/bridge.mjs');
+            markPrepared();
+            return { content: [{type:'text',text:JSON.stringify({prepared:true})}] };
+          }
           if (input.name === 'dock_prepare') {
             if (input.arguments.fixtureNotReady) return {
               content: [{type:'text',text:JSON.stringify({prepared:false, workspace:{status:'NOT_READY', reason:'WORKFLOW_LOST'}})}],
@@ -611,10 +645,14 @@ async function managedFixture() {
     await Bun.write(target, contents)
   }
   await Bun.write(work, JSON.stringify({ activeWork: false, unsettledWork: false }))
-  return { node, directory, work, snapshot, snapshotHold, snapshotRelease, src, observeHold, observeRelease, finishSample, cancelledSample, lateSampleCleanup, comparisonStarted, comparisonRelease }
+  return { node, directory, work, snapshot, snapshotHold, snapshotRelease, src, observeHold, observeRelease, finishSample, cancelledSample, lateSampleCleanup, comparisonStarted, comparisonRelease, browserEvents }
 }
 
-async function managedHost(directory: string, node: string, desktopWindow: boolean, desktopWriteOutcomes = false) {
+async function managedHost(directory: string, node: string, options: {
+  desktopWindow?: boolean
+  desktopWriteOutcomes?: boolean
+  closeSavedPackageOnShutdown?: boolean
+}) {
   await stageKnowledgeFixture(directory)
   await mkdir(join(directory, "bin"))
   await symlink(node, join(directory, "bin/node"))
@@ -631,7 +669,7 @@ async function managedHost(directory: string, node: string, desktopWindow: boole
     password: "secret-password",
   })
   await store.activate(1)
-  const host = await createLoginomHost({ root, resources: directory, codec, environment: {}, desktopWindow, desktopWriteOutcomes })
+  const host = await createLoginomHost({ root, resources: directory, codec, environment: {}, ...options })
   const channel = new MessageChannel()
   const port = loginomHostPort(
     {
@@ -651,10 +689,13 @@ async function managedHost(directory: string, node: string, desktopWindow: boole
   async function close() {
     LoginomHost.disconnect()
     await port.close()
-    await host.close()
-    channel.port1.close()
-    channel.port2.close()
-    await rm(directory, { recursive: true, force: true })
+    try {
+      await host.close()
+    } finally {
+      channel.port1.close()
+      channel.port2.close()
+      await rm(directory, { recursive: true, force: true })
+    }
   }
   return { host, sharedPort, close }
 }
@@ -704,7 +745,7 @@ async function managedDock(
 
 test("Host IPC reads the confirmed Save while its copy comparison is held", async () => {
   const { node, directory, work, comparisonStarted, comparisonRelease } = await managedFixture()
-  const { host, sharedPort, close } = await managedHost(directory, node, true)
+  const { host, sharedPort, close } = await managedHost(directory, node, { desktopWindow: true })
   const session = Session.ID.make("ses_held_comparison")
   const task = SessionV1.MessageID.make("msg_held_comparison")
   const runID = Promise.withResolvers<string>()
@@ -767,9 +808,115 @@ test("Host IPC reads the confirmed Save while its copy comparison is held", asyn
   }
 }, 25_000)
 
+async function prepareForBrowserRecovery(session: typeof Session.ID.Type, task: typeof SessionV1.MessageID.Type, operation_id: string) {
+  const run = await LoginomHost.acquire(session)
+  if (!run) throw Error("Adapter unavailable")
+  try {
+    await run.scope("bind", { taskMessageID: task, profile: "loginom-automation" })
+    const raw = await run.call("dock_prepare", { intent: "open_package", package_path: "/user/Sales.lgp", operation_id }, task)
+    const reply = Schema.decodeUnknownSync(DockReply)(raw)
+    const delivered = await dockToolResult(reply, run.generation)
+    if (typeof delivered.content !== "string") throw Error("Expected a text reply")
+    return JSON.parse(delivered.content)
+  } finally {
+    await run.release()
+  }
+}
+
+test.each(["default", "CLI", "CLI with unconfirmed package cleanup"] as const)(
+  "a closed chat browser returns recovery advice and the next turn prepares without writes (%s)",
+  async (policy) => {
+    const { node, directory, work, browserEvents } = await managedFixture()
+    const { host, close } = await managedHost(directory, node, { closeSavedPackageOnShutdown: policy !== "default" })
+    const session = Session.ID.make("ses_browser_closed")
+    const task = SessionV1.MessageID.make("msg_browser_closed")
+    const prepareIn = (target: typeof session, operation: string) => prepareForBrowserRecovery(target, task, operation)
+    const cleanupUnconfirmed = policy === "CLI with unconfirmed package cleanup"
+    try {
+      await waitForKnowledge(host)
+      if (cleanupUnconfirmed)
+        await Bun.write(work, JSON.stringify({ activeWork: false, unsettledWork: false, unconfirmedBrowserLossCleanup: true }))
+      const other = Session.ID.make("ses_browser_unaffected")
+      expect(await prepareIn(other, "rec02-other-before")).toEqual({ prepared: true })
+      const interrupted = await prepareIn(session, "rec02-read-interrupted")
+      if (policy === "CLI") await host.interruptAll()
+      const reopened = await prepareIn(session, "rec02-read-retry").catch((error: unknown) =>
+        error instanceof Error ? error.message : String(error))
+      expect(await prepareIn(other, "rec02-other-after")).toEqual({ prepared: true })
+
+      expect({ interrupted, reopened }).toMatchObject({
+        interrupted: { prepared: false, code: "BROWSER_CLOSED", next_step: { tool: "dock_prepare" } },
+        reopened: { prepared: true },
+      })
+      const events = (await readFile(browserEvents, "utf8")).trim().split("\n").map((line) => JSON.parse(line))
+      expect(events).toHaveLength(4)
+      expect(events.map((event) => event.read)).toEqual([true, true, true, true])
+      expect(events[1].browser).not.toBe(events[2].browser)
+      expect(events[0].browser).toBe(events[3].browser)
+      expect(host.journal.pending()).toEqual([])
+    } finally {
+      const error = await close().catch((error: unknown) => error)
+      if (cleanupUnconfirmed) expect(error).toMatchObject({ message: "LOGINOM_RUNTIME_CLEANUP_FAILED" })
+      else expect(error).toBeUndefined()
+    }
+  },
+  20_000,
+)
+
+test("a context closed before login returns cannot become the ready chat browser", async () => {
+  const { node, directory, work, browserEvents } = await managedFixture()
+  const { host, close } = await managedHost(directory, node, { closeSavedPackageOnShutdown: true })
+  const session = Session.ID.make("ses_browser_closed_on_login")
+  const task = SessionV1.MessageID.make("msg_browser_closed_on_login")
+  try {
+    await waitForKnowledge(host)
+    await Bun.write(work, JSON.stringify({ activeWork: false, unsettledWork: false, closeBeforeLoginReturns: true }))
+    const interrupted = await prepareForBrowserRecovery(session, task, "rec02-startup").catch((error: unknown) => error)
+    await Bun.write(work, JSON.stringify({ activeWork: false, unsettledWork: false }))
+    const recovered = await prepareForBrowserRecovery(session, task, "rec02-after-startup").catch((error: unknown) => error)
+    expect({ interrupted, recovered }).toMatchObject({
+      interrupted: { message: "LOGINOM_RUNTIME_UNAVAILABLE" },
+      recovered: { prepared: true },
+    })
+    const events = (await readFile(browserEvents, "utf8")).trim().split("\n").map((line) => JSON.parse(line))
+    expect(events).toMatchObject([{ read: true }])
+    expect(host.journal.pending()).toEqual([])
+  } finally {
+    await close()
+  }
+}, 20_000)
+
+test("closing the browser during a write preserves its uncertain outcome", async () => {
+  const { node, directory, browserEvents } = await managedFixture()
+  const { host, close } = await managedHost(directory, node, { desktopWriteOutcomes: true })
+  const session = Session.ID.make("ses_browser_closed_write")
+  const task = SessionV1.MessageID.make("msg_browser_closed_write")
+  try {
+    await waitForKnowledge(host)
+    const run = await LoginomHost.acquire(session)
+    if (!run) throw Error("Adapter unavailable")
+    try {
+      await run.scope("bind", { taskMessageID: task, profile: "loginom-automation" })
+      const error = await run.call("dock_prepare", { intent: "new_draft", operation_id: "rec02-write-interrupted" }, task)
+        .catch((error: unknown) => error)
+      expect(error).toMatchObject({ message: "LOGINOM_CALL_UNCERTAIN" })
+    } finally {
+      await run.release()
+    }
+    expect(host.writes?.pending(chatId(session))).toMatchObject([
+      { status: "unknown", receipt: { operationID: "rec02-write-interrupted" } },
+    ])
+    const events = (await readFile(browserEvents, "utf8")).trim().split("\n").map((line) => JSON.parse(line))
+    expect(events).toMatchObject([{ read: false }])
+    expect(events).toHaveLength(1)
+  } finally {
+    await close()
+  }
+}, 20_000)
+
 test("a lost sample reply allows Save and the next step after replacing an empty window", async () => {
   const { node, directory, work } = await managedFixture()
-  const { host, close } = await managedHost(directory, node, true)
+  const { host, close } = await managedHost(directory, node, { desktopWindow: true })
   const session = Session.ID.make("ses_sample_cleanup")
   const task = SessionV1.MessageID.make("msg_sample_cleanup")
   const path = "/user/Sales.lgp"
@@ -824,7 +971,7 @@ test.each(["late cleanup before acquire", "clean open package", "dirty package",
   "sample cleanup protects the original window with %s",
   async (scenario) => {
     const { node, directory, work, lateSampleCleanup } = await managedFixture()
-    const { host, close } = await managedHost(directory, node, true)
+    const { host, close } = await managedHost(directory, node, { desktopWindow: true })
     const session = Session.ID.make("ses_sample_draft")
     const task = SessionV1.MessageID.make("msg_sample_draft")
     const path = "/user/Sales.lgp"
@@ -1418,7 +1565,7 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
   await Bun.write(work, JSON.stringify({ activeWork: false, unsettledWork: false, prepared: true }))
   await rm(snapshotHold, { force: true })
   // Only a runtime started for a desktop window controls it (#1566).
-  const { host, sharedPort, close } = await managedHost(directory, node, true)
+  const { host, sharedPort, close } = await managedHost(directory, node, { desktopWindow: true })
   const privateHost = transport(sharedPort)
   const original = host.inputs
   const fault = { name: "" }
@@ -1809,7 +1956,7 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
 
 test("Desktop can save the same copy after Runtime refuses a checked Save before dispatch", async () => {
   const { node, directory, work } = await managedFixture()
-  const { host, sharedPort, close } = await managedHost(directory, node, false, true)
+  const { host, sharedPort, close } = await managedHost(directory, node, { desktopWriteOutcomes: true })
   const client = transport(sharedPort)
   const sessionID = "ses_checked_save"
   const run = "checked-save"
@@ -1855,7 +2002,7 @@ test("Desktop can save the same copy after Runtime refuses a checked Save before
 
 test("a structured node failure keeps the manual edits published before execution", async () => {
   const { node, directory, work } = await managedFixture()
-  const { host, close } = await managedHost(directory, node, false)
+  const { host, close } = await managedHost(directory, node, {})
   try {
     await waitForKnowledge(host)
     const sessionID = Session.ID.make("ses_failed_with_manual_edits")
@@ -1931,7 +2078,7 @@ test.each([
   "manual edits reach the first successful receipt after $first ($turn, snapshot $snapshot)",
   async ({ first, turn, snapshot }) => {
     const { node, directory, work } = await managedFixture()
-    const { host, close } = await managedHost(directory, node, false)
+  const { host, close } = await managedHost(directory, node, {})
     try {
       await waitForKnowledge(host)
       const sessionID = Session.ID.make("ses_manual_edits")
@@ -2022,7 +2169,7 @@ test.each([
   { checkpoint: "LAB-2667 CLI with an agent rollback and a saved user move", queued: false, desktop: false, reopen: "mixed rollback" },
 ])("manual edits after Stop and retry on $checkpoint", async ({ queued, desktop, reopen }) => {
   const { node, directory, work } = await managedFixture()
-  const { host, close } = await managedHost(directory, node, desktop, desktop)
+  const { host, close } = await managedHost(directory, node, { desktopWindow: desktop, desktopWriteOutcomes: desktop })
   const stop = new AbortController()
   try {
     await waitForKnowledge(host)
