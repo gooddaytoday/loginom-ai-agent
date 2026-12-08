@@ -444,7 +444,8 @@ Only built-in plugins can register `ComposerAddItem`, `ComposerFileType`, or fil
 
 A disabled `BuiltinCommand` can set `slashDisabledReason` to a localized string. When the draft starts with that slash command, the composer shows the reason under the editor and keeps the draft on submit.
 Use the shared menu for adding items and the slot above the editor for package cards. The opaque `draft` identity
-passed to both survives editor remounts and can key a `WeakMap` for draft-specific selection. The Loginom GUI
+passed to both survives editor remounts and can key a `WeakMap` for draft-specific selection. The `composer.above`
+slot also receives the current model for that composer, scoped to its `server`. The Loginom GUI
 provides one `PackagePicker` contract for opening the package dialog and listing package actions.
 
 ## Ipc: main ↔ window

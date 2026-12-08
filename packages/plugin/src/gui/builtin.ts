@@ -21,6 +21,7 @@ import {
   type StoreFrom,
 } from "./core.js"
 import type {
+  ComposerModel,
   ComposerNote,
   Desktop,
   Layout,
@@ -803,6 +804,8 @@ export interface ComposerSlotInput {
   readonly isNewSession: boolean
   /** The id of the server that runs the draft (`ServerRef.id`); the `files` paths are on it, also for a new session. */
   readonly server: string
+  /** The model the composer would send with its next prompt. Read reactively; undefined while unavailable. */
+  readonly model?: Pick<ComposerModel, "providerID" | "modelID">
   /** Path attachments already available to this draft; excludes pending uploads and inline media. */
   readonly files: readonly {
     /** The attachment's identity in the draft. */

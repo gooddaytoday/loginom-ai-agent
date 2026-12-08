@@ -11,6 +11,7 @@ import { Icon } from "@opencode/ui/icon"
 import { IconButton } from "@opencode/ui/icon-button"
 import { Tooltip } from "@opencode/ui/tooltip"
 import { createMemo, createSignal, For, onCleanup, Show, type Accessor, type Signal } from "solid-js"
+import type { ActionModelPreference } from "./action-model"
 import { checkAction, improveAction, stageDEntriesEnabled, upcomingPackageActions } from "./catalog"
 import type { CheckConversation } from "./package-check/machine"
 import type { PackageAction, PackageSelection, RemotePackageSelection } from "./contract"
@@ -30,6 +31,7 @@ export function registerComposer(
   packages: {
     actions: Accessor<readonly PackageAction[]>
     refresh: Accessor<number>
+    rememberModel(preference: ActionModelPreference): void
     choose(select: (selection: PackageSelection) => void, showPage: () => void): void
     selected: Accessor<PackageSelection | undefined>
     opened: Accessor<{ server: string; sessionID: string; selection: RemotePackageSelection } | undefined>
@@ -241,6 +243,7 @@ export function registerComposer(
   ctx.add(BuiltinSlot, {
     at: "composer.above",
     render: (input) => {
+      createKeyed(() => ({ server: input.server, model: input.model }), packages.rememberModel)
       const [selection, setSelection] = draftPackage(input.draft)
       createKeyed(
         () => {

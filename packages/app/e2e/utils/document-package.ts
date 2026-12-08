@@ -26,6 +26,8 @@ export const output = `${directory}/Учебный — описание.pdf`
 
 const model = { id: "test-model", name: "Test Model" }
 
+const alternative = { id: "alternative", name: "Alternative Model" }
+
 export async function mockDocumentPackage(
   page: Page,
   mode:
@@ -39,16 +41,34 @@ export async function mockDocumentPackage(
     | "cancel-before-start"
     | "lost-admission"
     | "lost-copy",
+  draft?: string,
 ) {
   const history: SessionMessageInfo[] = []
   const remote = mode === "loginom"
 
+  const seed = draft
+    ? {
+        locale: "ru",
+        tabs: [{ draft, directory: "C:/OpenCode/Documentation" }],
+        storage: {
+          "opencode.e2e.loginom-composer": "1",
+          "opencode.global.dat:model": {
+            user: [model, alternative].map((item) => ({
+              providerID: "test",
+              modelID: item.id,
+              visibility: "show",
+            })),
+          },
+        },
+      }
+    : { locale: "ru" }
+
   const workspace = await mockWorkspace(page, {
     name: "Documentation",
-    seed: { locale: "ru" },
+    seed,
     pageMessages: () => ({ items: history }),
     provider: {
-      all: [{ id: "test", name: "Test", models: { [model.id]: model } }],
+      all: [{ id: "test", name: "Test", models: { [model.id]: model, [alternative.id]: alternative } }],
       connected: ["test"],
       default: { providerID: "test", modelID: model.id },
     },

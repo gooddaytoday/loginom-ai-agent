@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test"
 import { filename, loginomFilename, mockDocumentPackage, output, sessionID, wordOutput } from "../utils/document-package"
+import { draftHref } from "../utils/app"
 import { expectAppVisible } from "../utils/waits"
 
 async function open(page: Page, mode: Parameters<typeof mockDocumentPackage>[1]) {
@@ -9,6 +10,52 @@ async function open(page: Page, mode: Parameters<typeof mockDocumentPackage>[1])
 
   return fixture
 }
+
+test("Loginom package actions use the draft model and change it for one run only", async ({ page }, info) => {
+  const draft = "draft_action_model"
+  await mockDocumentPackage(page, "loginom", draft)
+  await page.goto(draftHref(draft))
+  const composerModel = page.locator('[data-action="composer-model"]')
+  await expect(composerModel).toContainText("Test Model")
+  await composerModel.click()
+  await page.getByRole("option", { name: /Alternative Model/ }).click({ timeout: 10_000 })
+  await expect(composerModel).toContainText("Alternative Model")
+
+  await page.locator('[data-action="composer-attach"]').click()
+  await page.getByRole("menuitem", { name: "Выбрать пакет из Loginom…", exact: true }).click()
+  await page.getByRole("dialog", { name: "Из Loginom" }).getByRole("button", { name: /Качество данных\.lgp/ }).click()
+  const actions = page.getByRole("group", { name: "Что сделать с пакетом" })
+  const start = page.getByRole("button", { name: "Разрешить и запустить" })
+
+  await actions.getByRole("button", { name: "Документировать", exact: true }).click()
+  await page.getByRole("button", { name: "Далее", exact: true }).click()
+  await expect(page.getByRole("heading", { name: "Что увидит модель" })).toBeVisible()
+
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({ width, height: 900 })
+    await page.screenshot({ path: info.outputPath(`action-model-${width}.png`), animations: "disabled" })
+  }
+
+  await page.setViewportSize({ width: 1280, height: 900 })
+  await expect(page.getByText("Alternative Model", { exact: true })).toBeVisible()
+  await expect(start).toBeEnabled()
+  await expect(page.getByRole("combobox", { name: "Модель" })).toHaveCount(0)
+
+  await page.getByRole("button", { name: "Изменить", exact: true }).click()
+  await page.getByRole("combobox", { name: "Модель" }).selectOption("test/test-model")
+  await expect(page.getByText("Test Model", { exact: true })).toBeVisible()
+  const created = page.waitForRequest((request) => new URL(request.url()).pathname === "/api/session" && request.method() === "POST")
+  await start.click()
+  expect((await created).postDataJSON()).toMatchObject({ model: { id: "test-model", providerID: "test" } })
+
+  await page.goBack()
+  await expect(composerModel).toContainText("Alternative Model")
+  await actions.getByRole("button", { name: "Проверить", exact: true }).click()
+  await page.getByRole("button", { name: "Далее", exact: true }).click()
+  await expect(page.getByText("Alternative Model", { exact: true })).toBeVisible()
+  await expect(start).toBeEnabled()
+  await expect(page.getByRole("combobox", { name: "Модель" })).toHaveCount(0)
+})
 
 test("the wizard leaves execution when the server silently stops responding", async ({ page }) => {
   await page.addInitScript(() => {

@@ -7,10 +7,11 @@ import {
 } from "@loginom-ai-agent/loginom-host/package-check-rpc"
 import { Runner, waitForRunner } from "@loginom-ai-agent/loginom-host/runner-rpc"
 import type { OpenCodeClient } from "@opencode/client/promise"
-import { createKeyed, createLatest, usePlugin } from "@opencode/plugin/gui"
+import { createKeyed, usePlugin } from "@opencode/plugin/gui"
 import { getDirectory, getFilename } from "@opencode/util/path"
 import { Option } from "effect"
 import { createSignal, For, Match, onCleanup, Show, Switch } from "solid-js"
+import { ActionModelPicker, createActionModels, type ActionModelPreference } from "./action-model"
 import { PackagePicker, type PackageInput } from "./contract"
 import type definition from "./index"
 import { PackageCheckResult, readCheckReport } from "./package-check-result"
@@ -57,6 +58,7 @@ function reportFrom(history: Awaited<ReturnType<OpenCodeClient["session"]["conte
 export default function PackageCheck(props: {
   source?: PackageInput
   candidate?: CheckConversation
+  preferredModel?: ActionModelPreference
   show: (conversation: CheckConversation, finding: CheckedFinding) => void
   improve: (conversation: CheckConversation, report: CheckReport) => void
 }) {
@@ -65,7 +67,6 @@ export default function PackageCheck(props: {
   const picker = ctx.use(PackagePicker)
   const [source, setSource] = createSignal<PackageInput>()
   const [goal, setGoal] = createSignal<CheckGoal>("structure")
-  const [selection, setSelection] = createSignal("")
   const [state, setState] = createSignal<State>({ kind: "parameters" })
 
   const server = () => {
@@ -100,26 +101,7 @@ export default function PackageCheck(props: {
     return item?.name
   }
 
-  const models = createLatest(
-    () => panel() === "access" && server(),
-    async (target, signal) => {
-      const result = await target.client.model.list(
-        { types: ["chat"] },
-        { signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]) },
-      )
-
-      return { server: target.id, entries: result.data }
-    },
-  )
-
-  const options = () => {
-    const latest = models.latest
-
-    if (latest?.server === server()?.id && !models.loading && !models.error) return latest?.entries
-  }
-
-  const modelKey = (entry: { providerID: string; id: string }) => `${entry.providerID}/${entry.id}`
-  const model = () => options()?.find((entry) => modelKey(entry) === selection())
+  const models = createActionModels(() => panel() === "access" && server(), () => props.preferredModel)
 
   function chooseLoginom() {
     const available = picker()
@@ -135,7 +117,7 @@ export default function PackageCheck(props: {
   async function check() {
     const target = server()
     const item = source()
-    const chosen = model()
+    const chosen = models.current()
     const candidate = props.candidate
 
     if (!target || !item || !chosen || panel() !== "access") return
@@ -337,29 +319,10 @@ export default function PackageCheck(props: {
               </div>
             </dl>
             <p class="text-text-weak">{t("docs.oneRun")}</p>
-            <label class="flex flex-col gap-1">
-              <span class="font-medium">{t("docs.model")}</span>
-              <select
-                class="rounded-md border border-border-weak-base bg-background-base p-2"
-                value={selection()}
-                aria-label={t("docs.model")}
-                onChange={(event) => setSelection(event.currentTarget.value)}
-              >
-                <option value="">
-                  {t(models.loading ? "docs.modelLoading" : options()?.length ? "docs.chooseModel" : "docs.noModel")}
-                </option>
-                <For each={options()}>
-                  {(entry) => (
-                    <option value={modelKey(entry)}>
-                      {entry.name} · {entry.providerID}
-                    </option>
-                  )}
-                </For>
-              </select>
-            </label>
+            <ActionModelPicker models={models} />
             <div class="flex flex-wrap gap-2">
               <ui.Button onClick={() => dispatch({ type: "back" })}>{t("docs.back")}</ui.Button>
-              <ui.Button variant="contrast" disabled={!model() || models.loading} onClick={() => void check()}>
+              <ui.Button variant="contrast" disabled={!models.current()} onClick={() => void check()}>
                 {t("docs.start")}
               </ui.Button>
             </div>
@@ -397,7 +360,10 @@ export default function PackageCheck(props: {
             <>
               <p role="status">{t(`check.${current.kind}`)}</p>
               <div class="mt-3 flex flex-wrap gap-2">
-                <ui.Button onClick={() => dispatch({ type: "back" })}>{t("docs.back")}</ui.Button>
+                <ui.Button onClick={() => {
+                  models.reset()
+                  dispatch({ type: "back" })
+                }}>{t("docs.back")}</ui.Button>
                 <Show when={current.conversation}>
                   {(target) => <ui.Button onClick={() => conversation(target())}>{t("docs.fullChat")}</ui.Button>}
                 </Show>
