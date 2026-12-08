@@ -228,10 +228,11 @@ def regression_candidates(directory, rows, last_merge):
     return candidates
 
 
-def next_action(directory, rows, last_merge):
+def next_action(directory, rows, last_merge, p1_candidates=False):
     for action, matches in (
         ("OWNER_STOP_DEFECT", lambda row: row["defect_class"] == "DEFECT_DATA_LOSS" and row["status"] != "Принято"),
-        ("CANDIDATE_PIPELINE", lambda row: row["status"] == "Кандидат"),
+        ("CANDIDATE_PIPELINE", lambda row: row["status"] == "Кандидат"
+         and (not p1_candidates or row["prev_status"] == "REGRESSION_DEFECT")),
         ("FIX_REGRESSION_DEFECT", lambda row: row["prev_status"] == "REGRESSION_DEFECT"
          and row["status"] == "Подтверждённый пробел"),
     ):
@@ -239,7 +240,19 @@ def next_action(directory, rows, last_merge):
             return {"action": action, "row_id": row["id"]}
     candidates = regression_candidates(directory, rows, last_merge)
     pending_count = sum(row["regression_sha"] == "-" for row in candidates)
-    if pending_count < 5:
+    if pending_count < 5 and p1_candidates:
+        choices = [
+            {"row_id": row["id"], "area": row["area"], "action": action}
+            for status, action in (
+                ("Кандидат", "CANDIDATE_PIPELINE"),
+                ("Подтверждённый пробел", "IMPLEMENT_GAP"),
+                ("В очереди", "RESEARCH_QUEUED_P1"),
+            )
+            for row in rows if row["priority"] == "1" and row["status"] == status
+        ]
+        if choices:
+            return {"action": "P1_CANDIDATES", "rows": choices}
+    elif pending_count < 5:
         for priority in ("1", "2"):
             eligible = [row for row in rows if row["priority"] == priority]
             if row := next((row for row in eligible if row["status"] == "Подтверждённый пробел"), None):
@@ -265,6 +278,7 @@ def main():
     selection = commands.add_parser("next")
     selection.add_argument("directory", type=Path)
     selection.add_argument("--last-loginom-merge-sha")
+    selection.add_argument("--p1-candidates", action="store_true", help="показать упорядоченные строки P1 для координатора")
     args = cli.parse_args()
     try:
         if args.command == "migrate":
@@ -277,7 +291,8 @@ def main():
         else:
             rows = index_rows((args.directory / "index.tsv").read_text(encoding="utf-8"))
             result = ({field: Counter(row[field] for row in rows) for field in ("status", "priority")}
-                      if args.command == "summary" else next_action(args.directory, rows, args.last_loginom_merge_sha))
+                      if args.command == "summary" else next_action(args.directory, rows, args.last_loginom_merge_sha,
+                                                                    args.p1_candidates))
             print(json.dumps(result, ensure_ascii=False, separators=(",", ":"), sort_keys=True))
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         print(error, file=sys.stderr)
