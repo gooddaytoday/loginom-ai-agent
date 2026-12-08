@@ -810,6 +810,7 @@ export default {
   "check.observation": "Наблюдение",
   "check.where": "Где",
   "check.suggestion": "Что можно сделать",
+  "check.parametersDetail": "Параметры изменения",
   "check.planned": "Что изменится",
   "check.rename": "Переименовать «{{before}}» в «{{after}}»",
   "check.improve": "Внести улучшения",

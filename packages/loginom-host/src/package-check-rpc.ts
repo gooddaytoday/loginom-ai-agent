@@ -25,13 +25,17 @@ export type CheckRun = typeof CheckRun.Type
 const shortText = Schema.NonEmptyString.check(Schema.isMaxLength(400))
 const nodeGuid = Schema.String.check(Schema.isPattern(/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/))
 const caption = Schema.String.check(Schema.isMaxLength(200), Schema.isPattern(/^(?!\s*$)[^;|<>"'\\\x00-\x1f]+$(?![\s\S])/))
-const ProposedEdit = Schema.Struct({ mode: Schema.Literal("rename_only"), label: caption })
-export const CheckedEdit = Schema.Struct({
-  ...ProposedEdit.fields,
-  nodeGuid,
-  nodeType: Schema.NonEmptyString,
-  before: Schema.String,
-})
+const rename = { mode: Schema.Literal("rename_only"), label: caption }
+const settings = {
+  mode: Schema.Literals(["conditions", "keys"]),
+  parameters: Schema.Record(Schema.String, Schema.Json),
+}
+const ProposedEdit = Schema.Union([Schema.Struct(rename), Schema.Struct(settings)])
+const target = { nodeGuid, nodeType: Schema.NonEmptyString, before: Schema.String }
+export const CheckedEdit = Schema.Union([
+  Schema.Struct({ ...rename, ...target }),
+  Schema.Struct({ ...settings, ...target, description: shortText }),
+])
 export type CheckedEdit = typeof CheckedEdit.Type
 
 export const CheckFindingInput = Schema.Struct({

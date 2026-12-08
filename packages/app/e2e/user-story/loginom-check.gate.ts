@@ -26,6 +26,10 @@ async function consent(page: Page) {
   await expect(next).toBeEnabled()
   await next.click()
   await expect(page.getByText("Запускать узлы, менять пакет", { exact: false })).toBeVisible()
+  const change = page.getByRole("button", { name: "Изменить", exact: true })
+  const picker = page.getByRole("combobox", { name: "Модель", exact: true })
+  await expect(picker.or(change).first()).toBeVisible()
+  if (await change.isVisible()) await change.click()
   const model = page.getByRole("combobox", { name: "Модель", exact: true })
 
   await expect(model.locator("option").filter({ hasText: "Gate model" })).toHaveCount(1)

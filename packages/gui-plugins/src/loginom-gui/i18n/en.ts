@@ -825,6 +825,7 @@ export default {
   "check.observation": "Observation",
   "check.where": "Where",
   "check.suggestion": "What you can do",
+  "check.parametersDetail": "Change parameters",
   "check.planned": "Planned changes",
   "check.rename": "Rename “{{before}}” to “{{after}}”",
   "check.improve": "Make improvements",

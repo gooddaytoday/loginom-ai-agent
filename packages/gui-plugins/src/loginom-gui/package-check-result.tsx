@@ -90,7 +90,12 @@ export function PackageCheckResult(props: {
           <div class="flex min-w-0 flex-col gap-2">
             <h3 class="font-medium">{t("check.planned")}</h3>
             <ul class="list-disc break-words pl-5">
-              <For each={edits()}>{(edit) => <li>{t("check.rename", { before: edit.before, after: edit.label })}</li>}</For>
+              <For each={edits()}>{(edit) => <li>{edit.mode === "rename_only"
+                ? t("check.rename", { before: edit.before, after: edit.label })
+                : <>{edit.before} — {edit.description}
+                  <details><summary>{t("check.parametersDetail")}</summary>
+                    <pre class="whitespace-pre-wrap break-words text-xs">{JSON.stringify(edit.parameters, null, 2)}</pre>
+                  </details></>}</li>}</For>
             </ul>
             <Button type="button" class="self-start" variant="neutral" onClick={props.improve}>
               {t("check.improve")}

@@ -160,6 +160,10 @@ async function startCheck(page: Page) {
 
 async function authorizeCheck(page: Page) {
   await page.getByRole("button", { name: "Далее", exact: true }).click()
+  const change = page.getByRole("button", { name: "Изменить", exact: true })
+  const picker = page.getByRole("combobox", { name: "Модель", exact: true })
+  await expect(picker.or(change).first()).toBeVisible()
+  if (await change.isVisible()) await change.click()
   await page.getByRole("combobox", { name: "Модель", exact: true }).selectOption("test/gate")
   const check = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/rpc/loginom.runner/startCheck")
   await page.getByRole("button", { name: "Разрешить и запустить" }).click()

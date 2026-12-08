@@ -55,7 +55,7 @@ test("checked edits bind the exact target, caption and finish without narrowing 
   const edit = { mode: "rename_only", nodeGuid: "34797285-749b-48cc-b365-e237427a1120", nodeType: "transform.sorting", before: "Order", label: "Sorted rows" }
   const plan = { path: "/fixture/sales.lgp", sha256: "1".repeat(64), connection: "2".repeat(64), generation: 1, edits: [edit] }
   const target = { kind: "existing", ref: { node_id: edit.nodeGuid }, type: edit.nodeType, label: edit.label }
-  const args = { target, mode: edit.mode, finish: "done" }
+  const args = { target, mode: edit.mode, finish: "done", parameters: {} }
   expect(() => verifyPlannedCall(plan, "dock_node_apply", args)).not.toThrow()
   for (const patch of [{ mode: "keys" }, { finish: "execute" }, { target: { ...target, label: "Something else" } },
     { target: { ...target, ref: { node_id: "foreign" } } }]) {
@@ -66,4 +66,15 @@ test("checked edits bind the exact target, caption and finish without narrowing 
   const guidance = await checkedImprovementGuidance({ get: async () => plan }, "sales", "edit")
   expect(guidance).toContain(JSON.stringify([edit]))
   expect(guidance).toContain("Report persistence only if verified")
+})
+
+test("a checked settings change requires the displayed parameters without unrelated graph edits", () => {
+  const parameters = { keys: [{ field: { kind: "input_field", name: "Order" }, direction: "DESC" }] }
+  const edit = { mode: "keys", nodeGuid: "34797285-749b-48cc-b365-e237427a1120", nodeType: "transform.sorting", before: "Sort", description: "Reverse the order.", parameters }
+  const plan = { path: "/fixture/orders.lgp", sha256: "a".repeat(64), connection: "b".repeat(64), generation: 1, edits: [edit] }
+  const target = { kind: "existing", ref: { node_id: edit.nodeGuid }, type: edit.nodeType }
+  const args = { target, mode: edit.mode, parameters, finish: "done", inputs: [] }
+  expect(() => verifyPlannedCall(plan, "dock_node_apply", args)).not.toThrow()
+  for (const patch of [{ parameters: {} }, { inputs: [1] }, { mappings: [1] }, { target: { ...target, label: "Another change" } }])
+    expect(() => verifyPlannedCall(plan, "dock_node_apply", { ...args, ...patch })).toThrow("OUTSIDE_PLAN")
 })

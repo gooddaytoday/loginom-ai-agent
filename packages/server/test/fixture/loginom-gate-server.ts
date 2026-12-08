@@ -130,7 +130,7 @@ const host = scriptedHost({
         return reply({ operation_id: renameCheckedNode.operation_id, state: "running" })
       }
       if (request.name === "dock_node_wait") {
-        assert.equal(request.args.operation_id, renameCheckedNode.operation_id)
+        assert.partialDeepStrictEqual(request.args, { operation_id: renameCheckedNode.operation_id })
         assert.equal(renameState, "running")
         renameState = "verified"
         copyCalls.push("verify")
