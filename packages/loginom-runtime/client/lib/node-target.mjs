@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import {journalCopy} from './execution-journal.mjs';
-import { NODE_ADD_ONLY_MODE, NODE_TYPES, validateNodeTargetRequest } from './node-contracts.mjs';
+import { NODE_ADD_ONLY_MODE, NODE_RENAME_MODE, NODE_TYPES, validateNodeTargetRequest } from './node-contracts.mjs';
 import {samePlacementGraph} from './node-placement.mjs';
 import {normalizeVariablesToTableLinkGraph} from './variables-vartodata-target.mjs';
 import {variablesColumnUnionTargetRequest} from './variables-coluniondatavar-parameters.mjs';
@@ -511,6 +511,7 @@ export async function prepareNodeTarget({ request, operation, adapter, record, s
       await adapter.preflight(request, graph, operation.deadline, signal);
       if (request.target.kind === 'existing') {
         const existing = node(graph, request.target.ref.node_id);
+        if (operation.parameters?.mode===NODE_RENAME_MODE && existing.locked!==false) throw Error('Cannot rename a node whose unlocked state is unverified');
         if (existing.type !== request.target.type) throw new Error('Existing node has a different component type');
         if(operation.restQueryInput&&(!restInputReplacement(graph)||!graph.links.some(e=>edgeKey(e)===edgeKey(operation.restQueryInput.edge))))
           throw Error('REST encoder input authorization differs from the existing graph');

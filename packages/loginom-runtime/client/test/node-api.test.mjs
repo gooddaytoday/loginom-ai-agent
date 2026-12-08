@@ -15,8 +15,8 @@ test('model schema inventory pins W1 variable inputs and excludes private cold w
  // LAB-2108 adds the calculator JavaScript read-once guidance (+320 full, 0 compact).
  // LAB-2105 explains when a label separator applies (+164 full, 0 compact).
  for(const [tools,bytes,hash] of [
-  [nodeApiTools,205663,'faec69566111464e1f486b34b4d0b9decdfe549914c626b3b666a4e50815081c'],
-  [nodeApiTools.map(userNodeTool),14839,'6d59bccb09e8d3fd7d56aa2711c7ccfc2bef03461ab1fd6273177cb3f75763a0'],
+  [nodeApiTools,207079,'6d75de1d5cdf52e1a8c10592979f9921729501d5ff2f445920f52d55e48ff98e'],
+  [nodeApiTools.map(userNodeTool),15056,'def20a6fcfa94f1e6f19bc05c1276cbe1b20e2d3566ce3352b098a96918867d6'],
  ]){
   const json=JSON.stringify(tools.map(t=>t.inputSchema));
   assert.equal(Buffer.byteLength(json),bytes);

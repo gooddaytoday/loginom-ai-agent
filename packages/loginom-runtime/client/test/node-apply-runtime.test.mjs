@@ -2765,3 +2765,29 @@ test('add_only releases rather than resuming when a user linked the node after c
  assert.equal(released.output.original_outcome.output.configuration.status,'unknown');
  assert.deepEqual(f.graph.links,[link]);
 });
+
+test('rename_only verifies the existing caption without opening sorting settings, executing or saving',async()=>{
+ const f=fixture({wrapDrivers:()=>{throw Error('Unexpected sorting configuration');}});
+ const ref={document_id:'doc',workflow_id:'wf',node_id:'sort'};
+ const current={ref,type:'transform.sorting',label:'Old',position:{x:180,y:200},inputs:[0],outputs:[0],locked:false};
+ f.graph.nodes.push(current);
+ f.adapter.mutate=async effect=>{
+  assert.equal(effect.kind,'rename');
+  current.label=effect.parameters.label;
+  f.calls.push(effect.kind);
+  return {status:'SUCCEEDED',cleanup_complete:true};
+ };
+ const args={...request(),mode:'rename_only',target:{kind:'existing',ref,type:current.type,label:'Sorted rows'}};
+ const result=await f.runtime.runNodeApply(args);
+ assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+ assert.equal(current.label,args.target.label);
+ assert.deepEqual(f.calls,['rename']);
+ assert.equal(result.output.package_saved,false);
+ assert.equal(result.output.execution.status,'not_requested');
+ assert.equal(result.output.configuration.status,'not_requested');
+ assert.deepEqual(await f.runtime.runNodeApply(args),result);
+ assert.deepEqual(f.calls,['rename']);
+ for(const patch of [{finish:'execute'},{parameters:{keys:[]}},{target:{...args.target,position:{x:100,y:100}}}]){
+  assert.throws(()=>validateNodeApplyRequest({...args,...patch},f.handlers),/rename_only/);
+ }
+});
