@@ -1,6 +1,6 @@
 // The user supplies an issued workflow identity. Long UI paths remain pinned
 // locally; the normal node contract and all live identity guards stay intact.
-import {NODE_ADD_ONLY_MODE} from './node-contracts.mjs';
+import {NODE_RENAME_MODE, NODE_ADD_ONLY_MODE} from './node-contracts.mjs';
 
 export const userActionKeys=['package.save_checkpoint','package.save_as'];
 export function defaultUserNodeReadPorts(finish='',type='') {
@@ -81,7 +81,7 @@ export function userNodeTool(tool) {
   copy.inputSchema.properties.parameters={type:'object',properties:{},additionalProperties:true,
     description:'Type-specific settings. First call dock_action_describe with node_types:[target.type], modes:[mode]; follow its parameter_schema and guidance.'};
   copy.inputSchema.properties.mode={type:'string',minLength:1,maxLength:128,
-    description:'Select a mode from the node card. Use add_only on an explicit request to add an unconnected node: new target, done, empty parameters, inputs, mappings and reads.'};
+    description:'Select a mode from the node card. Use rename_only to change just an existing caption: target.label, finish done, empty parameters and inputs. Use add_only on an explicit request to add an unconnected node: new target, done, empty parameters, inputs, mappings and reads.'};
   // The full runtime schema and handler still validate type-specific modes,
   // parameters and read restrictions before any browser work.
   delete copy.inputSchema.allOf;
@@ -125,7 +125,7 @@ export function createUserWorkflowBindings() {
         if(card.modes?.includes(mode))described.add(JSON.stringify([card.type,mode]));
     },
     checkNodeDescription(request) {
-      if(request.mode===NODE_ADD_ONLY_MODE)return null;
+      if(request.mode===NODE_ADD_ONLY_MODE || request.mode===NODE_RENAME_MODE)return null;
       if(describedDocument&&describedDocument!==request.document_id)return null;
       if(described.has(JSON.stringify([request.target?.type,request.mode])))return null;
       return {result_version:'user-v1',operation_id:request.operation_id??null,

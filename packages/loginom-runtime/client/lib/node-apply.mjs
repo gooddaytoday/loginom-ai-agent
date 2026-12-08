@@ -9,7 +9,7 @@ import {verifiedNativeReadRefusal,verifiedExportReadRefusal,verifiedJavascriptUi
 import {verifiedJavascriptExistingSchemaRefusal} from './javascript-existing-schema-refusal.mjs';
 import {verifiedJavascriptWizardRefusal} from './javascript-wizard-recovery.mjs';
 import {verifiedJavascriptSourcePolicyRefusal,verifiedJavascriptEffectsSourceRefusal,JAVASCRIPT_EFFECTS_REQUIRE_DECLARED_OUTPUT} from './javascript-source-policy-refusal.mjs';
-import {NODE_ADD_ONLY_MODE, NODE_CONTRACT_REVISION, validateNodeTargetRequest} from './node-contracts.mjs';
+import {NODE_RENAME_MODE, NODE_ADD_ONLY_MODE, NODE_CONTRACT_REVISION, validateNodeTargetRequest} from './node-contracts.mjs';
 import {NODE_READ_MODE,nodeReadHandler,isUnchangedTextImportExecution,isUnchangedTransformExecution} from './node-read-contract.mjs';
 
 const stable = v => Array.isArray(v) ? v.map(stable) : v && typeof v === 'object'
@@ -19,6 +19,7 @@ const requireValue = (v, message) => { if (!v) throw Error(message); };
 const object = (v, keys) => requireValue(v && typeof v === 'object' && !Array.isArray(v)
   && Object.keys(v).length === keys.length && keys.every(k => Object.hasOwn(v,k)), 'Invalid node.apply contract');
 const addOnlyHandler=Object.freeze({revision:'add-only-v1'});
+const renameHandler=Object.freeze({revision:'rename-only-v1'});
 const id = v => typeof v === 'string' && /^[A-Za-z0-9_.:-]{1,128}$/.test(v);
 
 export class NodeVariableInputError extends Error {
@@ -71,17 +72,18 @@ export function validateNodeApplyRequest(request, handlers, {fresh=false}={}) {
   object(request.budgets, ['configure_ms','execute_ms','total_ms']);
   requireValue(Object.values(request.budgets).every(v=>Number.isInteger(v) && v>=1 && v<=1800000)
     && request.budgets.total_ms>=Math.max(request.budgets.configure_ms,request.budgets.execute_ms), 'Invalid node budgets');
-  if(request.mode===NODE_ADD_ONLY_MODE){
-    object(request.parameters,[]);
+  if(request.mode===NODE_ADD_ONLY_MODE || request.mode===NODE_RENAME_MODE){
+    const rename=request.mode===NODE_RENAME_MODE;
+    requireValue(request.parameters && !Array.isArray(request.parameters) && typeof request.parameters==='object' && !Object.keys(request.parameters).length, 'Invalid '+request.mode+' parameters: expected an empty object');
     object(request.read,['ports','sample_rows','require_exact_numbers',...(Object.hasOwn(request.read??{},'variable_ports')?['variable_ports']:[])]);
-    requireValue(request.target.kind==='new'&&request.finish==='done'
+    requireValue((rename ? request.target.kind==='existing' && !!request.target.label && !request.target.position : request.target.kind==='new') && request.finish==='done'
       &&!request.inputs.length&&!request.variable_inputs?.length&&!request.bindings?.length
       &&Array.isArray(request.mappings)&&!request.mappings.length
       &&Array.isArray(request.read.ports)&&!request.read.ports.length&&request.read.sample_rows===0
       &&request.read.require_exact_numbers===false
       &&(request.read.variable_ports===undefined||Array.isArray(request.read.variable_ports)&&!request.read.variable_ports.length),
-      'Invalid add_only request: use a new target, finish:"done", parameters:{}, and no links, mappings or reads');
-    return {graph,handler:addOnlyHandler};
+      'Invalid '+request.mode+' request: use '+(rename?'an existing target with a caption only':'a new target')+', finish:"done", parameters:{}, and no links, mappings or reads');
+    return {graph,handler:rename?renameHandler:addOnlyHandler};
   }
   const installed = handlers.get(request.target.type);
   requireValue(!request.bindings?.length||installed?.binding_schema&&request.mode!==NODE_READ_MODE,'BINDING_PARAMETER_UNSUPPORTED: bindings require a registered configuration mode');
@@ -557,14 +559,17 @@ export async function applyNode({request, operation, handlers, drivers, record,
     const target=await phase('target',ctx=>drivers.prepareTarget(graph,ctx),{verify:value=>{
       requireValue(value.node?.document_id===request.document_id&&value.node.workflow_id===request.workflow_ref.workflow_id
         &&id(value.node.node_id), 'Target phase returned a foreign node');
+      if(request.mode===NODE_RENAME_MODE)requireValue(value.target?.node?.label===request.target.label
+        &&value.target.node.ref.node_id===request.target.ref.node_id && value.target.created===false,
+        'Existing node caption was not verified');
       if(request.mode===NODE_ADD_ONLY_MODE)requireValue(value.target?.created===true&&value.target.configured===false
         &&value.target.executed===false&&value.target.unconnected_verified===true,
         'Creation without configuration was not verified');
     }});state.node=target.node;
-    if(request.mode===NODE_ADD_ONLY_MODE){
+    if(request.mode===NODE_ADD_ONLY_MODE || request.mode===NODE_RENAME_MODE){
       const result={operation_id:operation.id,status:'SUCCEEDED',effect_possible:state.effect_possible,
         phases:state.phases.map(({value,...p})=>p),node:state.node,execution:state.execution,output:state.output,
-        package_saved:false,cleanup_complete:true,warnings:[],configuration:{status:'not_requested'},
+        package_saved:false,cleanup_complete:true,warnings:request.mode===NODE_RENAME_MODE?['Caption verified on the working graph. The package has not been saved.']:[],configuration:{status:'not_requested'},
         checkpoint_kind:'local_node_checkpoint',persisted_package_verified:false};
       await acknowledge({phase:'node_checkpoint',signature,result});
       state.result=structuredClone(result);

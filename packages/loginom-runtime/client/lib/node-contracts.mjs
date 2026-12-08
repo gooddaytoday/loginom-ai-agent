@@ -3,6 +3,7 @@ import {JAVASCRIPT_CARD_LIMITATIONS,JAVASCRIPT_KNOWLEDGE_SHA256,describeJavascri
 
 export const NODE_CONTRACT_REVISION = '1.0.0';
 export const NODE_ADD_ONLY_MODE = 'add_only';
+export const NODE_RENAME_MODE = 'rename_only';
 // Native node labels and ports extend above/left of the model-space origin.
 // Zoom cannot reveal that footprint at the canvas's zero-scroll boundary.
 export const NODE_POSITION_MIN = 64;
@@ -174,7 +175,7 @@ export function describeNodeTypes(types, pins = {}, actions = new Map(), candida
     const javascript=type==='programming.javascript'&&candidate?describeJavascriptKnowledge(observedBuild):null;
     const identity = { type, contract_revision: NODE_CONTRACT_REVISION, pins, candidate_handler_revision:candidate?.revision??null,
       ...(type==='programming.javascript'?{knowledge_sha256:JAVASCRIPT_KNOWLEDGE_SHA256}:{}) };
-    return { ...card, ...(card.target_modes?.includes('new')!==false?{
+    return { ...card, caption_mode: NODE_RENAME_MODE, ...(card.target_modes?.includes('new')!==false?{
       add_only: 'Bare. existing: explicit params.'
     }:{}), catalog_add_available: admitted, platform_availability: 'requires_live_preflight',
       full_node_apply_available: false, cache_key: createHash('sha256').update(JSON.stringify(identity)).digest('hex'),

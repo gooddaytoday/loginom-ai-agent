@@ -17,7 +17,7 @@ import {isRecoverableInputOpening,settledRecoverableInputOpening,NODE_RELEASE_BU
 import { createNodeTargetBrowserAdapter } from './node-target-browser.mjs';
 import {samePlacementGraph} from './node-placement.mjs';
 import {normalizeVariablesToTableLinkGraph} from './variables-vartodata-target.mjs';
-import { NODE_ADD_ONLY_MODE, validateNodeTargetRequest } from './node-contracts.mjs';
+import { NODE_RENAME_MODE, NODE_ADD_ONLY_MODE, validateNodeTargetRequest } from './node-contracts.mjs';
 import { describeNodeTypes } from './node-contracts.mjs';
 import { randomUUID, createHash } from 'node:crypto';
 import {dirname,join} from 'node:path';
@@ -5455,8 +5455,8 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       checkId(operationId);
       let operation=operations.get(operationId);
       const {handler}=validateNodeApplyRequest(request,nodeApplyHandlers,{fresh:!operation&&!resume});
-      const addOnly=request.mode===NODE_ADD_ONLY_MODE;
-      if(!addOnly&&typeof nodeApplyDriverFactory!=='function')throw new Error('Local node drivers are not installed');
+      const graphOnly=request.mode===NODE_ADD_ONLY_MODE || request.mode===NODE_RENAME_MODE;
+      if(!graphOnly&&typeof nodeApplyDriverFactory!=='function')throw new Error('Local node drivers are not installed');
       if(running)throw new Error('Another Dock action is still running');
       const signature=fingerprint('node.apply',{request,handler_revision:handler.revision,...(handler.output_wizard==='separate'?{output_wizard:'separate'}:{})});
       if(auxiliary.has(operationId))throw new Error('Operation ID conflicts with a recovery or UI operation');
@@ -5498,7 +5498,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
           source:o.nodeApply?.phases.find(p=>p.phase==='source')?.value?.source,scan_receipt:o.scanReceipt}));
       let admissionSources=null,admissionFailure=null,admissionUncertainty=null;
       const checkExcelDestination=request.target.type==='exports.excel'&&getStorageBinding()?.document_id===request.document_id;
-      if(!operation&&!addOnly&&(serverDownloads||checkExcelDestination)){
+      if(!operation&&!graphOnly&&(serverDownloads||checkExcelDestination)){
         const proofs=new Map(),deadline=Math.min(admissionDeadline,now()+request.budgets.configure_ms);
         const resolve=async(ref,receipt=scanReceipt)=>{
           if(!proofs.has(ref)){
@@ -5604,7 +5604,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
             }
             return result;
           };
-          operation.nodeApplyDrivers=addOnly?{
+          operation.nodeApplyDrivers=graphOnly?{
             verifySource:async()=>({verified:true,cleanup_complete:true,effect_possible:false}),
             verifyContinuation:async state=>state.target_reconciled===true,
           }:nodeApplyDriverFactory({operation,execute:executeNodeScript,onRecord,now,artifactStore,scanReceipt,
@@ -5653,7 +5653,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
             verifiedUploads:()=>[...operations.values()].filter(o=>o.action.capability==='artifact.upload'
               && o.outcome?.status==='SUCCEEDED'&&o.cleanupConfirmed===true)
               .map(o=>structuredClone({operation_id:o.id,artifact:o.checkpoint.artifact,outcome:o.outcome}))});
-          for(const name of addOnly?[]:['verifySource','mapPorts','openWizard','finish','waitExecution','readOutput','verifyContinuation'])
+          for(const name of graphOnly?[]:['verifySource','mapPorts','openWizard','finish','waitExecution','readOutput','verifyContinuation'])
             if(typeof operation.nodeApplyDrivers?.[name]!=='function')throw new Error('Local node driver missing: '+name);
           // Reuse the accepted graph driver directly, under this operation ID.
           const originalContinuation=operation.nodeApplyDrivers.verifyContinuation;
