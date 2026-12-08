@@ -17,24 +17,26 @@ const origin='http://scenario.test';
 const prefix='MF;TF-1';
 const request={operation_id:'remove-link',document_id:'document',workflow_id:'workflow',
   link_tid:prefix+';Graph;Сортировка|Output_Data-0|Фильтр_строк|Input_Data-0'};
-const workflow={workflow_id:request.workflow_id,tab_tid:'scenario-tab',prefix,navigation_path:[{tid:prefix+';cnrNaviMode;b.s_1',label:'Сценарий'}]};
 
-async function fixture(t,variant) {
+async function fixture(t,variant,tabPrefix=prefix) {
+  const workflow={workflow_id:request.workflow_id,tab_tid:'scenario-tab',prefix:tabPrefix,
+    navigation_path:[{tid:tabPrefix+';cnrNaviMode;b.s_1',label:'Сценарий'}]};
   const browser=await chromium.launch({executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER,headless:true,chromiumSandbox:true,args:['--no-proxy-server']});
   t.after(()=>browser.close());
   const page=await browser.newPage();
   await page.route(origin+'/**',route=>route.fulfill({contentType:'text/html; charset=utf-8',body:`<!doctype html>
     <div class="x-tab-active" data-tid="${workflow.tab_tid}">Package</div>
     <div data-tid="${workflow.navigation_path[0].tid}">Сценарий</div>
-    <div data-tid="${prefix};ModelForm">
-    <div data-tid="${prefix};ModelForm;tlbModel"><button data-tid="${prefix};ModelForm;btnRemoveSelected">Remove</button></div>
-    <svg data-tid="${prefix};ModelForm;cmpDiagram" width="640" height="160">
+    <div data-tid="${tabPrefix};ModelForm">
+    <div data-tid="${tabPrefix};ModelForm;tlbModel"><button data-tid="${tabPrefix};ModelForm;btnRemoveSelected">Remove</button></div>
+    <svg data-tid="${tabPrefix};ModelForm;cmpDiagram" width="640" height="160">
       <path d="M 40,40 L 160,40" stroke="black" stroke-width="8" data-tid="${request.link_tid}"/>
       <path d="M 220,80 L 340,80" stroke="black" stroke-width="8"/>
       <circle cx="40" cy="40" r="4" data-tid="${prefix};Graph;Сортировка;Output_Data-0"/>
       <circle cx="160" cy="40" r="4" data-tid="${prefix};Graph;Фильтр_строк;Input_Data-0"/>
     </svg>
     </div>
+    <svg data-tid="MF;TF-5;ModelForm;cmpDiagram" width="640" height="160"></svg>
     <div role="dialog" hidden>
       <p data-tid="msgbox;cnt;cnt;cmp">Удалить выделенную связь?</p>
       <button data-tid="msgbox;tlb;yes">Yes</button>
@@ -45,6 +47,8 @@ async function fixture(t,variant) {
     const container=document.querySelector('svg');
     const edge=byTid(request.link_tid),other=container.querySelectorAll('path')[1];
     const [out,inlet]=container.querySelectorAll('circle');
+    const foreignShape={'foreign-link':edge,'foreign-source-port':out,'foreign-target-port':inlet}[variant];
+    if(foreignShape) document.querySelectorAll('svg')[1].append(foreignShape);
     const node=(id,label)=>({FGuid:id,FLabel:{FRawValue:label},FCell:{geometry:{x:1,y:2}},FPorts:[{FCollection:[]}]});
     const nodes=[node('sorting','Сортировка'),node('filter','Фильтр строк'),node('other','Группировка')];
     const render=new Map();
@@ -66,7 +70,8 @@ async function fixture(t,variant) {
     const links=[requested,link('unrelated',source,port(nodes[2],'other-input',0),other)];
     const events=[];
     let selection=[];
-    globalThis.fixtureState=()=>({events,links:links.map(l=>l.FGuid),ports:nodes.map(n=>n.FPorts[0].FCollection.map(p=>p.FGuid))});
+    globalThis.fixtureState=()=>({events,links:links.map(l=>l.FGuid),nodes:nodes.map(n=>n.FGuid),
+      ports:nodes.map(n=>n.FPorts[0].FCollection.map(p=>p.FGuid))});
     edge.addEventListener('click',()=>{
       events.push('select');
       selection=variant==='mixed-selection'?[requested.FCell,nodes[2].FCell]:[requested.FCell];
@@ -116,14 +121,28 @@ async function fixture(t,variant) {
   return {run,runtime,state:()=>page.evaluate(()=>globalThis.fixtureState())};
 }
 
-test('SCN-03 verifies removal on the same graph with every node, port and unrelated link retained',async t=>{
-  const f=await fixture(t);
+for (const tabPrefix of [prefix,'MF;TF-4']) test(`SCN-03 removes only the requested link with active tab ${tabPrefix}`,async t=>{
+  const f=await fixture(t,undefined,tabPrefix);
   const before=await f.state();
   const result=await f.run(request);
   assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.output.link_tid,request.link_tid);
   assert.equal(result.output.package_saved,false);
   assert.deepEqual(await f.run(request),result);
-  assert.deepEqual(await f.state(),{events:['select','toolbar','confirm'],links:['unrelated'],ports:before.ports});
+  assert.deepEqual(await f.state(),{...before,events:['select','toolbar','confirm'],links:['unrelated']});
+});
+
+for (const [variant,code] of [
+  ['foreign-link','SCENARIO_LINK_NOT_UNIQUE'],
+  ['foreign-source-port','SCENARIO_LINK_ENDPOINT_CHANGED'],
+  ['foreign-target-port','SCENARIO_LINK_ENDPOINT_CHANGED'],
+]) test('SCN-03 leaves the graph untouched for '+variant,async t=>{
+  const f=await fixture(t,variant,'MF;TF-4');
+  const before=await f.state();
+  const result=await f.run(request);
+  assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+  assert.equal(result.error.code,code);
+  assert.deepEqual(await f.state(),before);
 });
 
 test('SCN-03 reconciles a lost reply from the original operation by reading the graph',async t=>{

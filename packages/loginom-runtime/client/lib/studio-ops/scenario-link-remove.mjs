@@ -22,9 +22,8 @@ export const scenarioLinkRemoveOp = {
     if (!metadata.workspaceReady || state?.status!=='READY' || state.document_id!==request.document_id
       || ref?.workflow_id!==request.workflow_id || metadata.workflowRef?.workflow_id!==request.workflow_id
       || !state.loginom_account || state.package_ref?.read_only===true) throw Error('A matching editable prepared scenario is required');
-    const prefix=ref.prefix+';Graph;';
-    if (!request.link_tid.startsWith(prefix)
-      || !/^[^|;]+\|Output_Data-\d+\|[^|;]+\|Input_Data-\d+$/.test(request.link_tid.slice(prefix.length)))
+    // The active diagram can retain a graph namespace from an earlier tab.
+    if (!/^MF;TF(?:-\d+)?;Graph;[^|;]+\|Output_Data-\d+\|[^|;]+\|Input_Data-\d+$/.test(request.link_tid))
       throw Error('Supply the exact observed table-data link in the prepared graph');
     const url=new URL(loginomUrl);
     const checkpoint={sourceOperation:source.operation_id,documentId:state.document_id,workflowRef:ref,
@@ -141,14 +140,16 @@ async function removeScenarioLink(page,task) {
     if (edges.length!==1 || candidates.length!==1) throw Error('SCENARIO_LINK_NOT_UNIQUE');
     const [link]=candidates;
     const from=link.FSourcePort,to=link.FTargetPort;
-    const [fromNode,fromPort,toNode,toPort]=task.linkTid.split(';Graph;')[1].split('|');
+    const [namespace,endpoints]=edge.getAttribute('data-tid').split(';Graph;');
+    const prefix=namespace+';Graph;';
+    const [fromNode,fromPort,toNode,toPort]=endpoints.split('|');
     const bound=(port,tid,type)=>{
       const element=shape(port.FCell);
       const matches=exact(tid);
       return port.FType===type && port.FSubType===1 && matches.length===1 && element===matches[0] && root.contains(element);
     };
-    if (!bound(from,ref.prefix+';Graph;'+fromNode+';'+fromPort,1)
-      || !bound(to,ref.prefix+';Graph;'+toNode+';'+toPort,0)) throw Error('SCENARIO_LINK_ENDPOINT_CHANGED');
+    if (!bound(from,prefix+fromNode+';'+fromPort,1)
+      || !bound(to,prefix+toNode+';'+toPort,0)) throw Error('SCENARIO_LINK_ENDPOINT_CHANGED');
 
     if (phase==='select') {
       if (original) throw Error('SCENARIO_LINK_ALREADY_ATTEMPTED');
