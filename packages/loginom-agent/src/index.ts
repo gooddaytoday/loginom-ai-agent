@@ -50,7 +50,7 @@ import { windowsRpc } from "./windows-rpc"
 import { localFiles } from "./local-file"
 import { nodeOutputRpc, readNodeOutput, type ReadNodeOutputMessage } from "./node-output"
 import { checkAfterCopyRefusal, checkedImprovementGuidance, checkKey, checkPrompt, clearPackageCheck, decodeCheck, improvementKey, packageCheck, prepareCheck } from "./package-check"
-import { improveCheckMarker } from "@loginom-ai-agent/loginom-host/package-check-rpc"
+import { CheckedPlan, improveCheckMarker } from "@loginom-ai-agent/loginom-host/package-check-rpc"
 import { packageDocs } from "./package-docs"
 import { ClosePackageInput, PackageActionReply, packageStateRpc } from "./package-state-contract"
 import { decodeLoginomMetadata } from "./loginom-metadata"
@@ -880,7 +880,7 @@ export default (
       if (event.prompt.agents?.length && dashboard())
         throw new Error("LOGINOM_SCOPE_DENIED: a dashboard session does not run subagents")
       const value = event.metadata?.[token]
-      const improve = event.metadata?.[improveCheckMarker] === true
+      const improve = event.metadata?.[improveCheckMarker]
       if (event.metadata) {
         delete event.metadata[token]
         delete event.metadata[improveCheckMarker]
@@ -888,7 +888,12 @@ export default (
       if (improve && event.operation !== "edit") {
         const check = decodeCheck(await ctx.storage.get(checkKey(event.sessionID)))
         if (check._tag === "None" || !check.value.checkedSource) throw Error("PACKAGE_CHECK_RECHECK_REQUIRED")
-        await ctx.storage.set(improvementKey(event.sessionID, event.messageID), check.value.checkedSource)
+        if (typeof improve !== "string" || !/^[0-9a-f]{64}$/.test(improve)) throw Error("PACKAGE_CHECK_RECHECK_REQUIRED")
+        const plan = await ctx.storage.get(improvementKey(event.sessionID, "report:" + improve))
+        const source = check.value.checkedSource
+        if (!Schema.is(CheckedPlan)(plan) || plan.sha256 !== source.sha256 || plan.path !== source.path ||
+          plan.connection !== source.connection || plan.generation !== source.generation) throw Error("PACKAGE_CHECK_RECHECK_REQUIRED")
+        await ctx.storage.set(improvementKey(event.sessionID, event.messageID), plan)
         event.delivery = "queue"
       }
       if (event.operation === "edit" || event.delivery === "queue") return

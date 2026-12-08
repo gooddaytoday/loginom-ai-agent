@@ -35,7 +35,7 @@ import { local, type Profile } from "./access"
 import { confirmedLocalExport, exportRecord, fullExportDestination, missingExportReceipt, type exportReceipts } from "./export-receipts"
 import { exactScanReceipt } from "./file-profile-core"
 import { ServiceHost } from "./host"
-import { changedCheckedSource, improvementKey } from "./package-check"
+import { changedCheckedSource, improvementKey, verifyPlannedCall } from "./package-check"
 import { CheckedSource } from "@loginom-ai-agent/loginom-host/package-check-rpc"
 import { needsCheckedCopy } from "../../loginom-runtime/client/lib/write-outcome.mjs"
 import { permissionFailure, type localFiles } from "./local-file"
@@ -272,6 +272,10 @@ export async function dockTools(input: {
       throw Error("copy_for_edit requires open_package with a server package_path")
     // Pin the tool to its admitted turn even if the user sends another message during the permission wait.
     const task = bound.get(lease)?.task ?? await input.task(call.sessionID)
+    const binding = task && needsCheckedCopy({ name, arguments: args, packageArtifact: localPackage })
+      ? await plugin.storage.get(improvementKey(call.sessionID, task))
+      : undefined
+    verifyPlannedCall(binding, name, args)
     const packagePath = localPackage ? (args.local_package_path as string) : undefined
     const packagePermission = packagePath
       ? await (async () => {
@@ -366,9 +370,6 @@ export async function dockTools(input: {
         ? await exactScanReceipt(profileID, join(input.profiles, call.sessionID)).catch(() => undefined)
         : undefined
     const signal = call.signal
-    const binding = task && needsCheckedCopy({ name, arguments: args, packageArtifact: localPackage })
-      ? await plugin.storage.get(improvementKey(call.sessionID, task))
-      : undefined
     const checkedSource = binding == null ? undefined : decodeCheckedSource(binding)
     if (checkedSource) {
       const connection = await ServiceHost.packageCopyConnection(signal).catch(() => undefined)

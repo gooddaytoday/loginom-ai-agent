@@ -255,6 +255,18 @@ async function openGate(page: Page, ready: ReturnType<typeof readReady>, appOrig
   }
 }
 
+export async function useGateModel(page: Page) {
+  const picker = page.getByRole("combobox", { name: "Модель", exact: true })
+  const change = page.getByRole("button", { name: "Изменить", exact: true })
+  await expect(async () => {
+    if (await change.isVisible()) {
+      await expect(page.getByText("Gate model", { exact: true })).toBeVisible()
+      return
+    }
+    await picker.selectOption("test/gate", { timeout: 1000 })
+  }).toPass({ timeout: 10000 })
+}
+
 export async function gateScreenshot(page: Page, info: TestInfo, name: string) {
   const filename = `${name}-${page.viewportSize()?.width}.png`
   const target = info.outputPath(filename)

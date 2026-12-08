@@ -23,15 +23,32 @@ export const CheckRun = Schema.Struct({
 export type CheckRun = typeof CheckRun.Type
 
 const shortText = Schema.NonEmptyString.check(Schema.isMaxLength(400))
+const nodeGuid = Schema.String.check(Schema.isPattern(/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/))
+const caption = Schema.String.check(Schema.isMaxLength(200), Schema.isPattern(/^(?!\s*$)[^;|<>"'\\\x00-\x1f]+$(?![\s\S])/))
+const rename = { mode: Schema.Literal("rename_only"), label: caption }
+const settings = {
+  mode: Schema.Literals(["conditions", "keys"]),
+  parameters: Schema.Record(Schema.String, Schema.Json),
+}
+const ProposedEdit = Schema.Union([Schema.Struct(rename), Schema.Struct(settings)])
+const target = { nodeGuid, nodeType: Schema.NonEmptyString, before: Schema.String }
+export const CheckedEdit = Schema.Union([
+  Schema.Struct({ ...rename, ...target }),
+  Schema.Struct({ ...settings, ...target, description: shortText }),
+])
+export type CheckedEdit = typeof CheckedEdit.Type
+
 export const CheckFindingInput = Schema.Struct({
   observation: shortText,
   suggestion: shortText,
+  edit: Schema.optionalKey(ProposedEdit),
   workflow: Schema.optionalKey(Schema.NonEmptyString.check(Schema.isMaxLength(1024))),
-  nodeGuids: Schema.Array(Schema.String.check(Schema.isPattern(/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/))).check(
+  nodeGuids: Schema.Array(nodeGuid).check(
     Schema.isMaxLength(16),
   ),
 })
 const CheckFinding = Schema.Struct({
+  edit: Schema.optionalKey(CheckedEdit),
   observation: shortText,
   suggestion: shortText,
   nodeGuids: CheckFindingInput.fields.nodeGuids,
@@ -50,10 +67,16 @@ export const CheckedSource = Schema.Struct({
   connection: sha256,
 })
 
+export const CheckedPlan = Schema.Struct({
+  ...CheckedSource.fields,
+  edits: Schema.Array(CheckedEdit).check(Schema.isMinLength(1), Schema.isMaxLength(20)),
+})
+
 export const CheckReport = Schema.Struct({
   name: Schema.String,
   source: Schema.Literals(["file", "loginom"]),
   sourcePath: Schema.optionalKey(StoredPackage.fields.path),
+  planID: Schema.optionalKey(sha256),
   sourceVerified: Schema.optionalKey(Schema.Literal(true)),
   nodeCount: Schema.Number,
   packageGuid: Schema.NullOr(Schema.String),

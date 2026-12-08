@@ -1,7 +1,7 @@
 import { expect, test, type Page, type TestInfo } from "@playwright/test"
 import { writeFile } from "node:fs/promises"
 import { Schema } from "effect"
-import { gateScreenshot, withLoginomGate } from "../utils/loginom-gate"
+import { gateScreenshot, useGateModel, withLoginomGate } from "../utils/loginom-gate"
 
 test.beforeEach(async ({ page }, info) => {
   if (info.project.name !== "390") await page.setViewportSize({ width: 1440, height: 900 })
@@ -160,7 +160,7 @@ async function startCheck(page: Page) {
 
 async function authorizeCheck(page: Page) {
   await page.getByRole("button", { name: "Далее", exact: true }).click()
-  await page.getByRole("combobox", { name: "Модель", exact: true }).selectOption("test/gate")
+  await useGateModel(page)
   const check = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/rpc/loginom.runner/startCheck")
   await page.getByRole("button", { name: "Разрешить и запустить" }).click()
   const started = await check
@@ -184,12 +184,17 @@ test("Make improvements sends a new turn for the exact checked path and Allow on
   if (!baseURL) throw Error("Missing Playwright app URL")
   test.setTimeout(120_000)
 
+  const viewport = info.project.use.viewport
+  if (viewport) await page.setViewportSize(viewport)
+
   await withLoginomGate({ page, baseURL, scenario: "check", info }, async (gate) => {
     const original = (await gate.status()).check?.remote
     await gate.controlCheck("hold")
     const checkedSession = await startCheck(page)
     await gate.waitForHostStep()
     const report = await openReport(page, true)
+    await expect(report.getByText("Переименовать «Узел14» в «Выручка по городам»")).toBeVisible()
+    await screenshot(page, info, "03-actionable-report")
 
     const admitted = page.waitForResponse((response) => new URL(response.url()).pathname === `/api/session/${checkedSession}/prompt`)
     await report.getByRole("button", { name: "Внести улучшения", exact: true }).click()
@@ -219,6 +224,9 @@ test("Make improvements sends a new turn for the exact checked path and Allow on
     await screenshot(page, info, "04-question")
     await allow.click()
     await finishTurn(page, improvement.id, true)
+    await expect(page.getByText("Сохранение пакета завершено", { exact: true })).toBeVisible()
+    await expect(page.getByText("Файл сохранённого пакета найден", { exact: true })).toBeVisible()
+    await expect(page.getByText("сохранение пакета (нет подтверждения)", { exact: true })).toHaveCount(0)
     await screenshot(page, info, "05-changes")
 
     await editor(page).fill("Улучши ещё раз пакет Loginom по исходному пути " + exactPath)
@@ -226,7 +234,7 @@ test("Make improvements sends a new turn for the exact checked path and Allow on
     await question.getByRole("button", { name: once, exact: true }).click()
     await finishTurn(page, repeated, true)
     const status = (await gate.status()).improve
-    expect(status?.calls).toEqual(["begin", "checkpoint", "begin", "checkpoint"])
+    expect(status?.calls).toEqual(["begin", "rename", "verify", "checkpoint", "begin", "checkpoint"])
     expect(status?.original).toBe(original)
     expect(status?.copy).toMatch(/^[a-f0-9]{64}$/)
     expect(status?.copy).not.toBe(original)
@@ -296,7 +304,7 @@ test("An open copy cannot be saved from an improvement after the checked source 
     await finishTurn(page, original, true)
     const before = (await gate.status()).improve
 
-    expect(before?.calls).toEqual(["begin", "checkpoint"])
+    expect(before?.calls).toEqual(["begin", "rename", "verify", "checkpoint"])
     await gate.controlCheck("change-package")
     await gate.controlCheck("reuse-copy")
 
@@ -317,8 +325,8 @@ test("An open copy cannot be saved from an improvement after the checked source 
 
     const after = await gate.status()
 
-    expect(after.calls).toEqual(["dock_prepare", "dock_action_run", "dock_action_run"])
-    expect(after.improve?.calls).toEqual(["begin", "checkpoint"])
+    expect(after.calls).toEqual(["dock_prepare", "dock_node_apply", "dock_node_wait", "dock_action_run", "dock_action_run"])
+    expect(after.improve?.calls).toEqual(["begin", "rename", "verify", "checkpoint"])
     expect(after.improve?.copy).toBe(before?.copy)
     expect(after.improve?.original).not.toBe(before?.original)
   })

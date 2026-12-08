@@ -16,6 +16,7 @@ export const findings = [
     observation: "Неясное название",
     suggestion: "Назвать узел «Выручка по городам».",
     nodeGuids: [ids.city],
+    edit: { mode: "rename_only", label: "Выручка по городам" },
   },
   {
     observation: "Нет явной проверки пустых значений",

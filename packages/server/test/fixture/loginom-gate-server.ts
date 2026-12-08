@@ -18,13 +18,15 @@ import { TestLLM } from "../../../ai/src/testing"
 import { ServiceHost } from "../../../loginom-agent/src/host"
 import { CheckedCopy } from "../../../loginom-host/src/package-check-rpc"
 import { productSkills } from "../../../loginom-host/src/bundled-skills"
+import { readSavedPackageFacts } from "../../../loginom-runtime/client/lib/saved-package-graph.mjs"
+import { loginomSaveMetadata } from "../../../loginom-runtime/client/lib/user-results.mjs"
 import { resourceInventory } from "../../../loginom-runtime/src/resource-inventory.mjs"
 import { reservedSkillNames } from "../../../product/src/skills"
 import { serverPackageCopyPermission } from "../../../product/src/permissions"
 import { scriptedHost } from "./loginom-dock-host"
 import { projectPackageReview } from "../../../loginom-host/src/package-review-project"
 import { savedPackageSchema } from "../../../loginom-host/src/package-schema"
-import { savedCheckFixture } from "../../../loginom-host/test/package-check.fixture"
+import { salesCheckNodes, savedCheckFixture } from "../../../loginom-host/test/package-check.fixture"
 import { checkModel, checkPackageName, cleanPackageName } from "./loginom-check-model"
 import { gateGraph } from "./loginom-gate-graph"
 import { gateRuntime } from "./loginom-gate-runtime"
@@ -69,6 +71,13 @@ const prepareCopy = { intent: "open_package", copy_for_edit: true, package_path:
 const checkpoint = { action_key: "package.save_checkpoint", parameters: { path: improvedPath, conflict_policy: "replace" } }
 const reply = (value: object) => ({ content: [{ type: "text", text: JSON.stringify(value) }] })
 const copyCalls: string[] = []
+const renameCheckedNode = {
+  operation_id: "rename-city", document_id: "gate-doc", workflow_ref: { workflow_id: "gate-flow" },
+  contract_revision: "1.0.0", mode: "rename_only", target: { kind: "existing", type: "transform.group_data",
+    label: "Выручка по городам", ref: { document_id: "gate-doc", workflow_id: "gate-flow", node_id: salesCheckNodes.city } },
+  parameters: {}, inputs: [], finish: "done",
+}
+let renameState: "running" | "verified" | undefined
 const comparisonRead = { operation_id: "gate-comparison-read", source_operation_id: "gate-comparison-source", execution: "execute" }
 const comparisonExports = [
   { guid: "export-cities", type: "exports.text", label: "Выгрузка городов" },
@@ -110,10 +119,26 @@ const host = scriptedHost({
           await fs.mkdir(path.dirname(serverCopy), { recursive: true })
           await fs.copyFile(serverCheck, serverCopy)
         }
+        renameState = undefined
         copyCalls.push("begin")
         return reply({ prepared: true, agent_copy: { path: improvedPath, originalPath: checkPath } })
       }
 
+      if (request.name === "dock_node_apply") {
+        assert.deepEqual(request.args, renameCheckedNode)
+        assert.equal(renameState, undefined)
+        renameState = "running"
+        copyCalls.push("rename")
+        return reply({ operation_id: renameCheckedNode.operation_id, state: "running" })
+      }
+      if (request.name === "dock_node_wait") {
+        assert.partialDeepStrictEqual(request.args, { operation_id: renameCheckedNode.operation_id })
+        assert.equal(renameState, "running")
+        renameState = "verified"
+        copyCalls.push("verify")
+        return reply({ operation_id: renameCheckedNode.operation_id, state: "settled", status: "SUCCEEDED",
+          package_saved: false, execution: { status: "not_requested" } })
+      }
       if (request.name === "dock_node_read") {
         assert.deepEqual(request.args, comparisonRead)
         assert.deepEqual(request.approvedReadExports, comparisonExports)
@@ -123,15 +148,29 @@ const host = scriptedHost({
 
       assert.equal(request.name, "dock_action_run")
       assert.partialDeepStrictEqual(request.args, checkpoint)
-      await Bun.write(serverCopy, await savedCheckFixture("improved"))
+      await Bun.write(serverCopy, await savedCheckFixture(renameState === "verified" ? "renamed" : "improved"))
       copyCalls.push("checkpoint")
+      const bytes = await fs.readFile(serverCopy)
       const review = await projectPackageReview({
         originalPath: checkPath, copyPath: improvedPath, revision: "a".repeat(64),
         original: (await fs.readFile(serverCheck)).toString("base64"),
-        copy: (await fs.readFile(serverCopy)).toString("base64"),
+        copy: bytes.toString("base64"),
       })
       assert(review)
-      return { ...reply({ status: "SUCCEEDED", output: { package_ref: { path: improvedPath } } }), _meta: { packageCopyReview: review } }
+      const { operation_id } = Schema.decodeUnknownSync(Schema.Struct({ operation_id: Schema.String }))(request.args)
+      const receipt = { status: "SUCCEEDED", action_key: checkpoint.action_key, operation_id,
+        output: { package_ref: { path: improvedPath, active_identity: improvedPath } } }
+      const admission = { runtimeId: "bf00d662-05ae-4a05-acf4-4c67f36eef33", documentId: "gate-doc", startSequence: copyCalls.length }
+      const savedFile = await readSavedPackageFacts({
+        file: { fileExists: true, bytes, mtime: (await fs.stat(serverCopy)).mtime.toISOString() }, before: undefined,
+      })
+      const verification = {
+        knownSecrets: [],
+        receiptWindow: { ...admission, confirmedSequence: admission.startSequence + 1 },
+        verificationRequest: { ...admission, kind: "save", original: true }, savedFile,
+      }
+      const loginom = loginomSaveMetadata(receipt, verification)
+      return { ...reply(receipt), _meta: { packageCopyReview: review, loginom } }
     }
     const expected = expectedCalls[received]
     try {
@@ -402,7 +441,15 @@ await Effect.runPromise(
           if (reuseOpenCopy) return TestLLM.text("Внёс правки в рабочую копию.", crypto.randomUUID())
           if (compareWithExports && !dock[1])
             return TestLLM.toolCall(crypto.randomUUID(), "loginom_dock_node_read", comparisonRead)
-          const saved = dock[compareWithExports ? 2 : 1]
+          const checkedPlan = request.system.some((part) => part.text.includes("Approved edits:"))
+          if (checkedPlan) {
+            assert(request.system.some((part) => part.text.includes(JSON.stringify(salesCheckNodes.city))))
+            if (!dock[1]) return TestLLM.toolCall(crypto.randomUUID(), "loginom_dock_node_apply", renameCheckedNode)
+            assert.equal(dock[1].result.type, "text")
+            if (!dock[2]) return TestLLM.toolCall(crypto.randomUUID(), "loginom_dock_node_wait", { operation_id: renameCheckedNode.operation_id })
+            assert.equal(dock[2].result.type, "text")
+          }
+          const saved = dock[checkedPlan ? 3 : compareWithExports ? 2 : 1]
           if (!saved) return TestLLM.toolCall(crypto.randomUUID(), "loginom_dock_action_run", { ...checkpoint, operation_id: crypto.randomUUID() })
           assert.equal(saved.result.type, "text")
           if (compareWithExports && dock[1]?.result.type === "error") {
