@@ -49,7 +49,7 @@ import { ServiceHost } from "./host"
 import { windowsRpc } from "./windows-rpc"
 import { localFiles } from "./local-file"
 import { nodeOutputRpc, readNodeOutput, type ReadNodeOutputMessage } from "./node-output"
-import { checkAfterCopyRefusal, checkKey, checkPrompt, clearPackageCheck, decodeCheck, improvementKey, packageCheck, prepareCheck } from "./package-check"
+import { checkAfterCopyRefusal, checkedImprovementGuidance, checkKey, checkPrompt, clearPackageCheck, decodeCheck, improvementKey, packageCheck, prepareCheck } from "./package-check"
 import { improveCheckMarker } from "@loginom-ai-agent/loginom-host/package-check-rpc"
 import { packageDocs } from "./package-docs"
 import { ClosePackageInput, PackageActionReply, packageStateRpc } from "./package-state-contract"
@@ -751,7 +751,8 @@ export default (
       }
       await bound(event.sessionID)
       await hide(event)
-      if ((await turn(event.sessionID)).skillDraft) {
+      const current = await turn(event.sessionID)
+      if (current.skillDraft) {
         Object.keys(event.tools).filter((name) => name !== skillDraftTool).forEach((name) => delete event.tools[name])
         offered.set(event.sessionID, new Set(Object.keys(event.tools)))
         return
@@ -772,6 +773,10 @@ export default (
       }
       offered.set(event.sessionID, new Set(Object.keys(event.tools)))
       dock.system(event.sessionID).forEach((text) => event.system.push({ type: "text", text }))
+      if (current.task && !current.inherited && !current.steering) {
+        const guidance = await checkedImprovementGuidance(ctx.storage, event.sessionID, current.task)
+        if (guidance) event.system.push({ type: "text", text: guidance })
+      }
       // The kinds the settings deny, named before the model tries them: OpenCode does not offer their tools (B2.6b2).
       const session = await ctx.session.get({ sessionID: event.sessionID })
       const denied = deniedKinds([...settings, ...(session.permissions ?? [])])
