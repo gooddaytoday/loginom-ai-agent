@@ -27,6 +27,15 @@
     "skills": ["ponytail", "tdd"]
   },
   {
+    "name": "Разработчик Studio 2",
+    "provider": "codex",
+    "model": "gpt-6.2-sol",
+    "thinking_level": "high",
+    "service_tier": "default",
+    "runtime_name": "Codex (runner-1-studio)",
+    "skills": ["ponytail", "tdd"]
+  },
+  {
     "name": "Проверяющий Studio",
     "provider": "codex",
     "model": "gpt-6.2-sol",

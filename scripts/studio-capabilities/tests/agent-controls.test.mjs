@@ -41,6 +41,7 @@ const profiles = [
   ["Проверяющий Studio", "runtime-codex", "gpt-6.2-sol", "ultra", "default", ["loginom-automation-studio", "ponytail", "ponytail-review"]],
   ["Ревьюер кода Cursor", "runtime-cursor", "", "", "", ["review-bugbot", "review-security"]],
   ["Ревьюер кода Codex", "runtime-runner-3", "gpt-6.2-sol", "max", "default", []],
+  ["Разработчик Studio 2", "runtime-runner-1", "gpt-6.2-sol", "high", "default", ["ponytail", "tdd"]],
 ]
 
 function multicaFixture(t, configure = () => {}) {
@@ -48,6 +49,7 @@ function multicaFixture(t, configure = () => {}) {
   const runtimes = [
     { id: "runtime-codex", name: "Codex (studio-local-work)", provider: "codex", status: "online" },
     { id: "runtime-cursor", name: "Cursor (lg-pc)", provider: "cursor", status: "online" },
+    { id: "runtime-runner-1", name: "Codex (runner-1-studio)", provider: "codex", status: "online" },
     { id: "runtime-runner-2", name: "Codex (lg-pc)", provider: "codex", status: "online" },
     { id: "runtime-runner-3", name: "Codex (runner-3)", provider: "codex", status: "online" },
   ]
@@ -103,7 +105,7 @@ else:
   return { command, state: () => JSON.parse(readFileSync(statePath, "utf8")) }
 }
 
-test("dry-run resolves all six canonical profiles through the Multica list commands", (t) => {
+test("dry-run resolves the Studio profiles through the Multica list commands", (t) => {
   const fixture = multicaFixture(t, (state) => {
     state.agents[4].model = "native-cursor-model"
     state.agents[4].thinking_level = "native-cursor-effort"
