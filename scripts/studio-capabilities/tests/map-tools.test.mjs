@@ -248,6 +248,28 @@ test("P1 candidates retain each row and area in priority class and index order",
   ] })
 })
 
+test("P1 waiting for the owner lets a residual regression start", (t) => {
+  const scn = row("SCN-03", "Кандидат", { priority: "1", area: "scenario-canvas" })
+  const mod = row("MOD-05", "Принято", { area: "packages-modules" })
+  const dir = mapFixture(t, [scn, mod])
+  const expected = { action: "OPEN_LINEAR_REGRESSION", rows: ["MOD-05"] }
+
+  const paused = run(dir, "next", dir, "--p1-candidates", "--waiting-p1", "SCN-03")
+  assert.equal(paused.status, 0, paused.stderr)
+  assert.deepEqual(JSON.parse(paused.stdout), expected)
+
+  const busy = run(dir, "next", dir, "--p1-candidates")
+  assert.equal(busy.status, 0, busy.stderr)
+  assert.deepEqual(JSON.parse(busy.stdout), { action: "P1_CANDIDATES", rows: [
+    { row_id: "SCN-03", area: "scenario-canvas", action: "CANDIDATE_PIPELINE" },
+  ] })
+
+  writeIndex(dir, [scn, mod, row("VAR-05", "Подтверждённый пробел", { priority: "1", area: "variables" })])
+  const both = run(dir, "next", dir, "--p1-candidates", "--waiting-p1", "SCN-03", "--waiting-p1", "VAR-05")
+  assert.equal(both.status, 0, both.stderr)
+  assert.deepEqual(JSON.parse(both.stdout), expected)
+})
+
 test("P1 selection honours stops across the map and finishes regression before going idle", (t) => {
   const candidate = row("SCN-03", "Кандидат", { priority: "1", area: "scenario-canvas" })
   const stop = row("FILES-10", "Отложено", { defect: "DEFECT_DATA_LOSS" })

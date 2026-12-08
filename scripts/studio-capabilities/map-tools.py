@@ -228,7 +228,7 @@ def regression_candidates(directory, rows, last_merge):
     return candidates
 
 
-def next_action(directory, rows, last_merge, p1_candidates=False):
+def next_action(directory, rows, last_merge, p1_candidates=False, waiting_p1=()):
     for action, matches in (
         ("OWNER_STOP_DEFECT", lambda row: row["defect_class"] == "DEFECT_DATA_LOSS" and row["status"] != "Принято"),
         ("CANDIDATE_PIPELINE", lambda row: row["status"] == "Кандидат"
@@ -248,7 +248,8 @@ def next_action(directory, rows, last_merge, p1_candidates=False):
                 ("Подтверждённый пробел", "IMPLEMENT_GAP"),
                 ("В очереди", "RESEARCH_QUEUED_P1"),
             )
-            for row in rows if row["priority"] == "1" and row["status"] == status
+            for row in rows
+            if row["priority"] == "1" and row["status"] == status and row["id"] not in waiting_p1
         ]
         if choices:
             return {"action": "P1_CANDIDATES", "rows": choices}
@@ -279,6 +280,8 @@ def main():
     selection.add_argument("directory", type=Path)
     selection.add_argument("--last-loginom-merge-sha")
     selection.add_argument("--p1-candidates", action="store_true", help="показать упорядоченные строки P1 для координатора")
+    selection.add_argument("--waiting-p1", action="append", default=[], metavar="ID",
+                           help="исключить ожидающую решения владельца обычную строку в режиме --p1-candidates")
     args = cli.parse_args()
     try:
         if args.command == "migrate":
@@ -292,7 +295,7 @@ def main():
             rows = index_rows((args.directory / "index.tsv").read_text(encoding="utf-8"))
             result = ({field: Counter(row[field] for row in rows) for field in ("status", "priority")}
                       if args.command == "summary" else next_action(args.directory, rows, args.last_loginom_merge_sha,
-                                                                    args.p1_candidates))
+                                                                    args.p1_candidates, args.waiting_p1))
             print(json.dumps(result, ensure_ascii=False, separators=(",", ":"), sort_keys=True))
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         print(error, file=sys.stderr)
