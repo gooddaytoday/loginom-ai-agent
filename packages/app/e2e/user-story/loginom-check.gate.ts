@@ -145,6 +145,42 @@ test("Check reads local and Loginom packages and opens verified findings", async
   })
 })
 
+test("Check keeps its original wait open beyond one minute", async ({ page, baseURL }, info) => {
+  test.skip(info.project.name !== "1280", "The request budget is independent of viewport size")
+  test.setTimeout(120_000)
+
+  if (!baseURL) throw Error("Missing Playwright app URL")
+
+  await withLoginomGate({ page, baseURL, scenario: "check", info }, async (gate) => {
+    const waiting = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const report = page.getByRole("region", { name: "Результат", exact: true })
+
+    await page.route("**/api/experimental/session/*/wait", async (route) => {
+      waiting.resolve()
+      const response = await route.fetch()
+      await release.promise
+      await route.fulfill({ response }).catch(() => undefined)
+    }, { times: 1 })
+
+    try {
+      await openCheck(page)
+      await page.getByLabel("С компьютера", { exact: true }).setInputFiles(path.join(gate.directory, sales))
+      await consent(page)
+      await runCheck(page)
+      await waiting.promise
+      // Exercise the real renderer timer while the completed server response is held.
+      await new Promise((resolve) => setTimeout(resolve, 65_000))
+      await expect(page.getByRole("button", { name: "Остановить", exact: true })).toBeVisible()
+
+      release.resolve()
+      await expect(report.getByRole("rowheader")).toHaveCount(3)
+    } finally {
+      release.resolve()
+    }
+  })
+})
+
 test("Check opens its conversation after admission and sends one interrupt per stop", async ({ page, baseURL }, info) => {
   test.setTimeout(120_000)
 

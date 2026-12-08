@@ -7,6 +7,7 @@ import {
 } from "@loginom-ai-agent/loginom-host/package-check-rpc"
 import { Runner, waitForRunner } from "@loginom-ai-agent/loginom-host/runner-rpc"
 import type { OpenCodeClient } from "@opencode/client/promise"
+import { LONG_REQUEST_HEADER } from "@opencode/client/promise/api"
 import { createKeyed, createLatest, usePlugin } from "@opencode/plugin/gui"
 import { getDirectory, getFilename } from "@opencode/util/path"
 import { Option } from "effect"
@@ -61,7 +62,11 @@ async function waitForCheckReport(client: OpenCodeClient, sessionID: string, lat
   // A proxy may close an idle HTTP request while the admitted conversation continues.
   // Only repeat observations of this session. Its wizard prompt has already been delivered.
   do {
-    const idle = await client.experimental.session.wait(input, { signal: observation }).then(() => true, () => false)
+    const idle = await client.experimental.session.wait(input, {
+      signal: observation,
+      headers: { [LONG_REQUEST_HEADER]: "1" },
+    }).then(() => true, () => false)
+
     signal.throwIfAborted()
 
     const history = await client.session.context(input, {
