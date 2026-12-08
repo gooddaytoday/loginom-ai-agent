@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test"
 import { rename, writeFile } from "node:fs/promises"
 import path from "node:path"
-import { gateScreenshot, withLoginomGate } from "../utils/loginom-gate"
+import { gateScreenshot, useGateModel, withLoginomGate } from "../utils/loginom-gate"
 
 const checkTitle = "Проверить"
 
@@ -26,14 +26,7 @@ async function consent(page: Page) {
   await expect(next).toBeEnabled()
   await next.click()
   await expect(page.getByText("Запускать узлы, менять пакет", { exact: false })).toBeVisible()
-  const change = page.getByRole("button", { name: "Изменить", exact: true })
-  const picker = page.getByRole("combobox", { name: "Модель", exact: true })
-  await expect(picker.or(change).first()).toBeVisible()
-  if (await change.isVisible()) await change.click()
-  const model = page.getByRole("combobox", { name: "Модель", exact: true })
-
-  await expect(model.locator("option").filter({ hasText: "Gate model" })).toHaveCount(1)
-  await model.selectOption("test/gate")
+  await useGateModel(page)
 }
 
 async function runCheck(page: Page) {

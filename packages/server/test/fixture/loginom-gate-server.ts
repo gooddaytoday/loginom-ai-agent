@@ -18,6 +18,8 @@ import { TestLLM } from "../../../ai/src/testing"
 import { ServiceHost } from "../../../loginom-agent/src/host"
 import { CheckedCopy } from "../../../loginom-host/src/package-check-rpc"
 import { productSkills } from "../../../loginom-host/src/bundled-skills"
+import { readSavedPackageFacts } from "../../../loginom-runtime/client/lib/saved-package-graph.mjs"
+import { loginomSaveMetadata } from "../../../loginom-runtime/client/lib/user-results.mjs"
 import { resourceInventory } from "../../../loginom-runtime/src/resource-inventory.mjs"
 import { reservedSkillNames } from "../../../product/src/skills"
 import { serverPackageCopyPermission } from "../../../product/src/permissions"
@@ -148,13 +150,27 @@ const host = scriptedHost({
       assert.partialDeepStrictEqual(request.args, checkpoint)
       await Bun.write(serverCopy, await savedCheckFixture(renameState === "verified" ? "renamed" : "improved"))
       copyCalls.push("checkpoint")
+      const bytes = await fs.readFile(serverCopy)
       const review = await projectPackageReview({
         originalPath: checkPath, copyPath: improvedPath, revision: "a".repeat(64),
         original: (await fs.readFile(serverCheck)).toString("base64"),
-        copy: (await fs.readFile(serverCopy)).toString("base64"),
+        copy: bytes.toString("base64"),
       })
       assert(review)
-      return { ...reply({ status: "SUCCEEDED", output: { package_ref: { path: improvedPath } } }), _meta: { packageCopyReview: review } }
+      const { operation_id } = Schema.decodeUnknownSync(Schema.Struct({ operation_id: Schema.String }))(request.args)
+      const receipt = { status: "SUCCEEDED", action_key: checkpoint.action_key, operation_id,
+        output: { package_ref: { path: improvedPath, active_identity: improvedPath } } }
+      const admission = { runtimeId: "bf00d662-05ae-4a05-acf4-4c67f36eef33", documentId: "gate-doc", startSequence: copyCalls.length }
+      const savedFile = await readSavedPackageFacts({
+        file: { fileExists: true, bytes, mtime: (await fs.stat(serverCopy)).mtime.toISOString() }, before: undefined,
+      })
+      const verification = {
+        knownSecrets: [],
+        receiptWindow: { ...admission, confirmedSequence: admission.startSequence + 1 },
+        verificationRequest: { ...admission, kind: "save", original: true }, savedFile,
+      }
+      const loginom = loginomSaveMetadata(receipt, verification)
+      return { ...reply(receipt), _meta: { packageCopyReview: review, loginom } }
     }
     const expected = expectedCalls[received]
     try {

@@ -1,7 +1,7 @@
 import { expect, test, type Page, type TestInfo } from "@playwright/test"
 import { writeFile } from "node:fs/promises"
 import { Schema } from "effect"
-import { gateScreenshot, withLoginomGate } from "../utils/loginom-gate"
+import { gateScreenshot, useGateModel, withLoginomGate } from "../utils/loginom-gate"
 
 test.beforeEach(async ({ page }, info) => {
   if (info.project.name !== "390") await page.setViewportSize({ width: 1440, height: 900 })
@@ -160,11 +160,7 @@ async function startCheck(page: Page) {
 
 async function authorizeCheck(page: Page) {
   await page.getByRole("button", { name: "Далее", exact: true }).click()
-  const change = page.getByRole("button", { name: "Изменить", exact: true })
-  const picker = page.getByRole("combobox", { name: "Модель", exact: true })
-  await expect(picker.or(change).first()).toBeVisible()
-  if (await change.isVisible()) await change.click()
-  await page.getByRole("combobox", { name: "Модель", exact: true }).selectOption("test/gate")
+  await useGateModel(page)
   const check = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/rpc/loginom.runner/startCheck")
   await page.getByRole("button", { name: "Разрешить и запустить" }).click()
   const started = await check
@@ -187,6 +183,9 @@ async function openReport(page: Page, running = false) {
 test("Make improvements sends a new turn for the exact checked path and Allow once asks again", async ({ page, baseURL }, info) => {
   if (!baseURL) throw Error("Missing Playwright app URL")
   test.setTimeout(120_000)
+
+  const viewport = info.project.use.viewport
+  if (viewport) await page.setViewportSize(viewport)
 
   await withLoginomGate({ page, baseURL, scenario: "check", info }, async (gate) => {
     const original = (await gate.status()).check?.remote
@@ -225,6 +224,9 @@ test("Make improvements sends a new turn for the exact checked path and Allow on
     await screenshot(page, info, "04-question")
     await allow.click()
     await finishTurn(page, improvement.id, true)
+    await expect(page.getByText("Сохранение пакета завершено", { exact: true })).toBeVisible()
+    await expect(page.getByText("Файл сохранённого пакета найден", { exact: true })).toBeVisible()
+    await expect(page.getByText("сохранение пакета (нет подтверждения)", { exact: true })).toHaveCount(0)
     await screenshot(page, info, "05-changes")
 
     await editor(page).fill("Улучши ещё раз пакет Loginom по исходному пути " + exactPath)
