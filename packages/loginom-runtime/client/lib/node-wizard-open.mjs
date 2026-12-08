@@ -97,12 +97,29 @@ export function boundWizardDeactivationConfirmation(state,binding,requireControl
 }
 
 export async function openPreparedWizard(channel) {
- let s=await channel.observe({condition:'prepared graph available for settings',ready:s=>s.prepared_node_context?.verified===true
-  &&s.prepared_node_context.surface==='graph'&&s.wizard?.status==='absent'&&s.ui.dialogs.length===0&&s.ui.masks.length===0});
+ const graphReady=s=>s.prepared_node_context?.verified===true&&s.prepared_node_context.surface==='graph'
+  &&s.wizard?.status==='absent'&&s.ui.dialogs.length===0&&s.ui.masks.length===0;
+ let s=await channel.observe({condition:'prepared graph available for settings',ready:graphReady});
  // Closing the schema-inspection wizard clears Loginom's graph selection.
  // Restore only the bound node, then observe its settings before opening once.
  const settings=s=>s.prepared_node_context?.surface==='graph'&&s.wizard?.status==='absent'
   &&s.ui.elements.some(e=>e.tid===s.prepared_node_context.tid+';Setting'&&e.allowed_actions?.includes('begin_wizard'));
+ const body=(s,tid)=>s.ui.elements.filter(e=>e.tid===tid&&e.graph_node?.part==='body');
+ const before=s.prepared_node_context;
+ const bodies=body(s,before.tid);
+ if(!settings(s)&&before.locked===false&&bodies.length===1&&bodies[0].interaction?.state==='outside_viewport'
+  &&!s.ui.elements.some(e=>e.tid===before.tid+';Label;Label'&&e.graph_node?.part==='label'
+   &&e.interaction?.state==='point_observed'&&e.allowed_actions?.includes('click'))) {
+  // Closing a panel can leave the prepared node outside the visible canvas.
+  const document=s.dom_epoch?.document,canvas=s.graph_identity?.container_ref;
+  requireValue(document&&canvas,'Prepared graph viewport owner is missing');
+  await channel.revealGraphNode({target:'body'});
+  s=await channel.observe({condition:'prepared node visible before opening settings',ready:observed=>graphReady(observed)
+   &&observed.dom_epoch?.document===document&&observed.graph_identity?.container_ref===canvas
+   &&observed.prepared_node_context.locked===false
+   &&['document_id','workflow_id','node_id','tid'].every(k=>observed.prepared_node_context[k]===before[k])
+   &&body(observed,before.tid).some(e=>e.interaction?.state==='point_observed')});
+ }
  // A cancelled wizard can still be redrawing the graph: a strict no-gesture
  // stale refusal may rebind the same native body once (isPreparedBodyReplacement).
  if(!settings(s)) {
