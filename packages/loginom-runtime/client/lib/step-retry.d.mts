@@ -1,1 +1,1 @@
-export function stepWriteTool(name: string, args: unknown): boolean
+export function stepWriteTool(name: string, args: unknown, checkedTrial?: boolean): boolean

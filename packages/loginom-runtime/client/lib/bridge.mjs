@@ -1866,7 +1866,7 @@ export async function createBridge(config, session, { browserTransport: managedB
           }
         }
         if(!stepRetry)return dispatch();
-        const admitted=stepRetry.admit(name,args);
+        const admitted=stepRetry.admit(name,args,!!checkedCopy?.trialNode);
         if(admitted?.blocked)return withStepFields({isError:true,content:[{type:'text',text:
           admitted.retainedDraftChanged
             ? 'Resume is unavailable for operation_id '+admitted.blocked.operationId+'. '+editedDraftAdvice

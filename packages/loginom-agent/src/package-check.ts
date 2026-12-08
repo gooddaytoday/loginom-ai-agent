@@ -221,7 +221,7 @@ export function packageCheck(
   activeCheck: (sessionID: string) => Promise<SessionActivePrompt | undefined>,
   trial?: (source: typeof CheckedSource.Type, node: string, call: ToolContext) => Promise<TrialReceipt>,
 ): Info<typeof Input> {
-  const running = new Set<string>()
+  const running = new Map<string, Promise<void>>()
   return {
     name: checkToolName,
     description:
@@ -290,13 +290,17 @@ export function packageCheck(
           throw Error("PACKAGE_CHECK_TRIAL_NOT_GRANTED")
         const matches = entries.flatMap(({ workflow }) => workflow.nodes.filter((node) => node.guid === input.nodeGuid))
         if (matches.length !== 1) throw Error("PACKAGE_CHECK_INVALID_EVIDENCE")
-        if (!active.user?.id || running.has(call.sessionID)) throw Error("PACKAGE_CHECK_TRIAL_BUSY")
+        if (!active.user?.id) throw Error("PACKAGE_CHECK_TRIAL_BUSY")
         const key = improvementKey(call.sessionID, "trial:" + active.user.id + ":" + input.nodeGuid)
-        const previous = await ctx.storage.get(key)
-        if (Schema.is(TrialReceipt)(previous)) return { content: JSON.stringify(previous) }
-        if (previous || running.has(call.sessionID)) throw Error("PACKAGE_CHECK_TRIAL_UNCONFIRMED")
-        running.add(call.sessionID)
+        const earlier = running.get(call.sessionID)
+        const turn = Promise.withResolvers<void>()
+        running.set(call.sessionID, turn.promise)
         try {
+          await earlier
+          call.signal.throwIfAborted()
+          const previous = await ctx.storage.get(key)
+          if (Schema.is(TrialReceipt)(previous)) return { content: JSON.stringify(previous) }
+          if (previous) throw Error("PACKAGE_CHECK_TRIAL_UNCONFIRMED")
           await ctx.storage.set(key, { status: "started" })
           const outcome = await trial(checkedSource, input.nodeGuid, call).catch((error: unknown) => {
             call.signal.throwIfAborted()
@@ -308,7 +312,8 @@ export function packageCheck(
           await ctx.storage.set(key, receipt)
           return { content: JSON.stringify(receipt) }
         } finally {
-          running.delete(call.sessionID)
+          turn.resolve()
+          if (running.get(call.sessionID) === turn.promise) running.delete(call.sessionID)
         }
       }
 
