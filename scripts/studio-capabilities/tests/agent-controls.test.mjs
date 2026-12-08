@@ -47,7 +47,7 @@ function multicaFixture(t, configure = () => {}) {
   const dir = temp(t)
   const runtimes = [
     { id: "runtime-codex", name: "Codex (studio-local-work)", provider: "codex", status: "online" },
-    { id: "runtime-cursor", name: "Cursor (home-notebook)", provider: "cursor", status: "online" },
+    { id: "runtime-cursor", name: "Cursor (lg-pc)", provider: "cursor", status: "online" },
     { id: "runtime-runner-2", name: "Codex (lg-pc)", provider: "codex", status: "online" },
     { id: "runtime-runner-3", name: "Codex (runner-3)", provider: "codex", status: "online" },
   ]

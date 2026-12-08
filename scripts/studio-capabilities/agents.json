@@ -39,7 +39,7 @@
     "name": "Ревьюер кода Cursor",
     "provider": "cursor",
     "service_tier": "",
-    "runtime_name": "Cursor (home-notebook)",
+    "runtime_name": "Cursor (lg-pc)",
     "skills": ["review-bugbot", "review-security"]
   },
   {
