@@ -7,7 +7,7 @@ type Workflow = Awaited<ReturnType<typeof savedPackageSchema>>["workflows"][numb
 type Node = Workflow["nodes"][number]
 
 type HistorySettings = {
-  filter_conditions?: readonly NonNullable<Node["filter_conditions"]>[number][]
+  filter_conditions?: readonly Omit<NonNullable<Node["filter_conditions"]>[number], "field_kind">[]
   grouping_fields?: readonly NonNullable<Node["grouping_fields"]>[number][]
   hidden_filter_changed?: boolean
   text_import?: Node["text_import"] & { hidden_source_changed?: boolean }

@@ -14,6 +14,7 @@ export default function Packages(props: {
   uploadInterrupted: boolean
   actions: readonly PackageAction[]
   choose: () => void
+  openChat: (entry: Extract<PackageSelection, { kind: "loginom" }>) => void
   upload: (file?: File) => void
   variables: ReturnType<typeof watchPackageVariables>
   run: (action: PackageAction, entry: Extract<PackageSelection, { kind: "loginom" }>) => void
@@ -87,6 +88,9 @@ export default function Packages(props: {
                     <h2 class="text-16-medium">{entry.package.name}</h2>
                     <p class="text-12-regular text-text-weak">{entry.package.path}</p>
                   </div>
+                  <Show when={stageD}>
+                    <ui.Button onClick={() => props.openChat(entry)}>{ctx.t("packages.openChat")}</ui.Button>
+                  </Show>
                   <PackageViewButton
                     server={ctx.servers.get(entry.connection.server)}
                     path={entry.package.path}

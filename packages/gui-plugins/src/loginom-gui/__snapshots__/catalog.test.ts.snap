@@ -104,7 +104,7 @@ exports[`package-linter: catalog permissions and compatibility against the shipp
   "frontmatter": [
     "{",
     "  "name": "package-linter",",
-    "  "description": "Оценка качества пакета Loginom .lgp, когда нужны оценки структуры, заметок, наименований узлов и переменных, рекомендации и понятный отчёт рядом с исходником. Не предназначен для изменения сценария и вычислений.",",
+    "  "description": "Проверка сохранённой логики сценария Loginom и рекомендации по его улучшению. По отдельному запросу оценивает качество локального .lgp по рубрике и создаёт отчёт рядом с исходником.",",
     "  "compatibility": "Loginom AI Agent default bash/read/edit/write/skill; separately provisioned Python 3.9-3.11+lxml. Local .lgp file processing in chat; no active-scenario control. Optional read-only Help/diagnostics remain available under ordinary permissions.",",
     "  "metadata": {",
     "    "variant": "loginom-ai-agent",",
@@ -118,7 +118,7 @@ exports[`package-linter: catalog permissions and compatibility against the shipp
     "compatibility": "Работает с локальными .lgp и сохранёнными пакетами в Loginom.",
   },
   "rules": [
-    "Когда мастер «Проверить» предоставляет \`package_check\`, сначала прочитай снимок через этот инструмент, затем передай находки ему же. Он связывает замечания с настоящими GUID и открывает прочитанную версию на схеме. Для этой проверки не запускаются скрипты и не создаётся файл отчёта. Процедура оценки с баллами и Markdown-файлом ниже относится к отдельному запросу на оценку качества.",
+    "Когда мастер «Проверить и улучшить» предоставляет \`package_check\`, используй [проверку логики по сохранённому пакету](references/guided-review.md). Мастер передаёт эти же инструкции непосредственно модели. Для отдельного запроса на оценку качества с баллами и Markdown-файлом используй процедуру ниже.",
     "Используй обычные builtin bash/read/edit/write/skill с разрешениями среды. До D01 (inspect), чтения .lgp и создания отчёта выполни preflight из обязательного [Product runtime contract](references/product-runtime.md). Пути ниже разрешай от абсолютного skill base directory. Оценка качества — самостоятельная задача package-linter в профиле default. Не активируй package-docs или loginom-automation для оценки качества и её отчёта; управление активным сценарием не нужно. Правила среды выше навыка; при конфликте сообщи о нём.",
     "Результат — один \`<имя>_lint.md\` рядом с исходником. Python 3.9–3.11 и lxml; другие навыки и сервер не нужны. Используй [фиксированные правила и формулы](references/rubric.md), а при заполнении промежуточного файла — [формат решений](references/assessment.md).",
   ],

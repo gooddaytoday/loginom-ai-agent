@@ -164,7 +164,7 @@ test("7 · Каталог и своё", async ({ page, baseURL }, info) => {
       await openCatalog(page, "Каталог")
       const cards = page.getByRole("article")
 
-      for (const name of ["Построить сценарий Loginom", "Документировать", "Создать дашборд", "Проверить"]) {
+      for (const name of ["Построить сценарий Loginom", "Документировать", "Создать дашборд", "Проверить и улучшить"]) {
         await expect(cards.getByRole("heading", { name, exact: true })).toBeVisible()
       }
 

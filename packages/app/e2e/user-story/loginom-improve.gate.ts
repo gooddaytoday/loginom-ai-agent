@@ -46,7 +46,7 @@ async function fromPackage(page: Page, info?: TestInfo) {
   await page.getByRole("button", { name: "Из Loginom", exact: true }).click()
   await sales(page).click()
   await expect(page.getByRole("heading", { name: "Продажи.lgp", exact: true })).toBeVisible()
-  const improve = page.getByRole("button", { name: /^Улучшить/ })
+  const improve = page.getByRole("button", { name: "Открыть в чате", exact: true })
   await expect(improve).toBeEnabled()
   await expect(page.getByRole("region", { name: "Схема пакета" }).getByRole("button", { name: /Строки продаж/ })).toBeVisible()
 
@@ -59,6 +59,7 @@ async function fromPackage(page: Page, info?: TestInfo) {
   await expect(editor(page)).toContainText(exactPath)
   await expect(page.getByRole("button", { name: "Убрать пакет Продажи.lgp", exact: true })).toBeVisible()
   await expect(page).toHaveURL(/\/session\//)
+  await editor(page).fill("Улучши пакет Loginom по исходному пути " + exactPath + ". Внеси правки в рабочую копию.")
 }
 
 async function screenshot(page: Page, info: TestInfo, name: string) {
@@ -106,52 +107,31 @@ async function startTurn(page: Page) {
   return readAdmitted(await response.json()).data.id
 }
 
-test("Improve drafts from catalog, a package and its composer", async ({ page, baseURL }, info) => {
+test("one package review entry is available from the catalog, package and composer", async ({ page, baseURL }, info) => {
   if (!baseURL) throw Error("Missing Playwright app URL")
-  test.setTimeout(120_000)
-
   await withLoginomGate({ page, baseURL, scenario: "check", info }, async (gate) => {
-    await fromPackage(page, info)
-    const previous = page.url()
-    const improve = page.getByRole("group", { name: "Что сделать с пакетом" }).getByRole("button", { name: "Улучшить", exact: true })
-    await expect(improve).toBeVisible()
-    await editor(page).fill("")
-    await screenshot(page, info, "03-composer")
-    await improve.click()
-    await expect(editor(page)).toContainText(exactPath)
-    await expect(page).toHaveURL(previous)
-
-    await openPage(page, "catalog")
-    const card = page.getByRole("article").filter({ has: page.getByRole("heading", { name: "Улучшить", exact: true }) })
-    await card.scrollIntoViewIfNeeded()
-    const run = card.getByRole("button", { name: "Запустить", exact: true })
-    await expect(run).toBeEnabled()
-    await screenshot(page, info, "01-catalog")
-    await run.click()
-    await page.getByRole("dialog", { name: "Улучшить" }).getByRole("button", { name: "Запустить", exact: true }).click()
-    const folder = page.getByRole("dialog", { name: "Открыть проект", exact: true })
-    await expect(editor(page).or(folder).first()).toBeVisible()
-
-    if (await folder.isVisible()) await folder.getByRole("button", { name: "Выбрать папку", exact: true }).click()
-    await expect(editor(page)).toContainText("Внеси улучшения в пакет Loginom")
-    await expect(page).toHaveURL(/\/new-session\?/)
-    const draft = page.url()
-    await page.getByRole("button", { name: "Добавить изображения и файлы", exact: true }).click()
-    await page.getByRole("menuitem", { name: "Выбрать пакет из Loginom…", exact: true }).click()
+    await openPage(page, "packages")
+    await page.getByRole("button", { name: "Из Loginom", exact: true }).click()
     await sales(page).click()
-    await editor(page).fill("")
-    await improve.click()
+    await expect(page.getByRole("button", { name: /^Проверить и улучшить/ })).toBeEnabled()
+    await page.getByRole("button", { name: "Открыть в чате", exact: true }).click()
     await expect(editor(page)).toContainText(exactPath)
-    await expect(page).toHaveURL(draft)
+    const actions = page.getByRole("group", { name: "Что сделать с пакетом" })
+    await expect(actions.getByRole("button", { name: "Улучшить", exact: true })).toHaveCount(0)
+    await actions.getByRole("button", { name: "Проверить и улучшить", exact: true }).click()
+    await expect(page.getByRole("heading", { name: "Проверить и улучшить", exact: true })).toBeVisible()
+    await openPage(page, "catalog")
+    await expect(page.getByRole("heading", { name: "Улучшить", exact: true })).toHaveCount(0)
+    await expect(page.getByRole("heading", { name: "Проверить и улучшить", exact: true })).toBeVisible()
     expect((await gate.status()).improve).toBeUndefined()
   })
 })
 
 async function startCheck(page: Page) {
   await openPage(page, "catalog")
-  const card = page.getByRole("article").filter({ has: page.getByRole("heading", { name: "Проверить", exact: true }) })
+  const card = page.getByRole("article").filter({ has: page.getByRole("heading", { name: "Проверить и улучшить", exact: true }) })
   await card.getByRole("button", { name: "Запустить", exact: true }).click()
-  await page.getByRole("dialog", { name: "Проверить" }).getByRole("button", { name: "Запустить", exact: true }).click()
+  await page.getByRole("dialog", { name: "Проверить и улучшить" }).getByRole("button", { name: "Запустить", exact: true }).click()
   await page.getByRole("button", { name: "Из Loginom", exact: true }).click()
   await sales(page).click()
 
@@ -411,7 +391,7 @@ for (const mode of ["declined", "settings", "policy"] as const) {
       })
 
       const actions = page.getByRole("group", { name: "Что сделать с пакетом" })
-      await actions.getByRole("button", { name: "Проверить", exact: true }).click()
+      await actions.getByRole("button", { name: "Проверить и улучшить", exact: true }).click()
       expect(await authorizeCheck(page)).toBe(session)
       await expect(page.getByRole("heading", { name: "Проверка завершена", exact: true })).toBeVisible()
       await openReport(page)

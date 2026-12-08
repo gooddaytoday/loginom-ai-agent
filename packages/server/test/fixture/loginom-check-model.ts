@@ -20,6 +20,7 @@ export const findings = [
   },
   {
     observation: "Нет явной проверки пустых значений",
+    question: "Как учитывать записи без цены в итоговой выручке?",
     suggestion: "Проверять строки без цены или региона до расчёта.",
     nodeGuids: [ids.region, ids.city],
   },
@@ -69,6 +70,7 @@ export function checkModel(request: Parameters<Parameters<TestLLM.TestInterface[
     request.tools.map((tool) => tool.name),
     [checkToolName],
   )
+  assert(request.system.some((part) => part.text.includes("Проследи связи от источников") && part.text.includes("field_kind")))
   const user = request.messages.findLastIndex((message) => message.role === "user")
   const toolResults = request.messages.slice(user + 1).flatMap((message) =>
     message.role === "tool" ? message.content.filter((part) => part.name === checkToolName) : [],

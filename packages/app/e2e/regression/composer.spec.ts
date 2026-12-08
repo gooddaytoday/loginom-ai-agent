@@ -349,7 +349,7 @@ test("Loginom composer offers the package menu and shows an .lgp above the edito
   await expect(page.getByRole("button", { name: "Схема пакета", exact: true })).toBeVisible()
   await expect(actions.getByRole("button")).toContainText([
     "Example package action",
-    "Проверить",
+    "Проверить и улучшить",
     "Сравнить · Скоро",
     "Ещё",
   ])
@@ -406,7 +406,7 @@ for (const viewport of [
     const actions = page.getByRole("group", { name: "Что сделать с пакетом", exact: true })
     const document = actions.getByRole("button", { name: "Документировать", exact: true })
     await expect(document).toBeEnabled()
-    await expect(actions.getByRole("button", { name: "Проверить", exact: true })).toBeEnabled()
+    await expect(actions.getByRole("button", { name: "Проверить и улучшить", exact: true })).toBeEnabled()
     await view.editor.fill("Мои заметки")
     const draftURL = page.url()
     rpc.length = 0
@@ -428,8 +428,8 @@ for (const viewport of [
     await expect(page.getByRole("group", { name: "Формат документа" })).toBeVisible()
     expect(prompts).toEqual([])
     await page.goBack()
-    await actions.getByRole("button", { name: "Проверить", exact: true }).click()
-    await expect(page.getByRole("heading", { name: "Проверить", exact: true })).toBeVisible()
+    await actions.getByRole("button", { name: "Проверить и улучшить", exact: true }).click()
+    await expect(page.getByRole("heading", { name: "Проверить и улучшить", exact: true })).toBeVisible()
     await expect(page.getByText("Продажи.LGP · С компьютера", { exact: true })).toBeVisible()
     expect(prompts).toEqual([])
   })
@@ -483,7 +483,7 @@ test("Loginom Check prepares and sends the built-in skill with the package", asy
 
   await page.locator('input[type="file"]').setInputFiles(packageFixture)
   await view.editor.fill("Keep my notes")
-  await page.getByRole("button", { name: "Check", exact: true }).click()
+  await page.getByRole("button", { name: "Check and improve", exact: true }).click()
   await expect(view.editor).toContainText("Keep my notes")
   await expect(view.editor).toContainText(`@package-linter Check the Loginom package ${packageFixture.name}`)
   await expect(page.getByRole("button", { name: `Remove package ${packageFixture.name}` })).toBeVisible()
@@ -513,7 +513,7 @@ test("Loginom disables a package action when its skill is missing", async ({ pag
   await page.locator('input[type="file"]').setInputFiles(packageFixture)
   await view.editor.fill("Keep my notes")
 
-  const check = page.getByRole("button", { name: "Check", exact: true })
+  const check = page.getByRole("button", { name: "Check and improve", exact: true })
   const hint = "The package-linter skill is not available in this workspace."
   await expect(check).toBeDisabled()
   await expect(check).toHaveAccessibleDescription(hint)

@@ -13,6 +13,7 @@ const report: CheckReport = {
   findings: [
     {
       observation: "Repeated filter",
+      question: "Should the same date rule apply to both branches?",
       where: "Sales · Regions; Sales · Cities",
       suggestion: "Filter before splitting the branches.",
       nodeGuids: ["f6f7a460-ab0a-4b6c-88a5-d6c94f5f9c93", "c274db95-06a0-4bff-b821-aeeb49432a04"],

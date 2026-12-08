@@ -27,13 +27,14 @@ test("saved schema reads positions, endpoints and filter conditions from evaluat
   const threshold = await saved("fixtures/calibration/low-liquidity-companies/reference.lgp")
   expect(
     threshold.workflows.flatMap((workflow) => workflow.nodes.flatMap((node) => node.filter_conditions ?? [])),
-  ).toContainEqual({ field: "current_ratio", relation: "frtLess", join: "ctAnd", value: "1" })
+  ).toContainEqual({ field_kind: "input_field", field: "current_ratio", relation: "frtLess", join: "ctAnd", value: "1" })
 })
 
 test("saved schema keeps both bounds of an interval filter condition", async () => {
   const schema = await saved("tasks/analytic-business/observed-purchase-cohort-retention-business/reference.lgp")
   const conditions = schema.workflows.flatMap((workflow) => workflow.nodes.flatMap((node) => node.filter_conditions ?? []))
   expect(conditions).toContainEqual({
+    field_kind: "input_field",
     field: "age_month",
     relation: "frtBetween",
     join: "ctAnd",
@@ -41,7 +42,7 @@ test("saved schema keeps both bounds of an interval filter condition", async () 
     lower_bound: "0",
     upper_bound: "2",
   })
-  expect(conditions).toContainEqual({ field: "invoice_id", relation: "frtNotStartingWith", join: "ctAnd", value: "C" })
+  expect(conditions).toContainEqual({ field_kind: "input_field", field: "invoice_id", relation: "frtNotStartingWith", join: "ctAnd", value: "C" })
 })
 
 test("saved schema reports text-import settings without attributing them to other nodes", async () => {
@@ -266,4 +267,27 @@ test("window and saved links share endpoint GUIDs and only a matching table rece
     source: { ...windowLink.source, kind: "variables" },
     target: { ...windowLink.target, kind: "variables" },
   })
+})
+
+test("saved checks distinguish an explicit row-number filter from an unresolved field", async () => {
+  const saved = await savedWithNodes(`
+    <Item Name="FirstRows"><Component><Engine xsi:type="TBGFilterDataEngine"><Filter>
+      <Item RowNumberer="rnRowNumber" RelationType="frtLessOrEqual"><CompareValue>7</CompareValue></Item>
+      <Item RelationType="frtLessOrEqual"><CompareValue>7</CompareValue></Item>
+      <Item Name="Amount" RelationType="frtLessOrEqual"><CompareValue>7</CompareValue></Item>
+    </Filter></Engine></Component></Item>
+    <Item Name="Index"><Component><Engine xsi:type="TBGCalcData"><Expressions>
+      <Item Name="RowIndex" Expression="RowNum()"/>
+      <Item Name="ScriptIndex" Expression="return RowNum();"/>
+      <Item Name="Offset" Expression="return RowNum() + 1;"/>
+      <Item Name="Other" Expression="&quot;RowNum()&quot;"/>
+    </Expressions></Engine></Component></Item>`)
+  const [filter, calculator] = saved.workflows[0].nodes
+  expect(filter.filter_conditions?.map((condition) => condition.field_kind)).toEqual(["row_number", "unknown", "input_field"])
+  expect(calculator.calculated_fields).toEqual([
+    { field: "RowIndex", operation: "row_number" },
+    { field: "ScriptIndex", operation: "row_number" },
+    { field: "Offset", operation: "expression" },
+    { field: "Other", operation: "expression" },
+  ])
 })

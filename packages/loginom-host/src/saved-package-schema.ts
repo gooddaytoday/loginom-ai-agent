@@ -20,6 +20,7 @@ const node = Schema.Struct({
     Schema.Array(
       Schema.Struct({
         field: Schema.String,
+        field_kind: Schema.optionalKey(Schema.Literals(["input_field", "row_number", "unknown"])),
         relation: Schema.String,
         join: Schema.NullOr(Schema.String),
         value: Schema.NullOr(Schema.String),
@@ -40,6 +41,9 @@ const node = Schema.Struct({
   sorting_keys: Schema.optionalKey(Schema.Array(Schema.Struct({
     field: Schema.String,
     direction: Schema.Literals(["ascending", "descending", "unknown"]),
+  }))),
+  calculated_fields: Schema.optionalKey(Schema.Array(Schema.Struct({
+    field: Schema.String, operation: Schema.Literals(["row_number", "expression"]),
   }))),
   calculator_null_tests: Schema.optionalKey(Schema.Array(Schema.Struct({
     output: Schema.String,

@@ -1,4 +1,12 @@
 import { expect, test } from "bun:test"
+import { Schema } from "effect"
+import { Agent } from "@opencode/schema/agent"
+import { Session } from "@opencode/schema/session"
+import { SessionMessage } from "@opencode/schema/session-message"
+import { Tool } from "@opencode/schema/tool"
+import { CheckedPlan, CheckReport, checkToolName } from "@loginom-ai-agent/loginom-host/package-check-rpc"
+import { savedPackageSchema } from "@loginom-ai-agent/loginom-host/package-schema"
+import { salesCheckNodes, savedCheckFixture } from "../../loginom-host/test/package-check.fixture"
 import { checkedImprovementGuidance, checkKey, clearPackageCheck, improvementKey, packageCheck, verifyPlannedCall } from "../src/package-check"
 
 test("the checker separates supported fixes from optional advice and questions", () => {
@@ -77,4 +85,43 @@ test("a checked settings change requires the displayed parameters without unrela
   expect(() => verifyPlannedCall(plan, "dock_node_apply", args)).not.toThrow()
   for (const patch of [{ parameters: {} }, { inputs: [1] }, { mappings: [1] }, { target: { ...target, label: "Another change" } }])
     expect(() => verifyPlannedCall(plan, "dock_node_apply", { ...args, ...patch })).toThrow("OUTSIDE_PLAN")
+})
+
+test("the checked report binds every eligible edit and keeps questions outside the plan", async () => {
+  const signal = new AbortController().signal
+  const call = {
+    sessionID: Session.ID.create(), agent: Agent.ID.make("build"), messageID: SessionMessage.ID.create(),
+    id: Tool.CallID.make("call_review"), progress: async () => {}, signal,
+  }
+  const path = "/fixture/branches.lgp"
+  const records = new Map<string, Schema.Json>()
+  records.set(checkKey(call.sessionID), {
+    source: "loginom", sourcePath: path, name: "branches.lgp",
+    checkedSource: { path, generation: 1, sha256: "a".repeat(64), connection: "b".repeat(64) },
+    snapshot: await savedPackageSchema("branches.lgp", await savedCheckFixture(), signal),
+  })
+  const tool = packageCheck({ storage: { get: async (key) => records.get(key), set: async (key, value) => { records.set(key, value) } } },
+    async () => ({ steering: false, inherited: false, tools: [{ name: checkToolName, input: { operation: "read" } }] }))
+  const changes = [{ id: salesCheckNodes.city, label: "City totals" }, { id: salesCheckNodes.region, label: "Region totals" }]
+  const question = { observation: "Both branches filter by date", suggestion: "Confirm the intended time window",
+    nodeGuids: [salesCheckNodes.cityFilter, salesCheckNodes.regionFilter], question: "Which dates should each branch cover?" }
+  const { metadata } = await tool.execute({ operation: "report", findings: [
+    ...changes.map(({ id, label }) => ({ observation: "The branch aggregates revenue", suggestion: label,
+      nodeGuids: [id], edit: { mode: "rename_only" as const, label } })),
+    question,
+  ] }, call)
+  const report = Schema.decodeUnknownSync(CheckReport)(metadata?.packageCheck)
+  expect(report.findings.map((finding) => finding.edit?.nodeGuid ?? finding.question)).toEqual([
+    salesCheckNodes.city, salesCheckNodes.region, question.question,
+  ])
+  const plan = Schema.decodeUnknownSync(CheckedPlan)(records.get(improvementKey(call.sessionID, "report:" + report.planID)))
+  expect(plan.edits.map((edit) => edit.nodeGuid)).toEqual(changes.map((change) => change.id))
+  for (const edit of plan.edits) {
+    expect(() => verifyPlannedCall(plan, "dock_node_apply", {
+      mode: edit.mode, finish: "done", inputs: [], parameters: {},
+      target: { kind: "existing", ref: { node_id: edit.nodeGuid }, type: edit.nodeType, label: edit.mode === "rename_only" && edit.label },
+    })).not.toThrow()
+  }
+  await expect(tool.execute({ operation: "report", findings: [{ ...question, edit: { mode: "rename_only", label: "Changed" } }] }, call))
+    .rejects.toThrow("resolve the question")
 })

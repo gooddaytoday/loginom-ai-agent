@@ -42,6 +42,7 @@ export const CheckFindingInput = Schema.Struct({
   observation: shortText,
   suggestion: shortText,
   edit: Schema.optionalKey(ProposedEdit),
+  question: Schema.optionalKey(shortText),
   workflow: Schema.optionalKey(Schema.NonEmptyString.check(Schema.isMaxLength(1024))),
   nodeGuids: Schema.Array(nodeGuid).check(
     Schema.isMaxLength(16),
@@ -49,6 +50,7 @@ export const CheckFindingInput = Schema.Struct({
 })
 const CheckFinding = Schema.Struct({
   edit: Schema.optionalKey(CheckedEdit),
+  question: Schema.optionalKey(shortText),
   observation: shortText,
   suggestion: shortText,
   nodeGuids: CheckFindingInput.fields.nodeGuids,
