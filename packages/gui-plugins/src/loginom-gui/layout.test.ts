@@ -63,6 +63,7 @@ test.each([
   const workArea = { ...first.workArea, width }
   const display = { ...first, bounds: { ...first.bounds, width }, workArea }
   const app = { ...workArea, width: 1150 }
+
   for (const mode of ["startup", "show"] as const) {
     const plan = layout({ ...full, display, app, maximized: false }, mode, "win32")
     expect(plan.kind).toBe(kind)
@@ -88,6 +89,23 @@ test("explicit Show leaves room for 1280 CSS px without shrinking the chat below
   })
 })
 
+test.each([false, true])("macOS fills the work area on startup (second display: %s)", (extended) => {
+  const external = {
+    ...second,
+    bounds: { ...second.bounds, width: 1440 },
+    workArea: { ...second.workArea, width: 1440 },
+  }
+
+  const display = extended ? external : first
+  const snapshot = { ...full, others: extended ? [external] : [] }
+
+  const started = layout(snapshot, "startup", "darwin")
+
+  expect(started.target).toBe(display)
+  expect(started.browser).toEqual(display.workArea)
+  expect(layout(snapshot, "show", "darwin").browser.width).toBe(1280)
+})
+
 test("both modes use the target monitor scale and skip an undersized neighboring monitor", () => {
   for (const mode of ["startup", "show"] as const) {
     expect(layout({ ...full, others: [second] }, mode, "win32")).toEqual({
@@ -101,7 +119,7 @@ test("both modes use the target monitor scale and skip an undersized neighboring
       target: first,
       browser: { ...first.workArea, x: 313, width: 1288 },
     })
-    expect(layout({ ...full, others: [second] }, mode, "darwin").browser.width).toBe(1280)
+    expect(layout({ ...full, others: [second] }, mode, "darwin").target).toBe(first)
     expect(layout({ ...full, app: { ...full.app, width: 313 }, maximized: false }, mode, "linux")).toEqual({
       kind: "beside",
       target: first,
@@ -135,6 +153,7 @@ test("Linux converts to physical bounds at 2x and 1.25x without a rounding gap",
 test("Linux preserves the full monitor width without triggering Chromium's full-size window adjustment", () => {
   const bounds = { x: 0, y: 0, width: 1280, height: 900 }
   const target = { bounds, scaleFactor: 1 }
+
   const notWindows = () => {
     throw Error("Windows converter must not run on Linux")
   }
@@ -157,6 +176,7 @@ test.each([
   const bounds = { x: 1920, y: 0, width: 1280, height: 900 }
   const target = { bounds: { x: 1280, y: 0, width: 1920, height: 900 }, scaleFactor: 1 }
   const other = { bounds: { x: 0, y: 0, width, height }, scaleFactor }
+
   const notWindows = () => {
     throw Error("Windows converter must not run on Linux")
   }
