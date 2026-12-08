@@ -23,7 +23,7 @@
     "model": "gpt-6.2-sol",
     "thinking_level": "high",
     "service_tier": "default",
-    "runtime_name": "Codex (studio-local-work)",
+    "runtime_name": "Codex (runner-3)",
     "skills": ["ponytail", "tdd"]
   },
   {

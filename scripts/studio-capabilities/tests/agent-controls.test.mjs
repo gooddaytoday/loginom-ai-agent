@@ -37,7 +37,7 @@ test("dry-run reports service tier drift from a synthetic agent list", (t) => {
 const profiles = [
   ["Координатор Studio", "runtime-runner-2", "gpt-6.2-astra", "ultra", "default", ["ponytail"]],
   ["Исследователь Studio", "runtime-codex", "gpt-6.2-astra", "ultra", "default", ["loginom-automation-studio", "ponytail"]],
-  ["Разработчик Studio", "runtime-codex", "gpt-6.2-sol", "high", "default", ["ponytail", "tdd"]],
+  ["Разработчик Studio", "runtime-runner-3", "gpt-6.2-sol", "high", "default", ["ponytail", "tdd"]],
   ["Проверяющий Studio", "runtime-codex", "gpt-6.2-sol", "ultra", "default", ["loginom-automation-studio", "ponytail", "ponytail-review"]],
   ["Ревьюер кода Cursor", "runtime-cursor", "", "", "", ["review-bugbot", "review-security"]],
   ["Ревьюер кода Codex", "runtime-runner-3", "gpt-6.2-sol", "max", "default", []],
@@ -137,7 +137,7 @@ test("apply reconciles profile and skills drift, then verifies the resulting con
   assert.equal(state.writes.length, 3)
   assert.deepEqual(state.writes[0], [
     "agent", "update", "agent-2",
-    "--model", "gpt-6.2-sol", "--thinking-level", "high", "--service-tier", "default", "--runtime-id", "runtime-codex",
+    "--model", "gpt-6.2-sol", "--thinking-level", "high", "--service-tier", "default", "--runtime-id", "runtime-runner-3",
   ])
   assert.deepEqual(state.writes[1].slice(0, 5), ["agent", "skills", "set", "agent-2", "--skill-ids"])
   assert.deepEqual(state.writes[2], ["agent", "update", "agent-4", "--service-tier", ""])
