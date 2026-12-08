@@ -46,6 +46,7 @@ import {makeSavedPackageStateCode,parseSavedPackageState,readSavedPackageState,s
 import {compareSavedPackageGraph,makeSavedPackageGraphCode,makeSavedPackageReleaseCode,parseSavedPackageRead,readSavedPackageFacts,savedGraphMessage,savedNodeSettings,savedPackageReadRejected,savedPackageReleaseState} from './saved-package-graph.mjs';
 import { createStorageBinding, requireStorageDestination, withStorageIdentity,isServerDownloadTool } from './storage-policy.mjs';
 import { createBrowserRecovery, makeRecoveryPageProbeCode, parseRecoveryPageProbe } from './browser-recovery.mjs';
+import {checkedTrialRead} from './checked-trial.mjs';
 import {createPackageCopy, packageCopyPath, PackageCopyError} from './package-copy.mjs';
 import {createStepRetry,withStepFields} from './step-retry.mjs';
 import {runtimeCallTimeout} from '../../src/call-timeout.mjs';
@@ -1891,6 +1892,19 @@ export async function createBridge(config, session, { browserTransport: managedB
         const tool='dock_node_apply';
         const reply=await callTool({params:{name:tool,arguments:args}},extra,null,receipt);
         return presentDeliveredNode(boundedUserToolReply(reply,{tool,operationId:args.operation_id}),tool);
+      },
+      async runCheckedTrial(args,checked,options) {
+        return dockGate('dock_node_read',async()=>{
+          requirePreparedWorkspace(session.metadata);
+          const prepared=session.metadata.workspacePreparation.state;
+          const path=await copyForComparison();
+          await copies.verifyCheckedDraft(checked,path,options.signal);
+          const graph=await observeStep(prepared,options.signal,true);
+          const request=checkedTrialRead(prepared,graph,path,checked.trialNode,args.operation_id);
+          options.signal.throwIfAborted();
+          const result=await actionRuntime.startNodeApply(request,{readDefaults:{ports:[0],variablePorts:[]}});
+          return nodeResultReply(result,{userProfile:true,tool:'dock_node_read'});
+        });
       },
       async prepareCheckedPackage(args,checkedCopySHA256,extra) {
         return callTool({params:{name:'dock_prepare',arguments:args}},{...extra,checkedCopySHA256});

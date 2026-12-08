@@ -21,11 +21,11 @@ async function openCheck(page: Page) {
   await expect(page.getByRole("heading", { name: checkTitle, exact: true })).toBeVisible()
 }
 
-async function consent(page: Page) {
+async function consent(page: Page, remote = false) {
   const next = page.getByRole("button", { name: "Далее", exact: true })
   await expect(next).toBeEnabled()
   await next.click()
-  await expect(page.getByText("Запускать узлы, менять пакет", { exact: false })).toBeVisible()
+  await expect(page.getByText(remote ? "Создать рабочую копию пакета в Loginom" : "Запускать узлы, менять пакет", { exact: false })).toBeVisible()
   await useGateModel(page)
 }
 
@@ -111,7 +111,7 @@ test("Check reads local and Loginom packages and opens verified findings", async
       .getByRole("dialog")
       .getByRole("button", { name: /Продажи\.lgp/ })
       .click()
-    await consent(page)
+    await consent(page, true)
     await expect(page.getByText("Прочитает сохранённый пакет", { exact: false })).toBeVisible()
     await runCheck(page)
     await expect(report.getByRole("rowheader")).toHaveCount(3)

@@ -125,3 +125,37 @@ test("the checked report binds every eligible edit and keeps questions outside t
   await expect(tool.execute({ operation: "report", findings: [{ ...question, edit: { mode: "rename_only", label: "Changed" } }] }, call))
     .rejects.toThrow("resolve the question")
 })
+
+test("the wizard grants a trial on the selected checked source, once per output for that turn", async () => {
+  const signal = new AbortController().signal
+  const user = { id: SessionMessage.ID.create() }
+  const call = { sessionID: Session.ID.create(), messageID: SessionMessage.ID.create(), agent: Agent.ID.make("build"),
+    id: Tool.CallID.make("call_trial"), signal, progress: async () => {} }
+  const records = new Map<string, Schema.Json>()
+  const path = "/fixture/review.lgp"
+  const source = { path, generation: 2, sha256: "a".repeat(64), connection: "b".repeat(64) }
+  const stored = { name: "review.lgp", source: "loginom", sourcePath: path, checkedSource: source,
+    snapshot: await savedPackageSchema("review.lgp", await savedCheckFixture(), signal) }
+  const key = checkKey(call.sessionID)
+  const tools = [{ name: checkToolName, input: { operation: "read" } }]
+  const calls: string[] = []
+  const check = packageCheck({ storage: { get: async (key) => records.get(key),
+    set: async (key, value) => { records.set(key, value) } } }, async () => ({ user, tools, steering: false, inherited: false }),
+    async (checked, node) => {
+      expect(checked).toEqual(source)
+      calls.push(node)
+      return { status: "completed", copyPath: "/fixture/copy.lgp", nodeGuid: node, executionID: "calculation-1", rowCount: 0, columns: [] }
+    })
+  const trial = { operation: "trial" as const, nodeGuid: salesCheckNodes.city }
+  records.set(key, stored)
+  await expect(check.execute(trial, call)).rejects.toThrow("NOT_GRANTED")
+  records.set(key, { ...stored, trial: true })
+  await expect(check.execute({ ...trial, nodeGuid: "foreign" }, call)).rejects.toThrow("INVALID_EVIDENCE")
+  const result = await check.execute(trial, call)
+  expect(JSON.parse(String(result.content))).toMatchObject({ status: "completed", rowCount: 0 })
+  expect(await check.execute(trial, call)).toEqual(result)
+  expect(calls).toEqual([salesCheckNodes.city])
+  tools.push({ name: checkToolName, input: trial })
+  const report = await check.execute({ operation: "report", findings: [] }, call)
+  expect(Schema.decodeUnknownSync(CheckReport)(report.metadata?.packageCheck).trials).toHaveLength(1)
+})

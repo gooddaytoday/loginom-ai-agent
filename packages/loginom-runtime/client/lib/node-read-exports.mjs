@@ -1,4 +1,4 @@
-export function nodeReadExports(graph, target) {
+export function nodeReadExports(graph, target, { diagnostic = false } = {}) {
   const unavailable = () => Error("LOGINOM_EXPORT_PLAN_UNAVAILABLE");
   if (!graph?.nodes || !graph.links) throw unavailable();
   const nodes = new Map(graph.nodes.map(node => [node.guid, node]));
@@ -22,6 +22,8 @@ export function nodeReadExports(graph, target) {
 
     const node = nodes.get(guid);
     if (!node?.type || node.boundary_role === "input") throw unavailable();
+    if (diagnostic && /^(programming[.]|integration[.]|imports[.]database$)/.test(node.type))
+      throw Error("PACKAGE_CHECK_TRIAL_EXTERNAL_OPERATION");
     if (node.type.startsWith("exports.")) exports.push(node);
     else if (/^bg-vendor-icon-.*export/.test(node.type)) exports.push({ ...node, type: "exports.native" });
     else if (!node.type.includes(".") || ["control.loop", "control.supernode", "control.execute_node", "control.reference_node"].includes(node.type))

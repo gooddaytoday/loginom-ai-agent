@@ -10,6 +10,7 @@ export type CheckGoal = typeof CheckGoal.Type
 export const CheckRun = Schema.Struct({
   sessionID: Schema.NonEmptyString,
   goal: CheckGoal,
+  trial: Schema.optionalKey(Schema.Literal(true)),
   locale: Schema.Literals(["ru", "en"]),
   source: Schema.Union([
     Schema.Struct({ kind: Schema.Literal("loginom"), ...StoredPackage.fields }),
@@ -60,11 +61,11 @@ const CheckFinding = Schema.Struct({
 export const improveCheckMarker = "loginom.improveCheck"
 
 const sha256 = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$(?![\s\S])/))
-export const CheckedCopy = Schema.Struct({ path: StoredPackage.fields.path, sha256 })
+export const CheckedCopy = Schema.Struct({ path: StoredPackage.fields.path, sha256, trialNode: Schema.optionalKey(nodeGuid) })
 export type CheckedCopy = typeof CheckedCopy.Type
 
 export const CheckedSource = Schema.Struct({
-  ...CheckedCopy.fields,
+  path: StoredPackage.fields.path, sha256,
   generation: StoredPackage.fields.generation,
   connection: sha256,
 })
@@ -73,6 +74,14 @@ export const CheckedPlan = Schema.Struct({
   ...CheckedSource.fields,
   edits: Schema.Array(CheckedEdit).check(Schema.isMinLength(1), Schema.isMaxLength(20)),
 })
+
+export const TrialReceipt = Schema.Union([
+  Schema.Struct({ status: Schema.Literal("completed"), nodeGuid, nodeLabel: Schema.optionalKey(Schema.String), copyPath: StoredPackage.fields.path,
+    executionID: Schema.NonEmptyString, rowCount: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+    columns: Schema.Array(Schema.Struct({ name: Schema.String, type: Schema.String })) }),
+  Schema.Struct({ status: Schema.Literal("unconfirmed"), nodeGuid, nodeLabel: Schema.optionalKey(Schema.String), copyPath: Schema.optionalKey(StoredPackage.fields.path), reason: Schema.String }),
+])
+export type TrialReceipt = typeof TrialReceipt.Type
 
 export const CheckReport = Schema.Struct({
   name: Schema.String,
@@ -83,6 +92,7 @@ export const CheckReport = Schema.Struct({
   nodeCount: Schema.Number,
   packageGuid: Schema.NullOr(Schema.String),
   findings: Schema.Array(CheckFinding),
+  trials: Schema.optionalKey(Schema.Array(TrialReceipt)),
 })
 export type CheckReport = typeof CheckReport.Type
 

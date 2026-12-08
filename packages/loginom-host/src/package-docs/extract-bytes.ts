@@ -433,6 +433,12 @@ function nodeEntry(identity: SavedNode, path: string, depth: number, includeText
       !column.hasAttribute("SortDirection") || order === "sdAsc" ? "ascending" : order === "sdDesc" ? "descending" : "unknown"
     return field ? [{ field, direction }] : []
   })
+  const duplicateColumns = engine_type === "TBGDuplicatesEngine" ? items(child(component, "InputSockets")).flatMap((input) =>
+    items(child(child(child(input, "Socket"), "DataSource"), "ColumnDefs")).flatMap((column) => {
+      const field = column.getAttribute("InputColumnInfoName") || column.getAttribute("Name")
+      const usage = column.getAttribute("UsageType")
+      return field && usage ? [{ field, usage }] : []
+    })) : []
   const point = child(node, "Position")
   const left = point?.getAttribute("Left"), top = point?.getAttribute("Top")
   const position = left?.trim() && top?.trim() && Number.isFinite(Number(left)) && Number.isFinite(Number(top))
@@ -480,6 +486,7 @@ function nodeEntry(identity: SavedNode, path: string, depth: number, includeText
       field: entry.Name,
       operation: /^\s*(?:return[ \t]+)?RowNum\(\s*\)[ \t]*;?\s*$/.test(entry.Expression) ? "row_number" as const : "expression" as const,
     })) } : {}),
+    ...(duplicateColumns.length ? { duplicate_columns: duplicateColumns } : {}),
     ...(calculatorNullTests.length ? { calculator_null_tests: calculatorNullTests } : {}),
     vendor_guid: node.getAttribute("VendorGuid") ?? "",
     input_ports: ports("InputPorts"), output_ports: ports("OutputPorts"), service_input_ports: ports("ServiceInputPorts"), service_output_ports: ports("ServiceOutputPorts"),
@@ -493,6 +500,7 @@ function nodeEntry(identity: SavedNode, path: string, depth: number, includeText
 }
 
 type Workflow = {
+  variable_source_guid?: string
   workflow_nodes: ReturnType<typeof nodeEntry>[]
   links: { source_node_guid: string; source_port_guid: string; target_node_guid: string; target_port_guid: string;
     source_label: string; target_label: string; source_port_name: string; target_port_name: string; readable: string }[]
@@ -534,7 +542,9 @@ function workflow(graph: SavedWorkflow, path: string, includeTextImport: boolean
     const text = [...new Set(texts)].join(" ").trim()
     return text ? [text] : []
   })
-  return { workflow_nodes, links, hierarchy, notes, submodels }
+  const variables = items(child(graph.root, "ServiceNodes")).filter((node) => node.getAttribute("Name") === "VariablesNode")
+  const source = variables.length === 1 && variables[0].getAttribute("Guid")
+  return { workflow_nodes, links, hierarchy, notes, submodels, ...(source && { variable_source_guid: source }) }
 }
 
 function leadingText(element: XmlElement) {
