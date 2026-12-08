@@ -3,6 +3,7 @@ interface CheckedNode {
   boundary_role?: string
   filter_conditions?: readonly {
     field: string
+    field_kind?: "input_field" | "row_number" | "unknown"
     relation: string
     value: string | null
     lower_bound?: string | null

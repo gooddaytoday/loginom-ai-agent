@@ -11,7 +11,7 @@ import { Icon } from "@opencode/ui/icon"
 import { IconButton } from "@opencode/ui/icon-button"
 import { Tooltip } from "@opencode/ui/tooltip"
 import { createMemo, createSignal, For, onCleanup, Show, type Accessor, type Signal } from "solid-js"
-import { checkAction, improveAction, stageDEntriesEnabled, upcomingPackageActions } from "./catalog"
+import { checkAction, stageDEntriesEnabled, upcomingPackageActions } from "./catalog"
 import type { CheckConversation } from "./package-check/machine"
 import type { PackageAction, PackageSelection, RemotePackageSelection } from "./contract"
 import type definition from "./index"
@@ -23,7 +23,7 @@ const packageFile = {
   matches: (filename: string) => filename.toLowerCase().endsWith(".lgp"),
 } satisfies ComposerFileType
 
-const legacyCatalogActions = ["composerImprove", "composerCompare"] as const
+const legacyCatalogActions = ["composerCompare"] as const
 
 export function registerComposer(
   ctx: Parameters<Plugin.Setup<typeof definition>>[0],
@@ -280,24 +280,6 @@ export function registerComposer(
                   if (!(await guard.verify(entry)) || selection() !== entry) return
 
                   if (current && ctx.sessions.current()?.visit !== current.visit) return
-
-                  if (action.id === improveAction.id) {
-                    const prompt = ctx.t("composerImprovePrompt", { path: JSON.stringify(entry.package.path) })
-                    const screen = !input.isNewSession && ctx.screen.current()
-
-                    if (screen) {
-                      screen.composer.insert(prompt)
-                      screen.composer.focus()
-
-                      return
-                    }
-
-                    if (input.hasSkill("loginom-automation")) {
-                      input.appendSkillPrompt("loginom-automation", prompt)
-
-                      return
-                    }
-                  }
 
                   packages.run(action, entry, current && current.server.id === entry.connection.server ? current : undefined)
                 }}

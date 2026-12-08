@@ -21,7 +21,7 @@ for (const width of [1280, 390]) {
 
     if (width === 1280) {
       const headers = result.getByRole("columnheader")
-      await expect(headers).toHaveText(["Observation", "Where", "What you can do"])
+      await expect(headers).toHaveText(["Observation", "Where", "Recommendation"])
 
       for (const header of await headers.all()) {
         const bounds = await header.boundingBox()
@@ -35,14 +35,17 @@ for (const width of [1280, 390]) {
     await link.click()
     await expect(page.getByText("Repeated filter: 2 nodes", { exact: true })).toBeVisible()
     // A report containing only observations remains readable without an executable action.
-    await expect(result.getByRole("button", { name: "Make improvements" })).toHaveCount(0)
+    await expect(result.getByRole("button", { name: "Discuss edits in chat" })).toHaveCount(0)
     await page.getByRole("button", { name: "Show an actionable report" }).click()
+    await expect(result).toContainText("Findings — 3 · Planned edits — 1")
+    await expect(result.getByText("Planned edit", { exact: true })).toHaveCount(1)
+    await expect(result.getByText("Needs clarification", { exact: true })).toHaveCount(1)
     await expect(result).toContainText("Regional sales")
-    await result.getByRole("button", { name: "Make improvements" }).click()
+    await result.getByRole("button", { name: "Discuss edits in chat" }).click()
     await expect(page.getByText("Conversation opened", { exact: true })).toBeVisible()
     await page.getByRole("button", { name: "Show a clean report" }).click()
     await expect(result.getByRole("heading", { name: "No findings in the settings reviewed" })).toBeVisible()
     await expect(link).toHaveCount(0)
-    await expect(result.getByRole("button", { name: "Make improvements" })).toHaveCount(0)
+    await expect(result.getByRole("button", { name: "Discuss edits in chat" })).toHaveCount(0)
   })
 }

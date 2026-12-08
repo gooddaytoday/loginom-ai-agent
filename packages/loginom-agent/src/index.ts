@@ -1,3 +1,5 @@
+/// <reference path="./guided-review.d.ts" />
+
 import { conversationPackageAction, localPackageUploadPermission, packagePermissionAction, serverPackageCopyPermission } from "@loginom-ai-agent/product/permissions"
 // Loginom AI Agent product plugin. Core runs it as a built-in server plugin: last in `post`, with a guarded and
 // reserved ID (seam U1, `packages/core/src/plugin/product.ts`). The Host itself belongs to the server process
@@ -49,6 +51,7 @@ import { ServiceHost } from "./host"
 import { windowsRpc } from "./windows-rpc"
 import { localFiles } from "./local-file"
 import { nodeOutputRpc, readNodeOutput, type ReadNodeOutputMessage } from "./node-output"
+import guidedReview from "../../product/skills/package-linter/references/guided-review.md" with { type: "text" }
 import { checkAfterCopyRefusal, checkedImprovementGuidance, checkKey, checkPrompt, clearPackageCheck, decodeCheck, improvementKey, packageCheck, prepareCheck } from "./package-check"
 import { CheckedPlan, improveCheckMarker } from "@loginom-ai-agent/loginom-host/package-check-rpc"
 import { packageDocs } from "./package-docs"
@@ -772,6 +775,10 @@ export default (
         } else delete event.tools[connectionRequiredTool]
       }
       offered.set(event.sessionID, new Set(Object.keys(event.tools)))
+      if (current.profile === "package-check") {
+        event.system.push({ type: "text", text: guidedReview })
+        return
+      }
       dock.system(event.sessionID).forEach((text) => event.system.push({ type: "text", text }))
       if (current.task && !current.inherited && !current.steering) {
         const guidance = await checkedImprovementGuidance(ctx.storage, event.sessionID, current.task)

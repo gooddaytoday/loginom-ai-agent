@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { readdirSync } from "node:fs"
-import { bundledItems } from "./catalog"
+import { bundledItems, catalogItems } from "./catalog"
 import en from "./i18n/en"
 import ru from "./i18n/ru"
 
@@ -20,7 +20,7 @@ const permissions = {
   "loginom-dashboard": ["2. Вызови `dashboard_draft`", "4. Публикуй только", "- Вызывай `dashboard_delete` только"],
   "package-docs": ["- Не создавать, не изменять", "- Не открывать браузер", "- Не искать и не скачивать", "  `package_docs_run`."],
   "package-linter": [
-    "Когда мастер «Проверить» предоставляет",
+    "Когда мастер «Проверить и улучшить» предоставляет",
     "Используй обычные builtin",
     "Результат — один `<имя>_lint.md`",
   ],
@@ -47,3 +47,10 @@ for (const { id } of bundledItems) {
     expect({ frontmatter: frontmatter.trim().split("\n"), rules, en: copy(en), ru: copy(ru) }).toMatchSnapshot()
   })
 }
+
+test("package analysis has one guided entry", () => {
+  const ids = catalogItems.map((item) => String(item.id))
+  expect(ids).toContain("package-linter")
+  expect(ids).not.toContain("package-improve")
+  expect(ru["catalog.item.package-linter.title"]).toBe("Проверить и улучшить")
+})

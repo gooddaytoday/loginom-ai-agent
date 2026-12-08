@@ -24,6 +24,7 @@ const settings = {
       const [condition] = node.filter_conditions ?? []
       return (
         node.filter_conditions?.length === 1 &&
+        (condition.field_kind === undefined || condition.field_kind === "input_field") &&
         named(condition.field) &&
         Object.hasOwn(relations, condition.relation) &&
         condition.value != null &&

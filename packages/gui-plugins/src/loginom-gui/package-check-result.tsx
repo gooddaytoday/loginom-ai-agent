@@ -19,6 +19,8 @@ export function PackageCheckResult(props: {
   const t = props.t
   const edits = () => props.report.findings.flatMap((finding) => finding.edit ? [finding.edit] : [])
 
+  const canPlan = () => props.report.source === "file" || Boolean(props.report.sourceVerified && props.report.planID)
+
   return (
     <section class="flex min-w-0 flex-col gap-3" aria-label={t("docs.result")}>
       <div>
@@ -32,6 +34,7 @@ export function PackageCheckResult(props: {
         </p>
       </div>
       <Show when={props.report.findings.length}>
+        <p class="font-medium">{t("check.summary", { findings: props.report.findings.length, edits: canPlan() ? edits().length : 0 })}</p>
         <table class="block w-full text-left text-sm sm:table sm:table-fixed">
           <thead class="max-sm:sr-only">
             <tr class="border-b border-border-weak-base">
@@ -78,15 +81,16 @@ export function PackageCheckResult(props: {
                     </Show>
                   </td>
                   <td class="block break-words px-2 pb-2 sm:table-cell sm:pt-2">
-                    <span class="font-medium sm:hidden">{t("check.suggestion")} </span>
+                    <p class="font-medium">{t(finding.edit && canPlan() ? "check.editStatus" : finding.question ? "check.questionStatus" : "check.adviceStatus")}</p>
                     {finding.suggestion}
+                    <Show when={finding.question}>{(question) => <p class="mt-1">{question()}</p>}</Show>
                   </td>
                 </tr>
               )}
             </For>
           </tbody>
         </table>
-        <Show when={edits().length && (props.report.source === "file" || props.report.sourceVerified && props.report.planID)}>
+        <Show when={edits().length && canPlan()}>
           <div class="flex min-w-0 flex-col gap-2">
             <h3 class="font-medium">{t("check.planned")}</h3>
             <ul class="list-disc break-words pl-5">
@@ -95,10 +99,11 @@ export function PackageCheckResult(props: {
                 : <>{edit.before} — {edit.description}
                   <details><summary>{t("check.parametersDetail")}</summary>
                     <pre class="whitespace-pre-wrap break-words text-xs">{JSON.stringify(edit.parameters, null, 2)}</pre>
-                  </details></>}</li>}</For>
+                  </details></>}
+                <p class="text-text-weak">{t(edit.mode === "rename_only" ? "check.confirmCaption" : "check.confirmSettings")}</p></li>}</For>
             </ul>
             <Button type="button" class="self-start" variant="neutral" onClick={props.improve}>
-              {t("check.improve")}
+              {t(props.report.source === "file" ? "check.discussEdits" : "check.improve")}
             </Button>
           </div>
         </Show>

@@ -445,8 +445,13 @@ function nodeEntry(identity: SavedNode, path: string, depth: number, includeText
   const filter_conditions = filter ? items(filter).map((item) => {
     const lower_bound = operand(item, "CompareValueLowerBound")
     const upper_bound = operand(item, "CompareValueUpperBound")
+    const field = item.getAttribute("Name") ?? ""
+    const marker = item.getAttribute("RowNumberer")
+    const field_kind = marker === "rnRowNumber" && !field ? "row_number" as const
+      : !marker && field ? "input_field" as const : "unknown" as const
     return {
-      field: item.getAttribute("Name") ?? "",
+      field,
+      field_kind,
       relation: item.getAttribute("RelationType") ?? "",
       join: item.getAttribute("ConcatenationType") || null,
       value: operand(item, "CompareValue"),
@@ -471,6 +476,10 @@ function nodeEntry(identity: SavedNode, path: string, depth: number, includeText
     ...(filter_conditions ? { filter_conditions } : {}),
     ...(grouping ? { grouping_fields: grouping } : {}),
     ...(sortingKeys ? { sorting_keys: sortingKeys } : {}),
+    ...(expressions.length ? { calculated_fields: expressions.filter((entry) => entry.Name).map((entry) => ({
+      field: entry.Name,
+      operation: /^\s*(?:return[ \t]+)?RowNum\(\s*\)[ \t]*;?\s*$/.test(entry.Expression) ? "row_number" as const : "expression" as const,
+    })) } : {}),
     ...(calculatorNullTests.length ? { calculator_null_tests: calculatorNullTests } : {}),
     vendor_guid: node.getAttribute("VendorGuid") ?? "",
     input_ports: ports("InputPorts"), output_ports: ports("OutputPorts"), service_input_ports: ports("ServiceInputPorts"), service_output_ports: ports("ServiceOutputPorts"),

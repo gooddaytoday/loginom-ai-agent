@@ -27,7 +27,7 @@ import { batch, createMemo, createSignal, lazy, onCleanup, Show, Suspense, type 
 import { unwrap } from "solid-js/store"
 import setupAppVerified from "./app-verified"
 import closeConversation from "./close-conversation"
-import { checkAction, documentAction, improveAction, isReady, stageDEntriesEnabled } from "./catalog"
+import { checkAction, documentAction, isReady, stageDEntriesEnabled } from "./catalog"
 import { registerComposer } from "./composer"
 import {
   DashboardLink,
@@ -224,7 +224,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     }
   }
 
-  const openImprove = async (selection: RemotePackageSelection) => {
+  const openPackageChat = async (selection: RemotePackageSelection) => {
     const server = ctx.servers.get(selection.connection.server)
 
     if (!server) return
@@ -243,7 +243,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
       if (!directory) throw Error("Loginom conversation directory unavailable")
 
       const session = await server.client.session.create(
-        { title: `${ctx.t("composerImprove")} · ${selection.package.name}`, agent: "build", location: { directory } },
+        { title: `${ctx.t("packages.openChat")} · ${selection.package.name}`, agent: "build", location: { directory } },
         { signal },
       )
 
@@ -253,7 +253,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
         kind: "draft-prompt",
         server: server.id,
         sessionID: session.id,
-        prompt: ctx.t("composerImprovePrompt", { path: JSON.stringify(selection.package.path) }),
+        prompt: ctx.t("packages.chatContext", { path: JSON.stringify(selection.package.path) }),
       })
       builtinContext(ctx).tabs.open({ server: server.id, id: session.id }, {
         focus: true,
@@ -290,18 +290,6 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
         },
       }))
 
-      onCleanup(picker.register({
-        id: improveAction.id,
-        get title() {
-          return ctx.t("composerImprove")
-        },
-        get description() {
-          return ctx.t("catalog.item.package-improve.description")
-        },
-        run(input) {
-          if (input.kind === "loginom") void openImprove(input)
-        },
-      }))
     }
 
     if (!isReady(documentAction)) return
@@ -695,6 +683,9 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
             emptyHint={ctx.t(restored().emptyHint)}
             uploadInterrupted={uploadWarnings().has(activePackages()?.ownerPath)}
             actions={actions()}
+            openChat={async (entry) => {
+              if ((await guard.verify(entry)) && guard.visible() === entry) await openPackageChat(entry)
+            }}
             choose={() => open({ select: selectPackage })}
             upload={(file) => {
               const ownerPath = activePackages()?.ownerPath

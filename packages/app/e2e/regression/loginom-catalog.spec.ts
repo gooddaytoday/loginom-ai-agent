@@ -38,8 +38,7 @@ test("the catalog filters bundled actions and skills and resets filters when swi
   await expect(page.getByText("Действие выполняет шаги с пакетом", { exact: false })).toBeVisible()
   await expect(cards.getByRole("heading")).toHaveText([
     "Документировать",
-    "Проверить",
-    "Улучшить",
+    "Проверить и улучшить",
     "Проверить на эталоне",
     "Сравнить версии",
     "Собрать пакет из SQL",

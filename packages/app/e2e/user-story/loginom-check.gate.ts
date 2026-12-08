@@ -3,7 +3,7 @@ import { rename, writeFile } from "node:fs/promises"
 import path from "node:path"
 import { gateScreenshot, useGateModel, withLoginomGate } from "../utils/loginom-gate"
 
-const checkTitle = "Проверить"
+const checkTitle = "Проверить и улучшить"
 
 const sales = "Продажи.lgp"
 
@@ -57,7 +57,7 @@ test("Check reads local and Loginom packages and opens verified findings", async
 
     await page.getByLabel("С компьютера", { exact: true }).setInputFiles(localFile)
     await expect(page.getByLabel("На что обратить внимание").locator("option")).toHaveText([
-      "Понятность структуры",
+      "Логика сценария и результаты",
       "Повторяющиеся преобразования",
       "Названия и организация",
     ])
@@ -101,7 +101,7 @@ test("Check reads local and Loginom packages and opens verified findings", async
     await page.getByRole("button", { name: "Вернуться к разговору" }).click()
     await expect(page.getByRole("heading", { name: "Проверка завершена", exact: true })).toBeVisible()
     const localStatus = await gate.status()
-    await page.getByRole("button", { name: "Внести улучшения" }).click()
+    await page.getByRole("button", { name: "Обсудить правки в чате" }).click()
     await expect(gate.editor).toContainText("Внести улучшения в сценарий «Продажи.lgp»")
     expect((await gate.status()).check?.modelRequests).toBe(localStatus.check?.modelRequests)
 
