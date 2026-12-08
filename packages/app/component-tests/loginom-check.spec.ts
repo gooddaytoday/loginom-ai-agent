@@ -5,7 +5,7 @@ const fixtures = {
   plugin: sourceURL(new URL("../../gui-plugins/src/loginom-gui/package-check.fixture.tsx", import.meta.url)),
 }
 
-for (const width of [1440, 390]) {
+for (const width of [1280, 390]) {
   story(`check report links node findings and handles a clean package at ${width}px`, async ({ mount, page }) => {
     await page.setViewportSize({ width, height: 900 })
     await mount("ui-line-comment--editor")
@@ -19,7 +19,7 @@ for (const width of [1440, 390]) {
     await expect(result).toContainText("nodes read: 2")
     await expect(result).toContainText("Missing module note")
 
-    if (width === 1440) {
+    if (width === 1280) {
       const headers = result.getByRole("columnheader")
       await expect(headers).toHaveText(["Observation", "Where", "What you can do"])
 
@@ -34,6 +34,10 @@ for (const width of [1440, 390]) {
     await expect(link).toHaveCount(1)
     await link.click()
     await expect(page.getByText("Repeated filter: 2 nodes", { exact: true })).toBeVisible()
+    // A report containing only observations remains readable without an executable action.
+    await expect(result.getByRole("button", { name: "Make improvements" })).toHaveCount(0)
+    await page.getByRole("button", { name: "Show an actionable report" }).click()
+    await expect(result).toContainText("Regional sales")
     await result.getByRole("button", { name: "Make improvements" }).click()
     await expect(page.getByText("Conversation opened", { exact: true })).toBeVisible()
     await page.getByRole("button", { name: "Show a clean report" }).click()

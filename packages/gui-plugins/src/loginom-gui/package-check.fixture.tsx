@@ -31,15 +31,22 @@ export const packageCheckPlugin: Entry = {
         render: () => {
           const [event, setEvent] = createSignal("")
           const [empty, setEmpty] = createSignal(false)
+          const [actionable, setActionable] = createSignal(false)
+          const withEdit: CheckReport = { ...report, findings: [...report.findings, {
+            observation: "The group title omits its dimension", suggestion: "Name the grouping by region.",
+            where: "Sales · Group", nodeGuids: ["e6f7a460-ab0a-4b6c-88a5-d6c94f5f9c94"],
+            edit: { mode: "rename_only", nodeType: "transform.group_data", nodeGuid: "e6f7a460-ab0a-4b6c-88a5-d6c94f5f9c94", before: "Group", label: "Regional sales" },
+          }] }
 
           return (
             <div class="w-full max-w-3xl px-3">
               <PackageCheckResult
-                report={empty() ? { ...report, findings: [] } : report}
+                report={empty() ? { ...report, findings: [] } : actionable() ? withEdit : report}
                 t={ctx.t}
                 show={({ text, nodeGuids }) => setEvent(`${text}: ${nodeGuids.length} nodes`)}
                 improve={() => setEvent("Conversation opened")}
               />
+              <button type="button" onClick={() => setActionable(true)}>Show an actionable report</button>
               <button type="button" onClick={() => setEmpty(true)}>
                 Show a clean report
               </button>

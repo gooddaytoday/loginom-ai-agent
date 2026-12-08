@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test"
-import { checkedImprovementGuidance, checkKey, clearPackageCheck, improvementKey, packageCheck } from "../src/package-check"
+import { checkedImprovementGuidance, checkKey, clearPackageCheck, improvementKey, packageCheck, verifyPlannedCall } from "../src/package-check"
 
 test("the checker separates supported fixes from optional advice and questions", () => {
-  const tool = packageCheck({ storage: { get: async () => undefined } }, async () => undefined)
+  const tool = packageCheck({ storage: { get: async () => undefined, set: async () => {} } }, async () => undefined)
 
   expect(tool.description).toContain("Distinguish confirmed defects from optional advice and questions to verify.")
 })
@@ -49,4 +49,21 @@ test("deleting a conversation clears its check and every page of improvement bin
   }, "sales")
 
   expect([...records.keys()]).toEqual([neighbor, otherSnapshot])
+})
+
+test("checked edits bind the exact target, caption and finish without narrowing ordinary chat", async () => {
+  const edit = { mode: "rename_only", nodeGuid: "34797285-749b-48cc-b365-e237427a1120", nodeType: "transform.sorting", before: "Order", label: "Sorted rows" }
+  const plan = { path: "/fixture/sales.lgp", sha256: "1".repeat(64), connection: "2".repeat(64), generation: 1, edits: [edit] }
+  const target = { kind: "existing", ref: { node_id: edit.nodeGuid }, type: edit.nodeType, label: edit.label }
+  const args = { target, mode: edit.mode, finish: "done" }
+  expect(() => verifyPlannedCall(plan, "dock_node_apply", args)).not.toThrow()
+  for (const patch of [{ mode: "keys" }, { finish: "execute" }, { target: { ...target, label: "Something else" } },
+    { target: { ...target, ref: { node_id: "foreign" } } }]) {
+    expect(() => verifyPlannedCall(plan, "dock_node_apply", { ...args, ...patch })).toThrow("OUTSIDE_PLAN")
+    expect(() => verifyPlannedCall(undefined, "dock_node_apply", { ...args, ...patch })).not.toThrow()
+  }
+  expect(() => verifyPlannedCall(plan, "dock_node_delete", args)).toThrow("OUTSIDE_PLAN")
+  const guidance = await checkedImprovementGuidance({ get: async () => plan }, "sales", "edit")
+  expect(guidance).toContain(JSON.stringify([edit]))
+  expect(guidance).toContain("Report persistence only if verified")
 })

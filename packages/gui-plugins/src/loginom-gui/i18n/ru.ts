@@ -810,6 +810,8 @@ export default {
   "check.observation": "Наблюдение",
   "check.where": "Где",
   "check.suggestion": "Что можно сделать",
+  "check.planned": "Что изменится",
+  "check.rename": "Переименовать «{{before}}» в «{{after}}»",
   "check.improve": "Внести улучшения",
   "check.improvePrompt": "Внести улучшения в сценарий «{{name}}» по замечаниям проверки.",
   "check.improveRecheck": "Проверьте пакет заново, чтобы внести улучшения.",

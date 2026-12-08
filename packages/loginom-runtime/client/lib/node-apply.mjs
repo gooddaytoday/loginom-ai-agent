@@ -9,7 +9,7 @@ import {verifiedNativeReadRefusal,verifiedExportReadRefusal,verifiedJavascriptUi
 import {verifiedJavascriptExistingSchemaRefusal} from './javascript-existing-schema-refusal.mjs';
 import {verifiedJavascriptWizardRefusal} from './javascript-wizard-recovery.mjs';
 import {verifiedJavascriptSourcePolicyRefusal,verifiedJavascriptEffectsSourceRefusal,JAVASCRIPT_EFFECTS_REQUIRE_DECLARED_OUTPUT} from './javascript-source-policy-refusal.mjs';
-import {NODE_RENAME_MODE, NODE_ADD_ONLY_MODE, NODE_CONTRACT_REVISION, validateNodeTargetRequest} from './node-contracts.mjs';
+import {NODE_RENAME_MODE, NODE_ADD_ONLY_MODE, NODE_TYPES, NODE_CONTRACT_REVISION, validateNodeTargetRequest} from './node-contracts.mjs';
 import {NODE_READ_MODE,nodeReadHandler,isUnchangedTextImportExecution,isUnchangedTransformExecution} from './node-read-contract.mjs';
 
 const stable = v => Array.isArray(v) ? v.map(stable) : v && typeof v === 'object'
@@ -76,7 +76,7 @@ export function validateNodeApplyRequest(request, handlers, {fresh=false}={}) {
     const rename=request.mode===NODE_RENAME_MODE;
     requireValue(request.parameters && !Array.isArray(request.parameters) && typeof request.parameters==='object' && !Object.keys(request.parameters).length, 'Invalid '+request.mode+' parameters: expected an empty object');
     object(request.read,['ports','sample_rows','require_exact_numbers',...(Object.hasOwn(request.read??{},'variable_ports')?['variable_ports']:[])]);
-    requireValue((rename ? request.target.kind==='existing' && !!request.target.label && !request.target.position : request.target.kind==='new') && request.finish==='done'
+    requireValue((rename ? request.target.kind==='existing' && NODE_TYPES[request.target.type].target_modes?.includes('new')!==false && !!request.target.label && !request.target.position : request.target.kind==='new') && request.finish==='done'
       &&!request.inputs.length&&!request.variable_inputs?.length&&!request.bindings?.length
       &&Array.isArray(request.mappings)&&!request.mappings.length
       &&Array.isArray(request.read.ports)&&!request.read.ports.length&&request.read.sample_rows===0

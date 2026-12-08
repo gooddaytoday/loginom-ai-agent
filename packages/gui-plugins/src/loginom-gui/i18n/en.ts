@@ -825,6 +825,8 @@ export default {
   "check.observation": "Observation",
   "check.where": "Where",
   "check.suggestion": "What you can do",
+  "check.planned": "Planned changes",
+  "check.rename": "Rename “{{before}}” to “{{after}}”",
   "check.improve": "Make improvements",
   "check.improvePrompt": "Improve the scenario “{{name}}” based on the check findings.",
   "check.improveRecheck": "Check the package again before applying the findings.",

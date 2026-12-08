@@ -186,14 +186,16 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   const improve = async (conversation: CheckConversation, report: CheckReport) => {
     const { id, server } = conversation
 
+    const edits = report.findings.flatMap((finding) => finding.edit ? [finding.edit] : [])
+    if (!edits.length) return
     if (report.source !== "loginom") {
-      setChatAction({ kind: "draft-prompt", sessionID: id, server: server.id, prompt: ctx.t("check.improvePrompt", { name: report.name }) })
+      setChatAction({ kind: "draft-prompt", sessionID: id, server: server.id, prompt: [ctx.t("check.improvePrompt", { name: report.name }), ...edits.map((edit) => ctx.t("check.rename", { before: edit.before, after: edit.label }))].join("\n") })
       ctx.tabs.open({ server: server.id, id }, { focus: true })
 
       return
     }
 
-    if (!report.sourcePath || !report.sourceVerified) {
+    if (!report.sourcePath || !report.sourceVerified || !report.planID) {
       ctx.toast.show({ variant: "error", title: ctx.t("check.improveRecheck") })
 
       return
@@ -209,7 +211,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
           sessionID: id,
           text: ctx.t("check.improveServerPrompt", { path: JSON.stringify(report.sourcePath) }),
           delivery: "queue",
-          metadata: { [improveCheckMarker]: true },
+          metadata: { [improveCheckMarker]: report.planID },
         },
         { signal: AbortSignal.any([ctx.signal, AbortSignal.timeout(15_000)]) },
       )

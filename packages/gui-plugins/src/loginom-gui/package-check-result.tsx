@@ -17,6 +17,7 @@ export function PackageCheckResult(props: {
   improve: () => void
 }) {
   const t = props.t
+  const edits = () => props.report.findings.flatMap((finding) => finding.edit ? [finding.edit] : [])
 
   return (
     <section class="flex min-w-0 flex-col gap-3" aria-label={t("docs.result")}>
@@ -85,9 +86,17 @@ export function PackageCheckResult(props: {
             </For>
           </tbody>
         </table>
-        <Button type="button" class="self-start" variant="neutral" onClick={props.improve}>
-          {t("check.improve")}
-        </Button>
+        <Show when={edits().length && (props.report.source === "file" || props.report.sourceVerified && props.report.planID)}>
+          <div class="flex min-w-0 flex-col gap-2">
+            <h3 class="font-medium">{t("check.planned")}</h3>
+            <ul class="list-disc break-words pl-5">
+              <For each={edits()}>{(edit) => <li>{t("check.rename", { before: edit.before, after: edit.label })}</li>}</For>
+            </ul>
+            <Button type="button" class="self-start" variant="neutral" onClick={props.improve}>
+              {t("check.improve")}
+            </Button>
+          </div>
+        </Show>
       </Show>
     </section>
   )
