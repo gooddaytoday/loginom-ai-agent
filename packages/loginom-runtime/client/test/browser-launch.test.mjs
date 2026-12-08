@@ -75,6 +75,10 @@ test('browser launch normalizes headed DPI without incompatible viewport emulati
   assert.equal(browserLaunch(false, 'linux', {}).args.length,3);
 });
 
+test('a Mac wizard without chat placement starts the agent browser maximized', () => {
+  assert.deepEqual(browserLaunch(false, 'darwin', {}, true), browserLaunch(false, 'darwin', {}));
+});
+
 test('Desktop launches a normal window in physical bounds and retains device scale 1', () => {
   assert.deepEqual(browserLaunch(false, 'win32', {}, true), {
     args:['--force-device-scale-factor=1'], viewport:null, windowMode:'normal',
