@@ -63,12 +63,16 @@ async function waitForCheckReport(client: OpenCodeClient, sessionID: string, lat
   do {
     const idle = await client.experimental.session.wait(input, { signal: observation }).then(() => true, () => false)
     signal.throwIfAborted()
+
     const history = await client.session.context(input, {
       signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
     }).catch(() => undefined)
+
     signal.throwIfAborted()
     const report = history && reportFrom(history, latestTurn)
+
     if (report || (history && (idle || history.at(-1)?.type === "idle"))) return report
+
     if (observation.aborted) return
     await new Promise<void>((resolve) => setTimeout(resolve, 1_000))
   } while (!observation.aborted)
