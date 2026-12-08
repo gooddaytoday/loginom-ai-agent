@@ -71,7 +71,9 @@ export function browserLaunch(headless, platform = process.platform, env = proce
   // stands), where nothing maximizes it and the native Files toolbar would
   // otherwise fall off the edge.
   const fixedSize = platform === 'linux' && !env.XDG_CURRENT_DESKTOP && !env.DESKTOP_SESSION && !env.WAYLAND_DISPLAY;
-  if (!headless && desktopWindow) return {
+  // A wizard can start its chat before Desktop has a matching window to measure.
+  const usePlacement = desktopWindow && (bounds || platform !== 'darwin');
+  if (!headless && usePlacement) return {
     args: ['--force-device-scale-factor=1',
       ...(bounds ? [`--window-position=${bounds.x},${bounds.y}`, `--window-size=${bounds.width},${bounds.height}`]
         : fixedSize ? ['--window-size=1280,800'] : [])],
