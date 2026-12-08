@@ -113,6 +113,8 @@ test("Check reads local and Loginom packages and opens verified findings", async
       .click()
     await consent(page, true)
     await expect(page.getByText("Прочитает сохранённый пакет", { exact: false })).toBeVisible()
+    // A proxy can close a silent wait while the model continues in the same conversation.
+    await page.route("**/api/experimental/session/*/wait", (route) => route.abort("connectionreset"), { times: 1 })
     await runCheck(page)
     await expect(report.getByRole("rowheader")).toHaveCount(3)
     await expect(report).toContainText("Из Loginom")

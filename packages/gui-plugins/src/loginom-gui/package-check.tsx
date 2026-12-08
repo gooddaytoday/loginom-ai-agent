@@ -54,6 +54,26 @@ function reportFrom(history: Awaited<ReturnType<OpenCodeClient["session"]["conte
   }
 }
 
+async function waitForCheckReport(client: OpenCodeClient, sessionID: string, latestTurn: boolean, signal: AbortSignal) {
+  const observation = AbortSignal.any([signal, AbortSignal.timeout(300_000)])
+  const input = { sessionID }
+
+  // A proxy may close an idle HTTP request while the admitted conversation continues.
+  // Only repeat observations of this session. Its wizard prompt has already been delivered.
+  do {
+    const idle = await client.experimental.session.wait(input, { signal: observation }).then(() => true, () => false)
+    signal.throwIfAborted()
+    const history = await client.session.context(input, {
+      signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
+    }).catch(() => undefined)
+    signal.throwIfAborted()
+    const report = history && reportFrom(history, latestTurn)
+    if (report || (history && (idle || history.at(-1)?.type === "idle"))) return report
+    if (observation.aborted) return
+    await new Promise<void>((resolve) => setTimeout(resolve, 1_000))
+  } while (!observation.aborted)
+}
+
 export default function PackageCheck(props: {
   source?: PackageInput
   candidate?: CheckConversation
@@ -214,8 +234,7 @@ export default function PackageCheck(props: {
 
       signal.throwIfAborted()
       dispatch({ type: "admitted", attempt })
-      await target.client.experimental.session.wait({ sessionID: run.id }, request(300_000))
-      const report = reportFrom(await target.client.session.context({ sessionID: run.id }, request(15_000)), reused)
+      const report = await waitForCheckReport(target.client, run.id, reused, signal)
 
       dispatch({ type: "finished", attempt, report })
     } catch {
