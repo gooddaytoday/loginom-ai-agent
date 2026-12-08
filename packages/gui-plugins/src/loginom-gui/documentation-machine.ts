@@ -9,7 +9,6 @@ type Form = {
   formats: readonly Format[]
   content: Content
   description: string
-  model: string
 }
 
 type Evidence = ReturnType<typeof historyResult>
@@ -50,7 +49,7 @@ type Event =
 
 export const initial: State = {
   kind: "parameters",
-  form: { source: { kind: "local", path: "" }, formats: ["pdf"], content: "brief", description: "", model: "" },
+  form: { source: { kind: "local", path: "" }, formats: ["pdf"], content: "brief", description: "" },
 }
 
 export function valid(form: Form) {

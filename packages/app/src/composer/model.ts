@@ -643,6 +643,11 @@ export function createComposerModel(
       draft: prompt.identity,
       isNewSession: adapter.kind === "new-session",
       server: server.key,
+      get model() {
+        const controls = adapter.controls().model
+
+        return controls.loading ? undefined : controls.selection.key()
+      },
       get files() {
         return controller.attachments().filter((part) => part.type === "path")
       },

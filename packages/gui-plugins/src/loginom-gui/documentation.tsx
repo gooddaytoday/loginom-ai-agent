@@ -1,7 +1,8 @@
 import { documentName, type Format } from "@loginom-ai-agent/loginom-host/runner-rpc"
-import { createKeyed, createLatest, usePlugin } from "@opencode/plugin/gui"
+import { createKeyed, usePlugin } from "@opencode/plugin/gui"
 import { getFilename } from "@opencode/util/path"
 import { createMemo, createSignal, createUniqueId, For, Match, onCleanup, Show, Switch } from "solid-js"
+import { ActionModelPicker, createActionModels, type ActionModelPreference } from "./action-model"
 import { PackagePicker, type PackageInput } from "./contract"
 import { formats, type ChatAction } from "./documentation-run"
 import { documentationDriver } from "./documentation-driver"
@@ -15,7 +16,11 @@ const stages = ["docs.prepare", "docs.extract", "docs.draft", "docs.save"] as co
 
 const contents = ["brief", "detailed", "custom"] as const
 
-export default function Documentation(props: { source?: PackageInput; onChatAction: (action: ChatAction) => void }) {
+export default function Documentation(props: {
+  source?: PackageInput
+  preferredModel?: ActionModelPreference
+  onChatAction: (action: ChatAction) => void
+}) {
   const ctx = usePlugin<typeof definition>()
   const Button = ctx.ui.Button
   const contentHint = createUniqueId()
@@ -72,26 +77,7 @@ export default function Documentation(props: { source?: PackageInput; onChatActi
   const stageLabel = (label: (typeof stages)[number]) =>
     ctx.t(label === "docs.prepare" && remote() ? "docs.readPackage" : label)
 
-  const models = createLatest(
-    () => wizard().step === 1 && server(),
-    async (target, signal) => {
-      const result = await target.client.model.list(
-        { types: ["chat"] },
-        { signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]) },
-      )
-
-      return { serverID: target.id, entries: result.data ?? [] }
-    },
-  )
-
-  const options = () =>
-    models.latest?.serverID === server()?.id && !models.loading && !models.error ? models.latest?.entries : undefined
-
-  const model = () => options()?.find((item) => modelKey(item) === wizard().form.model)
-
-  function modelKey(item: { providerID: string; id: string }) {
-    return `${item.providerID}/${item.id}`
-  }
+  const models = createActionModels(() => wizard().step === 1 && server(), () => props.preferredModel)
 
   async function pick() {
     const previous = state()
@@ -282,27 +268,9 @@ export default function Documentation(props: { source?: PackageInput; onChatActi
               <div class="rounded-md border border-border-weak-base p-3">
                 <h2 class="font-semibold">{ctx.t("docs.modelSees")}</h2>
                 <p>{ctx.t(wizard().form.content === "custom" ? "docs.modelCustom" : "docs.modelBody")}</p>
-                <label class="mt-2 flex flex-col gap-2">
-                  {ctx.t("docs.model")}
-                  <select
-                    class="rounded border border-border-base bg-background-base p-2"
-                    value={wizard().form.model}
-                    onChange={(event) => dispatch({ type: "edit", form: { model: event.currentTarget.value } })}
-                  >
-                    <option value="" disabled>
-                      {ctx.t(
-                        models.loading ? "docs.modelLoading" : options()?.length ? "docs.chooseModel" : "docs.noModel",
-                      )}
-                    </option>
-                    <For each={options()}>
-                      {(item) => (
-                        <option value={modelKey(item)}>
-                          {item.name} · {item.providerID}
-                        </option>
-                      )}
-                    </For>
-                  </select>
-                </label>
+                <div class="mt-2">
+                  <ActionModelPicker models={models} />
+                </div>
               </div>
             </Match>
             <Match when={wizard().step === 2}>
@@ -375,10 +343,10 @@ export default function Documentation(props: { source?: PackageInput; onChatActi
             <Button onClick={() => dispatch({ type: "back" })}>{ctx.t("docs.back")}</Button>
             <Button
               variant="contrast"
-              disabled={!model() || !server()}
+              disabled={!models.current() || !server()}
               onClick={() => {
                 const target = server()
-                const chosen = model()
+                const chosen = models.current()
 
                 if (target && chosen) {
                   const language = ctx.locale.locale().startsWith("ru") ? "ru" : "en"
@@ -401,7 +369,14 @@ export default function Documentation(props: { source?: PackageInput; onChatActi
                 {ctx.t(wizard().outcome === "ready" ? "docs.discuss" : "docs.fullChat")}
               </Button>
             </Show>
-            <Switch fallback={<Button onClick={() => dispatch({ type: "again" })}>{ctx.t("docs.again")}</Button>}>
+            <Switch
+              fallback={
+                <Button onClick={() => {
+                  models.reset()
+                  dispatch({ type: "again" })
+                }}>{ctx.t("docs.again")}</Button>
+              }
+            >
               <Match when={wizard().outcome === "cleanupPending"}>
                 <Button variant="contrast" disabled={wizard().checking} onClick={() => check((id) => ctx.servers.get(id))}>
                   {ctx.t(wizard().checking ? "docs.cleaning" : "docs.retryCleanup")}

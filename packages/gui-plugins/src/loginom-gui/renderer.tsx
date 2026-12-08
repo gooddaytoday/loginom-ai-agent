@@ -25,6 +25,7 @@ import { uuid } from "@opencode/util/uuid"
 import { Option, Schema } from "effect"
 import { batch, createMemo, createSignal, lazy, onCleanup, Show, Suspense, type ComponentProps } from "solid-js"
 import { unwrap } from "solid-js/store"
+import type { ActionModelPreference } from "./action-model"
 import setupAppVerified from "./app-verified"
 import closeConversation from "./close-conversation"
 import { checkAction, documentAction, improveAction, isReady, stageDEntriesEnabled } from "./catalog"
@@ -157,6 +158,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
 
   const Documentation = lazy(() => import("./documentation"))
   const Check = lazy(() => import("./package-check"))
+  const [composerModel, rememberModel] = createSignal<ActionModelPreference>()
 
   const [chatAction, setChatAction] = createSignal<
     ChatAction | { kind: "draft-prompt"; server: string; sessionID: string; prompt: string }
@@ -358,7 +360,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     },
     render: () => (
       <Suspense>
-        <Documentation source={documented()} onChatAction={setChatAction} />
+        <Documentation source={documented()} preferredModel={composerModel()} onChatAction={setChatAction} />
       </Suspense>
     ),
   })
@@ -373,6 +375,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
         <Check
           source={checkTarget()?.source}
           candidate={checkTarget()?.conversation}
+          preferredModel={composerModel()}
           show={packageSchema.openChecked}
           improve={improve}
         />
@@ -636,6 +639,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
 
   registerComposer(ctx, {
     actions,
+    rememberModel,
     refresh: connectionCheck,
     choose: (select, showPage) => open({ select, showPage }),
     selected,

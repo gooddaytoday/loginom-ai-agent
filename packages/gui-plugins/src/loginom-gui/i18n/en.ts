@@ -869,6 +869,7 @@ export default {
   "docs.modelCustom":
     "The model sees the package name and structure, generator output, action settings, your description, and conversation context.",
   "docs.model": "Model",
+  "docs.changeModel": "Change",
   "docs.modelLoading": "Loading models…",
   "docs.chooseModel": "Choose a model",
   "docs.noModel": "No model available",
