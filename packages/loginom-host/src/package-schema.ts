@@ -70,7 +70,7 @@ function normalizedLink(value: typeof link.Type) {
 
 type Workflow = Pick<PackageStructure["modules"][number], "workflow_nodes" | "links" | "submodels" | "notes">
 type SavedNode = typeof node.Type &
-  Pick<Workflow["workflow_nodes"][number], "filter_conditions" | "grouping_fields" | "text_import">
+  Pick<Workflow["workflow_nodes"][number], "filter_conditions" | "grouping_fields" | "sorting_keys" | "calculator_null_tests" | "text_import">
 type SavedWorkflow = {
   key: string[]
   label: string
@@ -135,6 +135,8 @@ function savedWorkflow(workflow: Workflow, key: string[], label: string): SavedW
         ],
         ...(entry.filter_conditions ? { filter_conditions: entry.filter_conditions } : {}),
         ...(entry.grouping_fields ? { grouping_fields: entry.grouping_fields } : {}),
+        ...(entry.sorting_keys ? { sorting_keys: entry.sorting_keys } : {}),
+        ...(entry.calculator_null_tests ? { calculator_null_tests: entry.calculator_null_tests } : {}),
         ...(textImport ? { text_import: textImport } : {}),
       }
     }),

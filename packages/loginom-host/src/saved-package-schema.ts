@@ -37,6 +37,14 @@ const node = Schema.Struct({
       }),
     ),
   ),
+  sorting_keys: Schema.optionalKey(Schema.Array(Schema.Struct({
+    field: Schema.String,
+    direction: Schema.Literals(["ascending", "descending", "unknown"]),
+  }))),
+  calculator_null_tests: Schema.optionalKey(Schema.Array(Schema.Struct({
+    output: Schema.String,
+    fields: Schema.Array(Schema.String),
+  }))),
   text_import: Schema.optionalKey(
     Schema.Struct({
       file_or_url: Schema.optionalKey(Schema.String),

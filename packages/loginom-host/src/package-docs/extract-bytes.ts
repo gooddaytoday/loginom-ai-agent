@@ -417,6 +417,22 @@ function nodeEntry(identity: SavedNode, path: string, depth: number, includeText
   const expressions = engine_type === "TBGCalcData" ? items(child(engine, "Expressions")).map((expression) => ({
     Name: expression.getAttribute("Name") ?? "", DataType: expression.getAttribute("DataType") ?? "", Expression: expression.getAttribute("Expression") ?? "",
   })) : []
+  const calculatorNullTests = expressions.flatMap((expression) => {
+    if (!expression.Name) return []
+    // Keep only direct field tests from saved expressions. Literal values, comments and whole formulas stay local.
+    const code = expression.Expression.replace(/"(?:\\[\s\S]|""|[^"\\])*(?:"|$)|'(?:\\[\s\S]|''|[^'\\])*(?:'|$)|\/\/[^\r\n]*|\/\*[\s\S]*?(?:\*\/|$)/g, " ")
+    const fields = [...new Set(Array.from(code.matchAll(/(?<![.\p{L}\p{N}_])IsNull\s*\(\s*([\p{L}_][\p{L}\p{N}_]*)\s*\)/giu), (match) => match[1])
+      .filter((name) => !/^(?:null|true|false)$/i.test(name)))]
+    return fields.length ? [{ output: expression.Name, fields }] : []
+  })
+  const sortingColumns = engine_type === "TBGSortingEngine" ? child(engine, "SortingColumns") : undefined
+  const sortingKeys = sortingColumns && items(sortingColumns).flatMap((column) => {
+    const field = column.getAttribute("Name")
+    const order = column.getAttribute("SortDirection")
+    const direction: "ascending" | "descending" | "unknown" =
+      !column.hasAttribute("SortDirection") || order === "sdAsc" ? "ascending" : order === "sdDesc" ? "descending" : "unknown"
+    return field ? [{ field, direction }] : []
+  })
   const point = child(node, "Position")
   const left = point?.getAttribute("Left"), top = point?.getAttribute("Top")
   const position = left?.trim() && top?.trim() && Number.isFinite(Number(left)) && Number.isFinite(Number(top))
@@ -454,6 +470,8 @@ function nodeEntry(identity: SavedNode, path: string, depth: number, includeText
     ...(position ? { position } : {}),
     ...(filter_conditions ? { filter_conditions } : {}),
     ...(grouping ? { grouping_fields: grouping } : {}),
+    ...(sortingKeys ? { sorting_keys: sortingKeys } : {}),
+    ...(calculatorNullTests.length ? { calculator_null_tests: calculatorNullTests } : {}),
     vendor_guid: node.getAttribute("VendorGuid") ?? "",
     input_ports: ports("InputPorts"), output_ports: ports("OutputPorts"), service_input_ports: ports("ServiceInputPorts"), service_output_ports: ports("ServiceOutputPorts"),
     settings_main: Object.fromEntries([

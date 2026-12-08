@@ -54,7 +54,8 @@ for(const tool of [full,userNodeTool(full)])test('node caption rule reaches '+(t
   assert.equal(validate(value).valid,true,value);assert.doesNotThrow(()=>validateNodeTargetRequest(request(value)));
  }
  assert.doesNotThrow(()=>validateNodeTargetRequest(request()));
- for(const word of ['Optional','< >','parameters','target.label'])assert.ok(label.description.includes(word));
+ for(const word of ['Optional','< >','parameters','target.label','change the canvas caption of an existing node'])
+  assert.ok(label.description.includes(word),word);
  const groups=full.inputSchema.properties.parameters.properties.groups;
  assert.ok(JSON.stringify(groups).includes('>'));assert.ok(JSON.stringify(groups).includes('>='));
  assert.ok(label.description.length<500);assert.ok(Buffer.byteLength(JSON.stringify(label))<2000);
