@@ -30,8 +30,11 @@ export async function soapWizardCapability(page,task,readContext){
  };
  const quiet=()=>wait('active SOAP wizard idle',()=>page.locator('.x-mask:visible,.x-mask-msg:visible,.bg-mask-message:visible,.x-window:visible').evaluateAll((blockers,root)=>blockers.every(mask=>{
   const owner=mask.parentElement,control=owner&&Ext.getCmp(owner.id);
-  return mask.matches('.x-mask')&&owner.getAttribute('data-tid')===root+';TuneDataSourceInputPortWizard;colTargetDelete'
-   &&control?.el?.dom===owner&&control.getXType()==='actioncolumn'&&control.disabled===true;
+  if(!mask.matches('.x-mask')||control?.el?.dom!==owner||control.disabled!==true)return false;
+  const tid=owner.getAttribute('data-tid'),xtype=control.getXType();
+  return (tid===root+';TuneDataSourceInputPortWizard;colTargetDelete'&&xtype==='actioncolumn')
+   // The disconnected service tree has a disabled-state mask. Connect is outside it.
+   ||(tid===root+';RequestMethodWizard;trpServices'&&xtype==='treepanel'&&getComputedStyle(mask).pointerEvents==='none');
  }),root));
  const point=async tid=>{
   need(await visible(tid),'missing or ambiguous control '+tid);
@@ -190,20 +193,25 @@ export async function soapWizardCapability(page,task,readContext){
   if(initial==='TuneDataSourceInputPortWizard')await advance('RequestMethodWizard');
   else need(initial==='RequestMethodWizard','unexpected first SOAP wizard page '+initial);
   const methodPage='RequestMethodWizard',connect=pageRoot(methodPage)+';btnConnect';
+  await quiet();
   if(await visible(connect)&&await find(connect).isEnabled()){
    const button=await find(connect).innerText();
    if(button.trim()==='Подключить')await click(connect);
   }
-  await wait('WSDL method tree',async()=>(await tree(methodPage,'colChecker')).length>0);
+  await wait('connected WSDL method tree',async()=>{
+   if(await visible(connect)&&(await find(connect).innerText()).trim()!=='Подключено')return false;
+   return (await tree(methodPage,'colChecker')).length>0;
+  });
   const {service,port,binding:wsdlBinding,name}=task.operation;
   const operationPath=[service,port,wsdlBinding,name].join('>');
-  const methodRows=await expand(methodPage,'colChecker');
   const matchesOperation=row=>{
+   if(!row.leaf)return false;
    if(matches(row,operationPath))return true;
-   const path=row.path.slice();
-   path[path.length-1]=path.at(-1).replace(/\((?:input|output|,|\s)*\)$/i,'');
-   return matches({...row,path},operationPath);
+   const path=[...row.path];
+   path[path.length-1]=path.at(-1).replace(/\((?:input|output|,|\s)*\)(?=(?:-\d+)?$)/i,'');
+   return matches({path},operationPath);
   };
+  const methodRows=await expand(methodPage,'colChecker');
   const methods=methodRows.filter(matchesOperation);
   need(methods.length===1,'WSDL operation is missing or ambiguous: '+operationPath+'; visible paths: '+methodRows.slice(0,12).map(r=>parts(r.path).join('>')).join(', '));
   const method=methods[0];
