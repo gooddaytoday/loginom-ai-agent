@@ -132,8 +132,8 @@ export async function soapWizardCapability(page,task,readContext){
     const index=treeView?.getHeaderByCell?.(e)?.dataIndex;
     const data=record?.data;
     const bound=index&&data&&Object.hasOwn(data,index)?data[index]:undefined;
-    // Loginom may keep the rendered placeholder in an otherwise unbound cell record.
-    if(e.querySelector('.bg-cell-null-value')||bound===null||bound==='')link=null;
+    // Loginom uses ColumnIndex -1 for unbound inputs, including optional repeat indices.
+    if((index==='ColumnIndex'&&bound===-1)||e.querySelector('.bg-cell-null-value')||bound===null||bound==='')link=null;
     else if(typeof bound==='string')link=bound;
     else if(bound&&typeof (bound.data?.Name??bound.Name)==='string')link=bound.data?.Name??bound.Name;
    }

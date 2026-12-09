@@ -20,7 +20,7 @@ const call=()=>({operation_id:'soap-test',contract_revision:'1.0.0',document_id:
  read:{ports:[0,1,2],sample_rows:10,require_exact_numbers:true},budgets:{configure_ms:1000,execute_ms:1000,total_ms:2000}});
 const admit=request=>validateNodeApplyRequest(request,createCandidateNodeSupport({targetOrigin:'https://app.loginom.ai',targetBuild:'7.4.2'}).nodeApplyHandlers);
 
-function observedMethodPage({connected=false,pointerEvents='none',requestLink,inputField,settings}={}){
+function observedMethodPage({connected=false,pointerEvents='none',requestLink,indexColumn,inputField,settings}={}){
  const root='MF;TF-1;WizrdMCF',method=root+';RequestMethodWizard',request=root+';WSDLRequestWizard',mouse=[];
  const connect=method+';btnConnect',operation=method+';colChecker_0>Countries>CountriesSoap>CountriesSoap>ListCountries(inputoutput)';
  const clear=request+';btnLinksDel',parameter=request+';colRequestLink_0>Сообщение:_input>Часть:_parameters>ListCountries';
@@ -47,6 +47,16 @@ function observedMethodPage({connected=false,pointerEvents='none',requestLink,in
  const methodPages=['OperationOutputWizard','OperationFaultsWizard','WSDLCustomHeadersWizard','AdditionalParamsWizard','DoneWizard'];
  const [outputView,faultView,headersView,extraView,doneView]=methodPages.map(k=>element(root+';'+k));
  const zone=element(request+';timezone'),components=new Map();let zoneValue='Не указывать',zoneOpen=false,grouped=false,groupOpen=false,groupSelection=null;
+ const inputCells=[mappingCell];
+ if(indexColumn!==undefined){
+  const indexCell=cell(request+';colRequestLink_0>Сообщение:_input>Часть:_parameters>Sum>Индекс_(Item)');
+  const grid=element(request+';indexGrid');
+  components.set(grid.id,{el:{dom:grid},getHeaderByCell:()=>({dataIndex:'ColumnIndex'}),
+   getRecord:()=>({data:{leaf:true,NodeType:3,ColumnIndex:indexColumn}})});
+  indexCell.closest=selector=>selector==='[data-recordid]'?row:grid;
+  indexCell.textContent=indexColumn===-1?'не связано':'Номер строки';
+  inputCells.unshift(indexCell);
+ }
  if(requestLink&&Object.hasOwn(requestLink,'nativeBinding')){
   const grid=element(request+';grid');
   components.set(grid.id,{el:{dom:grid},getHeaderByCell:()=>({dataIndex:'RequestLink'}),
@@ -62,7 +72,7 @@ function observedMethodPage({connected=false,pointerEvents='none',requestLink,in
    getNode:record=>zoneOpen?zoneRows[zoneChoices.indexOf(record)]:null,getRecord:row=>zoneChoices[zoneRows.indexOf(row)]}});
  requestView.querySelectorAll=selector=>{
   if(selector==='[data-tid*=";celleditor;"]')return editing?[editor]:[];
-  return selector==='[data-tid]'&&settings?[zone]:[mappingCell];
+  return selector==='[data-tid]'&&settings?[zone]:inputCells;
  };
  const leaf=(owner,path)=>{
   const field=cell(owner.id+';colTreeNode_0>'+path),check=element(field.id+';TreeCheckbox');let selected=false;
@@ -194,6 +204,19 @@ test('SOAP maps a technical name through the active picker record with a differe
   connected:true,requestLink:{text:'не связано',unbound:true},inputField:'OrderId'});
  assert.match((await run()).error,/reached response settings/);
  assert.deepEqual(mouse,[operation,next,parameter,trigger,option,next]);
+});
+
+test('SOAP reads an omitted repeat index with native ColumnIndex -1 as unbound',async()=>{
+ const {run,mouse,operation,next,parameter,trigger,option}=observedMethodPage({
+  connected:true,requestLink:{text:'не связано',unbound:true},indexColumn:-1,inputField:'OrderId'});
+ assert.match((await run()).error,/reached response settings/);
+ assert.deepEqual(mouse,[operation,next,parameter,trigger,option,next]);
+});
+
+test('SOAP preserves the guard for an omitted repeat index with a saved link',async()=>{
+ const {run}=observedMethodPage({
+  connected:true,requestLink:{text:'не связано',unbound:true},indexColumn:0,inputField:'OrderId'});
+ assert.match((await run()).error,/clear the saved mapping before omitting .*Индекс_\(Item\)/);
 });
 
 test('SOAP rejects an unknown field with available technical names before opening the picker',async()=>{
