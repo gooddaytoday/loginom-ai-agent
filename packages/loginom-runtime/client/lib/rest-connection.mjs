@@ -14,7 +14,13 @@ export async function restConnectionCapability(page,t,readPlacementGraph=readGra
  // The deadline error names the wait that consumed it.
  let waiting=null;
  const remaining=()=>{const ms=t.deadline-Date.now();need(ms>0,'operation deadline exceeded'+(waiting?' while waiting for '+waiting:''));return ms;};
- const find=tid=>page.locator('[data-tid='+JSON.stringify(tid)+']');
+ const find=tid=>{
+  const selector='[data-tid='+JSON.stringify(tid)+']';
+  // The scenario outline keeps a copy of graph test IDs even after closing.
+  return soapSettings&&tid.startsWith(t.workflow_ref.prefix+';Graph;')
+   ?page.locator('[data-tid='+JSON.stringify(t.workflow_ref.prefix+';ModelForm;cmpDiagram')+']').locator(selector)
+   :page.locator(selector);
+ };
  const owner=await page.evaluateHandle(t=>{
   const p=globalThis.__loginomDockPreparationV1;
   const r=[...(p?.receipts.values()??[])].find(r=>r.phase==='verified'&&r.workflowId===t.workflow_ref.workflow_id&&r.nodeTargetWorkflowNode);

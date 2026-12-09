@@ -193,7 +193,7 @@ export async function soapWizardCapability(page,task,readContext){
   const read=pick=>find(tid).evaluate((e,{field,pick})=>{
    const combo=e.id&&Ext.getCmp(e.id),store=combo?.getStore?.();
    if(combo?.el?.dom!==e||!store)throw Error('SOAP field editor is unbound');
-   if(store.isLoading?.())return null;
+   if(store.isLoaded?.()!==true||store.isLoading?.())return null;
    const records=store.getRange(),name=record=>{
     const data=record.data, value=data[combo.valueField];
     return data.Name??data.FieldName??data.ColumnName??value?.Name??value;
@@ -204,16 +204,19 @@ export async function soapWizardCapability(page,task,readContext){
    const record=matches[0],label=record.get(combo.displayField);
    if(typeof label!=='string')throw Error('SOAP field caption is unavailable');
    const selected=combo.getSelection?.()===record;
-   if(!pick)return {label,selected};
    const picker=combo.picker,root=picker?.el?.dom;
-   if(!root?.checkVisibility({checkVisibilityCSS:true}))return null;
+   const expanded=combo.isExpanded===true,shown=root?.checkVisibility({checkVisibilityCSS:true})===true;
+   if(!pick)return {label,selected,open:expanded||shown};
+   if(!expanded||!shown)return null;
    const row=picker.getNode(record),choice=row?.getAttribute('data-tid');
    if(!row||!root.contains(row)||picker.getRecord(row)!==record||!choice)throw Error('SOAP picker row is unbound for '+field);
    return {choice,label};
   },{field,pick});
+  await quiet();
   const before=await wait('SOAP field store',()=>read(false));
   if(!before.selected){
-   await click(await visible(tid+';trg_picker')?tid+';trg_picker':tid);
+   if(!before.open)await click(await visible(tid+';trg_picker')?tid+';trg_picker':tid);
+   await quiet();
    const {choice}=await wait('SOAP field picker '+field,()=>read(true));
    await click(choice);
   }
