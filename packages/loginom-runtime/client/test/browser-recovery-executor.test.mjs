@@ -566,7 +566,7 @@ function exportFixture() {
     execute: async () => { throw Error('Unexpected public transport'); },
     nodeTargetAdapterFactory: () => adapter, nodeApplyHandlers: new Map([['exports.text', handler]]),
     nodeApplyDriverFactory: ({ operation }) => { operationRef = operation; return drivers; },
-    onRecord: async e => { events.push(e); return record ? record(e) : e; } });
+    onRecord: async e => { events.push(e); return e; } });
   return { runtime, events, reads };
 }
 
