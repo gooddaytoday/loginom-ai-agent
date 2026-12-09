@@ -20,7 +20,7 @@ const call=()=>({operation_id:'soap-test',contract_revision:'1.0.0',document_id:
  read:{ports:[0,1,2],sample_rows:10,require_exact_numbers:true},budgets:{configure_ms:1000,execute_ms:1000,total_ms:2000}});
 const admit=request=>validateNodeApplyRequest(request,createCandidateNodeSupport({targetOrigin:'https://app.loginom.ai',targetBuild:'7.4.2'}).nodeApplyHandlers);
 
-function observedMethodPage({connected=false,pointerEvents='none',requestLink,indexColumn,inputField,settings}={}){
+function observedMethodPage({connected=false,pointerEvents='none',requestLink,indexColumn,inputField,pickerInitiallyOpen=false,settings}={}){
  const root='MF;TF-1;WizrdMCF',method=root+';RequestMethodWizard',request=root+';WSDLRequestWizard',mouse=[];
  const connect=method+';btnConnect',operation=method+';colChecker_0>Countries>CountriesSoap>CountriesSoap>ListCountries(inputoutput)';
  const clear=request+';btnLinksDel',parameter=request+';colRequestLink_0>Сообщение:_input>Часть:_parameters>ListCountries';
@@ -37,10 +37,12 @@ function observedMethodPage({connected=false,pointerEvents='none',requestLink,in
  const option=element(editor.id+';boundlist;item-17');
  let editing=false,expanded=false;
  const source={data:{Name:'OrderId',DisplayName:'Код заказа'},get(key){return this.data[key];}};
- const store={getRange:()=>[source]};
+ const store={isLoaded:()=>true,isLoading:()=>false,getRange:()=>[source]};
  const combo={el:{dom:editor},getStore:()=>store,displayField:'DisplayName',valueField:'Name',getSelection:()=>null,
+  get isExpanded(){return expanded;},
   picker:{el:{dom:element('boundlist')},getNode:record=>record===source&&expanded?option:null,getRecord:()=>source}};
- for(const e of [editor,combo.picker.el.dom,option])e.checkVisibility=()=>true;
+ for(const e of [editor,option])e.checkVisibility=()=>true;
+ combo.picker.el.dom.checkVisibility=()=>expanded;
  editor.querySelector=()=>({});
  mappingCell.querySelector=selector=>selector==='.bg-cell-null-value'&&requestLink?.unbound?{}:null;
  Object.defineProperty(mappingCell,'textContent',{get:()=>requestLink?.text});
@@ -68,7 +70,8 @@ function observedMethodPage({connected=false,pointerEvents='none',requestLink,in
  const zoneChoices=['Не указывать','Не указывать для даты','Указывать всегда'].map(label=>({get:()=>label}));
  const zoneRows=zoneChoices.map(record=>element(zone.id+';boundlist;'+record.get()));
  components.set(zone.id,{el:{dom:zone},inputEl:{dom:inputEl},fieldLabel:'Наличие временной зоны',
-  getStore:()=>({getRange:()=>zoneChoices}),picker:{el:{dom:combo.picker.el.dom},
+  getStore:()=>({...store,getRange:()=>zoneChoices}),get isExpanded(){return zoneOpen;},
+  picker:{el:{dom:{checkVisibility:()=>zoneOpen,contains:()=>true}},
    getNode:record=>zoneOpen?zoneRows[zoneChoices.indexOf(record)]:null,getRecord:row=>zoneChoices[zoneRows.indexOf(row)]}});
  requestView.querySelectorAll=selector=>{
   if(selector==='[data-tid*=";celleditor;"]')return editing?[editor]:[];
@@ -85,7 +88,8 @@ function observedMethodPage({connected=false,pointerEvents='none',requestLink,in
  const group=element(extraView.id+';cbxField'),groupOption=element(group.id+';boundlist;item-17');
  groupOption.checkVisibility=()=>true;
  components.set(group.id,{...combo,el:{dom:group},getSelection:()=>groupSelection,
-  picker:{...combo.picker,getNode:record=>record===source&&groupOpen?groupOption:null}});
+  get isExpanded(){return groupOpen;},picker:{...combo.picker,el:{dom:{checkVisibility:()=>groupOpen,contains:()=>true}},
+   getNode:record=>record===source&&groupOpen?groupOption:null}});
  for(const [radio,checked] of [['rbSimple',()=>!grouped],['rbComplex',()=>grouped]]){
   const button=element(extraView.id+';'+radio);
   components.set(button.id,{el:{dom:button},get checked(){return checked();}});
@@ -130,12 +134,12 @@ function observedMethodPage({connected=false,pointerEvents='none',requestLink,in
     }
    };
   },
-  mouse:{dblclick:async tid=>{assert.equal(tid,parameter);mouse.push(tid);editing=true;},click:async tid=>{
+  mouse:{dblclick:async tid=>{assert.equal(tid,parameter);mouse.push(tid);editing=true;expanded=pickerInitiallyOpen;},click:async tid=>{
    mouse.push(tid);
    if(tid===connect){connecting=true;return;}
    if(tid===operation){assert.equal(connected,true);selected=true;return;}
    if(tid===clear){requestLink={text:'не связано',unbound:true};return;}
-   if(tid===trigger){expanded=true;return;}
+   if(tid===trigger){expanded=!expanded;return;}
    if(tid===option.id){requestLink={text:source.data.DisplayName,unbound:false};editing=false;expanded=false;return;}
    if(tid===zone.id+';trg_picker'){zoneOpen=true;return;}
    if(tid.startsWith(zone.id+';boundlist;')){zoneValue=tid.split(';').at(-1);zoneOpen=false;return;}
@@ -217,6 +221,13 @@ test('SOAP preserves the guard for an omitted repeat index with a saved link',as
  const {run}=observedMethodPage({
   connected:true,requestLink:{text:'не связано',unbound:true},indexColumn:0,inputField:'OrderId'});
  assert.match((await run()).error,/clear the saved mapping before omitting .*Индекс_\(Item\)/);
+});
+
+test('SOAP selects the native field without toggling a picker opened by the cell editor',async()=>{
+ const {run,mouse,operation,next,parameter,option}=observedMethodPage({
+  connected:true,requestLink:{text:'не связано',unbound:true},inputField:'OrderId',pickerInitiallyOpen:true});
+ assert.match((await run()).error,/reached response settings/);
+ assert.deepEqual(mouse,[operation,next,parameter,option,next]);
 });
 
 test('SOAP rejects an unknown field with available technical names before opening the picker',async()=>{
