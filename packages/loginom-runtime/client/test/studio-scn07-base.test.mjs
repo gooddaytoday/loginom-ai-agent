@@ -40,7 +40,7 @@ function bindPortKind(link,kind) {
   }
 }
 
-async function exerciseClone(t,{fault,kind='filter',limits,offscreen=false}={}) {
+async function exerciseClone(t,{fault,kind='filter',limits,offscreen=false,finalReadMs}={}) {
   const example=cases[kind];
   const {page,tid,node,byTid,model,input,body}=scriptGraphFixture(example.label,'bg-vendor-icon-'+example.icon);
   if (kind==='source') {
@@ -76,7 +76,7 @@ async function exerciseClone(t,{fault,kind='filter',limits,offscreen=false}={}) 
     return link;
   });
   if (limits) fillGraph(page,model,byTid,limits);
-  const clicks=installNativeClone(page,model,byTid,node,tid,{fault,example});
+  const {clicks,decisionReads}=installNativeClone(page,model,byTid,node,tid,{fault,example,finalReadMs});
   t.after(()=>assert.equal(clicks.filter(click=>click==='save').length,0));
   const graph=model.FDiagram.FmxGraph;
   if (offscreen) {
@@ -204,6 +204,22 @@ async function exerciseClone(t,{fault,kind='filter',limits,offscreen=false}={}) 
       assert.equal(page.elapsed,0,'a change to an original link must fail immediately');
     }
     if (fault?.startsWith('binding ')) assert.deepEqual(clicks,[node.FGuid]);
+    if (finalReadMs!==undefined) {
+      assert.deepEqual(decisionReads,[29_910,29_990]);
+      assert.equal(page.elapsed,29_990+finalReadMs);
+      if (fault==='deadline crossed by final read') {
+        assert.equal(result?.status,'AMBIGUOUS',JSON.stringify(result));
+        assert.match(result.error.message,/deadline elapsed/);
+      }
+    }
+    if (fault==='original link deleted before decision read') {
+      assert.deepEqual(decisionReads,[0,80]);
+      assert.deepEqual(graph.getSelectionCells(),[node.FCell]);
+      assert.deepEqual((await observe()).links.sort(),
+        [...originalLinks.slice(1),linkTid('Left',2,'Join@0-0',0),linkTid('Right',0,'Join@0-0',1)].sort());
+      assert.equal(result?.status,'AMBIGUOUS',JSON.stringify(result));
+      assert.match(result.error.message,/changed an unexpected part of the graph/);
+    }
     if (fault && fault!=='reset join settings' && !recovering.includes(fault)) {
       assert.equal(result?.status,'AMBIGUOUS',JSON.stringify(result));
       assert.equal(result.effect_possible,true);
@@ -213,6 +229,7 @@ async function exerciseClone(t,{fault,kind='filter',limits,offscreen=false}={}) 
       return;
     }
     assert.equal(result?.status,'SUCCEEDED',JSON.stringify(result));
+    assert.deepEqual((await clone('clone')).structuredContent,result);
     if (recovering.includes(fault)) assert.ok(page.elapsed>=160);
     if (offscreen) assert.ok(graph.container.scrollLeft>0);
     assert.deepEqual(model.FDiagram.FmxGraph.getSelectionCells(),[node.FCell],
@@ -295,6 +312,12 @@ test('SCN-07 waits for a diagram update before comparing the original links',
   async t=>exerciseClone(t,{kind:'join',fault:'open diagram update'}));
 test('SCN-07 refuses an extra copy of an incoming link', async t=>exerciseClone(t,{fault:'extra link'}));
 test('SCN-07 never clicks the disabled native Clone command', async t=>exerciseClone(t,{fault:'disabled command'}));
+test('SCN-07 rejects a stable Join if the decision read returns at 30,010 ms',
+  async t=>exerciseClone(t,{kind:'join',fault:'deadline crossed by final read',finalReadMs:20}));
+test('SCN-07 accepts a stable Join if the decision read returns at 29,999 ms',
+  async t=>exerciseClone(t,{kind:'join',finalReadMs:9}));
+test('SCN-07 rejects the deletion of Left:2 → Join:0 before the decision read with the original still selected',
+  async t=>exerciseClone(t,{kind:'join',fault:'original link deleted before decision read'}));
 test('SCN-07 duplicates a configured filter and its incoming link in user-v1', async t=>exerciseClone(t));
 test('SCN-07 scrolls to the observed GUID at x=1100 in a 1000px viewport before cloning',
   async t=>exerciseClone(t,{offscreen:true}));
@@ -327,7 +350,7 @@ function fillGraph(page,model,byTid,{nodes,links}) {
   while (model.FDiagram.FNodes.FCollection.length<nodes) addNode('Extra'+byTid.size);
 }
 
-function installNativeClone(page,model,byTid,node,tid,{fault,example}) {
+function installNativeClone(page,model,byTid,node,tid,{fault,example,finalReadMs}) {
   const prefix='MF;TF-1';
   const {app,document}=page;
   const diagram=model.FDiagram;
@@ -353,13 +376,31 @@ function installNativeClone(page,model,byTid,node,tid,{fault,example}) {
   clone.disabled=fault==='disabled command';
   page.context.Ext={getCmp:id=>id===clone.id?{el:{dom:clone}}:null};
   let transition;
+  const decisionReads=[];
+  let decisionReadDone=false;
+  const trackDecision=finalReadMs!==undefined || fault==='original link deleted before decision read';
   page.evaluate=async (read,args)=>{
     const graphRead=args?.track_link_guids || typeof read==='string' && read.includes('track_link_guids');
     if (graphRead) transition?.();
-    return typeof read==='string' ? runInContext(read,page.context) : read(args);
+    if (finalReadMs!==undefined && typeof read==='string' && graphRead && !clicks.length)
+      start=Number(/"deadline":(\d+)/.exec(read)[1])-30_000;
+    const final=trackDecision && decisionReads.length===2 && !decisionReadDone;
+    if (final) decisionReadDone=true;
+    if (final && fault==='original link deleted before decision read') {
+      // Model a completed SyncModelDiagramLines(istDelete) between browser calls.
+      const [link]=diagram.FLinks.FCollection.splice(0,1);
+      const {states}=page.graphModels.get(graph.container);
+      states.get(link.FCell).shape.node.remove();
+      states.delete(link.FCell);
+    }
+    const result=typeof read==='string' ? runInContext(read,page.context) : read(args);
+    if (trackDecision && clicks.length===1 && graphRead && decisionReads.length<2)
+      decisionReads.push(page.elapsed);
+    if (final && finalReadMs!==undefined) page.elapsed+=finalReadMs;
+    return result;
   };
   page.location.pathname='/';
-  const start=Date.now();
+  let start=Date.now();
   class Clock extends Date { static now() { return start+page.elapsed; } }
   page.elapsed=0;
   page.context.Date=Clock;
@@ -464,6 +505,7 @@ function installNativeClone(page,model,byTid,node,tid,{fault,example}) {
           transition=null;
         };
       }
+      if (finalReadMs!==undefined) page.elapsed=29_910;
       if (fault==='lost click') throw Error('Click response lost');
       if (fault==='selection lost') selected=[added.FCell];
       if (fault==='original changed') node.FCell.geometry.x++;
@@ -476,5 +518,5 @@ function installNativeClone(page,model,byTid,node,tid,{fault,example}) {
       assert.fail('Unexpected click on '+hitTid);
     }
   };
-  return clicks;
+  return {clicks,decisionReads};
 }

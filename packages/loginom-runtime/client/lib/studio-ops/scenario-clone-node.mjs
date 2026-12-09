@@ -63,9 +63,10 @@ async function cloneNode(page,task,readGraph,sameGraph,inspectSurface,types) {
   const inspect=control=>page.evaluate(inspectSurface,{task,control});
   const read=async()=>{
     try {
-      const graph=await readGraph(page,{...task,types},inspectSurface);
-      if (!graph?.interaction_ready || !cloneDispatched && graph.unboundLinkIds.length) return null;
-      return {...graph,variable_links:graph.variable_links??[],rest_connection_links:graph.rest_connection_links??[]};
+      const snapshot=await readGraph(page,{...task,types},inspectSurface);
+      if (!snapshot?.interaction_ready || !cloneDispatched && snapshot.unboundLinkIds.length) return null;
+      const {sourceSelected,...graph}=snapshot;
+      return {sourceSelected,graph:{...graph,variable_links:graph.variable_links??[],rest_connection_links:graph.rest_connection_links??[]}};
     } catch (error) {
       const message=String(error.message);
       if (message.includes('Graph is blocked') || cloneDispatched && /Node identity is not rendered|Node label is not bound|Visible port identity is not rendered/.test(message))
@@ -85,7 +86,7 @@ async function cloneNode(page,task,readGraph,sameGraph,inspectSurface,types) {
     return JSON.stringify([link.source,link.output,link.input.kind,link.input.index]);
   }).sort();
   try {
-    const before=await until(read);
+    const {graph:before}=await until(read);
     const beforeIds=new Set(before.nodes.map(nodeKey));
     const original=before.nodes.find(node=>nodeKey(node)===nodeId);
     if (!original || beforeIds.size!==before.nodes.length) throw Error('The requested node is not uniquely observable');
@@ -104,7 +105,7 @@ async function cloneNode(page,task,readGraph,sameGraph,inspectSurface,types) {
     let selection=await until(()=>inspect('select'));
     if (selection.offscreen) {
       await until(()=>inspect('reveal'));
-      if (!sameGraph(before,await until(read))) throw Error('The graph changed while revealing the requested node');
+      if (!sameGraph(before,(await until(read)).graph)) throw Error('The graph changed while revealing the requested node');
       selection=await selectable();
     }
     if (!selection.single) {
@@ -116,22 +117,20 @@ async function cloneNode(page,task,readGraph,sameGraph,inspectSurface,types) {
       await until(async()=> (await inspect('select'))?.single);
     }
 
-    if (!sameGraph(before,await until(read))) throw Error('The graph changed before cloning');
+    if (!sameGraph(before,(await until(read)).graph)) throw Error('The graph changed before cloning');
     const button=await inspect('clone');
     if (!button) throw Error('The native Clone command is unavailable for the selected node');
     remaining();
     cloneDispatched=true;
     await page.mouse.click(button.x,button.y);
 
-    let verifiedGraph;
-    const {cloneId,linkIds}=await until(async()=>{
-      const previous=verifiedGraph;
-      verifiedGraph=null;
+    const verify=async()=>{
       const snapshot=await read();
       if (!snapshot) return null;
-      const {unboundLinkIds,...after}=snapshot;
+      const {sourceSelected,graph}=snapshot;
+      const {unboundLinkIds,...after}=graph;
       const added=after.nodes.filter(node=>!beforeIds.has(nodeKey(node)));
-      if (!added.length && sameGraph(before,snapshot)) return null;
+      if (!added.length && sameGraph(before,graph)) return null;
       if (added.length!==1 || added[0].type!==original.type) throw Error('Expected exactly one new node of the selected type');
 
       const cloneId=nodeKey(added[0]);
@@ -160,12 +159,23 @@ async function cloneNode(page,task,readGraph,sameGraph,inspectSurface,types) {
         unmatched.splice(index,1);
       }
       if (unmatched.length || unboundLinkIds.length || incoming.some(link=>!link.drawingVisible)) return null;
-      if (!(await inspect('select'))?.single) throw Error('The original node is no longer the sole selection');
-      if (previous && sameGraph(previous,after)) return {cloneId,linkIds};
-      // Let the native graph finish settling the clone's links and position.
-      verifiedGraph=after;
+      if (!sourceSelected) throw Error('The original node is no longer the sole selection');
+      return {after,cloneId,linkIds};
+    };
+    let previous;
+    const {cloneId,linkIds}=await until(async()=>{
+      const candidate=await verify();
+      const stable=previous && candidate && sameGraph(previous.after,candidate.after);
+      previous=candidate;
+      if (!stable) return null;
+      // Recheck the whole settled graph with selection in the decision read.
+      remaining();
+      const final=await verify();
+      if (final && sameGraph(candidate.after,final.after)) return final;
+      previous=final;
       return null;
     });
+    remaining();
     return {status:'SUCCEEDED',action_key:'scenario.clone_node',action_revision:'1',operation_id:task.operationId,
       phase:'verified',effect_possible:true,cleanup_complete:true,error:null,trace:[],
       output:{...parameters,clone_node_id:cloneId,clone_link_ids:linkIds}};
@@ -226,6 +236,13 @@ function inspectSurface({task,control}) {
   if (model.FSynchronizeCount>0 || graph.model?.updateLevel>0) return null;
   const nodes=diagram.FNodes?.FCollection;
   if (!Array.isArray(nodes) || nodes.length>task.graphLimits.nodes) throw Error('Native node identities are unavailable');
+  const matches=nodes.filter(node=>node.FGuid===id);
+  const node=matches.length===1 ? matches[0] : null;
+  const body=node && graph.view.getState(node.FCell)?.shape?.node;
+  const tid=body?.getAttribute('data-tid');
+  const bound=tid?.startsWith(graphPrefix) && exact(tid).length===1 && graph.container.contains(body);
+  const selected=bound ? graph.getSelectionCells() : [];
+  const single=selected.length===1 && selected[0]===node.FCell;
   if (control==='graph') {
     const links=diagram.FLinks?.FCollection, notes=diagram.FAnnotation?.FCollection;
     if (!Array.isArray(links) || links.length>task.graphLimits.links || !Array.isArray(notes) || notes.length>200)
@@ -278,16 +295,10 @@ function inspectSurface({task,control}) {
       if (!note.FGuid || !geometry) throw Error('Native annotation identity is unavailable');
       return [note.FGuid,note.FRawValue,note.FStyleNum,geometry.x,geometry.y,geometry.width,geometry.height];
     });
-    return {links:result.sort((a,b)=>a.id.localeCompare(b.id)),annotations};
+    return {links:result.sort((a,b)=>a.id.localeCompare(b.id)),annotations,sourceSelected:single};
   }
-  const matches=nodes.filter(node=>node.FGuid===id);
-  if (matches.length!==1) throw Error('The requested node is unavailable');
-  const node=matches[0];
-  const body=graph.view.getState(node.FCell)?.shape?.node;
-  const tid=body?.getAttribute('data-tid');
-  if (!tid?.startsWith(graphPrefix) || exact(tid).length!==1 || !graph.container.contains(body)) return null;
-  const selected=graph.getSelectionCells();
-  const single=selected.length===1 && selected[0]===node.FCell;
+  if (!node) throw Error('The requested node is unavailable');
+  if (!bound) return null;
   if (control==='select' || control==='reveal') {
     if (single) return {single:true};
     if (graph.cellEditor?.editingCell) return null;

@@ -266,7 +266,8 @@ export async function readGraph(page, task, inspectClone) {
     if(links.length+variable_links.length+foreign_links.length+unboundLinkIds.length>400)fail('Graph link bound exceeded');
     rest_connection_links.sort((a,b)=>a.tid.localeCompare(b.tid));
     for(const [port,identity] of stepPorts)portIdentities.set(port,identity);
-    const cloneGraph=clone ? {nativeLinks:clone.links.map(({drawing,...link})=>link),annotations:clone.annotations,unboundLinkIds} : {};
+    const cloneGraph=clone ? {nativeLinks:clone.links.map(({drawing,...link})=>link),annotations:clone.annotations,
+      unboundLinkIds,sourceSelected:clone.sourceSelected} : {};
     return {complete:true,document_id:request.document_id,workflow_ref:request.workflow_ref,dom_epoch:domEpoch,nodes,links,foreign_links,...(variable_links.length?{variable_links}:{}),...(rest_connection_links.length?{rest_connection_links}:{}),...(read_bindings?{native_bindings:nativeBindings}:{}),...cloneGraph,
       interaction_ready:model.FCreateDraggedNodeStarted===false && model.FDraggingOverGraph===false && !model.FDraggedNode};
   };
