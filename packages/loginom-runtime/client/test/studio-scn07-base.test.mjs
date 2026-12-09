@@ -10,6 +10,7 @@ import {Server} from '@modelcontextprotocol/sdk/server/index.js';
 import {CallToolRequestSchema,ListToolsRequestSchema} from '@modelcontextprotocol/sdk/types.js';
 import {createArtifactStore} from '../lib/artifacts.mjs';
 import {createBridge} from '../lib/bridge.mjs';
+import {createBundledSkillFixture} from './support/bundled-skill-fixture.mjs';
 import {origin,scriptGraphFixture} from './support/workspace-ui-fixture.mjs';
 
 const filterType='transform.filter_data';
@@ -40,7 +41,7 @@ function bindPortKind(link,kind) {
   }
 }
 
-async function exerciseClone(t,{fault,kind='filter',limits,offscreen=false,finalReadMs,deliveryMs=0,alternatePorts=false}={}) {
+async function exerciseClone(t,{fault,kind='filter',limits,offscreen=false,finalReadMs,deliveryMs=0,alternatePorts=false,afterSave}={}) {
   const example=cases[kind];
   const {page,tid,node,byTid,model,input,body}=scriptGraphFixture(example.label,'bg-vendor-icon-'+example.icon);
   if (kind==='source') {
@@ -75,6 +76,24 @@ async function exerciseClone(t,{fault,kind='filter',limits,offscreen=false,final
     bindPortKind(native,portKind);
     return link;
   });
+  if (afterSave) {
+    for (const [label,icon,x,id] of [
+      ['CSV','importtextfile',370,'a4e7502e-9fbb-4bff-8188-2e907fed1670'],
+      ['Variables','variables',450,'b4e7502e-9fbb-4bff-8188-2e907fed1670'],
+    ]) {
+      page.add('g',prefix+label,'',{x,y:200,width:80,height:60});
+      page.add('g',prefix+label+';Label;Label',label,{x,y:180,width:80,height:15});
+      const extra=byTid.get(prefix+label);
+      Object.assign(extra,{FGuid:id,FIconCls:'bg-vendor-icon-'+icon});
+      extra.FLabel.FRawValue=label;
+      extra.FCell.geometry={x,y:200};
+    }
+    const csvLink=linkTid('CSV',0,'Sorting',0);
+    page.add('path',csvLink,'',{x:360,y:150,width:30,height:55});
+    const edge=model.FDiagram.FLinks.FCollection.at(-1);
+    edge.FSourcePort.FPortIndex=edge.FTargetPort.FPortIndex=0;
+    originalLinks.push(csvLink);
+  }
   if (limits) fillGraph(page,model,byTid,limits);
   const {clicks,decisionReads}=installNativeClone(page,model,byTid,node,tid,{fault,example,finalReadMs});
   // Dock and the native browser fixture share the same operation clock.
@@ -109,6 +128,30 @@ async function exerciseClone(t,{fault,kind='filter',limits,offscreen=false,final
   const browser=new Server({name:'studio-fixture',version:'1'},{capabilities:{tools:{}}});
   browser.setRequestHandler(ListToolsRequestSchema,async()=>({tools:[{name:'browser_run_code_unsafe',inputSchema:{type:'object'}}]}));
   browser.setRequestHandler(CallToolRequestSchema,async({params})=>{
+    if (afterSave && params.arguments.code.includes('"operationId":"open"')) {
+      // The fixture starts with a native draft receipt. Deliver it through the
+      // public preparation tool to exercise its model-facing reference cache.
+      const options=JSON.parse(params.arguments.code.slice(params.arguments.code.lastIndexOf('(page, ')+7,-1));
+      const target={profile_id:options.profileId,loginom_build:options.expectedBuild,platform:options.platform,browser:'chromium'};
+      return {content:[{type:'text',text:JSON.stringify({...initialState,target,
+        authenticated:true,created_draft:true,target_verified:true,effect_possible:true})}]};
+    }
+    if (afterSave==='exact-path' && params.arguments.code.includes('"operation_id":"first-save"')) {
+      // The Loginom Save transport is simulated. The real Dock executor
+      // admits the operation and the real user-v1 bridge delivers its receipt.
+      const receipt={action_key:'package.save_checkpoint',action_revision:'2',operation_id:'first-save',
+        status:'NOT_APPLIED',phase:'prepared',effect_possible:false,cleanup_complete:true,output:{},error:null,trace:[]};
+      if (params.arguments.code.includes('"mode":"prepare"')) receipt.checkpoint={workflow_ref:workflowRef};
+      else {
+        saveCount++;
+        const navigation_path=rename(savedPath);
+        Object.assign(receipt,{status:'SUCCEEDED',phase:'verified',effect_possible:true,output:{
+          package_ref:{kind:'package',path:savedPath,active_identity:savedPath},reopened:false,workflow_preserved:true,
+          save_completed:true,persisted_content_verified:false,
+          workflow_continuations:[{document_id:'doc',previous_workflow_ref:workflowRef,workflow_ref:{...workflowRef,navigation_path}}] }});
+      }
+      return {content:[{type:'text',text:JSON.stringify(receipt)}]};
+    }
     const result=await runInContext('('+params.arguments.code+')',page.context)(page);
     if (finalReadMs!==undefined && result.action_key==='scenario.clone_node') {
       const ledger=page[Symbol.for('loginom-dock.operation-receipts.v1')];
@@ -138,11 +181,51 @@ async function exerciseClone(t,{fault,kind='filter',limits,offscreen=false,final
     targetIdentity:{loginom_build:'7.4.2'},workspaceReady:true,workflowRef,
     workspacePreparation:{operation_id:'open',state:{operation_id:'open',status:'READY',document_id:'doc',
       workflow_ref:workflowRef,loginom_account:'worker',target:{loginom_build:'7.4.2'},package_ref:{read_only:false}}}};
+  const initialState=metadata.workspacePreparation.state;
+  const draft=page.context.__loginomDockPreparationV1.receipts.get('open');
+  const savedPath='/worker/SCN07/Filter.lgp';
+  let rename,saveCount=0;
+  if (afterSave) {
+    const labels=['Server','Packages','Package1','Module','Scenario'];
+    const crumbs=labels.map((label,i)=>page.add('span',workflowRef.prefix+';cnrNaviMode;b.s_'+labels.slice(0,i+1).join('>'),label,
+      {x:600+i*70,y:20,width:60,height:15}));
+    const path=()=>crumbs.map(e=>({tid:e.getAttribute('data-tid'),label:e.textContent}));
+    workflowRef.navigation_path=draft.crumbs=path();
+    draft.request=JSON.stringify({session:'session',intent:'new_draft',packagePath:null,workflowRef:null});
+    draft.packageNode.PackageName='Package1';
+    draft.packageNode.HasRunningNodes=()=>false;
+    draft.stepSession.connection.Session.IsPackageModified=async()=>false;
+    page.app.Application.FInstance.FMainForm.FMapTree.PackageNodes={Count:1,Items:()=>draft.packageNode};
+    initialState.package_ref={path:null,persisted:false,read_only:false};
+    delete metadata.workspacePreparation;
+    metadata.workspaceReady=false;
+    const last=crumbs.at(-1),getCmp=page.context.Ext.getCmp;
+    last.id='workflow-crumb';
+    page.context.Ext.getCmp=id=>id===last.id?{el:{dom:last},_node:{data:{node:draft.stepWorkflowNode}}}:getCmp(id);
+    page.url=()=>origin+'/';
+    const locator=page.locator.bind(page);
+    page.locator=selector=>{
+      const target=locator(selector);
+      return {...target,isVisible:async()=>await target.count()===1};
+    };
+    page.add('div',workflowRef.prefix+';ModelForm;pnlWorkarea','',{x:0,y:50,width:1,height:1});
+    Object.assign(page.context,{outerWidth:1000,outerHeight:800,screen:{},screenX:0,screenY:0});
+    rename=path=>{
+      draft.packageNode.PackageFileName=path;
+      draft.packageNode.PackageName='Filter';
+      for (const crumb of crumbs) crumb.attrs['data-tid']=crumb.getAttribute('data-tid').replace('Package1','Filter');
+      crumbs[2].ownText='Filter';
+      return crumbs.map(e=>({tid:e.getAttribute('data-tid'),label:e.textContent}));
+    };
+  }
+  const resources=afterSave?(await createBundledSkillFixture(t)).resources:undefined;
   let bridge;
   try {
     await browser.connect(serverTransport);
     bridge=await createBridge({mode:'executor-replay',resultProfile:'user-v1',bundledCatalog:true,
-      loginomUrl:origin+'/',stateDir:directory, actionManifestUri:release.actionManifestUri,
+      loginomUrl:origin+'/',stateDir:directory,resources,
+      ...(afterSave==='exact-path'?{storageDirectories:{packages:'/worker',inputs:'/worker',exports:'/worker'}}:{}),
+      actionManifestUri:release.actionManifestUri,
       actionManifestSha256:release.actionManifestSha256},
     {directory,metadata,artifactStore:await createArtifactStore({directory:join(directory,'input')}),save:async()=>{}},
     {browserTransport});
@@ -154,8 +237,118 @@ async function exerciseClone(t,{fault,kind='filter',limits,offscreen=false,final
       assert.equal(value.status,'SUCCEEDED',JSON.stringify(value));
       return value.output;
     };
-    const clone=operation_id=>client.callTool({name:cloneTool,arguments:{operation_id,
-      document_id:'doc',workflow_id:workflowRef.workflow_id,node_id:requestedNodeId}});
+    let identity={document_id:'doc',workflow_id:workflowRef.workflow_id};
+    const clone=operation_id=>client.callTool({name:cloneTool,arguments:{operation_id,...identity,node_id:requestedNodeId}});
+    if (afterSave) {
+      const prepare=async args=>{
+        const reply=await client.callTool({name:'dock_prepare',arguments:args});
+        assert.notEqual(reply.isError,true,JSON.stringify(reply));
+        return JSON.parse(reply.content[0].text);
+      };
+      const initial=await prepare({intent:'new_draft',operation_id:'open'});
+      assert.equal(initial.workspace?.status,'READY',JSON.stringify(initial));
+      const initialRef={...initial.workspace.workflow_ref,document_id:initial.workspace.document_id};
+      const original=await observe();
+      assert.equal(original.nodes.length,4);
+      assert.equal(original.links.length,2);
+      let continuation;
+      if (afterSave==='exact-path') {
+        const saveArgs={action_key:'package.save_checkpoint',operation_id:'first-save',
+          parameters:{path:savedPath,conflict_policy:'fail'}};
+        const save=await client.callTool({name:'dock_action_run',arguments:saveArgs});
+        assert.notEqual(save.isError,true,JSON.stringify(save));
+        const receipt=JSON.parse(save.content[0].text);
+        assert.equal(receipt.status,'SUCCEEDED',JSON.stringify(receipt));
+        assert.equal(receipt.output.save_completed,true);
+        assert.equal(receipt.output.reopened,false);
+        assert.equal(receipt.output.package_ref.path,savedPath);
+        [continuation]=receipt.output.workflow_continuations;
+        assert.equal(continuation.workflow_ref.navigation_path[2].label,'Filter');
+        assert.equal(continuation.workflow_ref.workflow_id,initialRef.workflow_id);
+        assert.equal(continuation.document_id,initialRef.document_id);
+        t.diagnostic(JSON.stringify({saveArgs,receipt}));
+      } else {
+        // Model the same native transition without a delivered continuation.
+        rename(savedPath);
+      }
+      const selected=body.getBoundingClientRect();
+      await page.mouse.click(selected.x+10,selected.y+10);
+      const saved=await observe();
+      assert.deepEqual(saved.package_identity,{name:'Filter',path:savedPath});
+      assert.deepEqual(saved.nodes.map(n=>n.node_id),original.nodes.map(n=>n.node_id));
+      assert.deepEqual(saved.links,original.links);
+      const refused=(await clone('stale-clone')).structuredContent;
+      assert.equal(refused?.status,'NOT_APPLIED',JSON.stringify(refused));
+      assert.equal(refused.effect_possible,false);
+      assert.equal(refused.error.code,'SCENARIO_CLONE_PREFLIGHT');
+      assert.match(refused.error.message,/Workflow navigation changed/);
+      assert.deepEqual(clicks,[]);
+      assert.deepEqual(graph.getSelectionCells(),[node.FCell]);
+      const failureArgs={operation_id:'stale-clone',...identity,node_id:requestedNodeId};
+      t.diagnostic(JSON.stringify({failureArgs,refused,observedPackage:saved.package_identity,nodes:saved.nodes.map(n=>n.node_id),links:saved.links}));
+      if (afterSave==='hint') {
+        assert.match(refused.error.message,/dock_prepare.*open_package.*existing_workflow/);
+        assert.match(refused.error.message,/same scenario and node GUID/);
+      }
+      const beforeRefresh=await observe();
+      assert.deepEqual(beforeRefresh.nodes.map(n=>n.node_id),saved.nodes.map(n=>n.node_id));
+      assert.deepEqual(beforeRefresh.links,saved.links);
+      if (continuation) {
+        const oldArgs={intent:'existing_workflow',operation_id:'old-ref',workflow_ref:initialRef};
+        const oldReply=await client.callTool({name:'dock_prepare',arguments:oldArgs});
+        assert.equal(oldReply.isError,true);
+        assert.match(oldReply.content[0].text,/WORKFLOW_REFERENCE_MISMATCH/);
+        const savedArgs={intent:'existing_workflow',operation_id:'save-ref',
+          workflow_ref:{...continuation.workflow_ref,document_id:continuation.document_id}};
+        const savedPrepare=(await prepare(savedArgs)).workspace;
+        assert.equal(savedPrepare.reason,'WORKFLOW_CHANGED');
+        assert.equal(savedPrepare.effect_possible,false);
+        t.diagnostic(JSON.stringify({oldArgs,oldReply,savedArgs,savedPrepare}));
+      }
+      const args=afterSave==='exact-path'
+        ?{intent:'open_package',operation_id:'bind-filter',package_path:savedPath}
+        :{intent:'existing_workflow',operation_id:'bind-filter',workflow_ref:initialRef};
+      const prepared=await prepare(args);
+      assert.equal(prepared.workspace?.status,'READY',JSON.stringify(prepared));
+      const state=prepared.workspace;
+      assert.equal(state.effect_possible,false);
+      assert.equal(state.package_ref.path,savedPath);
+      assert.equal(state.document_id,initial.workspace.document_id);
+      assert.equal(state.workflow_ref.tab_tid,initial.workspace.workflow_ref.tab_tid);
+      assert.equal(state.workflow_ref.navigation_path[2].label,'Filter');
+      assert.equal(state.workflow_ref.navigation_path.at(-1).label,initialRef.navigation_path.at(-1).label);
+      if (afterSave==='exact-path') assert.notEqual(state.workflow_ref.workflow_id,initialRef.workflow_id);
+      else assert.equal(state.workflow_ref.workflow_id,initialRef.workflow_id);
+      identity={document_id:state.document_id,workflow_id:state.workflow_ref.workflow_id};
+      const packageNode=draft.stepWorkflowNode.ParentNode;
+      if (afterSave==='foreign') {
+        draft.stepWorkflowNode.ParentNode=Object.assign(new page.app.PackageTreeNode(),{ReadOnly:false,PackageFileName:'/worker/SCN07/Other.lgp'});
+        const other=(await clone('foreign-clone')).structuredContent;
+        assert.equal(other?.status,'NOT_APPLIED',JSON.stringify(other));
+        assert.equal(other.effect_possible,false);
+        assert.match(other.error.message,/Prepared package identity changed/);
+        assert.deepEqual(clicks,[]);
+        assert.deepEqual(graph.getSelectionCells(),[node.FCell]);
+        draft.stepWorkflowNode.ParentNode=packageNode;
+        assert.deepEqual((await observe()).links,saved.links);
+        const evaluate=page.evaluate.bind(page);
+        page.evaluate=(fn,args)=>{
+          if (args?.control==='clone') graph.getSelectionCells=()=>[byTid.get(prefix+'Sorting').FCell];
+          return evaluate(fn,args);
+        };
+        const selectionChanged=(await clone('selection-changed')).structuredContent;
+        assert.equal(selectionChanged?.status,'NOT_APPLIED',JSON.stringify(selectionChanged));
+        assert.equal(selectionChanged.effect_possible,false);
+        assert.match(selectionChanged.error.message,/native Clone command is unavailable/);
+        assert.deepEqual(clicks,[]);
+        t.diagnostic(JSON.stringify({args,state,other,selectionChanged,clicks}));
+        return;
+      }
+      const refreshed=await observe();
+      assert.equal(refreshed.nodes.find(n=>n.node_id===requestedNodeId)?.type,filterType);
+      assert.deepEqual(graph.getSelectionCells(),[node.FCell]);
+      t.diagnostic(JSON.stringify({args,state,observedNode:requestedNodeId}));
+    }
     if (limits) {
       const {FNodes,FLinks,FmxGraph}=model.FDiagram;
       const snapshot=()=>structuredClone({
@@ -182,7 +375,7 @@ async function exerciseClone(t,{fault,kind='filter',limits,offscreen=false,final
       return;
     }
     const before=await observe();
-    assert.equal(before.nodes.length,1+example.inputs.length);
+    assert.equal(before.nodes.length,afterSave?4:1+example.inputs.length);
     assert.equal(before.nodes.find(n=>n.node_id===node.FGuid)?.type,example.type);
     if (kind==='filter') assert.equal(before.nodes.find(n=>n.node_id===byTid.get(prefix+'Sorting').FGuid)?.type,'transform.sorting');
     assert.deepEqual([...before.links].sort(),[...originalLinks].sort());
@@ -306,6 +499,11 @@ async function exerciseClone(t,{fault,kind='filter',limits,offscreen=false,final
     }
     assert.deepEqual([...after.links].sort(),[...originalLinks,...newLinks].sort());
     assert.deepEqual(clicks,[node.FGuid]);
+    if (afterSave) {
+      assert.equal(saveCount,afterSave==='exact-path'?1:0);
+      t.diagnostic(JSON.stringify({cloneArgs:{operation_id:'clone',...identity,node_id:requestedNodeId},result,
+        cloneClicks:clicks.length,initialSaveReceipts:saveCount,additionalSaves:0,links:after.links}));
+    }
   } finally {
     await client.close();
     await bridge?.close();
@@ -402,6 +600,12 @@ test('SCN-07 delivers the 29,999 ms browser receipt to Dock at 30,010 ms',
 test('SCN-07 rejects the deletion of Left:2 → Join:0 before the decision read with the original still selected',
   async t=>exerciseClone(t,{kind:'join',fault:'original link deleted before decision read'}));
 test('SCN-07 duplicates a configured filter and its incoming link in user-v1', async t=>exerciseClone(t));
+test('SCN-07 explains the stale binding and resumes the same saved workflow',
+  async t=>exerciseClone(t,{afterSave:'hint'}));
+test('SCN-07 binds the exact Save receipt path before cloning Filter',
+  async t=>exerciseClone(t,{afterSave:'exact-path'}));
+test('SCN-07 refuses a different package or changed selection before Clone',
+  async t=>exerciseClone(t,{afterSave:'foreign'}));
 test('SCN-07 scrolls to the observed GUID at x=1100 in a 1000px viewport before cloning',
   async t=>exerciseClone(t,{offscreen:true}));
 test('SCN-07 refuses selection when the observed GUID is replaced during scroll',

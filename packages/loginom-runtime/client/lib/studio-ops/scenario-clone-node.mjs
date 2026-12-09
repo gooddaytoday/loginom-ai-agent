@@ -10,7 +10,7 @@ const graphLimits={nodes:200,links:400};
 export const scenarioCloneNodeOp = {
   tool:{
     name:'dock_scenario_clone_node',
-    description:'Clone one node with its settings and incoming links using the native Clone command in the active writable scenario. Read the graph first. Use document_id and workflow_id from dock_prepare and the exact source node_id from dock_workspace_observe. Inspect the original operation_id and read the graph again if the outcome is uncertain.',
+    description:'Clone one node with its settings and incoming links using the native Clone command in the active writable scenario. If Save renamed the package, prepare it again with dock_prepare open_package and the exact confirmed Save path. Verify the same scenario and observe the source GUID again. Use document_id and workflow_id from dock_prepare and the exact source node_id from dock_workspace_observe. Inspect the original operation_id and read the graph again if the outcome is uncertain.',
     inputSchema:shape({operation_id:id,...identity}),
     annotations:{readOnlyHint:false, destructiveHint:false, idempotentHint:false, openWorldHint:false},
   },
@@ -180,9 +180,13 @@ async function cloneNode(page,task,readGraph,sameGraph,inspectSurface,types) {
       phase:'verified',effect_possible:true,cleanup_complete:true,error:null,trace:[],
       output:{...parameters,clone_node_id:cloneId,clone_link_ids:linkIds}};
   } catch (error) {
+    const message=String(error.message);
+    const saveHint=!cloneDispatched && message.includes('Workflow navigation changed');
     return {status:cloneDispatched?'AMBIGUOUS':'NOT_APPLIED',action_key:'scenario.clone_node',action_revision:'1',operation_id:task.operationId,
       phase:cloneDispatched?'unverified':'preconditions',effect_possible:cloneDispatched,cleanup_complete:!cloneDispatched,trace:[],output:{},
-      error:{code:cloneDispatched?'SCENARIO_CLONE_UNCONFIRMED':'SCENARIO_CLONE_PREFLIGHT',message:String(error.message).slice(0,240)}};
+      error:{code:cloneDispatched?'SCENARIO_CLONE_UNCONFIRMED':'SCENARIO_CLONE_PREFLIGHT',message:saveHint
+        ? 'Workflow navigation changed. If Save renamed this package, use dock_prepare open_package with the confirmed path, or existing_workflow with the still-current full ref. Verify the same scenario and node GUID, then use a new Clone ID.'
+        : message.slice(0,240)}};
   }
 }
 
