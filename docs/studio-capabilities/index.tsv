@@ -113,7 +113,7 @@ VAR-01	variables	Поддержано	1	0	-	-	-	-	-	-
 VAR-02	variables	Поддержано	1	0	-	-	-	-	-	-
 VAR-03	variables	Поддержано	1	0	-	-	-	-	-	-
 VAR-04	variables	Поддержано	1	0	-	-	-	-	-	-
-VAR-05	variables	Отложено	1	2	1994	-	-	Кандидат	LAB-4359	-
+VAR-05	variables	Кандидат	1	0	1994	-	-	-	LAB-4359	-
 VAR-06	variables	Подтверждённый пробел	1	0	-	-	-	-	-	-
 VAR-07	variables	Подтверждённый пробел	1	0	-	-	-	-	-	-
 VAR-08	variables	Подтверждённый пробел	1	0	-	-	-	-	-	-
