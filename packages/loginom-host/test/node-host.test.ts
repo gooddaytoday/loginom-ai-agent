@@ -292,7 +292,7 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
     ...finalizingCopies.map(({ operation }) => operation)].map((operation) => ({
     operation,
     original: `/fixture/${operation}.lgp`,
-    copy: `/fixture/Копии агента/${operation} — правка агента.lgp`,
+    copy: `/fixture/${operation} — правка агента.lgp`,
     sourceFile: join(directory, `${operation}-original.lgp`),
     copyFile: join(directory, `${operation}-draft.lgp`),
     finalize: finalizingCopies.find((scenario) => scenario.operation === operation),

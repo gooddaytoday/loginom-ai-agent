@@ -2231,7 +2231,7 @@ describe("loginom.product refusals that do not end the turn (B2.6b, В-75)", () 
   )
 
   it.live(
-    "«Спрашивать» names the package and «Копии агента» before an agent copy, which runs only after the answer (В-75)",
+    "«Спрашивать» names the package and its folder before an agent copy, which runs only after the answer (В-75)",
     () =>
       Effect.gen(function* () {
         const host = saving()
@@ -2249,11 +2249,11 @@ describe("loginom.product refusals that do not end the turn (B2.6b, В-75)", () 
           metadata?: Record<string, unknown>
         }
         expect(pending.action).toBe("loginom_dock_prepare:copy")
-        expect(pending.message).toBe("Сделать копию «Демо.lgp» в «Копии агента»?")
+        expect(pending.message).toBe("Сделать копию «Демо.lgp» рядом с оригиналом?")
         expect(pending.metadata).toMatchObject({ approvalScope: "conversation" })
         expect(pending.metadata?.input).toEqual({
           Пакет: "/user/Демо.lgp",
-          Папка: "Копии агента",
+          Папка: "/user",
           Копия: "Демо — правка агента.lgp",
         })
         expect(host.requests("call")).toEqual([])
@@ -2311,7 +2311,7 @@ describe("loginom.product refusals that do not end the turn (B2.6b, В-75)", () 
         const second = yield* test.create("another conversation", true)
         yield* test.wizard(second, script(copy("/user/План.lgp"), { text: "end" }), false)
         const again = (yield* test.question(second)) as { id: string; action: string; message?: string }
-        expect(again.message).toBe("Сделать копию «План.lgp» в «Копии агента»?")
+        expect(again.message).toBe("Сделать копию «План.lgp» рядом с оригиналом?")
         expect(host.requests("call")).toHaveLength(2)
         expect(
           (yield* test.call(`/api/session/${second}/permission/${again.id}/reply`, { decision: "reject" })).status,

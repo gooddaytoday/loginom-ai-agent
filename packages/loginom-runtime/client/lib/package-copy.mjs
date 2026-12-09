@@ -401,9 +401,12 @@ export function createPackageCopy({ file, root, storage, checkpoint, record }) {
     abortBeforeDispatch(signal);
     if (action === 'begin') {
       const original = input.originalPath;
-      const directory = root + '/Копии агента';
-      if (!packageCopyPath(original) || !(original.startsWith(root + '/') || original.startsWith('/common/')) || original.startsWith(directory + '/'))
+      const drafts = root + '/Копии агента';
+      if (!packageCopyPath(original) || !(original.startsWith(root + '/') || original.startsWith('/common/')) || original.startsWith(drafts + '/'))
         throw new PackageCopyError('access_denied');
+      // Owner decision copy-next-to-original: a copy beside its original keeps the package's relative file paths valid.
+      // A shared /common package cannot be written beside; its copy goes to the user's private drafts.
+      const directory = original.startsWith('/common/') ? drafts : posix.dirname(original);
       const expected = input.checkedSHA256;
       await checkSource(original, expected);
       if (activeDraft(copy)) {

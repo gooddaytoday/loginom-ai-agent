@@ -183,7 +183,7 @@ test("7 · Каталог и своё", async ({ page, baseURL }, info) => {
       await expect(detail.getByRole("heading", { name: "Что будет разрешено" })).toBeVisible()
       await expect(detail.getByText("Подготовлено и поддерживается Loginom.", { exact: true })).toBeVisible()
       await expect(
-        detail.getByText("Создать рабочую копию в папке «Копии агента» и предложить правки в разговоре.", { exact: true }),
+        detail.getByText("Создать рабочую копию рядом с пакетом и предложить правки в разговоре.", { exact: true }),
       ).toBeVisible()
       await detail.getByRole("button", { name: "Закрыть", exact: true }).last().click()
     })

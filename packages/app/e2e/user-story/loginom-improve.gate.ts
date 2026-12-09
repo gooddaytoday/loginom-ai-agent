@@ -8,9 +8,9 @@ test.beforeEach(async ({ page }, info) => {
 
 const source = "/user/Продажи.lgp"
 
-const copyQuestion = "Сделать копию «Продажи.lgp» в «Копии агента»?"
+const copyQuestion = "Сделать копию «Продажи.lgp» рядом с оригиналом?"
 
-const copyFolder = "/user/Копии агента"
+const copyFolder = "/user"
 
 const copyName = "Продажи — правка агента.lgp"
 

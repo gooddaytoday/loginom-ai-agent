@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import {
   classify,
+  copyQuestion,
   declinedText,
   deniedKinds,
   deniedKindsText,
@@ -421,3 +422,15 @@ describe("denied kinds in the context (B2.6b2)", () => {
 })
 
 const everyKind = () => Object.keys(kinds) as Kind[]
+
+// Owner decision copy-next-to-original: the question names the folder the copy goes to.
+test("the copy question names the original's folder, or «Копии агента» for a shared package", () => {
+  expect(copyQuestion("/user/live-review-demo/Продажи.lgp", "/soap")).toEqual({
+    loginomQuestion: "Сделать копию «Продажи.lgp» рядом с оригиналом?",
+    input: { Пакет: "/user/live-review-demo/Продажи.lgp", Папка: "/soap/live-review-demo", Копия: "Продажи — правка агента.lgp" },
+  })
+  expect(copyQuestion("/common/Team/План.lgp", "/soap")).toMatchObject({
+    loginomQuestion: "Сделать копию «План.lgp» в «Копии агента»?",
+    input: { Папка: "/soap/Копии агента" },
+  })
+})

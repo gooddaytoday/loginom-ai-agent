@@ -995,7 +995,7 @@ export default {
   "catalog.item.package-improve.title": "Улучшить",
   "catalog.item.package-improve.description": "Агент внесёт правки в копию пакета. Вы решите, сохранять ли изменения.",
   "catalog.item.package-improve.draft": "Внеси улучшения в пакет Loginom на рабочей копии. Если пакет ещё не выбран, спроси, какой пакет улучшить.",
-  "catalog.item.package-improve.can": "Создать рабочую копию в папке «Копии агента» и предложить правки в разговоре.",
+  "catalog.item.package-improve.can": "Создать рабочую копию рядом с пакетом и предложить правки в разговоре.",
   "catalog.item.package-improve.cannot": "Сохранить новую версию или заменить исходный пакет без вашего решения.",
   "catalog.item.package-improve.compatibility": "Серверные пакеты Loginom из личной или общей папки.",
   "catalog.item.regression-studio.title": "Проверить на эталоне",

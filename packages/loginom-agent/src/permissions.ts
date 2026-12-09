@@ -140,14 +140,26 @@ export function settle(
 // no message, so the text travels in the request's metadata and `permission.evaluate` shows it when the request asks.
 const question = "loginomQuestion"
 
-export const copyQuestion = (packagePath: string, personalFolder?: string) => ({
-  [question]: `Сделать копию «${posix.basename(packagePath)}» в «Копии агента»?`,
-  input: {
-    Пакет: packagePath,
-    Папка: personalFolder ? posix.join(personalFolder, "Копии агента") : "Копии агента",
-    Копия: `${posix.basename(packagePath).slice(0, -4)} — правка агента.lgp`,
-  },
-})
+// Owner decision copy-next-to-original: an own package is copied beside its original; a shared /common one goes to
+// «Копии агента» in the personal folder.
+export const copyQuestion = (packagePath: string, personalFolder?: string) => {
+  const shared = packagePath.startsWith("/common/")
+  const own = personalFolder && packagePath.startsWith("/user/")
+    ? personalFolder + packagePath.slice("/user".length)
+    : packagePath
+  return {
+    [question]: shared
+      ? `Сделать копию «${posix.basename(packagePath)}» в «Копии агента»?`
+      : `Сделать копию «${posix.basename(packagePath)}» рядом с оригиналом?`,
+    input: {
+      Пакет: packagePath,
+      Папка: !shared
+        ? posix.dirname(own)
+        : personalFolder ? posix.join(personalFolder, "Копии агента") : "Копии агента",
+      Копия: `${posix.basename(packagePath).slice(0, -4)} — правка агента.lgp`,
+    },
+  }
+}
 
 export const exportsQuestion = (nodes: readonly { label: string }[]) => ({
   [question]: "Запускать сценарии с выгрузками?",

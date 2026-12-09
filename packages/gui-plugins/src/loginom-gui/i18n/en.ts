@@ -1027,7 +1027,7 @@ export default {
   "catalog.item.package-improve.title": "Improve",
   "catalog.item.package-improve.description": "The agent proposes changes in a conversation. You decide whether to save the copy.",
   "catalog.item.package-improve.draft": "Improve a Loginom package in a working copy. If a package has not been selected, ask which one to improve.",
-  "catalog.item.package-improve.can": "Create a working copy in the agent copies folder and propose edits in the conversation.",
+  "catalog.item.package-improve.can": "Create a working copy next to the package and propose edits in the conversation.",
   "catalog.item.package-improve.cannot": "Publishing the copy or replacing the original requires your decision in the changes card.",
   "catalog.item.package-improve.compatibility": "Loginom server packages in the personal or shared folder.",
   "catalog.item.regression-studio.title": "Regression Studio",

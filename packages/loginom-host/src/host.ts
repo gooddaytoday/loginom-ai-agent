@@ -1129,7 +1129,7 @@ export async function createLoginomHost(options: {
     const copy = pending?.next.copy ?? (Schema.is(PreparedCopyJournal)(state) ? state.copy : undefined)
     if (!copy || copy.beginWriteID !== entry.id || copy.original !== entry.baseline.packagePath ||
         !entry.paths.includes(copy.original) || copy.path === copy.original ||
-        posix.dirname(copy.path) !== `/${current.connection.username}/Копии агента`) return
+        !copyFolder(copy, current.connection.username)) return
     const missingPaths: string[] = []
     if (pending) {
       const [source, target, stage] = pending.paths
@@ -1160,7 +1160,7 @@ export async function createLoginomHost(options: {
     const copy = state.copy
     if (copy.beginWriteID !== entry.id && copy.original === entry.baseline.packagePath &&
         entry.paths.includes(copy.original) && entry.paths.includes(copy.path) && copy.path !== copy.original &&
-        posix.dirname(copy.path) === "/" + current.connection.username + "/Копии агента") return copy
+        copyFolder(copy, current.connection.username)) return copy
   }
 
   async function readSavedWriteTarget(entry: WriteRecord, signal: AbortSignal, options?: {
@@ -2066,4 +2066,12 @@ export async function createLoginomHost(options: {
 function writeServer(url: string) {
   const target = new URL(url)
   return createHash("sha256").update(target.origin).digest("hex")
+}
+
+// Owner decision copy-next-to-original: the Runtime copies an own package beside its original, so relative file paths
+// keep working, and a shared /common package into the private drafts folder. Copies made earlier stay in the drafts.
+function copyFolder(copy: { path: string; original: string }, username: string) {
+  const folder = posix.dirname(copy.path)
+  return folder === `/${username}/Копии агента` ||
+    (!copy.original.startsWith("/common/") && folder === posix.dirname(copy.original))
 }

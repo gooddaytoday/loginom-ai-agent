@@ -130,7 +130,7 @@ async function fixture(t, {originalBytes = 'original package', copyBytes = edite
   const server = runtime();
   if (!start) return {files, events, runtime, server, storage, journal};
   const {path:copy, revision} = await server.execute('begin', {originalPath:original});
-  assert.equal(copy, '/user/Копии агента/Продажи — правка агента.lgp');
+  assert.equal(copy, '/user/Продажи — правка агента.lgp');
   assert.equal(files.get(copy), files.get(original));
   files.set(copy, copyBytes);
   return {files, native, events, runtime, server, copy, revision, storage, save, journal,
@@ -1252,6 +1252,17 @@ test('after saving, begin allocates a fresh draft and preserves the published fi
   assert.equal(files.get(fresh.path), 'original package');
   assert.equal(files.get(version.path), edited);
   assert.equal((await server.execute('begin', {originalPath:original})).path, fresh.path);
+});
+
+// Owner decision copy-next-to-original: a copy beside its original keeps the package's relative file paths valid.
+test('an own package is copied beside its original', async t => {
+  const {files, server, revision} = await fixture(t);
+  await server.execute('discard', {revision});
+  const source = '/user/live-review-demo/Продажи.lgp';
+  files.set(source, 'nested original');
+  const result = await server.execute('begin', {originalPath:source});
+  assert.equal(result.path, '/user/live-review-demo/Продажи — правка агента.lgp');
+  assert.equal(files.get(result.path), 'nested original');
 });
 
 test('a readable common source is copied into the private drafts directory', async t => {
