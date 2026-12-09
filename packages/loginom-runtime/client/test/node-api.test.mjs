@@ -15,7 +15,7 @@ test('model schema inventory pins W1 variable inputs and excludes private cold w
  // LAB-4315 registers SOAP parameters and admits the three native output ports.
  // LAB-4326 extends parameters.soap with response and diagnostics in the full schema.
  for(const [tools,bytes,hash] of [
-  [nodeApiTools,217058,'9dd53e936f6fd4a56376bb51b2560d5d1f8679d0301e4edc659f68a27b38cce4'],
+  [nodeApiTools,217168,'23c39b5842a69cba85a13c327d353625df5b29af3b08cb0523d8dbdebbb55882'],
   [nodeApiTools.map(userNodeTool),14866,'2bf9b9f3a8a5b052163f09b21d349b6f521f40f4731d99029ac1555e76eacf16'],
  ]){
   const json=JSON.stringify(tools.map(t=>t.inputSchema));
