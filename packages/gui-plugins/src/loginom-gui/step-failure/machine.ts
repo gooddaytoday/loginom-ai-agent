@@ -144,6 +144,17 @@ function recoverTurn(
     if (write) sources.set(write.id, { failure: write, messageID: attempt.messageID, call: attempt.call })
 
     recordWrite(writes, attempt, confirmations, write)
+
+    // Owner decision step-check-closed-by-save: a later verified save of the chat's working copy supersedes earlier
+    // steps whose package effect stayed unconfirmed. «Изменения пакета» shows what the copy holds. Failed saves and
+    // copies keep their own cards.
+    const input = attempt.call.state.status === "streaming" ? undefined : attempt.call.state.input
+    if (
+      attempt.call.name === "loginom_dock_action_run" &&
+      (input?.action_key === "package.save_checkpoint" || input?.action_key === "package.save_as") &&
+      succeeded(attempt.result)
+    )
+      for (const [key, failure] of writes) if (!failure.contents) writes.delete(key)
   }
 
   const readFailure: Failure | undefined = read && {

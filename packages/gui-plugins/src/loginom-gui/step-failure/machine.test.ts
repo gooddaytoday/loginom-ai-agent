@@ -88,3 +88,52 @@ test("recovery restores the latest unresolved Save and ignores only the accepted
   expect(current([first, accepted, continued, second])).toMatchObject({ failure: { id: "second-save" } })
   expect(current([first, accepted, continued, second, latest])).toMatchObject({ failure: { id: "latest-save" } })
 })
+
+// Owner decision step-check-closed-by-save: a later verified save of the working copy supersedes an earlier step whose
+// package effect stayed unconfirmed; «Изменения пакета» shows what the copy now holds.
+test("a later verified save of the working copy closes an earlier unconfirmed step", () => {
+  const step: SessionMessageInfo = {
+    id: "step",
+    type: "assistant",
+    agent: "build",
+    model: { id: "fixture", providerID: "test" },
+    time: { created: 1, completed: 2 },
+    content: [{
+      type: "tool",
+      id: "step-call",
+      name: "loginom_dock_node_apply",
+      time: { created: 1, ran: 1, completed: 2 },
+      state: {
+        status: "error",
+        input: { operation_id: "step" },
+        error: { type: "tool.error", message: "NODE_EXECUTION_FAILED" },
+        metadata: { loginom: { v: 1, operationId: "step", state: "settled", step: unknownWriteStep } },
+      },
+    }],
+  }
+  const next: SessionMessageInfo = { id: "next", type: "user", time: { created: 3 }, text: "Поменяй путь и продолжай." }
+  const save = (id: string, created: number, status: "SUCCEEDED" | "FAILED"): SessionMessageInfo => ({
+    id,
+    type: "assistant",
+    agent: "build",
+    model: { id: "fixture", providerID: "test" },
+    time: { created, completed: created + 1 },
+    content: [{
+      type: "tool",
+      id: id + "-save",
+      name: "loginom_dock_action_run",
+      time: { created, ran: created, completed: created + 1 },
+      state: {
+        status: "completed",
+        input: { action_key: "package.save_checkpoint", operation_id: id },
+        content: [{ type: "text", text: status }],
+        metadata: { loginom: { v: 1, operationId: id, state: "settled", status } },
+      },
+    }],
+  })
+  const current = (messages: SessionMessageInfo[]) => currentRecovery(recoveryHistory(messages), () => ({ kind: "idle" }))
+
+  expect(current([step, next])).toMatchObject({ failure: { id: "step-call" } })
+  expect(current([step, next, save("refused", 4, "FAILED")])).toMatchObject({ failure: { id: "step-call" } })
+  expect(current([step, next, save("saved", 4, "SUCCEEDED")])).toBeUndefined()
+})
