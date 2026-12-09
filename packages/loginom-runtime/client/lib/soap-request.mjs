@@ -160,6 +160,121 @@ export async function soapWizardCapability(page,task,readContext){
   await click(choice);
   await wait('SOAP option readback',async()=>await value(tid)===label);
  };
+ const configureAdvanced=async extra=>{
+  const control=key=>extra+';'+key+';ValueControl';
+  const read=async(key,expectedOption)=>{
+   await guard();
+   step='SOAP advanced '+key;
+   return find(control(key)).evaluate((element,{extra,expectedOption})=>{
+    const controller=bg.app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab().Controller.FController;
+    const active=controller.FCardLayout.getActiveItem().el.dom,field=element.id&&Ext.getCmp(element.id);
+    const input=field?.inputEl?.dom;
+    if(active.getAttribute('data-tid')!==extra||!active.contains(element)||field?.el?.dom!==element||
+     !input||!element.contains(input)||typeof field.getValue!=='function')throw Error('SOAP advanced control is unbound');
+    const value=field.getValue();
+    if(value!=null&&!['boolean','number','string'].includes(typeof value))throw Error('SOAP advanced value is not a literal');
+    const raw=input.value;
+    if(expectedOption===undefined)return {value:value??null,raw};
+    const matches=record=>[record.get(field.valueField),record.get(field.displayField)]
+     .some(option=>typeof option==='string'&&option.replace(/\u00a0/g,' ')===expectedOption);
+    const selection=field.getSelection?.();
+    const picker=field.isExpanded?field.getPicker():null;
+    const candidates=picker?field.getStore().getRange().filter(matches):[];
+    if(candidates.length>1)throw Error('SOAP option matches multiple native records');
+    const row=candidates.length===1?picker.getNode(candidates[0]):null;
+    const tid=row?.getAttribute('data-tid');
+    if(row&&(!tid||!picker.el.dom.contains(row)||picker.getRecord(row)!==candidates[0]))
+     throw Error('SOAP option row is unbound');
+    return {selected:!!selection&&matches(selection),tid:tid??null};
+   },{extra,expectedOption});
+  };
+  const setFlag=async(key,wanted)=>{
+   const current=await read(key);
+   need(typeof current.value==='boolean',key+' must be a checkbox');
+   if(current.value===wanted)return current.value;
+   await click(control(key)+';DisplayEl');
+   const observed=await wait(key+' readback',async()=>{
+    const state=await read(key);
+    return state.value===wanted?state:null;
+   });
+   return observed.value;
+  };
+  const setValue=async(key,text,accept)=>{
+   const current=await read(key);
+   if(accept(current))return current;
+   await fill(control(key),text);
+   return wait(key+' readback',async()=>{
+    const state=await read(key);
+    return accept(state)?state:null;
+   });
+  };
+  const setOption=async(key,wanted)=>{
+   if((await read(key,wanted)).selected)return;
+   await click(control(key)+';trg_picker');
+   const choice=await wait(key+' option',async()=>(await read(key,wanted)).tid);
+   await click(choice);
+   await wait(key+' selection',async()=>(await read(key,wanted)).selected);
+  };
+  const configureFile=async(request,activeMode,inactiveMode,pathKey,flagKey,fieldKey)=>{
+   const enabled=await setFlag(flagKey,request.mode===activeMode);
+   if(!enabled)return {mode:inactiveMode};
+   const path=request[pathKey];
+   const actual=await setValue(fieldKey,path,state=>state.value===path);
+   return {mode:activeMode,[pathKey]:actual.value};
+  };
+  const configuration={};
+  if(task.response){
+   const settings=task.response,response={};
+   if(settings.label_separator!==undefined&&settings.composite_labels!==true){
+    need((await read('pedCompositeColumnDisplayNames')).value===true,'label_separator requires enabled composite labels');
+   }
+   for(const [key,checkbox] of [
+    ['repeat_parent_values','pedRepeatUniqueValues'],
+    ['composite_names','pedCompositeColumnNames'],
+    ['composite_labels','pedCompositeColumnDisplayNames'],
+   ]){
+    if(settings[key]!==undefined)response[key]=await setFlag(checkbox,settings[key]);
+   }
+   if(settings.xsd_validation!==undefined){
+    response.xsd_validation=await setFlag('pedStrictValidation',settings.xsd_validation==='strict')?'strict':'relaxed';
+   }
+   if(settings.label_separator!==undefined){
+    const separators={dot:'.',pipe:'|',space:' ',hyphen:'-',underscore:'_'};
+    await setOption('pedCompositeDisplayNameSeparator',separators[settings.label_separator]);
+    response.label_separator=settings.label_separator;
+   }
+   if(settings.default_time_zone?.mode==='named'){
+    await setOption('pedTimeZone',settings.default_time_zone.zone_id);
+    response.default_time_zone={mode:'named',zone_id:settings.default_time_zone.zone_id};
+   }else if(settings.default_time_zone){
+    await setValue('pedTimeZone','',state=>state.raw===''&&(state.value===null||state.value===''));
+    response.default_time_zone={mode:'unset'};
+   }
+   configuration.response=response;
+  }
+  if(task.diagnostics){
+   const settings=task.diagnostics,diagnostics={};
+   for(const [key,checkbox] of [['produce_error_descriptions','pedProduceErrorDescs'],['produce_raw_output','pedProduceRawOutput']]){
+    if(settings[key]!==undefined)diagnostics[key]=await setFlag(checkbox,settings[key]);
+   }
+   if(settings.overall_timeout?.mode==='seconds'){
+    const seconds=settings.overall_timeout.seconds;
+    const actual=await setValue('pedTimeout',String(seconds),state=>state.raw!==''&&Number(state.value)===seconds);
+    diagnostics.overall_timeout={mode:'seconds',seconds:Number(actual.value)};
+   }else if(settings.overall_timeout){
+    await setValue('pedTimeout','',state=>state.raw===''&&(state.value===null||state.value===''));
+    diagnostics.overall_timeout={mode:'default'};
+   }
+   if(settings.simulation){
+    diagnostics.simulation=await configureFile(settings.simulation,'file','live','file_path','pedUseResponseStub','pedResponseStub');
+   }
+   if(settings.request_dump){
+    diagnostics.request_dump=await configureFile(settings.request_dump,'directory','disabled','directory_path','pedDumpRequest','pedDumpRequestFolder');
+   }
+   configuration.diagnostics=diagnostics;
+  }
+  return configuration;
+ };
  try{
   await guard();
   const initial=await pageName();
@@ -281,11 +396,12 @@ export async function soapWizardCapability(page,task,readContext){
    await option(groupField,task.request.group_field);
    request.group_field=await value(groupField);
   }
+  const advanced=await configureAdvanced(extra);
   await advance('DoneWizard');
   const node_context=await guard();
   const input_mapping=actualInput();
   return {verified:true,cleanup_complete:true,effect_possible:effect,node_context,
-   configuration:{verified:true,node_context,operation:{service,port,binding:wsdlBinding,name},request,input_mapping,output_fields,fault_fields,...(headers?{headers}:{})}};
+   configuration:{verified:true,node_context,operation:{service,port,binding:wsdlBinding,name},request,input_mapping,output_fields,fault_fields,...(headers?{headers}:{}),...advanced}};
  }catch(error){
   return {verified:false,cleanup_complete:!effect,effect_possible:effect,error:String(error.message).slice(0,630)+' (SOAP wizard: '+step+')'};
  }
