@@ -40,7 +40,30 @@ async function resolveSoapConnection(connection,options){
   const file={kind:'file',path:verified.destination};
   result[key]=key==='wsdl'?file:{mode:field.mode,source:file};
  }
+ // Certificate files are storage references; the browser receives their exact
+ // verified paths under the names used by the readback.
+ for(const key of ['wsdl_auth','operation_auth']){
+  if(!connection[key])continue;
+  const {certificate,key:privateKey,...access}=connection[key];
+  for(const [name,ref,extension] of [['certificate_path',certificate,/\.(?:pem|crt|cer|der|pfx|p12)$/i],['key_path',privateKey,/\.(?:pem|key)$/i]]){
+   if(ref===undefined)continue;
+   const source={kind:'storage',server_source_ref:ref},storage=await options.resolveStorageSource(ref);
+   const {source:verified}=verifyTextImportSource({source,settings:{source:{source_path:storage.destination}}},
+    options.verifiedUploads(),options.uploadHistory?.(),storage,'parameters.soap.connection.'+key);
+   need(extension.test(verified.destination),'verified file for '+key+' '+name+' has the wrong extension');
+   access[name]=verified.destination;
+  }
+  result[key]=access;
+ }
  return result;
+}
+
+// Passwords, tokens and key passwords reach only the browser procedure: the
+// journaled step action and every readback omit them.
+export function splitSoapSecrets(connection){
+ const result=structuredClone(connection),secrets={};
+ for(const key of ['wsdl_auth','operation_auth'])if(result[key]?.secret!==undefined){secrets[key]=result[key].secret;delete result[key].secret;}
+ return {connection:result,secrets};
 }
 
 export function createSoapRequestNodeSupport(config){
@@ -78,8 +101,8 @@ export function createSoapRequestNodeSupport(config){
      const edges=tableEdges(graph,request.target.ref.node_id);
      need(edges.length===(soap.request.kind==='no_input'?0:1),'table input does not match request.kind');
     }
-    const resolved=await resolveSoapConnection(soap.connection,options);
-    const result=await step(ctx,'connection',makeSoapConnectionCode,{connection:resolved,...(request.target.kind==='existing'?{existing_target:request.target.ref}:{})});
+    const {connection:resolved,secrets}=splitSoapSecrets(await resolveSoapConnection(soap.connection,options));
+    const result=await step(ctx,'connection',task=>makeSoapConnectionCode({...task,secrets}),{connection:resolved,...(request.target.kind==='existing'?{existing_target:request.target.ref}:{})});
     connection=result.connection;
     return result;
    },

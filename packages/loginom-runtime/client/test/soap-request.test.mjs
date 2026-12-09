@@ -196,3 +196,88 @@ test('SOAP readback requires owned configure and Done receipts',async()=>{
  configuration.node_context={...ref,node_id:'another'};
  assert.throws(()=>soapRequestReadback({node:ref,phases,operation_id:'soap-test'}),/owner differs/);
 });
+
+test('admits SOAP access settings and refuses incomplete or unavailable modes before mutation',async()=>{
+ const {AjvJsonSchemaValidator}=await import('@modelcontextprotocol/sdk/validation/ajv');
+ const published=new AjvJsonSchemaValidator().getValidator(nodeApiTools.find(tool=>tool.name==='dock_node_apply').inputSchema);
+ const r=call(),{connection}=r.parameters.soap;
+ Object.assign(connection,{wsdl_auth:{mode:'basic',username:'user',secret:'wsdl-secret'},operation_auth:{mode:'oauth_token',secret:'operation-token'},
+  verify_server_certificate:false,connect_timeout_ms:30000});
+ assert.equal(published(r).valid,true);
+ assert.doesNotThrow(()=>admit(r));
+ for(const access of [{mode:'none'},{mode:'username_password',username:'user',secret:'x'},
+  {mode:'client_certificate_files',certificate:'storage-cert',key:'storage-key'},
+  {mode:'client_certificate_files',certificate:'storage-cert',key:'storage-key',secret:'key-password'}]){
+  const valid=structuredClone(r);valid.parameters.soap.connection.wsdl_auth=access;
+  assert.doesNotThrow(()=>admit(valid),JSON.stringify(access));
+ }
+ for(const [key,access,reason] of [
+  ['wsdl_auth',{mode:'client_certificate_store'},/client_certificate_store is unavailable.*client_certificate_files/],
+  ['operation_auth',{mode:'client_certificate_store'},/client_certificate_store is unavailable/],
+  ['wsdl_auth',{mode:'same_as_wsdl'},/must be one of/],
+  ['wsdl_auth',{mode:'basic',secret:'x'},/wsdl_auth\.username is required by mode basic/],
+  ['wsdl_auth',{mode:'username_password',username:'user'},/secret is required/],
+  ['operation_auth',{mode:'oauth_token'},/operation_auth\.secret is required by mode oauth_token/],
+  ['operation_auth',{mode:'oauth_token',secret:'x',username:'user'},/username is not used by mode oauth_token/],
+  ['operation_auth',{mode:'same_as_wsdl',secret:'x'},/secret is not used by mode same_as_wsdl/],
+  ['wsdl_auth',{mode:'client_certificate_files',certificate:'storage-cert'},/key is required/],
+  ['wsdl_auth',{mode:'none',password:'x'},/password is unsupported/],
+ ]){
+  const invalid=structuredClone(r);invalid.parameters.soap.connection[key]=access;
+  assert.throws(()=>admit(invalid),reason,JSON.stringify(access));
+ }
+ for(const value of [0,3600001,1.5,'30000']){
+  const invalid=structuredClone(r);invalid.parameters.soap.connection.connect_timeout_ms=value;
+  assert.throws(()=>admit(invalid),/connect_timeout_ms must be an integer from 1 to 3600000/);
+ }
+ const invalid=structuredClone(r);invalid.parameters.soap.connection.verify_server_certificate='false';
+ assert.throws(()=>admit(invalid),/verify_server_certificate must be a boolean/);
+});
+
+test('SOAP connection secrets reach the browser code but not the journal or the readback',async t=>{
+ const {mkdtemp,readFile,rm}=await import('node:fs/promises');
+ const {tmpdir}=await import('node:os');
+ const {join}=await import('node:path');
+ const {createExecutionJournal,journalCopy}=await import('../lib/execution-journal.mjs');
+ const {runRestStep}=await import('../lib/rest-step.mjs');
+ const {splitSoapSecrets,soapRequestReadback}=await import('../lib/soap-request-node.mjs');
+ const {makeSoapConnectionCode}=await import('../lib/soap-connection.mjs');
+ const directory=await mkdtemp(join(tmpdir(),'soap-secrets-'));
+ t.after(()=>rm(directory,{recursive:true,force:true}));
+ const record=createExecutionJournal({directory,metadata:{sessionId:'session'}});
+ const request=call(),{soap}=request.parameters;
+ Object.assign(soap.connection,{wsdl_auth:{mode:'basic',username:'lab-user',secret:'Wsdl-Pass-4c1d'},
+  operation_auth:{mode:'oauth_token',secret:'Operation-Token-9e7f'}});
+ // The node operation journal masks the request before the browser runs.
+ const prepared=await record({operation_id:'soap-test',phase:'node_apply_prepared',request});
+ assert.deepEqual(prepared,journalCopy({...prepared}));
+ const {connection,secrets}=splitSoapSecrets(soap.connection);
+ assert.deepEqual(secrets,{wsdl_auth:'Wsdl-Pass-4c1d',operation_auth:'Operation-Token-9e7f'});
+ assert.deepEqual(connection.wsdl_auth,{mode:'basic',username:'lab-user'});
+ assert.equal(soap.connection.wsdl_auth.secret,'Wsdl-Pass-4c1d','the request itself is not mutated');
+ const readback={name:'Example',wsdl_auth:{mode:'basic',username:'lab-user'},operation_auth:{mode:'oauth_token'},
+  verify_server_certificate:true,connect_timeout_ms:60000,reference_node_id:'wsdl-ref'};
+ let code;
+ const operation={id:'soap-test'};
+ const result=await runRestStep({operation,onRecord:record,receiptOptions:()=>({}),
+  execute:async(wrapped)=>{code=wrapped;return {operation_id:'soap-test:n1',action_key:'node.soap.connection.internal',status:'SUCCEEDED',
+   cleanup_complete:true,effect_possible:true,output:{verified:true,cleanup_complete:true,effect_possible:true,connection:readback}};}},
+  {document_id:'document',workflow_ref:request.workflow_ref,deadline:Date.now()+5000},'connection',
+  task=>makeSoapConnectionCode({...task,secrets}),{connection},{targetOrigin:'https://app.loginom.ai',targetBuild:'7.4.2'},'soap');
+ assert.ok(code.includes('Wsdl-Pass-4c1d')&&code.includes('Operation-Token-9e7f'),'the browser procedure receives the secrets');
+ assert.deepEqual(result.connection,readback);
+ const journal=await readFile(join(directory,'execution-events.jsonl'),'utf8');
+ assert.equal(journal.trim().split('\n').length,3);
+ assert.doesNotMatch(journal,/Wsdl-Pass-4c1d|Operation-Token-9e7f/);
+ assert.match(journal,/lab-user/);
+ const configuration={verified:true,node_context:ref,...soap,operation:{...soap.operation,soap_version:'soap_1_1'},connection:readback};
+ const phases=[{phase:'configure',receipt_id:'soap-test:configure',status:'verified',value:{configuration}},
+  {phase:'node_finish',receipt_id:'soap-test:node_finish',status:'verified',value:{settings_applied:true,mode:'done',node_context:ref}}];
+ const {AjvJsonSchemaValidator}=await import('@modelcontextprotocol/sdk/validation/ajv');
+ const {nodeApplyResultSchema}=await import('../lib/node-result-schema.mjs');
+ const validate=new AjvJsonSchemaValidator().getValidator(nodeApplyResultSchema.properties.configuration.properties.readback);
+ const reply=soapRequestReadback({node:ref,phases,operation_id:'soap-test'});
+ assert.equal(validate(reply).valid,true);
+ assert.deepEqual(reply.connection,readback);
+ assert.equal(validate({...reply,connection:{...readback,wsdl_auth:{mode:'basic',username:'lab-user',secret:'x'}}}).valid,false);
+});

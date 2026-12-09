@@ -16,6 +16,9 @@ const fileRef=object({kind:choice('storage','verified_delivery'),server_source_r
 const fileSource=object({kind:choice('file'),source:fileRef});
 const wsdlSource=object({kind:choice('url','file'),url:text(2048),source:fileRef},['kind']);
 const switchSource=source=>object({mode:choice('off','on'),source},['mode']);
+const authModes=['none','username_password','basic','oauth_token','client_certificate_files'];
+// Field bounds are checked in validate; the published schema stays compact.
+const auth=(...extra)=>object({mode:choice(...authModes,...extra),username:{type:'string'},secret:{type:'string',maxLength:4096},certificate:{type:'string'},key:{type:'string'}},['mode']);
 const connection=object({
  name:text(120),
  wsdl_url:{...text(2048),description:'Legacy HTTPS WSDL URL.'},
@@ -24,6 +27,10 @@ const connection=object({
  wsdl_xslt:switchSource(fileSource),
  label:object({mode:choice('automatic','custom'),text:text(5000)},['mode']),
  comment:comment(100000),
+ wsdl_auth:auth(),
+ operation_auth:auth('same_as_wsdl'),
+ verify_server_certificate:{type:'boolean'},
+ connect_timeout_ms:{type:'integer',minimum:1,maximum:3600000},
 },['name']);
 export const soapRequestParametersSchema=object({soap:{...object({
  connection,
@@ -49,6 +56,8 @@ function shape(value,schema,path){
  }else if(schema.type==='array'){
   need(Array.isArray(value)&&value.length<=schema.maxItems,path+' must be a bounded list');
   value.forEach((v,i)=>shape(v,schema.items,path+'['+i+']'));
+ }else if(schema.type==='integer'){
+  need(Number.isSafeInteger(value)&&value>=schema.minimum&&value<=schema.maximum,path+' must be an integer from '+schema.minimum+' to '+schema.maximum);
  }else if(schema.type==='boolean'){
   need(typeof value==='boolean',path+' must be a boolean');
  }else{
@@ -59,6 +68,8 @@ function shape(value,schema,path){
 }
 export function validateSoapRequestParameters(parameters,mode,request){
  need(mode==='operation','only operation mode is supported');
+ for(const key of ['wsdl_auth','operation_auth'])need(parameters?.soap?.connection?.[key]?.mode!=='client_certificate_store',
+  'connection.'+key+'.mode client_certificate_store is unavailable: the Linux Loginom certificate store is empty; use client_certificate_files');
  shape(parameters,soapRequestParametersSchema,'parameters');
  need(request.inputs.length<=1&&request.inputs.every(i=>i.input===0),'only data table input 0 is supported');
  need(!request.variable_inputs?.length,'SOAP variable inputs are outside stage 1');
@@ -92,6 +103,18 @@ export function validateSoapRequestParameters(parameters,mode,request){
    need(source.source===undefined&&url&&['http:','https:'].includes(url.protocol)&&!url.username&&!url.password&&!url.hash,
     'WSDL requires an HTTP(S) URL without credentials or fragment');
   }
+ }
+ for(const key of ['wsdl_auth','operation_auth']){
+  const access=connection[key];
+  if(!access)continue;
+  const fields={username_password:['username','secret'],basic:['username','secret'],oauth_token:['secret'],
+   client_certificate_files:['certificate','key','secret']}[access.mode]??[];
+  for(const field of ['username','secret','certificate','key'])
+   need(fields.includes(field)||access[field]===undefined,'connection.'+key+'.'+field+' is not used by mode '+access.mode);
+  for(const field of fields.filter(field=>field!=='secret'||access.mode!=='client_certificate_files'))
+   need(access[field]!==undefined,'connection.'+key+'.'+field+' is required by mode '+access.mode);
+  for(const field of fields)need(access[field]===undefined||access[field].trim()&&access[field].length<=(field==='secret'?4096:field==='username'?256:128),
+   'connection.'+key+'.'+field+' must be a non-empty bounded string');
  }
  if(connection.label)need((connection.label.mode==='custom')===(connection.label.text!==undefined),
   'custom connection label requires text; automatic label must omit text');
