@@ -217,3 +217,13 @@ test('SOAP validates a saved WSDL in the browser before testing the native sourc
  for(const sourceValue of ['https://user@example.com/wsdl','https://example.com/wsdl#fragment'])
   await assert.rejects(observedConnection({readOnly:false,sourceValue}),/HTTP\(S\) without credentials or fragment/);
 });
+
+test('SOAP sets WSDL authentication before it enters the WSDL source',async()=>{
+ // Stage-3 access kit, split case: a GET without credentials (401) preceded
+ // the native test when the URL was committed before wsdl_auth.
+ const {actions}=await observedConnection({readOnly:false,sourceTest:true,secrets:{wsdl_auth:'lab-wsdl-password'},
+  connection:{name:'Countries',wsdl:{kind:'url',url:'https://example.com/other?wsdl'},wsdl_auth:{mode:'basic',username:'lab-user'}}});
+ const ok=actions.indexOf(form+'AuthModalWindow;btnOK'),source=actions.indexOf('pedWSDLSource;ValueControl');
+ assert.ok(ok>=0&&source>=0,'both the authentication window and the WSDL source were written');
+ assert.ok(ok<source,'wsdl_auth must be committed before the WSDL source');
+});

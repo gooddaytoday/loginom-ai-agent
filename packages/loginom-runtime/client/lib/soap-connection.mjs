@@ -122,16 +122,6 @@ export async function configureSoapConnection({page,task,fields,find,click,fill,
   if(await text(tid,selector)===wanted)return;
   await fill(tid,wanted,'Tab',selector);await committed(tid,wanted);
  };
- if(main)await enter(urlTid,sourceValue(main));
- for(const [key,control] of [['reserve_wsdl',reserve],['wsdl_xslt',transform]]){
-  const wanted=requested[key];
-  if(!wanted)continue;
-  if(observed[key].mode!==wanted.mode){
-   await click(fields+control.flag+';DisplayEl');
-   await wait('SOAP '+key+' toggle',async()=>(await read())[key].mode===wanted.mode);
-  }
-  if(wanted.mode==='on')await enter(fields+control.value,sourceValue(wanted.source));
- }
  const secrets=task.secrets??{};
  const put=async(tid,value)=>{
   await guard();
@@ -163,7 +153,19 @@ export async function configureSoapConnection({page,task,fields,find,click,fill,
   await closeAuth(root,'btnOK');
   await wait('SOAP authentication mode committed',async()=>(await read())[key].mode===wanted.mode);
  };
- await writeAuth('wsdl_auth');await writeAuth('operation_auth');
+ // Commit WSDL access first: Loginom may load the WSDL as soon as its source is set.
+ await writeAuth('wsdl_auth');
+ if(main)await enter(urlTid,sourceValue(main));
+ for(const [key,control] of [['reserve_wsdl',reserve],['wsdl_xslt',transform]]){
+  const wanted=requested[key];
+  if(!wanted)continue;
+  if(observed[key].mode!==wanted.mode){
+   await click(fields+control.flag+';DisplayEl');
+   await wait('SOAP '+key+' toggle',async()=>(await read())[key].mode===wanted.mode);
+  }
+  if(wanted.mode==='on')await enter(fields+control.value,sourceValue(wanted.source));
+ }
+ await writeAuth('operation_auth');
  if(requested.verify_server_certificate!==undefined&&observed.verify_server_certificate!==requested.verify_server_certificate){
   await click(fields+flags.ignore+';DisplayEl');
   await wait('SOAP certificate verification toggle',async()=>(await read()).verify_server_certificate===requested.verify_server_certificate);
@@ -213,11 +215,13 @@ export async function configureSoapConnection({page,task,fields,find,click,fill,
   if(dialogs.length!==1||native?.el?.dom!==dialog||!message||!dialog.contains(message)||!control||!dialog.contains(control)||Ext.getCmp(control.id)!==button||!/^(?:msgbox)(?:-\d+)?;tlb;ok$/.test(tid??'')||!visible(control)||button.disabled===true)throw Error('SOAP WSDL test dialog owner is unavailable');
   const text=message.textContent.trim();
   const resultPattern=/^(?:Тестирование (?:соединения|источника)(?: WSDL)? прошло успешно|(?:WSDL(?:-описание)?|Описание (?:веб-сервиса|сервиса)) успешно загружен[оа]?)[.!]?$/iu;
-  return {tid,passed:resultPattern.test(text)};
+  // Name the native refusal (URL and HTTP status only; no credentials are shown).
+  const details=dialog.querySelector('[data-tid$=";MessagesView"]');
+  return {tid,passed:resultPattern.test(text),reason:(details?.textContent?.trim()||text).slice(0,350)};
  }));
  await guard();
  const control=await point(find(result.tid));
  await guard();await page.mouse.click(control.x,control.y);await quiet();
- need(result.passed,'native WSDL test did not confirm successful loading');
+ need(result.passed,'native WSDL test did not confirm successful loading'+(result.reason?': '+result.reason:''));
  return observed;
 }
