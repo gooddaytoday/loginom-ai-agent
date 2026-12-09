@@ -242,7 +242,7 @@ export async function soapWizardCapability(page,task,readContext){
   const operationPath=[service,port,wsdlBinding,name].join('>');
  const methodPath=row=>{
    const path=[...row.path];
-   path[path.length-1]=path.at(-1).replace(/\(inputoutput\)(?=(?:-\d+)?$)/,'');
+   path[path.length-1]=path.at(-1).replace(/\((?:inputoutput|input\s*,\s*output|input|output)\)(?=(?:-\d+)?$)/i,'');
    return path;
   };
   const matchesOperation=row=>row.leaf&&matches({path:methodPath(row)},operationPath);
@@ -250,8 +250,16 @@ export async function soapWizardCapability(page,task,readContext){
   const methods=methodRows.filter(matchesOperation);
   need(methods.length===1,'WSDL operation is missing or ambiguous: '+operationPath+'; visible paths: '+methodRows.slice(0,12).map(r=>parts(r.path).join('>')).join(', '));
   const method=methods[0];
-  need(!/soap\s*1[._ ]?2\b/i.test([method.hint,...method.path,...method.protocols].join(' '))
-   &&!method.protocols.some(protocol=>protocol==='1.2'),'SOAP 1.2 is unsupported in stage 1');
+  const nativeBinding=parts(method.path).slice(0,-1);
+  const metadata=(await tree(methodPage,'colInfo')).filter(row=>same(parts(row.path),nativeBinding));
+  need(metadata.length<=1,'WSDL binding information is ambiguous');
+  const hints=[method.hint,...method.protocols,...metadata.flatMap(row=>[row.text,row.hint,...row.protocols])];
+  const versions=[...new Set(hints.flatMap(hint=>[...hint.matchAll(/(?:\bSOAP\s*|^)1[._ ]?([12])\b/gi)].map(match=>match[1])))];
+  need(versions.length<=1,'WSDL binding version is ambiguous');
+  const soap_version=versions.length?'soap_1_'+versions[0]:undefined;
+  const wantedVersion=task.operation.soap_version??'soap_1_1';
+  need((soap_version??'soap_1_1')===wantedVersion,
+   'WSDL binding version differs or is unavailable for '+operationPath+'; requested '+wantedVersion+(soap_version?', observed '+soap_version:''));
   if(!method.checked)await click(method.checkbox??method.tid);
   const selectedMethod=await wait('selected WSDL operation',async()=>{
    const selected=(await tree(methodPage,'colChecker')).filter(row=>row.checked&&row.leaf);
@@ -377,6 +385,27 @@ export async function soapWizardCapability(page,task,readContext){
    request.group_field=(await fieldOption(groupField,task.request.group_field)).name;
   }
   await advance('DoneWizard');
+  const details={};
+  if(task.comment!==undefined){
+   const tid=pageRoot('DoneWizard')+';MarkdownEditor;txtEdit',selector='[data-tid='+JSON.stringify(tid)+']';
+   const editor=page.locator('textarea'+selector+','+selector+' textarea');
+   await wait('owned SOAP node comment',async()=>await editor.count()===1&&await editor.isEditable());
+   const comment=task.comment.replace(/\r\n?/g,'\n');
+   if(await editor.inputValue({timeout:remaining()})!==comment){
+    await guard();effect=true;await editor.fill(comment,{timeout:remaining()});
+    await guard();await editor.press('Tab',{timeout:remaining()});
+   }
+   await wait('SOAP node comment readback',async()=>await editor.inputValue({timeout:remaining()})===comment);
+   details.comment=await editor.inputValue({timeout:remaining()});
+  }
+  if(task.log_row_count!==undefined){
+   const tid=pageRoot('DoneWizard')+';cbxLogRowCount';
+   const flag=async()=>await visible(tid)?find(tid).evaluate(e=>e.classList.contains('x-form-cb-checked')):null;
+   const before=await wait('owned SOAP row logging option',async()=>{const value=await flag();return value===null?null:{value};});
+   if(before.value!==task.log_row_count)await click(tid+';DisplayEl');
+   await wait('SOAP node row logging readback',async()=>await flag()===task.log_row_count);
+   details.log_row_count=await flag();
+  }
   const node_context=await guard();
   const input_mapping=inputRows.filter(bound).map(row=>{
    const field=fieldOf(row);
@@ -384,7 +413,7 @@ export async function soapWizardCapability(page,task,readContext){
    return {path:parts(row.path).join('>'),field};
   });
   return {verified:true,cleanup_complete:true,effect_possible:effect,node_context,
-   configuration:{verified:true,node_context,operation:observedOperation,request,input_mapping,output_fields,fault_fields,...(headers?{headers}:{})}};
+   configuration:{verified:true,node_context,operation:{...observedOperation,...(soap_version?{soap_version}:{})},request,input_mapping,output_fields,fault_fields,...details,...(headers?{headers}:{})}};
  }catch(error){
   return {verified:false,cleanup_complete:!effect,effect_possible:effect,error:String(error.message).slice(0,630)+' (SOAP wizard: '+step+')'};
  }

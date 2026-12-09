@@ -628,6 +628,17 @@ CSV и cold проверяют одну строку ErrorCode/HttpStatusCode, S
 | `soap-dates-date-no-zone` | `task-dates-date-no-zone.md` | `dates.csv` | `dates.wsdl` |
 | `soap-dates-with-zone` | `task-dates-with-zone.md` | `dates.csv` | `dates.wsdl` |
 
+Сценарии этапа 3 используют `task.md` и `expected.json` из своих каталогов
+в `docs/node-development/nodes/integration-soaprequest/acceptance/stage3/`.
+
+| Сценарий | Вход | WSDL |
+|---|---|---|
+| `soap-primary-wsdl` | `requests.csv` | `sum.wsdl` |
+| `soap-reserve-wsdl` | `requests.csv` | основной `broken.wsdl`, резервный `sum.wsdl` |
+| `soap-xslt` | `requests.csv`, `identity.xslt` | `sum.wsdl` |
+| `soap-labels-comments` | `requests.csv` | `sum.wsdl` |
+| `soap-row-logging` | `requests.csv` | `sum.wsdl` |
+
 Поле `soap_wsdl` в сценарии задаёт путь WSDL относительно
 `https://soap.kartamyshev.dev/runs/{run_id}/soap`. Для пакета со сценарием
 `soap_wsdl` обязателен `--cold`. Без него `start` возвращает `SOAP_COLD_REQUIRED`.

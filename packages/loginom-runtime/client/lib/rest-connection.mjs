@@ -14,7 +14,13 @@ export async function restConnectionCapability(page,t,readPlacementGraph=readGra
  // The deadline error names the wait that consumed it.
  let waiting=null;
  const remaining=()=>{const ms=t.deadline-Date.now();need(ms>0,'operation deadline exceeded'+(waiting?' while waiting for '+waiting:''));return ms;};
- const find=tid=>page.locator('[data-tid='+JSON.stringify(tid)+']');
+ const find=tid=>{
+  const selector='[data-tid='+JSON.stringify(tid)+']';
+  // The scenario outline keeps a copy of graph test IDs even after closing.
+  return soapSettings&&tid.startsWith(t.workflow_ref.prefix+';Graph;')
+   ?page.locator('[data-tid='+JSON.stringify(t.workflow_ref.prefix+';ModelForm;cmpDiagram')+']').locator(selector)
+   :page.locator(selector);
+ };
  const owner=await page.evaluateHandle(t=>{
   const p=globalThis.__loginomDockPreparationV1;
   const r=[...(p?.receipts.values()??[])].find(r=>r.phase==='verified'&&r.workflowId===t.workflow_ref.workflow_id&&r.nodeTargetWorkflowNode);
@@ -62,10 +68,10 @@ export async function restConnectionCapability(page,t,readPlacementGraph=readGra
    else await page.mouse[double?'dblclick':'click'](p.x,p.y);};
   // Ext retains visible editor containers while their input is still hidden or
   // zero-sized. Wait for this exact input's hit-test before the sole fill.
-  const reachableInput=tid=>wait('reachable input '+tid,async()=>{try{return await point(find(tid).locator('input'));}catch{return null;}});
-  const fill=async(tid,value,key='Tab')=>{await quiet();await reachableInput(tid);await guard();const input=find(tid).locator('input');effect=true;await input.fill(value,{timeout:remaining()});await guard();await input.press(key,{timeout:remaining()});};
+  const reachableInput=(tid,selector='input')=>wait('reachable input '+tid,async()=>{try{return await point(find(tid).locator(selector));}catch{return null;}});
+  const fill=async(tid,value,key='Tab',selector='input')=>{await quiet();await reachableInput(tid,selector);await guard();const input=find(tid).locator(selector);effect=true;await input.fill(value,{timeout:remaining()});await guard();await input.press(key,{timeout:remaining()});};
   const committed=(tid,value)=>wait('committed input '+tid,()=>find(tid).evaluate((e,value)=>{const control=Ext.getCmp(e.id);return control?.el?.dom===e&&control.value===value&&control.lastValue===value;},value));
-  const openSettings=async()=>{
+  const openSettings=async(name=t.connection.name)=>{
    const opening=await page.evaluateHandle(form=>{const c=bg.app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab().Controller;
     const roots=document.querySelectorAll('[data-tid='+JSON.stringify(form)+']');
     if(c.FController.constructor.name!=='ConnectionsViewWizard'||roots.length!==1||c.FController.FView.el.dom!==roots[0])throw Error('Connection list owner differs');
@@ -77,7 +83,7 @@ export async function restConnectionCapability(page,t,readPlacementGraph=readGra
      return await page.locator('.x-window:visible').count()?'question':null;
     });
     if(result==='question'){
-     const question=await page.evaluateHandle(({b,t})=>{
+     const question=await page.evaluateHandle(({b,t,name,id})=>{
       const visible=e=>e.checkVisibility({checkVisibilityCSS:true}),normalize=s=>s.replace(/\s+/g,' ').trim();
       const c=bg.app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab().Controller;
       const dialogs=[...document.querySelectorAll('.x-window')].filter(visible),dialog=dialogs[0],native=dialog&&Ext.getCmp(dialog.id);
@@ -86,18 +92,22 @@ export async function restConnectionCapability(page,t,readPlacementGraph=readGra
       const crumbs=[...document.querySelectorAll('[data-tid^='+JSON.stringify(t.workflow_ref.prefix+';cnrNaviMode;b.s_')+']')];
       const nodeElement=crumbs.at(-2),wizardElement=crumbs.at(-1),nc=nodeElement&&Ext.getCmp(nodeElement.id),wc=wizardElement&&Ext.getCmp(wizardElement.id);
       const node=nc?._node?.data?.node,wizardNode=wc?._node?.data?.node;
-      if(normalize(nodeElement?.textContent??'')!==normalize(t.connection.name)||normalize(wizardElement?.textContent??'')!=='Настройка'||nc.el.dom!==nodeElement||wc.el.dom!==wizardElement||wizardNode.ParentNode!==node||node.ParentNode!==b.node)throw Error('Pending connection wizard owner differs');
+      if(normalize(nodeElement?.textContent??'')!==normalize(name)||normalize(wizardElement?.textContent??'')!=='Настройка'||nc.el.dom!==nodeElement||wc.el.dom!==wizardElement||wizardNode.ParentNode!==node||node.ParentNode!==b.node)throw Error('Pending connection wizard owner differs');
+      const actual=node.FConnectionNode?.__ObjectId;
+      if(id&&(actual?.Module!==id.Module||actual.Instance!==id.Instance))throw Error('Requested SOAP connection differs from the existing reference');
       let yes;
       for(const [key,label] of Object.entries({yes:'Да',no:'Да, больше не спрашивать',cancel:'Нет'})){
        const es=document.querySelectorAll('[data-tid='+JSON.stringify('msgbox;tlb;'+key)+']'),e=es[0],control=e&&Ext.getCmp(e.id);
        if(es.length!==1||!dialog.contains(e)||!visible(e)||normalize(e.textContent)!==label||control?.el?.dom!==e||control.disabled)throw Error('Connection confirmation controls differ');
        if(key==='yes')yes=e;
       }
-      return {dialog,native,yes,nodeElement,wizardElement,node,wizardNode,text,controller:c.FController,tree:b.node};
-     },{b:opening,t});
+      return {dialog,native,yes,nodeElement,wizardElement,node,wizardNode,text,controller:c.FController,tree:b.node,id};
+     },{b:opening,t,name,id:soapSettings?sourceConnectionId:undefined});
      try{
       const p=await point(find('msgbox;tlb;yes'));await guard();
-      need(await page.evaluate(q=>{const c=bg.app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab().Controller;return q.dialog.isConnected&&Ext.getCmp(q.dialog.id)===q.native&&q.native.el.dom===q.dialog&&q.dialog.innerText.replace(/\s+/g,' ').trim()===q.text&&q.yes.isConnected&&q.dialog.contains(q.yes)&&Ext.getCmp(q.yes.id)?.disabled!==true&&c.FController===q.controller&&c.Node.data.node===q.tree&&Ext.getCmp(q.nodeElement.id)?._node?.data?.node===q.node&&Ext.getCmp(q.wizardElement.id)?._node?.data?.node===q.wizardNode&&q.wizardNode.ParentNode===q.node;},question),'Connection confirmation changed before click');
+      need(await page.evaluate(q=>{const c=bg.app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab().Controller;
+       const actual=q.node.FConnectionNode?.__ObjectId;
+       return (!q.id||actual?.Module===q.id.Module&&actual.Instance===q.id.Instance)&&q.dialog.isConnected&&Ext.getCmp(q.dialog.id)===q.native&&q.native.el.dom===q.dialog&&q.dialog.innerText.replace(/\s+/g,' ').trim()===q.text&&q.yes.isConnected&&q.dialog.contains(q.yes)&&Ext.getCmp(q.yes.id)?.disabled!==true&&c.FController===q.controller&&c.Node.data.node===q.tree&&Ext.getCmp(q.nodeElement.id)?._node?.data?.node===q.node&&Ext.getCmp(q.wizardElement.id)?._node?.data?.node===q.wizardNode&&q.wizardNode.ParentNode===q.node;},question),'Connection confirmation changed before click');
       effect=true;await page.mouse.click(p.x,p.y);
      }finally{await question.dispose();}
     }
@@ -139,21 +149,28 @@ export async function restConnectionCapability(page,t,readPlacementGraph=readGra
   await click(connections,true);await wait('connections list',()=>find(form+';cntTile;ListView;tbl').isVisible());await quiet();
   const tiles=()=>page.locator('[data-tid^='+JSON.stringify(form+';cntTile;ListView;headercontainer;title_')+']').evaluateAll(es=>es.map(e=>({tid:e.getAttribute('data-tid'),name:e.textContent.replace(/^Метка:/,'').trim()})));
   const before=await tiles();need(before.length<=200,'connection inventory exceeds bound');
-  const existing=before.filter(c=>c.name===t.connection.name);need(existing.length<=1,'connection name is ambiguous');
+  let existing=before.filter(c=>c.name===t.connection.name);
+  if(!existing.length&&soapSettings&&sourceConnectionId&&t.connection.label?.mode==='custom'){
+   existing=before.filter(c=>c.name===t.connection.label.text.trim());
+  }
+  need(existing.length<=1,'connection name is ambiguous');
+  const differentReference='requested connection differs from the existing '+protocol+' reference; use a new '+protocol+' target and operation_id';
   let tile=existing[0];
   if(!tile){
-   need(soapSettings?t.connection.wsdl_url:t.connection.base_url,soapSettings?'new connection requires wsdl_url':'new connection requires base_url');
+   need(!soapSettings||!sourceConnectionId,differentReference);
+   need(soapSettings?t.connection.wsdl??t.connection.wsdl_url:t.connection.base_url,soapSettings?'new connection requires wsdl or wsdl_url':'new connection requires base_url');
    const vendor=form+';pnlConnectionsTree;headercontainer;text_Источники_данных>Веб-сервисы>'+protocol+'-сервис;TreeText';
    await click(vendor,true);
    tile=await wait('new connection tile',async()=>{const added=(await tiles()).filter(c=>!before.some(b=>b.tid===c.tid));need(added.length<=1,'unexpected added connections');return added[0];});
   }
-  await click(tile.tid);await openSettings();
+  const selectedName=soapSettings&&existing.length?tile.name:t.connection.name;
+  await click(tile.tid);await openSettings(selectedName);
   const connectionOwner=await page.evaluateHandle(()=>{const c=bg.app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab().Controller;return {wizard:c.FController,node:c.Node.data.node.ParentNode};});
-  if(sourceConnectionId)need(await page.evaluate(({b,id})=>{const actual=b.node.FConnectionNode?.__ObjectId;return actual?.Module===id.Module&&actual.Instance===id.Instance;},{b:connectionOwner,id:sourceConnectionId}),'requested connection differs from the existing '+protocol+' reference; use a new '+protocol+' target and operation_id');
+  if(sourceConnectionId)need(await page.evaluate(({b,id})=>{const actual=b.node.FConnectionNode?.__ObjectId;return actual?.Module===id.Module&&actual.Instance===id.Instance;},{b:connectionOwner,id:sourceConnectionId}),differentReference);
   const verifyConnectionOwner=async(b=connectionOwner)=>{
    await guard();need(await page.evaluate(b=>{const c=bg.app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab().Controller;return c.FController===b.wizard&&c.Node.data.node.ParentNode===b.node&&b.wizard.FModelNode===b.node.FConnectionNode;},b),'connection wizard owner changed');
   };
-  const soapUi=soapSettings?{page,task:t,fields,find,click,fill,committed,wait,point,quiet,existing:existing.length>0}:null;
+  const soapUi=soapSettings?{page,task:{...t,connection:{...t.connection,name:selectedName}},fields,find,click,fill,committed,wait,point,quiet,existing:existing.length>0}:null;
   const read=async()=>{
    await verifyConnectionOwner();
    const value=name=>find(fields+name).locator('input').inputValue();
@@ -200,10 +217,12 @@ export async function restConnectionCapability(page,t,readPlacementGraph=readGra
   need(observed.name===t.connection.name&&(!t.connection.base_url||observed.base_url===t.connection.base_url),'connection label or URL differs');
   need(JSON.stringify(observed.parameters.map(p=>p.name))===JSON.stringify(t.query_parameters.map(p=>p.name))&&observed.parameters.every(p=>p.type==='Строковый'),'saved query parameters differ');
   }
+  const savedName=soapSettings?observed.name.trim():t.connection.name;
+  if(soapSettings)need(savedName&&!before.some(other=>other.tid!==tile.tid&&other.name===savedName),'saved SOAP connection label would be ambiguous');
   await click(wizard+';btnDone');await wait('connection wizard committed',()=>find(form+';cntTile;ListView;tbl').isVisible());await quiet();
   // Reopen the saved object and independently reread the visible settings.
-  const saved=(await tiles()).filter(c=>c.name===t.connection.name);need(saved.length===1,'saved connection is not unique');
-  await click(saved[0].tid);await openSettings();
+  const saved=(await tiles()).filter(c=>c.name===savedName);need(saved.length===1,'saved connection is not unique');
+  await click(saved[0].tid);await openSettings(savedName);
   need(await page.evaluate(b=>{const c=bg.app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab().Controller;return c.Node.data.node.ParentNode===b.node&&c.FController.FModelNode===b.node.FConnectionNode;},connectionOwner),'saved connection owner differs');
   await connectionOwner.dispose();
   if(soapSettings){
@@ -260,7 +279,7 @@ export async function restConnectionCapability(page,t,readPlacementGraph=readGra
   }
   if(!await page.locator('[data-tid^='+JSON.stringify(itemPrefix+'>')+'][data-tid$=";TreeText"]').count())await click(itemPrefix+';TreeExpander');
   const item=await wait('saved connection palette item',async()=>{
-   const es=await page.locator('[data-tid^='+JSON.stringify(itemPrefix+'>')+'][data-tid$=";TreeText"]').evaluateAll((es,name)=>es.filter(e=>e.textContent.trim()===name).map(e=>e.getAttribute('data-tid')),t.connection.name);return es.length===1?es[0]:null;
+   const es=await page.locator('[data-tid^='+JSON.stringify(itemPrefix+'>')+'][data-tid$=";TreeText"]').evaluateAll((es,name)=>es.filter(e=>e.textContent.trim()===name).map(e=>e.getAttribute('data-tid')),savedName);return es.length===1?es[0]:null;
   });
   const beforeGraph=await page.evaluate(b=>{const m=bg.app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab().Controller.FController;if(m?.constructor.name!=='ModelForm')throw Error('Original graph is unavailable');return m.FDiagram.FNodes.FCollection.map(n=>({id:n.FGuid,y:n.FCell.geometry.y}));},owner);
   need(beforeGraph.length<50,'graph exceeds stage-1 bound');

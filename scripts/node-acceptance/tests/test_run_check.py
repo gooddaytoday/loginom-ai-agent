@@ -1982,6 +1982,23 @@ while b'\x04' not in data: data+=os.read(sys.stdin.fileno(),4096)
                 self.assertEqual(runner.soap_prompt('{{SOAP_WSDL_URL}} {{SOAP_BASE_URL}} {{SOAP_RUN_ID}}', 'test-attempt', wsdl),
                                  f'{base}/{wsdl} {base} test-attempt')
 
+    def test_soap_stage_three_catalog(self):
+        for name in ('primary-wsdl', 'reserve-wsdl', 'xslt', 'labels-comments', 'row-logging'):
+            with self.subTest(name=name):
+                case = runner.scenario('soap-' + name)
+                self.assertEqual(case['source'].name, name)
+                self.assertEqual(case['soap_wsdl'], 'sum.wsdl')
+                files = ['requests.csv', 'identity.xslt'] if name == 'xslt' else ['requests.csv']
+                self.assertEqual(case['input_files'], files)
+                self.assertEqual(sorted(p.name for p in case['data'].iterdir()), sorted(files))
+                self.assertTrue(case['oracle'].is_file())
+                prompt = runner.soap_prompt(case['prompt'].read_text(), 'test-attempt', case['soap_wsdl'])
+                base = 'https://soap.kartamyshev.dev/runs/test-attempt/soap'
+                self.assertIn(f'{base}/sum.wsdl', prompt)
+                if name == 'reserve-wsdl':
+                    self.assertIn(f'{base}/broken.wsdl', prompt)
+                self.assertEqual([o['output_port'] for o in runner.expected_for(case, '/test/soap.lgp')['outputs']], [0])
+
     def test_soap_start_requires_cold_and_fixture_vars_before_spawning(self):
         cases = (([], 'SOAP_COLD_REQUIRED'), (['--cold'], 'SOAP_FIXTURE_VARS_MISSING'))
         for flags, error in cases:

@@ -4,6 +4,7 @@ import {makeSoapConnectionCode} from './soap-connection.mjs';
 import {makeSoapWizardCode} from './soap-request.mjs';
 import {makeRestLinkCode} from './rest-request.mjs';
 import {runRestStep} from './rest-step.mjs';
+import {verifyTextImportSource} from './text-import-node.mjs';
 import {preflightTabularSource} from './sorting-preflight.mjs';
 import {preflightInactiveTabularSource} from './grouping-preflight.mjs';
 
@@ -36,7 +37,23 @@ export function soapRequestReadback({node,phases,operation_id}){
  });
  return {kind:'soap_request',scope:'observed_before_verified_finish',values_are:'observed_ui_values',node,connection:c.connection,
   operation:c.operation,request:c.request,input_mapping:c.input_mapping,output_fields:c.output_fields,fault_fields:c.fault_fields,
-  ...(c.headers!==undefined?{headers:c.headers}:{}),receipt_ids,package_persistence_verified:false};
+  ...(c.headers!==undefined?{headers:c.headers}:{}),...(c.comment!==undefined?{comment:c.comment}:{}),
+  ...(c.log_row_count!==undefined?{log_row_count:c.log_row_count}:{}),receipt_ids,package_persistence_verified:false};
+}
+
+async function resolveSoapConnection(connection,options){
+ const result={...connection};
+ for(const [key,extension] of [['wsdl',/\.wsdl$/i],['reserve_wsdl',/\.wsdl$/i],['wsdl_xslt',/\.xslt?$/i]]){
+  const field=connection[key],source=key==='wsdl'?field:field?.source;
+  if(source?.kind!=='file')continue;
+  const ref=source.source,storage=ref.kind==='storage'?await options.resolveStorageSource(ref.server_source_ref):undefined;
+  const {source:verified}=verifyTextImportSource({source:ref,settings:storage?{source:{source_path:storage.destination}}:{}},
+   options.verifiedUploads(),options.uploadHistory?.(),storage,'parameters.soap.connection.'+key+'.source');
+  need(extension.test(verified.destination),'verified file for '+key+' has the wrong extension');
+  const file={kind:'file',path:verified.destination};
+  result[key]=key==='wsdl'?file:{mode:field.mode,source:file};
+ }
+ return result;
 }
 
 export function createSoapRequestNodeSupport(config){
@@ -91,7 +108,8 @@ export function createSoapRequestNodeSupport(config){
       inactiveSource:source=>preflightInactiveTabularSource(options,source,{label,resolve,
        sourceIcons:['bg-vendor-icon-importtextfile','bg-vendor-icon-calcdata']})});
     }
-    const result=await step(ctx,'connection',makeSoapConnectionCode,{connection:soap.connection,...(request.target.kind==='existing'?{existing_target:request.target.ref}:{})});
+    const resolved=await resolveSoapConnection(soap.connection,options);
+    const result=await step(ctx,'connection',makeSoapConnectionCode,{connection:resolved,...(request.target.kind==='existing'?{existing_target:request.target.ref}:{})});
     connection=result.connection;
     return result;
    },
@@ -111,8 +129,7 @@ export function createSoapRequestNodeSupport(config){
    async configure(_,p,{request}){
     const ctx={document_id:request.document_id,workflow_ref:request.workflow_ref,node:options.operation.nodeApply.node,deadline:options.operation.deadline};
     const result=await step(ctx,'configure',makeSoapWizardCode,{...p.soap,input_schema:inputSchema});
-    const {name,wsdl_url,reference_node_id}=connection;
-    return {...result,configuration:{...result.configuration,connection:{name,wsdl_url,reference_node_id}}};
+    return {...result,configuration:{...result.configuration,connection}};
    }
   }).nodeApplyDriverFactory(options);
  }};

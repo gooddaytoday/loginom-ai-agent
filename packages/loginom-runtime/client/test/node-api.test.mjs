@@ -13,6 +13,7 @@ test('model schema inventory pins W1 variable inputs and excludes private cold w
  // LAB-2021 adds the graph-only mode and its empty request constraints.
  // #1383 expands composite_names guidance (+112 full, 0 compact).
  // LAB-4315 registers SOAP parameters and admits the three native output ports.
+ // LAB-4327 adds WSDL sources and node metadata (+4743 full, 0 compact).
  for(const [tools,bytes,hash] of [
   [nodeApiTools,211148,'c9277f1504e9db3982c7d8da22ca56f1a5605473ede633e933ef58ce27b40ee2'],
   [nodeApiTools.map(userNodeTool),14866,'2bf9b9f3a8a5b052163f09b21d349b6f521f40f4731d99029ac1555e76eacf16'],

@@ -23,9 +23,12 @@ export function nodePlacementViewport(element,nodeId) {
    if(!tid||!element.contains(body))throw Error('Placement node drawing unavailable');
    const drawings=[...element.querySelectorAll('[data-tid]')].filter(e=>{const id=e.getAttribute('data-tid');return id===tid||id.startsWith(tid+';');});
    if(drawings.length>128||!drawings.includes(body))throw Error('Placement node drawing bound exceeded');
+   // The open comment tooltip is positioned independently of the node.
+   const note=tid+';Note';
    // Existing Export settings open targets the full native body, not its label/ports.
    const footprint=id?.body_only===true?[body]:id?.ports_only===true
-    ?drawings.filter(e=>/^(?:(?:Input|Output)_(?:Data(?:Tree)?|Var)-\d+|Input_ControlVar)$/.test(e.getAttribute('data-tid').slice(tid.length+1))):drawings;
+    ?drawings.filter(e=>/^(?:(?:Input|Output)_(?:Data(?:Tree)?|Var)-\d+|Input_ControlVar)$/.test(e.getAttribute('data-tid').slice(tid.length+1)))
+    :drawings.filter(e=>{const part=e.getAttribute('data-tid');return part!==note&&!part.startsWith(note+';');});
    const bounds=footprint.map(e=>e.getBoundingClientRect()).filter(r=>r.width>0&&r.height>0);
    if(!bounds.length)throw Error('Placement node has no rendered bounds');
    return bounds;

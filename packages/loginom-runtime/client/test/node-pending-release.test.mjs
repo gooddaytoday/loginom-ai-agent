@@ -27,7 +27,7 @@ function surface({wizard=false,foreign=false,locked=false,dialog=false,mask=fals
  const jsonRoot='W;JSONToTreeWizard;pedSourceColumn;ValueControl;boundlist';
  const state=()=>visualizers?{wizard:{status:'absent'},prepared_node_context:{...context,verified:true,surface:'views'},
   workflow_navigation:{status:'observed',control_ref:'ui-nav',control_tid:'MF;TF-1;path',path},
-  ui:{elements:[{tid:'MF;TF-1;path',ref:'ui-nav',allowed_actions:['click']}],dialogs:[],masks:[]}}
+  ui:{elements:[{tid:'MF;TF-1;path',ref:'ui-nav',allowed_actions:['click']}],dialogs:dialog?[{ref:'ui-d'}]:[],masks:mask?[{ref:'ui-mask'}]:[]}}
   :open?{wizard:{status:'observed',root_ref:'ui-w',root_tid:'W',stage:jsonList?'json_tree':variableMapping?'input_mapping':'text_import_format',owner_context:{status:'observed',node:{tid:'owner'}}},
   prepared_node_context:{...context,...(foreign?{node_id:'other'}:{}),verified:true,surface:'wizard',...(variableMapping?{input_port:{direction:'input',port:0,native_index:1,port_guid:'variables',opening_operation_id:'apply:n7:port',node_icon_class:'bg-vendor-icon-calcdata'}}:{})},
   ...(list?{observation_root:{ref:'ui-list',identity:{anchor_tid:jsonRoot}}}:{}),
@@ -345,6 +345,30 @@ test('browser recovery refuses an unsafe native surface without a cleanup gestur
   await assert.rejects(verifyRecoveredPendingNode({operation,channel:s.channel,readReceipt:async()=>operation.receipt}),
    /not on a quiet unlocked graph/,JSON.stringify(options));
   assert.equal(reads,0);assert.deepEqual(s.gestures,[]);
+ }
+});
+
+test('browser recovery returns only quiet owned visualizers after a settled SOAP configure refusal',async()=>{
+ for(const fault of [null,'dialog','mask','owner','receipt','action','phase']){
+  const s=surface({views:true,dialog:fault==='dialog',mask:fault==='mask',
+   context:fault==='owner'?{...node,node_id:'foreign'}:node});
+  const operation=stopped();
+  operation.nodeApply.request.target={type:'integration.soap_request'};
+  const action_key=fault==='action'?'ui.act':'node.soap.configure.internal';
+  operation.lastReceipt={id:'apply:n7',operation_id:'apply:n7',action_key};
+  operation.receipt={state:'completed',receipt:{operation_id:'apply:n7',action_key,
+   phase:fault==='phase'?'finish':'configure',status:fault==='receipt'?'SUCCEEDED':'AMBIGUOUS',
+   error:{code:'SOAP_STEP_UNCONFIRMED'}}};
+  const run=()=>verifyRecoveredPendingNode({operation,channel:s.channel,readReceipt:async()=>operation.receipt});
+  if(fault){
+   await assert.rejects(run());
+   assert.deepEqual(s.gestures,[],fault);
+  }else{
+   const proof=await run();
+   assert.equal(proof.cleanup.views_returned,true);
+   assert.equal(proof.node_context.surface,'graph');
+   assert.deepEqual(s.gestures,[{verb:'click',ref:'ui-nav'}]);
+  }
  }
 });
 
