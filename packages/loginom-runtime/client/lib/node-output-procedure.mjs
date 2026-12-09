@@ -61,10 +61,10 @@ async function cancelOwnTableDialog(channel,table) {
 
 // A stopped read may leave the node's visualizers open before any Table is
 // active. Only the observed parent-scenario control of the same node is used.
-export async function returnFromNodeViews(channel,node) {
+export async function returnFromNodeViews(channel,node,canReturn=()=>true) {
   const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
   const owned=s=>s.prepared_node_context?.verified===true&&['document_id','workflow_id','node_id'].every(k=>s.prepared_node_context[k]===node[k]);
-  const navigable=s=>owned(s)&&s.prepared_node_context.surface==='views'&&s.workflow_navigation?.status==='observed'
+  const navigable=s=>owned(s)&&s.prepared_node_context.surface==='views'&&canReturn(s)&&s.workflow_navigation?.status==='observed'
     &&s.ui.elements.filter(e=>e.ref===s.workflow_navigation.control_ref&&e.tid===s.workflow_navigation.control_tid
       &&e.allowed_actions.includes('click')).length===1;
   const before=await channel.observe({condition:'node graph or its visualizers',readOutputs:true,readNavigation:true,

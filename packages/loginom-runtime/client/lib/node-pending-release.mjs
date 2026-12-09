@@ -329,8 +329,17 @@ export async function verifyRecoveredPendingNode({operation,channel,readReceipt,
   &&(receipt.effect_possible===true||Array.isArray(receipt.trace)&&receipt.trace.some(e=>e.event==='input_port_menu_closed'));
  const opening=stoppedPort&&stoppedInputOpening(operation,receipt,{recovered:true});
  if(stoppedPort)requireValue(opening,'The stopped input port receipt changed before browser recovery');
+ const cleanup={wizard_closed:false,read_view_restored:false,views_returned:false};
+ if(state.request.target?.type==='integration.soap_request'&&state.pending.phase==='configure'
+  &&reference.action_key==='node.soap.configure.internal'&&receipt.phase==='configure'
+  &&receipt.status==='AMBIGUOUS'&&receipt.error?.code==='SOAP_STEP_UNCONFIRMED'){
+  const quiet=s=>s.wizard?.status==='absent'&&s.ui?.dialogs?.length===0&&s.ui?.masks?.length===0;
+  const current=await channel.observe({condition:'SOAP configuration left its graph or quiet visualizers',quietGraph:true,
+   ready:s=>sameNode(s.prepared_node_context,node)&&['graph','views'].includes(s.prepared_node_context.surface)&&quiet(s)});
+  if(current.prepared_node_context.surface==='views')cleanup.views_returned=(await returnFromNodeViews(channel,node,quiet)).returned;
+ }
  const proof=await verifyQuietNodeGraph({operation,channel,node,deadline,now,openingConfirmation:false,
-  cleanup:{wizard_closed:false,read_view_restored:false,views_returned:false}});
+  cleanup});
  if(opening)await channel.reconcileInputPortOpening(reference,opening,{release:true});
  return proof;
 }
