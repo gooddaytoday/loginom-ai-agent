@@ -74,6 +74,8 @@ test('admits stage 3 sources, labels, comments and SOAP versions alongside the s
  r.target.label='Sum';
  soap.operation.soap_version='soap_1_2';
  assert.equal(validate(r.parameters).valid,true);
+ const published=nodeApiTools.find(tool=>tool.name==='dock_node_apply').inputSchema;
+ assert.equal(new AjvJsonSchemaValidator().getValidator(published)(r).valid,true);
  assert.doesNotThrow(()=>admit(r));
  soap.operation.soap_version='soap_1_1';
  assert.doesNotThrow(()=>admit(r));
