@@ -1,0 +1,257 @@
+{
+  "package_path": "{{PACKAGE_PATH}}",
+  "null_marker": "?",
+  "nodes": [
+    {
+      "type": "imports.text"
+    },
+    {
+      "type": "exports.text"
+    },
+    {
+      "type": "integration.soap_request"
+    }
+  ],
+  "outputs": [
+    {
+      "output_node_type": "export_input",
+      "header": true,
+      "column_order": "exact",
+      "ordered": false,
+      "columns": [
+        {
+          "name": "Group",
+          "type": "integer",
+          "label_any": true
+        },
+        {
+          "name": "Total",
+          "type": "integer",
+          "label_any": true
+        },
+        {
+          "name": "Count",
+          "type": "integer",
+          "label_any": true
+        },
+        {
+          "name": "Mean",
+          "type": "real",
+          "label_any": true,
+          "tolerance": {
+            "abs": 1e-12,
+            "rel": 1e-12
+          }
+        },
+        {
+          "name": "Note",
+          "type": "string",
+          "label_any": true
+        },
+        {
+          "name": "OrderId",
+          "type": "integer",
+          "label_any": true
+        }
+      ],
+      "rows": [
+        {
+          "OrderId": 2,
+          "Group": 2,
+          "Total": 41,
+          "Count": 3,
+          "Mean": 13.666666666666666,
+          "Note": null
+        },
+        {
+          "OrderId": 1,
+          "Group": 1,
+          "Total": 5,
+          "Count": 1,
+          "Mean": 5.0,
+          "Note": ""
+        }
+      ]
+    },
+    {
+      "output_node_type": "integration.soap_request",
+      "output_node_label": "По строкам",
+      "output_port": 0,
+      "column_order": "exact",
+      "ordered": false,
+      "columns": [
+        {
+          "name": "RequestID",
+          "type": "integer",
+          "label_any": true
+        },
+        {
+          "name": "Group",
+          "type": "integer",
+          "label_any": true
+        },
+        {
+          "name": "Total",
+          "type": "integer",
+          "label_any": true
+        },
+        {
+          "name": "Count",
+          "type": "integer",
+          "label_any": true
+        },
+        {
+          "name": "Mean",
+          "type": "real",
+          "label_any": true,
+          "tolerance": {
+            "abs": 1e-12,
+            "rel": 1e-12
+          }
+        },
+        {
+          "name": "Note",
+          "type": "string",
+          "label_any": true
+        }
+      ],
+      "rows": [
+        {
+          "RequestID": 0,
+          "Group": 2,
+          "Total": 10,
+          "Count": 1,
+          "Mean": 10.0,
+          "Note": null
+        },
+        {
+          "RequestID": 1,
+          "Group": 2,
+          "Total": 20,
+          "Count": 1,
+          "Mean": 20.0,
+          "Note": null
+        },
+        {
+          "RequestID": 2,
+          "Group": 2,
+          "Total": 11,
+          "Count": 1,
+          "Mean": 11.0,
+          "Note": null
+        },
+        {
+          "RequestID": 3,
+          "Group": 1,
+          "Total": 5,
+          "Count": 1,
+          "Mean": 5.0,
+          "Note": ""
+        }
+      ]
+    },
+    {
+      "output_node_type": "integration.soap_request",
+      "output_node_label": "По группам",
+      "output_port": 1,
+      "column_order": "exact",
+      "ordered": false,
+      "columns": [
+        {
+          "name": "FaultName",
+          "type": "string",
+          "label_any": true
+        },
+        {
+          "name": "faultcode",
+          "type": "string",
+          "label_any": true
+        },
+        {
+          "name": "faultstring",
+          "type": "string",
+          "label_any": true
+        },
+        {
+          "name": "OrderId",
+          "type": "integer",
+          "label_any": true
+        }
+      ],
+      "rows": [
+        {
+          "FaultName": null,
+          "faultcode": "soap:Client",
+          "faultstring": "Item must be nonnegative",
+          "OrderId": 3
+        }
+      ]
+    },
+    {
+      "output_node_type": "integration.soap_request",
+      "output_node_label": "По группам",
+      "output_port": 2,
+      "column_order": "exact",
+      "ordered": false,
+      "columns": [
+        {
+          "name": "ErrorCode",
+          "type": "integer",
+          "label_any": true
+        },
+        {
+          "name": "ErrorDesc",
+          "type": "string",
+          "label_any": true
+        },
+        {
+          "name": "OrderId",
+          "type": "integer",
+          "label_any": true
+        }
+      ],
+      "rows": [
+        {
+          "ErrorCode": 0,
+          "ErrorDesc": "Нет ошибок",
+          "OrderId": 2
+        },
+        {
+          "ErrorCode": 0,
+          "ErrorDesc": "Нет ошибок",
+          "OrderId": 1
+        },
+        {
+          "ErrorCode": 5,
+          "ErrorDesc": "Сервер вернул сообщение об ошибке",
+          "OrderId": 3
+        }
+      ]
+    },
+    {
+      "output_node_type": "integration.soap_request",
+      "output_node_label": "Без входа",
+      "output_port": 0,
+      "column_order": "exact",
+      "ordered": true,
+      "columns": [
+        {
+          "name": "RequestID",
+          "type": "integer",
+          "label_any": true
+        },
+        {
+          "name": "Status",
+          "type": "string",
+          "label_any": true
+        }
+      ],
+      "rows": [
+        {
+          "RequestID": 0,
+          "Status": "OK"
+        }
+      ]
+    }
+  ]
+}

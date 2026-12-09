@@ -2,11 +2,13 @@
 
 Устойчивый ID: `component.integration.SoapRequest`. Slug: `integration-soaprequest`. Исторический номер не назначен.
 
-[Подплан](plan.md) · [реестр](../../registry.json).
+[Подплан](plan.md) · [наблюдения](discovery.md) · [приёмка](acceptance/README.md) · [реестр](../../registry.json).
 
 ## Состояние
 
-На базе `loginom@dada8010e` обработчика нет, статус `discovery_required`. Следующая карточка Multica — этап 0 отдельно; этап 1 только после решения владельца по необходимым ему W; полный перечень по всем этапам: W1, W2, W3.
+Подплан для базы 0.4.5 находится в статусе `ready_for_development`.
+Владелец утверждает критерии, объём общих точек W1/W2 и SOAP-маршрут
+до назначения этапа 1.
 
 ## Планируемый объём по этапам
 
@@ -14,10 +16,13 @@
 - Этап 2 — Разбор ответа, fault и debugging modes.
 - Этап 3 — WSDL/auth/protocol матрица.
 
-Внешняя среда: Loginom Standard/Enterprise/Cloud; контролируемый WSDL1.1/SOAP1.1 и SOAP1.2 сервис Sum с ledger, fault/delay/malformed endpoints; тестовые TLS/auth профили и резервный WSDL. Её отсутствие — Blocked; готовность реестра этим PR не меняется.
+Для первого среза предлагается Loginom 7.4.2 и достижимый с его сервера
+WSDL 1.1/SOAP 1.1 с повторяемыми аргументами, стабильным fault и
+параметрически пустой операцией. Рекомендация по маршруту есть в комплекте
+приёмки.
 
 ## Источники
 
 - [Справка](https://help.loginom.ru/userguide/processors/integration/soap-request.html), `loginom-help@353e506b:data/processors/integration/soap-request.md`.
 - `e2e-tests@486caef44` — источник требований, не результаты прогона.
-- Runtime `node-contracts.mjs:8-22`, `node-support.mjs:27-41`; контракт приёмки `scripts/node-acceptance/expected-outputs.mjs`.
+- Runtime `node-contracts.mjs`, `node-support.mjs` и `rest-connection.mjs`; контракт приёмки `scripts/node-acceptance/expected-outputs.mjs`.
