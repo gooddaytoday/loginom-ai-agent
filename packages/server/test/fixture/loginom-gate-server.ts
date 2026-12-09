@@ -69,6 +69,7 @@ let checkRequests = 0
 const storageCalls: string[] = []
 const checkPath = "/user/" + checkPackageName
 const improvedPath = "/user/Копии агента/Продажи — правка агента.lgp"
+const diagnosticPath = "/user/Копии агента/Продажи — диагностика.lgp"
 const prepareCopy = { intent: "open_package", copy_for_edit: true, package_path: checkPath }
 const checkpoint = { action_key: "package.save_checkpoint", parameters: { path: improvedPath, conflict_policy: "replace" } }
 const reply = (value: object) => ({ content: [{ type: "text", text: JSON.stringify(value) }] })
@@ -92,9 +93,10 @@ let holdCheckReply = false
 let reuseOpenCopy = false
 let checkUsername = "test"
 let branchPlan = false
+let branchTrial = false
 let sourceReplaced = false
 
-const host = scriptedHost({
+const host: ReturnType<typeof scriptedHost> = scriptedHost({
   catalog: () => runtime.catalog(scenario === "check" && compareWithExports),
   admit: runtime.admit,
   busy: () =>
@@ -111,15 +113,21 @@ const host = scriptedHost({
   call: async (request) => {
     if (scenario === "check") {
       const checked = request.checkedCopy === undefined ? undefined : Schema.decodeUnknownSync(CheckedCopy)(request.checkedCopy)
-      if (branchPlan && !["dock_action_describe", "dock_workspace_observe", "dock_node_wait"].includes(String(request.name)))
-        assert.equal(checked?.plan, true)
+      if (branchPlan && !["dock_action_describe", "dock_workspace_observe", "dock_node_wait"].includes(String(request.name))) {
+        const operation = Schema.decodeUnknownSync(Schema.Struct({ operation_id: Schema.String }))(request.args).operation_id
+        assert.equal(checked?.plan === true, !(branchTrial && operation.startsWith("trial-")))
+      }
 
       if (checked) {
         assert.equal(checked.path, checkPath)
         if (await digest(serverCheck) !== checked.sha256)
           return { ...reply({ status: "NOT_APPLIED", error: { code: "checked_source_changed", message: "Проверьте пакет заново." } }), isError: true }
       }
-      if (branchPlan) return runBranch(request)
+      if (branchPlan) {
+        const owner = host.requests("acquire").find((acquired) => acquired.run === request.run)?.session
+        assert(typeof owner === "string")
+        return branchRuntime.call(request, owner)
+      }
 
       if (request.name === "dock_prepare") {
         assert.partialDeepStrictEqual(request.args, prepareCopy)
@@ -252,9 +260,10 @@ const localCheck = path.join(directory, checkPackageName)
 const cleanCheck = path.join(directory, cleanPackageName)
 const serverCheck = path.join(root, "stored", checkPath)
 const serverCopy = path.join(root, "stored", improvedPath)
-const runBranch = gateBranchRuntime({
+const branchRuntime = gateBranchRuntime({
   original: checkPath,
   draft: improvedPath,
+  diagnostic: diagnosticPath,
   destination: serverCopy,
   calls: copyCalls,
   async copy() {
@@ -408,7 +417,7 @@ await Effect.runPromise(
           .join("\n")
         if (scenario === "check" && prompt?.startsWith("Проверь сценарий") && request.tools.length) {
           checkRequests++
-          const response = checkModel(request, prompt.includes(cleanPackageName), branchPlan)
+          const response = checkModel(request, prompt.includes(cleanPackageName), branchPlan, branchTrial)
           if (holdCheckReply && response.some((event) => event.type === "text-delta")) {
             stepStarted.resolve()
             return Stream.unwrap(Effect.promise(() => stepReleased.promise).pipe(
@@ -725,6 +734,7 @@ await Effect.runPromise(
               graph: graph?.snapshot(),
               ...(scenario === "check" && {
                 ...(copyCalls.length && { improve: { calls: copyCalls, original: await digest(serverCheck), copy: await digest(serverCopy) } }),
+                ...(branchTrial && { workspaces: branchRuntime.status() }),
                 check: {
                   local: await digest(localCheck), remote: await digest(serverCheck), clean: await digest(cleanCheck),
                   storageCalls, modelRequests: checkRequests, hostAcquisitions: host.requests("acquire").length,
@@ -735,8 +745,9 @@ await Effect.runPromise(
               }),
             })
           if (scenario === "check" && request.method === "POST") {
-            if (url.pathname === "/__gate/check/branch") {
+            if (url.pathname === "/__gate/check/branch" || url.pathname === "/__gate/check/branch-trial") {
               branchPlan = true
+              branchTrial = url.pathname.endsWith("-trial")
               return new Response(null, { status: 204 })
             }
             if (url.pathname === "/__gate/check/hold") {

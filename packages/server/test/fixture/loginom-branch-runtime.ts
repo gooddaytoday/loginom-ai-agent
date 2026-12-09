@@ -16,6 +16,7 @@ const newNodeIDs = ["30e9ad75-9807-4418-9f45-a54fb07071c6", "09324c86-6ef5-4d0b-
 export function gateBranchRuntime(input: {
   original: string
   draft: string
+  diagnostic: string
   destination: string
   copy: () => Promise<void>
   calls: string[]
@@ -31,12 +32,28 @@ export function gateBranchRuntime(input: {
   let checkedOutput = false
   const workflows = createUserWorkflowBindings()
   const renamed = "Выручка по городам"
+  let diagnostic: { owner: string; modified: boolean } | undefined
+  let approvedOwner: string | undefined
 
-  return async (request: Record<string, unknown>) => {
+  async function call(request: Record<string, unknown>, owner: string) {
     const { args } = request
+    const checked = request.checkedCopy === undefined ? undefined : Schema.decodeUnknownSync(CheckedCopy)(request.checkedCopy)
     if (request.name === "dock_prepare") {
       assert.partialDeepStrictEqual(args, { intent: "open_package", copy_for_edit: true, package_path: input.original })
-      assert.equal(Schema.decodeUnknownSync(CheckedCopy)(request.checkedCopy).path, input.original)
+      assert(checked && checked.path === input.original)
+      if (!checked.plan) {
+        assert.equal(diagnostic, undefined)
+        diagnostic = { owner, modified: false }
+        return textReply({
+          prepared: true,
+          agent_copy: { originalPath: input.original, path: input.diagnostic },
+          workspace: { package_ref: { path: input.diagnostic } },
+        })
+      }
+      if (diagnostic?.owner === owner && diagnostic.modified)
+        return { ...textReply({ status: "NOT_APPLIED", error: { code: "checked_plan_copy_changed" } }), isError: true }
+
+      approvedOwner = owner
       await input.copy()
       input.calls.push("begin")
       const result = {
@@ -48,6 +65,22 @@ export function gateBranchRuntime(input: {
       workflows.remember({ ...result.workspace, previous_workflow_ref: undefined })
       return textReply(result)
     }
+    if (request.name === "dock_node_read" && checked && !checked.plan) {
+      assert.equal(checked.trialNode, ids.source)
+      assert.partialDeepStrictEqual(args, { execution: "execute", source_operation_id: ids.source })
+      assert(diagnostic && diagnostic.owner === owner)
+      diagnostic.modified = true
+      const { operation_id } = readCall(args)
+      return textReply({
+        operation_id, state: "settled", status: "SUCCEEDED", cleanup_complete: true,
+        node: reference(ids.source),
+        execution: { status: "completed", execution_id: operation_id + ":run" },
+        output: { ports: [{ port: 0, execution_id: operation_id + ":run", fresh: true, row_count: 4,
+          schema: [{ name: "Price", type: "integer" }] }] },
+      })
+    }
+
+    assert.equal(owner, approvedOwner)
     if (request.name === "dock_workspace_observe") {
       return textReply({ status: "SUCCEEDED", output: {
         package_identity: { path: input.draft },
@@ -71,8 +104,8 @@ export function gateBranchRuntime(input: {
     }
 
     const { operation_id } = readCall(args)
-    const checked = Schema.decodeUnknownSync(CheckedCopy)(request.checkedCopy)
-    assert.equal(checked.path, input.original)
+    assert(checked && checked.path === input.original)
+    assert.equal(checked.plan, true)
     const receipt = { operation_id, status: "SUCCEEDED", state: "settled", cleanup_complete: true, configuration: { status: "applied" } }
 
     if (request.name === "dock_node_apply") {
@@ -135,4 +168,6 @@ export function gateBranchRuntime(input: {
       package_ref: { path: input.draft }, save_completed: true, persisted_content_verified: false,
     } })
   }
+
+  return { call, status: () => ({ diagnostic, approvedOwner }) }
 }

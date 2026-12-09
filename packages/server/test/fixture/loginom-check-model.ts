@@ -89,7 +89,7 @@ const read = Schema.decodeUnknownSync(
   ),
 )
 
-export function checkModel(request: Parameters<Parameters<TestLLM.TestInterface["serve"]>[0]>[0], clean: boolean, branch = false) {
+export function checkModel(request: Parameters<Parameters<TestLLM.TestInterface["serve"]>[0]>[0], clean: boolean, branch = false, trial = false) {
   assert.deepEqual(
     request.tools.map((tool) => tool.name),
     [checkToolName],
@@ -140,7 +140,17 @@ export function checkModel(request: Parameters<Parameters<TestLLM.TestInterface[
       const descriptions = String(toolResults[1].result.value)
       for (const step of reviewBranch.steps) assert(descriptions.includes(step.nodeType))
 
-      if (toolResults.length === 2)
+      if (trial) {
+        const outcome = toolResults[2]?.result
+        if (!outcome) return TestLLM.toolCall("diagnostic-read", checkToolName, { operation: "trial", nodeGuid: ids.source })
+
+        assert.equal(outcome.type, "text")
+        assert.partialDeepStrictEqual(Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown))(outcome.value), {
+          status: "completed", nodeGuid: ids.source, rowCount: 4, columns: [{ name: "Price", type: "integer" }],
+        })
+      }
+
+      if (toolResults.length === (trial ? 3 : 2))
         return TestLLM.toolCall("report", checkToolName, { operation: "report", findings: [
           {
             observation: "Число строк исходных продаж нужно проверять независимо от числа групп",

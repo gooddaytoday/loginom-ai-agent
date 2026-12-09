@@ -225,18 +225,19 @@ test("Make improvements sends a new turn for the exact checked path and Allow on
   })
 })
 
-test("An approved review applies a connected branch and a rename, then saves the verified copy", async ({ page, baseURL }, info) => {
+test("An approved review saves its verified edits independently of the dirty diagnostic copy", async ({ page, baseURL }, info) => {
   if (!baseURL) throw Error("Missing Playwright app URL")
   test.setTimeout(120_000)
 
   if (info.project.use.viewport) await page.setViewportSize(info.project.use.viewport)
 
   await withLoginomGate({ page, baseURL, scenario: "check", info }, async (gate) => {
-    await gate.controlCheck("branch")
+    await gate.controlCheck("branch-trial")
     const original = (await gate.status()).check?.remote
     const sessionID = await startCheck(page)
     const report = await openReport(page)
     await expect(report.getByText("Замечаний — 3 · Правок в плане — 2")).toBeVisible()
+    await expect(report.getByText(/пробный расчёт на копии .*диагностика\.lgp · строк на выходе — 4/)).toBeVisible()
     await expect(report.getByRole("listitem").filter({ hasText: "Добавить ветвь «Отдельный контроль числа продаж»" })).toBeVisible()
     await expect(report.getByText("Данные из «Строки продаж» · выход 1 → вход 1", { exact: true })).toBeVisible()
     await expect(report.getByText("Переменные из «Подсчёт записей» · выход 1 → вход 1", { exact: true })).toBeVisible()
@@ -246,7 +247,7 @@ test("An approved review applies a connected branch and a rename, then saves the
     await report.getByRole("heading", { name: "Правки по результатам проверки", exact: true }).scrollIntoViewIfNeeded()
     await screenshot(page, info, "branch-review-plan")
     const before = await gate.status()
-    expect(before.calls).toEqual([])
+    expect(before.calls).toEqual(["dock_prepare", "dock_node_read"])
     expect(before.check?.copyExists).toBe(false)
 
     const admitted = page.waitForResponse((response) =>
@@ -261,6 +262,10 @@ test("An approved review applies a connected branch and a rename, then saves the
     await expect(permission(page)).toHaveCount(0)
 
     const after = await gate.status()
+    expect(after.workspaces).toEqual({
+      diagnostic: { owner: "diagnostic:" + sessionID, modified: true },
+      approvedOwner: sessionID,
+    })
     expect(after.check?.remote).toBe(original)
     expect(after.improve?.original).toBe(original)
     expect(after.improve?.copy).toMatch(/^[a-f0-9]{64}$/)

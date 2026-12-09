@@ -373,19 +373,24 @@ export default (
     // running execution and its lease. A plugin that is disposed releases what it still holds. Without a ready Host the
     // lease is `undefined`. A failed record write only loses that lease: the event loop below must keep running to
     // release the others.
-    const runs = new Map<string, { lease: Promise<ServiceHost.Lease | undefined>; endTurn: () => Promise<void> }>()
+    const runs = new Map<string, { owner: string; lease: Promise<ServiceHost.Lease | undefined>; endTurn: () => Promise<void> }>()
+    const diagnosticPrefix = "diagnostic:"
+    const workspaceConversation = (owner: string) =>
+      owner.startsWith(diagnosticPrefix) ? owner.slice(diagnosticPrefix.length) : owner
     const hostStarting = new Set<string>()
     // Why the Host refused a session's lease; the model is told (B2.5d).
     const refused = new Map<string, string>()
     // A dashboard session never leases the Host (0.4 `turnLifecycle.acquireRun`): without a lease it has no Dock
     // catalog and no Loginom hints either.
-    const hold = (sessionID: string) => {
+    const hold = (sessionID: string, owner = sessionID) => {
       const current = runs.get(sessionID)
-      if (current) return current.lease
-      const endTurn = ServiceHost.connectionSettings.holdTurn(sessionID)
+      if (current?.owner === owner) return current.lease
+
+      const endTurn = current?.endTurn ?? ServiceHost.connectionSettings.holdTurn(sessionID)
+      const released = current?.lease.then((previous) => previous && ServiceHost.release(previous).catch(() => undefined))
       const lease = dashboard()
         ? Promise.resolve(undefined)
-        : ServiceHost.acquire(sessionID).then(
+        : Promise.resolve(released).then(() => ServiceHost.acquire(owner)).then(
             (lease) => {
               refused.delete(sessionID)
               return lease
@@ -395,7 +400,7 @@ export default (
               return undefined
             },
           )
-      runs.set(sessionID, { lease, endTurn })
+      runs.set(sessionID, { owner, lease, endTurn })
       return lease
     }
     const drop = async (sessionID: string) => {
@@ -657,7 +662,9 @@ export default (
           const denied = await rules(call, action)
           if (denied) throw denied
         }
-        const lease = await hold(call.sessionID)
+        // A diagnostic calculation can leave unsaved native state. The approved plan
+        // uses the conversation's ordinary workspace and starts from the checked bytes.
+        const lease = await hold(call.sessionID, diagnosticPrefix + call.sessionID)
         if (!lease) throw Error("LOGINOM_HOST_NOT_READY")
         await dock.bind(lease, user, "loginom-automation")
         return runPackageTrial(lease, user, source, node, call, active)
@@ -1438,7 +1445,7 @@ export default (
           await ServiceHost.packageInventory(),
         )
         return Promise.all(entries.map(async (entry) => {
-          const session = await readSession(entry.sessionID)
+          const session = await readSession(workspaceConversation(entry.sessionID))
           return {
             ...entry,
             directory: session?.location.directory ?? null,
@@ -1451,15 +1458,15 @@ export default (
       releaseQuit: (value) => ServiceHost.releasePackageQuit(Schema.decodeUnknownSync(quitAttemptInput)(value).attempt),
       save: async (value, call) => {
         const input = Schema.decodeUnknownSync(savePackageInput)(value)
-        const session = await packageConversation(input.sessionID, input.workspaceID)
+        const session = await packageConversation(workspaceConversation(input.sessionID), input.workspaceID)
         if (!session) return call.error("invalid_session", "The conversation is unavailable in this location", {})
         return actOnPackage({
-          sessionID: session.id, path: input.path, decision: "save", close: false, targetId: input.targetId,
+          sessionID: input.sessionID, path: input.path, decision: "save", close: false, targetId: input.targetId,
         })
       },
       prepareDiscard: async (value, call) => {
         const input = Schema.decodeUnknownSync(preparePackageRemovalInput)(value)
-        const session = await packageConversation(input.sessionID, input.workspaceID)
+        const session = await packageConversation(workspaceConversation(input.sessionID), input.workspaceID)
         if (!session) return call.error("invalid_session", "The conversation is unavailable in this location", {})
         call.signal.throwIfAborted()
 
@@ -1472,7 +1479,7 @@ export default (
 
         const ticket = crypto.randomUUID()
         pendingPackageCloses.set(ticket, {
-          sessionID: session.id,
+          sessionID: input.sessionID,
           path: input.path,
           targetId: input.targetId,
           decision: input.decision ?? "discard",
@@ -1484,7 +1491,7 @@ export default (
         const { ticket } = Schema.decodeUnknownSync(discardRemovedInput)(value)
         const pending = pendingPackageCloses.get(ticket)
         if (!pending || pending.expiresAt <= Date.now()) return { status: "blocked" }
-        if (await readSession(pending.sessionID)) return { status: "blocked" }
+        if (await readSession(workspaceConversation(pending.sessionID))) return { status: "blocked" }
         call.signal.throwIfAborted()
         if (pending.expiresAt <= Date.now() || !pendingPackageCloses.delete(ticket)) return { status: "blocked" }
 
@@ -1493,11 +1500,12 @@ export default (
       },
       close: async (value, call) => {
         const input = Schema.decodeUnknownSync(ClosePackageInput)(value)
-        const session = await packageConversation(input.sessionID, input.workspaceID)
+        const session = await packageConversation(workspaceConversation(input.sessionID), input.workspaceID)
         if (!session) return call.error("invalid_session", "The conversation is unavailable in this location", {})
         if (input.decision === "cancel") return { status: "cancelled" }
         return actOnPackage({
-          sessionID: session.id, path: input.path, decision: input.decision, close: true, targetId: input.targetId,
+          sessionID: input.sessionID, path: input.path, decision: input.decision, close: true, targetId: input.targetId,
+          record: input.sessionID === session.id,
           ...(input.identity && { identity: input.identity }),
         })
       },
