@@ -400,6 +400,49 @@ test('VAR-05 creates an unset AreaTag with the disabled DisplayName filter', bro
   assert.deepEqual({add,apply,save},{add:1,apply:1,save:0});
 });
 
+for (const [label,change] of [
+  ['creates an unset AreaTag with a cyclic field',null],
+  ['detects an existing value change with a cyclic field','value'],
+  ['detects replacement of a cycle with null','cycle'],
+]) {
+  test('VAR-05 '+label, browserTest, async t => {
+    const {page,client,readActions} = await openDraft(t);
+    await page.evaluate(change => {
+      window.packageVariableFilters = [{property:'DisplayName',value:'',getDisabled:()=>true}];
+      for (const [index,row] of window.packageRows.entries()) {
+        const name = 'ControlLAB4359A_'+(index+1);
+        Object.assign(row,{Name:name,DisplayName:name,DataType:5,DataValue:'test-LAB4359A-'+(index+1)});
+      }
+      const row = window.packageRows[0];
+      const metadata = {label:'existing'};
+      metadata.self = metadata;
+      row.FixtureMetadata = metadata;
+      document.addEventListener('click',event=>{
+        if (event.target.id!=='apply') return;
+        if (change==='value') row.DataValue = 'changed';
+        if (change==='cycle') metadata.self = null;
+      });
+    },change);
+    await page.locator('#crumb2').click();
+    await page.locator('#variables').dblclick();
+    const readRows = () => page.evaluate(() => window.packageRows.map(({FixtureMetadata,...row}) => ({
+      ...row, ...(FixtureMetadata && {metadata:[FixtureMetadata.label,FixtureMetadata.self===FixtureMetadata]}),
+    })));
+    const before = await readRows();
+    const reply = (await client.callTool(request)).structuredContent;
+    const after = await readRows();
+    const {add,apply,save} = await readActions();
+    t.diagnostic(JSON.stringify({reply,before,after,add,apply,save}));
+    assert.deepEqual({add,apply,save},{add:1,apply:1,save:0});
+    assert.equal(reply?.status,change ? 'AMBIGUOUS' : 'SUCCEEDED');
+    if (!change) assert.deepEqual(reply.output,{document_id:'doc',name:'AreaTag',type:'string',value:null});
+    const expectedOriginal = {...before[0]};
+    if (change==='value') expectedOriginal.DataValue = 'changed';
+    if (change==='cycle') expectedOriginal.metadata = ['existing',false];
+    assert.deepEqual(after,[expectedOriginal,before[1],areaTag]);
+  });
+}
+
 test('VAR-05 refuses an active filter, unproven inventory or duplicate before Add', browserTest, async t => {
   const {page,client,bridge,reset,readRows,readActions} = await openDraft(t);
   for (const [condition,code] of [

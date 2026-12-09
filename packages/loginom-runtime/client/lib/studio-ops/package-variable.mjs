@@ -318,11 +318,24 @@ function inspectPackage({task,stage,expected,handle,before,ownership,armAdd}) {
     // $self is a remote object proxy. Every local model field is compared.
     const fields = Object.entries(data).filter(([key])=>key!=='$self').sort(([a],[b])=>a.localeCompare(b))
       .map(([key,v])=>v instanceof Date ? [key,'datetime',v.getTime()] : [key,v]);
-    return JSON.stringify(fields,(_,v)=>{
+    const ancestors = [];
+    const cycles = [];
+    const json = JSON.stringify(fields,function(key,v){
+      if (v && typeof v==='object') {
+        while (ancestors.length && ancestors.at(-1).value!==this) ancestors.pop();
+        const target = ancestors.findIndex(entry=>entry.value===v);
+        if (target!==-1) {
+          // Record the edge separately so a real null cannot compare equal to a cycle.
+          cycles.push([ancestors.map(entry=>entry.key).concat(key),target]);
+          return null;
+        }
+        ancestors.push({key,value:v});
+      }
       if (typeof v==='bigint') return {bigint:String(v)};
       if (Object.is(v,-0)) return {number:'-0'};
       return typeof v==='number'&&!Number.isFinite(v)?{number:String(v)}:v;
     });
+    return JSON.stringify([json,cycles]);
   };
   const unchanged = (items) => JSON.stringify(items.map(snapshot).sort())===JSON.stringify(ownership?.before ?? before);
   const exactValue = raw => {
