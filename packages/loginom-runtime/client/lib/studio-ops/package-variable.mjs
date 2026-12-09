@@ -259,13 +259,26 @@ function inspectPackage({task,stage,expected,handle,before}) {
   const store = grid.getStore();
   if (store!==form.FVariablesStore) throw Error('Package variable grid owner changed');
   if (store.isLoading()) return null;
-  const records = store.getData().items;
-  // PackageVariablesForm binds an unpaged CollectionProxy. Its load-time total
-  // can lag after the native Add inserts a row and syncs the collection.
   const proxy = store.getProxy();
   if (!(proxy instanceof bg.ext.CollectionProxy) || proxy.enablePaging!==false
-    || store.isFiltered() || records.length!==store.getCount())
+    || store.isLoaded()!==true || store.getRemoteFilter()!==false)
     throw Error('Incomplete package variable grid');
+  // The empty search retains a disabled DisplayName filter in the store.
+  if (store.isFiltered()) {
+    const filters = store.getFilters().items;
+    if (!Array.isArray(filters) || !filters.length || filters.some(filter=>filter?.getDisabled?.()!==true))
+      throw Error('Incomplete package variable grid');
+  }
+  const data = store.getData();
+  const records = data.items;
+  const unfiltered = data.getSource();
+  // Compare against the live local collection. The last load total can lag after Add.
+  const full = (unfiltered===null ? data : unfiltered)?.items;
+  if (!Array.isArray(records) || records.length!==store.getCount()
+    || !Array.isArray(full) || full.length!==records.length)
+    throw Error('Incomplete package variable grid');
+  const sourceRecords = new Set(full);
+  if (records.some(record=>!sourceRecords.delete(record))) throw Error('Incomplete package variable grid');
   const snapshot = ({data}) => {
     if (typeof data.Name!=='string') throw Error('Package variable name unavailable');
     // $self is a remote object proxy. Every local model field is compared.

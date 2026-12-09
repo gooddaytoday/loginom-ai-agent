@@ -72,12 +72,18 @@ function loadDraft({workflowRef, path, readOnly}) {
     });
   }
   const actions = window.packageVariableActions = {add:0,apply:0,save:0,filteredReads:0};
-  window.packageVariablesFiltered = false;
+  window.packageVariableFilters = [];
+  window.packageVariableVisibleCount = undefined;
+  window.packageVariableSourceUnavailable = false;
   const rows = window.packageRows = [
     {Name:'Keep',DisplayName:'Existing',DataType:4,DataValue:7,Hidden:false},
     {Name:'Another',DisplayName:'Another',DataType:5,DataValue:'unchanged',Hidden:false},
   ];
   const records = new Map(rows.map(data=>[data,{data}]));
+  const allRecords = () => rows.map(data=>{
+    if (!records.has(data)) records.set(data,{data});
+    return records.get(data);
+  });
   const render = () => document.querySelector('#grid').replaceChildren(...rows.map(row=>{
     const item = document.createElement('div');
     item.textContent = row.Name;
@@ -212,14 +218,25 @@ function loadDraft({workflowRef, path, readOnly}) {
         FView:{el:{dom:document.querySelector('#vars')}},FRestricted:false,Items:{},
       });
       const proxy = new CollectionProxy();
+      const visibleRecords = () => allRecords().slice(0,window.packageVariableVisibleCount);
       const store = form.FVariablesStore = {
         getProxy:()=>proxy,
         isLoading:()=>false,
+        isLoaded:()=>true,
+        getRemoteFilter:()=>false,
         isFiltered:()=>{
-          if (window.packageVariablesFiltered) actions.filteredReads++;
-          return window.packageVariablesFiltered;
+          if (window.packageVariableFilters.length) actions.filteredReads++;
+          return window.packageVariableFilters.length>0;
         },
-        getData:()=>({items:rows.map(data=>records.get(data) ?? {data})}),getCount:()=>rows.length,getTotalCount:()=>2,
+        getFilters:()=>({items:window.packageVariableFilters}),
+        getData:()=>({
+          items:visibleRecords(),
+          getSource:()=>{
+            if (window.packageVariableSourceUnavailable) return undefined;
+            return window.packageVariableFilters.length ? {items:allRecords()} : null;
+          },
+        }),
+        getCount:()=>visibleRecords().length,getTotalCount:()=>2,
       };
       bind('grid',{getStore:()=>store});
       form.Items.grdPackageVariables = components.get('grid');
@@ -286,6 +303,59 @@ async function openDraft(t,{path=null,readOnly=false}={}) {
 const tool = 'dock_package_variable_create';
 const request = {name:tool,arguments:{operation_id:'create-area-tag',document_id:'doc',name:'AreaTag',type:'string'}};
 const areaTag = {Name:'AreaTag',DisplayName:'AreaTag',DataType:5,DataValue:null,Hidden:false};
+
+test('VAR-05 creates an unset AreaTag with the disabled DisplayName filter', browserTest, async t => {
+  const {page,client,readRows,readActions} = await openDraft(t);
+  await page.evaluate(() => {
+    window.packageVariableFilters = [{property:'DisplayName',value:'',getDisabled:()=>true}];
+    for (const [index,row] of window.packageRows.entries()) {
+      const name = 'Control1_'+(index+1);
+      Object.assign(row,{Name:name,DisplayName:name,DataType:5,DataValue:'test-1-'+(index+1)});
+    }
+  });
+  const before = await readRows();
+  const reply = (await client.callTool(request)).structuredContent;
+  const after = await readRows();
+  const {add,apply,save} = await readActions();
+  t.diagnostic(JSON.stringify({reply,before,after,add,apply,save}));
+  assert.equal(reply?.status,'SUCCEEDED');
+  assert.deepEqual(reply.output,{document_id:'doc',name:'AreaTag',type:'string',value:null});
+  assert.deepEqual(after,[...before,areaTag]);
+  assert.deepEqual({add,apply,save},{add:1,apply:1,save:0});
+});
+
+test('VAR-05 refuses an active filter, unproven inventory or duplicate before Add', browserTest, async t => {
+  const {page,client,bridge,reset,readRows,readActions} = await openDraft(t);
+  for (const [condition,code] of [
+    ['active','PACKAGE_VARIABLE_UNAVAILABLE'],
+    ['incomplete','PACKAGE_VARIABLE_UNAVAILABLE'],
+    ['unknown-source','PACKAGE_VARIABLE_UNAVAILABLE'],
+    ['unknown-filter','PACKAGE_VARIABLE_UNAVAILABLE'],
+    ['duplicate','PACKAGE_VARIABLE_EXISTS'],
+  ]) {
+    await reset();
+    await page.evaluate(condition=>{
+      window.packageVariableFilters = [{
+        property:'DisplayName',value:condition==='active' ? 'Existing' : '',
+        getDisabled:()=>condition==='unknown-filter' ? undefined : condition!=='active',
+      }];
+      if (condition==='incomplete') window.packageVariableVisibleCount = 1;
+      if (condition==='unknown-source') window.packageVariableSourceUnavailable = true;
+      if (condition==='duplicate') window.packageRows[1].Name = 'areatag';
+    },condition);
+    const before = await readRows();
+    const reply = (await client.callTool({name:tool,arguments:{...request.arguments,operation_id:condition}})).structuredContent;
+    const after = await readRows();
+    const {add,apply,save} = await readActions();
+    t.diagnostic(JSON.stringify({condition,reply,before,after,add,apply,save}));
+    assert.equal(reply?.status,'NOT_APPLIED',condition);
+    assert.equal(reply.error.code,code,condition);
+    assert.equal(reply.effect_possible,false,condition);
+    assert.equal(bridge.hasUnsettledWork(),false,condition);
+    assert.deepEqual(after,before,condition);
+    assert.deepEqual({add,apply,save},{add:0,apply:0,save:0},condition);
+  }
+});
 
 test('VAR-05 handles new requests on the open package variables page', browserTest, async t => {
   const {page,client,reset,readRows,readActions} = await openDraft(t);
@@ -409,7 +479,9 @@ for (const [type,value,DataType,expectedValue,loseReply] of [
 test('VAR-05 settles a filtered preflight and recovers a lost Apply reply without replay', browserTest, async t => {
   const {page,client,bridge,readRows,readActions} = await openDraft(t);
   const before = await readRows();
-  await page.evaluate(() => { window.packageVariablesFiltered = true; });
+  await page.evaluate(() => {
+    window.packageVariableFilters = [{property:'DisplayName',value:'Existing',getDisabled:()=>false}];
+  });
 
   const filtered = await client.callTool(request);
   const refusedActions = await readActions();
@@ -421,7 +493,7 @@ test('VAR-05 settles a filtered preflight and recovers a lost Apply reply withou
   assert.equal(filtered.structuredContent.cleanup_complete,true);
   assert.equal(bridge.hasUnsettledWork(),false);
 
-  await page.evaluate(() => { window.packageVariablesFiltered = false; });
+  await page.evaluate(() => { window.packageVariableFilters = []; });
   const recovered = await client.callTool({...request,arguments:{...request.arguments,operation_id:'after-filter'}});
   assert.equal(recovered.structuredContent?.status,'SUCCEEDED');
   assert.deepEqual(await readRows(),[...before,areaTag]);
