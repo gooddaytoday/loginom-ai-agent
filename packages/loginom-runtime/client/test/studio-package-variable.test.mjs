@@ -73,13 +73,16 @@ function loadDraft({workflowRef, path, readOnly}) {
   }
   const actions = window.packageVariableActions = {add:0,apply:0,save:0,filteredReads:0};
   window.packageVariableFilters = [];
+  window.packageVariableFilterUnknown = false;
   window.packageVariableVisibleCount = undefined;
   window.packageVariableSourceUnavailable = false;
+  window.packageVariableReplacement = undefined;
   const rows = window.packageRows = [
     {Name:'Keep',DisplayName:'Existing',DataType:4,DataValue:7,Hidden:false},
     {Name:'Another',DisplayName:'Another',DataType:5,DataValue:'unchanged',Hidden:false},
   ];
   const records = new Map(rows.map(data=>[data,{data}]));
+  const collectionListeners = new Set();
   const allRecords = () => rows.map(data=>{
     if (!records.has(data)) records.set(data,{data});
     return records.get(data);
@@ -89,7 +92,7 @@ function loadDraft({workflowRef, path, readOnly}) {
     item.textContent = row.Name;
     return item;
   }));
-  function openEditor(form) {
+  function openEditor(form, manual = false) {
     actions.add++;
     dialogs.innerHTML = `<div id="editor" role="dialog" data-tid="PackageVariableEditForm">
       <label id="name" data-tid="PackageVariableEditForm;edtName">Имя<input></label>
@@ -106,6 +109,10 @@ function loadDraft({workflowRef, path, readOnly}) {
     const pending = {Name:'Variable1',DisplayName:'Variable1',DataType:4,DataValue:null,Hidden:false};
     rows.push(pending);
     records.set(pending,{data:pending});
+    for (const listener of collectionListeners) {
+      collectionListeners.delete(listener);
+      listener(null,{items:[records.get(pending)]});
+    }
     let kind = 4, subtype = 5, current;
     const field = id => document.querySelector('#'+id+' input');
     const labels = ['Логический','Дата/Время','Вещественный','Целый','Строковый','Переменный'];
@@ -177,6 +184,18 @@ function loadDraft({workflowRef, path, readOnly}) {
     bind('kind',{getValue:()=>kind,getStore:picker.getStore,picker});
     bind('choose').onclick = () => {
       window.packageTypePickerClicks = (window.packageTypePickerClicks ?? 0)+1;
+      if (!manual && window.packageVariableReplacement==='editor') {
+        replaceEditor(form,pending);
+        return;
+      }
+      if (!manual && window.packageVariableReplacement==='record') {
+        const data = {...pending};
+        const replacement = {data};
+        rows.splice(rows.indexOf(pending),1,data);
+        records.set(data,replacement);
+        editor.GetNewRecord = () => replacement;
+        field('name').value = 'ManualDraft';
+      }
       picker.el.dom.hidden = false;
     };
     if (window.duplicateTypePicker) {
@@ -187,15 +206,25 @@ function loadDraft({workflowRef, path, readOnly}) {
     }
     if (window.mismatchTypePicker) picker.getNode(types[4]).textContent = 'Другой тип';
     renderValue();
+    if (manual) {
+      field('name').value = 'ManualDraft';
+      picker.el.dom.hidden = false;
+    }
     bind('apply').onclick = () => {
       actions.apply++;
-      Object.assign(pending,{Name:field('name').value,DisplayName:field('label').value,DataType:kind,
+      Object.assign(editor.GetNewRecord().data,{Name:field('name').value,DisplayName:field('label').value,DataType:kind,
         DataValue:field('null').checked ? null : raw()});
       if (window.changeOtherRow) rows[0].DataValue = 99;
+      if (window.replaceKeepNegativeZero) rows[0].DataValue = 0;
       if (window.replaceKeepDateWithString) rows[0].DataValue = rows[0].DataValue.toISOString();
       dialogs.replaceChildren();
       render();
     };
+    return pending;
+  }
+  function replaceEditor(form,pending) {
+    rows.splice(rows.indexOf(pending),1);
+    openEditor(form,true);
   }
 
   window.packageVariableOwner = pkg;
@@ -219,6 +248,11 @@ function loadDraft({workflowRef, path, readOnly}) {
       });
       const proxy = new CollectionProxy();
       const visibleRecords = () => allRecords().slice(0,window.packageVariableVisibleCount);
+      const full = {
+        get items(){return allRecords();},
+        on:(event,listener)=>collectionListeners.add(listener),
+        un:(event,listener)=>collectionListeners.delete(listener),
+      };
       const store = form.FVariablesStore = {
         getProxy:()=>proxy,
         isLoading:()=>false,
@@ -226,21 +260,26 @@ function loadDraft({workflowRef, path, readOnly}) {
         getRemoteFilter:()=>false,
         isFiltered:()=>{
           if (window.packageVariableFilters.length) actions.filteredReads++;
+          if (window.packageVariableFilterUnknown) return undefined;
           return window.packageVariableFilters.length>0;
         },
         getFilters:()=>({items:window.packageVariableFilters}),
         getData:()=>({
+          ...full,
           items:visibleRecords(),
           getSource:()=>{
             if (window.packageVariableSourceUnavailable) return undefined;
-            return window.packageVariableFilters.length ? {items:allRecords()} : null;
+            return window.packageVariableFilters.length ? full : null;
           },
         }),
         getCount:()=>visibleRecords().length,getTotalCount:()=>2,
       };
       bind('grid',{getStore:()=>store});
       form.Items.grdPackageVariables = components.get('grid');
-      bind('add',{isDisabled:()=>window.disableAdd===true}).onclick = () => openEditor(form);
+      bind('add',{isDisabled:()=>window.disableAdd===true}).onclick = () => {
+        const pending = openEditor(form);
+        if (window.packageVariableReplacement==='early-editor') queueMicrotask(()=>replaceEditor(form,pending));
+      };
       form.Items.btnAdd = components.get('add');
       document.querySelector('#save').onclick = () => { actions.save++; };
       render();
@@ -304,6 +343,25 @@ const tool = 'dock_package_variable_create';
 const request = {name:tool,arguments:{operation_id:'create-area-tag',document_id:'doc',name:'AreaTag',type:'string'}};
 const areaTag = {Name:'AreaTag',DisplayName:'AreaTag',DataType:5,DataValue:null,Hidden:false};
 
+for (const replacement of ['early-editor','editor','record']) {
+  test('VAR-05 preserves ManualDraft after '+replacement+' replacement', browserTest, async t => {
+    const {page,client,readRows,readActions} = await openDraft(t);
+    const before = await readRows();
+    await page.evaluate(replacement=>{window.packageVariableReplacement = replacement;},replacement);
+
+    const reply = (await client.callTool(request)).structuredContent;
+    const actions = await readActions();
+    const name = await page.locator('#name input').count() ? await page.locator('#name input').inputValue() : null;
+    const rows = await readRows();
+    t.diagnostic(JSON.stringify({reply:reply?.status,actions,name,rows}));
+    assert.equal(reply?.status,'AMBIGUOUS');
+    assert.equal(name,'ManualDraft');
+    assert.deepEqual(rows.slice(0,-1),before);
+    assert.equal(rows.at(-1).Name,'Variable1');
+    assert.deepEqual(actions,{add:replacement==='record'?1:2,apply:0,save:0,filteredReads:0});
+  });
+}
+
 test('VAR-05 creates an unset AreaTag with the disabled DisplayName filter', browserTest, async t => {
   const {page,client,readRows,readActions} = await openDraft(t);
   await page.evaluate(() => {
@@ -331,14 +389,16 @@ test('VAR-05 refuses an active filter, unproven inventory or duplicate before Ad
     ['incomplete','PACKAGE_VARIABLE_UNAVAILABLE'],
     ['unknown-source','PACKAGE_VARIABLE_UNAVAILABLE'],
     ['unknown-filter','PACKAGE_VARIABLE_UNAVAILABLE'],
+    ['unknown-filter-state','PACKAGE_VARIABLE_UNAVAILABLE'],
     ['duplicate','PACKAGE_VARIABLE_EXISTS'],
   ]) {
     await reset();
     await page.evaluate(condition=>{
       window.packageVariableFilters = [{
         property:'DisplayName',value:condition==='active' ? 'Existing' : '',
-        getDisabled:()=>condition==='unknown-filter' ? undefined : condition!=='active',
+        getDisabled:()=>condition==='unknown-filter' ? undefined : !['active','unknown-filter-state'].includes(condition),
       }];
+      if (condition==='unknown-filter-state') window.packageVariableFilterUnknown = true;
       if (condition==='incomplete') window.packageVariableVisibleCount = 1;
       if (condition==='unknown-source') window.packageVariableSourceUnavailable = true;
       if (condition==='duplicate') window.packageRows[1].Name = 'areatag';
@@ -439,6 +499,26 @@ for (const replaceDate of [false,true]) {
     ]);
     assert.deepEqual(actions,{add:1,apply:1,save:0,filteredReads:0});
     assert.equal(reply.structuredContent?.status,replaceDate ? 'AMBIGUOUS' : 'SUCCEEDED');
+  });
+}
+
+for (const changed of [false,true]) {
+  test('VAR-05 verifies signed zero in an existing Float, changed='+changed, browserTest, async t => {
+    const {page,client,readRows,readActions} = await openDraft(t);
+    await page.evaluate(changed=>{
+      Object.assign(window.packageRows[0],{DataType:3,DataValue:-0});
+      window.replaceKeepNegativeZero = changed;
+    },changed);
+    const before = await readRows();
+    assert.ok(Object.is(before[0].DataValue,-0));
+
+    const reply = (await client.callTool(request)).structuredContent;
+    const after = await readRows();
+    const actions = await readActions();
+    t.diagnostic(JSON.stringify({reply:reply?.status,negativeZero:Object.is(after[0].DataValue,-0),actions}));
+    assert.deepEqual(after,[{...before[0],DataValue:changed?0:-0},before[1],areaTag]);
+    assert.deepEqual(actions,{add:1,apply:1,save:0,filteredReads:0});
+    assert.equal(reply?.status,changed?'AMBIGUOUS':'SUCCEEDED');
   });
 }
 

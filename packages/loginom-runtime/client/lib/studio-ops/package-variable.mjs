@@ -82,6 +82,7 @@ export const packageVariableOp = {
 
 async function createVariable(page,task,inspect) {
   let editorDispatched = false;
+  let ownership;
   const {name,type,value} = task.parameters;
   const scalar = type==='variant' ? value : {type,value};
   const result = (status,code,message) => ({
@@ -96,7 +97,7 @@ async function createVariable(page,task,inspect) {
     if (ms<=0) throw Error('Package variables deadline elapsed');
     return ms;
   };
-  const observe = (stage,extra={}) => page.evaluate(inspect,{task,stage,...extra});
+  const observe = (stage,extra={}) => page.evaluate(inspect,{task,stage,ownership,...extra});
   const wait = async (stage,extra) => {
     for (;;) {
       remaining();
@@ -109,7 +110,7 @@ async function createVariable(page,task,inspect) {
   // Playwright's actionability checks. No selector is supplied by the caller.
   const gesture = async (stage,action='click',extra={}) => {
     await wait(stage,extra);
-    const control = await page.evaluateHandle(inspect,{task,stage,...extra,handle:true});
+    const control = await page.evaluateHandle(inspect,{task,stage,ownership,...extra,handle:true});
     try {
       const element = control.asElement();
       if (!element) throw Error('Package variable control disappeared');
@@ -120,11 +121,20 @@ async function createVariable(page,task,inspect) {
         await element.press('Tab',{timeout:remaining()});
       } else {
         await element[action]({trial:true,timeout:remaining()});
-        if (!await observe(stage,{...extra,expected:element})) throw Error('Package variable control changed');
-        const timeout = remaining();
-        // After Add, the owned editor or its write can be left unresolved.
-        if (stage==='add') editorDispatched = true;
-        await element[action]({timeout});
+        if (stage==='add') {
+          ownership = await page.evaluateHandle(inspect,{task,stage,...extra,expected:element,armAdd:true});
+          if (!await ownership.evaluate(owner=>owner!==null)) throw Error('Package variable Add is unavailable');
+          try {
+            const timeout = remaining();
+            editorDispatched = true;
+            await element[action]({timeout});
+          } finally {
+            await ownership.evaluate(owner=>owner.stopObserving());
+          }
+        } else {
+          if (!await observe(stage,{...extra,expected:element})) throw Error('Package variable control changed');
+          await element[action]({timeout:remaining()});
+        }
       }
     } finally { await control.dispose(); }
   };
@@ -159,17 +169,19 @@ async function createVariable(page,task,inspect) {
         } else await gesture('value','fill',{text:String(scalar.value)});
       }
     }
-    await gesture('apply','click',{before:before.snapshot});
-    await wait('verify',{before:before.snapshot});
+    await gesture('apply');
+    await wait('verify');
     return result('SUCCEEDED');
   } catch {
     return editorDispatched
       ? result('AMBIGUOUS','PACKAGE_VARIABLE_UNCONFIRMED','The package page did not confirm the requested addition. Inspect this operation before making another change.')
       : result('NOT_APPLIED','PACKAGE_VARIABLE_UNAVAILABLE','The prepared package variables controls could not be verified.');
+  } finally {
+    await ownership?.dispose();
   }
 }
 
-function inspectPackage({task,stage,expected,handle,before}) {
+function inspectPackage({task,stage,expected,handle,before,ownership,armAdd}) {
   const {workflow,parameters,types,labels} = task;
   const {type,value} = parameters;
   const scalar = type==='variant' ? value : {type,value};
@@ -257,14 +269,17 @@ function inspectPackage({task,stage,expected,handle,before}) {
   const gridElement = grid?.el?.dom;
   if (!gridElement || !visible(gridElement) || !root.contains(gridElement)) return null;
   const store = grid.getStore();
-  if (store!==form.FVariablesStore) throw Error('Package variable grid owner changed');
+  if (store!==form.FVariablesStore || ownership && (ownership.form!==form || ownership.store!==store))
+    throw Error('Package variable grid owner changed');
   if (store.isLoading()) return null;
   const proxy = store.getProxy();
   if (!(proxy instanceof bg.ext.CollectionProxy) || proxy.enablePaging!==false
     || store.isLoaded()!==true || store.getRemoteFilter()!==false)
     throw Error('Incomplete package variable grid');
+  const filtered = store.isFiltered();
+  if (typeof filtered!=='boolean') throw Error('Package variable filter state unavailable');
   // The empty search retains a disabled DisplayName filter in the store.
-  if (store.isFiltered()) {
+  if (filtered) {
     const filters = store.getFilters().items;
     if (!Array.isArray(filters) || !filters.length || filters.some(filter=>filter?.getDisabled?.()!==true))
       throw Error('Incomplete package variable grid');
@@ -284,10 +299,13 @@ function inspectPackage({task,stage,expected,handle,before}) {
     // $self is a remote object proxy. Every local model field is compared.
     const fields = Object.entries(data).filter(([key])=>key!=='$self').sort(([a],[b])=>a.localeCompare(b))
       .map(([key,v])=>v instanceof Date ? [key,'datetime',v.getTime()] : [key,v]);
-    return JSON.stringify(fields,
-      (_,v)=>typeof v==='bigint'?{bigint:String(v)}:typeof v==='number'&&!Number.isFinite(v)?{number:String(v)}:v);
+    return JSON.stringify(fields,(_,v)=>{
+      if (typeof v==='bigint') return {bigint:String(v)};
+      if (Object.is(v,-0)) return {number:'-0'};
+      return typeof v==='number'&&!Number.isFinite(v)?{number:String(v)}:v;
+    });
   };
-  const unchanged = (items) => JSON.stringify(items.map(snapshot).sort())===JSON.stringify(before);
+  const unchanged = (items) => JSON.stringify(items.map(snapshot).sort())===JSON.stringify(ownership?.before ?? before);
   const exactValue = raw => {
     if (value===null) return raw===null;
     if (raw===null || raw===undefined || type==='variant' && bg.GetValueType(raw)!==types[scalar.type]) return false;
@@ -312,7 +330,7 @@ function inspectPackage({task,stage,expected,handle,before}) {
     const matches = records.filter(({data})=>data.Name.toUpperCase()===parameters.name.toUpperCase());
     if (!matches.length && unchanged(records)) return null;
     const data = matches[0]?.data;
-    if (matches.length!==1 || data.Name!==parameters.name || data.DataType!==types[type]
+    if (matches.length!==1 || matches[0]!==ownership.draft || data.Name!==parameters.name || data.DataType!==types[type]
       || !exactValue(data.DataValue) || !unchanged(records.filter(row=>row!==matches[0])))
       throw Error('Package variable inventory differs');
     return true;
@@ -323,16 +341,42 @@ function inspectPackage({task,stage,expected,handle,before}) {
     const button = component?.el?.dom;
     if (!button || !visible(button) || !root.contains(button) || component.isDisabled())
       throw Error('Package variable Add is unavailable');
-    return control(button);
+    const buttonControl = control(button);
+    if (!armAdd) return buttonControl;
+    // OnAdd inserts the record synchronously, then awaits sync before showing its editor.
+    const collection = unfiltered ?? data;
+    let click;
+    const owner = {form,store,before,draft:null,editor:null,stopObserving};
+    const trackClick = event => {
+      if (event.isTrusted && event.composedPath().includes(button)) click = event;
+    };
+    const trackRecord = (_,details) => {
+      if (click?.eventPhase && details.items.length===1 && !details.next && !details.replaced)
+        owner.draft = details.items[0];
+    };
+    function stopObserving() {
+      window.removeEventListener('click',trackClick,true);
+      collection.un('add',trackRecord);
+    }
+    collection.on('add',trackRecord,null,{single:true});
+    window.addEventListener('click',trackClick,true);
+    return owner;
   }
-  if (!dialog) return null;
+  if (!dialog) {
+    if (ownership?.editor) throw Error('Package variable editor closed before Apply');
+    return null;
+  }
   const view = native(dialog);
   const editor = view?.Controller;
   // Native Add syncs one provisional record before opening the editor.
   const draft = editor?.GetNewRecord?.();
   if (!(editor instanceof app.PackageVariableEditForm) || editor.FView!==view || editor.FOwner!==form
-    || editor.AddMode!==true || !draft || !records.includes(draft))
+    || editor.AddMode!==true || !draft || draft!==ownership?.draft || !records.includes(draft)
+    || ownership.editor && ownership.editor!==editor)
     throw Error('Package variable editor owner unavailable');
+  if ((!ownership.editor || stage==='apply') && !unchanged(records.filter(row=>row!==draft)))
+    throw Error('Package variables changed while editing the draft');
+  ownership.editor ??= editor;
   const field = suffix => {
     const tid = 'PackageVariableEditForm;'+suffix;
     return unique([...dialog.querySelectorAll('[data-tid]')].filter(el=>{
@@ -397,8 +441,7 @@ function inspectPackage({task,stage,expected,handle,before}) {
   }
   if (stage==='booleanPicker') return owned(current.getTrigger('picker')?.el.dom);
   if (stage==='booleanChoice') return pick(current.picker,scalar.value,bg.BooleanToString(scalar.value));
-  if (stage!=='apply' || !unchanged(records.filter(row=>row!==draft))
-    || native(field('edtName'))?.getValue()!==parameters.name
+  if (stage!=='apply' || native(field('edtName'))?.getValue()!==parameters.name
     || native(field('edtDisplayName'))?.getValue()!==parameters.name || isNull!==(value===null)
     || (!isNull && (!exactValue(variant.Value) || current.getActiveErrors().length)))
     throw Error('Package variable draft changed before confirmation');
