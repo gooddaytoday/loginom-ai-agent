@@ -5,6 +5,7 @@ import {makeSoapWizardCode} from './soap-request.mjs';
 import {makeRestLinkCode} from './rest-request.mjs';
 import {runRestStep} from './rest-step.mjs';
 import {verifyTextImportSource} from './text-import-node.mjs';
+import {preflightTabularSource} from './sorting-preflight.mjs';
 
 const need=(condition,message)=>{if(!condition)throw Error('SOAP request: '+message);};
 const sameNode=(a,b)=>['document_id','workflow_id','node_id'].every(key=>a?.[key]===b[key]);
@@ -12,6 +13,17 @@ const sameWorkflow=(graph,context)=>graph.complete===true&&graph.document_id===c
  &&JSON.stringify(graph.workflow_ref)===JSON.stringify(context.workflow_ref);
 const tableEdges=(graph,id)=>graph.links.filter(e=>e.target===id&&e.input===0);
 const serviceEdges=(graph,id)=>(graph.rest_connection_links??[]).filter(e=>e.target===id&&e.input==='connection:0');
+
+export function validateSoapInputFields({soap},fields){
+ const names=fields.map(f=>f.name);
+ const requested=new Set(soap.input_mapping.map(m=>m.field));
+ if(soap.request.group_field)requested.add(soap.request.group_field);
+ for(const name of requested){
+  const matching=fields.filter(f=>f.name===name);
+  need(matching.length===1,(matching.length?'ambiguous':'unknown')+' SOAP input field '+name+'; available fields: '+names.slice(0,32).join(', '));
+  if(name===soap.request.group_field)need(['string','integer'].includes(matching[0].type),'group_field must be a String or Integer column: '+name);
+ }
+}
 
 export function soapRequestReadback({node,phases,operation_id}){
  const configured=phases.find(p=>p.phase==='configure'),saved=phases.find(p=>p.phase==='node_finish');
@@ -83,12 +95,21 @@ export function createSoapRequestNodeSupport(config){
   return createTabularTransformNodeSupport(config,{...handler,
    async preflight(_,phase){
     const ctx={...phase,document_id:request.document_id,workflow_ref:request.workflow_ref};
+    if(!soap)return {verified:true,not_applicable:true};
+    let input=request.inputs[0];
     if(request.target.kind==='existing'&&!request.inputs.length){
      const graph=await observe(ctx),target=graph.nodes.filter(n=>sameNode(n.ref,request.target.ref)&&n.type===handler.type);
      need(target.length===1,'existing SOAP target owner differs');
      const edges=tableEdges(graph,request.target.ref.node_id);
      need(edges.length===(soap.request.kind==='no_input'?0:1),'table input does not match request.kind');
+     if(edges.length){
+      const {source,output}=edges[0],upstream=graph.nodes.filter(n=>n.ref.node_id===source);
+      need(upstream.length===1,'existing SOAP input owner differs');
+      input={source:upstream[0].ref,input:0,output};
+     }
     }
+    if(soap.input_mapping.length||soap.request.group_field)await preflightTabularSource(options,ctx,config,{
+     required:true,existingSource:true,input,label:'SOAP request',resolve:validateSoapInputFields});
     const {connection:resolved,secrets}=splitSoapSecrets(await resolveSoapConnection(soap.connection,options));
     const result=await step(ctx,'connection',task=>makeSoapConnectionCode({...task,secrets}),{connection:resolved,...(request.target.kind==='existing'?{existing_target:request.target.ref}:{})});
     connection=result.connection;
