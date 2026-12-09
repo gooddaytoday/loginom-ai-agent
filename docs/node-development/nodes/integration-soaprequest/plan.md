@@ -85,6 +85,8 @@ fault. Третий проверяет группировку, HTTP-заголо
 - r04 — error descriptions, raw SOAP response, timeout, simulation из файла
   и запись запросов.
 
+<a name="stage-3"></a>
+
 ### Этап 3 · r05 и r06
 
 - r05 — основной/резервный WSDL, XSLT, раздельная auth загрузки и запроса, TLS.
