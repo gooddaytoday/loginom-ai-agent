@@ -1,0 +1,87 @@
+{
+  "files": [
+    {
+      "path": "stage2.wsdl",
+      "bytes": 2836,
+      "sha256": "fb5582a2e34a2d34a58da4900f9d740c680734253571eb83b536f5745f7bb084",
+      "encoding": "UTF-8",
+      "bom": false,
+      "null_marker": null,
+      "types": {
+        "InspectResponse": "complex",
+        "InspectFault": "string"
+      }
+    },
+    {
+      "path": "dates.xml",
+      "bytes": 431,
+      "sha256": "01d17e98ad59f6e88586d47be633f974eab7737a69ecec70c60dcda02e7d2762",
+      "encoding": "UTF-8",
+      "bom": false,
+      "null_marker": null,
+      "types": {
+        "StampZ": "datetime",
+        "StampOffset": "datetime",
+        "StampLocal": "datetime"
+      }
+    },
+    {
+      "path": "repeat.xml",
+      "bytes": 435,
+      "sha256": "2f2eedbd24998adee121432d01e9c8cf7c6769140c51da266dcfe9cdf8a6514f",
+      "encoding": "UTF-8",
+      "bom": false,
+      "null_marker": null,
+      "types": {
+        "BatchId": "string",
+        "Score": "real"
+      }
+    },
+    {
+      "path": "extra-attribute.xml",
+      "bytes": 320,
+      "sha256": "b6c60d9c3dabf95b38f45ddea36beed986bea70df6f6c588d7147540201eaff1",
+      "encoding": "UTF-8",
+      "bom": false,
+      "null_marker": null,
+      "types": {
+        "Result": "integer"
+      }
+    },
+    {
+      "path": "fault.xml",
+      "bytes": 415,
+      "sha256": "dc8ea7d6b17a0b0e111299653ae246f4381ba1490b897d5adb989403c13a48a7",
+      "encoding": "UTF-8",
+      "bom": false,
+      "null_marker": null,
+      "types": {
+        "faultcode": "string",
+        "faultstring": "string",
+        "InspectFault": "string"
+      }
+    },
+    {
+      "path": "result.xml",
+      "bytes": 295,
+      "sha256": "1adc27bcb155f18aa867fd53e2c2941485013515ca01dc31c1a8eb20f3b347eb",
+      "encoding": "UTF-8",
+      "bom": false,
+      "null_marker": null,
+      "types": {
+        "Result": "integer"
+      }
+    },
+    {
+      "path": "timeout-request.csv",
+      "bytes": 24,
+      "sha256": "79985765b6af4164f95eab7b49ed0f988bfe022181d0b5e650fec50f5aa074dc",
+      "encoding": "UTF-8",
+      "bom": false,
+      "null_marker": null,
+      "types": {
+        "RequestId": "string"
+      }
+    }
+  ]
+}
