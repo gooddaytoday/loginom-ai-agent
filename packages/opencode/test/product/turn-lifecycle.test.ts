@@ -287,6 +287,26 @@ describe("turnLifecycle", () => {
     }
   })
 
+  test("offline local scaffold creation uses package-scaffold with a Host available", async () => {
+    const requests = connect()
+    const { run } = acquire()
+    const system = await Effect.runPromise(
+      Effect.scoped(run.pipe(Effect.map((turn) => turn.system(["read", "bash", "skill", "loginom_dock_prepare"])))),
+    )
+    const prompt = system.join("\n")
+    expect(prompt).toContain(
+      "For a request explicitly limited to offline creation of a new local .lgp scaffold from a task description, use package-scaffold if available.",
+    )
+    expect(prompt).toContain("Leave Loginom, loginom-automation, package-docs and Dock inactive for this workflow.")
+    expect(prompt).toContain("If package-scaffold is unavailable, report that it is required.")
+    expect(prompt).toContain("Before building the .lgp, wait for the user to approve the latest project design.")
+    expect(prompt).toContain(
+      "To create, change or execute a scenario in Loginom, first activate the bundled loginom-automation skill.",
+    )
+    expect(system.some((line) => line.startsWith("Для работы со сценарием начни с loginom_dock_prepare:"))).toBe(true)
+    expect(requests.map((request) => request.method)).toEqual(["acquire", "release"])
+  })
+
   test("a refused lease leaves the run without Loginom and says why in the system prompt", async () => {
     connect({ acquire: "refused" })
     const { run } = acquire()

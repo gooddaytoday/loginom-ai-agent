@@ -1,0 +1,84 @@
+{
+  "format_version": 2,
+  "variant": "loginom-ai-agent",
+  "files": [
+    {
+      "path": "SKILL.md",
+      "size": 15957,
+      "sha256": "e66538069673f05c8473c9121df3099bb1a9219f45469fdc68b694f0a237e2af"
+    },
+    {
+      "path": "references/companion.md",
+      "size": 2571,
+      "sha256": "a8f69d793d207fcf5db0f60b423eb9e7678f2bc8b891d3aa6bd67093aaaf8fcc"
+    },
+    {
+      "path": "references/delivery.md",
+      "size": 3345,
+      "sha256": "fb5eb494d079c2b99d93faf5e0ae5db5401be95f38b2431ff52bdf026a5e8fd8"
+    },
+    {
+      "path": "references/design.md",
+      "size": 15563,
+      "sha256": "57c24c3def63e0d738afc5c7662f542347a6ceb98ba219abdc095d72f0bafbbd"
+    },
+    {
+      "path": "references/plan.md",
+      "size": 14591,
+      "sha256": "dd8a17bca3534270e0adb5191371c91810b61560abc81b9d55be0b32e9abcae6"
+    },
+    {
+      "path": "references/product-runtime.md",
+      "size": 1799,
+      "sha256": "d1019a9eb6376a056ece0f266352177f7d19c70cccde60df7371c52a5cea20dd"
+    },
+    {
+      "path": "resources/example-plan.json",
+      "size": 8729,
+      "sha256": "b55cf4b90816ac2c0d68c1105e178d93b24b43d7e57e2386c1675c77bea387b0"
+    },
+    {
+      "path": "resources/vendor-types.json",
+      "size": 178,
+      "sha256": "db862fef0b5c3f8a4283a258ba584259b169527408c5dfa53a2a2848b550f771"
+    },
+    {
+      "path": "scripts/geometry_xml.py",
+      "size": 1637,
+      "sha256": "ca8610d5608f5fc407fd343453972043c4a9043e3ee3f13da442b01061fee5e9"
+    },
+    {
+      "path": "scripts/layout.py",
+      "size": 51994,
+      "sha256": "7e7e3166ae1e158285182a6f2e72ad40d6fc5a1b7bd598dc90434cc301572979"
+    },
+    {
+      "path": "scripts/native.py",
+      "size": 12331,
+      "sha256": "85ea0895df6983c16240612129ea8cf67979c8ab08b67e390e6652ee1deda859"
+    },
+    {
+      "path": "scripts/native_contract.py",
+      "size": 11968,
+      "sha256": "080665874470dacb97e7aea3934d1201c42f59af13d17d92a6ec721767f46484"
+    },
+    {
+      "path": "scripts/note_format.py",
+      "size": 5416,
+      "sha256": "738f7d0e4c9ad53471372a24902349a7002af2ca24b2c3578ce0766db72a6014"
+    },
+    {
+      "path": "scripts/scaffold.py",
+      "size": 38626,
+      "sha256": "791fe66489914b6eec9a747ff5b744bea90ec723f122eca0776e659a78223bb2"
+    },
+    {
+      "path": "scripts/text_geometry.py",
+      "size": 4523,
+      "sha256": "5b318b7ab9753c9cd28f7126b54b7b2e765255cdf6f68aa3a168a4d85d782d3c"
+    }
+  ],
+  "manifest_self_hash": "excluded to avoid recursive hashing",
+  "installed_harness_verified": false,
+  "native_studio_verified": false
+}

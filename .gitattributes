@@ -20,3 +20,6 @@ docs/node-development/**/acceptance/**/data/** -text
 
 # Product linter manifests describe byte-exact exported runtime files.
 packages/product/skills/package-linter/** -text
+
+# Product scaffold manifests describe byte-exact exported runtime files.
+packages/product/skills/package-scaffold/** -text
