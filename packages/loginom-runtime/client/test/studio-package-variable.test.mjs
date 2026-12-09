@@ -22,7 +22,7 @@ const workflowRef = {
   ].map(([path,label]) => ({tid:prefix+';cnrNaviMode;b.s_'+path, label})),
 };
 
-function loadDraft({workflowRef, packagePath}) {
+function loadDraft({workflowRef, path, readOnly}) {
   const {prefix,tab_tid,navigation_path} = workflowRef;
   document.body.innerHTML = `
     <button id="tab" class="x-tab-active" data-tid="${tab_tid}">Черновик</button>
@@ -39,39 +39,47 @@ function loadDraft({workflowRef, packagePath}) {
     return element;
   };
   class PackageTreeNode {}
-  const pkg = Object.assign(new PackageTreeNode(),{ReadOnly:false});
+  class PackageVariablesForm {}
+  class PackageVariableEditForm {}
+  class CollectionProxy { enablePaging = false; }
+  const getValueType = value => value instanceof Date ? 2 : ({
+    boolean:1, number:Number.isInteger(value) ? 4 : 3, bigint:4, string:5,
+  })[typeof value];
+  const pkg = Object.assign(new PackageTreeNode(),{ReadOnly:readOnly,PackageFileName:path});
   const module = {ParentNode:pkg};
   const workflow = {ParentNode:module};
   const variables = {ParentNode:pkg};
   const connection = {Connected:true, Session:{}, UserName:'worker'};
   const controller = {Node:{data:{node:workflow}}};
   window.Ext = {getCmp:id=>components.get(id)};
-  window.bg = {app:{Version:'7.4.2',PackageTreeNode,Application:{FInstance:{FMainForm:{
+  window.bg = {GetValueType:getValueType,BooleanToString:String,ext:{CollectionProxy},
+    app:{Version:'7.4.2',PackageTreeNode,PackageVariablesForm,PackageVariableEditForm,Application:{FInstance:{FMainForm:{
     FMapTree:{FServerConnection:connection},Items:{Workspace:{getActiveTab:()=>({Controller:controller})}},
   }}}}};
   window.__loginomDockPreparationV1 = {id:'doc', document, receipts:new Map([['prepare',{
     phase:'verified', workflowId:workflowRef.workflow_id, tab:document.querySelector('#tab'), packageNode:pkg,
     stepWorkflowNode:workflow, stepSession:{account:'worker',connection,nativeSession:connection.Session},
-    request:JSON.stringify({session:'session',intent:'new_draft'}),
+    request:JSON.stringify({session:'session',intent:path?'open_package':'new_draft',packagePath:path}),
   }]])};
-  const actions = window.packageVariableActions = {add:0,apply:0,filteredReads:0};
+  const actions = window.packageVariableActions = {add:0,apply:0,save:0,filteredReads:0};
   window.packageVariablesFiltered = false;
   const rows = window.packageRows = [
-    {Name:'Keep',DisplayName:'Existing',DataType:4,Value:7,Hidden:false},
-    {Name:'Another',DisplayName:'Another',DataType:5,Value:'unchanged',Hidden:false},
+    {Name:'Keep',DisplayName:'Existing',DataType:4,DataValue:7,Hidden:false},
+    {Name:'Another',DisplayName:'Another',DataType:5,DataValue:'unchanged',Hidden:false},
   ];
+  const records = new Map(rows.map(data=>[data,{data}]));
   const render = () => document.querySelector('#grid').replaceChildren(...rows.map(row=>{
     const item = document.createElement('div');
     item.textContent = row.Name;
     return item;
   }));
-  function openEditor() {
+  function openEditor(form) {
     actions.add++;
     dialogs.innerHTML = `<div id="editor" role="dialog" data-tid="PackageVariableEditForm">
       <label id="name" data-tid="PackageVariableEditForm;edtName">Имя<input></label>
       <label id="label" data-tid="PackageVariableEditForm;edtDisplayName">Метка<input></label>
       <div id="kind" data-tid="PackageVariableEditForm;cbxDataType">
-        <button id="choose" data-tid="PackageVariableEditForm;cbxDataType;trg_picker">Тип</button>
+        <button id="choose" data-tid="${prefix};PackageVariableEditForm;cbxDataType;trg_picker">Тип</button>
       </div>
       <label id="null" data-tid="PackageVariableEditForm;cbxNullValue">
         NULL<input type="checkbox" checked>
@@ -79,31 +87,101 @@ function loadDraft({workflowRef, packagePath}) {
       <label id="value" data-tid="PackageVariableEditForm;pgcValue;txt">Значение<input></label>
       <button id="apply" data-tid="PackageVariableEditForm;btnApply">OK</button>
     </div>`;
-    let kind = 4;
+    const pending = {Name:'Variable1',DisplayName:'Variable1',DataType:4,DataValue:null,Hidden:false};
+    rows.push(pending);
+    records.set(pending,{data:pending});
+    let kind = 4, subtype = 5, current;
     const field = id => document.querySelector('#'+id+' input');
-    const choices = [{data:{Value:5,DisplayText:'Строковый'}}];
-    const choice = document.createElement('button');
-    choice.textContent = 'Строковый';
-    const picker = document.createElement('div');
-    picker.hidden = true;
-    picker.append(choice);
-    dialogs.append(picker);
-    bind('editor');
-    for (const id of ['name','label','value']) bind(id,{getValue:()=>field(id).value});
-    bind('null',{getValue:()=>field('null').checked});
-    bind('kind',{getValue:()=>kind,getStore:()=>({getData:()=>({items:choices})}),
-      picker:{el:{dom:picker},getNode:()=>choice,getRecord:()=>choices[0]}});
-    bind('choose').onclick = () => { picker.hidden = false; };
-    choice.onclick = () => { kind = 5; picker.hidden = true; };
+    const labels = ['Логический','Дата/Время','Вещественный','Целый','Строковый','Переменный'];
+    const choiceList = (choices,select) => {
+      const picker = document.createElement('div');
+      picker.hidden = true;
+      const store = {getData:()=>({items:choices})};
+      dialogs.append(picker);
+      const nodes = choices.map(item=>{
+        const choice = document.createElement('button');
+        choice.textContent = item.data.DisplayText;
+        choice.onclick = () => { picker.hidden = true; select(item.data.Value); };
+        picker.append(choice);
+        return choice;
+      });
+      return {el:{dom:picker},getStore:()=>store,getNode:item=>nodes[choices.indexOf(item)],
+        getRecord:node=>choices[nodes.indexOf(node)]};
+    };
+    const types = labels.map((DisplayText,i)=>({data:{Value:i+1,DisplayText}}));
+    const picker = choiceList(types,type=>{kind=type; renderValue();});
+    window.packageVariablePicker = picker;
+    const scalar = () => kind===6 ? subtype : kind;
+    const raw = () => {
+      const text = field('value').value;
+      return [null,()=>text==='true',()=>new Date(text),()=>Number(text),()=>BigInt(text),()=>text][scalar()]();
+    };
+    const variant = {get CurrentEditor(){return current;},get Value(){return raw();}};
+    const container = bind('value');
+    function renderValue() {
+      const type = scalar();
+      container.innerHTML = '<div id="scalar"><input><button id="value-pick">▼</button></div>';
+      field('value').value = ({1:'false',2:'2000-01-01T00:00:00',3:'0',4:'0',5:''})[type];
+      bind('scalar',{inputEl:{dom:field('value')},getActiveErrors:()=>[],getTrigger:()=>({el:{dom:document.querySelector('#value-pick')}})});
+      current = components.get('scalar');
+      if (kind===6 && type===1) {
+        current.isXType = xtype=>xtype==='combobox';
+        current.picker = choiceList([false,true].map(Value=>({data:{Value,DisplayText:String(Value)}})),value=>{
+          field('value').value=String(value);
+        });
+        document.querySelector('#value-pick').onclick = () => { current.picker.el.dom.hidden = false; };
+      } else if (type===1) {
+        current.items = {items:[false,true].map(value=>{
+          const radio = document.createElement('button');
+          radio.textContent = String(value);
+          radio.onclick = () => { field('value').value=String(value); };
+          current.el.dom.append(radio);
+          return {inputValue:String(value),displayEl:{dom:radio}};
+        })};
+      }
+      if(kind===6) {
+        const inner = variant.FVariantEditor = {GetDataType:()=>subtype};
+        const trigger = document.createElement('button');
+        trigger.textContent = 'Подтип';
+        current.el.dom.append(trigger);
+        inner.GetDataTypeTrigger = () => ({el:{dom:trigger}});
+        inner.FDataTypeList = choiceList(types.slice(0,5),value=>{subtype=value; renderValue();});
+        inner.FDataTypeList.pickerField = current;
+        trigger.onclick = () => { inner.FDataTypeList.el.dom.hidden = false; };
+      }
+    }
+    const editorElement = bind('editor');
+    const editor = Object.assign(new PackageVariableEditForm(),{
+      FView:components.get('editor'),FOwner:form,AddMode:true,GetNewRecord:()=>records.get(pending),
+      FVariantEditor:variant,
+    });
+    components.get('editor').Controller = editor;
+    for (const id of ['name','label']) bind(id,{getValue:()=>field(id).value});
+    bind('null',{getValue:()=>field('null').checked,displayEl:{dom:field('null')}});
+    bind('kind',{getValue:()=>kind,getStore:picker.getStore,picker});
+    bind('choose').onclick = () => {
+      window.packageTypePickerClicks = (window.packageTypePickerClicks ?? 0)+1;
+      picker.el.dom.hidden = false;
+    };
+    if (window.duplicateTypePicker) {
+      const duplicate = document.querySelector('#choose').cloneNode();
+      duplicate.removeAttribute('id');
+      duplicate.textContent = 'Второй тип';
+      editorElement.append(duplicate);
+    }
+    if (window.mismatchTypePicker) picker.getNode(types[4]).textContent = 'Другой тип';
+    renderValue();
     bind('apply').onclick = () => {
       actions.apply++;
-      rows.push({Name:field('name').value,DisplayName:field('label').value,DataType:kind,
-        Value:field('null').checked ? null : field('value').value,Hidden:false});
-      if (window.changeOtherRow) rows[0].Value = 99;
+      Object.assign(pending,{Name:field('name').value,DisplayName:field('label').value,DataType:kind,
+        DataValue:field('null').checked ? null : raw()});
+      if (window.changeOtherRow) rows[0].DataValue = 99;
       dialogs.replaceChildren();
       render();
     };
   }
+
+  window.packageVariableOwner = pkg;
   bind('crumb2',{_node:{data:{node:pkg}}}).onclick = () => {
     controller.Node.data.node = pkg;
     document.querySelector('#crumb3').remove();
@@ -116,18 +194,27 @@ function loadDraft({workflowRef, packagePath}) {
       controller.Node.data.node = variables;
       surface.innerHTML = `<section id="vars">
         <button id="add" data-tid="${prefix};PackageVariablesForm;btnAdd">Добавить</button>
+        <button id="save">Сохранить</button>
         <div id="grid" data-tid="${prefix};PackageVariablesForm;grdPackageVariables"></div>
       </section>`;
-      controller.FController = {FView:{el:{dom:document.querySelector('#vars')}}};
-      bind('grid',{getStore:()=>({
+      const form = controller.FController = Object.assign(new PackageVariablesForm(),{
+        FView:{el:{dom:document.querySelector('#vars')}},FRestricted:false,Items:{},
+      });
+      const proxy = new CollectionProxy();
+      const store = form.FVariablesStore = {
+        getProxy:()=>proxy,
         isLoading:()=>false,
         isFiltered:()=>{
           if (window.packageVariablesFiltered) actions.filteredReads++;
           return window.packageVariablesFiltered;
         },
-        getData:()=>({items:rows.map(data=>({data}))}),getCount:()=>rows.length,getTotalCount:()=>rows.length,
-      })});
-      bind('add').onclick = openEditor;
+        getData:()=>({items:rows.map(data=>records.get(data) ?? {data})}),getCount:()=>rows.length,getTotalCount:()=>2,
+      };
+      bind('grid',{getStore:()=>store});
+      form.Items.grdPackageVariables = components.get('grid');
+      bind('add',{isDisabled:()=>window.disableAdd===true}).onclick = () => openEditor(form);
+      form.Items.btnAdd = components.get('add');
+      document.querySelector('#save').onclick = () => { actions.save++; };
       render();
     };
   };
@@ -137,7 +224,7 @@ const browserTest = {
   timeout: 40_000, skip:!process.env.LOGINOM_DOCK_TEST_BROWSER && 'Pinned Chromium is required',
 };
 
-async function openDraft(t) {
+async function openDraft(t,{path=null,readOnly=false}={}) {
   const directory = await mkdtemp(join(tmpdir(),'studio-package-variable-'));
   t.after(() => rm(directory,{recursive:true,force:true}));
   const chromiumProcess = await chromium.launch({
@@ -147,14 +234,14 @@ async function openDraft(t) {
   const page = await chromiumProcess.newPage();
   await page.route(origin+'/app/',route=>route.fulfill({contentType:'text/html',body:'<!doctype html><body></body>'}));
   await page.goto(origin+'/app/');
-  const reset = () => page.evaluate(loadDraft,{workflowRef,packagePath});
+  const reset = () => page.evaluate(loadDraft,{workflowRef,path,readOnly});
   await reset();
   const browser = new Server({name:'studio-fixture',version:'1'},{capabilities:{tools:{}}});
   t.after(() => browser.close());
   browser.setRequestHandler(ListToolsRequestSchema,async()=>({tools:[{name:'browser_run_code_unsafe',inputSchema:{type:'object'}}]}));
   browser.setRequestHandler(CallToolRequestSchema,async ({params})=>{
     const value = await Function('return ('+params.arguments.code+')')()(page);
-    if (value?.action_key==='package.variable.create_string' && value.operation_id==='lost-after-apply' && value.status==='SUCCEEDED')
+    if (value?.action_key==='package.variable.create' && value.operation_id==='lost-after-apply' && value.status==='SUCCEEDED')
       throw Error('Fixture dropped the browser reply after Apply');
     return {content:[{type:'text',text:JSON.stringify(value)}]};
   });
@@ -163,9 +250,9 @@ async function openDraft(t) {
   const release = JSON.parse(await readFile(new URL('../../../product/loginom-release.json',import.meta.url),'utf8'));
   const metadata = {sessionId:'session',workspaceReady:true,workflowRef,client:'test',
     clientRevision:'d'.repeat(64),skillRevision:'a'.repeat(64),targetIdentity:{loginom_build:'7.4.2'},
-    workspacePreparation:{operation_id:'prepare',state:{status:'READY',created_draft:true,
+    workspacePreparation:{operation_id:'prepare',state:{status:'READY',created_draft:path===null,
       document_id:'doc',loginom_account:'worker',workflow_ref:workflowRef,target:{loginom_build:'7.4.2'},
-      package_ref:{path:null,persisted:false,read_only:false}}},
+      package_ref:{path,persisted:path!==null,read_only:readOnly}}},
     storageBinding:{origin,session_id:'session',document_id:'doc',loginom_build:'7.4.2',loginom_account:'worker'},
   };
   const bridge = await createBridge({mode:'executor-replay',resultProfile:'user-v1',bundledCatalog:true,
@@ -180,13 +267,14 @@ async function openDraft(t) {
   await Promise.all([bridge.server.connect(bridgeTransport),client.connect(agentTransport)]);
 
   return {page,client,bridge,reset,
-    readRows:()=>page.evaluate(()=>window.packageRows),
+    readRows:()=>page.evaluate(()=>window.packageRows.map(row=>({...row,DataValue:typeof row.DataValue==='bigint'
+      ? Number.isSafeInteger(Number(row.DataValue)) ? Number(row.DataValue) : String(row.DataValue) : row.DataValue}))),
     readActions:()=>page.evaluate(()=>window.packageVariableActions)};
 }
 
-const tool = 'dock_package_string_variable_create';
-const request = {name:tool,arguments:{operation_id:'create-area-tag',document_id:'doc',name:'AreaTag'}};
-const areaTag = {Name:'AreaTag',DisplayName:'AreaTag',DataType:5,Value:null,Hidden:false};
+const tool = 'dock_package_variable_create';
+const request = {name:tool,arguments:{operation_id:'create-area-tag',document_id:'doc',name:'AreaTag',type:'string'}};
+const areaTag = {Name:'AreaTag',DisplayName:'AreaTag',DataType:5,DataValue:null,Hidden:false};
 
 test('VAR-05 handles new requests on the open package variables page', browserTest, async t => {
   const {page,client,reset,readRows,readActions} = await openDraft(t);
@@ -211,7 +299,7 @@ test('VAR-05 handles new requests on the open package variables page', browserTe
   assert.equal(repeated.structuredContent?.error.code,'PACKAGE_VARIABLE_EXISTS');
   assert.deepEqual(afterRepeated,after);
   assert.equal(next.structuredContent?.status,'SUCCEEDED');
-  assert.deepEqual(afterNext,[...after,{Name:'NextTag',DisplayName:'NextTag',DataType:5,Value:null,Hidden:false}]);
+  assert.deepEqual(afterNext,[...after,{Name:'NextTag',DisplayName:'NextTag',DataType:5,DataValue:null,Hidden:false}]);
 
   await page.evaluate(() => { window.__loginomDockPreparationV1.id = 'foreign-doc'; });
   const foreignDocument = await client.callTool({...request,arguments:{...request.arguments,operation_id:'foreign-doc',name:'OtherTag'}});
@@ -226,11 +314,11 @@ test('VAR-05 handles new requests on the open package variables page', browserTe
   assert.equal(foreignPackage.structuredContent?.status,'NOT_APPLIED');
   assert.equal(foreignPackage.structuredContent.effect_possible,false);
   assert.deepEqual(await readRows(),afterNext);
-  assert.deepEqual(await readActions(),{add:2,apply:2,filteredReads:0});
+  assert.deepEqual(await readActions(),{add:2,apply:2,save:0,filteredReads:0});
 
   await reset();
   await page.evaluate(() => {
-    window.packageRows.push({Name:'AreaTag',DisplayName:'Existing tag',DataType:5,Value:'original'});
+    window.packageRows.push({Name:'AreaTag',DisplayName:'Existing tag',DataType:5,DataValue:'original'});
   });
   const withExisting = await readRows();
   const duplicate = await client.callTool({...request,arguments:{...request.arguments,operation_id:'duplicate'}});
@@ -243,7 +331,7 @@ test('VAR-05 handles new requests on the open package variables page', browserTe
   const changed = await client.callTool({...request,arguments:{...request.arguments,operation_id:'changed',value:'pkg'}});
   assert.equal(changed.structuredContent?.status,'AMBIGUOUS');
   assert.equal(changed.structuredContent.cleanup_complete,false);
-  assert.deepEqual((await readRows()).at(-1),{Name:'AreaTag',DisplayName:'AreaTag',DataType:5,Value:'pkg',Hidden:false});
+  assert.deepEqual((await readRows()).at(-1),{Name:'AreaTag',DisplayName:'AreaTag',DataType:5,DataValue:'pkg',Hidden:false});
 });
 
 test('VAR-05 settles a filtered preflight and recovers a lost Apply reply without replay', browserTest, async t => {
@@ -254,7 +342,7 @@ test('VAR-05 settles a filtered preflight and recovers a lost Apply reply withou
   const filtered = await client.callTool(request);
   const refusedActions = await readActions();
   t.diagnostic(JSON.stringify({filtered:filtered.structuredContent,actions:refusedActions,pending:bridge.hasUnsettledWork()}));
-  assert.deepEqual(refusedActions,{add:0,apply:0,filteredReads:1});
+  assert.deepEqual(refusedActions,{add:0,apply:0,save:0,filteredReads:1});
   assert.deepEqual(await readRows(),before);
   assert.equal(filtered.structuredContent?.status,'NOT_APPLIED');
   assert.equal(filtered.structuredContent.effect_possible,false);
@@ -266,26 +354,117 @@ test('VAR-05 settles a filtered preflight and recovers a lost Apply reply withou
   assert.equal(recovered.structuredContent?.status,'SUCCEEDED');
   assert.deepEqual(await readRows(),[...before,areaTag]);
 
-  const nextTag = {Name:'NextTag',DisplayName:'NextTag',DataType:5,Value:null,Hidden:false};
+  const nextTag = {Name:'NextTag',DisplayName:'NextTag',DataType:5,DataValue:null,Hidden:false};
   const retry = {...request,arguments:{...request.arguments,operation_id:'lost-after-apply',name:nextTag.Name}};
   const lost = await client.callTool(retry);
   assert.equal(lost.structuredContent?.status,'AMBIGUOUS');
   assert.equal(bridge.hasUnsettledWork(),true);
   assert.deepEqual(await readRows(),[...before,areaTag,nextTag]);
-  assert.deepEqual(await readActions(),{add:2,apply:2,filteredReads:1});
+  assert.deepEqual(await readActions(),{add:2,apply:2,save:0,filteredReads:1});
 
   const repeated = await client.callTool(retry);
   assert.equal(repeated.structuredContent?.status,'AMBIGUOUS');
   const next = {...request,arguments:{...request.arguments,operation_id:'after-recovery',name:'ThirdTag'}};
   const blocked = await client.callTool(next);
   assert.match(blocked.content[0].text,/pending Dock operation/);
-  assert.deepEqual(await readActions(),{add:2,apply:2,filteredReads:1});
+  assert.deepEqual(await readActions(),{add:2,apply:2,save:0,filteredReads:1});
 
   const inspected = await client.callTool({name:'dock_operation_inspect',arguments:{operation_id:'lost-after-apply'}});
   assert.equal(JSON.parse(inspected.content[0].text).output.outcome.status,'SUCCEEDED');
   assert.equal(bridge.hasUnsettledWork(),false);
   assert.equal((await client.callTool(retry)).structuredContent?.status,'SUCCEEDED');
   assert.deepEqual(await readRows(),[...before,areaTag,nextTag]);
-  assert.deepEqual(await readActions(),{add:2,apply:2,filteredReads:1});
+  assert.deepEqual(await readActions(),{add:2,apply:2,save:0,filteredReads:1});
   assert.equal((await client.callTool(next)).structuredContent?.status,'SUCCEEDED');
 });
+
+
+test('VAR-05 creates a variable in a prepared saved writable package', browserTest, async t => {
+  const {client,readRows,readActions} = await openDraft(t,{path:'/user/Personal.lgp'});
+  const before = await readRows();
+  const input = {...request.arguments,name:'Count',type:'integer',value:7};
+  const reply = await client.callTool({name:tool,arguments:input});
+  t.diagnostic(JSON.stringify(reply.structuredContent ?? reply.content));
+  assert.equal(reply.structuredContent?.status,'SUCCEEDED');
+  assert.deepEqual(await readRows(),[...before,{Name:'Count',DisplayName:'Count',DataType:4,DataValue:7,Hidden:false}]);
+  assert.deepEqual(await readActions(),{add:1,apply:1,save:0,filteredReads:0});
+});
+
+test('VAR-05 independently reads typed values and typed NULL in a new draft', browserTest, async t => {
+  const {client,readRows,readActions} = await openDraft(t);
+  const expected = await readRows();
+  const cases = [
+    ['AreaTag','string',undefined,5,null],
+    ['Count','integer',7,4,7],
+    ['Maximum','integer','9223372036854775807',4,'9223372036854775807'],
+    ['Zero','integer',0,4,0],
+    ['Disabled','boolean',false,1,false],
+    ['Enabled','boolean',true,1,true],
+    ['EmptyText','string','',5,''],
+    ['Scale','float',-2.5,3,-2.5],
+    ['StartDate','datetime','2026-12-09T14:26:37.045',2,new Date('2026-12-09T14:26:37.045')],
+    ['Unset','variant',undefined,6,null],
+    ['VariantText','variant',{type:'string',value:'7'},6,'7'],
+    ['VariantInteger','variant',{type:'integer',value:7},6,7],
+    ['VariantFloat','variant',{type:'float',value:2.5},6,2.5],
+    ['VariantBoolean','variant',{type:'boolean',value:true},6,true],
+  ];
+  for (const [name,type,value,DataType,DataValue] of cases) {
+    const input = {operation_id:'create-'+name,document_id:'doc',name,type,
+      ...(value===undefined ? {} : {value})};
+    const reply = await client.callTool({name:tool,arguments:input})
+      .catch(error=>assert.fail(name+' '+error.message));
+    assert.equal(reply.structuredContent?.status,'SUCCEEDED',name+' '+JSON.stringify(reply.content));
+    assert.deepEqual(reply.structuredContent.output,{document_id:'doc',name,type,value:value??null});
+    expected.push({Name:name,DisplayName:name,DataType,DataValue,Hidden:false});
+    assert.deepEqual(await readRows(),expected,name);
+  }
+  assert.deepEqual(await readActions(),{add:cases.length,apply:cases.length,save:0,filteredReads:0});
+});
+
+test('VAR-05 checks input, native write access and saved package path before Add', browserTest, async t => {
+  const saved = '/user/Personal.lgp';
+  const {page,client,readRows,readActions} = await openDraft(t,{path:saved});
+  const before = await readRows();
+  for (const [i,args] of [
+    {type:'unknown'}, {type:'integer',value:7.5}, {type:'integer',value:'9223372036854775808'},
+    {type:'boolean',value:'false'}, {type:'datetime',value:'2026-02-31T12:00:00'},
+    {type:'variant',value:{type:'string',value:false}},
+  ].entries()) {
+    const invalid = await client.callTool({name:tool,arguments:{...request.arguments,...args,operation_id:'invalid-'+i}})
+      .catch(error=>({isError:true,content:[{text:error.message}]}));
+    assert.equal(invalid.isError,true,JSON.stringify(invalid.content));
+  }
+
+  for (const [field,value,issue] of [
+    ['ReadOnly',true,'read-only'], ['PackageFileName','/user/Other.lgp','foreign-path'],
+    ['UserName','other','foreign-account'], ['disableAdd',true,'disabled-add'],
+  ]) {
+    await page.evaluate(([field,value])=>{
+      const target = field==='UserName' ? window.bg.app.Application.FInstance.FMainForm.FMapTree.FServerConnection
+        : field==='disableAdd' ? window : window.packageVariableOwner;
+      target[field] = value;
+    },[field,value]);
+    const refused = await client.callTool({name:tool,arguments:{...request.arguments,operation_id:issue}});
+    assert.equal(refused.structuredContent?.status,'NOT_APPLIED',issue);
+    assert.equal(refused.structuredContent?.effect_possible,false,issue);
+    await page.evaluate(([field,saved])=>{
+      const target = field==='UserName' ? window.bg.app.Application.FInstance.FMainForm.FMapTree.FServerConnection
+        : field==='disableAdd' ? window : window.packageVariableOwner;
+      target[field] = ({ReadOnly:false,PackageFileName:saved,UserName:'worker',disableAdd:false})[field];
+    },[field,saved]);
+  }
+  assert.deepEqual(await readRows(),before);
+  assert.deepEqual(await readActions(),{add:0,apply:0,save:0,filteredReads:0});
+});
+
+for (const [fault,clicks] of [['duplicateTypePicker',0],['mismatchTypePicker',1]]) {
+  test('VAR-05 stops before Apply on '+fault,browserTest,async t=>{
+    const {page,client,readActions} = await openDraft(t);
+    await page.evaluate(key=>{window[key]=true;},fault);
+    const refused = await client.callTool(request);
+    assert.equal(refused.structuredContent?.status,'AMBIGUOUS');
+    assert.equal(await page.evaluate(()=>window.packageTypePickerClicks??0),clicks);
+    assert.deepEqual(await readActions(),{add:1,apply:0,save:0,filteredReads:0});
+  });
+}

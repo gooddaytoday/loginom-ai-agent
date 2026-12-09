@@ -1,20 +1,50 @@
+import {isDeepStrictEqual} from 'node:util';
+
 const id = {type:'string', pattern:'^[A-Za-z0-9_.:-]{1,128}$'};
 const name = {type:'string', minLength:1, maxLength:128};
-const value = {type:'string', maxLength:4096};
+const types = {boolean:1, datetime:2, float:3, integer:4, string:5, variant:6};
+const labels = ['','Логический','Дата/Время','Вещественный','Целый','Строковый','Переменный'];
 const shape = (properties, required = Object.keys(properties)) => ({
   type:'object', additionalProperties:false, properties, required,
 });
+const scalar = {oneOf:[{type:'boolean'},{type:'number'},{type:'string',maxLength:4096}]};
+const valueShapes = [...scalar.oneOf,shape({type:{enum:Object.keys(types).slice(0,5)},value:scalar})];
+const value = {oneOf:valueShapes};
+const type = {enum:Object.keys(types)};
+const actionKey = 'package.variable.create';
 
-export const packageStringVariableOp = {
+function matchesValue(type,value) {
+  switch (type) {
+    case 'string': return typeof value==='string' && value.length<=4096;
+    case 'boolean': return typeof value==='boolean';
+    case 'float': return Number.isFinite(value);
+    case 'integer': {
+      if (typeof value==='number') return Number.isSafeInteger(value);
+      if (typeof value!=='string' || !/^-?(0|[1-9]\d{0,18})$/.test(value) || value==='-0') return false;
+      const n = BigInt(value);
+      return n>=-(2n**63n) && n<2n**63n;
+    }
+    case 'datetime': {
+      if (typeof value!=='string' || !/^(?!0000)\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{3})?$/.test(value)) return false;
+      const d = new Date(value+'Z');
+      return Number.isFinite(d.getTime()) && d.toISOString()===(value.length===19?value+'.000Z':value+'Z');
+    }
+    case 'variant': return value && typeof value==='object' && value.type!=='variant'
+      && matchesValue(value.type,value.value);
+    default: return false;
+  }
+}
+
+export const packageVariableOp = {
   tool: {
-    name:'dock_package_string_variable_create',
-    description:'Create one string variable on the prepared new draft’s Package → Variables page. Use document_id from preparation. Omit value if the user did not specify one. The tool rereads the package grid to verify the new row. It does not save the package. Inspect the original operation_id if the outcome is uncertain.',
-    inputSchema:shape({operation_id:id, document_id:id, name, value},['operation_id','document_id','name']),
+    name:'dock_package_variable_create',
+    description:'Create one package variable in the prepared writable draft or saved package. Use its document_id and select boolean, datetime, float, integer, string or variant. Omit value for NULL. For variant pass {type,value} with a scalar type. Use a local ISO date/time and pass a large integer as a decimal string. Verifies the package grid after adding. Saving the package is a separate operation. Inspect the original operation_id if the outcome is uncertain.',
+    inputSchema:shape({operation_id:id, document_id:id, name, type, value},['operation_id','document_id','name','type']),
     annotations:{readOnlyHint:false, destructiveHint:false, idempotentHint:true, openWorldHint:false},
   },
   action: {
-    action_key:'package.variable.create_string', revision:'1', capability:'package.variable.create_string', timeout_ms:30_000,
-    output_schema:shape({document_id:id,name,type:{const:'string'},value:{oneOf:[value,{const:null}]}}),
+    action_key:actionKey, revision:'1', capability:actionKey, timeout_ms:30_000,
+    output_schema:shape({document_id:id,name,type,value:{oneOf:[...valueShapes,{const:null}]}}),
   },
   enabled:({userProfile})=>userProfile,
   connectionGuard:'in-receipt',
@@ -22,20 +52,24 @@ export const packageStringVariableOp = {
     const {metadata,loginomUrl} = studioWorkspace;
     const source = metadata.workspacePreparation;
     const state = source?.state;
+    const pkg = state?.package_ref;
     if (!metadata.workspaceReady || state?.status!=='READY' || state.document_id!==request.document_id
-      || !state.created_draft || state.package_ref?.persisted!==false || state.package_ref.read_only!==false
+      || pkg?.read_only!==false || !(pkg.persisted===true && typeof pkg.path==='string' && pkg.path.startsWith('/') ||
+        pkg.persisted===false && pkg.path===null && state.created_draft===true)
       || !state.loginom_account || !state.workflow_ref || metadata.workflowRef?.workflow_id!==state.workflow_ref.workflow_id)
-      throw Error('A prepared writable new draft is required');
+      throw Error('A prepared writable package is required');
     if (!/^[\p{L}_][\p{L}\p{N}_]{0,127}$/u.test(request.name)) throw Error('Invalid variable name');
+    if (!Object.hasOwn(types,request.type) || request.value!==undefined && !matchesValue(request.type,request.value))
+      throw Error('Value must match the selected package variable type');
     const url = new URL(loginomUrl);
-    const parameters = {document_id:request.document_id, name:request.name, value:request.value??null};
+    const parameters = {document_id:request.document_id, name:request.name, type:request.type, value:request.value??null};
     const checkpoint = {source:source.operation_id, sessionId:metadata.sessionId, account:state.loginom_account,
-      origin:url.origin, pathname:url.pathname, build:state.target.loginom_build, workflow:state.workflow_ref};
-    return {parameters,checkpoint,browserTask:{...checkpoint,parameters}};
+      packagePath:pkg.path, origin:url.origin, pathname:url.pathname, build:state.target.loginom_build, workflow:state.workflow_ref};
+    return {parameters,checkpoint,browserTask:{...checkpoint,parameters,types,labels,actionKey}};
   },
-  browserCode:task=>`(${createVariable.toString()})(page,${JSON.stringify(task)},${inspectDraft.toString()})`,
+  browserCode:task=>`(${createVariable.toString()})(page,${JSON.stringify(task)},${inspectPackage.toString()})`,
   validateReceipt({parameters},outcome) {
-    if (outcome.status==='SUCCEEDED' && Object.entries(parameters).some(([key,value])=>outcome.output[key]!==value))
+    if (outcome.status==='SUCCEEDED' && !isDeepStrictEqual(outcome.output,parameters))
       throw Error('The confirmed package variable differs from the request');
   },
   uncertainCode:'PACKAGE_VARIABLE_UNCONFIRMED',
@@ -44,12 +78,13 @@ export const packageStringVariableOp = {
 
 async function createVariable(page,task,inspect) {
   let editorDispatched = false;
-  const {name,value} = task.parameters;
+  const {name,type,value} = task.parameters;
+  const scalar = type==='variant' ? value : {type,value};
   const result = (status,code,message) => ({
-    action_key:'package.variable.create_string', action_revision:'1', operation_id:task.operationId,
+    action_key:task.actionKey, action_revision:'1', operation_id:task.operationId,
     status, phase:status==='SUCCEEDED'?'verified':editorDispatched?'verification':'preconditions',
     effect_possible:editorDispatched, cleanup_complete:status!=='AMBIGUOUS', trace:[],
-    output:status==='SUCCEEDED'?{...task.parameters,type:'string'}:{},
+    output:status==='SUCCEEDED'?task.parameters:{},
     error:code?{code,message}:null,
   });
   const remaining = () => {
@@ -93,22 +128,35 @@ async function createVariable(page,task,inspect) {
     const start = await wait('start');
     if (start==='scenario') {
       await gesture('package');
-      await gesture('variables','dblclick');
     }
-    const before = start==='scenario' ? await wait('rows') : start;
-    const key = name.toLowerCase();
-    if (before.some(row=>row.key===key)) {
+    if (typeof start==='string') await gesture('variables','dblclick');
+    const before = typeof start==='string' ? await wait('rows') : start;
+    const key = name.toUpperCase();
+    if (before.names.includes(key)) {
       return result('NOT_APPLIED','PACKAGE_VARIABLE_EXISTS','A variable with this name already exists on the package page.');
     }
-    await gesture('add','click',{before});
+    await gesture('add','click',{before:before.snapshot});
     await gesture('typePicker');
-    await gesture('string');
+    await gesture('typeChoice');
     await gesture('name','fill',{text:name});
     await gesture('label','fill',{text:name});
     if (await wait('nullValue')!==(value===null)) await gesture('toggleNull');
-    if (value!==null) await gesture('value','fill',{text:value});
-    await gesture('apply','click',{before});
-    await wait('verify',{before});
+    if (value!==null) {
+      if (type==='variant') {
+        await gesture('subtypePicker');
+        await gesture('subtypeChoice');
+      }
+      if (!await wait('valueMatches')) {
+        if (scalar.type==='boolean') {
+          if (type==='variant') {
+            await gesture('booleanPicker');
+            await gesture('booleanChoice');
+          } else await gesture('booleanRadio');
+        } else await gesture('value','fill',{text:String(scalar.value)});
+      }
+    }
+    await gesture('apply','click',{before:before.snapshot});
+    await wait('verify',{before:before.snapshot});
     return result('SUCCEEDED');
   } catch {
     return editorDispatched
@@ -117,15 +165,20 @@ async function createVariable(page,task,inspect) {
   }
 }
 
-function inspectDraft({task,stage,expected,handle,before}) {
-  const {workflow,parameters} = task;
+function inspectPackage({task,stage,expected,handle,before}) {
+  const {workflow,parameters,types,labels} = task;
+  const {type,value} = parameters;
+  const scalar = type==='variant' ? value : {type,value};
+  const bg = globalThis.bg;
   const prep = globalThis.__loginomDockPreparationV1;
-  const app = globalThis.bg?.app;
+  const app = bg?.app;
   const main = app?.Application?.FInstance?.FMainForm;
   const conn = main?.FMapTree?.FServerConnection;
   const source = prep?.receipts?.get(task.source);
   const pkg = source?.packageNode;
   const owner = source?.stepSession;
+  const file = pkg?.PackageFileName;
+  const packagePath = file ? '/'+file.replaceAll('\\','/').replace(/^\/+/, '') : null;
   if (Date.now()>=task.deadline || location.origin!==task.origin || location.pathname!==task.pathname
     || app?.Version!==task.build || prep?.document!==document || prep.id!==parameters.document_id
     || source?.phase!=='verified' || source.workflowId!==workflow.workflow_id || JSON.parse(source.request).session!==task.sessionId
@@ -134,8 +187,8 @@ function inspectDraft({task,stage,expected,handle,before}) {
     || owner.remote!==conn.FRemoteSession || owner.local!==conn.FSession
     || prep.stepActivation || prep.connectionGuard?.get(task.sessionId)?.pending
     || [...prep.receipts.values()].some(receipt=>receipt.restore?.pending || receipt.restore?.replaced)
-    || !(pkg instanceof app.PackageTreeNode) || pkg.ReadOnly!==false || pkg.PackageFileName)
-    throw Error('Prepared draft changed');
+    || !(pkg instanceof app.PackageTreeNode) || pkg.ReadOnly!==false || packagePath!==task.packagePath)
+    throw Error('Prepared package changed');
 
   const visible = el => el.isConnected && el.getClientRects().length>0 && getComputedStyle(el).visibility!=='hidden';
   const all = selector => [...document.querySelectorAll(selector)].filter(visible);
@@ -157,19 +210,23 @@ function inspectDraft({task,stage,expected,handle,before}) {
   if (tab!==source.tab || !tab.classList.contains('x-tab-active')) throw Error('Prepared tab changed');
   const controller = main.Items.Workspace.getActiveTab()?.Controller;
   const active = controller?.Node?.data?.node;
-  const root = controller?.FController?.FView?.el?.dom;
+  const form = controller?.FController;
+  const root = form?.FView?.el?.dom;
   const {prefix,navigation_path:path} = workflow;
-  const pkgCrumb = unique(exact(path.at(-3).tid));
-  if (native(pkgCrumb)?._node?.data?.node!==pkg) throw Error('Prepared package breadcrumb changed');
+  const pkgCrumb = unique(path.flatMap(({tid})=>exact(tid)).filter(el=>native(el)?._node?.data?.node===pkg));
+  if (!pkgCrumb) throw Error('Prepared package breadcrumb changed');
 
-  const dialog = unique(exact('PackageVariableEditForm'));
+  const dialog = unique(all('[data-tid="PackageVariableEditForm"],[data-tid$=";PackageVariableEditForm"]'));
   if (all('[role="dialog"],.x-window,.bg-dialog,.x-message-box').some(el=>el!==dialog && !dialog?.contains(el)))
     throw Error('Unexpected package dialog');
   if (all('.bg-mask-message,.x-mask-msg').length) return null;
   const scenario = source.nodeTargetWorkflowNode??source.stepWorkflowNode;
   if (stage==='start') {
-    if (dialog || active===pkg) throw Error('Prepared scenario or variables page required');
+    if (dialog) throw Error('Prepared package page required');
+    if (type==='variant' && value?.type==='float' && bg.GetValueType(value.value)!==types.float)
+      throw Error('The native Variant editor cannot preserve this float subtype');
     if (active===scenario) return 'scenario';
+    if (active===pkg) return 'package';
   }
   if (stage==='package') {
     if (dialog || active!==scenario) throw Error('Prepared scenario changed');
@@ -184,64 +241,141 @@ function inspectDraft({task,stage,expected,handle,before}) {
 
   if (active===pkg) return null;
   if (active?.ParentNode!==pkg || !root || !visible(root)) throw Error('Package variables page changed');
-  const gridElement = unique(exact(prefix+';PackageVariablesForm;grdPackageVariables'));
-  const grid = native(gridElement);
-  if (!grid || !root.contains(gridElement)) return null;
+  if (!(form instanceof app.PackageVariablesForm) || form.FRestricted!==false)
+    throw Error('Writable package variables page required');
+  const grid = form.Items.grdPackageVariables;
+  const gridElement = grid?.el?.dom;
+  if (!gridElement || !visible(gridElement) || !root.contains(gridElement)) return null;
   const store = grid.getStore();
+  if (store!==form.FVariablesStore) throw Error('Package variable grid owner changed');
   if (store.isLoading()) return null;
-  const rows = store.getData().items.map(({data})=>{
-    if (typeof data.Name!=='string') throw Error('Package variable name unavailable');
-    return {key:data.Name.toLowerCase(), record:JSON.stringify(data), type:data.DataType, value:data.Value};
-  });
-  if (store.isFiltered?.() || rows.length!==store.getCount() || rows.length!==store.getTotalCount())
+  const records = store.getData().items;
+  // PackageVariablesForm binds an unpaged CollectionProxy. Its load-time total
+  // can lag after the native Add inserts a row and syncs the collection.
+  const proxy = store.getProxy();
+  if (!(proxy instanceof bg.ext.CollectionProxy) || proxy.enablePaging!==false
+    || store.isFiltered() || records.length!==store.getCount())
     throw Error('Incomplete package variable grid');
-  const sameRows = (a,b) => JSON.stringify(a.map(row=>row.record).sort())===JSON.stringify(b.map(row=>row.record).sort());
-  if (stage==='start' || stage==='rows') return dialog ? null : rows;
+  const snapshot = ({data}) => {
+    if (typeof data.Name!=='string') throw Error('Package variable name unavailable');
+    // $self is a remote object proxy. Every local model field is compared.
+    return JSON.stringify(Object.entries(data).filter(([key])=>key!=='$self').sort(([a],[b])=>a.localeCompare(b)),
+      (_,v)=>typeof v==='bigint'?{bigint:String(v)}:typeof v==='number'&&!Number.isFinite(v)?{number:String(v)}:v);
+  };
+  const unchanged = (items) => JSON.stringify(items.map(snapshot).sort())===JSON.stringify(before);
+  const exactValue = raw => {
+    if (value===null) return raw===null;
+    if (raw===null || raw===undefined || type==='variant' && bg.GetValueType(raw)!==types[scalar.type]) return false;
+    switch (scalar.type) {
+      case 'datetime': {
+        if (!(raw instanceof Date) || !Number.isFinite(raw.getTime())) return false;
+        const pad = (n,length=2)=>String(n).padStart(length,'0');
+        const date = [pad(raw.getFullYear(),4),pad(raw.getMonth()+1),pad(raw.getDate())].join('-');
+        const time = [pad(raw.getHours()),pad(raw.getMinutes()),pad(raw.getSeconds())].join(':');
+        return date+'T'+time+'.'+pad(raw.getMilliseconds(),3)===(scalar.value.length===19?scalar.value+'.000':scalar.value);
+      }
+      case 'integer':
+        return bg.GetValueType(raw)===types.integer && String(raw)===String(scalar.value);
+      default: return raw===scalar.value;
+    }
+  };
+  if (stage==='start' || stage==='rows') return dialog ? null : {
+    names:records.map(row=>row.data.Name.toUpperCase()), snapshot:records.map(snapshot).sort(),
+  };
   if (stage==='verify') {
     if (dialog) return null;
-    const matches = rows.filter(row=>row.key===parameters.name.toLowerCase());
-    if (!matches.length && sameRows(rows,before)) return null;
-    const exactName = matches.length===1 && JSON.parse(matches[0].record).Name===parameters.name;
-    if (!exactName || matches[0].type!==5 || matches[0].value!==parameters.value
-      || !sameRows(rows.filter(row=>row!==matches[0]),before)) throw Error('Package variable inventory differs');
+    const matches = records.filter(({data})=>data.Name.toUpperCase()===parameters.name.toUpperCase());
+    if (!matches.length && unchanged(records)) return null;
+    const data = matches[0]?.data;
+    if (matches.length!==1 || data.Name!==parameters.name || data.DataType!==types[type]
+      || !exactValue(data.DataValue) || !unchanged(records.filter(row=>row!==matches[0])))
+      throw Error('Package variable inventory differs');
     return true;
   }
   if (stage==='add') {
-    if (dialog || !sameRows(rows,before)) throw Error('Package variables changed before opening the editor');
-    const button = unique(exact(prefix+';PackageVariablesForm;btnAdd'));
-    const component = native(button);
-    return control(component && root.contains(button) && !component.disabled ? button : null);
+    if (dialog || !unchanged(records)) throw Error('Package variables changed before opening the editor');
+    const component = form.Items.btnAdd;
+    const button = component?.el?.dom;
+    if (!button || !visible(button) || !root.contains(button) || component.isDisabled())
+      throw Error('Package variable Add is unavailable');
+    return control(button);
   }
   if (!dialog) return null;
-  if (!native(dialog)) throw Error('Package variable editor owner unavailable');
+  const view = native(dialog);
+  const editor = view?.Controller;
+  // Native Add syncs one provisional record before opening the editor.
+  const draft = editor?.GetNewRecord?.();
+  if (!(editor instanceof app.PackageVariableEditForm) || editor.FView!==view || editor.FOwner!==form
+    || editor.AddMode!==true || !draft || !records.includes(draft))
+    throw Error('Package variable editor owner unavailable');
   const field = suffix => {
-    const el = unique(exact('PackageVariableEditForm;'+suffix));
-    return el && dialog.contains(el) ? el : null;
+    const tid = 'PackageVariableEditForm;'+suffix;
+    return unique([...dialog.querySelectorAll('[data-tid]')].filter(el=>{
+      const actual = el.getAttribute('data-tid');
+      return visible(el) && (actual===tid || actual.endsWith(';'+tid));
+    }));
   };
   const input = suffix => {
     const el = field(suffix);
     return el ? unique([...el.querySelectorAll('input')].filter(visible)) : null;
   };
+  const pick = (picker,value,label) => {
+    if (!picker?.el?.dom || !visible(picker.el.dom)) return null;
+    const items = picker.getStore().getData().items;
+    const choice = unique(items.filter(({data})=>data.Value===value || data.DisplayText===label));
+    if (choice?.data.Value!==value || choice.data.DisplayText!==label) throw Error('Native picker entry differs');
+    const item = picker.getNode(choice);
+    const text = item?.querySelector('.bg-combo-item-content') ?? item;
+    if (!item || !visible(item) || !picker.el.dom.contains(item) || picker.getRecord(item)!==choice
+      || text.innerText.trim()!==label) throw Error('Visible picker entry differs from its store');
+    return control(item);
+  };
   const combo = native(field('cbxDataType'));
-  if (stage==='typePicker') return control(field('cbxDataType;trg_picker'));
-  if (stage==='string') {
-    const choices = combo?.getStore().getData().items ?? [];
-    const choice = unique(choices.filter(item=>item.data.Value===5 && item.data.DisplayText==='Строковый'));
-    const picker = combo?.picker;
-    const item = choice && picker?.getNode(choice);
-    return control(item && visible(item) && picker.el.dom.contains(item) && picker.getRecord(item)===choice ? item : null);
+  if (stage==='typePicker') {
+    const trigger = field('cbxDataType;trg_picker');
+    return control(combo?.el.dom.contains(trigger) ? trigger : null);
   }
-  if (combo?.getValue()!==5) throw Error('String type not confirmed');
+  if (stage==='typeChoice') {
+    if (combo?.picker?.getStore()!==combo?.getStore()) throw Error('Type picker store changed');
+    return pick(combo.picker,types[type],labels[types[type]]);
+  }
+  if (combo?.getValue()!==types[type]) throw Error('Package variable type not confirmed');
   const isNull = native(field('cbxNullValue'))?.getValue();
   if (stage==='name') return control(input('edtName'));
   if (stage==='label') return control(input('edtDisplayName'));
   if (typeof isNull!=='boolean') throw Error('Package variable NULL state unavailable');
   if (stage==='nullValue') return isNull;
-  if (stage==='toggleNull') return control(field('cbxNullValue'));
-  if (stage==='value') return control(input('pgcValue;txt'));
-  if (!sameRows(rows,before) || native(field('edtName'))?.getValue()!==parameters.name
-    || native(field('edtDisplayName'))?.getValue()!==parameters.name || isNull!==(parameters.value===null)
-    || (!isNull && native(field('pgcValue;txt'))?.getValue()!==parameters.value))
+  if (stage==='toggleNull') {
+    const fieldElement = field('cbxNullValue');
+    const toggle = native(fieldElement)?.displayEl?.dom;
+    return control(toggle && fieldElement.contains(toggle) && visible(toggle) ? toggle : null);
+  }
+
+  const variant = editor.FVariantEditor;
+  const current = variant?.CurrentEditor;
+  const owned = el => control(el && visible(el) && current?.el.dom.contains(el) && dialog.contains(el) ? el : null);
+  if (value!==null && (isNull || !current?.el.dom || !dialog.contains(current.el.dom)))
+    throw Error('Package variable value editor unavailable');
+  const inner = variant?.FVariantEditor;
+  if (stage==='subtypePicker') return owned(inner?.GetDataTypeTrigger()?.el.dom);
+  if (stage==='subtypeChoice') {
+    const picker = inner?.FDataTypeList;
+    return picker?.pickerField===current ? pick(picker,types[scalar.type],labels[types[scalar.type]]) : null;
+  }
+  if (type==='variant' && value!==null && inner?.GetDataType()!==types[scalar.type])
+    throw Error('Package variable subtype not confirmed');
+  if (stage==='valueMatches') return exactValue(variant.Value);
+  if (stage==='value') return owned(current.inputEl?.dom);
+  if (stage==='booleanRadio') {
+    const radio = unique(current.items.items.filter(item=>item.inputValue===bg.BooleanToString(value)));
+    return owned(radio?.displayEl?.dom);
+  }
+  if (stage==='booleanPicker') return owned(current.getTrigger('picker')?.el.dom);
+  if (stage==='booleanChoice') return pick(current.picker,scalar.value,bg.BooleanToString(scalar.value));
+  if (stage!=='apply' || !unchanged(records.filter(row=>row!==draft))
+    || native(field('edtName'))?.getValue()!==parameters.name
+    || native(field('edtDisplayName'))?.getValue()!==parameters.name || isNull!==(value===null)
+    || (!isNull && (!exactValue(variant.Value) || current.getActiveErrors().length)))
     throw Error('Package variable draft changed before confirmation');
   return control(field('btnApply'));
 }

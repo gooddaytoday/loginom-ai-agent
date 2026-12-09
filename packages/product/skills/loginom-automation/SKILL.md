@@ -71,7 +71,7 @@ Suggest the next step in the reply. Simple delivery requires no profile, scan, o
 | Storage | [Copy a file](references/studio/storage.md) |
 | Packages and modules | [Open a module's scenario](references/studio/modules.md) |
 | Scenario canvas | [Connect existing table ports](references/studio/scenario-canvas.md) |
-| Package variables | [Create a string on the package Variables page](references/studio/variables.md) |
+| Package variables | [Create a variable on the package Variables page](references/studio/variables.md) |
 
 Use exact Studio labels in the references and in observed identities. In the Russian UI, «Сценарий» is the scenario view, «Модуль1» is an example module label, «Контроль» labels the Control group, and «Переменные сценария» labels scenario variables. Use these labels as observed when referring to the UI in any reply language.
 
