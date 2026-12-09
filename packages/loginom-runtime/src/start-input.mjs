@@ -28,6 +28,10 @@ export function validateStartInput(input) {
     throw Error("LOGINOM_START_INVALID")
   if (input.windowBounds !== undefined && (!input.desktopWindow || input.headless || !validWindowBounds(input.windowBounds)))
     throw Error("LOGINOM_START_INVALID")
+  if (input.packageInspect !== undefined && (input.packageInspect !== true || typeof input.packagePath !== "string"
+      || input.packageDownload !== undefined || input.packageQuery !== undefined || input.packageUpload !== undefined
+      || input.packageScan === true || input.packageView !== undefined || input.validation === true))
+    throw Error("LOGINOM_START_INVALID")
   // Acceptance-only: the exact saved package the bridge closes during shutdown.
   const cleanup = input.acceptanceCleanupPackage ?? null
   const closeSavedPackageOnShutdown = input.closeSavedPackageOnShutdown === undefined ? false : input.closeSavedPackageOnShutdown

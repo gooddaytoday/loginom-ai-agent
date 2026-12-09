@@ -10,7 +10,7 @@ function personalFolder(username) {
 }
 
 // The picker uses /user as a logical root. FileStorage uses the signed-in user's directory.
-function storagePath(path, username) {
+export function storagePath(path, username) {
   if (path !== "/user" && !path.startsWith("/user/")) return path
   const folder = personalFolder(username)
   if (folder) return folder + path.slice("/user".length)

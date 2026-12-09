@@ -14,6 +14,7 @@ import { NodeOutputReceipt } from "./node-output"
 import { ReadExports } from "./node-read-exports"
 import { PackageRecheck } from "./package-access"
 import { CopyReply, CopyRequest, CopySaveCheck, CopyStatusRequest } from "./package-copy"
+import { PackageInspectRequest } from "./package-inspect"
 import { packageCopySaveKey } from "../../loginom-runtime/src/package-copy-source.mjs"
 import { Option, Schema } from "effect"
 import { prepareTool } from "../../loginom-runtime/client/lib/skill.mjs"
@@ -113,6 +114,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
       catalog: Set<string>
       admitted: Set<string>
       packagePreparation?: AbortController
+      packageInspectController?: AbortController
       dashboardController?: AbortController
       cancelPackageCopy?: () => void
       // Operation of a browser recovery attempt that still holds the page.
@@ -360,7 +362,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
       const run = runs.get(input.run)
       if (!run || run.released) throw new Error("LOGINOM_RUN_INVALID")
       if (data.method === "packageUploadTarget") {
-        if (run.scope?.profile !== "loginom-automation" || run.applyingScope) throw Error("LOGINOM_SCOPE_DENIED")
+        if (!HostTaskScope.isAutomationProfile(run.scope?.profile) || run.applyingScope) throw Error("LOGINOM_SCOPE_DENIED")
         const preview = Schema.decodeUnknownSync(PackagePreview)(input)
         const connection = await service.api.status()
         if (!connection.generation) throw Error("LOGINOM_CONFIG_REQUIRED")
@@ -384,6 +386,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
       if (data.method === "release") {
         run.released = true
         run.packagePreparation?.abort()
+        run.packageInspectController?.abort(Error("LOGINOM_PACKAGE_FOLDER_CANCELLED"))
         run.dashboardController?.abort()
         run.cancelPackageCopy?.()
         if (!run.calls) {
@@ -474,6 +477,32 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
           reply({ id: data.id, result }, status.generation)
         } finally {
           run.dashboardController = undefined
+          run.dispatching = false
+          run.calls--
+          if (run.released && !run.calls) await release(input.run, run)
+        }
+        return
+      }
+      if (data.method === "packageInspect") {
+        const profile = run.scope?.profile
+        if (run.applyingScope || (profile !== "package-review" && !HostTaskScope.isAutomationProfile(profile)))
+          throw Error("LOGINOM_SCOPE_DENIED")
+        if (run.dispatching || run.browserDispatching) throw Error("LOGINOM_CALL_BUSY")
+        const request = Schema.decodeUnknownOption(PackageInspectRequest)(input)
+        if (Option.isNone(request)) throw Error("LOGINOM_PACKAGE_FOLDER_INVALID")
+        const controller = new AbortController()
+        run.packageInspectController = controller
+        run.dispatching = true
+        run.calls++
+        try {
+          const status = await service.api.status()
+          controller.signal.throwIfAborted()
+          if (!status.generation) throw Error("LOGINOM_CONFIG_REQUIRED")
+          if (run.lease && run.lease.generation !== status.generation) throw Error("LOGINOM_GENERATION_UNAVAILABLE")
+          const result = await service.inspectStoredPackage({ generation: status.generation, path: request.value.path }, controller.signal)
+          reply({ id: data.id, result }, status.generation)
+        } finally {
+          run.packageInspectController = undefined
           run.dispatching = false
           run.calls--
           if (run.released && !run.calls) await release(input.run, run)
@@ -646,7 +675,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
       if (
         (data.method === "admit" || referenceCall || artifactPreview || browserCall) &&
         (run.applyingScope ||
-          run.scope?.profile !== "loginom-automation" ||
+          !HostTaskScope.isAutomationProfile(run.scope?.profile) ||
           ((data.method === "admit" || referenceCall || artifactPreview) &&
             !service.hasRuntime(run.lease?.generation ?? -1, run.chat)) ||
           (artifactPreview && !run.catalog.has("dock_artifact_deliver")) ||
@@ -707,7 +736,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
             return
           }
           const status = await service.api.status()
-          const automation = run.scope?.profile === "loginom-automation"
+          const automation = HostTaskScope.isAutomationProfile(run.scope?.profile)
           const generation = run.lease?.generation ?? status.generation
           const knowledge =
             run.lease || status.state === "ready"
@@ -831,6 +860,11 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
           return
         }
         if (data.method === "interrupt") {
+          if (run.packageInspectController) {
+            run.packageInspectController.abort(Error("LOGINOM_PACKAGE_FOLDER_CANCELLED"))
+            reply({ id: data.id, result: true }, run.lease?.generation)
+            return
+          }
           run.packagePreparation?.abort()
           run.dashboardController?.abort()
           if (run.cancelPackageCopy) {
@@ -1289,6 +1323,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
     runs.forEach((run) => {
       run.released = true
       run.packagePreparation?.abort()
+      run.packageInspectController?.abort(Error("LOGINOM_PACKAGE_FOLDER_CANCELLED"))
       run.dashboardController?.abort()
       run.cancelPackageCopy?.()
     })

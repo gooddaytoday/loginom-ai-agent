@@ -32,6 +32,7 @@ export type Launch = {
   packagePath?: string
   packageView?: string
   packageDownload?: true
+  packageInspect?: true
   // Host-owned HTTP cache only; browser profiles and authentication remain fresh.
   validationHttpCache?: boolean
   validationLogout?: boolean
@@ -203,11 +204,13 @@ export async function supervise(input: Launch, signal?: AbortSignal, onWindow?: 
     onWindow,
   )
   const ready = runtime.ready
+  const pickerResult = input.packageInspect ? "packageInspection" : input.packagePath ? "packageBytes"
+    : input.packageUpload ? "uploaded" : "listings"
   if (
     input.packageScan === true
       ? !("packageScan" in ready) || ready.packageScan !== true
       : input.packageFolder !== undefined
-        ? !((input.packagePath ? "packageBytes" : input.packageUpload ? "uploaded" : "listings") in ready)
+        ? !(pickerResult in ready)
         : input.validation
           ? !("checked" in ready) || ready.checked !== true
           : !("ready" in ready) || ready.ready !== true || !("chat" in ready) || ready.chat !== input.chat

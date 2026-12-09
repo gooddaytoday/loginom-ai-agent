@@ -1,0 +1,372 @@
+import { randomUUID } from "node:crypto"
+import { storagePath } from "./package-folder.mjs"
+import {
+  MAX_INSPECT_BYTES, MAX_INSPECT_DEPTH, MAX_INSPECT_LINKS, MAX_INSPECT_NODES,
+  normalizeInspectPath, normalizePackageInspection, redactInspectUrl,
+} from "./package-inspect-normalize.mjs"
+
+export {
+  MAX_INSPECT_BYTES, MAX_INSPECT_DEPTH, MAX_INSPECT_LINKS, MAX_INSPECT_NODES,
+  normalizePackageInspection, redactInspectUrl,
+}
+
+const failed = "LOGINOM_PACKAGE_INSPECT_FAILED"
+const timedOut = "LOGINOM_PACKAGE_INSPECT_TIMEOUT"
+const cleanupFailed = "LOGINOM_RUNTIME_CLEANUP_FAILED"
+const controlKey = "loginom.package-inspection"
+
+// Playwright serializes the callback without its Node scope. Bind only static source here.
+const inspectBrowser = new Function("input", `return (${readBrowserInspection})(input, (${redactInspectUrl}))`)
+
+export async function inspectStoredPackage(page, { path, origin, username, signal, deadline = Date.now() + 120_000 }) {
+  signal?.throwIfAborted()
+  if (Date.now() >= deadline) throw Error(timedOut)
+  const requestedPath = normalizeInspectPath(path)
+  const nativePath = storagePath(requestedPath, username)
+  if (!nativePath) throw Error(failed)
+  const operation = randomUUID()
+  const reading = page.evaluate(inspectBrowser, {
+    path: nativePath, requestedPath, origin, username, deadline, failed, timedOut, cleanupFailed, controlKey, operation,
+    maxBytes: MAX_INSPECT_BYTES, maxDepth: MAX_INSPECT_DEPTH, maxLinks: MAX_INSPECT_LINKS, maxNodes: MAX_INSPECT_NODES,
+  })
+  const cancel = () => {
+    void page.evaluate(({ controlKey, operation }) => {
+      const active = globalThis[Symbol.for(controlKey)]
+      if (active?.operation === operation) active.cancelled = true
+    }, { controlKey, operation }).catch(() => undefined)
+  }
+  signal?.addEventListener("abort", cancel, { once: true })
+  if (signal?.aborted) cancel()
+  try {
+    const result = await reading.catch(() => { throw Error(cleanupFailed) })
+    if (result?.error === cleanupFailed) throw Error(cleanupFailed)
+    // Do not start logout while the native open or its cleanup is still settling.
+    signal?.throwIfAborted()
+    if (result?.error === timedOut || Date.now() >= deadline) throw Error(timedOut)
+    if (!result?.inspection) throw Error(failed)
+    return normalizePackageInspection(result.inspection)
+  } finally { signal?.removeEventListener("abort", cancel) }
+}
+
+async function readBrowserInspection(input, redact) {
+  const { path, requestedPath, origin, username, deadline, failed, timedOut, cleanupFailed, maxBytes, maxDepth, maxLinks, maxNodes } = input
+  const bg = globalThis.bg
+  if (!bg?.IBGExportTextFile || !bg.IBGModelGenericComponentEngine) return { error: failed }
+  const app = bg?.app
+  const form = app?.Application?.FInstance?.FMainForm
+  const map = form?.FMapTree
+  const connection = map?.FServerConnection
+  const session = connection?.Session
+  const controlSymbol = Symbol.for(input.controlKey)
+  if (globalThis[controlSymbol]) return { error: failed }
+  const control = { operation: input.operation, cancelled: false }
+  globalThis[controlSymbol] = control
+  const ownsWorkspace = () => location.origin === origin && !!session
+    && globalThis.bg?.app === app && app.Version === "7.4.2" && app.Application.FInstance.FMainForm === form
+    && form.FReconnecting === false && form.FMapTree === map && map.FServerConnection === connection
+    && connection.Connected === true && connection.UserName === username && connection.Session === session
+    && map.PackageNodes?.Count === 0
+  const check = () => {
+    if (Date.now() >= deadline) throw Error(timedOut)
+    if (control.cancelled || !ownsWorkspace()) throw Error(failed)
+  }
+
+  const proxies = new Set()
+  const own = (value) => {
+    if (value && typeof value.dispose === "function") proxies.add(value)
+    if (Array.isArray(value)) for (const item of value) {
+      if (item && typeof item.dispose === "function") proxies.add(item)
+    }
+    return value
+  }
+  const invoke = async (object, method, optional = false, args = []) => {
+    check()
+    try {
+      if (optional && typeof object?.[method] !== "function") return undefined
+      return own(await object[method](...args))
+    } catch (error) {
+      if (!optional) throw error
+    } finally { check() }
+  }
+  const together = async (reads) => {
+    // Even a failed parallel read must settle before releasing the proxies it can acquire.
+    const settled = await Promise.allSettled(reads)
+    return settled.map(result => {
+      if (result.status === "rejected") throw result.reason
+      return result.value
+    })
+  }
+  let truncated = false
+  let nodeCount = 0
+  let linkCount = 0
+  let detailBytes = 0
+  let portBytes = 0
+  const exportsPresent = []
+  const workflowAncestors = new Set()
+  const encoder = new TextEncoder()
+  const text = (value, limit = 512) => {
+    if (typeof value !== "string") return ""
+    const safe = redact(value)
+    if (safe.length > limit) truncated = true
+    return safe.slice(0, limit)
+  }
+  const scalar = (value) => {
+    if (typeof value === "string") return text(value)
+    if (value === null || typeof value === "boolean" || Number.isFinite(value)) return value
+    if (value instanceof Date && Number.isFinite(value.getTime())) return value.toISOString()
+  }
+  const metadata = (value) => typeof value === "string" ? text(value) : undefined
+  const id = (value) => {
+    if (typeof value !== "string" || !value || value.length > 128) throw Error(failed)
+    return value
+  }
+  const guidOf = async (object) => id(await invoke(object, "get_Guid"))
+
+  const exportInterfaces = [
+    "IBGExportTextFile", "IBGExportExcelFile", "IBGDBExport", "IBGKafkaExport", "IBGExportXML", "IBGExportNative",
+    "IBGExportFileModelComponentEngine", "IBGExportModelComponentEngine",
+  ]
+  const nestedInterfaces = ["IBGLoopComponent", "IBGModelGenericComponentEngine"]
+  const interfaceNames = [
+    ...exportInterfaces,
+    "IBGImportTextFile", "IBGImportExcelFileEngine", "IBGImportFileModelComponentEngine", "IBGImportModelComponentEngine",
+    "IBGFilterDataEngine", "IBGGroupDataEngine", "IBGCalcData", "IBGCalcVariables", "IBGJoinDataEngine",
+    "IBGCustomUnionDataEngine", "IBGSortingEngine", "IBGReplaceColumns", "IBGReplaceVariables", "IBGDataRecoveryEngine",
+    "IBGDateReformEngine", "IBGReformColumnsEngine", "IBGCrossTabEngine", "IBGColumnFlippingEngine", "IBGUngroupDataEngine",
+    "IBGEnrichDataEngine", "IBGSamplingEngine", "IBGPartitionEngine", "IBGConditionComponentEngine",
+    "IBGReferenceNodeComponentEngine", ...nestedInterfaces, "IBGModelVariablesComponent", "IBGDataToVariablesEngine",
+    "IBGVariablesToDataEngine", "IBGJavaScriptEngine", "IBGPythonEngine", "IBGSQLScriptEngine", "IBGRESTClient",
+  ]
+  const conditionFields = ["Name", "DisplayName", "RelationType", "ConcatenationType", "CompareValue",
+    "CompareValueLowerBound", "CompareValueUpperBound", "CompareValueListAsString", "CaseSensitive"]
+  const columnFields = ["Name", "DisplayName", "UsageType", "DataType"]
+  const sortFields = ["Name", "DisplayName", "SortDirection"]
+  const expressionFields = ["Name", "DisplayName", "Expression", "Formula"]
+  const importFields = ["FileName", "CodePage", "Delimiter", "DelimiterChar", "RowsToSkip", "FirstLineAsTitle"]
+  const unionFields = ["UsePrefixes", "ColumnNamePrefix", "JoinedCount"]
+
+  async function values(object, fields, decode = scalar) {
+    const fieldsRead = await together(fields.map(field => invoke(object, `get_${field}`, true)))
+    return Object.fromEntries(fields.flatMap((field, index) => {
+      const value = decode(fieldsRead[index])
+      return value === undefined ? [] : [[field[0].toLowerCase() + field.slice(1), value]]
+    }))
+  }
+
+  async function collectionCount(collection, optional = false) {
+    if (!collection && optional) return 0
+    const count = Array.isArray(collection) ? collection.length : await invoke(collection, "get_Count", optional)
+    if (Number.isSafeInteger(count) && count >= 0) return count
+    if (!optional) throw Error(failed)
+  }
+
+  async function each(collection, limit, visit, optional = false) {
+    const count = await collectionCount(collection, optional)
+    if (count > limit) truncated = true
+    for (let index = 0; index < Math.min(count ?? 0, limit); index++) {
+      const item = Array.isArray(collection) ? collection[index] : await invoke(collection, "getItem", optional, [index])
+      if (!item && optional) continue
+      if (await visit(item) === false) {
+        truncated = true
+        break
+      }
+    }
+  }
+
+  async function settingRows(collection, fields) {
+    const rows = []
+    if (collection && !Array.isArray(collection) && typeof collection.get_Count !== "function")
+      collection = await invoke(collection, "get_Items", true) ?? collection
+    const entry = scalar(collection)
+    if (entry !== undefined && entry !== null) return [entry]
+    if (collection && typeof collection.get_Count !== "function" && !Array.isArray(collection)) {
+      const row = await values(collection, fields)
+      return Object.keys(row).length ? [row] : rows
+    }
+    await each(collection, 64, async item => { rows.push(scalar(item) ?? await values(item, fields)) }, true)
+    return rows
+  }
+
+  async function settingsOf(matched) {
+    const settings = {}
+    const fileImport = matched.get("IBGImportTextFile") ?? matched.get("IBGImportFileModelComponentEngine")
+    if (fileImport) Object.assign(settings, await values(fileImport, importFields))
+    const fileExport = matched.get("IBGExportTextFile") ?? matched.get("IBGExportExcelFile")
+      ?? matched.get("IBGExportFileModelComponentEngine")
+    if (fileExport) Object.assign(settings, await values(fileExport, ["FileName"]))
+    const filter = await invoke(matched.get("IBGFilterDataEngine"), "get_Filter", true)
+    if (filter) settings.conditions = await settingRows(filter, conditionFields)
+    const columns = await invoke(matched.get("IBGGroupDataEngine"), "get_ColumnDefs", true)
+    if (columns) settings.columns = await settingRows(columns, columnFields)
+    const union = matched.get("IBGCustomUnionDataEngine")
+    if (union) Object.assign(settings, await values(union, unionFields))
+    const sorting = await invoke(matched.get("IBGSortingEngine"), "get_SortingColumns", true)
+    if (sorting) settings.sortingColumns = await settingRows(sorting, sortFields)
+    const calculator = matched.get("IBGCalcData") ?? matched.get("IBGCalcVariables")
+    if (calculator) {
+      const expressions = await invoke(calculator, "get_Expressions", true)
+        ?? await invoke(calculator, "get_ColumnDefs", true) ?? await invoke(calculator, "get_Items", true)
+      if (expressions != null) settings.expressions = await settingRows(expressions, expressionFields)
+    }
+    const code = matched.get("IBGJavaScriptEngine") ?? matched.get("IBGPythonEngine") ?? matched.get("IBGSQLScriptEngine")
+    if (code) {
+      for (const getter of ["get_Script", "get_Code", "get_SQL"]) {
+        const script = await invoke(code, getter, true)
+        if (typeof script !== "string") continue
+        settings.scriptLength = script.length
+        settings.scriptPreview = text(script, 400)
+        break
+      }
+    }
+    return settings
+  }
+
+  async function portsOf(node, suffix) {
+    const ports = []
+    await each(await invoke(node, `get_${suffix}Ports`, true), 64, async port => {
+      if (portBytes >= maxBytes) return false
+      const fields = await values(port, ["Guid", "Name", "DisplayName"], metadata)
+      const entry = { guid: fields.guid ?? "", name: fields.name ?? "", displayName: fields.displayName ?? "" }
+      portBytes += encoder.encode(JSON.stringify(entry)).length
+      ports.push(entry)
+    }, true)
+    return ports
+  }
+
+  async function workflowOf(workflow, depth, module, project) {
+    const flow = { nodes: [], serviceNodes: [], links: [], serviceLinks: [] }
+    if (workflowAncestors.has(workflow)) {
+      truncated = true
+      return flow
+    }
+    const visitNodes = async (kind, service) => {
+      const collection = await invoke(workflow, `get_${kind}`)
+      await each(collection, Infinity, async node => {
+        const include = project && nodeCount < maxNodes
+        if (include) nodeCount++
+        if (!include) truncated = true
+        const component = await invoke(node, "get_Component", service)
+        const engine = await invoke(component, "get_Engine", service || !component)
+        // Beyond the graph limits, still discover exports before producing a result.
+        const interfaces = include ? interfaceNames : [...exportInterfaces, ...nestedInterfaces]
+        const candidates = interfaces.filter(name => bg[name] && engine)
+        // Loginom returns null for an unsupported interface. A rejected probe leaves export presence unknown.
+        const matches = await together(candidates.map(name => invoke(engine, "QueryInterface", false, [bg[name]])))
+        const matched = new Map(candidates.flatMap((name, index) => matches[index] ? [[name, matches[index]]] : []))
+        const engineInterfaces = [...matched.keys()]
+        const engineKind = engineInterfaces[0] ?? "unknown"
+        const isExport = exportInterfaces.some(name => matched.has(name))
+        if (include || isExport) {
+          const guid = await guidOf(node)
+          const identity = await values(node, ["Name", "DisplayName"], metadata)
+          const name = identity.name ?? ""
+          const label = identity.displayName || name
+          if (isExport) exportsPresent.push({ label, guid, module, engineKind })
+          if (include) {
+            const [inputPorts, outputPorts] = await together([portsOf(node, "Input"), portsOf(node, "Output")])
+            const detail = detailBytes < maxBytes
+              ? { description: text(await invoke(node, "get_Description", true)), settings: await settingsOf(matched) }
+              : { description: "", settings: {} }
+            if (detailBytes < maxBytes) {
+              detailBytes += encoder.encode(JSON.stringify(detail)).length
+              if (detailBytes >= maxBytes) truncated = true
+            }
+            const entry = { guid, name, label, engineKind, inputPorts, outputPorts, ...detail }
+            if (service) flow.serviceNodes.push(entry)
+            else {
+              const [serviceInputPorts, serviceOutputPorts] = await together([
+                portsOf(node, "ServiceInput"), portsOf(node, "ServiceOutput"),
+              ])
+              flow.nodes.push({ ...entry, engineInterfaces, isExport, serviceInputPorts, serviceOutputPorts })
+            }
+          }
+        }
+        const generic = matched.get("IBGModelGenericComponentEngine")
+        const modelHost = generic ?? matched.get("IBGLoopComponent")
+        if (!modelHost) return
+        const model = await invoke(modelHost, "get_Model", !generic)
+        if (generic && !model) throw Error(failed)
+        if (!model) return
+        const nested = await invoke(model, "get_WorkFlow")
+        const includeNested = include && !service && depth < maxDepth
+        if (!includeNested) truncated = true
+        const submodel = await workflowOf(nested, depth + 1, module, includeNested)
+        if (includeNested) flow.nodes.at(-1).submodel = submodel
+      })
+    }
+
+    async function readLinks(kind) {
+      const links = []
+      await each(await invoke(workflow, `get_${kind}`), maxLinks - linkCount, async link => {
+        linkCount++
+        const endpoint = async (side) => {
+          const port = await invoke(link, `get_${side}Port`)
+          const ports = await invoke(port, "get_Parent")
+          const node = await invoke(ports, "get_ParentNode")
+          return [await guidOf(node), await guidOf(port)]
+        }
+        const [[sourceNodeGuid, sourcePortGuid], [targetNodeGuid, targetPortGuid]] = await together([
+          endpoint("Source"), endpoint("Target"),
+        ])
+        links.push({ sourceNodeGuid, sourcePortGuid, targetNodeGuid, targetPortGuid })
+      })
+      return links
+    }
+
+    workflowAncestors.add(workflow)
+    try {
+      await visitNodes("Nodes", false)
+      await visitNodes("ServiceNodes", true)
+      if (project) {
+        flow.links = await readLinks("Links")
+        flow.serviceLinks = await readLinks("ServiceLinks")
+      }
+      return flow
+    } finally {
+      workflowAncestors.delete(workflow)
+    }
+  }
+
+  let pkg, result
+  try {
+    check()
+    pkg = await session.OpenPackage(path, true, false)
+    check()
+    if (!pkg) throw Error(failed)
+    const isModified = await invoke(session, "IsPackageModified", false, [pkg])
+    if (typeof isModified !== "boolean") throw Error(failed)
+    const name = text(await invoke(pkg, "get_DisplayName", true))
+      || text(await invoke(pkg, "get_Name", true)) || path.split("/").at(-1)
+    const modules = []
+    await each(await invoke(pkg, "get_ModelUnits"), Infinity, async item => {
+      const project = modules.length < maxNodes
+      if (!project) truncated = true
+      const fields = await values(item, ["Name", "DisplayName"], metadata)
+      const name = fields.name ?? ""
+      const label = fields.displayName || name
+      const unit = await invoke(item, "get_ModelUnit")
+      const workflow = await workflowOf(await invoke(unit, "get_WorkFlow"), 0, label, project)
+      if (project) modules.push({ id: await guidOf(item), name, label, workflow })
+    })
+    check()
+    result = { inspection: { version: app.Version ?? null, path: requestedPath, name, isModified, truncated, exportsPresent, modules } }
+  } catch (error) {
+    result = { error: error?.message === timedOut ? timedOut : failed }
+  } finally {
+    let cleaned = true
+    for (const proxy of [...proxies].reverse()) {
+      if (proxy === pkg) continue
+      try { if (await proxy.dispose() === false) cleaned = false }
+      catch { cleaned = false }
+    }
+    if (pkg) {
+      try { if (await session.ClosePackage(new Ref(pkg)) === false) cleaned = false }
+      catch { cleaned = false }
+      try { if (typeof pkg.dispose === "function" && await pkg.dispose() === false) cleaned = false }
+      catch { cleaned = false }
+    }
+    if (globalThis[controlSymbol] === control) delete globalThis[controlSymbol]
+    if (!cleaned) result = { error: cleanupFailed }
+  }
+  return result
+}

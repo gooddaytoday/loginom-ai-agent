@@ -1,0 +1,249 @@
+import { packageStoragePath } from './package-folder-path.mjs';
+
+export const MAX_INSPECT_BYTES = 512 * 1024;
+export const MAX_INSPECT_NODES = 400;
+export const MAX_INSPECT_LINKS = 1200;
+export const MAX_INSPECT_DEPTH = 16;
+
+export function normalizeInspectPath(value) {
+  const path = '/' + string(value).replaceAll('\\', '/').replace(/^\/+/, '');
+  if (path.length > 1024 || !path.isWellFormed() || !packageStoragePath.test(path) || !/\.lgp$/i.test(path))
+    throw Error('Invalid package inspection path');
+  return path;
+}
+
+// This function also runs in the Loginom page. Keep its dependencies local.
+export function redactInspectUrl(value) {
+  if (typeof value !== 'string') return value;
+  // Settings can contain quoted URLs with whitespace or pipes inside the URL.
+  const sources = (/^https?:/i.test(value.trimStart()) ? value : value.replace(
+    /(["'`])(https?:(?:\\[\s\S]|(?!\1)[^\\])*)\1/gi,
+    (_, quote, url) => quote + redactInspectUrl(url) + quote,
+  )).split('|');
+  const safeSources = [];
+  const redact = (candidate, followedByPipe) => {
+    // A pipe in the authority can split credentials before the URL parser sees them.
+    const url = URL.parse(candidate);
+    const ambiguousAuthority = followedByPipe && !/^https?:[\\/]*[^\\/?#]+[\\/?#]/i.test(candidate);
+    if (!url || ambiguousAuthority) return {safe: '[URL omitted]', cut: followedByPipe};
+    url.username = '';
+    url.password = '';
+    url.search = '';
+    url.hash = '';
+    // Following pieces can belong to the query or fragment of this URL.
+    return {safe: url.href, cut: followedByPipe && /[?#]/.test(candidate)};
+  };
+  for (const [index, source] of sources.entries()) {
+    const candidate = source.replace(/[\t\n\r]/g, '').trim();
+    const followedByPipe = index < sources.length - 1;
+    if (/^https?:/i.test(candidate)) {
+      const url = redact(candidate, followedByPipe);
+      safeSources.push(url.safe);
+      if (url.cut) break;
+      continue;
+    }
+    let cut = false;
+    safeSources.push(source.replace(/https?:[^\s"'`<>]+/gi, (token, offset) => {
+      const url = redact(token, followedByPipe && offset + token.length === source.length);
+      cut ||= url.cut;
+      return url.safe;
+    }));
+    if (cut) break;
+  }
+  return safeSources.join('|');
+}
+
+export function normalizePackageInspection(raw) {
+  const inspection = record(raw);
+  if (typeof inspection.isModified !== 'boolean' || typeof inspection.truncated !== 'boolean') throw invalidInspection();
+
+  let truncated = inspection.truncated;
+  let nodesLeft = MAX_INSPECT_NODES;
+  let linksLeft = MAX_INSPECT_LINKS;
+  const limit = (value, count) => {
+    if (!Array.isArray(value)) throw invalidInspection();
+    if (value.length <= count) return value;
+    truncated = true;
+    return value.slice(0, count);
+  };
+  const text = (value, count = 1024) => {
+    const safe = redactInspectUrl(string(value));
+    if (safe.length <= count) return safe;
+    truncated = true;
+    return safe.slice(0, count);
+  };
+  const settingsValue = (value, key) => {
+    if (typeof value === 'string') return text(value, key === 'scriptPreview' ? 400 : 1024);
+    if (value === null || typeof value === 'boolean' || Number.isFinite(value)) return value;
+    throw invalidInspection();
+  };
+  const settingsRecord = (value, decode) => Object.fromEntries(
+    limit(Object.entries(record(value)), 64).map(([key, item]) => [text(key, 128), decode(item, key)]),
+  );
+  const port = entry => {
+    const value = record(entry);
+    return {guid: text(value.guid, 128), name: text(value.name), displayName: text(value.displayName)};
+  };
+  const link = entry => {
+    const value = record(entry);
+    return {
+      sourceNodeGuid: text(value.sourceNodeGuid, 128),
+      sourcePortGuid: text(value.sourcePortGuid, 128),
+      targetNodeGuid: text(value.targetNodeGuid, 128),
+      targetPortGuid: text(value.targetPortGuid, 128),
+    };
+  };
+  const ports = value => limit(value, MAX_INSPECT_LINKS).map(port);
+  const node = entry => {
+    const value = record(entry);
+    return {
+      guid: text(value.guid, 128),
+      name: text(value.name),
+      label: text(value.label),
+      description: text(value.description),
+      engineKind: text(value.engineKind, 128),
+      inputPorts: ports(value.inputPorts),
+      outputPorts: ports(value.outputPorts),
+      settings: settingsRecord(value.settings, (item, key) => Array.isArray(item)
+        ? limit(item, 64).map(row => row && typeof row === 'object' ? settingsRecord(row, settingsValue) : settingsValue(row, key))
+        : settingsValue(item, key)),
+    };
+  };
+  const workflow = (entry, depth) => {
+    const value = record(entry);
+    const nodes = limit(value.nodes, nodesLeft);
+    nodesLeft -= nodes.length;
+    const serviceNodes = limit(value.serviceNodes, nodesLeft);
+    nodesLeft -= serviceNodes.length;
+    const links = limit(value.links, linksLeft).map(link);
+    linksLeft -= links.length;
+    const serviceLinks = limit(value.serviceLinks, linksLeft).map(link);
+    linksLeft -= serviceLinks.length;
+    return {
+      nodes: nodes.map(entry => {
+        if (typeof entry?.isExport !== 'boolean') throw invalidInspection();
+        if (entry.submodel !== undefined && depth >= MAX_INSPECT_DEPTH) truncated = true;
+        return {
+          ...node(entry),
+          engineInterfaces: limit(entry.engineInterfaces, 64).map(item => text(item, 128)),
+          isExport: entry.isExport,
+          serviceInputPorts: ports(entry.serviceInputPorts),
+          serviceOutputPorts: ports(entry.serviceOutputPorts),
+          ...(entry.submodel !== undefined && depth < MAX_INSPECT_DEPTH && {submodel: workflow(entry.submodel, depth + 1)}),
+        };
+      }),
+      serviceNodes: serviceNodes.map(node),
+      links,
+      serviceLinks,
+    };
+  };
+  const result = {
+    version: inspection.version === null ? null : text(inspection.version, 128),
+    path: normalizeInspectPath(inspection.path),
+    name: text(inspection.name),
+    isModified: inspection.isModified,
+    exportsPresent: limit(inspection.exportsPresent, MAX_INSPECT_LINKS * MAX_INSPECT_DEPTH).map(entry => {
+      const value = record(entry);
+      return {label: text(value.label), guid: text(value.guid, 128), module: text(value.module), engineKind: text(value.engineKind, 128)};
+    }),
+    modules: limit(inspection.modules, MAX_INSPECT_NODES).map(entry => {
+      const value = record(entry);
+      return {id: text(value.id, 128), name: text(value.name), label: text(value.label), workflow: workflow(value.workflow, 0)};
+    }),
+    truncated,
+  };
+  return fitInspection(result);
+}
+
+function invalidInspection() {
+  return Error('Invalid package inspection');
+}
+
+function record(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw invalidInspection();
+  return value;
+}
+
+function string(value) {
+  if (typeof value !== 'string') throw invalidInspection();
+  return value;
+}
+
+const genericLabelPattern = /^(?:node|component|filter|grouping|calculator|sorting|join|union|submodel|узел|компонент|фильтр|группировка|калькулятор|сортировка|соединение|объединение|подмодель|условие|цикл|текстовый файл)[ _-]*\d*$/iu
+
+function summarize(modules) {
+  const stats = {moduleCount: modules.length, nodeCount: 0, submodelCount: 0, linkCount: 0,
+    disconnectedNodeGuids: [], genericNamedNodeGuids: []};
+  const nodes = [];
+  const visit = workflow => {
+    const connected = new Set();
+    for (const link of [...workflow.links, ...workflow.serviceLinks]) {
+      connected.add(link.sourceNodeGuid);
+      connected.add(link.targetNodeGuid);
+      stats.linkCount++;
+    }
+    nodes.push(...workflow.nodes, ...workflow.serviceNodes);
+    stats.nodeCount += workflow.nodes.length;
+    for (const node of workflow.nodes) {
+      if (node.guid && !connected.has(node.guid)) stats.disconnectedNodeGuids.push(node.guid);
+      const caption = (node.label || node.name).trim();
+      if (node.guid && (!caption || genericLabelPattern.test(caption)))
+        stats.genericNamedNodeGuids.push(node.guid);
+      if (node.submodel) {
+        stats.submodelCount++;
+        visit(node.submodel);
+      }
+    }
+  };
+  for (const module of modules) visit(module.workflow);
+  return {stats, nodes};
+}
+
+function jsonBytes(value) {
+  return Buffer.byteLength(JSON.stringify(value));
+}
+
+function fitInspection(result) {
+  const summary = summarize(result.modules);
+  const inspection = {...result, stats: summary.stats};
+  let excess = jsonBytes(inspection) - MAX_INSPECT_BYTES;
+  if (excess <= 0) return inspection;
+
+  const compact = [...summary.nodes].reverse();
+  inspection.truncated = true;
+  // Keep identifiers and links while trimming the lower-priority detail.
+  for (const node of compact) {
+    if (excess <= 0) return inspection;
+    excess -= jsonBytes(node.description) - 2;
+    node.description = '';
+  }
+  for (const node of compact) {
+    if (excess <= 0) return inspection;
+    excess -= jsonBytes(node.settings) - 2;
+    node.settings = {};
+  }
+  for (const node of compact) {
+    if (excess <= 0) return inspection;
+    for (const key of ['inputPorts', 'outputPorts', 'serviceInputPorts', 'serviceOutputPorts', 'engineInterfaces']) {
+      if (!(key in node)) continue;
+      excess -= jsonBytes(node[key]) - 2;
+      node[key] = [];
+    }
+  }
+  for (const key of ['modules', 'exportsPresent']) {
+    if (jsonBytes(inspection) <= MAX_INSPECT_BYTES) break;
+    const entries = inspection[key];
+    let low = 0;
+    let high = entries.length;
+    while (low < high) {
+      const count = Math.ceil((low + high) / 2);
+      inspection[key] = entries.slice(0, count);
+      if (key === 'modules') inspection.stats = summarize(inspection.modules).stats;
+      if (jsonBytes(inspection) <= MAX_INSPECT_BYTES) low = count;
+      else high = count - 1;
+    }
+    inspection[key] = entries.slice(0, low);
+    if (key === 'modules') inspection.stats = summarize(inspection.modules).stats;
+  }
+  return inspection;
+}

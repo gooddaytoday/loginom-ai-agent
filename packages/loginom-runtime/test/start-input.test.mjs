@@ -104,3 +104,15 @@ test("only chat launches accept the Desktop window policy", () => {
     assert.throws(() => validateStartInput({ ...base, desktopWindow: value }), /LOGINOM_START_INVALID/)
   assert.throws(() => validateStartInput({ ...base, desktopWindow: true, validation: true }), /LOGINOM_START_INVALID/)
 })
+
+test("package inspection requires its own stored-package start", () => {
+  const inspection = { ...base, packageFolder: "/user", packagePath: "/user/package.lgp", packageInspect: true }
+  assert.doesNotThrow(() => validateStartInput({ ...inspection, packageScan: false, validation: false }))
+  for (const patch of [
+    { packagePath: undefined }, { packagePath: null }, { packageInspect: false }, { packageInspect: "true" },
+    { packageDownload: true }, { packageQuery: "" }, { packageUpload: {} },
+    { packageScan: true }, { packageView: inspection.packagePath }, { validation: true },
+  ]) {
+    assert.throws(() => validateStartInput({ ...inspection, ...patch }), /^Error: LOGINOM_START_INVALID$/)
+  }
+})

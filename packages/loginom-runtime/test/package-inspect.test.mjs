@@ -1,0 +1,410 @@
+import assert from "node:assert/strict"
+import test from "node:test"
+import { createContext, runInContext } from "node:vm"
+import {
+  inspectStoredPackage,
+  MAX_INSPECT_BYTES,
+  MAX_INSPECT_DEPTH,
+  MAX_INSPECT_LINKS,
+  MAX_INSPECT_NODES,
+  normalizePackageInspection,
+  redactInspectUrl,
+} from "../src/package-inspect.mjs"
+
+const origin = "https://loginom.test"
+const path = "/fixture/Stored.lgp"
+const username = "fixture"
+const options = () => ({ path, origin, username, deadline: Date.now() + 30_000 })
+const guid = (index) => `c0ffee00-0000-4000-8000-${index.toString(16).padStart(12, "0")}`
+
+function workflow(fields = {}) {
+  return { nodes: [], serviceNodes: [], links: [], serviceLinks: [], ...fields }
+}
+
+function node(index, fields = {}) {
+  return {
+    guid: guid(index),
+    name: "ReadOrders",
+    label: "Read orders",
+    description: "",
+    engineKind: "IBGImportTextFile",
+    engineInterfaces: ["IBGImportTextFile"],
+    isExport: false,
+    inputPorts: [],
+    outputPorts: [],
+    serviceInputPorts: [],
+    serviceOutputPorts: [],
+    settings: {},
+    ...fields,
+  }
+}
+
+function link(source, target) {
+  return {
+    sourceNodeGuid: guid(source),
+    sourcePortGuid: guid(101),
+    targetNodeGuid: guid(target),
+    targetPortGuid: guid(102),
+  }
+}
+
+function inspection(workflows, fields = {}) {
+  return {
+    version: "7.4.2",
+    path,
+    name: "Stored",
+    isModified: false,
+    truncated: false,
+    exportsPresent: [],
+    modules: workflows.map((item, index) => ({ id: guid(1000 + index), name: `Orders${index}`, label: "Orders", workflow: item })),
+    ...fields,
+  }
+}
+
+test("redacts authority, query and fragment while keeping ordinary paths and unambiguous sources", () => {
+  assert.equal(redactInspectUrl("https://reader:password@loginom.test/data.csv?token=secret#secret"), `${origin}/data.csv`)
+  assert.equal(
+    redactInspectUrl("/fixture/orders.csv|http://user:secret@source.test/a.csv|https://second.test/b.csv"),
+    "/fixture/orders.csv|http://source.test/a.csv|https://second.test/b.csv",
+  )
+  assert.equal(redactInspectUrl("https://reader:pass|word@source.test/a.csv"), "[URL omitted]")
+  assert.equal(redactInspectUrl("https://source.test/a.csv?token=prefix|suffix"), "https://source.test/a.csv")
+  assert.doesNotMatch(redactInspectUrl("fetch('https://reader:pass|word@source.test/a.csv')"), /reader|pass|word@/)
+  assert.doesNotMatch(redactInspectUrl("fetch('https://source.test/a.csv?token=prefix|suffix')"), /token|prefix|suffix/)
+  assert.equal(redactInspectUrl("fetch('https://source.test/data?token=part two')"), "fetch('https://source.test/data')")
+  assert.equal(redactInspectUrl("C:\\data\\orders.csv"), "C:\\data\\orders.csv")
+})
+
+test("validates inspection shape, redacts the payload and computes recursive graph statistics", () => {
+  const nested = node(4, { name: "", label: "Узел 2" })
+  const source = node(1, { name: "", label: "CSV продаж", settings: { fileName: "https://user:secret@source.test/orders.csv?token=secret" } })
+  const submodel = node(2, { name: "ResolveOrders", label: "Расчёт заказов", submodel: workflow({ nodes: [nested] }) })
+  const service = {
+    guid: guid(3), name: "ServiceInput", label: "Service input", description: "",
+    engineKind: "", inputPorts: [], outputPorts: [], settings: {},
+  }
+  const raw = inspection([workflow({
+    nodes: [source, submodel], serviceNodes: [service], links: [link(1, 2)], serviceLinks: [link(3, 2)],
+  })], { path: "\\fixture\\Stored.lgp", stats: { nodeCount: 999 } })
+
+  const result = normalizePackageInspection(raw)
+
+  assert.equal(result.modules[0].workflow.nodes[0].settings.fileName, "https://source.test/orders.csv")
+  assert.equal(result.path, path)
+  assert.match(source.settings.fileName, /token=secret/)
+  assert.deepEqual(result.stats, {
+    moduleCount: 1,
+    nodeCount: 3,
+    submodelCount: 1,
+    linkCount: 2,
+    disconnectedNodeGuids: [guid(4)],
+    genericNamedNodeGuids: [guid(4)],
+  })
+  assert.equal(result.truncated, false)
+  assert.throws(() => normalizePackageInspection({ ...raw, isModified: "false" }))
+  assert.throws(() => normalizePackageInspection(inspection([workflow({ nodes: [null] })])))
+})
+
+test("fits the UTF-8 byte budget while retaining graph identity and export evidence", () => {
+  const details = "Описание строки\n".repeat(320)
+  const nodes = Array.from({ length: MAX_INSPECT_NODES }, (_, index) => node(index + 1, {
+    description: details,
+    settings: { scriptLength: 10_000, scriptPreview: details, compareValue: details },
+  }))
+  const exportNode = { label: "Publish orders", guid: guid(MAX_INSPECT_NODES), module: "Orders", engineKind: "IBGExportTextFile" }
+  const raw = inspection([workflow({ nodes })], { exportsPresent: [exportNode] })
+  assert.ok(Buffer.byteLength(JSON.stringify(raw)) > MAX_INSPECT_BYTES)
+
+  const result = normalizePackageInspection(raw)
+
+  assert.equal(result.truncated, true)
+  assert.ok(Buffer.byteLength(JSON.stringify(result)) <= MAX_INSPECT_BYTES)
+  assert.deepEqual(result.exportsPresent, [exportNode])
+  assert.deepEqual(result.modules[0].workflow.nodes.map((entry) => entry.guid), nodes.map((entry) => entry.guid))
+  assert.ok(result.modules[0].workflow.nodes.some((entry) => entry.description === ""))
+  assert.ok(result.modules[0].workflow.nodes.some((entry) => Object.keys(entry.settings).length === 0))
+})
+
+function nativeFixture({ modified = false, connected = true, account = username, count = 0, pageOrigin = origin, closeError = false, disposeError, scan, beforeOpen, probeError, missingInterface } = {}) {
+  const events = []
+  const acquisitions = []
+  const modifiedReads = []
+  const interfaces = {
+    IBGImportTextFile: Symbol("IBGImportTextFile"),
+    IBGImportFileModelComponentEngine: Symbol("IBGImportFileModelComponentEngine"),
+    IBGModelGenericComponentEngine: Symbol("IBGModelGenericComponentEngine"),
+    IBGExportTextFile: Symbol("IBGExportTextFile"),
+    IBGFilterDataEngine: Symbol("IBGFilterDataEngine"),
+    IBGSortingEngine: Symbol("IBGSortingEngine"),
+    IBGJavaScriptEngine: Symbol("IBGJavaScriptEngine"),
+  }
+  if (missingInterface) delete interfaces[missingInterface]
+  const proxy = (label, methods) => {
+    acquisitions.push(label)
+    return {
+      ...methods,
+      async dispose() {
+        events.push(`dispose ${label}`)
+        if (label === disposeError) throw Error("Could not dispose")
+      },
+    }
+  }
+  const collection = (label, entries) => proxy(label, {
+    get_Count: async () => entries.length,
+    getItem: async (index) => entries[index](),
+  })
+  const named = (index, name, label = name) => ({
+    get_Guid: async () => guid(index), get_Name: async () => name, get_DisplayName: async () => label,
+  })
+  const port = (label, id, parent) => proxy(label, {
+    ...named(id, label),
+    get_Parent: async () => proxy(`${label} port list`, {
+      get_ParentNode: async () => proxy(`${label} owner`, { get_Guid: async () => guid(parent) }),
+    }),
+  })
+  const edge = (label, source, target) => () => proxy(label, {
+    get_SourcePort: async () => port(`${label} source`, 101, source),
+    get_TargetPort: async () => port(`${label} target`, 102, target),
+  })
+  const component = (index, name, label, engines, ports = {}) => () => proxy(name, {
+    ...named(index, name, label),
+    ...ports,
+    get_Description: async () => `Description for ${label}`,
+    get_Component: async () => proxy(`${name} component`, {
+      get_Engine: async () => proxy(`${name} engine`, {
+        async QueryInterface(iid) {
+          if (iid === interfaces[probeError]) throw Error("Native probe failed")
+          const match = Object.entries(engines).find(([key]) => interfaces[key] === iid)
+          if (!match) return null
+          return proxy(`${name} ${match[0]}`, match[1])
+        },
+      }),
+    }),
+  })
+  const flow = (label, entries, links = [], serviceNodes = [], serviceLinks = []) => proxy(label, {
+    get_Nodes: async () => collection(`${label} nodes`, entries),
+    get_ServiceNodes: async () => collection(`${label} service nodes`, serviceNodes),
+    get_Links: async () => collection(`${label} links`, links),
+    get_ServiceLinks: async () => collection(`${label} service links`, serviceLinks),
+  })
+  const storedExport = component(3, "PublishOrders", "Publish orders", {
+    IBGExportTextFile: { get_FileName: async () => "https://writer:password@store.test/out.csv?key=secret" },
+  })
+  const group = component(2, "ResolveOrders", "Resolve orders", {
+    IBGModelGenericComponentEngine: {
+      get_Model: async () => proxy("work unit", { get_WorkFlow: async () => flow("publish workflow", [storedExport]) }),
+    },
+  })
+  const importNode = component(1, "ReadOrders", "Read orders", {
+    IBGImportTextFile: {
+      get_FileName: async () => "https://reader:pass@source.test/orders.csv#secret",
+      get_CodePage: async () => { throw Error("Property unavailable") },
+      get_Delimiter: async () => ",",
+      get_RowsToSkip: async () => 2,
+      get_FirstLineAsTitle: async () => true,
+    },
+  }, {
+    get_OutputPorts: async () => collection("ReadOrders outputs", [() => port("Orders", 101, 1)]),
+    get_ServiceOutputPorts: async () => collection("ReadOrders service outputs", [() => port("Control", 103, 1)]),
+  })
+  const mainFlow = () => flow("main workflow", [importNode, group], [edge("data link", 1, 2)], [
+    component(4, "ServiceInput", "Service input", {}),
+  ], [edge("service link", 4, 2)])
+  const module = (index, getFlow = mainFlow) => () => proxy(`module ${index}`, {
+    ...named(1000 + index, `Orders${index}`, "Orders"),
+    get_ModelUnit: async () => proxy(`unit ${index}`, { get_WorkFlow: async () => getFlow() }),
+  })
+  const pkg = {
+    get_DisplayName: async () => "Stored",
+    get_ModelUnits: async () => collection("units", scan
+      ? scan({ component, flow, edge, module, proxy, storedExport })
+      : [module(0)]),
+    dispose: async () => { events.push("dispose package") },
+  }
+  class Ref {
+    constructor(value) { this.value = value }
+  }
+  const session = {
+    async OpenPackage(...args) {
+      events.push(args)
+      await beforeOpen?.()
+      return pkg
+    },
+    async IsPackageModified(opened) {
+      assert.equal(opened, pkg)
+      modifiedReads.push(opened)
+      return modified
+    },
+    async ClosePackage(ref) {
+      assert.ok(ref instanceof Ref)
+      assert.equal(ref.value, pkg)
+      events.push("close package")
+      if (closeError) throw Error("Could not close")
+    },
+  }
+  const context = createContext({
+    bg: { ...interfaces, app: { Version: "7.4.2", Application: { FInstance: { FMainForm: {
+      FReconnecting: false,
+      FMapTree: { FServerConnection: { Connected: connected, UserName: account, Session: session }, PackageNodes: { Count: count } },
+    } } } } },
+    location: { origin: pageOrigin, pathname: "/app/" },
+    Ref,
+    URL,
+    TextEncoder,
+  })
+  const page = {
+    async evaluate(callback, input) {
+      const result = typeof callback === "string"
+        ? await runInContext(callback, context)
+        : await runInContext(`(${callback})`, context)(structuredClone(input))
+      return structuredClone(result)
+    },
+  }
+  return { page, events, acquisitions, modifiedReads }
+}
+
+test("evaluates native Loginom inspection in an isolated realm and closes the read-only package after reverse disposal", async () => {
+  const fixture = nativeFixture()
+
+  const result = await inspectStoredPackage(fixture.page, options())
+
+  assert.deepEqual(fixture.events, [[path, true, false], ...fixture.acquisitions.toReversed().map((label) => `dispose ${label}`),
+    "close package", "dispose package"])
+  assert.ok(fixture.acquisitions.includes("ReadOrders IBGImportTextFile"))
+  assert.equal(result.path, path)
+  assert.equal(result.name, "Stored")
+  assert.equal(result.version, "7.4.2")
+  assert.equal(result.isModified, false)
+  assert.equal(result.truncated, false)
+  const main = result.modules[0].workflow
+  assert.deepEqual(main.links, [link(1, 2)])
+  assert.deepEqual(main.serviceLinks, [link(4, 2)])
+  assert.deepEqual(main.serviceNodes.map(({ guid, label }) => ({ guid, label })), [{ guid: guid(4), label: "Service input" }])
+  assert.deepEqual(main.nodes[0].outputPorts, [{ guid: guid(101), name: "Orders", displayName: "Orders" }])
+  assert.deepEqual(main.nodes[0].serviceOutputPorts, [{ guid: guid(103), name: "Control", displayName: "Control" }])
+  assert.deepEqual(main.nodes[0].settings, {
+    fileName: "https://source.test/orders.csv", delimiter: ",", rowsToSkip: 2, firstLineAsTitle: true,
+  })
+  assert.equal(main.nodes[1].submodel.nodes[0].isExport, true)
+  assert.equal(main.nodes[1].submodel.nodes[0].settings.fileName, "https://store.test/out.csv")
+  assert.deepEqual(result.exportsPresent, [{ label: "Publish orders", guid: guid(3), module: "Orders", engineKind: "IBGExportTextFile" }])
+})
+
+test("reads bounded native setting records independently of missing optional properties", async () => {
+  const script = "source text\n".repeat(100)
+  const fixture = nativeFixture({ scan: ({ component, flow, module, proxy }) => {
+    const items = (name, getters) => proxy(name, { get_Count: async () => 1, getItem: async () => proxy(`${name} row`, getters) })
+    const filter = component(1, "FilterOrders", "Filter orders", {
+      IBGFilterDataEngine: { get_Filter: async () => items("filter", {
+        get_Name: async () => "total", get_DisplayName: async () => "Total", get_RelationType: async () => 3,
+        get_CompareValue: async () => 100, get_CaseSensitive: async () => false,
+      }) },
+    })
+    const sort = component(2, "SortOrders", "Sort orders", {
+      IBGSortingEngine: { get_SortingColumns: async () => items("sorting columns", {
+        get_Name: async () => "date", get_DisplayName: async () => "Date",
+      }) },
+    })
+    const code = component(3, "ProcessOrders", "Process orders", { IBGJavaScriptEngine: { get_Script: async () => script } })
+    return [module(0, () => flow("main workflow", [filter, sort, code]))]
+  } })
+
+  const result = await inspectStoredPackage(fixture.page, options())
+
+  assert.deepEqual(result.modules[0].workflow.nodes.map((entry) => entry.settings), [
+    { conditions: [{ name: "total", displayName: "Total", relationType: 3, compareValue: 100, caseSensitive: false }] },
+    { sortingColumns: [{ name: "date", displayName: "Date" }] },
+    { scriptLength: script.length, scriptPreview: script.slice(0, 400) },
+  ])
+})
+
+test("applies node and link limits across modules while reporting exports past the node limit", async () => {
+  const fixture = nativeFixture({ scan: ({ component, flow, edge, module, storedExport }) => {
+    const nodes = Array.from({ length: MAX_INSPECT_NODES }, (_, index) => component(10_000 + index, `Order${index}`, "Order", {}))
+    const links = Array.from({ length: MAX_INSPECT_LINKS }, (_, index) => edge(`link ${index}`, 10_002, 10_003))
+    return [
+      module(0, () => flow("first workflow", nodes.slice(0, 2), [edge("first link", 10_000, 10_001)])),
+      module(1, () => flow("second workflow", [...nodes.slice(2), storedExport], links)),
+    ]
+  } })
+
+  const result = await inspectStoredPackage(fixture.page, options())
+
+  assert.equal(result.truncated, true)
+  assert.equal(result.stats.nodeCount, MAX_INSPECT_NODES)
+  assert.equal(result.stats.linkCount, MAX_INSPECT_LINKS)
+  assert.equal(result.exportsPresent[0]?.guid, guid(3))
+})
+
+test("bounds nested workflow projection while discovering deeper exports", async () => {
+  const fixture = nativeFixture({ scan: ({ component, flow, module, proxy, storedExport }) => {
+    const nested = (depth) => flow(`flow ${depth}`, depth > MAX_INSPECT_DEPTH ? [storedExport] : [
+      component(100 + depth, `Group${depth}`, `Group ${depth}`, { IBGModelGenericComponentEngine: {
+        get_Model: async () => proxy(`work unit ${depth}`, { get_WorkFlow: async () => nested(depth + 1) }),
+      } }),
+    ])
+    return [module(0, () => nested(0))]
+  } })
+
+  const result = await inspectStoredPackage(fixture.page, options())
+
+  assert.equal(result.truncated, true)
+  assert.equal(result.stats.submodelCount, MAX_INSPECT_DEPTH)
+  assert.equal(result.exportsPresent[0]?.guid, guid(3))
+})
+
+test("refuses an unowned workspace or unavailable export probes before opening", async () => {
+  for (const state of [{ pageOrigin: "https://foreign.test" }, { connected: false }, { account: "another" }, { count: 1 },
+    { missingInterface: "IBGExportTextFile" }, { missingInterface: "IBGModelGenericComponentEngine" }]) {
+    const fixture = nativeFixture(state)
+    await assert.rejects(inspectStoredPackage(fixture.page, options()))
+    assert.deepEqual(fixture.events, [])
+  }
+})
+
+test("resolves the personal folder alias for the native open and binds the reply to the requested path", async () => {
+  const fixture = nativeFixture()
+  const personalPath = "/user/Stored.lgp"
+  const result = await inspectStoredPackage(fixture.page, { ...options(), path: personalPath })
+  assert.deepEqual(fixture.events[0], [`/${username}/Stored.lgp`, true, false])
+  assert.equal(result.path, personalPath)
+})
+
+test("closes and disposes the package after read or cleanup failure", async () => {
+  for (const state of [{ modified: null }, { probeError: "IBGExportTextFile" }, { closeError: true },
+    { disposeError: "ReadOrders IBGImportTextFile" }]) {
+    const fixture = nativeFixture(state)
+    await assert.rejects(inspectStoredPackage(fixture.page, options()))
+    assert.deepEqual(fixture.events, [[path, true, false], ...fixture.acquisitions.toReversed().map((label) => `dispose ${label}`),
+      "close package", "dispose package"])
+  }
+})
+
+test("does not enter the native runtime after cancellation or deadline expiry", async (t) => {
+  for (const constraints of [{ signal: AbortSignal.abort() }, { deadline: 0 }]) {
+    const page = { evaluate: t.mock.fn() }
+    await assert.rejects(inspectStoredPackage(page, { ...options(), ...constraints }))
+    assert.equal(page.evaluate.mock.callCount(), 0)
+  }
+})
+
+test("an in-flight cancellation rejects after the opened package is closed", async () => {
+  const opening = Promise.withResolvers()
+  const resumeOpen = Promise.withResolvers()
+  const fixture = nativeFixture({ beforeOpen: () => {
+    opening.resolve()
+    return resumeOpen.promise
+  } })
+  const controller = new AbortController()
+  const reason = Error("Cancelled while opening")
+  const result = inspectStoredPackage(fixture.page, { ...options(), signal: controller.signal })
+
+  await opening.promise
+  controller.abort(reason)
+  assert.deepEqual(fixture.events, [[path, true, false]])
+  resumeOpen.resolve()
+
+  await assert.rejects(result, reason)
+  assert.equal(fixture.modifiedReads.length, 0)
+  assert.deepEqual(fixture.events, [[path, true, false], "close package", "dispose package"])
+})

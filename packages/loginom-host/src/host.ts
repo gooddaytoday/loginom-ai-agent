@@ -7,6 +7,7 @@ import { setTimeout } from "node:timers/promises"
 import { SessionID } from "@opencode/schema/session-id"
 import { PackageObservation, PackagePath, type PackageAccess, type PackageRecheck } from "./package-access"
 import { CopyRollbackBlocked, CopyStatus, packageCopyReviewTimeout, type CopyRequest, type CopyStatusRequest } from "./package-copy"
+import { decodePackageInspection, packageInspectTimeout } from "./package-inspect"
 import { Option, Schema } from "effect"
 import { Loginom } from "./loginom"
 import { WindowSnapshot } from "./windows"
@@ -484,6 +485,7 @@ export async function createLoginomHost(options: {
     packageUpload?: UploadInput
     packagePath?: string
     packageDownload?: true
+    packageInspect?: true
   }
   async function launch(
     connection: ActiveConnection,
@@ -624,6 +626,7 @@ export async function createLoginomHost(options: {
         packagePath: folder?.packagePath,
         packageView,
         packageDownload: folder?.packageDownload,
+        packageInspect: folder?.packageInspect,
         validationHttpCache: httpCache,
         validationLogout,
         // CLI supplies its explicit browser policy for background launches too.
@@ -828,6 +831,7 @@ export async function createLoginomHost(options: {
     read: boolean,
     work: (signal: AbortSignal) => Promise<Result>,
     signal?: AbortSignal,
+    deadline?: number,
   ) {
     signal?.throwIfAborted()
     const controller = new AbortController()
@@ -837,8 +841,16 @@ export async function createLoginomHost(options: {
     }
     const operation = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal
     const previous = packageTail
+    const queued = previous && deadline !== undefined ? Promise.withResolvers<never>() : undefined
+    const admission = queued && deadline !== undefined ? AbortSignal.timeout(Math.max(1, deadline - Date.now())) : undefined
+    const expire = () => controller.abort(Error("LOGINOM_PACKAGE_INSPECT_TIMEOUT"))
+    const cancel = () => queued?.reject(operation.reason)
+    if (queued) operation.addEventListener("abort", cancel, { once: true })
+    admission?.addEventListener("abort", expire, { once: true })
     const pending = (async () => {
       await previous?.catch(() => undefined)
+      admission?.removeEventListener("abort", expire)
+      if (queued) operation.removeEventListener("abort", cancel)
       operation.throwIfAborted()
       if (packageScanCleanupFailed) throw Error("LOGINOM_RUNTIME_CLEANUP_FAILED")
       const ready = await work(operation)
@@ -847,11 +859,13 @@ export async function createLoginomHost(options: {
     })()
     packageTail = pending
     packageOperations.add(controller)
-    return pending.finally(() => {
+    const settled = pending.finally(() => {
       packageOperations.delete(controller)
       if (packageRead === controller) packageRead = undefined
       if (packageTail === pending) packageTail = undefined
     })
+    // A cancelled waiter releases its caller while later requests still wait for the current runtime.
+    return queued ? Promise.race([settled, queued.promise]) : settled
   }
   async function retainPackageDiagnostics() {
     const recent = 10
@@ -911,18 +925,26 @@ export async function createLoginomHost(options: {
       await retainPackageDiagnostics().catch(() => undefined)
     }
   }
-  function packageStorage(input: ReadFolder | UploadInput | StoredPackage, signal?: AbortSignal, packageDownload?: true) {
+  function packageStorage(
+    input: ReadFolder | UploadInput | StoredPackage,
+    signal?: AbortSignal,
+    options?: { packageDownload?: true; packageInspect?: true },
+  ) {
     const purpose: PackagePurpose = "folder" in input
       ? { packageFolder: input.folder, packageQuery: input.query }
       : "path" in input
-        ? { packageFolder: input.path.slice(0, input.path.lastIndexOf("/")), packagePath: input.path, packageDownload }
+        ? { packageFolder: input.path.slice(0, input.path.lastIndexOf("/")), packagePath: input.path, ...options }
         : { packageFolder: "/user", packageUpload: input }
-    return enqueuePackageStorage("folder" in input, (operation) =>
-      withPackageRuntime(input.generation, purpose, operation, async ({ ready }) => ready), signal)
+    // Inspection shares the IPC budget with queued admission, browser cleanup, and reply delivery.
+    const deadline = options?.packageInspect ? Date.now() + packageInspectTimeout - shortLoginShutdownTimeout - 5_000 : undefined
+    return enqueuePackageStorage("folder" in input, (operation) => {
+      if (deadline !== undefined && Date.now() >= deadline) throw Error("LOGINOM_PACKAGE_INSPECT_TIMEOUT")
+      return withPackageRuntime(input.generation, purpose, operation, async ({ ready }) => ready, deadline)
+    }, signal, deadline)
   }
   async function storedPackageBytes(input: StoredPackage, signal?: AbortSignal, packageDownload?: true) {
     if (!Schema.is(StoredPackage)(input)) throw Error("LOGINOM_PACKAGE_FOLDER_INVALID")
-    const ready = await packageStorage(input, signal, packageDownload)
+    const ready = await packageStorage(input, signal, { packageDownload })
     const encoded = "packageBytes" in ready ? ready.packageBytes : undefined
     if (typeof encoded !== "string" || encoded.length > Math.ceil(maxPackageBytes / 3) * 4) return null
     const bytes = Buffer.from(encoded, "base64")
@@ -1326,6 +1348,13 @@ export async function createLoginomHost(options: {
     async storedPackageSchema(input: StoredPackage, signal?: AbortSignal) {
       const bytes = await storedPackageBytes(input, signal, true)
       return bytes ? savedPackageSchema(basename(input.path), bytes) : null
+    },
+    async inspectStoredPackage(input: StoredPackage, signal?: AbortSignal) {
+      if (!Schema.is(StoredPackage)(input)) throw Error("LOGINOM_PACKAGE_FOLDER_INVALID")
+      const ready = await packageStorage(input, signal, { packageInspect: true })
+      const result = decodePackageInspection("packageInspection" in ready ? ready.packageInspection : undefined)
+      if (result.path !== input.path) throw Error("LOGINOM_REPLY_INVALID")
+      return result
     },
     async storedPackageVariables(input: StoredPackage, signal?: AbortSignal) {
       const bytes = await storedPackageBytes(input, signal)

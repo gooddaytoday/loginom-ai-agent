@@ -354,6 +354,16 @@ async function handle(message) {
       }
       if (packageReader) {
         const owner = { origin: new URL(input.connection.url).origin, username: input.connection.username }
+        if (input.packagePath !== undefined && input.packageInspect === true) {
+          const { inspectStoredPackage } = await import("./package-inspect.mjs")
+          const packageInspection = await loginBrowser({ ...login, headless: true, validationLogout: true, reportSessionLimit: true,
+            readAuthenticated: (page, readDeadline) => inspectStoredPackage(page, {
+              ...owner, path: input.packagePath, signal: state.startupController.signal, deadline: readDeadline,
+            }),
+          })
+          send({ id: message.id, result: { packageInspection, protocol: 1, generation: input.generation } })
+          return
+        }
         if (input.packagePath !== undefined) {
           const packageBytes = await loginBrowser({ ...login, validationLogout: true, reportSessionLimit: true,
             readAuthenticated: (page, readDeadline) => packageReader.readStoredPackage(page, {
@@ -1163,7 +1173,7 @@ async function handle(message) {
       }) + "\n", { mode: 0o600, flag: "wx" }).catch(() => undefined)
     }
     if (message.operation === "start" && (error?.message === "LOGINOM_RUNTIME_CLEANUP_FAILED"
-        || state.viewingPackage && error?.message === "LOGINOM_LOGOUT_UNCONFIRMED"))
+        || (state.viewingPackage || message.input?.packageInspect === true) && error?.message === "LOGINOM_LOGOUT_UNCONFIRMED"))
       state.startupCleanupFailed = true
     const code = error === sampleCleanupUnconfirmed ? error.message
       : error?.message !== sampleCleanupUnconfirmed.message && /^(?:LOGINOM|DASHBOARD)_[A-Z_]+$/.test(error?.message ?? "")

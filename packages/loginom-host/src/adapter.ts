@@ -5,6 +5,7 @@ export * as LoginomHost from "./adapter"
 import { randomUUID } from "node:crypto"
 import { transport, type Port } from "./transport"
 import type { CopyRequest } from "./package-copy"
+import { decodePackageInspection, packageInspectTimeout } from "./package-inspect"
 import { HostTaskScope } from "./task-scope"
 import { DashboardDelete, DashboardDeleteResult, DashboardOperation, DashboardVersionList, PublicationRef, PublicationSource, PublicationWrite, decodeDashboardDeleteResult } from "./dashboard"
 import type { DashboardStorageOperation } from "../../loginom-runtime/src/dashboard-storage.mjs"
@@ -143,6 +144,20 @@ export async function acquire(session: string) {
         signal?.addEventListener("abort", abort, { once: true })
         try {
           return await connection.request("packageCopy", { run, ...input }, 480_000, observe)
+        } finally {
+          signal?.removeEventListener("abort", abort)
+        }
+      })
+    },
+    async packageInspect(path: string, signal?: AbortSignal) {
+      const abort = () => { void connection.request("interrupt", { run }).catch(() => undefined) }
+      return queued(async () => {
+        if (signal?.aborted) throw Error("LOGINOM_PACKAGE_FOLDER_CANCELLED")
+        signal?.addEventListener("abort", abort, { once: true })
+        try {
+          const value = await connection.request("packageInspect", { run, path }, packageInspectTimeout, observe)
+          if (signal?.aborted) throw Error("LOGINOM_PACKAGE_FOLDER_CANCELLED")
+          return decodePackageInspection(value)
         } finally {
           signal?.removeEventListener("abort", abort)
         }
