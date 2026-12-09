@@ -43,12 +43,12 @@ export const packageStringVariableOp = {
 };
 
 async function createVariable(page,task,inspect) {
-  let dispatched = false;
+  let editorDispatched = false;
   const {name,value} = task.parameters;
   const result = (status,code,message) => ({
     action_key:'package.variable.create_string', action_revision:'1', operation_id:task.operationId,
-    status, phase:status==='SUCCEEDED'?'verified':dispatched?'verification':'preconditions',
-    effect_possible:dispatched, cleanup_complete:status!=='AMBIGUOUS', trace:[],
+    status, phase:status==='SUCCEEDED'?'verified':editorDispatched?'verification':'preconditions',
+    effect_possible:editorDispatched, cleanup_complete:status!=='AMBIGUOUS', trace:[],
     output:status==='SUCCEEDED'?{...task.parameters,type:'string'}:{},
     error:code?{code,message}:null,
   });
@@ -76,25 +76,28 @@ async function createVariable(page,task,inspect) {
       if (!element) throw Error('Package variable control disappeared');
       if (action==='fill') {
         if (!await observe(stage,{...extra,expected:element})) throw Error('Package variable field changed');
-        dispatched = true;
         await element.fill(extra.text,{timeout:remaining()});
         if (!await observe(stage,{...extra,expected:element})) throw Error('Package variable field changed');
         await element.press('Tab',{timeout:remaining()});
       } else {
         await element[action]({trial:true,timeout:remaining()});
         if (!await observe(stage,{...extra,expected:element})) throw Error('Package variable control changed');
-        dispatched = true;
-        await element[action]({timeout:remaining()});
+        const timeout = remaining();
+        // After Add, the owned editor or its write can be left unresolved.
+        if (stage==='add') editorDispatched = true;
+        await element[action]({timeout});
       }
     } finally { await control.dispose(); }
   };
   try {
-    await gesture('package');
-    await gesture('variables','dblclick');
-    const before = await wait('rows');
+    const start = await wait('start');
+    if (start==='scenario') {
+      await gesture('package');
+      await gesture('variables','dblclick');
+    }
+    const before = start==='scenario' ? await wait('rows') : start;
     const key = name.toLowerCase();
     if (before.some(row=>row.key===key)) {
-      dispatched = false;
       return result('NOT_APPLIED','PACKAGE_VARIABLE_EXISTS','A variable with this name already exists on the package page.');
     }
     await gesture('add','click',{before});
@@ -108,7 +111,7 @@ async function createVariable(page,task,inspect) {
     await wait('verify',{before});
     return result('SUCCEEDED');
   } catch {
-    return dispatched
+    return editorDispatched
       ? result('AMBIGUOUS','PACKAGE_VARIABLE_UNCONFIRMED','The package page did not confirm the requested addition. Inspect this operation before making another change.')
       : result('NOT_APPLIED','PACKAGE_VARIABLE_UNAVAILABLE','The prepared package variables controls could not be verified.');
   }
@@ -163,12 +166,17 @@ function inspectDraft({task,stage,expected,handle,before}) {
   if (all('[role="dialog"],.x-window,.bg-dialog,.x-message-box').some(el=>el!==dialog && !dialog?.contains(el)))
     throw Error('Unexpected package dialog');
   if (all('.bg-mask-message,.x-mask-msg').length) return null;
+  const scenario = source.nodeTargetWorkflowNode??source.stepWorkflowNode;
+  if (stage==='start') {
+    if (dialog || active===pkg) throw Error('Prepared scenario or variables page required');
+    if (active===scenario) return 'scenario';
+  }
   if (stage==='package') {
-    if (dialog || active!==(source.nodeTargetWorkflowNode??source.stepWorkflowNode)) throw Error('Prepared scenario changed');
+    if (dialog || active!==scenario) throw Error('Prepared scenario changed');
     return control(pkgCrumb);
   }
   if (stage==='variables') {
-    if (active===(source.nodeTargetWorkflowNode??source.stepWorkflowNode)) return null;
+    if (active===scenario) return null;
     if (dialog || active!==pkg || !root || !visible(root)) throw Error('Package navigation changed');
     const tile = unique(exact(prefix+';PackageListForm;cntTile;ListView;headercontainer;title_Переменные'));
     return control(tile && root.contains(tile) && tile.textContent.trim()==='Переменные' ? tile : null);
@@ -188,7 +196,7 @@ function inspectDraft({task,stage,expected,handle,before}) {
   if (store.isFiltered?.() || rows.length!==store.getCount() || rows.length!==store.getTotalCount())
     throw Error('Incomplete package variable grid');
   const sameRows = (a,b) => JSON.stringify(a.map(row=>row.record).sort())===JSON.stringify(b.map(row=>row.record).sort());
-  if (stage==='rows') return dialog ? null : rows;
+  if (stage==='start' || stage==='rows') return dialog ? null : rows;
   if (stage==='verify') {
     if (dialog) return null;
     const matches = rows.filter(row=>row.key===parameters.name.toLowerCase());

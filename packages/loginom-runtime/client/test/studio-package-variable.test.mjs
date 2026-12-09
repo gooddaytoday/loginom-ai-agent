@@ -54,6 +54,8 @@ function loadDraft({workflowRef, packagePath}) {
     stepWorkflowNode:workflow, stepSession:{account:'worker',connection,nativeSession:connection.Session},
     request:JSON.stringify({session:'session',intent:'new_draft'}),
   }]])};
+  const actions = window.packageVariableActions = {add:0,apply:0,filteredReads:0};
+  window.packageVariablesFiltered = false;
   const rows = window.packageRows = [
     {Name:'Keep',DisplayName:'Existing',DataType:4,Value:7,Hidden:false},
     {Name:'Another',DisplayName:'Another',DataType:5,Value:'unchanged',Hidden:false},
@@ -64,6 +66,7 @@ function loadDraft({workflowRef, packagePath}) {
     return item;
   }));
   function openEditor() {
+    actions.add++;
     dialogs.innerHTML = `<div id="editor" role="dialog" data-tid="PackageVariableEditForm">
       <label id="name" data-tid="PackageVariableEditForm;edtName">Имя<input></label>
       <label id="label" data-tid="PackageVariableEditForm;edtDisplayName">Метка<input></label>
@@ -93,6 +96,7 @@ function loadDraft({workflowRef, packagePath}) {
     bind('choose').onclick = () => { picker.hidden = false; };
     choice.onclick = () => { kind = 5; picker.hidden = true; };
     bind('apply').onclick = () => {
+      actions.apply++;
       rows.push({Name:field('name').value,DisplayName:field('label').value,DataType:kind,
         Value:field('null').checked ? null : field('value').value,Hidden:false});
       if (window.changeOtherRow) rows[0].Value = 99;
@@ -116,7 +120,11 @@ function loadDraft({workflowRef, packagePath}) {
       </section>`;
       controller.FController = {FView:{el:{dom:document.querySelector('#vars')}}};
       bind('grid',{getStore:()=>({
-        isLoading:()=>false, isFiltered:()=>false,
+        isLoading:()=>false,
+        isFiltered:()=>{
+          if (window.packageVariablesFiltered) actions.filteredReads++;
+          return window.packageVariablesFiltered;
+        },
         getData:()=>({items:rows.map(data=>({data}))}),getCount:()=>rows.length,getTotalCount:()=>rows.length,
       })});
       bind('add').onclick = openEditor;
@@ -125,9 +133,11 @@ function loadDraft({workflowRef, packagePath}) {
   };
 }
 
-test('VAR-05 creates exactly one string AreaTag on the package variables page', {
+const browserTest = {
   timeout: 40_000, skip:!process.env.LOGINOM_DOCK_TEST_BROWSER && 'Pinned Chromium is required',
-}, async t => {
+};
+
+async function openDraft(t) {
   const directory = await mkdtemp(join(tmpdir(),'studio-package-variable-'));
   t.after(() => rm(directory,{recursive:true,force:true}));
   const chromiumProcess = await chromium.launch({
@@ -137,12 +147,15 @@ test('VAR-05 creates exactly one string AreaTag on the package variables page', 
   const page = await chromiumProcess.newPage();
   await page.route(origin+'/app/',route=>route.fulfill({contentType:'text/html',body:'<!doctype html><body></body>'}));
   await page.goto(origin+'/app/');
-  await page.evaluate(loadDraft,{workflowRef,packagePath});
+  const reset = () => page.evaluate(loadDraft,{workflowRef,packagePath});
+  await reset();
   const browser = new Server({name:'studio-fixture',version:'1'},{capabilities:{tools:{}}});
   t.after(() => browser.close());
   browser.setRequestHandler(ListToolsRequestSchema,async()=>({tools:[{name:'browser_run_code_unsafe',inputSchema:{type:'object'}}]}));
   browser.setRequestHandler(CallToolRequestSchema,async ({params})=>{
     const value = await Function('return ('+params.arguments.code+')')()(page);
+    if (value?.action_key==='package.variable.create_string' && value.operation_id==='lost-after-apply' && value.status==='SUCCEEDED')
+      throw Error('Fixture dropped the browser reply after Apply');
     return {content:[{type:'text',text:JSON.stringify(value)}]};
   });
   const [browserTransport,serverTransport] = InMemoryTransport.createLinkedPair();
@@ -166,22 +179,56 @@ test('VAR-05 creates exactly one string AreaTag on the package variables page', 
   const [agentTransport,bridgeTransport] = InMemoryTransport.createLinkedPair();
   await Promise.all([bridge.server.connect(bridgeTransport),client.connect(agentTransport)]);
 
-  const readRows = () => page.evaluate(() => window.packageRows);
+  return {page,client,bridge,reset,
+    readRows:()=>page.evaluate(()=>window.packageRows),
+    readActions:()=>page.evaluate(()=>window.packageVariableActions)};
+}
+
+const tool = 'dock_package_string_variable_create';
+const request = {name:tool,arguments:{operation_id:'create-area-tag',document_id:'doc',name:'AreaTag'}};
+const areaTag = {Name:'AreaTag',DisplayName:'AreaTag',DataType:5,Value:null,Hidden:false};
+
+test('VAR-05 handles new requests on the open package variables page', browserTest, async t => {
+  const {page,client,reset,readRows,readActions} = await openDraft(t);
   const before = await readRows();
-  const tool = 'dock_package_string_variable_create';
-  const request = {name:tool,arguments:{operation_id:'create-area-tag',document_id:'doc',name:'AreaTag'}};
   const exposed = (await client.listTools()).tools.some(entry=>entry.name===tool);
   const reply = await client.callTool(request).catch(error=>({error:error.message}));
   const after = await readRows();
   t.diagnostic(JSON.stringify({exposed,before,after,status:reply.structuredContent?.status,error:reply.error??reply.structuredContent?.error}));
-  assert.deepEqual(after, [...before,{Name:'AreaTag',DisplayName:'AreaTag',DataType:5,Value:null,Hidden:false}]);
+  assert.deepEqual(after, [...before,areaTag]);
   assert.equal(exposed,true);
   assert.equal(reply.structuredContent?.status,'SUCCEEDED');
   assert.deepEqual(await page.locator('#grid > div').allTextContents(),['Keep','Another','AreaTag']);
   assert.equal((await client.callTool(request)).structuredContent.status,'SUCCEEDED');
   assert.deepEqual(await readRows(),after);
 
-  await page.evaluate(loadDraft,{workflowRef,packagePath});
+  const repeated = await client.callTool({...request,arguments:{...request.arguments,operation_id:'repeat-area-tag'}});
+  const afterRepeated = await readRows();
+  const next = await client.callTool({...request,arguments:{...request.arguments,operation_id:'create-next-tag',name:'NextTag'}});
+  const afterNext = await readRows();
+  t.diagnostic(JSON.stringify({repeated:repeated.structuredContent,next:next.structuredContent,afterRepeated,afterNext}));
+  assert.equal(repeated.structuredContent?.status,'NOT_APPLIED');
+  assert.equal(repeated.structuredContent?.error.code,'PACKAGE_VARIABLE_EXISTS');
+  assert.deepEqual(afterRepeated,after);
+  assert.equal(next.structuredContent?.status,'SUCCEEDED');
+  assert.deepEqual(afterNext,[...after,{Name:'NextTag',DisplayName:'NextTag',DataType:5,Value:null,Hidden:false}]);
+
+  await page.evaluate(() => { window.__loginomDockPreparationV1.id = 'foreign-doc'; });
+  const foreignDocument = await client.callTool({...request,arguments:{...request.arguments,operation_id:'foreign-doc',name:'OtherTag'}});
+  assert.equal(foreignDocument.structuredContent?.status,'NOT_APPLIED');
+  assert.equal(foreignDocument.structuredContent.effect_possible,false);
+
+  await page.evaluate(() => {
+    window.__loginomDockPreparationV1.id = 'doc';
+    window.Ext.getCmp('crumb2')._node.data.node = {};
+  });
+  const foreignPackage = await client.callTool({...request,arguments:{...request.arguments,operation_id:'foreign-package',name:'OtherTag'}});
+  assert.equal(foreignPackage.structuredContent?.status,'NOT_APPLIED');
+  assert.equal(foreignPackage.structuredContent.effect_possible,false);
+  assert.deepEqual(await readRows(),afterNext);
+  assert.deepEqual(await readActions(),{add:2,apply:2,filteredReads:0});
+
+  await reset();
   await page.evaluate(() => {
     window.packageRows.push({Name:'AreaTag',DisplayName:'Existing tag',DataType:5,Value:'original'});
   });
@@ -191,10 +238,54 @@ test('VAR-05 creates exactly one string AreaTag on the package variables page', 
   assert.equal(duplicate.structuredContent.effect_possible,false);
   assert.deepEqual(await readRows(),withExisting);
 
-  await page.evaluate(loadDraft,{workflowRef,packagePath});
+  await reset();
   await page.evaluate(() => { window.changeOtherRow = true; });
   const changed = await client.callTool({...request,arguments:{...request.arguments,operation_id:'changed',value:'pkg'}});
   assert.equal(changed.structuredContent?.status,'AMBIGUOUS');
   assert.equal(changed.structuredContent.cleanup_complete,false);
   assert.deepEqual((await readRows()).at(-1),{Name:'AreaTag',DisplayName:'AreaTag',DataType:5,Value:'pkg',Hidden:false});
+});
+
+test('VAR-05 settles a filtered preflight and recovers a lost Apply reply without replay', browserTest, async t => {
+  const {page,client,bridge,readRows,readActions} = await openDraft(t);
+  const before = await readRows();
+  await page.evaluate(() => { window.packageVariablesFiltered = true; });
+
+  const filtered = await client.callTool(request);
+  const refusedActions = await readActions();
+  t.diagnostic(JSON.stringify({filtered:filtered.structuredContent,actions:refusedActions,pending:bridge.hasUnsettledWork()}));
+  assert.deepEqual(refusedActions,{add:0,apply:0,filteredReads:1});
+  assert.deepEqual(await readRows(),before);
+  assert.equal(filtered.structuredContent?.status,'NOT_APPLIED');
+  assert.equal(filtered.structuredContent.effect_possible,false);
+  assert.equal(filtered.structuredContent.cleanup_complete,true);
+  assert.equal(bridge.hasUnsettledWork(),false);
+
+  await page.evaluate(() => { window.packageVariablesFiltered = false; });
+  const recovered = await client.callTool({...request,arguments:{...request.arguments,operation_id:'after-filter'}});
+  assert.equal(recovered.structuredContent?.status,'SUCCEEDED');
+  assert.deepEqual(await readRows(),[...before,areaTag]);
+
+  const nextTag = {Name:'NextTag',DisplayName:'NextTag',DataType:5,Value:null,Hidden:false};
+  const retry = {...request,arguments:{...request.arguments,operation_id:'lost-after-apply',name:nextTag.Name}};
+  const lost = await client.callTool(retry);
+  assert.equal(lost.structuredContent?.status,'AMBIGUOUS');
+  assert.equal(bridge.hasUnsettledWork(),true);
+  assert.deepEqual(await readRows(),[...before,areaTag,nextTag]);
+  assert.deepEqual(await readActions(),{add:2,apply:2,filteredReads:1});
+
+  const repeated = await client.callTool(retry);
+  assert.equal(repeated.structuredContent?.status,'AMBIGUOUS');
+  const next = {...request,arguments:{...request.arguments,operation_id:'after-recovery',name:'ThirdTag'}};
+  const blocked = await client.callTool(next);
+  assert.match(blocked.content[0].text,/pending Dock operation/);
+  assert.deepEqual(await readActions(),{add:2,apply:2,filteredReads:1});
+
+  const inspected = await client.callTool({name:'dock_operation_inspect',arguments:{operation_id:'lost-after-apply'}});
+  assert.equal(JSON.parse(inspected.content[0].text).output.outcome.status,'SUCCEEDED');
+  assert.equal(bridge.hasUnsettledWork(),false);
+  assert.equal((await client.callTool(retry)).structuredContent?.status,'SUCCEEDED');
+  assert.deepEqual(await readRows(),[...before,areaTag,nextTag]);
+  assert.deepEqual(await readActions(),{add:2,apply:2,filteredReads:1});
+  assert.equal((await client.callTool(next)).structuredContent?.status,'SUCCEEDED');
 });
