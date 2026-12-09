@@ -303,7 +303,7 @@ export async function soapWizardCapability(page,task,readContext){
     return current&&fieldOf(current)===field?next:null;
    });
   }
-  const timezoneNames={omit:'Не указывать',omit_date:'Не указывать для даты',always:'Указывать всегда'};
+  const timezoneNames={omit:'Не указывать',omit_date:'Не указывать для Даты',always:'Указывать всегда'};
   const timezoneTid=await find(pageRoot(requestPage)).evaluate((view,names)=>{
    const found=[...view.querySelectorAll('[data-tid]')].filter(e=>{
     const c=e.id&&Ext.getCmp(e.id);

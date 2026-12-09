@@ -67,7 +67,7 @@ function observedMethodPage({connected=false,pointerEvents='none',requestLink,in
  }
  zone.checkVisibility=()=>true;
  const inputEl={get value(){return zoneValue;}};
- const zoneChoices=['Не указывать','Не указывать для даты','Указывать всегда'].map(label=>({get:()=>label}));
+ const zoneChoices=['Не указывать','Не указывать для Даты','Указывать всегда'].map(label=>({get:()=>label}));
  const zoneRows=zoneChoices.map(record=>element(zone.id+';boundlist;'+record.get()));
  components.set(zone.id,{el:{dom:zone},inputEl:{dom:inputEl},fieldLabel:'Наличие временной зоны',
   getStore:()=>({...store,getRange:()=>zoneChoices}),get isExpanded(){return zoneOpen;},

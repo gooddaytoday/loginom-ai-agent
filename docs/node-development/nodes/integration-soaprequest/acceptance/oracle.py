@@ -63,11 +63,7 @@ def expectations(positions, *, grouped):
         [column("FaultName", "string"), column("Code", "string")],
         [column("ErrorCode", "integer"), column("ErrorDesc", "string")],
     ]
-    if grouped:
-        result, fault, status = port_columns
-        schema = [[result[0], id_column, result[1]], [*fault, id_column], [*status, id_column]]
-    else:
-        schema = [[id_column, *columns] for columns in port_columns]
+    schema = [[id_column, *columns] for columns in port_columns]
     return package_expected([
         output(label, port, columns, rows)
         for port, (columns, rows) in enumerate(zip(schema, (results, faults, diagnostic)))
