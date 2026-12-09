@@ -3,7 +3,11 @@
 <!-- mode: operation -->
 ## `operation`
 
-Для вызова операции WSDL выбери `integration.soap_request` и создай или переиспользуй нативное подключение «SOAP-сервис» в `dock_node_apply`. Прочитай карточку типа через `dock_action_describe`. Укажи `mode:"operation"`, `parameters.soap.connection:{name,wsdl_url}` и `parameters.soap.operation:{service,port,binding,name}`. Нужны точные имена SOAP 1.1 из WSDL. Для нового подключения требуется HTTPS URL. Существующее имя можно использовать с тем же WSDL. Применяется проверка сертификата.
+В `dock_node_apply` укажи `mode:"operation"` и заполни `parameters.soap` по карточке типа. `operation:{service,port,binding,name,soap_version}` выбирает точные имена WSDL и версию `soap_1_1` (по умолчанию) или `soap_1_2`. Если мастер Loginom вернёт libxml2 3004, сообщи его текст.
+
+`connection.name` находит подключение в модуле и по умолчанию задаёт метку нового. При повторном использовании бери сохранённое имя из readback. Для нового укажи `wsdl:{kind:"url",url}` (HTTP(S)) или `{kind:"file",source}`. Прежнее `wsdl_url` принимает HTTPS. Для файла укажи `source:{kind:"storage",server_source_ref}` из `dock_storage_list` или `{kind:"verified_delivery",artifact_id,upload_operation_id}` из подтверждённой доставки.
+
+`reserve_wsdl:{mode:"on",source}` принимает тот же вид источника, что и `wsdl`. `wsdl_xslt:{mode:"on",source}` принимает проверенный XSL/XSLT с `kind:"file"`. `{mode:"off"}` выключает соответствующую настройку.
 
 - Вызов без таблицы: `inputs:[]`, `request:{kind:"no_input"}`, `input_mapping:[]`. Операция должна допускать вызов без параметров.
 - Вызов на каждую строку: подключи таблицу к `inputs[].input:0`, установи `request:{kind:"per_row"}`. `input_mapping:[{path,field}]` связывает лист WSDL с точным техническим именем столбца.
@@ -13,6 +17,6 @@
 
 С `finish:"execute"` прочитай `read.ports:[0,1,2]`. Порт 0 содержит данные, порт 1 WSDL fault, порт 2 диагностику. `ErrorCode` отражает состояние запроса, даже если операция узла завершилась. Соотнеси строки по `RequestID` или полю группировки. Для передачи в другой узел укажи нужный номер в `inputs[].output`. Для повторного Execute сохранённых настроек используй тот же NodeRef, `parameters:{}`, `inputs:[]` и `mappings:[]`. Save пакета выполняется отдельно, когда запрошен.
 
-На этапе 1 доступны HTTPS WSDL без аутентификации, SOAP 1.1 и нативный выбор полей. Резервный WSDL, XSLT, учётные данные, имитация, настройки разбора ответа, тайм-аут и запись запросов требуют следующих этапов.
+Метка подключения — `connection.label:{mode:"custom",text}` или `{mode:"automatic"}`. Метка узла — `target.label`. `connection.comment` и `soap.comment` очищаются пустой строкой. `soap.log_row_count:true` включает счётчик строк в журнале активации.
 
 <!-- /mode -->

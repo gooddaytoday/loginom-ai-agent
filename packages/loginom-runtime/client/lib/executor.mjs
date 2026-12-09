@@ -3369,7 +3369,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     return session;
   }});
   const runtime=Object.freeze({
-    serverDownload(request,name,{signal,sourceOperation,deadlineAt,consume,downloadOperation=false,onWorkflowReturn,exportDestination=false}={}) {
+    serverDownload(request,name,{signal,sourceOperation,deadlineAt,consume,downloadOperation=false,onWorkflowReturn,exportDestination=false,soapSource=false}={}) {
       if(!serverDownloads&&!exportDestination)throw Error('Server download cache is unavailable');
       if(name==='dock_storage_source'||name==='dock_storage_list'||exportDestination)return (async()=>{
         if(storageNavigating||serverDownloads?.unsettled&&!downloadOperation||running||pending
@@ -3386,7 +3386,8 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         const path=exportDestination?requireExportDestination(request.path,directories)
           :listing?requireStorageDestination(typeof request.path==='string'&&request.path.length>1?request.path.replace(/\/$/,''):request.path,directories,'inputs',{directory:true})
           :requireStorageDestination(request.path,directories,'inputs');
-        if(!listing&&!downloadOperation&&!/\.(csv|tsv|txt|xlsx|lgd)$/i.test(path))throw Error('Server source must be CSV/TSV/TXT/XLSX/LGD');
+        if(!listing&&!downloadOperation&&!/\.(csv|tsv|txt|xlsx|lgd)$/i.test(path)
+          &&!(sourceOperation&&soapSource&&/\.(wsdl|xslt?)$/i.test(path)))throw Error('Server source must be CSV/TSV/TXT/XLSX/LGD');
         if(listing)storageListPattern(request.pattern);
         const id=request.operation_id,signature=exportDestination?'storage.export_destination:'+path
           :listing?'storage.list:'+JSON.stringify([path,request.pattern??null]):'storage.source:'+path;
@@ -4483,13 +4484,13 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       const checkExcelDestination=request.target.type==='exports.excel'&&getStorageBinding()?.document_id===request.document_id;
       if(!operation&&!addOnly&&(serverDownloads||checkExcelDestination)){
         const proofs=new Map(),deadline=Math.min(admissionDeadline,now()+request.budgets.configure_ms);
-        const resolve=async(ref,receipt=scanReceipt)=>{
+        const resolve=async(ref,receipt=scanReceipt,soapSource=false)=>{
           if(!proofs.has(ref)){
             // Restore Files before claiming the node gate. Compare the old
             // witness; a new reference from navigation cannot approve drift.
             const source=currentSource(ref);
             const proof=await runtime.serverDownload({operation_id:randomUUID(),path:source.path},'dock_storage_source',
-              {signal,sourceOperation:operationId,deadlineAt:deadline,consume:state=>serverSources.resolve(ref,{status:'SUCCEEDED',output:state})});
+              {signal,sourceOperation:operationId,deadlineAt:deadline,soapSource,consume:state=>serverSources.resolve(ref,{status:'SUCCEEDED',output:state})});
             proofs.set(ref,proof);
           }
           return serverDownloads.bind(proofs.get(ref),receipt);
@@ -4512,6 +4513,11 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
             if(request.parameters.source?.kind==='storage')await resolve(request.parameters.source.server_source_ref);
             if(['imports.text','imports.excel'].includes(request.target.type)&&request.parameters.source?.kind==='verified_sources')
               for(const source of request.parameters.source.sources)if(source.kind==='storage')await resolve(source.server_source_ref);
+            if(request.target.type==='integration.soap_request'){
+              const c=request.parameters.soap?.connection;
+              for(const source of [c?.wsdl,c?.reserve_wsdl?.source,c?.wsdl_xslt?.source])
+                if(source?.kind==='file'&&source.source?.kind==='storage')await resolve(source.source.server_source_ref,undefined,true);
+            }
           }
         }catch(error){
           if(running||pending&&pending.id!==error.storageNavigationOperationId)throw error;

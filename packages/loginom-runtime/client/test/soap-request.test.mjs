@@ -38,14 +38,90 @@ test('admits grouped and per-row requests only with a data input and consistent 
 test('rejects later-stage configuration before a driver is invoked',()=>{
  for(const [group,key,value] of [['soap','simulation',true],['soap','timeout_ms',1000],['soap','parse_response',true],
   ['soap','save_requests',true],['connection','backup_wsdl_url','https://example.org'],['connection','credentials',{}],
-  ['operation','soap_version','1.2'],['request','xslt','sheet.xslt']]){
+  ['request','xslt','sheet.xslt']]){
   const r=call(),soap=r.parameters.soap;
   (group==='soap'?soap:soap[group])[key]=value;
   assert.throws(()=>admit(r),new RegExp(key+'.*stage 1','i'));
  }
- const r=call();
- r.parameters.soap.operation.binding='ExampleSoap12';
- assert.throws(()=>admit(r),/SOAP 1\.2/);
+});
+
+test('admits stage 3 sources, labels, comments and SOAP versions alongside the stage 1 contract',async()=>{
+ const {AjvJsonSchemaValidator}=await import('@modelcontextprotocol/sdk/validation/ajv');
+ const {soapRequestParametersSchema}=await import('../lib/soap-request-parameters.mjs');
+ const validate=new AjvJsonSchemaValidator().getValidator(soapRequestParametersSchema);
+ const r=call(),{soap}=r.parameters;
+ const file={kind:'file',source:{kind:'storage',server_source_ref:'storage-wsdl'}};
+ delete soap.connection.wsdl_url;
+ Object.assign(soap.connection,{wsdl:file,reserve_wsdl:{mode:'on',source:{kind:'url',url:'http://example.org/reserve?wsdl'}},
+  wsdl_xslt:{mode:'on',source:{kind:'file',source:{kind:'verified_delivery',artifact_id:'sheet',upload_operation_id:'upload:1'}}},
+  label:{mode:'custom',text:'Sum service'},comment:'Service note\nSecond line'});
+ Object.assign(soap,{comment:'**Sum**\nOne request per row',log_row_count:true});
+ r.target.label='Sum';
+ soap.operation.soap_version='soap_1_2';
+ assert.equal(validate(r.parameters).valid,true);
+ assert.doesNotThrow(()=>admit(r));
+ soap.operation.soap_version='soap_1_1';
+ assert.doesNotThrow(()=>admit(r));
+ soap.connection.reserve_wsdl={mode:'off'};
+ assert.doesNotThrow(()=>admit(r));
+ for(const [field,value,reason] of [
+  ['wsdl_url','https://example.com/other?wsdl',/choose/],
+  ['wsdl',{kind:'file',path:'sample.wsdl'},/unsupported/],
+  ['wsdl',{kind:'url',url:'https://test:secret@example.com/'},/without credentials/],
+  ['reserve_wsdl',{mode:'on'},/requires a source/],
+  ['reserve_wsdl',{mode:'off',source:file},/must omit/],
+  ['wsdl_xslt',{mode:'on',source:{kind:'url',url:'https://example.org/sheet.xslt'}},/\.kind.*file/],
+  ['label',{mode:'custom',text:' '},/bounded/],
+ ]){
+  const invalid=structuredClone(r);
+  invalid.parameters.soap.connection[field]=value;
+  assert.throws(()=>admit(invalid),reason);
+ }
+ soap.log_row_count='true';
+ assert.throws(()=>admit(r),/boolean/);
+});
+
+test('SOAP 1.2 selects the native binding and returns the complete wizard refusal',async t=>{
+ const executablePath=process.env.LOGINOM_DOCK_TEST_BROWSER;
+ if(!executablePath)return t.skip('Requires pinned Chromium');
+ const {chromium}=await import('playwright');
+ const {soapWizardCapability}=await import('../lib/soap-request.mjs');
+ const browser=await chromium.launch({executablePath,headless:true});
+ t.after(()=>browser.close());
+ const page=await browser.newPage();
+ const root='MF;TF-1;WizrdMCF',method=root+';RequestMethodWizard';
+ const error="Ошибка libxml2 (код 3004): Element '{http://www.w3.org/2001/XMLSchema}attribute', attribute 'ref': References from this schema to components in the namespace 'http://www.w3.org/XML/1998/namespace' are not allowed, since not indicated by an import statement.";
+ await page.setContent(`<section id="wizard" data-tid="${root}">
+  <div id="method" data-tid="${method}">
+   <div data-recordid="binding"><span data-tid="${method};colInfo_0>SumService>Sum12>Sum12">SOAP 1.2</span></div>
+   <div data-recordid="operation"><button id="operation" data-tid="${method};colChecker_0>SumService>Sum12>Sum12>Sum(inputoutput)" aria-checked="false">Sum</button></div>
+  </div>
+  <button id="next" data-tid="${root};btnNext">Далее</button>
+  <button id="show-error" data-tid="${root};btnError" hidden>Ошибка</button>
+ </section>
+ <div class="x-window" id="msgbox" data-tid="msgbox" hidden>
+  <div data-tid="msgbox;cnt;cnt;MessagesView">${error}</div><button id="ok" data-tid="msgbox;tlb;ok">OK</button>
+ </div>`);
+ await page.evaluate(()=>{
+  const get=id=>document.getElementById(id);
+  const method=get('method'),operation=get('operation'),message=get('msgbox'),ok=get('ok');
+  const components={msgbox:{el:{dom:message}},ok:{el:{dom:ok}}};
+  globalThis.Ext={getCmp:id=>components[id]};
+  const FController={FView:{el:{dom:get('wizard')}},FCardLayout:{getActiveItem:()=>({el:{dom:method}})}};
+  globalThis.bg={app:{Version:'7.4.2',Application:{FInstance:{FMainForm:{Items:{Workspace:{getActiveTab:()=>({Controller:{FController}})}}}}}}};
+  operation.onclick=()=>operation.setAttribute('aria-checked','true');
+  get('next').onclick=()=>{if(operation.getAttribute('aria-checked')==='true')get('show-error').hidden=false;};
+  get('show-error').onclick=()=>{message.hidden=false;};
+  ok.onclick=()=>{message.hidden=true;};
+ });
+ const request=call(),context={verified:true,surface:'wizard',...ref};
+ const task={document_id:ref.document_id,workflow_ref:request.workflow_ref,node:ref,origin:'null',build:'7.4.2',deadline:Date.now()+5000,
+  operation:{service:'SumService',port:'Sum12',binding:'Sum12',name:'Sum',soap_version:'soap_1_2'}};
+ const result=await soapWizardCapability(page,task,async()=>context);
+ assert.equal(result.verified,false);
+ assert.equal(result.error,error);
+ assert.equal(await page.locator('#operation').getAttribute('aria-checked'),'true');
+ assert.equal(await page.locator('#msgbox').isVisible(),false);
 });
 
 test('an empty existing SOAP patch executes the retained configuration',()=>{
@@ -87,11 +163,18 @@ test('SOAP readback requires owned configure and Done receipts',async()=>{
  const {nodeApplyResultSchema}=await import('../lib/node-result-schema.mjs');
  const {soapRequestReadback}=await import('../lib/soap-request-node.mjs');
  const {soap}=call().parameters;
- const configuration={verified:true,node_context:ref,...soap,connection:{...soap.connection,reference_node_id:'wsdl-ref'}};
+ const configuration={verified:true,node_context:ref,...soap,
+  operation:{...soap.operation,soap_version:'soap_1_1'},comment:'**Sum**',log_row_count:true,
+  connection:{...soap.connection,reference_node_id:'wsdl-ref',wsdl:{kind:'file',path:'/test-2/sum.wsdl'},
+   reserve_wsdl:{mode:'on',source:{kind:'url',url:'https://example.org/reserve?wsdl'}},
+   wsdl_xslt:{mode:'off'},label:{mode:'custom',text:'Example'},comment:'Service note'}};
  const phases=[{phase:'configure',receipt_id:'soap-test:configure',status:'verified',value:{configuration}},
   {phase:'node_finish',receipt_id:'soap-test:node_finish',status:'verified',value:{settings_applied:true,mode:'done',node_context:ref}}];
  const validate=new AjvJsonSchemaValidator().getValidator(nodeApplyResultSchema.properties.configuration.properties.readback);
- assert.equal(validate(soapRequestReadback({node:ref,phases,operation_id:'soap-test'})).valid,true);
+ const readback=soapRequestReadback({node:ref,phases,operation_id:'soap-test'});
+ assert.equal(validate(readback).valid,true);
+ assert.equal(readback.comment,'**Sum**');
+ assert.equal(readback.log_row_count,true);
  assert.throws(()=>soapRequestReadback({node:ref,phases,operation_id:'other'}),/receipt differs/);
  configuration.node_context={...ref,node_id:'another'};
  assert.throws(()=>soapRequestReadback({node:ref,phases,operation_id:'soap-test'}),/owner differs/);

@@ -4,7 +4,29 @@ export const makeSoapConnectionCode=task=>makeRestConnectionCode(task,configureS
 
 export async function configureSoapConnection({page,task,fields,find,click,fill,committed,wait,point,guard,quiet,existing,readOnly}){
  const need=(condition,message)=>{if(!condition)throw Error('SOAP connection: '+message);};
- const urlTid=fields+'pedWSDLSource;ValueControl',labelTid=fields+'fldLabel';
+ const urlTid=fields+'pedWSDLSource;ValueControl',labelTid=fields+'fldLabel',titleTid=fields+'cbxConnectionTitleMode';
+ const descriptionTid=fields+'fldDescription';
+ const titleModes={automatic:'Автоматическая метка',custom:'Пользовательская метка'};
+ const reserve={flag:'pedReserveWSDLSourceOn;ValueControl',value:'pedReserveWSDLSource;ValueControl'};
+ const transform={flag:'pedXSLTOn;ValueControl',value:'pedXSLT;ValueControl'};
+ const text=(tid,selector='input')=>find(tid).locator(selector).inputValue();
+ const sourceValue=source=>source?.kind==='file'?source.path:source?.url;
+ const sourceOf=raw=>{
+  if(!raw)return null;
+  const url=URL.parse(raw);
+  if(url){
+   need(['http:','https:'].includes(url.protocol)&&!url.username&&!url.password&&!url.hash,'WSDL and XSLT URLs require HTTP(S) without credentials or fragment');
+   return {kind:'url',url:raw};
+  }
+  need(!/[\\:*?%#\x00-\x1f\x7f]/.test(raw)&&!raw.split('/').includes('..'),'invalid saved Loginom file path');
+  return {kind:'file',path:raw};
+ };
+ const readSwitch=async(enabled,control)=>{
+  need(typeof enabled==='boolean','native WSDL option is unavailable: '+control.flag);
+  if(!enabled)return {mode:'off'};
+  const source=sourceOf(await text(fields+control.value));
+  return {mode:'on',...(source?{source}:{})};
+ };
  const read=async()=>{
   await guard();
   const safety=await find(urlTid).evaluate((url,fields)=>{
@@ -36,22 +58,57 @@ export async function configureSoapConnection({page,task,fields,find,click,fill,
     xslt:check('pedXSLTOn;ValueControl','Преобразовать WSDL-описание с помощью XSLT'),
     ignore_certificate:check('pedIgnoreCertificateErrors;ValueControl','Не проверять сертификат сервера')};
   },fields);
-  need(safety.authentication&&safety.backup===false&&safety.xslt===false&&safety.ignore_certificate!==true,
-   'stage 1 requires no credentials, primary WSDL and certificate verification');
-  const name=await find(labelTid).locator('input').inputValue(),wsdl_url=await find(urlTid).locator('input').inputValue();
-  return {name,wsdl_url};
+  need(safety.authentication&&safety.ignore_certificate!==true,'requires no credentials and certificate verification');
+  const name=await text(labelTid),wsdl=sourceOf(await text(urlTid)),modeCaption=await text(titleTid);
+  const mode=Object.keys(titleModes).find(mode=>titleModes[mode]===modeCaption);
+  need(mode,'native connection label mode is unavailable');
+  return {name,...(wsdl?.kind==='url'?{wsdl_url:wsdl.url}:{}),wsdl,
+   reserve_wsdl:await readSwitch(safety.backup,reserve),wsdl_xslt:await readSwitch(safety.xslt,transform),
+   label:mode==='custom'?{mode,text:name}:{mode},comment:await text(descriptionTid,'input,textarea')};
  };
  let observed=await read();
- if(existing||readOnly)need(observed.name===task.connection.name&&(!task.connection.wsdl_url||observed.wsdl_url===task.connection.wsdl_url),'saved connection label or WSDL differs');
  if(readOnly)return observed;
- if(!existing){
-  await guard();await fill(urlTid,task.connection.wsdl_url);await committed(urlTid,task.connection.wsdl_url);
-  await guard();await fill(labelTid,task.connection.name);await committed(labelTid,task.connection.name);
-  observed=await read();
-  need(observed.name===task.connection.name&&observed.wsdl_url===task.connection.wsdl_url,'WSDL URL or label did not settle');
+ const requested=task.connection;
+ if(existing)need(observed.name.trim()===requested.name&&(!requested.wsdl_url||observed.wsdl_url===requested.wsdl_url),'saved connection label or WSDL differs');
+ const main=requested.wsdl??(requested.wsdl_url?{kind:'url',url:requested.wsdl_url}:undefined);
+ const enter=async(tid,wanted,selector='input')=>{
+  await guard();
+  if(await text(tid,selector)===wanted)return;
+  await fill(tid,wanted,'Tab',selector);await committed(tid,wanted);
+ };
+ if(main)await enter(urlTid,sourceValue(main));
+ for(const [key,control] of [['reserve_wsdl',reserve],['wsdl_xslt',transform]]){
+  const wanted=requested[key];
+  if(!wanted)continue;
+  if(observed[key].mode!==wanted.mode){
+   await click(fields+control.flag+';DisplayEl');
+   await wait('SOAP '+key+' toggle',async()=>(await read())[key].mode===wanted.mode);
+  }
+  if(wanted.mode==='on')await enter(fields+control.value,sourceValue(wanted.source));
  }
- const url=URL.parse(observed.wsdl_url);
- need(url?.protocol==='https:'&&!url.username&&!url.password&&!url.hash,'saved WSDL requires an HTTPS URL without credentials or fragment');
+ const label=requested.label??(!existing?{mode:'custom',text:requested.name}:undefined);
+ if(label){
+  if(await text(titleTid)!==titleModes[label.mode]){
+   await click(titleTid+';trg_picker');
+   await click(titleTid+';boundlist;'+titleModes[label.mode].replaceAll(' ','_'));
+   await wait('SOAP connection title mode',async()=>await text(titleTid)===titleModes[label.mode]);
+  }
+  if(label.mode==='custom')await enter(labelTid,label.text);
+ }
+ const comment=requested.comment?.replace(/\r\n?/g,'\n');
+ if(comment!==undefined)await enter(descriptionTid,comment,'input,textarea');
+ observed=await read();
+ const same=(a,b)=>a?.kind===b?.kind&&sourceValue(a)===sourceValue(b);
+ need(observed.wsdl&&(!main||same(observed.wsdl,main)),'main WSDL is missing or differs');
+ for(const key of ['reserve_wsdl','wsdl_xslt']){
+  const wanted=requested[key],actual=observed[key];
+  if(wanted)need(wanted.mode===actual.mode&&(wanted.mode==='off'||same(wanted.source,actual.source)),key+' did not settle');
+ }
+ if(label)need(observed.label.mode===label.mode&&(label.mode!=='custom'||observed.name===label.text),'connection label did not settle');
+ if(comment!==undefined)need(observed.comment===comment,'connection comment did not settle');
+ // On Loginom 7.4.2 the Test buttons report the main WSDL error even
+ // with a valid reserve. The node's native Connect performs the fallback.
+ if(observed.reserve_wsdl.mode==='on')return observed;
  await guard();await click(fields+'btnSourceTest');
  const result=await wait('SOAP WSDL test result',()=>page.evaluate(()=>{
   const visible=e=>e.checkVisibility({checkVisibilityCSS:true});
