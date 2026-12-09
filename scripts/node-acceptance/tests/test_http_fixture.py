@@ -452,6 +452,81 @@ class Soap(FixtureTest):
         self.assertEqual(ledger[-1]['request_id'], 'digest')
         self.assertNotIn('authorization', json.dumps(ledger).lower())
 
+    def digest_headers(self, handler, challenge, method, path):
+        scheme, params = challenge.split(' ', 1)
+        self.assertEqual(scheme, 'Digest')
+        params = urllib.request.parse_keqv_list(urllib.request.parse_http_list(params))
+        url = f'http://127.0.0.1:{self.fixture.data_port}/runs/{self.run}{path}'
+        authorization = handler.get_authorization(urllib.request.Request(url, method=method), params)
+        self.assertIsNotNone(authorization)
+        return {'Authorization': f'Digest {authorization}'}
+
+    def test_digest_nonce_is_reused_between_operation_paths(self):
+        base = '/soap/auth/none/digest'
+        response, _, _ = self.call('1.1', 'challenge', [5], base + '/sum11')
+        self.assertEqual(response.status, 401)
+        challenge = response.getheader('WWW-Authenticate')
+        # Count only the two requests sent with the cached challenge.
+        self.assertEqual(self.admin_json('DELETE', '/admin/runs/' + self.run), {'reset': True})
+
+        handler = urllib.request.HTTPDigestAuthHandler(urllib.request.HTTPPasswordMgrWithDefaultRealm())
+        handler.add_password(None, f'http://127.0.0.1:{self.fixture.data_port}/runs/{self.run}{base}/',
+                             self.extra_env['FIXTURE_SOAP_OPERATION_USERNAME'],
+                             self.extra_env['FIXTURE_SOAP_OPERATION_PASSWORD'])
+        for version, port in [('1.1', 'sum11'), ('1.2', 'sum12')]:
+            path = f'{base}/{port}'
+            headers = self.digest_headers(handler, challenge, 'POST', path)
+            response, payload, _ = self.call(version, port, [5], path, headers=headers)
+            self.assertEqual(response.status, 200, (path, payload))
+        self.assertEqual([(entry['request_id'], entry['response_status']) for entry in self.ledger()],
+                         [('sum11', 200), ('sum12', 200)])
+
+    def test_basic_and_digest_reject_bad_passwords_and_other_stage_credentials(self):
+        pairs = {
+            phase: (self.extra_env[f'FIXTURE_SOAP_{phase}_USERNAME'],
+                    self.extra_env[f'FIXTURE_SOAP_{phase}_PASSWORD'])
+            for phase in ('WSDL', 'OPERATION')
+        }
+        for mode in ('basic', 'digest'):
+            base = f'/soap/auth/{mode}/{mode}'
+            for phase, other_phase, method, path in [
+                ('WSDL', 'OPERATION', 'GET', base + '.wsdl'),
+                ('OPERATION', 'WSDL', 'POST', base + '/sum11'),
+            ]:
+                def send(headers=None):
+                    if method == 'GET':
+                        return self.request(method, path, headers=headers)[0]
+                    return self.call('1.1', 'auth', [5], path, headers=headers)[0]
+
+                challenge = send().getheader('WWW-Authenticate') if mode == 'digest' else None
+                for case, (username, password) in [
+                    ('wrong password', (pairs[phase][0], 'test-wrong-password')),
+                    ('other stage', pairs[other_phase]),
+                ]:
+                    with self.subTest(mode=mode, phase=phase, case=case):
+                        if mode == 'basic':
+                            encoded = base64.b64encode(f'{username}:{password}'.encode()).decode()
+                            headers = {'Authorization': f'Basic {encoded}'}
+                        else:
+                            handler = urllib.request.HTTPDigestAuthHandler(urllib.request.HTTPPasswordMgrWithDefaultRealm())
+                            url = f'http://127.0.0.1:{self.fixture.data_port}/runs/{self.run}{path}'
+                            handler.add_password(None, url, username, password)
+                            headers = self.digest_headers(handler, challenge, method, path)
+                        response = send(headers)
+                        self.assertEqual(response.status, 401)
+                        self.assertTrue(response.getheader('WWW-Authenticate').startswith(mode.title() + ' '))
+
+
+class SoapWithoutCredentials(FixtureTest):
+    def test_protected_wsdl_and_operation_return_503(self):
+        for mode in ('basic', 'digest', 'bearer'):
+            base = f'/soap/auth/{mode}/{mode}'
+            for method, path in [('GET', base + '.wsdl'), ('POST', base + '/sum11')]:
+                with self.subTest(mode=mode, method=method):
+                    response, payload = self.request(method, path)
+                    self.assertEqual(response.status, 503)
+                    self.assertEqual(json.loads(payload), {'error': 'soap_auth_not_configured'})
+
 
 class Ledger(FixtureTest):
     def test_record_shape_digest_and_header_allowlist(self):

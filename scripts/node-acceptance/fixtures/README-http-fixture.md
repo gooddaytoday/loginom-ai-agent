@@ -128,8 +128,12 @@ curl -sS "${H[@]}" "$A/admin/runs/$RUN/state"           # registrations, draft_h
 | POST `/sum11` | SOAP 1.1, `Content-Type: text/xml`, `SOAPAction: "urn:loginom:fixture:soap/Sum"` |
 | POST `/sum12` | SOAP 1.2, `Content-Type: application/soap+xml; action="urn:loginom:fixture:soap/Sum"` |
 
-WSDL использует HTTP Host запроса и его `run_id` в адресах портов. В `Sum`
-передаётся `RequestId` типа `xsd:string` и ноль или больше `Item` типа
+WSDL использует заголовок `Host` и `run_id` запроса в адресах портов.
+Для загрузки WSDL в Loginom из файла скачайте его с заголовком
+`Host: loginom-http-fixture:18080` или вручную укажите в файле адреса портов,
+доступные с сервера Loginom.
+
+В `Sum` передаётся `RequestId` типа `xsd:string` и ноль или больше `Item` типа
 `xsd:int`. `SumResponse` содержит `Total` типа `xsd:int` и исходный
 `RequestId`. Отрицательный `Item` даёт Fault с `SumFault/Code=NEGATIVE_ITEM`
 и исходным `RequestId`. SOAP 1.1 возвращает HTTP 500 с `Client` и `detail`.
@@ -138,7 +142,7 @@ SOAP 1.2 возвращает HTTP 400 с `Sender` и `Detail`.
 [Привязка Fault к HTTP в SOAP 1.2, таблица 20](https://www.w3.org/TR/soap12-part2/).
 
 ```sh
-curl -fsS "$SOAP_URL/sum.wsdl"
+curl -fsS -H 'Host: loginom-http-fixture:18080' "$SOAP_URL/sum.wsdl" -o sum.wsdl
 
 curl -fsS -H 'Content-Type: text/xml; charset=utf-8' \
   -H 'SOAPAction: "urn:loginom:fixture:soap/Sum"' \

@@ -779,9 +779,7 @@ class DataHandler(BaseHandler):
             return 503, b'{"error":"soap_auth_not_configured"}', JSON_TYPE, (), 0
         matched = False
         if mode == 'digest':
-            # Scope fixture challenges to the method, phase and run-specific request target.
-            scope = f'{self.command} {realm} {self.path}'
-            nonce = hmac.new(fixture.soap_nonce_key, scope.encode(), hashlib.sha256).hexdigest()
+            nonce = hmac.new(fixture.soap_nonce_key, realm.encode(), hashlib.sha256).hexdigest()
             challenge += f', nonce="{nonce}", algorithm=MD5, qop="auth"'
             if scheme.lower() == mode:
                 matched = digest_response_matches(value, self.command, self.path, username, password, realm, nonce)
