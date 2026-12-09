@@ -36,6 +36,14 @@ SOAP_SCENARIOS = {
     'soap-dates-date-no-zone': ('task-dates-date-no-zone.md', 'expected-dates.json', 'dates.csv', 'dates.wsdl'),
     'soap-dates-with-zone': ('task-dates-with-zone.md', 'expected-dates.json', 'dates.csv', 'dates.wsdl'),
 }
+SOAP_STAGE2_SCENARIOS = {
+    'soap-stage2-dates': ('dates', ['stage2.wsdl', 'dates.xml'], 'stage2.wsdl'),
+    'soap-stage2-fault': ('fault', ['stage2.wsdl', 'fault.xml'], 'stage2.wsdl'),
+    'soap-stage2-raw-response': ('raw-response', ['stage2.wsdl', 'result.xml'], 'stage2.wsdl'),
+    'soap-stage2-repeat-parents': ('repeat-parents', ['stage2.wsdl', 'repeat.xml'], 'stage2.wsdl'),
+    'soap-stage2-strict-xsd': ('strict-xsd', ['stage2.wsdl', 'extra-attribute.xml'], 'stage2.wsdl'),
+    'soap-stage2-timeout': ('timeout', ['timeout-request.csv'], 'slow.wsdl?ms=8000'),
+}
 SCENARIOS = {
     'C1': dict(model_timeout=2700),
     '5-REST': dict(model_timeout=2700),
@@ -1030,6 +1038,11 @@ def scenario(name, case_root=None, *, cases=None):
         task, expected, input_file, wsdl = SOAP_SCENARIOS[name]
         return dict(source=src, prompt=src / task, data=src / 'data', base=None,
                     input_files=[input_file], expected_name=expected, soap_wsdl=wsdl)
+    if name in SOAP_STAGE2_SCENARIOS:
+        case, input_files, wsdl = SOAP_STAGE2_SCENARIOS[name]
+        src = REPO / 'docs/node-development/nodes/integration-soaprequest/acceptance/stage2' / case
+        return dict(source=src, prompt=src / 'task.md', data=src / 'data', base=None,
+                    input_files=input_files, expected_name='expected.json', soap_wsdl=wsdl)
     if name == 'rest-content-types':
         src = REPO / 'docs/node-development/nodes/integration-restrequest'
         return dict(source=src / 'acceptance/modes/content-types',

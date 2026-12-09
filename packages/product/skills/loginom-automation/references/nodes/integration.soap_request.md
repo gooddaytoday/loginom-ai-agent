@@ -15,7 +15,7 @@
 
 `parameters.soap.response` задаёт правила разбора SOAP XML. Для `label_separator` включи `composite_labels`.
 
-`parameters.soap.diagnostics` задаёт колонки порта 2, общий тайм-аут и отладку. Для имитации передай `simulation:{mode:"file",file_path:"…"}` с серверным путём SOAP XML. `request_dump` требует существующую папку. Пропущенные поля сохраняются.
+Для имитации передай в `parameters.soap.diagnostics` `simulation:{mode:"file",file_path:"…"}` с серверным путём SOAP XML. `request_dump` требует существующую папку. Пропущенные поля сохраняются.
 
 Резервный WSDL, XSLT и учётные данные относятся к этапу 3.
 

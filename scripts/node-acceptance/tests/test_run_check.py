@@ -1982,6 +1982,31 @@ while b'\x04' not in data: data+=os.read(sys.stdin.fileno(),4096)
                 self.assertEqual(runner.soap_prompt('{{SOAP_WSDL_URL}} {{SOAP_BASE_URL}} {{SOAP_RUN_ID}}', 'test-attempt', wsdl),
                                  f'{base}/{wsdl} {base} test-attempt')
 
+    def test_soap_stage_two_catalog_delivers_only_fixture_inputs(self):
+        cases = {
+            'dates': ['stage2.wsdl', 'dates.xml'],
+            'fault': ['stage2.wsdl', 'fault.xml'],
+            'raw-response': ['stage2.wsdl', 'result.xml'],
+            'repeat-parents': ['stage2.wsdl', 'repeat.xml'],
+            'strict-xsd': ['stage2.wsdl', 'extra-attribute.xml'],
+            'timeout': ['timeout-request.csv'],
+        }
+        for name, files in cases.items():
+            with self.subTest(name=name):
+                case = runner.scenario('soap-stage2-' + name)
+                self.assertEqual(case['input_files'], files)
+                self.assertEqual(case['soap_wsdl'], 'slow.wsdl?ms=8000' if name == 'timeout' else 'stage2.wsdl')
+                self.assertTrue(all((case['data'] / file).is_file() for file in files))
+                self.assertTrue(all(file in case['prompt'].read_text() for file in files))
+                self.assertTrue(runner.expected_for(case, '/test/soap.lgp')['outputs'])
+                self.assertFalse(case.get('external'))
+                if name == 'timeout':
+                    prompt = runner.soap_prompt(case['prompt'].read_text(), 'test-attempt', case['soap_wsdl'])
+                    self.assertIn('/runs/test-attempt/soap/slow.wsdl?ms=8000', prompt)
+                    self.assertNotIn('{{SOAP_RUN_ID}}', prompt)
+        with self.assertRaises((KeyError, ValueError)):
+            runner.scenario('soap-stage2-request-dump')
+
     def test_soap_start_requires_cold_and_fixture_vars_before_spawning(self):
         cases = (([], 'SOAP_COLD_REQUIRED'), (['--cold'], 'SOAP_FIXTURE_VARS_MISSING'))
         for flags, error in cases:

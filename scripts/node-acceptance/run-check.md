@@ -648,6 +648,21 @@ CSV и cold проверяют одну строку ErrorCode/HttpStatusCode, S
 в `soap_ledger_errors` независимо от результата прогона. Ledger проверяющий
 сверяет вручную, вне автоматического PASS.
 
+Сценарии этапа 2 берут задания и ожидания из `acceptance/stage2/` того же
+узла. В имитациях `soap_wsdl` включает проверку портов через cold. Модель
+получает указанные в таблице файлы штатной доставкой входов.
+
+| Сценарий | Входы | Источник ответа |
+|---|---|---|
+| `soap-stage2-dates` | `stage2.wsdl`, `dates.xml` | Имитация |
+| `soap-stage2-fault` | `stage2.wsdl`, `fault.xml` | Имитация |
+| `soap-stage2-raw-response` | `stage2.wsdl`, `result.xml` | Имитация |
+| `soap-stage2-repeat-parents` | `stage2.wsdl`, `repeat.xml` | Имитация |
+| `soap-stage2-strict-xsd` | `stage2.wsdl`, `extra-attribute.xml` | Имитация |
+| `soap-stage2-timeout` | `timeout-request.csv` | Маршрут `slow.wsdl?ms=8000` с подстановкой `{{SOAP_RUN_ID}}` |
+
+`request-dump` проверяется вручную с каталогом, который готовит оператор.
+
 Supported names: replace-exact (precision zero regression), replace-nearest (numeric inclusive absolute tolerance, nearest/ties, patch, Delta), replace-convert, regex-add, regex-replace, sampling, data-partition and their -null/-empty variants (sequential node acceptance), upload_only, logreg-enter, rest-get-plain, n1–n21, p1–p25, s1–s8, q1–q10, r1–r6, and
 v1s1–v3s6 (three prompt variants for each s1–s6). Variants read
 `stability-2026-10-20/sN-*/prompt-vK.md` and reuse the demo's data/oracle.

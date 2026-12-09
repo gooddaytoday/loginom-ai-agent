@@ -16,7 +16,7 @@
 
 ## Тайм-аут на тестовом сервисе
 
-Оператор создаёт пакет с однострочной таблицей «Пробный запрос» из `timeout/data/timeout-request.csv` и подставляет его путь и свежий `{{SOAP_RUN_ID}}` в задание. Подготовленный источник нужен для обязательного строкового параметра `RequestId` операции Sum. Проверяемый узел SOAP-запроса один. Загружайте WSDL по адресу `http://soap.kartamyshev.dev/runs/<run_id>/soap/slow.wsdl?ms=8000`. Адрес операции SOAP 1.1 — `http://soap.kartamyshev.dev/runs/<run_id>/soap/slow/soap11?ms=8000`.
+Приложите `timeout/data/timeout-request.csv` для импорта однострочной таблицы «Пробный запрос». Она задаёт обязательный строковый параметр `RequestId` операции Sum. `run-check` подставляет путь пакета и свежий `{{SOAP_RUN_ID}}`. При ручном прогоне подставьте их перед запуском. Проверяемый узел SOAP-запроса один. Загружайте WSDL по адресу `http://soap.kartamyshev.dev/runs/<run_id>/soap/slow.wsdl?ms=8000`. Адрес операции SOAP 1.1 — `http://soap.kartamyshev.dev/runs/<run_id>/soap/slow/soap11?ms=8000`.
 
 До выполнения убедитесь, что в ledger этого `run_id` нет POST к `slow/soap11`. Выполните узел один раз, зафиксируйте время и сверяйте разницу ledger. Должен добавиться ровно один такой POST с `ms=8000` и SOAP 1.1. GET для WSDL допустим. `client_closed: true` и `response_status: null`, если сервис их зафиксировал, подтверждают, что клиент закрыл соединение до ответа. Проверка маршрута и admin ledger описана в [README фикстуры](https://github.com/gooddaytoday/loginom-ai-agent/blob/c4706cd7026cc4f448003f48f91b23c8cd05f1c4/scripts/node-acceptance/fixtures/README-http-fixture.md).
 
