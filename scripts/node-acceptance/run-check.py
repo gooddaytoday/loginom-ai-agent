@@ -36,6 +36,13 @@ SOAP_SCENARIOS = {
     'soap-dates-date-no-zone': ('task-dates-date-no-zone.md', 'expected-dates.json', 'dates.csv', 'dates.wsdl'),
     'soap-dates-with-zone': ('task-dates-with-zone.md', 'expected-dates.json', 'dates.csv', 'dates.wsdl'),
 }
+SOAP_STAGE_THREE_INPUTS = {
+    'primary-wsdl': ['requests.csv'],
+    'reserve-wsdl': ['requests.csv'],
+    'xslt': ['requests.csv', 'identity.xslt'],
+    'labels-comments': ['requests.csv'],
+    'row-logging': ['requests.csv'],
+}
 SCENARIOS = {
     'C1': dict(model_timeout=2700),
     '5-REST': dict(model_timeout=2700),
@@ -1030,6 +1037,12 @@ def scenario(name, case_root=None, *, cases=None):
         task, expected, input_file, wsdl = SOAP_SCENARIOS[name]
         return dict(source=src, prompt=src / task, data=src / 'data', base=None,
                     input_files=[input_file], expected_name=expected, soap_wsdl=wsdl)
+    if name.startswith('soap-') and name[5:] in SOAP_STAGE_THREE_INPUTS:
+        case = name[5:]
+        src = REPO / 'docs/node-development/nodes/integration-soaprequest/acceptance/stage3' / case
+        return dict(source=src, prompt=src / 'task.md', data=src / 'data', base=None,
+                    input_files=SOAP_STAGE_THREE_INPUTS[case], expected_name='expected.json',
+                    oracle=src.parent / 'oracle.py', soap_wsdl='sum.wsdl')
     if name == 'rest-content-types':
         src = REPO / 'docs/node-development/nodes/integration-restrequest'
         return dict(source=src / 'acceptance/modes/content-types',
