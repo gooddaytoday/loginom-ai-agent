@@ -2002,7 +2002,8 @@ while b'\x04' not in data: data+=os.read(sys.stdin.fileno(),4096)
                 self.assertFalse(case.get('external'))
                 if name == 'timeout':
                     prompt = runner.soap_prompt(case['prompt'].read_text(), 'test-attempt', case['soap_wsdl'])
-                    self.assertIn('/runs/test-attempt/soap/slow.wsdl?ms=8000', prompt)
+                    self.assertIn('https://soap.kartamyshev.dev/runs/test-attempt/soap/slow.wsdl?ms=8000', prompt)
+                    self.assertNotIn('{{SOAP_WSDL_URL}}', prompt)
                     self.assertNotIn('{{SOAP_RUN_ID}}', prompt)
         with self.assertRaises((KeyError, ValueError)):
             runner.scenario('soap-stage2-request-dump')

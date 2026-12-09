@@ -659,7 +659,7 @@ CSV и cold проверяют одну строку ErrorCode/HttpStatusCode, S
 | `soap-stage2-raw-response` | `stage2.wsdl`, `result.xml` | Имитация |
 | `soap-stage2-repeat-parents` | `stage2.wsdl`, `repeat.xml` | Имитация |
 | `soap-stage2-strict-xsd` | `stage2.wsdl`, `extra-attribute.xml` | Имитация |
-| `soap-stage2-timeout` | `timeout-request.csv` | Маршрут `slow.wsdl?ms=8000` с подстановкой `{{SOAP_RUN_ID}}` |
+| `soap-stage2-timeout` | `timeout-request.csv` | `{{SOAP_WSDL_URL}}` для `slow.wsdl?ms=8000` по HTTPS |
 
 `request-dump` проверяется вручную с каталогом, который готовит оператор.
 
