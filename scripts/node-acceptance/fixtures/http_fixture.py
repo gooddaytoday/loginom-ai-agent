@@ -31,6 +31,8 @@ from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from ipaddress import ip_address
 from urllib.parse import urlsplit
+from xml.etree import ElementTree
+from xml.sax.saxutils import quoteattr
 
 ALLOWED_HEADERS = ('content-type', 'accept', 'x-case-id', 'user-agent')
 RUN_ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z')
@@ -42,6 +44,130 @@ ORDERS = (b'{"orders":[{"id":"A","qty":3,"price":"12.50"},'
 TEXT = 'Привет, Ёж\n42'.encode('utf-8')
 BINARY = bytes.fromhex('00017f80ff')
 MALFORMED = b'{"orders":'
+
+SOAP_NS = 'urn:loginom:fixture:soap'
+SOAP_ENVELOPES = {'1.1': 'http://schemas.xmlsoap.org/soap/envelope/',
+                  '1.2': 'http://www.w3.org/2003/05/soap-envelope'}
+SOAP_TYPES = {'1.1': 'text/xml', '1.2': 'application/soap+xml'}
+SOAP_PORTS = {'11': '1.1', '12': '1.2'}
+SOAP_WSDL_TYPES = '''
+      <xsd:element name="Sum">
+        <xsd:complexType><xsd:sequence>
+          <xsd:element name="RequestId" type="xsd:string"/>
+          <xsd:element name="Item" type="xsd:int" minOccurs="0" maxOccurs="unbounded"/>
+        </xsd:sequence></xsd:complexType>
+      </xsd:element>
+      <xsd:element name="SumResponse">
+        <xsd:complexType><xsd:sequence>
+          <xsd:element name="Total" type="xsd:int"/>
+          <xsd:element name="RequestId" type="xsd:string"/>
+        </xsd:sequence></xsd:complexType>
+      </xsd:element>
+      <xsd:element name="SumFault">
+        <xsd:complexType><xsd:sequence>
+          <xsd:element name="Code" type="xsd:string"/>
+          <xsd:element name="RequestId" type="xsd:string"/>
+        </xsd:sequence></xsd:complexType>
+      </xsd:element>'''
+
+ElementTree.register_namespace('t', SOAP_NS)
+for soap_port, soap_version in SOAP_PORTS.items():
+    ElementTree.register_namespace('s' + soap_port, SOAP_ENVELOPES[soap_version])
+
+
+def soap_tag(name):
+    return f'{{{SOAP_NS}}}{name}'
+
+
+def sum_wsdl(endpoint):
+    bindings = []
+    ports = []
+    for port in SOAP_PORTS:
+        prefix = 'soap' + port
+        bindings.append(f'''
+  <binding name="Sum{port}" type="tns:SumPortType">
+    <{prefix}:binding style="document" transport="http://schemas.xmlsoap.org/soap/http"/>
+    <operation name="Sum">
+      <{prefix}:operation soapAction="{SOAP_NS}/Sum"/>
+      <input><{prefix}:body use="literal"/></input>
+      <output><{prefix}:body use="literal"/></output>
+      <fault name="SumFault"><{prefix}:fault name="SumFault" use="literal"/></fault>
+    </operation>
+  </binding>''')
+        ports.append(f'''
+    <port name="Sum{port}" binding="tns:Sum{port}">
+      <{prefix}:address location={quoteattr(endpoint + port)}/>
+    </port>''')
+    return f'''<?xml version="1.0" encoding="UTF-8"?>
+<definitions xmlns="http://schemas.xmlsoap.org/wsdl/"
+             xmlns:xsd="http://www.w3.org/2001/XMLSchema"
+             xmlns:soap11="http://schemas.xmlsoap.org/wsdl/soap/"
+             xmlns:soap12="http://schemas.xmlsoap.org/wsdl/soap12/"
+             xmlns:tns="{SOAP_NS}" targetNamespace="{SOAP_NS}" name="SumService">
+  <types>
+    <xsd:schema targetNamespace="{SOAP_NS}" elementFormDefault="qualified">{SOAP_WSDL_TYPES}
+    </xsd:schema>
+  </types>
+  <message name="SumInput"><part name="parameters" element="tns:Sum"/></message>
+  <message name="SumOutput"><part name="parameters" element="tns:SumResponse"/></message>
+  <message name="SumFault"><part name="detail" element="tns:SumFault"/></message>
+  <portType name="SumPortType">
+    <operation name="Sum">
+      <input message="tns:SumInput"/>
+      <output message="tns:SumOutput"/>
+      <fault name="SumFault" message="tns:SumFault"/>
+    </operation>
+  </portType>{''.join(bindings)}
+  <service name="SumService">{''.join(ports)}
+  </service>
+</definitions>
+'''.encode()
+
+
+def soap_sum(request, response_body, request_id, version):
+    """Write a SumResponse or a declared SumFault. Return the HTTP status."""
+    items = []
+    for item in request.findall(soap_tag('Item')):
+        raw = (item.text or '').strip()
+        if not re.fullmatch(r'[+-]?[0-9]+', raw) or len(item):
+            return 400
+        # Bound conversions even when the XML includes long runs of leading zeros.
+        digits = raw.lstrip('+-').lstrip('0')
+        if len(digits) > 10:
+            return 400
+        value = int(digits or '0') * (-1 if raw.startswith('-') else 1)
+        if not -2**31 <= value < 2**31:
+            return 400
+        items.append(value)
+    total = sum(items)
+    if any(item < 0 for item in items):
+        soap_sum_fault(response_body, request_id, version, 'NEGATIVE_ITEM', 'Item must be non-negative')
+        return 500
+    if total >= 2**31:
+        soap_sum_fault(response_body, request_id, version, 'TOTAL_OUT_OF_RANGE', 'Total exceeds xsd:int')
+        return 500
+    result = ElementTree.SubElement(response_body, soap_tag('SumResponse'))
+    ElementTree.SubElement(result, soap_tag('Total')).text = str(total)
+    ElementTree.SubElement(result, soap_tag('RequestId')).text = request_id
+    return 200
+
+
+def soap_sum_fault(response_body, request_id, version, code, message):
+    ns = '{' + SOAP_ENVELOPES[version] + '}'
+    fault = ElementTree.SubElement(response_body, ns + 'Fault')
+    if version == '1.1':
+        ElementTree.SubElement(fault, 'faultcode').text = 's11:Client'
+        ElementTree.SubElement(fault, 'faultstring').text = message
+        detail = ElementTree.SubElement(fault, 'detail')
+    else:
+        fault_code = ElementTree.SubElement(fault, ns + 'Code')
+        ElementTree.SubElement(fault_code, ns + 'Value').text = 's12:Sender'
+        reason = ElementTree.SubElement(fault, ns + 'Reason')
+        ElementTree.SubElement(reason, ns + 'Text', {'xml:lang': 'en'}).text = message
+        detail = ElementTree.SubElement(fault, ns + 'Detail')
+    result = ElementTree.SubElement(detail, soap_tag('SumFault'))
+    ElementTree.SubElement(result, soap_tag('Code')).text = code
+    ElementTree.SubElement(result, soap_tag('RequestId')).text = request_id
 
 
 def dumps(value):
@@ -437,6 +563,10 @@ class DataHandler(BaseHandler):
             'headers': {k: ', '.join(self.headers.get_all(k)) for k in ALLOWED_HEADERS if k in self.headers},
             'body_sha256': hashlib.sha256(body).hexdigest(), 'body_bytes': len(body),
             'received_at': self.received_at}
+        if suffix.startswith('/soap/') and self.command == 'POST':
+            record.update(soap_version=None, soap_action=self.headers.get('SOAPAction'),
+                          action=self.headers.get_param('action', header='Content-Type'),
+                          envelope=body.decode('utf-8-sig', errors='replace'), request_id=None)
 
         def commit(status, closed):
             elapsed = int(round((time.monotonic() - self.t0) * 1000))
@@ -486,6 +616,17 @@ class DataHandler(BaseHandler):
             names = list(methods) + (['HEAD'] if 'GET' in methods else [])
             return 405, b'{"error":"method_not_allowed"}', JSON_TYPE, (('Allow', ', '.join(names)),), 0
 
+        if suffix == '/soap/sum.wsdl':
+            refused = allow('GET')
+            if refused:
+                return refused
+            config = self.server.fixture.config
+            host = self.headers.get('Host') or f"{config['public_host']}:{self.server.server_port}"
+            return ok(sum_wsdl(f'http://{host}{base}/soap/sum'), 'text/xml; charset=utf-8')
+        soap_port = re.fullmatch(r'/soap/sum(11|12)', suffix)
+        if soap_port:
+            return allow('POST') or self.serve_soap(body, record, SOAP_PORTS[soap_port[1]])
+
         static = {'/orders': (200, ORDERS, JSON_TYPE), '/text': (200, TEXT, 'text/plain; charset=utf-8'),
                   '/binary': (200, BINARY, 'application/octet-stream'),
                   '/missing': (404, b'{"error":"missing"}', JSON_TYPE),
@@ -522,6 +663,34 @@ class DataHandler(BaseHandler):
             return allow('GET', 'POST') or ok(dumps({'method': self.command, 'body_hex': body.hex(),
                                                      'headers': record['headers']}))
         return ok(b'{"error":"not_found"}', status=404)
+
+    def serve_soap(self, body, record, version):
+        bad = 400, b'{"error":"invalid_soap_request"}', JSON_TYPE, (), 0
+        try:
+            envelope = ElementTree.fromstring(body)
+        except (ElementTree.ParseError, LookupError, ValueError):
+            return bad
+        for observed_version, namespace in SOAP_ENVELOPES.items():
+            if envelope.tag == f'{{{namespace}}}Envelope':
+                record['soap_version'] = observed_version
+                break
+        if record['soap_version'] != version:
+            return bad
+        ns = '{' + SOAP_ENVELOPES[version] + '}'
+        request = envelope.find(ns + 'Body/' + soap_tag('Sum'))
+        if request is None:
+            return bad
+        request_id = request.findtext(soap_tag('RequestId'))
+        record['request_id'] = request_id
+        if request_id is None:
+            return bad
+        response = ElementTree.Element(ns + 'Envelope')
+        response_body = ElementTree.SubElement(response, ns + 'Body')
+        status = soap_sum(request, response_body, request_id, version)
+        if status == 400:
+            return bad
+        payload = ElementTree.tostring(response, encoding='utf-8', xml_declaration=True)
+        return status, payload, SOAP_TYPES[version] + '; charset=utf-8', (), 0
 
 
 class AdminHandler(BaseHandler):

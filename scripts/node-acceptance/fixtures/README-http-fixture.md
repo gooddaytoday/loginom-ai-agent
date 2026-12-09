@@ -116,3 +116,48 @@ curl -sS "${H[@]}" "$A/admin/runs/$RUN/state"           # registrations, draft_h
 Положительная TLS-контрольная проба (сертификат не отключается, а доверяется явно):
 `curl -sS "${H[@]}" "$A/admin/tls-certificate" > fixture-ca.pem` и подключение с
 этим файлом как CA даёт запись `"failed":false`.
+
+## SOAP
+
+Маршруты доступны на data-порту под `/runs/{run_id}/soap`. Для примеров
+задайте `SOAP_URL=$FIXTURE_BASE_URL/soap`.
+
+| Метод и суффикс | Ответ |
+|---|---|
+| GET `/sum.wsdl` | WSDL 1.1 с двумя document/literal bindings для операции `Sum` |
+| POST `/sum11` | SOAP 1.1, `Content-Type: text/xml`, `SOAPAction: "urn:loginom:fixture:soap/Sum"` |
+| POST `/sum12` | SOAP 1.2, `Content-Type: application/soap+xml; action="urn:loginom:fixture:soap/Sum"` |
+
+WSDL использует HTTP Host запроса и его `run_id` в адресах портов. В `Sum`
+передаётся `RequestId` типа `xsd:string` и ноль или больше `Item` типа
+`xsd:int`. `SumResponse` содержит `Total` типа `xsd:int` и исходный
+`RequestId`. Отрицательный `Item` возвращает HTTP 500 и Fault с
+`SumFault/Code=NEGATIVE_ITEM` и исходным `RequestId` в `detail` (1.1)
+или `Detail` (1.2). Сумма за пределами `xsd:int` даёт
+`TOTAL_OUT_OF_RANGE`.
+
+```sh
+curl -fsS "$SOAP_URL/sum.wsdl"
+
+curl -fsS -H 'Content-Type: text/xml; charset=utf-8' \
+  -H 'SOAPAction: "urn:loginom:fixture:soap/Sum"' \
+  --data-binary @- "$SOAP_URL/sum11" <<'XML'
+<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" xmlns:t="urn:loginom:fixture:soap">
+  <s:Body><t:Sum><t:RequestId>A</t:RequestId><t:Item>10</t:Item><t:Item>20</t:Item></t:Sum></s:Body>
+</s:Envelope>
+XML
+
+curl -fsS -H 'Content-Type: application/soap+xml; charset=utf-8; action="urn:loginom:fixture:soap/Sum"' \
+  --data-binary @- "$SOAP_URL/sum12" <<'XML'
+<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope" xmlns:t="urn:loginom:fixture:soap">
+  <s:Body><t:Sum><t:RequestId>B</t:RequestId><t:Item>5</t:Item></t:Sum></s:Body>
+</s:Envelope>
+XML
+```
+
+Чтение через admin-порт — `GET /admin/runs/{run_id}/ledger`. В SOAP POST
+добавлены поля `soap_version` (по namespace конверта), `soap_action`
+(исходный заголовок SOAPAction), `action` (параметр Content-Type),
+`envelope` (тело как текст UTF-8) и `request_id`. Поле `path` содержит
+маршрут, `query` — параметры URL; `body_sha256` вычисляется по исходным
+байтам. Используйте в конвертах только искусственные тестовые данные.

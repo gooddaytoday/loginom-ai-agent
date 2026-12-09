@@ -17,6 +17,7 @@ import time
 import unittest
 import urllib.request
 from pathlib import Path
+from xml.etree import ElementTree
 
 PATH = Path(__file__).resolve().parents[1] / 'fixtures' / 'http_fixture.py'
 SPEC = importlib.util.spec_from_file_location('http_fixture', PATH)
@@ -232,6 +233,95 @@ class DataRoutes(FixtureTest):
         response, _ = self.request('DELETE', '/orders')
         self.assertEqual((response.status, response.getheader('Allow')), (405, 'GET, HEAD'))
         self.assertEqual([r['response_status'] for r in self.ledger()], [404, 405])
+
+
+SOAP_NS = 'urn:loginom:fixture:soap'
+SOAP_ENVELOPES = {'1.1': 'http://schemas.xmlsoap.org/soap/envelope/',
+                  '1.2': 'http://www.w3.org/2003/05/soap-envelope'}
+SOAP_BINDINGS = {'1.1': 'http://schemas.xmlsoap.org/wsdl/soap/',
+                 '1.2': 'http://schemas.xmlsoap.org/wsdl/soap12/'}
+
+
+class Soap(FixtureTest):
+    def call(self, version, request_id, items, path=None, run=None, headers=None):
+        envelope = (f'<s:Envelope xmlns:s="{SOAP_ENVELOPES[version]}" xmlns:t="{SOAP_NS}">'
+                    f'<s:Body><t:Sum><t:RequestId>{request_id}</t:RequestId>'
+                    + ''.join(f'<t:Item>{item}</t:Item>' for item in items)
+                    + '</t:Sum></s:Body></s:Envelope>').encode()
+        action = f'"{SOAP_NS}/Sum"'
+        if version == '1.1':
+            request_headers = {'Content-Type': 'text/xml; charset=utf-8', 'SOAPAction': action}
+        else:
+            request_headers = {'Content-Type': f'application/soap+xml; charset=utf-8; action={action}'}
+        response, payload = self.request('POST', path or '/soap/sum' + version.replace('.', ''),
+                                         envelope, request_headers | (headers or {}), run=run)
+        return response, payload, envelope
+
+    def test_wsdl_advertises_two_ports_and_typed_sum_and_fault(self):
+        response, payload = self.request('GET', '/soap/sum.wsdl')
+        self.assertEqual(response.status, 200, payload)
+        wsdl = ElementTree.fromstring(payload)
+        ns = {'w': 'http://schemas.xmlsoap.org/wsdl/', 'x': 'http://www.w3.org/2001/XMLSchema'}
+        self.assertEqual(wsdl.tag, '{' + ns['w'] + '}definitions')
+        self.assertEqual(wsdl.get('targetNamespace'), SOAP_NS)
+        ports = wsdl.findall('w:service/w:port', ns)
+        self.assertEqual(len(ports), 2)
+        for version, port in zip(SOAP_BINDINGS, ports):
+            binding_ns = SOAP_BINDINGS[version]
+            address = port.find(f'{{{binding_ns}}}address').get('location')
+            self.assertEqual(address, f'http://127.0.0.1:{self.fixture.data_port}/runs/{self.run}'
+                                      f'/soap/sum{version.replace(".", "")}')
+            binding_name = port.get('binding').split(':')[-1]
+            binding = wsdl.find(f"w:binding[@name='{binding_name}']", ns)
+            operation = binding.find(f'w:operation/{{{binding_ns}}}operation', ns)
+            self.assertEqual(operation.get('soapAction'), SOAP_NS + '/Sum')
+        sum_schema = wsdl.find(".//x:element[@name='Sum']/x:complexType/x:sequence", ns)
+        self.assertEqual(sum_schema.find("x:element[@name='RequestId']", ns).get('type'), 'xsd:string')
+        item = sum_schema.find("x:element[@name='Item']", ns)
+        self.assertEqual((item.get('type'), item.get('maxOccurs')), ('xsd:int', 'unbounded'))
+        self.assertIsNotNone(wsdl.find(".//w:portType/w:operation/w:fault", ns))
+
+    def test_sum_faults_and_ledger_are_versioned_and_isolated(self):
+        cases = [('1.1', 'A', [10, 20], 30), ('1.2', 'B', [5], 5),
+                 ('1.1', 'C', [-1], None), ('1.2', 'D', [-2], None)]
+        for version, request_id, items, total in cases:
+            with self.subTest(version=version, request_id=request_id):
+                response, payload, envelope = self.call(version, request_id, items,
+                                                        headers={'Authorization': 'Bearer test-only'})
+                ns = {'s': SOAP_ENVELOPES[version], 't': SOAP_NS}
+                root = ElementTree.fromstring(payload)
+                self.assertEqual(root.tag, '{' + ns['s'] + '}Envelope')
+                self.assertEqual(response.getheader('Content-Type').split(';')[0],
+                                 'text/xml' if version == '1.1' else 'application/soap+xml')
+                if total is not None:
+                    self.assertEqual(response.status, 200)
+                    result = root.find('s:Body/t:SumResponse', ns)
+                    self.assertEqual(result.findtext('t:Total', namespaces=ns), str(total))
+                else:
+                    self.assertEqual(response.status, 500)
+                    fault = root.find('s:Body/s:Fault', ns)
+                    fault_code = 'faultcode' if version == '1.1' else 's:Code/s:Value'
+                    detail = 'detail' if version == '1.1' else 's:Detail'
+                    self.assertTrue(fault.findtext(fault_code, namespaces=ns).endswith(
+                        ':Client' if version == '1.1' else ':Sender'))
+                    result = fault.find(f'{detail}/t:SumFault', ns)
+                    self.assertEqual(result.findtext('t:Code', namespaces=ns), 'NEGATIVE_ITEM')
+                self.assertEqual(result.findtext('t:RequestId', namespaces=ns), request_id)
+                record = self.ledger()[-1]
+                self.assertEqual(record['sequence'], len(self.ledger()))
+                self.assertEqual(record['path'], f'/runs/{self.run}/soap/sum{version.replace(".", "")}')
+                self.assertEqual(record['soap_version'], version)
+                self.assertEqual(record['soap_action'], f'"{SOAP_NS}/Sum"' if version == '1.1' else None)
+                self.assertEqual(record['action'], SOAP_NS + '/Sum' if version == '1.2' else None)
+                self.assertEqual(record['envelope'], envelope.decode())
+                self.assertEqual(record['request_id'], request_id)
+                self.assertEqual(record['response_status'], response.status)
+                self.assertNotIn('test-only', json.dumps(record))
+        other = self.run + '-other'
+        self.assertEqual(len(self.ledger()), len(cases))
+        self.assertEqual(self.call('1.2', 'other', [7], run=other)[0].status, 200)
+        self.assertEqual([entry['request_id'] for entry in self.ledger(other)], ['other'])
+        self.assertEqual([entry['request_id'] for entry in self.ledger()], ['A', 'B', 'C', 'D'])
 
 
 class Ledger(FixtureTest):
