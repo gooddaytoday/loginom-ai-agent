@@ -24,6 +24,7 @@ interface ProposedBranch {
 
 interface BranchSource {
   readonly key: readonly string[]
+  readonly variable_source_guid?: string | null
   readonly nodes: readonly {
     readonly label: string
     readonly type: string

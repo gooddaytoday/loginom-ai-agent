@@ -92,9 +92,18 @@ export function prepareCheckedBranch(edit, entries, trials = []) {
   const workflow = candidates[0].workflow
   const nodes = new Map(workflow.nodes.filter((node) => node.guid).map((node) => [node.guid, node]))
   requireBranch(nodes.size === workflow.nodes.length, "saved node identity is incomplete")
+  const scenarioVariables = workflow.variable_source_guid
+  const links = workflow.links.map((link) => ({ source: link.source.node_guid, target: link.target.node_guid }))
+  const graphNodes = workflow.nodes.map((node) => ({ ...node, type: cardFromSaved(node)?.type }))
+  // The saved reader lists the builtin variable source separately from the workflow's ordinary nodes.
+  if (guid.test(scenarioVariables ?? "") && !nodes.has(scenarioVariables)) {
+    requireBranch(!links.some((link) => link.target === scenarioVariables), "the scenario variable source cannot have upstream links")
+    graphNodes.push({ guid: scenarioVariables, type: "variables.user" })
+  }
+
   const graph = {
-    nodes: workflow.nodes.map((node) => ({ ...node, type: cardFromSaved(node)?.type })),
-    links: workflow.links.map((link) => ({ source: link.source.node_guid, target: link.target.node_guid })),
+    nodes: graphNodes,
+    links,
   }
   for (const ref of sourceRefs) {
     requireBranch(nodeReadExports(graph, ref, { diagnostic: true }).length === 0, "source can execute an export")

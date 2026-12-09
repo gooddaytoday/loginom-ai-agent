@@ -89,6 +89,19 @@ const trial = {
   columns: [{ name: "order_id", type: "integer" }],
 }
 
+test("recognizes the separately stored scenario variable source without treating unknown links as safe", () => {
+  const variablesGuid = "08a17d97-7af9-4683-b28e-be94d7067ff3"
+  const input = { source: { node_guid: variablesGuid }, target: { node_guid: source.guid } }
+  const saved = { ...workflow, variable_source_guid: variablesGuid, links: [input] }
+
+  assert.deepEqual(prepareCheckedBranch(proposal, [{ workflow: saved }], [trial]).verify, proposal.verify)
+  assert.throws(() => prepareCheckedBranch(proposal, [{ workflow: { ...saved, variable_source_guid: null } }], [trial]),
+    /LOGINOM_EXPORT_PLAN_UNAVAILABLE/)
+  assert.throws(() => prepareCheckedBranch(proposal, [{ workflow: { ...saved, links: [input, {
+    source: { node_guid: source.guid }, target: { node_guid: variablesGuid },
+  }] } }], [trial]), /variable source cannot have upstream links/)
+})
+
 test("checks precisely named fields and types against the executed source table", () => {
   assert.deepEqual(prepareCheckedBranch(proposal, entries, [trial]).verify, proposal.verify)
   assert.throws(() => prepareCheckedBranch(proposal, entries, [{ ...trial, columns: [{ name: "other_id", type: "integer" }] }]),
