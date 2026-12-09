@@ -132,8 +132,8 @@ export async function soapWizardCapability(page,task,readContext){
     const index=treeView?.getHeaderByCell?.(e)?.dataIndex;
     const data=record?.data;
     const bound=index&&data&&Object.hasOwn(data,index)?data[index]:undefined;
-    // The disabled Countries cell has no native link value and renders a null marker.
-    if(bound===null||bound===''||bound===undefined&&e.querySelector('.bg-cell-null-value'))link=null;
+    // Loginom may keep the rendered placeholder in an otherwise unbound cell record.
+    if(e.querySelector('.bg-cell-null-value')||bound===null||bound==='')link=null;
     else if(typeof bound==='string')link=bound;
     else if(bound&&typeof (bound.data?.Name??bound.Name)==='string')link=bound.data?.Name??bound.Name;
    }

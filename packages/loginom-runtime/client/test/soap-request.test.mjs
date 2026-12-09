@@ -47,6 +47,12 @@ function observedMethodPage({connected=false,pointerEvents='none',requestLink,in
  const methodPages=['OperationOutputWizard','OperationFaultsWizard','WSDLCustomHeadersWizard','AdditionalParamsWizard','DoneWizard'];
  const [outputView,faultView,headersView,extraView,doneView]=methodPages.map(k=>element(root+';'+k));
  const zone=element(request+';timezone'),components=new Map();let zoneValue='Не указывать',zoneOpen=false,grouped=false,groupOpen=false,groupSelection=null;
+ if(requestLink&&Object.hasOwn(requestLink,'nativeBinding')){
+  const grid=element(request+';grid');
+  components.set(grid.id,{el:{dom:grid},getHeaderByCell:()=>({dataIndex:'RequestLink'}),
+   getRecord:()=>({data:{RequestLink:requestLink.nativeBinding}})});
+  mappingCell.closest=selector=>selector==='[data-recordid]'?row:grid;
+ }
  zone.checkVisibility=()=>true;
  const inputEl={get value(){return zoneValue;}};
  const zoneChoices=['Не указывать','Не указывать для даты','Указывать всегда'].map(label=>({get:()=>label}));
@@ -166,6 +172,13 @@ test('SOAP leaves a service mask that can intercept clicks in place',async()=>{
 
 test('SOAP accepts the native unbound marker as an empty no-input mapping',async()=>{
  const {run,mouse,operation,next}=observedMethodPage({connected:true,requestLink:{text:'не связано',unbound:true}});
+ assert.match((await run()).error,/reached response settings/);
+ assert.deepEqual(mouse,[operation,next,next]);
+});
+
+test('SOAP treats a native null marker as unbound even when the record carries its rendered placeholder',async()=>{
+ const {run,mouse,operation,next}=observedMethodPage({connected:true,
+  requestLink:{text:'не связано',unbound:true,nativeBinding:'не связано'}});
  assert.match((await run()).error,/reached response settings/);
  assert.deepEqual(mouse,[operation,next,next]);
 });
