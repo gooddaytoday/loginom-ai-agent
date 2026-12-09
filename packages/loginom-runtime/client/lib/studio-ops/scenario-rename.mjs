@@ -46,14 +46,14 @@ export const scenarioRenameOp = {
 async function renameScenarioNode(page,task,readGraph,inspectSurface,types) {
   const {node_id,current_label,label,...ids}=task.parameters;
   const root=page.locator('[data-tid='+JSON.stringify(task.request.workflow_ref.prefix+';ModelForm;cmpDiagram')+']');
-  let effectPossible=false, drawing, editor, graphEpoch;
+  let effectPossible=false, drawing, editor, graphEpoch, nodeState;
   const remaining=()=>{
     const ms=task.deadline-Date.now();
     if (ms<=0) throw Error('The rename verification deadline elapsed');
     return ms;
   };
   const read=()=>readGraph(page,{...task,types,track_link_guids:true});
-  const inspect=(phase,element,value)=>page.evaluate(inspectSurface,{task,phase,element,value,graphEpoch});
+  const inspect=(phase,element,value)=>page.evaluate(inspectSurface,{task,phase,element,value,graphEpoch,nodeState});
   const result=(status,error=null)=>({
     status, action_key:'scenario.rename', action_revision:'1', operation_id:task.operationId,
     phase:status==='SUCCEEDED'?'verified':effectPossible?'unverified':'preconditions',
@@ -70,7 +70,8 @@ async function renameScenarioNode(page,task,readGraph,inspectSurface,types) {
     if (!before.interaction_ready || matches.length!==1 || node.locked || node.label!==current_label
       || before.nodes.some(other=>other!==node && (other.label===current_label || other.label===label)))
       throw Error('The current label must identify one unlocked node and the new label must be unused');
-    const tid=await inspect('label');
+    const {tid,state}=await inspect('label');
+    nodeState=state;
     if (current_label===label) return result('SUCCEEDED');
     drawing=await root.locator('[data-tid='+JSON.stringify(tid)+']').elementHandle({timeout:remaining()});
     if (comparable(await read())!==comparable(before)) throw Error('The diagram changed before renaming');
@@ -79,7 +80,10 @@ async function renameScenarioNode(page,task,readGraph,inspectSurface,types) {
     await drawing.dblclick({timeout:remaining()});
     editor=await root.locator('textarea:visible').elementHandle({timeout:remaining()});
     await inspect('editor',editor,current_label);
-    await editor.fill(label,{timeout:remaining()});
+    await editor.press('ControlOrMeta+A',{timeout:remaining()});
+    await inspect('editor',editor,current_label);
+    // Studio commits the keyboard input buffer when Enter is pressed.
+    await page.keyboard.type(label,{delay:0});
     await inspect('editor',editor,label);
     await editor.press('Enter',{timeout:remaining()});
 
@@ -105,7 +109,7 @@ async function renameScenarioNode(page,task,readGraph,inspectSurface,types) {
   }
 }
 
-function inspectRenameSurface({task,phase,element,value,graphEpoch}) {
+function inspectRenameSurface({task,phase,element,value,graphEpoch,nodeState}) {
   const {request}=task, prep=globalThis.__loginomDockPreparationV1, app=globalThis.bg?.app;
   const receipt=prep?.receipts?.get(task.sourceOperation), owner=receipt?.stepSession;
   const workflow=receipt?.stepWorkflowNode??receipt?.nodeTargetWorkflowNode;
@@ -141,23 +145,32 @@ function inspectRenameSurface({task,phase,element,value,graphEpoch}) {
   })) throw Error('The diagram is blocked by a Studio window');
 
   const editors=[...canvas.querySelectorAll('textarea')].filter(visible);
-  if (phase==='editor') {
-    if (editors.length!==1 || editors[0]!==element || document.activeElement!==element || element.value!==value)
-      throw Error('The original inline label editor is not active');
-    return;
-  }
-  if (editors.length) throw Error('An inline graph editor is already open');
-  if (phase==='closed') return;
+  if (phase!=='editor' && editors.length) throw Error('An inline graph editor is already open');
 
   const nodes=diagram.FNodes.FCollection.filter(node=>node.FGuid===task.parameters.node_id);
   const [node]=nodes;
   const nativeLabel=node?.FLabel;
-  const labelDrawing=graph.view.getState(nativeLabel?.FCell)?.text?.node;
+  const expectedLabel=phase==='closed'?task.parameters.label:task.parameters.current_label;
+  if (nodes.length!==1 || node.FLocked===true || nativeLabel?.parent!==node || nativeLabel.FCell?.parent!==node.FCell
+    || nativeLabel.FRawValue!==expectedLabel)
+    throw Error('The original node label is unavailable');
+  const state=JSON.stringify([node.FState,node.FStatus]);
+  if (nodeState!==undefined && state!==nodeState) throw Error('The node state changed during renaming');
+  if (phase==='closed') return;
+
+  if (phase==='editor') {
+    if (editors.length!==1 || editors[0]!==element || graph.cellEditor?.textarea!==element
+      || graph.cellEditor.getEditingCell?.()!==nativeLabel.FCell
+      || document.activeElement!==element || element.value!==value)
+      throw Error('The original inline label editor is not active');
+    return;
+  }
+
+  const labelDrawing=graph.view.getState(nativeLabel.FCell)?.text?.node;
   const tid=labelDrawing?.getAttribute('data-tid');
   const drawings=tid?exact(tid).filter(e=>canvas.contains(e)):[];
-  if (nodes.length!==1 || node.FLocked===true || nativeLabel?.parent!==node || nativeLabel.FCell?.parent!==node.FCell
-    || nativeLabel.FRawValue!==task.parameters.current_label || drawings.length!==1 || drawings[0]!==labelDrawing
+  if (drawings.length!==1 || drawings[0]!==labelDrawing
     || !visible(labelDrawing) || (element && element!==labelDrawing))
     throw Error('The original node label drawing is unavailable');
-  return tid;
+  return {tid,state};
 }

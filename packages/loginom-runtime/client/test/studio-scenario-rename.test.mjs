@@ -12,13 +12,13 @@ const request = {
 };
 const workflow_ref = {workflow_id:'flow', prefix:'MF;TF', tab_tid:'tab', navigation_path:[]};
 
-function fixture({afterRename, afterOpen, loseReply = false} = {}) {
+function fixture({afterRename, afterOpen, beforeConfirm, loseReply = false} = {}) {
   const origin='https://studio.example';
   const metadata={workspaceReady:true, sessionId:'session', workflowRef:workflow_ref,
     workspacePreparation:{operation_id:'open', state:{status:'READY', document_id:'doc', workflow_ref,
       loginom_account:'worker', package_ref:{read_only:false}, target:{loginom_build:'7.4.2'}}}};
   const gestures=[];
-  let editor, clock=Date.now();
+  let editor, focused, editedCell, keyboardValue, selectAll, clock=Date.now();
   const element=tid=>({tid, isConnected:true, getAttribute:()=>tid,
     getBoundingClientRect:()=>({width:100,height:20,left:10,top:10,right:110,bottom:30})});
   const tab={...element('tab'),classList:{contains:cls=>cls==='x-tab-active'}};
@@ -47,6 +47,8 @@ function fixture({afterRename, afterOpen, loseReply = false} = {}) {
   };
   const source=addNode('source','Источник',NODE_TYPES['imports.text'].icon_class,120,'Output');
   const grouping=addNode('grouping','Группировка',NODE_TYPES['transform.group_data'].icon_class,680,'Input');
+  grouping.node.FState=0;
+  grouping.node.FStatus=0;
   const link={FGuid:'existing',FCell:{source:source.port.FCell,target:grouping.port.FCell}};
   const drawLink=label=>states.set(link.FCell,{shape:{node:element('MF;TF;Graph;Источник|Output_Data-0|'+label+'|Input_Data-0')}});
   drawLink(request.current_label);
@@ -57,7 +59,8 @@ function fixture({afterRename, afterOpen, loseReply = false} = {}) {
   const pkg=Object.assign(new PackageTreeNode(),{ReadOnly:false});
   const workflow=Object.assign(new WorkFlowTreeNode(),{ParentNode:pkg});
   const diagram={FNodes:{FCollection:[grouping.node,source.node]}, FLinks:{FCollection:[link]},
-    FmxGraph:{container:canvas,view:{getState:cell=>states.get(cell)}}};
+    FmxGraph:{container:canvas,view:{getState:cell=>states.get(cell)},
+      cellEditor:{get textarea(){return editor;},getEditingCell:()=>editedCell}}};
   const model=Object.assign(new ModelForm(),{FDiagram:diagram,FCreateDraggedNodeStarted:false,FDraggingOverGraph:false});
   const card={Controller:{Node:{data:{node:workflow}},FController:model}};
   const connection={Connected:true,UserName:'worker',Session:{}};
@@ -66,23 +69,33 @@ function fixture({afterRename, afterOpen, loseReply = false} = {}) {
   let wizard;
   const document={querySelectorAll:query=>query.includes('[data-tid$=";WizrdMCF"]') && wizard ? [wizard] :
     [tab,canvas,...drawings()].filter(drawing=>query==='[data-tid='+JSON.stringify(drawing.tid)+']'),
-    get activeElement(){return editor;}};
+    get activeElement(){return focused;}};
   const receipt={phase:'verified', workflowId:'flow', tab, packageNode:pkg,
     request:JSON.stringify({session:'session'}), stepWorkflowNode:workflow,
     stepSession:{account:'worker', connection, nativeSession:connection.Session}};
   const preparation={id:'doc',document,receipts:new Map([['open',receipt]])};
   grouping.drawing.dblclick=async()=>{
     gestures.push('edit label');
-    editor={...element('editor'),value:grouping.node.FLabel.FRawValue,
+    keyboardValue=grouping.node.FLabel.FRawValue;
+    selectAll=false;
+    editor={...element('editor'),value:keyboardValue,
       fill:async value=>{editor.value=value;}, press:async key=>{
+        if (key==='ControlOrMeta+A') {
+          selectAll=true;
+          return;
+        }
         assert.equal(key,'Enter');
         gestures.push('commit label');
-        const label=editor.value;
+        const label=keyboardValue;
         grouping.redraw(label);
         drawLink(label);
         editor=null;
-        afterRename?.({link,showWizard:()=>{wizard=element('MF;TF;WizrdMCF');}});
+        focused=null;
+        editedCell=null;
+        afterRename?.({link,node:grouping.node,showWizard:()=>{wizard=element('MF;TF;WizrdMCF');}});
       },dispose:async()=>{}};
+    focused=editor;
+    editedCell=grouping.node.FLabel.FCell;
     afterOpen?.({connection});
   };
 
@@ -94,6 +107,15 @@ function fixture({afterRename, afterOpen, loseReply = false} = {}) {
       locator:inner=>page.locator(inner),
       elementHandle:async()=>selector==='textarea:visible'?editor:document.querySelectorAll(selector)[0],
     }),
+    keyboard:{type:async text=>{
+      keyboardValue=selectAll?text:keyboardValue+text;
+      editor.value=keyboardValue;
+      selectAll=false;
+      beforeConfirm?.({
+        changeCell:()=>{editedCell=source.node.FLabel.FCell;},
+        moveFocus:()=>{focused=canvas;},
+      });
+    }},
     waitForTimeout:async ms=>{clock+=ms;},
   };
   const runtime=createActionRuntime({
@@ -107,14 +129,16 @@ function fixture({afterRename, afterOpen, loseReply = false} = {}) {
   });
   const graph=async()=>structuredClone(await readGraph(page,{request:{document_id:'doc',workflow_ref},
     types:NODE_TYPES,origin,build:'7.4.2',track_link_guids:true}));
-  return {runtime,graph,gestures};
+  const nodeState=()=>({state:grouping.node.FState,status:grouping.node.FStatus});
+  return {runtime,graph,gestures,nodeState};
 }
 
 test('SCN-05 completes a label-only change on the existing Grouping and preserves the graph', async()=>{
   const op = findStudioOp('dock_scenario_rename');
   assert.ok(op?.enabled({userProfile:true}), 'user profile has no rename-only Studio operation');
-  const {runtime,graph,gestures} = fixture();
+  const {runtime,graph,gestures,nodeState} = fixture();
   const before = await graph();
+  const beforeState = nodeState();
   assert.equal(before.nodes[0].type,'transform.group_data');
   assert.equal(before.links[0].native_link_guid,'existing');
   const result = await runtime.runStudioOp(op,request);
@@ -122,6 +146,7 @@ test('SCN-05 completes a label-only change on the existing Grouping and preserve
   assert.equal(result.output.node_id,'grouping');
   assert.equal(result.output.label,'Сводка');
   const after = await graph();
+  assert.deepEqual(nodeState(),beforeState);
   assert.notEqual(after.nodes[0].dom_epoch,before.nodes[0].dom_epoch);
   assert.deepEqual({...after,nodes:[{...after.nodes[0],dom_epoch:before.nodes[0].dom_epoch},after.nodes[1]]},
     {...before,nodes:[{...before.nodes[0],label:'Сводка'},before.nodes[1]]});
@@ -157,6 +182,27 @@ test('SCN-05 sends no editor input if the Studio connection changes after openin
   assert.equal(result.status,'AMBIGUOUS',JSON.stringify(result));
   assert.deepEqual(gestures,['edit label']);
 });
+
+test('SCN-05 reports uncertainty if the renamed node changes state', async()=>{
+  const {runtime,graph}=fixture({afterRename:({node})=>{node.FState=1;}});
+  const result=await runtime.runStudioOp(findStudioOp('dock_scenario_rename'),request);
+  assert.equal((await graph()).nodes[0].label,'Сводка');
+  assert.equal(result.status,'AMBIGUOUS',JSON.stringify(result));
+  assert.match(result.error.message,/node state changed/);
+});
+
+for (const change of ['changeCell','moveFocus']) {
+  test(`SCN-05 withholds Enter when the editor loses ${change==='changeCell'?'its target cell':'focus'}`, async()=>{
+    const {runtime,graph,gestures}=fixture({beforeConfirm:controls=>controls[change]()});
+    const op=findStudioOp('dock_scenario_rename');
+    const result=await runtime.runStudioOp(op,request);
+    assert.equal(result.status,'AMBIGUOUS',JSON.stringify(result));
+    assert.match(result.error.message,/original inline label editor is not active/);
+    assert.equal((await graph()).nodes[0].label,'Группировка');
+    await assert.rejects(runtime.runStudioOp(op,{...request,operation_id:'another'}),/pending Dock operation/);
+    assert.deepEqual(gestures,['edit label']);
+  });
+}
 
 test('SCN-05 inspects the original receipt after losing the reply to the committed edit', async()=>{
   const {runtime,gestures}=fixture({loseReply:true});
