@@ -14,6 +14,11 @@ WSDL для `Sum` — `https://soap.kartamyshev.dev/runs/{run_id}/soap/sum.wsdl`
 | [Заголовок](task-headers.md) | Те же таблицы, что в [expected.json](expected.json). | В каждом POST по строкам `headers.x-case-id = sum-rows`. |
 | [Без зоны](task-dates-no-zone.md), [без зоны для даты](task-dates-date-no-zone.md), [всегда с зоной](task-dates-with-zone.md) | [expected-dates.json](expected-dates.json), узел «Даты доставки», порт 0. | Один POST на `dates/soap11` для каждой политики, с `Name=local` и значениями из таблицы ниже. |
 
+Проверяющий сверяет ledger вручную, вне автоматического PASS. Совпадение
+таблиц cold-check для `headers` и `Sum` по строкам ожидаемо. Все три сценария
+`Dates` тоже дают одинаковую таблицу между собой. Заголовок и различия в
+сериализации дат видны в журнале запросов сервиса.
+
 Во всех POST для `Sum` SOAPAction равен `"urn:loginom:fixture:soap/Sum"`.
 Сверяются и число POST, и содержимое каждого конверта. Отрицательный `Item`
 даёт HTTP 500 и объявленный `SumFault` со строковым `Code=NEGATIVE_ITEM`, который
