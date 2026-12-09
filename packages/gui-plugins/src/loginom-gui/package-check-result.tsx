@@ -1,4 +1,4 @@
-import { CheckReport } from "@loginom-ai-agent/loginom-host/package-check-rpc"
+import { CheckReport, type CheckedBranch } from "@loginom-ai-agent/loginom-host/package-check-rpc"
 import { Button } from "@opencode/ui/button"
 import { Schema } from "effect"
 import { For, Show } from "solid-js"
@@ -99,13 +99,29 @@ export function PackageCheckResult(props: {
           <div class="flex min-w-0 flex-col gap-2">
             <h3 class="font-medium">{t("check.planned")}</h3>
             <ul class="list-disc break-words pl-5">
-              <For each={edits()}>{(edit) => <li>{edit.mode === "rename_only"
-                ? t("check.rename", { before: edit.before, after: edit.label })
-                : <>{edit.before} — {edit.description}
-                  <details><summary>{t("check.parametersDetail")}</summary>
-                    <pre class="whitespace-pre-wrap break-words text-xs">{JSON.stringify(edit.parameters, null, 2)}</pre>
-                  </details></>}
-                <p class="text-text-weak">{t(edit.mode === "rename_only" ? "check.confirmCaption" : "check.confirmSettings")}</p></li>}</For>
+              <For each={edits()}>{(edit) => {
+                if (edit.mode === "branch") return <BranchEdit edit={edit} t={t} />
+
+                if (edit.mode === "rename_only") {
+                  return (
+                    <li>
+                      {t("check.rename", { before: edit.before, after: edit.label })}
+                      <p class="text-text-weak">{t("check.confirmCaption")}</p>
+                    </li>
+                  )
+                }
+
+                return (
+                  <li>
+                    {edit.before} — {edit.description}
+                    <details>
+                      <summary>{t("check.parametersDetail")}</summary>
+                      <pre class="whitespace-pre-wrap break-words text-xs">{JSON.stringify(edit.parameters, null, 2)}</pre>
+                    </details>
+                    <p class="text-text-weak">{t("check.confirmSettings")}</p>
+                  </li>
+                )
+              }}</For>
             </ul>
             <Button type="button" class="self-start" variant="neutral" onClick={props.improve}>
               {t(props.report.source === "file" ? "check.discussEdits" : "check.improve")}
@@ -114,5 +130,48 @@ export function PackageCheckResult(props: {
         </Show>
       </Show>
     </section>
+  )
+}
+
+function BranchEdit(props: {
+  edit: CheckedBranch
+  t: Translate
+}) {
+  const t = props.t
+
+  return (
+    <li>
+      {t("check.branch", { title: props.edit.title })}
+      <ol class="list-decimal space-y-1 pl-5 text-sm">
+        <For each={props.edit.steps}>{(step) => (
+          <li>
+            <span class="font-medium">{step.label}</span>{" "}
+            <span class="text-text-weak">({step.nodeType} / {step.operation})</span>
+            <Show when={step.inputs.length}>
+              <ul class="space-y-1 text-text-weak">
+                <For each={step.inputs}>{(input) => (
+                  <li>{t(input.port === "variables" ? "check.branchVariablesLink" : "check.branchDataLink", {
+                    source: input.sourceLabel || input.ref,
+                    output: input.output + 1,
+                    input: input.input + 1,
+                  })}</li>
+                )}</For>
+              </ul>
+            </Show>
+            <Show when={Object.keys(step.parameters).length}>
+              <details>
+                <summary>{t("check.parametersDetail")}</summary>
+                <pre class="whitespace-pre-wrap break-words text-xs">{JSON.stringify(step.parameters, null, 2)}</pre>
+              </details>
+            </Show>
+          </li>
+        )}</For>
+      </ol>
+      <p class="mt-1 text-text-weak">{t("check.branchVerify", {
+        node: props.edit.steps.find((step) => step.key === props.edit.verify.step)?.label ?? props.edit.verify.step,
+        rows: props.edit.verify.rows,
+        columns: props.edit.verify.columns.join(", "),
+      })}</p>
+    </li>
   )
 }

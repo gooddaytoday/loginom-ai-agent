@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { Schema } from "effect"
 import { TestLLM } from "../../../ai/src/testing"
-import { checkToolName } from "../../../loginom-host/src/package-check-rpc"
+import { checkToolName, type ProposedBranch } from "../../../loginom-host/src/package-check-rpc"
 import { salesCheckNodes as ids } from "../../../loginom-host/test/package-check.fixture"
 
 export const checkPackageName = "Продажи.lgp"
@@ -25,6 +25,30 @@ export const findings = [
     nodeGuids: [ids.region, ids.city],
   },
 ]
+
+export const reviewBranch = {
+  mode: "branch",
+  title: "Отдельный контроль числа продаж",
+  steps: [
+    {
+      key: "count",
+      label: "Подсчёт записей",
+      nodeType: "variables.from_table",
+      operation: "aggregate",
+      parameters: { fields: [{ field: { kind: "input_field", name: "Price" }, aggregations: ["count"] }] },
+      inputs: [{ kind: "existing", port: "data", ref: ids.source, output: 0, input: 0 }],
+    },
+    {
+      key: "summary",
+      label: "Контрольная строка",
+      nodeType: "variables.to_table",
+      operation: "columns",
+      parameters: {},
+      inputs: [{ kind: "step", port: "variables", ref: "count", output: 0, input: 0 }],
+    },
+  ],
+  verify: { step: "summary", rows: 1, columns: ["Price"] },
+} as const satisfies ProposedBranch
 
 const read = Schema.decodeUnknownSync(
   Schema.fromJsonString(
@@ -65,7 +89,7 @@ const read = Schema.decodeUnknownSync(
   ),
 )
 
-export function checkModel(request: Parameters<Parameters<TestLLM.TestInterface["serve"]>[0]>[0], clean: boolean) {
+export function checkModel(request: Parameters<Parameters<TestLLM.TestInterface["serve"]>[0]>[0], clean: boolean, branch = false, trial = false) {
   assert.deepEqual(
     request.tools.map((tool) => tool.name),
     [checkToolName],
@@ -108,6 +132,40 @@ export function checkModel(request: Parameters<Parameters<TestLLM.TestInterface[
         [ids.cityFilter, ids.city],
       ],
     )
+    if (branch) {
+      if (toolResults.length === 1)
+        return TestLLM.toolCall("capability", checkToolName, { operation: "capability", nodeTypes: reviewBranch.steps.map((step) => step.nodeType) })
+
+      assert.equal(toolResults[1]?.result.type, "text")
+      const descriptions = String(toolResults[1].result.value)
+      for (const step of reviewBranch.steps) assert(descriptions.includes(step.nodeType))
+
+      if (trial) {
+        const outcome = toolResults[2]?.result
+        if (!outcome) return TestLLM.toolCall("diagnostic-read", checkToolName, { operation: "trial", nodeGuid: ids.source })
+
+        assert.equal(outcome.type, "text")
+        assert.partialDeepStrictEqual(Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown))(outcome.value), {
+          status: "completed", nodeGuid: ids.source, rowCount: 4, columns: [{ name: "Price", type: "integer" }],
+        })
+      }
+
+      if (toolResults.length === (trial ? 3 : 2))
+        return TestLLM.toolCall("report", checkToolName, { operation: "report", findings: [
+          {
+            observation: "Число строк исходных продаж нужно проверять независимо от числа групп",
+            suggestion: "Добавить один итоговый счётчик исходных строк.",
+            nodeGuids: [ids.source, ids.region],
+            edit: reviewBranch,
+          },
+          findings[1],
+          findings[2],
+        ] })
+
+      assert.equal(toolResults.at(-1)?.result.type, "text")
+      return TestLLM.text("Проверка завершена. Отчёт готов.", "done")
+    }
+
     if (toolResults.length === 1)
       return TestLLM.toolCall("invalid", checkToolName, {
         operation: "report",

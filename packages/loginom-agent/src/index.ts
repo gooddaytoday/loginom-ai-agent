@@ -5,6 +5,7 @@ import { conversationPackageAction, localPackageUploadPermission, packagePermiss
 // reserved ID (seam U1, `packages/core/src/plugin/product.ts`). The Host itself belongs to the server process
 // (`./host`); this plugin leases it for its sessions (B2.3) and offers its Dock catalog (B2.5d).
 import { basename, extname, join, resolve } from "node:path"
+import { createHash } from "node:crypto"
 import { LoginomHost } from "@loginom-ai-agent/loginom-host/adapter"
 import { DiagnosticsRpc } from "@loginom-ai-agent/loginom-host/diagnostics-rpc"
 import { PermissionConversation } from "@loginom-ai-agent/loginom-host/permission-rpc"
@@ -52,6 +53,8 @@ import { windowsRpc } from "./windows-rpc"
 import { localFiles } from "./local-file"
 import { nodeOutputRpc, readNodeOutput, type ReadNodeOutputMessage } from "./node-output"
 import { runPackageTrial } from "./package-trial"
+import { applyCheckedPlanTool, hasBranch, runCheckedPlan } from "./package-plan"
+import { DockReply } from "@loginom-ai-agent/loginom-host/loginom-result"
 import guidedReview from "../../product/skills/package-linter/references/guided-review.md" with { type: "text" }
 import { checkAfterCopyRefusal, checkedImprovementGuidance, checkKey, checkPrompt, clearPackageCheck, decodeCheck, improvementKey, packageCheck, prepareCheck } from "./package-check"
 import { CheckedPlan, improveCheckMarker } from "@loginom-ai-agent/loginom-host/package-check-rpc"
@@ -289,6 +292,20 @@ export default (
       return read
     }
     const task = async (sessionID: string) => (await turn(sessionID)).task
+    const structuralPlan = async (sessionID: string) => {
+      const current = await turn(sessionID)
+      if (!current.task || current.inherited || current.steering || current.profile === "loginom-dashboard") return
+
+      const plan = await ctx.storage.get(improvementKey(sessionID, current.task))
+      if (!Schema.is(CheckedPlan)(plan) || !hasBranch(plan)) return
+
+      const active = await ctx.session.experimental.activePrompt({ sessionID })
+      if (active.user?.id !== current.task || active.steering || active.inherited ||
+          active.user.metadata?.[improveCheckMarker] !== true) return
+
+      return { plan, prompt: current.task }
+    }
+    const applyingPlans = new Set<string>()
     // What each session's current step has called since its boundary: a tool continues the turn, a skill call also changes
     // the task's profile.
     const steps = new Map<string, "tool" | "skill">()
@@ -356,19 +373,24 @@ export default (
     // running execution and its lease. A plugin that is disposed releases what it still holds. Without a ready Host the
     // lease is `undefined`. A failed record write only loses that lease: the event loop below must keep running to
     // release the others.
-    const runs = new Map<string, { lease: Promise<ServiceHost.Lease | undefined>; endTurn: () => Promise<void> }>()
+    const runs = new Map<string, { owner: string; lease: Promise<ServiceHost.Lease | undefined>; endTurn: () => Promise<void> }>()
+    const diagnosticPrefix = "diagnostic:"
+    const workspaceConversation = (owner: string) =>
+      owner.startsWith(diagnosticPrefix) ? owner.slice(diagnosticPrefix.length) : owner
     const hostStarting = new Set<string>()
     // Why the Host refused a session's lease; the model is told (B2.5d).
     const refused = new Map<string, string>()
     // A dashboard session never leases the Host (0.4 `turnLifecycle.acquireRun`): without a lease it has no Dock
     // catalog and no Loginom hints either.
-    const hold = (sessionID: string) => {
+    const hold = (sessionID: string, owner = sessionID) => {
       const current = runs.get(sessionID)
-      if (current) return current.lease
-      const endTurn = ServiceHost.connectionSettings.holdTurn(sessionID)
+      if (current?.owner === owner) return current.lease
+
+      const endTurn = current?.endTurn ?? ServiceHost.connectionSettings.holdTurn(sessionID)
+      const released = current?.lease.then((previous) => previous && ServiceHost.release(previous).catch(() => undefined))
       const lease = dashboard()
         ? Promise.resolve(undefined)
-        : ServiceHost.acquire(sessionID).then(
+        : Promise.resolve(released).then(() => ServiceHost.acquire(owner)).then(
             (lease) => {
               refused.delete(sessionID)
               return lease
@@ -378,7 +400,7 @@ export default (
               return undefined
             },
           )
-      runs.set(sessionID, { lease, endTurn })
+      runs.set(sessionID, { owner, lease, endTurn })
       return lease
     }
     const drop = async (sessionID: string) => {
@@ -640,11 +662,96 @@ export default (
           const denied = await rules(call, action)
           if (denied) throw denied
         }
-        const lease = await hold(call.sessionID)
+        // A diagnostic calculation can leave unsaved native state. The approved plan
+        // uses the conversation's ordinary workspace and starts from the checked bytes.
+        const lease = await hold(call.sessionID, diagnosticPrefix + call.sessionID)
         if (!lease) throw Error("LOGINOM_HOST_NOT_READY")
         await dock.bind(lease, user, "loginom-automation")
         return runPackageTrial(lease, user, source, node, call, active)
       }))
+      editor.add({
+        name: applyCheckedPlanTool,
+        description: "Apply the exact approved review plan on its working copy. The tool returns verified, unresolved and pending items and the copy's save status.",
+        input: Schema.Struct({}),
+        options: { codemode: false },
+        execute: async (_, call) => {
+          const approved = await structuralPlan(call.sessionID)
+          if (!approved) throw Error("PACKAGE_CHECK_SCOPE_DENIED")
+
+          const plan = approved.plan
+          const id = createHash("sha256").update(JSON.stringify(plan)).digest("hex")
+          const key = improvementKey(call.sessionID, "execution:" + approved.prompt)
+          if (applyingPlans.has(key)) throw Error("PACKAGE_CHECK_PLAN_BUSY")
+
+          applyingPlans.add(key)
+          try {
+            const previous = await ctx.storage.get(key)
+            if (previous) return { content: JSON.stringify(previous) }
+
+            const requirements = [
+              { action: serverPackageCopyPermission.action, resources: ["*"] },
+              { action: "loginom_dock_node_apply", resources: [...new Set(plan.edits.flatMap((edit) =>
+                edit.mode === "branch" ? edit.steps.map((step) => step.nodeType) : [edit.nodeType]))] },
+              { action: "loginom_dock_node_read", resources: ["*"] },
+              { action: "loginom_dock_action_describe", resources: ["*"] },
+              { action: "loginom_dock_workspace_observe", resources: ["*"] },
+              { action: "loginom_dock_node_wait", resources: ["*"] },
+              { action: "loginom_dock_action_run", resources: ["*"] },
+            ]
+            for (const requirement of requirements) {
+              const denied = await rules(call, requirement.action, requirement.resources)
+              if (denied) throw denied
+            }
+
+            const lease = await hold(call.sessionID)
+            if (!lease) throw Error("LOGINOM_HOST_NOT_READY")
+            await dock.bind(lease, approved.prompt, "loginom-automation")
+            await lease.tools()
+            call.signal.throwIfAborted()
+            await ctx.storage.set(key, { status: "incomplete", reason: "PACKAGE_CHECK_PLAN_INTERRUPTED" })
+            const prefix = "review-" + createHash("sha256").update(JSON.stringify([call.sessionID, approved.prompt, id])).digest("hex").slice(0, 24)
+            const result = await runCheckedPlan(plan, async (name, args, trialNode) => {
+              call.signal.throwIfAborted()
+              const active = await ctx.session.experimental.activePrompt({ sessionID: call.sessionID })
+              if (active.user?.id !== approved.prompt || active.steering || active.inherited ||
+                  active.user.metadata?.[improveCheckMarker] !== true)
+                throw Error("PACKAGE_CHECK_SCOPE_DENIED")
+
+              const granted = await ctx.storage.get(improvementKey(call.sessionID, approved.prompt))
+              if (!Schema.is(CheckedPlan)(granted) || createHash("sha256").update(JSON.stringify(granted)).digest("hex") !== id)
+                throw Error("PACKAGE_CHECK_SCOPE_DENIED")
+
+              const connection = await ServiceHost.packageCopyConnection(call.signal)
+              if (lease.generation !== plan.generation || connection.generation !== plan.generation || connection.identity !== plan.connection)
+                throw Error("PACKAGE_CHECK_SOURCE_CHANGED")
+
+              const checked = ["dock_node_wait", "dock_workspace_observe", "dock_action_describe"].includes(name) ? undefined
+                : { path: plan.path, sha256: plan.sha256, plan: true as const, ...(trialNode && { trialNode }) }
+              const response = Schema.decodeUnknownSync(DockReply)(await lease.call(name, args, approved.prompt, call.signal,
+                undefined, undefined, undefined, undefined, { turn: call.messageID, call: call.id }, checked))
+              if (name === "dock_prepare") await lease.tools()
+
+              const text = response.content.find((item) => item.type === "text")?.text
+              const body = typeof text === "string"
+                ? Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown))(text) : undefined
+              const value = body?._tag === "Some" ? body.value : response.structuredContent
+              if (response.isError) {
+                const failure = Schema.decodeUnknownOption(Schema.Struct({ error: Schema.Struct({ code: Schema.String }) }))(value)
+                const code = failure._tag === "Some" && failure.value.error.code
+                if (code === "checked_source_changed") throw Error("PACKAGE_CHECK_SOURCE_CHANGED")
+                if (code === "checked_plan_copy_changed") throw Error("PACKAGE_CHECK_PLAN_COPY_CHANGED")
+                throw Error("PACKAGE_CHECK_PLAN_OPERATION_UNCONFIRMED")
+              }
+
+              return value
+            }, prefix)
+            await ctx.storage.set(key, result)
+            return { content: JSON.stringify(result) }
+          } finally {
+            applyingPlans.delete(key)
+          }
+        },
+      })
     })
 
     // Bind the Host run and refresh its Dock catalog before the request takes its tool snapshot.
@@ -755,6 +862,12 @@ export default (
 
     // Hide what the task may not use, in every request that offers tools, and reject a call that names it anyway.
     const hide = async (event: SessionContext) => {
+      if (await structuralPlan(event.sessionID)) {
+        Object.keys(event.tools).filter((name) => name !== applyCheckedPlanTool).forEach((name) => delete event.tools[name])
+        return
+      }
+
+      delete event.tools[applyCheckedPlanTool]
       const current = await profile(event.sessionID)
       Object.keys(event.tools)
         .filter((name) => !permits(current, name))
@@ -798,7 +911,7 @@ export default (
       }
       dock.system(event.sessionID).forEach((text) => event.system.push({ type: "text", text }))
       if (current.task && !current.inherited && !current.steering) {
-        const guidance = await checkedImprovementGuidance(ctx.storage, event.sessionID, current.task)
+        const guidance = await checkedImprovementGuidance(ctx.storage, event.sessionID, current.task, !!await structuralPlan(event.sessionID))
         if (guidance) event.system.push({ type: "text", text: guidance })
       }
       // The kinds the settings deny, named before the model tries them: OpenCode does not offer their tools (B2.6b2).
@@ -818,6 +931,9 @@ export default (
       if (steps.get(event.sessionID) !== "skill") steps.set(event.sessionID, event.tool === "skill" ? "skill" : "tool")
       repeats.before(event.sessionID, event.tool)
       await bound(event.sessionID)
+      if (Boolean(await structuralPlan(event.sessionID)) !== (event.tool === applyCheckedPlanTool))
+        throw Error("PACKAGE_CHECK_SCOPE_DENIED")
+
       if (!permits(await profile(event.sessionID), event.tool))
         throw new Error(`LOGINOM_SCOPE_DENIED: tool ${event.tool} is not available in this task`)
       if (event.tool !== skillDraftTool && (await turn(event.sessionID)).skillDraft)
@@ -909,7 +1025,13 @@ export default (
         delete event.metadata[token]
         delete event.metadata[improveCheckMarker]
       }
-      if (improve && event.operation !== "edit") {
+      if (event.operation === "edit") {
+        const approved = improvementKey(event.sessionID, event.messageID)
+        const plan = await ctx.storage.get(approved)
+        if (Schema.is(CheckedPlan)(plan) && hasBranch(plan)) await ctx.storage.set(approved, { revoked: true })
+        return
+      }
+      if (improve) {
         const check = decodeCheck(await ctx.storage.get(checkKey(event.sessionID)))
         if (check._tag === "None" || !check.value.checkedSource) throw Error("PACKAGE_CHECK_RECHECK_REQUIRED")
         if (typeof improve !== "string" || !/^[0-9a-f]{64}$/.test(improve)) throw Error("PACKAGE_CHECK_RECHECK_REQUIRED")
@@ -917,10 +1039,15 @@ export default (
         const source = check.value.checkedSource
         if (!Schema.is(CheckedPlan)(plan) || plan.sha256 !== source.sha256 || plan.path !== source.path ||
           plan.connection !== source.connection || plan.generation !== source.generation) throw Error("PACKAGE_CHECK_RECHECK_REQUIRED")
-        await ctx.storage.set(improvementKey(event.sessionID, event.messageID), plan)
+        const approved = improvementKey(event.sessionID, event.messageID)
+        if (hasBranch(plan) && (await ctx.storage.get(approved) as { revoked?: boolean } | undefined)?.revoked === true)
+          throw Error("PACKAGE_CHECK_SCOPE_DENIED")
+
+        await ctx.storage.set(approved, plan)
+        if (hasBranch(plan)) event.metadata = { ...event.metadata, [improveCheckMarker]: true }
         event.delivery = "queue"
       }
-      if (event.operation === "edit" || event.delivery === "queue") return
+      if (event.delivery === "queue") return
       turns.delete(event.sessionID)
       const wizard = typeof value === "string" ? pending.get(value) : undefined
       const authorized = typeof value === "string" && wizard?.sessionID === event.sessionID
@@ -1318,7 +1445,7 @@ export default (
           await ServiceHost.packageInventory(),
         )
         return Promise.all(entries.map(async (entry) => {
-          const session = await readSession(entry.sessionID)
+          const session = await readSession(workspaceConversation(entry.sessionID))
           return {
             ...entry,
             directory: session?.location.directory ?? null,
@@ -1331,15 +1458,15 @@ export default (
       releaseQuit: (value) => ServiceHost.releasePackageQuit(Schema.decodeUnknownSync(quitAttemptInput)(value).attempt),
       save: async (value, call) => {
         const input = Schema.decodeUnknownSync(savePackageInput)(value)
-        const session = await packageConversation(input.sessionID, input.workspaceID)
+        const session = await packageConversation(workspaceConversation(input.sessionID), input.workspaceID)
         if (!session) return call.error("invalid_session", "The conversation is unavailable in this location", {})
         return actOnPackage({
-          sessionID: session.id, path: input.path, decision: "save", close: false, targetId: input.targetId,
+          sessionID: input.sessionID, path: input.path, decision: "save", close: false, targetId: input.targetId,
         })
       },
       prepareDiscard: async (value, call) => {
         const input = Schema.decodeUnknownSync(preparePackageRemovalInput)(value)
-        const session = await packageConversation(input.sessionID, input.workspaceID)
+        const session = await packageConversation(workspaceConversation(input.sessionID), input.workspaceID)
         if (!session) return call.error("invalid_session", "The conversation is unavailable in this location", {})
         call.signal.throwIfAborted()
 
@@ -1352,7 +1479,7 @@ export default (
 
         const ticket = crypto.randomUUID()
         pendingPackageCloses.set(ticket, {
-          sessionID: session.id,
+          sessionID: input.sessionID,
           path: input.path,
           targetId: input.targetId,
           decision: input.decision ?? "discard",
@@ -1364,7 +1491,7 @@ export default (
         const { ticket } = Schema.decodeUnknownSync(discardRemovedInput)(value)
         const pending = pendingPackageCloses.get(ticket)
         if (!pending || pending.expiresAt <= Date.now()) return { status: "blocked" }
-        if (await readSession(pending.sessionID)) return { status: "blocked" }
+        if (await readSession(workspaceConversation(pending.sessionID))) return { status: "blocked" }
         call.signal.throwIfAborted()
         if (pending.expiresAt <= Date.now() || !pendingPackageCloses.delete(ticket)) return { status: "blocked" }
 
@@ -1373,11 +1500,12 @@ export default (
       },
       close: async (value, call) => {
         const input = Schema.decodeUnknownSync(ClosePackageInput)(value)
-        const session = await packageConversation(input.sessionID, input.workspaceID)
+        const session = await packageConversation(workspaceConversation(input.sessionID), input.workspaceID)
         if (!session) return call.error("invalid_session", "The conversation is unavailable in this location", {})
         if (input.decision === "cancel") return { status: "cancelled" }
         return actOnPackage({
-          sessionID: session.id, path: input.path, decision: input.decision, close: true, targetId: input.targetId,
+          sessionID: input.sessionID, path: input.path, decision: input.decision, close: true, targetId: input.targetId,
+          record: input.sessionID === session.id,
           ...(input.identity && { identity: input.identity }),
         })
       },

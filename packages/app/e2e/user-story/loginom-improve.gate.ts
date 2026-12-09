@@ -165,6 +165,7 @@ test("Make improvements sends a new turn for the exact checked path and Allow on
   test.setTimeout(120_000)
 
   const viewport = info.project.use.viewport
+
   if (viewport) await page.setViewportSize(viewport)
 
   await withLoginomGate({ page, baseURL, scenario: "check", info }, async (gate) => {
@@ -221,6 +222,150 @@ test("Make improvements sends a new turn for the exact checked path and Allow on
     const evidence = info.outputPath(`copy-evidence-${page.viewportSize()?.width}.json`)
     await writeFile(evidence, JSON.stringify({ sessionID: checkedSession, original, status }, null, 2) + "\n")
     await info.attach("copy evidence", { path: evidence, contentType: "application/json" })
+  })
+})
+
+test("An approved review saves its verified edits independently of the dirty diagnostic copy", async ({ page, baseURL }, info) => {
+  if (!baseURL) throw Error("Missing Playwright app URL")
+  test.setTimeout(120_000)
+
+  if (info.project.use.viewport) await page.setViewportSize(info.project.use.viewport)
+
+  await withLoginomGate({ page, baseURL, scenario: "check", info }, async (gate) => {
+    await gate.controlCheck("branch-trial")
+    const original = (await gate.status()).check?.remote
+    const sessionID = await startCheck(page)
+    const report = await openReport(page)
+    await expect(report.getByText("Замечаний — 3 · Правок в плане — 2")).toBeVisible()
+    await expect(report.getByText(/пробный расчёт на копии .*диагностика\.lgp · строк на выходе — 4/)).toBeVisible()
+    await expect(report.getByRole("listitem").filter({ hasText: "Добавить ветвь «Отдельный контроль числа продаж»" })).toBeVisible()
+    await expect(report.getByText("Данные из «Строки продаж» · выход 1 → вход 1", { exact: true })).toBeVisible()
+    await expect(report.getByText("Переменные из «Подсчёт записей» · выход 1 → вход 1", { exact: true })).toBeVisible()
+    await expect(report.getByText("Рассчитать «Контрольная строка», сверить число строк (1) и поля (Price).", { exact: true }))
+      .toBeVisible()
+    await expect(report.getByText("Переименовать «Узел14» в «Выручка по городам»")).toBeVisible()
+    await report.getByRole("heading", { name: "Правки по результатам проверки", exact: true }).scrollIntoViewIfNeeded()
+    await screenshot(page, info, "branch-review-plan")
+    const before = await gate.status()
+    expect(before.calls).toEqual(["dock_prepare", "dock_node_read"])
+    expect(before.check?.copyExists).toBe(false)
+
+    const admitted = page.waitForResponse((response) =>
+      new URL(response.url()).pathname === `/api/session/${sessionID}/prompt` && response.request().method() === "POST",
+    )
+
+    await report.getByRole("button", { name: "Внести улучшения", exact: true }).click()
+    const response = await admitted
+    expect(response.status()).toBe(200)
+    const { id } = readAdmitted(await response.json()).data
+    await turnWithReply(page, id, "Проверены и сохранены обе правки.")
+    await expect(permission(page)).toHaveCount(0)
+
+    const after = await gate.status()
+    expect(after.workspaces).toEqual({
+      diagnostic: { owner: "diagnostic:" + sessionID, modified: true },
+      approvedOwner: sessionID,
+    })
+    expect(after.check?.remote).toBe(original)
+    expect(after.improve?.original).toBe(original)
+    expect(after.improve?.copy).toMatch(/^[a-f0-9]{64}$/)
+    expect(after.improve?.copy).not.toBe(original)
+    expect(after.improve?.calls).toEqual(["begin", "rename", "node:count", "node:summary", "verify:summary", "checkpoint"])
+  })
+})
+
+test("Structural edits stop at copy admission when the reviewed source changes", async ({ page, baseURL }, info) => {
+  if (!baseURL) throw Error("Missing Playwright app URL")
+  test.setTimeout(120_000)
+
+  await withLoginomGate({ page, baseURL, scenario: "check", info }, async (gate) => {
+    await gate.controlCheck("branch")
+    const original = (await gate.status()).check?.remote
+    const sessionID = await startCheck(page)
+    const report = await openReport(page)
+    await expect(report.getByText("Замечаний — 3 · Правок в плане — 2")).toBeVisible()
+    await gate.controlCheck("change-package")
+    const replacement = (await gate.status()).check?.remote
+    expect(replacement).not.toBe(original)
+
+    const admitted = page.waitForResponse((response) =>
+      new URL(response.url()).pathname === `/api/session/${sessionID}/prompt` && response.request().method() === "POST",
+    )
+
+    await report.getByRole("button", { name: "Внести улучшения", exact: true }).click()
+    const response = await admitted
+    expect(response.status()).toBe(200)
+    const { id } = readAdmitted(await response.json()).data
+    await turnWithReply(page, id, "Исходный пакет изменился. План не применён.")
+
+    const after = await gate.status()
+    expect(after.check?.remote).toBe(replacement)
+    expect(after.check?.copyExists).toBe(false)
+    expect(after.improve).toBeUndefined()
+    expect(after.calls).toEqual(["dock_prepare"])
+  })
+})
+
+test("Replacing the queued approval revokes structural edit authorization", async ({ page, baseURL }, info) => {
+  if (!baseURL) throw Error("Missing Playwright app URL")
+  test.setTimeout(120_000)
+
+  await withLoginomGate({ page, baseURL, scenario: "check", info }, async (gate) => {
+    await gate.controlCheck("branch")
+    await gate.controlCheck("hold")
+    const original = (await gate.status()).check?.remote
+    const sessionID = await startCheck(page)
+    await gate.waitForHostStep()
+    const report = await openReport(page, true)
+
+    const promptPath = `/api/session/${sessionID}/prompt`
+
+    const improving = (request: { url(): string; method(): string }) =>
+      new URL(request.url()).pathname === promptPath && request.method() === "POST"
+
+    let submissions = 0
+    page.on("request", (request) => { if (improving(request)) submissions += 1 })
+    const admitted = page.waitForResponse((response) => improving(response.request()))
+
+    await report.getByRole("button", { name: "Внести улучшения", exact: true }).click()
+    const response = await admitted
+    expect(response.status()).toBe(200)
+    const queued = readAdmitted(await response.json()).data
+    expect(queued.delivery).toBe("queue")
+
+    const approval = Schema.decodeUnknownSync(Schema.Struct({
+      id: Schema.String,
+      metadata: Schema.Record(Schema.String, Schema.Json),
+    }))(response.request().postDataJSON())
+
+    expect(approval.id).toBe(queued.id)
+    expect(approval.metadata["loginom.improveCheck"]).toEqual(expect.stringMatching(/^[a-f0-9]{64}$/))
+
+    // Re-submit the previous plan reference with the edited text. The server must discard it on edit.
+    const url = new URL(`./inbox/${queued.id}`, response.url())
+
+    const edited = await page.request.put(url.href, {
+      data: { text: "Объясни план без изменений.", delivery: "queue", metadata: approval.metadata },
+    })
+
+    expect(edited.status()).toBe(204)
+    const inbox = await page.request.get(new URL("./inbox", response.url()).href)
+    expect(inbox.status()).toBe(200)
+    expect(await inbox.json()).toMatchObject({ data: [{ id: queued.id, payload: { text: "Объясни план без изменений." } }] })
+
+    await gate.releaseHostStep()
+    await gate.waitForConversation(sessionID)
+
+    const answer = page.locator(`[data-message-id=${JSON.stringify(queued.id)}]`)
+      .getByText("Объяснил план. Пакет остался прежним.", { exact: true })
+
+    await expect(answer).toBeAttached()
+    expect(submissions).toBe(1)
+
+    const after = await gate.status()
+    expect(after.check?.remote).toBe(original)
+    expect(after.check?.copyExists).toBe(false)
+    expect(after.calls).toEqual([])
   })
 })
 

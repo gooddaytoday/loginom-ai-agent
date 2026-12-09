@@ -31,11 +31,65 @@ const settings = {
   mode: Schema.Literals(["conditions", "keys"]),
   parameters: Schema.Record(Schema.String, Schema.Json),
 }
-const ProposedEdit = Schema.Union([Schema.Struct(rename), Schema.Struct(settings)])
+const branchKey = Schema.String.check(Schema.isPattern(/^[A-Za-z][A-Za-z0-9_]{0,31}$/))
+const portIndex = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 99 }))
+const branchInput = {
+  kind: Schema.Literals(["existing", "step"]),
+  ref: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(36)),
+  output: portIndex,
+  input: portIndex,
+  port: Schema.Literals(["data", "variables"]),
+}
+const branchStep = {
+  key: branchKey,
+  label: caption,
+  nodeType: Schema.String.check(Schema.isPattern(/^[a-z_]+\.[a-z_]+$/), Schema.isMaxLength(80)),
+  operation: Schema.String.check(Schema.isPattern(/^[a-z_]+$/), Schema.isMaxLength(32)),
+  parameters: Schema.Record(Schema.String, Schema.Json),
+}
+const branch = {
+  mode: Schema.Literal("branch"),
+  title: shortText,
+  verify: Schema.Struct({
+    step: branchKey,
+    rows: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+    columns: Schema.Array(Schema.NonEmptyString.check(Schema.isMaxLength(128)))
+      .check(Schema.isMinLength(1), Schema.isMaxLength(128)),
+  }),
+}
+export const ProposedBranch = Schema.Struct({
+  ...branch,
+  steps: Schema.Array(Schema.Struct({
+    ...branchStep,
+    inputs: Schema.Array(Schema.Struct(branchInput)).check(Schema.isMinLength(1), Schema.isMaxLength(15)),
+  })).check(Schema.isMinLength(1), Schema.isMaxLength(8)),
+})
+export type ProposedBranch = typeof ProposedBranch.Type
+
+export const CheckedBranchStep = Schema.Struct({
+  ...branchStep,
+  inputs: Schema.Array(Schema.Struct({
+    ...branchInput,
+    sourceLabel: Schema.String,
+    sourceType: Schema.NonEmptyString,
+    sourcePortGuid: Schema.optionalKey(nodeGuid),
+  })).check(Schema.isMinLength(1), Schema.isMaxLength(15)),
+})
+export type CheckedBranchStep = typeof CheckedBranchStep.Type
+
+export const CheckedBranch = Schema.Struct({
+  ...branch,
+  moduleGuid: nodeGuid,
+  steps: Schema.Array(CheckedBranchStep).check(Schema.isMinLength(1), Schema.isMaxLength(8)),
+})
+export type CheckedBranch = typeof CheckedBranch.Type
+
+const ProposedEdit = Schema.Union([Schema.Struct(rename), Schema.Struct(settings), ProposedBranch])
 const target = { nodeGuid, nodeType: Schema.NonEmptyString, before: Schema.String }
 export const CheckedEdit = Schema.Union([
   Schema.Struct({ ...rename, ...target }),
   Schema.Struct({ ...settings, ...target, description: shortText }),
+  CheckedBranch,
 ])
 export type CheckedEdit = typeof CheckedEdit.Type
 
@@ -61,7 +115,12 @@ const CheckFinding = Schema.Struct({
 export const improveCheckMarker = "loginom.improveCheck"
 
 const sha256 = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$(?![\s\S])/))
-export const CheckedCopy = Schema.Struct({ path: StoredPackage.fields.path, sha256, trialNode: Schema.optionalKey(nodeGuid) })
+export const CheckedCopy = Schema.Struct({
+  path: StoredPackage.fields.path,
+  sha256,
+  trialNode: Schema.optionalKey(nodeGuid),
+  plan: Schema.optionalKey(Schema.Literal(true)),
+})
 export type CheckedCopy = typeof CheckedCopy.Type
 
 export const CheckedSource = Schema.Struct({
@@ -74,6 +133,7 @@ export const CheckedPlan = Schema.Struct({
   ...CheckedSource.fields,
   edits: Schema.Array(CheckedEdit).check(Schema.isMinLength(1), Schema.isMaxLength(20)),
 })
+export type CheckedPlan = typeof CheckedPlan.Type
 
 export const TrialReceipt = Schema.Union([
   Schema.Struct({ status: Schema.Literal("completed"), nodeGuid, nodeLabel: Schema.optionalKey(Schema.String), copyPath: StoredPackage.fields.path,

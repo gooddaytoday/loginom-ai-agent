@@ -557,6 +557,7 @@ export async function createBridge(config, session, { browserTransport: managedB
       storage:copyStorage, prepared:()=>session.metadata.workspacePreparation?.state,
     });
     let preparedCopy;
+    let checkedPlanWorkspace;
     let reviewingSaveID;
     function inspectReviewingSave(operationId, signal) {
       if (reviewingSaveID === undefined || operationId !== reviewingSaveID) return;
@@ -580,13 +581,16 @@ export async function createBridge(config, session, { browserTransport: managedB
         if ((await copyStorage.workspace(path))?.modified !== false) throw stateCheck();
       },
     });
-    function checkedCopyFailure(error) {
+    function checkedCopyFailure(error, copyOpened = false) {
       const path=error.data.packagePath;
       const message=error.code==='checked_source_changed'
         ? 'Проверенный пакет изменился. Проверьте пакет заново. Путь: '+path
-        : 'Откройте рабочую копию проверенного пакета через dock_prepare с copy_for_edit: true. Путь: '+path;
+        : error.code==='checked_plan_copy_changed'
+          ? 'Для плана нужна рабочая копия без предыдущих изменений. Проверьте состояние копии. Путь: '+path
+          : 'Откройте рабочую копию проверенного пакета через dock_prepare с copy_for_edit: true. Путь: '+path;
       return {isError:true,content:[{type:'text',text:JSON.stringify({
-        status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true,prepared:false,error:{code:error.code,message},
+        status:copyOpened?'BLOCKED':'NOT_APPLIED',effect_possible:copyOpened,cleanup_complete:true,prepared:false,
+        error:{code:error.code,message},
       })}]};
     }
     function ownsUnsavedWorkspace(prepared) {
@@ -745,6 +749,7 @@ export async function createBridge(config, session, { browserTransport: managedB
           let workspace = null;
           if (actionRuntime) {
             const preparation = await dockGate(request.params.name, async () => {
+              checkedPlanWorkspace = undefined;
               const previous = session.metadata.workspacePreparation;
               const blocked = stepRetry?.blockedOperation();
               const requestedPreparation = preparationRequest;
@@ -756,7 +761,7 @@ export async function createBridge(config, session, { browserTransport: managedB
               if (blocked && copyForEdit && preparedCopy && isDeepStrictEqual(requestedPreparation, preparedCopy.request)
                   && isDeepStrictEqual(boundCopyPreparation, held)) {
                 actionRuntime.assertPreparationAllowed();
-                edit = await copies.reusePrepared(preparedCopy.draft, extra.signal, extra.checkedCopySHA256);
+                edit = await copies.reusePrepared(preparedCopy.draft, extra.signal, extra.checkedCopySHA256, extra.checkedCopyPlan);
               }
               if (blocked && !(copyForEdit ? edit : isDeepStrictEqual(requestedPreparation, held))) {
                 const instruction = blocked.retainedDraftChanged
@@ -777,6 +782,7 @@ export async function createBridge(config, session, { browserTransport: managedB
                     edit = await copies.execute('begin', {
                       originalPath:requestedPreparation.package_path,
                       checkedSHA256:extra.checkedCopySHA256,operationId:args.operation_id ?? null,
+                      ...(extra.checkedCopyPlan === true && {checkedPlan:true}),
                     }, extra.signal, packageCopy.copyWriteID?.());
                   }
                   copyOpened = true;
@@ -876,6 +882,13 @@ export async function createBridge(config, session, { browserTransport: managedB
                 if (draft && path !== draft) {
                   session.metadata.workspaceReady = false;
                   throw Error('Prepared workflow is outside the owned agent copy');
+                }
+                if (extra.checkedCopyPlan === true) {
+                  await copies.verifyCheckedDraft({
+                    path: requestedPreparation.package_path, sha256: extra.checkedCopySHA256, plan: true,
+                  }, path, extra.signal, true);
+                  checkedPlanWorkspace = {path, sha256:extra.checkedCopySHA256,
+                    document:state.document_id, workflow:state.workflow_ref.workflow_id, started:false};
                 }
                 if (edit && path === edit.path) preparedCopy = {request:requestedPreparation,draft:edit};
                 else if (path !== boundCopyPreparation?.package_path || !isDeepStrictEqual(requestedPreparation, boundCopyPreparation))
@@ -1519,7 +1532,8 @@ export async function createBridge(config, session, { browserTransport: managedB
       } catch (error) {
         const detail = String(error.message);
         const message = config.apiKey ? maskKnownValues(detail, [config.apiKey]) : detail;
-        if (error instanceof PackageCopyError && error.code==='checked_source_changed') return checkedCopyFailure(error);
+        if (error instanceof PackageCopyError && ['checked_source_changed','checked_plan_copy_changed'].includes(error.code))
+          return checkedCopyFailure(error, copyOpened);
         if (error instanceof PackageCopyError && error.code === 'rollback_path_occupied')
           return {isError:true,content:[{type:'text',text:JSON.stringify({
             code:error.code, path:error.data.path, message:'Исходный путь временного файла копии занят. Оба файла сохранены.',
@@ -1855,12 +1869,18 @@ export async function createBridge(config, session, { browserTransport: managedB
                 throw new PackageCopyError('checked_copy_required',{packagePath:checkedCopy.path});
             }else{
               if(!copies)throw new PackageCopyError('checked_copy_required',{packagePath:checkedCopy.path});
-              const active=session.metadata.workspaceReady===true
-                ? session.metadata.workspacePreparation?.state?.package_ref?.path : undefined;
-              await copies.verifyCheckedDraft(checkedCopy,active,signal);
+              const state=session.metadata.workspaceReady===true ? session.metadata.workspacePreparation?.state : undefined;
+              const active=state?.package_ref?.path;
+              if(checkedCopy.plan===true&&(!checkedPlanWorkspace||checkedPlanWorkspace.path!==active
+                ||checkedPlanWorkspace.sha256!==checkedCopy.sha256||checkedPlanWorkspace.document!==state?.document_id
+                ||checkedPlanWorkspace.workflow!==state.workflow_ref?.workflow_id))
+                throw new PackageCopyError('checked_plan_copy_changed',{packagePath:active??checkedCopy.path});
+              const initialPlanWrite=checkedCopy.plan===true&&!checkedPlanWorkspace.started;
+              await copies.verifyCheckedDraft(checkedCopy,active,signal,initialPlanWrite);
+              if(initialPlanWrite)checkedPlanWorkspace.started=true;
             }
           }catch(error){
-            if(error instanceof PackageCopyError&&['checked_source_changed','checked_copy_required'].includes(error.code))
+            if(error instanceof PackageCopyError&&['checked_source_changed','checked_copy_required','checked_plan_copy_changed'].includes(error.code))
               return checkedCopyFailure(error);
             throw error;
           }
@@ -1906,8 +1926,10 @@ export async function createBridge(config, session, { browserTransport: managedB
           return nodeResultReply(result,{userProfile:true,tool:'dock_node_read'});
         });
       },
-      async prepareCheckedPackage(args,checkedCopySHA256,extra) {
-        return callTool({params:{name:'dock_prepare',arguments:args}},{...extra,checkedCopySHA256});
+      async prepareCheckedPackage(args,checkedCopy,extra) {
+        return callTool({params:{name:'dock_prepare',arguments:args}},{
+          ...extra,checkedCopySHA256:checkedCopy.sha256,checkedCopyPlan:checkedCopy.plan,
+        });
       },
       async prepareLocalPackage(args,pair,extra) {
         if(!userProfile||!actionRuntime||!config.storageDirectories||args?.intent!=='open_package'
