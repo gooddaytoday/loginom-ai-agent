@@ -43,6 +43,15 @@ SOAP_STAGE_THREE_INPUTS = {
     'labels-comments': ['requests.csv'],
     'row-logging': ['requests.csv'],
 }
+# Stage-3 access kit: WSDL path per case; access.csv is rendered per attempt.
+SOAP_ACCESS_SCENARIOS = {
+    'username-password': 'auth/none/basic.wsdl',
+    'basic': 'auth/none/basic.wsdl',
+    'digest': 'auth/none/digest.wsdl',
+    'oauth-token': 'auth/none/bearer.wsdl',
+    'split-wsdl-basic-op-token': 'auth/basic/bearer.wsdl',
+    'same-as-wsdl': 'auth/none/basic.wsdl',
+}
 SCENARIOS = {
     'C1': dict(model_timeout=2700),
     '5-REST': dict(model_timeout=2700),
@@ -107,6 +116,31 @@ def soap_admin_token():
     if result.returncode or not result.stdout:
         raise RuntimeError('SOAP_FIXTURE_TOKEN_UNAVAILABLE')
     return result.stdout
+
+
+def render_soap_access(template, data, destination):
+    """Write data/items.csv and access.csv from soap-fixture.vars; values are never printed."""
+    text = Path(template).read_text(encoding='utf-8')
+    names = sorted(set(re.findall(r'\$\{(FIXTURE_SOAP_[A-Z_]+)\}', text)))
+    try:
+        result = subprocess.run(
+            ['bash', '--noprofile', '--norc', '-c',
+             'source "$1" >/dev/null && shift && for n; do printf "%s=%s\\0" "$n" "${!n}"; done',
+             'soap-fixture', SOAP_FIXTURE_VARS, *names],
+            env={}, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=5,
+        )
+        values = dict(item.split('=', 1) for item in result.stdout.decode('utf-8').split('\0') if '=' in item)
+    except (OSError, UnicodeError, subprocess.TimeoutExpired):
+        raise RuntimeError('SOAP_ACCESS_VARS_UNAVAILABLE') from None
+    if result.returncode or any(not values.get(n) or re.search(r'[",\r\n]', values[n]) for n in names):
+        raise RuntimeError('SOAP_ACCESS_VARS_UNAVAILABLE')
+    destination = Path(destination)
+    destination.mkdir(mode=0o700)
+    shutil.copyfile(Path(data) / 'items.csv', destination / 'items.csv')
+    fd = os.open(destination / 'access.csv', os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, 'w', encoding='utf-8', newline='') as handle:
+        handle.write(re.sub(r'\$\{(FIXTURE_SOAP_[A-Z_]+)\}', lambda m: values[m.group(1)], text))
+    return destination
 
 
 def soap_admin(run_id, token, *, reset=False):
@@ -1037,6 +1071,12 @@ def scenario(name, case_root=None, *, cases=None):
         task, expected, input_file, wsdl = SOAP_SCENARIOS[name]
         return dict(source=src, prompt=src / task, data=src / 'data', base=None,
                     input_files=[input_file], expected_name=expected, soap_wsdl=wsdl)
+    if name.startswith('soap-access-') and name[12:] in SOAP_ACCESS_SCENARIOS:
+        node = REPO / 'docs/node-development/nodes/integration-soaprequest'
+        src = node / 'acceptance/stage3-access' / name[12:]
+        return dict(source=src, prompt=src / 'task.md', data=src / 'data', base=None,
+                    input_files=['items.csv', 'access.csv'], expected_name='expected.json', oracle=src / 'oracle.py',
+                    soap_wsdl=SOAP_ACCESS_SCENARIOS[name[12:]], soap_access=node / 'fixtures/stage3-access/access.template.csv')
     if name.startswith('soap-') and name[5:] in SOAP_STAGE_THREE_INPUTS:
         case = name[5:]
         src = REPO / 'docs/node-development/nodes/integration-soaprequest/acceptance/stage3' / case
@@ -2601,6 +2641,8 @@ class Runner:
         prompt = spec['prompt'].read_text().replace('{{PACKAGE_PATH}}', package)
         if spec.get('soap_wsdl'):
             prompt = soap_prompt(prompt, self.current['soap_run_id'], spec['soap_wsdl'])
+        if spec.get('soap_access'):
+            spec['data'] = render_soap_access(spec['soap_access'], spec['data'], folder / 'soap-access')
         if spec.get('native_server_import'):
             spec['data'] = folder / 'server-inputs'
             source = spec['data'] / spec['input_files'][0]

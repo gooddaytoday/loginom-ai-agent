@@ -1999,6 +1999,49 @@ while b'\x04' not in data: data+=os.read(sys.stdin.fileno(),4096)
                     self.assertIn(f'{base}/broken.wsdl', prompt)
                 self.assertEqual([o['output_port'] for o in runner.expected_for(case, '/test/soap.lgp')['outputs']], [0])
 
+    def test_soap_access_catalog(self):
+        wsdls = {'username-password': 'auth/none/basic.wsdl', 'basic': 'auth/none/basic.wsdl',
+                 'digest': 'auth/none/digest.wsdl', 'oauth-token': 'auth/none/bearer.wsdl',
+                 'split-wsdl-basic-op-token': 'auth/basic/bearer.wsdl', 'same-as-wsdl': 'auth/none/basic.wsdl'}
+        for name, wsdl in wsdls.items():
+            with self.subTest(name=name):
+                case = runner.scenario('soap-access-' + name)
+                self.assertEqual(case['source'].name, name)
+                self.assertEqual((case['soap_wsdl'], case['input_files']), (wsdl, ['items.csv', 'access.csv']))
+                self.assertEqual(case['soap_access'].name, 'access.template.csv')
+                self.assertTrue(case['oracle'].is_file())
+                prompt = runner.soap_prompt(case['prompt'].read_text(), 'test-attempt', case['soap_wsdl'])
+                self.assertIn(f'https://soap.kartamyshev.dev/runs/test-attempt/soap/{wsdl}', prompt)
+                self.assertNotIn('s3a-', prompt)
+                self.assertEqual([o['output_port'] for o in runner.expected_for(case, '/test/soap.lgp')['outputs']], [0])
+
+    def test_soap_access_csv_is_rendered_privately_from_fixture_vars(self):
+        case = runner.scenario('soap-access-split-wsdl-basic-op-token')
+        names = ['WSDL_USERNAME', 'WSDL_PASSWORD', 'WSDL_TOKEN', 'OPERATION_USERNAME', 'OPERATION_PASSWORD', 'OPERATION_TOKEN']
+        values = {'FIXTURE_SOAP_' + n: 'unit-' + n.lower().replace('_', '-') for n in names}
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            vars_file = root / 'fixture.vars'
+            vars_file.write_text(''.join(f'{k}="{v}"\n' for k, v in values.items()) + 'FIXTURE_ADMIN_TOKEN=unit-admin\n')
+            out, err = io.StringIO(), io.StringIO()
+            with patch.object(runner, 'SOAP_FIXTURE_VARS', vars_file), redirect_stdout(out), redirect_stderr(err):
+                data = runner.render_soap_access(case['soap_access'], case['data'], root / 'attempt')
+            self.assertEqual(out.getvalue() + err.getvalue(), '')
+            self.assertEqual(data.stat().st_mode & 0o777, 0o700)
+            self.assertEqual((data / 'access.csv').stat().st_mode & 0o777, 0o600)
+            self.assertEqual((data / 'items.csv').read_bytes(), (case['data'] / 'items.csv').read_bytes())
+            rows = list(csv.DictReader(io.StringIO((data / 'access.csv').read_text(encoding='utf-8'))))
+            self.assertEqual([(r['Purpose'], r['Username'], r['Password'], r['Token']) for r in rows],
+                             [('wsdl', 'unit-wsdl-username', 'unit-wsdl-password', 'unit-wsdl-token'),
+                              ('operation', 'unit-operation-username', 'unit-operation-password', 'unit-operation-token')])
+            self.assertNotIn('unit-admin', (data / 'access.csv').read_text())
+            for broken in ('FIXTURE_SOAP_WSDL_TOKEN=""\n', 'FIXTURE_SOAP_WSDL_TOKEN="a,b"\n'):
+                vars_file.write_text(''.join(f'{k}="{v}"\n' for k, v in values.items()) + broken)
+                with patch.object(runner, 'SOAP_FIXTURE_VARS', vars_file), \
+                        self.assertRaisesRegex(RuntimeError, '^SOAP_ACCESS_VARS_UNAVAILABLE$'):
+                    runner.render_soap_access(case['soap_access'], case['data'], root / 'refused')
+                self.assertFalse((root / 'refused').exists())
+
     def test_soap_start_requires_cold_and_fixture_vars_before_spawning(self):
         cases = (([], 'SOAP_COLD_REQUIRED'), (['--cold'], 'SOAP_FIXTURE_VARS_MISSING'))
         for flags, error in cases:

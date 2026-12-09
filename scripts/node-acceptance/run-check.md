@@ -639,6 +639,14 @@ CSV и cold проверяют одну строку ErrorCode/HttpStatusCode, S
 | `soap-labels-comments` | `requests.csv` | `sum.wsdl` |
 | `soap-row-logging` | `requests.csv` | `sum.wsdl` |
 
+Комплект доступа этапа 3 — `soap-access-<сценарий>` из
+`acceptance/stage3-access/`: `username-password`, `basic`, `digest`, `oauth-token`,
+`split-wsdl-basic-op-token`, `same-as-wsdl`. Модель получает `items.csv` и `access.csv`.
+`access.csv` раннер собирает в каталоге попытки `soap-access/` (0700, файл 0600)
+из `fixtures/stage3-access/access.template.csv` и переменных `FIXTURE_SOAP_*`
+файла `soap-fixture.vars`. Значения не печатаются. Пустое значение или значение
+с запятой, кавычкой или переводом строки даёт `SOAP_ACCESS_VARS_UNAVAILABLE`.
+
 Поле `soap_wsdl` в сценарии задаёт путь WSDL относительно
 `https://soap.kartamyshev.dev/runs/{run_id}/soap`. Для пакета со сценарием
 `soap_wsdl` обязателен `--cold`. Без него `start` возвращает `SOAP_COLD_REQUIRED`.
