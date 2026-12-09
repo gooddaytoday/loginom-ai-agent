@@ -1,8 +1,9 @@
 import { expect, test } from "bun:test"
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises"
+import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { tmpdir } from "node:os"
 import { cliCredentials } from "../src/connection/cli-credentials"
+import { cliKeychain } from "../src/connection/cli-keychain"
 import { credentials, type CredentialCodec, type Secrets } from "../src/connection/credentials"
 import { connectionStore } from "../src/connection/connection-store"
 
@@ -207,4 +208,85 @@ test.skipIf(process.platform !== "win32")(
     expect(await codec.decode(protectedValue)).toEqual(value)
   },
   60_000,
+)
+
+test("keychain connection store recovers metadata when the profile key is missing", async () => {
+  const root = await mkdtemp(join(tmpdir(), "loginom-keychain-missing-"))
+  let keyVersion = 1
+  const keyMissing = { value: false }
+  const codec: CredentialCodec = {
+    encode({ apiKey, password }) {
+      keyMissing.value = false
+      return {
+        format: "loginom-cli-secrets-v1",
+        protection: "keychain",
+        payload: JSON.stringify({ keyVersion, apiKey, password }),
+      }
+    },
+    decode(value) {
+      if (keyMissing.value) throw Error("LOGINOM_CREDENTIAL_KEY_MISSING")
+      if (!("format" in value) || value.protection !== "keychain") throw Error("LOGINOM_CREDENTIAL_FORMAT_INVALID")
+      const parsed = JSON.parse(value.payload) as { keyVersion: number; apiKey: string; password: string }
+      if (parsed.keyVersion !== keyVersion) throw Error("LOGINOM_CREDENTIAL_FORMAT_INVALID")
+      return { apiKey: parsed.apiKey, password: parsed.password }
+    },
+  }
+  const initialRecord = {
+    generation: 1,
+    revision: 1,
+    url: "https://loginom.example.test/",
+    username: "analyst",
+    apiKey: "fixture-key",
+    password: "fixture-password",
+  }
+  try {
+    const store = connectionStore(root, codec)
+    await store.stage(initialRecord)
+    await store.activate(1)
+    keyMissing.value = true
+
+    expect(await store.restore()).toEqual({
+      missingKey: {
+        generation: initialRecord.generation,
+        revision: initialRecord.revision,
+        url: initialRecord.url,
+        username: initialRecord.username,
+      },
+    })
+
+    keyVersion = 2
+    const replacement = { ...initialRecord, generation: 2, revision: 2, password: "replacement-password" }
+    await store.savePending(replacement, initialRecord.generation)
+    expect(await store.restore()).toEqual({
+      missingKey: {
+        generation: initialRecord.generation,
+        revision: initialRecord.revision,
+        url: initialRecord.url,
+        username: initialRecord.username,
+      },
+    })
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test.skipIf(process.platform !== "darwin")(
+  "cliKeychain distinguishes a missing key (exit 2) from unavailable Keychain (exit 1)",
+  async () => {
+    const root = await mkdtemp(join(tmpdir(), "loginom-keychain-exit-"))
+    const resources = join(root, "resources")
+    const helper = join(resources, "bin/loginom-keychain")
+    try {
+      await mkdir(join(resources, "bin"), { recursive: true })
+      await writeFile(helper, "#!/bin/sh\nexit 2\n")
+      await chmod(helper, 0o755)
+      await expect(cliKeychain(root, resources, false)).rejects.toThrow("LOGINOM_CREDENTIAL_KEY_MISSING")
+      await expect(cliKeychain(root, resources, true)).rejects.toThrow("LOGINOM_CREDENTIAL_PROTECTION_UNAVAILABLE")
+
+      await writeFile(helper, "#!/bin/sh\nexit 1\n")
+      await expect(cliKeychain(root, resources, false)).rejects.toThrow("LOGINOM_CREDENTIAL_PROTECTION_UNAVAILABLE")
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  },
 )

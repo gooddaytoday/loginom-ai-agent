@@ -310,7 +310,7 @@ type StatusRead = { statusRead?: { pendingRefresh?: ReturnTrigger } }
 
 type State = { attempt: number } & (
   | { type: "disposed" }
-  | { type: "unavailable"; issue?: "secretServiceUnavailable" }
+  | { type: "unavailable"; issue?: "secretServiceUnavailable" | "keychainUnavailable" }
   | (StatusRead & { type: "loading"; until: number; starting: boolean })
   | (Form & { type: "editing"; issue?: Issue | "restoreTimedOut"; submitted?: Submitted })
   | (Form & { type: "checking"; submit: "check" | "save" })
@@ -364,7 +364,7 @@ function form(status: ConnectionStatus): Form {
       url: status.url,
       username: status.username,
       password: "",
-      noPassword: !status.hasPassword && !status.secretServiceKeyMissing,
+      noPassword: !status.hasPassword && !status.secretServiceKeyMissing && !status.keychainKeyMissing,
     },
   }
 }
@@ -605,7 +605,11 @@ function advance(state: State, event: Event): Transition {
       const reply = event.result
       const result = !reply || "state" in reply ? ({ ok: false, issue: "unavailable" } as const) : reply
 
-      if (state.type === "loading" && !result.ok && result.issue === "secretServiceUnavailable")
+      if (
+        state.type === "loading" &&
+        !result.ok &&
+        (result.issue === "secretServiceUnavailable" || result.issue === "keychainUnavailable")
+      )
         return { state: { type: "unavailable", attempt, issue: result.issue }, effects: [] }
 
       if (state.type === "loading" && event.now >= state.until)
@@ -757,6 +761,8 @@ function message(state: State) {
 
   if (state.status.secretServiceKeyMissing) return "secretServiceKeyMissing"
 
+  if (state.status.keychainKeyMissing) return "keychainKeyMissing"
+
   if (state.status.failed) return "activationFailed"
 
   if (state.status.state === "ready" && state.status.application?.state === "applied") return "applied"
@@ -798,6 +804,7 @@ export function view(state: State) {
       issue === "restoreTimedOut" ||
       issue === "unavailable" ||
       issue === "secretServiceUnavailable" ||
+      issue === "keychainUnavailable" ||
       issue === "changed" ||
       issue === "expired" ||
       issue === "saveFailed" ||
@@ -819,8 +826,10 @@ export function view(state: State) {
       (state.type === "editing" &&
         (state.status.recoveryPending ||
           state.status.secretServiceKeyMissing ||
+          state.status.keychainKeyMissing ||
           waiting(state.status) ||
           issue === "secretServiceUnavailable" ||
+          issue === "keychainUnavailable" ||
           issue === "unavailable" ||
           issue === "changed" ||
           issue === "saveFailed")),

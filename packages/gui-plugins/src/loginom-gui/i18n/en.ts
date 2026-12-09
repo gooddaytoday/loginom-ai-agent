@@ -797,6 +797,10 @@ export default {
     "Secure password storage is unavailable. Make sure secret-tool is installed (Ubuntu/Debian: libsecret-tools; Fedora: libsecret), unlock your session’s keyring, then click Reload connection.",
   secretServiceKeyMissing:
     "The key for the saved Loginom password is missing from your session’s keyring. Enter your password again and save the connection.",
+  keychainUnavailable:
+    "macOS Keychain denied access to the saved Loginom key (the keychain is locked or the app was installed with a different signature). Unlock the login keychain or remove the old com.loginom.aiagent.cli.profile-key.v1 item in Keychain Access, then click Reload connection.",
+  keychainKeyMissing:
+    "The macOS Keychain key for the saved Loginom password is missing. Enter your password again and save the connection.",
   permissionDeniedBySettings: "Action denied in settings",
   permissionsOpen: "Open Permissions",
   permissionsTitle: "Permissions",

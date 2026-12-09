@@ -26,6 +26,15 @@ int main(void) {
     query[(__bridge id)kSecMatchLimit] = (__bridge id)kSecMatchLimitOne;
     CFTypeRef found = NULL;
     OSStatus status = SecItemCopyMatching((__bridge CFDictionaryRef)query, &found);
+    if (status == errSecItemNotFound && !create) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+      SecKeychainStatus kcStatus = 0;
+      OSStatus statusResult = SecKeychainGetStatus(NULL, &kcStatus);
+      if (statusResult == errSecSuccess && (kcStatus & kSecUnlockStateStatus)) return 2;
+#pragma clang diagnostic pop
+      return 1;
+    }
     if (status == errSecItemNotFound && create) {
       unsigned char bytes[32];
       if (SecRandomCopyBytes(kSecRandomDefault, sizeof(bytes), bytes) != errSecSuccess) return 1;

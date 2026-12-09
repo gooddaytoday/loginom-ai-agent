@@ -47,7 +47,11 @@ export function connectionSettings(
       ...(view.application ? { application: view.application } : {}),
       ...(view.browser ? { browser: view.browser } : {}),
       failed: !!view.failure || view.state === "recoverable-error" || view.browser?.state === "failed",
-      ...(view.failure === "LOGINOM_CREDENTIAL_KEY_MISSING" ? { secretServiceKeyMissing: true } : {}),
+      ...(view.failure === "LOGINOM_CREDENTIAL_KEY_MISSING"
+        ? process.platform === "darwin"
+          ? { keychainKeyMissing: true as const }
+          : { secretServiceKeyMissing: true as const }
+        : {}),
       ...(publicStandDisabled ? { publicStandDisabled: true } : {}),
       ...(view.browser?.state === "failed" ? { browserFailed: true } : {}),
       recoveryPending: !!view.recoveries?.length,
@@ -147,7 +151,9 @@ function issue(error: unknown, fallback: Issue): Issue {
     case "LOGINOM_VALIDATION_EXPIRED":
       return "expired"
     case "LOGINOM_CREDENTIAL_PROTECTION_UNAVAILABLE":
-      return process.platform === "linux" ? "secretServiceUnavailable" : fallback
+      if (process.platform === "linux") return "secretServiceUnavailable"
+      if (process.platform === "darwin") return "keychainUnavailable"
+      return fallback
     default:
       return fallback
   }

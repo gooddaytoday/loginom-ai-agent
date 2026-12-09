@@ -42,6 +42,14 @@ function usesSecretService(record: ConnectionRecord) {
   return "protection" in record.secrets && record.secrets.protection === "secret-service"
 }
 
+function usesKeychain(record: ConnectionRecord) {
+  return "protection" in record.secrets && record.secrets.protection === "keychain"
+}
+
+function usesProtectedProfileKey(record: ConnectionRecord) {
+  return usesSecretService(record) || usesKeychain(record)
+}
+
 // Only the owning host accesses this directory; it is outside renderer stores.
 export function connectionStore(directory: string, codec: CredentialCodec = credentials(process.platform)) {
   const activePath = join(directory, "connection.json")
@@ -287,9 +295,9 @@ export function connectionStore(directory: string, codec: CredentialCodec = cred
     try {
       return { kind: "active", active: await decodeRecord(record) } as const
     } catch (error) {
+      const recoverable = (codec.retireDesktopSecrets && usesSecretService(record)) || usesKeychain(record)
       if (
-        !codec.retireDesktopSecrets ||
-        !usesSecretService(record) ||
+        !recoverable ||
         !(error instanceof Error) ||
         (error.message !== "LOGINOM_CREDENTIAL_KEY_MISSING" &&
           !(record.secretServiceKeyLost && error.message === "LOGINOM_CREDENTIAL_FORMAT_INVALID"))
@@ -345,9 +353,9 @@ export function connectionStore(directory: string, codec: CredentialCodec = cred
       if (record?.activationStarted) return { interruptedGeneration: record.generation }
       if (!record || record.generation <= activeGeneration) return
       if (requireSecretService) {
-        if (!usesSecretService(record)) return
+        if (!usesProtectedProfileKey(record)) return
         const staged = await read(generationPath(record.generation))
-        if (staged && !usesSecretService(staged)) return
+        if (staged && !usesProtectedProfileKey(staged)) return
       }
       // Claim older records and clean-shutdown handoffs before returning a candidate to activate.
       const candidate = await decodeRecord(record)

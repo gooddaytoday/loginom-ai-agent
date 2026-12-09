@@ -199,6 +199,33 @@ test.skipIf(process.platform !== "linux")(
   },
 )
 
+test.skipIf(process.platform !== "darwin")(
+  "macOS settings distinguish an unavailable Keychain, and Retry reads the profile again",
+  async () => {
+    const settings = connectionSettings(async (method) => {
+      const failure = "LOGINOM_CREDENTIAL_PROTECTION_UNAVAILABLE"
+      if (method === "connection.settings.save") throw Error(failure)
+      return {
+        revision: 0,
+        generation: 0,
+        url: "https://loginom.example/app/",
+        username: "analyst",
+        folder: "/analyst",
+        hasPassword: false,
+        state: "recoverable-error",
+        failure: method === "connection.read" ? "LOGINOM_CREDENTIAL_KEY_MISSING" : failure,
+      }
+    })
+    const expected = { ok: false, issue: "keychainUnavailable" } as const
+    expect(await settings.status()).toEqual(expected)
+    expect(await settings.save({ revision: 0, validationId: "checked" })).toEqual(expected)
+    const retried = await settings.status({ retryProfile: true })
+    expect(await ConnectionSettingsRpc.methods.status.output["~standard"].validate(retried)).toMatchObject({
+      value: { ok: true, value: { keychainKeyMissing: true, failed: true, hasPassword: false } },
+    })
+  },
+)
+
 test("settings reject URL parameters before calling the Host and pass the active check signal", async () => {
   let called: AbortSignal | undefined
   const settings = connectionSettings(async (_method, _input, _timeout, signal) => {

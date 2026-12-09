@@ -189,6 +189,25 @@ test("settings still ask for a new password after activation fails with a lost k
   expect(view(submitted.state).fieldErrors.password).toBe("passwordRequired")
 })
 
+test("settings ask for a new password when the macOS Keychain key is missing", () => {
+  const state = form({
+    ...fresh,
+    revision: 2,
+    state: "recoverable-error",
+    failed: true,
+    keychainKeyMissing: true,
+  })
+
+  expect(view(state)).toMatchObject({
+    message: "keychainKeyMissing",
+    draft: { password: "", noPassword: false },
+    retry: true,
+  })
+  const submitted = check(state)
+  expect(submitted.effects).toEqual([])
+  expect(view(submitted.state).fieldErrors.password).toBe("passwordRequired")
+})
+
 test("a rejected password stays on its field and allows another check", () => {
   const checking = check().state
 
@@ -377,15 +396,17 @@ test("unavailable, changed targets and disposal ignore late completions", () => 
 })
 
 test("the form displays the secure storage issue on startup and after Save", () => {
-  const result = { ok: false, issue: "secretServiceUnavailable" } as const
-  const loading = transition(initial, { type: "target", available: true, now: 1000 }).state
-  const failed = transition(loading, { type: "status", attempt: loading.attempt, now: 2000, result }).state
-  expect(view(failed)).toMatchObject({ issue: result.issue, retry: true })
+  for (const issue of ["secretServiceUnavailable", "keychainUnavailable"] as const) {
+    const result = { ok: false, issue } as const
+    const loading = transition(initial, { type: "target", available: true, now: 1000 }).state
+    const failed = transition(loading, { type: "status", attempt: loading.attempt, now: 2000, result }).state
+    expect(view(failed)).toMatchObject({ issue: result.issue, retry: true, loading: false })
 
-  const checking = transition(form(), { type: "submit", submit: "save", now: 1000 }).state
-  const saving = transition(checking, { type: "checked", attempt: checking.attempt, result: validation }).state
-  const refused = transition(saving, { type: "saved", attempt: saving.attempt, now: 2000, result }).state
-  expect(view(refused)).toMatchObject({ issue: result.issue, busy: false, connected: undefined })
+    const checking = transition(form(), { type: "submit", submit: "save", now: 1000 }).state
+    const saving = transition(checking, { type: "checked", attempt: checking.attempt, result: validation }).state
+    const refused = transition(saving, { type: "saved", attempt: saving.attempt, now: 2000, result }).state
+    expect(view(refused)).toMatchObject({ issue: result.issue, busy: false, connected: undefined })
+  }
 })
 
 test("the saved password can only be reused for its own Loginom address and user", () => {

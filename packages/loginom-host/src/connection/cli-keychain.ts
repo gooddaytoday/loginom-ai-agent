@@ -21,6 +21,10 @@ export async function cliKeychain(root: string, resources: string, create: boole
         encoding: "utf8",
       },
       (error, stdout) => {
+        if (!create && error && "code" in error && error.code === 2) {
+          reject(Error("LOGINOM_CREDENTIAL_KEY_MISSING"))
+          return
+        }
         if (error || !/^[A-Za-z0-9+/]{43}=$/.test(stdout)) {
           reject(Error("LOGINOM_CREDENTIAL_PROTECTION_UNAVAILABLE"))
           return

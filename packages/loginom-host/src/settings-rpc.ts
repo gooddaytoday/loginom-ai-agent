@@ -14,6 +14,7 @@ export const Status = Loginom.View.mapFields((fields) => ({
   recoveryPending: Schema.optionalKey(Schema.Boolean),
   recoveryToken: Schema.optionalKey(Schema.String),
   secretServiceKeyMissing: Schema.optionalKey(Schema.Literal(true)),
+  keychainKeyMissing: Schema.optionalKey(Schema.Literal(true)),
   pendingCleanupFailed: Schema.optionalKey(Schema.Literal(true)),
   pendingOutcome: Schema.optionalKey(Schema.Literals([
     "pendingResumeFailed", "pendingNotApplied", "pendingWriteFailed", "pendingCleanupFailed",
@@ -63,6 +64,7 @@ export const Issue = Schema.Literals([
   "expired",
   "saveFailed",
   "secretServiceUnavailable",
+  "keychainUnavailable",
   "acknowledgeFailed",
   "recoverFailed",
 ])
