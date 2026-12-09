@@ -165,6 +165,17 @@ async function exerciseClone(t,{fault,kind='filter',limits,offscreen=false}={}) 
       assert.equal(after.nodes.length,before.nodes.length);
       return;
     }
+    if (fault?.endsWith(' SVG line')) {
+      assert.deepEqual(model.FDiagram.FLinks.FCollection.slice(-2).map(link=>link.FGuid),
+        ['cloned-link-0','cloned-link-1']);
+      const missing=linkTid('Left',2,'Join@0-0',0);
+      const present=linkTid('Right',0,'Join@0-0',1);
+      const rendered=[...graph.container.querySelectorAll('[data-tid]')].filter(e=>e.style.visibility!=='hidden');
+      assert.deepEqual(rendered.map(e=>e.getAttribute('data-tid')).filter(tid=>tid===missing||tid===present),[present]);
+      assert.deepEqual(clicks,[node.FGuid]);
+      assert.equal(result?.status,'AMBIGUOUS',JSON.stringify(result));
+      assert.match(result.error.message,/deadline elapsed/);
+    }
     if (fault && fault!=='reset join settings') {
       assert.equal(result?.status,'AMBIGUOUS',JSON.stringify(result));
       assert.equal(result.effect_possible,true);
@@ -202,6 +213,10 @@ async function exerciseClone(t,{fault,kind='filter',limits,offscreen=false}={}) 
 }
 
 test('SCN-07 clones a selected JoinData node through the same user tool', async t=>exerciseClone(t,{kind:'join'}));
+for (const fault of ['missing SVG line','detached SVG line','unidentified SVG line','hidden SVG line']) {
+  test('SCN-07 keeps a two-input JoinData clone pending with '+fault,
+    async t=>exerciseClone(t,{kind:'join',fault}));
+}
 test('SCN-07 keeps a JoinData clone with swapped inputs pending',
   async t=>exerciseClone(t,{kind:'join',fault:'swapped inputs'}));
 test('SCN-07 keeps a JoinData clone pending when SVG inputs disagree with native indexes',
@@ -271,6 +286,7 @@ function installNativeClone(page,model,byTid,node,tid,{fault,example}) {
   const form=page.add('div',prefix+';ModelForm','',{x:0,y:0,width:0,height:0});
   graph.container.remove();
   form.append(graph.container);
+  const svg=page.add('svg',null,'',{x:0,y:0,width:0,height:0},graph.container);
   model.FView={el:{dom:form}};
   model.FCreateDraggedNodeStarted=false;
   model.FDraggingOverGraph=false;
@@ -322,10 +338,17 @@ function installNativeClone(page,model,byTid,node,tid,{fault,example}) {
       for (const [source,output,input,portKind] of example.inputs) {
         const cloneInput=['swapped inputs','swapped SVG inputs'].includes(fault)?1-input:input;
         const drawing=page.add('path',linkTid(fault==='different source'?example.label:source,output,label,cloneInput,portKind),'',
-          {x:440,y:120+input*12,width:45,height:10});
+          {x:440,y:120+input*12,width:45,height:0},svg);
+        drawing.checkVisibility=()=>drawing.style.visibility!=='hidden';
         const edge=diagram.FLinks.FCollection.at(-1);
         edge.FGuid='cloned-link-'+input;
         edge.FTargetPort.FPortIndex=fault==='swapped SVG inputs'?input:cloneInput;
+        if (input===0) {
+          if (fault==='missing SVG line' || fault==='detached SVG line') drawing.remove();
+          if (fault==='missing SVG line') page.graphModels.get(graph.container).states.delete(edge.FCell);
+          if (fault==='unidentified SVG line') delete drawing.attrs['data-tid'];
+          if (fault==='hidden SVG line') drawing.style.visibility='hidden';
+        }
         if (input===0 && fault==='different SVG source') drawing.attrs['data-tid']=linkTid('Right',0,label,cloneInput);
         if (input===0 && fault==='different SVG output') drawing.attrs['data-tid']=linkTid(source,0,label,cloneInput);
         if (portKind==='Connection') edge.FTargetPort.FSubType=6;

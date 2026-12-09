@@ -143,7 +143,7 @@ async function cloneNode(page,task,readGraph,sameGraph,inspectSurface,types) {
         foreign_links:after.foreign_links.filter(tid=>!newDrawings.has(tid))}))
         throw Error('The clone changed an unexpected part of the graph');
 
-      // Native synchronization can expose the new node before all its edges.
+      // Native synchronization can expose the new node and its edges before the lines render.
       const actual=inputs(incoming);
       const unmatched=[...expected];
       for (const link of actual) {
@@ -151,7 +151,7 @@ async function cloneNode(page,task,readGraph,sameGraph,inspectSurface,types) {
         if (index<0) throw Error('The clone has an unexpected incoming connection');
         unmatched.splice(index,1);
       }
-      if (unmatched.length) return null;
+      if (unmatched.length || incoming.some(link=>!link.drawingVisible)) return null;
       if (!(await inspect('select'))?.single) throw Error('The original node is no longer the sole selection');
       if (verifiedGraph && sameGraph(verifiedGraph,after)) return {cloneId,linkIds};
       // Let the native graph finish settling the clone's links and position.
@@ -246,11 +246,16 @@ function inspectSurface({task,control}) {
     };
     const result=links.map(({FGuid,FSourcePort,FTargetPort,FCell})=>{
       const output=endpoint(FSourcePort,1), input=endpoint(FTargetPort,0);
-      const tid=graph.view.getState(FCell)?.shape?.node?.getAttribute('data-tid')??null;
+      const drawing=graph.view.getState(FCell)?.shape?.node;
+      const tid=drawing?.getAttribute('data-tid')??null;
       const drawingMatches=output.indexMatches && input.indexMatches
         && (tid===null || (output.drawnEnd!==null && input.drawnEnd!==null && tid===graphPrefix+output.drawnEnd+'|'+input.drawnEnd));
+      const drawingBox=tid && drawing.getBoundingClientRect();
+      const drawingVisible=!!drawingBox && (drawingBox.width>0 || drawingBox.height>0)
+        && graph.container.contains(drawing.closest('svg'))
+        && drawing.checkVisibility({opacityProperty:true,visibilityProperty:true});
       return {id:FGuid,source:FSourcePort.parent.FGuid,output:output.identity,
-        target:FTargetPort.parent.FGuid,input:input.identity,tid,drawingMatches};
+        target:FTargetPort.parent.FGuid,input:input.identity,tid,drawingMatches,drawingVisible};
     });
     if (result.some(link=>typeof link.id!=='string'||!link.id) || new Set(result.map(link=>link.id)).size!==result.length)
       throw Error('Native link identities are incomplete');
