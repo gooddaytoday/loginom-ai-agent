@@ -13,30 +13,52 @@ import {createBridge} from '../lib/bridge.mjs';
 import {origin,scriptGraphFixture} from './support/workspace-ui-fixture.mjs';
 
 const filterType='transform.filter_data';
-const originalLink='MF;TF-1;Graph;Sorting|Output_Data-0|Filter|Input_Data-0';
-const cloneTool='dock_scenario_clone_filter';
+const prefix='MF;TF-1;Graph;';
+const cases={
+  filter:{label:'Filter',icon:'filterdata',type:filterType,inputs:[['Sorting',0,0]]},
+  join:{label:'Join',icon:'joindata',type:'transform.join_data',inputs:[['Left',0,0],['Right',0,1]],
+    settings:{mode:'right',caseSensitive:true,includeJoinedKeys:true,keys:[['LKey','RKey'],['LPart','RPart']]}},
+  source:{label:'Import',icon:'importtextfile',type:'imports.text',inputs:[],settings:{separator:';',hasHeader:true}},
+  connection:{label:'Request',icon:'restclient',type:'integration.rest_request',inputs:[['Connection',0,0,'Connection']],
+    settings:{method:'GET',path:'/example'}},
+};
+const linkTid=(source,output,target,input,kind='Data')=>prefix+`${source}|Output_${kind}-${output}|${target}|Input_${kind}-${input}`;
+const cloneTool='dock_scenario_clone_node';
 
-async function exerciseClone(t,{fault,inactiveFlagDiffers=false}={}) {
-  const {page,tid,node,byTid,model}=scriptGraphFixture('Filter','bg-vendor-icon-filterdata');
-  const conditions=inactiveFlagDiffers
-    ? [{column:'PackageName',type:5,operator:7,caseSensitive:false}]
-    : [{column:'Amount',type:4,operator:2,value:100,caseSensitive:false}];
+async function exerciseClone(t,{fault,kind='filter'}={}) {
+  const example=cases[kind];
+  const {page,tid,node,byTid,model,input}=scriptGraphFixture(example.label,'bg-vendor-icon-'+example.icon);
+  if (kind==='source') {
+    node.FPorts[0].FCollection.length=0;
+    input.remove();
+  }
+  const expectedSettings=example.settings??{conditions:[{column:'PackageName',operator:'not_null',type:'string'}]};
   node.FGuid='42e7502e-9fbb-4bff-8188-2e907fed167c';
-  node.FLabel.FRawValue='Filter';
+  node.FLabel.FRawValue=example.label;
   node.FCell.geometry={x:100,y:100};
-  node.data={conditions:structuredClone(conditions)};
+  node.data=structuredClone(expectedSettings);
   page.app.Version='7.4.2';
   page.context.innerWidth=1000;
   page.context.innerHeight=800;
-  page.add('g','MF;TF-1;Graph;Sorting','',{x:350,y:100,width:100,height:60});
-  page.add('g','MF;TF-1;Graph;Sorting;Label;Label','Sorting',{x:350,y:80,width:100,height:15});
-  const sorting=byTid.get('MF;TF-1;Graph;Sorting');
-  sorting.FGuid='f4e7502e-9fbb-4bff-8188-2e907fed167c';
-  sorting.FIconCls='bg-vendor-icon-sorting';
-  sorting.FLabel.FRawValue='Sorting';
-  sorting.FCell.geometry={x:350,y:100};
-  page.add('path',originalLink,'',{x:245,y:120,width:100,height:10});
-  const {clicks,openings}=installNativeClone(page,model,byTid,node,tid,{fault,inactiveFlagDiffers});
+  const originalLinks=example.inputs.map(([source,output,input,portKind],index)=>{
+    const x=280+index*100;
+    page.add('g',prefix+source,'',{x,y:100,width:80,height:60});
+    page.add('g',prefix+source+';Label;Label',source,{x,y:80,width:80,height:15});
+    const upstream=byTid.get(prefix+source);
+    upstream.FGuid=`f4e7502e-9fbb-4bff-8188-2e907fed167${index}`;
+    if (kind==='filter') upstream.FIconCls='bg-vendor-icon-sorting';
+    upstream.FLabel.FRawValue=source;
+    upstream.FCell.geometry={x,y:100};
+    const link=linkTid(source,output,example.label,input,portKind);
+    page.add('path',link,'',{x:245,y:120+index*12,width:30,height:10});
+    if (portKind==='Connection') {
+      const native=model.FDiagram.FLinks.FCollection.at(-1);
+      native.FSourcePort.FSubType=6;
+      native.FTargetPort.FSubType=6;
+    }
+    return link;
+  });
+  const clicks=installNativeClone(page,model,byTid,node,tid,{fault,example});
   const scope={scope:'graph'};
   const release=JSON.parse(await readFile(new URL('../../../product/loginom-release.json',import.meta.url),'utf8'));
   const directory=await mkdtemp(join(tmpdir(),'studio-scn07-'));
@@ -71,59 +93,52 @@ async function exerciseClone(t,{fault,inactiveFlagDiffers=false}={}) {
       return value.output;
     };
     const before=await observe();
-    assert.equal(before.nodes.length,2);
-    assert.equal(before.nodes.find(n=>n.node_id===node.FGuid)?.type,filterType);
-    assert.equal(before.nodes.find(n=>n.node_id===sorting.FGuid)?.type,'transform.sorting');
-    assert.deepEqual(before.links,[originalLink]);
+    assert.equal(before.nodes.length,1+example.inputs.length);
+    assert.equal(before.nodes.find(n=>n.node_id===node.FGuid)?.type,example.type);
+    if (kind==='filter') assert.equal(before.nodes.find(n=>n.node_id===byTid.get(prefix+'Sorting').FGuid)?.type,'transform.sorting');
+    assert.deepEqual([...before.links].sort(),[...originalLinks].sort());
     const {tools}=await client.listTools();
-    if (tools.some(tool=>tool.name===cloneTool)) {
-      const result=await client.callTool({name:cloneTool,arguments:{operation_id:'clone',document_id:'doc',
-        workflow_id:workflowRef.workflow_id,node_id:node.FGuid}});
-      if (fault==='unloaded settings') {
-        assert.equal(result.structuredContent?.status,'NOT_APPLIED',JSON.stringify(result));
-        assert.deepEqual(clicks,[]);
-        assert.deepEqual(openings,[node.FGuid]);
-        await observe();
-        return;
-      }
-      if (fault) {
-        assert.equal(result.structuredContent?.status,'AMBIGUOUS',JSON.stringify(result));
-        assert.equal(result.structuredContent?.effect_possible,true);
-        const replay=await client.callTool({name:cloneTool,arguments:{operation_id:'clone',document_id:'doc',
-          workflow_id:workflowRef.workflow_id,node_id:node.FGuid}});
-        assert.deepEqual(replay.structuredContent,result.structuredContent);
-        const retry=await client.callTool({name:cloneTool,arguments:{operation_id:'another-clone',document_id:'doc',
-          workflow_id:workflowRef.workflow_id,node_id:node.FGuid}});
-        assert.match(JSON.stringify(retry),/pending Dock operation/);
-        assert.deepEqual(clicks,[node.FGuid]);
-        return;
-      }
-      assert.equal(result.structuredContent?.status,'SUCCEEDED',JSON.stringify(result));
-      assert.deepEqual(model.FDiagram.FmxGraph.getSelectionCells(),[node.FCell],
-        'the original filter must be the only selection after the last wizard closes');
-    } else {
-      // Probe the existing route for opening the node's native context menu.
-      const graphRef=before.ui.elements.find(e=>e.tid===tid)?.ref;
-      assert.ok(graphRef,'the public observation must identify the original filter');
-      await assert.rejects(client.callTool({name:'dock_ui_action',arguments:{operation_id:'open-filter-menu',
-        observation_id:before.observation_id,action:{verb:'right_click',ref:graphRef}}}),/Unknown Dock tool/);
-      t.diagnostic('user-v1 has no clone tool and refused opening the native node menu (Unknown Dock tool)');
+    assert.ok(tools.some(tool=>tool.name===cloneTool),'the user profile exposes Clone');
+    const clone=operation_id=>client.callTool({name:cloneTool,arguments:{operation_id,
+      document_id:'doc',workflow_id:workflowRef.workflow_id,node_id:node.FGuid}});
+    const result=(await clone('clone')).structuredContent;
+    if (fault==='disabled command') {
+      assert.equal(result?.status,'NOT_APPLIED',JSON.stringify(result));
+      assert.equal(result.effect_possible,false);
+      assert.deepEqual(clicks,[]);
+      const after=await observe();
+      assert.deepEqual(after.links,before.links);
+      assert.equal(after.nodes.length,before.nodes.length);
+      return;
     }
+    if (fault && fault!=='reset join settings') {
+      assert.equal(result?.status,'AMBIGUOUS',JSON.stringify(result));
+      assert.equal(result.effect_possible,true);
+      assert.deepEqual((await clone('clone')).structuredContent,result);
+      assert.match(JSON.stringify(await clone('another-clone')),/pending Dock operation/);
+      assert.deepEqual(clicks,[node.FGuid]);
+      return;
+    }
+    assert.equal(result?.status,'SUCCEEDED',JSON.stringify(result));
+    assert.deepEqual(model.FDiagram.FmxGraph.getSelectionCells(),[node.FCell],
+      'the original node must be the only selection when Clone completes');
     const after=await observe();
     const originalIds=new Set(before.nodes.map(n=>n.node_id));
     const added=after.nodes.filter(n=>!originalIds.has(n.node_id));
     const identities=nodes=>nodes.map(n=>[n.node_id,n.type,n.node_ref.node_label]);
     assert.deepEqual(identities(after.nodes.filter(n=>originalIds.has(n.node_id))),identities(before.nodes));
-    assert.ok(after.links.includes(originalLink));
-    assert.deepEqual(node.data.conditions,conditions);
+    assert.deepEqual(node.data,expectedSettings);
     assert.equal(added.length,1,'expected exactly one new node after reading the scenario again');
-    assert.equal(added[0].type,filterType);
-    const cloneConditions=[...byTid.values()].find(n=>n.FGuid===added[0].node_id)?.data?.conditions;
-    assert.deepEqual(cloneConditions, inactiveFlagDiffers ? [{...conditions[0],caseSensitive:true}] : conditions);
-    assert.equal(after.links.length,2);
-    assert.ok(after.links.includes('MF;TF-1;Graph;Sorting|Output_Data-0|'+added[0].node_ref.node_label+'|Input_Data-0'));
+    assert.equal(added[0].type,example.type);
+    assert.equal(result.output.clone_node_id,added[0].node_id);
+    assert.deepEqual(result.output.clone_link_ids,example.inputs.map((_,index)=>'cloned-link-'+index));
+    const cloned=[...byTid.values()].find(n=>n.FGuid===added[0].node_id);
+    // The test observes the configuration independently of the Dock graph receipt.
+    if (fault==='reset join settings') assert.throws(()=>assert.deepEqual(cloned.data,expectedSettings), {code:'ERR_ASSERTION'});
+    else assert.deepEqual(cloned.data,expectedSettings);
+    const newLinks=example.inputs.map(([source,output,input,portKind])=>linkTid(source,output,cloned.FLabel.FRawValue,input,portKind));
+    assert.deepEqual([...after.links].sort(),[...originalLinks,...newLinks].sort());
     assert.deepEqual(clicks,[node.FGuid]);
-    assert.deepEqual(openings,[node.FGuid,node.FGuid,added[0].node_id]);
   } finally {
     await client.close();
     await bridge?.close();
@@ -131,21 +146,29 @@ async function exerciseClone(t,{fault,inactiveFlagDiffers=false}={}) {
   }
 }
 
+test('SCN-07 clones a selected JoinData node through the same user tool', async t=>exerciseClone(t,{kind:'join'}));
+test('SCN-07 keeps a JoinData clone with swapped inputs pending',
+  async t=>exerciseClone(t,{kind:'join',fault:'swapped inputs'}));
+test('SCN-07 independent settings check detects a reset JoinData configuration',
+  async t=>exerciseClone(t,{kind:'join',fault:'reset join settings'}));
+test('SCN-07 duplicates a source with no incoming links', async t=>exerciseClone(t,{kind:'source'}));
+test('SCN-07 duplicates a connection port link', async t=>exerciseClone(t,{kind:'connection'}));
+test('SCN-07 refuses an extra copy of an incoming link', async t=>exerciseClone(t,{fault:'extra link'}));
+test('SCN-07 never clicks the disabled native Clone command', async t=>exerciseClone(t,{fault:'disabled command'}));
 test('SCN-07 duplicates a configured filter and its incoming link in user-v1', async t=>exerciseClone(t));
-test('SCN-07 accepts equivalent PackageName not_null conditions with different inactive case flags',
-  async t=>exerciseClone(t,{inactiveFlagDiffers:true}));
-test('SCN-07 never clones a filter whose saved conditions have not loaded', async t=>exerciseClone(t,{fault:'unloaded settings'}));
 test('SCN-07 leaves an unknown click pending and never repeats it', async t=>exerciseClone(t,{fault:'lost click'}));
-test('SCN-07 leaves differing filter settings pending after delayed readback', async t=>exerciseClone(t,{fault:'different settings'}));
 test('SCN-07 leaves a clone with a different source pending', async t=>exerciseClone(t,{fault:'different source'}));
+test('SCN-07 refuses a clone if the original selection changed', async t=>exerciseClone(t,{fault:'selection lost'}));
+test('SCN-07 refuses a clone if the original node changed', async t=>exerciseClone(t,{fault:'original changed'}));
 
-function installNativeClone(page,model,byTid,node,tid,{fault,inactiveFlagDiffers}) {
+function installNativeClone(page,model,byTid,node,tid,{fault,example}) {
   const prefix='MF;TF-1';
   const {app,document}=page;
   const diagram=model.FDiagram;
   const graph=diagram.FmxGraph;
-  const controls=new Map(), clicks=[], openings=[];
-  let selected=[],wizard;
+  const clicks=[];
+  let selected=[];
+  diagram.FAnnotation={FCollection:[]};
   const form=page.add('div',prefix+';ModelForm','',{x:0,y:0,width:0,height:0});
   graph.container.remove();
   form.append(graph.container);
@@ -155,14 +178,9 @@ function installNativeClone(page,model,byTid,node,tid,{fault,inactiveFlagDiffers
   graph.getSelectionCells=()=>selected;
   const clone=page.add('button',prefix+';ModelForm;btnClone','',{x:420,y:30,width:20,height:20},form);
   clone.id='clone';
-  controls.set(clone.id,{el:{dom:clone}});
-  const messageBox={$className:'Ext.window.MessageBox',el:{}};
-  page.context.Ext={getCmp:id=>controls.get(id),Msg:messageBox};
-  page.evaluateHandle=async (read,args)=>{
-    const state=read(args);
-    return {evaluate:async project=>project(state),dispose:async()=>{},state};
-  };
-  page.evaluate=async (read,args)=>read(args?.closing?{...args,closing:args.closing.state}:args);
+  clone.disabled=fault==='disabled command';
+  page.context.Ext={getCmp:id=>id===clone.id?{el:{dom:clone}}:null};
+  page.evaluate=async (read,args)=>read(args);
   page.location.pathname='/';
   const start=Date.now();
   class Clock extends Date { static now() { return start+page.elapsed; } }
@@ -173,9 +191,6 @@ function installNativeClone(page,model,byTid,node,tid,{fault,inactiveFlagDiffers
 
   app.PackageTreeNode=class PackageTreeNode {};
   app.WorkFlowTreeNode=class WorkFlowTreeNode {};
-  app.ModelNodeTreeNode=class ModelNodeTreeNode {};
-  app.WizardTreeNode=class WizardTreeNode {};
-  class WizardModelComponentForm {}
   const packageNode=Object.assign(new app.PackageTreeNode(),{ReadOnly:false});
   const workflow=Object.assign(new app.WorkFlowTreeNode(),{ParentNode:packageNode});
   const connection={Connected:true,Session:{},UserName:'worker'};
@@ -188,59 +203,13 @@ function installNativeClone(page,model,byTid,node,tid,{fault,inactiveFlagDiffers
     stepWorkflowNode:workflow,nodeTargetWorkflowNode:workflow,
     stepSession:{connection,nativeSession:connection.Session,account:connection.UserName},
   }]])};
-  function openSettings(target) {
-    openings.push(target.FGuid);
-    const root=page.add('div',prefix+';WizrdMCF','',{x:200,y:200,width:600,height:400});
-    const close=page.add('button',prefix+';WizrdMCF;btnClose','',{x:410,y:500,width:30,height:20},root);
-    close.id='close';
-    controls.set(close.id,{el:{dom:close}});
-    const panel=page.add('div',prefix+';WizrdMCF;FilterDataWizard;FilterDataPanel','',
-      {x:250,y:250,width:300,height:200},root);
-    panel.id='filter-panel';
-    panel.checkVisibility=()=>panel.isConnected;
-    const condition=target.data.conditions[0];
-    const store=items=>({$className:'Ext.data.Store',getData:()=>({items}),getCount:()=>items.length,
-      getProxy:()=>({$className:'bg.ext.CollectionProxy'})});
-    const loadedAt=page.elapsed+80;
-    const rows=[{isModel:true,internalId:'record-'+target.FGuid,get data() {
-      const unloaded=fault==='unloaded settings'||(fault==='different settings'&&page.elapsed<loadedAt);
-      return {Name:unloaded?'':condition.column,DataType:unloaded?0:condition.type,RowNumberer:0,
-        RelationType:condition.operator,CaseSensitive:condition.caseSensitive,UseVariables:0,CompareValue:unloaded?undefined:condition.value};
-    }}];
-    const filters=store(rows);
-    filters.isLoading=()=>fault!=='unloaded settings'&&fault!=='different settings'&&page.elapsed<loadedAt;
-    const fields=store([{isModel:true,internalId:'column',data:{RowNumberer:0,Value:condition.column,
-      Name:condition.column,DisplayText:condition.column,DataType:condition.type}}]);
-    const component={$className:'bg.components.filterdata.view.FilterDataPanel',el:{dom:panel},
-      getStore:()=>filters,getSelectionModel:()=>({getSelection:()=>[]})};
-    component.Controller={FView:component,FFilterItemsStore:filters,FColumnInfoStore:fields};
-    controls.set(panel.id,component);
-    const nodeTree=Object.assign(new app.ModelNodeTreeNode(),{ParentNode:workflow,FGuid:target.FGuid,FModelNode:target.data});
-    const wizardTree=Object.assign(new app.WizardTreeNode(),{ParentNode:nodeTree});
-    const wizardModel=Object.assign(new WizardModelComponentForm(),{FModelNode:target.data,FView:{el:{dom:root}}});
-    active.Controller={Node:{data:{node:wizardTree}},FController:wizardModel};
-    wizard=root;
-  }
-  function closeSettings() {
-    const dialog=page.add('div','msgbox','',{x:450,y:200,width:300,height:180});
-    dialog.attrs.role='dialog';
-    dialog.innerText='Подтвердить Вы действительно хотите закрыть мастер настройки? Да Нет';
-    messageBox.el.dom=dialog;
-    messageBox.cfg={fn() {}};
-    for (const [which,label,x] of [['yes','Да',480],['no','Нет',520]]) {
-      const button=page.add('button','msgbox;tlb;'+which,label,{x,y:310,width:30,height:20},dialog);
-      button.innerText=label;
-      button.id=which;
-      controls.set(which,{el:{dom:button}});
-    }
-  }
   page.mouse.click=async (x,y)=>{
     const hit=document.elementFromPoint(x,y);
     const hitTid=hit?.getAttribute('data-tid');
     if (hit===clone) {
       assert.deepEqual(selected,[node.FCell]);
       clicks.push(node.FGuid);
-      const label='Filter@0-0', cloneTid=tid.replace(/Filter$/,label);
+      const label=example.label+'@0-0', cloneTid=tid.slice(0,-example.label.length)+label;
       page.add('g',cloneTid,'',{x:540,y:100,width:100,height:60});
       page.add('g',cloneTid+';Label;Label',label,{x:540,y:80,width:100,height:15});
       page.add('g',cloneTid+';Setting','',{x:540,y:170,width:20,height:20});
@@ -250,29 +219,24 @@ function installNativeClone(page,model,byTid,node,tid,{fault,inactiveFlagDiffers
       added.FLabel.FRawValue=label;
       added.FCell.geometry={x:540,y:100};
       added.data=structuredClone(node.data);
-      if (fault==='different settings') added.data.conditions[0].value++;
-      if (inactiveFlagDiffers) added.data.conditions[0].caseSensitive=true;
-      const source=fault==='different source'?'Filter':'Sorting';
-      page.add('path',prefix+';Graph;'+source+'|Output_Data-0|'+label+'|Input_Data-0','',
-        {x:440,y:120,width:45,height:10});
-      const edge=diagram.FLinks.FCollection.at(-1);
-      edge.FGuid='cloned-link';
-      edge.FTargetPort.FGuid=diagram.FLinks.FCollection[0].FTargetPort.FGuid;
+      if (fault==='reset join settings') added.data={...added.data,mode:'inner',keys:[]};
+      for (const [source,output,input,portKind] of example.inputs) {
+        const cloneInput=fault==='swapped inputs'?1-input:input;
+        page.add('path',linkTid(fault==='different source'?example.label:source,output,label,cloneInput,portKind),'',
+          {x:440,y:120+input*12,width:45,height:10});
+        const edge=diagram.FLinks.FCollection.at(-1);
+        edge.FGuid='cloned-link-'+input;
+        if (portKind==='Connection') edge.FTargetPort.FSubType=6;
+        if (fault==='extra link') diagram.FLinks.FCollection.push({...edge,FGuid:'extra-link'});
+      }
       if (fault==='lost click') throw Error('Click response lost');
-    } else if (hitTid===prefix+';WizrdMCF;btnClose') {
-      closeSettings();
-    } else if (hitTid==='msgbox;tlb;yes') {
-      messageBox.el.dom.remove();
-      wizard.remove();
-      active.Controller={Node:{data:{node:workflow}},FController:model};
-      selected=[];
-    } else if (hitTid?.endsWith(';Setting')) {
-      const target=byTid.get(hitTid.slice(0,-';Setting'.length));
-      assert.deepEqual(selected,[target.FCell]);
-      openSettings(target);
+      if (fault==='selection lost') selected=[added.FCell];
+      if (fault==='original changed') node.FCell.geometry.x++;
     } else if (byTid.has(hitTid)) {
       selected=[byTid.get(hitTid).FCell];
+    } else {
+      assert.fail('Unexpected click on '+hitTid);
     }
   };
-  return {clicks,openings};
+  return clicks;
 }

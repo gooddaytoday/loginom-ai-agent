@@ -1,9 +1,9 @@
 import {storageCopyOp} from './storage-copy.mjs';
 import {moduleScenarioOp} from './module-scenario.mjs';
 import {scenarioLinkOp} from './scenario-link.mjs';
-import {scenarioCloneFilterOp} from './scenario-clone-filter.mjs';
+import {scenarioCloneNodeOp} from './scenario-clone-node.mjs';
 
-export const STUDIO_OPS = Object.freeze([storageCopyOp, moduleScenarioOp, scenarioLinkOp, scenarioCloneFilterOp]);
+export const STUDIO_OPS = Object.freeze([storageCopyOp, moduleScenarioOp, scenarioLinkOp, scenarioCloneNodeOp]);
 const byTool = new Map(STUDIO_OPS.map(op => [op.tool.name, op]));
 export const findStudioOp = name => byTool.get(name) ?? null;
 
