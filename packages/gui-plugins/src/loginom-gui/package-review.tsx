@@ -29,8 +29,9 @@ import {
 } from "./package-review-machine"
 import type { PackageSchemaNavigation } from "./package-schema/renderer"
 
-const categories = ["error", "structure", "readability"] as const
-const modes = ["stepwise", "batch"] as const
+// Owner decision base-skills-set: what the agent fixes, what the analyst decides, and notes.
+const kinds = ["fix", "decision", "note"] as const
+const modes = ["batch", "stepwise"] as const
 const chipClass = "h-auto min-h-6 min-w-0 max-w-full whitespace-normal py-0.5 text-start wrap-anywhere"
 const inputClass =
   "w-full min-w-0 resize-y rounded-md border border-v2-border-border-base bg-v2-background-bg-base px-2.5 py-1.5 " +
@@ -63,7 +64,7 @@ export function PackageReviewCard(props: {
   draft?: PackageReviewDraft
 }) {
   const ctx = usePlugin<typeof definition>()
-  const [draft, setDraft] = props.draft?.state ?? createSignal<DraftState>({ selection: initialReviewSelectionState() })
+  const [draft, setDraft] = props.draft?.state ?? createSignal<DraftState>({ selection: initialReviewSelectionState(props.report) })
   const state = () => draft().selection
   const submitted = () => props.submittedPlan ?? draft().acceptedPlan
   const busy = () =>
@@ -91,6 +92,11 @@ export function PackageReviewCard(props: {
     error: props.report.findings.filter((finding) => finding.category === "error"),
     structure: props.report.findings.filter((finding) => finding.category === "structure"),
     readability: props.report.findings.filter((finding) => finding.category === "readability"),
+  }))
+  const byKind = createMemo(() => ({
+    fix: props.report.findings.filter((finding) => (finding.kind ?? "fix") === "fix"),
+    decision: props.report.findings.filter((finding) => finding.kind === "decision"),
+    note: props.report.findings.filter((finding) => finding.kind === "note"),
   }))
   const openSchema = () => props.openStoredSchema?.(props.session, props.report.packagePath)
 
@@ -194,7 +200,7 @@ export function PackageReviewCard(props: {
               </Show>
             </div>
           </Show>
-          <ReviewFindings grouped={grouped()} editor={editor} openSchema={props.openStoredSchema ? openSchema : undefined} />
+          <ReviewFindings grouped={byKind()} editor={editor} openSchema={props.openStoredSchema ? openSchema : undefined} />
 
           <div class="flex min-w-0 flex-col items-start gap-2 border-t border-v2-border-border-muted pt-3">
             <Show when={state().customItems.length}>
@@ -283,7 +289,7 @@ export function PackageReviewCard(props: {
               </Collapsible.Trigger>
               <Collapsible.Content class="flex min-w-0 flex-col gap-3 pt-2">
                 <ReportOverview report={props.report} />
-                <ReviewFindings grouped={grouped()} openSchema={props.openStoredSchema ? openSchema : undefined} />
+                <ReviewFindings grouped={byKind()} openSchema={props.openStoredSchema ? openSchema : undefined} />
               </Collapsible.Content>
             </Collapsible>
           </>
@@ -313,22 +319,22 @@ function ReportOverview(props: { report: PackageReviewReport }) {
 }
 
 function ReviewFindings(props: {
-  grouped: Record<Finding["category"], readonly Finding[]>
+  grouped: Record<(typeof kinds)[number], readonly Finding[]>
   editor?: Editor
   openSchema?: () => void
 }) {
   const ctx = usePlugin<typeof definition>()
-  const empty = () => categories.every((category) => props.grouped[category].length === 0)
+  const empty = () => kinds.every((kind) => props.grouped[kind].length === 0)
 
   return (
     <Show when={!empty()} fallback={<p class="text-v2-text-text-muted">{ctx.t("packageReview.noFindings")}</p>}>
-      <For each={categories}>
-        {(category) => (
-          <Show when={props.grouped[category].length}>
+      <For each={kinds}>
+        {(kind) => (
+          <Show when={props.grouped[kind].length}>
             <section class="flex min-w-0 flex-col gap-2">
-              <h4 class="text-13-medium">{ctx.t(`packageReview.group.${category}`)}</h4>
+              <h4 class="text-13-medium">{ctx.t(`packageReview.kind.${kind}`)}</h4>
               <ul class="min-w-0 divide-y divide-v2-border-border-muted rounded-md border border-v2-border-border-muted">
-                <For each={props.grouped[category]}>
+                <For each={props.grouped[kind]}>
                   {(finding) => <FindingRow finding={finding} editor={props.editor} openSchema={props.openSchema} />}
                 </For>
               </ul>
@@ -354,7 +360,7 @@ function FindingRow(props: { finding: Finding; editor?: Editor; openSchema?: () 
   return (
     <li data-finding-id={props.finding.id} class="flex min-w-0 flex-col gap-1.5 p-2.5">
       <div class="flex min-w-0 flex-wrap items-start gap-x-2 gap-y-1">
-        <Show when={props.editor} fallback={<span class="min-w-0 text-13-medium wrap-anywhere">{props.finding.title}</span>}>
+        <Show when={props.finding.kind !== "note" && props.editor} fallback={<span class="min-w-0 text-13-medium wrap-anywhere">{props.finding.title}</span>}>
           {(editor) => (
             <Checkbox appearance="compact" class="min-w-0 max-w-full"
               checked={!!selection()} disabled={editor().locked}
@@ -398,7 +404,7 @@ function FindingRow(props: { finding: Finding; editor?: Editor; openSchema?: () 
       <Show when={selection()}>
         {(selected) => (
           <div class="mt-1 flex min-w-0 flex-col gap-2 rounded-md bg-v2-background-bg-base p-2.5">
-            <h5 class="text-13-medium">{ctx.t("packageReview.how")}</h5>
+            <h5 class="text-13-medium">{ctx.t(props.finding.kind === "decision" ? "packageReview.answer" : "packageReview.how")}</h5>
             <Show when={single()} fallback={
               <>
                 <div role="group" aria-label={ctx.t("packageReview.how")} class="flex min-w-0 flex-wrap gap-1.5">

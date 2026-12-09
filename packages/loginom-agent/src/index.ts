@@ -655,7 +655,7 @@ export default (
       })
       editor.add({
         name: packageReviewReportTool,
-        description: "Publish one complete, evidence-based package review with selectable findings and approaches.",
+        description: "Publish one complete, evidence-based package review: fixes the agent makes, decisions the analyst answers, and notes.",
         input: PackageReviewReport,
         options: { codemode: false },
         execute: async (report) => {

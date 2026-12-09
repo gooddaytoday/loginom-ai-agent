@@ -103,6 +103,27 @@ describe("package review report and plan", () => {
     expect(validateReviewFindings({ ...report, findings: [...findings, finding] })).toContain("at most 40 findings")
   })
 
+  // Owner decision base-skills-set: a finding is a fix the agent makes, a decision the analyst answers, or a note.
+  test("accepts fix, decision and note findings and reads a report without kinds as before", () => {
+    const decision = {
+      ...finding,
+      id: "period",
+      kind: "decision",
+      approaches: [approach, { id: "keep", label: "Оставить как есть", description: "Не менять фильтры." }],
+    } satisfies typeof PackageReviewFinding.Type
+    const note = { ...finding, id: "naming", kind: "note", approaches: [] } satisfies typeof PackageReviewFinding.Type
+    const kinds = { ...report, findings: [{ ...finding, kind: "fix" as const }, decision, note] }
+    expect(readPackageReviewReport(kinds)).toEqual(kinds)
+    expect(validateReviewFindings(kinds)).toBeUndefined()
+    expect(readPackageReviewReport({ ...report, findings: [{ ...finding, kind: "question" }] })).toBeUndefined()
+    expect(validateReviewFindings({ ...report, findings: [{ ...decision, approaches: [approach] }] })).toContain(
+      "Decision period requires at least two answers",
+    )
+    expect(validateReviewFindings({ ...report, findings: [{ ...finding, approaches: [] }] })).toContain(
+      "requires at least one approach",
+    )
+  })
+
   test("requires unique finding IDs and at least one uniquely identified approach per finding", () => {
     expect(validateReviewFindings({ ...report, findings: [finding, finding] })).toContain(
       `Duplicate finding ID: ${finding.id}`,

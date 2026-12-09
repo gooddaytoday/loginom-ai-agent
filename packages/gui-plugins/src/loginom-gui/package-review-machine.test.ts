@@ -68,12 +68,54 @@ const report = {
   findings: [error, structure, readability],
 } satisfies PackageReviewReport
 
-test("a new report has no selections or input and defaults to stepwise mode", () => {
-  const state = initialReviewSelectionState()
+// Owner decision base-skills-set: «Исправить» is one button. Fixes and decisions start with their recommended
+// approach, notes are never selectable, and all selected items run in a row.
+const decision = {
+  id: "period",
+  category: "error",
+  kind: "decision",
+  severity: "high",
+  title: "Граница периода",
+  evidence: "Фильтр отбирает даты до 31.10 включительно без времени.",
+  nodes: [{ label: "Фильтр по дате" }],
+  approaches: [
+    { id: "days", label: "Полные дни", description: "Включить 31.10 целиком.", recommended: true },
+    { id: "keep", label: "Оставить как есть", description: "Не менять фильтр." },
+  ],
+} satisfies PackageReviewReport["findings"][number]
 
-  expect(state).toEqual({ selected: {}, customItems: [], mode: "stepwise", submission: { kind: "idle" } })
-  expect(selectedCount(state)).toBe(0)
-  expect(canSubmitSelection(state)).toBe(false)
+const note = {
+  id: "source",
+  category: "error",
+  kind: "note",
+  severity: "medium",
+  title: "Источник лежит в чужой папке",
+  evidence: "Импорт читает /agent4/продажи.csv.",
+  nodes: [{ label: "CSV продаж" }],
+  approaches: [],
+} satisfies PackageReviewReport["findings"][number]
+
+const kinds = { ...report, findings: [error, decision, note] } satisfies PackageReviewReport
+
+test("a new report selects its fixes and decisions with recommended approaches, never notes, and runs in a row", () => {
+  const state = initialReviewSelectionState(kinds)
+
+  expect(state.selected).toEqual({ [error.id]: { approachId: "check", note: "" }, [decision.id]: { approachId: "days", note: "" } })
+  expect(state.mode).toBe("batch")
+  expect(canSubmitSelection(state)).toBe(true)
+  expect(toggleFinding(state, note)).toEqual(state)
+  expect(Object.keys(selectAllFindings(clearAllSelections(state), kinds).selected)).toEqual([error.id, decision.id])
+  expect(initialReviewSelectionState()).toEqual({ selected: {}, customItems: [], mode: "batch", submission: { kind: "idle" } })
+})
+
+test("the plan states the analyst's decisions and that the card choices are consent", () => {
+  const { prompt } = buildReviewSubmission(kinds, "msg_review", setFindingApproach(initialReviewSelectionState(kinds), decision.id, "keep"))
+
+  expect(prompt).toContain("Режим «Все выбранные подряд»")
+  expect(prompt).toContain("Подход: Проверить файл")
+  expect(prompt).toContain("Решение аналитика: Оставить как есть")
+  expect(prompt).toContain("не переспрашивай")
+  expect(prompt).not.toContain(note.title)
 })
 
 test("toggle uses a recommended approach, then the first approach, then custom", () => {
@@ -224,7 +266,7 @@ test("a suggested approach with ID 'custom' is distinct from the analyst's own a
 })
 
 test("submission follows report order and carries the chosen approach, override and own improvement", () => {
-  const selected = toggleFinding(toggleFinding(initialReviewSelectionState(), readability), error)
+  const selected = toggleFinding(toggleFinding(setExecutionMode(initialReviewSelectionState(), "stepwise"), readability), error)
   const changed = setFindingApproach(setFindingApproach(selected, readability.id, "custom"), error.id, "skip")
   const override = setFindingNote(changed, error.id, "  Записать предупреждение в журнал  ")
   const annotated = setFindingNote(override, readability.id, "  Назвать узел «Подготовка продаж»  ")

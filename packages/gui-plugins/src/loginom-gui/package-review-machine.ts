@@ -23,8 +23,11 @@ export type ReviewSelectionState = {
     | { kind: "failed"; id: string; plan: PackageReviewPlan }
 }
 
-export function initialReviewSelectionState(): ReviewSelectionState {
-  return { selected: {}, customItems: [], mode: "stepwise", submission: { kind: "idle" } }
+// Owner decision base-skills-set: one «Исправить» button. Fixes and decisions start with their recommended approach,
+// notes are never selectable, and all selected items run in a row.
+export function initialReviewSelectionState(report?: PackageReviewReport): ReviewSelectionState {
+  const state: ReviewSelectionState = { selected: {}, customItems: [], mode: "batch", submission: { kind: "idle" } }
+  return report ? selectAllFindings(state, report) : state
 }
 
 export function getFindingSelection(state: ReviewSelectionState, findingId: string) {
@@ -36,6 +39,7 @@ export function isCustomFindingSelection(selection: FindingSelection | undefined
 }
 
 export function toggleFinding(state: ReviewSelectionState, finding: Finding): ReviewSelectionState {
+  if (finding.kind === "note") return state
   if (!getFindingSelection(state, finding.id))
     return { ...state, selected: { ...state.selected, [finding.id]: defaultSelection(finding) } }
 
@@ -127,6 +131,7 @@ export function formatReviewSubmission(report: PackageReviewReport, plan: Packag
     plan.mode === "stepwise"
       ? "Режим «Пошагово»: выполни и проверь только следующий пункт, затем остановись и дождись команды «Дальше»."
       : "Режим «Все выбранные подряд»: выполни все пункты последовательно за один ход и проверь результат каждого.",
+    "Выбор в карточке — согласие аналитика на эти действия в рабочей копии, включая удаление и замену узлов: выполняй их и не переспрашивай. Отдельно спрашивай только о выгрузках и о замене исходного пакета.",
   ]
 
   if (report.exportsPresent.length) {
@@ -143,7 +148,8 @@ export function formatReviewSubmission(report: PackageReviewReport, plan: Packag
       const lines = [`${index + 1}. ${item.title}`]
 
       if (nodes?.length) lines.push(`   Узлы: ${nodes.join(", ")}.`)
-      if (approachLabel) lines.push(`   Подход: ${approachLabel}${approach ? ` — ${approach.description}` : ""}`)
+      const approachTitle = finding?.kind === "decision" ? "Решение аналитика" : "Подход"
+      if (approachLabel) lines.push(`   ${approachTitle}: ${approachLabel}${approach ? ` — ${approach.description}` : ""}`)
       if (item.note) {
         const noteLabel = item.customMode
           ? "Свой вариант пользователя (имеет приоритет над подходами из отчёта)"
@@ -196,7 +202,7 @@ function findingSelection(approachId: string, note: string, customMode?: false):
 }
 
 function selectFindings(state: ReviewSelectionState, findings: readonly Finding[]): ReviewSelectionState {
-  const defaults = Object.fromEntries(findings.map((finding) => [finding.id, defaultSelection(finding)] as const))
+  const defaults = Object.fromEntries(findings.filter((finding) => finding.kind !== "note").map((finding) => [finding.id, defaultSelection(finding)] as const))
   return { ...state, selected: { ...defaults, ...state.selected } }
 }
 

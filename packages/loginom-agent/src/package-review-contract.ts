@@ -7,6 +7,8 @@ export const packageReviewPlanMarker = "loginomPackageReviewPlan"
 
 export const PackageReviewCategory = Schema.Literals(["error", "structure", "readability"])
 export const PackageReviewSeverity = Schema.Literals(["high", "medium", "low"])
+// Owner decision base-skills-set: a fix the agent makes, a decision the analyst answers, or a note. Without a kind, a fix.
+export const PackageReviewKind = Schema.Literals(["fix", "decision", "note"])
 
 export const PackageReviewNodeRef = Schema.Struct({
   label: Schema.NonEmptyString,
@@ -24,6 +26,7 @@ export const PackageReviewApproach = Schema.Struct({
 export const PackageReviewFinding = Schema.Struct({
   id: Schema.NonEmptyString,
   category: PackageReviewCategory,
+  kind: Schema.optionalKey(PackageReviewKind),
   severity: PackageReviewSeverity,
   title: Schema.NonEmptyString,
   evidence: Schema.NonEmptyString,
@@ -85,7 +88,10 @@ export function validateReviewFindings(report: PackageReviewReport): string | un
     if (findingIDs.has(finding.id)) return `Duplicate finding ID: ${finding.id}.`
     findingIDs.add(finding.id)
 
-    if (!finding.approaches.length) return `Finding ${finding.id} requires at least one approach.`
+    if (finding.kind === "decision" && finding.approaches.length < 2)
+      return `Decision ${finding.id} requires at least two answers.`
+    if (finding.kind !== "note" && !finding.approaches.length)
+      return `Finding ${finding.id} requires at least one approach.`
     if (new Set(finding.approaches.map((approach) => approach.id)).size !== finding.approaches.length)
       return `Finding ${finding.id} requires unique approach IDs.`
   }
