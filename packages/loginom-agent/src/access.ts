@@ -2,6 +2,7 @@
 // (`context`) and rejects what it calls anyway (`execute.before`); both ask `permits`.
 import { connectionRequiredTool } from "@loginom-ai-agent/loginom-host/settings-rpc"
 import { HostTaskScope } from "@loginom-ai-agent/loginom-host/task-scope"
+import { packageInspectTool, packageReviewReportTool } from "./package-review-contract"
 
 export type Profile = HostTaskScope.Profile
 
@@ -25,17 +26,23 @@ const dashboard = new Set([
   "dashboard_delete",
 ])
 const dashboardTools = new Set(["dashboard_draft", "dashboard_publish", "dashboard_delete"])
+const packageReviewTools = new Set<string>([packageInspectTool, packageReviewReportTool])
 
 /** Whether a session whose task holds `profile` may see and call `tool` (the model-facing name). */
 export function permits(profile: Profile, tool: string) {
   if (profile === "loginom-dashboard") return dashboard.has(tool)
   if (tool === connectionRequiredTool) return true
-  if (tool.startsWith("loginom_")) return profile === "loginom-automation" || local.has(tool)
+  if (profile === "package-review")
+    return packageReviewTools.has(tool) || local.has(tool) || tool === "todowrite" || tool === "skill" || tool === "question"
+  if (tool === packageReviewReportTool) return false
+  if (tool.startsWith("loginom_")) return HostTaskScope.isAutomationProfile(profile) || local.has(tool)
   if (dashboardTools.has(tool)) return false
-  return profile !== "loginom-automation" || tool !== "subagent"
+  return !HostTaskScope.isAutomationProfile(profile) || tool !== "subagent"
 }
 
-/** Only activation of the bundled automation skill can grant its profile. A dashboard keeps its base profile. */
+/** A verified bundled skill can grant its task profile. A dashboard keeps its base profile. */
 export function next(current: Profile, requested: unknown): Profile {
-  return requested === "loginom-automation" && HostTaskScope.permits(current, requested) ? requested : current
+  if (requested !== "loginom-automation" && requested !== "package-review" && requested !== "workflow-refactor")
+    return current
+  return HostTaskScope.permits(current, requested) ? requested : current
 }

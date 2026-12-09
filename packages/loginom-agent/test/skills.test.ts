@@ -18,8 +18,8 @@ const info = (id: string, path: string, name = id) =>
 const catalog = reservedSkillNames.map((name) => info(name, `/resources/skills/${name}/SKILL.md`))
 const reserved = [...reservedSkillNames, ...obsoleteSkillNames]
 
-test("the product bundles only automation and dashboard and still reserves the retired names", () => {
-  const bundled = ["loginom-automation", "loginom-dashboard"]
+test("the product bundles the current skills and still reserves the retired names", () => {
+  const bundled = ["loginom-automation", "loginom-dashboard", "package-review", "workflow-refactor"]
   expect<string[]>([...reservedSkillNames].toSorted()).toEqual(bundled)
   expect(readdirSync(productSkillsDirectory).toSorted()).toEqual(bundled)
   expect(obsoleteSkillNames).toEqual(["package_docs", "package-docs", "package-linter"])

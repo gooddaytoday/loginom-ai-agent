@@ -1,0 +1,191 @@
+import { describe, expect, test } from "bun:test"
+import { next, permits } from "../src/access"
+import {
+  packageInspectTool,
+  PackageReviewFinding,
+  type PackageReviewPlan,
+  type PackageReviewReport,
+  packageReviewReportTool,
+  readPackageReviewPlan,
+  readPackageReviewReport,
+  validateReviewFindings,
+} from "../src/package-review-contract"
+
+const approach = {
+  id: "hoist-filter",
+  label: "Вынести общий фильтр",
+  description: "Переместить общий фильтр до разветвления.",
+  recommended: true,
+}
+
+const finding = {
+  id: "duplicate-filters",
+  category: "structure",
+  severity: "medium",
+  title: "Повторяющийся фильтр",
+  evidence: "В «Фильтр 1» и «Фильтр 2» модуля «Заказы» указано одно условие «Сумма > 0».",
+  nodes: [{ label: "Фильтр 1", guid: "filter-1", module: "Заказы" }, { label: "Фильтр 2" }],
+  approaches: [approach],
+} satisfies typeof PackageReviewFinding.Type
+
+const report = {
+  version: 1,
+  packagePath: "/examples/orders.lgp",
+  packageName: "Заказы",
+  summary: "В двух ветках повторяется условие отбора.",
+  inspectedIn: "headless-browser",
+  exportsPresent: [{ label: "Выгрузка заказов", guid: "orders-export", module: "Заказы" }],
+  findings: [finding],
+} satisfies PackageReviewReport
+
+const plan = {
+  version: 1,
+  reviewTurnID: "review-turn",
+  packagePath: report.packagePath,
+  packageName: report.packageName,
+  mode: "stepwise",
+  selected: [
+    {
+      findingId: finding.id,
+      title: finding.title,
+      approachId: approach.id,
+      approachLabel: approach.label,
+      customMode: true,
+      note: "Сохранить порог для возвратов.",
+    },
+  ],
+  customItems: ["Переименовать выходную таблицу."],
+} satisfies PackageReviewPlan
+
+describe("package review report and plan", () => {
+  test("decodes a report with evidenced findings and exports", () => {
+    expect(readPackageReviewReport(report)).toEqual(report)
+    expect(readPackageReviewReport({ ...report, findings: [] })).toEqual({ ...report, findings: [] })
+  })
+
+  test.each([
+    ["unsupported version", { ...report, version: 2 }],
+    ["visible browser provenance", { ...report, inspectedIn: "visible-browser" }],
+    ["missing evidence", { ...report, findings: [{ ...finding, evidence: "" }] }],
+    ["unrecognized category", { ...report, findings: [{ ...finding, category: "suggestion" }] }],
+    ["unrecognized severity", { ...report, findings: [{ ...finding, severity: "critical" }] }],
+    ["unknown field inside a finding", { ...report, findings: [{ ...finding, extra: true }] }],
+    ["unlabelled export", { ...report, exportsPresent: [{ guid: "orders-export" }] }],
+  ])("rejects a report with %s", (_reason, input) => {
+    expect(readPackageReviewReport(input)).toBeUndefined()
+  })
+
+  test("decodes stepwise and batch plans, including optional overrides", () => {
+    expect(readPackageReviewPlan(plan)).toEqual(plan)
+    const batch = {
+      ...plan,
+      mode: "batch",
+      selected: [{ findingId: finding.id, title: finding.title }],
+    } satisfies PackageReviewPlan
+    expect(readPackageReviewPlan(batch)).toEqual(batch)
+  })
+
+  test.each([
+    ["unsupported version", { ...plan, version: 2 }],
+    ["unrecognized mode", { ...plan, mode: "automatic" }],
+    ["empty review turn ID", { ...plan, reviewTurnID: "" }],
+    ["empty custom item", { ...plan, customItems: [""] }],
+    ["empty finding ID", { ...plan, selected: [{ findingId: "", title: finding.title }] }],
+    ["invalid note", { ...plan, selected: [{ ...plan.selected[0], note: false }] }],
+    ["unknown field", { ...plan, approved: true }],
+  ])("rejects a plan with %s", (_reason, input) => {
+    expect(readPackageReviewPlan(input)).toBeUndefined()
+  })
+
+  test("accepts 40 findings with unique IDs, with approach IDs scoped to each finding", () => {
+    const findings = Array.from({ length: 40 }, (_, index) => ({ ...finding, id: `finding-${index}` }))
+    expect(validateReviewFindings({ ...report, findings })).toBeUndefined()
+    expect(validateReviewFindings({ ...report, findings: [...findings, finding] })).toContain("at most 40 findings")
+  })
+
+  test("requires unique finding IDs and at least one uniquely identified approach per finding", () => {
+    expect(validateReviewFindings({ ...report, findings: [finding, finding] })).toContain(
+      `Duplicate finding ID: ${finding.id}`,
+    )
+    expect(validateReviewFindings({ ...report, findings: [{ ...finding, approaches: [] }] })).toContain(
+      "at least one approach",
+    )
+    expect(validateReviewFindings({ ...report, findings: [{ ...finding, approaches: [approach, approach] }] })).toContain(
+      "unique approach IDs",
+    )
+  })
+})
+
+describe("package review and workflow refactor access", () => {
+  test("package-review can only use review tools, help, diagnostics and user interaction", () => {
+    for (const tool of [
+      packageInspectTool,
+      packageReviewReportTool,
+      "loginom_connection_required",
+      "loginom_find",
+      "loginom_dock_diagnostics",
+      "todowrite",
+      "skill",
+      "question",
+    ])
+      expect(permits("package-review", tool)).toBe(true)
+
+    for (const tool of [
+      "bash",
+      "shell",
+      "edit",
+      "write",
+      "patch",
+      "execute",
+      "read",
+      "subagent",
+      "loginom_dock_prepare",
+      "loginom_dock_node_apply",
+      "loginom_dock_action_run",
+      "loginom_dock_node_delete",
+      "loginom_file_admit",
+      "loginom_browser_click",
+      "dashboard_draft",
+      "dashboard_publish",
+      "dashboard_delete",
+      "dashboard_lookup",
+    ])
+      expect(permits("package-review", tool)).toBe(false)
+  })
+
+  test("workflow-refactor can use automation tools and inspection", () => {
+    for (const tool of [
+      packageInspectTool,
+      "loginom_dock_prepare",
+      "loginom_dock_node_apply",
+      "loginom_dock_action_run",
+      "loginom_dock_node_delete",
+    ])
+      expect(permits("workflow-refactor", tool)).toBe(true)
+
+    for (const tool of ["subagent", "dashboard_draft", "dashboard_publish", "dashboard_delete"])
+      expect(permits("workflow-refactor", tool)).toBe(false)
+  })
+
+  test("the report tool belongs to package-review and inspection also works in automation", () => {
+    for (const profile of ["default", "loginom-automation", "workflow-refactor", "loginom-dashboard"] as const)
+      expect(permits(profile, packageReviewReportTool)).toBe(false)
+
+    expect(permits("loginom-automation", packageInspectTool)).toBe(true)
+    expect(permits("default", packageInspectTool)).toBe(false)
+    expect(permits("loginom-dashboard", packageInspectTool)).toBe(false)
+  })
+
+  test("only bundled profile names grant review or refactor access outside dashboard sessions", () => {
+    expect(next("default", "package-review")).toBe("package-review")
+    expect(next("default", "workflow-refactor")).toBe("workflow-refactor")
+    expect(next("package-review", "workflow-refactor")).toBe("workflow-refactor")
+    expect(next("workflow-refactor", "package-review")).toBe("package-review")
+    expect(next("default", "hub.package-review")).toBe("default")
+    expect(next("default", "hub.workflow-refactor")).toBe("default")
+    expect(next("loginom-dashboard", "package-review")).toBe("loginom-dashboard")
+    expect(next("loginom-dashboard", "workflow-refactor")).toBe("loginom-dashboard")
+    expect(next("package-review", "loginom-dashboard")).toBe("package-review")
+    expect(next("workflow-refactor", "loginom-dashboard")).toBe("workflow-refactor")
+  })
+})

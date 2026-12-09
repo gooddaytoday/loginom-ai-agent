@@ -137,7 +137,7 @@ test("product skills carry their description and body, and come only from a comp
       `---\nname: ${name}\ndescription: >-\n  Folded\n  ${name}.\n---\n\n# ${name}\n`,
     ]),
   )
-  expect(reservedSkillNames).toEqual(["loginom-automation", "loginom-dashboard"])
+  expect(reservedSkillNames).toEqual(["loginom-automation", "loginom-dashboard", "package-review", "workflow-refactor"])
   await using resource = await fixture({
     ...files,
     "package-docs/SKILL.md": "---\nname: package-docs\ndescription: Old docs skill.\n---\n",

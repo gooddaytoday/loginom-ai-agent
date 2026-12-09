@@ -72,7 +72,7 @@ const prepared = ["loginom_file_admit", "loginom_file_profile", "loginom_file_sc
 const limits = { lines: 2_000, bytes: 50 * 1024 }
 
 const available =
-  "Loginom is available through the bundled loginom_* tools. To create, change or execute a scenario, first activate the bundled loginom-automation skill. Browser Loginom tools are available after activation; then use loginom_dock_prepare for dynamic readiness and input artifacts. Help and diagnostics do not require loginom_dock_prepare. Dock tool names in skills have the loginom_ prefix here. Connection credentials are managed privately by the desktop; never ask the model to enter or reveal them."
+  "Activate the bundled skill for the Loginom task. Use loginom-automation to build or edit a scenario, package-review to audit a saved package read-only in a headless browser, and workflow-refactor to apply selected improvements or structural refactorings to a working copy. Use loginom_dock_prepare for visible browser work and input artifacts. Help and diagnostics are available without preparation. Dock tool names have the loginom_ prefix. Connection credentials are managed privately by the desktop. Never ask the model to enter or reveal them."
 const unavailable = (failure: string) =>
   "Loginom tools are currently unavailable (" +
   failure +

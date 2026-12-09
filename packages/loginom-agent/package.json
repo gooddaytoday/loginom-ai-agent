@@ -11,6 +11,7 @@
     "./host": "./src/host.ts",
     "./package-access": "./src/package-access.ts",
     "./package-references": "./src/package-references-contract.ts",
+    "./package-review": "./src/package-review-contract.ts",
     "./package-state-contract": "./src/package-state-contract.ts",
     "./package-view-contract": "./src/package-view-contract.ts",
     "./loginom-metadata": "./src/loginom-metadata.ts",

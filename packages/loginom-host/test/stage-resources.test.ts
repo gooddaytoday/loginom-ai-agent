@@ -10,10 +10,11 @@ import {
   stageResources,
 } from "../script/stage-resources"
 import release from "../../product/loginom-release.json"
-import { productHelpDirectory, productSkillsDirectory } from "@loginom-ai-agent/product/skills"
+import { productHelpDirectory, productSkillsDirectory, reservedSkillNames } from "@loginom-ai-agent/product/skills"
 import { dashboardResources } from "../../dashboard/src/agent/resources"
 import { buildDashboard } from "../../dashboard/src/agent/build"
-import { verifyBundledSkills } from "../src/bundled-skills"
+import { verifyBundledSkills, verifyProductSkills } from "../src/bundled-skills"
+import { resourceInventory } from "../../loginom-runtime/src/resource-inventory.mjs"
 import { ripgrepPins } from "../script/ripgrep-resource"
 import { removeFixture } from "./remove-fixture"
 
@@ -146,6 +147,8 @@ test("product skill staging excludes obsolete skills and Python caches", async (
     const scripts = join("loginom-automation", "scripts")
     for (const file of [
       "loginom-dashboard/SKILL.md",
+      "package-review/SKILL.md",
+      "workflow-refactor/SKILL.md",
       "package-docs/SKILL.md",
       "package-linter/SKILL.md",
       join(scripts, "helper.py"),
@@ -160,7 +163,7 @@ test("product skill staging excludes obsolete skills and Python caches", async (
 
     await stageProductSkills(source, destination)
 
-    expect((await readdir(destination)).sort()).toEqual(["loginom-automation", "loginom-dashboard"])
+    expect((await readdir(destination)).sort()).toEqual(reservedSkillNames.toSorted())
     expect(await readdir(join(destination, scripts))).toEqual(["helper.py"])
     expect(await readFile(join(destination, scripts, "helper.py"), "utf8")).toBe("fixture")
   } finally {
@@ -168,12 +171,17 @@ test("product skill staging excludes obsolete skills and Python caches", async (
   }
 })
 
-test("product skill staging copies exactly the two shipped skills", async () => {
+test("staged product skills form a complete verified catalog with their references", async () => {
   const root = await mkdtemp(join(tmpdir(), "loginom-stage-skills-"))
   try {
     const destination = join(root, "skills")
     await stageProductSkills(productSkillsDirectory, destination)
-    expect((await readdir(destination)).sort()).toEqual(["loginom-automation", "loginom-dashboard"])
+    expect((await readdir(destination)).sort()).toEqual(reservedSkillNames.toSorted())
+    const files = await resourceInventory(root)
+    await writeFile(join(root, "resource-manifest.json"), JSON.stringify({ protocol: 1, files }))
+    const skills = await verifyProductSkills(root)
+    expect(skills.find((skill) => skill.name === "package-review")?.references["references/checklist.md"]).toBeDefined()
+    expect(skills.find((skill) => skill.name === "workflow-refactor")?.references["references/patterns.md"]).toBeDefined()
   } finally {
     await removeFixture(root)
   }
@@ -221,7 +229,7 @@ test.skipIf(!process.env.LOGINOM_AI_AGENT_TEST_NODE || !process.env.LOGINOM_AI_A
       const build = await buildDashboard({ work, template: dashboard.template, node: dashboard.node, out: join(root, "builds") })
       expect(build.ok, build.output).toBe(true)
       const skills = await verifyBundledSkills(destination)
-      expect(skills.map((skill) => skill.name).toSorted()).toEqual(["loginom-automation", "loginom-dashboard"])
+      expect(skills.map((skill) => skill.name).toSorted()).toEqual(reservedSkillNames.toSorted())
       const manifest = await Bun.file(join(destination, "resource-manifest.json")).json()
       // Desktop's service keeps its Loginom connection with the Keychain helper on macOS (B4.8c), as the CLI does.
       expect(manifest.files.some((file: { path: string }) => file.path === "bin/loginom-keychain")).toBe(
@@ -248,6 +256,10 @@ test.skipIf(!process.env.LOGINOM_AI_AGENT_TEST_NODE || !process.env.LOGINOM_AI_A
         "loginom-automation/SKILL.md",
         "loginom-automation/references/workflow.md",
         "loginom-dashboard/SKILL.md",
+        "package-review/SKILL.md",
+        "package-review/references/checklist.md",
+        "workflow-refactor/SKILL.md",
+        "workflow-refactor/references/patterns.md",
       ]) {
         expect(await readFile(join(destination, "skills", path)))
           .toEqual(await readFile(join(productSkillsDirectory, path)))

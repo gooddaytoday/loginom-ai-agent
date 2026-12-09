@@ -8,6 +8,7 @@ import { DiagnosticsRpc } from "@loginom-ai-agent/loginom-host/diagnostics-rpc"
 import { PermissionConversation } from "@loginom-ai-agent/loginom-host/permission-rpc"
 import { hostErrorText } from "@loginom-ai-agent/loginom-host/errors"
 import { Definition as NetworkSettingsRpc } from "@loginom-ai-agent/loginom-host/network-settings-rpc"
+import { PackagePath } from "@loginom-ai-agent/loginom-host/package-access"
 import { Package } from "@loginom-ai-agent/loginom-host/package-folder"
 import { UploadRpc } from "@loginom-ai-agent/loginom-host/package-upload"
 import { Runner } from "@loginom-ai-agent/loginom-host/runner-rpc"
@@ -41,7 +42,7 @@ import { Definition as Packages } from "./package-list-contract"
 import { packageListHandlers } from "./package-list"
 import { dashboardTools } from "./dashboard-tools"
 import { diagnostics } from "./diagnostics"
-import { dockTools } from "./dock"
+import { dockHostFailure, dockTools } from "./dock"
 import { copiedExports, copiedExportTurn, exportReceiptsRpc, exportSummary, profileExportReceipts } from "./export-receipts"
 import { fileTools } from "./file-profile"
 import { ServiceHost } from "./host"
@@ -52,6 +53,15 @@ import { ClosePackageInput, PackageActionReply, packageStateRpc } from "./packag
 import { decodeLoginomMetadata } from "./loginom-metadata"
 import { packageAccessRpc, visiblePackageAccess } from "./package-access"
 import { registerPackageCopy } from "./package-copy"
+import {
+  PackageReviewReport,
+  packageInspectTool,
+  packageReviewMarker,
+  packageReviewPlanMarker,
+  packageReviewReportTool,
+  readPackageReviewPlan,
+  validateReviewFindings,
+} from "./package-review-contract"
 import { registerPackageSchema } from "./package-schema"
 import { packageVariablesHandler } from "./package-variables"
 import { PackageVariablesSnapshot, packageVariablesRpc } from "./package-variables-contract"
@@ -236,14 +246,15 @@ export default (
     // Skill sources (G6): the bundled catalog owns the product's skill IDs and names, so only it grants access.
     const resources = process.env.LOGINOM_AI_AGENT_RESOURCES
     const catalog = await bundled(resources)
+    const skillAllowed = (id: string) => options.skillPolicy(id, false) !== "deny"
     const ownSkills = await options.bindOwnSkills(ctx, (id) => {
-      if (options.skillPolicy(id, false) === "deny") return false
+      if (!skillAllowed(id)) return false
       if (!id.startsWith("file.")) return true
       return !options.terminalDisabled || options.skillPolicy(id, true) === "allow"
     })
     await options.registerSkills((editor) => {
       ownSkills.apply(editor)
-      apply(editor, catalog, hub)
+      apply(editor, catalog.filter((entry) => skillAllowed(entry.id)), hub)
     })
     // The delivered task, its profile and whether a user steer waits, read once per task. A read scans every answer since
     // the prompt, so reading on each step or tool call grows with the square of a long task's calls. The prompt and its
@@ -257,6 +268,7 @@ export default (
       steering: boolean
       inherited: boolean
       skillDraft: boolean
+      refactorRequested: boolean
     }
     const turns = new Map<string, Promise<DeliveredTurn>>()
     const turn = (sessionID: string) => {
@@ -267,6 +279,8 @@ export default (
         profile: await deliveredProfile(sessionID, active),
         steering: active.steering,
         skillDraft: !active.inherited && active.user?.metadata?.[skillDraftMarker] === true,
+        refactorRequested: !active.inherited && !active.user?.skills?.length &&
+          readPackageReviewPlan(active.user?.metadata?.[packageReviewPlanMarker]) !== undefined,
         inherited: active.inherited,
       }))
       turns.set(sessionID, read)
@@ -281,8 +295,15 @@ export default (
     const checkReadFailures = new Set<string>()
     // The task each session's Dock and repeat guard last prepared a step for.
     const tasks = new Map<string, string>()
-    const attached = (current: Profile, id: unknown) =>
-      catalog.some((entry) => entry.id === id) ? next(current, id) : current
+    const attached = (current: Profile, id: unknown) => {
+      if (current === "package-review") return current
+      const skill = catalog.find((entry) => entry.id === id)
+      if (!skill) return current
+      if (skillAllowed(skill.id)) return next(current, skill.id)
+      // A policy change must not turn an already delivered review into a task with ordinary write tools.
+      if (skill.id === "package-review") throw new Error("LOGINOM_SCOPE_DENIED: package-review is disabled by skill policy")
+      return current
+    }
     const deliveredProfile = async (sessionID: string, active: SessionActivePrompt): Promise<Profile> => {
       const user = active.user
       if (!user || active.inherited) return "default"
@@ -292,7 +313,9 @@ export default (
         wizard === "package-docs" || wizard === "package-check" ||
         (await ctx.storage.get(`package-improve:${sessionID}:${user.id}`)) !== undefined
       ) throw new Error("LOGINOM_WIZARD_RETIRED: Start a new Loginom request.")
-      let current = next("default", wizard)
+      let current = next("default", wizard === "loginom-automation" ? wizard : undefined)
+      // An explicitly attached review keeps the entire task read-only, regardless of attachment order.
+      if (user.skills?.some((skill) => skill.id === "package-review")) current = attached(current, "package-review")
       for (const skill of user.skills ?? []) current = attached(current, skill.id)
       for (const call of active.tools) if (call.name === "skill") current = attached(current, call.input.id)
       return current
@@ -300,7 +323,7 @@ export default (
     const profile = async (sessionID: string): Promise<Profile> => {
       if (dashboard()) return "loginom-dashboard"
       const current = await turn(sessionID)
-      return current.steering ? "default" : current.profile
+      return current.steering && current.profile !== "package-review" ? "default" : current.profile
     }
     // A dashboard session sees none of its Location's MCP servers: no tools, resources or prompts (0.4 `allowsMcp`).
     await ctx.mcp.transform((editor) => {
@@ -597,6 +620,42 @@ export default (
           }
         },
       })
+      editor.add({
+        name: packageInspectTool,
+        description:
+          "Inspect a saved Loginom server package in a read-only headless browser. Returns saved modules, nodes, links, settings, statistics and exports without running or editing the package.",
+        input: Schema.Struct({ path: PackagePath }),
+        options: { codemode: false },
+        execute: async (input, call) => {
+          const signal = call.signal
+          const host = await hold(call.sessionID)
+          signal.throwIfAborted()
+          if (!host) throw dockHostFailure("LOGINOM_HOST_NOT_READY")
+          const inspection = await host.packageInspect(input.path, signal).catch((error: unknown) => {
+            signal.throwIfAborted()
+            if (hostErrorText(error) === "LOGINOM_CONFIG_REQUIRED") {
+              throw new Tool.Error({ message: `LOGINOM_CONFIG_REQUIRED: Call ${connectionRequiredTool} and stop the review.` })
+            }
+            throw dockHostFailure(error, host.generation)
+          })
+          // The Host bounds this JSON. Generic text truncation would cut it in the middle of a value.
+          return { content: JSON.stringify(inspection), metadata: { truncated: inspection.truncated } }
+        },
+      })
+      editor.add({
+        name: packageReviewReportTool,
+        description: "Publish one complete, evidence-based package review with selectable findings and approaches.",
+        input: PackageReviewReport,
+        options: { codemode: false },
+        execute: async (report) => {
+          const error = validateReviewFindings(report)
+          if (error) throw new Tool.Error({ message: error })
+          return {
+            content: "Review report published in the interactive selection card.",
+            metadata: { [packageReviewMarker]: report },
+          }
+        },
+      })
       editor.add(
         repeats.wrap(
           files.admitTool(async (sessionID) => {
@@ -729,10 +788,20 @@ export default (
       }
       await bound(event.sessionID)
       await hide(event)
-      if ((await turn(event.sessionID)).skillDraft) {
+      const current = await turn(event.sessionID)
+      if (current.skillDraft) {
         Object.keys(event.tools).filter((name) => name !== skillDraftTool).forEach((name) => delete event.tools[name])
         offered.set(event.sessionID, new Set(Object.keys(event.tools)))
         return
+      }
+      if (
+        !current.steering && current.profile === "default" && current.refactorRequested && event.tools.skill &&
+        skillAllowed("workflow-refactor") && catalog.some((skill) => skill.id === "workflow-refactor")
+      ) {
+        event.system.push({
+          type: "text",
+          text: "The user submitted a package review plan. Use the skill tool to activate workflow-refactor before applying the selected improvements in the user prompt.",
+        })
       }
       if (event.tools[connectionRequiredTool]) {
         const status = hostStarting.has(event.sessionID) ? undefined : await loginomSettings.status()
@@ -827,7 +896,7 @@ export default (
       }
     })
 
-    // A task holds a grant only when the user attached a bundled product skill or the wizard issued it.
+    // Only verified skill attachments, completed skill calls or the wizard can grant a profile.
     await ctx.session.hook("prompt", async (event) => {
       await bound(event.sessionID)
       if (event.metadata?.[skillDraftMarker] === true && !skillDraftAvailable())
