@@ -25,7 +25,7 @@ const proved = () => ({ verified: true, cleanup_complete: true, effect_possible:
 const blocked = () => { throw new NodeReleaseBlocked('A Loginom wizard of this node is open', 'Ask the user to close it with Cancel.'); };
 
 function fixture({ browserRecovery = true, release = blocked, releasePendingPhases, recoveryReleasePending,
-  nodeType = 'imports.text', stopPhase = 'finish', probePreparedPage, reopenNodePackage, now } = {}) {
+  nodeType = 'imports.text', stopPhase = 'finish', probePreparedPage, reopenNodePackage, now, record } = {}) {
   const calls = [], events = [];
   const graph = { complete: true, document_id: 'doc', workflow_ref: workflow, nodes: [], links: [], foreign_links: [] };
   if(reopenNodePackage)graph.interaction_ready=true;
@@ -79,7 +79,7 @@ function fixture({ browserRecovery = true, release = blocked, releasePendingPhas
       }
       return drivers;
     },
-    onRecord: async e => { events.push(e); return e; } });
+    onRecord: async e => { events.push(e); return record ? record(e) : e; } });
   return { runtime, calls, events, state, request: (id, target) => ({...request(id, target), mode,
     target: {...request(id, target).target, type: nodeType}}) };
 }
@@ -566,7 +566,7 @@ function exportFixture() {
     execute: async () => { throw Error('Unexpected public transport'); },
     nodeTargetAdapterFactory: () => adapter, nodeApplyHandlers: new Map([['exports.text', handler]]),
     nodeApplyDriverFactory: ({ operation }) => { operationRef = operation; return drivers; },
-    onRecord: async e => { events.push(e); return e; } });
+    onRecord: async e => { events.push(e); return record ? record(e) : e; } });
   return { runtime, events, reads };
 }
 
@@ -696,4 +696,30 @@ test('a refusal before any release gesture stays a settled unresolved result', a
   const verified = await f.runtime.verifyBrowserRecovery({ operationId: 'apply', step: basis.step, attested: { actions_performed: ['Looked'] } });
   assert.equal(verified.status, 'unresolved');
   assert.equal(verified.uncertain, false);
+});
+
+test('a recovery receipt of a request with a write-only secret is acknowledged by the redacting journal', async t => {
+  const {mkdtemp,readFile,rm}=await import('node:fs/promises');
+  const {tmpdir}=await import('node:os');
+  const {join}=await import('node:path');
+  const {createExecutionJournal}=await import('../lib/execution-journal.mjs');
+  const directory=await mkdtemp(join(tmpdir(),'recovery-secret-'));
+  t.after(()=>rm(directory,{recursive:true,force:true}));
+  const f = fixture({ record: createExecutionJournal({ directory, metadata: { sessionId: 'session' } }) });
+  // Observed in the stage-3 access kit: the receipt carries the request, whose
+  // secret the journal masks (browser_recovery_receipt, LAB-4333).
+  const secretRequest = { ...f.request('apply'), parameters: { connection: { secret: 'Recovery-Pass-77cd' } } };
+  f.runtime.startNodeApply(secretRequest);
+  assert.equal((await f.runtime.waitNodeApply('apply', { timeoutMs: 1000 })).outcome.output.pending_phase, 'finish');
+  await f.runtime.recover('apply', { strategy: 'abandon_operation', recoveryOperationId: 'release-1' });
+  const basis = f.runtime.browserRecoveryBasis('apply');
+  assert.equal((await f.runtime.browserRecoveryHandoff('apply')).stopped, true);
+  f.state.release = proved;
+  const verified = await f.runtime.verifyBrowserRecovery({ operationId: 'apply', step: basis.step,
+    attested: { actions_performed: ['Clicked Cancel in the wizard'] } });
+  assert.equal(verified.status, 'continuable');
+  assert.equal(f.runtime.hasUnsettledWork(), false);
+  const journal = await readFile(join(directory, 'execution-events.jsonl'), 'utf8');
+  assert.match(journal, /browser_recovery_receipt/);
+  assert.doesNotMatch(journal, /Recovery-Pass-77cd/);
 });
