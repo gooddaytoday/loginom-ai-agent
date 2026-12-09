@@ -216,10 +216,16 @@ function inspectPackage({task,stage,expected,handle,before}) {
   const pkgCrumb = unique(path.flatMap(({tid})=>exact(tid)).filter(el=>native(el)?._node?.data?.node===pkg));
   if (!pkgCrumb) throw Error('Prepared package breadcrumb changed');
 
+  const activeBlocker = el => {
+    const picker = el.closest('[data-tid="OpenDialogForm"]');
+    const component = native(picker);
+    return !(component?.$className==='bg.filedialog.view.OpenDialogForm' && component.hidden===true
+      && [...prep.receipts.values()].some(receipt=>receipt.openDialogElement===picker && receipt.openDialog===component));
+  };
   const dialog = unique(all('[data-tid="PackageVariableEditForm"],[data-tid$=";PackageVariableEditForm"]'));
-  if (all('[role="dialog"],.x-window,.bg-dialog,.x-message-box').some(el=>el!==dialog && !dialog?.contains(el)))
+  if (all('[role="dialog"],.x-window,.bg-dialog,.x-message-box').some(el=>el!==dialog && !dialog?.contains(el) && activeBlocker(el)))
     throw Error('Unexpected package dialog');
-  if (all('.bg-mask-message,.x-mask-msg').length) return null;
+  if (all('.bg-mask-message,.x-mask-msg').some(activeBlocker)) return null;
   const scenario = source.nodeTargetWorkflowNode??source.stepWorkflowNode;
   if (stage==='start') {
     if (dialog) throw Error('Prepared package page required');

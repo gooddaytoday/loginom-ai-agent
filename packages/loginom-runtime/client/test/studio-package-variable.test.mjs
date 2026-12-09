@@ -61,6 +61,16 @@ function loadDraft({workflowRef, path, readOnly}) {
     stepWorkflowNode:workflow, stepSession:{account:'worker',connection,nativeSession:connection.Session},
     request:JSON.stringify({session:'session',intent:path?'open_package':'new_draft',packagePath:path}),
   }]])};
+  if (path) {
+    document.body.insertAdjacentHTML('beforeend', `
+      <div id="package-picker" role="dialog" data-tid="OpenDialogForm">
+        <div class="x-message-box" data-tid="OpenDialogForm;error">Open package</div>
+      </div>`);
+    const picker = bind('package-picker',{$className:'bg.filedialog.view.OpenDialogForm',hidden:true});
+    Object.assign(window.__loginomDockPreparationV1.receipts.get('prepare'),{
+      openDialogElement:picker,openDialog:components.get(picker.id),
+    });
+  }
   const actions = window.packageVariableActions = {add:0,apply:0,save:0,filteredReads:0};
   window.packageVariablesFiltered = false;
   const rows = window.packageRows = [
@@ -379,15 +389,62 @@ test('VAR-05 settles a filtered preflight and recovers a lost Apply reply withou
 });
 
 
-test('VAR-05 creates a variable in a prepared saved writable package', browserTest, async t => {
-  const {client,readRows,readActions} = await openDraft(t,{path:'/user/Personal.lgp'});
+test('VAR-05 creates a variable in a saved writable package with its retained native-hidden picker', browserTest, async t => {
+  const {page,client,readRows,readActions} = await openDraft(t,{path:'/user/Personal.lgp'});
+  for (const selector of ['#package-picker','#package-picker .x-message-box']) {
+    const box = await page.locator(selector).boundingBox();
+    assert.ok(box?.width>0 && box.height>0,selector);
+  }
   const before = await readRows();
   const input = {...request.arguments,name:'Count',type:'integer',value:7};
   const reply = await client.callTool({name:tool,arguments:input});
-  t.diagnostic(JSON.stringify(reply.structuredContent ?? reply.content));
+  const actions = await readActions();
+  t.diagnostic(JSON.stringify({reply:reply.structuredContent ?? reply.content,actions}));
   assert.equal(reply.structuredContent?.status,'SUCCEEDED');
   assert.deepEqual(await readRows(),[...before,{Name:'Count',DisplayName:'Count',DataType:4,DataValue:7,Hidden:false}]);
-  assert.deepEqual(await readActions(),{add:1,apply:1,save:0,filteredReads:0});
+  assert.deepEqual(actions,{add:1,apply:1,save:0,filteredReads:0});
+});
+
+test('VAR-05 refuses active and foreign dialogs before Add even when offscreen', browserTest, async t => {
+  const {page,client,reset,readRows,readActions} = await openDraft(t,{path:'/user/Personal.lgp'});
+  const before = await readRows();
+  for (const [kind,offscreen] of [
+    ['active-picker',false],['active-picker',true],['foreign-dialog',false],['foreign-dialog',true],
+    ['foreign-element',false],['foreign-component',false],['different-class',false],['remounted-picker',false],
+  ]) {
+    await reset();
+    const box = await page.evaluate(({kind,offscreen})=>{
+      const receipt = window.__loginomDockPreparationV1.receipts.get('prepare');
+      const picker = receipt.openDialogElement;
+      const component = receipt.openDialog;
+      let blocker = picker;
+      switch (kind) {
+        case 'active-picker': component.hidden = false; break;
+        case 'foreign-dialog':
+          blocker = document.createElement('div');
+          blocker.setAttribute('role','dialog');
+          blocker.textContent = 'Other dialog';
+          document.body.append(blocker);
+          break;
+        case 'foreign-element': receipt.openDialogElement = picker.cloneNode(); break;
+        case 'foreign-component': receipt.openDialog = {...component}; break;
+        case 'different-class': component.$className = 'OtherDialog'; break;
+        case 'remounted-picker': component.el.dom = picker.cloneNode(); break;
+      }
+      if (offscreen) blocker.style.cssText = 'position:fixed;left:-2000px;width:200px';
+      const {width,height,right} = blocker.getBoundingClientRect();
+      return {width,height,right};
+    },{kind,offscreen});
+    const id = kind+(offscreen?'-offscreen':'');
+    assert.ok(box.width>0 && box.height>0 && (offscreen ? box.right<0 : box.right>0),id);
+    const reply = await client.callTool({name:tool,arguments:{...request.arguments,
+      operation_id:id,name:'Count',type:'integer',value:7}});
+    assert.equal(reply.structuredContent?.status,'NOT_APPLIED',id);
+    assert.equal(reply.structuredContent?.error.code,'PACKAGE_VARIABLE_UNAVAILABLE',id);
+    assert.equal(reply.structuredContent?.effect_possible,false,id);
+    assert.deepEqual(await readRows(),before,id);
+    assert.deepEqual(await readActions(),{add:0,apply:0,save:0,filteredReads:0},id);
+  }
 });
 
 test('VAR-05 independently reads typed values and typed NULL in a new draft', browserTest, async t => {
