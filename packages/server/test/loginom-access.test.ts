@@ -59,7 +59,7 @@ const probe = "loginom_probe"
 // real one-second wake: about 1–2 s each locally, too close to the server package's 5 s default on a loaded runner.
 const timeout = 30_000
 const denied = "LOGINOM_SCOPE_DENIED"
-const bundled = ["loginom-automation", "loginom-dashboard"]
+const bundled = ["loginom-automation", "loginom-dashboard", "package-review", "workflow-refactor"]
 
 type PluginContext = Parameters<Parameters<typeof define>[0]["effect"]>[0]
 

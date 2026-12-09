@@ -1645,7 +1645,7 @@ describe("loginom.product the administrator's deny (B2.6c, В-69)", () => {
         const outside = (yield* tmpdirScoped("loginom-permissions-skills-")).path
         const resources = path.join(outside, "resources")
         yield* environment("LOGINOM_AI_AGENT_RESOURCES", resources)
-        const bundled = ["loginom-automation", "loginom-dashboard"]
+        const bundled = ["loginom-automation", "loginom-dashboard", "package-review", "workflow-refactor"]
         yield* Effect.promise(async () => {
           for (const [directory, name] of [
             ...bundled.map((name) => [path.join(resources, "skills", name), name]),
