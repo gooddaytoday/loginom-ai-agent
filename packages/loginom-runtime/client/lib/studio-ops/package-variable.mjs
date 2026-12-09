@@ -38,7 +38,7 @@ function matchesValue(type,value) {
 export const packageVariableOp = {
   tool: {
     name:'dock_package_variable_create',
-    description:'Create one package variable in the prepared writable draft or saved package. Use its document_id and select boolean, datetime, float, integer, string or variant. Omit value for NULL. For variant pass {type,value} with a scalar type. Use a local ISO date/time and pass a large integer as a decimal string. Verifies the package grid after adding. Saving the package is a separate operation. Inspect the original operation_id if the outcome is uncertain.',
+    description:'Create one package variable in the prepared writable draft or saved package. Use its document_id and select boolean, datetime, float, integer, string or variant. Omit value for NULL. For variant pass {type,value} with a scalar type. Use a local ISO date/time and pass a large integer as a decimal string. Verifies the package grid after adding. Saving the package is a separate operation. Inspect the original operation_id if the outcome is uncertain. When offered, observe the same Variables tab and use accept_observed_state to verify the result.',
     inputSchema:shape({operation_id:id, document_id:id, name, type, value},['operation_id','document_id','name','type']),
     annotations:{readOnlyHint:false, destructiveHint:false, idempotentHint:true, openWorldHint:false},
   },
@@ -68,10 +68,13 @@ export const packageVariableOp = {
     if (request.type==='variant' && Object.is(value?.value,-0)) value = {...value,value:0};
     const parameters = {document_id:request.document_id, name:request.name, type:request.type, value};
     const checkpoint = {source:source.operation_id, sessionId:metadata.sessionId, account:state.loginom_account,
-      packagePath:pkg.path, origin:url.origin, pathname:url.pathname, build:state.target.loginom_build, workflow:state.workflow_ref};
+      packagePath:pkg.path, origin:url.origin, pathname:url.pathname, build:state.target.loginom_build, workflowRef:state.workflow_ref};
     return {parameters,checkpoint,browserTask:{...checkpoint,parameters,types,labels,actionKey}};
   },
   browserCode:task=>`(${createVariable.toString()})(page,${JSON.stringify(task)},${inspectPackage.toString()})`,
+  verifyCode(task) {
+    return `async page => ${this.browserCode({...task,verifyOnly:true})}`;
+  },
   validateReceipt({parameters},outcome) {
     if (outcome.status==='SUCCEEDED' && !isDeepStrictEqual(outcome.output,parameters))
       throw Error('The confirmed package variable differs from the request');
@@ -81,7 +84,8 @@ export const packageVariableOp = {
 };
 
 async function createVariable(page,task,inspect) {
-  let editorDispatched = false;
+  const proofKey = Symbol.for('loginom-dock.package-variable-proof.v1');
+  let editorDispatched = task.verifyOnly===true;
   let ownership;
   const {name,type,value} = task.parameters;
   const scalar = type==='variant' ? value : {type,value};
@@ -139,6 +143,18 @@ async function createVariable(page,task,inspect) {
     } finally { await control.dispose(); }
   };
   try {
+    if (task.verifyOnly) {
+      const proof = page[proofKey];
+      if (task.verifyNoOp || proof?.operationId!==task.operationId || proof.sessionId!==task.sessionId)
+        throw Error('Package variable Apply proof unavailable');
+      ownership = proof.ownership;
+      if (!await observe('verify')) throw Error('Package variable result is still unavailable');
+      return result('SUCCEEDED');
+    }
+    const previous = page[proofKey];
+    delete page[proofKey];
+    await previous?.ownership.dispose();
+
     const start = await wait('start');
     if (start==='scenario') {
       await gesture('package');
@@ -170,6 +186,8 @@ async function createVariable(page,task,inspect) {
       }
     }
     await gesture('apply');
+    // Keep the original browser-side identities for this operation's read-only recovery.
+    page[proofKey] = {operationId:task.operationId,sessionId:task.sessionId,ownership};
     await wait('verify');
     return result('SUCCEEDED');
   } catch {
@@ -177,12 +195,12 @@ async function createVariable(page,task,inspect) {
       ? result('AMBIGUOUS','PACKAGE_VARIABLE_UNCONFIRMED','The package page did not confirm the requested addition. Inspect this operation before making another change.')
       : result('NOT_APPLIED','PACKAGE_VARIABLE_UNAVAILABLE','The prepared package variables controls could not be verified.');
   } finally {
-    await ownership?.dispose();
+    if (page[proofKey]?.ownership!==ownership) await ownership?.dispose();
   }
 }
 
 function inspectPackage({task,stage,expected,handle,before,ownership,armAdd}) {
-  const {workflow,parameters,types,labels} = task;
+  const {workflowRef:workflow,parameters,types,labels} = task;
   const {type,value} = parameters;
   const scalar = type==='variant' ? value : {type,value};
   const bg = globalThis.bg;
@@ -223,7 +241,8 @@ function inspectPackage({task,stage,expected,handle,before,ownership,armAdd}) {
     return handle ? el : true;
   };
   const tab = unique(exact(workflow.tab_tid));
-  if (tab!==source.tab || !tab.classList.contains('x-tab-active')) throw Error('Prepared tab changed');
+  if (tab!==source.tab || !tab.classList.contains('x-tab-active') || ownership && (ownership.tab!==tab || ownership.pkg!==pkg))
+    throw Error('Prepared package tab changed');
   const controller = main.Items.Workspace.getActiveTab()?.Controller;
   const active = controller?.Node?.data?.node;
   const form = controller?.FController;
@@ -346,7 +365,7 @@ function inspectPackage({task,stage,expected,handle,before,ownership,armAdd}) {
     // OnAdd inserts the record synchronously, then awaits sync before showing its editor.
     const collection = unfiltered ?? data;
     let click;
-    const owner = {form,store,before,draft:null,editor:null,stopObserving};
+    const owner = {form,store,tab,pkg,before,draft:null,editor:null,stopObserving};
     const trackClick = event => {
       if (event.isTrusted && event.composedPath().includes(button)) click = event;
     };

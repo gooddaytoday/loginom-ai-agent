@@ -15,23 +15,29 @@ const origin = 'https://studio.example';
 const prefix = 'MF;TF-1';
 const packagePath = 'Сервер>Пакеты>Черновик';
 const workflowRef = {
-  workflow_id: 'workflow', tab_tid: 'workspace-tab', prefix,
+  workflow_id: 'workflow', tab_tid: 'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1', prefix,
   navigation_path: [
     ['Сервер', ''], ['Сервер>Пакеты', 'Пакеты'], [packagePath, 'Черновик'],
     [packagePath+'>Модуль1', 'Модуль1'], [packagePath+'>Модуль1>Сценарий', 'Сценарий'],
   ].map(([path,label]) => ({tid:prefix+';cnrNaviMode;b.s_'+path, label})),
 };
 
-function loadDraft({workflowRef, path, readOnly}) {
+function loadDraft({workflowRef, path, readOnly, delayGridAfterApply}) {
   const {prefix,tab_tid,navigation_path} = workflowRef;
   document.body.innerHTML = `
+    <span data-tid="MF;cntMain;tlbMainToolbar;btnAvatar">worker</span>
     <button id="tab" class="x-tab-active" data-tid="${tab_tid}">Черновик</button>
+    <button id="other-tab" data-tid="MF;cntMain;cntWorkspace;Workspace;t.br;tb-2">Другая вкладка</button>
     <div id="crumbs">${navigation_path.map(({tid,label},index) =>
       `<button id="crumb${index}" data-tid="${tid}">${label}</button>`).join('')}</div>
     <div id="surface"></div>
     <div id="dialogs"></div>`;
   const surface = document.querySelector('#surface');
   const dialogs = document.querySelector('#dialogs');
+  const tab = document.querySelector('#tab');
+  const otherTab = document.querySelector('#other-tab');
+  tab.onclick = () => { otherTab.classList.remove('x-tab-active'); tab.classList.add('x-tab-active'); };
+  otherTab.onclick = () => { tab.classList.remove('x-tab-active'); otherTab.classList.add('x-tab-active'); };
   const components = new Map();
   const bind = (id, fields = {}) => {
     const element = document.getElementById(id);
@@ -83,6 +89,12 @@ function loadDraft({workflowRef, path, readOnly}) {
   ];
   const records = new Map(rows.map(data=>[data,{data}]));
   const collectionListeners = new Set();
+  let gridLoading = false;
+  window.completePackageVariableGridRefresh = () => { gridLoading = false; };
+  window.replacePackageVariableRecord = () => {
+    const data = rows.at(-1);
+    records.set(data,{data});
+  };
   const allRecords = () => rows.map(data=>{
     if (!records.has(data)) records.set(data,{data});
     return records.get(data);
@@ -212,6 +224,8 @@ function loadDraft({workflowRef, path, readOnly}) {
     }
     bind('apply').onclick = () => {
       actions.apply++;
+      gridLoading = delayGridAfterApply;
+      delayGridAfterApply = false;
       Object.assign(editor.GetNewRecord().data,{Name:field('name').value,DisplayName:field('label').value,DataType:kind,
         DataValue:field('null').checked ? null : raw()});
       if (window.changeOtherRow) rows[0].DataValue = 99;
@@ -255,7 +269,7 @@ function loadDraft({workflowRef, path, readOnly}) {
       };
       const store = form.FVariablesStore = {
         getProxy:()=>proxy,
-        isLoading:()=>false,
+        isLoading:()=>gridLoading,
         isLoaded:()=>true,
         getRemoteFilter:()=>false,
         isFiltered:()=>{
@@ -291,7 +305,7 @@ const browserTest = {
   timeout: 40_000, skip:!process.env.LOGINOM_DOCK_TEST_BROWSER && 'Pinned Chromium is required',
 };
 
-async function openDraft(t,{path=null,readOnly=false}={}) {
+async function openDraft(t,{path=null,readOnly=false,delayGridAfterApply=false}={}) {
   const directory = await mkdtemp(join(tmpdir(),'studio-package-variable-'));
   t.after(() => rm(directory,{recursive:true,force:true}));
   const chromiumProcess = await chromium.launch({
@@ -301,15 +315,19 @@ async function openDraft(t,{path=null,readOnly=false}={}) {
   const page = await chromiumProcess.newPage();
   await page.route(origin+'/app/',route=>route.fulfill({contentType:'text/html',body:'<!doctype html><body></body>'}));
   await page.goto(origin+'/app/');
-  const reset = () => page.evaluate(loadDraft,{workflowRef,path,readOnly});
+  const reset = () => page.evaluate(loadDraft,{workflowRef,path,readOnly,delayGridAfterApply});
   await reset();
   const browser = new Server({name:'studio-fixture',version:'1'},{capabilities:{tools:{}}});
   t.after(() => browser.close());
   browser.setRequestHandler(ListToolsRequestSchema,async()=>({tools:[{name:'browser_run_code_unsafe',inputSchema:{type:'object'}}]}));
+  let droppedApplyReply = false;
   browser.setRequestHandler(CallToolRequestSchema,async ({params})=>{
     const value = await Function('return ('+params.arguments.code+')')()(page);
-    if (value?.action_key==='package.variable.create' && value.operation_id==='lost-after-apply' && value.status==='SUCCEEDED')
+    if (!droppedApplyReply && value?.action_key==='package.variable.create'
+      && value.operation_id==='lost-after-apply' && value.status==='SUCCEEDED') {
+      droppedApplyReply = true;
       throw Error('Fixture dropped the browser reply after Apply');
+    }
     return {content:[{type:'text',text:JSON.stringify(value)}]};
   });
   const [browserTransport,serverTransport] = InMemoryTransport.createLinkedPair();
@@ -555,6 +573,87 @@ for (const [type,value,DataType,expectedValue,loseReply] of [
     assert.equal(bridge.hasUnsettledWork(),false);
   });
 }
+
+test('VAR-05 recovers the original Apply after a delayed grid refresh', {...browserTest,timeout:60_000}, async t => {
+  const {page,client,bridge,readRows,readActions} = await openDraft(t,{delayGridAfterApply:true});
+  const before = await readRows();
+  const operation_id = 'delayed-count';
+  const create = {name:tool,arguments:{operation_id,document_id:'doc',name:'Count',type:'integer',value:7}};
+  const inspect = {name:'dock_operation_inspect',arguments:{operation_id}};
+  const readOutput = reply => JSON.parse(reply.content[0].text).output;
+
+  const added = (await client.callTool(create)).structuredContent;
+  assert.equal(added?.status,'AMBIGUOUS');
+  await page.evaluate(()=>window.completePackageVariableGridRefresh());
+  const pending = readOutput(await client.callTool(inspect));
+  assert.equal(pending.state,'pending');
+  const next = {...request,arguments:{...request.arguments,operation_id:'after-delayed-count'}};
+  assert.match((await client.callTool(next)).content[0].text,/pending Dock operation/);
+
+  const observed = await client.callTool({name:'dock_workspace_observe',arguments:{}});
+  const state = readOutput(observed);
+  assert.equal(state?.authenticated,true,JSON.stringify(observed));
+  assert.deepEqual(state.workflow_ref,{tab_tid:workflowRef.tab_tid,prefix:workflowRef.prefix});
+  assert.equal(state.operation.operation_id,operation_id);
+  assert.equal(state.operation.state,'pending');
+  const recovered = await client.callTool({name:'dock_operation_recover',arguments:{
+    operation_id, recovery_operation_id:'recover-delayed-count', strategy:'accept_observed_state',
+    observation_id:state.observation_id,
+  }});
+  const proof = JSON.parse(recovered.content[0].text);
+  const rows = await readRows();
+  const actions = await readActions();
+  t.diagnostic(JSON.stringify({initial:added.status,pending:pending.state,recovery_options:pending.recovery_options,
+    workflow_ref:state.workflow_ref,observed_operation:state.operation,proof,rows,actions}));
+  assert.deepEqual(rows,[...before,{Name:'Count',DisplayName:'Count',DataType:4,DataValue:7,Hidden:false}]);
+  assert.deepEqual(actions,{add:1,apply:1,save:0,filteredReads:0});
+  assert.equal(proof.status,'SUCCEEDED',JSON.stringify(proof));
+  assert.deepEqual(proof.output,{document_id:'doc',name:'Count',type:'integer',value:7});
+  assert.equal(readOutput(await client.callTool(inspect)).state,'resolved');
+  assert.equal(bridge.hasUnsettledWork(),false);
+  assert.equal((await client.callTool(create)).structuredContent?.status,'SUCCEEDED');
+  assert.deepEqual(await readActions(),actions);
+  assert.deepEqual(pending.recovery_options,['accept_observed_state']);
+  assert.equal((await client.callTool(next)).structuredContent?.status,'SUCCEEDED');
+  assert.deepEqual(await readActions(),{...actions,add:2,apply:2});
+});
+
+test('VAR-05 recovery refuses a changed tab, package, inventory or record', browserTest, async t => {
+  const {page,client,bridge,readRows,readActions} = await openDraft(t);
+  const operation_id = request.arguments.operation_id;
+  await page.evaluate(()=>{window.changeOtherRow = true;});
+  assert.equal((await client.callTool(request)).structuredContent?.status,'AMBIGUOUS');
+  const readOutput = reply => JSON.parse(reply.content[0].text).output;
+  const observe = async () => readOutput(await client.callTool({name:'dock_workspace_observe',arguments:{}}));
+  const assertUnresolved = async (condition, observation) => {
+    const reply = await client.callTool({name:'dock_operation_recover',arguments:{
+      operation_id,recovery_operation_id:'reject-'+condition,strategy:'accept_observed_state',
+      observation_id:observation.observation_id,
+    }});
+    const rejected = JSON.parse(reply.content[0].text);
+    t.diagnostic(JSON.stringify({condition,error:rejected.error?.code,state:rejected.output?.operation?.state}));
+    assert.equal(rejected.error?.code,'REQUEST_REJECTED',JSON.stringify(rejected));
+    assert.equal(bridge.hasUnsettledWork(),true);
+    assert.deepEqual(await readActions(),{add:1,apply:1,save:0,filteredReads:0});
+  };
+  await assertUnresolved('changed-inventory',await observe());
+  await page.evaluate(()=>{window.packageRows[0].DataValue = 7;});
+  const original = await observe();
+  await page.locator('#other-tab').click();
+  await assertUnresolved('tab-at-recovery',original);
+  await assertUnresolved('foreign-observation',await observe());
+  await page.locator('#tab').click();
+  await page.evaluate(()=>{window.packageVariableOwner.PackageFileName = 'Other.lgp';});
+  await assertUnresolved('package',await observe());
+  await page.evaluate(()=>{window.packageVariableOwner.PackageFileName = null;});
+  await page.evaluate(()=>{window.packageVariableVisibleCount = 1;});
+  await assertUnresolved('incomplete-inventory',await observe());
+  await page.evaluate(()=>{window.packageVariableVisibleCount = undefined;});
+  const complete = await readRows();
+  await page.evaluate(()=>window.replacePackageVariableRecord());
+  assert.deepEqual(await readRows(),complete);
+  await assertUnresolved('record-with-identical-values',await observe());
+});
 
 test('VAR-05 settles a filtered preflight and recovers a lost Apply reply without replay', browserTest, async t => {
   const {page,client,bridge,readRows,readActions} = await openDraft(t);

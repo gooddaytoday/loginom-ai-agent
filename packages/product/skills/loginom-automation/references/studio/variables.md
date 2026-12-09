@@ -21,5 +21,10 @@
 
 Сообщи о создании после `SUCCEEDED`. Инструмент заново читает таблицу пакета
 после добавления. При `AMBIGUOUS` вызови `loginom_dock_operation_inspect` с
-тем же `operation_id` и дождись подтверждения до следующего изменения.
-Сохраняй пакет только по отдельной просьбе пользователя.
+тем же `operation_id`. Если inspect предлагает `accept_observed_state`,
+вызови `loginom_dock_workspace_observe` на той же вкладке «Переменные».
+Передай исходный `operation_id`, полученный `observation_id` и новый
+`recovery_operation_id` в `loginom_dock_operation_recover` со стратегией
+`accept_observed_state`. Recover только читает таблицу. Следующее изменение
+выполняй после подтверждения. Сохраняй пакет только по отдельной просьбе
+пользователя.
