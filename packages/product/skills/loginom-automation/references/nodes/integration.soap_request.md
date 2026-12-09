@@ -5,7 +5,7 @@
 
 В `dock_node_apply` укажи `mode:"operation"` и заполни `parameters.soap` по карточке типа. `operation:{service,port,binding,name,soap_version}` выбирает точные имена WSDL и версию `soap_1_1` (по умолчанию) или `soap_1_2`. Если мастер Loginom вернёт libxml2 3004, сообщи его текст.
 
-`connection.name` находит подключение в модуле и по умолчанию задаёт метку нового. При повторном использовании бери сохранённое имя из readback. Для нового укажи `wsdl:{kind:"url",url}` (HTTP(S)) или `{kind:"file",source}`. Прежнее `wsdl_url` принимает HTTPS. Для файла укажи `source:{kind:"storage",server_source_ref}` из `dock_storage_list` или `{kind:"verified_delivery",artifact_id,upload_operation_id}` из подтверждённой доставки.
+`connection.name` находит подключение в модуле и по умолчанию задаёт метку нового. При повторном использовании бери имя из readback. Для URL выбери `wsdl:{kind:"url",url}` (HTTP(S)). Для файла WSDL выбери `wsdl:{kind:"file",source}` и пропусти `wsdl_url`. Для `source` возьми `{kind:"storage",server_source_ref}` из `dock_storage_list` или `{kind:"verified_delivery",artifact_id,upload_operation_id}` из подтверждённой доставки.
 
 `reserve_wsdl:{mode:"on",source}` принимает тот же вид источника, что и `wsdl`. `wsdl_xslt:{mode:"on",source}` принимает проверенный XSL/XSLT с `kind:"file"`. `{mode:"off"}` выключает соответствующую настройку.
 
