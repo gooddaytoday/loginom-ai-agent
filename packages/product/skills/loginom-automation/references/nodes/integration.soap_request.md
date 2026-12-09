@@ -9,7 +9,7 @@
 
 `reserve_wsdl:{mode:"on",source}` принимает тот же вид источника, что и `wsdl`. `wsdl_xslt:{mode:"on",source}` принимает проверенный XSL/XSLT с `kind:"file"`. `{mode:"off"}` выключает соответствующую настройку.
 
-`wsdl_auth` — загрузка WSDL, `operation_auth` — вызовы или `{mode:"same_as_wsdl"}`. `username_password` (Basic/Digest) и `basic` (сразу): `username`, пароль в `secret`; `oauth_token`: токен в `secret`; `client_certificate_files`: `certificate_path`, `key_path`, пароль ключа в `secret`. `secret` только на запись. Без объекта — без изменений. `verify_server_certificate:false` и `connect_timeout_ms` — по просьбе. Отказ вызова — порт 2.
+`wsdl_auth` — загрузка WSDL, `operation_auth` — вызовы или `{mode:"same_as_wsdl"}`. `username_password` (Basic/Digest) и `basic` (сразу): `username`, пароль в `secret`; `oauth_token`: токен в `secret`; `client_certificate_files`: `certificate_path`, `key_path`, пароль ключа в `secret`. `secret` только на запись. `verify_server_certificate:false` и `connect_timeout_ms` — по просьбе. Отказ вызова — порт 2.
 
 - Вызов без таблицы: `inputs:[]`, `request:{kind:"no_input"}`, `input_mapping:[]`. Операция должна допускать вызов без параметров.
 - Вызов на каждую строку: подключи таблицу к `inputs[].input:0`, установи `request:{kind:"per_row"}`.
