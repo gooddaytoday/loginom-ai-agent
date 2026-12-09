@@ -97,6 +97,9 @@ Scope этапа 1 ограничен перечисленными требов�
 - `integration-soaprequest:r04` — Описание error codes, raw SOAP response, timeout и simulation из файла; запись исходящих запросов.
 
 Назначение после независимой приёмки предыдущего этапа и решения владельца по требуемым W; приёмочный комплект отдельный, без переноса PASS.
+
+<a name="stage-3"></a>
+
 ### Этап 3 — WSDL/auth/protocol матрица (отдельная карточка)
 
 - `integration-soaprequest:r05` — WSDL основной/резервный, XSLT, раздельная auth загрузки WSDL и запросов, TLS.
