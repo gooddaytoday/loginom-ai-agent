@@ -62,7 +62,11 @@ export const packageVariableOp = {
     if (!Object.hasOwn(types,request.type) || request.value!==undefined && !matchesValue(request.type,request.value))
       throw Error('Value must match the selected package variable type');
     const url = new URL(loginomUrl);
-    const parameters = {document_id:request.document_id, name:request.name, type:request.type, value:request.value??null};
+    let value = request.value??null;
+    // JSON sends -0 as 0. Keep the receipt's expected value in the same form.
+    if (Object.is(value,-0)) value = 0;
+    if (request.type==='variant' && Object.is(value?.value,-0)) value = {...value,value:0};
+    const parameters = {document_id:request.document_id, name:request.name, type:request.type, value};
     const checkpoint = {source:source.operation_id, sessionId:metadata.sessionId, account:state.loginom_account,
       packagePath:pkg.path, origin:url.origin, pathname:url.pathname, build:state.target.loginom_build, workflow:state.workflow_ref};
     return {parameters,checkpoint,browserTask:{...checkpoint,parameters,types,labels,actionKey}};
@@ -265,7 +269,9 @@ function inspectPackage({task,stage,expected,handle,before}) {
   const snapshot = ({data}) => {
     if (typeof data.Name!=='string') throw Error('Package variable name unavailable');
     // $self is a remote object proxy. Every local model field is compared.
-    return JSON.stringify(Object.entries(data).filter(([key])=>key!=='$self').sort(([a],[b])=>a.localeCompare(b)),
+    const fields = Object.entries(data).filter(([key])=>key!=='$self').sort(([a],[b])=>a.localeCompare(b))
+      .map(([key,v])=>v instanceof Date ? [key,'datetime',v.getTime()] : [key,v]);
+    return JSON.stringify(fields,
       (_,v)=>typeof v==='bigint'?{bigint:String(v)}:typeof v==='number'&&!Number.isFinite(v)?{number:String(v)}:v);
   };
   const unchanged = (items) => JSON.stringify(items.map(snapshot).sort())===JSON.stringify(before);

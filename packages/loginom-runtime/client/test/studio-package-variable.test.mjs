@@ -186,6 +186,7 @@ function loadDraft({workflowRef, path, readOnly}) {
       Object.assign(pending,{Name:field('name').value,DisplayName:field('label').value,DataType:kind,
         DataValue:field('null').checked ? null : raw()});
       if (window.changeOtherRow) rows[0].DataValue = 99;
+      if (window.replaceKeepDateWithString) rows[0].DataValue = rows[0].DataValue.toISOString();
       dialogs.replaceChildren();
       render();
     };
@@ -343,6 +344,67 @@ test('VAR-05 handles new requests on the open package variables page', browserTe
   assert.equal(changed.structuredContent.cleanup_complete,false);
   assert.deepEqual((await readRows()).at(-1),{Name:'AreaTag',DisplayName:'AreaTag',DataType:5,DataValue:'pkg',Hidden:false});
 });
+
+for (const replaceDate of [false,true]) {
+  test('VAR-05 ' + (replaceDate ? 'detects a changed Variant subtype' : 'preserves existing Variant subtypes'), browserTest, async t => {
+    const {page,client,readRows,readActions} = await openDraft(t);
+    const date = new Date('2026-12-09T14:26:37.045Z');
+    await page.evaluate(({date,replaceDate})=>{
+      Object.assign(window.packageRows[0],{DataType:6,DataValue:date});
+      Object.assign(window.packageRows[1],{DataType:6,DataValue:date.toISOString()});
+      window.replaceKeepDateWithString = replaceDate;
+    },{date,replaceDate});
+    const before = await readRows();
+    assert.deepEqual(before.map(row=>[row.Name,row.DataType,row.DataValue]),[
+      ['Keep',6,date],['Another',6,date.toISOString()],
+    ]);
+
+    const reply = await client.callTool(request);
+    const after = await readRows();
+    const actions = await readActions();
+    t.diagnostic(JSON.stringify({status:reply.structuredContent?.status,actions,
+      keepBefore:typeof before[0].DataValue,keepAfter:typeof after[0].DataValue}));
+    assert.deepEqual(after,[
+      {...before[0],DataValue:replaceDate ? date.toISOString() : date},before[1],areaTag,
+    ]);
+    assert.deepEqual(actions,{add:1,apply:1,save:0,filteredReads:0});
+    assert.equal(reply.structuredContent?.status,replaceDate ? 'AMBIGUOUS' : 'SUCCEEDED');
+  });
+}
+
+for (const [type,value,DataType,expectedValue,loseReply] of [
+  ['integer',-0,4,0,false],
+  ['float',-0,3,0,false],
+  ['variant',{type:'integer',value:-0},6,{type:'integer',value:0},false],
+  ['integer',-0,4,0,true],
+]) {
+  test('VAR-05 confirms numeric -0 for '+type+(loseReply ? ' after a lost Apply reply' : ''), browserTest, async t => {
+    const {page,client,bridge,readRows,readActions} = await openDraft(t);
+    const before = await readRows();
+    const operation_id = loseReply ? 'lost-after-apply' : 'create-zero';
+    const reply = await client.callTool({name:tool,arguments:{operation_id,document_id:'doc',name:'Zero',type,value}});
+    const after = await readRows();
+    const actions = await readActions();
+    const pending = bridge.hasUnsettledWork();
+    const inspected = await client.callTool({name:'dock_operation_inspect',arguments:{operation_id}});
+    const receipt = JSON.parse(inspected.content[0].text).output;
+    t.diagnostic(JSON.stringify({reply:reply.structuredContent?.status,actions,pending,receipt:receipt.state,
+      outcome:receipt.outcome?.status,storedValue:after.at(-1)?.DataValue}));
+    assert.deepEqual(after,[...before,{Name:'Zero',DisplayName:'Zero',DataType,DataValue:0,Hidden:false}]);
+    if (type==='variant') {
+      assert.equal(await page.evaluate(()=>window.bg.GetValueType(window.packageRows.at(-1).DataValue)),4);
+    }
+    assert.deepEqual(actions,{add:1,apply:1,save:0,filteredReads:0});
+    assert.deepEqual(await readActions(),actions);
+    assert.deepEqual(await readRows(),after);
+    assert.equal(reply.structuredContent?.status,loseReply ? 'AMBIGUOUS' : 'SUCCEEDED');
+    assert.equal(pending,loseReply);
+    assert.equal(receipt.state,'resolved');
+    assert.equal(receipt.outcome.status,'SUCCEEDED');
+    assert.deepEqual(receipt.outcome.output,{document_id:'doc',name:'Zero',type,value:expectedValue});
+    assert.equal(bridge.hasUnsettledWork(),false);
+  });
+}
 
 test('VAR-05 settles a filtered preflight and recovers a lost Apply reply without replay', browserTest, async t => {
   const {page,client,bridge,readRows,readActions} = await openDraft(t);
