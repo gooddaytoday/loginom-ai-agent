@@ -1967,8 +1967,61 @@ while b'\x04' not in data: data+=os.read(sys.stdin.fileno(),4096)
                 self.assertEqual(case['soap_wsdl'], wsdl)
                 self.assertEqual([o['output_port'] for o in runner.expected_for(case, '/test/soap.lgp')['outputs']], ports)
                 base = 'https://soap.kartamyshev.dev/runs/test-attempt/soap'
-                self.assertEqual(runner.soap_prompt('{{SOAP_WSDL_URL}} {{SOAP_BASE_URL}}', 'test-attempt', wsdl),
-                                 f'{base}/{wsdl} {base}')
+                self.assertEqual(runner.soap_prompt('{{SOAP_WSDL_URL}} {{SOAP_BASE_URL}} {{SOAP_RUN_ID}}', 'test-attempt', wsdl),
+                                 f'{base}/{wsdl} {base} test-attempt')
+
+    def test_soap_start_requires_cold_and_fixture_vars_before_spawning(self):
+        cases = (([], 'SOAP_COLD_REQUIRED'), (['--cold'], 'SOAP_FIXTURE_VARS_MISSING'))
+        for flags, error in cases:
+            with self.subTest(error=error), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                vars_file = root / 'fixture.vars'
+                if not flags:
+                    vars_file.touch()
+                out = root / 'run'
+                command = ['run-check.py', 'start', '--head', 'HEAD', '--scenarios',
+                           'rest-error-descriptions,soap-sum-rows', '--pair', str(root / 'unused-pair'),
+                           '--out', str(out), *flags]
+                with patch.object(runner, 'SOAP_FIXTURE_VARS', vars_file), patch.object(sys, 'argv', command), \
+                     patch.object(runner.os, 'umask'), patch.object(runner, 'git', return_value='a' * 40), \
+                     patch.object(runner.subprocess, 'Popen') as spawn:
+                    with self.assertRaisesRegex(RuntimeError, error):
+                        runner.main()
+                spawn.assert_not_called()
+                self.assertFalse(out.exists())
+
+    def test_soap_attempt_stops_before_setup_when_preconditions_fail(self):
+        cases = (
+            (True, False, 200, 'SOAP_FIXTURE_TOKEN_UNAVAILABLE'),
+            (True, True, 409, 'SOAP_FIXTURE_HTTP_409'),
+            (False, True, 200, 'SOAP_COLD_REQUIRED'),
+        )
+        for cold, has_vars, status, error in cases:
+            with self.subTest(error=error), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                vars_file = root / 'fixture.vars'
+                if has_vars:
+                    vars_file.write_text('FIXTURE_ADMIN_TOKEN=unit-test-soap-credential\n')
+                instance = self.make_runner(root, ('soap-sum-rows',))
+                instance.options['cold'] = cold
+                with patch.object(runner, 'SOAP_FIXTURE_VARS', vars_file), \
+                     patch('http.client.HTTPSConnection') as connect, \
+                     patch.object(instance, 'build', return_value=root / 'build'), \
+                     patch.object(instance, 'phase') as phase:
+                    connection = connect.return_value
+                    connection.getresponse.return_value.status = status
+                    instance.run()
+
+                phase.assert_not_called()
+                attempt = runner.read(root / 'results.json')['runs'][0]
+                self.assertEqual(attempt['status'], 'FAIL')
+                self.assertEqual(attempt['failure_class'], error)
+                if status == 409:
+                    self.assertEqual(attempt['failed_phase'], 'soap-reset')
+                    connection.request.assert_called_once_with('DELETE', f"/admin/runs/{attempt['soap_run_id']}",
+                                                               headers={'Authorization': 'Bearer unit-test-soap-credential'})
+                else:
+                    connect.assert_not_called()
 
     def test_soap_attempt_uses_one_run_id_and_keeps_admin_token_private(self):
         name = 'soap-sum-rows'
@@ -1976,10 +2029,10 @@ while b'\x04' not in data: data+=os.read(sys.stdin.fileno(),4096)
         run_ids = set()
         for failure in (None, 'main-ledger', 'cold'):
             with self.subTest(failure=failure), tempfile.TemporaryDirectory() as directory:
-                root = Path(directory)
-                vars_file = root / 'fixture.vars'
-                vars_file.write_text('fixture_secret=' + token + '\nFIXTURE_ADMIN_TOKEN="$fixture_secret"\n'
-                                     'printf "%s" "$fixture_secret"\nprintf "%s" "$fixture_secret" >&2\n')
+                root = Path(directory) / 'run'
+                root.mkdir()
+                vars_file = root.parent / 'fixture.vars'
+                vars_file.write_text(f'FIXTURE_ADMIN_TOKEN="{token}"\n')
                 vars_file.chmod(0o600)
                 instance = self.make_runner(root, (name,))
                 timeline = []
@@ -2028,7 +2081,7 @@ while b'\x04' not in data: data+=os.read(sys.stdin.fileno(),4096)
                             'cleanup': {'package_closed': True, 'logged_out': True}})
 
                 with patch('http.client.HTTPSConnection') as connect, \
-                     patch.object(runner, 'SOAP_FIXTURE_VARS', vars_file, create=True), \
+                     patch.object(runner, 'SOAP_FIXTURE_VARS', vars_file), \
                      patch.object(instance, 'build', return_value=root / 'build'), \
                      patch.object(instance, 'phase', side_effect=phase), redirect_stdout(stdout), redirect_stderr(stderr):
                     connection = connect.return_value
@@ -2064,8 +2117,9 @@ while b'\x04' not in data: data+=os.read(sys.stdin.fileno(),4096)
                     self.assertEqual(runner.read(main_ledger), [{'sequence': 1}])
                 self.assertEqual(runner.read(root / name / 'soap-ledger-cold.json'), [{'sequence': 1}, {'sequence': 2}])
                 self.assertNotIn(token, stdout.getvalue() + stderr.getvalue())
-                for path in [root / 'summary.md', root / 'results.json', *list((root / name).rglob('*.jsonl'))]:
-                    self.assertNotIn(token, path.read_text())
+                for path in root.rglob('*'):
+                    if path.is_file():
+                        self.assertNotIn(token.encode(), path.read_bytes(), str(path.relative_to(root)))
 
     def test_prepare_only_verifies_build_without_setup_or_model(self):
         with tempfile.TemporaryDirectory() as directory:

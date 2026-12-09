@@ -629,18 +629,24 @@ CSV и cold проверяют одну строку ErrorCode/HttpStatusCode, S
 | `soap-dates-with-zone` | `task-dates-with-zone.md` | `dates.csv` | `dates.wsdl` |
 
 Поле `soap_wsdl` в сценарии задаёт путь WSDL относительно
-`https://soap.kartamyshev.dev/runs/{run_id}/soap` и включает проверку
-нативных выходов без CSV. Перед setup раннер выделяет новый `run_id` и
-сбрасывает его ledger. В задании `{{SOAP_WSDL_URL}}` получает полный адрес
-WSDL, а `{{SOAP_BASE_URL}}` — адрес каталога SOAP этой попытки. Cold открывает
-сохранённый пакет с тем же адресом и проверяет выходы по `expected*.json`.
+`https://soap.kartamyshev.dev/runs/{run_id}/soap`. Для пакета со сценарием
+`soap_wsdl` обязателен `--cold`. Без него `start` возвращает `SOAP_COLD_REQUIRED`.
+Перед setup раннер выделяет новый `run_id` и сбрасывает его ledger. В задании
+`{{SOAP_WSDL_URL}}` получает полный адрес WSDL, `{{SOAP_BASE_URL}}` — адрес
+каталога SOAP этой попытки, `{{SOAP_RUN_ID}}` — её `run_id`. Cold открывает
+сохранённый пакет с тем же адресом и проверяет нативные выходы по `expected*.json`
+без CSV.
 
 Для admin-запросов раннер читает `FIXTURE_ADMIN_TOKEN` через `source` из
-`~/.config/loginom-multica/soap-fixture.vars`. В каталоге попытки
+`~/.config/loginom-multica/soap-fixture.vars`. В этом файле допустимы только
+простые присваивания переменных. `main()` проверяет наличие файла для всего
+пакета до запуска воркера и сообщает `SOAP_FIXTURE_VARS_MISSING`, если файла
+нет. В каталоге попытки
 `soap-ledger-main.json` содержит снимок после main, а `soap-ledger-cold.json`
 содержит накопленный снимок после cold. Идентификатор хранится в
 `results.json` в поле `soap_run_id`. Ошибки сбора снимков записываются
-в `soap_ledger_errors` независимо от результата прогона.
+в `soap_ledger_errors` независимо от результата прогона. Ledger проверяющий
+сверяет вручную, вне автоматического PASS.
 
 Supported names: replace-exact (precision zero regression), replace-nearest (numeric inclusive absolute tolerance, nearest/ties, patch, Delta), replace-convert, regex-add, regex-replace, sampling, data-partition and their -null/-empty variants (sequential node acceptance), upload_only, logreg-enter, rest-get-plain, n1–n21, p1–p25, s1–s8, q1–q10, r1–r6, and
 v1s1–v3s6 (three prompt variants for each s1–s6). Variants read

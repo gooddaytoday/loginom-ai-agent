@@ -123,7 +123,9 @@ def soap_admin(run_id, token, *, reset=False):
 
 def soap_prompt(prompt, run_id, wsdl):
     base = f'https://{SOAP_FIXTURE_HOST}/runs/{run_id}/soap'
-    return prompt.replace('{{SOAP_WSDL_URL}}', f'{base}/{wsdl}').replace('{{SOAP_BASE_URL}}', base)
+    return (prompt.replace('{{SOAP_WSDL_URL}}', f'{base}/{wsdl}')
+                  .replace('{{SOAP_BASE_URL}}', base)
+                  .replace('{{SOAP_RUN_ID}}', run_id))
 
 
 def daemon_pid():
@@ -3617,6 +3619,8 @@ class Runner:
                     soap_token = None
                     if spec.get('soap_wsdl'):
                         self.report.update(phase='soap-reset', phase_folder=str(folder))
+                        if not self.options['cold']:
+                            raise RuntimeError('SOAP_COLD_REQUIRED')
                         soap_token = self.prepare_soap_attempt()
                     if case in D87 and not self.options.get('case_root'):
                         self.prepared_case = self.prepare_d87(case, folder)
@@ -3732,8 +3736,13 @@ def main():
     head = git('rev-parse', '--verify', args.head + '^{commit}')
     names = scenario_names(args.scenarios, args.case_root)
     assert 'types300' not in names or args.cold, 'TYPES300_COLD_REQUIRED'
-    for name in names:
-        spec = scenario(name, args.case_root, cases=args.cases)
+    specs = [scenario(name, args.case_root, cases=args.cases) for name in names]
+    if any(spec.get('soap_wsdl') for spec in specs):
+        if not args.cold:
+            raise RuntimeError('SOAP_COLD_REQUIRED: use --cold for SOAP scenarios')
+        if not SOAP_FIXTURE_VARS.is_file():
+            raise RuntimeError(f'SOAP_FIXTURE_VARS_MISSING: {SOAP_FIXTURE_VARS}')
+    for spec in specs:
         if spec.get('generated'): continue
         assert spec['prompt'].is_file(), 'Scenario prompt missing'
         assert args.case_root or spec.get('oracle', spec['source'] / 'oracle.py').is_file(), 'Scenario oracle missing'
