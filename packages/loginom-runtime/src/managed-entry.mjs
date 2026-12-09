@@ -1030,7 +1030,8 @@ async function handle(message) {
     const checkedCopy = message.input.checkedCopy
     if (checkedCopy !== undefined && (!checkedCopy || message.input.packageArtifact !== undefined ||
         !packageCopyPath(checkedCopy.path) || typeof checkedCopy.sha256 !== "string" ||
-        checkedCopy.sha256.length !== 64 || !/^[a-f0-9]+$/.test(checkedCopy.sha256)))
+        checkedCopy.sha256.length !== 64 || !/^[a-f0-9]+$/.test(checkedCopy.sha256) ||
+        (checkedCopy.plan !== undefined && checkedCopy.plan !== true)))
       throw Error("LOGINOM_REQUEST_INVALID")
     const { controller, schemaRead } = reserveBrowserCall()
     state.updateWindow?.()
@@ -1087,7 +1088,7 @@ async function handle(message) {
             ...options, signal: AbortSignal.any([controller.signal, AbortSignal.timeout(options.timeout)]),
           })
         }
-        if (checkedCopy && name === "dock_prepare") return state.bridge.prepareCheckedPackage(args, checkedCopy.sha256, options)
+        if (checkedCopy && name === "dock_prepare") return state.bridge.prepareCheckedPackage(args, checkedCopy, options)
         if (scanReceipt !== undefined) return state.bridge.applyWithScanReceipt(args, scanReceipt, options)
         if (observeOnly === true && name === "dock_operation_inspect") return state.bridge.inspectWithoutRecovery(args, options)
         if (name === "dock_node_read" && Array.isArray(message.input.approvedReadExports))

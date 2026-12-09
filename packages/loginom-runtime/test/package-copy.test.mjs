@@ -413,6 +413,39 @@ test('a checked source must still match before creating or reusing its draft', a
   assert.equal(files.get(original), 'replacement package');
 });
 
+test('a checked plan rejects earlier draft changes and detects a save between its steps', async t => {
+  const {files, server, storage, runtime} = await fixture(t, {start:false});
+  const sha256 = await storage.digest(original);
+  const input = {originalPath:original, checkedSHA256:sha256, operationId:'plan-prepare'};
+  const checked = {path:original, sha256, plan:true};
+  const copy = (await server.execute('begin', input)).path;
+  const changed = {code:'checked_plan_copy_changed', data:{packagePath:copy}};
+  const pristine = files.raw(copy);
+  files.set(copy, edited);
+
+  await assert.rejects(runtime().execute('begin', {...input, checkedPlan:true}), changed);
+  await assert.rejects(server.verifyCheckedDraft(checked, copy), changed);
+  // A diagnostic trial still uses the existing checked-source semantics.
+  await server.verifyCheckedDraft({path:original, sha256}, copy);
+  assert.equal(files.get(copy), edited);
+
+  files.set(copy, pristine);
+  await assert.rejects(server.verifyCheckedDraft(checked, copy, undefined, true), changed);
+  storage.workspace = async () => ({modified:true, running:false, readOnly:false});
+  await assert.rejects(runtime().execute('begin', {...input, checkedPlan:true}), changed);
+  await assert.rejects(server.verifyCheckedDraft(checked, copy, undefined, true), changed);
+
+  storage.workspace = async () => ({modified:false, running:false, readOnly:false});
+  assert.equal((await server.execute('begin', {...input, checkedPlan:true})).path, copy);
+  await server.verifyCheckedDraft(checked, copy, undefined, true);
+  storage.workspace = async () => ({modified:true, running:false, readOnly:false});
+  await server.verifyCheckedDraft(checked, copy);
+
+  files.set(copy, edited);
+  await assert.rejects(server.verifyCheckedDraft(checked, copy), changed);
+  assert.equal(await storage.digest(original), sha256);
+});
+
 test('ownership reads a stable file version under deny-write sharing', async t => {
   const {storage,native,files}=await fixture(t);
   const open=native.OpenFile;

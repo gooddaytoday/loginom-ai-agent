@@ -111,15 +111,16 @@ test("the checked report binds every eligible edit and keeps questions outside t
     question,
   ] }, call)
   const report = Schema.decodeUnknownSync(CheckReport)(metadata?.packageCheck)
-  expect(report.findings.map((finding) => finding.edit?.nodeGuid ?? finding.question)).toEqual([
+  expect(report.findings.map((finding) => finding.edit && finding.edit.mode !== "branch" ? finding.edit.nodeGuid : finding.question)).toEqual([
     salesCheckNodes.city, salesCheckNodes.region, question.question,
   ])
   const plan = Schema.decodeUnknownSync(CheckedPlan)(records.get(improvementKey(call.sessionID, "report:" + report.planID)))
-  expect(plan.edits.map((edit) => edit.nodeGuid)).toEqual(changes.map((change) => change.id))
-  for (const edit of plan.edits) {
+  const renames = plan.edits.filter((edit) => edit.mode === "rename_only")
+  expect(renames.map((edit) => edit.nodeGuid)).toEqual(changes.map((change) => change.id))
+  for (const edit of renames) {
     expect(() => verifyPlannedCall(plan, "dock_node_apply", {
       mode: edit.mode, finish: "done", inputs: [], parameters: {},
-      target: { kind: "existing", ref: { node_id: edit.nodeGuid }, type: edit.nodeType, label: edit.mode === "rename_only" && edit.label },
+      target: { kind: "existing", ref: { node_id: edit.nodeGuid }, type: edit.nodeType, label: edit.label },
     })).not.toThrow()
   }
   await expect(tool.execute({ operation: "report", findings: [{ ...question, edit: { mode: "rename_only", label: "Changed" } }] }, call))

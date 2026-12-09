@@ -188,7 +188,7 @@ async function openGate(page: Page, ready: ReturnType<typeof readReady>, appOrig
 
       return readStatus(await response.json())
     },
-    async controlCheck(action: "hold" | "change-package" | "change-connection" | "reuse-copy" | "compare-exports") {
+    async controlCheck(action: "hold" | "change-package" | "change-connection" | "reuse-copy" | "compare-exports" | "branch") {
       await expect(await page.request.post(ready.origin + "/__gate/check/" + action)).toBeOK()
     },
     async waitForConversation(sessionID: string) {
@@ -261,8 +261,10 @@ export async function useGateModel(page: Page) {
   await expect(async () => {
     if (await change.isVisible()) {
       await expect(page.getByText("Gate model", { exact: true })).toBeVisible()
+
       return
     }
+
     await picker.selectOption("test/gate", { timeout: 1000 })
   }).toPass({ timeout: 10000 })
 }

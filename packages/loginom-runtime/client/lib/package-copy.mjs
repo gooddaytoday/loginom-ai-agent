@@ -96,6 +96,15 @@ export function createPackageCopy({ file, root, storage, checkpoint, record }) {
   async function checkSource(path, expected) {
     if (expected !== undefined && await storage.digest(path) !== expected) throw changedCheckedSource(path);
   }
+  async function checkPlanCopy(path, sha256, clean) {
+    const changed = () => new PackageCopyError('checked_plan_copy_changed', {packagePath:path});
+    if (!sha256 || await storage.digest(path).catch(() => null) !== sha256) throw changed();
+    if (clean) {
+      const workspace = await storage.workspace(path).catch(() => { throw changed(); });
+      if ((workspace || clean === 'required') &&
+        (workspace?.modified !== false || workspace.running !== false || workspace.readOnly !== false)) throw changed();
+    }
+  }
   async function unlocked(path) {
     if (!await storage.busy(path)) return;
     if (await storage.workspace(path)) throw new PackageCopyError('package_busy', {packagePath:path, kind:'read_only', lockMarker:'unknown'});
@@ -385,7 +394,10 @@ export function createPackageCopy({ file, root, storage, checkpoint, record }) {
         return {...settled.result, recordID:copyRecordID(backupPath, state.backups[backupPath])};
       }
       if (JSON.stringify(settled.input) === JSON.stringify(input)) {
-        if (action === 'begin') await checkSource(input.originalPath, input.checkedSHA256);
+        if (action === 'begin') {
+          await checkSource(input.originalPath, input.checkedSHA256);
+          if (input.checkedPlan) await checkPlanCopy(settled.result.path, input.checkedSHA256, 'if-open');
+        }
         if (action === 'save-version' && settled.review) {
           const {path} = settled.result;
           return {...settled.result, recordID:copyRecordID(path, state.versions[path])};
@@ -409,7 +421,8 @@ export function createPackageCopy({ file, root, storage, checkpoint, record }) {
       if (activeDraft(copy)) {
         if (copy.original === original) {
           if (expected !== undefined && copy.baseline !== expected) throw changedCheckedSource(original);
-          await exact(copy.path);
+          if (input.checkedPlan) await checkPlanCopy(copy.path, expected, 'if-open');
+          else await exact(copy.path);
           return draft(copy);
         }
         throw notApplied();
@@ -690,7 +703,9 @@ export function createPackageCopy({ file, root, storage, checkpoint, record }) {
         // Older begin records stored the original path but no preparation operation ID.
         const identity = action === 'begin'
           ? ['prepareCopy', 'open_package', pending.input.originalPath,
-            Object.hasOwn(pending.input, 'operationId') ? pending.input.operationId : operationId]
+            Object.hasOwn(pending.input, 'operationId') ? pending.input.operationId : operationId,
+            ...(pending.input.checkedSHA256 ? [pending.input.checkedSHA256] : []),
+            ...(pending.input.checkedPlan ? [true] : [])]
           : ['packageCopy', {action, ...pending.input}];
         const key = action === 'save-version' && pending.input.revision ? packageCopySaveKey(pending.input)
           : createHash('sha256').update(JSON.stringify(identity)).digest('hex');
@@ -698,7 +713,7 @@ export function createPackageCopy({ file, root, storage, checkpoint, record }) {
         return await rollbackStagedWrite(state, {writeID:id}) ? 'rolled_back' : 'not_applicable';
       });
     },
-    reusePrepared(prepared, signal, checkedSHA256) {
+    reusePrepared(prepared, signal, checkedSHA256, checkedPlan) {
       return enqueue(async () => {
         abortBeforeDispatch(signal);
         const {copy, pending} = await read();
@@ -706,11 +721,12 @@ export function createPackageCopy({ file, root, storage, checkpoint, record }) {
             || copyRevision(copy) !== prepared.revision) return;
         await checkSource(copy.original, checkedSHA256);
         if (checkedSHA256 !== undefined && copy.baseline !== checkedSHA256) throw changedCheckedSource(copy.original);
-        await exact(copy.path);
+        if (checkedPlan) await checkPlanCopy(copy.path, checkedSHA256, 'required');
+        else await exact(copy.path);
         return draft(copy);
       });
     },
-    verifyCheckedDraft({path, sha256}, activePath, signal) {
+    verifyCheckedDraft({path, sha256, plan}, activePath, signal, requireClean = false) {
       return enqueue(async () => {
         abortBeforeDispatch(signal);
         await checkSource(path, sha256);
@@ -718,6 +734,10 @@ export function createPackageCopy({ file, root, storage, checkpoint, record }) {
         const {copy, pending} = await read();
         if (pending || !activeDraft(copy) || copy.path !== activePath || copy.original !== path || copy.baseline !== sha256)
           throw new PackageCopyError('checked_copy_required', {packagePath:path});
+        if (plan === true) {
+          await checkPlanCopy(activePath, sha256, requireClean && 'required');
+          abortBeforeDispatch(signal);
+        }
       });
     },
     async draftFor(path) {

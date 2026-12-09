@@ -19,6 +19,7 @@ import {
   type ProviderSetupProps,
   type ShellNavigationInput,
 } from "@opencode/plugin/gui/builtin"
+import { SessionMessage } from "@opencode/schema/session-message"
 import { Button } from "@opencode/ui/button"
 import { Card, CardTitle } from "@opencode/ui/card"
 import { uuid } from "@opencode/util/uuid"
@@ -187,9 +188,24 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     const { id, server } = conversation
 
     const edits = report.findings.flatMap((finding) => finding.edit ? [finding.edit] : [])
+
     if (!edits.length) return
+
     if (report.source !== "loginom") {
-      setChatAction({ kind: "draft-prompt", sessionID: id, server: server.id, prompt: [ctx.t("check.improvePrompt", { name: report.name }), ...edits.map((edit) => edit.mode === "rename_only" ? ctx.t("check.rename", { before: edit.before, after: edit.label }) : edit.description + "\n" + JSON.stringify(edit.parameters))].join("\n") })
+      const lines = edits.map((edit) => {
+        if (edit.mode === "rename_only") return ctx.t("check.rename", { before: edit.before, after: edit.label })
+
+        if (edit.mode === "branch") return ctx.t("check.branch", { title: edit.title })
+
+        return edit.description + "\n" + JSON.stringify(edit.parameters)
+      })
+
+      setChatAction({
+        kind: "draft-prompt",
+        sessionID: id,
+        server: server.id,
+        prompt: [ctx.t("check.improvePrompt", { name: report.name }), ...lines].join("\n"),
+      })
       ctx.tabs.open({ server: server.id, id }, { focus: true })
 
       return
@@ -208,6 +224,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     try {
       await server.client.session.prompt(
         {
+          id: SessionMessage.ID.create(),
           sessionID: id,
           text: ctx.t("check.improveServerPrompt", { path: JSON.stringify(report.sourcePath) }),
           delivery: "queue",

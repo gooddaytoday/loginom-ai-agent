@@ -16,6 +16,7 @@ import { AIError, LanguageModel, LLMClient, QuotaExceededError } from "../../../
 import { OpenAIChat } from "../../../ai/src/protocols/openai-chat"
 import { TestLLM } from "../../../ai/src/testing"
 import { ServiceHost } from "../../../loginom-agent/src/host"
+import { applyCheckedPlanTool } from "../../../loginom-agent/src/package-plan"
 import { CheckedCopy } from "../../../loginom-host/src/package-check-rpc"
 import { productSkills } from "../../../loginom-host/src/bundled-skills"
 import { readSavedPackageFacts } from "../../../loginom-runtime/client/lib/saved-package-graph.mjs"
@@ -27,7 +28,8 @@ import { scriptedHost } from "./loginom-dock-host"
 import { projectPackageReview } from "../../../loginom-host/src/package-review-project"
 import { savedPackageSchema } from "../../../loginom-host/src/package-schema"
 import { salesCheckNodes, savedCheckFixture } from "../../../loginom-host/test/package-check.fixture"
-import { checkModel, checkPackageName, cleanPackageName } from "./loginom-check-model"
+import { gateBranchRuntime } from "./loginom-branch-runtime"
+import { checkModel, checkPackageName, cleanPackageName, reviewBranch } from "./loginom-check-model"
 import { gateGraph } from "./loginom-gate-graph"
 import { gateRuntime } from "./loginom-gate-runtime"
 import { catalogSkill, gatePrompts, gateRestart, gateScenarios, gateSkill, modelCalls, packagePath, salesFile, uploadPath } from "./loginom-gate-scenarios"
@@ -89,7 +91,8 @@ let compareWithExports = false
 let holdCheckReply = false
 let reuseOpenCopy = false
 let checkUsername = "test"
-
+let branchPlan = false
+let sourceReplaced = false
 
 const host = scriptedHost({
   catalog: () => runtime.catalog(scenario === "check" && compareWithExports),
@@ -107,12 +110,17 @@ const host = scriptedHost({
   },
   call: async (request) => {
     if (scenario === "check") {
-      if (request.checkedCopy !== undefined) {
-        const checked = Schema.decodeUnknownSync(CheckedCopy)(request.checkedCopy)
+      const checked = request.checkedCopy === undefined ? undefined : Schema.decodeUnknownSync(CheckedCopy)(request.checkedCopy)
+      if (branchPlan && !["dock_action_describe", "dock_workspace_observe", "dock_node_wait"].includes(String(request.name)))
+        assert.equal(checked?.plan, true)
+
+      if (checked) {
         assert.equal(checked.path, checkPath)
         if (await digest(serverCheck) !== checked.sha256)
           return { ...reply({ status: "NOT_APPLIED", error: { code: "checked_source_changed", message: "Проверьте пакет заново." } }), isError: true }
       }
+      if (branchPlan) return runBranch(request)
+
       if (request.name === "dock_prepare") {
         assert.partialDeepStrictEqual(request.args, prepareCopy)
         if (!(await Bun.file(serverCopy).exists())) {
@@ -244,6 +252,17 @@ const localCheck = path.join(directory, checkPackageName)
 const cleanCheck = path.join(directory, cleanPackageName)
 const serverCheck = path.join(root, "stored", checkPath)
 const serverCopy = path.join(root, "stored", improvedPath)
+const runBranch = gateBranchRuntime({
+  original: checkPath,
+  draft: improvedPath,
+  destination: serverCopy,
+  calls: copyCalls,
+  async copy() {
+    assert.equal(await Bun.file(serverCopy).exists(), false)
+    await fs.mkdir(path.dirname(serverCopy), { recursive: true })
+    await fs.copyFile(serverCheck, serverCopy)
+  },
+})
 const digest = async (file: string) => createHash("sha256").update(await fs.readFile(file)).digest("hex")
 if (scenario === "check") {
   await fs.mkdir(path.dirname(serverCheck), { recursive: true })
@@ -389,7 +408,7 @@ await Effect.runPromise(
           .join("\n")
         if (scenario === "check" && prompt?.startsWith("Проверь сценарий") && request.tools.length) {
           checkRequests++
-          const response = checkModel(request, prompt.includes(cleanPackageName))
+          const response = checkModel(request, prompt.includes(cleanPackageName), branchPlan)
           if (holdCheckReply && response.some((event) => event.type === "text-delta")) {
             stepStarted.resolve()
             return Stream.unwrap(Effect.promise(() => stepReleased.promise).pipe(
@@ -406,8 +425,41 @@ await Effect.runPromise(
             ? TestLLM.text("Примечание записано.", crypto.randomUUID())
             : TestLLM.toolCall(crypto.randomUUID(), "write", { path: memo, content: "После отказа." })
         }
+        if (scenario === "check" && branchPlan && prompt === "Объясни план без изменений.") {
+          assert(!request.tools.some((tool) => tool.name === applyCheckedPlanTool),
+            "Replacing the queued approval must revoke access to branch execution")
+          assert(!request.system.some((part) => part.text.includes("user approved the exact plan")))
+          return TestLLM.text("Объяснил план. Пакет остался прежним.", "branch-edited")
+        }
         if (scenario === "check" && prompt?.includes(JSON.stringify(checkPath)) && request.tools.length) {
           const answers = request.messages.slice(user + 1)
+          if (branchPlan) {
+            const result = answers.flatMap((message) => message.role === "tool" ? message.content : [])
+              .find((part) => part.name === applyCheckedPlanTool)?.result
+            if (!result) {
+              assert(request.tools.some((tool) => tool.name === applyCheckedPlanTool), "The approved branch plan runner must be offered")
+              return TestLLM.toolCall("apply-checked-branch", applyCheckedPlanTool, {})
+            }
+
+            assert.equal(result.type, "text")
+            const receipt = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown))(result.value)
+            if (sourceReplaced) {
+              assert.partialDeepStrictEqual(receipt, {
+                status: "incomplete", phase: "prepare", reason: "PACKAGE_CHECK_SOURCE_CHANGED",
+                items: [{ title: reviewBranch.title, status: "pending" }, { title: "Выручка по городам", status: "pending" }],
+              })
+              return TestLLM.text("Исходный пакет изменился. План не применён.", "branch-source-changed")
+            }
+
+            assert.partialDeepStrictEqual(receipt, {
+              status: "saved", copyPath: improvedPath,
+              items: [
+                { title: reviewBranch.title, status: "verified", output: { rows: 1, columns: ["Price"] } },
+                { title: "Выручка по городам", status: "verified" },
+              ],
+            })
+            return TestLLM.text("Проверены и сохранены обе правки.", "branch-done")
+          }
           const dock = answers.flatMap((message) =>
             message.role === "tool" ? message.content.filter((part) => part.name.startsWith("loginom_dock_")) : [],
           )
@@ -683,6 +735,10 @@ await Effect.runPromise(
               }),
             })
           if (scenario === "check" && request.method === "POST") {
+            if (url.pathname === "/__gate/check/branch") {
+              branchPlan = true
+              return new Response(null, { status: 204 })
+            }
             if (url.pathname === "/__gate/check/hold") {
               holdCheckReply = true
               return new Response(null, { status: 204 })
@@ -693,6 +749,7 @@ await Effect.runPromise(
             }
             if (url.pathname === "/__gate/check/change-package") {
               await Bun.write(serverCheck, await savedCheckFixture("replacement"))
+              sourceReplaced = true
               return new Response(null, { status: 204 })
             }
             if (url.pathname === "/__gate/check/reuse-copy") {

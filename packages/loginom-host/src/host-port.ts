@@ -1021,7 +1021,8 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
                 const packagePath = editsCopy && "package_path" in callArgs ? callArgs.package_path : null
                 const copyTarget = editsCopy ? {
                   copyRetryKey: createHash("sha256").update(JSON.stringify(["prepareCopy", "intent" in callArgs ? callArgs.intent : null,
-                    packagePath, "operation_id" in callArgs ? callArgs.operation_id : null, ...(checkedCopy ? [checkedCopy.sha256] : [])])).digest("hex"),
+                    packagePath, "operation_id" in callArgs ? callArgs.operation_id : null, ...(checkedCopy ? [checkedCopy.sha256] : []),
+                    ...(checkedCopy?.plan ? [true] : [])])).digest("hex"),
                   ...await service.copyWriteTarget(lease.generation, run.chat, { action: "begin", originalPath: packagePath }),
                 } : undefined
                 write = await writes.begin({ ...intent, ...(invocation ?? { turn: input.userMessage, call: data.id }),

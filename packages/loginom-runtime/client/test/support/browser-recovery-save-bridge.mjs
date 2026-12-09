@@ -944,6 +944,17 @@ test(`the bridge replaces from a ${source} and restores the previous package`,{t
     const draftOpened=await client.callTool({name:'dock_prepare',arguments:{intent:'open_package',package_path:draft,operation_id:'draft-open'}});
     assert.notEqual(draftOpened.isError,true,JSON.stringify(draftOpened));
     const guard={path:original,sha256:await digest(original)};
+    const plan={...guard,plan:true};
+    const refusedPlan=await bridge.prepareCheckedPackage({
+      intent:'open_package',copy_for_edit:true,package_path:original,operation_id:'refused-stale-plan',
+    },plan,{signal});
+    const planRefusal=JSON.parse(refusedPlan.content[0].text);
+    assert.equal(planRefusal.status,'NOT_APPLIED');
+    assert.equal(planRefusal.error.code,'checked_plan_copy_changed');
+    const planWrite=await bridge.trackedStep('dock_node_apply',{operation_id:'refused-plan-edit'},
+      ()=>assert.fail('An unprepared plan cannot reach the node executor'),signal,plan);
+    assert.equal(JSON.parse(planWrite.content[0].text).error.code,'checked_plan_copy_changed');
+
     const saveDraft=operation_id=>{
       const args={action_key:'package.save_checkpoint',operation_id,parameters:{path:draft,conflict_policy:'replace'}};
       return bridge.trackedStep('dock_action_run',args,()=>client.callTool({name:'dock_action_run',arguments:args}),signal,guard);
