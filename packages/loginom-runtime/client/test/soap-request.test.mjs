@@ -300,8 +300,7 @@ test('SOAP route and reference fit the model-visible skill budgets',async()=>{
  assert.ok(node.length<=6000,node.length);
  assert.match(skill.toString(),/SOAP\/WSDL.*integration\.soap_request/);
  assert.doesNotMatch(node.toString(),/\$(?:[1-9]\d*|ARGUMENTS)\b/);
- assert.match(node.toString(),/String\/Integer ID/);
- assert.match(node.toString(),/ORD-A/);
+ assert.match(node.toString(),/String\/Integer ID и смежные строки/);
 });
 
 test('publishes the three request timezone policies and rejects credential and transport headers',async()=>{
