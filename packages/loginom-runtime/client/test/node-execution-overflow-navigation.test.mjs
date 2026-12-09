@@ -60,7 +60,7 @@ function fixture({hidden=true,vendor='crosstab',fault,longPath=false}={}) {
  const capability=vm.runInContext('('+workspaceUiCapability.toString()+')',page.context);
  const execute=options=>capability(page,{expected_build:build,expected_origin:origin,prepared_node_context:binding,...options},async()=>structuredClone(owner));
  const observe=()=>execute({mode:'observe'});
- return {page,node,owner,crumb,crumbs,execute,observe};
+ return {page,node,owner,binding,crumb,crumbs,execute,observe};
 }
 
 for(const options of [{hidden:true},{hidden:false},{hidden:true,vendor:'javascript'}]) {
@@ -103,6 +103,27 @@ for(const fault of ['tid','label','graph','document_id','workflow_id','node_id',
   assert.deepEqual(f.page.events,[]);
  });
 }
+
+test('execution navigation retains an owned package caption containing an access-mode name',async()=>{
+ const f=fixture({hidden:false,vendor:'wsdlclient'});
+ const previous=f.crumbs[2].ownText.trim(),caption='SOAP_access_username_password';
+ for(const crumb of f.crumbs.slice(2))crumb.attrs['data-tid']=crumb.attrs['data-tid'].replace(previous,caption);
+ f.crumbs[2].ownText=caption;
+ f.binding.workflow_ref.navigation_path=f.crumbs.slice(0,5).map(e=>({tid:e.attrs['data-tid'],label:e.ownText.trim()}));
+ f.owner.navigation_node.tid=f.crumb.attrs['data-tid'];
+ const input=f.page.add('input','MF;TF-5;Connection;Password','',f.crumb.box,f.crumb.parentElement);
+ input.attrs.type='password';
+ const observed=await f.observe();
+ assert.equal(observed.output.node_context.status,'observed');
+ assert.equal(observed.output.node_context.path[2].label,caption);
+ const workflow=observed.output.node_context.path.at(-2);
+ assert.ok(observed.output.ui.elements.some(e=>e.tid===workflow.tid&&e.allowed_actions.includes('click')));
+ assert.equal(observed.output.ui.elements.some(e=>e.tid===input.attrs['data-tid']),false);
+ f.crumb.attrs['aria-label']='password';
+ const unsafe=await f.observe();
+ assert.equal(unsafe.output.node_context.status,'unobserved');
+ assert.deepEqual(f.page.events,[]);
+});
 
 // LAB-454 direct-final-1:2349 / direct-final-2:2295: both Scenario and
 // Group Data captions overflow after Execute, with navigation-only traversal.
