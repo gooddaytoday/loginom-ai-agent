@@ -1,5 +1,5 @@
 import copy
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 import csv
 import importlib.util
 import io
@@ -1958,6 +1958,180 @@ while b'\x04' not in data: data+=os.read(sys.stdin.fileno(),4096)
         runner.write(root / 'results.json', {'head': 'a' * 40, 'tree': 'b' * 40,
             'started': time.time(), 'phase': 'build', 'runs': [{'scenario': n, 'status': 'PENDING'} for n in names]})
         return runner.Runner(root)
+
+    def test_soap_stage_one_catalog(self):
+        cases = {
+            'soap-sum-rows': ('task.md', 'expected.json', 'items.csv', 'sum.wsdl', [0, 1, 2]),
+            'soap-sum-groups': ('task-groups.md', 'expected-groups.json', 'items.csv', 'sum.wsdl', [0, 1, 2]),
+            'soap-sum-headers': ('task-headers.md', 'expected.json', 'items.csv', 'sum.wsdl', [0, 1, 2]),
+            'soap-dates-no-zone': ('task-dates-no-zone.md', 'expected-dates.json', 'dates.csv', 'dates.wsdl', [0]),
+            'soap-dates-date-no-zone': ('task-dates-date-no-zone.md', 'expected-dates.json', 'dates.csv', 'dates.wsdl', [0]),
+            'soap-dates-with-zone': ('task-dates-with-zone.md', 'expected-dates.json', 'dates.csv', 'dates.wsdl', [0]),
+        }
+        for name, (task, expected, input_file, wsdl, ports) in cases.items():
+            with self.subTest(name=name):
+                case = runner.scenario(name)
+                self.assertEqual(case['prompt'].name, task)
+                self.assertIn('{{SOAP_WSDL_URL}}', case['prompt'].read_text())
+                self.assertEqual(case['expected_name'], expected)
+                self.assertEqual(case['input_files'], [input_file])
+                self.assertTrue((case['data'] / input_file).is_file())
+                self.assertEqual(case['soap_wsdl'], wsdl)
+                self.assertEqual([o['output_port'] for o in runner.expected_for(case, '/test/soap.lgp')['outputs']], ports)
+                base = 'https://soap.kartamyshev.dev/runs/test-attempt/soap'
+                self.assertEqual(runner.soap_prompt('{{SOAP_WSDL_URL}} {{SOAP_BASE_URL}} {{SOAP_RUN_ID}}', 'test-attempt', wsdl),
+                                 f'{base}/{wsdl} {base} test-attempt')
+
+    def test_soap_start_requires_cold_and_fixture_vars_before_spawning(self):
+        cases = (([], 'SOAP_COLD_REQUIRED'), (['--cold'], 'SOAP_FIXTURE_VARS_MISSING'))
+        for flags, error in cases:
+            with self.subTest(error=error), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                vars_file = root / 'fixture.vars'
+                if not flags:
+                    vars_file.touch()
+                out = root / 'run'
+                command = ['run-check.py', 'start', '--head', 'HEAD', '--scenarios',
+                           'rest-error-descriptions,soap-sum-rows', '--pair', str(root / 'unused-pair'),
+                           '--out', str(out), *flags]
+                with patch.object(runner, 'SOAP_FIXTURE_VARS', vars_file), patch.object(sys, 'argv', command), \
+                     patch.object(runner.os, 'umask'), patch.object(runner, 'git', return_value='a' * 40), \
+                     patch.object(runner.subprocess, 'Popen') as spawn:
+                    with self.assertRaisesRegex(RuntimeError, error):
+                        runner.main()
+                spawn.assert_not_called()
+                self.assertFalse(out.exists())
+
+    def test_soap_attempt_stops_before_setup_when_preconditions_fail(self):
+        cases = (
+            (True, False, 200, 'SOAP_FIXTURE_TOKEN_UNAVAILABLE'),
+            (True, True, 409, 'SOAP_FIXTURE_HTTP_409'),
+            (False, True, 200, 'SOAP_COLD_REQUIRED'),
+        )
+        for cold, has_vars, status, error in cases:
+            with self.subTest(error=error), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                vars_file = root / 'fixture.vars'
+                if has_vars:
+                    vars_file.write_text('FIXTURE_ADMIN_TOKEN=unit-test-soap-credential\n')
+                instance = self.make_runner(root, ('soap-sum-rows',))
+                instance.options['cold'] = cold
+                with patch.object(runner, 'SOAP_FIXTURE_VARS', vars_file), \
+                     patch('http.client.HTTPSConnection') as connect, \
+                     patch.object(instance, 'build', return_value=root / 'build'), \
+                     patch.object(instance, 'phase') as phase:
+                    connection = connect.return_value
+                    connection.getresponse.return_value.status = status
+                    instance.run()
+
+                phase.assert_not_called()
+                attempt = runner.read(root / 'results.json')['runs'][0]
+                self.assertEqual(attempt['status'], 'FAIL')
+                self.assertEqual(attempt['failure_class'], error)
+                if status == 409:
+                    self.assertEqual(attempt['failed_phase'], 'soap-reset')
+                    connection.request.assert_called_once_with('DELETE', f"/admin/runs/{attempt['soap_run_id']}",
+                                                               headers={'Authorization': 'Bearer unit-test-soap-credential'})
+                else:
+                    connect.assert_not_called()
+
+    def test_soap_attempt_uses_one_run_id_and_keeps_admin_token_private(self):
+        name = 'soap-sum-rows'
+        token = 'unit-test-soap-credential'
+        run_ids = set()
+        for failure in (None, 'main-ledger', 'cold'):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory) / 'run'
+                root.mkdir()
+                vars_file = root.parent / 'fixture.vars'
+                vars_file.write_text(f'FIXTURE_ADMIN_TOKEN="{token}"\n')
+                vars_file.chmod(0o600)
+                instance = self.make_runner(root, (name,))
+                timeline = []
+                ledger_reads = []
+                stdout, stderr = io.StringIO(), io.StringIO()
+
+                def phase(phase_name, command, folder, **kwargs):
+                    timeline.append(phase_name)
+                    instance.report['phase'] = phase_name
+                    profile = root / name / 'profile'
+                    attempt = instance.current
+                    if phase_name == 'setup':
+                        (profile / 'data').mkdir(parents=True)
+                        (profile / 'config').mkdir()
+                        runner.write(folder / 'setup.stdout', {'browser': {'state': 'verified'}})
+                    if phase_name == 'model':
+                        run_id = attempt['soap_run_id']
+                        url = f'https://soap.kartamyshev.dev/runs/{run_id}/soap/sum.wsdl'
+                        prompt = (folder / 'task.md').read_text()
+                        self.assertEqual(command[-1], prompt)
+                        self.assertIn(url, prompt)
+                        self.assertNotIn('{{SOAP_WSDL_URL}}', prompt)
+                        self.assertNotIn('Выгрузи', prompt)
+                        self.assertEqual(command[command.index('--file') + 1].name, 'items.csv')
+                        self.assertEqual(command.count('--file'), 1)
+                        self.assertNotIn(token, repr((command, kwargs)))
+                        replies = [
+                            {'status': 'SUCCEEDED', 'action_key': 'package.save_as', 'output': {'save_completed': True}},
+                            {'cleanup_complete': True, 'output': {'ports': [{'port': 0, 'schema': [], 'sample': [],
+                                'freshness_basis': 'completed_execution_port_source'}]}},
+                        ]
+                        events = [{'type': 'tool_use', 'sessionID': 'session', 'part': {'state': {
+                            'status': 'completed', 'output': json.dumps(reply)}}} for reply in replies]
+                        (folder / 'model.stdout').write_text('\n'.join(map(json.dumps, events)))
+                        runner.write(profile / 'saved-package-cleanup.json', {'package_closed': True, 'logged_out': True})
+                        runner.write(profile / 'runtime-close-test.json', {'closed_ack': True})
+                    if phase_name == 'cold':
+                        self.assertNotIn('--csv', command)
+                        self.assertEqual(command[command.index('--saved') + 1], attempt['package'])
+                        expected = runner.read(command[command.index('--expected') + 1])
+                        self.assertEqual([o['output_port'] for o in expected['outputs']], [0, 1, 2])
+                        if failure == 'cold':
+                            raise RuntimeError('cold phase failed')
+                        (folder / 'cold').mkdir()
+                        runner.write(folder / 'cold/result.json', {'status': 'PASS', 'settingsReapplied': False,
+                            'cleanup': {'package_closed': True, 'logged_out': True}})
+
+                with patch('http.client.HTTPSConnection') as connect, \
+                     patch.object(runner, 'SOAP_FIXTURE_VARS', vars_file), \
+                     patch.object(instance, 'build', return_value=root / 'build'), \
+                     patch.object(instance, 'phase', side_effect=phase), redirect_stdout(stdout), redirect_stderr(stderr):
+                    connection = connect.return_value
+                    response = connection.getresponse.return_value
+                    response.status = 200
+
+                    def admin_request(method, path, *, headers):
+                        timeline.append(method)
+                        self.assertEqual(headers, {'Authorization': 'Bearer ' + token})
+                        if method == 'GET':
+                            ledger_reads.append(path)
+                            if failure == 'main-ledger' and len(ledger_reads) == 1:
+                                raise OSError(token)
+                            response.read.return_value = json.dumps([{'sequence': i + 1} for i in range(len(ledger_reads))]).encode()
+
+                    connection.request.side_effect = admin_request
+                    instance.run()
+
+                attempt = runner.read(root / 'results.json')['runs'][0]
+                self.assertEqual(attempt['status'], 'FAIL' if failure == 'cold' else 'PASS', attempt)
+                self.assertEqual(timeline, ['DELETE', 'setup', 'model', 'GET', 'cold', 'GET'])
+                run_id = attempt['soap_run_id']
+                self.assertNotIn(run_id, run_ids)
+                run_ids.add(run_id)
+                reset = f'/admin/runs/{run_id}'
+                self.assertEqual(connection.request.call_args_list[0].args, ('DELETE', reset))
+                self.assertEqual(ledger_reads, [reset + '/ledger'] * 2)
+                main_ledger = root / name / 'soap-ledger-main.json'
+                if failure == 'main-ledger':
+                    self.assertFalse(main_ledger.exists())
+                    self.assertIn('main', attempt['soap_ledger_errors'])
+                else:
+                    self.assertEqual(runner.read(main_ledger), [{'sequence': 1}])
+                self.assertEqual(runner.read(root / name / 'soap-ledger-cold.json'), [{'sequence': 1}, {'sequence': 2}])
+                self.assertNotIn(token, stdout.getvalue() + stderr.getvalue())
+                for path in root.rglob('*'):
+                    if path.is_file():
+                        self.assertNotIn(token.encode(), path.read_bytes(), str(path.relative_to(root)))
 
     def test_prepare_only_verifies_build_without_setup_or_model(self):
         with tempfile.TemporaryDirectory() as directory:
