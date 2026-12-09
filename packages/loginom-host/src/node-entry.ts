@@ -255,7 +255,7 @@ async function dispatch(message: unknown) {
       return
     }
     if (message.method === "packages.list" || message.method === "packages.upload" || message.method === "packages.schema" ||
-        message.method === "packages.download" || message.method === "packages.variables" || message.method === "packages.references") {
+        message.method === "packages.variables" || message.method === "packages.references") {
       const host = state.host
       const method = message.method
       const run = method === "packages.list"
@@ -264,11 +264,9 @@ async function dispatch(message: unknown) {
           ? Schema.is(UploadInput)(input) && ((signal: AbortSignal) => host.uploadPackage(input, signal))
           : method === "packages.references"
             ? Schema.is(ReadReferences)(input) && ((signal: AbortSignal) => host.readPackageReferences(input, signal))
-            : Schema.is(StoredPackage)(input) && (async (signal: AbortSignal) => {
-                if (method === "packages.schema") return host.storedPackageSchema(input, signal)
-                if (method === "packages.variables") return host.storedPackageVariables(input, signal)
-                return (await host.downloadStoredPackage(input, signal))?.toString("base64") ?? null
-              })
+            : Schema.is(StoredPackage)(input) && ((signal: AbortSignal) => method === "packages.schema"
+                ? host.storedPackageSchema(input, signal)
+                : host.storedPackageVariables(input, signal))
       if (!run) throw Error("LOGINOM_PACKAGE_FOLDER_INVALID")
       const controller = new AbortController()
       cancellable.set(message.id, controller)

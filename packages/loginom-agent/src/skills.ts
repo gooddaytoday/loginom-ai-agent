@@ -18,28 +18,23 @@ export function admits(skill: Pick<Skill.Info, "id" | "name" | "path">, bundled:
  * or when its catalog cannot be verified: a reserved name then comes from nowhere (fail closed), and the rest of the
  * product plugin keeps working.
  */
-export async function bundled(resources: string | undefined): Promise<{
-  catalog: Skill.Info[]
-  packageDocsReferences?: Readonly<Record<string, string>>
-}> {
-  return resources ? verified(resources).catch(() => ({ catalog: [] })) : { catalog: [] }
+export async function bundled(resources: string | undefined): Promise<Skill.Info[]> {
+  return resources ? verified(resources).catch(() => []) : []
 }
 
 async function verified(resources: string) {
   // The verifier needs the runtime client's npm dependencies, so only a run with a resource root loads it.
   const { productSkills } = await import("@loginom-ai-agent/loginom-host/bundled-skills")
   const skills = await productSkills(resources)
-  const packageDocs = skills.find((skill) => skill.name === "package-docs")
-  const catalog = skills.map((skill) =>
+  return skills.map((skill) =>
     Skill.Info.make({
       id: Skill.ID.make(skill.name),
       name: Skill.Name.make(skill.name),
       description: skill.description,
-      path: Skill.Info.fields.path.make(skill === packageDocs ? "skill://package-docs/SKILL.md" : skill.location),
+      path: Skill.Info.fields.path.make(skill.location),
       content: skill.content,
     }),
   )
-  return { catalog, packageDocsReferences: packageDocs?.references }
 }
 
 /**
@@ -54,14 +49,9 @@ export interface Hub {
 export const hub: Hub = { skills: () => [] }
 
 /** The product's skill transform: Hub skills, then bundled ones over any skill with the same ID, then `admits`. */
-export function apply(
-  editor: OwnSkillEditor,
-  catalog: readonly Skill.Info[],
-  community: Hub,
-  packageDocsReferences?: Readonly<Record<string, string>>,
-) {
+export function apply(editor: OwnSkillEditor, catalog: readonly Skill.Info[], community: Hub) {
   community.skills().forEach((skill) => editor.add(skill))
-  catalog.forEach((skill) => editor.add(skill, skill.id === "package-docs" ? packageDocsReferences : undefined))
+  catalog.forEach((skill) => editor.add(skill))
   editor
     .list()
     .filter((skill) => !admits(skill, catalog))

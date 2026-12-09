@@ -5,7 +5,7 @@
 // the executions of its sessions. Without `start` there is no Host and every lease is `undefined`.
 export * as ServiceHost from "./host"
 
-import { createHash, randomUUID } from "node:crypto"
+import { randomUUID } from "node:crypto"
 import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { LoginomHost } from "@loginom-ai-agent/loginom-host/adapter"
@@ -312,14 +312,10 @@ async function connectionView(signal?: AbortSignal) {
   return view
 }
 
-export async function packageCopyConnection(signal?: AbortSignal) {
+export async function packageCopyFolder(signal?: AbortSignal) {
   const view = await connectionView(signal)
   if (view.state !== "ready" || !view.username || !view.folder) throw Error("LOGINOM_CONNECTION_NOT_READY")
-  return {
-    generation: view.generation,
-    folder: view.folder,
-    identity: createHash("sha256").update(JSON.stringify([view.url, view.username, view.folder])).digest("hex"),
-  }
+  return view.folder
 }
 
 export const packageFolders = {
@@ -355,7 +351,7 @@ export async function uploadPackage(input: UploadInput, signal: AbortSignal) {
 }
 
 async function readStoredPackage(
-  method: "packages.schema" | "packages.download" | "packages.variables",
+  method: "packages.schema" | "packages.variables",
   input: StoredPackage,
   signal: AbortSignal,
 ) {
@@ -373,8 +369,6 @@ async function readStoredPackage(
 }
 
 export const storedPackageSchema = (input: StoredPackage, signal: AbortSignal) => readStoredPackage("packages.schema", input, signal)
-
-export const downloadPackage = (input: StoredPackage, signal: AbortSignal) => readStoredPackage("packages.download", input, signal)
 
 export const storedPackageVariables = (input: StoredPackage, signal: AbortSignal) => readStoredPackage("packages.variables", input, signal)
 

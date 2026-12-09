@@ -1,6 +1,6 @@
 import { TextReader, Uint8ArrayWriter, ZipWriter } from "@zip.js/zip.js"
 
-export const salesCheckNodes = {
+const salesNodes = {
   source: "e404d0d4-161e-4647-991b-4a2118a03931",
   regionFilter: "c53cb64f-ccd5-4c40-ae93-b83d7194c5dc",
   cityFilter: "7b06b4a1-e7ef-4489-acdc-b286f0646c6d",
@@ -29,11 +29,10 @@ const groupEngine = '<Engine xsi:type="TBGGroupDataEngine"/>'
 const link = (from: string, to: string) =>
   `<Item><SourcePort NodeGuid="${from}" PortGuid="${output}"/><TargetPort NodeGuid="${to}" PortGuid="${input}"/></Item>`
 
-export async function savedCheckFixture(variant: "original" | "clean" | "improved" | "replacement" = "original") {
-  const clean = variant === "clean"
+export async function savedCheckFixture(variant: "original" | "improved" = "original") {
   const improved = variant === "improved"
   const missing = "6a71ef36-8bb4-4af6-8936-73a8d7eabaac"
-  const ids = salesCheckNodes
+  const ids = salesNodes
   const source = node(
     ids.source,
     "Строки продаж",
@@ -41,33 +40,27 @@ export async function savedCheckFixture(variant: "original" | "clean" | "improve
     200,
     '<Engine xsi:type="TBGImportTextFile" FileName="sales.csv"/>',
   )
-  const rows = clean
-    ? [source]
+  const rows = [
+    source,
+    node(ids.regionFilter, improved ? "Общий фильтр по дате" : "Фильтр по дате · Регионы", 300, 30, filter),
+    ...(improved
+      ? [node(missing, "Проверка пустых значений", 430, 200, '<Engine xsi:type="TBGFilterDataEngine"/>')]
+      : [node(ids.cityFilter, "Фильтр по дате · Города", 300, 370, filter)]),
+    node(ids.region, "Выручка по регионам", 580, 30, groupEngine, group("Регион")),
+    node(ids.city, improved ? "Выручка по городам" : "Узел14", 580, 370, groupEngine, group("Город")),
+  ]
+  const links = improved
+    ? [link(ids.source, ids.regionFilter), link(ids.regionFilter, missing), link(missing, ids.region), link(missing, ids.city)]
     : [
-        source,
-        node(ids.regionFilter, improved ? "Общий фильтр по дате" : "Фильтр по дате · Регионы", 300, 30, filter),
-        ...(improved
-          ? [node(missing, "Проверка пустых значений", 430, 200, '<Engine xsi:type="TBGFilterDataEngine"/>')]
-          : [node(ids.cityFilter, "Фильтр по дате · Города", 300, 370, filter)]),
-        node(ids.region, "Выручка по регионам", 580, 30, groupEngine, group("Регион")),
-        node(ids.city, improved ? "Выручка по городам" : "Узел14", 580, 370, groupEngine, group("Город")),
-      ]
-  const links = clean
-    ? []
-    : improved
-      ? [link(ids.source, ids.regionFilter), link(ids.regionFilter, missing), link(missing, ids.region), link(missing, ids.city)]
-      : [
-        link(ids.source, ids.regionFilter),
-        link(ids.source, ids.cityFilter),
-        link(ids.regionFilter, ids.region),
-        link(ids.cityFilter, ids.city),
-      ]
+      link(ids.source, ids.regionFilter),
+      link(ids.source, ids.cityFilter),
+      link(ids.regionFilter, ids.region),
+      link(ids.cityFilter, ids.city),
+    ]
   const zip = new ZipWriter(new Uint8ArrayWriter())
   await zip.add(
     "PackageInfo.xml",
-    new TextReader(`<PackageInfo Name="Продажи" Guid="${variant === "replacement"
-      ? "c70d7509-a2f4-4a40-9be3-f8904d99a881"
-      : "b43585d0-468c-4c0f-b7a5-232d7ddc0d10"}"/>`),
+    new TextReader('<PackageInfo Name="Продажи" Guid="b43585d0-468c-4c0f-b7a5-232d7ddc0d10"/>'),
   )
   await zip.add(
     "Unit_0/Info.xml",

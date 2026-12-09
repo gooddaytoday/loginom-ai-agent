@@ -6,7 +6,6 @@ import { maxPackageBytes, PackageWorkflow, savedPackageSchema } from "@loginom-a
 import type { Plugin } from "@opencode/plugin"
 import { Option, Schema } from "effect"
 import { fileSnapshot } from "./file-snapshot"
-import { checkKey, decodeCheck } from "./package-check"
 import { PackageSchemaRef } from "./loginom-metadata"
 import { ServiceHost } from "./host"
 import type { localFiles } from "./local-file"
@@ -26,7 +25,7 @@ const rpc = {
         type: "object",
         properties: {
           sessionID: { type: "string", minLength: 1 },
-          source: { type: "string", enum: ["window", "saved", "checked"] },
+          source: { type: "string", enum: ["window", "saved"] },
           target: {
             type: "object",
             properties: { document_id: { type: "string", minLength: 1 }, workflow_id: { type: "string", minLength: 1 } },
@@ -60,7 +59,7 @@ const rpc = {
 const Request = Schema.Struct({
   sessionID: Schema.NonEmptyString,
   target: Schema.optionalKey(PackageWorkflow),
-  source: Schema.optionalKey(Schema.Literals(["window", "saved", "checked"])),
+  source: Schema.optionalKey(Schema.Literals(["window", "saved"])),
 })
 const SavedRef = Schema.Struct({
   path: Schema.NonEmptyString,
@@ -124,13 +123,6 @@ export async function registerPackageSchema(
       }
       if (!(await owns())) return denied()
       signal.throwIfAborted()
-
-      if (input.source === "checked") {
-        const checked = decodeCheck(await ctx.storage.get(checkKey(input.sessionID)))
-        signal.throwIfAborted()
-        if (!(await owns())) return denied()
-        return { snapshot: Option.getOrUndefined(checked)?.snapshot ?? null }
-      }
 
       const window =
         input.source === "saved" ? null : await ServiceHost.packageSchema(input.sessionID, input.target, signal).catch(() => null)

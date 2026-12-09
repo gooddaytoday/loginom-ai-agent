@@ -1,5 +1,4 @@
 import type { ConversationSkillDraft } from "@loginom-ai-agent/loginom-agent/conversation-skill"
-import { checkToolName, improveCheckMarker, type CheckReport } from "@loginom-ai-agent/loginom-host/package-check-rpc"
 import { isModelServerID } from "@loginom-ai-agent/loginom-host/model-server-id"
 import { dashboardLinkChannel } from "@loginom-ai-agent/product/dashboard-link"
 import { bindPlugin, createKeyed, SettingsPage, type Plugin } from "@opencode/plugin/gui"
@@ -27,7 +26,7 @@ import { batch, createMemo, createSignal, lazy, onCleanup, Show, Suspense, type 
 import { unwrap } from "solid-js/store"
 import setupAppVerified from "./app-verified"
 import closeConversation from "./close-conversation"
-import { checkAction, documentAction, improveAction, isReady, stageDEntriesEnabled } from "./catalog"
+import { improveAction, stageDEntriesEnabled } from "./catalog"
 import { registerComposer } from "./composer"
 import {
   DashboardLink,
@@ -39,8 +38,6 @@ import {
 } from "./contract"
 import { registerConversationSkill } from "./conversation-skill"
 import { transitionDashboard, type DashboardState, type DashboardStore } from "./dashboard-machine"
-import { transitionImproveRequests, type ImproveRequest } from "./machine"
-import type { ChatAction } from "./documentation-run"
 import { allocateManagedFolder, availableProjectName, conversationTitle, ManagedFolders } from "./folders"
 import { registerFilesAndSteps } from "./files-and-steps"
 import type definition from "./index"
@@ -51,8 +48,6 @@ import { createNavigationActions } from "./navigation-actions"
 import setupPackageSchema from "./package-schema/renderer"
 import type { SidebarActions } from "./sidebar-actions"
 import { registerNodeContext } from "./node-context-renderer"
-import type { CheckConversation } from "./package-check"
-import { PackageCheckResult, readCheckReport } from "./package-check-result"
 import { remember } from "./package-model"
 import { watchPackageSelection, watchPackageVariables } from "./package-selection"
 import PermissionPrompt from "./permission-dock"
@@ -155,80 +150,16 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   windowSetup(ctx)
   packageWindows.open = registerPackageWindows(ctx, operationActive, packageSchema.openNode)
 
-  const Documentation = lazy(() => import("./documentation"))
-  const Check = lazy(() => import("./package-check"))
-
-  const [chatAction, setChatAction] = createSignal<
-    ChatAction | { kind: "draft-prompt"; server: string; sessionID: string; prompt: string }
-  >()
-
+  const [draftPrompt, setDraftPrompt] = createSignal<{ server: string; sessionID: string; prompt: string }>()
   const [opened, setOpened] = createSignal<{ server: string; sessionID: string; selection: RemotePackageSelection }>()
-  const [checked, setChecked] = createSignal<{ source: PackageInput; conversation?: CheckConversation }>()
   const router = builtinContext(ctx).router
-  const checkTarget = () => new URLSearchParams(router.path().split("?", 2)[1]).has("source") ? undefined : checked()
-
-  const [improveRequests, setImproveRequests] = createSignal<readonly ImproveRequest[]>([])
-
-  function beginImproveRequest(request: ImproveRequest) {
-    const pending = improveRequests()
-    const next = transitionImproveRequests(pending, { type: "started", request })
-
-    if (pending === next) return
-    setImproveRequests(next)
-
-    return () => {
-      if (!ctx.signal.aborted) {
-        setImproveRequests((current) => transitionImproveRequests(current, { type: "finished", request }))
-      }
-    }
-  }
-
-  const improve = async (conversation: CheckConversation, report: CheckReport) => {
-    const { id, server } = conversation
-
-    if (report.source !== "loginom") {
-      setChatAction({ kind: "draft-prompt", sessionID: id, server: server.id, prompt: ctx.t("check.improvePrompt", { name: report.name }) })
-      ctx.tabs.open({ server: server.id, id }, { focus: true })
-
-      return
-    }
-
-    if (!report.sourcePath || !report.sourceVerified) {
-      ctx.toast.show({ variant: "error", title: ctx.t("check.improveRecheck") })
-
-      return
-    }
-
-    const finish = beginImproveRequest({ kind: "send", server: server.id, sessionID: id })
-
-    if (!finish) return
-
-    try {
-      await server.client.session.prompt(
-        {
-          sessionID: id,
-          text: ctx.t("check.improveServerPrompt", { path: JSON.stringify(report.sourcePath) }),
-          delivery: "queue",
-          metadata: { [improveCheckMarker]: true },
-        },
-        { signal: AbortSignal.any([ctx.signal, AbortSignal.timeout(15_000)]) },
-      )
-
-      if (!ctx.signal.aborted) ctx.tabs.open({ server: server.id, id }, { focus: true })
-    } catch {
-      if (!ctx.signal.aborted) ctx.toast.show({ variant: "error", title: ctx.t("failed") })
-    } finally {
-      finish()
-    }
-  }
+  let openingImprove = false
 
   const openImprove = async (selection: RemotePackageSelection) => {
     const server = ctx.servers.get(selection.connection.server)
 
-    if (!server) return
-    const finish = beginImproveRequest({ kind: "open" })
-
-    if (!finish) return
+    if (!server || openingImprove) return
+    openingImprove = true
 
     const signal = AbortSignal.any([ctx.signal, AbortSignal.timeout(15_000)])
     const path = router.path()
@@ -247,8 +178,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
 
       if (ctx.signal.aborted || router.path() !== path) return
       setOpened({ server: server.id, sessionID: session.id, selection })
-      setChatAction({
-        kind: "draft-prompt",
+      setDraftPrompt({
         server: server.id,
         sessionID: session.id,
         prompt: ctx.t("composerImprovePrompt", { path: JSON.stringify(selection.package.path) }),
@@ -258,127 +188,50 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
         onUnavailable: () => {
           if (opened()?.sessionID === session.id) setOpened(undefined)
 
-          if (chatAction()?.sessionID === session.id) setChatAction(undefined)
+          if (draftPrompt()?.sessionID === session.id) setDraftPrompt(undefined)
         },
       })
     } catch {
       if (!ctx.signal.aborted) ctx.toast.show({ variant: "error", title: ctx.t("failed") })
     } finally {
-      finish()
+      openingImprove = false
     }
   }
 
-  // The package that «What to do with the package» handed to the wizard; the wizard opens with it.
-  const [documented, setDocumented] = createSignal<PackageInput>()
-
   createKeyed(ctx.use(PackagePicker), (picker) => {
-    if (stageDEntriesEnabled()) {
-      onCleanup(picker.register({
-        id: checkAction.id,
-        get title() {
-          return ctx.t("check.title")
-        },
-        get description() {
-          return ctx.t("catalog.item.package-linter.description")
-        },
-        acceptsFile: true,
-        run(input) {
-          setChecked({ source: input })
-          router.openPage("check-package")
-        },
-      }))
-
-      onCleanup(picker.register({
-        id: improveAction.id,
-        get title() {
-          return ctx.t("composerImprove")
-        },
-        get description() {
-          return ctx.t("catalog.item.package-improve.description")
-        },
-        run(input) {
-          if (input.kind === "loginom") void openImprove(input)
-        },
-      }))
-    }
-
-    if (!isReady(documentAction)) return
-
-    onCleanup(
-      picker.register({
-        id: "document-package",
-        get title() {
-          return ctx.t("docs.action")
-        },
-        get description() {
-          return ctx.t("docs.actionDescription")
-        },
-        acceptsFile: true,
-        run(input) {
-          setDocumented(input)
-          builtinContext(ctx).router.openPage("document-package")
-        },
-      }),
-    )
+    if (!stageDEntriesEnabled()) return
+    onCleanup(picker.register({
+      id: improveAction.id,
+      get title() {
+        return ctx.t("composerImprove")
+      },
+      get description() {
+        return ctx.t("catalog.item.package-improve.description")
+      },
+      run(input) {
+        if (input.kind === "loginom") void openImprove(input)
+      },
+    }))
   })
 
   createKeyed(
     () => {
-      const action = chatAction()
+      const draft = draftPrompt()
 
-      if (!action) return
-
+      if (!draft) return
       const session = ctx.sessions.current()
 
-      if (session?.id !== action.sessionID || session.server.id !== action.server) return
-
+      if (session?.id !== draft.sessionID || session.server.id !== draft.server) return
       const screen = ctx.screen.current()
 
-      if (screen) return { action, session, screen }
+      if (screen) return { draft, screen }
     },
-    ({ action, session, screen }) => {
-      setChatAction(undefined)
-
-      if (action.kind === "preview") ctx.links.open({ href: action.file, exact: true, session })
-
-      if (action.kind === "draft-prompt") {
-        screen.composer.insert(action.prompt)
-        screen.composer.focus()
-      }
-
-      if (action.kind === "discuss") {
-        for (const path of action.files) screen.composer.attach({ type: "file", path })
-      }
+    ({ draft, screen }) => {
+      setDraftPrompt(undefined)
+      screen.composer.insert(draft.prompt)
+      screen.composer.focus()
     },
   )
-  ctx.add(Page, {
-    id: "document-package",
-    get title() {
-      return ctx.t("docs.title")
-    },
-    render: () => (
-      <Suspense>
-        <Documentation source={documented()} onChatAction={setChatAction} />
-      </Suspense>
-    ),
-  })
-
-  ctx.add(Page, {
-    id: "check-package",
-    get title() {
-      return ctx.t("check.title")
-    },
-    render: () => (
-      <Suspense>
-        <Check
-          source={checkTarget()?.source}
-          candidate={checkTarget()?.conversation}
-          show={packageSchema.openChecked}
-          improve={improve}
-        />
-      </Suspense>
-    ),
-  })
   ctx.add(ToolRenderer, {
     tool: "loginom_dock_prepare",
     get title() {
@@ -396,43 +249,6 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
       </Card>
     ),
   })
-  ctx.add(ToolRenderer, {
-    tool: checkToolName,
-    get title() {
-      return ctx.t("check.title")
-    },
-    separate: true,
-    matches: (status, metadata) => status === "completed" && Option.isSome(readCheckReport(metadata.packageCheck)),
-    render: (props) => {
-      const session = () => {
-        const current = ctx.sessions.current()
-
-        if (current?.key === props.sessionKey) return current
-      }
-
-      return (
-        <Show when={Option.getOrUndefined(readCheckReport(props.metadata.packageCheck))}>
-          {(report) => (
-            <PackageCheckResult
-              report={report()}
-              t={ctx.t}
-              show={(finding) => {
-                const current = session()
-
-                if (current) packageSchema.openChecked(current, finding)
-              }}
-              improve={() => {
-                const current = session()
-
-                if (current) void improve(current, report())
-              }}
-            />
-          )}
-        </Show>
-      )
-    },
-  })
-
   const ModelServer = lazy(() => import("./model-server"))
 
   ctx.add(BuiltinProviderSetup, {
@@ -619,7 +435,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     },
   })
 
-  const run = (action: PackageAction, selection: RemotePackageSelection, conversation?: CheckConversation) => {
+  const run = (action: PackageAction, selection: RemotePackageSelection) => {
     const { package: entry, connection } = selection
     history.update((draft) => {
       const items = draft.accounts[connection.key]
@@ -628,10 +444,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
         draft.accounts[connection.key] = remember(items, { package: entry, usedAt: Date.now(), action: action.title })
     })
 
-    if (action.id === checkAction.id && conversation) {
-      setChecked({ source: selection, conversation })
-      router.openPage("check-package")
-    } else action.run(selection)
+    action.run(selection)
   }
 
   registerComposer(ctx, {

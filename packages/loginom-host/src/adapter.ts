@@ -1,4 +1,3 @@
-import type { CheckedCopy } from "./package-check-rpc"
 import { PackageUploadTarget, type InputFile } from "./inputs"
 import type { FileReference, ReferenceSnapshot } from "./file-reference"
 export * as LoginomHost from "./adapter"
@@ -184,7 +183,6 @@ export async function acquire(session: string) {
       scanReceipt?: { profile_id: string; records: number; sha256: string; bytes: number; identity: unknown; basis: "backend_exact_scan" },
       progress?: (value: DockProgress) => void,
       invocation?: { turn: string; call: string },
-      checkedCopy?: CheckedCopy,
       approvedReadExports?: typeof ReadExports.Type,
     ) {
       // Serialize before transport admission so waiting does not consume the IPC timeout
@@ -211,7 +209,7 @@ export async function acquire(session: string) {
           signal?.addEventListener("abort", abort, { once: true })
           return await connection.request(
             "call",
-            { run, name, args, userMessage, admissions, ...(packageInput ? { packageInput } : {}), ...(scanReceipt ? { scanReceipt } : {}), ...(progress ? { stepProgress: true } : {}), ...(invocation ? { invocation } : {}), ...(checkedCopy ? { checkedCopy } : {}), ...(approvedReadExports ? { approvedReadExports } : {}) },
+            { run, name, args, userMessage, admissions, ...(packageInput ? { packageInput } : {}), ...(scanReceipt ? { scanReceipt } : {}), ...(progress ? { stepProgress: true } : {}), ...(invocation ? { invocation } : {}), ...(approvedReadExports ? { approvedReadExports } : {}) },
             Math.max(180_000, runtimeCallTimeout(name, args) + 30_000),
             observe,
             progress && ((value) => {

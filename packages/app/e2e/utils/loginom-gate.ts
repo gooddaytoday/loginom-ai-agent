@@ -36,12 +36,11 @@ const readStatus = Schema.decodeUnknownSync(
     saveBrowserCalls: Schema.Array(Schema.String),
     outageModelRequests: Schema.Int,
     calls: Schema.Array(Schema.String),
-    check: Schema.optionalKey(Schema.Struct({
-      local: Schema.String, remote: Schema.String, clean: Schema.String,
-      storageCalls: Schema.Array(Schema.String), modelRequests: Schema.Int, hostAcquisitions: Schema.Int,
+    package: Schema.optionalKey(Schema.Struct({
+      remote: Schema.String,
+      storageCalls: Schema.Array(Schema.String),
       copyExists: Schema.Boolean,
       comparisonExport: Schema.Boolean,
-      memoWritten: Schema.Boolean,
     })),
     improve: Schema.optional(Schema.Struct({
     calls: Schema.Array(Schema.String), original: Schema.String, copy: Schema.String,
@@ -157,9 +156,9 @@ async function openGate(page: Page, ready: ReturnType<typeof readReady>, appOrig
   const local = [appOrigin, ready.origin].map((origin) => RegExp.escape(origin)).join("|")
   await page.route(new RegExp(`^(?!(?:${local})/)https?://`), (route) => route.abort("blockedbyclient"))
   await seed(page, {
-    locale: scenario === "7" || scenario === "7b" || scenario === "8" || scenario === "check" ? "ru" : "en",
+    locale: scenario === "7" || scenario === "7b" || scenario === "8" || scenario === "improve" ? "ru" : "en",
     servers: [ready.origin],
-    storage: scenario === "check" ? { "opencode.e2e.loginom-composer": "1" } : undefined,
+    storage: scenario === "improve" ? { "opencode.e2e.loginom-composer": "1" } : undefined,
     tabs: [{ session: ready.session, server: ready.origin }],
     settings: {
       general: { followUpBehavior: "queue" },
@@ -168,7 +167,7 @@ async function openGate(page: Page, ready: ReturnType<typeof readReady>, appOrig
   })
   const href = sessionHref(ready.session, ready.origin)
 
-  await page.goto(scenario === "check" ? new URL(href, ready.origin).href : href)
+  await page.goto(scenario === "improve" ? new URL(href, ready.origin).href : href)
   await expectSessionTitle(page, ready.title)
   const composer = page.locator('[data-component="composer"]')
   const editor = composer.locator('[data-component="composer-editor"]')
@@ -188,32 +187,11 @@ async function openGate(page: Page, ready: ReturnType<typeof readReady>, appOrig
 
       return readStatus(await response.json())
     },
-    async controlCheck(action: "hold" | "change-package" | "change-connection" | "reuse-copy" | "compare-exports") {
-      await expect(await page.request.post(ready.origin + "/__gate/check/" + action)).toBeOK()
+    async controlImprove(action: "compare-exports") {
+      await expect(await page.request.post(ready.origin + "/__gate/improve/" + action)).toBeOK()
     },
     async waitForConversation(sessionID: string) {
       await expect(await page.request.post(ready.origin + "/api/experimental/session/" + sessionID + "/wait")).toBeOK()
-    },
-    async checkConversation(sessionID: string, path: string) {
-      const session = await page.request.get(new URL("/api/session/" + sessionID, ready.origin).href)
-      await expect(session).toBeOK()
-
-      const { directory } = Schema.decodeUnknownSync(Schema.Struct({
-        data: Schema.Struct({ location: Schema.Struct({ directory: Schema.String }) }),
-      }))(await session.json()).data.location
-
-      const url = new URL("/api/rpc/loginom.runner/startCheck", ready.origin)
-      url.searchParams.set("location[directory]", directory)
-
-      const response = await page.request.post(url.href, {
-        data: { input: { sessionID, source: { kind: "loginom", path, generation: 1 }, goal: "structure", locale: "ru" } },
-      })
-
-      await expect(response).toBeOK()
-
-      return Schema.decodeUnknownSync(Schema.Struct({ output: Schema.Struct({ granted: Schema.Boolean }) }))(
-        await response.json(),
-      ).output.granted
     },
     async waitForHostStep() {
       await expect(await page.request.get(ready.origin + "/__gate/step", { timeout: 0 })).toBeOK()

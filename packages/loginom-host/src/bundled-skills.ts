@@ -8,9 +8,9 @@ export { verifyBundledSkills }
 
 export async function verifyProductSkills(resources: string) {
   const skills = await verifyBundledSkills(resources)
-  if (reservedSkillNames.some((name) => !skills.some((skill) => skill.name === name)))
-    throw Error("LOGINOM_PRODUCT_SKILLS_INCOMPLETE")
-  return skills
+  const product = skills.filter((skill) => reservedSkillNames.some((name) => name === skill.name))
+  if (product.length !== reservedSkillNames.length) throw Error("LOGINOM_PRODUCT_SKILLS_INCOMPLETE")
+  return product
 }
 
 /** Verified product skills as a skill catalog shows them: the frontmatter description and the body without it. */

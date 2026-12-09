@@ -10,7 +10,7 @@ import type { ChangesWithSchema } from "../package-changes-data"
 import type { PackageChangeActions } from "../package-changes-model"
 import type { ReplacementRequests } from "../package-changes-replacements"
 import { PackageViewButton, type PackageViewConnection } from "../package-view"
-import { PackageSchema, readFinding, type CheckedFinding, type Snapshot, type StepNode } from "./contract"
+import { PackageSchema, readFinding, type Snapshot, type StepNode } from "./contract"
 import { transition, type LoadResult, type SessionRequest, type SessionTarget, type State, type StoredRequest } from "./machine"
 import { createSchemaModel, readStoredSchema } from "./model"
 import type definition from "../index"
@@ -193,7 +193,7 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], replacements
     if (!server) throw Error("Server unavailable")
 
     const input = request.finding
-      ? { sessionID: request.sessionID, source: "checked" in request.finding ? "checked" as const : "saved" as const }
+      ? { sessionID: request.sessionID, source: "saved" as const }
       : request.node
         ? {
             sessionID: request.sessionID,
@@ -546,8 +546,6 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], replacements
 
   return {
     preview,
-    openChecked: (session: Pick<MountedSession, "id" | "server" | "directory">, finding: CheckedFinding) =>
-      open(session, { finding }),
     openChanges: (session: MountedSession, comparison: Comparison, button: HTMLButtonElement) =>
       open(session, {}, { comparison: { ...comparison, session, client: session.server.client }, button }),
     changeActions(session: MountedSession, key: string) {

@@ -145,7 +145,6 @@ for (const failure of ["unsized", "none", "starting", "ready", "logout", "scan",
           workflows: [{ nodes: expect.arrayContaining([expect.objectContaining({ label: "Filter" })]) }],
         })
         expect(await host.storedPackageVariables(unsized)).toBeNull()
-        expect(await host.downloadStoredPackage(unsized)).toEqual(await readFile(savedFixture))
         return
       }
       const conversation = await host.runtime(1, "conversation")

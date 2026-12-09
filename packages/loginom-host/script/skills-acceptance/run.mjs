@@ -1,9 +1,8 @@
 import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
 import { createHash } from "node:crypto"
-import { mkdir, readFile, writeFile, appendFile, cp, readdir } from "node:fs/promises"
+import { mkdir, readFile, writeFile, appendFile, cp } from "node:fs/promises"
 import { join } from "node:path"
-import { scheduler } from "node:timers/promises"
 import { observeProcesses } from "./processes.mjs"
 import { collectExecutionJournals } from "./journals.mjs"
 import { verifySalesScenario } from "./scenario.mjs"
@@ -22,8 +21,8 @@ const testcase = input.testcase
 const turns = acceptanceTurns(testcase)
 const transition = turns.length > 1
 const scenario = turns.some((turn) => turn.scenario)
-assert.ok(["docs", "default"].includes(testcase.group) || scenario)
-assert.ok(transition || (!testcase.setup && !testcase.followup), "MULTITURN_ADAPTER_REQUIRED")
+assert.ok(testcase.group === "default" || scenario)
+assert.ok(transition || !testcase.setup, "MULTITURN_ADAPTER_REQUIRED")
 const evidence = "/home/tester/evidence"
 await mkdir(evidence, { mode: 0o700 })
 const cli = input.installed + "/bin/loginom-ai-agent-cli"
@@ -92,21 +91,17 @@ await writeFile(join(profile, "data/auth.json"), JSON.stringify({ [providerID]: 
   flag: "wx",
 })
 await mkdir("/home/tester/workspace", { mode: 0o700 })
-await mkdir("/home/tester/input", { mode: 0o700 })
-const local = "/home/tester/workspace/Сценарий.LGP",
-  lgp = "/home/tester/input/Исходный сценарий.LGP",
-  png = "/home/tester/input/Контекст.png"
-const csv = "/home/tester/input/sales.csv"
-const text = "/home/tester/input/Контроль.txt", created = "/home/tester/workspace/Изменённый пакет.LGP"
-await prepareAcceptanceInputs(turns, input.fixtures, { local, lgp, png, csv, text, created })
+const inputDir = join("/", "home", "tester", "input")
+await mkdir(inputDir, { mode: 0o700 })
+const lgp = join(inputDir, "Исходный сценарий.LGP")
+const csv = join(inputDir, "sales.csv")
+const text = join(inputDir, "Контроль.txt")
+await prepareAcceptanceInputs(turns, input.fixtures, { lgp, csv, text })
 const bindings = {
-  local_lgp: local,
   unicode_lgp: lgp,
   external_csv: csv,
   external_text: text,
-  created_lgp: created,
-  missing_lgp: "/home/tester/workspace/Отсутствующий.LGP",
-  server_package: scenario ? input.packagePath : "/user/package-docs-acceptance/not-opened/missing.lgp",
+  server_package: input.packagePath,
 }
 const bindPrompt = (text) =>
   text.replace(/\{\{([^}]+)\}\}/g, (_, key) => {
@@ -118,22 +113,13 @@ for (const [turnIndex, turn] of turns.entries()) {
   const evidence = transition ? "/home/tester/evidence/turn-" + (turnIndex + 1) : "/home/tester/evidence"
   if (transition) await mkdir(evidence, { mode: 0o700 })
   const scenario = turn.scenario
-  const priorFiles = new Set(await readdir("/home/tester/workspace", { recursive: true }))
-  const originalPath = acceptanceInputPath(turn, { csv, text, local, lgp, created })
-  const permission = acceptanceCliPermission(testcase, turn, originalPath)
+  const originalPath = acceptanceInputPath(turn, { csv, text, lgp })
+  const permission = acceptanceCliPermission(testcase, originalPath)
   const original = await readFile(originalPath).then(
     (bytes) => createHash("sha256").update(bytes).digest("hex"),
     () => undefined,
   )
   const prompt = bindPrompt(turn.prompt)
-  const attachments =
-    turn.input === "csv-attachment"
-      ? [csv]
-      : turn.input === "lgp-attachment"
-        ? [lgp]
-        : turn.input === "lgp-and-png-attachments"
-          ? [lgp, png]
-          : []
   const args = [
     cli,
     "run",
@@ -147,7 +133,7 @@ for (const [turnIndex, turn] of turns.entries()) {
     ...(input.headless ? ["--headless"] : ["--no-headless"]),
     ...(scenario ? ["--auto"] : []),
     ...(sessionID ? ["--session", sessionID] : []),
-    ...(attachments.length ? ["--file", ...attachments] : []),
+    ...(turn.input === "csv-attachment" ? ["--file", csv] : []),
     "--",
     prompt,
   ]
@@ -192,8 +178,6 @@ for (const [turnIndex, turn] of turns.entries()) {
   const tools = [...new Map(parsed.filter((e) => e.type === "tool_use").map((e) => [e.part.id, e.part])).values()]
   const trace = await readFile(join(evidence, "process.trace"), "utf8")
   const browserExecs = trace.split("\n").filter((line) => /execve\(/.test(line) && /chrome|chromium/.test(line))
-  const files = await readdir("/home/tester/workspace", { recursive: true })
-  const reports = files.filter((file) => !priorFiles.has(file) && /lgp_report\.(pdf|docx|md)$/.test(file))
   const result = {
     ...exit,
     interrupted,
@@ -226,10 +210,8 @@ for (const [turnIndex, turn] of turns.entries()) {
       .map((e) => e.part.text)
       .join("\n"),
     browserExecs,
-    reports,
     ...(scenario || transition ? { packagePath: input.packagePath } : {}),
     ...(built ? { builtNodes: built.builtNodes } : {}),
-    ...(built && !scenario ? { createdPackageSha256: original } : {}),
   }
   await writeFile(join(evidence, "result.json"), JSON.stringify(result, null, 2))
   await cp("/home/tester/workspace", join(evidence, "workspace"), { recursive: true })
@@ -264,12 +246,11 @@ for (const [turnIndex, turn] of turns.entries()) {
     await cp("/home/tester/workspace", "/home/tester/evidence/workspace", { recursive: true })
   }
   console.log(
-    JSON.stringify({ code: exit.code, interrupted, reports, browserExecs: browserExecs.length, wallMs: result.wallMs }),
+    JSON.stringify({ code: exit.code, interrupted, browserExecs: browserExecs.length, wallMs: result.wallMs }),
   )
   assert.equal(processEvidence.remaining.length, 0, "OWNED_PROCESS_SURVIVED")
-  const positive = ["pdf", "docx", "md"].includes(turn.expected.result)
   assert.ok(
-    exit.code === 0 || (!positive && exit.code === 1 && tools.some((t) => t.state.status === "error")),
+    exit.code === 0 || (exit.code === 1 && tools.some((t) => t.state.status === "error")),
     "CLI_EXIT_CONTRACT",
   )
   assert.equal(interrupted, false)
@@ -277,29 +258,8 @@ for (const [turnIndex, turn] of turns.entries()) {
   assert.equal(result.afterSha256, original)
   if (!scenario)
     assert.ok(!tools.some((t) => t.tool.startsWith("loginom_dock_") && t.tool !== "loginom_dock_diagnostics"))
-  if (!scenario) verifyLocalFileAnswer(testcase.id, tools, originalPath, result.text,
-    reports[0]?.endsWith(".md") ? await readFile(join("/home/tester/workspace", reports[0]), "utf8") : undefined)
-  if (turn.expected.profile === "package-docs")
-    assert.ok(
-      tools.some(
-        (t) =>
-          t.tool === "skill" &&
-          t.state.metadata?.activation?.profile === "package-docs" &&
-          t.state.metadata.activation.digest === input.skills.find((s) => s.name === "package-docs").digest,
-      ),
-    )
+  if (!scenario) verifyLocalFileAnswer(testcase.id, tools, originalPath, result.text)
   if (turn.expected.profile === "default") assert.ok(!tools.some((t) => t.state.metadata?.activation))
-  if (["pdf", "docx", "md"].includes(turn.expected.result)) {
-    assert.equal(reports.length, 1)
-    assert.ok(reports[0].endsWith("." + turn.expected.result))
-    assert.ok(
-      tools.some(
-        (t) => t.tool === "package_docs_run" && t.state.input.operation === "emit" && t.state.status === "completed",
-      ),
-    )
-    assert.ok(tools.some((t) => t.tool === "loginom_read" && t.state.status === "completed"))
-  } else assert.equal(reports.length, 0)
-  // Final request semantics, like report facts/layout, require manual review of result.text.
   if (testcase.id === "default-unconfigured-arithmetic") assert.equal(result.text.trim(), "102")
   if (testcase.id === "default-translation") assert.match(result.text, /documentation.{0,12}ready/i)
   if (transition) {
@@ -309,29 +269,6 @@ for (const [turnIndex, turn] of turns.entries()) {
     sessionID = ids[0]
     if (turnIndex === 0 && scenario) {
       built = result
-      if (!["lgp-attachment", "created-lgp-path"].includes(turns[1].input)) continue
-      console.log(
-        JSON.stringify({
-          event: "saved-package-input-required",
-          packagePath: input.packagePath,
-          attempt: input.attempt,
-        }),
-      )
-      const deadline = Date.now() + 60000
-      let bytes
-      while (Date.now() < deadline && !bytes) {
-        bytes = await readFile(acceptanceInputPath(turns[1], { lgp, created })).catch(() => undefined)
-        if (!bytes) await scheduler.wait(200)
-      }
-      assert.ok(bytes, "CREATED_PACKAGE_TRANSFER_TIMEOUT")
-      await writeFile(
-        "/home/tester/evidence/created-package.json",
-        JSON.stringify(
-          { packagePath: input.packagePath, sha256: createHash("sha256").update(bytes).digest("hex"), sessionID },
-          null,
-          2,
-        ),
-      )
     } else {
       await writeFile("/home/tester/evidence/result.json", JSON.stringify({ ...result, sessionID }, null, 2))
       await cp("/home/tester/workspace", "/home/tester/evidence/workspace", { recursive: true })

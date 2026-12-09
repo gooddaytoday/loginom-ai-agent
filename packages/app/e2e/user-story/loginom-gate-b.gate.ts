@@ -164,7 +164,7 @@ test("7 · Каталог и своё", async ({ page, baseURL }, info) => {
       await openCatalog(page, "Каталог")
       const cards = page.getByRole("article")
 
-      for (const name of ["Построить сценарий Loginom", "Документировать", "Создать дашборд", "Проверить"]) {
+      for (const name of ["Построить сценарий Loginom", "Создать дашборд", "Улучшить"]) {
         await expect(cards.getByRole("heading", { name, exact: true })).toBeVisible()
       }
 
@@ -177,13 +177,13 @@ test("7 · Каталог и своё", async ({ page, baseURL }, info) => {
       await expect(page.getByText("Ничего не нашлось", { exact: true })).toBeVisible()
       await tier.getByRole("button", { name: "Loginom", exact: true }).click()
 
-      const card = cards.filter({ has: page.getByRole("heading", { name: "Документировать", exact: true }) })
+      const card = cards.filter({ has: page.getByRole("heading", { name: "Улучшить", exact: true }) })
       await card.getByRole("button", { name: "Запустить", exact: true }).click()
-      const detail = page.getByRole("dialog", { name: "Документировать", exact: true })
+      const detail = page.getByRole("dialog", { name: "Улучшить", exact: true })
       await expect(detail.getByRole("heading", { name: "Что будет разрешено" })).toBeVisible()
       await expect(detail.getByText("Подготовлено и поддерживается Loginom.", { exact: true })).toBeVisible()
       await expect(
-        detail.getByText("Прочитать локальный пакет и создать документ встроенным генератором.", { exact: true }),
+        detail.getByText("Создать рабочую копию в папке «Копии агента» и предложить правки в разговоре.", { exact: true }),
       ).toBeVisible()
       await detail.getByRole("button", { name: "Закрыть", exact: true }).last().click()
     })

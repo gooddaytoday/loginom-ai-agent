@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises"
+import { mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { isAbsolute, join } from "node:path"
 import { productSkills, verifyBundledSkills } from "../src/bundled-skills"
@@ -39,59 +39,59 @@ test("Host and pinned Node compute the same revision for a bundled skill", async
 
 test("bundled skill verification rejects files omitted from the resource manifest", async () => {
   await using resource = await fixture({
-    "package-docs/SKILL.md": "---\nname: package-docs\ndescription: Documentation.\n---\n\n# Docs\n",
+    "loginom-dashboard/SKILL.md": "---\nname: loginom-dashboard\ndescription: Dashboard.\n---\n\n# Dashboard\n",
   })
   expect(await verifyBundledSkills(resource.root)).toHaveLength(1)
-  await writeFile(join(resource.root, "skills/package-docs/unlisted.mjs"), "unlisted executable")
+  await writeFile(join(resource.root, "skills/loginom-dashboard/unlisted.mjs"), "unlisted executable")
   await expect(verifyBundledSkills(resource.root)).rejects.toThrow("LOGINOM_SKILL_UNMANIFESTED_FILE")
 })
 
 test("bundled skill verification rejects a missing resource linked by a reference", async () => {
   await using resource = await fixture({
-    "package-docs/SKILL.md": "---\nname: package-docs\ndescription: Documentation.\n---\n\n[Template](references/template.md)\n",
-    "package-docs/references/template.md": "[Font](../assets/GolosText-Regular.ttf)\n",
+    "loginom-dashboard/SKILL.md": "---\nname: loginom-dashboard\ndescription: Dashboard.\n---\n\n[Template](references/template.md)\n",
+    "loginom-dashboard/references/template.md": "[Styles](../assets/dashboard-theme.css)\n",
   })
   await expect(verifyBundledSkills(resource.root)).rejects.toThrow("LOGINOM_SKILL_REQUIRED_RESOURCE_MISSING")
 })
 
 test("changed skill bytes and missing inventoried assets fail verification", async () => {
   await using changed = await fixture({
-    "package-docs/SKILL.md": "---\nname: package-docs\ndescription: Docs.\n---\n\n# Docs\n",
+    "loginom-dashboard/SKILL.md": "---\nname: loginom-dashboard\ndescription: Dashboard.\n---\n\n# Dashboard\n",
   })
-  await writeFile(join(changed.root, "skills/package-docs/SKILL.md"), "modified instructions")
+  await writeFile(join(changed.root, "skills/loginom-dashboard/SKILL.md"), "modified instructions")
   await expect(verifyBundledSkills(changed.root)).rejects.toThrow("LOGINOM_SKILL_HASH_MISMATCH")
 
   await using missing = await fixture({
-    "package-docs/SKILL.md": "---\nname: package-docs\ndescription: Docs.\n---\n\n[Font](assets/font.ttf)\n",
-    "package-docs/assets/font.ttf": "font bytes",
+    "loginom-dashboard/SKILL.md": "---\nname: loginom-dashboard\ndescription: Dashboard.\n---\n\n[Styles](assets/theme.css)\n",
+    "loginom-dashboard/assets/theme.css": "CSS bytes",
   })
-  await rm(join(missing.root, "skills/package-docs/assets/font.ttf"))
+  await rm(join(missing.root, "skills/loginom-dashboard/assets/theme.css"))
   await expect(verifyBundledSkills(missing.root)).rejects.toThrow()
 })
 
 test("generated executables declared in metadata must be present in the manifest", async () => {
   await using resource = await fixture({
-    "package-docs/SKILL.md": "---\nname: package-docs\ndescription: Docs.\nmetadata:\n  loginom-generated: scripts/package-docs.mjs\n---\n\n# Docs\n",
+    "loginom-dashboard/SKILL.md": "---\nname: loginom-dashboard\ndescription: Dashboard.\nmetadata:\n  loginom-generated: scripts/build.mjs\n---\n\n# Dashboard\n",
   })
   await expect(verifyBundledSkills(resource.root)).rejects.toThrow("LOGINOM_SKILL_REQUIRED_RESOURCE_MISSING")
 })
 
 test("only source catalog validation may defer an explicitly declared generated file", async () => {
   await using resource = await fixture({
-    "package-docs/SKILL.md": "---\nname: package-docs\ndescription: Docs.\nmetadata:\n  loginom-generated: scripts/package-docs.mjs\n---\n\n[Executor](scripts/package-docs.mjs)\n",
+    "loginom-dashboard/SKILL.md": "---\nname: loginom-dashboard\ndescription: Dashboard.\nmetadata:\n  loginom-generated: scripts/build.mjs\n---\n\n[Executor](scripts/build.mjs)\n",
   })
-  expect((await verifyBundledSkills(resource.root, { mode: "source" })).map((skill) => skill.name)).toEqual(["package-docs"])
+  expect((await verifyBundledSkills(resource.root, { mode: "source" })).map((skill) => skill.name)).toEqual(["loginom-dashboard"])
   await expect(verifyBundledSkills(resource.root)).rejects.toThrow("LOGINOM_SKILL_REQUIRED_RESOURCE_MISSING")
 
-  await using missingFont = await fixture({
-    "package-docs/SKILL.md": "---\nname: package-docs\ndescription: Docs.\nmetadata:\n  loginom-generated: scripts/package-docs.mjs\n---\n\n[Executor](scripts/package-docs.mjs)\n[Font](assets/missing.ttf)\n",
+  await using missingStyles = await fixture({
+    "loginom-dashboard/SKILL.md": "---\nname: loginom-dashboard\ndescription: Dashboard.\nmetadata:\n  loginom-generated: scripts/build.mjs\n---\n\n[Executor](scripts/build.mjs)\n[Styles](assets/missing.ttf)\n",
   })
-  await expect(verifyBundledSkills(missingFont.root, { mode: "source" })).rejects.toThrow("LOGINOM_SKILL_REQUIRED_RESOURCE_MISSING")
+  await expect(verifyBundledSkills(missingStyles.root, { mode: "source" })).rejects.toThrow("LOGINOM_SKILL_REQUIRED_RESOURCE_MISSING")
 })
 
 test("verified skill references cannot escape into another skill", async () => {
   await using resource = await fixture({
-    "package-docs/SKILL.md": "---\nname: package-docs\ndescription: Docs.\n---\n\n[Other skill](../loginom-automation/SKILL.md)\n",
+    "loginom-dashboard/SKILL.md": "---\nname: loginom-dashboard\ndescription: Dashboard.\n---\n\n[Other skill](../loginom-automation/SKILL.md)\n",
     "loginom-automation/SKILL.md": "---\nname: loginom-automation\ndescription: Build.\n---\n\n# Build\n",
   })
   await expect(verifyBundledSkills(resource.root)).rejects.toThrow("LOGINOM_SKILL_RESOURCE_ESCAPE")
@@ -99,13 +99,13 @@ test("verified skill references cannot escape into another skill", async () => {
 
 test("canonical resource escapes are rejected before reading a symlink target", async () => {
   await using resource = await fixture({
-    "package-docs/SKILL.md": "---\nname: package-docs\ndescription: Docs.\n---\n\n# Docs\n",
+    "loginom-dashboard/SKILL.md": "---\nname: loginom-dashboard\ndescription: Dashboard.\n---\n\n# Dashboard\n",
   })
   await using external = await fixture({})
   const outside = join(external.root, "outside.md")
   await writeFile(outside, "original outside content")
-  await rm(join(resource.root, "skills/package-docs/SKILL.md"))
-  await symlink(outside, join(resource.root, "skills/package-docs/SKILL.md"))
+  await rm(join(resource.root, "skills/loginom-dashboard/SKILL.md"))
+  await symlink(outside, join(resource.root, "skills/loginom-dashboard/SKILL.md"))
   await expect(verifyBundledSkills(resource.root)).rejects.toThrow("LOGINOM_SKILL_RESOURCE_ESCAPE")
   expect(await readFile(outside, "utf8")).toBe("original outside content")
 })
@@ -114,10 +114,10 @@ test("a skill revision is unaffected by changes in a different skill or manifest
   const automation = "---\nname: loginom-automation\ndescription: Build.\n---\n\n# Build\n"
   await using original = await fixture({
     "loginom-automation/SKILL.md": automation,
-    "package-docs/SKILL.md": "---\nname: package-docs\ndescription: Docs.\n---\n\n# First docs\n",
+    "loginom-dashboard/SKILL.md": "---\nname: loginom-dashboard\ndescription: Dashboard.\n---\n\n# First dashboard\n",
   })
   await using changed = await fixture({
-    "package-docs/SKILL.md": "---\nname: package-docs\ndescription: Docs.\n---\n\n# Updated docs\n",
+    "loginom-dashboard/SKILL.md": "---\nname: loginom-dashboard\ndescription: Dashboard.\n---\n\n# Updated dashboard\n",
     "loginom-automation/SKILL.md": automation,
   })
   const before = await verifyBundledSkills(original.root)
@@ -125,8 +125,8 @@ test("a skill revision is unaffected by changes in a different skill or manifest
   expect(after.find((skill) => skill.name === "loginom-automation")?.digest).toBe(
     before.find((skill) => skill.name === "loginom-automation")?.digest,
   )
-  expect(after.find((skill) => skill.name === "package-docs")?.digest).not.toBe(
-    before.find((skill) => skill.name === "package-docs")?.digest,
+  expect(after.find((skill) => skill.name === "loginom-dashboard")?.digest).not.toBe(
+    before.find((skill) => skill.name === "loginom-dashboard")?.digest,
   )
 })
 
@@ -137,13 +137,19 @@ test("product skills carry their description and body, and come only from a comp
       `---\nname: ${name}\ndescription: >-\n  Folded\n  ${name}.\n---\n\n# ${name}\n`,
     ]),
   )
-  await using resource = await fixture(files)
+  expect(reservedSkillNames).toEqual(["loginom-automation", "loginom-dashboard"])
+  await using resource = await fixture({
+    ...files,
+    "package-docs/SKILL.md": "---\nname: package-docs\ndescription: Old docs skill.\n---\n",
+    "package-linter/SKILL.md": "---\nname: package-linter\ndescription: Old linter skill.\n---\n",
+  })
   const skills = await productSkills(resource.root)
+  const root = await realpath(resource.root)
   expect(skills.map((skill) => [skill.name, skill.description, skill.content, skill.location]).toSorted()).toEqual(
     reservedSkillNames
-      .map((name) => [name, `Folded ${name}.`, `\n# ${name}\n`, join(resource.root, "skills", name, "SKILL.md")])
+      .map((name) => [name, `Folded ${name}.`, `\n# ${name}\n`, join(root, "skills", name, "SKILL.md")])
       .toSorted(),
   )
-  await using partial = await fixture({ "package-docs/SKILL.md": files["package-docs/SKILL.md"] })
+  await using partial = await fixture({ "loginom-dashboard/SKILL.md": files["loginom-dashboard/SKILL.md"] })
   await expect(productSkills(partial.root)).rejects.toThrow("LOGINOM_PRODUCT_SKILLS_INCOMPLETE")
 })

@@ -1030,7 +1030,7 @@ describe.skipIf(process.platform !== "linux")("loginom commands with the real No
     expect(await sessions(fixture)).toBe(0)
 
     // Another skill needs no message either, and runs.
-    const skill = await run(fixture, [...base, "--command", "package-docs"])
+    const skill = await run(fixture, [...base, "--command", "loginom-dashboard"])
     expect({ code: skill.code, stderr: skill.stderr }).toEqual({ code: 0, stderr: "" })
     expect(skill.events.filter((event) => event.type === "text").at(-1)?.part.text).toBe("Готово.")
     expect(llm.hits.count).toBeGreaterThan(0)

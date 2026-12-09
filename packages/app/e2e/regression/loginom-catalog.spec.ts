@@ -26,26 +26,24 @@ test("the catalog filters bundled actions and skills and resets filters when swi
   const types = page.getByRole("group", { name: "Тип", exact: true })
 
   await expect(page.getByRole("heading", { name: "Каталог", exact: true })).toBeVisible()
-  await expect(cards).toHaveCount(9)
-  await expect(cards.getByText("Доступно", { exact: true })).toHaveCount(5)
+  await expect(cards).toHaveCount(7)
+  await expect(cards.getByText("Доступно", { exact: true })).toHaveCount(3)
   await expect(page.getByRole("button", { name: "Создать своё" })).toBeEnabled()
 
   await tiers.getByRole("button", { name: "Сообщество" }).click()
   await expect(page.getByRole("status")).toHaveText("Ничего не нашлось")
   await tiers.getByRole("button", { name: "Loginom", exact: true }).click()
-  await expect(cards).toHaveCount(9)
+  await expect(cards).toHaveCount(7)
   await types.getByRole("button", { name: "Действия" }).click()
   await expect(page.getByText("Действие выполняет шаги с пакетом", { exact: false })).toBeVisible()
   await expect(cards.getByRole("heading")).toHaveText([
-    "Документировать",
-    "Проверить",
     "Улучшить",
     "Проверить на эталоне",
     "Сравнить версии",
     "Собрать пакет из SQL",
   ])
-  await search.fill("Word")
-  await expect(cards.getByRole("heading")).toHaveText(["Документировать"])
+  await search.fill("эталон")
+  await expect(cards.getByRole("heading")).toHaveText(["Проверить на эталоне"])
   await search.clear()
   await types.getByRole("button", { name: "Навыки" }).click()
   await expect(cards.getByRole("heading")).toHaveText(["Построить сценарий Loginom", "Создать дашборд"])
@@ -56,7 +54,7 @@ test("the catalog filters bundled actions and skills and resets filters when swi
   await expect(search).toBeEmpty()
   await expect(tiers.getByRole("button", { name: "Все", exact: true })).toHaveAttribute("aria-pressed", "true")
   await expect(types.getByRole("button", { name: "Все", exact: true })).toHaveAttribute("aria-pressed", "true")
-  await expect(cards).toHaveCount(4)
+  await expect(cards).toHaveCount(2)
 })
 
 test("an action opens its details and drafts the request in the selected project", async ({ page }) => {
@@ -76,9 +74,9 @@ test("an action opens its details and drafts the request in the selected project
     provider: mockModel,
   })
   await page.goto("/page/loginom-gui/catalog")
-  const card = page.getByRole("article").filter({ has: page.getByRole("heading", { name: "Документировать" }) })
+  const card = page.getByRole("article").filter({ has: page.getByRole("heading", { name: "Улучшить" }) })
   await card.getByRole("button", { name: "Запустить" }).click()
-  const detail = page.getByRole("dialog", { name: "Документировать" })
+  const detail = page.getByRole("dialog", { name: "Улучшить" })
   await expect(detail.getByRole("heading", { name: "Что будет разрешено" })).toBeVisible()
   await expect(detail.getByRole("heading", { name: "Совместимость" })).toBeVisible()
   await expect(detail.getByRole("checkbox")).toHaveCount(0)
@@ -87,7 +85,9 @@ test("an action opens its details and drafts the request in the selected project
 
   await card.getByRole("button", { name: "Запустить" }).click()
   await detail.getByRole("button", { name: "Запустить" }).click()
-  await expect(page.locator('[data-component="composer-editor"]')).toHaveText("Документируй пакет Loginom.")
+  await expect(page.locator('[data-component="composer-editor"]')).toHaveText(
+    "Внеси улучшения в пакет Loginom на рабочей копии. Если пакет ещё не выбран, спроси, какой пакет улучшить.",
+  )
   await expect(newSessionLocation(page)).toContainText("Catalog")
 })
 
@@ -139,7 +139,7 @@ for (const viewport of [
     await page.goto("/page/loginom-gui/catalog")
     await inventory
     const cards = page.getByRole("article")
-    await expect(cards).toHaveCount(9)
+    await expect(cards).toHaveCount(7)
     rpc.length = 0
 
     for (const name of ["Проверить на эталоне", "Сравнить версии", "Собрать пакет из SQL"]) {
@@ -165,10 +165,10 @@ for (const viewport of [
     expect(prompts).toEqual([])
     const actions = types.getByRole("button", { name: "Действия" })
     await actions.click()
-    await expect(cards).toHaveCount(6)
+    await expect(cards).toHaveCount(4)
 
     if (viewport.width === 1440) {
-      await page.getByRole("heading", { name: "Документировать", exact: true })
+      await page.getByRole("heading", { name: "Улучшить", exact: true })
         .evaluate((heading) => heading.closest("article")?.scrollIntoView({ block: "start" }))
     }
 
@@ -180,9 +180,9 @@ for (const viewport of [
       await page.screenshot({ path: info.outputPath("catalog-390-bottom.png"), animations: "disabled" })
     }
 
-    const document = cards.filter({ has: page.getByRole("heading", { name: "Документировать", exact: true }) })
-    await document.getByRole("button", { name: "Запустить", exact: true }).click()
-    await expect(page.getByRole("dialog", { name: "Документировать", exact: true })).toBeVisible()
+    const improve = cards.filter({ has: page.getByRole("heading", { name: "Улучшить", exact: true }) })
+    await improve.getByRole("button", { name: "Запустить", exact: true }).click()
+    await expect(page.getByRole("dialog", { name: "Улучшить", exact: true })).toBeVisible()
     await page.keyboard.press("Escape")
     await expect(page.getByRole("dialog")).toHaveCount(0)
     await page.getByRole("button", { name: "Создать своё", exact: true }).click()

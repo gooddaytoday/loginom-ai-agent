@@ -120,7 +120,7 @@ test("diagnostics distinguishes verified bundled skills from the disconnected ex
     const result = await rpc.status({ check: false }, call)
     expect(result.catalog).toEqual({ bundled: true, source: "notConnected" })
     expect(await DiagnosticsRpc.methods.status.output["~standard"].validate(result)).toEqual({ value: result })
-    await Bun.write(join(resources, "skills", "package-docs", "SKILL.md"), "Corrupted fixture")
+    await Bun.write(join(resources, "skills", "loginom-dashboard", "SKILL.md"), "Corrupted fixture")
     expect((await rpc.status({ check: true }, call)).catalog).toEqual({ bundled: false, source: "notConnected" })
   } finally {
     handshake.reject(new Error("Fixture finished"))

@@ -60,7 +60,8 @@ const boot = Effect.gen(function* () {
   const global = path.join(dir, ".global")
   const location = Location.Ref.make({ directory: AbsolutePath.make(dir) })
   const llm = yield* TestLLM.Test.pipe(Effect.provide(TestLLM.testLayer()))
-  yield* llm.serve(respond)
+  const summary = { fail: false }
+  yield* llm.serve((request) => respond(request, summary.fail))
   const model = SessionRunnerModel.resolved(
     LanguageModel.make({ id: "loginom-local-file-model", provider: "test", route: OpenAIChat.route }),
     {
@@ -238,6 +239,7 @@ const boot = Effect.gen(function* () {
     requests,
     sampled,
     hooks,
+    summary,
     asked: (sessionID: string) => asked.filter((item) => item.sessionID === sessionID).map((item) => item.action),
   }
 })
@@ -555,6 +557,43 @@ describe("loginom local file admission (B2.5a)", () => {
               deny: "LOGINOM_FILE_ACCESS_DENIED",
             }[mode],
           )
+        }).pipe(Effect.provideService(Flag.Overrides, undefined)),
+      timeout,
+    )
+
+  for (const mode of ["completed", "reverted"] as const)
+    it.live(
+      `attachment authorization after compaction: ${mode}`,
+      () =>
+        Effect.gen(function* () {
+          const test = yield* boot
+          const file = path.join(test.dir, "input.csv")
+          yield* Effect.promise(() => fs.writeFile(file, "amount\n10\n"))
+          const call = yield* test.call()
+          const sessionID = call.sessionID
+          const attachment = [{ uri: pathToFileURL(file).href }]
+          yield* test.prompt(sessionID, script({ text: "before" }), mode === "completed" ? attachment : undefined)
+          yield* test.sessions.compact({ sessionID })
+          yield* test.sessions.wait(sessionID)
+          yield* test.prompt(sessionID, script({ text: "between" }), mode === "reverted" ? attachment : undefined)
+          test.summary.fail = mode === "reverted"
+          yield* test.sessions.compact({ sessionID })
+          yield* test.sessions.wait(sessionID)
+          const history = yield* Effect.promise(() => test.plugin.session.context({ sessionID }))
+          expect(history[0]).toMatchObject({ type: "compaction", status: "completed" })
+          expect(history.findLast((message) => message.type === "compaction")).toMatchObject({
+            status: mode === "reverted" ? "failed" : "completed",
+          })
+          if (mode === "reverted") {
+            const attached = (yield* test.sessions.messages({ sessionID })).find(
+              (message) => message.type === "user" && message.files?.length,
+            )
+            if (!attached) throw Error("The attachment's message is missing")
+            yield* test.sessions.revert.stage({ sessionID, messageID: attached.id })
+            yield* test.sessions.revert.commit(sessionID)
+          }
+          yield* Effect.promise(() => test.files.authorize(file, call))
+          expect(test.asked(sessionID)).toEqual(mode === "reverted" ? ["read"] : [])
         }).pipe(Effect.provideService(Flag.Overrides, undefined)),
       timeout,
     )
@@ -1030,13 +1069,6 @@ describe("loginom local file admission (B2.5a)", () => {
         expect(JSON.stringify(second.messages)).toContain("LOGINOM_SCOPE_DENIED")
         expect(JSON.stringify(second.messages)).not.toContain("LOGINOM_HOST_NOT_READY")
 
-        // package-docs: the same.
-        const docs = yield* test.create()
-        yield* test.wizard(docs, "package-docs", call)
-        const docsRequests = yield* test.requests(docs)
-        expect(names(docsRequests[0])).not.toContain("loginom_file_admit")
-        expect(JSON.stringify(docsRequests[1].messages)).toContain("LOGINOM_SCOPE_DENIED")
-
         // loginom-automation: offered with 0.4's name, description and input beside the prepared Dock, and the call goes
         // through the tool to the Host, which admits the file into the task's run.
         const granted = yield* test.create()
@@ -1053,7 +1085,7 @@ describe("loginom local file admission (B2.5a)", () => {
         })
         expect(JSON.stringify(grantedRequests[1].messages)).toContain("artifact-1")
         expect(JSON.stringify(grantedRequests[1].messages)).not.toContain("LOGINOM_SCOPE_DENIED")
-        for (const sessionID of [plain, docs]) expect(test.asked(sessionID)).toEqual([])
+        expect(test.asked(plain)).toEqual([])
         expect(test.asked(granted)).toEqual(["loginom_file_admit", "read"])
       }).pipe(Effect.provideService(Flag.Overrides, undefined)),
     timeout,
@@ -1340,13 +1372,10 @@ describe("loginom file profile tools (B2.5b1)", () => {
           for (const name of profileTools) expect(answers).toContain(`LOGINOM_SCOPE_DENIED: tool ${name}`)
           expect(answers).not.toMatch(/LOGINOM_FILE_(?:NOT_FOUND|FORMAT_AMBIGUOUS)/)
         }
-        // No grant, and package-docs: not offered, and every call is rejected by the gate before the tool runs.
+        // Without a grant, every call is rejected by the gate before the tool runs.
         const plain = yield* test.create()
         yield* test.prompt(plain, calls)
         refused(yield* test.requests(plain))
-        const docs = yield* test.create()
-        yield* test.wizard(docs, "package-docs", calls)
-        refused(yield* test.requests(docs))
 
         // loginom-automation: 0.4's file tools, offered with the product's definitions beside the prepared Dock, and each
         // call reaches its tool.
@@ -1368,7 +1397,6 @@ describe("loginom file profile tools (B2.5b1)", () => {
         expect(answers.split("unknown profile_id in this session")).toHaveLength(3)
         expect(answers).not.toContain("LOGINOM_SCOPE_DENIED")
         expect(test.asked(plain)).toEqual([])
-        expect(test.asked(docs)).toEqual([])
         expect(test.asked(granted)).toEqual(["loginom_file_profile"])
       }).pipe(Effect.provideService(Flag.Overrides, undefined)),
     timeout,
@@ -1447,7 +1475,9 @@ describe("permission.evaluate contract (B2.5a)", () => {
   )
 })
 
-function respond(request: LLMRequest) {
+function respond(request: LLMRequest, failSummary: boolean) {
+  if (request.messages.some((message) => text(message).includes("Do not continue the task or call tools.")))
+    return TestLLM.text(failSummary ? "No summary." : "## Objective\n- Review the attached data.", "text_summary")
   // Titles and other tool-less requests get plain text.
   const user = request.messages.findLastIndex((message) => message.role === "user" && text(message).includes("SCRIPT<"))
   if (user < 0 || request.tools.length === 0) return TestLLM.text("ok", "text_ok")

@@ -2,7 +2,7 @@ import { conversationPackageAction, localPackageUploadPermission, packagePermiss
 // Loginom AI Agent product plugin. Core runs it as a built-in server plugin: last in `post`, with a guarded and
 // reserved ID (seam U1, `packages/core/src/plugin/product.ts`). The Host itself belongs to the server process
 // (`./host`); this plugin leases it for its sessions (B2.3) and offers its Dock catalog (B2.5d).
-import { basename, extname, join, resolve } from "node:path"
+import { join } from "node:path"
 import { LoginomHost } from "@loginom-ai-agent/loginom-host/adapter"
 import { DiagnosticsRpc } from "@loginom-ai-agent/loginom-host/diagnostics-rpc"
 import { PermissionConversation } from "@loginom-ai-agent/loginom-host/permission-rpc"
@@ -42,16 +42,12 @@ import { packageListHandlers } from "./package-list"
 import { dashboardTools } from "./dashboard-tools"
 import { diagnostics } from "./diagnostics"
 import { dockTools } from "./dock"
-import { documentationCopies } from "./documentation-copies"
 import { copiedExports, copiedExportTurn, exportReceiptsRpc, exportSummary, profileExportReceipts } from "./export-receipts"
 import { fileTools } from "./file-profile"
 import { ServiceHost } from "./host"
 import { windowsRpc } from "./windows-rpc"
 import { localFiles } from "./local-file"
 import { nodeOutputRpc, readNodeOutput, type ReadNodeOutputMessage } from "./node-output"
-import { checkAfterCopyRefusal, checkKey, checkPrompt, clearPackageCheck, decodeCheck, improvementKey, packageCheck, prepareCheck } from "./package-check"
-import { improveCheckMarker } from "@loginom-ai-agent/loginom-host/package-check-rpc"
-import { packageDocs } from "./package-docs"
 import { ClosePackageInput, PackageActionReply, packageStateRpc } from "./package-state-contract"
 import { decodeLoginomMetadata } from "./loginom-metadata"
 import { packageAccessRpc, visiblePackageAccess } from "./package-access"
@@ -165,10 +161,6 @@ const loginomStep = {
 // Prompt metadata key that carries the wizard's one-time token to admission and its receipt to delivery.
 const token = "loginom.runner"
 const wizardKey = (sessionID: string, messageID: string) => `wizard:${sessionID}:${messageID}`
-// The documentation wizard's run beside that receipt (C4.3): the package copy's name and whether the user described
-// the document, so the generator names the result as the wizard expects and skips the standard structure check.
-const documentationKey = (sessionID: string, messageID: string) => `${wizardKey(sessionID, messageID)}:documentation`
-const isDocumentationRun = Schema.is(Schema.Struct({ filename: Schema.String, custom: Schema.Boolean }))
 // Permission request metadata key of the product's own check of the rules (B2.6b).
 const marker = "loginom.permission.probe"
 
@@ -226,9 +218,7 @@ export default (
       const text = await ctx.storage.get(instructionsKey)
       return { text: typeof text === "string" ? text : "" }
     }
-    type ReviewGrant = { sessionID: string; profile: "package-check"; admit: () => Promise<boolean> }
-    const pending = new Map<string, typeof Runner.methods.start.input.Type | ReviewGrant>()
-    const checking = new Set<string>()
+    const pending = new Map<string, typeof Runner.methods.start.input.Type>()
     // A dashboard's work folder confines every session of its Location to `loginom-dashboard` for good (B2.9b, 0.4
     // `baseProfile`): no skill, attachment or wizard grant changes it, and a subsession or a fork lives here too.
     const dashboard = Dashboard.latch(ctx.location.directory)
@@ -245,7 +235,7 @@ export default (
 
     // Skill sources (G6): the bundled catalog owns the product's skill IDs and names, so only it grants access.
     const resources = process.env.LOGINOM_AI_AGENT_RESOURCES
-    const { catalog, packageDocsReferences } = await bundled(resources)
+    const catalog = await bundled(resources)
     const ownSkills = await options.bindOwnSkills(ctx, (id) => {
       if (options.skillPolicy(id, false) === "deny") return false
       if (!id.startsWith("file.")) return true
@@ -253,7 +243,7 @@ export default (
     })
     await options.registerSkills((editor) => {
       ownSkills.apply(editor)
-      apply(editor, catalog, hub, packageDocsReferences)
+      apply(editor, catalog, hub)
     })
     // The delivered task, its profile and whether a user steer waits, read once per task. A read scans every answer since
     // the prompt, so reading on each step or tool call grows with the square of a long task's calls. The prompt and its
@@ -297,23 +287,20 @@ export default (
       const user = active.user
       if (!user || active.inherited) return "default"
       const wizard = user.metadata?.[token] === true ? await ctx.storage.get(wizardKey(sessionID, user.id)) : undefined
-      if (wizard === "package-check") return wizard
+      // A queued or interrupted wizard can survive an upgrade. Its original scope must never fall back to a chat.
+      if (
+        wizard === "package-docs" || wizard === "package-check" ||
+        (await ctx.storage.get(`package-improve:${sessionID}:${user.id}`)) !== undefined
+      ) throw new Error("LOGINOM_WIZARD_RETIRED: Start a new Loginom request.")
       let current = next("default", wizard)
       for (const skill of user.skills ?? []) current = attached(current, skill.id)
       for (const call of active.tools) if (call.name === "skill") current = attached(current, call.input.id)
       return current
     }
-    const deliveredDocumentation = async (sessionID: string) => {
-      const active = await ctx.session.experimental.activePrompt({ sessionID })
-      const user = active.user
-      if (!user || active.inherited || user.metadata?.[token] !== true) return
-      const run = await ctx.storage.get(documentationKey(sessionID, user.id))
-      return isDocumentationRun(run) ? run : undefined
-    }
     const profile = async (sessionID: string): Promise<Profile> => {
       if (dashboard()) return "loginom-dashboard"
       const current = await turn(sessionID)
-      return current.steering && current.profile !== "package-check" ? "default" : current.profile
+      return current.steering ? "default" : current.profile
     }
     // A dashboard session sees none of its Location's MCP servers: no tools, resources or prompts (0.4 `allowsMcp`).
     await ctx.mcp.transform((editor) => {
@@ -553,8 +540,8 @@ export default (
       if (event.effect === "ask" && packageAction === serverPackageCopyPermission.action && event.metadata) {
         const input = event.metadata.input
         if (input && typeof input === "object" && "Пакет" in input && typeof input.Пакет === "string") {
-          const connection = await ServiceHost.packageCopyConnection(AbortSignal.timeout(1_000)).catch(() => undefined)
-          if (connection) Object.assign(event.metadata, copyQuestion(input.Пакет, connection.folder))
+          const folder = await ServiceHost.packageCopyFolder(AbortSignal.timeout(1_000)).catch(() => undefined)
+          if (folder) Object.assign(event.metadata, copyQuestion(input.Пакет, folder))
         }
       }
       // A deny keeps its own reason; only a question gets the request's text (В-75).
@@ -564,8 +551,7 @@ export default (
 
     // Local data files for Loginom (B2.5a). `loginom_file_admit` takes the execution's Host lease and answers
     // LOGINOM_HOST_NOT_READY only without one. The file profile tools (B2.5b1) need no Host. Like every `loginom_*` tool,
-    // they need the `loginom-automation` grant. `package_docs_run` (B2.5c) needs neither Host nor browser, only the
-    // `package-docs` grant.
+    // they need the `loginom-automation` grant.
     const profiles = join(Global.Path.data, "file-profiles")
     const files = await localFiles(ctx, profiles)
     const connection = connectionSettings(undefined, { publicStandDisabled: options.terminalDisabled })
@@ -592,7 +578,7 @@ export default (
       editor.add({
         name: connectionRequiredTool,
         description:
-          "Only when the user's task requires opening or changing a Loginom server package, check connection readiness and show the connection card if setup is required. Do not use for questions or local package documentation.",
+          "Check connection readiness and show the connection card if setup is required, only when the user's task requires opening or changing a Loginom server package.",
         input: { type: "object", properties: {}, additionalProperties: false },
         options: { codemode: false },
         execute: async (_, call) => {
@@ -620,11 +606,6 @@ export default (
         ),
       )
       fileTools(files, profiles).forEach((tool) => editor.add(tool))
-      editor.add(packageDocs(files, ctx.location.directory, resources, deliveredDocumentation))
-      editor.add(packageCheck(ctx, async (sessionID) => {
-        const active = await ctx.session.experimental.activePrompt({ sessionID })
-        if (await deliveredProfile(sessionID, active) === "package-check") return active
-      }))
     })
 
     // Bind the Host run and refresh its Dock catalog before the request takes its tool snapshot.
@@ -670,12 +651,10 @@ export default (
       ] as const
       for await (const event of ctx.event.subscribe({ types: [...types], signal: stop.signal })) {
         if (event.type === "session.execution.started") {
-          if (!checking.has(event.data.sessionID) && await profile(event.data.sessionID).catch(() => undefined) !== "package-check")
-            void hold(event.data.sessionID)
+          void hold(event.data.sessionID)
           continue
         }
         if (event.type === "session.deleted") {
-          await clearPackageCheck(ctx.storage, event.data.sessionID).catch(() => undefined)
           const prefix = conversationPrefix(event.data.sessionID)
           const packageActions = [localPackageUploadPermission.action, serverPackageCopyPermission.action]
           for (const action of packageActions) packageGrants.get(action)?.delete(event.data.sessionID)
@@ -725,7 +704,6 @@ export default (
         repeats.reset(event.sessionID)
         if (current.task && !current.inherited) receipts.start(event.sessionID, current.task)
       }
-      if (current.profile === "package-check") return
       void hold(event.sessionID)
       // The Host may finish starting after Dock skips this tool snapshot.
       if (ServiceHost.connectionSettings.startup() === "starting") hostStarting.add(event.sessionID)
@@ -793,18 +771,6 @@ export default (
         throw new Error(`LOGINOM_SCOPE_DENIED: tool ${event.tool} is not available in this task`)
       if (event.tool !== skillDraftTool && (await turn(event.sessionID)).skillDraft)
         throw new Error("This request is limited to preparing a skill draft.")
-      const docsRun = event.tool === "package_docs_run" ? await deliveredDocumentation(event.sessionID) : undefined
-      if (docsRun) {
-        const input = event.input
-        if (
-          typeof input !== "object" ||
-          input === null ||
-          !("lgp" in input) ||
-          typeof input.lgp !== "string" ||
-          resolve(ctx.location.directory, input.lgp) !== join(ctx.location.directory, docsRun.filename)
-        )
-          throw new Error("PACKAGE_DOCS_LGP_REQUIRED")
-      }
       // A dashboard session's file tools stay in its work folder (B2.9c); a client counts the refusal as a denied
       // permission, as it counts the hook's (`permission.rejected`).
       const reason = dashboard() ? Dashboard.callError(ctx.location.directory, event.tool, event.input) : undefined
@@ -852,14 +818,9 @@ export default (
         const cause = event.error.error
         const text = refusal(cause, copyForEdit)
         if (!text || (isDecline(cause) && isDecline(await rules(event, marker)))) return
-        const connection = copyForEdit && await ServiceHost.packageCopyConnection(AbortSignal.timeout(1_000)).catch(() => undefined)
-        const lease = connection ? await runs.get(event.sessionID)?.lease : undefined
         const metadata = {
           ...event.error.metadata,
           ...refusalMetadata(text),
-          ...(connection && lease?.generation === connection.generation && {
-            loginomCopyRefusal: JSON.stringify([connection.generation, connection.identity]),
-          }),
         }
         event.error = new Tool.Error({ message: text, metadata })
         return
@@ -875,31 +836,14 @@ export default (
       if (event.prompt.agents?.length && dashboard())
         throw new Error("LOGINOM_SCOPE_DENIED: a dashboard session does not run subagents")
       const value = event.metadata?.[token]
-      const improve = event.metadata?.[improveCheckMarker] === true
-      if (event.metadata) {
-        delete event.metadata[token]
-        delete event.metadata[improveCheckMarker]
-      }
-      if (improve && event.operation !== "edit") {
-        const check = decodeCheck(await ctx.storage.get(checkKey(event.sessionID)))
-        if (check._tag === "None" || !check.value.checkedSource) throw Error("PACKAGE_CHECK_RECHECK_REQUIRED")
-        await ctx.storage.set(improvementKey(event.sessionID, event.messageID), check.value.checkedSource)
-        event.delivery = "queue"
-      }
+      if (event.metadata) delete event.metadata[token]
       if (event.operation === "edit" || event.delivery === "queue") return
       turns.delete(event.sessionID)
       const wizard = typeof value === "string" ? pending.get(value) : undefined
       const authorized = typeof value === "string" && wizard?.sessionID === event.sessionID
       if (authorized) {
-        if (wizard.profile === "package-check" && !await wizard.admit()) throw Error("PACKAGE_CHECK_SCOPE_DENIED")
         await ctx.storage.set(wizardKey(event.sessionID, event.messageID), wizard.profile)
         pending.delete(value)
-        // The run's package copy and document names belong to this prompt only, like its access receipt.
-        if (wizard.profile !== "package-check" && wizard.documentationFile)
-          await ctx.storage.set(documentationKey(event.sessionID, event.messageID), {
-            filename: wizard.documentationFile,
-            custom: wizard.customDocumentation === true,
-          })
         event.metadata = { ...event.metadata, [token]: true }
       }
       repeats.reset(event.sessionID)
@@ -960,70 +904,7 @@ export default (
     })
     await registerPackageSchema(ctx, files, ownsSession)
     await ctx.rpc.register(Runner, {
-      ready: async () => ({}),
-      ...documentationCopies(ctx, async (sessionID, directory) => {
-        const session = await readSession(sessionID)
-        return session?.location.directory === directory && session.location.workspaceID === undefined
-      }),
-      startCheck: async ({ sessionID, source, goal, locale }, { signal }) => {
-        if (dashboard() || checking.has(sessionID)) return { granted: false }
-        checking.add(sessionID)
-        const key = crypto.randomUUID()
-        let prepared = false
-        const storageKey = checkKey(sessionID)
-        let previous: Schema.Json | undefined
-        try {
-          if (!(await ownsSession(sessionID))) return { granted: false }
-          previous = await ctx.storage.get(storageKey)
-          const existing = await ctx.session.experimental.activePrompt({ sessionID })
-          const eligible = async () => {
-            const active = await ctx.session.experimental.activePrompt({ sessionID })
-            if (active.steering || active.user?.id !== existing.user?.id) return false
-            if (!active.user) return previous == null
-            if (source.kind !== "loginom" || active.inherited) return false
-            const session = await ctx.session.get({ sessionID })
-            if (!session.time.idle || (session.time.busy ?? 0) > session.time.idle) return false
-            const connection = await ServiceHost.packageCopyConnection(signal).catch(() => undefined)
-            if (!connection || source.generation !== connection.generation) return false
-            return checkAfterCopyRefusal(await ctx.session.context({ sessionID }), source.path,
-              JSON.stringify([connection.generation, connection.identity]))
-          }
-          if (!await eligible()) return { granted: false }
-          const check = await prepareCheck(source, signal)
-          signal.throwIfAborted()
-          await ctx.storage.set(storageKey, check)
-          prepared = true
-          let stale = false
-          pending.set(key, { sessionID, profile: "package-check", admit: async () => {
-            stale = !await eligible()
-            return !stale
-          } })
-          signal.throwIfAborted()
-          await ctx.session.prompt({ sessionID, text: checkPrompt(check.name, goal, locale), metadata: { [token]: key } })
-            .catch((error) => { if (!stale) throw error })
-          const granted = !pending.has(key)
-          if (signal.aborted && granted) await ctx.session.interrupt({ sessionID })
-          signal.throwIfAborted()
-          return { granted }
-        } finally {
-          try {
-            if (pending.delete(key) && prepared) {
-              if (previous == null) await ctx.storage.remove(storageKey)
-              else await ctx.storage.set(storageKey, previous)
-            }
-          } finally {
-            checking.delete(sessionID)
-          }
-        }
-      },
       start: async (input) => {
-        if (
-          input.documentationFile &&
-          (input.profile !== "package-docs" ||
-            basename(input.documentationFile) !== input.documentationFile ||
-            extname(input.documentationFile).toLowerCase() !== ".lgp")
-        )
-          throw new Error("PACKAGE_DOCS_LGP_REQUIRED")
         const key = crypto.randomUUID()
         pending.set(key, input)
         await ctx.session

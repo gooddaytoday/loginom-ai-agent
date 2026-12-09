@@ -15,7 +15,6 @@ import { ReadExports } from "./node-read-exports"
 import { PackageRecheck } from "./package-access"
 import { CopyReply, CopyRequest, CopySaveCheck, CopyStatusRequest } from "./package-copy"
 import { packageCopySaveKey } from "../../loginom-runtime/src/package-copy-source.mjs"
-import { CheckedCopy } from "./package-check-rpc"
 import { Option, Schema } from "effect"
 import { prepareTool } from "../../loginom-runtime/client/lib/skill.mjs"
 import { browserRecoveryToolName, isBrowserRecoveryTool } from "../../loginom-runtime/client/lib/browser-recovery.mjs"
@@ -402,14 +401,6 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
         try {
           if (state.closed || run.released) throw new Error("LOGINOM_SCOPE_DENIED")
           const request = Schema.decodeUnknownSync(HostTaskScope.Request)(input)
-          const idle = async () => {
-            if (run.browserDispatching || service.journal.pending().length || service.recoveries.has(run.chat))
-              throw new Error("LOGINOM_SCOPE_DENIED")
-            const generation = run.lease?.generation ?? (await service.api.status()).generation
-            const work = await service.workState(generation, run.chat).catch(() => undefined)
-            if (!work || work.activeWork || work.unsettledWork || work.dispatching || run.browserDispatching)
-              throw new Error("LOGINOM_SCOPE_DENIED")
-          }
           if (request.mode === "bind") {
             if (
               run.calls > 1 ||
@@ -431,7 +422,6 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
               !HostTaskScope.permits(run.pendingScope?.profile ?? run.scope.profile, request.scope.profile)
             )
               throw new Error("LOGINOM_SCOPE_DENIED")
-            if (request.scope.profile === "package-docs") await idle()
             run.pendingScope = request.scope
           }
           if (request.mode === "apply") {
@@ -447,7 +437,6 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
               run.browserDispatching
             )
               throw new Error("LOGINOM_SCOPE_DENIED")
-            if (pending.profile === "package-docs") await idle()
             run.scope = pending
           }
           reply({ id: data.id, result: request.scope }, run.lease?.generation)
@@ -989,7 +978,6 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
           )
             throw new Error("LOGINOM_CONNECTION_NOT_READY")
           const invocation = "invocation" in input ? Schema.decodeUnknownSync(Invocation)(input.invocation) : undefined
-          const checkedCopy = "checkedCopy" in input ? Schema.decodeUnknownSync(CheckedCopy)(input.checkedCopy) : undefined
           const server = writes ? service.writeServer(lease.generation) : undefined
           if (writes && server) {
             const intent = Schema.decodeUnknownSync(WriteIntent)(await runtime.request("write-outcome.prepare", {
@@ -1021,7 +1009,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
                 const packagePath = editsCopy && "package_path" in callArgs ? callArgs.package_path : null
                 const copyTarget = editsCopy ? {
                   copyRetryKey: createHash("sha256").update(JSON.stringify(["prepareCopy", "intent" in callArgs ? callArgs.intent : null,
-                    packagePath, "operation_id" in callArgs ? callArgs.operation_id : null, ...(checkedCopy ? [checkedCopy.sha256] : [])])).digest("hex"),
+                    packagePath, "operation_id" in callArgs ? callArgs.operation_id : null])).digest("hex"),
                   ...await service.copyWriteTarget(lease.generation, run.chat, { action: "begin", originalPath: packagePath }),
                 } : undefined
                 write = await writes.begin({ ...intent, ...(invocation ?? { turn: input.userMessage, call: data.id }),
@@ -1093,7 +1081,6 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
                 ...(write.effect === "save" && { saveProof: { id: write.id, path: write.baseline.packagePath } }),
                 ...(write.operation === "dock_prepare" && write.copyRetryKey && { copyWriteID: write.id }),
               } } : {}),
-              ...(checkedCopy ? { checkedCopy } : {}),
               ...(approvedReadExports ? { approvedReadExports } : {}),
               ...(!write && writes && server && writes.hasPending(server) ? { observeOnly: true } : {}),
             },

@@ -153,7 +153,7 @@ test('managed user preparation returns local pins and dynamic knowledge without 
     const [agent, server] = InMemoryTransport.createLinkedPair();
     await Promise.all([client.connect(agent), bridge.server.connect(server)]);
     assert.match(client.getInstructions(), /activate.*loginom-automation/i);
-    assert.match(client.getInstructions(), /Help, diagnostics, and package reports do not require/i);
+    assert.match(client.getInstructions(), /Help and diagnostics do not require/i);
     const describeTool=(await client.listTools()).tools.find(tool=>tool.name==='dock_action_describe');
     assert.match(describeTool.description,/Pass JSON arrays directly for action_keys, node_types and modes/);
     for(const key of ['action_keys','node_types','modes'])assert.equal(describeTool.inputSchema.properties[key].type,'array');

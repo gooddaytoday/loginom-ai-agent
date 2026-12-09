@@ -12,7 +12,6 @@ const corpusSchema = Schema.Struct({
       fixture: Schema.optional(Schema.String),
       connection: Schema.optional(Schema.String),
       setup: Schema.optional(Schema.Unknown),
-      followup: Schema.optional(Schema.Unknown),
       expected: Schema.Struct({ profile: Schema.String, result: Schema.Unknown }),
     }),
   ),

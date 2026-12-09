@@ -4,7 +4,7 @@ import { createHash } from "node:crypto"
 import { chmod, cp, mkdir, readFile, readdir, realpath, writeFile } from "node:fs/promises"
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { parseArgs } from "node:util"
-import { acceptanceTurns, acceptanceInputPath } from "./skills-acceptance/turns.mjs"
+import { acceptanceTurns } from "./skills-acceptance/turns.mjs"
 import { verifyPreservedGraph } from "./skills-acceptance/receipts.mjs"
 import { verifyCliManifest } from "../src/cli-manifest"
 import { verifyProductSkills } from "../src/bundled-skills"
@@ -56,7 +56,7 @@ const contains = (root: string, path: string) =>
   (!relative(root, path).startsWith(".." + sep) && relative(root, path) !== ".." && !isAbsolute(relative(root, path)))
 if ([artifact, repo].some((root) => contains(root, output) || contains(output, root)))
   throw Error("SKILLS_ACCEPTANCE_OUTPUT_OVERLAP")
-const corpusBytes = await readFile(join(repo, "packages/loginom-host/test/fixtures/package-docs-routing/cases.json"))
+const corpusBytes = await readFile(join(repo, "packages/loginom-host/test/fixtures/skills-routing/cases.json"))
 const corpus = decodeAcceptanceCorpus(JSON.parse(corpusBytes.toString()))
 const ids = args.cases.split(",")
 if (new Set(ids).size !== ids.length) throw Error("SKILLS_ACCEPTANCE_DUPLICATE_CASE")
@@ -66,19 +66,13 @@ const cases = ids.map((id) => {
   const turns = acceptanceTurns(value)
   const scenario = turns.some((turn) => turn.scenario)
   const transition = turns.length > 1
-  if ((!scenario && !["docs", "default"].includes(value.group)) || (!transition && (value.setup || value.followup)))
+  if ((!scenario && value.group !== "default") || (!transition && value.setup))
     throw Error("SKILLS_ACCEPTANCE_MULTITURN_SCENARIO_ADAPTER_REQUIRED")
   if (
     ![
-      "lgp-attachment",
-      "lgp-and-png-attachments",
-      "workspace-path",
-      "missing-path",
       "none",
-      "server-reference-only",
       "external-text-path",
       "text-path",
-      ...(transition ? ["created-lgp-attachment", "created-lgp-path"] : []),
       ...(scenario ? ["csv-attachment", "csv-path"] : []),
       ...(scenario && transition ? ["own-created-server-package"] : []),
     ].includes(value.input)
@@ -206,8 +200,7 @@ await writeFile(
       cases,
       headless: args.headless,
       image,
-      packageContainer: args["package-container"],
-      connection:
+          connection:
         browserCases.length && privateInput.connection
           ? { url: privateInput.connection.url, username: privateInput.connection.username }
           : undefined,
@@ -231,7 +224,6 @@ await writeFile(
 const payload = {
   apiKey: privateInput.apiKey,
   connection: browserCases.length ? privateInput.connection : undefined,
-  packageContainer: args["package-container"],
   auth: privateInput.auth,
   artifact,
   resources,
@@ -326,7 +318,7 @@ if (args.interface === "run") {
       )
       const [code, out, err] = await Promise.all([
         child.exited,
-        readDriverOutput(child.stdout, testcase, attempt, container, runRoot),
+        new Response(child.stdout).text(),
         new Response(child.stderr).text(),
       ])
       try {
@@ -334,7 +326,6 @@ if (args.interface === "run") {
         await writeFile(join(runRoot, "driver.log"), out + err)
         await writeFile(join(runRoot, "exit.json"), JSON.stringify({ code }))
         await command(["docker", "cp", container + ":/home/tester/evidence", runRoot])
-        if (out.includes('"event":"package-transfer-failed"')) throw Error("SKILLS_ACCEPTANCE_PACKAGE_TRANSFER_FAILED")
         if (code === 0 && browserCases.includes(testcase)) {
           await verifySavedPackage(testcase, attempt, join(runRoot, "evidence"))
         }
@@ -374,75 +365,12 @@ async function command(argv: string[]) {
   return out
 }
 
-async function readDriverOutput(
-  stream: ReadableStream<Uint8Array>,
-  testcase: (typeof cases)[number],
-  attempt: number,
-  container: string,
-  runRoot: string,
-) {
-  const decoder = new TextDecoder()
-  let content = ""
-  let pending = ""
-  let transferred = false
-  const reader = stream.getReader()
-  while (true) {
-    const chunk = await reader.read()
-    if (chunk.done) break
-    const text = decoder.decode(chunk.value, { stream: true })
-    content += text
-    pending += text
-    while (pending.includes("\n")) {
-      const end = pending.indexOf("\n")
-      const line = pending.slice(0, end)
-      pending = pending.slice(end + 1)
-      requireRedacted(line)
-      if (!line.startsWith("{")) continue
-      const value = JSON.parse(line)
-      if (value.event !== "saved-package-input-required") continue
-      try {
-        const packagePath = `/${privateInput.connection!.username}/skills-acceptance-${sha(output).slice(0, 12)}-${testcase.id}-${attempt}.lgp`
-        if (
-          !["docs-after-build", "scenario-then-docs", "docs-after-edit"].includes(testcase.id) ||
-          transferred ||
-          value.packagePath !== packagePath ||
-          value.attempt !== attempt
-        )
-          throw Error("SKILLS_ACCEPTANCE_PACKAGE_TRANSFER_INVALID")
-        transferred = true
-        const destination = acceptanceInputPath(acceptanceTurns(testcase)[1]!, {
-          lgp: "/home/tester/input/Исходный сценарий.LGP", created: "/home/tester/workspace/Изменённый пакет.LGP" })
-        const saved = join(runRoot, "created-package.lgp")
-        await command(["docker", "cp", args["package-container"] + ":/workdir/UserStorage" + packagePath, saved])
-        await command(["docker", "cp", saved, container + ":" + destination])
-        await command([
-          "docker",
-          "exec",
-          "--user",
-          "root",
-          container,
-          "chown",
-          "1200:1200",
-          destination,
-        ])
-      } catch {
-        // Keep draining until the driver exits; its bounded transfer wait retains failed evidence.
-        content += '\n{"event":"package-transfer-failed"}\n'
-      }
-    }
-  }
-  reader.releaseLock()
-  return content + decoder.decode()
-}
-
 async function verifySavedPackage(testcase: (typeof cases)[number], attempt: number, evidence: string) {
   const result = await Bun.file(join(evidence, "result.json")).json()
   const packagePath = `/${privateInput.connection!.username}/skills-acceptance-${sha(output).slice(0, 12)}-${testcase.id}-${attempt}.lgp`
   if (result.packagePath !== packagePath) throw Error("SKILLS_ACCEPTANCE_PACKAGE_IDENTITY_MISMATCH")
   const saved = join(evidence, "built.lgp")
   await command(["docker", "cp", args["package-container"] + ":/workdir/UserStorage" + packagePath, saved])
-  if (result.createdPackageSha256 && result.createdPackageSha256 !== (await fileHash(saved)))
-    throw Error("SKILLS_ACCEPTANCE_CREATED_PACKAGE_CHANGED")
   const { extractPackage } = await import("../src/package-docs/extract")
   const structure = await extractPackage(saved)
   await Bun.write(join(evidence, "built.structure.json"), JSON.stringify(structure, null, 2))

@@ -291,10 +291,6 @@ for (const viewport of [
     expect(packageRequests).toEqual([])
     await actions.scrollIntoViewIfNeeded()
     await page.screenshot({ path: testInfo.outputPath("attached-package.png") })
-    await actions.getByRole("button", { name: /^Проверить / }).click()
-    await expect(page.getByRole("heading", { name: "Проверить", exact: true })).toBeVisible()
-    await expect(page.getByText("demo.lgp · С компьютера", { exact: true })).toBeVisible()
-    expect(prompts).toEqual([])
   })
 
   test(`reload restores the local package and its diagram at ${viewport.width}px`, async ({ page }, testInfo) => {
@@ -664,7 +660,6 @@ for (const viewport of [
       directory,
       seed: { locale: "ru", storage: { "opencode.e2e.page-plugin": "packages", "opencode.e2e.loginom-composer": "1" } },
       plugins: [loginomProductPlugin],
-      skills: [{ id: "package-linter", name: "package-linter", path: "skill://package-linter/SKILL.md", content: "fixture" }],
       onFileWrite: () => {},
       provider: {
         all: [
@@ -839,7 +834,6 @@ for (const viewport of [
     const actions = page.getByRole("group", { name: "Что сделать с пакетом" })
     const cardAction = actions.getByRole("button", { name: "Example package action" })
     await expect(actions.getByRole("button", { name: "Выбрать файл с компьютера" })).toBeEnabled()
-    await expect(actions.getByRole("button", { name: "Проверить", exact: true })).toBeEnabled()
     await expect(workspace.editor).toHaveText("")
     await page.screenshot({ path: testInfo.outputPath("composer-card.png") })
     await cardAction.click()
@@ -851,12 +845,6 @@ for (const viewport of [
     await (await chooser).setFiles({ name: localName, mimeType: "application/octet-stream", buffer: Buffer.from("demo") })
     const removeLocal = page.getByRole("button", { name: `Убрать пакет ${localName}`, exact: true })
     await expect(removeLocal).toBeVisible()
-    await expect(page.getByRole("button", { name: "Проверить", exact: true })).toHaveCount(2)
-
-    for (const check of await page.getByRole("button", { name: "Проверить", exact: true }).all()) {
-      await expect(check).toBeEnabled()
-    }
-
     await expect(cardAction).toHaveCount(2)
     await removeLocal.click()
     await expect(cardAction).toHaveCount(1)
@@ -1213,9 +1201,8 @@ for (const viewport of [
     status = "ready"
     await page.getByRole("button", { name: "Из Loginom" }).click()
     await rows.filter({ hasText: "Продажи.lgp" }).click()
-    await packageActions.getByRole("button", { name: /^Документировать / }).click()
-    await expect(page.getByRole("heading", { name: "Документировать пакет", exact: true })).toBeVisible()
-    await expect(page.getByText("«Продажи.lgp» · Loginom · /user")).toBeVisible()
+    await expect(page.getByRole("heading", { name: "Продажи.lgp", exact: true })).toBeVisible()
+    await expect(packageAction).toBeEnabled()
   }
 }
 

@@ -1,5 +1,4 @@
 import { describe, expect, test } from "bun:test"
-import { documentationPermissions } from "@loginom-ai-agent/loginom-host/runner-rpc"
 import {
   classify,
   declinedText,
@@ -390,9 +389,8 @@ describe("denied kinds in the context (B2.6b2)", () => {
     expect(deniedKinds([...settings, { action: "web*", resource: "*", effect: "deny" }])).toEqual(["web"])
   })
 
-  test("a kind denied except some of its resources is not named: the documentation wizard writes its reports", () => {
-    const wizard = documentationPermissions("Продажи.lgp", ["md", "pdf"])
-    expect(deniedKinds([...settings, ...wizard])).toEqual([])
+  test("a kind with an exception for some of its resources is not named", () => {
+    expect(deniedKinds([...settings, ...forbid("write"), { action: "edit", resource: "notes.md", effect: "allow" }])).toEqual([])
     // The exceptions belong to the kind's own entry: an allowed import does not lift a denied export.
     expect(
       deniedKinds([

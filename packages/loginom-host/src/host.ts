@@ -1323,7 +1323,6 @@ export async function createLoginomHost(options: {
         throw Error("LOGINOM_PACKAGE_UPLOAD_UNCERTAIN")
       return uploaded
     },
-    downloadStoredPackage: (input: StoredPackage, signal?: AbortSignal) => storedPackageBytes(input, signal, true),
     async storedPackageSchema(input: StoredPackage, signal?: AbortSignal) {
       const bytes = await storedPackageBytes(input, signal, true)
       return bytes ? savedPackageSchema(basename(input.path), bytes) : null

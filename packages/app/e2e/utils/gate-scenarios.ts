@@ -8,7 +8,6 @@ export const gateLoginom = {
   username: "first-user",
   password: "fixture-password",
   folder: "/first-user",
-  documentationPath: "/first-user/Качество данных.lgp",
 }
 export const salesPackage = { path: "/first-user/Продажи.lgp", name: "Продажи", operationID: "gate-read-sales" }
 
@@ -37,10 +36,6 @@ export const gateScenarios = {
       { text: publicConnection.answer },
     ],
   },
-  documentation: {
-    prompt: "Документируй «Качество данных.lgp» для коллеги в PDF и Word.",
-    answer: "Описание пакета «Качество данных» подготовлено в PDF и Word.",
-  },
   instructions: {
     prompt: `Открой пакет ${salesPackage.path} для проверки сценария продаж.`,
     answer: "Пакет «Продажи» открыт.",
@@ -59,14 +54,7 @@ export const gateScenarios = {
       { text: "Пакет «Продажи» открыт." },
     ],
   },
-} satisfies Record<string, { prompt: string; answer: string; steps?: Step[] }>
-
-export const wizardDocumentation = {
-  prompt: 'Документируй локальную копию "Качество данных.lgp" на русском языке.',
-  answer: "Мастер сохранил описание пакета «Качество данных» в PDF и Word.",
-  pdf: "Качество данных — описание.pdf",
-  word: "Качество данных — описание.docx",
-}
+} satisfies Record<string, { prompt: string; answer: string; steps: Step[] }>
 
 export type GateScenario = keyof typeof gateScenarios
 

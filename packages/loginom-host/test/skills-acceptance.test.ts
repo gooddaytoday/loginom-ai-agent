@@ -104,28 +104,20 @@ test.skipIf(process.platform !== "linux" || process.arch !== "x64" || !Bun.which
 )
 
 linuxTest.each([
-  ["desktop", "docs-after-build", "release-manifest.json"],
-  ["run", "docs-after-build", "cli-manifest.json"],
-  ["desktop", "scenario-then-docs", "release-manifest.json"],
-  ["run", "scenario-after-docs", "cli-manifest.json"],
   ["run", "scenario-modify", "cli-manifest.json"],
   ["desktop", "scenario-modify", "release-manifest.json"],
   ["run", "scenario-execute-save", "cli-manifest.json"],
   ["desktop", "scenario-execute-save", "release-manifest.json"],
   ["desktop", "scenario-create", "release-manifest.json"],
-  ["desktop", "docs-external-unicode-path", "release-manifest.json"],
-  ["desktop", "docs-no-input,docs-no-input", "SKILLS_ACCEPTANCE_DUPLICATE_CASE"],
+  ["desktop", "default-translation,default-translation", "SKILLS_ACCEPTANCE_DUPLICATE_CASE"],
   ["desktop", "not-in-corpus", "SKILLS_ACCEPTANCE_UNKNOWN_CASE"],
-  ["run", "docs-external-unicode-path", "cli-manifest.json"],
   ["run", "scenario-create", "cli-manifest.json"],
   ["run", "scenario-create-path", "cli-manifest.json"],
   ["desktop", "scenario-create-path", "release-manifest.json"],
   ["run", "text-read", "cli-manifest.json"],
   ["desktop", "text-read", "release-manifest.json"],
-  ["run", "edit-after-docs", "cli-manifest.json"],
-  ["desktop", "edit-after-docs", "release-manifest.json"],
-  ["run", "docs-after-edit", "cli-manifest.json"],
-  ["desktop", "docs-after-edit", "release-manifest.json"],
+  ["run", "scenario-edit-local", "cli-manifest.json"],
+  ["desktop", "scenario-edit-local", "release-manifest.json"],
 ])("live acceptance validates %s case %s before creating results", async (interfaceName, cases, error) => {
   const root = await mkdtemp(join(tmpdir(), "loginom-acceptance-preflight-"))
   try {

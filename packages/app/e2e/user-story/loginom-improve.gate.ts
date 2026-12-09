@@ -1,5 +1,4 @@
 import { expect, test, type Page, type TestInfo } from "@playwright/test"
-import { writeFile } from "node:fs/promises"
 import { Schema } from "effect"
 import { gateScreenshot, withLoginomGate } from "../utils/loginom-gate"
 
@@ -86,7 +85,7 @@ async function finishTurn(page: Page, promptID: string, allowSave: boolean) {
 
   const turn = await turnWithReply(page, promptID, success)
   const card = turn.getByRole("region", { name: "Изменения пакета" })
-  await expect(card).toContainText("/user/Копии агента/Продажи — правка агента.lgp")
+  await expect(card).toContainText(`${copyFolder}/${copyName}`)
   await card.getByRole("button", { name: /^Изменённые узлы/ }).click()
   await expect(card).toContainText("Выручка по городам")
   await expect(copyDock(page)).toHaveCount(0)
@@ -110,7 +109,7 @@ test("Improve drafts from catalog, a package and its composer", async ({ page, b
   if (!baseURL) throw Error("Missing Playwright app URL")
   test.setTimeout(120_000)
 
-  await withLoginomGate({ page, baseURL, scenario: "check", info }, async (gate) => {
+  await withLoginomGate({ page, baseURL, scenario: "improve", info }, async (gate) => {
     await fromPackage(page, info)
     const previous = page.url()
     const improve = page.getByRole("group", { name: "Что сделать с пакетом" }).getByRole("button", { name: "Улучшить", exact: true })
@@ -147,183 +146,6 @@ test("Improve drafts from catalog, a package and its composer", async ({ page, b
   })
 })
 
-async function startCheck(page: Page) {
-  await openPage(page, "catalog")
-  const card = page.getByRole("article").filter({ has: page.getByRole("heading", { name: "Проверить", exact: true }) })
-  await card.getByRole("button", { name: "Запустить", exact: true }).click()
-  await page.getByRole("dialog", { name: "Проверить" }).getByRole("button", { name: "Запустить", exact: true }).click()
-  await page.getByRole("button", { name: "Из Loginom", exact: true }).click()
-  await sales(page).click()
-
-  return authorizeCheck(page)
-}
-
-async function authorizeCheck(page: Page) {
-  await page.getByRole("button", { name: "Далее", exact: true }).click()
-  await page.getByRole("combobox", { name: "Модель", exact: true }).selectOption("test/gate")
-  const check = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/rpc/loginom.runner/startCheck")
-  await page.getByRole("button", { name: "Разрешить и запустить" }).click()
-  const started = await check
-  expect(started.status()).toBe(200)
-  expect(await started.json()).toMatchObject({ output: { granted: true } })
-
-  return Schema.decodeUnknownSync(Schema.Struct({ input: Schema.Struct({ sessionID: Schema.String }) }))(
-    started.request().postDataJSON(),
-  ).input.sessionID
-}
-
-async function openReport(page: Page, running = false) {
-  if (running) await page.getByRole("button", { name: "Открыть полный разговор" }).click()
-  const report = page.getByRole("region", { name: "Результат", exact: true })
-  await expect(report.getByRole("rowheader")).toHaveCount(3)
-
-  return report
-}
-
-test("Make improvements sends a new turn for the exact checked path and Allow once asks again", async ({ page, baseURL }, info) => {
-  if (!baseURL) throw Error("Missing Playwright app URL")
-  test.setTimeout(120_000)
-
-  await withLoginomGate({ page, baseURL, scenario: "check", info }, async (gate) => {
-    const original = (await gate.status()).check?.remote
-    await gate.controlCheck("hold")
-    const checkedSession = await startCheck(page)
-    await gate.waitForHostStep()
-    const report = await openReport(page, true)
-
-    const admitted = page.waitForResponse((response) => new URL(response.url()).pathname === `/api/session/${checkedSession}/prompt`)
-    await report.getByRole("button", { name: "Внести улучшения", exact: true }).click()
-    const requested = await admitted
-    expect(requested.status()).toBe(200)
-
-    const prompt = Schema.decodeUnknownSync(Schema.Struct({ text: Schema.String, delivery: Schema.String }))(
-      requested.request().postDataJSON(),
-    )
-
-    expect(prompt.text).toContain(exactPath)
-    expect(prompt.delivery).toBe("queue")
-    const improvement = readAdmitted(await requested.json()).data
-    expect(improvement.delivery).toBe("queue")
-    await expect(copyDock(page)).toHaveCount(0)
-    await gate.releaseHostStep()
-
-    const question = copyDock(page)
-    await expect(question).toContainText("Пакет")
-    await expect(question).toContainText(source)
-    await expect(question.getByText("Папка", { exact: true })).toBeVisible()
-    await expect(question.getByText(copyFolder, { exact: true })).toBeVisible()
-    await expect(question.getByText(copyName, { exact: true })).toBeVisible()
-    const allow = question.getByRole("button", { name: once, exact: true })
-
-    await allow.click({ trial: true })
-    await screenshot(page, info, "04-question")
-    await allow.click()
-    await finishTurn(page, improvement.id, true)
-    await screenshot(page, info, "05-changes")
-
-    await editor(page).fill("Улучши ещё раз пакет Loginom по исходному пути " + exactPath)
-    const repeated = await startTurn(page)
-    await question.getByRole("button", { name: once, exact: true }).click()
-    await finishTurn(page, repeated, true)
-    const status = (await gate.status()).improve
-    expect(status?.calls).toEqual(["begin", "checkpoint", "begin", "checkpoint"])
-    expect(status?.original).toBe(original)
-    expect(status?.copy).toMatch(/^[a-f0-9]{64}$/)
-    expect(status?.copy).not.toBe(original)
-    const evidence = info.outputPath(`copy-evidence-${page.viewportSize()?.width}.json`)
-    await writeFile(evidence, JSON.stringify({ sessionID: checkedSession, original, status }, null, 2) + "\n")
-    await info.attach("copy evidence", { path: evidence, contentType: "application/json" })
-  })
-})
-
-for (const change of ["change-package", "change-connection"] as const) {
-  test(`Improvement refuses a checked source after ${change}`, async ({ page, baseURL }, info) => {
-    if (!baseURL) throw Error("Missing Playwright app URL")
-    test.setTimeout(120_000)
-
-    await withLoginomGate({ page, baseURL, scenario: "check", info }, async (gate) => {
-      const sessionID = await startCheck(page)
-      const report = await openReport(page)
-      const original = (await gate.status()).check?.remote
-
-      const admitted = page.waitForResponse((response) =>
-        new URL(response.url()).pathname === `/api/session/${sessionID}/prompt` && response.request().method() === "POST",
-      )
-
-      await report.getByRole("button", { name: "Внести улучшения", exact: true }).click()
-      const response = await admitted
-      expect(response.status()).toBe(200)
-      const { id } = readAdmitted(await response.json()).data
-      const allow = copyDock(page).getByRole("button", { name: once, exact: true })
-      await expect(allow).toBeVisible()
-      await gate.controlCheck(change)
-      await allow.click()
-
-      const turn = await turnWithReply(page, id, "Проверьте пакет заново.")
-      await expect(turn.getByRole("region", { name: "Изменения пакета" })).toHaveCount(0)
-      const after = await gate.status()
-      expect(after.improve).toBeUndefined()
-
-      if (change === "change-package") {
-        expect(after.check?.remote).not.toBe(original)
-        expect(after.calls).toEqual(["dock_prepare"])
-      } else {
-        expect(after.check?.remote).toBe(original)
-        expect(after.calls).toEqual([])
-      }
-    })
-  })
-}
-
-test("An open copy cannot be saved from an improvement after the checked source changes", async ({ page, baseURL }, info) => {
-  if (!baseURL) throw Error("Missing Playwright app URL")
-  test.setTimeout(120_000)
-
-  await withLoginomGate({ page, baseURL, scenario: "check", info }, async (gate) => {
-    const sessionID = await startCheck(page)
-    const report = await openReport(page)
-
-    const submitted = page.waitForResponse((response) =>
-      new URL(response.url()).pathname === `/api/session/${sessionID}/prompt` && response.request().method() === "POST",
-    )
-
-    await report.getByRole("button", { name: "Внести улучшения", exact: true }).click()
-    const first = await submitted
-    expect(first.status()).toBe(200)
-    const original = readAdmitted(await first.json()).data.id
-
-    await copyDock(page).getByRole("button", { name: once, exact: true }).click()
-    await finishTurn(page, original, true)
-    const before = (await gate.status()).improve
-
-    expect(before?.calls).toEqual(["begin", "checkpoint"])
-    await gate.controlCheck("change-package")
-    await gate.controlCheck("reuse-copy")
-
-    const prompt = Schema.decodeUnknownSync(Schema.Struct({
-      text: Schema.String,
-      metadata: Schema.Record(Schema.String, Schema.Json),
-    }))(first.request().postDataJSON())
-
-    const repeated = await page.request.post(first.url(), { data: { ...prompt, delivery: "queue" } })
-
-    expect(repeated.status()).toBe(200)
-    const { id } = readAdmitted(await repeated.json()).data
-
-    await permission(page).filter({ hasNotText: copyQuestion }).getByRole("button", { name: once, exact: true }).click()
-    const turn = await turnWithReply(page, id, "Проверьте пакет заново.")
-    await expect(turn.getByRole("region", { name: "Изменения пакета" })).toHaveCount(0)
-    await expect(copyDock(page)).toHaveCount(0)
-
-    const after = await gate.status()
-
-    expect(after.calls).toEqual(["dock_prepare", "dock_action_run", "dock_action_run"])
-    expect(after.improve?.calls).toEqual(["begin", "checkpoint"])
-    expect(after.improve?.copy).toBe(before?.copy)
-    expect(after.improve?.original).not.toBe(before?.original)
-  })
-})
-
 const refusedCopy = {
   declined: "Вы отклонили создание копии.",
   settings: "Запрещено в «Разрешениях». Чтобы изменить настройку, откройте «Разрешения».",
@@ -339,11 +161,11 @@ function conversationID(page: Page) {
 }
 
 for (const mode of ["declined", "settings", "policy"] as const) {
-  test(`Improve offers a read-only check after the ${mode} copy refusal`, async ({ page, baseURL }, info) => {
+  test(`Improve leaves the source unchanged after the ${mode} copy refusal`, async ({ page, baseURL }, info) => {
     if (!baseURL) throw Error("Missing Playwright app URL")
     test.setTimeout(120_000)
 
-    await withLoginomGate({ page, baseURL, scenario: "check", info, denyCopy: mode === "policy" }, async (gate) => {
+    await withLoginomGate({ page, baseURL, scenario: "improve", info, denyCopy: mode === "policy" }, async (gate) => {
       if (mode === "settings") {
         await page.goto(new URL("/settings?tab=permissions", page.url()).href)
         const setting = page.getByRole("combobox", { name: "Сохранять пакеты в Loginom", exact: true })
@@ -354,7 +176,7 @@ for (const mode of ["declined", "settings", "policy"] as const) {
       }
 
       await fromPackage(page)
-      const before = (await gate.status()).check
+      const before = (await gate.status()).package
       expect(before).toMatchObject({ copyExists: false })
       const prompt = await startTurn(page)
 
@@ -386,7 +208,7 @@ for (const mode of ["declined", "settings", "policy"] as const) {
 
       const after = await gate.status()
       expect(after.calls).toEqual([])
-      expect(after.check).toMatchObject({
+      expect(after.package).toMatchObject({
         remote: before?.remote,
         copyExists: false,
         storageCalls: before?.storageCalls,
@@ -396,56 +218,21 @@ for (const mode of ["declined", "settings", "policy"] as const) {
           session,
           prompt,
           originalBefore: before?.remote,
-          originalAfter: after.check?.remote,
-          copyExists: after.check?.copyExists,
+          originalAfter: after.package?.remote,
+          copyExists: after.package?.copyExists,
         }),
         contentType: "application/json",
-      })
-
-      const actions = page.getByRole("group", { name: "Что сделать с пакетом" })
-      await actions.getByRole("button", { name: "Проверить", exact: true }).click()
-      expect(await authorizeCheck(page)).toBe(session)
-      await expect(page.getByRole("heading", { name: "Проверка завершена", exact: true })).toBeVisible()
-      await openReport(page)
-      expect((await gate.status()).check).toMatchObject({
-        remote: before?.remote,
-        copyExists: false,
-        storageCalls: ["packages.download"],
       })
     })
   })
 }
-
-test("Check refuses a different package or a conversation with a write after the copy refusal", async ({ page, baseURL }, info) => {
-  if (!baseURL) throw Error("Missing Playwright app URL")
-  test.setTimeout(120_000)
-
-  await withLoginomGate({ page, baseURL, scenario: "check", info }, async (gate) => {
-    await fromPackage(page)
-    await startTurn(page)
-    await copyDock(page).getByRole("button", { name: "Отклонить", exact: true }).click()
-    const session = conversationID(page)
-    await gate.waitForConversation(session)
-
-    expect(await gate.checkConversation(session, "/user/Контроль.lgp")).toBe(false)
-
-    await editor(page).fill("Запиши примечание в рабочую папку.")
-    const written = await startTurn(page)
-    await permission(page).getByRole("button", { name: once, exact: true }).click()
-    await gate.waitForConversation(session)
-    await turnWithReply(page, written, "Примечание записано.")
-    expect((await gate.status()).check?.memoWritten).toBe(true)
-    expect(await gate.checkConversation(session, source)).toBe(false)
-    expect((await gate.status()).check?.storageCalls).toEqual([])
-  })
-})
 
 for (const mode of ["declined", "approved", "settings", "policy"] as const) {
   test(`Comparison handles the ${mode} export decision`, async ({ page, baseURL }, info) => {
     if (!baseURL) throw Error("Missing Playwright app URL")
     test.setTimeout(120_000)
 
-    await withLoginomGate({ page, baseURL, scenario: "check", info, denyExports: mode === "policy" }, async (gate) => {
+    await withLoginomGate({ page, baseURL, scenario: "improve", info, denyExports: mode === "policy" }, async (gate) => {
       if (mode !== "policy") {
         await page.goto(new URL("/settings?tab=permissions", page.url()).href)
         const setting = page.getByRole("combobox", { name: "Запускать сценарии с выгрузками", exact: true })
@@ -455,7 +242,7 @@ for (const mode of ["declined", "approved", "settings", "policy"] as const) {
         await expect(setting).toHaveValue(value)
       }
 
-      await gate.controlCheck("compare-exports")
+      await gate.controlImprove("compare-exports")
       await fromPackage(page)
       const prompt = await startTurn(page)
       await copyDock(page).getByRole("button", { name: once, exact: true }).click()
@@ -470,7 +257,7 @@ for (const mode of ["declined", "approved", "settings", "policy"] as const) {
       if (mode === "approved" || mode === "declined") {
         await expect(question.or(checkpoint)).toBeVisible()
         const before = await gate.status()
-        expect(before.check?.comparisonExport).toBe(false)
+        expect(before.package?.comparisonExport).toBe(false)
         expect(before.calls).toEqual(["dock_prepare"])
         await expect(question.getByRole("listitem")).toHaveText(["Выгрузка городов", "Выгрузка регионов"])
         await expect(question.getByRole("button", { name: "Разрешать в этом разговоре" })).toHaveCount(0)
@@ -484,7 +271,7 @@ for (const mode of ["declined", "approved", "settings", "policy"] as const) {
       await expect(question).toHaveCount(0)
       await gate.waitForConversation(conversationID(page))
       const after = await gate.status()
-      expect(after.check?.comparisonExport).toBe(allow)
+      expect(after.package?.comparisonExport).toBe(allow)
       expect(after.calls).toEqual(allow
         ? ["dock_prepare", "dock_node_read", "dock_action_run"]
         : ["dock_prepare", "dock_action_run"])
@@ -502,7 +289,7 @@ for (const mode of ["conversation", "allowed"] as const) {
     if (!baseURL) throw Error("Missing Playwright app URL")
     test.setTimeout(120_000)
 
-    await withLoginomGate({ page, baseURL, scenario: "check", info }, async (gate) => {
+    await withLoginomGate({ page, baseURL, scenario: "improve", info }, async (gate) => {
       if (mode === "allowed") {
         await page.goto(new URL("/settings?tab=permissions", page.url()).href)
         const setting = page.getByRole("combobox", { name: "Сохранять пакеты в Loginom", exact: true })

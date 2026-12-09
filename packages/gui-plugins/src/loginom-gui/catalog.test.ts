@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { readdirSync } from "node:fs"
-import { bundledItems } from "./catalog"
+import { bundledItems, catalogItems } from "./catalog"
 import en from "./i18n/en"
 import ru from "./i18n/ru"
 
@@ -11,19 +11,23 @@ test("the installed catalog lists every shipped skill-backed entry", () => {
     .filter((entry) => entry.isDirectory())
     .map((entry) => entry.name)
 
-  const installed = bundledItems.filter((item) => item.installed)
-  expect(skillNames.sort()).toEqual(installed.map((item) => item.id).sort())
+  expect(bundledItems.map((item) => item.id)).toEqual(["loginom-automation", "loginom-dashboard"])
+  expect(skillNames.sort()).toEqual(bundledItems.map((item) => item.id).sort())
+})
+
+test("the catalog keeps the standalone improvement action and the upcoming entries", () => {
+  expect(catalogItems.filter((item) => !item.installed).map((item) => [item.id, item.readiness])).toEqual([
+    ["package-improve", "ready"],
+    ["regression-studio", "soon"],
+    ["scenario-tournament", "soon"],
+    ["migration-bridge", "soon"],
+    ["data-enrichment", "soon"],
+  ])
 })
 
 const permissions = {
   "loginom-automation": ["Файлы задания ищи только", "Не обходи отказ рантайма"],
   "loginom-dashboard": ["2. Вызови `dashboard_draft`", "4. Публикуй только", "- Вызывай `dashboard_delete` только"],
-  "package-docs": ["- Не создавать, не изменять", "- Не открывать браузер", "- Не искать и не скачивать", "  `package_docs_run`."],
-  "package-linter": [
-    "Когда мастер «Проверить» предоставляет",
-    "Используй обычные builtin",
-    "Результат — один `<имя>_lint.md`",
-  ],
 } satisfies Record<(typeof bundledItems)[number]["id"], string[]>
 
 // Review source and display together when a skill's capabilities, limits or requirements change.

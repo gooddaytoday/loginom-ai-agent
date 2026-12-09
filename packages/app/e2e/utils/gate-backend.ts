@@ -1,10 +1,9 @@
-import { cp, mkdir, readFile } from "node:fs/promises"
+import { cp, mkdir } from "node:fs/promises"
 import path from "node:path"
 import { Effect, Schema } from "effect"
-import { scriptedModel, type Step } from "../../../cli/test/fixture/product-run"
+import { scriptedModel } from "../../../cli/test/fixture/product-run"
 import { ServiceHost } from "../../../loginom-agent/src/host"
 import { buildNodeHost } from "../../../loginom-host/script/build-node-host"
-import { buildPackageDocs } from "../../../loginom-host/script/build-package-docs"
 import { Loginom } from "../../../loginom-host/src/loginom"
 import { loginomConnectionFixture } from "../../../loginom-host/test/fixtures/loginom-connection"
 import { resourceInventory } from "../../../loginom-runtime/src/resource-inventory.mjs"
@@ -12,20 +11,13 @@ import { ServerProcess } from "../../../server/src/process"
 import {
   gateLoginom,
   gateModelID,
-  gateMessageContents,
   gatePassword,
   gateScenarios,
-  gateToolReceipts,
   salesPackage,
-  wizardDocumentation,
 } from "./gate-scenarios"
 
 const [root, id] = process.argv.slice(2)
-if (
-  !root ||
-  !process.send ||
-  (id !== "first" && id !== "publicConnection" && id !== "documentation" && id !== "instructions")
-) {
+if (!root || !process.send || (id !== "first" && id !== "publicConnection" && id !== "instructions")) {
   throw Error("Expected a gate profile and scenario")
 }
 const disconnected = Promise.withResolvers<void>()
@@ -34,44 +26,21 @@ const scenario = gateScenarios[id]
 const directory = path.join(root, "work")
 const packages = path.resolve(import.meta.dir, "../../..")
 const example = path.join(packages, "loginom-host/test/fixtures/package-docs/demo.lgp")
-const documentationFile = path.basename(gateLoginom.documentationPath)
-const documentation = id === "documentation"
-const connected = documentation || id === "instructions"
+const connected = id === "instructions"
 const loginom = await loginomConnectionFixture({
   packages: {
     [salesPackage.path]: { file: example, name: salesPackage.name },
-    [gateLoginom.documentationPath]: { file: example, name: "Качество данных" },
   },
   onOpen: (path) => process.send?.({ kind: "package-opened", path }),
 })
 const { resources } = loginom
-const chatWrite = { name: "write", input: { path: "", content: "" } }
-const wizardWrite = { name: "write", input: { path: "", content: "" } }
-function documentSteps(write: typeof chatWrite, answer: string): Step[] {
-  return [
-    { tools: [{ name: "package_docs_run", input: { operation: "skeleton", lgp: documentationFile } }] },
-    { tools: [write] },
-    ...["pdf", "docx"].map((format) => ({
-      tools: [{ name: "package_docs_run", input: { operation: "emit", lgp: documentationFile, format } }],
-    })),
-    { text: answer },
-  ]
-}
-const steps: Step[] =
-  "steps" in scenario
-    ? [...scenario.steps]
-    : [{ tools: [{ name: "skill", input: { id: "package-docs" } }] }, ...documentSteps(chatWrite, scenario.answer)]
-const wizardSteps = documentSteps(wizardWrite, wizardDocumentation.answer)
-const model = scriptedModel(steps)
-const wizardModel = documentation ? scriptedModel(wizardSteps) : undefined
+const model = scriptedModel([...scenario.steps])
 try {
   await mkdir(directory)
-  if (documentation) await cp(example, path.join(directory, documentationFile))
   await buildNodeHost(path.join(resources, "host"))
   if (connected) {
     const skills = path.join(resources, "skills")
     await cp(path.join(packages, "product/skills"), skills, { recursive: true })
-    await buildPackageDocs(path.join(skills, "package-docs/scripts"))
     const manifest = Bun.file(path.join(resources, "resource-manifest.json"))
     const bundled = await manifest.json()
     const files = await resourceInventory(skills)
@@ -128,44 +97,7 @@ try {
             if (new URL(request.url).origin !== model.server.url.origin)
               throw Error(`Unexpected upstream: ${request.url}`)
             const body: unknown = await request.clone().json()
-            const wizard =
-              wizardModel && gateMessageContents(body, "user").some((text) => text.includes(wizardDocumentation.prompt))
-            const script = wizard ? wizardSteps : steps
-            const write = wizard ? wizardWrite : chatWrite
-            const hasTools =
-              !!body &&
-              typeof body === "object" &&
-              "tools" in body &&
-              Array.isArray(body.tools) &&
-              body.tools.length > 0
-            const next = script[0]
-            if (hasTools && next && "tools" in next && next.tools.includes(write)) {
-              const report = gateToolReceipts(body).find(
-                (receipt): receipt is { report: string } =>
-                  !!receipt &&
-                  typeof receipt === "object" &&
-                  "report" in receipt &&
-                  typeof receipt.report === "string" &&
-                  /\/\.work\/package-docs\/Качество данных-[\da-f]{8}\/report\.md$/.test(
-                    receipt.report.split(path.sep).join("/"),
-                  ),
-              )
-              if (!report || !report.report.startsWith(root + path.sep))
-                throw Error("Expected the gate's generated report")
-              const work = path.resolve(path.dirname(report.report), "../../..")
-              write.input.path = path.relative(work, report.report).split(path.sep).join("/")
-              write.input.content = (await readFile(report.report, "utf8"))
-                .replace("PLACEHOLDER_PACKAGE_DESCRIPTION", "Пакет содержит один демонстрационный модуль.")
-                .replace("PLACEHOLDER_MODULE_1_DESCRIPTION", "В модуле «Демо» два узла.")
-            }
             process.send?.({ kind: "model", body })
-            if (wizard && wizardModel) {
-              return fetch(new URL(new URL(request.url).pathname, wizardModel.server.url), {
-                method: request.method,
-                headers: request.headers,
-                body: JSON.stringify(body),
-              })
-            }
             return fetch(request)
           },
           config: {
@@ -205,6 +137,6 @@ try {
   try {
     await ServiceHost.close()
   } finally {
-    await Promise.all([loginom.close(), model.server.stop(true), wizardModel?.server.stop(true)])
+    await Promise.all([loginom.close(), model.server.stop(true)])
   }
 }

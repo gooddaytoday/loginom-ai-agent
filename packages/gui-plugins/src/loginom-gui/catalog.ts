@@ -16,20 +16,14 @@ export interface Item {
   kind: Kind
   installed: boolean
   readiness: "ready" | "soon"
-  packageLabel?: "composerCheck" | "composerImprove" | "composerCompare"
+  packageLabel?: "composerImprove" | "composerCompare"
 }
-
-export const documentAction = { id: "package-docs", tier: "loginom", kind: "action", installed: true, readiness: "ready" } as const satisfies Item
-
-export const checkAction = { id: "package-linter", tier: "loginom", kind: "action", installed: true, readiness: "ready", packageLabel: "composerCheck" } as const satisfies Item
 
 export const improveAction = { id: "package-improve", tier: "loginom", kind: "action", installed: false, readiness: "ready", packageLabel: "composerImprove" } as const satisfies Item
 
 export const catalogItems = [
   { id: "loginom-automation", tier: "loginom", kind: "skill", installed: true, readiness: "ready" },
-  documentAction,
   { id: "loginom-dashboard", tier: "loginom", kind: "skill", installed: true, readiness: "ready" },
-  checkAction,
   improveAction,
   { id: "regression-studio", tier: "loginom", kind: "action", installed: false, readiness: "soon" },
   { id: "scenario-tournament", tier: "loginom", kind: "action", installed: false, readiness: "soon", packageLabel: "composerCompare" },

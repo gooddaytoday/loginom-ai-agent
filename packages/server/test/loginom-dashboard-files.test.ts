@@ -74,7 +74,7 @@ const boot = (options: Options = {}) =>
     // `packages/loginom-runtime/client`), which holds all four product skills, the dashboard's own among them.
     const resources = path.join(dir, "resources")
     yield* Effect.promise(async () => {
-      for (const name of ["loginom-automation", "package-docs", "loginom-dashboard", "package-linter"])
+      for (const name of ["loginom-automation", "loginom-dashboard"])
         await Bun.write(
           path.join(resources, "skills", name, "SKILL.md"),
           `---\nname: ${name}\ndescription: Bundled ${name}.\n---\n\nBUNDLED ${name}\n`,

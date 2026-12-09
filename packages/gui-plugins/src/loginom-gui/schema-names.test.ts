@@ -86,8 +86,7 @@ test("a component without a help name shows a neutral label, never its code", ()
     expect([type, label(type)]).toEqual([type, "Компонент Loginom"])
 })
 
-test("the package documentation demo's source and calculator show their help names", () => {
-  // `packages/loginom-host/test/fixtures/package-docs/demo.lgp`: «Источник» and «Калькулятор».
+test("saved source and calculator engine classes show their help names", () => {
   expect([label("TBGImportNative"), label("TBGCalcData")]).toEqual(["Импорт из LGD-файла", "Калькулятор"])
 })
 

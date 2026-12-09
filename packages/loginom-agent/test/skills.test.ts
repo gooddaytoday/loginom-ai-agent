@@ -18,13 +18,11 @@ const info = (id: string, path: string, name = id) =>
 const catalog = reservedSkillNames.map((name) => info(name, `/resources/skills/${name}/SKILL.md`))
 const reserved = [...reservedSkillNames, ...obsoleteSkillNames]
 
-// 0.4.2 (`23a3012f44`, `af7edb0c7a`): the matrix of the product's bundled skills is four, which the guard and acceptance
-// tests of `server`, `cli` and `loginom-host` read from `reservedSkillNames`; the bundle on disk must hold the same four.
-test("the product bundles four skills, and the bundle on disk holds exactly them", () => {
-  const four: string[] = ["loginom-automation", "loginom-dashboard", "package-docs", "package-linter"]
-  expect<string[]>([...reservedSkillNames].toSorted()).toEqual(four)
-  expect(readdirSync(productSkillsDirectory).toSorted()).toEqual(four)
-  expect(obsoleteSkillNames).toEqual(["package_docs"])
+test("the product bundles only automation and dashboard and still reserves the retired names", () => {
+  const bundled = ["loginom-automation", "loginom-dashboard"]
+  expect<string[]>([...reservedSkillNames].toSorted()).toEqual(bundled)
+  expect(readdirSync(productSkillsDirectory).toSorted()).toEqual(bundled)
+  expect(obsoleteSkillNames).toEqual(["package_docs", "package-docs", "package-linter"])
 })
 
 // The skill catalog as the product's transform sees it after every other source.

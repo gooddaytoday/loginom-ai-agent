@@ -156,7 +156,7 @@ test(`bridge contract: ${scenario}`, async t => {
     const [agentTransport, bridgeTransport] = InMemoryTransport.createLinkedPair();
     await Promise.all([bridge.server.connect(bridgeTransport), client.connect(agentTransport)]);
     assert.match(client.getInstructions(), /activate.*loginom-automation/i);
-    assert.match(client.getInstructions(), /Help, diagnostics, and package reports do not require/i);
+    assert.match(client.getInstructions(), /Help and diagnostics do not require/i);
     const prepare = async () => {
       const prepared = await client.callTool({ name: 'dock_prepare', arguments: {} });
       assert.notEqual(prepared.isError, true, JSON.stringify(prepared));

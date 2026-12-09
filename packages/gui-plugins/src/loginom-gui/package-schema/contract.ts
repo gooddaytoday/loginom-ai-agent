@@ -72,7 +72,7 @@ export const PackageSchema = Rpc.define({
         Schema.Struct({
           sessionID: Schema.NonEmptyString,
           target: Schema.optionalKey(WorkflowTarget),
-          source: Schema.optionalKey(Schema.Literals(["saved", "window", "checked"])),
+          source: Schema.optionalKey(Schema.Literals(["saved", "window"])),
         }),
       ),
       errors: { invalid_session: Schema.toStandardSchemaV1(Schema.Struct({})) },
@@ -89,8 +89,6 @@ export function guid(value: string) {
 }
 
 export type Finding = { text: string; nodeGuids: readonly string[]; packageGuid: string }
-
-export type CheckedFinding = Finding & { checked: true }
 
 const decodeFinding = Schema.decodeUnknownOption(
   Schema.fromJsonString(

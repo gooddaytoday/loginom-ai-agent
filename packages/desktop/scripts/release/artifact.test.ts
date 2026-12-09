@@ -62,8 +62,8 @@ test("static extraction validation detects missing, altered, escaped and foreign
     await Bun.write(join(directory, "host/node-host.mjs"), "export {}")
     expect((await verifyResourceTree(directory, hash(manifest))).files).toBe(resource.files.length)
     for (const path of [
-      "skills/package-docs/scripts/package-docs.mjs",
-      "skills/package-docs/assets/fonts/GolosText-Regular.ttf",
+      "skills/loginom-automation/references/workflow.md",
+      "skills/loginom-automation/references/sources.md",
     ]) {
       const content = await readFile(join(directory, path))
       const files = resource.files
@@ -78,7 +78,7 @@ test("static extraction validation detects missing, altered, escaped and foreign
       resource.files = files
       await writeFile(join(directory, "resource-manifest.json"), manifest)
     }
-    const unlisted = join(directory, "skills/package-docs/unlisted.mjs")
+    const unlisted = join(directory, "skills/loginom-automation/unlisted.mjs")
     await writeFile(unlisted, "unlisted")
     await expect(verifyResourceTree(directory, hash(manifest))).rejects.toThrow("LOGINOM_SKILL_UNMANIFESTED_FILE")
     await unlink(unlisted)

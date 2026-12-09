@@ -46,7 +46,7 @@ type Step = ToolCall | { parallel: ToolCall[] } | { text: string }
 const script = (...steps: Step[]) => `SCRIPT<${JSON.stringify(steps)}>SCRIPT`
 // Each case boots a server Location and runs one or two scripted sessions, about 1 s locally.
 const timeout = 30_000
-const bundled = ["loginom-automation", "package-docs", "loginom-dashboard", "package-linter"]
+const bundled = ["loginom-automation", "loginom-dashboard"]
 const fileTools = ["loginom_file_admit", "loginom_file_profile", "loginom_file_sample", "loginom_file_scan"]
 
 type PluginContext = Parameters<Parameters<typeof define>[0]["effect"]>[0]
@@ -202,7 +202,7 @@ const boot = (
     const prompt = (sessionID: Session.ID, text: string, files?: { uri: string; name?: string }[]) =>
       sessions.prompt({ sessionID, text, files }).pipe(Effect.andThen(sessions.wait(sessionID)))
     // The wizard's RPC grants one prompt (B2.2). Before a Location's first work its RPC routes are not registered yet.
-    const wizard = (sessionID: Session.ID, text: string, wait = true, profile = "loginom-automation") =>
+    const wizard = (sessionID: Session.ID, text: string, wait = true) =>
       until(() =>
         Effect.promise(() =>
           handler(
@@ -211,7 +211,7 @@ const boot = (
               {
                 method: "POST",
                 headers: { "content-type": "application/json" },
-                body: JSON.stringify({ input: { sessionID, profile, text } }),
+                body: JSON.stringify({ input: { sessionID, profile: "loginom-automation", text } }),
               },
             ),
           ),
@@ -441,12 +441,6 @@ describe("loginom.product Dock catalog (B2.5d, 0.4 toolContributor)", () => {
         const [plain] = yield* test.requests(ordinary)
         expect(loginom(plain)).toEqual(["loginom_find"])
         expect(system(plain)).toContain("Loginom is available through the bundled loginom_* tools.")
-        // 0.4.2: quality reviews go to package-linter, scenario documentation stays with package-docs.
-        expect(system(plain)).toContain("use package-linter if available")
-        expect(system(plain)).toContain(
-          "If package-linter is unavailable, report that it is missing; do not substitute package-docs",
-        )
-        expect(system(plain)).toContain("other than quality assessment or linting, always activate package-docs")
 
         const automation = yield* test.create("automation")
         yield* test.wizard(automation, script({ text: "end" }))
@@ -490,11 +484,11 @@ describe("loginom.product Dock catalog (B2.5d, 0.4 toolContributor)", () => {
             ),
         })
         const test = yield* boot(host)
-        const offered = yield* Effect.forEach(["default", "package-docs", "loginom-automation"], (profile) =>
+        const offered = yield* Effect.forEach(["default", "loginom-automation"], (profile) =>
           Effect.gen(function* () {
             const id = yield* test.create(profile)
             if (profile === "default") yield* test.prompt(id, script({ text: "end" }))
-            else yield* test.wizard(id, script({ text: "end" }), true, profile)
+            else yield* test.wizard(id, script({ text: "end" }))
             const task = (yield* test.sessions.messages({ sessionID: id })).find((item) => item.type === "user")?.id
             expect(
               host
@@ -509,12 +503,11 @@ describe("loginom.product Dock catalog (B2.5d, 0.4 toolContributor)", () => {
           expect(names).toContain("loginom_find")
           expect(names).toContain("loginom_dock_diagnostics")
         }
-        expect(offered.map((names) => names.includes("loginom_dock_prepare"))).toEqual([false, false, true])
-        expect(offered.map((names) => names.includes("loginom_browser_click"))).toEqual([false, false, true])
-        for (const name of fileTools) expect(offered.map((names) => names.includes(name))).toEqual([false, false, true])
-        expect(offered.map((names) => names.includes("package_docs_run"))).toEqual([false, true, false])
-        expect(offered.map((names) => names.includes("subagent"))).toEqual([true, false, false])
-        expect(offered.map((names) => names.includes("shell"))).toEqual([true, false, true])
+        expect(offered.map((names) => names.includes("loginom_dock_prepare"))).toEqual([false, true])
+        expect(offered.map((names) => names.includes("loginom_browser_click"))).toEqual([false, true])
+        for (const name of fileTools) expect(offered.map((names) => names.includes(name))).toEqual([false, true])
+        expect(offered.map((names) => names.includes("subagent"))).toEqual([true, false])
+        expect(offered.map((names) => names.includes("shell"))).toEqual([true, true])
       }).pipe(Effect.provideService(Flag.Overrides, undefined)),
     timeout,
   )

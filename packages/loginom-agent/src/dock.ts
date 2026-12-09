@@ -35,9 +35,6 @@ import { local, type Profile } from "./access"
 import { confirmedLocalExport, exportRecord, fullExportDestination, missingExportReceipt, type exportReceipts } from "./export-receipts"
 import { exactScanReceipt } from "./file-profile-core"
 import { ServiceHost } from "./host"
-import { changedCheckedSource, improvementKey } from "./package-check"
-import { CheckedSource } from "@loginom-ai-agent/loginom-host/package-check-rpc"
-import { needsCheckedCopy } from "../../loginom-runtime/client/lib/write-outcome.mjs"
 import { permissionFailure, type localFiles } from "./local-file"
 import { decodeLoginomMetadata, ExportMetadata, PackageSchemaRef, type LoginomMetadataInput } from "./loginom-metadata"
 import { manualEditNotice } from "./manual-edits"
@@ -67,7 +64,6 @@ const decodeHostFields = Schema.decodeUnknownOption(Schema.Record(Schema.String,
 const decodeExport = Schema.decodeUnknownOption(ExportMetadata)
 const decodeSchemaRef = Schema.decodeUnknownOption(Schema.Struct({ package_schema: PackageSchemaRef }))
 const decodeStep = Schema.decodeUnknownOption(StepFields)
-const decodeCheckedSource = Schema.decodeUnknownSync(CheckedSource)
 const decodePackageReview = Schema.decodeUnknownOption(PackageReview)
 
 // The product's own tools that 0.4 offered only beside a prepared Dock: the catalog then describes Dock actions.
@@ -76,7 +72,7 @@ const prepared = ["loginom_file_admit", "loginom_file_profile", "loginom_file_sc
 const limits = { lines: 2_000, bytes: 50 * 1024 }
 
 const available =
-  "Loginom is available through the bundled loginom_* tools. To create, change or execute a scenario, first activate the bundled loginom-automation skill. Browser Loginom tools are available after activation; then use loginom_dock_prepare for dynamic readiness and input artifacts. Help and diagnostics do not require loginom_dock_prepare. For quality assessment or linting of an existing local package, including structure, notes, node labels, variable names, scores and recommendations, use package-linter if available. Do not activate package-docs or loginom-automation merely to produce a quality review or its report. If package-linter is unavailable, report that it is missing; do not substitute package-docs. For a documentation-only request about a Loginom scenario other than quality assessment or linting, always activate package-docs before replying, including when the local .lgp is missing or only a server package is named. Then request the missing local package; never search for it in the browser. Dock tool names in skills have the loginom_ prefix here. Connection credentials are managed privately by the desktop; never ask the model to enter or reveal them."
+  "Loginom is available through the bundled loginom_* tools. To create, change or execute a scenario, first activate the bundled loginom-automation skill. Browser Loginom tools are available after activation; then use loginom_dock_prepare for dynamic readiness and input artifacts. Help and diagnostics do not require loginom_dock_prepare. Dock tool names in skills have the loginom_ prefix here. Connection credentials are managed privately by the desktop; never ask the model to enter or reveal them."
 const unavailable = (failure: string) =>
   "Loginom tools are currently unavailable (" +
   failure +
@@ -88,7 +84,7 @@ export async function dockTools(input: {
     location: Pick<Plugin.Context["location"], "directory">
     model: Pick<Plugin.Context["model"], "list">
     session: Pick<Plugin.Context["session"], "context" | "get">
-    storage: Pick<Plugin.Context["storage"], "get" | "set">
+    storage: Pick<Plugin.Context["storage"], "set">
   }
   files: Pick<Files, "ask" | "snapshot">
   profiles: string
@@ -109,8 +105,7 @@ export async function dockTools(input: {
   // What each session's Host run offered at its latest refresh, or why it offers nothing.
   const catalogs = new Map<string, { names: Set<string>; failure?: string }>()
   // The task and profile each Host run is bound to; a new run is bound to nothing.
-  type DockProfile = Exclude<Profile, "package-check">
-  const bound = new WeakMap<Lease, { task: string; profile: DockProfile }>()
+  const bound = new WeakMap<Lease, { task: string; profile: Profile }>()
 
   await plugin.tool.transform((editor) =>
     registry.tools.forEach((definition) => editor.add(input.wrap(tool(definition)))),
@@ -119,8 +114,8 @@ export async function dockTools(input: {
   // A run serves one task with one profile (`loginom-host/src/host-port.ts`). Its first binding may name the task's
   // profile, as 0.4 bound the profile it derived from history; a later task binds as `default` and then requests and
   // applies its grant, as 0.4 did for a command or a loaded skill. An unchanged binding asks the Host nothing.
-  const bind = async (lease: Lease, task: string, profile: DockProfile) => {
-    const scope = (value: DockProfile) => ({ taskMessageID: SessionV1.MessageID.make(task), profile: value })
+  const bind = async (lease: Lease, task: string, profile: Profile) => {
+    const scope = (value: Profile) => ({ taskMessageID: SessionV1.MessageID.make(task), profile: value })
     const current = bound.get(lease)
     if (!current) {
       await lease.scope("bind", scope(profile))
@@ -142,7 +137,7 @@ export async function dockTools(input: {
    * Binds the session's Host run to its task and reads its catalog before each step's tool snapshot.
    * A failure leaves the session without Dock tools and tells the model why.
    */
-  const refresh = async (sessionID: string, profile: DockProfile, model?: Model.Ref, task?: string) => {
+  const refresh = async (sessionID: string, profile: Profile, model?: Model.Ref, task?: string) => {
     // A Host still starting holds up no session: until its handshake the session has no Dock tools, as in 0.4.
     const lease = input.ready() ? await input.lease(sessionID) : undefined
     if (!lease) {
@@ -366,18 +361,6 @@ export async function dockTools(input: {
         ? await exactScanReceipt(profileID, join(input.profiles, call.sessionID)).catch(() => undefined)
         : undefined
     const signal = call.signal
-    const binding = task && needsCheckedCopy({ name, arguments: args, packageArtifact: localPackage })
-      ? await plugin.storage.get(improvementKey(call.sessionID, task))
-      : undefined
-    const checkedSource = binding == null ? undefined : decodeCheckedSource(binding)
-    if (checkedSource) {
-      const connection = await ServiceHost.packageCopyConnection(signal).catch(() => undefined)
-      signal.throwIfAborted()
-      if (!connection || localPackage || (copyPath && checkedSource.path !== copyPath) ||
-        checkedSource.generation !== lease.generation || checkedSource.generation !== connection.generation ||
-        checkedSource.connection !== connection.identity
-      ) throw Error(changedCheckedSource(checkedSource.path))
-    }
     let publishing = Promise.resolve()
     let progressMetadata: Tool.Metadata = {}
     let editFields: ManualEditProgress | undefined
@@ -420,7 +403,6 @@ export async function dockTools(input: {
             .catch(() => undefined)
         },
         { turn: call.messageID, call: call.id },
-        checkedSource && { path: checkedSource.path, sha256: checkedSource.sha256 },
         approvedReadExports,
       )
       .finally(() => publishing)

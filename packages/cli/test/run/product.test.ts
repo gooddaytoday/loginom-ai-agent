@@ -708,11 +708,11 @@ describe("flags of the product run", () => {
     expect(env).toEqual({ LOGINOM_AI_AGENT_HEADLESS: "1", LOGINOM_AI_AGENT_RUN_COMMAND: "loginom-automation", LOGINOM_AI_AGENT_CLOSE_SAVED_PACKAGE: "1" })
     expect(Standalone.forward(["serve", "--stdio"], "/w", env).args).toEqual(["serve", "--stdio"])
     expect(env).toEqual({ LOGINOM_AI_AGENT_HEADLESS: "1", LOGINOM_AI_AGENT_RUN_COMMAND: "loginom-automation", LOGINOM_AI_AGENT_CLOSE_SAVED_PACKAGE: "1" })
-    expect(Standalone.forward(["run", "--no-headless", "--command=package-docs", "hi"], "/w", env).args).toEqual([
+    expect(Standalone.forward(["run", "--no-headless", "--command=loginom-dashboard", "hi"], "/w", env).args).toEqual([
       "run",
       "hi",
     ])
-    expect(env).toEqual({ LOGINOM_AI_AGENT_RUN_COMMAND: "package-docs", LOGINOM_AI_AGENT_CLOSE_SAVED_PACKAGE: "1" })
+    expect(env).toEqual({ LOGINOM_AI_AGENT_RUN_COMMAND: "loginom-dashboard", LOGINOM_AI_AGENT_CLOSE_SAVED_PACKAGE: "1" })
     Standalone.forward(["run", "hi"], "/w", env)
     expect(env).toEqual({ LOGINOM_AI_AGENT_CLOSE_SAVED_PACKAGE: "1" })
     expect(() => Standalone.forward(["run", "--command"], "/w", {})).toThrow("CLI_ARGUMENT_INVALID")
@@ -1271,7 +1271,7 @@ describe("the checks of the product run before the model", () => {
     const sdk = OpenCode.make({ baseUrl: "https://opencode.test" })
     const call = spyOn(sdk.rpc, "call")
     expect(await checks(sdk)).toBe(true)
-    process.env.LOGINOM_AI_AGENT_RUN_COMMAND = "package-docs"
+    process.env.LOGINOM_AI_AGENT_RUN_COMMAND = "loginom-dashboard"
     expect(await checks(sdk)).toBe(true)
     expect(call).not.toHaveBeenCalled()
   })

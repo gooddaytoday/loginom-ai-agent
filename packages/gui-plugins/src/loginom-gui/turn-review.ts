@@ -9,7 +9,6 @@ import { sessionTodos } from "@opencode/session-ui/todos"
 import { getFilename } from "@opencode/util/path"
 import { Option, Predicate, Schema } from "effect"
 import type definition from "./index"
-import { documentationOutput } from "./documentation-run"
 import { confirmedSavedPackagePath, decodeFacts, loginomStepPhrase } from "./step-phrase"
 
 type Copy = Pick<Parameters<Plugin.Setup<typeof definition>>[0], "t"> & {
@@ -137,14 +136,6 @@ export function turnReview(copy: Copy, messages: readonly SessionMessageInfo[], 
 
       if (tool.name === "patch" && !tool.executed) {
         for (const path of Option.getOrElse(decodeCreatedFiles(state.metadata?.createdFiles), () => [])) addFile(path)
-      }
-
-      if (tool.name === "package_docs_run" && !tool.executed && state.input.operation === "emit") {
-        for (const item of state.content) {
-          const output = item.type === "text" ? documentationOutput(item.text) : undefined
-
-          if (output) addFile(output)
-        }
       }
 
       journal.push(copy.t("turnReview.tool", { name: copy.toolTitle(tool) }))

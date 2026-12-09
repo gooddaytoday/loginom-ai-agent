@@ -9,10 +9,8 @@ import { createKeyed, type Plugin } from "@opencode/plugin/gui"
 import { Button } from "@opencode/ui/button"
 import { Icon } from "@opencode/ui/icon"
 import { IconButton } from "@opencode/ui/icon-button"
-import { Tooltip } from "@opencode/ui/tooltip"
 import { createMemo, createSignal, For, onCleanup, Show, type Accessor, type Signal } from "solid-js"
-import { checkAction, improveAction, stageDEntriesEnabled, upcomingPackageActions } from "./catalog"
-import type { CheckConversation } from "./package-check/machine"
+import { improveAction, stageDEntriesEnabled, upcomingPackageActions } from "./catalog"
 import type { PackageAction, PackageSelection, RemotePackageSelection } from "./contract"
 import type definition from "./index"
 import { readPackageFile } from "./local-package"
@@ -35,7 +33,7 @@ export function registerComposer(
     opened: Accessor<{ server: string; sessionID: string; selection: RemotePackageSelection } | undefined>
     clearOpened(): void
     showDiagram(selection: PackageSelection, localPath?: string): void
-    run(action: PackageAction, selection: RemotePackageSelection, conversation?: CheckConversation): void
+    run(action: PackageAction, selection: RemotePackageSelection): void
   },
 ) {
   // A package from Loginom stays with its draft only while this window runs, like the draft's other unsent state.
@@ -95,9 +93,6 @@ export function registerComposer(
     diagram?(): void
     remove(): void
   }) {
-    const available = () => props.input.hasSkill(checkAction.id)
-    const hint = () => ctx.t("composerSkillUnavailable", { skill: checkAction.id })
-
     return (
       <div class="flex min-w-0 flex-col gap-2 text-v2-text-text-base">
         <div class="flex min-w-0 items-center gap-2 rounded-lg border border-v2-border-border-base px-2 py-1">
@@ -143,20 +138,6 @@ export function registerComposer(
               </Button>
             )}
           </For>
-          <Show when={!stageD && props.source === "file"}>
-            <Tooltip value={hint()} inactive={available()} triggerTabIndex={0}>
-              <Button
-                type="button"
-                variant="ghost-muted"
-                size="small"
-                disabled={!available()}
-                aria-description={available() ? undefined : hint()}
-                onClick={() => props.input.appendSkillPrompt(checkAction.id, ctx.t("composerCheckPrompt", { name: props.name }))}
-              >
-                {ctx.t(checkAction.packageLabel)}
-              </Button>
-            </Tooltip>
-          </Show>
           <Show
             when={stageD}
             fallback={
@@ -189,9 +170,6 @@ export function registerComposer(
           </Button>
           <Show when={props.source === "loginom"}>
             <div class="flex w-full flex-wrap items-center gap-1">
-              <Show when={!stageD}>
-                <span class="text-xs text-v2-text-text-muted">{ctx.t("composerLocalPackageRequired")}</span>
-              </Show>
               <Button type="button" variant="ghost-muted" size="small" onClick={() => props.input.attach()}>
                 {ctx.t("composerChooseLocalPackage")}
               </Button>
@@ -299,7 +277,7 @@ export function registerComposer(
                     }
                   }
 
-                  packages.run(action, entry, current && current.server.id === entry.connection.server ? current : undefined)
+                  packages.run(action, entry)
                 }}
                 diagram={() => {
                   reading?.abort()

@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process"
 import { createHash } from "node:crypto"
-import { cp, mkdir, readFile, readdir, realpath, rename, rm, stat } from "node:fs/promises"
+import { cp, lstat, mkdir, readFile, readdir, realpath, rename, rm, stat } from "node:fs/promises"
 import { homedir } from "node:os"
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { $ } from "bun"
@@ -9,12 +9,10 @@ import { nativeResourceCandidates } from "./native-resource-candidates"
 import { buildPhase } from "./build-phase"
 import { buildKeychain } from "./build-keychain"
 import { ripgrepPinForTarget, stageRipgrep } from "./ripgrep-resource"
-import { buildPackageDocs } from "./build-package-docs"
-import { collectBuildNotices } from "./collect-build-notices"
 import ghosttyNotice from "../licenses/ghostty/source.json"
 import release from "../../product/loginom-release.json"
 import catalogs from "../../product/loginom-catalogs.json"
-import { productHelpDirectory, productSkillsDirectory } from "@loginom-ai-agent/product/skills"
+import { productHelpDirectory, productSkillsDirectory, reservedSkillNames } from "@loginom-ai-agent/product/skills"
 import { resourceInventory } from "../../loginom-runtime/src/resource-inventory.mjs"
 
 export function actionCatalogForPlatform(platform: string) {
@@ -62,13 +60,13 @@ export async function stageResources(input: {
   if (![input.destination, input.node, input.browsers].every(isAbsolute))
     throw new Error("LOGINOM_ABSOLUTE_PATH_REQUIRED")
   const source = resolve(import.meta.dir, "../../loginom-runtime")
-  const docsSource = resolve(import.meta.dir, "../src/package-docs")
   const dashboard = resolve(import.meta.dir, "../../dashboard")
   const destination = resolve(input.destination)
   const node = input.node
   const browsers = input.browsers
   const staging = destination + ".staging"
-  const buildPaths = [destination, staging, source, node, browsers, productSkillsDirectory, productHelpDirectory, docsSource, dashboard]
+  const packageExtractor = resolve(import.meta.dir, "../src/package-docs")
+  const buildPaths = [destination, staging, source, node, browsers, productSkillsDirectory, productHelpDirectory, packageExtractor, dashboard]
   for (const paths of [buildPaths, await Promise.all(buildPaths.map(canonicalBuildPath))]) {
     if (
       paths
@@ -182,10 +180,6 @@ export async function stageResources(input: {
   // stageRipgrep has already created licenses/ripgrep.
   await mkdir(join(staging, "licenses"), { recursive: true })
   await stageCrateNotices({ output: join(staging, "licenses/loginom-ai-agent-pty") })
-  const docs = await buildPhase(`${input.flavor}-package-docs`, () =>
-    buildPackageDocs(join(staging, "skills/package-docs/scripts")))
-  await collectBuildNotices(join(staging, "licenses/package-docs"), [{ root: docs.root, metafile: docs.metafile }])
-  await cp(join(productSkillsDirectory, "package-docs/assets/fonts/OFL.txt"), join(staging, "licenses/Golos-OFL.txt"))
   await cp(resolve(source, "../../LICENSE"), join(staging, "licenses/OpenCode-MIT.txt"))
   await cp(
     resolve(dirname(node), process.platform === "win32" ? "LICENSE" : "../LICENSE"),
@@ -201,8 +195,6 @@ export async function stageResources(input: {
   Node.js license and bundled dependency notices are in licenses/Node.txt.
   ripgrep (MIT or Unlicense) is bundled in ripgrep/; its license texts are in licenses/ripgrep/.
   The CLI embeds the terminal service loginom-ai-agent-pty (MIT); its license and those of the Rust crates it is built from are in licenses/loginom-ai-agent-pty/, listed with what they do not cover yet in its inventory.json.
-  Package documentation uses Golos Text under the SIL Open Font License (licenses/Golos-OFL.txt).
-  Its emitted npm dependency notices are in licenses/package-docs/.
   Playwright, MCP and their dependency license files are included alongside their package sources in runtime/client/node_modules/.
   ${input.flavor === "desktop" ? "Electron notices are included at the application root by electron-builder; the managed Chromium also exposes chrome://credits/." : "The bundled Chromium exposes its notices at chrome://credits/. Linux CLI archives also export them under licenses/chromium/ at the archive root. Browser-side license files remain under browsers/. Electron is not included."}
   The active Dock JavaScript sources are included in runtime/.
@@ -393,15 +385,19 @@ async function downloadCrate(url: string) {
   return new Uint8Array(await response.arrayBuffer())
 }
 
-export function stageProductSkills(source: string, destination: string) {
-  return cp(source, destination, {
-    recursive: true,
-    verbatimSymlinks: true,
-    filter: (path) => {
-      const name = basename(path)
-      return name !== "__pycache__" && name !== ".pytest_cache" && !name.endsWith(".pyc")
-    },
-  })
+export async function stageProductSkills(source: string, destination: string) {
+  for (const skill of reservedSkillNames) {
+    const directory = join(source, skill)
+    if (!(await lstat(directory)).isDirectory()) throw Error("LOGINOM_SKILL_RESOURCES_INVALID")
+    await cp(directory, join(destination, skill), {
+      recursive: true,
+      verbatimSymlinks: true,
+      filter: (path) => {
+        const name = basename(path)
+        return name !== "__pycache__" && name !== ".pytest_cache" && !name.endsWith(".pyc")
+      },
+    })
+  }
 }
 
 // Chromium refuses to start unless this helper is mode 4755. Ownership is applied later, at install or package time.

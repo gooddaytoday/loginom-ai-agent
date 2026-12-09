@@ -126,8 +126,7 @@ const commands = {
 }
 
 // The service's catalog lists exactly the skills of the installed manifest, each with the body of its installed
-// SKILL.md; a user's skill of the same name elsewhere does not stand in for one. package-docs has the virtual path
-// skill://package-docs/SKILL.md because the service serves its references from memory.
+// SKILL.md. The service can use a virtual URI for a skill served from memory.
 export function checkBundledSkills(
   manifest,
   catalog,

@@ -28,7 +28,7 @@ packages/loginom-host/licenses/** -text
 # Static fixtures have committed manifest/provenance hashes and byte oracles.
 packages/loginom-host/test/fixtures/skills-cold/** -text
 packages/loginom-host/test/fixtures/package-docs/** -text
-packages/loginom-host/test/fixtures/package-docs-routing/fixtures/** -text
+packages/loginom-host/test/fixtures/skills-routing/fixtures/** -text
 evals/fixtures/** -text
 docs/node-development/**/fixtures/** -text
 docs/node-development/**/acceptance/**/data/** -text

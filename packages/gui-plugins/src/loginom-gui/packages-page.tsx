@@ -1,6 +1,6 @@
 import { usePlugin } from "@opencode/plugin/gui"
 import { For, Match, Show, Switch } from "solid-js"
-import { checkAction, stageDEntriesEnabled, upcomingPackageActions } from "./catalog"
+import { stageDEntriesEnabled, upcomingPackageActions } from "./catalog"
 import type { PackageAction, PackageSelection } from "./contract"
 import type definition from "./index"
 import type { watchPackageVariables } from "./package-selection"
@@ -23,7 +23,7 @@ export default function Packages(props: {
   const stageD = stageDEntriesEnabled()
   const local = () => props.selected?.kind === "file" ? props.selected : undefined
   const remote = () => props.selected?.kind === "loginom" ? props.selected : undefined
-  const actions = () => remote() ? props.actions : props.actions.filter((action) => action.id === checkAction.id)
+  const actions = () => remote() ? props.actions : props.actions.filter((action) => action.acceptsFile)
 
   const uploadWarning = () => (
     <Show when={props.uploadInterrupted}>

@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import { Schema } from "effect"
 import { HostTaskScope } from "../src/task-scope"
+import { obsoleteSkillNames } from "@loginom-ai-agent/product/skills"
 import { PackageUploadTarget } from "../src/inputs"
 import { createHash } from "node:crypto"
 import { EventEmitter } from "node:events"
@@ -33,7 +34,6 @@ async function fixture(configured = false, admissionResult?: unknown, username =
     import { appendFileSync } from 'node:fs';
     const work = { activeWork: false, unsettledWork: false, dispatching: false };
     let prepared = false;
-    let holdWork = false, pendingWork, observer;
     process.on('disconnect', () => process.exit(0));
     process.on('message', message => {
       const send = result => process.send({ id: message.id, result });
@@ -42,23 +42,7 @@ async function fixture(configured = false, admissionResult?: unknown, username =
         send({ protocol: 1, generation: message.input.generation, chat: message.input.chat, ready: true });
       }
       if (message.operation === 'list') send({ prepared, tools: ['dock_prepare','dock_node_wait','dock_artifact_deliver'].map(name => ({ name, inputSchema: { type: 'object' } })) });
-      if (message.operation === 'work') {
-        if (!holdWork) send(work);
-        if (holdWork) {
-          pendingWork = { id: message.id, result: { ...work } };
-          if (observer) { process.send({ id: observer, result: true }); observer = undefined; }
-        }
-      }
-      if (message.operation === 'fixture.hold_work') { holdWork = true; send(true); }
-      if (message.operation === 'fixture.wait_work') {
-        if (pendingWork) send(true);
-        if (!pendingWork) observer = message.id;
-      }
-      if (message.operation === 'fixture.release_work') {
-        holdWork = false;
-        if (pendingWork) { process.send(pendingWork); pendingWork = undefined; }
-        send(true);
-      }
+      if (message.operation === 'work') send(work);
       if (message.operation === 'fixture.state') { Object.assign(work, message.input); send(true); }
       if (message.operation === 'fixture.exit') process.send({ id: message.id, result: true }, () => process.disconnect());
       if (message.operation === 'admit') {
@@ -130,35 +114,31 @@ async function fixture(configured = false, admissionResult?: unknown, username =
   }
 }
 
-test.each(["default", "package-docs"])(
-  "%s Host scope refuses browser and admission before any external work",
-  async (profile) => {
-    const f = await fixture()
-    try {
-      if (profile === "package-docs") await f.scope("bind", profile)
-      expect(await f.client.request("tools", { run: "one" })).toMatchObject({
-        tools: [expect.objectContaining({ name: "dock_diagnostics" })],
-      })
-      const catalog: unknown = await f.client.request("tools", { run: "one" })
-      expect(JSON.stringify(catalog)).not.toContain("dock_prepare")
-      for (const name of ["dock_prepare", "dock_node_wait", "unadvertised_tool"])
-        await expect(f.call(name)).rejects.toThrow("LOGINOM_SCOPE_DENIED")
-      await expect(
-        f.client.request("admit", {
-          run: "one",
-          userMessage: "msg_original",
-          files: [{ name: "data.csv", data: "YQ==" }],
-        }),
-      ).rejects.toThrow("LOGINOM_SCOPE_DENIED")
-      await expect(access(f.marker)).rejects.toMatchObject({ code: "ENOENT" })
-      expect(await readdir(f.root)).not.toContain("runtime")
-      expect(await readdir(f.root)).not.toContain("inputs")
-      expect(await readdir(join(f.root, "recovery"))).toEqual([])
-    } finally {
-      await f.close()
-    }
-  },
-)
+test("default Host scope refuses browser and admission before any external work", async () => {
+  const f = await fixture()
+  try {
+    expect(await f.client.request("tools", { run: "one" })).toMatchObject({
+      tools: [expect.objectContaining({ name: "dock_diagnostics" })],
+    })
+    const catalog: unknown = await f.client.request("tools", { run: "one" })
+    expect(JSON.stringify(catalog)).not.toContain("dock_prepare")
+    for (const name of ["dock_prepare", "dock_node_wait", "unadvertised_tool"])
+      await expect(f.call(name)).rejects.toThrow("LOGINOM_SCOPE_DENIED")
+    await expect(
+      f.client.request("admit", {
+        run: "one",
+        userMessage: "msg_original",
+        files: [{ name: "data.csv", data: "YQ==" }],
+      }),
+    ).rejects.toThrow("LOGINOM_SCOPE_DENIED")
+    await expect(access(f.marker)).rejects.toMatchObject({ code: "ENOENT" })
+    expect(await readdir(f.root)).not.toContain("runtime")
+    expect(await readdir(f.root)).not.toContain("inputs")
+    expect(await readdir(join(f.root, "recovery"))).toEqual([])
+  } finally {
+    await f.close()
+  }
+})
 
 test("pending activation preserves the current catalog and requires application on the same run", async () => {
   const f = await fixture()
@@ -182,55 +162,12 @@ test("pending activation preserves the current catalog and requires application 
   }
 })
 
-test("docs forbids automation in the same task, including a previously accepted pending docs request", async () => {
+test.each(obsoleteSkillNames)("Host refuses obsolete skill scope %s", async (name) => {
   const f = await fixture()
   try {
+    await expect(f.scope("bind", name)).rejects.toThrow("LOGINOM_SCOPE_DENIED")
     await f.scope("bind", "default")
-    await f.scope("request", "package-docs")
-    await expect(f.scope("request", "loginom-automation")).rejects.toThrow("LOGINOM_SCOPE_DENIED")
-    await f.scope("apply", "package-docs")
-    await expect(f.scope("request", "loginom-automation")).rejects.toThrow("LOGINOM_SCOPE_DENIED")
-    await expect(f.scope("bind", "loginom-automation")).rejects.toThrow("LOGINOM_SCOPE_DENIED")
-    await f.scope("bind", "default", "msg_next")
-    await f.scope("request", "loginom-automation", "msg_next")
-    await f.scope("apply", "loginom-automation", "msg_next")
-    expect(JSON.stringify(await f.client.request("tools", { run: "one" }))).toContain("dock_prepare")
-  } finally {
-    await f.close()
-  }
-})
-
-test("automation to docs rechecks live work at application and leaves the old profile after rejection", async () => {
-  const f = await fixture(true)
-  try {
-    await f.scope("bind", "loginom-automation")
-    await f.client.request("tools", { run: "one" })
-    await f.call("dock_prepare")
-    const runtime = await f.host.runtime(1, createHash("sha256").update("chat").digest("hex"))
-    for (const work of [{ activeWork: true }, { unsettledWork: true }, { dispatching: true }]) {
-      await runtime.request("fixture.state", { activeWork: false, unsettledWork: false, dispatching: false, ...work })
-      await expect(f.scope("request", "package-docs")).rejects.toThrow("LOGINOM_SCOPE_DENIED")
-    }
-    await runtime.request("fixture.state", { activeWork: false, unsettledWork: false, dispatching: false })
-    await f.scope("request", "package-docs")
-    await f.client.request("tools", { run: "one" })
-    await f.call("dock_node_wait")
-    await runtime.request("fixture.state", { activeWork: true, unsettledWork: true })
-    await expect(f.scope("apply", "package-docs")).rejects.toThrow("LOGINOM_SCOPE_DENIED")
-    expect(JSON.stringify(await f.client.request("tools", { run: "one" }))).toContain("dock_node_wait")
-    await runtime.request("fixture.state", { activeWork: false, unsettledWork: false })
-    await f.scope("request", "package-docs")
-    await f.scope("apply", "package-docs")
-    const catalog = JSON.stringify(await f.client.request("tools", { run: "one" }))
-    expect(catalog).not.toContain("dock_node_wait")
-    expect(catalog).not.toContain("dock_prepare")
-    await expect(f.call("dock_node_wait")).rejects.toThrow("LOGINOM_SCOPE_DENIED")
-    expect(
-      (await readFile(f.marker, "utf8"))
-        .trim()
-        .split("\n")
-        .map((line) => JSON.parse(line).operation),
-    ).toEqual(["start", "call", "call"])
+    await expect(f.scope("request", name)).rejects.toThrow("LOGINOM_SCOPE_DENIED")
   } finally {
     await f.close()
   }
@@ -601,7 +538,7 @@ test("a failed prepare keeps the existing runtime unavailable to other Dock call
   }
 })
 
-test("a new default task preserves live work and cannot bypass its docs transition check", async () => {
+test("a new default task preserves live work", async () => {
   const f = await fixture(true)
   try {
     await f.scope("bind", "loginom-automation")
@@ -610,53 +547,19 @@ test("a new default task preserves live work and cannot bypass its docs transiti
     await runtime.request("fixture.state", { activeWork: true, unsettledWork: true })
     await f.scope("bind", "default", "msg_next")
     expect(JSON.stringify(await f.client.request("tools", { run: "one" }))).not.toContain("dock_prepare")
-    await expect(f.scope("request", "package-docs", "msg_next")).rejects.toThrow("LOGINOM_SCOPE_DENIED")
     expect(await f.host.workState(1, createHash("sha256").update("chat").digest("hex"))).toEqual({
       activeWork: true,
       unsettledWork: true,
       dispatching: false,
     })
-    await runtime.request("fixture.state", { activeWork: false, unsettledWork: false })
-    await f.scope("request", "package-docs", "msg_next")
-    await runtime.request("fixture.state", { unsettledWork: true })
-    await expect(f.scope("apply", "package-docs", "msg_next")).rejects.toThrow("LOGINOM_SCOPE_DENIED")
-    expect(await f.scope("bind", "default", "msg_next")).toEqual({ taskMessageID: "msg_next", profile: "default" })
   } finally {
     await f.close()
   }
 })
-
-test("a raw browser call cannot start while the Host applies a docs transition", async () => {
-  const f = await fixture(true)
-  const state: { applying?: Promise<unknown>; runtime?: Awaited<ReturnType<typeof f.host.runtime>> } = {}
-  try {
-    await f.scope("bind", "loginom-automation")
-    await f.call("dock_prepare")
-    await f.client.request("tools", { run: "one" })
-    await f.scope("request", "package-docs")
-    state.runtime = await f.host.runtime(1, createHash("sha256").update("chat").digest("hex"))
-    await state.runtime.request("fixture.hold_work")
-    state.applying = f.scope("apply", "package-docs")
-    await state.runtime.request("fixture.wait_work")
-    await expect(f.call("dock_node_wait")).rejects.toThrow("LOGINOM_SCOPE_DENIED")
-    await state.runtime.request("fixture.release_work")
-    expect(await state.applying).toEqual({ taskMessageID: "msg_original", profile: "package-docs" })
-    const events: { operation: string; name?: string }[] = (await readFile(f.marker, "utf8"))
-      .trim()
-      .split("\n")
-      .map((line) => JSON.parse(line))
-    expect(events.filter((event) => event.operation === "call").map((event) => event.name)).toEqual(["dock_prepare"])
-  } finally {
-    await state.runtime?.request("fixture.release_work")
-    await state.applying?.catch(() => undefined)
-    await f.close()
-  }
-})
-
 
 test("dashboard scopes parse but no profile transition enters or leaves them", () => {
   expect(Schema.is(HostTaskScope.Request)({ mode: "bind", scope: { taskMessageID: "msg_dashboard", profile: "loginom-dashboard" } })).toBe(true)
-  for (const profile of ["default", "package-docs", "loginom-automation", "loginom-dashboard"] as const) {
+  for (const profile of ["default", "loginom-automation", "loginom-dashboard"] as const) {
     expect(HostTaskScope.permits("loginom-dashboard", profile)).toBe(false)
     expect(HostTaskScope.permits(profile, "loginom-dashboard")).toBe(false)
   }

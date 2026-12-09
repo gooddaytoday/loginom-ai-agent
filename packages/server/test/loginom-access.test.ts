@@ -7,7 +7,9 @@ import { Bus } from "@opencode/core/bus"
 import { Database } from "@opencode/core/database/database"
 import { llmClient } from "@opencode/core/effect/app-node-platform"
 import { Flag } from "@opencode/core/flag"
+import { KV } from "@opencode/core/kv"
 import { Model } from "@opencode/core/model"
+import { PluginHost } from "@opencode/core/plugin/host"
 import { SdkPlugins } from "@opencode/core/plugin/sdk"
 import { Provider } from "@opencode/core/provider"
 import { Schedule } from "@opencode/core/schedule"
@@ -57,7 +59,7 @@ const probe = "loginom_probe"
 // real one-second wake: about 1–2 s each locally, too close to the server package's 5 s default on a loaded runner.
 const timeout = 30_000
 const denied = "LOGINOM_SCOPE_DENIED"
-const bundled = ["loginom-automation", "package-docs", "loginom-dashboard", "package-linter"]
+const bundled = ["loginom-automation", "loginom-dashboard"]
 
 type PluginContext = Parameters<Parameters<typeof define>[0]["effect"]>[0]
 
@@ -736,7 +738,7 @@ describe("loginom.product access and tool gate (G1)", () => {
   )
 
   it.live(
-    "the wizard, a user command and the agent itself grant access; Hub skills and package-docs do not",
+    "the wizard, a user command and the agent itself grant access; Hub skills do not",
     () =>
       Effect.gen(function* () {
         const test = yield* boot()
@@ -775,39 +777,6 @@ describe("loginom.product access and tool gate (G1)", () => {
           script({ tool: "skill", input: { id: "hub.loginom-automation" } }, { tool: probe }, { text: "end" }),
         )
         expect(test.ran(hub)).toBe(0)
-
-        // package-docs shows its own tools only, and its task cannot widen to automation.
-        const docs = yield* test.create("docs")
-        yield* test.prompt(
-          docs,
-          script(
-            { tool: "shell", input: { command: "true" } },
-            { tool: "skill", input: { id: "loginom-automation" } },
-            { tool: probe },
-            { text: "end" },
-          ),
-          ["package-docs"],
-        )
-        const docsRequests = yield* test.requests(docs)
-        for (const request of docsRequests)
-          expect(
-            names(request).every((name) =>
-              [
-                "read",
-                "glob",
-                "grep",
-                "edit",
-                "write",
-                "patch",
-                "todowrite",
-                "question",
-                "skill",
-                "package_docs_run",
-              ].includes(name),
-            ),
-          ).toBe(true)
-        expect(JSON.stringify(docsRequests[1]?.messages)).toContain(denied)
-        expect(test.ran(docs)).toBe(0)
       }).pipe(Effect.provideService(Flag.Overrides, undefined)),
     timeout,
   )
@@ -1115,6 +1084,32 @@ describe("loginom.product access and tool gate (G1)", () => {
   )
 
   it.live(
+    "a queued legacy improvement stops before it can run as ordinary automation",
+    () =>
+      Effect.gen(function* () {
+        const test = yield* boot()
+        const sessionID = yield* test.create("queued before upgrade")
+        const row = yield* test.sessions.prompt({
+          sessionID,
+          text: script({ tool: probe }, { text: "changed" }),
+          skills: [{ id: Skill.ID.make("loginom-automation") }],
+          delivery: "queue",
+          resume: false,
+        })
+        const storage = PluginHost.storage(Context.get(test.context, KV.Service), "loginom.product")
+        yield* storage.set(`package-improve:${sessionID}:${row.id}`, { path: "/user/original.lgp", sha256: "a".repeat(64) })
+        const result = yield* Effect.exit(test.sessions.resume(sessionID))
+        expect(Exit.isFailure(result)).toBe(true)
+        expect(yield* test.requests(sessionID)).toEqual([])
+        expect(test.ran(sessionID)).toBe(0)
+
+        yield* test.prompt(sessionID, script({ tool: probe }, { text: "fresh" }), ["loginom-automation"])
+        expect(test.ran(sessionID)).toBe(1)
+      }).pipe(Effect.provideService(Flag.Overrides, undefined)),
+    timeout,
+  )
+
+  it.live(
     "a newer steer revokes a queued grant even when its delivery is still being prepared",
     () =>
       Effect.gen(function* () {
@@ -1415,7 +1410,7 @@ describe("loginom.product dashboard profile (G1, B2.9b)", () => {
 
 // Skill sources of `loginom.product` (guarantee G6, stage B2.4) and seam U3, the spike S3 cases. As in 0.4, every
 // OpenCode source keeps its ordinary skills; a product ID or name comes only from the bundled catalog. Each root holds an
-// impostor of every product name (and the obsolete `package_docs`), a lookalike that only takes the name, and one
+// impostor of every bundled and obsolete product name, a lookalike that only takes the name, and one
 // ordinary skill.
 const roots = {
   "home/.agents/skills": "home-agents",
@@ -1429,7 +1424,8 @@ const roots = {
   // `skills[]` of the project config.
   configured: "configured",
 }
-const impostors = [...bundled, "package_docs"]
+const obsolete = ["package_docs", "package-docs", "package-linter"]
+const impostors = [...bundled, ...obsolete]
 const skillFile = (name: string, text: string) => `---\nname: ${name}\ndescription: ${text}\n---\n\n${text}\n`
 const sources = Object.fromEntries([
   ...Object.entries(roots).flatMap(([root, tag]) => [
@@ -1448,16 +1444,14 @@ describe("loginom.product skill sources (G6) and direct skill activation (U3)", 
       Effect.gen(function* () {
         const test = yield* boot(undefined, { sources: true, files: sources })
         const listed = yield* test.skills
-        // package-docs is served under its virtual URI; the content must still be the packaged file's body.
-        const source = (name: string) =>
-          name === "package-docs" ? "skill://package-docs/SKILL.md" : path.join(test.resources, "skills", name, "SKILL.md")
+        const source = (name: string) => path.join(test.resources, "skills", name, "SKILL.md")
         expect(listed.filter(product).map((skill) => [skill.id, skill.name, skill.path])).toEqual(
           expect.arrayContaining(bundled.map((name) => [name, name, source(name)])),
         )
         const packaged = yield* Effect.promise(() =>
-          fs.readFile(path.join(test.resources, "skills", "package-docs", "SKILL.md"), "utf8"),
+          fs.readFile(source("loginom-dashboard"), "utf8"),
         )
-        expect(listed.find((skill) => skill.id === "package-docs")?.content).toBe(
+        expect(listed.find((skill) => skill.id === "loginom-dashboard")?.content).toBe(
           packaged.slice(packaged.indexOf("\n---\n") + 5),
         )
         expect(listed.filter(product)).toHaveLength(bundled.length)
@@ -1498,7 +1492,7 @@ describe("loginom.product skill sources (G6) and direct skill activation (U3)", 
         const forbidden = yield* activate("home-agents-skill")
         expect(forbidden.status).toBe(403)
         expect(JSON.parse(forbidden.body)).toMatchObject({ _tag: "ForbiddenError" })
-        for (const id of ["package_docs", "home-agents-lookalike"]) {
+        for (const id of [...obsolete, "home-agents-lookalike"]) {
           const missing = yield* activate(id)
           expect(missing.status).toBe(404)
           expect(JSON.parse(missing.body)).toMatchObject({ _tag: "SkillNotFoundError", skill: id })
@@ -1620,13 +1614,13 @@ describe("OpenCode hooks the product gate relies on (contract)", () => {
           }),
         )
         const session = yield* test.create("contract")
-        yield* test.prompt(session, script({ tool: "skill", input: { id: "package-docs" } }, { text: "end" }), [
+        yield* test.prompt(session, script({ tool: "skill", input: { id: "loginom-dashboard" } }, { text: "end" }), [
           "loginom-automation",
         ])
         expect(test.prompts.filter((item) => item.sessionID === session).map((item) => item.skills)).toEqual([
           ["loginom-automation"],
         ])
-        expect(skills).toEqual([{ input: { id: "package-docs" }, status: "completed" }])
+        expect(skills).toEqual([{ input: { id: "loginom-dashboard" }, status: "completed" }])
 
         yield* test.sessions.synthetic({ sessionID: session, text: script({ text: "synthetic end" }) })
         yield* until(() => Effect.succeed(test.answered.includes(`${session} synthetic end`) ? true : undefined))

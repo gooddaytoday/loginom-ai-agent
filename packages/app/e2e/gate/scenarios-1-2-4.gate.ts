@@ -1,27 +1,16 @@
 import { expect, test } from "@playwright/test"
-import { readFile } from "node:fs/promises"
-import path from "node:path"
-import { draftHref, sessionHref } from "../utils/app"
+import { draftHref } from "../utils/app"
 import { gateEditor, gateScreenshot, sendGatePrompt, withGate } from "../utils/gate"
 import {
   existingConversation,
   gateLoginom,
   gateMessageContents,
-  gateModelID,
   gateScenarios,
   gateToolReceipts,
   publicStand,
   salesPackage,
-  wizardDocumentation,
 } from "../utils/gate-scenarios"
 import { APP_READY_TIMEOUT } from "../utils/waits"
-
-async function readReports(pdfPath: string, wordPath: string) {
-  const [pdf, word] = await Promise.all([readFile(pdfPath), readFile(wordPath)])
-  expect(pdf.subarray(0, 5).toString()).toBe("%PDF-")
-  expect(word.subarray(0, 4)).toEqual(Buffer.from([0x50, 0x4b, 0x03, 0x04]))
-  return { pdf, word }
-}
 
 test("Сценарий 1. Первый запуск", async ({ page, baseURL }, info) => {
   await withGate(page, baseURL, "first", async ({ url, loginomURL, requests }) => {
@@ -97,149 +86,6 @@ test("Сценарий 1. Подключить учебный Loginom из ка�
       "Loginom подключён. Продолжи предыдущую задачу пользователя.",
     )
     await gateScreenshot(page, info, "1-loginom-chat-resumed")
-  })
-})
-
-test("Сценарий 2. Описать пакет для коллеги", async ({ page, baseURL }, info) => {
-  await withGate(page, baseURL, "documentation", async ({ url, directory, requests }) => {
-    const packageName = path.basename(gateLoginom.documentationPath)
-    const packageRow = page
-      .getByRole("group", { name: "Содержимое папки", exact: true })
-      .getByRole("button")
-      .filter({ has: page.getByText(packageName, { exact: true }) })
-    await test.step("Документировать локальную копию в разговоре и проверить PDF и Word", async () => {
-      const { prompt, answer } = gateScenarios.documentation
-      const pdf = "Качество данных.lgp_report.pdf"
-      const word = "Качество данных.lgp_report.docx"
-      await sendGatePrompt(page, prompt)
-      const dock = page.locator('[data-component="dock-prompt"][data-kind="permission"]')
-      const approve = dock.getByRole("button", { name: "Разрешить один раз", exact: true })
-      const details = dock.getByText("Подробности разрешения", { exact: true })
-      const structure = /^\.work\/package-docs\/Качество данных-[a-f0-9]{8}\/structure\.json$/
-      const report = /^\.work\/package-docs\/Качество данных-[a-f0-9]{8}\/report\.md$/
-      for (const resource of [structure, report, pdf, word]) {
-        const file = dock.getByText(resource, { exact: true })
-        await expect(details).toBeVisible()
-        await expect(file).toBeHidden()
-        await details.click()
-        await expect(file).toBeVisible()
-        if (resource === structure) await gateScreenshot(page, info, "2-documentation-permission")
-        await approve.click()
-        await expect(file).toBeHidden()
-      }
-      await expect(page.getByText(answer, { exact: true })).toBeVisible({ timeout: 45_000 })
-      const pdfPath = path.join(directory, pdf)
-      const wordPath = path.join(directory, word)
-      await expect
-        .poll(() => requests.map(gateToolReceipts))
-        .toContainEqual(
-          expect.arrayContaining([
-            expect.objectContaining({ output: pdfPath }),
-            expect.objectContaining({ output: wordPath }),
-          ]),
-        )
-      const { pdf: pdfBytes, word: wordBytes } = await readReports(pdfPath, wordPath)
-      await info.attach(pdf, { body: pdfBytes, contentType: "application/pdf" })
-      await info.attach(word, {
-        body: wordBytes,
-        contentType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-      })
-      await gateScreenshot(page, info, "2-documentation-in-chat")
-    })
-    await test.step("Выбрать исходный пакет из Loginom", async () => {
-      await page.goto(new URL("/page/loginom-gui/packages", url).href)
-      await expect(page.getByRole("heading", { name: "Пакеты", exact: true })).toBeVisible()
-      await page.getByRole("button", { name: "Из Loginom", exact: true }).click()
-      await packageRow.click()
-      await expect(page.getByRole("dialog", { name: "Из Loginom", exact: true })).toBeHidden()
-      await expect(page.getByRole("heading", { name: packageName, exact: true })).toBeVisible()
-      await expect(page.getByText(`/user/${packageName}`, { exact: true })).toBeVisible()
-      await gateScreenshot(page, info, "2-loginom-package")
-    })
-    await test.step("Проверить выбор локального файла в мастере", async () => {
-      await page.getByRole("button", { name: /^Документировать/ }).click()
-      await expect(page.getByRole("heading", { name: "Документировать пакет", exact: true })).toBeVisible()
-      await page.getByRole("button", { name: "Выбрать пакет", exact: true }).click()
-      await page
-        .getByRole("dialog", { name: "Документировать: какой пакет?", exact: true })
-        .getByRole("button", { name: "Выбрать файл .lgp с компьютера", exact: true })
-        .click()
-      await page.getByLabel("Локальный пакет (.lgp)", { exact: true }).fill(path.join(directory, packageName))
-      await page.getByRole("button", { name: "Далее", exact: true }).click()
-      await expect(page.getByText("Приложение скопирует выбранный .lgp в папку разговора.", { exact: true })).toBeVisible()
-      await page.getByRole("button", { name: "Назад", exact: true }).click()
-    })
-    await test.step("Скачать пакет мастером и обсудить оба отчёта в разговоре запуска", async () => {
-      await page.getByRole("button", { name: "Выбрать пакет", exact: true }).click()
-      await packageRow.click()
-      await expect(page.getByText(`«${packageName}» · Loginom · /user`, { exact: true })).toBeVisible()
-      await expect(page.getByRole("checkbox", { name: "PDF", exact: true })).toBeChecked()
-      await page.getByRole("checkbox", { name: "Word" }).check()
-      await page.getByRole("button", { name: "Далее", exact: true }).click()
-      const access = [
-        [
-          "Сначала приложение",
-          `Скачает «${packageName}» из папки /user в Loginom и сохранит копию в папке разговора.`,
-        ],
-        [
-          "Агент сможет",
-          "Прочитать копию, пользоваться встроенной справкой, заполнить черновик и сохранить документы в папке запуска.",
-        ],
-        [
-          "Агент не сможет",
-          "Изменять исходный пакет, подключаться к Loginom, открывать браузер и сайты или запускать программы.",
-        ],
-        [
-          "Что увидит модель",
-          "Модель увидит имя и структуру пакета, результат генератора, параметры действия и служебный контекст разговора.",
-        ],
-      ] as const
-      for (const [heading, content] of access) {
-        const block = page.getByRole("heading", { name: heading, exact: true }).locator("..")
-        await expect(block.locator("p")).toHaveText(content)
-      }
-      const start = page.getByRole("button", { name: "Разрешить и запустить", exact: true })
-      await expect(start).toBeDisabled()
-      await page.getByRole("combobox", { name: "Модель", exact: true }).selectOption(gateModelID)
-      await start.scrollIntoViewIfNeeded()
-      await gateScreenshot(page, info, "2-loginom-wizard-access")
-      const created = page.waitForResponse(
-        (response) =>
-          new URL(response.url()).pathname === "/api/session" &&
-          response.request().method() === "POST" &&
-          response.ok(),
-      )
-      const downloaded = page.waitForResponse(
-        (response) => new URL(response.url()).pathname === "/api/rpc/loginom.runner/downloadDocumentation",
-      )
-      await start.click()
-      const { data: session }: { data: { id: string; location: { directory: string } } } = await (await created).json()
-      expect((await downloaded).status()).toBe(200)
-      const result = page.getByRole("status").filter({
-        has: page.getByRole("heading", { name: "Что проверило приложение", exact: true }),
-      })
-      await expect(result).toBeVisible({ timeout: 90_000 })
-      await expect(result.getByRole("heading", { level: 2 })).toHaveText("Готово")
-      const files = [wizardDocumentation.pdf, wizardDocumentation.word]
-      const fileList = result.getByRole("list")
-      await expect(fileList.getByRole("listitem")).toHaveCount(files.length)
-      for (const filename of files) await expect(fileList.getByText(filename, { exact: false })).toBeVisible()
-      await gateScreenshot(page, info, "2-loginom-wizard-result")
-      await page.getByRole("button", { name: "Обсудить в чате", exact: true }).click()
-      await expect(page).toHaveURL(new URL(sessionHref(session.id, url), url).href)
-      await expect(page.getByText(`Разрешено один раз скачать «${packageName}» из Loginom`, { exact: true })).toBeVisible()
-      const notice = page.getByText(`Приложение скачало «${packageName}» из Loginom`, { exact: true })
-      await expect(notice).toBeVisible()
-      await expect(page.getByText(wizardDocumentation.answer, { exact: true })).toBeVisible()
-      const attachments = page.locator('[data-component="composer-attachments"]')
-      for (const filename of files) await expect(attachments.getByText(filename, { exact: true })).toBeVisible()
-      await readReports(
-        path.join(session.location.directory, wizardDocumentation.pdf),
-        path.join(session.location.directory, wizardDocumentation.word),
-      )
-      await notice.scrollIntoViewIfNeeded()
-      await gateScreenshot(page, info, "2-loginom-wizard-timeline")
-    })
   })
 })
 

@@ -4,17 +4,17 @@ import { checkBundledSkills } from "./windows-sidecar-smoke.mjs"
 
 const resources = "C:\\lab\\run\\installed\\resources\\loginom"
 
-const names = ["loginom-automation", "package-docs"]
+const names = ["loginom-automation", "loginom-dashboard"]
 
 const manifest = { files: names.map((name) => ({ path: `skills/${name}/SKILL.md` })) }
 
-// What the service shows for each installed SKILL.md: the body after the frontmatter. package-docs is installed with
+// What the service shows for each installed SKILL.md: the body after the frontmatter. loginom-dashboard is installed with
 // CRLF line ends, which the body keeps.
-const bodies = { "loginom-automation": "# loginom-automation\n", "package-docs": "# package-docs\r\n" }
+const bodies = { "loginom-automation": "# loginom-automation\n", "loginom-dashboard": "# loginom-dashboard\r\n" }
 
 const files = {
   "loginom-automation": `---\nname: loginom-automation\ndescription: Automate Loginom\n---\n${bodies["loginom-automation"]}`,
-  "package-docs": `---\r\nname: package-docs\r\ndescription: Package documentation\r\n---\r\n${bodies["package-docs"]}`,
+  "loginom-dashboard": `---\r\nname: loginom-dashboard\r\ndescription: Build dashboards\r\n---\r\n${bodies["loginom-dashboard"]}`,
 }
 
 const installed = (name) => files[name]
@@ -28,7 +28,7 @@ const skill = (name, path = `${resources}\\skills\\${name}\\SKILL.md`) => ({
 
 const catalog = names.map((name) => skill(name))
 
-const virtual = skill("package-docs", "skill://package-docs/SKILL.md")
+const virtual = skill("loginom-dashboard", "skill://loginom-dashboard/SKILL.md")
 
 test("the service's catalog has exactly the installed manifest's skills from the installed directory", () => {
   assert.deepEqual(checkBundledSkills(manifest, [...catalog].reverse(), resources, installed), {
@@ -46,7 +46,7 @@ test("the service's catalog has exactly the installed manifest's skills from the
   assert.throws(() => checkBundledSkills({ files: manifest.files.slice(1) }, catalog.slice(1), resources, installed))
 })
 
-test("package-docs comes under its virtual path with the body of its installed SKILL.md", () => {
+test("loginom-dashboard comes under its virtual path with the body of its installed SKILL.md", () => {
   assert.deepEqual(checkBundledSkills(manifest, [catalog[0], virtual], resources, installed).actual, names)
   // OpenCode's own skills also have virtual paths; they are not bundled ones.
   const opencode = skill("opencode", "skill://opencode/SKILL.md")
@@ -55,12 +55,12 @@ test("package-docs comes under its virtual path with the body of its installed S
     checkBundledSkills(manifest, [catalog[0], { ...virtual, content: "# other\r\n" }], resources, installed),
   )
   assert.throws(() =>
-    checkBundledSkills(manifest, [catalog[0], { ...virtual, content: "# package-docs\n" }], resources, installed),
+    checkBundledSkills(manifest, [catalog[0], { ...virtual, content: "# loginom-dashboard\n" }], resources, installed),
   )
   assert.throws(() =>
     checkBundledSkills(
       manifest,
-      [catalog[0], skill("package-docs", "skill://package-docs/other.md")],
+      [catalog[0], skill("loginom-dashboard", "skill://loginom-dashboard/other.md")],
       resources,
       installed,
     ),
@@ -70,23 +70,23 @@ test("package-docs comes under its virtual path with the body of its installed S
 
 test("a changed byte in an installed SKILL.md fails the check under either path", () => {
   const changed = (name) =>
-    name === "package-docs" ? files[name].replace("# package-docs", "# packagE-docs") : installed(name)
-  for (const docs of [catalog[1], virtual])
-    assert.throws(() => checkBundledSkills(manifest, [catalog[0], docs], resources, changed))
+    name === "loginom-dashboard" ? files[name].replace("# loginom-dashboard", "# loginom-dashboarD") : installed(name)
+  for (const dashboard of [catalog[1], virtual])
+    assert.throws(() => checkBundledSkills(manifest, [catalog[0], dashboard], resources, changed))
   assert.throws(() => checkBundledSkills(manifest, catalog, resources, () => undefined))
 })
 
 test("a user's or built-in skill of the same name does not stand in for an installed one", () => {
   for (const path of [
-    "C:\\Users\\user\\.config\\loginom-ai-agent\\skills\\package-docs\\SKILL.md",
-    "C:\\lab\\run\\installed\\resources\\loginom-copy\\skills\\package-docs\\SKILL.md",
+    "C:\\Users\\user\\.config\\loginom-ai-agent\\skills\\loginom-dashboard\\SKILL.md",
+    "C:\\lab\\run\\installed\\resources\\loginom-copy\\skills\\loginom-dashboard\\SKILL.md",
   ])
-    assert.throws(() => checkBundledSkills(manifest, [catalog[0], skill("package-docs", path)], resources, installed))
+    assert.throws(() => checkBundledSkills(manifest, [catalog[0], skill("loginom-dashboard", path)], resources, installed))
   assert.throws(() => checkBundledSkills(manifest, [catalog[0], { ...catalog[1], content: " " }], resources, installed))
   assert.throws(() =>
     checkBundledSkills(
       manifest,
-      [catalog[0], skill("package-docs", `${resources}\\skills\\other\\SKILL.md`)],
+      [catalog[0], skill("loginom-dashboard", `${resources}\\skills\\other\\SKILL.md`)],
       resources,
       installed,
     ),

@@ -72,7 +72,7 @@ test("description asks to activate the skill for each scenario request, not for 
   expect(description).toBeDefined()
   expect(description).toContain("Каждый запрос о сценарии или пакете Loginom начинай с активации этого skill")
   expect(description).toContain("разрешение действует только на текущий запрос")
-  expect(description).toContain("обычные справочные вопросы используют Help без этого skill")
+  expect(description).toContain("Обычные справочные вопросы используют Help без этого skill")
   expect(description!.length).toBeLessThanOrEqual(1024)
   expect(skill).toContain("`existing_workflow` — только со ссылкой, выданной этим runtime, не из истории чата.")
 })

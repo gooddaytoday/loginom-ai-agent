@@ -237,7 +237,7 @@ describe("loginom.product dashboard_draft (B2.9e)", () => {
         const test = yield* boot("ordinary")
         const ids = (yield* test.registry).map((tool) => tool.id)
         // The product's other tools are there: this is the product's registry.
-        expect(ids).toContain("package_docs_run")
+        expect(ids).toContain("loginom_file_admit")
         expect(ids).not.toContain("dashboard_draft")
         const session = yield* test.create()
         const result = yield* test.run(session.id, [draft])

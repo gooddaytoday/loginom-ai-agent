@@ -56,7 +56,6 @@ const commands: Command[] = [
   test("server-access", "G1+G6", "packages/server", "test/loginom-access.test.ts"),
   test("server-dashboard-files", "G1", "packages/server", "test/loginom-dashboard-files.test.ts"),
   test("server-local-file", "G1", "packages/server", "test/loginom-local-file.test.ts"),
-  test("server-package-docs", "G1", "packages/server", "test/loginom-package-docs.test.ts"),
   test("server-dock-catalog", "G1", "packages/server", "test/loginom-dock-catalog.test.ts"),
   test("server-host-lease", "G3+G4", "packages/server", "test/loginom-host-lease.test.ts"),
   test("cli-host", "G3", "packages/cli", "test/loginom-host.test.ts"),
