@@ -1,3 +1,5 @@
+import type { CloneGraph } from "./scn-07"
+
 export const scenarioLink = "Сортировка|Output_Data-0|Фильтр_строк|Input_Data-0"
 const startingLabels = ["Переменные сценария", "Сортировка", "Фильтр строк"]
 const startingPorts = ["Сортировка;Input_Data-0", "Сортировка;Output_Data-0", "Фильтр_строк;Input_Data-0"]
@@ -13,6 +15,7 @@ export type GraphObservation = {
   links: string[]
   ports: string[]
   editable?: boolean
+  clone?: CloneGraph
   nativePorts?: { node: string; id: string; tid: string | null }[]
 }
 

@@ -69,7 +69,7 @@ export async function openStudioDisplay(directory: string) {
 
 type Display = Awaited<ReturnType<typeof openStudioDisplay>>
 
-export async function beginStudioObservation(display: Display) {
+export async function beginStudioObservation(display: Display, clone = false) {
   let windows: string[] = []
   for (let retry = 0; retry < 20 && windows.length === 0; retry++) {
     windows = (await display.x("search", "--onlyvisible", "--class", "chrom") ?? "").split("\n").filter(Boolean)
@@ -103,7 +103,7 @@ Gtk.main()
         await display.x("type", "--clearmodifiers", "--delay", "1", "javascript:") === null ||
         await display.x("key", "--clearmodifiers", "ctrl+v", "Return") === null)
         throw Error("Studio observer: private browser interaction failed")
-      for (let retry = 0; retry < 50; retry++) {
+      for (let retry = 0; retry < (clone ? 200 : 50); retry++) {
         const result = readWindowObservation(await display.x("getwindowname", window) ?? "", nonce + "-" + stage)
         if (result) return result
         await Bun.sleep(100)
@@ -115,7 +115,14 @@ Gtk.main()
     }
   }
   const compact = (value: string) => value.replace(/\s*\n\s*/gu, " ")
-  const initial = await expression(compact(`void (${observeStudioGraph.toString()})(${JSON.stringify(key)},${JSON.stringify(nonce)})`), "start")
+  let source = compact(`void (${observeStudioGraph.toString()})(${JSON.stringify(key)},${JSON.stringify(nonce)})`)
+  if (clone) {
+    const { cloneObservationExpression } = await import("./scn-07-ui.mjs" as string)
+    // The address bar strips pasted line breaks. Keep the serialized readers valid JavaScript.
+    const transpiler = new Bun.Transpiler({ loader: "js", minifyWhitespace: true })
+    source = transpiler.transformSync(cloneObservationExpression(key, nonce))
+  }
+  const initial = await expression(source, "start")
   if (!initial.baseline || initial.wizardOpened) throw Error("Studio observer: fixture is not the active graph")
   return {
     baseline: initial.baseline,

@@ -27,9 +27,15 @@ test("selects SCN-03 alone by ID and with the earlier case by area", () => {
   const target = { id: "SCN-03", area: "scenario-canvas" }
   expect(JSON.parse(list("--id", "SCN-03").stdout.toString())).toEqual([target])
   expect(JSON.parse(list("--area", "scenario-canvas").stdout.toString())).toEqual([
-    { id: "SCN-02", area: "scenario-canvas" }, target,
+    { id: "SCN-02", area: "scenario-canvas" }, target, { id: "SCN-07", area: "scenario-canvas" },
   ])
   expect(JSON.parse(list().stdout.toString()).map((entry: { id: string }) => entry.id)).toEqual([
-    "FILES-01", "SCN-02", "SCN-03",
+    "FILES-01", "SCN-02", "SCN-03", "SCN-07",
   ])
+})
+
+test("selects only SCN-07 by ID", () => {
+  const result = list("--id", "SCN-07")
+  expect(result.exitCode).toBe(0)
+  expect(JSON.parse(result.stdout.toString())).toEqual([{ id: "SCN-07", area: "scenario-canvas" }])
 })

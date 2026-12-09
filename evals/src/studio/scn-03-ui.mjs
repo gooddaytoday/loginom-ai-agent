@@ -5,10 +5,14 @@ import { pathToFileURL } from "node:url"
 import { randomUUID } from "node:crypto"
 import { placeScenarioNodes, readScenarioGraph } from "./scn-02-ui.mjs"
 
-export async function buildRemovalFixture(account, packagePath, resourceRoot, onStep) {
+export function buildRemovalFixture(account, packagePath, resourceRoot, onStep) {
+  return buildScenarioPackage(account, packagePath, resourceRoot, onStep, seedRemoval, readScenarioGraph)
+}
+
+export async function buildScenarioPackage(account, packagePath, resourceRoot, onStep, seed, observe, configureNodes = false) {
   const { loginBrowser, loginomAddress } = await import(pathToFileURL(path.join(resourceRoot, "runtime/src/connection-check.mjs")).href)
   const { browser } = JSON.parse(await readFile(path.join(resourceRoot, "resource-manifest.json"), "utf8"))
-  const profile = await mkdtemp(path.join(tmpdir(), "studio-removal-fixture-"))
+  const profile = await mkdtemp(path.join(tmpdir(), "studio-scenario-fixture-"))
   let context
   try {
     onStep("sign in to a fresh fixture browser")
@@ -16,13 +20,13 @@ export async function buildRemovalFixture(account, packagePath, resourceRoot, on
       browserPath: path.join(resourceRoot, browser), profile, candidate: account, keepOpen: true, headless: true,
     })
     context = connection.context
-    return await prepareRemovalPackage(context.pages()[0], loginomAddress(account.url), account.username, packagePath, resourceRoot, onStep)
+    return await prepareScenarioPackage(context.pages()[0], loginomAddress(account.url), account.username, packagePath, resourceRoot, onStep, profile, seed, observe, configureNodes)
   } finally {
     try { await context?.close() } finally { await rm(profile, { recursive: true, force: true }) }
   }
 }
 
-async function prepareRemovalPackage(page, loginomUrl, account, packagePath, resourceRoot, onStep) {
+async function prepareScenarioPackage(page, loginomUrl, account, packagePath, resourceRoot, onStep, profile, seed, observe, configureNodes) {
   const root = path.join(resourceRoot, "runtime")
   const load = name => import(pathToFileURL(path.join(root, "client/lib", name)).href)
   const { makeWorkspacePrepareCode } = await load("workspace.mjs")
@@ -48,6 +52,45 @@ async function prepareRemovalPackage(page, loginomUrl, account, packagePath, res
   }))
   if (prepared.status !== "READY") throw Error("STUDIO_FILE_DRAFT_PREPARATION_FAILED")
   const ref = { document_id: prepared.document_id, workflow_ref: prepared.workflow_ref }
+  const dir = path.posix.dirname(packagePath)
+  pinned.actions.get("package.save_checkpoint").effect.allowed_roots = [dir]
+  const binding = createStorageBinding({
+    sessionId, origin, build, documentId: prepared.document_id, account,
+    directories: { inputs: dir, packages: dir, exports: dir },
+  })
+  const support = configureNodes ? (await load("node-support.mjs")).createCandidateNodeSupport({
+    targetOrigin: origin, targetBuild: build,
+  }) : {}
+  const runtime = createActionRuntime({ pinned, execute, allowCandidate: true, targetOrigin: origin, targetBuild: build,
+    getStorageBinding: () => binding,
+    ...(configureNodes ? { cacheDirectory: path.join(profile, "source-cache"), ...support } : {}) })
+  try {
+    await seed({ page, runtime, onStep, ref, execute, origin, build, pinned, createNodeTargetBrowserAdapter })
+  } finally {
+    if (configureNodes) await runtime.cleanupServerCache()
+  }
+  onStep("save only the initial fixture package")
+  const saved = await runtime.run("package.save_checkpoint", { path: packagePath, conflict_policy: "fail" }, { operationId: "fixture-save" })
+  if (saved.status !== "SUCCEEDED") throw Error("STUDIO_FILE_FIXTURE_SAVE_FAILED")
+  onStep("read the initial graph independently")
+  const graph = await observe(page)
+  onStep("close the saved fixture and sign out")
+  const tid = key => page.locator(`[data-tid=${JSON.stringify(key)}]:visible`).first()
+  await tid("MF;cntMain;tlbMainToolbar;btnAvatar").click()
+  await tid("MF;AppMenuForm;btnLogOut").click()
+  const login = tid("LoginForm;Login;btnLogin")
+  const no = page.locator('[data-tid^="msgbox"][data-tid$=";tlb;no"]:visible')
+  await login.or(no).first().waitFor()
+  if (await no.isVisible()) {
+    const message = await page.locator(".x-message-box:visible").innerText()
+    if (!/сохранить.+(?:изменени|пакет)/isu.test(message)) throw Error("STUDIO_FILE_FIXTURE_CLOSE_FAILED")
+    await no.click()
+  }
+  await login.waitFor()
+  return graph
+}
+
+async function seedRemoval({ page, onStep, ref, execute, origin, build, pinned, createNodeTargetBrowserAdapter }) {
   const worker = createNodeTargetBrowserAdapter({ execute, origin, build, pinned })
   onStep("place the three initial scenario nodes")
   await placeScenarioNodes(page, [["Сортировка", 0.30, 0.35], ["Фильтр_строк", 0.56, 0.47], ["Группировка", 0.70, 0.66]])
@@ -65,31 +108,4 @@ async function prepareRemovalPackage(page, loginomUrl, account, packagePath, res
     throw Error(typeof code === "string" && /^[A-Z_]{1,60}$/u.test(code) ? "STUDIO_FILE_FIXTURE_LINK_" + code : "STUDIO_FILE_FIXTURE_LINK_FAILED")
   }
 
-  onStep("save only the initial fixture package")
-  const dir = path.posix.dirname(packagePath)
-  pinned.actions.get("package.save_checkpoint").effect.allowed_roots = [dir]
-  const binding = createStorageBinding({
-    sessionId, origin, build, documentId: prepared.document_id, account,
-    directories: { inputs: dir, packages: dir, exports: dir },
-  })
-  const runtime = createActionRuntime({ pinned, execute, allowCandidate: true, targetOrigin: origin, targetBuild: build,
-    getStorageBinding: () => binding })
-  const saved = await runtime.run("package.save_checkpoint", { path: packagePath, conflict_policy: "fail" }, { operationId: "fixture-save" })
-  if (saved.status !== "SUCCEEDED") throw Error("STUDIO_FILE_FIXTURE_SAVE_FAILED")
-  onStep("read the initial graph independently")
-  const graph = await readScenarioGraph(page)
-  onStep("close the saved fixture and sign out")
-  const tid = key => page.locator(`[data-tid=${JSON.stringify(key)}]:visible`).first()
-  await tid("MF;cntMain;tlbMainToolbar;btnAvatar").click()
-  await tid("MF;AppMenuForm;btnLogOut").click()
-  const login = tid("LoginForm;Login;btnLogin")
-  const no = page.locator('[data-tid^="msgbox"][data-tid$=";tlb;no"]:visible')
-  await login.or(no).first().waitFor()
-  if (await no.isVisible()) {
-    const message = await page.locator(".x-message-box:visible").innerText()
-    if (!/сохранить.+(?:изменени|пакет)/isu.test(message)) throw Error("STUDIO_FILE_FIXTURE_CLOSE_FAILED")
-    await no.click()
-  }
-  await login.waitFor()
-  return graph
 }

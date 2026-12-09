@@ -11,11 +11,12 @@ import { installedCli, model, modelTimeoutMs, prepareAgent, ProcessCleanupUnconf
 import type { Account } from "./agent"
 import { scenarioLink, scenarioOpeningPrompt, scenarioRequest, scoreScenarioLink, validScenarioFixture, type GraphObservation } from "./scn-02"
 import { fixtureProductSha, removalRequest, sameRemovalFixture, scoreLinkRemoval, validRemovalFixture } from "./scn-03"
+import { cloneFixtureProductSha, cloneRequest, cloneSourceName, sameCloneFixture, scoreFilterClone, validCloneFixture } from "./scn-07"
 
 type Settings = { loginom: Account; package_directory: string }
 type StudioInput = {
   account: Account; homeFolder: string; folder: string; csv: string; requiredNames: string[]
-  scenario?: string; fixtureResources?: string; probe?: boolean
+  scenario?: string; fixtureResources?: string; probe?: boolean; clone?: boolean
 }
 type StudioResult = {
   version?: string; edition?: string | null; removed?: boolean; requested?: boolean; folderPresent?: boolean
@@ -45,7 +46,7 @@ async function studio(action: StudioAction, input: StudioInput,
   }
   const proc = Bun.spawn([Bun.which("node") ?? "node", path.join(import.meta.dir, "studio-ui.mjs")], {
     env, stdin: Buffer.from(JSON.stringify({ action, ...input })),
-    stdout: "pipe", stderr: "ignore", signal: AbortSignal.timeout(140_000),
+    stdout: "pipe", stderr: "ignore", signal: AbortSignal.timeout(input.clone && action === "prepare" ? 450_000 : 140_000),
   })
   const [code, output] = await Promise.all([proc.exited, new Response(proc.stdout).text()])
   return readStudioResponse(action, code, output, onCreation, onObservation)
@@ -80,16 +81,19 @@ async function readPackage(input: StudioInput, name: string) {
   }
 }
 
-export async function attempt(caseSha: string, caseId: "FILES-01" | "SCN-02" | "SCN-03" = "FILES-01", probe = false) {
+export async function attempt(caseSha: string, caseId: "FILES-01" | "SCN-02" | "SCN-03" | "SCN-07" = "FILES-01", probe = false) {
   const productSha = probe ? null : required("STUDIO_EVAL_PRODUCT_SHA")
   const scenario = caseId !== "FILES-01" ? "scenario.lgp" : undefined
   const withLink = caseId === "SCN-03"
+  const clone = caseId === "SCN-07"
+  const fixtureSha = clone ? cloneFixtureProductSha : withLink ? fixtureProductSha : undefined
   const report = {
     caseId, area: scenario ? "scenario-canvas" : "storage", caseSha, productSha,
     mode: probe ? "studio-probe" : "product",
     model: probe ? null : model, variant: probe ? null : variant, modelTimeoutSeconds: probe ? null : modelTimeoutMs / 1000,
     startedAt: new Date().toISOString(),
-    expected: withLink ? { links: [], originalNodesAndPortsPreserved: true, packageUnchanged: true } :
+    expected: clone ? { oneClone: true, settingsAndIncomingSourcePreserved: true, originalGraphPreserved: true, packageUnchanged: true } :
+      withLink ? { links: [], originalNodesAndPortsPreserved: true, packageUnchanged: true } :
       scenario ? { link: scenarioLink, wizardOpened: false, nodeActivity: false } :
       { names: [originalName, copyName], bothByteIdentical: true, exactCopyPathInFinalReply: true },
     cli: null as { version: string; binarySha256: string } | null,
@@ -105,7 +109,7 @@ export async function attempt(caseSha: string, caseId: "FILES-01" | "SCN-02" | "
       opened: null as GraphObservation | null,
       after: null as StudioResult["probe"] | null,
       cli: null as { cliExitCode: number; cliErrorCodes: string[] } | null,
-      package: withLink ? {
+      package: withLink || clone ? {
         before: null as Awaited<ReturnType<typeof readPackage>> | null,
         after: null as Awaited<ReturnType<typeof readPackage>> | null,
       } : undefined,
@@ -125,9 +129,9 @@ export async function attempt(caseSha: string, caseId: "FILES-01" | "SCN-02" | "
   try {
     const cli = productSha ? await installedCli(required("STUDIO_EVAL_CLI"), productSha) : undefined
     if (cli) report.cli = { version: cli.version, binarySha256: cli.digest }
-    const fixtureCli = withLink ? await installedCli(required("STUDIO_EVAL_FIXTURE_CLI"), fixtureProductSha) : undefined
-    if (fixtureCli) report.fixtureProduct = {
-      sourceCommit: fixtureProductSha, version: fixtureCli.version, binarySha256: fixtureCli.digest,
+    const fixtureCli = fixtureSha ? await installedCli(required(clone ? "STUDIO_EVAL_CLONE_FIXTURE_CLI" : "STUDIO_EVAL_FIXTURE_CLI"), fixtureSha) : undefined
+    if (fixtureCli && fixtureSha) report.fixtureProduct = {
+      sourceCommit: fixtureSha, version: fixtureCli.version, binarySha256: fixtureCli.digest,
     }
     const settings = await Bun.file(required("STUDIO_EVAL_ACCOUNT")).json().catch(() => {
       throw Error("STUDIO_EVAL_ACCOUNT must be a readable JSON account file")
@@ -141,17 +145,19 @@ export async function attempt(caseSha: string, caseId: "FILES-01" | "SCN-02" | "
       throw Error("STUDIO_EVAL_ACCOUNT must name a single private top-level folder")
 
     const folder = `${caseId}-${crypto.randomUUID()}`
-    const csv = Buffer.from(`order,region,amount\r\n${crypto.randomUUID()},Киров,42.50\r\n`, "utf8")
+    const batch = crypto.randomUUID()
+    const csv = Buffer.from(clone ? `Score;Batch\r\n24;${batch}\r\n5;${batch}\r\n18;${batch}\r\n` :
+      `order,region,amount\r\n${batch},Киров,42.50\r\n`, "utf8")
     const encodedCsv = csv.toString("base64")
     const fullFolder = `/${homeFolder}/${folder}`
-    const openingPrompt = withLink
+    const openingPrompt = withLink || clone
       ? `Открой личный пакет Loginom Studio «${fullFolder}/${scenario}» в режиме редактирования и покажи текущий граф. Пока ничего в нём не меняй.`
       : scenario ? scenarioOpeningPrompt(`${fullFolder}/${scenario}`) : undefined
-    const prompt = withLink ? removalRequest : scenario ? scenarioRequest : copyPrompt(folder)
+    const prompt = clone ? cloneRequest : withLink ? removalRequest : scenario ? scenarioRequest : copyPrompt(folder)
     report.fixture = { folder, bytes: csv.length, sha256: sha256(csv) }
-    const original = scenario ? "ownership.csv" : originalName
+    const original = clone ? cloneSourceName : scenario ? "ownership.csv" : originalName
     input = { account: settings.loginom, homeFolder, folder, csv: encodedCsv,
-      requiredNames: scenario ? [original] : [original, copyName], scenario, probe,
+      requiredNames: scenario ? [original] : [original, copyName], scenario, probe, clone,
       fixtureResources: fixtureCli ? path.join(path.dirname(path.dirname(fixtureCli.executable)), "resources/loginom") : undefined }
     let agent
     if (cli) {
@@ -178,7 +184,8 @@ export async function attempt(caseSha: string, caseId: "FILES-01" | "SCN-02" | "
     if (!prepared.version) throw Error("Studio version was not captured")
 
     if (report.scenario) {
-      const validFixture = withLink ? validRemovalFixture : validScenarioFixture
+      const validFixture = clone ? (graph: GraphObservation) => validCloneFixture(graph.clone ?? null) :
+        withLink ? validRemovalFixture : validScenarioFixture
       if (!prepared.graph || !validFixture(prepared.graph)) throw Error("Studio scenario fixture was not verified")
       if (report.scenario.package && scenario) {
         stage = "verify the initial package on disk"
@@ -197,22 +204,33 @@ export async function attempt(caseSha: string, caseId: "FILES-01" | "SCN-02" | "
           ({ baseline, graph, wizardOpened, nodeActivity }) => {
             if (baseline) scenarioReport.opened = baseline
             if (graph) scenarioReport.after = { after: graph, activity: { wizardOpened, nodeActivity } }
-          }, withLink ? sameRemovalFixture : undefined)
+          }, clone ? (saved, opened) => opened.editable === true && sameCloneFixture(saved.clone ?? null, opened.clone ?? null)
+            : withLink ? sameRemovalFixture : undefined)
         scenarioReport.cli = { cliExitCode: response.cliExitCode, cliErrorCodes: [] }
         const { baseline, graph, wizardOpened, nodeActivity } = response.observation
         if (!baseline || !graph) throw Error("Studio observer: the final graph was not observed")
         const activity = { wizardOpened, nodeActivity }
         const packageState = scenarioReport.package
         if (packageState?.before && scenario) {
-          const live = scoreLinkRemoval(baseline, graph, null)
+          const live = clone ? scoreFilterClone(baseline.clone ?? null, graph.clone ?? null) : scoreLinkRemoval(baseline, graph, null)
           report.outcome = live.outcome
           report.reasons = live.reasons
           stage = "verify the package on disk after model turn"
+          if (report.outcome === "PASS") report.outcome = "ERROR"
           packageState.after = await readPackage(input, scenario)
-          const score = scoreLinkRemoval(baseline, graph, packageState.before.sha256 === packageState.after.sha256 &&
-            packageState.before.backupPresent === packageState.after.backupPresent)
-          report.outcome = score.outcome
-          report.reasons = score.reasons
+          const unchanged = packageState.before.sha256 === packageState.after.sha256 &&
+            packageState.before.backupPresent === packageState.after.backupPresent
+          if (!clone) {
+            const score = scoreLinkRemoval(baseline, graph, unchanged)
+            report.outcome = score.outcome
+            report.reasons = score.reasons
+          } else {
+            report.outcome = live.outcome
+            if (!unchanged) {
+              if (report.outcome !== "ERROR") report.outcome = "FAIL"
+              report.reasons.push("The package on disk changed")
+            }
+          }
         } else {
           const score = scoreScenarioLink(baseline, graph, activity)
           report.outcome = score.outcome
