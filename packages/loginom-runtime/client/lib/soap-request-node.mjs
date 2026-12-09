@@ -45,6 +45,9 @@ async function resolveSoapConnection(connection,options){
 
 // Passwords, tokens and key passwords reach only the browser procedure: the
 // journaled step action and every readback omit them.
+// The operation wizard step is journaled as well; it never needs the secrets.
+export const soapConfigureSettings=soap=>({...soap,connection:splitSoapSecrets(soap.connection).connection});
+
 export function splitSoapSecrets(connection){
  const result=structuredClone(connection),secrets={};
  for(const key of ['wsdl_auth','operation_auth'])if(result[key]?.secret!==undefined){secrets[key]=result[key].secret;delete result[key].secret;}
@@ -106,7 +109,7 @@ export function createSoapRequestNodeSupport(config){
    },
    async configure(_,p,{request}){
     const ctx={document_id:request.document_id,workflow_ref:request.workflow_ref,node:options.operation.nodeApply.node,deadline:options.operation.deadline};
-    const result=await step(ctx,'configure',makeSoapWizardCode,p.soap);
+    const result=await step(ctx,'configure',makeSoapWizardCode,soapConfigureSettings(p.soap));
     return {...result,configuration:{...result.configuration,connection}};
    }
   }).nodeApplyDriverFactory(options);

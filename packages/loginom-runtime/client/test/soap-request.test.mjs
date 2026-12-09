@@ -363,3 +363,30 @@ test('SOAP connection secrets reach the browser code but not the journal or the 
  assert.deepEqual(reply.connection,readback);
  assert.equal(validate({...reply,connection:{...readback,wsdl_auth:{mode:'basic',username:'lab-user',secret:'x'}}}).valid,false);
 });
+
+test('the journaled SOAP configure step carries no connection secret',async t=>{
+ const {mkdtemp,readFile,rm}=await import('node:fs/promises');
+ const {tmpdir}=await import('node:os');
+ const {join}=await import('node:path');
+ const {createExecutionJournal}=await import('../lib/execution-journal.mjs');
+ const {runRestStep}=await import('../lib/rest-step.mjs');
+ const {soapConfigureSettings}=await import('../lib/soap-request-node.mjs');
+ const {makeSoapWizardCode}=await import('../lib/soap-request.mjs');
+ const directory=await mkdtemp(join(tmpdir(),'soap-configure-'));
+ t.after(()=>rm(directory,{recursive:true,force:true}));
+ const record=createExecutionJournal({directory,metadata:{sessionId:'session'}});
+ const request=call(),{soap}=request.parameters;
+ soap.connection.operation_auth={mode:'basic',username:'lab-user',secret:'Configure-Pass-51ab'};
+ const run=(operation,parameters)=>runRestStep({operation,onRecord:record,receiptOptions:()=>({}),
+  execute:async()=>({operation_id:operation.id+':n1',action_key:'node.soap.configure.internal',status:'SUCCEEDED',
+   cleanup_complete:true,effect_possible:true,output:{verified:true,cleanup_complete:true,effect_possible:true,configuration:{verified:true}}})},
+  {document_id:'document',workflow_ref:request.workflow_ref,node:ref,deadline:Date.now()+5000},'configure',makeSoapWizardCode,parameters,
+  {targetOrigin:'https://app.loginom.ai',targetBuild:'7.4.2'},'soap');
+ // Observed in the stage-3 access kit: the raw settings fail the durable prepare check.
+ await assert.rejects(run({id:'raw'},soap),/REST step was not durably prepared/);
+ const settings=soapConfigureSettings(soap);
+ assert.deepEqual(settings.connection.operation_auth,{mode:'basic',username:'lab-user'});
+ assert.equal(soap.connection.operation_auth.secret,'Configure-Pass-51ab');
+ assert.equal((await run({id:'clean'},settings)).verified,true);
+ assert.doesNotMatch(await readFile(join(directory,'execution-events.jsonl'),'utf8'),/Configure-Pass-51ab/);
+});
