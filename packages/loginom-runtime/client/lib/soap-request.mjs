@@ -373,7 +373,7 @@ export async function soapWizardCapability(page,task,readContext){
   need(versions.length<=1,'WSDL binding version is ambiguous');
   const soap_version=versions.length?'soap_1_'+versions[0]:undefined;
   const wantedVersion=task.operation.soap_version??'soap_1_1';
-  need(soap_version===wantedVersion||!soap_version&&task.operation.soap_version===undefined,
+  need((soap_version??'soap_1_1')===wantedVersion,
    'WSDL binding version differs or is unavailable for '+operationPath+'; requested '+wantedVersion+(soap_version?', observed '+soap_version:''));
   if(!method.checked)await click(method.checkbox??method.tid);
   await wait('selected WSDL operation',async()=>(await tree(methodPage,'colChecker')).filter(row=>row.checked&&matchesOperation(row)).length===1);

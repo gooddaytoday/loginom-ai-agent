@@ -9,6 +9,11 @@ import {createRestRequestNodeSupport} from '../lib/rest-request-node.mjs';
 
 const cases={reuse:'D88 reuses the confirmed existing REST service reference without another palette drag',render_wait:'REST waits for the created connection port to render without repeating the drag',wrongref:'REST rejects a rendered port belonging to another node type',refresh:'REST refreshes its loaded empty palette once, then waits for rows before one drag',refresh_foreign:'REST refuses refreshing a palette after its workflow owner changes',refresh_populated:'REST does not refresh a palette that already contains tree rows',mime:'REST explicitly writes and rereads the saved allowed response Content-Type',mime_stale:'REST refuses an allowed response Content-Type that did not persist',input:'a retained visible REST container cannot authorize filling its zero-sized input',parameter:'REST waits for the added parameter type before checking string bindings',palette:'REST waits for the newly expanded palette item before its single drag',animation:'REST does not start a drag from a hit-testable row inside its native tree animation',expander:'REST expands the moving connection tree with one stable locator click',confirm:'REST confirms one owned active-connection deactivation',foreign:'REST refuses a deactivation question belonging to another connection tree'};
 Object.assign(cases,{reuse_hidden_controls:'D88 reveals a reference through its rendered body when its hover controls are absent',reuse_foreign:'D88 refuses a different requested service before changing its settings',reuse_module:'D88 refuses a reference whose source belongs to another module',reuse_changed:'D88 refuses a service edge changed during persisted readback',reuse_ambiguous:'D88 refuses ambiguous existing service edges',reuse_incomplete:'D88 refuses an incomplete graph before reference navigation',placement_below:'REST finds a free visible drop when its preferred row is below the canvas',placement_scrolled:'REST places one connection inside a zoomed translated and scrolled canvas',placement_full:'REST refuses an unconfirmed crowded-canvas reveal without starting a drag'});
+Object.assign(cases,{
+ reuse_soap_alias:'SOAP reuses the linked service via its saved custom label',
+ reuse_soap_alias_foreign:'SOAP refuses an identically labelled tile with a different native connection ID',
+ reuse_soap_alias_missing:'SOAP does not create connections when the saved label is absent on a linked node',
+});
 Object.assign(cases,{placement_native:'serialized REST capability reveals real free space using bounded native outline zoom',placement_crowded:'REST reveals bounded model space on a crowded canvas before its sole connection drag',placement_changed:'REST refuses a changed graph after connection placement navigation',placement_unknown:'REST retains uncertainty after an unconfirmed viewport gesture',placement_still_full:'REST bounds settled viewport passes and never drags onto a still crowded canvas',placement_late_changed:'REST rechecks the graph after waiting for its connection palette item',placement_hidden:'REST refuses a connection drop when navigation cannot reveal model space'});
 Object.assign(cases,{placement_reselect:'D28 J2 reselects a free visible connection point after zoom with overflow y843 and zero native scroll'});
 Object.assign(cases,{placement_dense:'D28 connection searches a narrow visible gap before unreachable overflow'});
@@ -21,7 +26,9 @@ for(const mime of ['text/plain','application/xml'])cases['c5_request_'+mime]='C5
 for(const mime of ['text/plain','*/*'])cases['c5_response_'+mime]='C5 persists response MIME '+mime;
 for(const [scenario,title]of Object.entries(cases))test(title,async()=>{
  const [stage,fault]=scenario.split(':');
- const reusing=stage.startsWith('reuse'),c1=stage.startsWith('c1_');
+ const reusing=stage.startsWith('reuse'),c1=stage.startsWith('c1_'),soap=stage.startsWith('reuse_soap');
+ const referenceIcon=soap?'bg-vendor-icon-wsdlclientconnection':'bg-vendor-icon-restclientconnection';
+ let soapReads=0,soapCreations=0;
  let method='GET',requestType='text/plain';
  const prefix='MF;TF-1',fields=prefix+';WizardModelConnectionForm;ConnectionWizard;';
  const item=prefix+';ModelForm;pnlConnections;headercontainer;text_Root>Текущий_модуль>Echo;TreeText';
@@ -38,13 +45,13 @@ for(const [scenario,title]of Object.entries(cases))test(title,async()=>{
   nodes:[{ref:{document_id:'doc',workflow_id:'flow',node_id:'existing'},type:'programming.javascript',locked:false,position:{x:64,y:1500},dom_epoch:1}],links:[]};
  const serviceModel={__ObjectId:{Module:'native-module',Instance:17}},connectionsTree={};
  const sourceTree={constructor:{name:'ConnectionTreeNode'},ParentNode:stage==='reuse_module'?{}:connectionsTree,FConnectionNode:serviceModel};
- const sourceDiagram={FNodes:{FCollection:[{FGuid:'saved-reference',FIconCls:'bg-vendor-icon-restclientconnection',FCell:{}}]},FmxGraph:{view:{getState:()=>({shape:{node:{getAttribute:()=>prefix+';Graph;↶Echo'}}})}}};
+ const sourceDiagram={FNodes:{FCollection:[{FGuid:'saved-reference',FIconCls:referenceIcon,FCell:{}}]},FmxGraph:{view:{getState:()=>({shape:{node:{getAttribute:()=>prefix+';Graph;↶Echo'}}})}}};
  const sourceController={FController:{constructor:{name:'ModelForm'},FDiagram:sourceDiagram},Node:{data:{node:sourceTree}}};
  const sourceScope=vm.createContext({bg:{app:{Application:{FInstance:{FMainForm:{Items:{Workspace:{getActiveTab:()=>({Controller:sourceController})}}}}}}}});
  const sourceRead=(fn,arg)=>vm.runInContext('('+fn.toString()+')',sourceScope)(arg);
  const serviceEdge={tid:prefix+';Graph;↶Echo|Output_Connection-0|REST|Input_Connection-0',source:'saved-reference',target:'rest',output:'connection:0',input:'connection:0'};
  let serviceGraphReads=0,referenceMoves=0;
- if(reusing){placementGraph.nodes=[{ref:{document_id:'doc',workflow_id:'flow',node_id:'rest'},type:'integration.rest_request'},{ref:{document_id:'doc',workflow_id:'flow',node_id:'saved-reference'},type:'bg-vendor-icon-restclientconnection'}];placementGraph.rest_connection_links=[serviceEdge,...(stage==='reuse_ambiguous'?[{...serviceEdge,source:'other'}]:[])];if(stage==='reuse_incomplete')placementGraph.complete=false;}
+ if(reusing){placementGraph.nodes=[{ref:{document_id:'doc',workflow_id:'flow',node_id:'rest'},type:soap?'integration.soap_request':'integration.rest_request'},{ref:{document_id:'doc',workflow_id:'flow',node_id:'saved-reference'},type:referenceIcon}];placementGraph.rest_connection_links=[serviceEdge,...(stage==='reuse_ambiguous'?[{...serviceEdge,source:'other'}]:[])];if(stage==='reuse_incomplete')placementGraph.complete=false;}
  const recoveryWorkflow={},recoveryTree={id:'palette',isConnected:true,getBoundingClientRect:()=>({width:270,height:597}),querySelector:()=>stage==='refresh_populated'?{}:null};
  const recoveryForm={contains:e=>e===recoveryTree};
  const recoveryDocument={querySelectorAll:selector=>selector==='[data-tid='+JSON.stringify(prefix+';ModelForm')+']'?[recoveryForm]:selector==='[data-tid='+JSON.stringify(prefix+';ModelForm;pnlConnections;tree')+']'?[recoveryTree]:[]};
@@ -131,7 +138,7 @@ for(const [scenario,title]of Object.entries(cases))test(title,async()=>{
   },
   press:async()=>{},
  });
- const page={locator,mouse:{click:async()=>{if(lastSelector.includes('pedVerb;ValueControl;boundlist;'))method=stage.startsWith('c5_request_')?'POST':stage.slice(3);if(lastSelector.includes(';ReferenceInfo'))sourceController.FController.constructor.name='ConnectionsViewWizard';if(lastSelector.includes('pnlVendorsContainer;p.h;p.t'))vendorRestores++;if(lastSelector.includes(';WizardModelConnectionForm;btnDone')){if(stage==='plain_label')settleFields();wizardCloses++;}if(lastSelector.includes('btnAdd'))added=true;if(lastSelector.includes('btnConfigConnection')&&['confirm','foreign'].includes(stage))opening=true;if(lastSelector.includes('msgbox;tlb;yes')){confirmations++;assert.equal(confirmations,1);}},dblclick:async()=>{},
+ const page={locator,mouse:{click:async()=>{if(lastSelector.includes('pedVerb;ValueControl;boundlist;'))method=stage.startsWith('c5_request_')?'POST':stage.slice(3);if(lastSelector.includes(';ReferenceInfo'))sourceController.FController.constructor.name='ConnectionsViewWizard';if(lastSelector.includes('pnlVendorsContainer;p.h;p.t'))vendorRestores++;if(lastSelector.includes(';WizardModelConnectionForm;btnDone')){if(stage==='plain_label')settleFields();wizardCloses++;}if(lastSelector.includes('btnAdd'))added=true;if(lastSelector.includes('btnConfigConnection')&&['confirm','foreign'].includes(stage))opening=true;if(lastSelector.includes('msgbox;tlb;yes')){confirmations++;assert.equal(confirmations,1);}},dblclick:async()=>{if(soap&&lastSelector.includes('SOAP-сервис')){soapCreations++;throw Error('fixture saw an unexpected SOAP connection creation');}},
   move:async()=>{if(!held&&reusing)referenceMoves++;if(held){dragMoves++;}},
   down:async()=>{assert.equal(palettePoints,2);if(stage==='palette')throw Error('fixture stopped before the sole palette drag');held=true;downCount++;},
   up:async()=>{held=false;upCount++;}},waitForTimeout:async()=>{if(stage==='plain_label')settleFields();if(stage==='refresh_populated')throw Error('fixture stopped while waiting for existing rows');},
@@ -147,7 +154,7 @@ for(const [scenario,title]of Object.entries(cases))test(title,async()=>{
    return true;
   },evaluateHandle:async(fn,arg)=>{
    if(reusing&&fn.toString().includes('Prepared workflow is unavailable'))return {module:{FConnectionsNode:connectionsTree},dispose:async()=>{}};
-   if(reusing&&fn.toString().includes('return {wizard:c.FController,node:'))return {node:{FConnectionNode:stage==='reuse_foreign'?{__ObjectId:{Module:'native-module',Instance:18}}:serviceModel},dispose:async()=>{}};
+   if(reusing&&fn.toString().includes('return {wizard:c.FController,node:'))return {node:{FConnectionNode:['reuse_foreign','reuse_soap_alias_foreign'].includes(stage)?{__ObjectId:{Module:'native-module',Instance:18}}:serviceModel},dispose:async()=>{}};
    if(stage.startsWith('refresh')&&fn.toString().includes('Prepared workflow is unavailable'))return {p:recoveryPreparation,workflow:recoveryWorkflow,dispose:async()=>{}};
    if(!['confirm','foreign'].includes(stage)||!fn.toString().includes('Connection list owner differs')&&!fn.toString().includes('Connection deactivation question differs'))return {dispose:async()=>{}};
    return Object.assign(nativeRead(fn,arg),{dispose:async()=>{}});
@@ -155,7 +162,7 @@ for(const [scenario,title]of Object.entries(cases))test(title,async()=>{
  try{
   const task={deadline:Date.now()+10000,document_id:'doc',origin:'http://example.test',build:'7.4.2',
    workflow_ref:workflow,...(reusing?{existing_target:{document_id:'doc',workflow_id:'flow',node_id:'rest'}}:{}),
-   connection:{...(stage.startsWith('c5_request_')?{method:'POST',request_content_type:stage.slice(11)}:{}),...(stage.startsWith('c5_response_')?{response_content_type:stage.slice(12)}:{}),name:'Echo',base_url:'https://httpbin.org/anything',...(c1?{method:stage.slice(3),...(stage==='c1_DELETE'?{}:{request_content_type:'application/json'})}:{}),...(['mime','mime_stale'].includes(stage)?{response_content_type:'text/html'}:{})},query_parameters:stage==='plain_label'?[]:[{name:'Key',field:'Key'}]};
+   connection:soap?{name:'SumService',wsdl_url:url,label:{mode:'custom',text:stage==='reuse_soap_alias_missing'?'Missing':'Echo'}}:{...(stage.startsWith('c5_request_')?{method:'POST',request_content_type:stage.slice(11)}:{}),...(stage.startsWith('c5_response_')?{response_content_type:stage.slice(12)}:{}),name:'Echo',base_url:'https://httpbin.org/anything',...(c1?{method:stage.slice(3),...(stage==='c1_DELETE'?{}:{request_content_type:'application/json'})}:{}),...(['mime','mime_stale'].includes(stage)?{response_content_type:'text/html'}:{})},query_parameters:stage==='plain_label'?[]:[{name:'Key',field:'Key'}]};
   const result=['placement_native','placement_reselect'].includes(stage)?await vm.runInNewContext('('+makeRestConnectionCode(task)+')',{get document(){return globalThis.document;},innerWidth:1280,innerHeight:800})(page):await restConnectionCapability(page,task,async()=>{
    const graph=structuredClone(placementGraph);
    if(reusing&&++serviceGraphReads===2&&stage==='reuse_changed')graph.rest_connection_links=[];
@@ -173,7 +180,27 @@ for(const [scenario,title]of Object.entries(cases))test(title,async()=>{
    navigated=true;placementGraph.nodes[0].dom_epoch++;
    if(stage==='placement_changed')placementGraph.nodes[0].position.x++;
    await args.guard();return {fully_visible:!['placement_hidden','placement_reselect'].includes(stage),zoom_steps:3,navigation_steps:[]};
-  },nodePlacementViewport,nodePlacementPoint,nodePlacementOverflow,samePlacementGraph,{});
+  },nodePlacementViewport,nodePlacementPoint,nodePlacementOverflow,samePlacementGraph,{},soap?async({task,existing})=>{
+   assert.equal(existing,true);
+   assert.equal(task.connection.name,'Echo');
+   soapReads++;
+   return {name:'Echo',wsdl_url:url};
+  }:undefined);
+  if(soap){
+   if(stage==='reuse_soap_alias'){
+    assert.equal(result.verified,true,result.error);
+    assert.equal(result.connection.reference_node_id,'saved-reference');
+    assert.equal(serviceGraphReads,2);
+    assert.equal(soapReads,2);
+   }else{
+    assert.equal(result.verified,false);
+    assert.match(result.error,/requested connection differs/);
+    assert.equal(soapReads,0);
+   }
+   assert.equal(soapCreations,0);
+   assert.equal(downCount,0);
+   return;
+  }
   if(stage.startsWith('c5_')){assert.equal(result.verified,true,result.error);assert.equal(wizardCloses,2);if(stage.startsWith('c5_request_'))assert.equal(result.connection.request_content_type,stage.slice(11));else assert.equal(result.connection.response_content_type,stage.slice(12));return;}
   if(c1){assert.equal(result.verified,true,result.error);assert.equal(result.connection.method,stage.slice(3));if(stage!=='c1_DELETE')assert.equal(result.connection.request_content_type,'application/json');return;}
   if(reusing){assert.equal(downCount,0);assert.equal(upCount,0);assert.equal(queryFills,0);if(['reuse','reuse_hidden_controls'].includes(stage)){assert.equal(result.verified,true,result.error);assert.equal(result.connection.reference_node_id,'saved-reference');assert.equal(serviceGraphReads,2);}else{assert.equal(result.verified,false);assert.match(result.error,/requested connection differs|source owner differs|connection changed|connection is ambiguous|complete owned graph/);}return;}

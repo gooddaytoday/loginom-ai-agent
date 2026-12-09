@@ -226,7 +226,12 @@ test('admits stage 3 sources, labels, comments and SOAP versions alongside the s
  assert.throws(()=>admit(r),/boolean/);
 });
 
-test('SOAP 1.2 selects the native binding and returns the complete wizard refusal',async t=>{
+for(const {soap_version,binding,hint,refusal} of [
+ {soap_version:'soap_1_2',binding:'Sum12',hint:'SOAP 1.2'},
+ {soap_version:'soap_1_1',binding:'Sum11',hint:''},
+ {soap_version:'soap_1_2',binding:'Sum12',hint:'',refusal:/version differs or is unavailable/},
+ {soap_version:'soap_1_1',binding:'Sum12',hint:'SOAP 1.2',refusal:/observed soap_1_2/},
+])test(soap_version+(refusal?' rejects '+(hint||'missing binding metadata'):' selects the native binding and returns the complete wizard refusal'),async t=>{
  const executablePath=process.env.LOGINOM_DOCK_TEST_BROWSER;
  if(!executablePath)return t.skip('Requires pinned Chromium');
  const {chromium}=await import('playwright');
@@ -238,8 +243,8 @@ test('SOAP 1.2 selects the native binding and returns the complete wizard refusa
  const error="Ошибка libxml2 (код 3004): Element '{http://www.w3.org/2001/XMLSchema}attribute', attribute 'ref': References from this schema to components in the namespace 'http://www.w3.org/XML/1998/namespace' are not allowed, since not indicated by an import statement.";
  await page.setContent(`<section id="wizard" data-tid="${root}">
   <div id="method" data-tid="${method}">
-   <div data-recordid="binding"><span data-tid="${method};colInfo_0>SumService>Sum12>Sum12">SOAP 1.2</span></div>
-   <div data-recordid="operation"><button id="operation" data-tid="${method};colChecker_0>SumService>Sum12>Sum12>Sum(inputoutput)" aria-checked="false">Sum</button></div>
+   <div data-recordid="binding"><span data-tid="${method};colInfo_0>SumService>${binding}>${binding}">${hint}</span></div>
+   <div data-recordid="operation"><button id="operation" data-tid="${method};colChecker_0>SumService>${binding}>${binding}>Sum(inputoutput)" aria-checked="false">Sum</button></div>
   </div>
   <button id="next" data-tid="${root};btnNext">Далее</button>
   <button id="show-error" data-tid="${root};btnError" hidden>Ошибка</button>
@@ -261,9 +266,14 @@ test('SOAP 1.2 selects the native binding and returns the complete wizard refusa
  });
  const request=call(),context={verified:true,surface:'wizard',...ref};
  const task={document_id:ref.document_id,workflow_ref:request.workflow_ref,node:ref,origin:'null',build:'7.4.2',deadline:Date.now()+5000,
-  operation:{service:'SumService',port:'Sum12',binding:'Sum12',name:'Sum',soap_version:'soap_1_2'}};
+  operation:{service:'SumService',port:binding,binding,name:'Sum',soap_version}};
  const result=await soapWizardCapability(page,task,async()=>context);
  assert.equal(result.verified,false);
+ if(refusal){
+  assert.match(result.error,refusal);
+  assert.equal(await page.locator('#operation').getAttribute('aria-checked'),'false');
+  return;
+ }
  assert.equal(result.error,error);
  assert.equal(await page.locator('#operation').getAttribute('aria-checked'),'true');
  assert.equal(await page.locator('#msgbox').isVisible(),false);
