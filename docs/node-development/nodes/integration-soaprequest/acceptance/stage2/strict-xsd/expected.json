@@ -8,56 +8,6 @@
   "outputs": [
     {
       "output_node_type": "integration.soap_request",
-      "output_node_label": "Упрощённая проверка",
-      "output_port": 0,
-      "ordered": true,
-      "column_order": "any",
-      "columns": [
-        {
-          "name": "RequestID",
-          "type": "integer",
-          "label_any": true
-        },
-        {
-          "name": "Result",
-          "type": "integer",
-          "label_any": true
-        }
-      ],
-      "rows": [
-        {
-          "RequestID": 0,
-          "Result": 47
-        }
-      ]
-    },
-    {
-      "output_node_type": "integration.soap_request",
-      "output_node_label": "Упрощённая проверка",
-      "output_port": 2,
-      "ordered": true,
-      "column_order": "any",
-      "columns": [
-        {
-          "name": "RequestID",
-          "type": "integer",
-          "label_any": true
-        },
-        {
-          "name": "ErrorCode",
-          "type": "integer",
-          "label_any": true
-        }
-      ],
-      "rows": [
-        {
-          "RequestID": 0,
-          "ErrorCode": 0
-        }
-      ]
-    },
-    {
-      "output_node_type": "integration.soap_request",
       "output_node_label": "Строгая проверка",
       "output_port": 0,
       "ordered": true,

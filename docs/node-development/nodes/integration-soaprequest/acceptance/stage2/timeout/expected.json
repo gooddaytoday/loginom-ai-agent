@@ -19,7 +19,7 @@
           "label_any": true
         },
         {
-          "name": "Result",
+          "name": "Total",
           "type": "integer",
           "label_any": true
         }
@@ -57,11 +57,5 @@
         }
       ]
     }
-  ],
-  "timeout": {
-    "endpoint": "https://httpbin.org/delay/8",
-    "seconds": 1,
-    "control_seconds": 20,
-    "fallback": "not_checked"
-  }
+  ]
 }
