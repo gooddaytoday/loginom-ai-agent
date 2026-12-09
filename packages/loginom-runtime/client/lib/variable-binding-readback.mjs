@@ -2,6 +2,7 @@ import {validateFilterValue} from './filter-parameters.mjs';
 import {openPreparedWizard} from './node-wizard-open.mjs';
 import {closePreparedWizard} from './node-wizard-close.mjs';
 import {advanceSortingInputColumns} from './sorting-procedure.mjs';
+import {advanceGroupingInputColumns} from './grouping-procedure.mjs';
 const need=(ok,message)=>{if(!ok)throw Error(message.startsWith('BINDING_')?message:'Binding readback: '+message);};
 // Called inside the owning wizard's synchronous browser read. A hidden literal
 // is never the value of an active binding; the selected native record is.
@@ -42,7 +43,7 @@ export async function readBooleanBindings(channel,{type,readGraph,sourceProof,no
  await openPreparedWizard(channel);
  let native,node;
  try{
-  if(!grouping)await advanceSortingInputColumns(channel,{target:{kind:'existing',ref:target}});
+  await (grouping?advanceGroupingInputColumns:advanceSortingInputColumns)(channel,{target:{kind:'existing',ref:target}});
   const s=await channel.observe({condition:'independent saved boolean binding',...(grouping?{readGrouping:true}:{readSorting:true}),ready:s=>s.wizard?.stage===stage&&s[key]?.verified===true});
   native=s[key];node=s.prepared_node_context;
  }finally{const close=await closePreparedWizard(channel);need(close.verified===true&&close.cleanup_complete===true,'Cancel');}

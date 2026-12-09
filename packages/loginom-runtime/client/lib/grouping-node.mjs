@@ -6,7 +6,7 @@ import {readBooleanBindings} from './variable-binding-readback.mjs';
 import {preflightGroupingSource} from './grouping-preflight.mjs';
 import {createTabularTransformNodeSupport} from './calculator-node.mjs';
 import {validateGroupingParameters} from './grouping-parameters.mjs';
-import {configureGrouping} from './grouping-procedure.mjs';
+import {configureGrouping,advanceGroupingInputColumns} from './grouping-procedure.mjs';
 import {configureGroupingOutput} from './grouping-output.mjs';
 import {groupingConfigurationReadback} from './grouping-readback.mjs';
 import {groupingParametersSchema} from './node-api.mjs';
@@ -17,6 +17,7 @@ export function createGroupingNodeSupport(config){return createTabularTransformN
  bindingSchema:booleanBindingSchema('transform.group_data'),validate:validateGroupingParameters,
  async preflight(options,ctx,c){await preflightBooleanBindings(options,ctx,c);return preflightGroupingSource(options,ctx,c);},
  beforeInput:prepareGroupingInput,
+ afterOpen:advanceGroupingInputColumns,
  configurationObservation:{condition:'grouping configuration page',readGrouping:true,ready:s=>s.wizard?.stage==='grouping'&&s.node_grouping?.verified===true},
  async afterDone(channel,request,configured,{readGraph,options,ctx}){
   if(!request.bindings?.length)return;
