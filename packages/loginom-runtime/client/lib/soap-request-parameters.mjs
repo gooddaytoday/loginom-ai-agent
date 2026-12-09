@@ -12,7 +12,7 @@ export const soapRequestParametersSchema=object({soap:{...object({
  operation:{...operation,description:'Exact WSDL SOAP 1.1 service, port, binding and operation name.'},
  request:object({kind:{type:'string',enum:requestKinds},group_field:{...text(),description:'Technical name of a String or Integer column on table input 0. Group adjacent equal IDs without converting their type.'},timezone:{type:'string',enum:timezones,description:'Request Date/Time serialization. omit = no timezone; omit_date = omit only for Date; always = include for Date and DateTime. Omission retains native setting.'}},['kind']),
  input_mapping:{...list(object({path:text(512),field:text()})),description:'Complete input mapping: WSDL path to technical input field; [] for a parameterless operation.'},
- output_fields:{...fields,description:'Select response leaves by WSDL path, in native tree order. Use > between path segments, e.g. ListCountriesResponse>Country>Code.'},
+ output_fields:{...fields,description:'Select response leaves by WSDL path, in native tree order. Use > between path segments, e.g. ListCountriesResponse>Countries>Country>Code.'},
  fault_fields:{...fields,description:'Select SOAP fault leaves by WSDL path (e.g. Fault>faultstring). [] clears. Omit to keep selection.'},
  headers:{...list(object({name:{...text(128),pattern:headerPattern},value:{type:'string',maxLength:2048,pattern:'^[^\\u0000-\\u001f\\u007f]*$'}}),32),description:'Replace custom literal HTTP headers. [] clears. Omit to retain. No credential or SOAP transport headers.'},
  },['connection','operation','request','input_mapping','output_fields']),description:'Native SOAP settings. Existing node with parameters:{} executes saved settings.'}},[]);

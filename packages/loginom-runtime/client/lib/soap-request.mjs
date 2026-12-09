@@ -67,13 +67,34 @@ export async function soapWizardCapability(page,task,readContext){
   if(c.FView?.el?.dom!==e||!active||!e.contains(active)||!tid?.startsWith(e.getAttribute('data-tid')+';'))throw Error('Native SOAP wizard page is unbound');
   return tid.slice(e.getAttribute('data-tid').length+1);
  });
+ const wizardError=async()=>{
+  await click(root+';btnError');
+  const dialog=await wait('SOAP wizard error dialog',()=>page.evaluate(()=>{
+   const windows=[...document.querySelectorAll('.x-window')].filter(e=>e.checkVisibility({checkVisibilityCSS:true}));
+   if(!windows.length)return null;
+   const window=windows[0],native=Ext.getCmp(window.id),button=native?.msgButtons?.ok,control=button?.el?.dom;
+   const tid=control?.getAttribute('data-tid');
+   if(windows.length!==1||native?.el?.dom!==window||!control||!window.contains(control)||Ext.getCmp(control.id)!==button
+    ||!/^(?:msgbox)(?:-\d+)?;tlb;ok$/.test(tid??''))throw Error('SOAP wizard error dialog is unbound');
+   const details=window.querySelector('[data-tid$=";MessagesView"]');
+   return {tid,text:(details?.textContent?.trim()||native.msg?.el?.dom?.textContent?.trim()||'').slice(0,350)};
+  }));
+  await guard();
+  const p=await point(dialog.tid);
+  await page.mouse.click(p.x,p.y);
+  await quiet();
+  return dialog.text;
+ };
  const advance=async next=>{
   const before=await pageName();
   await click(root+';btnNext');
   await wait('wizard advance to '+next,async()=>{
    const name=await pageName();
    if(name!==before){need(name===next,'unexpected SOAP wizard page '+name);return true;}
-   if(await visible(root+';btnError'))throw Error('Loginom rejected '+before);
+   if(await visible(root+';btnError')){
+    const reason=await wizardError();
+    throw Error('Loginom rejected '+before+(reason?': '+reason:''));
+   }
    return false;
   });
   await quiet();
@@ -105,9 +126,18 @@ export async function soapWizardCapability(page,task,readContext){
    for(let current=record,level=0;current&&level<8;current=current.parentNode,level++){
     for(const [key,value] of Object.entries(current.data??{}))if(/^(?:soapVersion|protocol|bindingType)$/i.test(key)&&typeof value==='string')protocols.push(value);
    }
-   // The request cell renders "не связано" as a null, distinct from a field with that name.
-   const value=column==='colRequestLink'&&e.querySelector('.bg-cell-null-value')?'':normalize(e.textContent);
-   return {tid,path,text:value,leaf,checked,
+   let link;
+   const caption=normalize(e.textContent);
+   if(column==='colRequestLink'){
+    const index=treeView?.getHeaderByCell?.(e)?.dataIndex;
+    const data=record?.data;
+    const bound=index&&data&&Object.hasOwn(data,index)?data[index]:undefined;
+    // The disabled Countries cell has no native link value and renders a null marker.
+    if(bound===null||bound===''||bound===undefined&&e.querySelector('.bg-cell-null-value'))link=null;
+    else if(typeof bound==='string')link=bound;
+    else if(bound&&typeof (bound.data?.Name??bound.Name)==='string')link=bound.data?.Name??bound.Name;
+   }
+   return {tid,path,text:caption,link,leaf,checked,
     checkbox:checkbox?.getAttribute('data-tid'),expander:collapsed?expander.getAttribute('data-tid'):null,
     hint:normalize(e.getAttribute('data-qtip')??text?.getAttribute('data-qtip'))??'',protocols};
   });
@@ -156,37 +186,29 @@ export async function soapWizardCapability(page,task,readContext){
   return leaves().filter(row=>row.checked).map(row=>parts(row.path).join('>'));
  };
  const value=tid=>find(tid).locator('input').inputValue({timeout:Math.min(5000,remaining())});
- const option=async (tid,label)=>{
-  if(await value(tid)===label)return;
-  const picker=await visible(tid+';trg_picker')?tid+';trg_picker':tid;
-  await click(picker);
-  const choice=tid+';boundlist;'+label;
-  await wait('SOAP option '+label,()=>visible(choice));
-  await click(choice);
-  await wait('SOAP option readback',async()=>await value(tid)===label);
- };
- const fieldOption=async(tid,field,{commitCell=false}={})=>{
-  const read=pick=>find(tid).evaluate((e,{field,pick})=>{
+ const fieldOption=async(tid,field,{commitCell=false,byCaption=false}={})=>{
+  const read=pick=>find(tid).evaluate((e,{field,pick,byCaption})=>{
    const combo=e.id&&Ext.getCmp(e.id),store=combo?.getStore?.();
    if(combo?.el?.dom!==e||!store)throw Error('SOAP field editor is unbound');
    if(store.isLoading?.())return null;
    const records=store.getRange(),name=record=>{
+    if(byCaption)return record.get(combo.displayField);
     const data=record.data, value=data[combo.valueField];
     return data.Name??data.FieldName??data.ColumnName??value?.Name??value;
    };
    const available=records.map(name).filter(n=>typeof n==='string');
    const matches=records.filter(record=>name(record)===field);
-   if(matches.length!==1)throw Error((matches.length?'ambiguous':'unknown')+' SOAP input field '+field+'; available fields: '+[...new Set(available)].slice(0,32).join(', '));
+   if(matches.length!==1)throw Error((matches.length?'ambiguous':'unknown')+' SOAP '+(byCaption?'option':'input field')+' '+field+'; available fields: '+[...new Set(available)].slice(0,32).join(', '));
    const record=matches[0],label=record.get(combo.displayField);
    if(typeof label!=='string')throw Error('SOAP field caption is unavailable');
-   const selected=combo.getSelection?.()===record;
-   if(!pick)return {label,selected};
+   const selected=combo.getSelection?.()===record||(byCaption&&combo.inputEl?.dom?.value===label);
+   if(!pick)return {name:name(record),label,selected};
    const picker=combo.picker,root=picker?.el?.dom;
    if(!root?.checkVisibility({checkVisibilityCSS:true}))return null;
    const row=picker.getNode(record),choice=row?.getAttribute('data-tid');
    if(!row||!root.contains(row)||picker.getRecord(row)!==record||!choice)throw Error('SOAP picker row is unbound for '+field);
    return {choice,label};
-  },{field,pick});
+  },{field,pick,byCaption});
   const before=await wait('SOAP field store',()=>read(false));
   if(!before.selected){
    await click(await visible(tid+';trg_picker')?tid+';trg_picker':tid);
@@ -196,7 +218,7 @@ export async function soapWizardCapability(page,task,readContext){
   if(commitCell){
    if(await visible(tid))await find(tid).locator('input').press('Tab',{timeout:remaining()});
   }else await wait('SOAP field selection '+field,async()=> (await read(false))?.selected);
-  return before.label;
+  return before;
  };
  try{
   await guard();
@@ -215,12 +237,12 @@ export async function soapWizardCapability(page,task,readContext){
   });
   const {service,port,binding:wsdlBinding,name}=task.operation;
   const operationPath=[service,port,wsdlBinding,name].join('>');
-  const matchesOperation=row=>{
-   if(!row.leaf)return false;
+ const methodPath=row=>{
    const path=[...row.path];
    path[path.length-1]=path.at(-1).replace(/\(inputoutput\)(?=(?:-\d+)?$)/,'');
-   return matches({path},operationPath);
+   return path;
   };
+  const matchesOperation=row=>row.leaf&&matches({path:methodPath(row)},operationPath);
   const methodRows=await expand(methodPage,'colChecker');
   const methods=methodRows.filter(matchesOperation);
   need(methods.length===1,'WSDL operation is missing or ambiguous: '+operationPath+'; visible paths: '+methodRows.slice(0,12).map(r=>parts(r.path).join('>')).join(', '));
@@ -228,35 +250,54 @@ export async function soapWizardCapability(page,task,readContext){
   need(!/soap\s*1[._ ]?2\b/i.test([method.hint,...method.path,...method.protocols].join(' '))
    &&!method.protocols.some(protocol=>protocol==='1.2'),'SOAP 1.2 is unsupported in stage 1');
   if(!method.checked)await click(method.checkbox??method.tid);
-  await wait('selected WSDL operation',async()=>(await tree(methodPage,'colChecker')).filter(row=>row.checked&&matchesOperation(row)).length===1);
+  const selectedMethod=await wait('selected WSDL operation',async()=>{
+   const selected=(await tree(methodPage,'colChecker')).filter(row=>row.checked&&row.leaf);
+   return selected.length===1&&matchesOperation(selected[0])?selected[0]:null;
+  });
+  const operationKeys=['service','port','binding','name'];
+  const requestedPath=[service,port,wsdlBinding,name];
+  const observedOperation=Object.fromEntries(parts(methodPath(selectedMethod)).slice(-4).map((part,i)=>
+   [operationKeys[i],part===requestedPath[i]?part:part.replace(/-\d+$/,'')]));
   await advance('WSDLRequestWizard');
   const requestPage='WSDLRequestWizard';
   const readInputLinks=()=>tree(requestPage,'colRequestLink');
   let inputRows=await expand(requestPage,'colRequestLink');
-  const actualInput=rows=>rows.filter(row=>row.leaf&&row.text).map(row=>({path:parts(row.path).join('>'),field:row.text}));
-  if(task.request.kind==='no_input'&&actualInput(inputRows).length){
+  const bound=row=>row.leaf&&row.link!==null&&Boolean(row.link||row.text);
+  const observedFields=new Map();
+  const fieldOf=row=>{
+   if(!bound(row))return null;
+   const captured=observedFields.get(row.tid);
+   if(captured&&(row.link===captured.name||row.text===captured.label||row.text===captured.name))return captured.name;
+   const fields=task.input_schema??[],value=row.link??row.text;
+   const exact=fields.find(f=>f.name===value);
+   const labels=fields.filter(f=>f.label===value);
+   return exact?.name??(labels.length===1?labels[0].name:null);
+  };
+  if(task.request.kind==='no_input'&&inputRows.some(bound)){
    await click(pageRoot(requestPage)+';btnLinksDel');
    inputRows=await wait('empty SOAP input mapping',async()=>{
     const rows=await readInputLinks();
-    return actualInput(rows).length===0?rows:null;
+    return rows.some(bound)?null:rows;
    });
   }
   const mapping=requireLeaves(inputRows,task.input_mapping.map(m=>m.path));
   const intended=new Map(mapping.map((row,i)=>[row.tid,task.input_mapping[i].field]));
   for(const row of inputRows.filter(row=>row.leaf)){
    const field=intended.get(row.tid);
-   if(!field){need(!row.text,'clear the saved mapping before omitting '+parts(row.path).join('>'));continue;}
-   if(row.text===field)continue;
+   if(!field){need(!bound(row),'clear the saved mapping before omitting '+parts(row.path).join('>'));continue;}
+   if(fieldOf(row)===field)continue;
    await click(row.tid,true);
    const editor=await wait('bound SOAP field editor',()=>find(pageRoot(requestPage)).evaluate(view=>{
     const editors=[...view.querySelectorAll('[data-tid*=";celleditor;"]')].filter(e=>e.checkVisibility({checkVisibilityCSS:true})&&e.querySelector('input'));
     const controls=editors.filter(e=>{const c=e.id&&Ext.getCmp(e.id);return c?.el?.dom===e&&c.getStore?.();});
     return controls.length===1?controls[0].getAttribute('data-tid'):null;
    }));
-   const label=await fieldOption(editor,field,{commitCell:true});
+   const observed=await fieldOption(editor,field,{commitCell:true});
+   observedFields.set(row.tid,observed);
    inputRows=await wait('SOAP input mapping readback',async()=>{
     const next=await readInputLinks();
-    return next.find(r=>r.tid===row.tid)?.text===label?next:null;
+    const current=next.find(r=>r.tid===row.tid);
+    return current&&fieldOf(current)===field?next:null;
    });
   }
   const timezoneNames={omit:'Не указывать',omit_date:'Не указывать для даты',always:'Указывать всегда'};
@@ -269,7 +310,7 @@ export async function soapWizardCapability(page,task,readContext){
    if(found.length>1)throw Error('SOAP request timezone control is ambiguous');
    return found[0]?.getAttribute('data-tid')??null;
   },Object.values(timezoneNames));
-  if(task.request.timezone){need(timezoneTid,'SOAP request timezone control is unavailable');await option(timezoneTid,timezoneNames[task.request.timezone]);}
+  if(task.request.timezone){need(timezoneTid,'SOAP request timezone control is unavailable');await fieldOption(timezoneTid,timezoneNames[task.request.timezone],{byCaption:true});}
   const shownTimezone=timezoneTid?await value(timezoneTid):null;
   const timezonePolicy=Object.keys(timezoneNames).find(key=>timezoneNames[key]===shownTimezone);
   await advance('OperationOutputWizard');
@@ -316,25 +357,31 @@ export async function soapWizardCapability(page,task,readContext){
    headers=snapshot();need(same(headers,task.headers),'SOAP HTTP header values differ');
   }
   await advance('AdditionalParamsWizard');
-  const extra=pageRoot('AdditionalParamsWizard'),group=task.request.kind==='group_by_id',radio=extra+';'+(group?'rbComplex':'rbSimple');
-  const selected=()=>find(radio).evaluate(e=>{
+  const extra=pageRoot('AdditionalParamsWizard'),group=task.request.kind==='group_by_id';
+  const selected=radio=>find(radio).evaluate(e=>{
    const c=e.id&&Ext.getCmp(e.id);
    if(c?.el?.dom!==e||typeof c.checked!=='boolean')throw Error('SOAP request mode is unbound');
    return c.checked;
   });
-  if(!await selected())await click(radio+';DisplayEl');
-  await wait('SOAP request mode',selected);
-  const request={kind:task.request.kind,...(timezonePolicy?{timezone:timezonePolicy}:{})};
+  const simple=extra+';rbSimple',complex=extra+';rbComplex',radio=group?complex:simple;
+  if(!await selected(radio))await click(radio+';DisplayEl');
+  await wait('SOAP request mode',()=>selected(radio));
+  const observedGroup=await selected(complex);
+  need(observedGroup===group&&await selected(simple)!==observedGroup,'native SOAP request mode differs');
+  const request={kind:observedGroup?'group_by_id':task.request.kind==='no_input'?'no_input':'per_row',...(timezonePolicy?{timezone:timezonePolicy}:{})};
   if(group){
    const groupField=extra+';cbxField';
-   await fieldOption(groupField,task.request.group_field);
-   request.group_field=task.request.group_field;
+   request.group_field=(await fieldOption(groupField,task.request.group_field)).name;
   }
   await advance('DoneWizard');
   const node_context=await guard();
-  const input_mapping=actualInput(inputRows);
+  const input_mapping=inputRows.filter(bound).map(row=>{
+   const field=fieldOf(row);
+   need(field,'native SOAP input field identity is unavailable: '+parts(row.path).join('>'));
+   return {path:parts(row.path).join('>'),field};
+  });
   return {verified:true,cleanup_complete:true,effect_possible:effect,node_context,
-   configuration:{verified:true,node_context,operation:{service,port,binding:wsdlBinding,name},request,input_mapping,output_fields,fault_fields,...(headers?{headers}:{})}};
+   configuration:{verified:true,node_context,operation:observedOperation,request,input_mapping,output_fields,fault_fields,...(headers?{headers}:{})}};
  }catch(error){
   return {verified:false,cleanup_complete:!effect,effect_possible:effect,error:String(error.message).slice(0,630)+' (SOAP wizard: '+step+')'};
  }

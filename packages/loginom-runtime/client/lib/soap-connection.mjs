@@ -36,7 +36,7 @@ export async function configureSoapConnection({page,task,fields,find,click,fill,
     xslt:check('pedXSLTOn;ValueControl','Преобразовать WSDL-описание с помощью XSLT'),
     ignore_certificate:check('pedIgnoreCertificateErrors;ValueControl','Не проверять сертификат сервера')};
   },fields);
-  need(safety.authentication&&safety.backup===false&&safety.xslt===false&&safety.ignore_certificate!==true,
+  need(safety.authentication&&safety.backup===false&&safety.xslt===false&&safety.ignore_certificate===false,
    'stage 1 requires no credentials, primary WSDL and certificate verification');
   const name=await find(labelTid).locator('input').inputValue(),wsdl_url=await find(urlTid).locator('input').inputValue();
   return {name,wsdl_url};
@@ -63,14 +63,15 @@ export async function configureSoapConnection({page,task,fields,find,click,fill,
   if(!dialogs.length)return null;
   const dialog=dialogs[0],native=Ext.getCmp(dialog.id),message=native?.msg?.el?.dom,button=native?.msgButtons?.ok,control=button?.el?.dom;
   const tid=control?.getAttribute('data-tid');
-  if(dialogs.length!==1||native?.el?.dom!==dialog||!message||!dialog.contains(message)||!control||!dialog.contains(control)||Ext.getCmp(control.id)!==button||!/^(?:msgbox)(?:-\d+)?;tlb;ok$/.test(tid??'')||!visible(control)||button.disabled===true)throw Error('SOAP WSDL test dialog owner is unavailable');
-  const text=message.textContent.trim();
+  if(dialogs.length!==1||native?.el?.dom!==dialog||!control||!dialog.contains(control)||Ext.getCmp(control.id)!==button||!/^(?:msgbox)(?:-\d+)?;tlb;ok$/.test(tid??'')||!visible(control)||button.disabled===true)throw Error('SOAP WSDL test dialog owner is unavailable');
+  const details=dialog.querySelector('[data-tid$=";MessagesView"]');
+  const text=(message&&dialog.contains(message)?message.textContent:'').trim();
   const resultPattern=/^(?:Тестирование (?:соединения|источника)(?: WSDL)? прошло успешно|(?:WSDL(?:-описание)?|Описание (?:веб-сервиса|сервиса)) успешно загружен[оа]?)[.!]?$/iu;
-  return {tid,passed:resultPattern.test(text)};
+  return {tid,passed:resultPattern.test(text),reason:(details?.textContent?.trim()||text).slice(0,350)};
  }));
  await guard();
  const control=await point(find(result.tid));
  await guard();await page.mouse.click(control.x,control.y);await quiet();
- need(result.passed,'native WSDL test did not confirm successful loading');
+ need(result.passed,'native WSDL test did not confirm successful loading'+(result.reason?': '+result.reason:''));
  return observed;
 }

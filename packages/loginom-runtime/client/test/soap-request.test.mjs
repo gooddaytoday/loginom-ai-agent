@@ -7,6 +7,7 @@ import {validateNodeApplyRequest} from '../lib/node-apply.mjs';
 import {isUnchangedTransformExecution} from '../lib/node-read-contract.mjs';
 import {dispatchNodeApi,nodeApiTools,validateNodeApplyEnvelope} from '../lib/node-api.mjs';
 import {soapWizardCapability} from '../lib/soap-request.mjs';
+import {validateSoapInputFields} from '../lib/soap-request-node.mjs';
 
 const type='integration.soap_request';
 const ref={document_id:'document',workflow_id:'flow',node_id:'soap'};
@@ -19,7 +20,7 @@ const call=()=>({operation_id:'soap-test',contract_revision:'1.0.0',document_id:
  read:{ports:[0,1,2],sample_rows:10,require_exact_numbers:true},budgets:{configure_ms:1000,execute_ms:1000,total_ms:2000}});
 const admit=request=>validateNodeApplyRequest(request,createCandidateNodeSupport({targetOrigin:'https://app.loginom.ai',targetBuild:'7.4.2'}).nodeApplyHandlers);
 
-function observedMethodPage({connected=false,pointerEvents='none',requestLink,inputField}={}){
+function observedMethodPage({connected=false,pointerEvents='none',requestLink,inputField,settings}={}){
  const root='MF;TF-1;WizrdMCF',method=root+';RequestMethodWizard',request=root+';WSDLRequestWizard',mouse=[];
  const connect=method+';btnConnect',operation=method+';colChecker_0>Countries>CountriesSoap>CountriesSoap>ListCountries(inputoutput)';
  const clear=request+';btnLinksDel',parameter=request+';colRequestLink_0>Сообщение:_input>Часть:_parameters>ListCountries';
@@ -43,12 +44,54 @@ function observedMethodPage({connected=false,pointerEvents='none',requestLink,in
  editor.querySelector=()=>({});
  mappingCell.querySelector=selector=>selector==='.bg-cell-null-value'&&requestLink?.unbound?{}:null;
  Object.defineProperty(mappingCell,'textContent',{get:()=>requestLink?.text});
- requestView.querySelectorAll=selector=>selector==='[data-tid*=";celleditor;"]'?(editing?[editor]:[]):[mappingCell];
+ const methodPages=['OperationOutputWizard','OperationFaultsWizard','WSDLCustomHeadersWizard','AdditionalParamsWizard','DoneWizard'];
+ const [outputView,faultView,headersView,extraView,doneView]=methodPages.map(k=>element(root+';'+k));
+ const zone=element(request+';timezone'),components=new Map();let zoneValue='Не указывать',zoneOpen=false,grouped=false,groupOpen=false,groupSelection=null;
+ zone.checkVisibility=()=>true;
+ const inputEl={get value(){return zoneValue;}};
+ const zoneChoices=['Не указывать','Не указывать для даты','Указывать всегда'].map(label=>({get:()=>label}));
+ const zoneRows=zoneChoices.map(record=>element(zone.id+';boundlist;'+record.get()));
+ components.set(zone.id,{el:{dom:zone},inputEl:{dom:inputEl},fieldLabel:'Наличие временной зоны',
+  getStore:()=>({getRange:()=>zoneChoices}),picker:{el:{dom:combo.picker.el.dom},
+   getNode:record=>zoneOpen?zoneRows[zoneChoices.indexOf(record)]:null,getRecord:row=>zoneChoices[zoneRows.indexOf(row)]}});
+ requestView.querySelectorAll=selector=>{
+  if(selector==='[data-tid*=";celleditor;"]')return editing?[editor]:[];
+  return selector==='[data-tid]'&&settings?[zone]:[mappingCell];
+ };
+ const leaf=(owner,path)=>{
+  const field=cell(owner.id+';colTreeNode_0>'+path),check=element(field.id+';TreeCheckbox');let selected=false;
+  check.matches=()=>selected;check.querySelector=()=>null;
+  field.closest=selector=>selector==='[data-recordid]'?{querySelectorAll:()=>[check]}:null;
+  owner.querySelectorAll=()=>[field];
+  return {tid:check.id,select:()=>{selected=!selected;}};
+ };
+ const code=leaf(outputView,'Result>Code'),fault=leaf(faultView,'Fault>faultstring');
+ const group=element(extraView.id+';cbxField'),groupOption=element(group.id+';boundlist;item-17');
+ groupOption.checkVisibility=()=>true;
+ components.set(group.id,{...combo,el:{dom:group},getSelection:()=>groupSelection,
+  picker:{...combo.picker,getNode:record=>record===source&&groupOpen?groupOption:null}});
+ for(const [radio,checked] of [['rbSimple',()=>!grouped],['rbComplex',()=>grouped]]){
+  const button=element(extraView.id+';'+radio);
+  components.set(button.id,{el:{dom:button},get checked(){return checked();}});
+ }
+ let header;
+ const addHeader=(name='',value='')=>{
+  const field=(part,text)=>{
+   const e=element(headersView.id+';'+part+'_0;ValueControl');
+   const input={value:text,checkVisibility:()=>true};e.querySelector=()=>input;
+   components.set(e.id,{el:{dom:e},inputEl:{dom:input},getValue:()=>input.value});
+   return e;
+  };
+  header=[field('colName',name),field('colHeaderValue',value),element(headersView.id+';colDelete_0')];
+ };
+ if(settings?.headers) addHeader('X-Old','old');
+ headersView.querySelector=()=>headersView;
+ headersView.querySelectorAll=()=>header??[];
  let activeView=view;
  const controller={FView:{el:{dom:wizard}},FCardLayout:{getActiveItem:()=>({el:{dom:activeView}})}};
  const evaluate=(fn,args)=>vm.runInNewContext('('+fn.toString()+')',{
   getComputedStyle:()=>({pointerEvents}),
-  Ext:{getCmp:id=>id===editor.id?combo:{el:{dom:tree},disabled:!connected,getXType:()=> 'treepanel'}},
+  Ext:{getCmp:id=>id===editor.id?combo:(components.get(id)??{el:{dom:tree},disabled:!connected,getXType:()=> 'treepanel'})},
   bg:{app:{Application:{FInstance:{FMainForm:{Items:{Workspace:{getActiveTab:()=>({Controller:{FController:controller}})}}}}}}}
  })(...args);
  const page={
@@ -58,12 +101,15 @@ function observedMethodPage({connected=false,pointerEvents='none',requestLink,in
    if(selector.startsWith('.x-mask'))return {evaluateAll:async(fn,arg)=>evaluate(fn,[connected?[]:[{parentElement:tree,matches:s=>s==='.x-mask'}],arg])};
    const tid=JSON.parse(selector.slice('[data-tid='.length,-1));
    return {
-    count:async()=>tid.includes(';boundlist;')?Number(tid===option.id&&expanded):1,isVisible:async()=>tid!==editor.id||editing,isEnabled:async()=>!connected,
+    count:async()=>tid.includes(';boundlist;')?Number(tid===option.id&&expanded||tid===groupOption.id&&groupOpen||zoneOpen&&tid.startsWith(zone.id+';boundlist;')):1,
+    isVisible:async()=>tid!==editor.id||editing,isEnabled:async()=>!connected,
     innerText:async()=>connected?'Подключено':connecting?'Подключение...':'Подключить',scrollIntoViewIfNeeded:async()=>{},
-    locator(){return {inputValue:async()=>'',press:async()=>{}};},
+    locator(){return {count:async()=>1,isEditable:async()=>true,inputValue:async()=>tid===zone.id?zoneValue:'',
+     fill:async text=>{components.get(tid).inputEl.dom.value=text;},press:async()=>{}};},
     evaluate:async(fn,arg)=>{
-     const owner={[root]:wizard,[method]:view,[request]:requestView}[tid];
+     const owner=[wizard,view,requestView,outputView,faultView,headersView,extraView,doneView].find(e=>e.id===tid);
      if(tid===editor.id&&arg)return evaluate(fn,[editor,arg]);
+     if((tid===group.id||tid===zone.id)&&arg||components.get(tid)?.checked!==undefined)return evaluate(fn,[components.get(tid).el.dom,arg]);
      return owner?evaluate(fn,[owner,arg]):{x:tid,y:0};
     }
    };
@@ -75,7 +121,17 @@ function observedMethodPage({connected=false,pointerEvents='none',requestLink,in
    if(tid===clear){requestLink={text:'не связано',unbound:true};return;}
    if(tid===trigger){expanded=true;return;}
    if(tid===option.id){requestLink={text:source.data.DisplayName,unbound:false};editing=false;expanded=false;return;}
+   if(tid===zone.id+';trg_picker'){zoneOpen=true;return;}
+   if(tid.startsWith(zone.id+';boundlist;')){zoneValue=tid.split(';').at(-1);zoneOpen=false;return;}
+   if(tid===code.tid){code.select();return;}
+   if(tid===fault.tid){fault.select();return;}
+   if(tid===headersView.id+';btnAddHeader'){addHeader();return;}
+   if(tid===headersView.id+';colDelete_0'){header=null;return;}
+   if(tid===extraView.id+';rbComplex;DisplayEl'){grouped=true;return;}
+   if(tid===group.id+';trg_picker'){groupOpen=true;return;}
+   if(tid===groupOption.id){groupSelection=source;groupOpen=false;return;}
    assert.equal(tid,root+';btnNext');assert.equal(selected,true);
+   if(settings){const pages=[view,requestView,outputView,faultView,headersView,extraView,doneView];activeView=pages[pages.indexOf(activeView)+1];return;}
    if(activeView===requestView)throw Error('reached response settings');
    if(requestLink){activeView=requestView;return;}
    throw Error('reached request settings');
@@ -84,6 +140,7 @@ function observedMethodPage({connected=false,pointerEvents='none',requestLink,in
  const binding={document_id:'document',workflow_ref:{prefix:'MF;TF-1',workflow_id:'flow'},node:{node_id:'soap'}};
  const task={...binding,deadline:560,operation:{service:'Countries',port:'CountriesSoap',binding:'CountriesSoap',name:'ListCountries'},request:{kind:'no_input'},input_mapping:[]};
  if(inputField){task.request={kind:'per_row'};task.input_mapping=[{path:'ListCountries',field:inputField}];}
+ Object.assign(task,settings);
  const readContext=async()=>({verified:true,surface:'wizard',document_id:'document',workflow_id:'flow',node_id:'soap'});
  const run=vm.runInNewContext('('+soapWizardCapability.toString()+')',{Date:{now:()=>now}});
  return {run:()=>run(page,task,readContext),mouse,connect,operation,clear,parameter,trigger,option:option.id,next:root+';btnNext'};
@@ -131,6 +188,51 @@ test('SOAP rejects an unknown field with available technical names before openin
   connected:true,requestLink:{text:'не связано',unbound:true},inputField:'BadId'});
  assert.match((await run()).error,/unknown SOAP input field BadId; available fields: OrderId/);
  assert.deepEqual(mouse,[operation,next,parameter]);
+});
+
+test('SOAP observes an empty input mapping, timezone, output, faults and headers through Done',async()=>{
+ const {run}=observedMethodPage({connected:true,requestLink:{text:'не связано',unbound:true},settings:{
+  request:{kind:'no_input',timezone:'omit_date'},output_fields:['Result>Code'],fault_fields:['Fault>faultstring'],
+  headers:[{name:'X-Case-Id',value:'stage-one'}]}});
+ const result=structuredClone(await run());
+ assert.equal(result.verified,true,result.error);
+ assert.deepEqual(result.configuration.input_mapping,[]);
+ assert.deepEqual(result.configuration.request,{kind:'no_input',timezone:'omit_date'});
+ assert.deepEqual(result.configuration.output_fields,['Result>Code']);
+ assert.deepEqual(result.configuration.fault_fields,['Fault>faultstring']);
+ assert.deepEqual(result.configuration.headers,[{name:'X-Case-Id',value:'stage-one'}]);
+});
+
+test('SOAP groups by the technical name selected in the native store and reports mapped source names',async()=>{
+ const {run}=observedMethodPage({connected:true,requestLink:{text:'не связано',unbound:true},inputField:'OrderId',settings:{
+  request:{kind:'group_by_id',group_field:'OrderId'},output_fields:['Result>Code']}});
+ const result=structuredClone(await run());
+ assert.equal(result.verified,true,result.error);
+ assert.equal(result.configuration.request.group_field,'OrderId');
+ assert.equal(result.configuration.request.kind,'group_by_id');
+ assert.deepEqual(result.configuration.input_mapping,[{path:'Сообщение:_input>Часть:_parameters>ListCountries',field:'OrderId'}]);
+ assert.deepEqual(result.configuration.operation,{service:'Countries',port:'CountriesSoap',binding:'CountriesSoap',name:'ListCountries'});
+});
+
+test('SOAP lists observed methods when the requested WSDL operation is unknown',async()=>{
+ const {run,mouse}=observedMethodPage({connected:true,settings:{operation:{service:'Countries',port:'CountriesSoap',binding:'CountriesSoap',name:'Unknown'}}});
+ assert.match((await run()).error,/Unknown; visible paths: .*ListCountries/);
+ assert.deepEqual(mouse,[]);
+});
+
+test('SOAP preflight rejects a missing group field with the available input names',()=>{
+ const {soap}=call().parameters;
+ soap.request={kind:'group_by_id',group_field:'Missing'};
+ assert.throws(()=>validateSoapInputFields({soap},[{name:'OrderId',type:'string'}]),/unknown SOAP input field Missing; available fields: OrderId/);
+ soap.request.group_field='OrderId';
+ assert.doesNotThrow(()=>validateSoapInputFields({soap},[{name:'OrderId',type:'string'}]));
+});
+
+test('SOAP rejects group_by_id without group_field before dispatching the wizard',()=>{
+ const r=call();
+ r.inputs=[{source:{...ref,node_id:'input'},input:0,output:0}];
+ r.parameters.soap.request={kind:'group_by_id'};
+ assert.throws(()=>admit(r),/group_by_id requires request.group_field/);
 });
 
 test('admits a native SOAP operation without a table and all three outputs',()=>{

@@ -108,7 +108,7 @@ export async function restConnectionCapability(page,t,readPlacementGraph=readGra
   if(t.existing_target){
    need(t.existing_target.document_id===t.document_id&&t.existing_target.workflow_id===t.workflow_ref.workflow_id,'existing REST owner differs');
    const graph=await readPlacementGraph(page,{request:{document_id:t.document_id,workflow_ref:t.workflow_ref},origin:t.origin,build:t.build,types});
-   need(graph.complete===true&&graph.interaction_ready===true&&graph.document_id===t.document_id&&JSON.stringify(graph.workflow_ref)===JSON.stringify(t.workflow_ref),'complete owned graph required for existing REST');
+   need(graph.complete===true&&graph.interaction_ready===true&&graph.document_id===t.document_id&&JSON.stringify(graph.workflow_ref)===JSON.stringify(t.workflow_ref),'complete owned graph required for existing '+protocol);
    const targets=graph.nodes.filter(n=>n.ref.node_id===t.existing_target.node_id);
    need(targets.length===1&&targets[0].type===targetType&&['document_id','workflow_id','node_id'].every(k=>targets[0].ref[k]===t.existing_target[k]),'existing '+protocol+' identity differs');
    const edges=(graph.rest_connection_links??[]).filter(e=>e.target===t.existing_target.node_id&&e.input==='connection:0');
@@ -117,7 +117,7 @@ export async function restConnectionCapability(page,t,readPlacementGraph=readGra
     const edge=edges[0],sources=graph.nodes.filter(n=>n.ref.node_id===edge.source);
     need(sources.length===1&&sources[0].type===referenceIcon,'existing '+protocol+' connection reference differs');
     const tid=await page.evaluate(value=>{const id=typeof value==='string'?value:value.id,icon=typeof value==='string'?'bg-vendor-icon-restclientconnection':value.icon;const d=bg.app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab().Controller.FController.FDiagram;const ns=d.FNodes.FCollection.filter(n=>n.FGuid===id);if(ns.length!==1||ns[0].FIconCls!==icon)throw Error(typeof value==='string'?'REST connection reference changed':'SOAP connection reference changed');return d.FmxGraph.view.getState(ns[0].FCell)?.shape?.node?.getAttribute('data-tid');},soapSettings?{id:edge.source,icon:referenceIcon}:edge.source);
-    need(tid?.startsWith(t.workflow_ref.prefix+';Graph;'),'existing REST reference is not rendered');
+    need(tid?.startsWith(t.workflow_ref.prefix+';Graph;'),'existing '+protocol+' reference is not rendered');
     await guard();need(await find(tid).count()===1,'existing REST reference is ambiguous');
     const body=await find(tid).evaluate(e=>{const r=e.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2,hit=document.elementFromPoint(x,y),tid=e.getAttribute('data-tid'),part=hit?.closest('[data-tid]')?.getAttribute('data-tid');
      if(r.width<=0||r.height<=0||x<0||y<0||x>=innerWidth||y>=innerHeight||!(part===tid||part?.startsWith(tid+';')))throw Error('REST reference body is not reachable');return {x,y};});

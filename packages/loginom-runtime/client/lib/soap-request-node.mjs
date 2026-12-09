@@ -5,6 +5,7 @@ import {makeSoapWizardCode} from './soap-request.mjs';
 import {makeRestLinkCode} from './rest-request.mjs';
 import {runRestStep} from './rest-step.mjs';
 import {preflightTabularSource} from './sorting-preflight.mjs';
+import {preflightInactiveTabularSource} from './grouping-preflight.mjs';
 
 const need=(condition,message)=>{if(!condition)throw Error('SOAP request: '+message);};
 const sameNode=(a,b)=>['document_id','workflow_id','node_id'].every(key=>a?.[key]===b[key]);
@@ -57,7 +58,7 @@ export function createSoapRequestNodeSupport(config){
  const support=createTabularTransformNodeSupport(config,handler);
  return {...support,nodeApplyDriverFactory(options){
   const request=options.operation.parameters,soap=request.parameters.soap;
-  let connection;
+  let connection,inputSchema=[];
   const step=(ctx,kind,makeCode,parameters)=>runRestStep(options,ctx,kind,makeCode,parameters,config,'soap');
   const observe=async ctx=>{
    const graph=await options.operation.nodeTargetAdapter.observe({document_id:ctx.document_id,workflow_ref:ctx.workflow_ref},ctx.deadline,ctx.signal);
@@ -80,8 +81,16 @@ export function createSoapRequestNodeSupport(config){
       input={source:upstream[0].ref,input:0,output};
      }
     }
-    if(soap.input_mapping.length||soap.request.group_field)await preflightTabularSource(options,ctx,config,{
-     required:true,existingSource:true,input,label:'SOAP request',resolve:validateSoapInputFields});
+    if(soap.input_mapping.length||soap.request.group_field){
+     const resolve=(parameters,fields)=>{
+      validateSoapInputFields(parameters,fields);
+      inputSchema=fields.map(({name,label})=>({name,label}));
+     };
+     const label='soap';
+     await preflightTabularSource(options,ctx,config,{required:true,existingSource:true,input,label,resolve,
+      inactiveSource:source=>preflightInactiveTabularSource(options,source,{label,resolve,
+       sourceIcons:['bg-vendor-icon-importtextfile','bg-vendor-icon-calcdata']})});
+    }
     const result=await step(ctx,'connection',makeSoapConnectionCode,{connection:soap.connection,...(request.target.kind==='existing'?{existing_target:request.target.ref}:{})});
     connection=result.connection;
     return result;
@@ -101,7 +110,7 @@ export function createSoapRequestNodeSupport(config){
    },
    async configure(_,p,{request}){
     const ctx={document_id:request.document_id,workflow_ref:request.workflow_ref,node:options.operation.nodeApply.node,deadline:options.operation.deadline};
-    const result=await step(ctx,'configure',makeSoapWizardCode,p.soap);
+    const result=await step(ctx,'configure',makeSoapWizardCode,{...p.soap,input_schema:inputSchema});
     const {name,wsdl_url,reference_node_id}=connection;
     return {...result,configuration:{...result.configuration,connection:{name,wsdl_url,reference_node_id}}};
    }
