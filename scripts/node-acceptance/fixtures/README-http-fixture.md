@@ -1,4 +1,4 @@
-# HTTP fixture для JavaScript Fetch (#69)
+# HTTP-фикстура для JavaScript Fetch и SOAP
 
 Код: `http_fixture.py` (только стандартная библиотека Python 3.12). Маршруты и
 ledger: [спецификация](../../../docs/node-development/nodes/programming-javascript/fetch-fs-http-fixture.md).
@@ -131,10 +131,11 @@ curl -sS "${H[@]}" "$A/admin/runs/$RUN/state"           # registrations, draft_h
 WSDL использует HTTP Host запроса и его `run_id` в адресах портов. В `Sum`
 передаётся `RequestId` типа `xsd:string` и ноль или больше `Item` типа
 `xsd:int`. `SumResponse` содержит `Total` типа `xsd:int` и исходный
-`RequestId`. Отрицательный `Item` возвращает HTTP 500 и Fault с
-`SumFault/Code=NEGATIVE_ITEM` и исходным `RequestId` в `detail` (1.1)
-или `Detail` (1.2). Сумма за пределами `xsd:int` даёт
-`TOTAL_OUT_OF_RANGE`.
+`RequestId`. Отрицательный `Item` даёт Fault с `SumFault/Code=NEGATIVE_ITEM`
+и исходным `RequestId`. SOAP 1.1 возвращает HTTP 500 с `Client` и `detail`.
+SOAP 1.2 возвращает HTTP 400 с `Sender` и `Detail`.
+Сумма за пределами `xsd:int` даёт `TOTAL_OUT_OF_RANGE`.
+[Привязка Fault к HTTP в SOAP 1.2, таблица 20](https://www.w3.org/TR/soap12-part2/).
 
 ```sh
 curl -fsS "$SOAP_URL/sum.wsdl"
@@ -161,3 +162,61 @@ XML
 `envelope` (тело как текст UTF-8) и `request_id`. Поле `path` содержит
 маршрут, `query` — параметры URL; `body_sha256` вычисляется по исходным
 байтам. Используйте в конвертах только искусственные тестовые данные.
+
+### Варианты ответа и резервный WSDL
+
+| GET WSDL | POST SOAP 1.1 / SOAP 1.2 | Ответ |
+|---|---|---|
+| `/malformed.wsdl` | `/malformed/soap11` / `/malformed/soap12` | HTTP 200 и конверт `SumResponse` без закрывающего тега Envelope |
+| `/invalid.wsdl` | `/invalid/soap11` / `/invalid/soap12` | HTTP 200 и `SumResponse` с `Total=not-an-int`, в WSDL объявлен `xsd:int` |
+| `/slow.wsdl?ms=N` | `/slow/soap11?ms=N` / `/slow/soap12?ms=N` | `Sum` после задержки до HTTP-заголовков. WSDL возвращается сразу и переносит `ms` в адреса портов |
+| `/dates.wsdl` | `/dates/soap11` / `/dates/soap12` | Операция `Dates`, action `urn:loginom:fixture:soap/Dates` |
+| `/broken.wsdl` | — | HTTP 500 при загрузке основного WSDL. Для резерва задайте `/sum.wsdl` или другой рабочий WSDL |
+
+Для `slow` задержка по умолчанию составляет 3000 мс, допустимы значения от
+0 до `FIXTURE_MAX_SLOW_MS` (по умолчанию 60000). При закрытии соединения до
+ответа ledger записывает `client_closed: true` и `response_status: null`.
+
+`Dates` принимает `RequestId` и необязательные повторяющиеся `Group`.
+Каждая группа содержит `Name` и повторяющиеся `Entry` с полями `Date`
+(`xsd:date`) и `DateTime` (`xsd:dateTime`). `DatesResponse` возвращает
+эти группы с исходным написанием значений. Запрос только с `RequestId`
+даёт две группы и три записи:
+
+| Group | Date | DateTime |
+|---|---|---|
+| zoned | `2026-01-02Z` | `2026-01-02T03:04:05Z` |
+| zoned | `2026-01-03+03:00` | `2026-01-03T03:04:05+03:00` |
+| local | `2026-01-04` | `2026-01-04T03:04:05` |
+
+### Авторизация WSDL и операции
+
+Задайте схему отдельно для каждой стадии. Каждая принимает `none`,
+`basic`, `digest` или `bearer`.
+
+| Запрос | Суффикс | Схема |
+|---|---|---|
+| GET | `/auth/{wsdl}/{operation}.wsdl` | `{wsdl}` |
+| POST | `/auth/{wsdl}/{operation}/sum11` или `/auth/{wsdl}/{operation}/sum12` | `{operation}` |
+
+Например, `/auth/basic/bearer.wsdl` требует Basic для загрузки, а указанные
+в WSDL адреса `/auth/basic/bearer/sum11` и `/auth/basic/bearer/sum12`
+требуют Bearer. Digest использует MD5 и `qop=auth`. При отсутствующем
+или неверном заголовке фикстура возвращает 401 с `WWW-Authenticate`.
+При отсутствии переменных для выбранной схемы защищённая стадия возвращает
+503. Заголовок `Authorization` в ledger не пишется.
+
+Для защищённых маршрутов добавьте искусственные ASCII-значения в существующий
+`admin.env`, который уже передаётся Docker через `--env-file`.
+
+| Стадия | Basic и Digest | Bearer |
+|---|---|---|
+| Получение WSDL | `FIXTURE_SOAP_WSDL_USERNAME`, `FIXTURE_SOAP_WSDL_PASSWORD` | `FIXTURE_SOAP_WSDL_TOKEN` |
+| Вызов операции | `FIXTURE_SOAP_OPERATION_USERNAME`, `FIXTURE_SOAP_OPERATION_PASSWORD` | `FIXTURE_SOAP_OPERATION_TOKEN` |
+
+Установите обновлённый `http_fixture.py` и пересоздайте контейнер
+приведённой выше командой `docker run`. SOAP обслуживается на внутреннем
+18080, ledger читается на admin-порту 18090. Для TLS-пробы используйте
+существующий `tls_base_url` и суффикс `/soap/sum.wsdl`. Порты 18443–18462
+пишут только TLS handshake, поэтому после проверки TLS для загрузки WSDL
+и вызова операции нужен HTTP data-порт.

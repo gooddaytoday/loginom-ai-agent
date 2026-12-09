@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Managed HTTP fixture for JavaScript Fetch acceptance (GitHub #69).
+"""Managed HTTP fixture for JavaScript Fetch and SOAP acceptance.
 
 Specification: docs/node-development/nodes/programming-javascript/fetch-fs-http-fixture.md
 Deployment:    scripts/node-acceptance/fixtures/README-http-fixture.md
@@ -31,6 +31,7 @@ from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from ipaddress import ip_address
 from urllib.parse import urlsplit
+from urllib.request import parse_http_list, parse_keqv_list
 from xml.etree import ElementTree
 from xml.sax.saxutils import quoteattr
 
@@ -50,7 +51,10 @@ SOAP_ENVELOPES = {'1.1': 'http://schemas.xmlsoap.org/soap/envelope/',
                   '1.2': 'http://www.w3.org/2003/05/soap-envelope'}
 SOAP_TYPES = {'1.1': 'text/xml', '1.2': 'application/soap+xml'}
 SOAP_PORTS = {'11': '1.1', '12': '1.2'}
-SOAP_WSDL_TYPES = '''
+SOAP_ENDPOINTS = {'sum': 'sum', 'malformed': 'malformed/soap', 'invalid': 'invalid/soap',
+                  'slow': 'slow/soap', 'dates': 'dates/soap'}
+SOAP_AUTH_PATH = re.compile(r'auth/(none|basic|digest|bearer)/(none|basic|digest|bearer)(\.wsdl|/sum(11|12))')
+SOAP_SUM_TYPES = '''
       <xsd:element name="Sum">
         <xsd:complexType><xsd:sequence>
           <xsd:element name="RequestId" type="xsd:string"/>
@@ -69,6 +73,27 @@ SOAP_WSDL_TYPES = '''
           <xsd:element name="RequestId" type="xsd:string"/>
         </xsd:sequence></xsd:complexType>
       </xsd:element>'''
+SOAP_DATES_TYPES = '''
+      <xsd:complexType name="DateGroup"><xsd:sequence>
+        <xsd:element name="Name" type="xsd:string"/>
+        <xsd:element name="Entry" maxOccurs="unbounded">
+          <xsd:complexType><xsd:sequence>
+            <xsd:element name="Date" type="xsd:date"/>
+            <xsd:element name="DateTime" type="xsd:dateTime"/>
+          </xsd:sequence></xsd:complexType>
+        </xsd:element>
+      </xsd:sequence></xsd:complexType>
+      <xsd:complexType name="DateBatch"><xsd:sequence>
+        <xsd:element name="RequestId" type="xsd:string"/>
+        <xsd:element name="Group" type="tns:DateGroup" minOccurs="0" maxOccurs="unbounded"/>
+      </xsd:sequence></xsd:complexType>
+      <xsd:element name="Dates" type="tns:DateBatch"/>
+      <xsd:element name="DatesResponse" type="tns:DateBatch"/>'''
+SOAP_DATES = (
+    ('zoned', (('2026-01-02Z', '2026-01-02T03:04:05Z'),
+               ('2026-01-03+03:00', '2026-01-03T03:04:05+03:00'))),
+    ('local', (('2026-01-04', '2026-01-04T03:04:05'),)),
+)
 
 ElementTree.register_namespace('t', SOAP_NS)
 for soap_port, soap_version in SOAP_PORTS.items():
@@ -79,75 +104,79 @@ def soap_tag(name):
     return f'{{{SOAP_NS}}}{name}'
 
 
-def sum_wsdl(endpoint):
+def soap_wsdl(endpoint, operation, query):
+    is_sum = operation == 'Sum'
+    schema = SOAP_SUM_TYPES if is_sum else SOAP_DATES_TYPES
+    fault_message = (
+        '\n  <message name="SumFault"><part name="detail" element="tns:SumFault"/></message>' if is_sum else ''
+    )
+    fault = '\n      <fault name="SumFault" message="tns:SumFault"/>' if is_sum else ''
     bindings = []
     ports = []
     for port in SOAP_PORTS:
         prefix = 'soap' + port
+        fault_binding = (
+            f'\n      <fault name="SumFault"><{prefix}:fault name="SumFault" use="literal"/></fault>' if is_sum else ''
+        )
         bindings.append(f'''
-  <binding name="Sum{port}" type="tns:SumPortType">
+  <binding name="{operation}{port}" type="tns:{operation}PortType">
     <{prefix}:binding style="document" transport="http://schemas.xmlsoap.org/soap/http"/>
-    <operation name="Sum">
-      <{prefix}:operation soapAction="{SOAP_NS}/Sum"/>
+    <operation name="{operation}">
+      <{prefix}:operation soapAction="{SOAP_NS}/{operation}"/>
       <input><{prefix}:body use="literal"/></input>
-      <output><{prefix}:body use="literal"/></output>
-      <fault name="SumFault"><{prefix}:fault name="SumFault" use="literal"/></fault>
+      <output><{prefix}:body use="literal"/></output>{fault_binding}
     </operation>
   </binding>''')
         ports.append(f'''
-    <port name="Sum{port}" binding="tns:Sum{port}">
-      <{prefix}:address location={quoteattr(endpoint + port)}/>
+    <port name="{operation}{port}" binding="tns:{operation}{port}">
+      <{prefix}:address location={quoteattr(endpoint + port + query)}/>
     </port>''')
     return f'''<?xml version="1.0" encoding="UTF-8"?>
 <definitions xmlns="http://schemas.xmlsoap.org/wsdl/"
              xmlns:xsd="http://www.w3.org/2001/XMLSchema"
              xmlns:soap11="http://schemas.xmlsoap.org/wsdl/soap/"
              xmlns:soap12="http://schemas.xmlsoap.org/wsdl/soap12/"
-             xmlns:tns="{SOAP_NS}" targetNamespace="{SOAP_NS}" name="SumService">
+             xmlns:tns="{SOAP_NS}" targetNamespace="{SOAP_NS}" name="{operation}Service">
   <types>
-    <xsd:schema targetNamespace="{SOAP_NS}" elementFormDefault="qualified">{SOAP_WSDL_TYPES}
+    <xsd:schema targetNamespace="{SOAP_NS}" elementFormDefault="qualified">{schema}
     </xsd:schema>
   </types>
-  <message name="SumInput"><part name="parameters" element="tns:Sum"/></message>
-  <message name="SumOutput"><part name="parameters" element="tns:SumResponse"/></message>
-  <message name="SumFault"><part name="detail" element="tns:SumFault"/></message>
-  <portType name="SumPortType">
-    <operation name="Sum">
-      <input message="tns:SumInput"/>
-      <output message="tns:SumOutput"/>
-      <fault name="SumFault" message="tns:SumFault"/>
+  <message name="{operation}Input"><part name="parameters" element="tns:{operation}"/></message>
+  <message name="{operation}Output"><part name="parameters" element="tns:{operation}Response"/></message>{fault_message}
+  <portType name="{operation}PortType">
+    <operation name="{operation}">
+      <input message="tns:{operation}Input"/>
+      <output message="tns:{operation}Output"/>{fault}
     </operation>
   </portType>{''.join(bindings)}
-  <service name="SumService">{''.join(ports)}
+  <service name="{operation}Service">{''.join(ports)}
   </service>
 </definitions>
 '''.encode()
 
 
-def soap_sum(request, response_body, request_id, version):
-    """Write a SumResponse or a declared SumFault. Return the HTTP status."""
+def soap_sum(request, response_body, request_id, version, invalid_total):
+    """Write a SumResponse or a declared SumFault. Return None for invalid XML values."""
     items = []
     for item in request.findall(soap_tag('Item')):
         raw = (item.text or '').strip()
         if not re.fullmatch(r'[+-]?[0-9]+', raw) or len(item):
-            return 400
+            return None
         # Bound conversions even when the XML includes long runs of leading zeros.
         digits = raw.lstrip('+-').lstrip('0')
         if len(digits) > 10:
-            return 400
+            return None
         value = int(digits or '0') * (-1 if raw.startswith('-') else 1)
         if not -2**31 <= value < 2**31:
-            return 400
+            return None
         items.append(value)
     total = sum(items)
     if any(item < 0 for item in items):
-        soap_sum_fault(response_body, request_id, version, 'NEGATIVE_ITEM', 'Item must be non-negative')
-        return 500
+        return soap_sum_fault(response_body, request_id, version, 'NEGATIVE_ITEM', 'Item must be non-negative')
     if total >= 2**31:
-        soap_sum_fault(response_body, request_id, version, 'TOTAL_OUT_OF_RANGE', 'Total exceeds xsd:int')
-        return 500
+        return soap_sum_fault(response_body, request_id, version, 'TOTAL_OUT_OF_RANGE', 'Total exceeds xsd:int')
     result = ElementTree.SubElement(response_body, soap_tag('SumResponse'))
-    ElementTree.SubElement(result, soap_tag('Total')).text = str(total)
+    ElementTree.SubElement(result, soap_tag('Total')).text = 'not-an-int' if invalid_total else str(total)
     ElementTree.SubElement(result, soap_tag('RequestId')).text = request_id
     return 200
 
@@ -168,6 +197,44 @@ def soap_sum_fault(response_body, request_id, version, code, message):
     result = ElementTree.SubElement(detail, soap_tag('SumFault'))
     ElementTree.SubElement(result, soap_tag('Code')).text = code
     ElementTree.SubElement(result, soap_tag('RequestId')).text = request_id
+    return 500 if version == '1.1' else 400
+
+
+def soap_dates(request, response_body, request_id):
+    result = ElementTree.SubElement(response_body, soap_tag('DatesResponse'))
+    ElementTree.SubElement(result, soap_tag('RequestId')).text = request_id
+    groups = request.findall(soap_tag('Group'))
+    if groups:
+        result.extend(groups)
+        return
+    for name, entries in SOAP_DATES:
+        group = ElementTree.SubElement(result, soap_tag('Group'))
+        ElementTree.SubElement(group, soap_tag('Name')).text = name
+        for date, date_time in entries:
+            entry = ElementTree.SubElement(group, soap_tag('Entry'))
+            ElementTree.SubElement(entry, soap_tag('Date')).text = date
+            ElementTree.SubElement(entry, soap_tag('DateTime')).text = date_time
+
+
+def digest_response_matches(value, method, uri, username, password, realm, nonce):
+    try:
+        params = parse_keqv_list(parse_http_list(value))
+    except (ValueError, IndexError):
+        return False
+    if (params.get('username') != username or params.get('realm') != realm
+            or params.get('nonce') != nonce or params.get('uri') != uri
+            or params.get('algorithm', 'MD5').lower() != 'md5' or params.get('qop') != 'auth'
+            or not params.get('cnonce') or not re.fullmatch(r'[0-9a-fA-F]{8}', params.get('nc', ''))
+            or not re.fullmatch(r'[0-9a-fA-F]{32}', params.get('response', ''))):
+        return False
+
+    def md5(value):
+        return hashlib.md5(value.encode()).hexdigest()
+
+    a1 = md5(f'{username}:{realm}:{password}')
+    a2 = md5(f'{method}:{uri}')
+    expected = md5(f"{a1}:{nonce}:{params['nc']}:{params['cnonce']}:auth:{a2}")
+    return hmac.compare_digest(params['response'].lower(), expected)
 
 
 def dumps(value):
@@ -616,16 +683,8 @@ class DataHandler(BaseHandler):
             names = list(methods) + (['HEAD'] if 'GET' in methods else [])
             return 405, b'{"error":"method_not_allowed"}', JSON_TYPE, (('Allow', ', '.join(names)),), 0
 
-        if suffix == '/soap/sum.wsdl':
-            refused = allow('GET')
-            if refused:
-                return refused
-            config = self.server.fixture.config
-            host = self.headers.get('Host') or f"{config['public_host']}:{self.server.server_port}"
-            return ok(sum_wsdl(f'http://{host}{base}/soap/sum'), 'text/xml; charset=utf-8')
-        soap_port = re.fullmatch(r'/soap/sum(11|12)', suffix)
-        if soap_port:
-            return allow('POST') or self.serve_soap(body, record, SOAP_PORTS[soap_port[1]])
+        if suffix.startswith('/soap/'):
+            return self.soap_route(base + '/soap/', suffix.removeprefix('/soap/'), url.query, body, record, allow)
 
         static = {'/orders': (200, ORDERS, JSON_TYPE), '/text': (200, TEXT, 'text/plain; charset=utf-8'),
                   '/binary': (200, BINARY, 'application/octet-stream'),
@@ -664,33 +723,116 @@ class DataHandler(BaseHandler):
                                                      'headers': record['headers']}))
         return ok(b'{"error":"not_found"}', status=404)
 
-    def serve_soap(self, body, record, version):
-        bad = 400, b'{"error":"invalid_soap_request"}', JSON_TYPE, (), 0
+    def soap_route(self, base, path, query, body, record, allow):
+        if path == 'broken.wsdl':
+            return allow('GET') or (500, b'{"error":"broken_wsdl"}', JSON_TYPE, (), 0)
+        auth = SOAP_AUTH_PATH.fullmatch(path)
+        if auth:
+            wsdl_mode, operation_mode, _, port = auth.groups()
+            if port:
+                return allow('POST') or self.serve_soap(body, record, SOAP_PORTS[port], 'sum', query, operation_mode)
+            endpoint = f'{base}auth/{wsdl_mode}/{operation_mode}/sum'
+            return allow('GET') or self.serve_wsdl(endpoint, 'sum', '', wsdl_mode)
+        if path.endswith('.wsdl'):
+            variant = path.removesuffix('.wsdl')
+            if variant in SOAP_ENDPOINTS:
+                return allow('GET') or self.serve_wsdl(base + SOAP_ENDPOINTS[variant], variant, query)
+        endpoint, port = path[:-2], path[-2:]
+        variant = endpoint.removesuffix('/soap')
+        if port in SOAP_PORTS and SOAP_ENDPOINTS.get(variant) == endpoint:
+            return allow('POST') or self.serve_soap(body, record, SOAP_PORTS[port], variant, query)
+        return 404, b'{"error":"not_found"}', JSON_TYPE, (), 0
+
+    def soap_delay(self, query):
+        raw = re.fullmatch(r'ms=([0-9]{1,6})', query or 'ms=3000')
+        if raw and int(raw[1]) <= self.server.fixture.config['max_slow_ms']:
+            return int(raw[1])
+        return None
+
+    def serve_wsdl(self, endpoint, variant, query, auth_mode='none'):
+        challenge = self.soap_auth('wsdl', auth_mode)
+        if challenge:
+            return challenge
+        suffix = ''
+        if variant == 'slow' and query:
+            if self.soap_delay(query) is None:
+                return 400, b'{"error":"bad_ms"}', JSON_TYPE, (), 0
+            suffix = '?' + query
+        config = self.server.fixture.config
+        host = self.headers.get('Host') or f"{config['public_host']}:{self.server.server_port}"
+        operation = 'Dates' if variant == 'dates' else 'Sum'
+        payload = soap_wsdl(f'http://{host}{endpoint}', operation, suffix)
+        return 200, payload, 'text/xml; charset=utf-8', (), 0
+
+    def soap_auth(self, phase, mode):
+        if mode == 'none':
+            return None
+        fixture = self.server.fixture
+        config = fixture.config['soap_auth'][phase]
+        scheme, _, value = self.headers.get('Authorization', '').partition(' ')
+        value = value.strip()
+        realm = 'loginom-soap-' + phase
+        challenge = f'{mode.title()} realm="{realm}"'
+        username, password, token = config['username'], config['password'], config['token']
+        configured = token if mode == 'bearer' else username and password
+        if not configured:
+            return 503, b'{"error":"soap_auth_not_configured"}', JSON_TYPE, (), 0
+        matched = False
+        if mode == 'digest':
+            # Scope fixture challenges to the method, phase and run-specific request target.
+            scope = f'{self.command} {realm} {self.path}'
+            nonce = hmac.new(fixture.soap_nonce_key, scope.encode(), hashlib.sha256).hexdigest()
+            challenge += f', nonce="{nonce}", algorithm=MD5, qop="auth"'
+            if scheme.lower() == mode:
+                matched = digest_response_matches(value, self.command, self.path, username, password, realm, nonce)
+        elif scheme.lower() == mode:
+            expected = base64.b64encode(f'{username}:{password}'.encode()) if mode == 'basic' else token.encode()
+            matched = hmac.compare_digest(value.encode(), expected)
+        if matched:
+            return None
+        return 401, b'{"error":"unauthorized"}', JSON_TYPE, (('WWW-Authenticate', challenge),), 0
+
+    def soap_request(self, body, record, operation):
         try:
             envelope = ElementTree.fromstring(body)
         except (ElementTree.ParseError, LookupError, ValueError):
-            return bad
+            return None
         for observed_version, namespace in SOAP_ENVELOPES.items():
             if envelope.tag == f'{{{namespace}}}Envelope':
                 record['soap_version'] = observed_version
-                break
-        if record['soap_version'] != version:
+                request = envelope.find(f'{{{namespace}}}Body/' + soap_tag(operation))
+                if request is not None:
+                    record['request_id'] = request.findtext(soap_tag('RequestId'))
+                return request
+        return None
+
+    def serve_soap(self, body, record, version, variant, query, auth_mode='none'):
+        operation = 'Dates' if variant == 'dates' else 'Sum'
+        request = self.soap_request(body, record, operation)
+        challenge = self.soap_auth('operation', auth_mode)
+        if challenge:
+            return challenge
+        bad = 400, b'{"error":"invalid_soap_request"}', JSON_TYPE, (), 0
+        request_id = record['request_id']
+        if request is None or record['soap_version'] != version or request_id is None:
             return bad
+        delay = self.soap_delay(query) if variant == 'slow' else 0
+        if delay is None:
+            return 400, b'{"error":"bad_ms"}', JSON_TYPE, (), 0
         ns = '{' + SOAP_ENVELOPES[version] + '}'
-        request = envelope.find(ns + 'Body/' + soap_tag('Sum'))
-        if request is None:
-            return bad
-        request_id = request.findtext(soap_tag('RequestId'))
-        record['request_id'] = request_id
-        if request_id is None:
-            return bad
         response = ElementTree.Element(ns + 'Envelope')
         response_body = ElementTree.SubElement(response, ns + 'Body')
-        status = soap_sum(request, response_body, request_id, version)
-        if status == 400:
-            return bad
+        if variant == 'dates':
+            soap_dates(request, response_body, request_id)
+            status = 200
+        else:
+            status = soap_sum(request, response_body, request_id, version, invalid_total=variant == 'invalid')
+            if status is None:
+                return bad
         payload = ElementTree.tostring(response, encoding='utf-8', xml_declaration=True)
-        return status, payload, SOAP_TYPES[version] + '; charset=utf-8', (), 0
+        if variant == 'malformed' and status == 200:
+            payload = payload.rsplit(b'</', 1)[0]  # remove the closing Envelope tag
+        return status, payload, SOAP_TYPES[version] + '; charset=utf-8', (), delay
 
 
 class AdminHandler(BaseHandler):
@@ -743,12 +885,18 @@ def config_from_env(env):
     token = env.get('FIXTURE_ADMIN_TOKEN', '')
     if len(token) < 16:
         raise SystemExit('FIXTURE_ADMIN_TOKEN must be set (at least 16 characters)')
+    soap_auth = {
+        phase: {field: env.get(f'FIXTURE_SOAP_{phase.upper()}_{field.upper()}', '')
+                for field in ('username', 'password', 'token')}
+        for phase in ('wsdl', 'operation')
+    }
     return {'bind': env.get('FIXTURE_BIND', '0.0.0.0'),
             'data_port': int(env.get('FIXTURE_DATA_PORT', '18080')),
             'admin_port': int(env.get('FIXTURE_ADMIN_PORT', '18090')),
             'tls_ports': parse_ports(env.get('FIXTURE_TLS_PORTS', '18443-18462')),
             'public_host': env.get('FIXTURE_PUBLIC_HOST', 'loginom-http-fixture'),
             'admin_token': token,
+            'soap_auth': soap_auth,
             'io_timeout': float(env.get('FIXTURE_IO_TIMEOUT', '30')),
             'reset_timeout': float(env.get('FIXTURE_RESET_TIMEOUT', '10')),
             'max_slow_ms': int(env.get('FIXTURE_MAX_SLOW_MS', '60000'))}
@@ -758,6 +906,7 @@ class Fixture:
     def __init__(self, config, certificate=None):
         self.config = config
         self.store = Store()
+        self.soap_nonce_key = secrets.token_bytes(32)
         hosts = [config['public_host'], 'localhost', '127.0.0.1']
         self.cert_pem, key_pem = certificate or generate_certificate(hosts)
         self.tls_context = server_context(self.cert_pem, key_pem)
