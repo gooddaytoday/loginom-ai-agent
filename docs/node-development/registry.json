@@ -7972,7 +7972,7 @@
           "evidence": []
         }
       },
-      "next_action": "Владелец утверждает критерии r01/r02, объём общих точек W1/W2 и SOAP-маршрут для этапа 1 по discovery и приёмочному комплекту.",
+      "next_action": "Реализовать этап 1 и зарегистрировать сценарии в run-check. Загрузка WSDL, Sum по строкам и группам, порт fault и ledger подтверждены нативно.",
       "plan": "nodes/integration-soaprequest/plan.md",
       "plan_status": "ready_for_development"
     },
