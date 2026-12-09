@@ -166,10 +166,10 @@ test('discovery preflight accepts admitted formats and keeps storage ownership a
  const {makeArtifactDiscoveryDownloadCode}=await import('../lib/artifact-discovery.mjs');
  const options={artifact:{name:'transactions.txt',upload:{directory:'/user'}},snapshot:{observation_root:{ref:'nav'},file_storage:{status:'observed',directory:'/user'},workflow_ref:{prefix:'MF;TF-2'}}};
  const callbacks={download:()=>{},reveal:()=>{}};
- for(const name of ['transactions.txt','transactions.TXT','sales.csv','sales.tsv','sales.xlsx','sales.XLSX','response.json','response.JSON',
+ for(const name of ['transactions.txt','transactions.TXT','sales.csv','sales.tsv','sales.xls','sales.xlsx','sales.XLSX','response.json','response.JSON',
   'service.wsdl','contract.XSD','transform.xslt','transform.xsl','response.xml'])
   assert.equal(typeof makeArtifactDiscoveryDownloadCode({...options,artifact:{...options.artifact,name}},callbacks),'string');
- for(const name of ['file.lgp','file.xls','file.xlsm','file.json.exe','file.txt.lgp','service.wsdl.exe'])
+ for(const name of ['file.lgp','file.xlsm','file.json.exe','file.txt.lgp','service.wsdl.exe'])
   assert.throws(()=>makeArtifactDiscoveryDownloadCode({...options,artifact:{...options.artifact,name}},callbacks));
  assert.throws(()=>makeArtifactDiscoveryDownloadCode({...options,snapshot:{...options.snapshot,file_storage:{status:'observed',directory:'/foreign'}}},callbacks));
 });

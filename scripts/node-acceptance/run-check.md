@@ -640,8 +640,8 @@ CSV и cold проверяют одну строку ErrorCode/HttpStatusCode, S
 | `soap-row-logging` | `requests.csv` | `sum.wsdl` |
 
 Поле `soap_wsdl` в сценарии задаёт путь WSDL относительно
-`https://soap.kartamyshev.dev/runs/{run_id}/soap`. Для пакета со сценарием
-`soap_wsdl` обязателен `--cold`. Без него `start` возвращает `SOAP_COLD_REQUIRED`.
+`https://soap.kartamyshev.dev/runs/{run_id}/soap`. Для сценариев с `soap_wsdl`
+или `soap_simulation` обязателен `--cold`. Без него `start` возвращает `SOAP_COLD_REQUIRED`.
 Перед setup раннер выделяет новый `run_id` и сбрасывает его ledger. В задании
 `{{SOAP_WSDL_URL}}` получает полный адрес WSDL, `{{SOAP_BASE_URL}}` — адрес
 каталога SOAP этой попытки, `{{SOAP_RUN_ID}}` — её `run_id`. Cold открывает
@@ -660,7 +660,7 @@ CSV и cold проверяют одну строку ErrorCode/HttpStatusCode, S
 сверяет вручную, вне автоматического PASS.
 
 Сценарии этапа 2 берут задания и ожидания из `acceptance/stage2/` того же
-узла. В имитациях `soap_wsdl` включает проверку портов через cold. Модель
+узла. В имитациях `soap_simulation` включает проверку портов через cold без URL WSDL. Модель
 получает указанные в таблице файлы штатной доставкой входов.
 
 | Сценарий | Входы | Источник ответа |
