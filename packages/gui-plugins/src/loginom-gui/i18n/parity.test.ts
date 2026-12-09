@@ -34,6 +34,8 @@ test("Russian catalog labels name the planned actions as in the prototype", () =
 test("Russian package actions and the public stand use the agreed labels", () => {
   expect(russianPlugin.composerImprove).toBe("Улучшить")
   expect(russianPlugin["catalog.item.package-improve.title"]).toBe(russianPlugin.composerImprove)
+  expect(russianPlugin.composerReview).toBe("Проверить пакет")
+  expect(russianPlugin["catalog.item.package-review.title"]).toBe(russianPlugin.composerReview)
   expect(russianPlugin["packageView.open"]).toBe("Посмотреть в Loginom")
   expect(russianPlugin["changes.loginom"]).toBe(russianPlugin["packageView.open"])
   expect(russianPlugin.publicStandDescription).toContain("app.loginom.ai — публичный стенд Loginom")

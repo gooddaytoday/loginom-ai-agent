@@ -26,7 +26,7 @@ import { batch, createMemo, createSignal, lazy, onCleanup, Show, Suspense, type 
 import { unwrap } from "solid-js/store"
 import setupAppVerified from "./app-verified"
 import closeConversation from "./close-conversation"
-import { improveAction, stageDEntriesEnabled } from "./catalog"
+import { improveAction, reviewAction, stageDEntriesEnabled } from "./catalog"
 import { registerComposer } from "./composer"
 import {
   DashboardLink,
@@ -59,6 +59,7 @@ import { ConversationSidebar, folderActivity, type SidebarText } from "./sidebar
 import { registerStartScreen } from "./start-screen"
 import setupPackageChanges from "./package-changes-renderer"
 import { createReplacementRequests } from "./package-changes-replacements"
+import { setupPackageReview } from "./package-review-renderer"
 import { registerStepFailure } from "./step-failure/register"
 import { createStepProtection } from "./step-busy"
 import { registerSteps } from "./step-renderer"
@@ -144,22 +145,28 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   registerSteps(ctx, protection, failure.confirmed, packageSchema)
   registerFilesAndSteps(ctx)
   setupPackageChanges(ctx, packageSchema, replacements, connection.packageViewConnection, connection.packageViewConnectionPending)
+  setupPackageReview(ctx, packageSchema, connection.packageViewConnection)
   closeConversation(ctx)
   registerNodeContext(ctx)
   setupTurnPresentation(ctx, failure.confirmed)
   windowSetup(ctx)
   packageWindows.open = registerPackageWindows(ctx, operationActive, packageSchema.openNode)
 
-  const [draftPrompt, setDraftPrompt] = createSignal<{ server: string; sessionID: string; prompt: string }>()
+  const [draftPrompt, setDraftPrompt] = createSignal<{
+    server: string
+    sessionID: string
+    prompt: string
+    skill?: typeof reviewAction.id
+  }>()
   const [opened, setOpened] = createSignal<{ server: string; sessionID: string; selection: RemotePackageSelection }>()
   const router = builtinContext(ctx).router
-  let openingImprove = false
+  let openingPackageAction = false
 
-  const openImprove = async (selection: RemotePackageSelection) => {
+  const openPackageAction = async (action: typeof reviewAction | typeof improveAction, selection: RemotePackageSelection) => {
     const server = ctx.servers.get(selection.connection.server)
 
-    if (!server || openingImprove) return
-    openingImprove = true
+    if (!server || openingPackageAction) return
+    openingPackageAction = true
 
     const signal = AbortSignal.any([ctx.signal, AbortSignal.timeout(15_000)])
     const path = router.path()
@@ -172,7 +179,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
       if (!directory) throw Error("Loginom conversation directory unavailable")
 
       const session = await server.client.session.create(
-        { title: `${ctx.t("composerImprove")} · ${selection.package.name}`, agent: "build", location: { directory } },
+        { title: `${ctx.t(action.packageLabel)} · ${selection.package.name}`, agent: "build", location: { directory } },
         { signal },
       )
 
@@ -181,7 +188,8 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
       setDraftPrompt({
         server: server.id,
         sessionID: session.id,
-        prompt: ctx.t("composerImprovePrompt", { path: JSON.stringify(selection.package.path) }),
+        prompt: ctx.t(`${action.packageLabel}Prompt`, { path: JSON.stringify(selection.package.path) }),
+        skill: action.id === reviewAction.id ? reviewAction.id : undefined,
       })
       builtinContext(ctx).tabs.open({ server: server.id, id: session.id }, {
         focus: true,
@@ -194,44 +202,61 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     } catch {
       if (!ctx.signal.aborted) ctx.toast.show({ variant: "error", title: ctx.t("failed") })
     } finally {
-      openingImprove = false
+      openingPackageAction = false
     }
   }
 
   createKeyed(ctx.use(PackagePicker), (picker) => {
     if (!stageDEntriesEnabled()) return
-    onCleanup(picker.register({
-      id: improveAction.id,
-      get title() {
-        return ctx.t("composerImprove")
-      },
-      get description() {
-        return ctx.t("catalog.item.package-improve.description")
-      },
-      run(input) {
-        if (input.kind === "loginom") void openImprove(input)
-      },
-    }))
+
+    for (const action of [reviewAction, improveAction]) {
+      onCleanup(picker.register({
+        id: action.id,
+        get title() {
+          return ctx.t(action.packageLabel)
+        },
+        get description() {
+          return ctx.t(`catalog.item.${action.id}.description`)
+        },
+        run(input) {
+          if (input.kind === "loginom") void openPackageAction(action, input)
+        },
+      }))
+    }
   })
 
-  createKeyed(
-    () => {
-      const draft = draftPrompt()
+  ctx.add(BuiltinSlot, {
+    at: "composer.above",
+    render(input) {
+      createKeyed(
+        () => {
+          const draft = draftPrompt()
 
-      if (!draft) return
-      const session = ctx.sessions.current()
+          if (!draft || input.isNewSession || input.server !== draft.server) return
+          const session = ctx.sessions.current()
 
-      if (session?.id !== draft.sessionID || session.server.id !== draft.server) return
-      const screen = ctx.screen.current()
+          if (session?.id !== draft.sessionID || session.server.id !== draft.server) return
+          const screen = ctx.screen.current()
 
-      if (screen) return { draft, screen }
+          if (screen) return { draft, screen }
+        },
+        ({ draft, screen }) => {
+          setDraftPrompt(undefined)
+
+          if (draft.skill && input.hasSkill(draft.skill)) {
+            input.appendSkillPrompt(draft.skill, draft.prompt)
+
+            return
+          }
+
+          screen.composer.insert(draft.prompt)
+          screen.composer.focus()
+        },
+      )
+
+      return null
     },
-    ({ draft, screen }) => {
-      setDraftPrompt(undefined)
-      screen.composer.insert(draft.prompt)
-      screen.composer.focus()
-    },
-  )
+  })
   ctx.add(ToolRenderer, {
     tool: "loginom_dock_prepare",
     get title() {

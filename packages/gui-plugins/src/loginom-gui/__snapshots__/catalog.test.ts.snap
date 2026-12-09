@@ -57,3 +57,56 @@ exports[`loginom-dashboard: catalog permissions and compatibility against the sh
   ],
 }
 `;
+
+exports[`package-review: catalog permissions and compatibility against the shipped skill 1`] = `
+{
+  "en": {
+    "can": "Read the scenario graph and node settings, explain findings, and suggest improvements.",
+    "cannot": "Edit or save the package, or run exports.",
+    "compatibility": "Saved packages on Loginom 7.4.2 servers.",
+  },
+  "frontmatter": [
+    "name: package-review",
+    "description: >-",
+    "  Проверяет пакет Loginom только для чтения в headless-браузере без изменений. Ищет ошибки логики и данных,",
+    "  возможности выделить подмодели, переменные, условия и циклы, проблемы читаемости. Публикует интерактивную карточку,",
+    "  где аналитик выбирает, что и как улучшить. «Проверь пакет», «проверить сценарий», «аудит пакета», «найди ошибки и что улучшить».",
+    "compatibility: Loginom AI Agent Desktop (Linux x64, Windows x64, macOS arm64) и standalone CLI; Loginom 7.4.2, headless-проверка пакета.",
+  ],
+  "ru": {
+    "can": "Прочитать схему и настройки узлов, объяснить замечания и предложить варианты улучшений.",
+    "cannot": "Изменять или сохранять пакет, запускать выгрузки.",
+    "compatibility": "Сохранённые серверные пакеты Loginom 7.4.2.",
+  },
+  "rules": [
+    "1. Инспектируй сохранённый пакет только через \`loginom_package_inspect({ path })\` по полному серверному пути \`.lgp\`. Это чтение через headless-браузер Loginom 7.4.2. Запрещены разбор \`.lgp\` как XML или ZIP, правки, сохранение и открытие видимого браузера. При \`LOGINOM_CONFIG_REQUIRED\` вызови \`loginom_connection_required\` и остановись.",
+  ],
+}
+`;
+
+exports[`workflow-refactor: catalog permissions and compatibility against the shipped skill 1`] = `
+{
+  "en": {
+    "can": "Fix errors, extract submodels, configure variables, and verify the result on a working copy.",
+    "cannot": "Save the working copy, replace the original package, or run exports without your consent.",
+    "compatibility": "Loginom 7.4.2 with the managed browser.",
+  },
+  "frontmatter": [
+    "name: workflow-refactor",
+    "description: >-",
+    "  Вносит выбранные улучшения в сценарий Loginom на рабочей копии в видимом браузере. Исправляет ошибки,",
+    "  улучшает читаемость, выделяет подмодели, переменные, условия и циклы с проверкой до и после и пошаговым контролем.",
+    "  «Внеси выбранные улучшения», «отрефактори сценарий», «упакуй в подмодель», «вынеси в переменные», «настрой условие/цикл».",
+    "compatibility: Loginom AI Agent Desktop (Linux x64, Windows x64, macOS arm64) и standalone CLI; Loginom 7.4.2, управляемый runtime user-v1.",
+  ],
+  "ru": {
+    "can": "Исправлять ошибки, выделять подмодели, настраивать переменные и проверять результат на рабочей копии.",
+    "cannot": "Сохранять рабочую копию, заменять исходный пакет или запускать выгрузки без вашего согласия.",
+    "compatibility": "Loginom 7.4.2 с управляемым браузером.",
+  },
+  "rules": [
+    "2. Работай в видимом браузере Loginom на рабочей копии. Вызови \`loginom_dock_prepare({ intent: "open_package", package_path, copy_for_edit: true })\` или продолжи рабочую копию этого же пакета, уже открытую в текущем runtime. Перед каждым шагом прочитай актуальный граф и учти ручные правки аналитика. При \`LOGINOM_CONFIG_REQUIRED\` вызови \`loginom_connection_required\` и остановись.",
+    "Не сохраняй и не заменяй исходный пакет автоматически. Выбор «Сохранить», «Заменить» или «Отменить» оставь аналитику в карточке «Изменения пакета».",
+  ],
+}
+`;

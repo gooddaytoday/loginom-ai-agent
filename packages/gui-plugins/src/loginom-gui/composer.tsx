@@ -10,7 +10,7 @@ import { Button } from "@opencode/ui/button"
 import { Icon } from "@opencode/ui/icon"
 import { IconButton } from "@opencode/ui/icon-button"
 import { createMemo, createSignal, For, onCleanup, Show, type Accessor, type Signal } from "solid-js"
-import { improveAction, stageDEntriesEnabled, upcomingPackageActions } from "./catalog"
+import { improveAction, reviewAction, stageDEntriesEnabled, upcomingPackageActions } from "./catalog"
 import type { PackageAction, PackageSelection, RemotePackageSelection } from "./contract"
 import type definition from "./index"
 import { readPackageFile } from "./local-package"
@@ -259,19 +259,25 @@ export function registerComposer(
 
                   if (current && ctx.sessions.current()?.visit !== current.visit) return
 
-                  if (action.id === improveAction.id) {
-                    const prompt = ctx.t("composerImprovePrompt", { path: JSON.stringify(entry.package.path) })
+                  if (action.id === reviewAction.id || action.id === improveAction.id) {
+                    const review = action.id === reviewAction.id
+                    const prompt = ctx.t(review ? "composerReviewPrompt" : "composerImprovePrompt", {
+                      path: JSON.stringify(entry.package.path),
+                    })
+                    const candidates = review ? [reviewAction.id] : ["workflow-refactor", "loginom-automation"]
+                    const skill = candidates.find((id) => input.hasSkill(id))
+
+                    if (skill) {
+                      input.appendSkillPrompt(skill, prompt)
+
+                      return
+                    }
+
                     const screen = !input.isNewSession && ctx.screen.current()
 
                     if (screen) {
                       screen.composer.insert(prompt)
                       screen.composer.focus()
-
-                      return
-                    }
-
-                    if (input.hasSkill("loginom-automation")) {
-                      input.appendSkillPrompt("loginom-automation", prompt)
 
                       return
                     }

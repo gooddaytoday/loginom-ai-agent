@@ -222,7 +222,15 @@ export default function CatalogPage() {
         use={() => {
           dialog.close()
 
-          ctx.layout.draft({ prompt: t(`catalog.item.${item.id}.draft`) })
+          const prompt = t(`catalog.item.${item.id}.draft`)
+
+          if (item.id === "package-review" || item.id === "workflow-refactor") {
+            builtinContext(ctx).layout.draft({ prompt, skill: { id: item.id, name: item.id } })
+
+            return
+          }
+
+          ctx.layout.draft({ prompt })
         }}
       />
     ))

@@ -554,8 +554,10 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], replacements
         if (comparison?.key === key && comparison.client === session.server.client) return comparison.actions
       }
     },
-    openPackage: (session: MountedSession, path: string, connection: { generation: number }) =>
-      openVisit({ serverID: session.server.id, path, generation: connection.generation, returnSessionID: session.id }),
+    openPackage(session: MountedSession, path: string, connection: { generation: number } | undefined = connected(session.server.id)) {
+      if (connection)
+        openVisit({ serverID: session.server.id, path, generation: connection.generation, returnSessionID: session.id })
+    },
     openNode: (session: MountedSession, node: StepNode | string, preview?: SchemaPreview, button?: HTMLButtonElement) =>
       open(session, Predicate.isString(node) ? { targetGuid: node } : { node }, { preview, button }),
     canOpen(sessionKey: string | undefined, node: StepNode) {
