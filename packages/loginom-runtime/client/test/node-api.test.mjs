@@ -13,8 +13,9 @@ test('model schema inventory pins W1 variable inputs and excludes private cold w
  // LAB-2021 adds the graph-only mode and its empty request constraints.
  // #1383 expands composite_names guidance (+112 full, 0 compact).
  // LAB-4315 registers the SOAP node and parameters.soap for apply and resume.
+ // LAB-4326 extends parameters.soap with response and diagnostics in the full schema.
  for(const [tools,bytes,hash] of [
-  [nodeApiTools,210964,'a6fb34e8a3ab90bab10aaa07e61d3581d411a6ceca3b53cd8e64d559362c5aae'],
+  [nodeApiTools,217004,'7a47f0f1bae791417b0480f2b401228c1a36fa7f89ad33afa526b67ac18704f8'],
   [nodeApiTools.map(userNodeTool),14866,'2bf9b9f3a8a5b052163f09b21d349b6f521f40f4731d99029ac1555e76eacf16'],
  ]){
   const json=JSON.stringify(tools.map(t=>t.inputSchema));
