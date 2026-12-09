@@ -53,6 +53,44 @@ export function redactInspectUrl(value) {
   return safeSources.join('|');
 }
 
+const filterRelationLabels = {
+  0: '<', 1: '<=', 2: '>', 3: '>=', 4: '=', 5: '!=', 6: 'is_null', 7: 'is_not_null',
+  8: 'between', 9: 'not_between', 10: 'in', 11: 'not_in', 12: 'like', 13: 'not_like',
+  14: 'starting_with', 15: 'not_starting_with', 16: 'ending_with', 17: 'not_ending_with',
+  18: 'first_period', 19: 'not_first_period', 20: 'last_period', 21: 'not_last_period',
+  22: 'is_true', 23: 'is_false',
+};
+const concatenationLabels = {0: 'AND', 1: 'OR'};
+const usageTypeLabels = {
+  0: 'unused', 1: 'excluded', 2: 'useless', 3: 'active', 4: 'predicted',
+  5: 'key', 6: 'group', 7: 'measure', 8: 'transaction', 9: 'item',
+};
+const dataTypeLabels = {
+  0: 'undefined', 1: 'boolean', 2: 'datetime', 3: 'float', 4: 'integer', 5: 'string', 6: 'variant',
+};
+const sortDirectionLabels = {0: 'ASC', 1: 'DESC'};
+
+function enrichSettingRow(sectionKey, row) {
+  const enriched = {...row};
+  if (sectionKey === 'conditions') {
+    if (typeof row.relationType === 'number' && row.relationType in filterRelationLabels)
+      enriched.relationLabel = filterRelationLabels[row.relationType];
+    if (typeof row.concatenationType === 'number' && row.concatenationType in concatenationLabels)
+      enriched.concatenationLabel = concatenationLabels[row.concatenationType];
+  }
+  if (sectionKey === 'columns') {
+    if (typeof row.usageType === 'number' && row.usageType in usageTypeLabels)
+      enriched.usageLabel = usageTypeLabels[row.usageType];
+    if (typeof row.dataType === 'number' && row.dataType in dataTypeLabels)
+      enriched.dataTypeLabel = dataTypeLabels[row.dataType];
+  }
+  if (sectionKey === 'sortingColumns') {
+    if (typeof row.sortDirection === 'number' && row.sortDirection in sortDirectionLabels)
+      enriched.sortDirectionLabel = sortDirectionLabels[row.sortDirection];
+  }
+  return enriched;
+}
+
 export function normalizePackageInspection(raw) {
   const inspection = record(raw);
   if (typeof inspection.isModified !== 'boolean' || typeof inspection.truncated !== 'boolean') throw invalidInspection();
@@ -105,7 +143,9 @@ export function normalizePackageInspection(raw) {
       inputPorts: ports(value.inputPorts),
       outputPorts: ports(value.outputPorts),
       settings: settingsRecord(value.settings, (item, key) => Array.isArray(item)
-        ? limit(item, 64).map(row => row && typeof row === 'object' ? settingsRecord(row, settingsValue) : settingsValue(row, key))
+        ? limit(item, 64).map(row => row && typeof row === 'object'
+            ? enrichSettingRow(key, settingsRecord(row, settingsValue))
+            : settingsValue(row, key))
         : settingsValue(item, key)),
     };
   };

@@ -105,6 +105,38 @@ test("validates inspection shape, redacts the payload and computes recursive gra
   assert.throws(() => normalizePackageInspection(inspection([workflow({ nodes: [null] })])))
 })
 
+test("enriches verified Loginom 7.4.2 enum codes with human-readable labels", () => {
+  const filter = node(1, {
+    label: "Фильтр по дате",
+    settings: {
+      conditions: [
+        { name: "Data", relationType: 3, concatenationType: 0, compareValue: "2026-01-01" },
+        { name: "Data", relationType: 1, concatenationType: 1, compareValue: "2026-10-31" },
+      ],
+    },
+  })
+  const group = node(2, {
+    label: "Выручка по городам",
+    settings: {
+      columns: [
+        { name: "Gorod", usageType: 6, dataType: 5 },
+        { name: "Vyruchka", usageType: 7, dataType: 4 },
+      ],
+      sortingColumns: [{ name: "Vyruchka", sortDirection: 1 }],
+    },
+  })
+  const result = normalizePackageInspection(inspection([workflow({ nodes: [filter, group] })]))
+  assert.equal(result.modules[0].workflow.nodes[0].settings.conditions[0].relationLabel, ">=")
+  assert.equal(result.modules[0].workflow.nodes[0].settings.conditions[0].concatenationLabel, "AND")
+  assert.equal(result.modules[0].workflow.nodes[0].settings.conditions[1].relationLabel, "<=")
+  assert.equal(result.modules[0].workflow.nodes[0].settings.conditions[1].concatenationLabel, "OR")
+  assert.equal(result.modules[0].workflow.nodes[1].settings.columns[0].usageLabel, "group")
+  assert.equal(result.modules[0].workflow.nodes[1].settings.columns[0].dataTypeLabel, "string")
+  assert.equal(result.modules[0].workflow.nodes[1].settings.columns[1].usageLabel, "measure")
+  assert.equal(result.modules[0].workflow.nodes[1].settings.columns[1].dataTypeLabel, "integer")
+  assert.equal(result.modules[0].workflow.nodes[1].settings.sortingColumns[0].sortDirectionLabel, "DESC")
+})
+
 test("fits the UTF-8 byte budget while retaining graph identity and export evidence", () => {
   const details = "Описание строки\n".repeat(320)
   const nodes = Array.from({ length: MAX_INSPECT_NODES }, (_, index) => node(index + 1, {
@@ -312,7 +344,7 @@ test("reads bounded native setting records independently of missing optional pro
   const result = await inspectStoredPackage(fixture.page, options())
 
   assert.deepEqual(result.modules[0].workflow.nodes.map((entry) => entry.settings), [
-    { conditions: [{ name: "total", displayName: "Total", relationType: 3, compareValue: 100, caseSensitive: false }] },
+    { conditions: [{ name: "total", displayName: "Total", relationType: 3, relationLabel: ">=", compareValue: 100, caseSensitive: false }] },
     { sortingColumns: [{ name: "date", displayName: "Date" }] },
     { scriptLength: script.length, scriptPreview: script.slice(0, 400) },
   ])
