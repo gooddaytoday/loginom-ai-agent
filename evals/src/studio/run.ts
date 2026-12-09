@@ -5,6 +5,7 @@ const cases = [
   { id: "FILES-01", area: "storage" },
   { id: "SCN-02", area: "scenario-canvas" },
   { id: "SCN-03", area: "scenario-canvas" },
+  { id: "SCN-05", area: "scenario-canvas" },
 ] as const
 
 async function main() {

@@ -5,7 +5,7 @@ import { pathToFileURL } from "node:url"
 import { randomUUID } from "node:crypto"
 import { placeScenarioNodes, readScenarioGraph } from "./scn-02-ui.mjs"
 
-export async function buildRemovalFixture(account, packagePath, resourceRoot, onStep) {
+export async function buildLinkedScenarioFixture(account, packagePath, resourceRoot, onStep, readGraph = readScenarioGraph) {
   const { loginBrowser, loginomAddress } = await import(pathToFileURL(path.join(resourceRoot, "runtime/src/connection-check.mjs")).href)
   const { browser } = JSON.parse(await readFile(path.join(resourceRoot, "resource-manifest.json"), "utf8"))
   const profile = await mkdtemp(path.join(tmpdir(), "studio-removal-fixture-"))
@@ -16,13 +16,13 @@ export async function buildRemovalFixture(account, packagePath, resourceRoot, on
       browserPath: path.join(resourceRoot, browser), profile, candidate: account, keepOpen: true, headless: true,
     })
     context = connection.context
-    return await prepareRemovalPackage(context.pages()[0], loginomAddress(account.url), account.username, packagePath, resourceRoot, onStep)
+    return await prepareLinkedPackage(context.pages()[0], loginomAddress(account.url), account.username, packagePath, resourceRoot, onStep, readGraph)
   } finally {
     try { await context?.close() } finally { await rm(profile, { recursive: true, force: true }) }
   }
 }
 
-async function prepareRemovalPackage(page, loginomUrl, account, packagePath, resourceRoot, onStep) {
+async function prepareLinkedPackage(page, loginomUrl, account, packagePath, resourceRoot, onStep, readGraph) {
   const root = path.join(resourceRoot, "runtime")
   const load = name => import(pathToFileURL(path.join(root, "client/lib", name)).href)
   const { makeWorkspacePrepareCode } = await load("workspace.mjs")
@@ -77,7 +77,7 @@ async function prepareRemovalPackage(page, loginomUrl, account, packagePath, res
   const saved = await runtime.run("package.save_checkpoint", { path: packagePath, conflict_policy: "fail" }, { operationId: "fixture-save" })
   if (saved.status !== "SUCCEEDED") throw Error("STUDIO_FILE_FIXTURE_SAVE_FAILED")
   onStep("read the initial graph independently")
-  const graph = await readScenarioGraph(page)
+  const graph = await readGraph(page)
   onStep("close the saved fixture and sign out")
   const tid = key => page.locator(`[data-tid=${JSON.stringify(key)}]:visible`).first()
   await tid("MF;cntMain;tlbMainToolbar;btnAvatar").click()

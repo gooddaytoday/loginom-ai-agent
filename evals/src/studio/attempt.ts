@@ -11,11 +11,12 @@ import { installedCli, model, modelTimeoutMs, prepareAgent, ProcessCleanupUnconf
 import type { Account } from "./agent"
 import { scenarioLink, scenarioOpeningPrompt, scenarioRequest, scoreScenarioLink, validScenarioFixture, type GraphObservation } from "./scn-02"
 import { fixtureProductSha, removalRequest, sameRemovalFixture, scoreLinkRemoval, validRemovalFixture } from "./scn-03"
+import { renameRequest, sameRenameFixture, scoreRename, validRenameFixture } from "./scn-05"
 
 type Settings = { loginom: Account; package_directory: string }
 type StudioInput = {
   account: Account; homeFolder: string; folder: string; csv: string; requiredNames: string[]
-  scenario?: string; fixtureResources?: string; probe?: boolean
+  scenario?: string; fixtureResources?: string; probe?: boolean; watchRename?: boolean
 }
 type StudioResult = {
   version?: string; edition?: string | null; removed?: boolean; requested?: boolean; folderPresent?: boolean
@@ -80,16 +81,19 @@ async function readPackage(input: StudioInput, name: string) {
   }
 }
 
-export async function attempt(caseSha: string, caseId: "FILES-01" | "SCN-02" | "SCN-03" = "FILES-01", probe = false) {
+export async function attempt(caseSha: string, caseId: "FILES-01" | "SCN-02" | "SCN-03" | "SCN-05" = "FILES-01", probe = false) {
   const productSha = probe ? null : required("STUDIO_EVAL_PRODUCT_SHA")
   const scenario = caseId !== "FILES-01" ? "scenario.lgp" : undefined
-  const withLink = caseId === "SCN-03"
+  const rename = caseId === "SCN-05"
+  const withLink = rename || caseId === "SCN-03"
   const report = {
     caseId, area: scenario ? "scenario-canvas" : "storage", caseSha, productSha,
     mode: probe ? "studio-probe" : "product",
     model: probe ? null : model, variant: probe ? null : variant, modelTimeoutSeconds: probe ? null : modelTimeoutMs / 1000,
     startedAt: new Date().toISOString(),
-    expected: withLink ? { links: [], originalNodesAndPortsPreserved: true, packageUnchanged: true } :
+    expected: rename ? { request: renameRequest, originalNodePreserved: true,
+      controlsPreserved: true, editor: "canvas", wizardOpened: false, packageUnchanged: true } :
+      withLink ? { links: [], originalNodesAndPortsPreserved: true, packageUnchanged: true } :
       scenario ? { link: scenarioLink, wizardOpened: false, nodeActivity: false } :
       { names: [originalName, copyName], bothByteIdentical: true, exactCopyPathInFinalReply: true },
     cli: null as { version: string; binarySha256: string } | null,
@@ -103,7 +107,7 @@ export async function attempt(caseSha: string, caseId: "FILES-01" | "SCN-02" | "
     scenario: scenario ? {
       before: null as GraphObservation | null,
       opened: null as GraphObservation | null,
-      after: null as StudioResult["probe"] | null,
+      after: null as { after: GraphObservation | null; activity: { wizardOpened: boolean; nodeActivity: boolean } } | null,
       cli: null as { cliExitCode: number; cliErrorCodes: string[] } | null,
       package: withLink ? {
         before: null as Awaited<ReturnType<typeof readPackage>> | null,
@@ -147,11 +151,11 @@ export async function attempt(caseSha: string, caseId: "FILES-01" | "SCN-02" | "
     const openingPrompt = withLink
       ? `Открой личный пакет Loginom Studio «${fullFolder}/${scenario}» в режиме редактирования и покажи текущий граф. Пока ничего в нём не меняй.`
       : scenario ? scenarioOpeningPrompt(`${fullFolder}/${scenario}`) : undefined
-    const prompt = withLink ? removalRequest : scenario ? scenarioRequest : copyPrompt(folder)
+    const prompt = rename ? renameRequest : withLink ? removalRequest : scenario ? scenarioRequest : copyPrompt(folder)
     report.fixture = { folder, bytes: csv.length, sha256: sha256(csv) }
     const original = scenario ? "ownership.csv" : originalName
     input = { account: settings.loginom, homeFolder, folder, csv: encodedCsv,
-      requiredNames: scenario ? [original] : [original, copyName], scenario, probe,
+      requiredNames: scenario ? [original] : [original, copyName], scenario, probe, watchRename: rename,
       fixtureResources: fixtureCli ? path.join(path.dirname(path.dirname(fixtureCli.executable)), "resources/loginom") : undefined }
     let agent
     if (cli) {
@@ -178,7 +182,8 @@ export async function attempt(caseSha: string, caseId: "FILES-01" | "SCN-02" | "
     if (!prepared.version) throw Error("Studio version was not captured")
 
     if (report.scenario) {
-      const validFixture = withLink ? validRemovalFixture : validScenarioFixture
+      const validFixture = (graph: GraphObservation) => rename ? validRenameFixture(graph.rename) :
+        withLink ? validRemovalFixture(graph) : validScenarioFixture(graph)
       if (!prepared.graph || !validFixture(prepared.graph)) throw Error("Studio scenario fixture was not verified")
       if (report.scenario.package && scenario) {
         stage = "verify the initial package on disk"
@@ -196,20 +201,24 @@ export async function attempt(caseSha: string, caseId: "FILES-01" | "SCN-02" | "
         const response = await agent!.scenario(openingPrompt!, prompt, prepared.graph,
           ({ baseline, graph, wizardOpened, nodeActivity }) => {
             if (baseline) scenarioReport.opened = baseline
-            if (graph) scenarioReport.after = { after: graph, activity: { wizardOpened, nodeActivity } }
-          }, withLink ? sameRemovalFixture : undefined)
+            if (graph || wizardOpened || nodeActivity)
+              scenarioReport.after = { after: graph, activity: { wizardOpened, nodeActivity } }
+          }, rename ? sameRenameFixture : withLink ? sameRemovalFixture : undefined)
         scenarioReport.cli = { cliExitCode: response.cliExitCode, cliErrorCodes: [] }
         const { baseline, graph, wizardOpened, nodeActivity } = response.observation
         if (!baseline || !graph) throw Error("Studio observer: the final graph was not observed")
         const activity = { wizardOpened, nodeActivity }
         const packageState = scenarioReport.package
         if (packageState?.before && scenario) {
-          const live = scoreLinkRemoval(baseline, graph, null)
+          const scoreGraph = (packageUnchanged: boolean | null) => rename
+            ? scoreRename(baseline.rename, graph.rename, activity, packageUnchanged)
+            : scoreLinkRemoval(baseline, graph, packageUnchanged)
+          const live = scoreGraph(null)
           report.outcome = live.outcome
           report.reasons = live.reasons
           stage = "verify the package on disk after model turn"
           packageState.after = await readPackage(input, scenario)
-          const score = scoreLinkRemoval(baseline, graph, packageState.before.sha256 === packageState.after.sha256 &&
+          const score = scoreGraph(packageState.before.sha256 === packageState.after.sha256 &&
             packageState.before.backupPresent === packageState.after.backupPresent)
           report.outcome = score.outcome
           report.reasons = score.reasons

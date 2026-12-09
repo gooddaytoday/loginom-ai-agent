@@ -84,7 +84,7 @@ export async function runScenarioTui<Result extends TuiResult>(input: {
       throw Error("Studio observer: CLI turn did not complete before readback")
     }
     await awaitTurn(1)
-    const witness = await beginStudioObservation(display)
+    const witness = await beginStudioObservation(display, Boolean(input.fixture.rename))
     input.onObservation({ baseline: witness.baseline, graph: null, wizardOpened: false, nodeActivity: false })
     if (!(input.matchesFixture ?? sameScenarioFixture)(input.fixture, witness.baseline))
       throw Error("Studio observer: different scenario opened in CLI")

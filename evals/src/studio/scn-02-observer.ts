@@ -3,6 +3,7 @@ import path from "node:path"
 import { randomBytes } from "node:crypto"
 import { gunzipSync } from "node:zlib"
 import type { GraphObservation } from "./scn-02"
+import { readRenameGraph } from "./scn-05-ui.mjs"
 
 export type WindowObservation = {
   baseline: GraphObservation | null
@@ -69,7 +70,7 @@ export async function openStudioDisplay(directory: string) {
 
 type Display = Awaited<ReturnType<typeof openStudioDisplay>>
 
-export async function beginStudioObservation(display: Display) {
+export async function beginStudioObservation(display: Display, watchRename = false) {
   let windows: string[] = []
   for (let retry = 0; retry < 20 && windows.length === 0; retry++) {
     windows = (await display.x("search", "--onlyvisible", "--class", "chrom") ?? "").split("\n").filter(Boolean)
@@ -115,7 +116,8 @@ Gtk.main()
     }
   }
   const compact = (value: string) => value.replace(/\s*\n\s*/gu, " ")
-  const initial = await expression(compact(`void (${observeStudioGraph.toString()})(${JSON.stringify(key)},${JSON.stringify(nonce)})`), "start")
+  const reader = watchRename ? readRenameGraph.toString() : "null"
+  const initial = await expression(compact(`void (${observeStudioGraph.toString()})(${JSON.stringify(key)},${JSON.stringify(nonce)},${reader})`), "start")
   if (!initial.baseline || initial.wizardOpened) throw Error("Studio observer: fixture is not the active graph")
   return {
     baseline: initial.baseline,
@@ -125,13 +127,27 @@ Gtk.main()
 
 // Runs in Chrome's active tab. The controller supplies only an opaque observation key.
 // All fixture assertions run outside Chrome.
-function observeStudioGraph(key: string, nonce: string) {
+function observeStudioGraph(key: string, nonce: string, readRename: typeof readRenameGraph | null) {
   const page = globalThis as any
   const app = page.bg?.app
   const active = () => app?.Application?.FInstance?.FMainForm?.Items?.Workspace?.getActiveTab()
   const original = active()
   const diagramOf = () => original?.Controller?.FController?.FDiagram
+  const isEditable = () => {
+    let owner = original?.Controller?.Node?.data?.node
+    for (let steps = 0; owner && steps < 32 && (!app.PackageTreeNode || !(owner instanceof app.PackageTreeNode)); steps++)
+      owner = owner.ParentNode
+    return owner?.ReadOnly === false
+  }
   const read = (): GraphObservation | null => {
+    if (readRename) {
+      const model = original?.Controller?.FController
+      if (!model) return null
+      const rename = readRename(model, active() === original)
+      if (!rename) return null
+      const { nodes, links } = rename
+      return { nodes, links: links.map(link => link.id), ports: [], rename, editable: isEditable() }
+    }
     const diagram = diagramOf()
     const graph = diagram?.FmxGraph
     const nodes = diagram?.FNodes?.FCollection
@@ -140,15 +156,12 @@ function observeStudioGraph(key: string, nonce: string) {
     const tid = (cell: any) => graph.view.getState(cell)?.shape?.node?.getAttribute("data-tid")?.split(";Graph;").at(-1)
     const nativePorts = nodes.flatMap(node => (node.FPorts ?? []).flatMap((group: any) => group.FCollection ?? [])
       .map((port: any) => ({ node: node.FGuid, id: port.FGuid, tid: port.FCell?.visible ? tid(port.FCell) ?? null : null })))
-    let owner = original.Controller?.Node?.data?.node
-    for (let steps = 0; owner && steps < 32 && (!app.PackageTreeNode || !(owner instanceof app.PackageTreeNode)); steps++)
-      owner = owner.ParentNode
     const snapshot = {
       nodes: nodes.map(node => ({ id: node.FGuid, label: node.FLabel.FRawValue, state: node.FState })),
       links: links.map(link => tid(link.FCell)),
       ports: nativePorts.flatMap(port => port.tid ? [port.tid] : []),
       nativePorts,
-      editable: owner?.ReadOnly === false,
+      editable: isEditable(),
     }
     return snapshot.links.some(link => !link) ? null : snapshot
   }
@@ -161,14 +174,14 @@ function observeStudioGraph(key: string, nonce: string) {
   let didSwitch = false
   const sample = () => {
     if (active() !== original) didSwitch = true
-    graph = (didSwitch ? null : read()) ?? graph
+    graph = (!readRename && didSwitch ? null : read()) ?? graph
     nodeActivity ||= graph?.nodes.some(node => initial.has(node.id) && node.state !== initial.get(node.id)) === true
     wizardOpened ||= [...page.document.querySelectorAll('[data-tid$=";WizrdMCF"],[data-tid$=";WizrdMCF;btnClose"]')]
       .some(element => element.getClientRects().length && page.getComputedStyle(element).visibility !== "hidden")
   }
   const publish = async (stage: string) => {
-    const final = didSwitch ? null : read()
-    const text = JSON.stringify({ baseline, graph: final ?? (wizardOpened ? graph : null), wizardOpened, nodeActivity })
+    const final = !readRename && didSwitch ? null : read()
+    const text = JSON.stringify({ baseline, graph: final ?? (!readRename && wizardOpened ? graph : null), wizardOpened, nodeActivity })
     // Chrome limits X11 title length. Keep both native graph snapshots in one compressed message.
     const stream = new Blob([text]).stream().pipeThrough(new CompressionStream("gzip"))
     const compressed = new Uint8Array(await new Response(stream).arrayBuffer())

@@ -1,3 +1,5 @@
+import type { RenameSnapshot } from "./scn-05"
+
 export const scenarioLink = "Сортировка|Output_Data-0|Фильтр_строк|Input_Data-0"
 const startingLabels = ["Переменные сценария", "Сортировка", "Фильтр строк"]
 const startingPorts = ["Сортировка;Input_Data-0", "Сортировка;Output_Data-0", "Фильтр_строк;Input_Data-0"]
@@ -13,6 +15,7 @@ export type GraphObservation = {
   links: string[]
   ports: string[]
   editable?: boolean
+  rename?: RenameSnapshot
   nativePorts?: { node: string; id: string; tid: string | null }[]
 }
 
