@@ -1,0 +1,79 @@
+{
+  "items.csv": {
+    "sha256": "df1302255a6f81c94658e3f4bb3418be524fa7fc742ce7899488681b96f422cd",
+    "bytes": 26,
+    "rows": 2,
+    "encoding": "UTF-8",
+    "delimiter": ",",
+    "header": [
+      "RequestId",
+      "Item"
+    ],
+    "types": {
+      "RequestId": "string",
+      "Item": "integer"
+    }
+  },
+  "access.template.csv": {
+    "sha256": "675830858905f2e51955f3760d0910d1e42f1c5a49f62202570f4a429fea5c8d",
+    "rendered_as": "data/access.csv",
+    "note": "rendered per run from soap-fixture.vars (envsubst); the rendered file is never committed"
+  },
+  "scenarios": {
+    "username-password": {
+      "run_id": "s3a-username-password",
+      "wsdl_url": "http://soap.kartamyshev.dev/runs/s3a-username-password/soap/auth/none/basic.wsdl",
+      "access_rows": [
+        "operation"
+      ],
+      "ledger_proposal": "GET .wsdl 200; на каждую строку POST /sum11: 401 (вызов-вызов) → 200, без 401 после 200",
+      "label": "Сумма: логин и пароль"
+    },
+    "basic": {
+      "run_id": "s3a-basic",
+      "wsdl_url": "http://soap.kartamyshev.dev/runs/s3a-basic/soap/auth/none/basic.wsdl",
+      "access_rows": [
+        "operation"
+      ],
+      "ledger_proposal": "GET .wsdl 200; на каждую строку ровно один POST /sum11 200, ни одного 401 (упреждающий Basic)",
+      "label": "Сумма: Basic"
+    },
+    "digest": {
+      "run_id": "s3a-digest",
+      "wsdl_url": "http://soap.kartamyshev.dev/runs/s3a-digest/soap/auth/none/digest.wsdl",
+      "access_rows": [
+        "operation"
+      ],
+      "ledger_proposal": "GET .wsdl 200; на каждую строку POST /sum11: 401 (Digest challenge) → 200",
+      "label": "Сумма: Digest"
+    },
+    "oauth-token": {
+      "run_id": "s3a-oauth-token",
+      "wsdl_url": "http://soap.kartamyshev.dev/runs/s3a-oauth-token/soap/auth/none/bearer.wsdl",
+      "access_rows": [
+        "operation"
+      ],
+      "ledger_proposal": "GET .wsdl 200; на каждую строку ровно один POST /sum11 200, ни одного 401",
+      "label": "Сумма: токен"
+    },
+    "split-wsdl-basic-op-token": {
+      "run_id": "s3a-split-wsdl-basic-op-token",
+      "wsdl_url": "http://soap.kartamyshev.dev/runs/s3a-split-wsdl-basic-op-token/soap/auth/basic/bearer.wsdl",
+      "access_rows": [
+        "wsdl",
+        "operation"
+      ],
+      "ledger_proposal": "GET .wsdl 200 без предшествующего 401; на каждую строку ровно один POST /sum11 200. 401 на POST = операции получили Basic описания",
+      "label": "Сумма: раздельный доступ"
+    },
+    "same-as-wsdl": {
+      "run_id": "s3a-same-as-wsdl",
+      "wsdl_url": "http://soap.kartamyshev.dev/runs/s3a-same-as-wsdl/soap/auth/none/basic.wsdl",
+      "access_rows": [
+        "operation"
+      ],
+      "ledger_proposal": "GET .wsdl 200; на каждую строку ровно один POST /sum11 200. 401 на POST = флаг «как и для получения WSDL» снят",
+      "label": "Сумма: общий вход"
+    }
+  }
+}

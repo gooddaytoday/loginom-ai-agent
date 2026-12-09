@@ -1,0 +1,52 @@
+{
+  "package_path": "{{PACKAGE_PATH}}",
+  "nodes": [
+    {
+      "type": "imports.text"
+    },
+    {
+      "type": "integration.soap_request",
+      "label": "Сумма: раздельный доступ"
+    }
+  ],
+  "outputs": [
+    {
+      "output_node_type": "integration.soap_request",
+      "output_node_label": "Сумма: раздельный доступ",
+      "output_port": 0,
+      "ordered": true,
+      "columns": [
+        {
+          "name": "RequestID",
+          "type": "integer",
+          "name_any": true,
+          "label_any": true
+        },
+        {
+          "name": "Total",
+          "type": "integer",
+          "name_any": true,
+          "label_any": true
+        },
+        {
+          "name": "RequestId",
+          "type": "string",
+          "name_any": true,
+          "label_any": true
+        }
+      ],
+      "rows": [
+        {
+          "RequestID": 0,
+          "Total": 7,
+          "RequestId": "R1"
+        },
+        {
+          "RequestID": 1,
+          "Total": 35,
+          "RequestId": "R2"
+        }
+      ]
+    }
+  ]
+}
