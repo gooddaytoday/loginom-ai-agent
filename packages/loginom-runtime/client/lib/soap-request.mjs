@@ -165,6 +165,39 @@ export async function soapWizardCapability(page,task,readContext){
   await click(choice);
   await wait('SOAP option readback',async()=>await value(tid)===label);
  };
+ const fieldOption=async(tid,field,{commitCell=false}={})=>{
+  const read=pick=>find(tid).evaluate((e,{field,pick})=>{
+   const combo=e.id&&Ext.getCmp(e.id),store=combo?.getStore?.();
+   if(combo?.el?.dom!==e||!store)throw Error('SOAP field editor is unbound');
+   if(store.isLoading?.())return null;
+   const records=store.getRange(),name=record=>{
+    const data=record.data, value=data[combo.valueField];
+    return data.Name??data.FieldName??data.ColumnName??value?.Name??value;
+   };
+   const available=records.map(name).filter(n=>typeof n==='string');
+   const matches=records.filter(record=>name(record)===field);
+   if(matches.length!==1)throw Error((matches.length?'ambiguous':'unknown')+' SOAP input field '+field+'; available fields: '+[...new Set(available)].slice(0,32).join(', '));
+   const record=matches[0],label=record.get(combo.displayField);
+   if(typeof label!=='string')throw Error('SOAP field caption is unavailable');
+   const selected=combo.getSelection?.()===record;
+   if(!pick)return {label,selected};
+   const picker=combo.picker,root=picker?.el?.dom;
+   if(!root?.checkVisibility({checkVisibilityCSS:true}))return null;
+   const row=picker.getNode(record),choice=row?.getAttribute('data-tid');
+   if(!row||!root.contains(row)||picker.getRecord(row)!==record||!choice)throw Error('SOAP picker row is unbound for '+field);
+   return {choice,label};
+  },{field,pick});
+  const before=await wait('SOAP field store',()=>read(false));
+  if(!before.selected){
+   await click(await visible(tid+';trg_picker')?tid+';trg_picker':tid);
+   const {choice}=await wait('SOAP field picker '+field,()=>read(true));
+   await click(choice);
+  }
+  if(commitCell){
+   if(await visible(tid))await find(tid).locator('input').press('Tab',{timeout:remaining()});
+  }else await wait('SOAP field selection '+field,async()=> (await read(false))?.selected);
+  return before.label;
+ };
  try{
   await guard();
   const initial=await pageName();
@@ -215,21 +248,15 @@ export async function soapWizardCapability(page,task,readContext){
    if(!field){need(!row.text,'clear the saved mapping before omitting '+parts(row.path).join('>'));continue;}
    if(row.text===field)continue;
    await click(row.tid,true);
-   const candidate=await wait('bound SOAP field editor',()=>find(pageRoot(requestPage)).evaluate((view,field)=>{
+   const editor=await wait('bound SOAP field editor',()=>find(pageRoot(requestPage)).evaluate(view=>{
     const editors=[...view.querySelectorAll('[data-tid*=";celleditor;"]')].filter(e=>e.checkVisibility({checkVisibilityCSS:true})&&e.querySelector('input'));
     const controls=editors.filter(e=>{const c=e.id&&Ext.getCmp(e.id);return c?.el?.dom===e&&c.getStore?.();});
-    if(controls.length!==1)return null;
-    const control=Ext.getCmp(controls[0].id),records=control.getStore().getRange();
-    const match=records.filter(r=>Object.values(r.data).some(v=>v===field));
-    if(match.length!==1)throw Error('SOAP input field is missing or ambiguous: '+field);
-    const display=match[0].get(control.displayField);
-    if(typeof display!=='string')throw Error('SOAP field display is unavailable');
-    return {tid:controls[0].getAttribute('data-tid'),display};
-   },field));
-   await option(candidate.tid,candidate.display);
+    return controls.length===1?controls[0].getAttribute('data-tid'):null;
+   }));
+   const label=await fieldOption(editor,field,{commitCell:true});
    inputRows=await wait('SOAP input mapping readback',async()=>{
     const next=await readInputLinks();
-    return next.find(r=>r.tid===row.tid)?.text===candidate.display?next:null;
+    return next.find(r=>r.tid===row.tid)?.text===label?next:null;
    });
   }
   const timezoneNames={omit:'Не указывать',omit_date:'Не указывать для даты',always:'Указывать всегда'};
@@ -300,8 +327,8 @@ export async function soapWizardCapability(page,task,readContext){
   const request={kind:task.request.kind,...(timezonePolicy?{timezone:timezonePolicy}:{})};
   if(group){
    const groupField=extra+';cbxField';
-   await option(groupField,task.request.group_field);
-   request.group_field=await value(groupField);
+   await fieldOption(groupField,task.request.group_field);
+   request.group_field=task.request.group_field;
   }
   await advance('DoneWizard');
   const node_context=await guard();

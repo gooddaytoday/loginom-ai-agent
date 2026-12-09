@@ -19,7 +19,7 @@ const call=()=>({operation_id:'soap-test',contract_revision:'1.0.0',document_id:
  read:{ports:[0,1,2],sample_rows:10,require_exact_numbers:true},budgets:{configure_ms:1000,execute_ms:1000,total_ms:2000}});
 const admit=request=>validateNodeApplyRequest(request,createCandidateNodeSupport({targetOrigin:'https://app.loginom.ai',targetBuild:'7.4.2'}).nodeApplyHandlers);
 
-function observedMethodPage({connected=false,pointerEvents='none',requestLink}={}){
+function observedMethodPage({connected=false,pointerEvents='none',requestLink,inputField}={}){
  const root='MF;TF-1;WizrdMCF',method=root+';RequestMethodWizard',request=root+';WSDLRequestWizard',mouse=[];
  const connect=method+';btnConnect',operation=method+';colChecker_0>Countries>CountriesSoap>CountriesSoap>ListCountries(inputoutput)';
  const clear=request+';btnLinksDel',parameter=request+';colRequestLink_0>Сообщение:_input>Часть:_parameters>ListCountries';
@@ -32,14 +32,23 @@ function observedMethodPage({connected=false,pointerEvents='none',requestLink}={
  const services=[cell(operation),cell(operation.replaceAll('CountriesSoap','CountriesSoap12'))];
  view.querySelectorAll=()=>connected?services:[];
  const requestView=element(request),mappingCell=cell(parameter);
+ const editor=element(request+';celleditor;combo'), trigger=editor.id+';trg_picker';
+ const option=element(editor.id+';boundlist;item-17');
+ let editing=false,expanded=false;
+ const source={data:{Name:'OrderId',DisplayName:'Код заказа'},get(key){return this.data[key];}};
+ const store={getRange:()=>[source]};
+ const combo={el:{dom:editor},getStore:()=>store,displayField:'DisplayName',valueField:'Name',getSelection:()=>null,
+  picker:{el:{dom:element('boundlist')},getNode:record=>record===source&&expanded?option:null,getRecord:()=>source}};
+ for(const e of [editor,combo.picker.el.dom,option])e.checkVisibility=()=>true;
+ editor.querySelector=()=>({});
  mappingCell.querySelector=selector=>selector==='.bg-cell-null-value'&&requestLink?.unbound?{}:null;
  Object.defineProperty(mappingCell,'textContent',{get:()=>requestLink?.text});
- requestView.querySelectorAll=()=>[mappingCell];
+ requestView.querySelectorAll=selector=>selector==='[data-tid*=";celleditor;"]'?(editing?[editor]:[]):[mappingCell];
  let activeView=view;
  const controller={FView:{el:{dom:wizard}},FCardLayout:{getActiveItem:()=>({el:{dom:activeView}})}};
  const evaluate=(fn,args)=>vm.runInNewContext('('+fn.toString()+')',{
   getComputedStyle:()=>({pointerEvents}),
-  Ext:{getCmp:()=>({el:{dom:tree},disabled:!connected,getXType:()=> 'treepanel'})},
+  Ext:{getCmp:id=>id===editor.id?combo:{el:{dom:tree},disabled:!connected,getXType:()=> 'treepanel'}},
   bg:{app:{Application:{FInstance:{FMainForm:{Items:{Workspace:{getActiveTab:()=>({Controller:{FController:controller}})}}}}}}}
  })(...args);
  const page={
@@ -49,19 +58,23 @@ function observedMethodPage({connected=false,pointerEvents='none',requestLink}={
    if(selector.startsWith('.x-mask'))return {evaluateAll:async(fn,arg)=>evaluate(fn,[connected?[]:[{parentElement:tree,matches:s=>s==='.x-mask'}],arg])};
    const tid=JSON.parse(selector.slice('[data-tid='.length,-1));
    return {
-    count:async()=>1,isVisible:async()=>true,isEnabled:async()=>!connected,
+    count:async()=>tid.includes(';boundlist;')?Number(tid===option.id&&expanded):1,isVisible:async()=>tid!==editor.id||editing,isEnabled:async()=>!connected,
     innerText:async()=>connected?'Подключено':connecting?'Подключение...':'Подключить',scrollIntoViewIfNeeded:async()=>{},
+    locator(){return {inputValue:async()=>'',press:async()=>{}};},
     evaluate:async(fn,arg)=>{
      const owner={[root]:wizard,[method]:view,[request]:requestView}[tid];
+     if(tid===editor.id&&arg)return evaluate(fn,[editor,arg]);
      return owner?evaluate(fn,[owner,arg]):{x:tid,y:0};
     }
    };
   },
-  mouse:{click:async tid=>{
+  mouse:{dblclick:async tid=>{assert.equal(tid,parameter);mouse.push(tid);editing=true;},click:async tid=>{
    mouse.push(tid);
    if(tid===connect){connecting=true;return;}
    if(tid===operation){assert.equal(connected,true);selected=true;return;}
    if(tid===clear){requestLink={text:'не связано',unbound:true};return;}
+   if(tid===trigger){expanded=true;return;}
+   if(tid===option.id){requestLink={text:source.data.DisplayName,unbound:false};editing=false;expanded=false;return;}
    assert.equal(tid,root+';btnNext');assert.equal(selected,true);
    if(activeView===requestView)throw Error('reached response settings');
    if(requestLink){activeView=requestView;return;}
@@ -70,9 +83,10 @@ function observedMethodPage({connected=false,pointerEvents='none',requestLink}={
  };
  const binding={document_id:'document',workflow_ref:{prefix:'MF;TF-1',workflow_id:'flow'},node:{node_id:'soap'}};
  const task={...binding,deadline:560,operation:{service:'Countries',port:'CountriesSoap',binding:'CountriesSoap',name:'ListCountries'},request:{kind:'no_input'},input_mapping:[]};
+ if(inputField){task.request={kind:'per_row'};task.input_mapping=[{path:'ListCountries',field:inputField}];}
  const readContext=async()=>({verified:true,surface:'wizard',document_id:'document',workflow_id:'flow',node_id:'soap'});
  const run=vm.runInNewContext('('+soapWizardCapability.toString()+')',{Date:{now:()=>now}});
- return {run:()=>run(page,task,readContext),mouse,connect,operation,clear,next:root+';btnNext'};
+ return {run:()=>run(page,task,readContext),mouse,connect,operation,clear,parameter,trigger,option:option.id,next:root+';btnNext'};
 }
 
 test('SOAP enables the observed disabled service tree and selects the exact Countries binding',async()=>{
@@ -103,6 +117,20 @@ test('SOAP clears and rereads a saved binding in no-input mode',async()=>{
  const {run,mouse,operation,clear,next}=observedMethodPage({connected:true,requestLink:{text:'не связано',unbound:false}});
  assert.match((await run()).error,/reached response settings/);
  assert.deepEqual(mouse,[operation,next,clear,next]);
+});
+
+test('SOAP maps a technical name through the active picker record with a different caption and data-tid',async()=>{
+ const {run,mouse,operation,next,parameter,trigger,option}=observedMethodPage({
+  connected:true,requestLink:{text:'не связано',unbound:true},inputField:'OrderId'});
+ assert.match((await run()).error,/reached response settings/);
+ assert.deepEqual(mouse,[operation,next,parameter,trigger,option,next]);
+});
+
+test('SOAP rejects an unknown field with available technical names before opening the picker',async()=>{
+ const {run,mouse,operation,next,parameter}=observedMethodPage({
+  connected:true,requestLink:{text:'не связано',unbound:true},inputField:'BadId'});
+ assert.match((await run()).error,/unknown SOAP input field BadId; available fields: OrderId/);
+ assert.deepEqual(mouse,[operation,next,parameter]);
 });
 
 test('admits a native SOAP operation without a table and all three outputs',()=>{
