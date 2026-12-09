@@ -65,7 +65,7 @@
             "required": ["kind"],
             "properties": {
               "kind": {"type": "string", "enum": ["per_row", "group_by_id", "no_input"], "description": "One request per row, per contiguous group of equal IDs, or one parameterless request without a table."},
-              "group_field": {"type": "string", "minLength": 1, "description": "Exact populated integer input field for group_by_id. Prepare consecutive rows with the same ID. Omit in other modes."}
+              "group_field": {"type": "string", "minLength": 1, "description": "Technical name of a populated String or Integer input column for group_by_id. Prepare consecutive rows with the same ID. Omit in other modes."}
             }
           },
           "input_mapping": {
