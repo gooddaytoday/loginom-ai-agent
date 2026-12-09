@@ -194,6 +194,16 @@ export async function loginPage(page, candidate, { deadline = Infinity, themeSta
     if (current.origin !== expected.origin || current.pathname !== expected.pathname) throw Error("LOGINOM_LOGIN_UNAVAILABLE")
   }
   const network = await trackLoginNetwork(page)
+  // Chromium on macOS can abort every in-flight load about a second after launch
+  // (net::ERR_CERT_VERIFIER_CHANGED). Loginom never re-requests a failed module, so its form never appears.
+  const loginomOrigin = new URL(loginomAddress(candidate.url)).origin
+  let moduleFailure = Promise.withResolvers()
+  const moduleFailed = request => {
+    // Leaving a document aborts its pending loads (net::ERR_ABORTED); that is not a failed module.
+    if (request.resourceType?.() === "script" && request.failure?.()?.errorText !== "net::ERR_ABORTED"
+      && new URL(request.url()).origin === loginomOrigin) moduleFailure.resolve("module_failed")
+  }
+  page.on?.("requestfailed", moduleFailed)
   try {
     const response = reload ? null : await measure("login.navigation", () => page.goto(loginomAddress(candidate.url),
       { waitUntil: "commit", timeout: remaining(60_000) }))
@@ -214,13 +224,18 @@ export async function loginPage(page, candidate, { deadline = Infinity, themeSta
     const ready = page.locator(`${avatarSelector}:visible, ${fieldSelector("edtUsername")}:visible`).first()
     for (;;) {
       phase = "form"; phaseStarted = performance.now()
+      let shown
       try {
-        await measure("login.form", () => ready.waitFor({ state: "visible", timeout: remaining(60_000) }))
+        shown = await measure("login.form", () => Promise.race([
+          ready.waitFor({ state: "visible", timeout: remaining(60_000) }).then(() => "form"),
+          moduleFailure.promise,
+        ]))
       } finally {
         await emit(network.snapshot())
       }
+      const failedModule = shown === "module_failed"
       phase = "theme"; phaseStarted = performance.now()
-      const missing = await measure("login.theme", async () => {
+      const missing = failedModule || await measure("login.theme", async () => {
         function themeStylesheetMissing() {
           const missing = [...document.querySelectorAll('link[rel~="stylesheet"][href]')].some(link => {
             const url = new URL(link.href, location.href)
@@ -243,7 +258,8 @@ export async function loginPage(page, candidate, { deadline = Infinity, themeSta
       // handed to MCP, and never give this recovery a fresh time allowance.
       remaining(60_000)
       themeState.reloaded = true
-      await onThemeReload?.({ phase: "theme_reload", reason: "theme_stylesheet_rules_missing" })
+      await onThemeReload?.({ phase: "theme_reload", reason: failedModule ? "login_module_load_failed" : "theme_stylesheet_rules_missing" })
+      moduleFailure = Promise.withResolvers()
       await Promise.all([
         page.waitForEvent("domcontentloaded", { timeout: remaining(60_000) }),
         page.evaluate(() => {
@@ -331,6 +347,7 @@ export async function loginPage(page, candidate, { deadline = Infinity, themeSta
     throw Error(code, { cause: { login: loginFailure(original ?? error, candidate,
       phase, ended - phaseStarted, ended - started) } })
   } finally {
+    page.off?.("requestfailed", moduleFailed)
     await network.close()
   }
 }
