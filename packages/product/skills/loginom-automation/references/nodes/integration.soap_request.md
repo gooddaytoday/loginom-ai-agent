@@ -1,22 +1,14 @@
 # SOAP-запрос · `integration.soap_request`
 
 <!-- mode: operation -->
-## `operation`
+`dock_node_apply`: `mode:"operation"`, `parameters.soap`.
+WSDL: `connection.wsdl:{kind:"url",url}` или `{kind:"file",source}`. `source`: `{kind:"storage",server_source_ref}` или `{kind:"verified_delivery",artifact_id,upload_operation_id}`. Имя подключения — из readback.
 
-В `dock_node_apply` укажи `mode:"operation"` и заполни `parameters.soap` по карточке типа. `operation:{service,port,binding,name,soap_version}` выбирает точные имена WSDL и версию `soap_1_1` (по умолчанию) или `soap_1_2`. Если мастер Loginom вернёт libxml2 3004, сообщи его текст.
+`operation`: имена WSDL и `soap_version`. `no_input`: `inputs:[]`, `input_mapping:[]`. `per_row` и `group_by_id`: вход 0. Для группы нужны String/Integer ID и смежные строки.
+`output_fields`: пути через `>`. Нативный индекс повтора: `InspectResponse>Batch>Индекс_(Line)`.
 
-`connection.name` находит подключение в модуле и по умолчанию задаёт метку нового. При повторном использовании бери имя из readback. Для URL выбери `wsdl:{kind:"url",url}` (HTTP(S)). Для файла WSDL выбери `wsdl:{kind:"file",source}` и пропусти `wsdl_url`. Для `source` возьми `{kind:"storage",server_source_ref}` из `dock_storage_list` или `{kind:"verified_delivery",artifact_id,upload_operation_id}` из подтверждённой доставки.
+`diagnostics`: только запрошенное. `produce_raw_output:true` — только по явной просьбе о сыром ответе/XML. Иначе опусти флаг. `produce_error_descriptions:true` — по явной просьбе. `ErrorCode` доступен всегда.
+`simulation:{mode:"file",file_path:"…"}` — SOAP XML на сервере. `label_separator` требует `composite_labels:true`.
 
-`reserve_wsdl:{mode:"on",source}` принимает тот же вид источника, что и `wsdl`. `wsdl_xslt:{mode:"on",source}` принимает проверенный XSL/XSLT с `kind:"file"`. `{mode:"off"}` выключает соответствующую настройку.
-
-- Вызов без таблицы: `inputs:[]`, `request:{kind:"no_input"}`, `input_mapping:[]`. Операция должна допускать вызов без параметров.
-- Вызов на каждую строку: подключи таблицу к `inputs[].input:0`, установи `request:{kind:"per_row"}`. `input_mapping:[{path,field}]` связывает лист WSDL с точным техническим именем столбца.
-- Группы: `request:{kind:"group_by_id",group_field:"OrderId"}`. Укажи техническое имя столбца. Столбец может содержать строковый или целочисленный ID, например `ORD-A` или `42`. Сначала собери смежные строки с одинаковым ID. В запрос попадут элементы, предусмотренные схемой операции.
-- `output_fields` и `fault_fields` выбирают листья ответа и fault через пути с `>` между сегментами. Используй уникальный путь, например `ListCountriesResponse>Countries>Country>Code` и `Fault>faultstring`. Порядок на выходе определяет мастер. `fault_fields:[]` очищает выбор. `mappings:[]`.
-- `headers:[{name,value}]` задаёт пользовательские HTTP-заголовки литералами. Пустой список очищает их. `request.timezone` принимает `omit`, `omit_date` или `always` и относится к сериализации запроса.
-
-С `finish:"execute"` прочитай `read.ports:[0,1,2]`. Порт 0 содержит данные, порт 1 WSDL fault, порт 2 диагностику. `ErrorCode` отражает состояние запроса, даже если операция узла завершилась. Соотнеси строки по `RequestID` или полю группировки. Для передачи в другой узел укажи нужный номер в `inputs[].output`. Для повторного Execute сохранённых настроек используй тот же NodeRef, `parameters:{}`, `inputs:[]` и `mappings:[]`. Save пакета выполняется отдельно, когда запрошен.
-
-Метка подключения — `connection.label:{mode:"custom",text}` или `{mode:"automatic"}`. Метка узла — `target.label`. `connection.comment` и `soap.comment` очищаются пустой строкой. `soap.log_row_count:true` включает счётчик строк в журнале активации.
-
+`finish:"execute"`, `read.ports:[0,1,2]` — данные, fault, диагностика. Execute сохранённого узла: тот же NodeRef, `parameters:{}`, `inputs:[]`, `mappings:[]`.
 <!-- /mode -->

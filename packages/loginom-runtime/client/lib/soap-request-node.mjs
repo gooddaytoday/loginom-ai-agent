@@ -38,7 +38,8 @@ export function soapRequestReadback({node,phases,operation_id}){
  return {kind:'soap_request',scope:'observed_before_verified_finish',values_are:'observed_ui_values',node,connection:c.connection,
   operation:c.operation,request:c.request,input_mapping:c.input_mapping,output_fields:c.output_fields,fault_fields:c.fault_fields,
   ...(c.headers!==undefined?{headers:c.headers}:{}),...(c.comment!==undefined?{comment:c.comment}:{}),
-  ...(c.log_row_count!==undefined?{log_row_count:c.log_row_count}:{}),receipt_ids,package_persistence_verified:false};
+  ...(c.log_row_count!==undefined?{log_row_count:c.log_row_count}:{}),...(c.response!==undefined?{response:c.response}:{}),
+  ...(c.diagnostics!==undefined?{diagnostics:c.diagnostics}:{}),receipt_ids,package_persistence_verified:false};
 }
 
 async function resolveSoapConnection(connection,options){

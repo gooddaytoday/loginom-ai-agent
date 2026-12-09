@@ -428,6 +428,50 @@ for(const {soap_version,binding,hint,refusal} of [
  assert.equal(await page.locator('#msgbox').isVisible(),false);
 });
 
+const advancedSettings=()=>({
+ response:{default_time_zone:{mode:'named',zone_id:'Europe/Moscow'},repeat_parent_values:false,
+  xsd_validation:'strict',composite_names:false,composite_labels:true,label_separator:'hyphen'},
+ diagnostics:{produce_error_descriptions:false,produce_raw_output:true,overall_timeout:{mode:'seconds',seconds:10},
+  simulation:{mode:'file',file_path:'/shared/example.xml'},
+  request_dump:{mode:'directory',directory_path:'/shared/example-requests'}},
+});
+
+test('admits SOAP response parsing and diagnostics settings through node apply',async()=>{
+ const {AjvJsonSchemaValidator}=await import('@modelcontextprotocol/sdk/validation/ajv');
+ const {soapRequestParametersSchema}=await import('../lib/soap-request-parameters.mjs');
+ const validate=new AjvJsonSchemaValidator().getValidator(soapRequestParametersSchema);
+ const r=call();
+ Object.assign(r.parameters.soap,advancedSettings());
+ assert.doesNotThrow(()=>admit(r));
+ assert.equal(validate(r.parameters).valid,true);
+ r.target={kind:'existing',type,ref};
+ r.parameters.soap.response={default_time_zone:{mode:'unset'},composite_labels:false};
+ r.parameters.soap.diagnostics={overall_timeout:{mode:'default'},simulation:{mode:'live'},request_dump:{mode:'disabled'}};
+ assert.doesNotThrow(()=>admit(r));
+ assert.equal(validate(r.parameters).valid,true);
+});
+
+test('rejects invalid SOAP parsing and diagnostics settings before browser work',()=>{
+ for(const [group,settings,path] of [
+  ['response',{default_time_zone:{mode:'named'}},'default_time_zone.zone_id'],
+  ['response',{default_time_zone:{mode:'unset',zone_id:'UTC'}},'default_time_zone.zone_id'],
+  ['response',{xsd_validation:true},'xsd_validation'],
+  ['response',{composite_labels:false,label_separator:'dot'},'label_separator'],
+  ['response',{unrecognized:true},'unrecognized'],
+  ['diagnostics',{produce_raw_output:'true'},'produce_raw_output'],
+  ['diagnostics',{overall_timeout:{mode:'seconds',seconds:0}},'overall_timeout.seconds'],
+  ['diagnostics',{overall_timeout:{mode:'seconds',seconds:1.5}},'overall_timeout.seconds'],
+  ['diagnostics',{overall_timeout:{mode:'default',seconds:10}},'overall_timeout.seconds'],
+  ['diagnostics',{simulation:{mode:'file',file_path:'/shared/../example.xml'}},'simulation.file_path'],
+  ['diagnostics',{simulation:{mode:'live',file_path:'/shared/example.xml'}},'simulation.file_path'],
+  ['diagnostics',{request_dump:{mode:'directory',directory_path:'relative'}},'request_dump.directory_path'],
+ ]){
+  const r=call();
+  r.parameters.soap[group]=settings;
+  assert.throws(()=>admit(r),error=>error.message.includes(`parameters.soap.${group}.${path}`));
+ }
+});
+
 test('an empty existing SOAP patch executes the retained configuration',()=>{
  const r={...call(),target:{kind:'existing',type,ref},parameters:{}};
  assert.doesNotThrow(()=>admit(r));
@@ -443,8 +487,7 @@ test('SOAP route and reference fit the model-visible skill budgets',async()=>{
  assert.ok(node.length<=6000,node.length);
  assert.match(skill.toString(),/SOAP\/WSDL.*integration\.soap_request/);
  assert.doesNotMatch(node.toString(),/\$(?:[1-9]\d*|ARGUMENTS)\b/);
- assert.match(node.toString(),/строковый или целочисленный ID/);
- assert.match(node.toString(),/ORD-A/);
+ assert.match(node.toString(),/String\/Integer ID и смежные строки/);
 });
 
 test('publishes the three request timezone policies and rejects credential and transport headers',async()=>{
@@ -477,7 +520,12 @@ test('SOAP readback requires owned configure and Done receipts',async()=>{
  const phases=[{phase:'configure',receipt_id:'soap-test:configure',status:'verified',value:{configuration}},
   {phase:'node_finish',receipt_id:'soap-test:node_finish',status:'verified',value:{settings_applied:true,mode:'done',node_context:ref}}];
  const validate=new AjvJsonSchemaValidator().getValidator(nodeApplyResultSchema.properties.configuration.properties.readback);
+ assert.equal(validate(soapRequestReadback({node:ref,phases,operation_id:'soap-test'})).valid,true);
+ const advanced=advancedSettings();
+ Object.assign(configuration,advanced);
  const readback=soapRequestReadback({node:ref,phases,operation_id:'soap-test'});
+ assert.deepEqual(readback.response,advanced.response);
+ assert.deepEqual(readback.diagnostics,advanced.diagnostics);
  assert.equal(validate(readback).valid,true);
  assert.equal(readback.comment,'**Sum**');
  assert.equal(readback.log_row_count,true);
