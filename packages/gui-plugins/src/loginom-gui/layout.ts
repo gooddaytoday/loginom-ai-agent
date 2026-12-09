@@ -2,9 +2,6 @@ import type { Rectangle } from "electron"
 
 type Display = { id: number; bounds: Rectangle; workArea: Rectangle; scaleFactor: number }
 
-// Keep the chat usable even when its Electron window has no native minimum.
-const minimumChatWidth = 480
-
 export type Snapshot = {
   app: Rectangle
   display: Display
@@ -14,53 +11,27 @@ export type Snapshot = {
   minimumWidth: number
 }
 
-export function layout(snapshot: Snapshot, mode: "startup" | "show", platform: NodeJS.Platform) {
-  const { app, display, others, maximized, fullscreen, minimumWidth } = snapshot
-  const area = display.workArea
-  const edge = app.x + app.width
+// The window machine still types its chat-sharing restore path; layout no longer plans a split.
+type Placement =
+  | { kind: "beside" | "overlay"; target: Display; browser: Rectangle }
+  | { kind: "split"; target: Display; app: Rectangle; browser: Rectangle }
 
-  const right = others
+// Owner decision loginom-window-fullscreen: Loginom fills a whole screen on every platform, as the 0.4.5 builder did.
+// A wide enough monitor right of the chat keeps the conversation visible.
+export function layout(snapshot: Snapshot, platform: NodeJS.Platform): Placement {
+  const { app, display, others } = snapshot
+  const area = display.workArea
+  const target = others
     .filter(
       ({ workArea }) =>
         workArea.x >= area.x + area.width && workArea.y < app.y + app.height && workArea.y + workArea.height > app.y,
     )
-    .sort((first, second) => first.workArea.x - second.workArea.x)
+    .filter((candidate) => candidate.workArea.width >= loginomMinimumWidth(candidate, platform))
+    .sort((first, second) => first.workArea.x - second.workArea.x)[0]
 
-  for (const target of [...right, display]) {
-    const available = target.workArea.x + target.workArea.width - Math.max(edge, target.workArea.x)
-    const minimum = loginomMinimumWidth(target, platform)
+  if (target) return { kind: "beside", target, browser: { ...target.workArea } }
 
-    if (available < minimum) continue
-
-    const desired = Math.max(minimum, Math.round(target.workArea.width * 0.45))
-
-    return {
-      kind: "beside",
-      target,
-      browser: { ...target.workArea, x: Math.max(edge, target.workArea.x), width: Math.min(available, desired) },
-    } as const
-  }
-
-  const minimum = loginomMinimumWidth(display, platform)
-  const chatWidth = Math.min(Math.floor(area.width / 2), area.width - minimum)
-
-  if (
-    mode === "show" &&
-    !others.length &&
-    (maximized || fullscreen) &&
-    chatWidth >= Math.max(minimumWidth, minimumChatWidth)
-  ) {
-    return {
-      kind: "split",
-      target: display,
-      app: { ...area, width: chatWidth },
-      browser: { ...area, x: area.x + chatWidth, width: area.width - chatWidth },
-    } as const
-  }
-
-  const width = Math.min(area.width, Math.max(minimum, Math.round(area.width * 0.45)))
-
-  return { kind: "overlay", target: display, browser: { ...area, x: area.x + area.width - width, width } } as const
+  return { kind: "overlay", target: display, browser: { ...area } }
 }
 
 function loginomMinimumWidth(display: Display, platform: NodeJS.Platform) {

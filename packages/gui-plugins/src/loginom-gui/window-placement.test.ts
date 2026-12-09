@@ -5,10 +5,6 @@ const area = { x: 0, y: 0, width: 2800, height: 900 }
 
 const restored = { x: 60, y: 80, width: 950, height: 700 }
 
-const left = { ...area, width: 1400 }
-
-const right = { ...left, x: 1400 }
-
 const full = {
   app: area,
   restored,
@@ -19,80 +15,30 @@ const full = {
   minimumWidth: 480,
 }
 
-test.each([false, true])(
-  "retries only the incomplete Desktop half (restored after first click: %s)",
-  async (unmaximized) => {
-    const placement = windowPlacement()
-    let desktop = full
-    let browser = { ...area, x: 1520, width: 1280 }
+test("Show puts Loginom over the whole screen and leaves Desktop as it is", async () => {
+  const plans: unknown[] = []
+  let resized = false
 
-    const options: Parameters<typeof placement.show>[0] = {
-      sessionID: "conversation",
-      current: () => desktop,
-      async place(plan) {
-        browser = plan.browser
+  for (const desktop of [full, { ...full, app: restored, maximized: false }])
+    expect(
+      await windowPlacement().show({
+        sessionID: "conversation",
+        current: () => desktop,
+        async place(plan) {
+          plans.push(plan.browser)
 
-        return "placed"
-      },
-      async resize(bounds) {
-        desktop = { ...desktop, app: bounds, maximized: false }
+          return "placed"
+        },
+        async resize() {
+          resized = true
 
-        return true
-      },
-    }
+          return true
+        },
+      }),
+    ).toBeUndefined()
 
-    const first = await placement.show({
-      ...options,
-      async resize(_bounds, restoreStarted) {
-        restoreStarted()
-
-        if (unmaximized) desktop = { ...desktop, app: restored, maximized: false }
-
-        return false
-      },
-    })
-
-    expect(windowFeedback("focused", first)).toEqual({ focus: "focused", layout: "split-incomplete" })
-    expect(windowFeedback("taskbar", first)).toEqual({ focus: "taskbar", layout: "split-incomplete" })
-    expect(browser).toEqual(right)
-    expect(desktop.app).toEqual(unmaximized ? restored : area)
-
-    expect(await placement.show(options)).toBeUndefined()
-    expect(desktop.app).toEqual(left)
-    expect(browser).toEqual(right)
-  },
-)
-
-test("does not complete a split after the user has moved one of the windows", async () => {
-  const placement = windowPlacement()
-  let desktop = full
-  let browserStatus: "placed" | "unchanged" | "moved" = "placed"
-
-  const options: Parameters<typeof placement.show>[0] = {
-    sessionID: "conversation",
-    current: () => desktop,
-    async place() {
-      return browserStatus
-    },
-    async resize(bounds) {
-      desktop = { ...desktop, app: bounds, maximized: false }
-
-      return true
-    },
-  }
-
-  expect(await placement.show({ ...options, resize: async () => false })).toBe("split-incomplete")
-  browserStatus = "unchanged"
-  expect(await placement.show(options)).toBe("split-incomplete")
-  browserStatus = "moved"
-  expect(await placement.show(options)).toBeUndefined()
-  expect(await placement.show(options)).toBeUndefined()
-  expect(desktop.app).toEqual(area)
-
-  desktop = { ...full, app: { ...restored, x: 120 }, maximized: false }
-  browserStatus = "placed"
-  expect(await placement.show(options)).toBeUndefined()
-  expect(desktop.app).toEqual({ ...restored, x: 120 })
+  expect(plans).toEqual([area, area])
+  expect(resized).toBe(false)
 })
 
 test("preserves both instructions when placement and focus are unavailable", () => {
