@@ -5,6 +5,7 @@ import {readGraph} from '../node-target-browser.mjs';
 const id = {type:'string', pattern:'^[A-Za-z0-9_.:-]{1,128}$'};
 const identity = {document_id:id, workflow_id:id, node_id:id};
 const shape = properties => ({type:'object', additionalProperties:false, properties, required:Object.keys(properties)});
+const graphLimits={nodes:200,links:400};
 
 export const scenarioCloneNodeOp = {
   tool:{
@@ -14,7 +15,7 @@ export const scenarioCloneNodeOp = {
     annotations:{readOnlyHint:false, destructiveHint:false, idempotentHint:false, openWorldHint:false},
   },
   action:{action_key:'scenario.clone_node', revision:'1', capability:'scenario.clone_node', timeout_ms:30_000,
-    output_schema:shape({...identity,clone_node_id:id,clone_link_ids:{type:'array',items:id,maxItems:400,uniqueItems:true}})},
+    output_schema:shape({...identity,clone_node_id:id,clone_link_ids:{type:'array',items:id,maxItems:graphLimits.links,uniqueItems:true}})},
   enabled:({userProfile})=>userProfile,
   connectionGuard:'in-receipt',
   prepare(input,{studioWorkspace}) {
@@ -32,7 +33,7 @@ export const scenarioCloneNodeOp = {
       request:{document_id:input.document_id,workflow_ref:state.workflow_ref}};
     return {parameters,checkpoint,browserTask:{...checkpoint,parameters}};
   },
-  browserCode: task => `(${cloneNode})(page,${JSON.stringify(task)},${readGraph},${samePlacementGraph},${inspectSurface},${JSON.stringify(NODE_TYPES)})`,
+  browserCode: task => `(${cloneNode})(page,${JSON.stringify({...task,graphLimits})},${readGraph},${samePlacementGraph},${inspectSurface},${JSON.stringify(NODE_TYPES)})`,
   validateReceipt(operation,outcome) {
     if (outcome.status==='SUCCEEDED' && (outcome.output.clone_node_id===operation.parameters.node_id
       || Object.entries(operation.parameters).some(([key,value])=>outcome.output[key]!==value)))
@@ -82,19 +83,36 @@ async function cloneNode(page,task,readGraph,sameGraph,inspectSurface,types) {
   const nodeKey=node=>node.ref.node_id;
   // Target-port GUIDs can be node-local. Compare the native port kind and
   // position, and keep the exact original output identity in each tuple.
-  const inputs=links=>links.map(link=>JSON.stringify([link.source,link.output,link.input.kind,link.input.index])).sort();
+  const inputs=links=>links.map(link=>{
+    if (!link.drawingMatches) throw Error('A native incoming connection disagrees with its SVG endpoints');
+    return JSON.stringify([link.source,link.output,link.input.kind,link.input.index]);
+  }).sort();
   try {
     const before=await until(read);
     const beforeIds=new Set(before.nodes.map(nodeKey));
     const original=before.nodes.find(node=>nodeKey(node)===nodeId);
     if (!original || beforeIds.size!==before.nodes.length) throw Error('The requested node is not uniquely observable');
-    const selection=await until(()=>inspect('select'));
+    const expected=inputs(before.nativeLinks.filter(link=>link.target===nodeId));
+    const drawnLinks=before.links.length+before.variable_links.length+before.foreign_links.length;
+    if (before.nodes.length>=task.graphLimits.nodes
+      || Math.max(drawnLinks,before.nativeLinks.length)+expected.length>task.graphLimits.links)
+      throw Error('The graph has no room to verify the new node and its incoming connections');
+    const selectable=()=>until(async()=>{
+      const state=await inspect('select');
+      return state?.offscreen ? null : state;
+    });
+    let selection=await until(()=>inspect('select'));
+    if (selection.offscreen) {
+      await until(()=>inspect('reveal'));
+      if (!sameGraph(before,await until(read))) throw Error('The graph changed while revealing the requested node');
+      selection=await selectable();
+    }
     if (!selection.single) {
       if (selection.multiple) {
         await click(selection.blank);
         await until(async()=> (await inspect('select'))?.empty);
       }
-      await click((await until(()=>inspect('select'))).point);
+      await click((await selectable()).point);
       await until(async()=> (await inspect('select'))?.single);
     }
 
@@ -105,7 +123,6 @@ async function cloneNode(page,task,readGraph,sameGraph,inspectSurface,types) {
     cloneDispatched=true;
     await page.mouse.click(button.x,button.y);
 
-    const expected=inputs(before.nativeLinks.filter(link=>link.target===nodeId));
     let verifiedGraph;
     const {cloneId,linkIds}=await until(async()=>{
       const after=await read();
@@ -160,6 +177,7 @@ function inspectSurface({task,control}) {
   const card=main?.Items?.Workspace?.getActiveTab(), model=card?.Controller?.FController;
   const tree=card?.Controller?.Node?.data?.node;
   const prefix=request.workflow_ref.prefix;
+  const graphPrefix=prefix+';Graph;';
   const exact=tid=>[...document.querySelectorAll('[data-tid='+JSON.stringify(tid)+']')];
   const tabs=exact(request.workflow_ref.tab_tid);
   if (Date.now()>=task.deadline || location.origin!==task.origin || location.pathname!==task.pathname
@@ -198,10 +216,10 @@ function inspectSurface({task,control}) {
     || model.FCreateDraggedNodeStarted!==false || model.FDraggingOverGraph!==false || model.FDraggedNode) return null;
   if (model.FSynchronizeCount>0) return null;
   const nodes=diagram.FNodes?.FCollection;
-  if (!Array.isArray(nodes) || nodes.length>200) throw Error('Native node identities are unavailable');
+  if (!Array.isArray(nodes) || nodes.length>task.graphLimits.nodes) throw Error('Native node identities are unavailable');
   if (control==='graph') {
     const links=diagram.FLinks?.FCollection, notes=diagram.FAnnotation?.FCollection;
-    if (!Array.isArray(links) || links.length>400 || !Array.isArray(notes) || notes.length>200)
+    if (!Array.isArray(links) || links.length>task.graphLimits.links || !Array.isArray(notes) || notes.length>200)
       throw Error('Native diagram inventory is unavailable');
     const endpoint=(port,direction)=>{
       const node=port?.parent;
@@ -211,17 +229,29 @@ function inspectSurface({task,control}) {
       const orderPort=direction===0?node.FOrderInputPort:node.FOrderOutputPort;
       const position=port===orderPort?0:collection?.indexOf(port);
       const drawing=graph.view.getState(port.FCell)?.shape?.node;
-      const nativeIndex=drawing && /-(\d+)$/.exec(drawing.getAttribute('data-tid')??'');
-      const index=port.FPortIndex??(nativeIndex?Number(nativeIndex[1]):position);
+      const portTid=drawing?.getAttribute('data-tid');
+      const bodyTid=graph.view.getState(node.FCell)?.shape?.node?.getAttribute('data-tid');
+      const portName=bodyTid?.startsWith(graphPrefix) && portTid?.startsWith(bodyTid+';')
+        ? portTid.slice(bodyTid.length+1) : null;
+      const suffix=portName && /-(\d+)$/.exec(portName);
+      const drawnIndex=suffix ? Number(suffix[1]) : null;
+      const index=port.FPortIndex??drawnIndex??position;
       if (!Number.isInteger(position) || position<0 || !Number.isInteger(index) || index<0)
         throw Error('Native port position is unavailable');
-      return {kind:port.FSubType,index,guid:port.FGuid??null};
+      const directionName=direction===0?'Input_':'Output_';
+      const drawnEnd=portName?.startsWith(directionName) && graph.container.contains(drawing)
+        ? bodyTid.slice(graphPrefix.length)+'|'+portName : null;
+      return {identity:{kind:port.FSubType,index,guid:port.FGuid??null},drawnEnd,
+        indexMatches:drawnIndex===null || drawnIndex===index};
     };
-    const result=links.map(({FGuid,FSourcePort,FTargetPort,FCell})=>({
-      id:FGuid, source:FSourcePort?.parent?.FGuid, output:endpoint(FSourcePort,1),
-      target:FTargetPort?.parent?.FGuid, input:endpoint(FTargetPort,0),
-      tid:graph.view.getState(FCell)?.shape?.node?.getAttribute('data-tid')??null,
-    }));
+    const result=links.map(({FGuid,FSourcePort,FTargetPort,FCell})=>{
+      const output=endpoint(FSourcePort,1), input=endpoint(FTargetPort,0);
+      const tid=graph.view.getState(FCell)?.shape?.node?.getAttribute('data-tid')??null;
+      const drawingMatches=output.indexMatches && input.indexMatches
+        && (tid===null || (output.drawnEnd!==null && input.drawnEnd!==null && tid===graphPrefix+output.drawnEnd+'|'+input.drawnEnd));
+      return {id:FGuid,source:FSourcePort.parent.FGuid,output:output.identity,
+        target:FTargetPort.parent.FGuid,input:input.identity,tid,drawingMatches};
+    });
     if (result.some(link=>typeof link.id!=='string'||!link.id) || new Set(result.map(link=>link.id)).size!==result.length)
       throw Error('Native link identities are incomplete');
     const annotations=notes.map(note=>{
@@ -236,14 +266,27 @@ function inspectSurface({task,control}) {
   const node=matches[0];
   const body=graph.view.getState(node.FCell)?.shape?.node;
   const tid=body?.getAttribute('data-tid');
-  if (!tid?.startsWith(prefix+';Graph;') || exact(tid).length!==1 || !graph.container.contains(body)) return null;
+  if (!tid?.startsWith(graphPrefix) || exact(tid).length!==1 || !graph.container.contains(body)) return null;
   const selected=graph.getSelectionCells();
   const single=selected.length===1 && selected[0]===node.FCell;
-  if (control==='select') {
+  if (control==='select' || control==='reveal') {
     if (single) return {single:true};
     if (graph.cellEditor?.editingCell) return null;
     const p=point(body);
-    if (!p) return null;
+    if (!p) {
+      if (!visible(body)) return null;
+      const canvas=graph.container.getBoundingClientRect(), box=body.getBoundingClientRect();
+      const left=Math.max(canvas.x,0), right=Math.min(canvas.x+canvas.width,innerWidth);
+      const top=Math.max(canvas.y,0), bottom=Math.min(canvas.y+canvas.height,innerHeight);
+      const x=box.x+box.width/2, y=box.y+box.height/2;
+      if (left>=right || top>=bottom || x>=left && x<right && y>=top && y<bottom) return null;
+      // Scroll the owned canvas as in node placement. Selection needs a fresh GUID and hit test.
+      if (control==='reveal') {
+        graph.container.scrollLeft+=x-(left+right)/2;
+        graph.container.scrollTop+=y-(top+bottom)/2;
+      }
+      return {offscreen:true};
+    }
     if (selected.length<2) return {point:p,empty:!selected.length};
     const box=graph.container.getBoundingClientRect();
     for (const dy of [16,80,160]) for (const dx of [280,400,560]) {

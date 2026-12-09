@@ -16,7 +16,7 @@ const filterType='transform.filter_data';
 const prefix='MF;TF-1;Graph;';
 const cases={
   filter:{label:'Filter',icon:'filterdata',type:filterType,inputs:[['Sorting',0,0]]},
-  join:{label:'Join',icon:'joindata',type:'transform.join_data',inputs:[['Left',0,0],['Right',0,1]],
+  join:{label:'Join',icon:'joindata',type:'transform.join_data',inputs:[['Left',2,0],['Right',0,1]],
     settings:{mode:'right',caseSensitive:true,includeJoinedKeys:true,keys:[['LKey','RKey'],['LPart','RPart']]}},
   source:{label:'Import',icon:'importtextfile',type:'imports.text',inputs:[],settings:{separator:';',hasHeader:true}},
   connection:{label:'Request',icon:'restclient',type:'integration.rest_request',inputs:[['Connection',0,0,'Connection']],
@@ -25,15 +25,16 @@ const cases={
 const linkTid=(source,output,target,input,kind='Data')=>prefix+`${source}|Output_${kind}-${output}|${target}|Input_${kind}-${input}`;
 const cloneTool='dock_scenario_clone_node';
 
-async function exerciseClone(t,{fault,kind='filter'}={}) {
+async function exerciseClone(t,{fault,kind='filter',limits,offscreen=false}={}) {
   const example=cases[kind];
-  const {page,tid,node,byTid,model,input}=scriptGraphFixture(example.label,'bg-vendor-icon-'+example.icon);
+  const {page,tid,node,byTid,model,input,body}=scriptGraphFixture(example.label,'bg-vendor-icon-'+example.icon);
   if (kind==='source') {
     node.FPorts[0].FCollection.length=0;
     input.remove();
   }
   const expectedSettings=example.settings??{conditions:[{column:'PackageName',operator:'not_null',type:'string'}]};
-  node.FGuid='42e7502e-9fbb-4bff-8188-2e907fed167c';
+  const requestedNodeId='42e7502e-9fbb-4bff-8188-2e907fed167c';
+  node.FGuid=requestedNodeId;
   node.FLabel.FRawValue=example.label;
   node.FCell.geometry={x:100,y:100};
   node.data=structuredClone(expectedSettings);
@@ -49,16 +50,37 @@ async function exerciseClone(t,{fault,kind='filter'}={}) {
     if (kind==='filter') upstream.FIconCls='bg-vendor-icon-sorting';
     upstream.FLabel.FRawValue=source;
     upstream.FCell.geometry={x,y:100};
+    if (kind==='join' && output===2)
+      page.add('g',prefix+source+';Output_Data-0','',{x:x+80,y:125,width:10,height:10});
     const link=linkTid(source,output,example.label,input,portKind);
     page.add('path',link,'',{x:245,y:120+index*12,width:30,height:10});
+    const native=model.FDiagram.FLinks.FCollection.at(-1);
+    native.FSourcePort.FPortIndex=output;
+    native.FTargetPort.FPortIndex=input;
     if (portKind==='Connection') {
-      const native=model.FDiagram.FLinks.FCollection.at(-1);
       native.FSourcePort.FSubType=6;
       native.FTargetPort.FSubType=6;
     }
     return link;
   });
+  if (limits) fillGraph(page,model,byTid,limits);
   const clicks=installNativeClone(page,model,byTid,node,tid,{fault,example});
+  const graph=model.FDiagram.FmxGraph;
+  if (offscreen) {
+    body.box.x=node.FCell.geometry.x=1100;
+    const hit=page.document.elementFromPoint.bind(page.document);
+    page.document.elementFromPoint=(x,y)=>x>=0 && x<page.context.innerWidth ? hit(x,y) : null;
+    let scrollLeft=0;
+    graph.container.scrollTop=0;
+    Object.defineProperty(graph.container,'scrollLeft',{
+      get:()=>scrollLeft,
+      set:x=>{
+        for (const element of graph.container.descendants()) element.box.x-=x-scrollLeft;
+        scrollLeft=x;
+        if (offscreen==='guid changed') node.FGuid='replacement';
+      },
+    });
+  }
   const scope={scope:'graph'};
   const release=JSON.parse(await readFile(new URL('../../../product/loginom-release.json',import.meta.url),'utf8'));
   const directory=await mkdtemp(join(tmpdir(),'studio-scn07-'));
@@ -92,6 +114,33 @@ async function exerciseClone(t,{fault,kind='filter'}={}) {
       assert.equal(value.status,'SUCCEEDED',JSON.stringify(value));
       return value.output;
     };
+    const clone=operation_id=>client.callTool({name:cloneTool,arguments:{operation_id,
+      document_id:'doc',workflow_id:workflowRef.workflow_id,node_id:requestedNodeId}});
+    if (limits) {
+      const {FNodes,FLinks,FmxGraph}=model.FDiagram;
+      const snapshot=()=>structuredClone({
+        nodes:FNodes.FCollection.map(n=>[n.FGuid,n.FCell.geometry]),
+        links:FLinks.FCollection.map(l=>[l.FGuid,FmxGraph.view.getState(l.FCell).shape.node.getAttribute('data-tid')]),
+      });
+      const before=snapshot();
+      const overLimit=before.nodes.length===200 || before.links.length+example.inputs.length>400;
+      const result=(await clone('clone')).structuredContent;
+      const after=snapshot();
+      if (overLimit) {
+        assert.deepEqual({status:result?.status,effect:result?.effect_possible,clicks,graphUnchanged:
+          JSON.stringify(after)===JSON.stringify(before)},
+        {status:'NOT_APPLIED',effect:false,clicks:[],graphUnchanged:true},JSON.stringify(result));
+        assert.deepEqual(FmxGraph.getSelectionCells(),[]);
+      } else {
+        assert.equal(result?.status,'SUCCEEDED',JSON.stringify(result));
+        assert.deepEqual(clicks,[node.FGuid]);
+        assert.equal(after.nodes.length,before.nodes.length+1);
+        assert.equal(after.links.length,before.links.length+example.inputs.length);
+        assert.deepEqual(after.nodes.slice(0,before.nodes.length),before.nodes);
+        assert.deepEqual(after.links.slice(0,before.links.length),before.links);
+      }
+      return;
+    }
     const before=await observe();
     assert.equal(before.nodes.length,1+example.inputs.length);
     assert.equal(before.nodes.find(n=>n.node_id===node.FGuid)?.type,example.type);
@@ -99,9 +148,14 @@ async function exerciseClone(t,{fault,kind='filter'}={}) {
     assert.deepEqual([...before.links].sort(),[...originalLinks].sort());
     const {tools}=await client.listTools();
     assert.ok(tools.some(tool=>tool.name===cloneTool),'the user profile exposes Clone');
-    const clone=operation_id=>client.callTool({name:cloneTool,arguments:{operation_id,
-      document_id:'doc',workflow_id:workflowRef.workflow_id,node_id:node.FGuid}});
     const result=(await clone('clone')).structuredContent;
+    if (offscreen==='guid changed') {
+      assert.equal(result?.status,'NOT_APPLIED',JSON.stringify(result));
+      assert.ok(graph.container.scrollLeft>0,'the fixture must replace the GUID during scroll');
+      assert.deepEqual(graph.getSelectionCells(),[]);
+      assert.deepEqual(clicks,[]);
+      return;
+    }
     if (fault==='disabled command') {
       assert.equal(result?.status,'NOT_APPLIED',JSON.stringify(result));
       assert.equal(result.effect_possible,false);
@@ -120,6 +174,7 @@ async function exerciseClone(t,{fault,kind='filter'}={}) {
       return;
     }
     assert.equal(result?.status,'SUCCEEDED',JSON.stringify(result));
+    if (offscreen) assert.ok(graph.container.scrollLeft>0);
     assert.deepEqual(model.FDiagram.FmxGraph.getSelectionCells(),[node.FCell],
       'the original node must be the only selection when Clone completes');
     const after=await observe();
@@ -149,17 +204,61 @@ async function exerciseClone(t,{fault,kind='filter'}={}) {
 test('SCN-07 clones a selected JoinData node through the same user tool', async t=>exerciseClone(t,{kind:'join'}));
 test('SCN-07 keeps a JoinData clone with swapped inputs pending',
   async t=>exerciseClone(t,{kind:'join',fault:'swapped inputs'}));
+test('SCN-07 keeps a JoinData clone pending when SVG inputs disagree with native indexes',
+  async t=>exerciseClone(t,{kind:'join',fault:'swapped SVG inputs'}));
+test('SCN-07 keeps a JoinData clone pending when an SVG link points to a different source',
+  async t=>exerciseClone(t,{kind:'join',fault:'different SVG source'}));
+test('SCN-07 keeps a JoinData clone pending when an SVG link points to a different output',
+  async t=>exerciseClone(t,{kind:'join',fault:'different SVG output'}));
 test('SCN-07 independent settings check detects a reset JoinData configuration',
   async t=>exerciseClone(t,{kind:'join',fault:'reset join settings'}));
 test('SCN-07 duplicates a source with no incoming links', async t=>exerciseClone(t,{kind:'source'}));
+test('SCN-07 graph limit refuses Clone before adding node 201',
+  async t=>exerciseClone(t,{limits:{nodes:200}}));
+test('SCN-07 graph limit refuses Clone before adding link 401',
+  async t=>exerciseClone(t,{limits:{links:400}}));
+test('SCN-07 graph limit reserves room for both inputs of a Join',
+  async t=>exerciseClone(t,{kind:'join',limits:{links:399}}));
+test('SCN-07 graph limit permits filling the last node slot without incoming links',
+  async t=>exerciseClone(t,{kind:'source',limits:{nodes:199}}));
+test('SCN-07 graph limit permits a Join that fills the last two link slots',
+  async t=>exerciseClone(t,{kind:'join',limits:{links:398}}));
+test('SCN-07 graph limit permits cloning a source at 400 links',
+  async t=>exerciseClone(t,{kind:'source',limits:{links:400}}));
 test('SCN-07 duplicates a connection port link', async t=>exerciseClone(t,{kind:'connection'}));
 test('SCN-07 refuses an extra copy of an incoming link', async t=>exerciseClone(t,{fault:'extra link'}));
 test('SCN-07 never clicks the disabled native Clone command', async t=>exerciseClone(t,{fault:'disabled command'}));
 test('SCN-07 duplicates a configured filter and its incoming link in user-v1', async t=>exerciseClone(t));
+test('SCN-07 scrolls to the observed GUID at x=1100 in a 1000px viewport before cloning',
+  async t=>exerciseClone(t,{offscreen:true}));
+test('SCN-07 refuses selection when the observed GUID is replaced during scroll',
+  async t=>exerciseClone(t,{offscreen:'guid changed'}));
 test('SCN-07 leaves an unknown click pending and never repeats it', async t=>exerciseClone(t,{fault:'lost click'}));
 test('SCN-07 leaves a clone with a different source pending', async t=>exerciseClone(t,{fault:'different source'}));
 test('SCN-07 refuses a clone if the original selection changed', async t=>exerciseClone(t,{fault:'selection lost'}));
 test('SCN-07 refuses a clone if the original node changed', async t=>exerciseClone(t,{fault:'original changed'}));
+
+function fillGraph(page,model,byTid,{nodes,links}) {
+  const addNode=label=>{
+    const x=820,y=620;
+    page.add('g',prefix+label,'',{x,y,width:60,height:30});
+    page.add('g',prefix+label+';Label;Label',label,{x,y:y-15,width:60,height:15});
+    const node=byTid.get(prefix+label);
+    node.FLabel.FRawValue=label;
+    node.FCell.geometry={x,y};
+    return label;
+  };
+  if (links) {
+    const from=Array.from({length:20},(_,i)=>addNode('From'+i));
+    const to=Array.from({length:20},(_,i)=>addNode('To'+i));
+    const native=model.FDiagram.FLinks.FCollection;
+    for (let i=0,count=links-native.length;i<count;i++) {
+      const sourceIndex=Math.floor(i/20);
+      page.add('path',linkTid(from[sourceIndex],0,to[i%20],sourceIndex),'',{x:790,y:610,width:20,height:10});
+    }
+  }
+  while (model.FDiagram.FNodes.FCollection.length<nodes) addNode('Extra'+byTid.size);
+}
 
 function installNativeClone(page,model,byTid,node,tid,{fault,example}) {
   const prefix='MF;TF-1';
@@ -221,11 +320,14 @@ function installNativeClone(page,model,byTid,node,tid,{fault,example}) {
       added.data=structuredClone(node.data);
       if (fault==='reset join settings') added.data={...added.data,mode:'inner',keys:[]};
       for (const [source,output,input,portKind] of example.inputs) {
-        const cloneInput=fault==='swapped inputs'?1-input:input;
-        page.add('path',linkTid(fault==='different source'?example.label:source,output,label,cloneInput,portKind),'',
+        const cloneInput=['swapped inputs','swapped SVG inputs'].includes(fault)?1-input:input;
+        const drawing=page.add('path',linkTid(fault==='different source'?example.label:source,output,label,cloneInput,portKind),'',
           {x:440,y:120+input*12,width:45,height:10});
         const edge=diagram.FLinks.FCollection.at(-1);
         edge.FGuid='cloned-link-'+input;
+        edge.FTargetPort.FPortIndex=fault==='swapped SVG inputs'?input:cloneInput;
+        if (input===0 && fault==='different SVG source') drawing.attrs['data-tid']=linkTid('Right',0,label,cloneInput);
+        if (input===0 && fault==='different SVG output') drawing.attrs['data-tid']=linkTid(source,0,label,cloneInput);
         if (portKind==='Connection') edge.FTargetPort.FSubType=6;
         if (fault==='extra link') diagram.FLinks.FCollection.push({...edge,FGuid:'extra-link'});
       }
