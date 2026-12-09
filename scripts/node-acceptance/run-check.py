@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Quiet, detached live acceptance runner. Python 3 standard library only."""
 import argparse
+from contextlib import closing
 import csv
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 import fcntl
 import hashlib
+import http.client
 import io
 import json
 import math
@@ -19,10 +21,21 @@ import socket
 import subprocess
 import sys
 import time
+from uuid import uuid4
 from zipfile import ZipFile
 
 REPO = Path(__file__).resolve().parents[2]
 DATA = REPO / 'docs/testing/loginom-ai-agent'
+SOAP_FIXTURE_HOST = 'soap.kartamyshev.dev'
+SOAP_FIXTURE_VARS = Path.home() / '.config/loginom-multica/soap-fixture.vars'
+SOAP_SCENARIOS = {
+    'soap-sum-rows': ('task.md', 'expected.json', 'items.csv', 'sum.wsdl'),
+    'soap-sum-groups': ('task-groups.md', 'expected-groups.json', 'items.csv', 'sum.wsdl'),
+    'soap-sum-headers': ('task-headers.md', 'expected.json', 'items.csv', 'sum.wsdl'),
+    'soap-dates-no-zone': ('task-dates-no-zone.md', 'expected-dates.json', 'dates.csv', 'dates.wsdl'),
+    'soap-dates-date-no-zone': ('task-dates-date-no-zone.md', 'expected-dates.json', 'dates.csv', 'dates.wsdl'),
+    'soap-dates-with-zone': ('task-dates-with-zone.md', 'expected-dates.json', 'dates.csv', 'dates.wsdl'),
+}
 SCENARIOS = {
     'C1': dict(model_timeout=2700),
     '5-REST': dict(model_timeout=2700),
@@ -73,6 +86,46 @@ def write(path, value):
     temporary = path.with_suffix(path.suffix + '.tmp')
     temporary.write_text(json.dumps(value, ensure_ascii=False, indent=2) + '\n')
     temporary.replace(path)
+
+
+def soap_admin_token():
+    try:
+        result = subprocess.run(
+            ['bash', '--noprofile', '--norc', '-c',
+             'source "$1" >/dev/null && printf "%s" "$FIXTURE_ADMIN_TOKEN"', 'soap-fixture', SOAP_FIXTURE_VARS],
+            env={}, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=5,
+        )
+    except (OSError, UnicodeError, subprocess.TimeoutExpired):
+        raise RuntimeError('SOAP_FIXTURE_TOKEN_UNAVAILABLE') from None
+    if result.returncode or not result.stdout:
+        raise RuntimeError('SOAP_FIXTURE_TOKEN_UNAVAILABLE')
+    return result.stdout
+
+
+def soap_admin(run_id, token, *, reset=False):
+    path = f'/admin/runs/{run_id}'
+    try:
+        # Send the bearer header only to the fixture's HTTPS origin.
+        with closing(http.client.HTTPSConnection(SOAP_FIXTURE_HOST, timeout=15)) as connection:
+            connection.request('DELETE' if reset else 'GET', path if reset else path + '/ledger',
+                               headers={'Authorization': 'Bearer ' + token})
+            response = connection.getresponse()
+            if response.status != 200:
+                raise RuntimeError(f'SOAP_FIXTURE_HTTP_{response.status}')
+            if not reset:
+                ledger = json.loads(response.read())
+                if not isinstance(ledger, list) or json.dumps(token, ensure_ascii=False)[1:-1] in json.dumps(ledger, ensure_ascii=False):
+                    raise RuntimeError('SOAP_FIXTURE_INVALID_LEDGER')
+                return ledger
+    except (OSError, ValueError, http.client.HTTPException):
+        raise RuntimeError('SOAP_FIXTURE_REQUEST_FAILED') from None
+
+
+def soap_prompt(prompt, run_id, wsdl):
+    base = f'https://{SOAP_FIXTURE_HOST}/runs/{run_id}/soap'
+    return (prompt.replace('{{SOAP_WSDL_URL}}', f'{base}/{wsdl}')
+                  .replace('{{SOAP_BASE_URL}}', base)
+                  .replace('{{SOAP_RUN_ID}}', run_id))
 
 
 def daemon_pid():
@@ -972,6 +1025,11 @@ def scenario(name, case_root=None, *, cases=None):
                     prompt=src / 'acceptance/task-error-descriptions.md', data=src / 'fixtures/modes',
                     input_files=['response.json'], base=None, expected_name='expected.json',
                     oracle=src / 'acceptance/modes/oracle.py')
+    if name in SOAP_SCENARIOS:
+        src = REPO / 'docs/node-development/nodes/integration-soaprequest/acceptance'
+        task, expected, input_file, wsdl = SOAP_SCENARIOS[name]
+        return dict(source=src, prompt=src / task, data=src / 'data', base=None,
+                    input_files=[input_file], expected_name=expected, soap_wsdl=wsdl)
     if name == 'rest-content-types':
         src = REPO / 'docs/node-development/nodes/integration-restrequest'
         return dict(source=src / 'acceptance/modes/content-types',
@@ -2216,7 +2274,8 @@ class Runner:
         self.deadline = self.report['started'] + 85 * 60
         self.last_start = 0
         self.current = None
-        self.env = {k: v for k, v in os.environ.items() if not k.startswith(('MULTICA_', 'CODEX_'))}
+        self.env = {k: v for k, v in os.environ.items()
+                    if not k.startswith(('MULTICA_', 'CODEX_')) and k != 'FIXTURE_ADMIN_TOKEN'}
         self.env['LOGINOM_AI_AGENT_ACCEPTANCE_VIEWPORT'] = self.options.get('viewport', '1280x800')
         self.env.update(LOGINOM_AI_AGENT_EXPERIMENTAL_WEBSOCKETS='false', HTTP_PROXY='http://127.0.0.1:2080', HTTPS_PROXY='http://127.0.0.1:2080', NO_PROXY='localhost,127.0.0.1,::1,app.loginom.ai,mcp.loginom.ai,mas.kartamyshev.dev')
 
@@ -2244,6 +2303,21 @@ class Runner:
     def save(self):
         write(self.out / 'results.json', self.report)
         (self.out / 'summary.md').write_text(summary(self.report))
+
+    def prepare_soap_attempt(self):
+        run_id = 'soap-' + uuid4().hex
+        self.current['soap_run_id'] = run_id
+        token = soap_admin_token()
+        soap_admin(run_id, token, reset=True)
+        return token
+
+    def save_soap_ledger(self, folder, phase, token):
+        try:
+            write(folder / f'soap-ledger-{phase}.json', soap_admin(self.current['soap_run_id'], token))
+        except RuntimeError as error:
+            self.current.setdefault('soap_ledger_errors', {})[phase] = str(error)
+        except OSError:
+            self.current.setdefault('soap_ledger_errors', {})[phase] = 'SOAP_FIXTURE_LEDGER_WRITE_FAILED'
 
     def failure(self, result, error, folder):
         result.update(status='UNKNOWN' if isinstance(error, TimeoutError) else 'FAIL', failure_class=str(error).split(':')[0] or type(error).__name__, detail=str(error), failure_load=list(os.getloadavg()), failed_phase=self.report['phase'], failed_at=time.time())
@@ -2512,6 +2586,8 @@ class Runner:
                     cases=getattr(self, 'options', {}).get('cases')))
         src = spec['source']
         prompt = spec['prompt'].read_text().replace('{{PACKAGE_PATH}}', package)
+        if spec.get('soap_wsdl'):
+            prompt = soap_prompt(prompt, self.current['soap_run_id'], spec['soap_wsdl'])
         if spec.get('native_server_import'):
             spec['data'] = folder / 'server-inputs'
             source = spec['data'] / spec['input_files'][0]
@@ -2587,8 +2663,10 @@ class Runner:
             assert all(re.fullmatch(r'[\w-]+\.csv', name) for name in exports), 'Invalid CSV export filename'
             if exports and not any(name in prompt for name in exports):
                 prompt += '\nВыгрузи и скачай итоговые таблицы в файлы ' + ', '.join(exports) + '.'
-        if spec.get('variable_only') or spec.get('tree_only') or spec.get('text_folder_masks') or spec.get('upload_only') or rejection or refusal or execution_error or lgd_corrupt: exports = []
-        if not exports and not spec.get('variable_only') and not spec.get('tree_only') and not spec.get('text_folder_masks') and not spec.get('upload_only') and not rejection and not refusal and not execution_error and not lgd_corrupt:
+        skip_export = (spec.get('variable_only') or spec.get('tree_only') or spec.get('text_folder_masks')
+                       or spec.get('upload_only') or spec.get('soap_wsdl') or rejection or refusal or execution_error or lgd_corrupt)
+        if skip_export: exports = []
+        if not exports and not skip_export:
             count = spec.get('export_count', 2 if src.parent.name == 'datamining-clustering' else 1)
             exports = [f'{src.parent.name}-{i + 1}.csv' for i in range(count)]
             prompt += '\nВыгрузи и скачай таблицы в файлы ' + ', '.join(exports) + '.'
@@ -2623,7 +2701,8 @@ class Runner:
             if spec.get('logreg_normalization'):
                 prompt += '\n' + logreg_normalization_exports(destinations)
             prompt += f'\nСохрани пакет как {package}.'
-            if not spec.get('variable_only') and not spec.get('tree_only') and not spec.get('text_folder_masks') and not spec.get('text_export_cases') and not spec.get('text_file_variable') and not rejection and not refusal and not execution_error and not lgd_corrupt: prompt += ' Выгрузи и скачай полную итоговую книгу XLSX.' if spec.get('xlsx') else ' Доставь все итоговые книги Excel.' if spec.get('excel_mode') else ' Выгрузи и скачай полный итоговый CSV.'
+            if not skip_export and not spec.get('text_export_cases') and not spec.get('text_file_variable'):
+                prompt += ' Выгрузи и скачай полную итоговую книгу XLSX.' if spec.get('xlsx') else ' Доставь все итоговые книги Excel.' if spec.get('excel_mode') else ' Выгрузи и скачай полный итоговый CSV.'
         (folder / 'task.md').write_text(prompt)
         for index, output in enumerate(expected['outputs']):
             if spec.get('excel_mode') or spec.get('fs_case') == 'paths' or spec.get('text_file_variable'): output['export_destination'] = destinations[index]
@@ -3149,6 +3228,8 @@ class Runner:
             assert self.current.get('tree-read') == 'PASS', 'TREE_READ_MISSING'
             self.current['csv'] = '— (tree)'
             return session, expected, None, None
+        if spec.get('soap_wsdl'):
+            return session, expected, None, None
         if spec.get('linreg_summary'):
             evidence = [event for log in profile.rglob('execution-events.jsonl') for _, event in records(log)]
             write(folder / 'linreg-summary-events.json', evidence)
@@ -3536,14 +3617,20 @@ class Runner:
                 r.update(profile=str(profile), package=login['package_directory'].rstrip('/') + '/' + self.out.name + '-' + r['scenario'] + '.lgp', model=MODEL + ('/' + VARIANT if VARIANT else ''))
                 env = dict(self.env, LOGINOM_AI_AGENT_CLI_PROFILE=str(profile))
                 try:
-                    if r['scenario'] in D87 and not self.options.get('case_root'):
-                        self.prepared_case = self.prepare_d87(r['scenario'], folder)
+                    case = r['scenario']
+                    spec = scenario(case, self.options.get('case_root'), cases=self.options.get('cases'))
+                    soap_token = None
+                    if spec.get('soap_wsdl'):
+                        self.report.update(phase='soap-reset', phase_folder=str(folder))
+                        if not self.options['cold']:
+                            raise RuntimeError('SOAP_COLD_REQUIRED')
+                        soap_token = self.prepare_soap_attempt()
+                    if case in D87 and not self.options.get('case_root'):
+                        self.prepared_case = self.prepare_d87(case, folder)
                     self.phase('setup', [build / 'bin/loginom-ai-agent-cli', 'loginom', 'setup', '--headless', '--stdin-json', '--format', 'json'], folder, timeout=180, env=env, stdin=json.dumps(dict(url=login['url'], username=login['username'], password=login['password'])))
                     assert read(folder / 'setup.stdout').get('browser', {}).get('state') == 'verified', 'SETUP_NOT_VERIFIED'
                     (profile / 'data/auth.json').symlink_to(AUTH)
                     write(profile / 'config/loginom-ai-agent.json', {'provider': {'openai': {'models': {'gpt-6.1-sol': {'name': 'GPT-6.1 Sol', 'reasoning': True, 'tool_call': True, 'limit': {'context': 400000, 'output': 128000}, 'variants': {'medium': {'reasoningEffort': 'medium'}}}}}}})
-                    case = r['scenario']
-                    spec = scenario(case, self.options.get('case_root'), cases=self.options.get('cases'))
                     if spec.get('fs_case') == 'paths':
                         r['package'] = self.fs_directory('paths', login) + '/original/paths.lgp'
                     if spec.get('source_package'):
@@ -3551,11 +3638,15 @@ class Runner:
                         self.phase('source-package', [build / 'resources/loginom/bin/node', REPO / 'scripts/node-acceptance/variables-column-union.mjs', 'prepare', build / 'resources/loginom', folder / 'source-config.json', spec['source_package'], folder / 'source'], folder, timeout=300)
                     base = spec['base']
                     session = None
-                    for step in ([base, case] if base else [case]):
-                        r.update(csv='—', save='—', cleanup='—')
-                        stage = folder / (step.parent.name if isinstance(step, Path) else step)
-                        stage.mkdir()
-                        session, expected, actual, delimiter = self.model(step, stage, profile, workspace, r['package'], login, build, session)
+                    try:
+                        for step in ([base, case] if base else [case]):
+                            r.update(csv='—', save='—', cleanup='—')
+                            stage = folder / (step.parent.name if isinstance(step, Path) else step)
+                            stage.mkdir()
+                            session, expected, actual, delimiter = self.model(step, stage, profile, workspace, r['package'], login, build, session)
+                    finally:
+                        if soap_token:
+                            self.save_soap_ledger(folder, 'main', soap_token)
                     if spec.get('fs_case'):
                         self.fs_files(spec, folder, login, build, 'fs-warm')
                     assert case != 'types300' or (self.options['cold'] and not spec.get('upload_only') and not expected.get('rejection')), 'TYPES300_COLD_REQUIRED'
@@ -3576,7 +3667,20 @@ class Runner:
                             cold_expected = stage / 'expected-cold.json'
                             write(cold_expected, cold_columns_by_name(expected, case))
                         write(folder / 'cold-config.json', {'loginom_url': login['url'], 'workflow_profile': {'loginom_user': login['username'], 'password': login['password'], 'passwordless_login': login.get('passwordless_login', False)}})
-                        self.phase('cold', [build / 'resources/loginom/bin/node', REPO / 'scripts/node-acceptance/cold-check.mjs', '--config', folder / 'cold-config.json', '--resources', build / 'resources/loginom', '--saved', r['package'], '--expected', cold_expected, '--output', folder / 'cold', *(['--xlsx', actual, '--xlsx-expected', stage / 'xlsx-expected.json'] if spec.get('xlsx') else ['--excel-books', actual] if spec.get('excel_mode') else [] if spec.get('variable_only') or spec.get('tree_only') or spec.get('text_folder_masks') else ['--csv', actual, '--csv-delimiter', delimiter, '--csv-header', spec.get('csv_header', 'names')]), *(['--csv-encoding', spec['csv_encoding'], '--text-export-case', spec['text_export_cases'][-1]] if spec.get('text_export_cases') else []), *(['--exact-port-windows'] if case == 'types300' else []), *(['--sampling-baseline', stage / 'sampling-baseline.json'] if expected.get('sampling_modes') else [])], folder)
+                        try:
+                            self.phase('cold', [build / 'resources/loginom/bin/node', REPO / 'scripts/node-acceptance/cold-check.mjs',
+                                '--config', folder / 'cold-config.json', '--resources', build / 'resources/loginom',
+                                '--saved', r['package'], '--expected', cold_expected, '--output', folder / 'cold',
+                                *(['--xlsx', actual, '--xlsx-expected', stage / 'xlsx-expected.json'] if spec.get('xlsx')
+                                  else ['--excel-books', actual] if spec.get('excel_mode')
+                                  else [] if spec.get('variable_only') or spec.get('tree_only') or spec.get('text_folder_masks') or spec.get('soap_wsdl')
+                                  else ['--csv', actual, '--csv-delimiter', delimiter, '--csv-header', spec.get('csv_header', 'names')]),
+                                *(['--csv-encoding', spec['csv_encoding'], '--text-export-case', spec['text_export_cases'][-1]] if spec.get('text_export_cases') else []),
+                                *(['--exact-port-windows'] if case == 'types300' else []),
+                                *(['--sampling-baseline', stage / 'sampling-baseline.json'] if expected.get('sampling_modes') else [])], folder)
+                        finally:
+                            if soap_token:
+                                self.save_soap_ledger(folder, 'cold', soap_token)
                         cold = read(folder / 'cold/result.json')
                         assert cold['status'] == 'PASS' and cold.get('settingsReapplied') is False, 'COLD_FAILED'
                         assert all(cold['cleanup'].get(k) is True for k in ['package_closed', 'logged_out']), 'COLD_CLEANUP_UNCONFIRMED'
@@ -3635,8 +3739,13 @@ def main():
     head = git('rev-parse', '--verify', args.head + '^{commit}')
     names = scenario_names(args.scenarios, args.case_root)
     assert 'types300' not in names or args.cold, 'TYPES300_COLD_REQUIRED'
-    for name in names:
-        spec = scenario(name, args.case_root, cases=args.cases)
+    specs = [scenario(name, args.case_root, cases=args.cases) for name in names]
+    if any(spec.get('soap_wsdl') for spec in specs):
+        if not args.cold:
+            raise RuntimeError('SOAP_COLD_REQUIRED: use --cold for SOAP scenarios')
+        if not SOAP_FIXTURE_VARS.is_file():
+            raise RuntimeError(f'SOAP_FIXTURE_VARS_MISSING: {SOAP_FIXTURE_VARS}')
+    for spec in specs:
         if spec.get('generated'): continue
         assert spec['prompt'].is_file(), 'Scenario prompt missing'
         assert args.case_root or spec.get('oracle', spec['source'] / 'oracle.py').is_file(), 'Scenario oracle missing'
