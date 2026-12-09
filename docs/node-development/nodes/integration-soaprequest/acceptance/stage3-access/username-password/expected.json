@@ -6,13 +6,13 @@
     },
     {
       "type": "integration.soap_request",
-      "label": "Сумма: логин и пароль"
+      "label": "Сумма: логин"
     }
   ],
   "outputs": [
     {
       "output_node_type": "integration.soap_request",
-      "output_node_label": "Сумма: логин и пароль",
+      "output_node_label": "Сумма: логин",
       "output_port": 0,
       "ordered": true,
       "columns": [

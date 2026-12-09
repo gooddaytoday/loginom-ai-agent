@@ -27,7 +27,7 @@
         "operation"
       ],
       "ledger_proposal": "GET .wsdl 200; на каждую строку POST /sum11: 401 (вызов-вызов) → 200, без 401 после 200",
-      "label": "Сумма: логин и пароль"
+      "label": "Сумма: логин"
     },
     "basic": {
       "run_id": "s3a-basic",
