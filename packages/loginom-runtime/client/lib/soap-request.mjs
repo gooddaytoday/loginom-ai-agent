@@ -129,7 +129,9 @@ export async function soapWizardCapability(page,task,readContext){
    for(let current=record,level=0;current&&level<8;current=current.parentNode,level++){
     for(const [key,value] of Object.entries(current.data??{}))if(/^(?:soapVersion|protocol|bindingType)$/i.test(key)&&typeof value==='string')protocols.push(value);
    }
-   return {tid,path,text:normalize(e.textContent),leaf,checked,
+   // The request cell renders "не связано" as a null, distinct from a field with that name.
+   const value=column==='colRequestLink'&&e.querySelector('.bg-cell-null-value')?'':normalize(e.textContent);
+   return {tid,path,text:value,leaf,checked,
     checkbox:checkbox?.getAttribute('data-tid'),expander:collapsed?expander.getAttribute('data-tid'):null,
     hint:normalize(e.getAttribute('data-qtip')??text?.getAttribute('data-qtip'))??'',protocols};
   });
@@ -231,9 +233,16 @@ export async function soapWizardCapability(page,task,readContext){
   const requestPage='WSDLRequestWizard';
   const readInputLinks=()=>tree(requestPage,'colRequestLink');
   let inputRows=await expand(requestPage,'colRequestLink');
+  const actualInput=rows=>rows.filter(row=>row.leaf&&row.text).map(row=>({path:parts(row.path).join('>'),field:row.text}));
+  if(task.request.kind==='no_input'&&actualInput(inputRows).length){
+   await click(pageRoot(requestPage)+';btnLinksDel');
+   inputRows=await wait('empty SOAP input mapping',async()=>{
+    const rows=await readInputLinks();
+    return actualInput(rows).length===0?rows:null;
+   });
+  }
   const mapping=requireLeaves(inputRows,task.input_mapping.map(m=>m.path));
   const intended=new Map(mapping.map((row,i)=>[row.tid,task.input_mapping[i].field]));
-  const actualInput=()=>inputRows.filter(row=>row.leaf&&row.text).map(row=>({path:parts(row.path).join('>'),field:row.text}));
   for(const row of inputRows.filter(row=>row.leaf)){
    const field=intended.get(row.tid);
    if(!field){need(!row.text,'clear the saved mapping before omitting '+parts(row.path).join('>'));continue;}
@@ -350,7 +359,7 @@ export async function soapWizardCapability(page,task,readContext){
    details.log_row_count=await flag();
   }
   const node_context=await guard();
-  const input_mapping=actualInput();
+  const input_mapping=actualInput(inputRows);
   return {verified:true,cleanup_complete:true,effect_possible:effect,node_context,
    configuration:{verified:true,node_context,operation:{service,port,binding:wsdlBinding,name,...(soap_version?{soap_version}:{})},
     request,input_mapping,output_fields,fault_fields,...details,...(headers?{headers}:{})}};
