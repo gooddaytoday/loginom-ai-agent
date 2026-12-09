@@ -263,3 +263,66 @@ test('bridge replays dock_prepare with reordered graph_navigation keys', async t
     await browser.close();
   }
 });
+
+test('bridge opens a «Моя папка» package path (/user/…) in the account folder', async t => {
+  const { resources } = await createBundledSkillFixture(t);
+  const directory = await mkdtemp(join(tmpdir(), 'dock-bridge-user-folder-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const platform = { darwin: 'macos', win32: 'windows', linux: 'linux' }[process.platform];
+  const catalogRelease = `2026.11.16-rest-save-${platform}-candidate`;
+  const manifest = readFileSync(new URL(`${catalogRelease}/manifest.json`, BUNDLED_CATALOG_RELEASES), 'utf8');
+  const { compatibility } = JSON.parse(manifest);
+  const graph = nestedWorkspacePage({ entryOnSelection: true });
+  const documentId = graph.preparation.id;
+  const prepared = [];
+  const browser = new Server({ name: 'test-browser', version: '1' }, { capabilities: { tools: {} } });
+  browser.setRequestHandler(ListToolsRequestSchema, async () => ({
+    tools: [{ name: 'browser_run_code_unsafe', inputSchema: { type: 'object' } }],
+  }));
+  browser.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
+    const { code } = params.arguments;
+    let result;
+    if (code.includes('async function prepareWorkspace(')) {
+      prepared.push(code);
+      result = { status: 'READY', target: compatibility, authenticated: true, created_draft: false,
+        effect_possible: false, document_id: documentId, loginom_account: 'worker', target_verified: true,
+        package_ref: { path: '/worker/live-review-demo/Sales.lgp', persisted: true }, workflow_ref: graph.ref };
+    } else if (code.includes('async function observeGeometry(')) {
+      result = { version: 1, source: 'prepare_same_browser_page', observed: { document_id: documentId } };
+    } else {
+      result = await graph.execute(code);
+    }
+    return { content: [{ type: 'text', text: JSON.stringify(result) }] };
+  });
+  const [browserTransport, browserServerTransport] = InMemoryTransport.createLinkedPair();
+  const [agentTransport, bridgeTransport] = InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: 'test-agent', version: '1' });
+  let bridge;
+  try {
+    await browser.connect(browserServerTransport);
+    bridge = await createBridge({
+      resources, stateDir: directory, loginomUrl: 'https://app.loginom.ai/app/?testable=true',
+      mode: 'executor-replay', resultProfile: 'user-v1', bundledCatalog: true,
+      actionManifestUri: `${ACTION_CATALOG_ROOT}/releases/${catalogRelease}/manifest.json`,
+      actionManifestSha256: createHash('sha256').update(manifest).digest('hex'),
+      storageDirectories: { packages: '/worker', inputs: '/worker', exports: '/worker' },
+      userFolder: '/worker',
+    }, {
+      directory, metadata: { client: 'unit-test', clientRevision: 'd'.repeat(64), sessionId: 'user-folder' },
+      artifactStore: await createArtifactStore({ directory: join(directory, 'input') }), async save() {},
+    }, { browserTransport });
+    await Promise.all([bridge.server.connect(bridgeTransport), client.connect(agentTransport)]);
+
+    // The package picker addresses the account folder as /user; Loginom storage knows it as /<account>.
+    const reply = await client.callTool({ name: 'dock_prepare',
+      arguments: { intent: 'open_package', package_path: '/user/live-review-demo/Sales.lgp' } });
+    assert.notEqual(reply.isError, true, reply.content[0].text);
+    assert.equal(prepared.length, 1);
+    assert.match(prepared[0], /\/worker\/live-review-demo\/Sales\.lgp/);
+    assert.doesNotMatch(prepared[0], /\/user\/live-review-demo/);
+  } finally {
+    await client.close();
+    await bridge?.close();
+    await browser.close();
+  }
+});

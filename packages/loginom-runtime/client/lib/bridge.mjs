@@ -698,6 +698,9 @@ export async function createBridge(config, session, { browserTransport: managedB
         if (request.params.name === 'dock_prepare') {
           let args = request.params.arguments ?? {};
           validateActionParameters(prepareTool.inputSchema, args);
+          // The package picker addresses the account folder («Моя папка») as /user; storage knows it as /<account>.
+          if (config.userFolder && args.package_path?.startsWith('/user/'))
+            args = { ...args, package_path: config.userFolder + args.package_path.slice('/user'.length) };
           if (args.copy_for_edit === true && (!copies || privatePackage || args.intent !== 'open_package' || !args.package_path))
             throw Error('copy_for_edit requires a managed existing server package');
           const packageDeadline=privatePackage?Date.now()+Math.min(args.timeout_ms??120000,runtimeCallTimeout('dock_prepare',args)-5000):null;

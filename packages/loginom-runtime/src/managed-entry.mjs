@@ -465,6 +465,7 @@ async function handle(message) {
           packages: `/${input.connection.username}`,
         },
         inputUploadDirectory: `/${input.connection.username}`,
+        userFolder: `/${input.connection.username}`,
       }
       const session = await createSession(config, {
         headless: input.headless === true,
