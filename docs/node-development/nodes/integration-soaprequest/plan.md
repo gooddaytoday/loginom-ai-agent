@@ -1,6 +1,6 @@
 # SOAP-запрос
 
-Статус: `ready_for_development`. База этапа 0 — `v045-soap` (`8f02323f40b0b9e370a5e9d91b4a5f4f940337e9`), CLI 0.4.5, Loginom 7.4.2.
+Статус: `stage_1_candidate`; публичный smoke `soap-countries`. База этапа 0 — `v045-soap` (`8f02323f40b0b9e370a5e9d91b4a5f4f940337e9`), CLI 0.4.5, Loginom 7.4.2.
 Компонент `component.integration.SoapRequest`, slug `integration-soaprequest`.
 Предложение runtime — `integration.soap_request`, режим `operation`.
 

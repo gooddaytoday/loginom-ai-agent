@@ -4,9 +4,13 @@ import {nodePlacementViewport,nodePlacementPoint,nodePlacementOverflow,revealNod
 
 // Fixed native UI procedure, invoked under the node operation's existing gate,
 // journal and browser receipt. No connection RPC or Loginom mutation API is used.
-export function makeRestConnectionCode(task){return `async page=>(${restConnectionCapability.toString()})(page,${JSON.stringify(task)},${readGraph.toString()},${revealNodePlacement.toString()},${nodePlacementViewport.toString()},${nodePlacementPoint.toString()},${nodePlacementOverflow.toString()},${samePlacementGraph.toString()},${JSON.stringify(NODE_TYPES)})`;}
-export async function restConnectionCapability(page,t,readPlacementGraph=readGraph,reveal=revealNodePlacement,readViewport=nodePlacementViewport,project=nodePlacementPoint,overflow=nodePlacementOverflow,sameGraph=samePlacementGraph,types=NODE_TYPES){
- const need=(v,m)=>{if(!v)throw Error('REST connection: '+m);};
+export function makeRestConnectionCode(task,soapSettings){return `async page=>(${restConnectionCapability.toString()})(page,${JSON.stringify(task)},${readGraph.toString()},${revealNodePlacement.toString()},${nodePlacementViewport.toString()},${nodePlacementPoint.toString()},${nodePlacementOverflow.toString()},${samePlacementGraph.toString()},${JSON.stringify(NODE_TYPES)}${soapSettings?','+soapSettings.toString():''})`;}
+export async function restConnectionCapability(page,t,readPlacementGraph=readGraph,reveal=revealNodePlacement,readViewport=nodePlacementViewport,project=nodePlacementPoint,overflow=nodePlacementOverflow,sameGraph=samePlacementGraph,types=NODE_TYPES,soapSettings){
+ const protocol=soapSettings?'SOAP':'REST';
+ const urlField=soapSettings?'pedWSDLSource;ValueControl':'pedURL;ValueControl';
+ const targetType=soapSettings?'integration.soap_request':'integration.rest_request';
+ const referenceIcon=soapSettings?'bg-vendor-icon-wsdlclientconnection':'bg-vendor-icon-restclientconnection';
+ const need=(v,m)=>{if(!v)throw Error(protocol+' connection: '+m);};
  // The deadline error names the wait that consumed it.
  let waiting=null;
  const remaining=()=>{const ms=t.deadline-Date.now();need(ms>0,'operation deadline exceeded'+(waiting?' while waiting for '+waiting:''));return ms;};
@@ -34,7 +38,7 @@ export async function restConnectionCapability(page,t,readPlacementGraph=readGra
    const outer=waiting;waiting=label;
    try{
     while(remaining()>0){await guard();const v=await read();if(v)return v;await page.waitForTimeout(Math.min(80,remaining()));}
-    throw Error('REST connection: '+label+' did not settle');
+    throw Error(protocol+' connection: '+label+' did not settle');
    }finally{waiting=outer;}
   };
   const point=async locator=>{
@@ -69,7 +73,7 @@ export async function restConnectionCapability(page,t,readPlacementGraph=readGra
    try{
     await click(form+';tbrActions;btnConfigConnection');
     const result=await wait('connection wizard or deactivation question',async()=>{
-     if(await find(fields+'pedURL;ValueControl').locator('input').isVisible())return 'wizard';
+     if(await find(fields+urlField).locator('input').isVisible())return 'wizard';
      return await page.locator('.x-window:visible').count()?'question':null;
     });
     if(result==='question'){
@@ -97,7 +101,7 @@ export async function restConnectionCapability(page,t,readPlacementGraph=readGra
       effect=true;await page.mouse.click(p.x,p.y);
      }finally{await question.dispose();}
     }
-    await reachableInput(fields+'pedURL;ValueControl');await quiet();
+    await reachableInput(fields+urlField);await quiet();
    }finally{await opening.dispose();}
   };
   const moduleTid=t.workflow_ref.navigation_path.at(-2).tid,form=t.workflow_ref.prefix+';ConnectionsViewWizard',wizard=t.workflow_ref.prefix+';WizardModelConnectionForm',fields=wizard+';ConnectionWizard;';
@@ -106,13 +110,13 @@ export async function restConnectionCapability(page,t,readPlacementGraph=readGra
    const graph=await readPlacementGraph(page,{request:{document_id:t.document_id,workflow_ref:t.workflow_ref},origin:t.origin,build:t.build,types});
    need(graph.complete===true&&graph.interaction_ready===true&&graph.document_id===t.document_id&&JSON.stringify(graph.workflow_ref)===JSON.stringify(t.workflow_ref),'complete owned graph required for existing REST');
    const targets=graph.nodes.filter(n=>n.ref.node_id===t.existing_target.node_id);
-   need(targets.length===1&&targets[0].type==='integration.rest_request'&&['document_id','workflow_id','node_id'].every(k=>targets[0].ref[k]===t.existing_target[k]),'existing REST identity differs');
+   need(targets.length===1&&targets[0].type===targetType&&['document_id','workflow_id','node_id'].every(k=>targets[0].ref[k]===t.existing_target[k]),'existing '+protocol+' identity differs');
    const edges=(graph.rest_connection_links??[]).filter(e=>e.target===t.existing_target.node_id&&e.input==='connection:0');
    need(edges.length<=1,'existing REST connection is ambiguous');
    if(edges.length){
     const edge=edges[0],sources=graph.nodes.filter(n=>n.ref.node_id===edge.source);
-    need(sources.length===1&&sources[0].type==='bg-vendor-icon-restclientconnection','existing REST connection reference differs');
-    const tid=await page.evaluate(id=>{const d=bg.app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab().Controller.FController.FDiagram;const ns=d.FNodes.FCollection.filter(n=>n.FGuid===id);if(ns.length!==1||ns[0].FIconCls!=='bg-vendor-icon-restclientconnection')throw Error('REST connection reference changed');return d.FmxGraph.view.getState(ns[0].FCell)?.shape?.node?.getAttribute('data-tid');},edge.source);
+    need(sources.length===1&&sources[0].type===referenceIcon,'existing '+protocol+' connection reference differs');
+    const tid=await page.evaluate(value=>{const id=typeof value==='string'?value:value.id,icon=typeof value==='string'?'bg-vendor-icon-restclientconnection':value.icon;const d=bg.app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab().Controller.FController.FDiagram;const ns=d.FNodes.FCollection.filter(n=>n.FGuid===id);if(ns.length!==1||ns[0].FIconCls!==icon)throw Error(typeof value==='string'?'REST connection reference changed':'SOAP connection reference changed');return d.FmxGraph.view.getState(ns[0].FCell)?.shape?.node?.getAttribute('data-tid');},soapSettings?{id:edge.source,icon:referenceIcon}:edge.source);
     need(tid?.startsWith(t.workflow_ref.prefix+';Graph;'),'existing REST reference is not rendered');
     await guard();need(await find(tid).count()===1,'existing REST reference is ambiguous');
     const body=await find(tid).evaluate(e=>{const r=e.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2,hit=document.elementFromPoint(x,y),tid=e.getAttribute('data-tid'),part=hit?.closest('[data-tid]')?.getAttribute('data-tid');
@@ -138,23 +142,30 @@ export async function restConnectionCapability(page,t,readPlacementGraph=readGra
   const existing=before.filter(c=>c.name===t.connection.name);need(existing.length<=1,'connection name is ambiguous');
   let tile=existing[0];
   if(!tile){
-   need(t.connection.base_url,'new connection requires base_url');
-   const vendor=form+';pnlConnectionsTree;headercontainer;text_Источники_данных>Веб-сервисы>REST-сервис;TreeText';
+   need(soapSettings?t.connection.wsdl_url:t.connection.base_url,soapSettings?'new connection requires wsdl_url':'new connection requires base_url');
+   const vendor=form+';pnlConnectionsTree;headercontainer;text_Источники_данных>Веб-сервисы>'+protocol+'-сервис;TreeText';
    await click(vendor,true);
    tile=await wait('new connection tile',async()=>{const added=(await tiles()).filter(c=>!before.some(b=>b.tid===c.tid));need(added.length<=1,'unexpected added connections');return added[0];});
   }
   await click(tile.tid);await openSettings();
   const connectionOwner=await page.evaluateHandle(()=>{const c=bg.app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab().Controller;return {wizard:c.FController,node:c.Node.data.node.ParentNode};});
-  if(sourceConnectionId)need(await page.evaluate(({b,id})=>{const actual=b.node.FConnectionNode?.__ObjectId;return actual?.Module===id.Module&&actual.Instance===id.Instance;},{b:connectionOwner,id:sourceConnectionId}),'requested connection differs from the existing REST reference; use a new REST target and operation_id');
+  if(sourceConnectionId)need(await page.evaluate(({b,id})=>{const actual=b.node.FConnectionNode?.__ObjectId;return actual?.Module===id.Module&&actual.Instance===id.Instance;},{b:connectionOwner,id:sourceConnectionId}),'requested connection differs from the existing '+protocol+' reference; use a new '+protocol+' target and operation_id');
+  const verifyConnectionOwner=async(b=connectionOwner)=>{
+   await guard();need(await page.evaluate(b=>{const c=bg.app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab().Controller;return c.FController===b.wizard&&c.Node.data.node.ParentNode===b.node&&b.wizard.FModelNode===b.node.FConnectionNode;},b),'connection wizard owner changed');
+  };
+  const soapUi=soapSettings?{page,task:t,fields,find,click,fill,committed,wait,point,quiet,existing:existing.length>0}:null;
   const read=async()=>{
-   await guard();need(await page.evaluate(b=>{const c=bg.app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab().Controller;return c.FController===b.wizard&&c.Node.data.node.ParentNode===b.node&&b.wizard.FModelNode===b.node.FConnectionNode;},connectionOwner),'connection wizard owner changed');
+   await verifyConnectionOwner();
    const value=name=>find(fields+name).locator('input').inputValue();
    return {name:await value('fldLabel'),base_url:await value('pedURL;ValueControl'),method:await value('pedVerb;ValueControl'),url_mode:await value('pedFieldType;ValueControl'),authentication:await value('txtAuth'),ignore_certificate:await find(fields+'pedIgnoreCertificateErrors;ValueControl').evaluate(e=>e.classList.contains('x-form-cb-checked')),
     ...(t.connection.request_content_type!==undefined?{request_content_type:await find(fields+'pedRequestContentType;ValueControl').locator('input').count()?await value('pedRequestContentType;ValueControl'):null}:{}),
     ...(t.connection.response_content_type!==undefined?{response_content_type:await value('pedResponseContentType;ValueControl')}:{}),
     parameters:await find(fields+'grdParams;tbl').locator('[data-tid^='+JSON.stringify(fields+'colName_')+']').evaluateAll(es=>es.filter(e=>e.getBoundingClientRect().width>0).map(e=>({name:e.textContent.trim(),tid:e.getAttribute('data-tid'),type:e.parentElement.querySelector('[data-columnid="colDataType"]')?.textContent.trim()})))};
   };
-  let observed=await read();
+  let observed,persisted;
+  if(soapSettings)observed=await soapSettings({...soapUi,guard:verifyConnectionOwner});
+  else{
+  observed=await read();
   need(['GET','POST','PUT','PATCH','DELETE'].includes(observed.method)&&observed.url_mode==='Строка запроса'&&observed.authentication==='Не требуется'&&!observed.ignore_certificate,'only HTTP/query without authentication and with certificate verification is supported');
   const method=t.connection.method??(existing.length?observed.method:'GET');
   need(!existing.length||observed.method===method,'saved connection method differs; use a NEW connection name for another method');
@@ -188,13 +199,18 @@ export async function restConnectionCapability(page,t,readPlacementGraph=readGra
   need(t.connection.response_content_type===undefined||observed.response_content_type===t.connection.response_content_type,'allowed response Content-Type differs');
   need(observed.name===t.connection.name&&(!t.connection.base_url||observed.base_url===t.connection.base_url),'connection label or URL differs');
   need(JSON.stringify(observed.parameters.map(p=>p.name))===JSON.stringify(t.query_parameters.map(p=>p.name))&&observed.parameters.every(p=>p.type==='Строковый'),'saved query parameters differ');
+  }
   await click(wizard+';btnDone');await wait('connection wizard committed',()=>find(form+';cntTile;ListView;tbl').isVisible());await quiet();
   // Reopen the saved object and independently reread the visible settings.
   const saved=(await tiles()).filter(c=>c.name===t.connection.name);need(saved.length===1,'saved connection is not unique');
   await click(saved[0].tid);await openSettings();
   need(await page.evaluate(b=>{const c=bg.app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab().Controller;return c.Node.data.node.ParentNode===b.node&&c.FController.FModelNode===b.node.FConnectionNode;},connectionOwner),'saved connection owner differs');
   await connectionOwner.dispose();
-  const persisted={name:await find(fields+'fldLabel').locator('input').inputValue(),base_url:await find(fields+'pedURL;ValueControl').locator('input').inputValue(),method:await find(fields+'pedVerb;ValueControl').locator('input').inputValue(),url_mode:await find(fields+'pedFieldType;ValueControl').locator('input').inputValue(),authentication:await find(fields+'txtAuth').locator('input').inputValue(),ignore_certificate:await find(fields+'pedIgnoreCertificateErrors;ValueControl').evaluate(e=>e.classList.contains('x-form-cb-checked')),
+  if(soapSettings){
+   const reopened=await page.evaluateHandle(()=>{const c=bg.app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab().Controller;return {wizard:c.FController,node:c.Node.data.node.ParentNode};});
+   try{persisted=await soapSettings({...soapUi,readOnly:true,guard:()=>verifyConnectionOwner(reopened)});}
+   finally{await reopened.dispose();}
+  }else persisted={name:await find(fields+'fldLabel').locator('input').inputValue(),base_url:await find(fields+'pedURL;ValueControl').locator('input').inputValue(),method:await find(fields+'pedVerb;ValueControl').locator('input').inputValue(),url_mode:await find(fields+'pedFieldType;ValueControl').locator('input').inputValue(),authentication:await find(fields+'txtAuth').locator('input').inputValue(),ignore_certificate:await find(fields+'pedIgnoreCertificateErrors;ValueControl').evaluate(e=>e.classList.contains('x-form-cb-checked')),
    ...(t.connection.request_content_type!==undefined?{request_content_type:await find(fields+'pedRequestContentType;ValueControl').locator('input').inputValue()}:{}),
    ...(t.connection.response_content_type!==undefined?{response_content_type:await find(fields+'pedResponseContentType;ValueControl').locator('input').inputValue()}:{}),
    parameters:await find(fields+'grdParams;tbl').locator('[data-tid^='+JSON.stringify(fields+'colName_')+']').evaluateAll(es=>es.filter(e=>e.getBoundingClientRect().width>0).map(e=>({name:e.textContent.trim(),tid:e.getAttribute('data-tid'),type:e.parentElement.querySelector('[data-columnid="colDataType"]')?.textContent.trim()})))};
@@ -205,7 +221,7 @@ export async function restConnectionCapability(page,t,readPlacementGraph=readGra
    const es=await page.locator('[data-tid^='+JSON.stringify(t.workflow_ref.prefix+';ListViewForm;cntTile;ListView;headercontainer;title_')+']').evaluateAll((es,label)=>es.filter(e=>e.textContent.trim()===label).map(e=>e.getAttribute('data-tid')),t.workflow_ref.navigation_path.at(-1).label);return es.length===1?es[0]:null;
   });
   await click(workflow,true);const graphTid=t.workflow_ref.prefix+';ModelForm;cmpDiagram';await wait('original workflow graph',()=>find(graphTid).isVisible());await quiet();
-  const connection={name:persisted.name,base_url:persisted.base_url,method:persisted.method,url_mode:'query',authentication:'none',verify_server_certificate:true,...(t.connection.request_content_type!==undefined?{request_content_type:persisted.request_content_type}:{}),...(t.connection.response_content_type!==undefined?{response_content_type:persisted.response_content_type}:{}),query_parameters:persisted.parameters.map(p=>p.name)};
+  const connection=soapSettings?persisted:{name:persisted.name,base_url:persisted.base_url,method:persisted.method,url_mode:'query',authentication:'none',verify_server_certificate:true,...(t.connection.request_content_type!==undefined?{request_content_type:persisted.request_content_type}:{}),...(t.connection.response_content_type!==undefined?{response_content_type:persisted.response_content_type}:{}),query_parameters:persisted.parameters.map(p=>p.name)};
   if(reusedReference){
    const graph=await readPlacementGraph(page,{request:{document_id:t.document_id,workflow_ref:t.workflow_ref},origin:t.origin,build:t.build,types});
    need(graph.complete===true&&graph.interaction_ready===true&&graph.document_id===t.document_id&&JSON.stringify(graph.workflow_ref)===JSON.stringify(t.workflow_ref)
@@ -289,7 +305,7 @@ export async function restConnectionCapability(page,t,readPlacementGraph=readGra
      'complete unchanged idle graph required for connection checkpoint');
     return {verified:false,cleanup_complete:true,effect_possible:true,
      pre_target_checkpoint:{graph,connection:persisted},placement_navigation:placementNavigation,
-     error:'REST connection: '+message};
+     error:protocol+' connection: '+message};
    };
    let initialViewport,totalZoomSteps=0;
    // A visible point alone may still leave no room for the connection's

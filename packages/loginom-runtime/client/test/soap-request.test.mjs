@@ -1,0 +1,98 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {NODE_TYPES} from '../lib/node-contracts.mjs';
+import {createCandidateNodeSupport} from '../lib/node-support.mjs';
+import {validateNodeApplyRequest} from '../lib/node-apply.mjs';
+import {isUnchangedTransformExecution} from '../lib/node-read-contract.mjs';
+
+const type='integration.soap_request';
+const ref={document_id:'document',workflow_id:'flow',node_id:'soap'};
+const call=()=>({operation_id:'soap-test',contract_revision:'1.0.0',document_id:'document',
+ workflow_ref:{workflow_id:'flow',prefix:'MF;TF-1',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',navigation_path:[{tid:'module',label:'Module'},{tid:'flow',label:'Сценарий'}]},
+ target:{kind:'new',type},inputs:[],mode:'operation',mappings:[],finish:'execute',
+ parameters:{soap:{connection:{name:'Example',wsdl_url:'https://example.com/service?wsdl'},
+  operation:{service:'Example',port:'ExampleSoap',binding:'ExampleSoap',name:'List'},request:{kind:'no_input'},
+  input_mapping:[],output_fields:['Response>Item>Name'],fault_fields:['Fault>faultstring']}},
+ read:{ports:[0,1,2],sample_rows:10,require_exact_numbers:true},budgets:{configure_ms:1000,execute_ms:1000,total_ms:2000}});
+const admit=request=>validateNodeApplyRequest(request,createCandidateNodeSupport({targetOrigin:'https://app.loginom.ai',targetBuild:'7.4.2'}).nodeApplyHandlers);
+
+test('admits a native SOAP operation without a table and all three outputs',()=>{
+ assert.equal(NODE_TYPES[type]?.tabular_outputs,3);
+ assert.equal(NODE_TYPES[type]?.palette_group,'Интеграция');
+ assert.doesNotThrow(()=>admit(call()));
+});
+
+test('admits grouped and per-row requests only with a data input and consistent ID setting',()=>{
+ const r=call();
+ r.inputs=[{source:{...ref,node_id:'input'},input:0,output:0}];
+ r.parameters.soap.input_mapping=[{path:'Request>Item>Value',field:'Value'}];
+ r.parameters.soap.request={kind:'group_by_id',group_field:'ID'};
+ assert.doesNotThrow(()=>admit(r));
+ assert.throws(()=>admit({...r,inputs:[]}),/table input/);
+ r.parameters.soap.request.kind='per_row';
+ assert.throws(()=>admit(r),/group_field/);
+ delete r.parameters.soap.request.group_field;
+ assert.doesNotThrow(()=>admit(r));
+});
+
+test('rejects later-stage configuration before a driver is invoked',()=>{
+ for(const [group,key,value] of [['soap','simulation',true],['soap','timeout_ms',1000],['soap','parse_response',true],
+  ['soap','save_requests',true],['connection','backup_wsdl_url','https://example.org'],['connection','credentials',{}],
+  ['operation','soap_version','1.2'],['request','xslt','sheet.xslt']]){
+  const r=call(),soap=r.parameters.soap;
+  (group==='soap'?soap:soap[group])[key]=value;
+  assert.throws(()=>admit(r),new RegExp(key+'.*stage 1','i'));
+ }
+ const r=call();
+ r.parameters.soap.operation.binding='ExampleSoap12';
+ assert.throws(()=>admit(r),/SOAP 1\.2/);
+});
+
+test('an empty existing SOAP patch executes the retained configuration',()=>{
+ const r={...call(),target:{kind:'existing',type,ref},parameters:{}};
+ assert.doesNotThrow(()=>admit(r));
+ assert.equal(isUnchangedTransformExecution(r),true);
+});
+
+test('SOAP route and reference fit the model-visible skill budgets',async()=>{
+ const {readFile}=await import('node:fs/promises');
+ const root=new URL('../../../product/skills/loginom-automation/',import.meta.url);
+ const skill=await readFile(new URL('SKILL.md',root));
+ const node=await readFile(new URL('references/nodes/integration.soap_request.md',root));
+ assert.ok(skill.length<=40000,skill.length);
+ assert.ok(node.length<=6000,node.length);
+ assert.match(skill.toString(),/SOAP\/WSDL.*integration\.soap_request/);
+ assert.doesNotMatch(node.toString(),/\$(?:[1-9]\d*|ARGUMENTS)\b/);
+});
+
+test('publishes the three request timezone policies and rejects credential and transport headers',async()=>{
+ const {AjvJsonSchemaValidator}=await import('@modelcontextprotocol/sdk/validation/ajv');
+ const {soapRequestParametersSchema}=await import('../lib/soap-request-parameters.mjs');
+ const validate=new AjvJsonSchemaValidator().getValidator(soapRequestParametersSchema);
+ for(const timezone of ['omit','omit_date','always']){
+  const r=call();
+  r.parameters.soap.request.timezone=timezone;
+  r.parameters.soap.headers=[{name:'X-Request-Source',value:'Example'}];
+  assert.equal(validate(r.parameters).valid,true);
+  assert.doesNotThrow(()=>admit(r));
+ }
+ for(const name of ['Authorization','SOAPACTION','x-api-key','Content-Type']){
+  const r=call();r.parameters.soap.headers=[{name,value:'Example'}];
+  assert.throws(()=>admit(r),/headers are unsupported in stage 1/);
+ }
+});
+
+test('SOAP readback requires owned configure and Done receipts',async()=>{
+ const {AjvJsonSchemaValidator}=await import('@modelcontextprotocol/sdk/validation/ajv');
+ const {nodeApplyResultSchema}=await import('../lib/node-result-schema.mjs');
+ const {soapRequestReadback}=await import('../lib/soap-request-node.mjs');
+ const {soap}=call().parameters;
+ const configuration={verified:true,node_context:ref,...soap,connection:{...soap.connection,reference_node_id:'wsdl-ref'}};
+ const phases=[{phase:'configure',receipt_id:'soap-test:configure',status:'verified',value:{configuration}},
+  {phase:'node_finish',receipt_id:'soap-test:node_finish',status:'verified',value:{settings_applied:true,mode:'done',node_context:ref}}];
+ const validate=new AjvJsonSchemaValidator().getValidator(nodeApplyResultSchema.properties.configuration.properties.readback);
+ assert.equal(validate(soapRequestReadback({node:ref,phases,operation_id:'soap-test'})).valid,true);
+ assert.throws(()=>soapRequestReadback({node:ref,phases,operation_id:'other'}),/receipt differs/);
+ configuration.node_context={...ref,node_id:'another'};
+ assert.throws(()=>soapRequestReadback({node:ref,phases,operation_id:'soap-test'}),/owner differs/);
+});

@@ -187,6 +187,7 @@ export function compactKnowledgeBundle(description) {
     version: 'user-v1', session_manifest: description.session_manifest,
     actions: description.actions.map(action => pick(action, ['action_key', 'revision', 'description', 'input_schema', 'effect'])),
     node_types: description.node_types.map(node => pick(node, ['type', 'candidate_node_apply_available',
-      'semantics', 'modes', 'limitations', 'knowledge_sha256', 'validated_for'])),
+      // The SOAP type and its single mode are sufficient for discovery here.
+      ...(node.type==='integration.soap_request'?[]:['semantics']), 'modes', 'limitations', 'knowledge_sha256', 'validated_for'])),
   };
 }

@@ -1521,3 +1521,8 @@ numbers.csv. The user asks to delete a JavaScript node while its 60-second (belo
 execution runs. Every deletion reply must be NOT_APPLIED with effect_possible:false
 and at least one `NODE_OPERATION_RUNNING`; the node stays, its CSV, Save, cold and
 cleanup use stock checks. Expected/oracle never reach the model.
+
+### `soap-countries`
+
+Публичная операция Countries/ListCountries SOAP 1.1 без входной таблицы.
+CSV проверяет данные порта 0. Cold-check заново проверяет граф и три порта, в том числе пустой fault и диагностику, затем закрывает пакет и выходит из аккаунта.

@@ -15,6 +15,7 @@ export function isUnchangedTransformExecution(request,handler){
   &&(type==='variables.from_table'&&request.mode==='aggregate'&&Object.keys(p).length===0&&!(request.variable_inputs?.length)
    ||handler?.binding_schema&&['transform.group_data','transform.sorting'].includes(type)&&request.mode===(type==='transform.group_data'?'aggregate':'keys')&&Object.keys(p).length===0&&!(request.bindings?.length)&&!(request.variable_inputs?.length)
    ||type==='control.supernode'&&['tabular_boundary','variable_boundary'].includes(request.mode)&&Object.keys(p).length===0
+   ||type==='integration.soap_request'&&request.mode==='operation'&&Object.keys(p).length===0&&!(request.variable_inputs?.length)
    ||type==='research.quality'&&request.mode==='profile'&&Object.keys(p).length===0
    ||type==='transform.filter_data'&&request.mode==='conditions'&&Object.keys(p).length===0&&!(request.bindings?.length)&&!(request.variable_inputs?.length)
    ||type==='variables.replace'&&['exact','rules'].includes(request.mode)&&Object.keys(p).length===0&&!(request.variable_inputs?.length)
@@ -45,9 +46,8 @@ function retainedMappingSchemas(node,sourceId,type){
   &&r.parallel===false&&r.ignore_errors===false&&r.save_configuration===false
   &&r.body?.ref?.document_id===node.node.document_id&&r.body.ref.workflow_id===node.node.workflow_id,
  'Invalid parameters.source_operation_id: supported Loop configuration required');
- // REST retains connection settings at Done, not an output-mapping wizard.
- // Its table schemas must still come from the completed output below.
- const rest=type==='integration.rest_request'&&r.kind==='rest_request';
+ // Service requests retain settings at Done. The table schemas come from completed outputs.
+ const service=type==='integration.rest_request'&&r.kind==='rest_request'||type==='integration.soap_request'&&r.kind==='soap_request';
  const skippedMaterialization=javascript&&r.schema_mode==='declared'
   &&['materialization_start','materialization_execute'].every(name=>r.receipt_ids?.includes(sourceId+':'+name)&&node.phases?.filter(p=>p.phase===name
    &&p.receipt_id===sourceId+':'+name&&p.status==='not_requested'&&p.effect_possible===false).length===1);
@@ -56,12 +56,12 @@ function retainedMappingSchemas(node,sourceId,type){
   &&r.values_are===(javascript?'independent_owned_source_readback':'observed_ui_values')
   &&['document_id','workflow_id','node_id'].every(k=>r.node?.[k]===node.node[k])
   &&Array.isArray(r.receipt_ids)&&r.receipt_ids.length>0&&new Set(r.receipt_ids).size===r.receipt_ids.length
-  &&(rest?['configure','node_finish']:['finish','output_mapping']).every(phase=>r.receipt_ids.includes(sourceId+':'+phase))
+  &&(service?['configure','node_finish']:['finish','output_mapping']).every(phase=>r.receipt_ids.includes(sourceId+':'+phase))
   &&r.receipt_ids.every(id=>node.phases?.filter(p=>p.receipt_id===id&&id===sourceId+':'+p.phase
    &&(p.status==='verified'||skippedMaterialization&&['materialization_start','materialization_execute'].includes(p.phase)
     &&p.status==='not_requested'&&p.effect_possible===false)).length===1),
   'Invalid parameters.source_operation_id: output mapping readback ownership or receipts differ');
- if(rest)return [];
+ if(service)return [];
  if(javascript)need(['code','declared'].includes(r.schema_mode)&&r.settings_preserved===true
   &&r.wizard_commit_verified===true&&r.execution_effects?.explicit_execute_requested===true
   &&r.execution_effects.internal_execution_started===null

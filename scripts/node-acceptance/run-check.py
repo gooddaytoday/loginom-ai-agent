@@ -984,6 +984,9 @@ def scenario(name, case_root=None, *, cases=None):
                     prompt=src / 'acceptance/task-simulation.md', data=src / 'fixtures/modes',
                     input_files=['response.json'], base=None, expected_name='expected.json',
                     oracle=src / 'acceptance/modes/oracle.py')
+    if name == 'soap-countries':
+        src = REPO / 'scripts/node-acceptance/soap-countries'
+        return dict(source=src, prompt=src / 'task.md', data=src / 'data', input_files=[], base=None)
     if name == 'rest-get-plain':
         src = REPO / 'docs/node-development/nodes/integration-restrequest/acceptance/plain'
         return dict(source=src, prompt=src / 'task.md', data=src / 'data', base=None)

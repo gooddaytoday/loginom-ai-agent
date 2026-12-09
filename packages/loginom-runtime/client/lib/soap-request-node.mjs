@@ -1,0 +1,89 @@
+import {createTabularTransformNodeSupport} from './calculator-node.mjs';
+import {validateSoapRequestParameters,soapRequestParametersSchema} from './soap-request-parameters.mjs';
+import {makeSoapConnectionCode} from './soap-connection.mjs';
+import {makeSoapWizardCode} from './soap-request.mjs';
+import {makeRestLinkCode} from './rest-request.mjs';
+import {runRestStep} from './rest-step.mjs';
+
+const need=(condition,message)=>{if(!condition)throw Error('SOAP request: '+message);};
+const sameNode=(a,b)=>['document_id','workflow_id','node_id'].every(key=>a?.[key]===b[key]);
+const sameWorkflow=(graph,context)=>graph.complete===true&&graph.document_id===context.document_id
+ &&JSON.stringify(graph.workflow_ref)===JSON.stringify(context.workflow_ref);
+const tableEdges=(graph,id)=>graph.links.filter(e=>e.target===id&&e.input===0);
+const serviceEdges=(graph,id)=>(graph.rest_connection_links??[]).filter(e=>e.target===id&&e.input==='connection:0');
+
+export function soapRequestReadback({node,phases,operation_id}){
+ const configured=phases.find(p=>p.phase==='configure'),saved=phases.find(p=>p.phase==='node_finish');
+ const c=configured?.value?.configuration,finish=saved?.value;
+ need(configured?.status==='verified'&&c?.verified&&sameNode(c.node_context,node),'configuration readback owner differs');
+ need(saved?.status==='verified'&&finish?.settings_applied===true&&finish.mode==='done'&&sameNode(finish.node_context,node),'node settings were not committed to this node');
+ const receipt_ids=[configured,saved].map(p=>{
+  need(p.receipt_id===operation_id+':'+p.phase,'configuration receipt differs');
+  return p.receipt_id;
+ });
+ return {kind:'soap_request',scope:'observed_before_verified_finish',values_are:'observed_ui_values',node,connection:c.connection,
+  operation:c.operation,request:c.request,input_mapping:c.input_mapping,output_fields:c.output_fields,fault_fields:c.fault_fields,
+  ...(c.headers!==undefined?{headers:c.headers}:{}),receipt_ids,package_persistence_verified:false};
+}
+
+export function createSoapRequestNodeSupport(config){
+ const handler={type:'integration.soap_request',mode:'operation',revision:'soap-request-operation-v1',
+  parameterSchema:soapRequestParametersSchema,validate:validateSoapRequestParameters,readback:soapRequestReadback,
+  keepExecutionConsoleOpen:true,
+  configurationObservation:{condition:'owned SOAP wizard',ready:s=>s.wizard?.status==='observed'&&s.prepared_node_context?.surface==='wizard'},
+  configureAllOutputs:async()=>({verified:true,cleanup_complete:true,effect_possible:false,not_applicable:true,native_output_definitions_preserved:true}),
+  async readOutputs(channel,read,ctx){
+   const ports=[];
+   for(const port of read.ports){
+    const {output}=await channel.readOutputPort({port,execution:ctx.portExecution,sampleRows:read.sample_rows,requireExactNumbers:read.require_exact_numbers});
+    need(output.port===port&&typeof output.port_guid==='string'&&output.port_guid,'output does not belong to the requested native port');
+    ports.push(output);
+   }
+   need(new Set(ports.map(port=>port.port_guid)).size===ports.length,'outputs must have distinct native ports');
+   return {verified:true,cleanup_complete:true,effect_possible:true,status:ports.every(port=>port.sample_complete)?'complete':'partial',execution_id:ctx.execution.execution_id,evidence_ref:ctx.receipt_id,ports};
+  }};
+ const support=createTabularTransformNodeSupport(config,handler);
+ return {...support,nodeApplyDriverFactory(options){
+  const request=options.operation.parameters,soap=request.parameters.soap;
+  let connection;
+  const step=(ctx,kind,makeCode,parameters)=>runRestStep(options,ctx,kind,makeCode,parameters,config,'soap');
+  const observe=async ctx=>{
+   const graph=await options.operation.nodeTargetAdapter.observe({document_id:ctx.document_id,workflow_ref:ctx.workflow_ref},ctx.deadline,ctx.signal);
+   need(sameWorkflow(graph,ctx),'complete owned workflow graph required');
+   return graph;
+  };
+  return createTabularTransformNodeSupport(config,{...handler,
+   async preflight(_,phase){
+    const ctx={...phase,document_id:request.document_id,workflow_ref:request.workflow_ref};
+    if(request.target.kind==='existing'&&!request.inputs.length){
+     const graph=await observe(ctx),target=graph.nodes.filter(n=>sameNode(n.ref,request.target.ref)&&n.type===handler.type);
+     need(target.length===1,'existing SOAP target owner differs');
+     const edges=tableEdges(graph,request.target.ref.node_id);
+     need(edges.length===(soap.request.kind==='no_input'?0:1),'table input does not match request.kind');
+    }
+    const result=await step(ctx,'connection',makeSoapConnectionCode,{connection:soap.connection,...(request.target.kind==='existing'?{existing_target:request.target.ref}:{})});
+    connection=result.connection;
+    return result;
+   },
+   async configureInputs(_,mappings,ctx){
+    const before=await observe(ctx),target=before.nodes.filter(n=>n.type===handler.type&&sameNode(n.ref,ctx.node));
+    const refs=before.nodes.filter(n=>n.type==='bg-vendor-icon-wsdlclientconnection'&&n.ref.node_id===connection.reference_node_id);
+    need(target.length===1&&refs.length===1,'prepared SOAP nodes are unavailable');
+    const id=ctx.node.node_id,table=tableEdges(before,id),edges=serviceEdges(before,id);
+    need(table.length===(soap.request.kind==='no_input'?0:1),'owned table input does not match request.kind');
+    need(edges.length<=1&&(!edges.length||edges[0].source===connection.reference_node_id),'a different SOAP service is connected');
+    const result=edges.length?{effect_possible:false}:await step(ctx,'link',makeRestLinkCode,{connection,dom_epoch:before.dom_epoch});
+    const after=edges.length?before:await observe(ctx);
+    const linked=serviceEdges(after,id);
+    need(linked.length===1&&linked[0].source===connection.reference_node_id&&JSON.stringify(tableEdges(after,id))===JSON.stringify(table),'SOAP connection edge or table input changed');
+    return {verified:true,cleanup_complete:true,effect_possible:result.effect_possible,not_applicable:true,mappings};
+   },
+   async configure(_,p,{request}){
+    const ctx={document_id:request.document_id,workflow_ref:request.workflow_ref,node:options.operation.nodeApply.node,deadline:options.operation.deadline};
+    const result=await step(ctx,'configure',makeSoapWizardCode,p.soap);
+    const {name,wsdl_url,reference_node_id}=connection;
+    return {...result,configuration:{...result.configuration,connection:{name,wsdl_url,reference_node_id}}};
+   }
+  }).nodeApplyDriverFactory(options);
+ }};
+}
