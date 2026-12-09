@@ -1,4 +1,5 @@
 import {readFilterBrowser,readFilterContext} from '../filter-context.mjs';
+import {FILTER_OPERATORS} from '../filter-parameters.mjs';
 import {readPreparedNodeContext} from '../node-context.mjs';
 import {NODE_TYPES} from '../node-contracts.mjs';
 import {samePlacementGraph} from '../node-placement.mjs';
@@ -6,6 +7,7 @@ import {readGraph} from '../node-target-browser.mjs';
 
 const id = {type:'string', pattern:'^[A-Za-z0-9_.:-]{1,128}$'};
 const identity = {document_id:id, workflow_id:id, node_id:id};
+const operatorArities = Object.fromEntries(Object.values(FILTER_OPERATORS).map(({code,arity=1})=>[code,arity]));
 const shape = properties => ({type:'object', additionalProperties:false, properties, required:Object.keys(properties)});
 
 export const scenarioCloneFilterOp = {
@@ -34,7 +36,7 @@ export const scenarioCloneFilterOp = {
       request:{document_id:input.document_id,workflow_ref:state.workflow_ref}};
     return {parameters,checkpoint,browserTask:{...checkpoint,parameters}};
   },
-  browserCode: task => `(${cloneFilter})(page,${JSON.stringify(task)},${readGraph},${samePlacementGraph},${inspectSurface},${readFilterContext},${readPreparedNodeContext},${readFilterBrowser},${JSON.stringify(NODE_TYPES)})`,
+  browserCode: task => `(${cloneFilter})(page,${JSON.stringify(task)},${readGraph},${samePlacementGraph},${inspectSurface},${readFilterContext},${readPreparedNodeContext},${readFilterBrowser},${JSON.stringify(NODE_TYPES)},${JSON.stringify(operatorArities)})`,
   validateReceipt(operation,outcome) {
     if (outcome.status==='SUCCEEDED' && (outcome.output.clone_node_id===operation.parameters.node_id
       || Object.entries(operation.parameters).some(([key,value])=>outcome.output[key]!==value)))
@@ -44,7 +46,7 @@ export const scenarioCloneFilterOp = {
   inspectInstruction:'Read the active scenario graph again and inspect this operation before making another clone.',
 };
 
-async function cloneFilter(page,task,readGraph,sameGraph,inspectSurface,readFilter,readNode,readFilterBrowser,types) {
+async function cloneFilter(page,task,readGraph,sameGraph,inspectSurface,readFilter,readNode,readFilterBrowser,types,operatorArities) {
   const {request,parameters}=task;
   const nodeId=parameters.node_id;
   let cloneDispatched=false, wizardMayBeOpen=false;
@@ -97,10 +99,15 @@ async function cloneFilter(page,task,readGraph,sameGraph,inspectSurface,readFilt
       rows=await until(async()=>{
         if (!await inspect(id,'wizard')) return null;
         const state=await readFilter(page,binding,readNode,readFilterBrowser);
-        // A newly mounted grid can temporarily have no materialized conditions.
         if (!state.verified || !state.inventory_complete || !state.rows.length || !state.input_fields.length
-          || state.editor || state.dialogs.length || !state.rows.some(row=>row.kind==='condition')) return null;
-        return state.rows.map(({record_id,cells,...row})=>row);
+          || state.editor || state.dialogs.length) return null;
+        // An idle store can still contain the wizard's untouched placeholder rows.
+        if (state.rows.at(-1).kind!=='condition' || state.rows.some((row,index)=>row.kind==='or'
+          ? state.rows[index-1]?.kind!=='condition'
+          : !row.type || !Object.hasOwn(operatorArities,row.operator_code) || (row.field.kind==='input_field' &&
+            !state.input_fields.some(field=>field.name===row.field.name && field.type===row.type)))) return null;
+        return state.rows.map(({record_id,cells,case_sensitive,...row})=>
+          row.type==='string' && operatorArities[row.operator_code]!==0 ? {...row,case_sensitive} : row);
       },1500);
     } finally {
       const closing=await page.evaluateHandle(inspectSurface,{task,node:id,control:'close'});
@@ -121,7 +128,7 @@ async function cloneFilter(page,task,readGraph,sameGraph,inspectSurface,readFilt
       } finally { await closing.dispose(); }
     }
     if (wizardMayBeOpen) throw Error('The filter wizard could not be closed safely');
-    return JSON.stringify(rows);
+    return rows;
   };
   const nodeKey=node=>node.ref.node_id;
   const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
@@ -161,8 +168,11 @@ async function cloneFilter(page,task,readGraph,sameGraph,inspectSurface,readFilt
         throw Error('The clone input does not match the original source port');
       return {after,cloneId,linkId};
     });
-    if (!same(await settings(nodeId),expected) || !same(await settings(cloneId),expected)
-      || !sameGraph(after,await until(graph))) throw Error('The filter settings or cloned graph could not be verified');
+    if (!same(await settings(nodeId),expected) || !same(await settings(cloneId),expected))
+      throw Error('The original and cloned filter settings could not be verified');
+    await select(nodeId);
+    if (!sameGraph(after,await until(graph)) || !(await inspect(nodeId,'select'))?.single)
+      throw Error('The cloned graph or final original filter selection could not be verified');
     return {status:'SUCCEEDED',action_key:'scenario.clone_filter',action_revision:'1',operation_id:task.operationId,
       phase:'verified',effect_possible:true,cleanup_complete:true,error:null,trace:[],
       output:{...parameters,clone_node_id:cloneId,clone_link_id:linkId}};

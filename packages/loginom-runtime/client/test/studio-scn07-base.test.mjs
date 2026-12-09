@@ -16,9 +16,11 @@ const filterType='transform.filter_data';
 const originalLink='MF;TF-1;Graph;Sorting|Output_Data-0|Filter|Input_Data-0';
 const cloneTool='dock_scenario_clone_filter';
 
-async function exerciseClone(t, fault) {
+async function exerciseClone(t,{fault,inactiveFlagDiffers=false}={}) {
   const {page,tid,node,byTid,model}=scriptGraphFixture('Filter','bg-vendor-icon-filterdata');
-  const conditions=[{column:'Amount',operator:'greater_than',value:100}];
+  const conditions=inactiveFlagDiffers
+    ? [{column:'PackageName',type:5,operator:7,caseSensitive:false}]
+    : [{column:'Amount',type:4,operator:2,value:100,caseSensitive:false}];
   node.FGuid='42e7502e-9fbb-4bff-8188-2e907fed167c';
   node.FLabel.FRawValue='Filter';
   node.FCell.geometry={x:100,y:100};
@@ -34,7 +36,7 @@ async function exerciseClone(t, fault) {
   sorting.FLabel.FRawValue='Sorting';
   sorting.FCell.geometry={x:350,y:100};
   page.add('path',originalLink,'',{x:245,y:120,width:100,height:10});
-  const {clicks,openings}=installNativeClone(page,model,byTid,node,tid,fault);
+  const {clicks,openings}=installNativeClone(page,model,byTid,node,tid,{fault,inactiveFlagDiffers});
   const scope={scope:'graph'};
   const release=JSON.parse(await readFile(new URL('../../../product/loginom-release.json',import.meta.url),'utf8'));
   const directory=await mkdtemp(join(tmpdir(),'studio-scn07-'));
@@ -77,6 +79,13 @@ async function exerciseClone(t, fault) {
     if (tools.some(tool=>tool.name===cloneTool)) {
       const result=await client.callTool({name:cloneTool,arguments:{operation_id:'clone',document_id:'doc',
         workflow_id:workflowRef.workflow_id,node_id:node.FGuid}});
+      if (fault==='unloaded settings') {
+        assert.equal(result.structuredContent?.status,'NOT_APPLIED',JSON.stringify(result));
+        assert.deepEqual(clicks,[]);
+        assert.deepEqual(openings,[node.FGuid]);
+        await observe();
+        return;
+      }
       if (fault) {
         assert.equal(result.structuredContent?.status,'AMBIGUOUS',JSON.stringify(result));
         assert.equal(result.structuredContent?.effect_possible,true);
@@ -90,6 +99,8 @@ async function exerciseClone(t, fault) {
         return;
       }
       assert.equal(result.structuredContent?.status,'SUCCEEDED',JSON.stringify(result));
+      assert.deepEqual(model.FDiagram.FmxGraph.getSelectionCells(),[node.FCell],
+        'the original filter must be the only selection after the last wizard closes');
     } else {
       // Probe the existing route for opening the node's native context menu.
       const graphRef=before.ui.elements.find(e=>e.tid===tid)?.ref;
@@ -107,7 +118,8 @@ async function exerciseClone(t, fault) {
     assert.deepEqual(node.data.conditions,conditions);
     assert.equal(added.length,1,'expected exactly one new node after reading the scenario again');
     assert.equal(added[0].type,filterType);
-    assert.deepEqual([...byTid.values()].find(n=>n.FGuid===added[0].node_id)?.data?.conditions,conditions);
+    const cloneConditions=[...byTid.values()].find(n=>n.FGuid===added[0].node_id)?.data?.conditions;
+    assert.deepEqual(cloneConditions, inactiveFlagDiffers ? [{...conditions[0],caseSensitive:true}] : conditions);
     assert.equal(after.links.length,2);
     assert.ok(after.links.includes('MF;TF-1;Graph;Sorting|Output_Data-0|'+added[0].node_ref.node_label+'|Input_Data-0'));
     assert.deepEqual(clicks,[node.FGuid]);
@@ -120,11 +132,14 @@ async function exerciseClone(t, fault) {
 }
 
 test('SCN-07 duplicates a configured filter and its incoming link in user-v1', async t=>exerciseClone(t));
-test('SCN-07 leaves an unknown click pending and never repeats it', async t=>exerciseClone(t,'lost click'));
-test('SCN-07 leaves differing filter settings pending', async t=>exerciseClone(t,'different settings'));
-test('SCN-07 leaves a clone with a different source pending', async t=>exerciseClone(t,'different source'));
+test('SCN-07 accepts equivalent PackageName not_null conditions with different inactive case flags',
+  async t=>exerciseClone(t,{inactiveFlagDiffers:true}));
+test('SCN-07 never clones a filter whose saved conditions have not loaded', async t=>exerciseClone(t,{fault:'unloaded settings'}));
+test('SCN-07 leaves an unknown click pending and never repeats it', async t=>exerciseClone(t,{fault:'lost click'}));
+test('SCN-07 leaves differing filter settings pending after delayed readback', async t=>exerciseClone(t,{fault:'different settings'}));
+test('SCN-07 leaves a clone with a different source pending', async t=>exerciseClone(t,{fault:'different source'}));
 
-function installNativeClone(page,model,byTid,node,tid,fault) {
+function installNativeClone(page,model,byTid,node,tid,{fault,inactiveFlagDiffers}) {
   const prefix='MF;TF-1';
   const {app,document}=page;
   const diagram=model.FDiagram;
@@ -186,13 +201,16 @@ function installNativeClone(page,model,byTid,node,tid,fault) {
     const condition=target.data.conditions[0];
     const store=items=>({$className:'Ext.data.Store',getData:()=>({items}),getCount:()=>items.length,
       getProxy:()=>({$className:'bg.ext.CollectionProxy'})});
-    const rows=[{isModel:true,internalId:'record-'+target.FGuid,data:{Name:condition.column,DataType:4,RowNumberer:0,
-      RelationType:2,CaseSensitive:false,UseVariables:0,CompareValue:condition.value}}];
     const loadedAt=page.elapsed+80;
+    const rows=[{isModel:true,internalId:'record-'+target.FGuid,get data() {
+      const unloaded=fault==='unloaded settings'||(fault==='different settings'&&page.elapsed<loadedAt);
+      return {Name:unloaded?'':condition.column,DataType:unloaded?0:condition.type,RowNumberer:0,
+        RelationType:condition.operator,CaseSensitive:condition.caseSensitive,UseVariables:0,CompareValue:unloaded?undefined:condition.value};
+    }}];
     const filters=store(rows);
-    filters.isLoading=()=>page.elapsed<loadedAt;
-    const fields=store([{isModel:true,internalId:'amount',data:{RowNumberer:0,Value:condition.column,
-      Name:condition.column,DisplayText:condition.column,DataType:4}}]);
+    filters.isLoading=()=>fault!=='unloaded settings'&&fault!=='different settings'&&page.elapsed<loadedAt;
+    const fields=store([{isModel:true,internalId:'column',data:{RowNumberer:0,Value:condition.column,
+      Name:condition.column,DisplayText:condition.column,DataType:condition.type}}]);
     const component={$className:'bg.components.filterdata.view.FilterDataPanel',el:{dom:panel},
       getStore:()=>filters,getSelectionModel:()=>({getSelection:()=>[]})};
     component.Controller={FView:component,FFilterItemsStore:filters,FColumnInfoStore:fields};
@@ -233,6 +251,7 @@ function installNativeClone(page,model,byTid,node,tid,fault) {
       added.FCell.geometry={x:540,y:100};
       added.data=structuredClone(node.data);
       if (fault==='different settings') added.data.conditions[0].value++;
+      if (inactiveFlagDiffers) added.data.conditions[0].caseSensitive=true;
       const source=fault==='different source'?'Filter':'Sorting';
       page.add('path',prefix+';Graph;'+source+'|Output_Data-0|'+label+'|Input_Data-0','',
         {x:440,y:120,width:45,height:10});
