@@ -21,9 +21,24 @@ const cases={
   source:{label:'Import',icon:'importtextfile',type:'imports.text',inputs:[],settings:{separator:';',hasHeader:true}},
   connection:{label:'Request',icon:'restclient',type:'integration.rest_request',inputs:[['Connection',0,0,'Connection']],
     settings:{method:'GET',path:'/example'}},
+  variable:{label:'Filter',icon:'filterdata',type:filterType,inputs:[['Variables',0,0,'Var']]},
 };
 const linkTid=(source,output,target,input,kind='Data')=>prefix+`${source}|Output_${kind}-${output}|${target}|Input_${kind}-${input}`;
 const cloneTool='dock_scenario_clone_node';
+const recovering=['binding returns after 160 ms','between reads: missing binding','between reads: detached binding','open diagram update'];
+
+function bindPortKind(link,kind) {
+  if (kind==='Connection') {
+    link.FSourcePort.FSubType=link.FTargetPort.FSubType=6;
+  }
+  if (kind==='Var') {
+    link.FSourcePort.FSubType=link.FTargetPort.FSubType=3;
+    const edge=link.FCell;
+    edge.source=link.FSourcePort.FCell;
+    edge.target=link.FTargetPort.FCell;
+    for (const port of [edge.source,edge.target]) (port.edges??=[]).push(edge);
+  }
+}
 
 async function exerciseClone(t,{fault,kind='filter',limits,offscreen=false}={}) {
   const example=cases[kind];
@@ -57,14 +72,12 @@ async function exerciseClone(t,{fault,kind='filter',limits,offscreen=false}={}) 
     const native=model.FDiagram.FLinks.FCollection.at(-1);
     native.FSourcePort.FPortIndex=output;
     native.FTargetPort.FPortIndex=input;
-    if (portKind==='Connection') {
-      native.FSourcePort.FSubType=6;
-      native.FTargetPort.FSubType=6;
-    }
+    bindPortKind(native,portKind);
     return link;
   });
   if (limits) fillGraph(page,model,byTid,limits);
   const clicks=installNativeClone(page,model,byTid,node,tid,{fault,example});
+  t.after(()=>assert.equal(clicks.filter(click=>click==='save').length,0));
   const graph=model.FDiagram.FmxGraph;
   if (offscreen) {
     body.box.x=node.FCell.geometry.x=1100;
@@ -172,7 +185,7 @@ async function exerciseClone(t,{fault,kind='filter',limits,offscreen=false}={}) 
       const present=linkTid('Right',0,'Join@0-0',1);
       const rendered=[...graph.view.getDrawPane().querySelectorAll('[data-tid]')].filter(e=>e.style.visibility!=='hidden');
       assert.deepEqual(rendered.map(e=>e.getAttribute('data-tid')).filter(tid=>tid===missing||tid===present),[present]);
-      if (fault==='sibling SVG line') {
+      if (fault.includes('sibling SVG line')) {
         const drawing=graph.container.querySelectorAll('[data-tid]').find(e=>e.getAttribute('data-tid')===missing);
         assert.ok(drawing?.isConnected && drawing.checkVisibility());
       }
@@ -191,7 +204,7 @@ async function exerciseClone(t,{fault,kind='filter',limits,offscreen=false}={}) 
       assert.equal(page.elapsed,0,'a change to an original link must fail immediately');
     }
     if (fault?.startsWith('binding ')) assert.deepEqual(clicks,[node.FGuid]);
-    if (fault && fault!=='reset join settings' && fault!=='binding returns after 160 ms') {
+    if (fault && fault!=='reset join settings' && !recovering.includes(fault)) {
       assert.equal(result?.status,'AMBIGUOUS',JSON.stringify(result));
       assert.equal(result.effect_possible,true);
       assert.deepEqual((await clone('clone')).structuredContent,result);
@@ -200,7 +213,7 @@ async function exerciseClone(t,{fault,kind='filter',limits,offscreen=false}={}) 
       return;
     }
     assert.equal(result?.status,'SUCCEEDED',JSON.stringify(result));
-    if (fault==='binding returns after 160 ms') assert.ok(page.elapsed>=160);
+    if (recovering.includes(fault)) assert.ok(page.elapsed>=160);
     if (offscreen) assert.ok(graph.container.scrollLeft>0);
     assert.deepEqual(model.FDiagram.FmxGraph.getSelectionCells(),[node.FCell],
       'the original node must be the only selection when Clone completes');
@@ -270,6 +283,16 @@ test('SCN-07 graph limit permits a Join that fills the last two link slots',
 test('SCN-07 graph limit permits cloning a source at 400 links',
   async t=>exerciseClone(t,{kind:'source',limits:{links:400}}));
 test('SCN-07 duplicates a connection port link', async t=>exerciseClone(t,{kind:'connection'}));
+test('SCN-07 duplicates an ordinary variable port link', async t=>exerciseClone(t,{kind:'variable'}));
+test('SCN-07 does not count a Join line moved to a sibling SVG between reads',
+  async t=>exerciseClone(t,{kind:'join',fault:'between reads: sibling SVG line'}));
+for (const fault of ['between reads: missing binding','between reads: detached binding']) {
+  test('SCN-07 waits for a Join line with '+fault, async t=>exerciseClone(t,{kind:'join',fault}));
+}
+test('SCN-07 waits for the native variable link binding after Clone',
+  async t=>exerciseClone(t,{kind:'variable',fault:'between reads: missing binding'}));
+test('SCN-07 waits for a diagram update before comparing the original links',
+  async t=>exerciseClone(t,{kind:'join',fault:'open diagram update'}));
 test('SCN-07 refuses an extra copy of an incoming link', async t=>exerciseClone(t,{fault:'extra link'}));
 test('SCN-07 never clicks the disabled native Clone command', async t=>exerciseClone(t,{fault:'disabled command'}));
 test('SCN-07 duplicates a configured filter and its incoming link in user-v1', async t=>exerciseClone(t));
@@ -317,7 +340,7 @@ function installNativeClone(page,model,byTid,node,tid,{fault,example}) {
   form.append(graph.container);
   const svg=page.add('svg',null,'',{x:0,y:0,width:0,height:0},graph.container);
   const drawPane=page.add('g',null,'',{x:0,y:0,width:0,height:0},svg);
-  const siblingPane=fault==='sibling SVG line'
+  const siblingPane=fault?.includes('sibling SVG line')
     ? page.add('svg',null,'',{x:0,y:0,width:0,height:0},graph.container) : null;
   graph.view.getDrawPane=()=>drawPane;
   model.FView={el:{dom:form}};
@@ -325,10 +348,16 @@ function installNativeClone(page,model,byTid,node,tid,{fault,example}) {
   model.FDraggingOverGraph=false;
   graph.getSelectionCells=()=>selected;
   const clone=page.add('button',prefix+';ModelForm;btnClone','',{x:420,y:30,width:20,height:20},form);
+  const save=page.add('button',prefix+';btnSave','',{x:460,y:30,width:20,height:20},form);
   clone.id='clone';
   clone.disabled=fault==='disabled command';
   page.context.Ext={getCmp:id=>id===clone.id?{el:{dom:clone}}:null};
-  page.evaluate=async (read,args)=>read(args);
+  let transition;
+  page.evaluate=async (read,args)=>{
+    const graphRead=args?.track_link_guids || typeof read==='string' && read.includes('track_link_guids');
+    if (graphRead) transition?.();
+    return typeof read==='string' ? runInContext(read,page.context) : read(args);
+  };
   page.location.pathname='/';
   const start=Date.now();
   class Clock extends Date { static now() { return start+page.elapsed; } }
@@ -377,7 +406,7 @@ function installNativeClone(page,model,byTid,node,tid,{fault,example}) {
       for (const [source,output,input,portKind] of example.inputs) {
         const cloneInput=['swapped inputs','swapped SVG inputs'].includes(fault)?1-input:input;
         const drawing=page.add('path',linkTid(fault==='different source'?example.label:source,output,label,cloneInput,portKind),'',
-          {x:440,y:120+input*12,width:45,height:0},input===0 && siblingPane ? siblingPane : drawPane);
+          {x:440,y:120+input*12,width:45,height:0},input===0 && fault==='sibling SVG line' ? siblingPane : drawPane);
         drawing.checkVisibility=()=>drawing.style.visibility!=='hidden';
         const edge=diagram.FLinks.FCollection.at(-1);
         edge.FGuid='cloned-link-'+input;
@@ -387,6 +416,32 @@ function installNativeClone(page,model,byTid,node,tid,{fault,example}) {
           graph.view.getState=cell=>cell===edge.FCell && (fault!=='binding returns after 160 ms' || page.elapsed<160)
             ? undefined : getState(cell);
         }
+        if (input===0 && fault==='between reads: sibling SVG line') {
+          transition=()=>{
+            if (page.elapsed<80) return;
+            drawing.remove();
+            siblingPane.append(drawing);
+            transition=null;
+          };
+        }
+        if (input===0 && fault?.startsWith('between reads:') && recovering.includes(fault)) {
+          const states=page.graphModels.get(graph.container).states;
+          let stable=states.get(edge.FCell);
+          transition=()=>{
+            if (page.elapsed>=160) {
+              states.set(edge.FCell,stable);
+              transition=null;
+            } else if (fault==='between reads: missing binding') {
+              states.delete(edge.FCell);
+            } else if (drawing.isConnected) {
+              const replacement=page.add('path',null,'',drawing.box,drawPane);
+              replacement.attrs['data-tid']=drawing.getAttribute('data-tid');
+              replacement.checkVisibility=()=>true;
+              drawing.remove();
+              stable={shape:{node:replacement}};
+            }
+          };
+        }
         if (input===0) {
           if (fault==='missing SVG line' || fault==='detached SVG line') drawing.remove();
           if (fault==='missing SVG line') page.graphModels.get(graph.container).states.delete(edge.FCell);
@@ -395,13 +450,26 @@ function installNativeClone(page,model,byTid,node,tid,{fault,example}) {
         }
         if (input===0 && fault==='different SVG source') drawing.attrs['data-tid']=linkTid('Right',0,label,cloneInput);
         if (input===0 && fault==='different SVG output') drawing.attrs['data-tid']=linkTid(source,0,label,cloneInput);
-        if (portKind==='Connection') edge.FTargetPort.FSubType=6;
+        bindPortKind(edge,portKind);
         if (fault==='extra link') diagram.FLinks.FCollection.push({...edge,FGuid:'extra-link'});
+      }
+      if (fault==='open diagram update') {
+        const links=diagram.FLinks.FCollection;
+        const original=links.shift();
+        graph.model={updateLevel:1};
+        transition=()=>{
+          if (page.elapsed<160) return;
+          links.unshift(original);
+          graph.model.updateLevel=0;
+          transition=null;
+        };
       }
       if (fault==='lost click') throw Error('Click response lost');
       if (fault==='selection lost') selected=[added.FCell];
       if (fault==='original changed') node.FCell.geometry.x++;
       if (fault==='binding pending and original link changed') diagram.FLinks.FCollection[0].FGuid='replaced-original';
+    } else if (hit===save) {
+      clicks.push('save');
     } else if (byTid.has(hitTid)) {
       selected=[byTid.get(hitTid).FCell];
     } else {

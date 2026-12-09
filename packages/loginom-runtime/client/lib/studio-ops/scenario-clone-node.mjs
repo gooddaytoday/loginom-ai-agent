@@ -62,13 +62,10 @@ async function cloneNode(page,task,readGraph,sameGraph,inspectSurface,types) {
   };
   const inspect=control=>page.evaluate(inspectSurface,{task,control});
   const read=async()=>{
-    const native=await inspect('graph');
-    if (!native) return null;
     try {
-      const graph=await readGraph(page,{...task,types,track_link_guids:true});
-      if (!graph.interaction_ready) return null;
-      return {...graph,variable_links:graph.variable_links??[],rest_connection_links:graph.rest_connection_links??[],
-        nativeLinks:native.links,annotations:native.annotations};
+      const graph=await readGraph(page,{...task,types},inspectSurface);
+      if (!graph?.interaction_ready || !cloneDispatched && graph.unboundLinkIds.length) return null;
+      return {...graph,variable_links:graph.variable_links??[],rest_connection_links:graph.rest_connection_links??[]};
     } catch (error) {
       const message=String(error.message);
       if (message.includes('Graph is blocked') || cloneDispatched && /Node identity is not rendered|Node label is not bound|Visible port identity is not rendered/.test(message))
@@ -93,6 +90,9 @@ async function cloneNode(page,task,readGraph,sameGraph,inspectSurface,types) {
     const original=before.nodes.find(node=>nodeKey(node)===nodeId);
     if (!original || beforeIds.size!==before.nodes.length) throw Error('The requested node is not uniquely observable');
     const expected=inputs(before.nativeLinks.filter(link=>link.target===nodeId));
+    const topology=links=>links.map(({id,source,output,target,input})=>[id,source,output,target,input]);
+    const beforeTopology=JSON.stringify(topology(before.nativeLinks));
+    const previouslyDrawn=new Set(before.nativeLinks.filter(link=>link.tid).map(link=>link.id));
     const drawnLinks=before.links.length+before.variable_links.length+before.foreign_links.length;
     if (before.nodes.length>=task.graphLimits.nodes
       || Math.max(drawnLinks,before.nativeLinks.length)+expected.length>task.graphLimits.links)
@@ -125,22 +125,27 @@ async function cloneNode(page,task,readGraph,sameGraph,inspectSurface,types) {
 
     let verifiedGraph;
     const {cloneId,linkIds}=await until(async()=>{
-      const after=await read();
-      if (!after) return null;
+      const previous=verifiedGraph;
+      verifiedGraph=null;
+      const snapshot=await read();
+      if (!snapshot) return null;
+      const {unboundLinkIds,...after}=snapshot;
       const added=after.nodes.filter(node=>!beforeIds.has(nodeKey(node)));
-      if (!added.length && sameGraph(before,after)) return null;
+      if (!added.length && sameGraph(before,snapshot)) return null;
       if (added.length!==1 || added[0].type!==original.type) throw Error('Expected exactly one new node of the selected type');
 
       const cloneId=nodeKey(added[0]);
       const incoming=after.nativeLinks.filter(link=>link.target===cloneId && link.source!==cloneId);
       const linkIds=incoming.map(link=>link.id), addedIds=new Set(linkIds);
-      // The DOM can show a clone line before getState binds it to its native edge.
-      const awaitingBinding=incoming.some(link=>link.pendingTid);
-      const newDrawings=new Set(incoming.map(link=>link.tid??link.pendingTid).filter(Boolean));
-      const originalLink=link=>!addedIds.has(link.native_link_guid)
-        && !(awaitingBinding && !link.native_link_guid && link.target===cloneId);
-      if (!sameGraph(before,{...after,nodes:after.nodes.filter(node=>nodeKey(node)!==cloneId),
-        nativeLinks:after.nativeLinks.filter(link=>!addedIds.has(link.id)),
+      const originalNative=after.nativeLinks.filter(link=>!addedIds.has(link.id));
+      if (JSON.stringify(topology(originalNative))!==beforeTopology)
+        throw Error('The clone changed an unexpected part of the graph');
+      if (unboundLinkIds.some(id=>!addedIds.has(id)) || originalNative.some(link=>!link.tid && previouslyDrawn.has(link.id)))
+        return null;
+      const newDrawings=new Set(incoming.map(link=>link.tid).filter(Boolean));
+      const originalLink=link=>!addedIds.has(link.native_link_guid);
+      if (!sameGraph(before,{...after,unboundLinkIds:[],nodes:after.nodes.filter(node=>nodeKey(node)!==cloneId),
+        nativeLinks:originalNative,
         links:after.links.filter(originalLink),variable_links:after.variable_links.filter(originalLink),
         rest_connection_links:after.rest_connection_links.filter(originalLink),
         foreign_links:after.foreign_links.filter(tid=>!newDrawings.has(tid))}))
@@ -154,9 +159,9 @@ async function cloneNode(page,task,readGraph,sameGraph,inspectSurface,types) {
         if (index<0) throw Error('The clone has an unexpected incoming connection');
         unmatched.splice(index,1);
       }
-      if (unmatched.length || incoming.some(link=>!link.drawingVisible)) return null;
+      if (unmatched.length || unboundLinkIds.length || incoming.some(link=>!link.drawingVisible)) return null;
       if (!(await inspect('select'))?.single) throw Error('The original node is no longer the sole selection');
-      if (verifiedGraph && sameGraph(verifiedGraph,after)) return {cloneId,linkIds};
+      if (previous && sameGraph(previous,after)) return {cloneId,linkIds};
       // Let the native graph finish settling the clone's links and position.
       verifiedGraph=after;
       return null;
@@ -217,7 +222,8 @@ function inspectSurface({task,control}) {
   const diagram=model?.FDiagram, graph=diagram?.FmxGraph;
   if (tree!==workflow || !(model instanceof app.ModelForm) || !visible(graph?.container) || graph.isMouseDown
     || model.FCreateDraggedNodeStarted!==false || model.FDraggingOverGraph!==false || model.FDraggedNode) return null;
-  if (model.FSynchronizeCount>0) return null;
+  // Studio can await server data inside a diagram update after leaving BeginSynchronize.
+  if (model.FSynchronizeCount>0 || graph.model?.updateLevel>0) return null;
   const nodes=diagram.FNodes?.FCollection;
   if (!Array.isArray(nodes) || nodes.length>task.graphLimits.nodes) throw Error('Native node identities are unavailable');
   if (control==='graph') {
@@ -250,7 +256,8 @@ function inspectSurface({task,control}) {
     };
     const result=links.map(({FGuid,FSourcePort,FTargetPort,FCell})=>{
       const output=endpoint(FSourcePort,1), input=endpoint(FTargetPort,0);
-      const drawing=graph.view.getState(FCell)?.shape?.node;
+      const shape=graph.view.getState(FCell)?.shape?.node;
+      const drawing=graph.container.contains(shape) ? shape : null;
       const tid=drawing?.getAttribute('data-tid')??null;
       const expectedTid=output.drawnEnd!==null && input.drawnEnd!==null
         ? graphPrefix+output.drawnEnd+'|'+input.drawnEnd : null;
@@ -261,8 +268,8 @@ function inspectSurface({task,control}) {
         && graph.container.contains(drawPane) && drawPane.contains(drawing)
         && drawing.checkVisibility({opacityProperty:true,visibilityProperty:true});
       return {id:FGuid,source:FSourcePort.parent.FGuid,output:output.identity,
-        target:FTargetPort.parent.FGuid,input:input.identity,tid,drawingMatches,drawingVisible,
-        pendingTid:drawing ? null : expectedTid};
+        target:FTargetPort.parent.FGuid,input:input.identity,tid,drawing,drawingMatches,drawingVisible,
+        pendingTid:tid===null ? expectedTid : null};
     });
     if (result.some(link=>typeof link.id!=='string'||!link.id) || new Set(result.map(link=>link.id)).size!==result.length)
       throw Error('Native link identities are incomplete');
