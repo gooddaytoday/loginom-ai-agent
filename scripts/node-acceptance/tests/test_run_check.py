@@ -23,6 +23,18 @@ spec.loader.exec_module(runner)
 
 
 class RunCheckTests(unittest.TestCase):
+    def test_soap_countries_has_a_private_oracle_and_needs_no_input_files(self):
+        case = runner.scenario('soap-countries')
+        self.assertTrue(case['data'].is_dir())
+        self.assertEqual(list(case['data'].glob('*.csv')), [])
+        self.assertEqual(case['input_files'], [])
+        subprocess.run([sys.executable, case['source'] / 'oracle.py', '--check'], check=True)
+        response, fault, diagnostics = runner.expected_for(case, '/test/countries.lgp', cold=True)['outputs']
+        self.assertEqual(response['export_destination'], 'countries.csv')
+        self.assertEqual(len(response['rows']), 10)
+        self.assertEqual((fault['output_port'], diagnostics['output_port']), (1, 2))
+        self.assertTrue(all(port['column_order'] == 'exact' for port in (response, fault, diagnostics)))
+
     def test_enrich_cold_columns_by_name_is_scoped_and_strict(self):
         expected = runner.expected_for(runner.scenario('enrich-data-left'), '/test/enrich.lgp')
         before = copy.deepcopy(expected)

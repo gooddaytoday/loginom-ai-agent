@@ -1,0 +1,392 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import vm from 'node:vm';
+import {describeNodeTypes,NODE_TYPES} from '../lib/node-contracts.mjs';
+import {createCandidateNodeSupport} from '../lib/node-support.mjs';
+import {validateNodeApplyRequest} from '../lib/node-apply.mjs';
+import {isUnchangedTransformExecution} from '../lib/node-read-contract.mjs';
+import {dispatchNodeApi,nodeApiTools,validateNodeApplyEnvelope} from '../lib/node-api.mjs';
+import {soapWizardCapability} from '../lib/soap-request.mjs';
+import {validateSoapInputFields} from '../lib/soap-request-node.mjs';
+
+const type='integration.soap_request';
+const ref={document_id:'document',workflow_id:'flow',node_id:'soap'};
+const call=()=>({operation_id:'soap-test',contract_revision:'1.0.0',document_id:'document',
+ workflow_ref:{workflow_id:'flow',prefix:'MF;TF-1',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',navigation_path:[{tid:'module',label:'Module'},{tid:'flow',label:'Сценарий'}]},
+ target:{kind:'new',type},inputs:[],mode:'operation',mappings:[],finish:'execute',
+ parameters:{soap:{connection:{name:'Example',wsdl_url:'https://example.com/service?wsdl'},
+  operation:{service:'Example',port:'ExampleSoap',binding:'ExampleSoap',name:'List'},request:{kind:'no_input'},
+  input_mapping:[],output_fields:['Response>Item>Name'],fault_fields:['Fault>faultstring']}},
+ read:{ports:[0,1,2],sample_rows:10,require_exact_numbers:true},budgets:{configure_ms:1000,execute_ms:1000,total_ms:2000}});
+const admit=request=>validateNodeApplyRequest(request,createCandidateNodeSupport({targetOrigin:'https://app.loginom.ai',targetBuild:'7.4.2'}).nodeApplyHandlers);
+
+function observedMethodPage({connected=false,pointerEvents='none',requestLink,indexColumn,inputField,pickerInitiallyOpen=false,settings}={}){
+ const root='MF;TF-1;WizrdMCF',method=root+';RequestMethodWizard',request=root+';WSDLRequestWizard',mouse=[];
+ const connect=method+';btnConnect',operation=method+';colChecker_0>Countries>CountriesSoap>CountriesSoap>ListCountries(inputoutput)';
+ const clear=request+';btnLinksDel',parameter=request+';colRequestLink_0>Сообщение:_input>Часть:_parameters>ListCountries';
+ const element=tid=>({id:tid,getAttribute:key=>key==='data-tid'?tid:null,contains:()=>true});
+ const wizard=element(root),view=element(method),tree=element(method+';trpServices');
+ const row={querySelectorAll:()=>[]};
+ let selected=false,connecting=false,now=0;
+ const cell=tid=>Object.assign(element(tid),{checkVisibility:()=>true,closest:selector=>selector==='[data-recordid]'?row:null,
+  matches:()=>false,querySelector:()=>tid===operation&&selected,textContent:''});
+ const services=[cell(operation),cell(operation.replaceAll('CountriesSoap','CountriesSoap12'))];
+ view.querySelectorAll=()=>connected?services:[];
+ const requestView=element(request),mappingCell=cell(parameter);
+ const editor=element(request+';celleditor;combo'), trigger=editor.id+';trg_picker';
+ const option=element(editor.id+';boundlist;item-17');
+ let editing=false,expanded=false;
+ const source={data:{Name:'OrderId',DisplayName:'Код заказа'},get(key){return this.data[key];}};
+ const store={isLoaded:()=>true,isLoading:()=>false,getRange:()=>[source]};
+ const combo={el:{dom:editor},getStore:()=>store,displayField:'DisplayName',valueField:'Name',getSelection:()=>null,
+  get isExpanded(){return expanded;},
+  picker:{el:{dom:element('boundlist')},getNode:record=>record===source&&expanded?option:null,getRecord:()=>source}};
+ for(const e of [editor,option])e.checkVisibility=()=>true;
+ combo.picker.el.dom.checkVisibility=()=>expanded;
+ editor.querySelector=()=>({});
+ mappingCell.querySelector=selector=>selector==='.bg-cell-null-value'&&requestLink?.unbound?{}:null;
+ Object.defineProperty(mappingCell,'textContent',{get:()=>requestLink?.text});
+ const methodPages=['OperationOutputWizard','OperationFaultsWizard','WSDLCustomHeadersWizard','AdditionalParamsWizard','DoneWizard'];
+ const [outputView,faultView,headersView,extraView,doneView]=methodPages.map(k=>element(root+';'+k));
+ const zone=element(request+';timezone'),components=new Map();let zoneValue='Не указывать',zoneOpen=false,grouped=false,groupOpen=false,groupSelection=null;
+ const inputCells=[mappingCell];
+ if(indexColumn!==undefined){
+  const indexCell=cell(request+';colRequestLink_0>Сообщение:_input>Часть:_parameters>Sum>Индекс_(Item)');
+  const grid=element(request+';indexGrid');
+  components.set(grid.id,{el:{dom:grid},getHeaderByCell:()=>({dataIndex:'ColumnIndex'}),
+   getRecord:()=>({data:{leaf:true,NodeType:3,ColumnIndex:indexColumn}})});
+  indexCell.closest=selector=>selector==='[data-recordid]'?row:grid;
+  indexCell.textContent=indexColumn===-1?'не связано':'Номер строки';
+  inputCells.unshift(indexCell);
+ }
+ if(requestLink&&Object.hasOwn(requestLink,'nativeBinding')){
+  const grid=element(request+';grid');
+  components.set(grid.id,{el:{dom:grid},getHeaderByCell:()=>({dataIndex:'RequestLink'}),
+   getRecord:()=>({data:{RequestLink:requestLink.nativeBinding}})});
+  mappingCell.closest=selector=>selector==='[data-recordid]'?row:grid;
+ }
+ zone.checkVisibility=()=>true;
+ const inputEl={get value(){return zoneValue;}};
+ const zoneChoices=['Не указывать','Не указывать для Даты','Указывать всегда'].map(label=>({get:()=>label}));
+ const zoneRows=zoneChoices.map(record=>element(zone.id+';boundlist;'+record.get()));
+ components.set(zone.id,{el:{dom:zone},inputEl:{dom:inputEl},fieldLabel:'Наличие временной зоны',
+  getStore:()=>({...store,getRange:()=>zoneChoices}),get isExpanded(){return zoneOpen;},
+  picker:{el:{dom:{checkVisibility:()=>zoneOpen,contains:()=>true}},
+   getNode:record=>zoneOpen?zoneRows[zoneChoices.indexOf(record)]:null,getRecord:row=>zoneChoices[zoneRows.indexOf(row)]}});
+ requestView.querySelectorAll=selector=>{
+  if(selector==='[data-tid*=";celleditor;"]')return editing?[editor]:[];
+  return selector==='[data-tid]'&&settings?[zone]:inputCells;
+ };
+ const leaf=(owner,path)=>{
+  const field=cell(owner.id+';colTreeNode_0>'+path),check=element(field.id+';TreeCheckbox');let selected=false;
+  check.matches=()=>selected;check.querySelector=()=>null;
+  field.closest=selector=>selector==='[data-recordid]'?{querySelectorAll:()=>[check]}:null;
+  owner.querySelectorAll=()=>[field];
+  return {tid:check.id,select:()=>{selected=!selected;}};
+ };
+ const code=leaf(outputView,'Result>Code'),fault=leaf(faultView,'Fault>faultstring');
+ const group=element(extraView.id+';cbxField'),groupOption=element(group.id+';boundlist;item-17');
+ groupOption.checkVisibility=()=>true;
+ components.set(group.id,{...combo,el:{dom:group},getSelection:()=>groupSelection,
+  get isExpanded(){return groupOpen;},picker:{...combo.picker,el:{dom:{checkVisibility:()=>groupOpen,contains:()=>true}},
+   getNode:record=>record===source&&groupOpen?groupOption:null}});
+ for(const [radio,checked] of [['rbSimple',()=>!grouped],['rbComplex',()=>grouped]]){
+  const button=element(extraView.id+';'+radio);
+  components.set(button.id,{el:{dom:button},get checked(){return checked();}});
+ }
+ let header;
+ const addHeader=(name='',value='')=>{
+  const field=(part,text)=>{
+   const e=element(headersView.id+';'+part+'_0;ValueControl');
+   const input={value:text,checkVisibility:()=>true};e.querySelector=()=>input;
+   components.set(e.id,{el:{dom:e},inputEl:{dom:input},getValue:()=>input.value});
+   return e;
+  };
+  header=[field('colName',name),field('colHeaderValue',value),element(headersView.id+';colDelete_0')];
+ };
+ if(settings?.headers) addHeader('X-Old','old');
+ headersView.querySelector=()=>headersView;
+ headersView.querySelectorAll=()=>header??[];
+ let activeView=view;
+ const controller={FView:{el:{dom:wizard}},FCardLayout:{getActiveItem:()=>({el:{dom:activeView}})}};
+ const evaluate=(fn,args)=>vm.runInNewContext('('+fn.toString()+')',{
+  getComputedStyle:()=>({pointerEvents}),
+  Ext:{getCmp:id=>id===editor.id?combo:(components.get(id)??{el:{dom:tree},disabled:!connected,getXType:()=> 'treepanel'})},
+  bg:{app:{Application:{FInstance:{FMainForm:{Items:{Workspace:{getActiveTab:()=>({Controller:{FController:controller}})}}}}}}}
+ })(...args);
+ const page={
+  evaluate:async()=>true,
+  waitForTimeout:async ms=>{now+=ms;if(connecting&&now>=160)connected=true;},
+  locator(selector){
+   if(selector.startsWith('.x-mask'))return {evaluateAll:async(fn,arg)=>evaluate(fn,[connected?[]:[{parentElement:tree,matches:s=>s==='.x-mask'}],arg])};
+   const tid=JSON.parse(selector.slice('[data-tid='.length,-1));
+   return {
+    count:async()=>tid.includes(';boundlist;')?Number(tid===option.id&&expanded||tid===groupOption.id&&groupOpen||zoneOpen&&tid.startsWith(zone.id+';boundlist;')):1,
+    isVisible:async()=>tid!==editor.id||editing,isEnabled:async()=>!connected,
+    innerText:async()=>connected?'Подключено':connecting?'Подключение...':'Подключить',scrollIntoViewIfNeeded:async()=>{},
+    locator(){return {count:async()=>1,isEditable:async()=>true,inputValue:async()=>tid===zone.id?zoneValue:'',
+     fill:async text=>{components.get(tid).inputEl.dom.value=text;},press:async()=>{}};},
+    evaluate:async(fn,arg)=>{
+     const owner=[wizard,view,requestView,outputView,faultView,headersView,extraView,doneView].find(e=>e.id===tid);
+     if(tid===editor.id&&arg)return evaluate(fn,[editor,arg]);
+     if((tid===group.id||tid===zone.id)&&arg||components.get(tid)?.checked!==undefined)return evaluate(fn,[components.get(tid).el.dom,arg]);
+     return owner?evaluate(fn,[owner,arg]):{x:tid,y:0};
+    }
+   };
+  },
+  mouse:{dblclick:async tid=>{assert.equal(tid,parameter);mouse.push(tid);editing=true;expanded=pickerInitiallyOpen;},click:async tid=>{
+   mouse.push(tid);
+   if(tid===connect){connecting=true;return;}
+   if(tid===operation){assert.equal(connected,true);selected=true;return;}
+   if(tid===clear){requestLink={text:'не связано',unbound:true};return;}
+   if(tid===trigger){expanded=!expanded;return;}
+   if(tid===option.id){requestLink={text:source.data.DisplayName,unbound:false};editing=false;expanded=false;return;}
+   if(tid===zone.id+';trg_picker'){zoneOpen=true;return;}
+   if(tid.startsWith(zone.id+';boundlist;')){zoneValue=tid.split(';').at(-1);zoneOpen=false;return;}
+   if(tid===code.tid){code.select();return;}
+   if(tid===fault.tid){fault.select();return;}
+   if(tid===headersView.id+';btnAddHeader'){addHeader();return;}
+   if(tid===headersView.id+';colDelete_0'){header=null;return;}
+   if(tid===extraView.id+';rbComplex;DisplayEl'){grouped=true;return;}
+   if(tid===group.id+';trg_picker'){groupOpen=true;return;}
+   if(tid===groupOption.id){groupSelection=source;groupOpen=false;return;}
+   assert.equal(tid,root+';btnNext');assert.equal(selected,true);
+   if(settings){const pages=[view,requestView,outputView,faultView,headersView,extraView,doneView];activeView=pages[pages.indexOf(activeView)+1];return;}
+   if(activeView===requestView)throw Error('reached response settings');
+   if(requestLink){activeView=requestView;return;}
+   throw Error('reached request settings');
+  }}
+ };
+ const binding={document_id:'document',workflow_ref:{prefix:'MF;TF-1',workflow_id:'flow'},node:{node_id:'soap'}};
+ const task={...binding,deadline:560,operation:{service:'Countries',port:'CountriesSoap',binding:'CountriesSoap',name:'ListCountries'},request:{kind:'no_input'},input_mapping:[]};
+ if(inputField){task.request={kind:'per_row'};task.input_mapping=[{path:'ListCountries',field:inputField}];}
+ Object.assign(task,settings);
+ const readContext=async()=>({verified:true,surface:'wizard',document_id:'document',workflow_id:'flow',node_id:'soap'});
+ const run=vm.runInNewContext('('+soapWizardCapability.toString()+')',{Date:{now:()=>now}});
+ return {run:()=>run(page,task,readContext),mouse,connect,operation,clear,parameter,trigger,option:option.id,next:root+';btnNext'};
+}
+
+test('SOAP enables the observed disabled service tree and selects the exact Countries binding',async()=>{
+ const {run,mouse,connect,operation,next}=observedMethodPage();
+ assert.match((await run()).error,/reached request settings/);
+ assert.deepEqual(mouse,[connect,operation,next]);
+});
+
+test('SOAP recognizes the WSDL operation suffix on an already connected method page',async()=>{
+ const {run,mouse,operation,next}=observedMethodPage({connected:true});
+ assert.match((await run()).error,/reached request settings/);
+ assert.deepEqual(mouse,[operation,next]);
+});
+
+test('SOAP leaves a service mask that can intercept clicks in place',async()=>{
+ const {run,mouse}=observedMethodPage({pointerEvents:'auto'});
+ assert.match((await run()).error,/operation deadline exceeded.*active SOAP wizard idle/);
+ assert.deepEqual(mouse,[]);
+});
+
+test('SOAP accepts the native unbound marker as an empty no-input mapping',async()=>{
+ const {run,mouse,operation,next}=observedMethodPage({connected:true,requestLink:{text:'не связано',unbound:true}});
+ assert.match((await run()).error,/reached response settings/);
+ assert.deepEqual(mouse,[operation,next,next]);
+});
+
+test('SOAP treats a native null marker as unbound even when the record carries its rendered placeholder',async()=>{
+ const {run,mouse,operation,next}=observedMethodPage({connected:true,
+  requestLink:{text:'не связано',unbound:true,nativeBinding:'не связано'}});
+ assert.match((await run()).error,/reached response settings/);
+ assert.deepEqual(mouse,[operation,next,next]);
+});
+
+test('SOAP clears and rereads a saved binding in no-input mode',async()=>{
+ const {run,mouse,operation,clear,next}=observedMethodPage({connected:true,requestLink:{text:'не связано',unbound:false}});
+ assert.match((await run()).error,/reached response settings/);
+ assert.deepEqual(mouse,[operation,next,clear,next]);
+});
+
+test('SOAP maps a technical name through the active picker record with a different caption and data-tid',async()=>{
+ const {run,mouse,operation,next,parameter,trigger,option}=observedMethodPage({
+  connected:true,requestLink:{text:'не связано',unbound:true},inputField:'OrderId'});
+ assert.match((await run()).error,/reached response settings/);
+ assert.deepEqual(mouse,[operation,next,parameter,trigger,option,next]);
+});
+
+test('SOAP reads an omitted repeat index with native ColumnIndex -1 as unbound',async()=>{
+ const {run,mouse,operation,next,parameter,trigger,option}=observedMethodPage({
+  connected:true,requestLink:{text:'не связано',unbound:true},indexColumn:-1,inputField:'OrderId'});
+ assert.match((await run()).error,/reached response settings/);
+ assert.deepEqual(mouse,[operation,next,parameter,trigger,option,next]);
+});
+
+test('SOAP preserves the guard for an omitted repeat index with a saved link',async()=>{
+ const {run}=observedMethodPage({
+  connected:true,requestLink:{text:'не связано',unbound:true},indexColumn:0,inputField:'OrderId'});
+ assert.match((await run()).error,/clear the saved mapping before omitting .*Индекс_\(Item\)/);
+});
+
+test('SOAP selects the native field without toggling a picker opened by the cell editor',async()=>{
+ const {run,mouse,operation,next,parameter,option}=observedMethodPage({
+  connected:true,requestLink:{text:'не связано',unbound:true},inputField:'OrderId',pickerInitiallyOpen:true});
+ assert.match((await run()).error,/reached response settings/);
+ assert.deepEqual(mouse,[operation,next,parameter,option,next]);
+});
+
+test('SOAP rejects an unknown field with available technical names before opening the picker',async()=>{
+ const {run,mouse,operation,next,parameter}=observedMethodPage({
+  connected:true,requestLink:{text:'не связано',unbound:true},inputField:'BadId'});
+ assert.match((await run()).error,/unknown SOAP input field BadId; available fields: OrderId/);
+ assert.deepEqual(mouse,[operation,next,parameter]);
+});
+
+test('SOAP observes an empty input mapping, timezone, output, faults and headers through Done',async()=>{
+ const {run}=observedMethodPage({connected:true,requestLink:{text:'не связано',unbound:true},settings:{
+  request:{kind:'no_input',timezone:'omit_date'},output_fields:['Result>Code'],fault_fields:['Fault>faultstring'],
+  headers:[{name:'X-Case-Id',value:'stage-one'}]}});
+ const result=structuredClone(await run());
+ assert.equal(result.verified,true,result.error);
+ assert.deepEqual(result.configuration.input_mapping,[]);
+ assert.deepEqual(result.configuration.request,{kind:'no_input',timezone:'omit_date'});
+ assert.deepEqual(result.configuration.output_fields,['Result>Code']);
+ assert.deepEqual(result.configuration.fault_fields,['Fault>faultstring']);
+ assert.deepEqual(result.configuration.headers,[{name:'X-Case-Id',value:'stage-one'}]);
+});
+
+test('SOAP groups by the technical name selected in the native store and reports mapped source names',async()=>{
+ const {run}=observedMethodPage({connected:true,requestLink:{text:'не связано',unbound:true},inputField:'OrderId',settings:{
+  request:{kind:'group_by_id',group_field:'OrderId'},output_fields:['Result>Code']}});
+ const result=structuredClone(await run());
+ assert.equal(result.verified,true,result.error);
+ assert.equal(result.configuration.request.group_field,'OrderId');
+ assert.equal(result.configuration.request.kind,'group_by_id');
+ assert.deepEqual(result.configuration.input_mapping,[{path:'Сообщение:_input>Часть:_parameters>ListCountries',field:'OrderId'}]);
+ assert.deepEqual(result.configuration.operation,{service:'Countries',port:'CountriesSoap',binding:'CountriesSoap',name:'ListCountries'});
+});
+
+test('SOAP lists observed methods when the requested WSDL operation is unknown',async()=>{
+ const {run,mouse}=observedMethodPage({connected:true,settings:{operation:{service:'Countries',port:'CountriesSoap',binding:'CountriesSoap',name:'Unknown'}}});
+ assert.match((await run()).error,/Unknown; visible paths: .*ListCountries/);
+ assert.deepEqual(mouse,[]);
+});
+
+test('SOAP preflight rejects a missing group field with the available input names',()=>{
+ const {soap}=call().parameters;
+ soap.request={kind:'group_by_id',group_field:'Missing'};
+ assert.throws(()=>validateSoapInputFields({soap},[{name:'OrderId',type:'string'}]),/unknown SOAP input field Missing; available fields: OrderId/);
+ soap.request.group_field='OrderId';
+ assert.doesNotThrow(()=>validateSoapInputFields({soap},[{name:'OrderId',type:'string'}]));
+});
+
+test('SOAP rejects group_by_id without group_field before dispatching the wizard',()=>{
+ const r=call();
+ r.inputs=[{source:{...ref,node_id:'input'},input:0,output:0}];
+ r.parameters.soap.request={kind:'group_by_id'};
+ assert.throws(()=>admit(r),/group_by_id requires request.group_field/);
+});
+
+test('admits a native SOAP operation without a table and all three outputs',()=>{
+ assert.equal(NODE_TYPES[type]?.tabular_outputs,3);
+ assert.equal(NODE_TYPES[type]?.palette_group,'Интеграция');
+ assert.doesNotThrow(()=>admit(call()));
+});
+
+test('dock_node_apply dispatches explicit SOAP ports 0, 1 and 2',async()=>{
+ const request=call(),requests=[];
+ const runtime={tools:nodeApiTools,startNodeApply(args){requests.push(args);return {state:'running'};}};
+ const {AjvJsonSchemaValidator}=await import('@modelcontextprotocol/sdk/validation/ajv');
+ const toolSchema=nodeApiTools.find(tool=>tool.name==='dock_node_apply').inputSchema;
+ const validate=new AjvJsonSchemaValidator().getValidator(toolSchema);
+ await dispatchNodeApi(runtime,'dock_node_apply',request);
+ assert.deepEqual(requests,[request]);
+ assert.equal(validate(request).valid,true);
+ const rest={...request,target:{...request.target,type:'integration.rest_request'}};
+ assert.throws(()=>validateNodeApplyEnvelope(rest),/Invalid parameters.read.ports/);
+ assert.equal(validate(rest).valid,false);
+});
+
+test('admits grouped and per-row requests only with a data input and consistent ID setting',()=>{
+ const r=call();
+ r.inputs=[{source:{...ref,node_id:'input'},input:0,output:0}];
+ r.parameters.soap.input_mapping=[{path:'Request>Item>Value',field:'Value'}];
+ r.parameters.soap.request={kind:'group_by_id',group_field:'ID'};
+ assert.doesNotThrow(()=>admit(r));
+ assert.throws(()=>admit({...r,inputs:[]}),/table input/);
+ r.parameters.soap.request.kind='per_row';
+ assert.throws(()=>admit(r),/group_field/);
+ delete r.parameters.soap.request.group_field;
+ assert.doesNotThrow(()=>admit(r));
+});
+
+test('describes a String or Integer group column and accepts its technical name',()=>{
+ const {nodeApplyHandlers}=createCandidateNodeSupport({targetOrigin:'https://app.loginom.ai',targetBuild:'7.4.2'});
+ const [card]=describeNodeTypes([type],{},new Map(),nodeApplyHandlers,'7.4.2');
+ const field=card.parameter_schema.properties.soap.properties.request.properties.group_field;
+ assert.equal(field.type,'string');
+ assert.match(field.description,/String or Integer/);
+ const request=call();
+ request.inputs=[{source:{...ref,node_id:'input'},input:0,output:0}];
+ request.parameters.soap.request={kind:'group_by_id',group_field:'OrderId'};
+ assert.doesNotThrow(()=>admit(request));
+});
+
+test('rejects later-stage configuration before a driver is invoked',()=>{
+ for(const [group,key,value] of [['soap','simulation',true],['soap','timeout_ms',1000],['soap','parse_response',true],
+  ['soap','save_requests',true],['connection','backup_wsdl_url','https://example.org'],['connection','credentials',{}],
+  ['operation','soap_version','1.2'],['request','xslt','sheet.xslt']]){
+  const r=call(),soap=r.parameters.soap;
+  (group==='soap'?soap:soap[group])[key]=value;
+  assert.throws(()=>admit(r),new RegExp(key+'.*stage 1','i'));
+ }
+ const r=call();
+ r.parameters.soap.operation.binding='ExampleSoap12';
+ assert.throws(()=>admit(r),/SOAP 1\.2/);
+});
+
+test('an empty existing SOAP patch executes the retained configuration',()=>{
+ const r={...call(),target:{kind:'existing',type,ref},parameters:{}};
+ assert.doesNotThrow(()=>admit(r));
+ assert.equal(isUnchangedTransformExecution(r),true);
+});
+
+test('SOAP route and reference fit the model-visible skill budgets',async()=>{
+ const {readFile}=await import('node:fs/promises');
+ const root=new URL('../../../product/skills/loginom-automation/',import.meta.url);
+ const skill=await readFile(new URL('SKILL.md',root));
+ const node=await readFile(new URL('references/nodes/integration.soap_request.md',root));
+ assert.ok(skill.length<=40000,skill.length);
+ assert.ok(node.length<=6000,node.length);
+ assert.match(skill.toString(),/SOAP\/WSDL.*integration\.soap_request/);
+ assert.doesNotMatch(node.toString(),/\$(?:[1-9]\d*|ARGUMENTS)\b/);
+ assert.match(node.toString(),/строковый или целочисленный ID/);
+ assert.match(node.toString(),/ORD-A/);
+});
+
+test('publishes the three request timezone policies and rejects credential and transport headers',async()=>{
+ const {AjvJsonSchemaValidator}=await import('@modelcontextprotocol/sdk/validation/ajv');
+ const {soapRequestParametersSchema}=await import('../lib/soap-request-parameters.mjs');
+ const validate=new AjvJsonSchemaValidator().getValidator(soapRequestParametersSchema);
+ for(const timezone of ['omit','omit_date','always']){
+  const r=call();
+  r.parameters.soap.request.timezone=timezone;
+  r.parameters.soap.headers=[{name:'X-Request-Source',value:'Example'}];
+  assert.equal(validate(r.parameters).valid,true);
+  assert.doesNotThrow(()=>admit(r));
+ }
+ for(const name of ['Authorization','SOAPACTION','x-api-key','Content-Type']){
+  const r=call();r.parameters.soap.headers=[{name,value:'Example'}];
+  assert.throws(()=>admit(r),/headers are unsupported in stage 1/);
+ }
+});
+
+test('SOAP readback requires owned configure and Done receipts',async()=>{
+ const {AjvJsonSchemaValidator}=await import('@modelcontextprotocol/sdk/validation/ajv');
+ const {nodeApplyResultSchema}=await import('../lib/node-result-schema.mjs');
+ const {soapRequestReadback}=await import('../lib/soap-request-node.mjs');
+ const {soap}=call().parameters;
+ const configuration={verified:true,node_context:ref,...soap,connection:{...soap.connection,reference_node_id:'wsdl-ref'}};
+ const phases=[{phase:'configure',receipt_id:'soap-test:configure',status:'verified',value:{configuration}},
+  {phase:'node_finish',receipt_id:'soap-test:node_finish',status:'verified',value:{settings_applied:true,mode:'done',node_context:ref}}];
+ const validate=new AjvJsonSchemaValidator().getValidator(nodeApplyResultSchema.properties.configuration.properties.readback);
+ assert.equal(validate(soapRequestReadback({node:ref,phases,operation_id:'soap-test'})).valid,true);
+ assert.throws(()=>soapRequestReadback({node:ref,phases,operation_id:'other'}),/receipt differs/);
+ configuration.node_context={...ref,node_id:'another'};
+ assert.throws(()=>soapRequestReadback({node:ref,phases,operation_id:'soap-test'}),/owner differs/);
+});

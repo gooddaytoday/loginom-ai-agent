@@ -186,7 +186,7 @@ export function compactKnowledgeBundle(description) {
   return {
     version: 'user-v1', session_manifest: description.session_manifest,
     actions: description.actions.map(action => pick(action, ['action_key', 'revision', 'description', 'input_schema', 'effect'])),
-    node_types: description.node_types.map(node => pick(node, ['type', 'candidate_node_apply_available',
-      'semantics', 'modes', 'limitations', 'knowledge_sha256', 'validated_for'])),
+    node_types: description.node_types.map(node => pick(node, ['type', 'candidate_node_apply_available', 'semantics',
+      'modes', 'limitations', 'knowledge_sha256', 'validated_for'])),
   };
 }
