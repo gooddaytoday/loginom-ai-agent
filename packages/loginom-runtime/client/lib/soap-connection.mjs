@@ -50,8 +50,12 @@ export async function configureSoapConnection({page,task,fields,find,click,fill,
   observed=await read();
   need(observed.name===task.connection.name&&observed.wsdl_url===task.connection.wsdl_url,'WSDL URL or label did not settle');
  }
- const url=URL.parse(observed.wsdl_url);
- need(url?.protocol==='https:'&&!url.username&&!url.password&&!url.hash,'saved WSDL requires an HTTPS URL without credentials or fragment');
+ await guard();
+ const allowedUrl=await page.evaluate(value=>{
+  const url=URL.parse(value);
+  return url?.protocol==='https:'&&!url.username&&!url.password&&!url.hash;
+ },observed.wsdl_url);
+ need(allowedUrl,'saved WSDL requires an HTTPS URL without credentials or fragment');
  await guard();await click(fields+'btnSourceTest');
  const result=await wait('SOAP WSDL test result',()=>page.evaluate(()=>{
   const visible=e=>e.checkVisibility({checkVisibilityCSS:true});
