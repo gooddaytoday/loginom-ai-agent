@@ -4,7 +4,7 @@ import path from "node:path"
 import { childEnvironment } from "../child-environment"
 import { superviseProcess, type ProcessCleanup } from "../process-supervisor"
 import { assertNoDebuggers, sandboxCommand } from "../sandbox"
-import { runScenarioTui, withScenarioTerminal } from "./scn-02-cli"
+import { runObservedTui, runScenarioTui, withScenarioTerminal } from "./scn-02-cli"
 import type { openStudioDisplay, WindowObservation } from "./scn-02-observer"
 import type { GraphObservation } from "./scn-02"
 
@@ -102,21 +102,27 @@ export async function prepareAgent(root: string, binary: string, account: Accoun
       "--variant", variant, "--dangerously-skip-permissions"], prompt, modelTimeoutMs)
     return readModelReply(result.stdout, result.exitCode)
   }
-  const scenario = async (openingPrompt: string, prompt: string, fixture: GraphObservation,
-    onObservation: (value: WindowObservation) => void,
-    matchesFixture?: (saved: GraphObservation, opened: GraphObservation) => boolean) => {
+  const visualTurn = async (openingPrompt: string, prompt: string) => {
     await mkdir(path.join(profile, "state"), { recursive: true, mode: 0o700 })
     await writeFile(path.join(profile, "state/model.json"), JSON.stringify({
       recent: [], favorite: [], variant: { [model]: variant },
     }), { mode: 0o600 })
-    return runScenarioTui({
-      root, profile, model, variant, prompt, fixture, onObservation, matchesFixture, limitMs: modelTimeoutMs,
-      start: (display, stdin, stdout, signal) =>
+    return {
+      root, profile, model, variant, prompt, limitMs: modelTimeoutMs,
+      start: (display: Awaited<ReturnType<typeof openStudioDisplay>>, stdin: ReadableStream<Uint8Array>,
+        stdout: WritableStream<Uint8Array>, signal: AbortSignal) =>
         invoke("model", [workspace, "--no-headless", "--model", model, "--dangerously-skip-permissions",
           "--prompt", openingPrompt], stdin, modelTimeoutMs, { display, stdout, signal }),
-    })
+    }
   }
-  return { run, scenario }
+  const scenario = async (openingPrompt: string, prompt: string, fixture: GraphObservation,
+    onObservation: (value: WindowObservation) => void,
+    matchesFixture?: (saved: GraphObservation, opened: GraphObservation) => boolean) =>
+    runScenarioTui({ ...await visualTurn(openingPrompt, prompt), fixture, onObservation, matchesFixture })
+  const observe = async <Observation>(openingPrompt: string, prompt: string,
+    begin: (display: Awaited<ReturnType<typeof openStudioDisplay>>) => Promise<() => Promise<Observation>>) =>
+    runObservedTui(await visualTurn(openingPrompt, prompt), begin)
+  return { run, scenario, observe }
 
 }
 

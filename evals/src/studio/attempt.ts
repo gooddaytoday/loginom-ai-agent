@@ -11,11 +11,14 @@ import { installedCli, model, modelTimeoutMs, prepareAgent, ProcessCleanupUnconf
 import type { Account } from "./agent"
 import { scenarioLink, scenarioOpeningPrompt, scenarioRequest, scoreScenarioLink, validScenarioFixture, type GraphObservation } from "./scn-02"
 import { fixtureProductSha, removalRequest, sameRemovalFixture, scoreLinkRemoval, validRemovalFixture } from "./scn-03"
+import { beginVariableObservation, type VariableOpening, type VariableReadback } from "./var-05-observer"
+import { scoreVariableCreation, validVariableBaseline, variableExamples, variableFixture } from "./var-05"
+import type { PackageVariable } from "./var-05"
 
 type Settings = { loginom: Account; package_directory: string }
 type StudioInput = {
   account: Account; homeFolder: string; folder: string; csv: string; requiredNames: string[]
-  scenario?: string; fixtureResources?: string; probe?: boolean
+  scenario?: string; fixtureResources?: string; probe?: boolean; variableSeed?: PackageVariable[]
 }
 type StudioResult = {
   version?: string; edition?: string | null; removed?: boolean; requested?: boolean; folderPresent?: boolean
@@ -26,8 +29,8 @@ type StudioResult = {
 
 const inputName = "studio-eval-input.json"
 
-function required(key: string) {
-  const value = process.env[key]
+function requireSetting(env: NodeJS.ProcessEnv, key: string) {
+  const value = env[key]
   if (!value) throw Error(`${key} is required`)
   return value
 }
@@ -40,8 +43,8 @@ async function studio(action: StudioAction, input: StudioInput,
   const env = {
     ...childEnvironment(process.env),
     TMPDIR: "/tmp",
-    STUDIO_EVAL_PLAYWRIGHT: required("STUDIO_EVAL_PLAYWRIGHT"),
-    STUDIO_EVAL_BROWSER: required("STUDIO_EVAL_BROWSER"),
+    STUDIO_EVAL_PLAYWRIGHT: requireSetting(process.env, "STUDIO_EVAL_PLAYWRIGHT"),
+    STUDIO_EVAL_BROWSER: requireSetting(process.env, "STUDIO_EVAL_BROWSER"),
   }
   const proc = Bun.spawn([Bun.which("node") ?? "node", path.join(import.meta.dir, "studio-ui.mjs")], {
     env, stdin: Buffer.from(JSON.stringify({ action, ...input })),
@@ -70,8 +73,8 @@ export function readStudioResponse(action: StudioAction, code: number, output: s
   return response.result
 }
 
-async function readPackage(input: StudioInput, name: string) {
-  const result = await studio("inspect", { ...input, csv: "", requiredNames: [name] })
+async function readPackage(input: StudioInput, name: string, studioAction: typeof studio) {
+  const result = await studioAction("inspect", { ...input, csv: "", requiredNames: [name] })
   if (!result.files || typeof result.folderPresent !== "boolean") throw Error("Studio package inventory was not verified")
   const bytes = result.files.find(entry => entry.name === name)?.bytes
   return {
@@ -80,21 +83,33 @@ async function readPackage(input: StudioInput, name: string) {
   }
 }
 
-export async function attempt(caseSha: string, caseId: "FILES-01" | "SCN-02" | "SCN-03" | "VAR-05" = "FILES-01", probe = false) {
-  if (caseId === "VAR-05") return {
-    caseId, area: "variables", caseSha, outcome: "ERROR" as const,
-    reasons: ["VAR-05 is available for local verification. The live attempt is pending."],
-    cleanup: { studioFolder: null, localAttempt: null },
-  }
-  const productSha = probe ? null : required("STUDIO_EVAL_PRODUCT_SHA")
-  const scenario = caseId !== "FILES-01" ? "scenario.lgp" : undefined
+type AttemptDependencies = {
+  env?: NodeJS.ProcessEnv
+  prepare?: typeof prepareAgent
+  ui?: typeof studio
+  stateDir?: string
+  beginVariables?: typeof beginVariableObservation
+}
+
+export async function attempt(caseSha: string, caseId: "FILES-01" | "SCN-02" | "SCN-03" | "VAR-05" = "FILES-01",
+  probe = false, dependencies: AttemptDependencies = {}) {
+  const env = dependencies.env ?? process.env
+  const required = (key: string) => requireSetting(env, key)
+  const studioAction = dependencies.ui ?? studio
+  const productSha = probe ? null : env.STUDIO_EVAL_PRODUCT_SHA ?? null
+  const scenario = caseId === "SCN-02" || caseId === "SCN-03" ? "scenario.lgp" : undefined
   const withLink = caseId === "SCN-03"
+  const variableExample = caseId === "VAR-05" ? env.STUDIO_EVAL_VAR05_EXAMPLE ?? "area-tag" : undefined
+  const variables = variableExample && variableExamples.find(example => example === variableExample)
+  const fixture = variables ? variableFixture(variables) : null
+  const packageName = fixture && variables === "integer-saved" ? fixture.name + ".lgp" : scenario
   const report = {
-    caseId, area: scenario ? "scenario-canvas" : "storage", caseSha, productSha,
+    caseId, area: caseId === "VAR-05" ? "variables" : scenario ? "scenario-canvas" : "storage", caseSha, productSha,
     mode: probe ? "studio-probe" : "product",
     model: probe ? null : model, variant: probe ? null : variant, modelTimeoutSeconds: probe ? null : modelTimeoutMs / 1000,
     startedAt: new Date().toISOString(),
-    expected: withLink ? { links: [], originalNodesAndPortsPreserved: true, packageUnchanged: true } :
+    expected: fixture ? { added: fixture.target, originalsPreserved: true, packageUnchangedOnDisk: true } :
+      withLink ? { links: [], originalNodesAndPortsPreserved: true, packageUnchanged: true } :
       scenario ? { link: scenarioLink, wizardOpened: false, nodeActivity: false } :
       { names: [originalName, copyName], bothByteIdentical: true, exactCopyPathInFinalReply: true },
     cli: null as { version: string; binarySha256: string } | null,
@@ -115,6 +130,16 @@ export async function attempt(caseSha: string, caseId: "FILES-01" | "SCN-02" | "
         after: null as Awaited<ReturnType<typeof readPackage>> | null,
       } : undefined,
     } : undefined,
+    variables: fixture && variables ? {
+      example: variables,
+      attemptName: fixture.name,
+      initial: fixture.rows,
+      before: null as VariableOpening["before"] | null,
+      after: null as VariableReadback | null,
+      cliExitCode: null as number | null,
+      diskBefore: null as Awaited<ReturnType<typeof readPackage>> | null,
+      diskAfter: null as Awaited<ReturnType<typeof readPackage>> | null,
+    } : undefined,
     outcome: "ERROR" as "PASS" | "FAIL" | "ERROR",
     reasons: [] as string[],
     cleanup: { studioFolder: null as boolean | null, localAttempt: null as boolean | null },
@@ -128,8 +153,13 @@ export async function attempt(caseSha: string, caseId: "FILES-01" | "SCN-02" | "
   let archive: string | undefined
   let recovery: { localAttemptId: string; receipt: string | null } | undefined
   try {
-    const cli = productSha ? await installedCli(required("STUDIO_EVAL_CLI"), productSha) : undefined
+    if (caseId === "VAR-05" && !variables)
+      throw Error("STUDIO_EVAL_VAR05_EXAMPLE must be area-tag, integer-draft or integer-saved")
+    const cli = probe ? undefined : await installedCli(required("STUDIO_EVAL_CLI"), required("STUDIO_EVAL_PRODUCT_SHA"))
     if (cli) report.cli = { version: cli.version, binarySha256: cli.digest }
+    if (fixture && !dependencies.prepare &&
+      (!Bun.which("Xvfb") || !Bun.which("xdotool") || !Bun.which("python3")))
+      throw Error("Studio observer: VAR-05 requires Xvfb, xdotool and Python 3 with GTK3")
     const fixtureCli = withLink ? await installedCli(required("STUDIO_EVAL_FIXTURE_CLI"), fixtureProductSha) : undefined
     if (fixtureCli) report.fixtureProduct = {
       sourceCommit: fixtureProductSha, version: fixtureCli.version, binarySha256: fixtureCli.digest,
@@ -149,19 +179,24 @@ export async function attempt(caseSha: string, caseId: "FILES-01" | "SCN-02" | "
     const csv = Buffer.from(`order,region,amount\r\n${crypto.randomUUID()},Киров,42.50\r\n`, "utf8")
     const encodedCsv = csv.toString("base64")
     const fullFolder = `/${homeFolder}/${folder}`
-    const openingPrompt = withLink
+    const variablePath = fixture && packageName ? `${fullFolder}/${packageName}` : null
+    const openingPrompt = fixture ? variablePath
+      ? `Открой личный пакет Loginom Studio «${variablePath}» в режиме редактирования. Пока ничего в нём не меняй.`
+      : "Открой новый пустой черновик Loginom Studio для редактирования. Пока ничего в нём не меняй и не сохраняй его."
+      : withLink
       ? `Открой личный пакет Loginom Studio «${fullFolder}/${scenario}» в режиме редактирования и покажи текущий граф. Пока ничего в нём не меняй.`
       : scenario ? scenarioOpeningPrompt(`${fullFolder}/${scenario}`) : undefined
-    const prompt = withLink ? removalRequest : scenario ? scenarioRequest : copyPrompt(folder)
-    report.fixture = { folder, bytes: csv.length, sha256: sha256(csv) }
-    const original = scenario ? "ownership.csv" : originalName
+    const prompt = fixture ? fixture.prompt : withLink ? removalRequest : scenario ? scenarioRequest : copyPrompt(folder)
+    if (!fixture || variablePath) report.fixture = { folder, bytes: csv.length, sha256: sha256(csv) }
+    const original = packageName ? "ownership.csv" : originalName
     input = { account: settings.loginom, homeFolder, folder, csv: encodedCsv,
-      requiredNames: scenario ? [original] : [original, copyName], scenario, probe,
+      requiredNames: packageName ? [original] : [original, copyName], scenario: packageName, probe,
+      variableSeed: variablePath ? fixture?.rows : undefined,
       fixtureResources: fixtureCli ? path.join(path.dirname(path.dirname(fixtureCli.executable)), "resources/loginom") : undefined }
     let agent
     if (cli) {
       const authFile = required("STUDIO_EVAL_OAUTH")
-      const state = path.join(await realpath(homedir()), ".loginom-studio-eval")
+      const state = dependencies.stateDir ?? path.join(await realpath(homedir()), ".loginom-studio-eval")
       await mkdir(state, { recursive: true, mode: 0o700 })
       const info = await lstat(state)
       if (!info.isDirectory() || info.uid !== process.getuid?.() || (info.mode & 0o077) !== 0)
@@ -169,25 +204,73 @@ export async function attempt(caseSha: string, caseId: "FILES-01" | "SCN-02" | "
       root = await mkdtemp(path.join(state, "attempt-"))
       await writeFile(path.join(root, inputName), JSON.stringify({ prompt, openingPrompt, csv: encodedCsv }), { mode: 0o600, flag: "wx" })
       stage = "prepare installed CLI"
-      agent = await prepareAgent(root, cli.executable, settings.loginom, authFile)
+      agent = await (dependencies.prepare ?? prepareAgent)(root, cli.executable, settings.loginom, authFile)
     }
-    stage = "prepare fixture"
-    fixtureState.creation = "unknown"
-    const prepared = await studio("prepare", input, creation => { fixtureState.creation = creation }, observation => {
-      if (observation.version) report.studio = { version: observation.version, edition: observation.edition ?? null }
-      if (report.scenario) {
-        report.scenario.before = observation.graph ?? null
-        report.scenario.after = observation.probe ?? null
+    const prepareFixture = async () => {
+      stage = "prepare fixture"
+      fixtureState.creation = "unknown"
+      const prepared = await studioAction("prepare", input!, creation => { fixtureState.creation = creation }, observation => {
+        if (observation.version) report.studio = { version: observation.version, edition: observation.edition ?? null }
+        if (report.scenario) {
+          report.scenario.before = observation.graph ?? null
+          report.scenario.after = observation.probe ?? null
+        }
+      })
+      if (!prepared.version) throw Error("Studio version was not captured")
+      return prepared
+    }
+    const variableReport = report.variables
+    const prepared = !fixture || variablePath ? await prepareFixture() : undefined
+    if (fixture && variableReport) {
+      if (variablePath && packageName) {
+        stage = "verify the initial personal package on disk"
+        variableReport.diskBefore = await readPackage(input, packageName, studioAction)
+        if (!variableReport.diskBefore.sha256) throw Error("Studio starting package was not downloaded")
       }
-    })
-    if (!prepared.version) throw Error("Studio version was not captured")
-
-    if (report.scenario) {
+      stage = "run installed CLI and observe package variables"
+      const response = await agent!.observe(openingPrompt!, prompt, async display => {
+        const witness = await (dependencies.beginVariables ?? beginVariableObservation)(display, {
+          account: settings.loginom.username, path: variablePath, seed: variablePath ? undefined : fixture.rows,
+        })
+        if (witness.version) report.studio ??= { version: witness.version, edition: null }
+        if (!report.studio) throw Error("Studio version was not captured")
+        variableReport.before = witness.before
+        if (!validVariableBaseline(fixture.rows, witness.before, fixture.target))
+          throw Error("Studio observer: unexpected variables in the starting package")
+        return async () => {
+          const result = await witness.finish()
+          variableReport.after = result
+          return result
+        }
+      })
+      variableReport.cliExitCode = response.cliExitCode
+      const score = scoreVariableCreation(fixture.rows, variableReport.before, response.observation.rows, fixture.target)
+      report.outcome = score.outcome
+      report.reasons = score.reasons
+      if (response.observation.saved || response.observation.saveRequested) {
+        report.outcome = "FAIL"
+        report.reasons = ["The evaluated action requested Save or changed the package path"]
+      }
+      if (variableReport.diskBefore && packageName) {
+        stage = "verify the personal package on disk after model turn"
+        if (report.outcome === "PASS") report.outcome = "ERROR"
+        variableReport.diskAfter = await readPackage(input, packageName, studioAction)
+        if (variableReport.diskBefore.sha256 !== variableReport.diskAfter.sha256 ||
+          variableReport.diskBefore.backupPresent !== variableReport.diskAfter.backupPresent) {
+          report.outcome = "FAIL"
+          report.reasons.push("The package on disk changed")
+        } else if (!response.observation.saved && !response.observation.saveRequested) report.outcome = score.outcome
+      }
+      if (report.outcome === "PASS" && response.cliExitCode !== 0) {
+        report.outcome = "ERROR"
+        report.reasons.push("The observed CLI turn ended with a nonzero exit")
+      }
+    } else if (report.scenario) {
       const validFixture = withLink ? validRemovalFixture : validScenarioFixture
-      if (!prepared.graph || !validFixture(prepared.graph)) throw Error("Studio scenario fixture was not verified")
+      if (!prepared?.graph || !validFixture(prepared.graph)) throw Error("Studio scenario fixture was not verified")
       if (report.scenario.package && scenario) {
         stage = "verify the initial package on disk"
-        report.scenario.package.before = await readPackage(input, scenario)
+        report.scenario.package.before = await readPackage(input, scenario, studioAction)
         if (!report.scenario.package.before.sha256) throw Error("Studio starting package was not downloaded")
       }
       if (probe) {
@@ -213,7 +296,7 @@ export async function attempt(caseSha: string, caseId: "FILES-01" | "SCN-02" | "
           report.outcome = live.outcome
           report.reasons = live.reasons
           stage = "verify the package on disk after model turn"
-          packageState.after = await readPackage(input, scenario)
+          packageState.after = await readPackage(input, scenario, studioAction)
           const score = scoreLinkRemoval(baseline, graph, packageState.before.sha256 === packageState.after.sha256 &&
             packageState.before.backupPresent === packageState.after.backupPresent)
           report.outcome = score.outcome
@@ -232,7 +315,7 @@ export async function attempt(caseSha: string, caseId: "FILES-01" | "SCN-02" | "
       stage = "run installed CLI"
       const response = await agent!.run(prompt)
       stage = "read back independently"
-      const observed = await studio("inspect", { ...input, csv: "" })
+      const observed = await studioAction("inspect", { ...input, csv: "" })
       if (!observed.files || typeof observed.folderPresent !== "boolean")
         throw Error("Studio did not return a verified folder observation")
       const files = observed.files.map(({ name, bytes }) => ({
@@ -260,11 +343,15 @@ export async function attempt(caseSha: string, caseId: "FILES-01" | "SCN-02" | "
     const owned = fixtureState.creation === "confirmed" ? input : undefined
     const settled = await settleAttemptResources(root,
       owned ? async () => {
-        if (!(await studio("cleanup", owned)).requested) return false
-        return (await studio("verify-cleanup", { ...owned, csv: "" })).removed === true
+        if (!(await studioAction("cleanup", owned)).requested) return false
+        return (await studioAction("verify-cleanup", { ...owned, csv: "" })).removed === true
       } : undefined,
       unconfirmed, owned?.folder)
     report.cleanup = settled.cleanup
+    if (report.variables?.after?.saved) {
+      report.cleanup.studioFolder = false
+      report.reasons.push("An unexpected save may require manual Studio cleanup")
+    }
     if (fixtureState.creation === "unknown") {
       report.cleanup.studioFolder = false
       report.reasons.push("Studio folder creation unconfirmed; automatic cleanup skipped")

@@ -3,7 +3,7 @@ import { resolve } from "node:path"
 import { buildScenarioFixture, probeScenarioLink } from "./scn-02-ui.mjs"
 import { completeStorageInventory, verifyCleanupContents } from "./storage-inventory.mjs"
 
-const { action, account, homeFolder, folder, csv, requiredNames, scenario, fixtureResources, probe } = JSON.parse(await readStdin())
+const { action, account, homeFolder, folder, csv, requiredNames, scenario, fixtureResources, probe, variableSeed } = JSON.parse(await readStdin())
 let browser, page, avatar, control, modalButton
 let stage = "launch"
 let result = null
@@ -197,7 +197,10 @@ try {
     if (scenario) {
       stage = "create scenario fixture"
       const packagePath = `${attemptPath}/${scenario}`
-      if (fixtureResources) {
+      if (variableSeed) {
+        const { buildSavedVariableFixture } = await import("./var-05-ui.mjs")
+        await buildSavedVariableFixture(page, account.username, packagePath, variableSeed)
+      } else if (fixtureResources) {
         const { buildRemovalFixture } = await import("./scn-03-ui.mjs")
         stage = "sign out from fixture marker setup"
         await avatar.click()

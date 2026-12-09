@@ -8,8 +8,20 @@ const cases = [
   { id: "VAR-05", area: "variables" },
 ] as const
 
-async function main() {
+function cleanCheckoutSha() {
+  const git = (...args: string[]) => {
+    const result = Bun.spawnSync(["git", "-C", import.meta.dir, ...args])
+    if (result.exitCode !== 0) throw Error("Git could not verify the Studio eval checkout")
+    return result.stdout.toString().trim()
+  }
+  if (git("status", "--porcelain", "--untracked-files=normal", "--", "../../") !== "")
+    throw Error("Commit Studio eval changes before running a measured attempt")
+  return git("rev-parse", "HEAD")
+}
+
+export async function runStudioEval(args: string[], runAttempt = attempt, checkoutSha = cleanCheckoutSha) {
   const { values } = parseArgs({
+    args,
     options: { id: { type: "string" }, area: { type: "string" }, list: { type: "boolean" }, probe: { type: "boolean" } },
     strict: true,
   })
@@ -20,32 +32,24 @@ async function main() {
   if (!selected.length) throw Error("No matching Studio evals")
   if (values.probe && selected.some(({ id }) => id !== "SCN-02"))
     throw Error("--probe requires selecting SCN-02")
-  if (values.list) {
-    console.log(JSON.stringify(selected))
-    return
-  }
-  const git = (...args: string[]) => {
-    const result = Bun.spawnSync(["git", "-C", import.meta.dir, ...args])
-    if (result.exitCode !== 0) throw Error("Git could not verify the Studio eval checkout")
-    return result.stdout.toString().trim()
-  }
-  if (git("status", "--porcelain", "--untracked-files=normal", "--", "../../") !== "")
-    throw Error("Commit Studio eval changes before running a measured attempt")
-  const caseSha = git("rev-parse", "HEAD")
+  if (values.list) return { output: selected, exitCode: 0 }
+  const caseSha = checkoutSha()
   const results = []
   for (const { id } of selected) {
-    const result = await attempt(caseSha, id, values.probe)
+    const result = await runAttempt(caseSha, id, values.probe)
     results.push(result)
     if (result.cleanup.localAttempt === false || result.cleanup.studioFolder === false) break
   }
-  console.log(JSON.stringify({ selected, results }, null, 2))
-  process.exitCode = results.some(result => result.outcome === "ERROR") ? 2 :
+  const exitCode = results.some(result => result.outcome === "ERROR") ? 2 :
     results.some(result => result.outcome === "FAIL") ? 1 : 0
+  return { output: { selected, results }, exitCode }
 }
 
 if (import.meta.main) {
   try {
-    await main()
+    const result = await runStudioEval(process.argv.slice(2))
+    console.log(JSON.stringify(result.output, null, Array.isArray(result.output) ? undefined : 2))
+    process.exitCode = result.exitCode
   } catch (error) {
     console.error(error instanceof Error ? error.message : "Studio eval failed")
     process.exitCode = 2

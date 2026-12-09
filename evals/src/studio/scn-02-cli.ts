@@ -36,12 +36,32 @@ export function inspectScenarioTurn(messages: Message[], turn: number, model: st
 }
 
 type TuiResult = { exitCode: number }
-export async function runScenarioTui<Result extends TuiResult>(input: {
-  root: string; profile: string; model: string; variant: string; prompt: string; limitMs: number; fixture: GraphObservation
+type TuiInput<Result extends TuiResult> = {
+  root: string; profile: string; model: string; variant: string; prompt: string; limitMs: number
+  start: (display: Display, stdin: ReadableStream<Uint8Array>, stdout: WritableStream<Uint8Array>, signal: AbortSignal) => Promise<Result>
+}
+
+export async function runScenarioTui<Result extends TuiResult>(input: TuiInput<Result> & {
+  fixture: GraphObservation
   onObservation: (snapshot: WindowObservation) => void
   matchesFixture?: (saved: GraphObservation, opened: GraphObservation) => boolean
-  start: (display: Display, stdin: ReadableStream<Uint8Array>, stdout: WritableStream<Uint8Array>, signal: AbortSignal) => Promise<Result>
 }) {
+  return runObservedTui(input, async display => {
+    const witness = await beginStudioObservation(display)
+    input.onObservation({ baseline: witness.baseline, graph: null, wizardOpened: false, nodeActivity: false })
+    if (!(input.matchesFixture ?? sameScenarioFixture)(input.fixture, witness.baseline))
+      throw Error("Studio observer: different scenario opened in CLI")
+    return async () => {
+      const result = await witness.finish()
+      input.onObservation(result)
+      return result
+    }
+  })
+}
+
+export async function runObservedTui<Result extends TuiResult, Observation>(
+  input: TuiInput<Result>, begin: (display: Display) => Promise<() => Promise<Observation>>,
+) {
   const display = await openStudioDisplay(input.root)
   const encoder = new TextEncoder()
   let stdin!: ReadableStreamDefaultController<Uint8Array>
@@ -71,7 +91,7 @@ export async function runScenarioTui<Result extends TuiResult>(input: {
     return { error }
   })
   let operationError: unknown
-  let observation
+  let observation: { value: Observation } | undefined
   try {
     const databasePath = path.join(input.profile, "data", "loginom-ai-agent.db")
     const deadline = Date.now() + input.limitMs - 20_000
@@ -84,16 +104,12 @@ export async function runScenarioTui<Result extends TuiResult>(input: {
       throw Error("Studio observer: CLI turn did not complete before readback")
     }
     await awaitTurn(1)
-    const witness = await beginStudioObservation(display)
-    input.onObservation({ baseline: witness.baseline, graph: null, wizardOpened: false, nodeActivity: false })
-    if (!(input.matchesFixture ?? sameScenarioFixture)(input.fixture, witness.baseline))
-      throw Error("Studio observer: different scenario opened in CLI")
+    const finish = await begin(display)
     send("\u001b[200~" + input.prompt + "\u001b[201~")
     await Bun.sleep(200)
     send("\r")
     await awaitTurn(2)
-    observation = await witness.finish()
-    input.onObservation(observation)
+    observation = { value: await finish() }
     send("\u001b")
     await Bun.sleep(300)
     send("\u0004")
@@ -108,7 +124,7 @@ export async function runScenarioTui<Result extends TuiResult>(input: {
     if ("error" in result) throw result.error
     if (operationError) throw operationError
     if (!observation) throw Error("Studio observer: no final observation")
-    return { observation, cliExitCode: result.result.exitCode }
+    return { observation: observation.value, cliExitCode: result.result.exitCode }
   } finally {
     await display.close()
   }

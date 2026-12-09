@@ -12,18 +12,24 @@ export type WindowObservation = {
 }
 
 export function readWindowObservation(title: string, nonce: string): WindowObservation | null {
-  const prefix = `SCN02-${nonce}:`
+  const value = readStudioTitle(title, "SCN02-" + nonce)
+  const graph = (item: unknown) => item === null || (typeof item === "object" && item !== null &&
+    "nodes" in item && Array.isArray(item.nodes) && "links" in item && Array.isArray(item.links) &&
+    "ports" in item && Array.isArray(item.ports))
+  if (typeof value !== "object" || value === null ||
+    !("wizardOpened" in value) || typeof value.wizardOpened !== "boolean" ||
+    !("nodeActivity" in value) || typeof value.nodeActivity !== "boolean" ||
+    !("baseline" in value) || !graph(value.baseline) || !("graph" in value) || !graph(value.graph)) return null
+  return value as WindowObservation
+}
+
+export function readStudioTitle(title: string, nonce: string): unknown {
+  const prefix = nonce + ":"
   if (!title.startsWith(prefix)) return null
   const payload = title.slice(prefix.length).split(" ")[0]!
   if (!/^[\w+/=]+$/u.test(payload) || payload.length > 32_000) return null
   try {
-    const value = JSON.parse(gunzipSync(Buffer.from(payload, "base64"), { maxOutputLength: 32_000 }).toString("utf8"))
-    const graph = (item: unknown) => item === null || (typeof item === "object" && item !== null &&
-      "nodes" in item && Array.isArray(item.nodes) && "links" in item && Array.isArray(item.links) &&
-      "ports" in item && Array.isArray(item.ports))
-    if (typeof value?.wizardOpened !== "boolean" || typeof value.nodeActivity !== "boolean" ||
-      !graph(value.baseline) || !graph(value.graph)) return null
-    return value
+    return JSON.parse(gunzipSync(Buffer.from(payload, "base64"), { maxOutputLength: 32_000 }).toString("utf8"))
   } catch {
     return null
   }
@@ -69,7 +75,7 @@ export async function openStudioDisplay(directory: string) {
 
 type Display = Awaited<ReturnType<typeof openStudioDisplay>>
 
-export async function beginStudioObservation(display: Display) {
+export async function openStudioWindow(display: Display) {
   let windows: string[] = []
   for (let retry = 0; retry < 20 && windows.length === 0; retry++) {
     windows = (await display.x("search", "--onlyvisible", "--class", "chrom") ?? "").split("\n").filter(Boolean)
@@ -77,9 +83,7 @@ export async function beginStudioObservation(display: Display) {
   }
   if (windows.length !== 1 || !/^\d+$/u.test(windows[0]!)) throw Error("Studio observer: expected one Chrome window")
   const window = windows[0]!
-  const nonce = randomBytes(16).toString("hex")
-  const key = `__studioObservation_${nonce}`
-  const expression = async (js: string, stage: "start" | "finish") => {
+  return async (js: string, read: (title: string) => unknown, waitMs = 5_000) => {
     const clipboard = Bun.spawn(["python3", "-c", `
 import sys
 import gi
@@ -103,8 +107,9 @@ Gtk.main()
         await display.x("type", "--clearmodifiers", "--delay", "1", "javascript:") === null ||
         await display.x("key", "--clearmodifiers", "ctrl+v", "Return") === null)
         throw Error("Studio observer: private browser interaction failed")
-      for (let retry = 0; retry < 50; retry++) {
-        const result = readWindowObservation(await display.x("getwindowname", window) ?? "", nonce + "-" + stage)
+      const deadline = Date.now() + waitMs
+      while (Date.now() < deadline) {
+        const result = read(await display.x("getwindowname", window) ?? "")
         if (result) return result
         await Bun.sleep(100)
       }
@@ -114,6 +119,14 @@ Gtk.main()
       await clipboard.exited
     }
   }
+}
+
+export async function beginStudioObservation(display: Display) {
+  const evaluate = await openStudioWindow(display)
+  const nonce = randomBytes(16).toString("hex")
+  const key = `__studioObservation_${nonce}`
+  const expression = async (js: string, stage: "start" | "finish") =>
+    await evaluate(js, title => readWindowObservation(title, nonce + "-" + stage)) as WindowObservation
   const compact = (value: string) => value.replace(/\s*\n\s*/gu, " ")
   const initial = await expression(compact(`void (${observeStudioGraph.toString()})(${JSON.stringify(key)},${JSON.stringify(nonce)})`), "start")
   if (!initial.baseline || initial.wizardOpened) throw Error("Studio observer: fixture is not the active graph")
