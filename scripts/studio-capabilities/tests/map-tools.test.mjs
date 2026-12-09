@@ -100,9 +100,9 @@ function writeIndex(dir, rows) {
   writeFileSync(join(dir, "index.tsv"), [header, ...rows, ""].join("\n"))
 }
 
-const row = (id, status, { priority = "2", failCount = "0", pr = "-", sha = "-", regressionSha = "-",
+const row = (id, status, { area = "storage", priority = "2", failCount = "0", pr = "-", sha = "-", regressionSha = "-",
   prevStatus = "-", issue = "-", defect = "-" } = {}) =>
-  [id, "storage", status, priority, failCount, pr, sha, regressionSha, prevStatus, issue, defect].join("\t")
+  [id, area, status, priority, failCount, pr, sha, regressionSha, prevStatus, issue, defect].join("\t")
 
 test("lint validates the TSV and the exact card in its area", (t) => {
   const valid = row("FILES-01", "Поддержано")
@@ -220,6 +220,87 @@ test("next orders P1 gaps, P1 research, P2 gaps and P2 research", (t) => {
   ]) {
     const dir = mapFixture(t, [desktop, system, ...rows], "## FILES-05 — Нужен Desktop\n## FILES-04 — Сравни с Desktop")
     const result = run(dir, "next", dir)
+    assert.equal(result.status, 0, result.stderr)
+    assert.deepEqual(JSON.parse(result.stdout), expected)
+  }
+})
+
+test("P1 candidates retain each row and area in priority class and index order", (t) => {
+  const scenario = { area: "scenario-canvas", priority: "1" }
+  const variables = { area: "variables", priority: "1" }
+  const dir = mapFixture(t, [
+    row("VAR-17", "В очереди", variables),
+    row("SCN-04", "Подтверждённый пробел", scenario),
+    row("SCN-03", "Кандидат", scenario),
+    row("VAR-05", "Подтверждённый пробел", variables),
+    row("SCN-25", "В очереди", scenario),
+    row("FILES-01", "Кандидат"),
+    row("SCN-22", "Не проверено", scenario),
+  ])
+  const result = run(dir, "next", dir, "--p1-candidates")
+  assert.equal(result.status, 0, result.stderr)
+  assert.deepEqual(JSON.parse(result.stdout), { action: "P1_CANDIDATES", rows: [
+    { row_id: "SCN-03", area: "scenario-canvas", action: "CANDIDATE_PIPELINE" },
+    { row_id: "SCN-04", area: "scenario-canvas", action: "IMPLEMENT_GAP" },
+    { row_id: "VAR-05", area: "variables", action: "IMPLEMENT_GAP" },
+    { row_id: "VAR-17", area: "variables", action: "RESEARCH_QUEUED_P1" },
+    { row_id: "SCN-25", area: "scenario-canvas", action: "RESEARCH_QUEUED_P1" },
+  ] })
+})
+
+test("P1 waiting for the owner lets a residual regression start", (t) => {
+  const scn = row("SCN-03", "Кандидат", { priority: "1", area: "scenario-canvas" })
+  const mod = row("MOD-05", "Принято", { area: "packages-modules" })
+  const dir = mapFixture(t, [scn, mod])
+  const expected = { action: "OPEN_LINEAR_REGRESSION", rows: ["MOD-05"] }
+
+  const paused = run(dir, "next", dir, "--p1-candidates", "--waiting-p1", "SCN-03")
+  assert.equal(paused.status, 0, paused.stderr)
+  assert.deepEqual(JSON.parse(paused.stdout), expected)
+
+  const busy = run(dir, "next", dir, "--p1-candidates")
+  assert.equal(busy.status, 0, busy.stderr)
+  assert.deepEqual(JSON.parse(busy.stdout), { action: "P1_CANDIDATES", rows: [
+    { row_id: "SCN-03", area: "scenario-canvas", action: "CANDIDATE_PIPELINE" },
+  ] })
+
+  writeIndex(dir, [scn, mod, row("VAR-05", "Подтверждённый пробел", { priority: "1", area: "variables" })])
+  const both = run(dir, "next", dir, "--p1-candidates", "--waiting-p1", "SCN-03", "--waiting-p1", "VAR-05")
+  assert.equal(both.status, 0, both.stderr)
+  assert.deepEqual(JSON.parse(both.stdout), expected)
+})
+
+test("P1 selection honours stops across the map and finishes regression before going idle", (t) => {
+  const candidate = row("SCN-03", "Кандидат", { priority: "1", area: "scenario-canvas" })
+  const stop = row("FILES-10", "Отложено", { defect: "DEFECT_DATA_LOSS" })
+  const repair = row("FILES-11", "Подтверждённый пробел", { prevStatus: "REGRESSION_DEFECT" })
+  const p2Gap = row("FILES-12", "Подтверждённый пробел")
+  const pending = Array.from({ length: 5 }, (_, i) => row(`FILES-0${i + 1}`, "Принято"))
+  for (const [rows, expected] of [
+    [[candidate, ...pending, repair, stop], { action: "OWNER_STOP_DEFECT", row_id: "FILES-10" }],
+    [[candidate, ...pending, repair], { action: "FIX_REGRESSION_DEFECT", row_id: "FILES-11" }],
+    [[candidate, ...pending], { action: "OPEN_LINEAR_REGRESSION", rows: ["FILES-01", "FILES-02", "FILES-03", "FILES-04", "FILES-05"] }],
+    [[p2Gap, pending[0]], { action: "OPEN_LINEAR_REGRESSION", rows: ["FILES-01"] }],
+    [[p2Gap], { action: "IDLE" }],
+  ]) {
+    const dir = mapFixture(t, rows)
+    const result = run(dir, "next", dir, "--p1-candidates")
+    assert.equal(result.status, 0, result.stderr)
+    assert.deepEqual(JSON.parse(result.stdout), expected)
+  }
+})
+
+test("P1 selection completes acceptance of a regression repair before opening a new round", (t) => {
+  const pendingIDs = ["FILES-01", "FILES-02", "FILES-03", "FILES-04", "FILES-05"]
+  const pending = pendingIDs.map((id) => row(id, "Принято"))
+  const dir = mapFixture(t, pending)
+  for (const [status, expected] of [
+    ["Подтверждённый пробел", { action: "FIX_REGRESSION_DEFECT", row_id: "FILES-06" }],
+    ["Кандидат", { action: "CANDIDATE_PIPELINE", row_id: "FILES-06" }],
+    ["Принято", { action: "OPEN_LINEAR_REGRESSION", rows: [...pendingIDs, "FILES-06"] }],
+  ]) {
+    writeIndex(dir, [...pending, row("FILES-06", status, { priority: "2", prevStatus: "REGRESSION_DEFECT" })])
+    const result = run(dir, "next", dir, "--p1-candidates")
     assert.equal(result.status, 0, result.stderr)
     assert.deepEqual(JSON.parse(result.stdout), expected)
   }

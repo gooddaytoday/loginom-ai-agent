@@ -35,23 +35,27 @@ test("dry-run reports service tier drift from a synthetic agent list", (t) => {
 })
 
 const profiles = [
-  ["Координатор Studio", "codex", "gpt-6.2-astra", "ultra", "default", ["ponytail"]],
-  ["Исследователь Studio", "codex", "gpt-6.2-astra", "ultra", "default", ["loginom-automation-studio", "ponytail"]],
-  ["Разработчик Studio", "codex", "gpt-6.2-sol", "high", "default", ["ponytail", "tdd"]],
-  ["Проверяющий Studio", "codex", "gpt-6.2-sol", "ultra", "default", ["loginom-automation-studio", "ponytail", "ponytail-review"]],
-  ["Ревьюер кода Cursor", "cursor", "", "", "", ["review-bugbot", "review-security"]],
-  ["Ревьюер кода Codex", "codex", "gpt-6.2-sol", "max", "default", []],
+  ["Координатор Studio", "runtime-runner-2", "gpt-6.2-astra", "ultra", "default", ["ponytail"]],
+  ["Исследователь Studio", "runtime-codex", "gpt-6.2-astra", "ultra", "default", ["loginom-automation-studio", "ponytail"]],
+  ["Разработчик Studio", "runtime-runner-3", "gpt-6.2-sol", "high", "default", ["ponytail", "tdd"]],
+  ["Проверяющий Studio", "runtime-codex", "gpt-6.2-sol", "ultra", "default", ["loginom-automation-studio", "ponytail", "ponytail-review"]],
+  ["Ревьюер кода Cursor", "runtime-cursor", "", "", "", ["review-bugbot", "review-security"]],
+  ["Ревьюер кода Codex", "runtime-runner-3", "gpt-6.2-sol", "max", "default", []],
+  ["Разработчик Studio 2", "runtime-runner-1", "gpt-6.2-sol", "high", "default", ["ponytail", "tdd"]],
 ]
 
 function multicaFixture(t, configure = () => {}) {
   const dir = temp(t)
   const runtimes = [
     { id: "runtime-codex", name: "Codex (studio-local-work)", provider: "codex", status: "online" },
-    { id: "runtime-cursor", name: "Cursor (manual-testing-local)", provider: "cursor", status: "online" },
+    { id: "runtime-cursor", name: "Cursor (lg-pc)", provider: "cursor", status: "online" },
+    { id: "runtime-runner-1", name: "Codex (runner-1-studio)", provider: "codex", status: "online" },
+    { id: "runtime-runner-2", name: "Codex (lg-pc)", provider: "codex", status: "online" },
+    { id: "runtime-runner-3", name: "Codex (runner-3)", provider: "codex", status: "online" },
   ]
   const skills = [...new Set(profiles.flatMap((profile) => profile[5]))].map((name, i) => ({ id: `skill-${i}`, name }))
-  const agents = profiles.map(([name, provider, model, thinking, tier, enabled], i) => ({
-    id: `agent-${i}`, name, status: "idle", runtime_id: `runtime-${provider}`,
+  const agents = profiles.map(([name, runtime, model, thinking, tier, enabled], i) => ({
+    id: `agent-${i}`, name, status: "idle", runtime_id: runtime,
     model, thinking_level: thinking, service_tier: tier,
     skills: skills.map((skill) => ({ ...skill, enabled: enabled.includes(skill.name) })).reverse(),
   }))
@@ -101,7 +105,7 @@ else:
   return { command, state: () => JSON.parse(readFileSync(statePath, "utf8")) }
 }
 
-test("dry-run resolves all six canonical profiles through the Multica list commands", (t) => {
+test("dry-run resolves the Studio profiles through the Multica list commands", (t) => {
   const fixture = multicaFixture(t, (state) => {
     state.agents[4].model = "native-cursor-model"
     state.agents[4].thinking_level = "native-cursor-effort"
@@ -133,7 +137,7 @@ test("apply reconciles profile and skills drift, then verifies the resulting con
   assert.equal(state.writes.length, 3)
   assert.deepEqual(state.writes[0], [
     "agent", "update", "agent-2",
-    "--model", "gpt-6.2-sol", "--thinking-level", "high", "--service-tier", "default", "--runtime-id", "runtime-codex",
+    "--model", "gpt-6.2-sol", "--thinking-level", "high", "--service-tier", "default", "--runtime-id", "runtime-runner-3",
   ])
   assert.deepEqual(state.writes[1].slice(0, 5), ["agent", "skills", "set", "agent-2", "--skill-ids"])
   assert.deepEqual(state.writes[2], ["agent", "update", "agent-4", "--service-tier", ""])
