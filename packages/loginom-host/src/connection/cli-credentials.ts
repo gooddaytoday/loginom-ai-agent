@@ -1,3 +1,4 @@
+import { createHash, randomBytes } from "node:crypto"
 import type { CredentialCodec, ProtectedSecrets, Secrets } from "./credentials"
 import { Option, Schema } from "effect"
 
@@ -16,9 +17,17 @@ export function cliCredentials(
       if (platform === "darwin" && paths) {
         const { cliKeychain } = await import("./cli-keychain")
         const { sealKeychain } = await import("./keychain-envelope")
-        const identity = await cliKeychain(paths.root, paths.resources, true)
+        const identity = await cliKeychain(paths.root, paths.resources, true).catch(async (error: unknown) => {
+          if (!(error instanceof Error) || error.message !== "LOGINOM_CREDENTIAL_KEY_INACCESSIBLE") throw error
+          // When another signing identity owns the default Keychain slot in an unlocked Keychain,
+          // allocate a fresh slot owned by this build instead of forcing manual Keychain cleanup.
+          const rotated = createHash("sha256").update(randomBytes(32)).digest("hex")
+          return cliKeychain(paths.root, paths.resources, true, rotated).catch(() => {
+            throw Error("LOGINOM_CREDENTIAL_PROTECTION_UNAVAILABLE")
+          })
+        })
         try {
-          return sealKeychain(value, identity.key, identity.profile)
+          return sealKeychain(value, identity.key, identity.profile, "keychain", identity.account)
         } finally {
           identity.key.fill(0)
         }
@@ -63,8 +72,9 @@ export function cliCredentials(
         )
           throw Error("LOGINOM_CREDENTIAL_FORMAT_INVALID")
         const { cliKeychain } = await import("./cli-keychain")
-        const { openKeychain } = await import("./keychain-envelope")
-        const identity = await cliKeychain(paths.root, paths.resources, false)
+        const { keychainAccount, openKeychain } = await import("./keychain-envelope")
+        const account = keychainAccount(value)
+        const identity = await cliKeychain(paths.root, paths.resources, false, account)
         try {
           return openKeychain(value, identity.key, identity.profile)
         } finally {

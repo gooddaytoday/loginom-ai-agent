@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { randomBytes } from "node:crypto"
-import { openKeychain, sealKeychain } from "../src/connection/keychain-envelope"
+import { keychainAccount, openKeychain, sealKeychain } from "../src/connection/keychain-envelope"
 
 test("Keychain envelope encrypts UTF-8 secrets with fresh nonces and profile binding", () => {
   const key = randomBytes(32)
@@ -29,4 +29,24 @@ test("Keychain envelope encrypts UTF-8 secrets with fresh nonces and profile bin
     "LOGINOM_CREDENTIAL_FORMAT_INVALID",
   )
   expect(() => sealKeychain(value, Buffer.alloc(16), profile)).toThrow("LOGINOM_CREDENTIAL_FORMAT_INVALID")
+})
+
+test("Keychain envelope binds an explicit keyAccount into AAD and rejects tampering", () => {
+  const key = randomBytes(32)
+  const profile = "a".repeat(64)
+  const keyAccount = "c".repeat(64)
+  const value = { apiKey: "rotated-key", password: "rotated-password" }
+  const sealed = sealKeychain(value, key, profile, "keychain", keyAccount)
+  expect(keychainAccount(sealed)).toBe(keyAccount)
+  expect(openKeychain(sealed, key, profile)).toEqual(value)
+  expect(() => openKeychain(sealed, key, "b".repeat(64))).toThrow("LOGINOM_CREDENTIAL_FORMAT_INVALID")
+
+  const payload = JSON.parse(sealed.payload)
+  expect(() =>
+    openKeychain({ ...sealed, payload: JSON.stringify({ ...payload, keyAccount: "d".repeat(64) }) }, key, profile),
+  ).toThrow("LOGINOM_CREDENTIAL_FORMAT_INVALID")
+  const { keyAccount: _dropped, ...withoutAccount } = payload
+  expect(() => openKeychain({ ...sealed, payload: JSON.stringify(withoutAccount) }, key, profile)).toThrow(
+    "LOGINOM_CREDENTIAL_FORMAT_INVALID",
+  )
 })

@@ -798,9 +798,9 @@ export default {
   secretServiceKeyMissing:
     "The key for the saved Loginom password is missing from your session’s keyring. Enter your password again and save the connection.",
   keychainUnavailable:
-    "macOS Keychain denied access to the saved Loginom key (the keychain is locked or the app was installed with a different signature). Unlock the login keychain or remove the old com.loginom.aiagent.cli.profile-key.v1 item in Keychain Access, then click Reload connection.",
+    "macOS Keychain is locked or unavailable. Unlock your login keychain, then click Reload connection.",
   keychainKeyMissing:
-    "The macOS Keychain key for the saved Loginom password is missing. Enter your password again and save the connection.",
+    "Could not open the saved Loginom password in macOS Keychain. Enter the password again (or check No password needed) and save the connection.",
   permissionDeniedBySettings: "Action denied in settings",
   permissionsOpen: "Open Permissions",
   permissionsTitle: "Permissions",

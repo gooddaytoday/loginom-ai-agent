@@ -4,6 +4,18 @@
 
 // Private stdin contains only operation + profile hash. stdout contains key bytes
 // as base64. Never print Security diagnostics or credential material to stderr.
+static BOOL keychainUnlocked(void) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+  SecKeychainStatus kcStatus = 0;
+  return SecKeychainGetStatus(NULL, &kcStatus) == errSecSuccess && (kcStatus & kSecUnlockStateStatus);
+#pragma clang diagnostic pop
+}
+
+static BOOL isAccessDenied(OSStatus status) {
+  return status == errSecAuthFailed || status == errSecInteractionNotAllowed;
+}
+
 int main(void) {
   @autoreleasepool {
     char input[80];
@@ -26,14 +38,11 @@ int main(void) {
     query[(__bridge id)kSecMatchLimit] = (__bridge id)kSecMatchLimitOne;
     CFTypeRef found = NULL;
     OSStatus status = SecItemCopyMatching((__bridge CFDictionaryRef)query, &found);
-    if (status == errSecItemNotFound && !create) {
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wdeprecated-declarations"
-      SecKeychainStatus kcStatus = 0;
-      OSStatus statusResult = SecKeychainGetStatus(NULL, &kcStatus);
-      if (statusResult == errSecSuccess && (kcStatus & kSecUnlockStateStatus)) return 2;
-#pragma clang diagnostic pop
-      return 1;
+    if (!create && (status == errSecItemNotFound || isAccessDenied(status))) {
+      return keychainUnlocked() ? 2 : 1;
+    }
+    if (create && isAccessDenied(status)) {
+      return keychainUnlocked() ? 3 : 1;
     }
     if (status == errSecItemNotFound && create) {
       unsigned char bytes[32];
@@ -43,6 +52,7 @@ int main(void) {
       status = SecItemAdd((__bridge CFDictionaryRef)item, NULL);
       if (status != errSecSuccess && status != errSecDuplicateItem) return 1;
       status = SecItemCopyMatching((__bridge CFDictionaryRef)query, &found);
+      if (isAccessDenied(status)) return keychainUnlocked() ? 3 : 1;
     }
     if (status != errSecSuccess || found == NULL) return 1;
     id value = CFBridgingRelease(found);

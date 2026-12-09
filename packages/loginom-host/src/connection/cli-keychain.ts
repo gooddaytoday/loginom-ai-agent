@@ -3,13 +3,16 @@ import { createHash } from "node:crypto"
 import { realpath } from "node:fs/promises"
 import { isAbsolute, join } from "node:path"
 
-export async function cliKeychain(root: string, resources: string, create: boolean) {
+export async function cliKeychain(root: string, resources: string, create: boolean, accountOverride?: string) {
   if (process.platform !== "darwin" || !isAbsolute(root) || !isAbsolute(resources))
     throw Error("LOGINOM_CREDENTIAL_PROTECTION_UNAVAILABLE")
+  if (accountOverride !== undefined && !/^[0-9a-f]{64}$/.test(accountOverride))
+    throw Error("LOGINOM_CREDENTIAL_FORMAT_INVALID")
   const canonical = await realpath(root).catch(() => {
     throw Error("LOGINOM_CREDENTIAL_PROTECTION_UNAVAILABLE")
   })
   const profile = createHash("sha256").update(canonical).digest("hex")
+  const account = accountOverride ?? profile
   const key = await new Promise<Buffer>((resolve, reject) => {
     const child = execFile(
       join(resources, "bin/loginom-keychain"),
@@ -25,6 +28,10 @@ export async function cliKeychain(root: string, resources: string, create: boole
           reject(Error("LOGINOM_CREDENTIAL_KEY_MISSING"))
           return
         }
+        if (create && error && "code" in error && error.code === 3) {
+          reject(Error("LOGINOM_CREDENTIAL_KEY_INACCESSIBLE"))
+          return
+        }
         if (error || !/^[A-Za-z0-9+/]{43}=$/.test(stdout)) {
           reject(Error("LOGINOM_CREDENTIAL_PROTECTION_UNAVAILABLE"))
           return
@@ -38,7 +45,7 @@ export async function cliKeychain(root: string, resources: string, create: boole
       },
     )
     child.stdin?.on("error", () => reject(Error("LOGINOM_CREDENTIAL_PROTECTION_UNAVAILABLE")))
-    child.stdin?.end(`${create ? "create" : "read"} ${profile}`)
+    child.stdin?.end(`${create ? "create" : "read"} ${account}`)
   })
-  return { profile, key }
+  return { profile, account, key }
 }

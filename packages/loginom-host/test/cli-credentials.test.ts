@@ -290,3 +290,54 @@ test.skipIf(process.platform !== "darwin")(
     }
   },
 )
+
+test.skipIf(process.platform !== "darwin")(
+  "darwin codec rotates to a fresh Keychain slot when the default slot is owned by another signature",
+  async () => {
+    const root = await mkdtemp(join(tmpdir(), "loginom-keychain-rotate-"))
+    const resources = join(root, "resources")
+    const helper = join(resources, "bin/loginom-keychain")
+    const vaultFile = join(root, "vault.txt")
+    const keyBase64 = Buffer.alloc(32, 7).toString("base64")
+    try {
+      await mkdir(join(resources, "bin"), { recursive: true })
+      // Compute default profile hash via realpath + sha256 inside the stub:
+      // Reject the first create (default profile) with exit 3; accept any fresh account and remember it.
+      const script = [
+        "#!/bin/sh",
+        "read -r op acct",
+        `VAULT=${JSON.stringify(vaultFile)}`,
+        `KEY=${JSON.stringify(keyBase64)}`,
+        'if [ "$op" = "create" ]; then',
+        '  if [ ! -f "$VAULT.blocked" ]; then',
+        '    printf "%s" "$acct" > "$VAULT.blocked"',
+        "    exit 3",
+        "  fi",
+        '  if [ "$acct" = "$(cat "$VAULT.blocked")" ]; then exit 3; fi',
+        '  printf "%s" "$acct" > "$VAULT"',
+        '  printf "%s" "$KEY"',
+        "  exit 0",
+        "fi",
+        'if [ "$op" = "read" ]; then',
+        '  if [ -f "$VAULT" ] && [ "$acct" = "$(cat "$VAULT")" ]; then',
+        '    printf "%s" "$KEY"',
+        "    exit 0",
+        "  fi",
+        "  exit 2",
+        "fi",
+        "exit 1",
+        "",
+      ].join("\n")
+      await writeFile(helper, script)
+      await chmod(helper, 0o755)
+
+      const codec = cliCredentials("darwin", { root, resources })
+      const secrets = { apiKey: "rotated-api", password: "rotated-password" }
+      const sealed = await codec.encode(secrets)
+      expect(await codec.decode(sealed)).toEqual(secrets)
+      expect(await readFile(vaultFile, "utf8")).not.toBe(await readFile(`${vaultFile}.blocked`, "utf8"))
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  },
+)
