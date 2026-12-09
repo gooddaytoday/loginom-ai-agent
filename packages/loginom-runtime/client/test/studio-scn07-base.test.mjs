@@ -95,7 +95,7 @@ async function exerciseClone(t,{fault,kind='filter',limits,offscreen=false,final
     originalLinks.push(csvLink);
   }
   if (limits) fillGraph(page,model,byTid,limits);
-  const {clicks,decisionReads}=installNativeClone(page,model,byTid,node,tid,{fault,example,finalReadMs});
+  const {clicks,decisionReads,holdServerProgress,releaseServerProgress}=installNativeClone(page,model,byTid,node,tid,{fault,example,finalReadMs});
   // Dock and the native browser fixture share the same operation clock.
   if (finalReadMs!==undefined) t.mock.method(Date,'now',page.context.Date.now);
   t.after(()=>assert.equal(clicks.filter(click=>click==='save').length,0));
@@ -413,6 +413,26 @@ async function exerciseClone(t,{fault,kind='filter',limits,offscreen=false,final
     assert.ok(tools.some(tool=>tool.name===cloneTool),'the user profile exposes Clone');
     if (alternatePorts==='foreign') alternate.wrongHit();
     if (alternatePorts==='ambiguous') alternate.addCandidate();
+    if (fault==='busy progress queue') {
+      const graphSnapshot=({nodes,links})=>({nodes,links});
+      holdServerProgress();
+      assert.deepEqual(graphSnapshot(await observe()),graphSnapshot(before));
+      const refusal=(await clone('clone')).structuredContent;
+      const elapsed=page.elapsed;
+      await releaseServerProgress();
+      assert.deepEqual(clicks,[]);
+      assert.deepEqual(graphSnapshot(await observe()),graphSnapshot(before));
+      const replay=(await clone('clone')).structuredContent;
+      const next=await clone('another-clone');
+      assert.deepEqual({status:refusal?.status,effect:refusal?.effect_possible,cleanup:refusal?.cleanup_complete,
+        next:next.structuredContent?.status}, {status:'NOT_APPLIED',effect:false,cleanup:true,next:'SUCCEEDED'},
+        JSON.stringify({refusal,next}));
+      assert.equal(elapsed,0,'a native refusal must not wait for graph verification');
+      assert.match(refusal.error.message,/refused before execution/);
+      assert.deepEqual(replay,refusal);
+      assert.deepEqual(clicks,[node.FGuid]);
+      return;
+    }
     const result=(await clone('clone')).structuredContent;
     if (alternatePorts==='foreign' || alternatePorts==='ambiguous') {
       assert.equal(result?.status,'NOT_APPLIED',JSON.stringify(result));
@@ -503,6 +523,12 @@ async function exerciseClone(t,{fault,kind='filter',limits,offscreen=false,final
       assert.deepEqual((await clone('clone')).structuredContent,result);
       assert.match(JSON.stringify(await clone('another-clone')),/pending Dock operation/);
       assert.deepEqual(clicks,[node.FGuid]);
+      if (fault==='accepted without graph change') {
+        assert.match(result.error.message,/deadline elapsed/);
+        const after=await observe();
+        assert.deepEqual(after.nodes,before.nodes);
+        assert.deepEqual(after.links,before.links);
+      }
       return;
     }
     assert.equal(result?.status,'SUCCEEDED',JSON.stringify({result,clicks}));
@@ -654,6 +680,12 @@ test('SCN-07 refuses a Clone when the native resolver disagrees with the graph s
   async t=>exerciseClone(t,{fault:'native selection disagrees'}));
 test('SCN-07 refuses a Clone with a foreign toolbar handler',
   async t=>exerciseClone(t,{fault:'foreign toolbar handler'}));
+test('SCN-07 releases Dock when the native progress queue refuses Clone before execution',
+  async t=>exerciseClone(t,{fault:'busy progress queue'}));
+test('SCN-07 leaves an accepted Clone pending when its dispatch reply is missing',
+  async t=>exerciseClone(t,{fault:'missing dispatch reply'}));
+test('SCN-07 leaves an accepted Clone pending when the graph still matches at the deadline',
+  async t=>exerciseClone(t,{fault:'accepted without graph change'}));
 test('SCN-07 leaves an unknown click pending and never repeats it', async t=>exerciseClone(t,{fault:'lost click'}));
 test('SCN-07 leaves a clone with a different source pending', async t=>exerciseClone(t,{fault:'different source'}));
 test('SCN-07 refuses a clone if the original selection changed', async t=>exerciseClone(t,{fault:'selection lost'}));
@@ -708,13 +740,25 @@ function installNativeClone(page,model,byTid,node,tid,{fault,example,finalReadMs
   const toolbarClone={el:{dom:clone},disabled:clone.disabled,scope:model};
   model.Items={btnClone:toolbarClone};
   page.context.Ext={getCmp:id=>id===clone.id?toolbarClone:null};
-  let transition;
+  let transition,progress,finishProgressRead;
+  // Model the 7.4.2 maskless OnServerProgress lock and the Clone handler's
+  // synchronous refusal while that same ModelForm queue is occupied.
+  const holdServerProgress=()=>{
+    progress=new Promise(resolve=>{finishProgressRead=resolve;}).finally(()=>{progress=null;});
+  };
+  const releaseServerProgress=async()=>{
+    finishProgressRead();
+    await progress;
+  };
   const decisionReads=[];
   let decisionReadDone=false;
   const trackDecision=finalReadMs!==undefined || fault==='original link deleted before decision read';
   page.evaluate=async (read,args)=>{
     const graphRead=args?.track_link_guids || typeof read==='string' && read.includes('track_link_guids');
-    if (graphRead) transition?.();
+    if (graphRead) {
+      transition?.();
+      if (progress && page.elapsed>=160) await releaseServerProgress();
+    }
     if (finalReadMs!==undefined && typeof read==='string' && graphRead && !clicks.length)
       start=Number(/"deadline":(\d+)/.exec(read)[1])-30_000;
     const final=trackDecision && decisionReads.length===2 && !decisionReadDone;
@@ -730,6 +774,8 @@ function installNativeClone(page,model,byTid,node,tid,{fault,example,finalReadMs
     if (trackDecision && clicks.length===1 && graphRead && decisionReads.length<2)
       decisionReads.push(page.elapsed);
     if (final && finalReadMs!==undefined) page.elapsed+=finalReadMs;
+    if (fault==='missing dispatch reply' && args?.control==='clone' && result?.dispatched)
+      return undefined;
     return result;
   };
   page.location.pathname='/';
@@ -764,9 +810,10 @@ function installNativeClone(page,model,byTid,node,tid,{fault,example,finalReadMs
     if (fault==='native selection disagrees') return byTid.get(prefix+';Graph;Sorting');
     return selected.length===1 ? diagram.FNodes.FCollection.find(n=>n.FCell===selected[0]) : false;
   };
-  app.ModelForm.prototype.OnCloneNode=function () {
+  const copySelectedNode=()=>{
     assert.deepEqual(selected,[node.FCell]);
     clicks.push(node.FGuid);
+    if (fault==='accepted without graph change') return;
     const label=example.label+'@0-0', cloneTid=tid.slice(0,-example.label.length)+label;
     page.add('g',cloneTid,'',{x:540,y:100,width:100,height:60});
     page.add('g',cloneTid+';Label;Label',label,{x:540,y:80,width:100,height:15});
@@ -845,6 +892,11 @@ function installNativeClone(page,model,byTid,node,tid,{fault,example,finalReadMs
     if (fault==='original changed') node.FCell.geometry.x++;
     if (fault==='binding pending and original link changed') diagram.FLinks.FCollection[0].FGuid='replaced-original';
   };
+  app.ModelForm.prototype.OnCloneNode=function () {
+    if (progress) return undefined;
+    copySelectedNode();
+    return Promise.resolve();
+  };
   toolbarClone.handler=fault==='foreign toolbar handler'
     ? ()=>assert.fail('The unbound handler was called')
     : model.OnCloneNode;
@@ -872,5 +924,5 @@ function installNativeClone(page,model,byTid,node,tid,{fault,example,finalReadMs
       assert.fail('Unexpected click on '+hitTid);
     }
   };
-  return {clicks,decisionReads};
+  return {clicks,decisionReads,holdServerProgress,releaseServerProgress};
 }

@@ -124,10 +124,11 @@ async function cloneNode(page,task,readGraph,sameGraph,inspectSurface,types) {
     // A lost browser reply cannot prove that the native command was never called.
     cloneDispatched=true;
     const dispatch=await inspect('clone');
-    if (!dispatch?.dispatched) {
+    if (dispatch?.refused) {
       cloneDispatched=false;
-      throw Error(dispatch?.refused??'The native Clone command is unavailable for the selected node');
+      throw Error(dispatch.refused);
     }
+    if (dispatch?.dispatched!==true) throw Error('The native Clone dispatch was not confirmed');
 
     const verify=async()=>{
       const snapshot=await read();
@@ -201,6 +202,7 @@ function inspectSurface({task,control}) {
     if (control==='clone') return {refused:message};
     throw Error(message);
   };
+  const unavailable=()=>control==='clone' ? refuse('The native Clone command is unavailable for the selected node') : null;
   const {request}=task, prep=globalThis.__loginomDockPreparationV1, app=globalThis.bg?.app;
   const receipt=prep?.receipts?.get(task.sourceOperation), owner=receipt?.stepSession;
   const workflow=receipt?.stepWorkflowNode??receipt?.nodeTargetWorkflowNode;
@@ -239,7 +241,7 @@ function inspectSurface({task,control}) {
     const picker=e.closest('[data-tid="OpenDialogForm"]');
     return ![...prep.receipts.values()].some(r=>picker && r.openDialogElement===picker && r.openDialog?.hidden===true);
   });
-  if (blockers.length) return null;
+  if (blockers.length) return unavailable();
   const point=e=>{
     if (!visible(e) || e.disabled || e.closest('.x-btn-disabled,.x-item-disabled,[aria-disabled="true"]')) return null;
     const box=e.getBoundingClientRect(), x=box.x+box.width/2, y=box.y+box.height/2;
@@ -247,9 +249,9 @@ function inspectSurface({task,control}) {
   };
   const diagram=model?.FDiagram, graph=diagram?.FmxGraph;
   if (tree!==workflow || !(model instanceof app.ModelForm) || !visible(graph?.container) || graph.isMouseDown
-    || model.FCreateDraggedNodeStarted!==false || model.FDraggingOverGraph!==false || model.FDraggedNode) return null;
+    || model.FCreateDraggedNodeStarted!==false || model.FDraggingOverGraph!==false || model.FDraggedNode) return unavailable();
   // Studio can await server data inside a diagram update after leaving BeginSynchronize.
-  if (model.FSynchronizeCount>0 || graph.model?.updateLevel>0) return null;
+  if (model.FSynchronizeCount>0 || graph.model?.updateLevel>0) return unavailable();
   const nodes=diagram.FNodes?.FCollection;
   if (!Array.isArray(nodes) || nodes.length>task.graphLimits.nodes) return refuse('Native node identities are unavailable');
   const matches=nodes.filter(node=>node.FGuid===id);
@@ -316,7 +318,7 @@ function inspectSurface({task,control}) {
     };
   }
   if (!node) return refuse('The requested node is unavailable');
-  if (!bound) return null;
+  if (!bound) return unavailable();
   if (control==='select' || control==='reveal') {
     if (single) return {single:true};
     if (graph.cellEditor?.editingCell) return null;
@@ -343,7 +345,7 @@ function inspectSurface({task,control}) {
     }
     return null;
   }
-  if (!single) return null;
+  if (!single) return unavailable();
   if (control==='clone') {
     const form=model.FView?.el?.dom;
     const [button,...others]=exact(prefix+';ModelForm;btnClone');
@@ -354,10 +356,12 @@ function inspectSurface({task,control}) {
       || component!==model.Items?.btnClone || component.disabled!==false || component.scope!==model
       || typeof handler!=='function' || handler!==native.OnCloneNode || !point(button)
       || typeof native.GetOneSelectedNode!=='function' || model.GetOneSelectedNode!==native.GetOneSelectedNode
-      || model.GetOneSelectedNode(false)!==node || Date.now()>=task.deadline) return null;
-    // Studio's exclusive ModelForm lock calls Clone synchronously or refuses it.
-    // The toolbar handler captures GetOneSelectedNode before its first yield.
-    handler.call(model,component);
+      || model.GetOneSelectedNode(false)!==node || Date.now()>=task.deadline) return unavailable();
+    // In Studio 7.4.2 the exclusive lock returns undefined before entering
+    // Clone. Once entered, the async handler always returns a Promise.
+    const accepted=handler.call(model,component);
+    if (task.build==='7.4.2' && accepted===undefined)
+      return refuse('The native Clone command was refused before execution');
     return {dispatched:true};
   }
 }
