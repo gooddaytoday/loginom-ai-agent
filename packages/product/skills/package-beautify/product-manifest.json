@@ -1,0 +1,564 @@
+{
+  "format_version": 2,
+  "variant": "loginom-ai-agent",
+  "files": [
+    {
+      "path": "SKILL.md",
+      "size": 33231,
+      "sha256": "d7936b979fe4cf1ba34bec5e0845d291ded328be8ba242a2b9a0e1d609d266fe"
+    },
+    {
+      "path": "references/archive.md",
+      "size": 42839,
+      "sha256": "cde9d81116153b36eff81fe605a011b5c4611fb8bc7573616526251bf07d67b0"
+    },
+    {
+      "path": "references/authoring.md",
+      "size": 34738,
+      "sha256": "2fde413ab8ca9e90afafca793b98edae8c79b14042468e48640b02da487cf13f"
+    },
+    {
+      "path": "references/carrier-projections.md",
+      "size": 30937,
+      "sha256": "a76bf8559db86d359e4b23482fbb55b0dc56271b43749381dbcc5e1129ba80ad"
+    },
+    {
+      "path": "references/catalog-families.md",
+      "size": 6634,
+      "sha256": "09e8632be3d7b779d73469deba5afab52419dd600aea1dc3c9ddbfa6cabde860"
+    },
+    {
+      "path": "references/closed-contexts.md",
+      "size": 7029,
+      "sha256": "981e7b6f3243d62cbacccabdca0d64b9b17fe7075f4f3c8bdcfa73749e86bca4"
+    },
+    {
+      "path": "references/common-start.md",
+      "size": 6138,
+      "sha256": "5d888c23db53652c21489a14f26b6a10a63047a957f683e1e560766a6e444eeb"
+    },
+    {
+      "path": "references/decisions.md",
+      "size": 62329,
+      "sha256": "b3d5580eea092a858ecf7b7b619e07f21f2e2c3d5fa11806a365bf8f3fbb0403"
+    },
+    {
+      "path": "references/design-principles.md",
+      "size": 19312,
+      "sha256": "8390ef6a5ffba8be452ae6ac7c75db0ba9eb45bb3fc08f03c25a3aec3f153161"
+    },
+    {
+      "path": "references/diagrams.md",
+      "size": 187224,
+      "sha256": "cff7aeabb12a746b70aa7fc79b7dfd685fd43a701c7931a832d0987d425b7c8a"
+    },
+    {
+      "path": "references/diagrams/archive-decisions.mmd",
+      "size": 5883,
+      "sha256": "2704edf5c18235d2b911d64c64bd80df467d60f4d133da9bcce4a02510138339"
+    },
+    {
+      "path": "references/diagrams/boundary-principles.mmd",
+      "size": 2949,
+      "sha256": "39ab401dfc653ff061ce738440c815c34c250de0841a67ec73d55acc2d9fe1b6"
+    },
+    {
+      "path": "references/diagrams/carrier-projections.mmd",
+      "size": 4126,
+      "sha256": "a3d3a01ca181f8dd965ae41fc7c3f6cf0335957d36b29515f74c860e7131aede"
+    },
+    {
+      "path": "references/diagrams/catalog-families.mmd",
+      "size": 2294,
+      "sha256": "19d43196fc685a058b8d6ec99b039ffc95ec8986e49beb8cb1b38e1c4b8ceba1"
+    },
+    {
+      "path": "references/diagrams/closed-contexts.mmd",
+      "size": 1797,
+      "sha256": "fde5260ee77039e8dac989c636eb19e69baa4eecc68d1a920b9f255408ae2e27"
+    },
+    {
+      "path": "references/diagrams/control-transports.mmd",
+      "size": 3219,
+      "sha256": "2e2ae8b689af1e144b03a71eb71b35c0e3c4cede43972516f48448804a3cb51c"
+    },
+    {
+      "path": "references/diagrams/early-and-editable.mmd",
+      "size": 2714,
+      "sha256": "4458a44301b95325aaa2cc0ec26fbc2eccf529e4adafa16741ff438f147fb0d0"
+    },
+    {
+      "path": "references/diagrams/exact-consumer.mmd",
+      "size": 3014,
+      "sha256": "567ff42663b16b005f3b24c42139978abb53d2df8d9f94a75444ee24dc5a3b97"
+    },
+    {
+      "path": "references/diagrams/file-entry.mmd",
+      "size": 2419,
+      "sha256": "46f230f264afbfdb06dc10a74e35bb1d489eb03bad2065cff9b54a9c2ebe8739"
+    },
+    {
+      "path": "references/diagrams/full-process.mmd",
+      "size": 31542,
+      "sha256": "c87cb634aa3b5fee4f7a5e3a5fd32e7990c58dee2791f97ef111905d1aad0d36"
+    },
+    {
+      "path": "references/diagrams/graph-projections.mmd",
+      "size": 2888,
+      "sha256": "fa4442e8cbce94792d85817096b457ccc7094fc9dcf4730b4dafba6586c0140e"
+    },
+    {
+      "path": "references/diagrams/inherited-components.mmd",
+      "size": 6101,
+      "sha256": "36e341d06727522c85e43ec4904cf0af74a6cfe38566c540bfbb780843b8e77f"
+    },
+    {
+      "path": "references/diagrams/input-internalizations.mmd",
+      "size": 3574,
+      "sha256": "7be3cd88f1fa2837845526f82e04e5811c977aa2910fd99753dfa51e551880a3"
+    },
+    {
+      "path": "references/diagrams/layout.mmd",
+      "size": 4433,
+      "sha256": "8a639132f681314370750a1e03e5b3d76350b5c18a71fcbcc5a5d24a69f7e411"
+    },
+    {
+      "path": "references/diagrams/managed-safety.mmd",
+      "size": 6439,
+      "sha256": "4f529503c57fe8e862a535775433e18a765ba25919230e69a49f656996621cdb"
+    },
+    {
+      "path": "references/diagrams/operators.mmd",
+      "size": 4267,
+      "sha256": "c2c063bf2e7efa19f68442fdd3db28fa38d40ce554098a5f5730af48b04fc8c0"
+    },
+    {
+      "path": "references/diagrams/planning-discovery.mmd",
+      "size": 10905,
+      "sha256": "51c91da06997b61ef8f8eccc441820d2dc5c8181a53f54cb9f774b2c9101f91a"
+    },
+    {
+      "path": "references/diagrams/reference-output-forwardings.mmd",
+      "size": 1750,
+      "sha256": "744c11defe8a1749ddd871d11fa32dba896b459ea678bfdc8352b347ed93677c"
+    },
+    {
+      "path": "references/diagrams/reference-specializations.mmd",
+      "size": 1922,
+      "sha256": "ffd242e149106f1a0b9b0d2fdc2b817329cf0354fa836196b80a669a1cfa5eab"
+    },
+    {
+      "path": "references/diagrams/same-module-context.mmd",
+      "size": 2211,
+      "sha256": "3f78bfb1894fffc4e5e4a1e9f624949d64790559d0e174a2de833e9e7391663b"
+    },
+    {
+      "path": "references/diagrams/scope-input-projections.mmd",
+      "size": 1499,
+      "sha256": "3e4c0c0da796816adfdb5135c060895acb6bac54f4908ed806b27f8f19f567c3"
+    },
+    {
+      "path": "references/diagrams/title-and-delivery.mmd",
+      "size": 3729,
+      "sha256": "c382bec85b562bf1ae736d635b0cd372f529c5e8e1cfd2ab677aacf52544b97c"
+    },
+    {
+      "path": "references/diagrams/verified-subset-modules.mmd",
+      "size": 2675,
+      "sha256": "6724176d7012195ba98a8d4b4270c1539da61f578105696211d2b980536066e1"
+    },
+    {
+      "path": "references/diagrams/workflow.mmd",
+      "size": 8744,
+      "sha256": "ab2024491067871b393593060bb14c77386e1ddf98cb7dd8501d4a73cf877a35"
+    },
+    {
+      "path": "references/export-completion.md",
+      "size": 3275,
+      "sha256": "24c06663a59937f7f0035c3286f469990953e962beb2cbd3d1c4d95e8e37456a"
+    },
+    {
+      "path": "references/format-and-safety.md",
+      "size": 19411,
+      "sha256": "05aec42d9d0427305445579dfe5020e2979627030b3682d92ef0e2d42c3b9f36"
+    },
+    {
+      "path": "references/input-internalizations.md",
+      "size": 22009,
+      "sha256": "f4720a44d318b59cf7394de672634ecb699917475828f42c87180011b3827e14"
+    },
+    {
+      "path": "references/interface-api.md",
+      "size": 15425,
+      "sha256": "13966c37a2ebd573a7575171a86e88ce6e0648e46b6ffc793038f12b390ee7e5"
+    },
+    {
+      "path": "references/modules.md",
+      "size": 79835,
+      "sha256": "2225d9810afc84e7600ec89ff014123c351809142502bd335e023ac8284d67f3"
+    },
+    {
+      "path": "references/naming.md",
+      "size": 29470,
+      "sha256": "56250eb8bce9928c12d86ca0195007f2e991dc40285cf7b7a0032ab6ed05576f"
+    },
+    {
+      "path": "references/notes.md",
+      "size": 71201,
+      "sha256": "6b27a4a9a5ca69add8dba5a4de727504a46860b177774ed7e106d7ca194797ea"
+    },
+    {
+      "path": "references/planning-discovery.md",
+      "size": 44751,
+      "sha256": "e19dc216f4b10d02e3060289478a837777ac047067c78bef78fecbffbb12ccff"
+    },
+    {
+      "path": "references/product-runtime.md",
+      "size": 13967,
+      "sha256": "aca27c7b1acf7d04abdb8eb80cec4e6cb4075e400094314da94e2259df991199"
+    },
+    {
+      "path": "references/proposal.md",
+      "size": 8668,
+      "sha256": "f30f0c98d76833311e28e86ade93738952176e9d55bc947acb75e880ec10b7a3"
+    },
+    {
+      "path": "references/reference-output-forwardings.md",
+      "size": 6232,
+      "sha256": "9cb8361a505568ad6d16206e481961bf0ea16baf821f99734bb1a12065d87ee3"
+    },
+    {
+      "path": "references/reference-specializations.md",
+      "size": 6819,
+      "sha256": "0fe04b3f4921049a3b12ccbfe3ee8f9bf6091b30259331e327742d93e2737c0a"
+    },
+    {
+      "path": "references/retained-inherited.md",
+      "size": 3628,
+      "sha256": "02ad3edac874af055128795c4e0627b98ee0ba64d005f7b3acfa5c07622c5b76"
+    },
+    {
+      "path": "references/runs.md",
+      "size": 77490,
+      "sha256": "8bdf52ff23f56172f7a9bd1fd9a56c983a1f5e2fd1bd2fbd82871d416041f522"
+    },
+    {
+      "path": "references/scope-input-projections.md",
+      "size": 4681,
+      "sha256": "ce3bca21f4966d4921e933cf333671cddaca3d574694818624b8b5a8ec7d9491"
+    },
+    {
+      "path": "references/source-context.md",
+      "size": 10957,
+      "sha256": "79712ef01f37f7b1eb2e8c1c0dcb9ddadf48b9747db0f873664c087c2c83b678"
+    },
+    {
+      "path": "references/structure.md",
+      "size": 65296,
+      "sha256": "b05636e2665574c11ebfc0458892db597d5882ff699451bc4648da5573d93b1f"
+    },
+    {
+      "path": "references/workflow.md",
+      "size": 85151,
+      "sha256": "e547b4c0d10651e090ab91655aaac75229288eb6cf96b5a16c57389e24ee5f18"
+    },
+    {
+      "path": "resources/vendor-types.json",
+      "size": 6964,
+      "sha256": "ea8e0889f8bd3bae88e84f2bf91fa365bee11451afb465e9edb0d8e256101d41"
+    },
+    {
+      "path": "scripts/adaptive_layout.py",
+      "size": 43499,
+      "sha256": "9959c3472a9441d239a4e3db4370bfa7e891ce93023069747d0a180f363cd421"
+    },
+    {
+      "path": "scripts/agent_graph.py",
+      "size": 77715,
+      "sha256": "0b2bca52df0d1a90b7cb01fe49e7117f0bf19827c7c87ceadc956f3b8614bd4d"
+    },
+    {
+      "path": "scripts/archive.py",
+      "size": 61546,
+      "sha256": "01a5beebca5086ef0b21570ccfd833a16f2aaf12bc8b57d255642b45cdbdad15"
+    },
+    {
+      "path": "scripts/beautify.py",
+      "size": 76188,
+      "sha256": "213b92742d06609442beeba14a8f8b1b6a4354acad1b6aec7f8909e9e474171a"
+    },
+    {
+      "path": "scripts/boundary.py",
+      "size": 25728,
+      "sha256": "1e47eb81d0b2c723d3ced6e84a2307186794e6e617b7e1f4d532197b4a30621d"
+    },
+    {
+      "path": "scripts/boundary_search.py",
+      "size": 12900,
+      "sha256": "b0d0a2865e897a92348323cc21d2add9a324543b7f311f44f680028a49920c59"
+    },
+    {
+      "path": "scripts/boundary_search_cli.py",
+      "size": 4544,
+      "sha256": "a3b764d53558e655adac0251c9bc5b256eb53e3bac12db41d4eba791d260de59"
+    },
+    {
+      "path": "scripts/boundary_split.py",
+      "size": 40072,
+      "sha256": "59b97c1aa8f99666cd8fb6809796c3b183f50250a6663cb085a63d61218dc94d"
+    },
+    {
+      "path": "scripts/carrier_projection.py",
+      "size": 42420,
+      "sha256": "5d3ebeeb1851a1a0722fe78a1baac36649120612d66c1c76d115c5aa4f81f3a7"
+    },
+    {
+      "path": "scripts/catalog_families.py",
+      "size": 44648,
+      "sha256": "dbc5d82873e1d04bb70eec25fc250cbc6fbe82ca6c419f84456f92266764d953"
+    },
+    {
+      "path": "scripts/cli_reports.py",
+      "size": 34990,
+      "sha256": "6072d3befd4a1d1a3487631ab0cb0fd3dd912727e8e5583c235f7bd96adb878a"
+    },
+    {
+      "path": "scripts/closed_context.py",
+      "size": 46289,
+      "sha256": "babfd8729f7039dc6882e0a6b52d1ceecc3074bb86fc51935d8d487209045e65"
+    },
+    {
+      "path": "scripts/common_start.py",
+      "size": 21087,
+      "sha256": "74f6a1a5d76935e54390af3b90e0a5ece51b7c6599ca39140540921d995b13eb"
+    },
+    {
+      "path": "scripts/completion.py",
+      "size": 8213,
+      "sha256": "8c65845eeb3eb78b0b0a2caa96197f98249657e1f49dbdbd9896e1860bd3186a"
+    },
+    {
+      "path": "scripts/decisions.py",
+      "size": 108931,
+      "sha256": "af3b905852bccb9608bb2e7f46fc3c82d9ae1d29817bf75a5d2585a328c030f8"
+    },
+    {
+      "path": "scripts/dependencies.py",
+      "size": 28418,
+      "sha256": "99c6824fd662420eccd5b42c389dc39c2b4f81ca2cde9be5ab9a2dc0d0c70f78"
+    },
+    {
+      "path": "scripts/draft_branches.py",
+      "size": 22263,
+      "sha256": "77da962214e1a5e5f85162e826b782d05a9763a59dc993bfc41c2882197322eb"
+    },
+    {
+      "path": "scripts/editorial.py",
+      "size": 133776,
+      "sha256": "b5fd5935a7f48a098acd371890c90bfd09827f0ea91763e0b0fa6104dd24f468"
+    },
+    {
+      "path": "scripts/endpoint_contracts.py",
+      "size": 11718,
+      "sha256": "30b260c46f18ae63e54cc86db81274e24ac0851efb851a4e2c18157039521876"
+    },
+    {
+      "path": "scripts/export_completion.py",
+      "size": 10165,
+      "sha256": "ea722d57ca4b303efe8aa7e87e62770352f90292bdc84ba180a4785a607ea2e3"
+    },
+    {
+      "path": "scripts/external_references.py",
+      "size": 35972,
+      "sha256": "32ca58616c73187f0b7bb23c95aa3dc8c43c56d1f10f4e78d83ecfedcfd5d072"
+    },
+    {
+      "path": "scripts/input_internalization.py",
+      "size": 42372,
+      "sha256": "fecfa87ce2815c571bf38584d2b480b941bc37eef8fda2d3ff01d94b51298431"
+    },
+    {
+      "path": "scripts/interface_api.py",
+      "size": 52950,
+      "sha256": "582feb2d3695b41b40240b2738e58d27ea9db5c11a328abadadb1e8826f0dd38"
+    },
+    {
+      "path": "scripts/layered_layout.py",
+      "size": 51292,
+      "sha256": "2668c4e93e22ac760bce12aa0edde98f7e0706185e18b138d91178e56071e8c5"
+    },
+    {
+      "path": "scripts/layout_contracts.py",
+      "size": 5940,
+      "sha256": "2a9cb5794ae3b17a493773ab227358de2cbddb03bf096c4e8c81a2f361832868"
+    },
+    {
+      "path": "scripts/module_feasibility.py",
+      "size": 19717,
+      "sha256": "19a68b71398d2b86dce95fdd04cc5b398eb3c97c6627e87aacf8f98d16d32996"
+    },
+    {
+      "path": "scripts/module_inputs.py",
+      "size": 10848,
+      "sha256": "b8f0bbdad842a2fadba654bf925e88a4ca765530e27052303e74de343d0715cc"
+    },
+    {
+      "path": "scripts/modules.py",
+      "size": 93063,
+      "sha256": "3072a260168907733f70abc8bbc55d940427ea4905eb992beee27c532b1d6f91"
+    },
+    {
+      "path": "scripts/operator_diagnostics.py",
+      "size": 1149,
+      "sha256": "75555341f34d2098510540394e89bf0dd4644d00b6a2aa15c90c5e3ec519bbc7"
+    },
+    {
+      "path": "scripts/package_io.py",
+      "size": 10673,
+      "sha256": "f10df3bec0485a67502255d8e34cc71ac430c228647e0e6a857594128175fcfc"
+    },
+    {
+      "path": "scripts/package_metrics.py",
+      "size": 22927,
+      "sha256": "33abaaf930ccee084996c75bbf03daa941c55d960b6ef4197c110e4e685664de"
+    },
+    {
+      "path": "scripts/planning_authoring.py",
+      "size": 28874,
+      "sha256": "ccfde1349156d3c2dd27febdb630cd17a7642084d832d80859840ac6a6f313a0"
+    },
+    {
+      "path": "scripts/planning_feasibility.py",
+      "size": 28345,
+      "sha256": "21001dd96307bc05602cc4c1cec3e5e4de0d4f40e5c4714723ae99a6f2c3a0a1"
+    },
+    {
+      "path": "scripts/planning_history.py",
+      "size": 14698,
+      "sha256": "ea639190bb3cc93638a16ac3008bdf3e64557c9171651051224d7756213c4540"
+    },
+    {
+      "path": "scripts/planning_templates.py",
+      "size": 38304,
+      "sha256": "99ef19006719a8b556286d6fa82ebd00256b2aec264b2b076978f948dbf31689"
+    },
+    {
+      "path": "scripts/prepared_facts.py",
+      "size": 24208,
+      "sha256": "e8674382be323089b688c8f354f566a08f008d911b606edd5be24f96d6f6eeb1"
+    },
+    {
+      "path": "scripts/projection_contracts.py",
+      "size": 80150,
+      "sha256": "132ff85d91cdf579dd71ac140de4787d073071196e4a4c55aaf44a465f3a9348"
+    },
+    {
+      "path": "scripts/proposal_projection.py",
+      "size": 18106,
+      "sha256": "f4b789f6f270b9e13761724708ae84d7ff8d8bda0d9d593e080cdd36b16126e3"
+    },
+    {
+      "path": "scripts/public_api.py",
+      "size": 1768,
+      "sha256": "2d26e83f395aab137351ebcddd8092a4e8cf3ca123404c6972be649e0232df54"
+    },
+    {
+      "path": "scripts/quality.py",
+      "size": 192084,
+      "sha256": "cafb854c93ba51c3a8f5772e082a75475a9b308b15ef025b0297d0e988e831d7"
+    },
+    {
+      "path": "scripts/reference_access.py",
+      "size": 15824,
+      "sha256": "689dc7945ed6f5226b6cf796a2c7b438c2570cf803f87d9c9d82a2f788cebbb2"
+    },
+    {
+      "path": "scripts/reference_forwarding.py",
+      "size": 11977,
+      "sha256": "2175345b2466a84558b36115b2307d87a6b2286f52ccfcc36576445ddd270d87"
+    },
+    {
+      "path": "scripts/reference_specialization.py",
+      "size": 14840,
+      "sha256": "beb578b0ede0dc57be0b6c8a8c4aa3e619c2fb44121f4ebb271cee2fc15c2155"
+    },
+    {
+      "path": "scripts/report_identity.py",
+      "size": 4792,
+      "sha256": "02db71f7d63d82c41cd4a488d480f13d1c9d440f0853fcbceabbcdb9e57ed8e9"
+    },
+    {
+      "path": "scripts/result_contracts.py",
+      "size": 22193,
+      "sha256": "5d72fe49303d1f1445dcd941b4ebf1dd29ffdfdb132c236d876f627aeb67b145"
+    },
+    {
+      "path": "scripts/retained_inherited.py",
+      "size": 19524,
+      "sha256": "3d6144c1223a927252dea70c825c99e512b1f54881b05dba50873b523313cf74"
+    },
+    {
+      "path": "scripts/retained_source_context.py",
+      "size": 57697,
+      "sha256": "5368258c71a12e28a67eeb66fc31a1a2dccc384a263964ca2d276316872f3c84"
+    },
+    {
+      "path": "scripts/retained_table_references.py",
+      "size": 11509,
+      "sha256": "3826e1b225a4d5ef3e93513325240cca22f73e25713b8d9a1473fa276c9d7f32"
+    },
+    {
+      "path": "scripts/root_carriers.py",
+      "size": 31880,
+      "sha256": "44b8495f9dabc72cc007fdb6f3ebc06c9d32db584459758e53ac0ee15a2beafa"
+    },
+    {
+      "path": "scripts/run_manager.py",
+      "size": 85927,
+      "sha256": "66a11ae1d416ea8d5f7a92b2d18973e03b8d44215c616dddaf0c308d918b3d83"
+    },
+    {
+      "path": "scripts/same_module_relocation.py",
+      "size": 34576,
+      "sha256": "141592c2078372d8a5592ca5c5bf3f8d0930bf426d577ffba4392370bfa456e3"
+    },
+    {
+      "path": "scripts/scope_input_projection.py",
+      "size": 36711,
+      "sha256": "ce00730dbffc99144c21fbd612188d742c64090d94ce602ee7281ea25e91e1eb"
+    },
+    {
+      "path": "scripts/scope_inverse.py",
+      "size": 1287,
+      "sha256": "e5c32fd5b07f79712dc33f186091e2b32c525269f43e52de7ee8015da8c1c80f"
+    },
+    {
+      "path": "scripts/source_restructures.py",
+      "size": 24513,
+      "sha256": "b025f29c435e546f39934d7f42ddf7daf044ac2717e009c6f5a0406120612ad4"
+    },
+    {
+      "path": "scripts/structure_relocations.py",
+      "size": 67918,
+      "sha256": "c8ca8ce949f99d5a0d707d62bcec26be6744427afff793f93685a8df6b87fd45"
+    },
+    {
+      "path": "scripts/terminal_interfaces.py",
+      "size": 14338,
+      "sha256": "9165cd6167f20a415c0f9f5e086ede58abb7722352bf9afe7b774d9a3015eb36"
+    },
+    {
+      "path": "scripts/text_geometry.py",
+      "size": 8812,
+      "sha256": "7a90ebf05ff1f0c4576886d547887633f879c856cad10b395576b5b8d30f0e1d"
+    },
+    {
+      "path": "scripts/transport.py",
+      "size": 20966,
+      "sha256": "cc5125f76f2e37782b284e4bbb50d8512eb9c685d4a78b1a204b76114805800f"
+    }
+  ],
+  "manifest_self_hash": "excluded to avoid recursive hashing",
+  "installed_harness_verified": false,
+  "transfer_destination": "packages/product/skills/package-beautify"
+}

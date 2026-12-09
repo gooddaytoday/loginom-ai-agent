@@ -1,0 +1,279 @@
+flowchart TD
+  %% Planning evidence: concrete whole proposal; nearest native stage proved separately; later pending; observations never approval.
+  subgraph INPUTS["Источник и факты"]
+    CHAT["Вложение в чате"]
+    PATH["Путь к файлу"]
+    STORAGE["Адрес хранилища"]
+    D01["Получить исходник и контекст<br/>Сохранить имя; для локального файла проверить Python 3.9–3.15 и lxml<br/>Операторы работают над файлом без запуска сценария Loginom"]
+    D02["Один compact propose с новым полным отчётом<br/>Все собственные модули; внешние ссылки только по метаданным"]
+    GRAPH["Исследовать worklist, все нужные страницы и выбранные facets<br/>Module overview и точные witnesses; missing facts остаются unknown<br/>API/workload/movement отдельно"]
+  end
+  subgraph MEANING["Смысл до геометрии"]
+    D03["Назначение результатов и границы модулей<br/>Фактические стадии, контракты и управляемая ответственность"]
+    ORIGINAL_RESULTS["Выбрать точные исходные обязательные endpoints<br/>Свежий source hash и required_results, остальной проект может быть черновым"]
+    RESULT_REQUIRED{"Обязательные исходные результаты явно выбраны?"}
+    RESULT_PREFLIGHT["check-results SOURCE --contract DRAFTJSON<br/>Общий endpoint validator; XML один раз; hash до/после<br/>JSON stdout, без run/files; schema/stream только по фактам"]
+    RESULT_VALID{"Исходные endpoints поддержаны?<br/>Будущая видимость, project plan и native execution не доказаны"}
+    ROLES{"Подготовка данных и последующее бизнес-использование разделимы?<br/>Проверить роли, границы и ограничения пользователя"}
+    ROLE_SPLIT["По умолчанию рекомендовать 2–5 собственных содержательных модулей всего<br/>Импорт, подготовка и локальный QC отдельно от бизнес-использования"]
+    ROLE_EXCEPTION["Соблюсти явный объём; итоговый nested-only только как согласованная часть<br/>Промежуточный nested сохраняет whole module-roots цель; без пустого модуля; более5 только по запросу"]
+    COMPACT["Сравнить крупное и мелкое разбиение в 2–5 собственных модулях<br/>Ответственность, исходная нагрузка и навигация; одно предложение"]
+    COHESION{"Как связаны деревья области?"}
+    DOMINANT["Неравные ветви требуют смыслового review<br/>Общий метод с готовыми детьми можно сохранить; unknown не доказывает независимость"]
+    PARALLEL["Сопоставимые параллельные ветви<br/>Обосновать общее назначение"]
+    CONTAINER["Корень модуля и архив — контейнеры<br/>Защиты сохраняются"]
+    CONTEXT["Неясные связи, управление, переиспользование и ресурсы<br/>Сохранить контекст и объяснить ограничение"]
+    D09["Сохранность каждого объекта: explicit route либо intact owner/subtree<br/>Отдельно каждый долг качества и роль; intact не закрывает долг и не observer waiver"]
+    D04{"Global control bounds / InputNode readiness проверены до обещания caps?<br/>После локального отказа проверены независимые ROOT/nested alternatives?<br/>Whole Generic move → fresh exact hierarchy_relocations для каждого переносимого owner; body → source_restructures<br/>Private ordinary GlobalNodeID leaf: fresh unique/unused proof?<br/>Есть точный поддержанный вариант?"}
+    REF_FORWARD["Условный ROOT Ref forwarding<br/>Только свежие generated new_refs + managed provenance; anchored owner/API"]
+    UNSUPPORTED["Неподдержанный случай<br/>Сохранить объекты и назвать причину"]
+    EARLY_LIMIT{"Область блокера и независимые маршруты доказаны?<br/>Один local guard не отменяет остальные долги, роли и функции"}
+  end
+  subgraph AGREEMENT["Общий план и согласие"]
+    OPTIONS["Полный порученный проект применимых функций<br/>Структура, модули, архив, метки модулей и узлов, заметки"]
+    LOCAL_SCOPE["Только явный локальный выбор пользователя<br/>Не самостоятельное сужение общего запроса"]
+    PROJECT_READY{"Покрыты все объекты, каждый долг качества и каждая роль?<br/>Маршрут или exact limitation/consent/blocker extent; для изменений DAG/first validated/future obligations, иначе verified no-op/byte equality"}
+    D05["Один конкретный конечный план после исследования альтернатив<br/>Для изменений: DAG/IDs/first validated; иначе verified no-op; later proofs pending<br/>Существенные последствия и ограничения в том же плане"]
+    PERMISSIONS["Один согласованный план раскрывает последствия Archive, доступа и заметок<br/>Агент выбирает поддержанные операции и технические флаги<br/>Явные запреты, source proofs и STOP сохраняются"]
+    SMALL{"Обоснован малый сценарий без изменений?"}
+    NOOP["Подтвердить отсутствие изменений<br/>Равенство байтов и цель проверены; не обновление структуры"]
+    RECIPE_CLEANUP["Сначала согласованный cleanup Archive при нужном точном cut<br/>Иначе пропуск; до основной группировки"]
+    RECIPE_STRUCTURE["Затем основная структура<br/>Либо явно исключена объёмом"]
+    RECIPE_MODULES["Затем обоснованные модули и их метки<br/>Либо сохранить существующие модули с содержательными подмоделями"]
+    RECIPE_ARCHIVE["Затем один порученный рекомендованный набор Archive<br/>Либо исключён объёмом; правдивые основания и строгие защиты"]
+    RECIPE_EDITORIAL["Обещать только поддержанные метки/заметки по полным source-facts из prepare<br/>visible_rename_blocker: пропуск; require_renames/require_notes не defaults"]
+  end
+  subgraph STAGES["Один общий цикл для каждого технического этапа"]
+    CURRENT["Взять текущий проверенный источник<br/>Свежий source-bound prepare по нужному анализу; заполнить смысловые поля"]
+    D06["Technical plan ближайшего заранее объявленного step ID<br/>Полный semantic project отдельно; позже pending"]
+    STRUCTURE_OP["Виртуальный граф операций, целые producer-processing-consumer ветви<br/>Старые модели исследовать внутри; физическое раскрытие только по proof<br/>Переменные сценария: доказанный литерал остаётся у источника<br/>Без output-role: empty native T/V marker только для ordinary transport, не data-result"]
+    TERMINAL{"Каждая рабочая терминальная модель имеет содержательный dataset endpoint?<br/>Completion не заменяет инспекцию данных; Archive/dormant исключены"}
+    RESULTS["Выбрать основной существующий T/V/Tree результат для инспекции<br/>Filter true по фактам; дочерний результат передать рабочему родителю"]
+    ENDPOINT_NATIVE["Выбранный data-result: native endpoint и authoritative OutputNode<br/>Реальный declared predecessor; whole API 0/0 отдельно, неизменный расчёт не декодируется"]
+    ENDPOINT_FACTS{"Какие сведения о потоке доказаны?"}
+    ENDPOINT_DYNAMIC["SyncThroughColumns=true: полный динамический поток<br/>Пустой или непустой кеш не является полной схемой"]
+    ENDPOINT_FIXED["Объявленный дескриптор: полнота схемы не доказана<br/>T/V declared-descriptor и opaque Tree: schema_verified=false"]
+    ENDPOINT_IDENTITY["Сохранить точный endpoint/lineage и emitted mapping + stream flags<br/>Проверить actual receiver/new_output; metadata hash не доказывает тождество"]
+    ACTION["Для outputless действия объединить смысловую подготовку<br/>Её data-result плюс существующий completion; не изобретать external-input alias"]
+    MODULES_OP["inspect modules: observational anchors, не approval<br/>Explicit validate native context; обоснованные модули и метки<br/>Прямое размещение с source-bound carrier или интеграция<br/>Preserve: API неизменен; internal owner и co-relocated Exec только по proof"]
+    ARCHIVE_OP["Выбрать объекты согласованного объёма Archive<br/>Нужные и технически неразрешённые объекты сохраняются"]
+    EDITORIAL_OP["Подготовить метки и редакционный план<br/>В пределах согласованного объёма"]
+    COSMETIC_SUPPORT{"Поддержка косметики известна до apply?<br/>Legacy title policy либо manual только для explicit rename; external/unresolved hard keep<br/>Остальные guards сохраняются; adaptive не даёт допуск"}
+    COSMETIC_SKIP["Сообщить и пропустить неподдержанную косметику<br/>Независимую декомпозицию продолжить; неизменный contract; заметки обновлять только целым модулем"]
+    HAS_NOTES{"В этапе есть новые заметки?"}
+    NOTE_TEXT["Написать новые заметки на основе исходных<br/>Сохранить оговорки и смысл; заголовки от четырёх решёток"]
+    SIZE_NOTES["Измерить текст и объявить размеры рамок<br/>До привязки плана на этом источнике"]
+    BIND["bind-design --prediction-report: привязка и технический native preflight<br/>Не повторять отдельно без смены source/plan/context"]
+    PREDICTION["Проверенный прогноз ближайшего этапа: все own Unit и ROOT counts<br/>Исходная атомарная работа, новая инфраструктура; поздний проект pending"]
+    PREFLIGHT{"Contracted preflight: source, design, полномочия и guards<br/>Technical valid отдельно от structural_admission; конечная косметика ограничена<br/>Действующей незавершённой попытки нет?"}
+    APPLY["Применить этап и проверить сохранность<br/>Долгие bind/preflight/stage/check/finish запускать по одному<br/>Поддерживаемый тайм-аут инструмента: metadata, не CLI-флаг"]
+    D07{"Фактические данные, граф и контекст сохранены?<br/>Все V-границы: имена и режим передачи, независимо от results"}
+    D08{"Прогноз и фактические места/метрики совпали?<br/>Каждый уровень: input≤4 и output≤4 отдельно; итог2–5 own Units"}
+    INTERIM["Зафиксировать недостигнутую итоговую цель<br/>Продолжение возможно только обещанным этапом"]
+    SEMANTIC_CHECK{"Изменения соответствуют смыслу порученного объёма?<br/>Редакционный объём/no-op не требует новой декомпозиции; оставшиеся правки учтены?"}
+    CORRECT{"Есть обоснованная новая коррекция?<br/>По конкретной диагностике"}
+    RETRY_ALLOWED{"Лимит одного step ID не исчерпан?<br/>До3 попыток, включая успешные; плановые проходы имеют разные IDs"}
+    UNKNOWN_APPLY["Таймаут или неизвестный исход: check показывает pending_attempts<br/>preflighting/applying блокируют продолжение даже при integrity valid=true<br/>Сохранить work и неизвестные файлы; исключить повтор, публикацию и очистку"]
+  end
+  subgraph READINESS["Готовность по исходной цели"]
+    D10{"Каков явно порученный объём и что осталось?<br/>Обязательные результаты/геометрия/маршруты проверены?"}
+    DECOMPOSITION_GATE{"Фактическая смысловая декомпозиция по лучшему исследованному проекту проверена?"}
+    COSMETIC_GATE{"Пропущена только косметика; quality.original_goal_achieved=true и смысл декомпозиции проверен?<br/>Сохранность и результаты/геометрия/маршруты PASS; конкретное разрешение действует?"}
+    COMPLETE["Согласованный объём завершён<br/>Исходная цель достигнута"]
+    LIMIT{"Ограничение доказано и поддержано контрактом?"}
+    PARTIAL["partial_original_goal: конкретный пробел указан<br/>Декомпозиция и косметика отдельно; полного исполнения обещания нет, недостигнутая структура не обновлена"]
+    STOP["Остановлено<br/>Результат не готов к выдаче"]
+  end
+  subgraph DELIVERY["Проверенная доставка"]
+    REPORT["Составить описание изменений и ограничений<br/>По проверенному результату"]
+    FINISH["Проверить отсутствие pending и свежий аудит всех этапов<br/>Использовать исходный контекст доставки отдельно от пути снимков<br/>Сверить результаты, геометрию и отчёт; сохранить свободную пару рядом с исходником"]
+    REMOTE{"Требуется загрузка в хранилище?"}
+    UPLOAD["Вернуть оба файла в исходную папку<br/>Подтвердить загрузку и ссылки"]
+    D11["Представить новый пакет и отчёт<br/>Локальный final_answer дословно: две существующие абсолютные ссылки, без черновика"]
+    EXIT_FULL["Готово: результат порученного объёма доставлен<br/>Редакционный объём/no-op: без заявления новой декомпозиции"]
+    EXIT_PARTIAL["Частичный результат доставлен<br/>Принятое ограничение указано"]
+  end
+  CHAT --> D01
+  PATH --> D01
+  STORAGE --> D01
+  D01 --> D02
+  D01 -->|вход или необходимый runtime недоступен| STOP
+  FP_PREPARE["Выданный prepare: source-facts и authoring scaffold ближайшей операции"]
+  FP_FACTS["Structure/Modules: planning-index всего пакета + полные facts текущих границ<br/>Editorial: fresh full individual facts после преобразования<br/>Worklist/inspect только для адресной недостающей диагностики"]
+  FP_AUTHOR["Явный authoring.json: решения и basis, case refs, текстовые политики"]
+  FP_COMPILE["prepare --authoring/--facts: native plan/choices, provenance и mappings<br/>Без custom compiler и supplemental choices"]
+  FP_PROOF["Sizing/check-results/bind/preflight и самостоятельная смысловая проверка до согласования<br/>После Editorial: тексты и маршруты по фактическому результату"]
+  D02 --> FP_PREPARE
+  FP_PREPARE --> FP_FACTS
+  FP_FACTS --> FP_AUTHOR
+  FP_AUTHOR --> FP_COMPILE
+  FP_COMPILE --> FP_PROOF
+  FP_PROOF --> D03
+  FP_FACTS -->|не хватает фактов: адресная диагностика| GRAPH
+  GRAPH --> D03
+  D03 --> ORIGINAL_RESULTS
+  ORIGINAL_RESULTS --> RESULT_REQUIRED
+  RESULT_REQUIRED -->|да| RESULT_PREFLIGHT
+  RESULT_REQUIRED -->|нет, legacy без требований| ROLES
+  RESULT_PREFLIGHT --> RESULT_VALID
+  RESULT_VALID -->|да, только исходные endpoints| ROLES
+  RESULT_VALID -->|нет, уточнить исходный выбор| ORIGINAL_RESULTS
+  ROLES -->|да, поддержано в объёме задачи| ROLE_SPLIT
+  ROLES -->|нет или явно ограничено| ROLE_EXCEPTION
+  ROLE_SPLIT --> COMPACT
+  ROLE_EXCEPTION --> COMPACT
+  COMPACT --> COHESION
+  COHESION -->|доминирующая ветка| DOMINANT
+  COHESION -->|параллельные деревья| PARALLEL
+  COHESION -->|контейнерная роль| CONTAINER
+  COHESION -->|защита или неизвестность| CONTEXT
+  COHESION -->|связный результат| D09
+  DOMINANT --> D09
+  PARALLEL --> D09
+  CONTAINER --> D09
+  CONTEXT --> D09
+  D09 --> D04
+  D04 -->|да, условные защиты обязательны| OPTIONS
+  D04 -->|точная native форма, lineage ещё требуется| REF_FORWARD
+  REF_FORWARD --> OPTIONS
+  D04 -->|исходная inherited ветка, принятое ограничение| RETAINED_INHERITED
+  RETAINED_INHERITED["До begin: immutable retained_inherited_preservation<br/>Материализованные protected owners intact; декомпозиция вне них; raw inherited fragments защищены<br/>Retained route не разрешает движение; native movement proof отдельно"]
+  RETAINED_INHERITED --> OPTIONS
+  D04 -->|best-effort исходный opaque/known-wide blocker| SOURCE_CONTEXT
+  SOURCE_CONTEXT["До begin: immutable retained_source_context<br/>Closure и baseline из source; exact payload/address/bindings<br/>independent-regions: ROOT/вложенная декомпозиция вне closure; новые caps строги"]
+  SOURCE_CONTEXT -->|safe pre-apply отказ: удержать зависимую область| OPTIONS
+  SOURCE_CONTEXT -->|protected/pin/correctness/unknown apply| STOP
+  D10 -->|sealed source-context route| SOURCE_CONTEXT_FINAL
+  SOURCE_CONTEXT_FINAL{"Fresh chain/inverse/topology, meaningful декомпозиция вне closure?<br/>Required results/layout/routes; новые caps строги; исходные findings pending"}
+  SOURCE_CONTEXT_FINAL -->|да и конкретный accept-partial| PARTIAL
+  SOURCE_CONTEXT_FINAL -->|нет| STOP
+  D04 -->|нет| UNSUPPORTED
+  UNSUPPORTED --> EARLY_LIMIT
+  EARLY_LIMIT -->|есть независимая работа: широкий проект с точными ограничениями| OPTIONS
+  EARLY_LIMIT -->|исследование не завершено| GRAPH
+  EARLY_LIMIT -->|вся порученная работа доказанно блокирована| STOP
+  OPTIONS -->|whole-package поручение| PROJECT_READY
+  OPTIONS -->|явный локальный выбор пользователя| LOCAL_SCOPE
+  LOCAL_SCOPE --> PROJECT_READY
+  PROJECT_READY -->|нет: продолжить source-witness worklist| GRAPH
+  PROJECT_READY -->|да| D05
+  D05 --> PERMISSIONS
+  PERMISSIONS -->|общий план согласован| SMALL
+  SMALL -->|да, согласовано| NOOP
+  SMALL -->|нужны изменения| RECIPE_CLEANUP
+  RECIPE_CLEANUP -->|выполнить или пропустить| RECIPE_STRUCTURE
+  NOOP -->|без операции записи| SEMANTIC_CHECK
+  RECIPE_STRUCTURE -->|выполнить или пропустить| RECIPE_MODULES
+  RECIPE_MODULES -->|выполнить или пропустить| RECIPE_ARCHIVE
+  RECIPE_ARCHIVE -->|выполнить или пропустить| RECIPE_EDITORIAL
+  RECIPE_EDITORIAL -->|порядок этапов зафиксирован| CURRENT
+  CURRENT --> D06
+  D06 -->|структура| STRUCTURE_OP
+  D06 -->|модули| MODULES_OP
+  D06 -->|архив| ARCHIVE_OP
+  D06 -->|оформление| EDITORIAL_OP
+  STRUCTURE_OP --> TERMINAL
+  TERMINAL -->|да, конкретные endpoints проверены| HAS_NOTES
+  TERMINAL -->|нет, свой data-output доступен| RESULTS
+  RESULTS --> ENDPOINT_NATIVE
+  ENDPOINT_NATIVE --> ENDPOINT_FACTS
+  ENDPOINT_FACTS -->|явная синхронизация| ENDPOINT_DYNAMIC
+  ENDPOINT_FACTS -->|объявленный T/V / закрытый Tree descriptor| ENDPOINT_FIXED
+  ENDPOINT_FACTS -->|неизвестная или конфликтная форма| UNSUPPORTED
+  ENDPOINT_DYNAMIC --> ENDPOINT_IDENTITY
+  ENDPOINT_FIXED --> ENDPOINT_IDENTITY
+  ENDPOINT_IDENTITY --> HAS_NOTES
+  TERMINAL -->|outputless действие с содержательной подготовкой| ACTION
+  ACTION --> TERMINAL
+  TERMINAL -->|поддержанного dataset endpoint нет| UNSUPPORTED
+  MODULES_OP --> HAS_NOTES
+  ARCHIVE_OP --> HAS_NOTES
+  EDITORIAL_OP --> COSMETIC_SUPPORT
+  COSMETIC_SUPPORT -->|да: только поддержанные операции| HAS_NOTES
+  COSMETIC_SUPPORT -->|известный безопасный блокер до apply: удалить часть плана если guards допускают| COSMETIC_SKIP
+  COSMETIC_SUPPORT -->|недоказанная поддержка без нарушения источника/сохранности| CORRECT
+  COSMETIC_SUPPORT -->|нарушение источника или invariant: STOP/recovery| STOP
+  COSMETIC_SKIP -->|поддержанный остаток плана с обязательной геометрией| HAS_NOTES
+  COSMETIC_SKIP -->|весь step неподдержанная косметика, без обязательной геометрии| SEMANTIC_CHECK
+  HAS_NOTES -->|да| NOTE_TEXT
+  NOTE_TEXT --> SIZE_NOTES
+  HAS_NOTES -->|нет| BIND
+  SIZE_NOTES -->|успех| BIND
+  SIZE_NOTES -->|известный безопасный косметический отказ до apply| COSMETIC_SUPPORT
+  SIZE_NOTES -->|иная исправимая диагностика без нарушения источника/сохранности| CORRECT
+  SIZE_NOTES -->|нарушение источника или invariant: STOP/recovery| STOP
+  BIND -->|успех| PREDICTION
+  BIND -->|известный безопасный косметический отказ до apply| COSMETIC_SUPPORT
+  BIND -->|иная исправимая диагностика без нарушения источника/сохранности| CORRECT
+  BIND -->|нарушение источника или invariant: STOP/recovery| STOP
+  PREDICTION --> PREFLIGHT
+  PREFLIGHT -->|все применимые условия выполнены| APPLY
+  PREFLIGHT -->|pending preflighting или applying| UNKNOWN_APPLY
+  PREFLIGHT -->|иной исправимый отказ без нарушения источника/сохранности| CORRECT
+  PREFLIGHT -->|известный безопасный косметический отказ до apply| COSMETIC_SUPPORT
+  PREFLIGHT -->|нарушение источника или invariant: STOP/recovery| STOP
+  APPLY -->|известный результат| D07
+  APPLY -->|неизвестный исход| UNKNOWN_APPLY
+  UNKNOWN_APPLY --> STOP
+  D07 -->|да| D08
+  D07 -->|нарушена сохранность/correctness: STOP/recovery| STOP
+  D08 -->|критерии этапа выполнены| SEMANTIC_CHECK
+  D08 -->|корректный промежуточный результат с продолжением| INTERIM
+  INTERIM --> SEMANTIC_CHECK
+  SEMANTIC_CHECK -->|этап соответствует цели| D10
+  SEMANTIC_CHECK -->|нужна переработка| CORRECT
+  D08 -->|нужна коррекция| CORRECT
+  CORRECT -->|да| RETRY_ALLOWED
+  CORRECT -->|нет| STOP
+  RETRY_ALLOWED -->|да, заново привязать изменённый план| CURRENT
+  RETRY_ALLOWED -->|нет| STOP
+  D10 -->|есть следующий согласованный этап| CURRENT
+  D10 -->|общее улучшение| DECOMPOSITION_GATE
+  D10 -->|явный редакционный объём выполнен или no-op: цель и равенство байтов проверены| COMPLETE
+  D10 -->|отдельный явно выбранный структурный partial или source-bound исключение| LIMIT
+  DECOMPOSITION_GATE -->|декомпозиция проверена, все обещанные шаги выполнены| COMPLETE
+  DECOMPOSITION_GATE -->|декомпозиция проверена, пропущена только косметика| COSMETIC_GATE
+  DECOMPOSITION_GATE -->|декомпозиция pending: продолжить независимые обещанные этапы| CURRENT
+  DECOMPOSITION_GATE -->|нет допустимого продолжения| STOP
+  COSMETIC_GATE -->|да: существующий finish --accept-partial без смены contract| PARTIAL
+  COSMETIC_GATE -->|нет: декомпозиция не проверена, обязанности не выполнены или нет разрешения| STOP
+  LIMIT -->|да, доказанное source-bound ограничение в рамках плана| PARTIAL
+  LIMIT -->|нет| STOP
+  COMPLETE --> REPORT
+  PARTIAL --> REPORT
+  REPORT --> FINISH
+  FINISH -->|проверки и свободная пара подтверждены| REMOTE
+  FINISH -->|отказ подготовки или публикации| STOP
+  REMOTE -->|да| UPLOAD
+  REMOTE -->|нет| D11
+  UPLOAD -->|объекты и ссылки подтверждены| D11
+  UPLOAD -->|загрузка или ссылки не подтверждены| STOP
+  D11 -->|доставка подтверждена, исходная цель достигнута| EXIT_FULL
+  D11 -->|доставка подтверждена, принятое ограничение указано| EXIT_PARTIAL
+  DETAIL_BODY["Проверить ранние решения и editable body<br/>См. early-and-editable.mmd"]
+  SOURCE_CONTEXT -.-> DETAIL_BODY
+  DETAIL_CONTROL["Проверить common-start/completion<br/>См. control-transports.mmd"]
+  STRUCTURE_OP -.-> DETAIL_CONTROL
+  DETAIL_TITLE["Проверить title policy и парную доставку<br/>См. title-and-delivery.mmd"]
+  EDITORIAL_OP -.-> DETAIL_TITLE
+  DETAIL_SAFETY["Проверить структурный допуск, типизированные отказы и незавершённые попытки<br/>См. managed-safety.mmd"]
+  PREFLIGHT -.-> DETAIL_SAFETY
+
+  classDef process_actorUser fill:#EAF2FF,stroke:#667085,color:#17324D,stroke-width:3px;
+  classDef process_actorAlgorithm fill:#EAF2FF,stroke:#3572B0,color:#17324D,stroke-width:3px;
+  classDef process_actorLLM fill:#EAF2FF,stroke:#7651A8,color:#17324D,stroke-width:3px;
+  classDef decision_actorAlgorithm fill:#FFF3CD,stroke:#3572B0,color:#594400,stroke-width:3px;
+  classDef decision_actorLLM fill:#FFF3CD,stroke:#7651A8,color:#594400,stroke-width:3px;
+  classDef stop_actorLLM fill:#FFCDD2,stroke:#7651A8,color:#762929,stroke-width:3px;
+  classDef decision_actorUser fill:#FFF3CD,stroke:#667085,color:#594400,stroke-width:3px;
+  classDef stop_actorAlgorithm fill:#FFCDD2,stroke:#3572B0,color:#762929,stroke-width:3px;
+  classDef success_actorLLM fill:#C8E6C9,stroke:#7651A8,color:#194D29,stroke-width:3px;
+  class CHAT,PATH,STORAGE,LOCAL_SCOPE process_actorUser;
+  class D01,D02,GRAPH,RESULT_PREFLIGHT,NOOP,CURRENT,ENDPOINT_NATIVE,ENDPOINT_DYNAMIC,ENDPOINT_FIXED,ENDPOINT_IDENTITY,SIZE_NOTES,BIND,PREDICTION,APPLY,COMPLETE,FINISH,UPLOAD,FP_PREPARE,FP_COMPILE,FP_PROOF,RETAINED_INHERITED,SOURCE_CONTEXT,DETAIL_BODY,DETAIL_CONTROL,DETAIL_TITLE,DETAIL_SAFETY process_actorAlgorithm;
+  class D03,ORIGINAL_RESULTS,ROLE_SPLIT,ROLE_EXCEPTION,COMPACT,DOMINANT,PARALLEL,CONTAINER,D09,REF_FORWARD,OPTIONS,RECIPE_CLEANUP,RECIPE_STRUCTURE,RECIPE_MODULES,RECIPE_ARCHIVE,RECIPE_EDITORIAL,D06,STRUCTURE_OP,RESULTS,ACTION,MODULES_OP,ARCHIVE_OP,EDITORIAL_OP,COSMETIC_SKIP,NOTE_TEXT,REPORT,D11,FP_FACTS,FP_AUTHOR process_actorLLM;
+  class RESULT_REQUIRED,RESULT_VALID,D04,ENDPOINT_FACTS,HAS_NOTES,PREFLIGHT,D07,D08,INTERIM,RETRY_ALLOWED,D10,PARTIAL,REMOTE,SOURCE_CONTEXT_FINAL decision_actorAlgorithm;
+  class ROLES,COHESION,CONTEXT,EARLY_LIMIT,PROJECT_READY,PERMISSIONS,SMALL,TERMINAL,COSMETIC_SUPPORT,SEMANTIC_CHECK,CORRECT,DECOMPOSITION_GATE,COSMETIC_GATE,LIMIT,EXIT_PARTIAL decision_actorLLM;
+  class UNSUPPORTED,STOP stop_actorLLM;
+  class D05 decision_actorUser;
+  class UNKNOWN_APPLY stop_actorAlgorithm;
+  class EXIT_FULL success_actorLLM;

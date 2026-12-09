@@ -1,0 +1,29 @@
+flowchart TD
+  %% Planning evidence: concrete whole proposal; nearest native stage proved separately; later pending; observations never approval.
+  EE_FACTS["Проверить источник, цель и границы операций до длительного apply"]
+  EE_KIND{"Различить несовместимые ограничения, неподдержанный operator и unknown proof"}
+  EE_FIXED["Назвать противоречащие фиксированные требования<br/>Предложить изменение цели без автоматического ослабления"]
+  EE_UNKNOWN["Назвать отсутствующее доказательство либо преобразование<br/>Выбрать независимый поддержанный участок или сохранить ограничение"]
+  EE_REGISTER["Запечатать retained_source_context до begin<br/>Зафиксировать exact editable regions и protected shell/API/addresses"]
+  EE_STAGE["Группировать только разрешённое тело<br/>Сохранить bindings/catalog/control/closed views и новые caps 4/10/5"]
+  EE_VERIFY["Проверить actual inverse, свежий replay и required results/layout<br/>Не заменять исходный долг успешной локальной группой"]
+  EE_PARTIAL["Записать explicit partial_original_goal при сохранённом исходном долге"]
+  STOP["Остановить запись при нарушении сохранности или неизвестном apply"]
+  EE_FACTS --> EE_KIND
+  EE_KIND -->|фиксированное противоречие| EE_FIXED
+  EE_KIND -->|operator/proof недоступен| EE_UNKNOWN
+  EE_KIND -->|независимое тело поддержано| EE_REGISTER
+  EE_UNKNOWN -->|локальный scope разрешён| EE_REGISTER
+  EE_REGISTER --> EE_STAGE
+  EE_STAGE --> EE_VERIFY
+  EE_VERIFY -->|guards нарушены| STOP
+  EE_VERIFY -->|исходный долг сохранён| EE_PARTIAL
+
+  classDef process_actorAlgorithm fill:#EAF2FF,stroke:#3572B0,color:#17324D,stroke-width:3px;
+  classDef decision_actorAlgorithm fill:#FFF3CD,stroke:#3572B0,color:#594400,stroke-width:3px;
+  classDef decision_actorLLM fill:#FFF3CD,stroke:#7651A8,color:#594400,stroke-width:3px;
+  classDef stop_actorLLM fill:#FFCDD2,stroke:#7651A8,color:#762929,stroke-width:3px;
+  class EE_FACTS,EE_REGISTER,EE_STAGE,EE_VERIFY process_actorAlgorithm;
+  class EE_KIND decision_actorAlgorithm;
+  class EE_FIXED,EE_UNKNOWN,EE_PARTIAL decision_actorLLM;
+  class STOP stop_actorLLM;

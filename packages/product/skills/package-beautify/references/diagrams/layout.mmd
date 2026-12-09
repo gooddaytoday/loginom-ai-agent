@@ -1,0 +1,44 @@
+flowchart TD
+  %% Planning evidence: concrete whole proposal; nearest native stage proved separately; later pending; observations never approval.
+  SEMANTIC["Сначала смысловой review составных областей<br/>Shape/unknown не требуют раскрытия; ROOT показывает крупные области"]
+  TEXT["Написать содержательные заметки<br/>На основе авторского контекста и оговорок"]
+  SOURCE["Получить текущий проверенный источник<br/>Сверить его актуальность и согласованный объём"]
+  SIZE["Независимые размеры note/scope по тексту и графу<br/>До32 полных векторов, кеш/ink; широкая область не растягивает остальные<br/>При обычной геометрии компактную оценку текста сохраняет note_presentation"]
+  RESERVE["Оставить левую служебную полосу<br/>Во вложенной модели — место для выхода"]
+  NOTES["Общая заметка вверху слева рабочей области<br/>Остальные рамки в последовательном верхнем блоке"]
+  GRAPH["Граф ниже заметок, 64px horizontal occupied gap<br/>Порядок обоих endpoint ports; bounded оба среза до128 оценок"]
+  ALIGN["До3 безопасных вариантов + fallback, неизменные порты/связи<br/>Уникальный BODY envelope fanout/join, participating port-span; ветви снизу вверх"]
+  LONG["Строго более глубокая mainline прямая; longskip в проверенном коридоре<br/>BODY span больше usable graph band — верхний inlet, иначе центр"]
+  ROOT["Корень: компоненты на прямоугольной сетке<br/>Вложенные параллельные цепочки — отдельными рядами<br/>Обычная компактная раскладка: высота каждого ряда и проверка связей"]
+  ARCHIVE{"Настоящий архив доказанно не подключён?"}
+  DETACHED["Архив рядом с рабочим графом: right/below до5 кандидатов<br/>Заметки — препятствия, не anchor; exit/services/channels и бюджет сохраняются"]
+  PRESERVED["Связанный, неизвестный или сохранённый архив<br/>Соблюсти защиты дополнения; старые координаты не менять"]
+  CHECK["Численно проверить коллизии, навигацию и каналы заметок<br/>Сетку после alignment_offsets, group residual и текст; инверсии мягкие"]
+  LIMITS["Сообщить переполнение и ограничения<br/>Сохранённые области получают свой профиль проверки"]
+  NATIVE["Нативное открытие, маршрутизация и выполнение<br/>Остаются непроверенными офлайн"]
+  SEMANTIC --> TEXT
+  TEXT --> SOURCE
+  SOURCE --> SIZE
+  SIZE --> RESERVE
+  RESERVE --> NOTES
+  NOTES --> GRAPH
+  GRAPH --> ALIGN
+  ALIGN --> LONG
+  LONG --> ROOT
+  LONG --> ARCHIVE
+  ROOT --> ARCHIVE
+  ARCHIVE -->|да, новое размещение разрешено| DETACHED
+  ARCHIVE -->|нет или координаты должны сохраниться| PRESERVED
+  DETACHED --> CHECK
+  PRESERVED --> CHECK
+  CHECK --> LIMITS
+  LIMITS --> NATIVE
+
+  classDef process_actorLLM fill:#EAF2FF,stroke:#7651A8,color:#17324D,stroke-width:3px;
+  classDef process_actorAlgorithm fill:#EAF2FF,stroke:#3572B0,color:#17324D,stroke-width:3px;
+  classDef decision_actorAlgorithm fill:#FFF3CD,stroke:#3572B0,color:#594400,stroke-width:3px;
+  classDef decision_actorLLM fill:#FFF3CD,stroke:#7651A8,color:#594400,stroke-width:3px;
+  class SEMANTIC,TEXT process_actorLLM;
+  class SOURCE,SIZE,RESERVE,NOTES,GRAPH,ALIGN,LONG,ROOT,DETACHED,PRESERVED,CHECK process_actorAlgorithm;
+  class ARCHIVE decision_actorAlgorithm;
+  class LIMITS,NATIVE decision_actorLLM;

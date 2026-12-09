@@ -1,0 +1,81 @@
+flowchart TD
+  %% Planning evidence: concrete whole proposal; nearest native stage proved separately; later pending; observations never approval.
+  PD_FACTS["Один propose SOURCE --report NEW_PROPOSAL --compact<br/>Явно редакционная задача: --goal editorial; иначе структурная цель<br/>Весь пакет, полный отчёт на диске, планирование in_progress"]
+  PD_WORKLIST["На свежем сохранённом анализе прочитать нужные worklist и facets через detail_command_template<br/>Следовать next_offset; краткая сводка или конец страницы не доказывают покрытия<br/>Global control bounds и InputNode readiness до обещания caps"]
+  PD_PROJECT["Один порученный проект: роли, долги, исходный состав и цена границ<br/>Intact owner учитывает сохранность, не закрывает долг; healthy retain без искусственных изменений"]
+  PD_VIRTUAL_CUT["Сравнить варианты hierarchy/cut и маршруты flow<br/>ModelViews: замыкание по узлам с точными портами<br/>Выбранный состав: binding_sha256 в graph_cuts<br/>Свежий Structure preflight и actual inverse<br/>Для фиксированного публичного API: локальный конфликт лимита"]
+  PD_BLOCKED{"Доказано, что вся порученная работа заблокирована?<br/>Точный witness и полная область зависимости; local guard/unknown не доказательство; достигнутая цель — no-op"}
+  STOP["Остановлено по доказанному общему блокеру<br/>Назвать witness и зависимую область; результат не готов"]
+  PD_LOCAL_SCOPE["Только явно выбранный пользователем локальный объём<br/>Самостоятельное сужение требует доказанного блокера всей остальной работы"]
+  PD_COVERAGE{"Все объекты + каждый долг + каждая роль покрыты?<br/>Маршрут или точное limitation/consent/blocker extent; Для изменений: DAG + first validated + future obligations; иначе verified no-op/byte equality"}
+  PD_AGREE["Один конкретный конечный план, существенные последствия и ограничения<br/>Согласовать план один раз; поздние proofs перечислены"]
+  PD_SEARCH["search-boundary с явным scoped ID и budgets<br/>Exhaustion/state limit не доказывают невозможность"]
+  PD_SELECT["Backend candidate: semantic names/basis обязательны<br/>Public Structure + fresh bind/preflight отдельно"]
+  PD_PRESTAGE["Intent DAG: registered carrier первым; pure prestages отдельно<br/>Body до family; shared specialization до child inputs по original deliveries/uses"]
+  PD_NATIVE["Whole materialized unused Generic → fresh exact hierarchy_relocations для каждого переносимого owner (module/scope/id/group)<br/>Generic body → source_restructures; internal leaf Calc → catalog_relocations<br/>BaseNodeGuid: подтвердить локальную базу и сохранить её привязку<br/>Pin не permission; native proof refusal, context/lineage и catalog/views/identity/unknown guards обязательны; implicit ROOT identity: fresh promotion proof"]
+  PD_MODULES["Module overview: сгруппировать наблюдения; открыть нужные точные факты<br/>Отсутствующий раздел = unavailable; anchors не approval<br/>Explicit modules validate даёт JSON native facts"]
+  PD_PREPARE["Source-bound prepare по сохранённому анализу и выбранной операции<br/>Полные source-facts, authoring scaffold и точные argv; snapshot без write authority"]
+  PD_NOTES{"Editorial intent notes в выбранных scopes?"}
+  PD_NOTE_EFFECTS["Source-bound note_effects и note_display<br/>Сохранить версию формата и указать риск legacy-конвертации Markdown<br/>Новые GUID всех объектов заметок, включая пустые рамки<br/>Дословный текст с provenance, полное покрытие WorkFlow"]
+  PD_NOTE_CONSENT["Показать renewal исходных заметок и package-wide Markdown в одном плане<br/>После согласования агент выбирает технический флаг без повторных вопросов<br/>Требование сохранить GUID → исключить renewal из объёма"]
+  PD_NEXT["Ближайший DAG stage: sizing только его заметок, fresh bind/preflight<br/>Проверить technical valid и structural_admission отдельно<br/>Следующие proofs — по фактическим входам, позднее"]
+  PD_FINAL{"Final strict proof доступен?<br/>Все models/refs и registered alternatives; unknown API не zero"}
+  PD_PENDING["Concrete project + ограничения + named evidence obligations<br/>Будущие proofs pending не блокируют согласие; после него ближайший шаг"]
+  PD_PLAN_ONLY["Выдать один конкретный план с ближайшим проверенным этапом и будущими proofs<br/>Plan-only: без begin, stage/apply и сборки пакета"]
+  PD_DONE["По согласию — нужные этапы либо verified no-op; только ACTUAL checks закрывают цель<br/>Numeric forecast и unchanged XML этого не доказывают"]
+  PD_SAVED["Structure/Modules: planning-index всего пакета; node-facts/detail для текущих границ и неясных ролей<br/>Editorial: свежие полные individual facts после преобразования<br/>Global control bounds и InputNode readiness до обещания caps; unknown сохраняется"]
+  PD_AUTHOR["Явный authoring.json: только selection текущей operation + whole project/steps<br/>Полные keep/rename, тексты и basis — на свежем Editorial этапе<br/>Точные case refs и текстовые политики; без собственных компиляторов"]
+  PD_MATERIALIZE["prepare --authoring/--facts: native plan/choices и provenance автоматически<br/>Без ручных supplemental choices; semantic proof не автоматический"]
+  PD_FACTS --> PD_PREPARE
+  PD_PREPARE --> PD_SAVED
+  PD_SAVED --> PD_AUTHOR
+  PD_SAVED -->|не хватает фактов: адресная диагностика| PD_WORKLIST
+  PD_AUTHOR --> PD_MATERIALIZE
+  PD_WORKLIST -->|исходник или существенный контекст изменился: новый propose| PD_FACTS
+  PD_WORKLIST --> PD_BLOCKED
+  PD_BLOCKED -->|да: вся порученная работа доказанно блокирована| STOP
+  PD_BLOCKED -->|нет/неизвестно: адресный worklist и whole-package проект| PD_PROJECT
+  PD_BLOCKED -->|нет/неизвестно, явный локальный выбор пользователя| PD_LOCAL_SCOPE
+  PD_BLOCKED -->|нет: исходная цель уже достигнута, verified no-op/byte equality| PD_COVERAGE
+  PD_BLOCKED -->|явно редакционный объём доступен: prepare editorial без структурного поиска| PD_PREPARE
+  PD_LOCAL_SCOPE --> PD_PROJECT
+  PD_PROJECT -->|проект неполон: witness + guard + operator alternative + следующий запрос| PD_WORKLIST
+  PD_WORKLIST -->|сравнить варианты границы| PD_VIRTUAL_CUT
+  PD_VIRTUAL_CUT --> PD_PROJECT
+  PD_PROJECT --> PD_SEARCH
+  PD_SEARCH -->|native candidate| PD_SELECT
+  PD_SEARCH -->|supported prerequisites| PD_PRESTAGE
+  PD_SELECT --> PD_NATIVE
+  PD_PRESTAGE --> PD_NATIVE
+  PD_NATIVE --> PD_MODULES
+  PD_MODULES --> PD_PREPARE
+  PD_PRESENT["Прочитать generated proposal: явные module intents и текущие source/group refs<br/>Markdown + bindings созданы prepare; чтение перед одним согласием<br/>Конечные caps — цели; поздние proofs PENDING; LLM отвечает за смысл"]
+  PD_MATERIALIZE -->|legacy без proposal| PD_NOTES
+  PD_MATERIALIZE -->|proposal присутствует| PD_PRESENT
+  PD_PRESENT --> PD_NOTES
+  PD_NOTES -->|да| PD_NOTE_EFFECTS
+  PD_NOTE_EFFECTS --> PD_NOTE_CONSENT
+  PD_NOTE_CONSENT -->|включить последствия в единый план| PD_NEXT
+  PD_NOTES -->|нет: rename-layout или иной оператор| PD_NEXT
+  PD_NEXT -->|технически проверено; новые blockers исключены| PD_COVERAGE
+  PD_NEXT -->|новый или изменённый blocker: переработать проект| PD_PROJECT
+  PD_COVERAGE -->|нет: следующий адресный запрос по сохранённому анализу| PD_WORKLIST
+  PD_COVERAGE -->|да| PD_FINAL
+  PD_FINAL -->|нет| PD_PENDING
+  PD_FINAL -->|да| PD_AGREE
+  PD_PENDING --> PD_AGREE
+  PD_AGREE -->|запрошен только план| PD_PLAN_ONLY
+  PD_AGREE -->|исполнение согласовано| PD_DONE
+
+  classDef process_actorAlgorithm fill:#EAF2FF,stroke:#3572B0,color:#17324D,stroke-width:3px;
+  classDef process_actorLLM fill:#EAF2FF,stroke:#7651A8,color:#17324D,stroke-width:3px;
+  classDef decision_actorLLM fill:#FFF3CD,stroke:#7651A8,color:#594400,stroke-width:3px;
+  classDef stop_actorLLM fill:#FFCDD2,stroke:#7651A8,color:#762929,stroke-width:3px;
+  classDef process_actorUser fill:#EAF2FF,stroke:#667085,color:#17324D,stroke-width:3px;
+  classDef decision_actorAlgorithm fill:#FFF3CD,stroke:#3572B0,color:#594400,stroke-width:3px;
+  class PD_FACTS,PD_SEARCH,PD_PRESTAGE,PD_NATIVE,PD_MODULES,PD_PREPARE,PD_NOTE_EFFECTS,PD_NEXT,PD_DONE,PD_MATERIALIZE process_actorAlgorithm;
+  class PD_WORKLIST,PD_PROJECT,PD_VIRTUAL_CUT,PD_AGREE,PD_SELECT,PD_NOTE_CONSENT,PD_PENDING,PD_PLAN_ONLY,PD_SAVED,PD_AUTHOR,PD_PRESENT process_actorLLM;
+  class PD_BLOCKED,PD_COVERAGE decision_actorLLM;
+  class STOP stop_actorLLM;
+  class PD_LOCAL_SCOPE process_actorUser;
+  class PD_NOTES,PD_FINAL decision_actorAlgorithm;

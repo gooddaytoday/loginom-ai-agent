@@ -1,0 +1,75 @@
+flowchart TD
+  %% Planning evidence: concrete whole proposal; nearest native stage proved separately; later pending; observations never approval.
+  ALL["Рассмотреть каждый компонент"]
+  IN_SCOPE{"Archive разрешён в объёме задачи?<br/>Соблюсти явное исключение и редакционные ограничения"}
+  DEMAND{"Есть доказанный спрос?"}
+  REQUIRED["Экспорт, запись, просмотр или публикация<br/>Спрос следует доказанным портам"]
+  UNKNOWN["Спрос неизвестен<br/>Нет линий — не значит не нужен"]
+  BASIS{"Кандидат явно не нужен?"}
+  PROTECTED{"Защищён поставщик или контекст?"}
+  ELIG{"Полные доказательства и guards переноса пройдены?<br/>Точный source-bound T cut без required/pinned/unknown обходов"}
+  KNOWN["Явно ненужные кандидаты<br/>С конкретным основанием каждого выбора"]
+  OPTIONAL["Дополнительный допустимый набор: назначение или нужность не подтверждены<br/>Зависимости исследованы полностью; использования не обнаружено"]
+  LIMIT{"Пользователь ограничил Archive явно ненужными?"}
+  RECOMMEND["Рекомендовать один конкретный исследованный набор<br/>Явно ненужные и допустимые unknown; основания, сохранённые объекты и блокировки"]
+  CUT{"В предложении нужен точный разрыв входов?"}
+  CUT_ALLOWED{"Разрыв допускается текущими ограничениями пользователя?<br/>Явный no-cut имеет приоритет над прежним разрешением"}
+  CLEANUP{"Доказанно ненужная терминальная ветка с полным typed proof?<br/>Archive уже разрешён"}
+  CUT_AUTH{"Точный разрыв доказан и соответствует согласованной цели?"}
+  AUTH{"Общий план согласован и Archive входит в его объём?"}
+  AGREE{"Согласовать один конкретный план при отсутствии разрешения<br/>Перечислить Archive и точный cut с его последствиями"}
+  RECORD["Записать правдивое основание каждого выбора<br/>Исходный unknown demand и ограничения сохраняются"]
+  EXIST{"Архив уже существует?"}
+  NEW["Создать новый архив"]
+  APPEND_GUARD{"Один известный корневой архив<br/>Без наблюдения и коллизий?"}
+  APPEND["Добавить только новый блок<br/>Старые дерево, порядок и координаты сохранить"]
+  VERIFY["Проверить фактические объекты и связи<br/>Обратным переносом восстановить исходник"]
+  RETAIN["Сохранить объект и объяснить защиту<br/>Или выбрать другой поддержанный объём"]
+  ALL --> IN_SCOPE
+  IN_SCOPE -->|исключён или вне объёма| RETAIN
+  IN_SCOPE -->|в объёме| DEMAND
+  DEMAND -->|да| REQUIRED
+  DEMAND -->|нет| UNKNOWN
+  REQUIRED --> RETAIN
+  UNKNOWN --> PROTECTED
+  PROTECTED -->|да или неизвестно| RETAIN
+  PROTECTED -->|нет| ELIG
+  ELIG -->|нет| RETAIN
+  ELIG -->|да| BASIS
+  BASIS -->|да| KNOWN
+  BASIS -->|ненужность не установлена| OPTIONAL
+  KNOWN --> RECOMMEND
+  OPTIONAL --> LIMIT
+  LIMIT -->|да| RETAIN
+  LIMIT -->|нет| RECOMMEND
+  RECOMMEND --> CUT
+  CUT -->|нет| AUTH
+  CUT -->|да| CUT_ALLOWED
+  CUT_ALLOWED -->|нет, сохранить и объяснить ограничение| RETAIN
+  CUT_ALLOWED -->|да| CLEANUP
+  CLEANUP -->|да, порученный routine cleanup| AUTH
+  CLEANUP -->|нет, unknown/самостоятельный результат либо нет разрешения| CUT_AUTH
+  CUT_AUTH -->|да, продолжить в согласованном объёме| AUTH
+  CUT_AUTH -->|нет доказанного основания| RETAIN
+  AUTH -->|да, повторно не спрашивать| RECORD
+  AUTH -->|нет| AGREE
+  AGREE -->|конкретный общий план согласован| RECORD
+  AGREE -->|отказ или нет ответа| RETAIN
+  RECORD -->|точный объём переноса поручен| EXIST
+  EXIST -->|нет| NEW
+  EXIST -->|да| APPEND_GUARD
+  APPEND_GUARD -->|да| APPEND
+  APPEND_GUARD -->|нет| RETAIN
+  NEW --> VERIFY
+  APPEND --> VERIFY
+
+  classDef process_actorLLM fill:#EAF2FF,stroke:#7651A8,color:#17324D,stroke-width:3px;
+  classDef decision_actorLLM fill:#FFF3CD,stroke:#7651A8,color:#594400,stroke-width:3px;
+  classDef decision_actorAlgorithm fill:#FFF3CD,stroke:#3572B0,color:#594400,stroke-width:3px;
+  classDef process_actorAlgorithm fill:#EAF2FF,stroke:#3572B0,color:#17324D,stroke-width:3px;
+  classDef decision_actorUser fill:#FFF3CD,stroke:#667085,color:#594400,stroke-width:3px;
+  class ALL,KNOWN,OPTIONAL,RECOMMEND,RECORD process_actorLLM;
+  class IN_SCOPE,BASIS,LIMIT,CUT_ALLOWED,CLEANUP,CUT_AUTH,AUTH,RETAIN decision_actorLLM;
+  class DEMAND,UNKNOWN,PROTECTED,ELIG,CUT,EXIST,APPEND_GUARD decision_actorAlgorithm;
+  class REQUIRED,NEW,APPEND,VERIFY process_actorAlgorithm;
+  class AGREE decision_actorUser;

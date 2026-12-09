@@ -1,0 +1,39 @@
+flowchart TD
+  %% Planning evidence: concrete whole proposal; nearest native stage proved separately; later pending; observations never approval.
+  SOURCE["Собственный пакет, его хеш и метаданные внешних ссылок"]
+  HIERARCHY["Как есть: точная иерархия, порты и связи"]
+  FLOW["Виртуальный граф операций<br/>Доказанные identity-T швы; старые модели исследуются внутри"]
+  BARRIERS["Неизвестный mapping или контекст<br/>Конкретный barrier; cache columns не доказывают projection"]
+  REF_TYPE["Сохраняемый узел-ссылка<br/>Сверить поставщика и типы выходов для разреза"]
+  STEP["Доказанный nonidentity native mapping — semantic STEP<br/>Source identity + config XML/hash; без move/Archive разрешения"]
+  QUERIES["Выбрать адресные запросы к графу<br/>Для объяснения границ готовых результатов"]
+  QUERY_FACTS["Вычислить источники, потребителей и разрезы<br/>Вернуть факты и ограничения обхода"]
+  HUMAN["Полный semantic project и последовательность этапов<br/>Unknown API: named obligations, не generic refusal"]
+  PLAN["План ближайшего этапа на текущем источнике<br/>Размеры заметок уже объявлены"]
+  PREDICTION["Привязка и предварительные проверки<br/>Прогноз ближайшего результата"]
+  PLANNED["Планируемый граф: покрытие и точные будущие места"]
+  ACTUAL["После применения: проверить граф и фактические места"]
+  PURPOSE["Оценить соответствие исходной смысловой цели"]
+  SOURCE --> HIERARCHY
+  HIERARCHY --> FLOW
+  HIERARCHY --> BARRIERS
+  HIERARCHY --> STEP
+  HIERARCHY --> REF_TYPE
+  REF_TYPE --> QUERIES
+  STEP --> QUERIES
+  FLOW --> QUERIES
+  BARRIERS --> QUERIES
+  QUERIES --> QUERY_FACTS
+  QUERY_FACTS --> HUMAN
+  HUMAN --> PLAN
+  PLAN --> PREDICTION
+  PREDICTION --> PLANNED
+  PLANNED --> ACTUAL
+  ACTUAL --> PURPOSE
+
+  classDef process_actorAlgorithm fill:#EAF2FF,stroke:#3572B0,color:#17324D,stroke-width:3px;
+  classDef decision_actorAlgorithm fill:#FFF3CD,stroke:#3572B0,color:#594400,stroke-width:3px;
+  classDef process_actorLLM fill:#EAF2FF,stroke:#7651A8,color:#17324D,stroke-width:3px;
+  class SOURCE,HIERARCHY,FLOW,REF_TYPE,STEP,QUERY_FACTS,PREDICTION,PLANNED,ACTUAL process_actorAlgorithm;
+  class BARRIERS decision_actorAlgorithm;
+  class QUERIES,HUMAN,PLAN,PURPOSE process_actorLLM;

@@ -1,0 +1,84 @@
+flowchart TD
+  %% Planning evidence: concrete whole proposal; nearest native stage proved separately; later pending; observations never approval.
+  INPUT["Исходный сценарий и поручение"]
+  ANALYZE["Один compact propose по фактическому SOURCE<br/>Весь пакет; явный editorial goal только по поручению"]
+  MEANING["Порученный semantic project и source-witness intent DAG<br/>Для необходимых изменений — непустые IDs и проверка ближайшего этапа; иначе verified no-op"]
+  LOCAL_SCOPE["Явный локальный выбор пользователя<br/>Не автоматический fallback из-за одного guard"]
+  PROJECT_READY{"Готов весь порученный проект?<br/>Объекты + долги + роли; для изменений DAG/first validated/future obligations, иначе verified no-op/byte equality"}
+  SUPPORT{"Доказано, что вся порученная работа заблокирована?<br/>Точный witness и полная область зависимости; local guard/unknown не доказательство; достигнутая цель — no-op"}
+  AGREE["Представить один конкретный план после исследования<br/>Ближайший этап проверен; согласовать общий план один раз"]
+  STAGE["Выполнить следующий проверенный этап<br/>Свежий источник, prepare и допуск; долгие команды по одной"]
+  CHECK{"Сохранность подтверждена?<br/>Критерии этапа оценены?"}
+  SEMANTIC{"Изменения соответствуют порученному объёму?<br/>Редакционный объём/no-op не требует новой декомпозиции"}
+  CORRECT["Классифицировать отказ и подготовить допустимое продолжение<br/>Безопасная косметика до apply: пропуск; иная диагностика: до3 попыток на step ID"]
+  READY{"Порученная цель и обязательные результаты/геометрия/маршруты проверены?<br/>Все обещанные шаги учтены?"}
+  DECOMPOSITION{"Фактическая смысловая декомпозиция по лучшему исследованному проекту проверена?"}
+  COMPLETE["Готово: результат порученного объёма доставлен<br/>Редакционный объём/no-op: без заявления новой декомпозиции"]
+  PARTIAL["Ограничение раскрыто в согласованном плане<br/>Косметика после декомпозиции; partial_original_goal остаётся partial"]
+  STOP["Остановлено<br/>Результат не готов к выдаче"]
+  DELIVER["Повторно проверить сохранность и исходную цель<br/>Подтвердить фактический пакет, отчёт и две ссылки"]
+  PARTIAL_EXIT["Частичный результат доставлен<br/>Принятое ограничение указано"]
+  INPUT --> ANALYZE
+  WF_PREPARE["Выданный prepare: ближайшая операция и source-facts/authoring scaffold"]
+  WF_FACTS["Structure/Modules: planning-index + адресные полные facts; только current selection + whole project<br/>Editorial: fresh full individual facts на transformed head<br/>Worklist/inspect — адресная диагностика при нехватке фактов"]
+  WF_AUTHOR["Явный authoring.json: смысловые решения, note homes и основания; точные case refs<br/>Preview заметок до bind; terminal/completion роли по фактам"]
+  WF_COMPILE["prepare --authoring/--facts → native plan/choices и provenance"]
+  WF_PROOF["Ближайший sizing/check-results/bind/preflight; поздние proofs pending<br/>Самостоятельная проверка смысла по исходным фактам до согласования"]
+  ANALYZE --> WF_PREPARE
+  WF_PREPARE --> WF_FACTS
+  WF_FACTS --> WF_AUTHOR
+  WF_AUTHOR --> WF_COMPILE
+  WF_COMPILE --> WF_PROOF
+  WF_PROOF --> SUPPORT
+  SUPPORT -->|да: вся порученная работа доказанно блокирована| STOP
+  SUPPORT -->|нет/неизвестно: адресный worklist и whole-package проект| MEANING
+  SUPPORT -->|нет/неизвестно, явный локальный выбор пользователя| LOCAL_SCOPE
+  SUPPORT -->|нет: исходная цель уже достигнута, verified no-op/byte equality| PROJECT_READY
+  LOCAL_SCOPE --> MEANING
+  MEANING --> PROJECT_READY
+  PROJECT_READY -->|нет: исследование pending, продолжить worklist| ANALYZE
+  PROJECT_READY -->|да| AGREE
+  AGREE -->|нужны изменения| STAGE
+  AGREE -->|согласованный verified no-op: цель и byte equality проверены| READY
+  STAGE --> CHECK
+  STAGE -->|известный безопасный косметический отказ sizing/bind/preflight до apply| CORRECT
+  STAGE -->|pending или неизвестный исход: check и сохранить work; нарушение сохранности: STOP/recovery| STOP
+  CHECK -->|да, критерии выполнены| SEMANTIC
+  CHECK -->|корректный промежуточный результат с продолжением| SEMANTIC
+  SEMANTIC -->|да| READY
+  SEMANTIC -->|нужна переработка| CORRECT
+  CHECK -->|иная исправимая диагностика качества| CORRECT
+  CHECK -->|нарушение источника или сохранности: STOP/recovery| STOP
+  CORRECT -->|есть допустимая коррекция| STAGE
+  CORRECT -->|безопасно убрана косметика: остаток плана заново sizing/bind/preflight| STAGE
+  CORRECT -->|весь шаг неподдержанная косметика, обязательная геометрия не пропущена| READY
+  CORRECT -->|лимит исчерпан| STOP
+  READY -->|нужен следующий этап| STAGE
+  READY -->|общее улучшение| DECOMPOSITION
+  READY -->|явный редакционный объём выполнен или no-op: цель и равенство байтов проверены| DELIVER
+  DECOMPOSITION -->|декомпозиция проверена, все обещания выполнены| DELIVER
+  DECOMPOSITION -->|декомпозиция проверена, принято только косметическое ограничение| PARTIAL
+  DECOMPOSITION -->|цель не доказана| STOP
+  READY -->|доказанный частичный объём в пределах плана| PARTIAL
+  READY -->|непринятый пробел| STOP
+  PARTIAL --> DELIVER
+  DELIVER -->|цель достигнута и выдача подтверждена| COMPLETE
+  DELIVER -->|принята частичная цель и выдача подтверждена| PARTIAL_EXIT
+  DELIVER -->|выдача не подтверждена| STOP
+
+  classDef process_actorUser fill:#EAF2FF,stroke:#667085,color:#17324D,stroke-width:3px;
+  classDef process_actorAlgorithm fill:#EAF2FF,stroke:#3572B0,color:#17324D,stroke-width:3px;
+  classDef process_actorLLM fill:#EAF2FF,stroke:#7651A8,color:#17324D,stroke-width:3px;
+  classDef decision_actorLLM fill:#FFF3CD,stroke:#7651A8,color:#594400,stroke-width:3px;
+  classDef decision_actorUser fill:#FFF3CD,stroke:#667085,color:#594400,stroke-width:3px;
+  classDef decision_actorAlgorithm fill:#FFF3CD,stroke:#3572B0,color:#594400,stroke-width:3px;
+  classDef success_actorLLM fill:#C8E6C9,stroke:#7651A8,color:#194D29,stroke-width:3px;
+  classDef stop_actorLLM fill:#FFCDD2,stroke:#7651A8,color:#762929,stroke-width:3px;
+  class INPUT,LOCAL_SCOPE process_actorUser;
+  class ANALYZE,STAGE,WF_PREPARE,WF_COMPILE,WF_PROOF process_actorAlgorithm;
+  class MEANING,CORRECT,DELIVER,WF_FACTS,WF_AUTHOR process_actorLLM;
+  class PROJECT_READY,SUPPORT,SEMANTIC,DECOMPOSITION,PARTIAL,PARTIAL_EXIT decision_actorLLM;
+  class AGREE decision_actorUser;
+  class CHECK,READY decision_actorAlgorithm;
+  class COMPLETE success_actorLLM;
+  class STOP stop_actorLLM;

@@ -1,0 +1,22 @@
+flowchart TD
+  %% Planning evidence: concrete whole proposal; nearest native stage proved separately; later pending; observations never approval.
+  RF_NATIVE["ROOT native Ref → narrow identity carrier<br/>Полный actual fanout и точный исходный binding"]
+  RF_BIRTH{"Fresh sealed managed replay:<br/>carrier proof new_refs birth stage/hash + current ledger location?"}
+  RF_COND["Standalone validate/bind: conditional<br/>generated_provenance_verified=false; apply LINEAGE_REQUIRED"]
+  RF_GROUP["Explicit reference_output_forwardings<br/>Только выбранные Ref; carrier/source/public owner/callers на месте"]
+  RF_ROUTE["Настоящий OutputNode → прежний consumer input<br/>Все original delivery IDs/payload; shared endpoint = один output"]
+  RF_TRANSIT["Точный ROOT N-selected+groups <= N; original raw остаются<br/>Inherited debt pending; новые группы strict 10/5/4 + scope limits"]
+  RF_ACTUAL["Actual inverse и fresh upstream replay<br/>Каждый historical stage: source/actual evaluator; inherited debt pending, counts честные"]
+  RF_NATIVE --> RF_BIRTH
+  RF_BIRTH -->|нет managed evidence| RF_COND
+  RF_BIRTH -->|да| RF_GROUP
+  RF_GROUP --> RF_TRANSIT
+  RF_TRANSIT --> RF_ROUTE
+  RF_ROUTE --> RF_ACTUAL
+
+  classDef process_actorAlgorithm fill:#EAF2FF,stroke:#3572B0,color:#17324D,stroke-width:3px;
+  classDef decision_actorAlgorithm fill:#FFF3CD,stroke:#3572B0,color:#594400,stroke-width:3px;
+  classDef process_actorLLM fill:#EAF2FF,stroke:#7651A8,color:#17324D,stroke-width:3px;
+  class RF_NATIVE,RF_COND,RF_ROUTE,RF_TRANSIT,RF_ACTUAL process_actorAlgorithm;
+  class RF_BIRTH decision_actorAlgorithm;
+  class RF_GROUP process_actorLLM;

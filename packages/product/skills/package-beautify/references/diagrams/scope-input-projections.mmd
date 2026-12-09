@@ -1,0 +1,20 @@
+flowchart TD
+  %% Planning evidence: concrete whole proposal; nearest native stage proved separately; later pending; observations never approval.
+  SI_FACTS["Точный scoped owner InputNode и full identity-T schema"]
+  SI_CHOOSE["Отдельный scope_input_projections stage<br/>Private selector; retained source требует initial verified policy"]
+  SI_PROOF["Fresh private/all-XML/context proof<br/>Parent API, outer feed, Sync и computation неизменны"]
+  SI_BUILD["Native identity carrier + Ref + nonactivating binding<br/>Изменить только выбранные current delivery sources"]
+  SI_INVERSE["ACTUAL complete members/index/cache proof<br/>Unit agreement + direct XY adapter + full actual inverse"]
+  SI_GROUP["Следующий Structure: carrier upstream, Ref + все consumers downstream<br/>Fresh native schema/feed trace и logical DAG"]
+  SI_FINAL["Fresh canonical stage/ledger/current-route replay<br/>Modules/Editorial; только generated empty allowance, caps неизменны"]
+  SI_FACTS --> SI_CHOOSE
+  SI_CHOOSE --> SI_PROOF
+  SI_PROOF --> SI_BUILD
+  SI_BUILD --> SI_INVERSE
+  SI_INVERSE --> SI_GROUP
+  SI_GROUP --> SI_FINAL
+
+  classDef process_actorAlgorithm fill:#EAF2FF,stroke:#3572B0,color:#17324D,stroke-width:3px;
+  classDef process_actorLLM fill:#EAF2FF,stroke:#7651A8,color:#17324D,stroke-width:3px;
+  class SI_FACTS,SI_PROOF,SI_BUILD,SI_INVERSE,SI_GROUP,SI_FINAL process_actorAlgorithm;
+  class SI_CHOOSE process_actorLLM;

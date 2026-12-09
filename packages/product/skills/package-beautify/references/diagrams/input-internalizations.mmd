@@ -1,0 +1,39 @@
+flowchart TD
+  %% Planning evidence: concrete whole proposal; nearest native stage proved separately; later pending; observations never approval.
+  PI_FACTS["Широкие входы private scoped consumer<br/>Existing narrow Ref или ordinary direct T delivery"]
+  PI_CHOOSE["Самостоятельно выбрать input_internalizations<br/>Output carrier при необходимости — отдельный предыдущий этап"]
+  PI_PRIVATE{"Outer API приватен, materialized, без reuse/public/unknown?<br/>Retained source: исходный source_structure_policy=verified"}
+  PI_VIEWS["Own ModelViews definition: exact unresolved observation и unique all-XML identity<br/>Closed typed native inner→viewer Link; весь subtree сохраняет inverse"]
+  PI_KIND{"Выбран references или deliveries?<br/>Смешанный план: только непересекающиеся inputs"}
+  PI_DIRECT{"Direct ordinary output + полный identity-T receiver доказаны?<br/>Точный module/scope/node/port; исходный producer остаётся"}
+  PI_CREATE["Один carrier и Ref/binding на доставку или группу 2–4 T-выходов одного producer<br/>Отдельные порты и feed для каждой доставки"]
+  PI_PROOF{"Каждый выбранный Ref целиком доказан?<br/>Wired carrier, binding, все feeds и inner uses, нет observers"}
+  PI_RETAIN["Оставить весь неподдержанный Ref с зависимостями<br/>Проверить независимые Ref отдельно"]
+  PI_MOVE["Переместить те же Ref и binding внутрь consumer<br/>Сохранить GUID, targets, Links и computation/control"]
+  PI_REMOVE["Удалить только доказанные deliveries и четыре input records<br/>Scoped aliases: отдельный native owner и повторное all-XML доказательство<br/>Fresh full actual inverse + exact parent/inner scopes и node sets"]
+  PI_NEXT["Новый source-bound Structure и Modules<br/>Ledger отслеживает current targets каждого original route"]
+  PI_FINAL["Fresh stage/inverse/ledger и каждый actual Ref → carrier → original endpoint<br/>Direct: generated-only empty_group exemption + distinct counts<br/>После Structure/Modules: точный текущий output terminal, caps неизменны"]
+  PI_PENDING["Назвать точный guard<br/>Исходная цель остаётся pending"]
+  PI_FACTS --> PI_CHOOSE
+  PI_CHOOSE --> PI_PRIVATE
+  PI_PRIVATE -->|да| PI_VIEWS
+  PI_VIEWS --> PI_KIND
+  PI_KIND -->|references| PI_PROOF
+  PI_KIND -->|deliveries| PI_DIRECT
+  PI_DIRECT -->|да| PI_CREATE
+  PI_DIRECT -->|нет| PI_PENDING
+  PI_CREATE --> PI_REMOVE
+  PI_PRIVATE -->|нет| PI_PENDING
+  PI_PROOF -->|да| PI_MOVE
+  PI_PROOF -->|нет| PI_RETAIN
+  PI_RETAIN --> PI_CHOOSE
+  PI_MOVE --> PI_REMOVE
+  PI_REMOVE --> PI_NEXT
+  PI_NEXT --> PI_FINAL
+
+  classDef process_actorAlgorithm fill:#EAF2FF,stroke:#3572B0,color:#17324D,stroke-width:3px;
+  classDef process_actorLLM fill:#EAF2FF,stroke:#7651A8,color:#17324D,stroke-width:3px;
+  classDef decision_actorAlgorithm fill:#FFF3CD,stroke:#3572B0,color:#594400,stroke-width:3px;
+  class PI_FACTS,PI_VIEWS,PI_CREATE,PI_MOVE,PI_REMOVE,PI_NEXT,PI_FINAL process_actorAlgorithm;
+  class PI_CHOOSE,PI_RETAIN,PI_PENDING process_actorLLM;
+  class PI_PRIVATE,PI_KIND,PI_DIRECT,PI_PROOF decision_actorAlgorithm;
