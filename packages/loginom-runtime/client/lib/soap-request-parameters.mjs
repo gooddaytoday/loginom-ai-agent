@@ -18,12 +18,12 @@ export const soapResponseSchema=setting({
   mode:choice('unset','named'),
   zone_id:{...text(),description:'Native zone ID or label in named mode.'},
  },'Zone for SOAP date/time values without an offset.', ['mode']),
- repeat_parent_values:flag('Repeat single parent values across child rows. False leaves them on the first row.'),
- xsd_validation:describedChoice(['relaxed','strict'],'Relaxed parsing or full response validation against the WSDL XSD.'),
+ repeat_parent_values:flag('Repeat parent values across child rows.'),
+ xsd_validation:describedChoice(['relaxed','strict'],'Validate against the WSDL XSD in strict mode.'),
  composite_names:flag('Use compound technical names for XML output fields.'),
- composite_labels:flag('Use XML paths in output labels. False uses leaf labels.'),
+ composite_labels:flag('Use XML paths in output labels.'),
  label_separator:describedChoice(['dot','pipe','space','hyphen','underscore'],'Separator for enabled composite labels.'),
-},'Response and fault parsing. Unspecified fields retain their settings.');
+},'Response and fault parsing.');
 export const soapDiagnosticsSchema=setting({
  produce_error_descriptions:flag('ErrorDesc defaults on. Set false only if explicitly asked to remove it.'),
  produce_raw_output:flag('RawOutput defaults off. Set true only on an explicit request for raw response/XML.'),
@@ -47,27 +47,34 @@ const fileRef=object({kind:choice('storage','verified_delivery'),server_source_r
 const fileSource=object({kind:choice('file'),source:fileRef});
 const wsdlSource=object({kind:choice('url','file'),url:text(2048),source:fileRef},['kind']);
 const switchSource=source=>object({mode:choice('off','on'),source},['mode']);
+const authModes=['none','username_password','basic','oauth_token','client_certificate_files'];
+// Field bounds are checked in validate; the published schema stays compact.
+const auth=(...extra)=>object({mode:choice(...authModes,...extra),username:{type:'string'},secret:{type:'string',maxLength:4096},certificate_path:{type:'string'},key_path:{type:'string'}},['mode']);
 const connection=object({
  name:text(120),
  wsdl_url:{...text(2048),description:'Legacy HTTP(S) URL. Prefer wsdl.'},
- wsdl:{...wsdlSource,description:'Main WSDL from an HTTP(S) URL or a verified file.'},
+ wsdl:wsdlSource,
  reserve_wsdl:switchSource(wsdlSource),
  wsdl_xslt:switchSource(fileSource),
  label:object({mode:choice('automatic','custom'),text:text(5000)},['mode']),
  comment:comment(100000),
+ wsdl_auth:auth(),
+ operation_auth:auth('same_as_wsdl'),
+ verify_server_certificate:{type:'boolean'},
+ connect_timeout_ms:{type:'integer',minimum:1,maximum:3600000},
 },['name']);
 export const soapRequestParametersSchema=object({soap:{...object({
  connection,
- operation:{...operation,description:'Exact WSDL names. Only soap_1_1 is supported on Loginom 7.4.2.'},
- request:object({kind:{type:'string',enum:requestKinds},group_field:{...text(),description:'Technical name of a String or Integer column on table input 0. Group adjacent equal IDs without converting their type.'},timezone:{type:'string',enum:timezones,description:'Request Date/Time serialization. omit = no timezone; omit_date = omit only for Date; always = include for Date and DateTime. Omission retains native setting.'}},['kind']),
- input_mapping:{...list(object({path:text(512),field:text()})),description:'Complete input mapping: WSDL path to technical input field; [] for a parameterless operation.'},
+ operation:{...operation,description:'Wizard tree names. Binding is the level under port. SOAP 1.1.'},
+ request:object({kind:{type:'string',enum:requestKinds},group_field:{...text(),description:'Technical name of a String or Integer column on input 0.'},timezone:{type:'string',enum:timezones,description:'Request offset: omit, omit_date (Date only), always. Omission retains setting.'}},['kind']),
+ input_mapping:{...list(object({path:text(512),field:text()})),description:'Map WSDL paths to technical field names.'},
  output_fields:{...fields,description:'Response leaves in native order. Use > between path segments.'},
  fault_fields:{...fields,description:'SOAP fault leaf paths. [] clears. Omit to keep.'},
- headers:{...list(object({name:{...text(128),pattern:headerPattern},value:{type:'string',maxLength:2048,pattern:'^[^\\u0000-\\u001f\\u007f]*$'}}),32),description:'Replace custom literal HTTP headers. [] clears. Omit to retain. No credential or SOAP transport headers.'},
+ headers:{...list(object({name:{...text(128),pattern:headerPattern},value:{type:'string',maxLength:2048,pattern:'^[^\\u0000-\\u001f\\u007f]*$'}}),32),description:'Literal HTTP headers. [] clears. No credentials or transport headers.'},
  response:soapResponseSchema,diagnostics:soapDiagnosticsSchema,
- comment:{...comment(100000),description:'Node Markdown comment. Empty clears it.'},
- log_row_count:{type:'boolean',description:'Log output row counts on node activation.'},
- },['connection','operation','request','input_mapping','output_fields']),description:'Native SOAP settings. Existing node with parameters:{} executes saved settings.'}},[]);
+ comment:comment(100000),
+ log_row_count:{type:'boolean'},
+ },['connection','operation','request','input_mapping','output_fields']),description:'SOAP settings.'}},[]);
 
 const need=(ok,message)=>{if(!ok)throw Error('SOAP request: '+message);};
 function shape(value,schema,path){
@@ -81,10 +88,11 @@ function shape(value,schema,path){
  }else if(schema.type==='array'){
   need(Array.isArray(value)&&value.length<=schema.maxItems,path+' must be a bounded list');
   value.forEach((v,i)=>shape(v,schema.items,path+'['+i+']'));
+ }else if(schema.type==='integer'){
+  need(Number.isSafeInteger(value)&&value>=schema.minimum&&value<=(schema.maximum??Number.MAX_SAFE_INTEGER),
+   path+(schema.maximum===undefined?' must be a positive safe integer':' must be an integer from '+schema.minimum+' to '+schema.maximum));
  }else if(schema.type==='boolean'){
   need(typeof value==='boolean',path+' must be a boolean');
- }else if(schema.type==='integer'){
-  need(Number.isSafeInteger(value)&&value>=schema.minimum,path+' must be a positive safe integer');
  }else{
   const pattern=schema.pattern?new RegExp(schema.pattern):/^[^\x00-\x1f\x7f]*$/;
   need(typeof value==='string'&&value.length<=(schema.maxLength??512)&&(!schema.minLength||value.trim().length>0)&&pattern.test(value),path+' must be a bounded string');
@@ -93,6 +101,8 @@ function shape(value,schema,path){
 }
 export function validateSoapRequestParameters(parameters,mode,request,storageDirectories){
  need(mode==='operation','only operation mode is supported');
+ for(const key of ['wsdl_auth','operation_auth'])need(parameters?.soap?.connection?.[key]?.mode!=='client_certificate_store',
+  'connection.'+key+'.mode client_certificate_store is unavailable: the Linux Loginom certificate store is empty; use client_certificate_files');
  shape(parameters,soapRequestParametersSchema,'parameters');
  need(request.inputs.length<=1&&request.inputs.every(i=>i.input===0),'only data table input 0 is supported');
  need(!request.variable_inputs?.length,'SOAP variable inputs are unsupported');
@@ -148,6 +158,22 @@ export function validateSoapRequestParameters(parameters,mode,request,storageDir
    need(source.source===undefined&&url&&['http:','https:'].includes(url.protocol)&&!url.username&&!url.password&&!url.hash,
     'WSDL requires an HTTP(S) URL without credentials or fragment');
   }
+ }
+ for(const key of ['wsdl_auth','operation_auth']){
+  const access=connection[key];
+  if(!access)continue;
+  const fields={username_password:['username','secret'],basic:['username','secret'],oauth_token:['secret'],
+   client_certificate_files:['certificate_path','key_path','secret']}[access.mode]??[];
+  for(const field of ['username','secret','certificate_path','key_path'])
+   need(fields.includes(field)||access[field]===undefined,'connection.'+key+'.'+field+' is not used by mode '+access.mode);
+  for(const field of fields.filter(field=>field!=='secret'||access.mode!=='client_certificate_files'))
+   need(access[field]!==undefined,'connection.'+key+'.'+field+' is required by mode '+access.mode);
+  for(const field of fields)need(access[field]===undefined||access[field].trim()&&access[field].length<=(field==='secret'?4096:field==='username'?256:128),
+   'connection.'+key+'.'+field+' must be a non-empty bounded string');
+  // Exact Loginom file storage paths; the files are not downloaded.
+  for(const [field,extension] of [['certificate_path',/\.(?:pem|crt|cer|der|pfx|p12)$/i],['key_path',/\.(?:pem|key)$/i]])
+   need(access[field]===undefined||access[field].startsWith('/')&&!access[field].startsWith('//')&&!/[\\:*?%#\x00-\x1f\x7f]/.test(access[field])
+    &&!access[field].split('/').includes('..')&&extension.test(access[field]),'connection.'+key+'.'+field+' must be an absolute Loginom storage path with a certificate or key extension');
  }
  if(connection.label)need((connection.label.mode==='custom')===(connection.label.text!==undefined),
   'custom connection label requires text; automatic label must omit text');

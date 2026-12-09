@@ -1,0 +1,49 @@
+{
+  "package_path": "{{PACKAGE_PATH}}",
+  "nodes": [
+    {
+      "type": "imports.text"
+    },
+    {
+      "type": "integration.soap_request",
+      "label": "Сумма: логин"
+    }
+  ],
+  "outputs": [
+    {
+      "output_node_type": "integration.soap_request",
+      "output_node_label": "Сумма: логин",
+      "output_port": 0,
+      "ordered": true,
+      "columns": [
+        {
+          "name": "RequestID",
+          "type": "integer",
+          "label": "Идентификатор запроса"
+        },
+        {
+          "name": "Total",
+          "type": "integer",
+          "label": "SumResponse.Total"
+        },
+        {
+          "name": "RequestId_1",
+          "type": "string",
+          "label": "SumResponse.RequestId"
+        }
+      ],
+      "rows": [
+        {
+          "RequestID": 0,
+          "Total": 7,
+          "RequestId_1": "R1"
+        },
+        {
+          "RequestID": 1,
+          "Total": 35,
+          "RequestId_1": "R2"
+        }
+      ]
+    }
+  ]
+}

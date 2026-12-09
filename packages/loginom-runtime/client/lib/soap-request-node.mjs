@@ -57,6 +57,17 @@ async function resolveSoapConnection(connection,options){
  return result;
 }
 
+// Passwords, tokens and key passwords reach only the browser procedure: the
+// journaled step action and every readback omit them.
+// The operation wizard step is journaled as well; it never needs the secrets.
+export const soapConfigureSettings=soap=>({...soap,connection:splitSoapSecrets(soap.connection).connection});
+
+export function splitSoapSecrets(connection){
+ const result=structuredClone(connection),secrets={};
+ for(const key of ['wsdl_auth','operation_auth'])if(result[key]?.secret!==undefined){secrets[key]=result[key].secret;delete result[key].secret;}
+ return {connection:result,secrets};
+}
+
 export function createSoapRequestNodeSupport(config){
  const handler={type:'integration.soap_request',mode:'operation',revision:'soap-request-operation-v1',
   parameterSchema:soapRequestParametersSchema,validate:(parameters,mode,request)=>validateSoapRequestParameters(parameters,mode,request,config.storageDirectories),readback:soapRequestReadback,
@@ -109,8 +120,8 @@ export function createSoapRequestNodeSupport(config){
       inactiveSource:source=>preflightInactiveTabularSource(options,source,{label,resolve,
        sourceIcons:['bg-vendor-icon-importtextfile','bg-vendor-icon-calcdata']})});
     }
-    const resolved=await resolveSoapConnection(soap.connection,options);
-    const result=await step(ctx,'connection',makeSoapConnectionCode,{connection:resolved,...(request.target.kind==='existing'?{existing_target:request.target.ref}:{})});
+    const {connection:resolved,secrets}=splitSoapSecrets(await resolveSoapConnection(soap.connection,options));
+    const result=await step(ctx,'connection',task=>makeSoapConnectionCode({...task,secrets}),{connection:resolved,...(request.target.kind==='existing'?{existing_target:request.target.ref}:{})});
     connection=result.connection;
     return result;
    },
@@ -129,7 +140,7 @@ export function createSoapRequestNodeSupport(config){
    },
    async configure(_,p,{request}){
     const ctx={document_id:request.document_id,workflow_ref:request.workflow_ref,node:options.operation.nodeApply.node,deadline:options.operation.deadline};
-    const result=await step(ctx,'configure',makeSoapWizardCode,{...p.soap,input_schema:inputSchema});
+    const result=await step(ctx,'configure',makeSoapWizardCode,{...soapConfigureSettings(p.soap),input_schema:inputSchema});
     return {...result,configuration:{...result.configuration,connection}};
    }
   }).nodeApplyDriverFactory(options);
