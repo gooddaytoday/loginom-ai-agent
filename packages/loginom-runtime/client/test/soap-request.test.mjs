@@ -1,10 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import vm from 'node:vm';
 import {describeNodeTypes,NODE_TYPES} from '../lib/node-contracts.mjs';
 import {createCandidateNodeSupport} from '../lib/node-support.mjs';
 import {validateNodeApplyRequest} from '../lib/node-apply.mjs';
 import {isUnchangedTransformExecution} from '../lib/node-read-contract.mjs';
 import {dispatchNodeApi,nodeApiTools,validateNodeApplyEnvelope} from '../lib/node-api.mjs';
+import {soapWizardCapability} from '../lib/soap-request.mjs';
 
 const type='integration.soap_request';
 const ref={document_id:'document',workflow_id:'flow',node_id:'soap'};
@@ -16,6 +18,68 @@ const call=()=>({operation_id:'soap-test',contract_revision:'1.0.0',document_id:
   input_mapping:[],output_fields:['Response>Item>Name'],fault_fields:['Fault>faultstring']}},
  read:{ports:[0,1,2],sample_rows:10,require_exact_numbers:true},budgets:{configure_ms:1000,execute_ms:1000,total_ms:2000}});
 const admit=request=>validateNodeApplyRequest(request,createCandidateNodeSupport({targetOrigin:'https://app.loginom.ai',targetBuild:'7.4.2'}).nodeApplyHandlers);
+
+function observedMethodPage({connected=false,pointerEvents='none'}={}){
+ const root='MF;TF-1;WizrdMCF',method=root+';RequestMethodWizard',mouse=[];
+ const connect=method+';btnConnect',operation=method+';colChecker_0>Countries>CountriesSoap>CountriesSoap>ListCountries(inputoutput)';
+ const element=tid=>({id:tid,getAttribute:key=>key==='data-tid'?tid:null,contains:()=>true});
+ const wizard=element(root),view=element(method),tree=element(method+';trpServices');
+ const row={querySelectorAll:()=>[]};
+ let selected=false,connecting=false,now=0;
+ const cell=tid=>Object.assign(element(tid),{checkVisibility:()=>true,closest:selector=>selector==='[data-recordid]'?row:null,
+  matches:()=>false,querySelector:()=>tid===operation&&selected,textContent:''});
+ const services=[cell(operation),cell(operation.replaceAll('CountriesSoap','CountriesSoap12'))];
+ view.querySelectorAll=()=>connected?services:[];
+ const controller={FView:{el:{dom:wizard}},FCardLayout:{getActiveItem:()=>({el:{dom:view}})}};
+ const evaluate=(fn,args)=>vm.runInNewContext('('+fn.toString()+')',{
+  getComputedStyle:()=>({pointerEvents}),
+  Ext:{getCmp:()=>({el:{dom:tree},disabled:!connected,getXType:()=> 'treepanel'})},
+  bg:{app:{Application:{FInstance:{FMainForm:{Items:{Workspace:{getActiveTab:()=>({Controller:{FController:controller}})}}}}}}}
+ })(...args);
+ const page={
+  evaluate:async()=>true,
+  waitForTimeout:async ms=>{now+=ms;if(connecting&&now>=160)connected=true;},
+  locator(selector){
+   if(selector.startsWith('.x-mask'))return {evaluateAll:async(fn,arg)=>evaluate(fn,[connected?[]:[{parentElement:tree,matches:s=>s==='.x-mask'}],arg])};
+   const tid=JSON.parse(selector.slice('[data-tid='.length,-1));
+   return {
+    count:async()=>1,isVisible:async()=>true,isEnabled:async()=>!connected,
+    innerText:async()=>connected?'Подключено':connecting?'Подключение...':'Подключить',scrollIntoViewIfNeeded:async()=>{},
+    evaluate:async(fn,arg)=>tid===root||tid===method?evaluate(fn,[tid===root?wizard:view,arg]):{x:tid,y:0}
+   };
+  },
+  mouse:{click:async tid=>{
+   mouse.push(tid);
+   if(tid===connect){connecting=true;return;}
+   if(tid===operation){assert.equal(connected,true);selected=true;return;}
+   assert.equal(tid,root+';btnNext');assert.equal(selected,true);
+   throw Error('reached request settings');
+  }}
+ };
+ const binding={document_id:'document',workflow_ref:{prefix:'MF;TF-1',workflow_id:'flow'},node:{node_id:'soap'}};
+ const task={...binding,deadline:560,operation:{service:'Countries',port:'CountriesSoap',binding:'CountriesSoap',name:'ListCountries'}};
+ const readContext=async()=>({verified:true,surface:'wizard',document_id:'document',workflow_id:'flow',node_id:'soap'});
+ const run=vm.runInNewContext('('+soapWizardCapability.toString()+')',{Date:{now:()=>now}});
+ return {run:()=>run(page,task,readContext),mouse,connect,operation,next:root+';btnNext'};
+}
+
+test('SOAP enables the observed disabled service tree and selects the exact Countries binding',async()=>{
+ const {run,mouse,connect,operation,next}=observedMethodPage();
+ assert.match((await run()).error,/reached request settings/);
+ assert.deepEqual(mouse,[connect,operation,next]);
+});
+
+test('SOAP recognizes the WSDL operation suffix on an already connected method page',async()=>{
+ const {run,mouse,operation,next}=observedMethodPage({connected:true});
+ assert.match((await run()).error,/reached request settings/);
+ assert.deepEqual(mouse,[operation,next]);
+});
+
+test('SOAP leaves a service mask that can intercept clicks in place',async()=>{
+ const {run,mouse}=observedMethodPage({pointerEvents:'auto'});
+ assert.match((await run()).error,/operation deadline exceeded.*active SOAP wizard idle/);
+ assert.deepEqual(mouse,[]);
+});
 
 test('admits a native SOAP operation without a table and all three outputs',()=>{
  assert.equal(NODE_TYPES[type]?.tabular_outputs,3);
