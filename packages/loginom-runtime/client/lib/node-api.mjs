@@ -241,7 +241,7 @@ export const textImportParametersSchema=object({
 // remain authoritative after optional defaults are expanded.
 nodeApplyInputSchema.allOf=[
  {if:{properties:{target:{properties:{type:{const:'research.quality'}},required:['type']}},required:['target']},then:{properties:{mode:choice('profile',NODE_ADD_ONLY_MODE),parameters:{type:'object',properties:{},additionalProperties:false}}},else:{properties:{read:{properties:{ports:array(integer(0,2),3)}}}}},
- {if:{properties:{target:{properties:{type:choice('research.quality','preprocessing.coarse_classes','research.factor_analysis','datamining.assn_rules','transform.ungroup_data','preprocessing.smoothing','preprocessing.elim_outlier','preprocessing.data_partition')},required:['type']}},required:['target']},
+ {if:{properties:{target:{properties:{type:choice('research.quality','preprocessing.coarse_classes','research.factor_analysis','datamining.assn_rules','transform.ungroup_data','preprocessing.smoothing','preprocessing.elim_outlier','preprocessing.data_partition','integration.soap_request')},required:['type']}},required:['target']},
   then:{},else:{properties:{read:{properties:{ports:array(integer(0,1),2)}}}}},
  {if:{properties:{target:{properties:{type:{enum:['programming.javascript','programming.python']}},required:['type']}},required:['target']},
   then:{properties:{mode:choice('script',NODE_ADD_ONLY_MODE),parameters:javascriptParametersSchema}},
@@ -326,7 +326,7 @@ export function validateNodeApplyEnvelope(args) {
  if(args.read?.ports!==undefined)validateActionParameters(array(integer(0,2),3),args.read.ports,'parameters.read.ports');
  // The registered three-output types extend the original public read bound.
  // The small structural validator does not interpret JSON Schema allOf.
- if(!['datamining.assn_rules','preprocessing.coarse_classes','preprocessing.elim_outlier','preprocessing.data_partition'].includes(args.target?.type)&&args.read?.ports!==undefined)
+ if(!['datamining.assn_rules','preprocessing.coarse_classes','preprocessing.elim_outlier','preprocessing.data_partition','integration.soap_request'].includes(args.target?.type)&&args.read?.ports!==undefined)
   validateActionParameters(array(integer(0,1),2),args.read.ports,'parameters.read.ports');
  if(args.target?.type==='programming.python'){
   if(args.mode!=='script')throw Error('Invalid parameters.mode: programming.python requires script');

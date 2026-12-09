@@ -4,6 +4,7 @@ import {NODE_TYPES} from '../lib/node-contracts.mjs';
 import {createCandidateNodeSupport} from '../lib/node-support.mjs';
 import {validateNodeApplyRequest} from '../lib/node-apply.mjs';
 import {isUnchangedTransformExecution} from '../lib/node-read-contract.mjs';
+import {dispatchNodeApi,nodeApiTools,validateNodeApplyEnvelope} from '../lib/node-api.mjs';
 
 const type='integration.soap_request';
 const ref={document_id:'document',workflow_id:'flow',node_id:'soap'};
@@ -20,6 +21,20 @@ test('admits a native SOAP operation without a table and all three outputs',()=>
  assert.equal(NODE_TYPES[type]?.tabular_outputs,3);
  assert.equal(NODE_TYPES[type]?.palette_group,'Интеграция');
  assert.doesNotThrow(()=>admit(call()));
+});
+
+test('dock_node_apply dispatches explicit SOAP ports 0, 1 and 2',async()=>{
+ const request=call(),requests=[];
+ const runtime={tools:nodeApiTools,startNodeApply(args){requests.push(args);return {state:'running'};}};
+ const {AjvJsonSchemaValidator}=await import('@modelcontextprotocol/sdk/validation/ajv');
+ const toolSchema=nodeApiTools.find(tool=>tool.name==='dock_node_apply').inputSchema;
+ const validate=new AjvJsonSchemaValidator().getValidator(toolSchema);
+ await dispatchNodeApi(runtime,'dock_node_apply',request);
+ assert.deepEqual(requests,[request]);
+ assert.equal(validate(request).valid,true);
+ const rest={...request,target:{...request.target,type:'integration.rest_request'}};
+ assert.throws(()=>validateNodeApplyEnvelope(rest),/Invalid parameters.read.ports/);
+ assert.equal(validate(rest).valid,false);
 });
 
 test('admits grouped and per-row requests only with a data input and consistent ID setting',()=>{

@@ -11,20 +11,22 @@ export async function configureSoapConnection({page,task,fields,find,click,fill,
  const transform={flag:'pedXSLTOn;ValueControl',value:'pedXSLT;ValueControl'};
  const text=(tid,selector='input')=>find(tid).locator(selector).inputValue();
  const sourceValue=source=>source?.kind==='file'?source.path:source?.url;
- const sourceOf=raw=>{
+ const sourceOf=value=>page.evaluate(raw=>{
   if(!raw)return null;
   const url=URL.parse(raw);
   if(url){
-   need(['http:','https:'].includes(url.protocol)&&!url.username&&!url.password&&!url.hash,'WSDL and XSLT URLs require HTTP(S) without credentials or fragment');
+   if(!['http:','https:'].includes(url.protocol)||url.username||url.password||url.hash)
+    throw Error('SOAP connection: WSDL and XSLT URLs require HTTP(S) without credentials or fragment');
    return {kind:'url',url:raw};
   }
-  need(!/[\\:*?%#\x00-\x1f\x7f]/.test(raw)&&!raw.split('/').includes('..'),'invalid saved Loginom file path');
+  if(raw.startsWith('//')||/[\\:*?%#\x00-\x1f\x7f]/.test(raw)||raw.split('/').includes('..'))
+   throw Error('SOAP connection: invalid saved Loginom file path');
   return {kind:'file',path:raw};
- };
+ },value);
  const readSwitch=async(enabled,control)=>{
   need(typeof enabled==='boolean','native WSDL option is unavailable: '+control.flag);
   if(!enabled)return {mode:'off'};
-  const source=sourceOf(await text(fields+control.value));
+  const source=await sourceOf(await text(fields+control.value));
   return {mode:'on',...(source?{source}:{})};
  };
  const read=async()=>{
@@ -59,7 +61,7 @@ export async function configureSoapConnection({page,task,fields,find,click,fill,
     ignore_certificate:check('pedIgnoreCertificateErrors;ValueControl','Не проверять сертификат сервера')};
   },fields);
   need(safety.authentication&&safety.ignore_certificate!==true,'requires no credentials and certificate verification');
-  const name=await text(labelTid),wsdl=sourceOf(await text(urlTid)),modeCaption=await text(titleTid);
+  const name=await text(labelTid),wsdl=await sourceOf(await text(urlTid)),modeCaption=await text(titleTid);
   const mode=Object.keys(titleModes).find(mode=>titleModes[mode]===modeCaption);
   need(mode,'native connection label mode is unavailable');
   return {name,...(wsdl?.kind==='url'?{wsdl_url:wsdl.url}:{}),wsdl,

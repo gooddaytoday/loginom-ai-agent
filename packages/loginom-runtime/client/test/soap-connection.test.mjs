@@ -39,9 +39,11 @@ function observedConnection({wsdlAuth='Не требуется',requestAuth='Н�
   async evaluate(fn,arg){return vm.runInNewContext('('+fn.toString()+')',state)(source,arg);},
   locator(){return {inputValue:async()=>inputs.get(tid).value};}
  });
- return configureSoapConnection({fields,find,task:{connection},existing:true,readOnly,guard:async()=>{},
+ const options={fields,find,task:{connection},existing:true,readOnly,guard:async()=>{},
+  page:{evaluate:(fn,value)=>vm.runInNewContext('('+fn.toString()+')',{URL})(value)},
   click:async tid=>{
    const part=tid.slice(fields.length);
+   if(part==='btnSourceTest')throw Error('reached native source test');
    actions.push(part);
    const control=components.get(part.replace(/;DisplayEl$/,''));
    assert.equal(typeof control?.checked,'boolean','only native checkbox toggles expected');
@@ -49,7 +51,10 @@ function observedConnection({wsdlAuth='Не требуется',requestAuth='Н�
   },
   fill:async(tid,value)=>{actions.push(tid.slice(fields.length));inputs.get(tid).value=value;},
   committed:async()=>{},wait:async(label,check)=>assert.ok(await check(),label),
- });
+ };
+ // The serialized automation callback has no URL global. Its page.evaluate
+ // callback runs in Chromium, where web platform globals are available.
+ return vm.runInNewContext('('+configureSoapConnection.toString()+')')(options).then(value=>structuredClone(value));
 }
 
 test('SOAP accepts the observed credential-free WSDL and request settings',async()=>{
@@ -85,4 +90,11 @@ test('SOAP observes saved reserve, XSLT and both source kinds on reopen',async()
  assert.deepEqual(read.wsdl,{kind:'file',path:'service.wsdl'});
  assert.deepEqual(read.reserve_wsdl,{mode:'on',source:{kind:'url',url:'https://example.org/reserve?wsdl'}});
  assert.deepEqual(read.wsdl_xslt,{mode:'on',source:{kind:'file',path:'/test-2/sheet.xslt'}});
+});
+
+test('SOAP validates a saved WSDL in the browser before testing the native source',async()=>{
+ for(const sourceValue of ['https://example.com/wsdl','http://example.com/wsdl','/test-2/service.wsdl'])
+  await assert.rejects(observedConnection({readOnly:false,sourceValue}),/reached native source test/);
+ for(const sourceValue of ['https://user@example.com/wsdl','https://example.com/wsdl#fragment'])
+  await assert.rejects(observedConnection({readOnly:false,sourceValue}),/HTTP\(S\) without credentials or fragment/);
 });
