@@ -24,6 +24,8 @@ Fixture работает на VM сервера Loginom (`loginom-app`) в ко�
 пользовательских сервисов не используется. До приёмки подтвердить доступность
 обоих портов из JS-узла.
 
+SOAP-маршруты, их ledger (`SOAPAction`, конверт) и авторизация описаны в [README фикстуры](../../../../scripts/node-acceptance/fixtures/README-http-fixture.md#soap).
+
 ## Ответы и эффекты
 
 В таблице указан suffix после `/runs/{run_id}`. JSON передаётся UTF-8 без BOM,
