@@ -1,0 +1,119 @@
+{
+  "package_path": "{{PACKAGE_PATH}}",
+  "null_marker": "?",
+  "nodes": [
+    {
+      "type": "integration.soap_request"
+    }
+  ],
+  "outputs": [
+    {
+      "output_node_type": "integration.soap_request",
+      "output_node_label": "Сумма по заказам",
+      "output_port": 0,
+      "column_order": "exact",
+      "ordered": true,
+      "columns": [
+        {
+          "name": "Total",
+          "type": "integer",
+          "label_any": true
+        },
+        {
+          "name": "OrderId",
+          "type": "string",
+          "label_any": true
+        },
+        {
+          "name": "RequestId",
+          "type": "string",
+          "label_any": true
+        }
+      ],
+      "rows": [
+        {
+          "OrderId": "ORD-A",
+          "Total": 41,
+          "RequestId": "ORD-A"
+        },
+        {
+          "OrderId": "ORD-B",
+          "Total": 5,
+          "RequestId": "ORD-B"
+        }
+      ]
+    },
+    {
+      "output_node_type": "integration.soap_request",
+      "output_node_label": "Сумма по заказам",
+      "output_port": 1,
+      "column_order": "exact",
+      "ordered": true,
+      "columns": [
+        {
+          "name": "FaultName",
+          "type": "string",
+          "label_any": true
+        },
+        {
+          "name": "Code",
+          "type": "string",
+          "label_any": true
+        },
+        {
+          "name": "OrderId",
+          "type": "string",
+          "label_any": true
+        }
+      ],
+      "rows": [
+        {
+          "OrderId": "ORD-C",
+          "FaultName": "SumFault",
+          "Code": "NEGATIVE_ITEM"
+        }
+      ]
+    },
+    {
+      "output_node_type": "integration.soap_request",
+      "output_node_label": "Сумма по заказам",
+      "output_port": 2,
+      "column_order": "exact",
+      "ordered": true,
+      "columns": [
+        {
+          "name": "ErrorCode",
+          "type": "integer",
+          "label_any": true
+        },
+        {
+          "name": "ErrorDesc",
+          "type": "string",
+          "label_any": true
+        },
+        {
+          "name": "OrderId",
+          "type": "string",
+          "label_any": true
+        }
+      ],
+      "rows": [
+        {
+          "OrderId": "ORD-A",
+          "ErrorCode": 0,
+          "ErrorDesc": "Нет ошибок"
+        },
+        {
+          "OrderId": "ORD-B",
+          "ErrorCode": 0,
+          "ErrorDesc": "Нет ошибок"
+        },
+        {
+          "OrderId": "ORD-C",
+          "ErrorCode": 5,
+          "ErrorDesc": "Сервер вернул сообщение об ошибке"
+        }
+      ]
+    }
+  ]
+}
