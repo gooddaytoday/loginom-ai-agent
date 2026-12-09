@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {NODE_TYPES} from '../lib/node-contracts.mjs';
+import {describeNodeTypes,NODE_TYPES} from '../lib/node-contracts.mjs';
 import {createCandidateNodeSupport} from '../lib/node-support.mjs';
 import {validateNodeApplyRequest} from '../lib/node-apply.mjs';
 import {isUnchangedTransformExecution} from '../lib/node-read-contract.mjs';
@@ -48,6 +48,18 @@ test('admits grouped and per-row requests only with a data input and consistent 
  assert.throws(()=>admit(r),/group_field/);
  delete r.parameters.soap.request.group_field;
  assert.doesNotThrow(()=>admit(r));
+});
+
+test('describes a String or Integer group column and accepts its technical name',()=>{
+ const {nodeApplyHandlers}=createCandidateNodeSupport({targetOrigin:'https://app.loginom.ai',targetBuild:'7.4.2'});
+ const [card]=describeNodeTypes([type],{},new Map(),nodeApplyHandlers,'7.4.2');
+ const field=card.parameter_schema.properties.soap.properties.request.properties.group_field;
+ assert.equal(field.type,'string');
+ assert.match(field.description,/String or Integer/);
+ const request=call();
+ request.inputs=[{source:{...ref,node_id:'input'},input:0,output:0}];
+ request.parameters.soap.request={kind:'group_by_id',group_field:'OrderId'};
+ assert.doesNotThrow(()=>admit(request));
 });
 
 test('rejects later-stage configuration before a driver is invoked',()=>{
@@ -156,6 +168,8 @@ test('SOAP route and reference fit the model-visible skill budgets',async()=>{
  assert.ok(node.length<=6000,node.length);
  assert.match(skill.toString(),/SOAP\/WSDL.*integration\.soap_request/);
  assert.doesNotMatch(node.toString(),/\$(?:[1-9]\d*|ARGUMENTS)\b/);
+ assert.match(node.toString(),/строковый или целочисленный ID/);
+ assert.match(node.toString(),/ORD-A/);
 });
 
 test('publishes the three request timezone policies and rejects credential and transport headers',async()=>{
