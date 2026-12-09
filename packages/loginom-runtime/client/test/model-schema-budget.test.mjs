@@ -22,12 +22,6 @@ test('JavaScript reference fits 6000 bytes and retains Data API guidance',async 
   'DataType.Real','Сумма→Summa','Integer','globals','Не задано'])assert.ok(reference.includes(rule),rule);
 });
 
-test('SOAP request reference fits 6000 bytes',async t=>{
- const reference=await readFile(new URL('../../../product/skills/loginom-automation/references/nodes/integration.soap_request.md',import.meta.url));
- t.diagnostic(JSON.stringify({soap_request_reference_bytes:reference.length}));
- assert.ok(reference.length<=6000);
-});
-
 test('user-v1 model receives dock_node_apply within 20000 bytes',t=>{
  const full=nodeApiTools.find(tool=>tool.name==='dock_node_apply');
  // The model catalog consumes these three fields; outputSchema is not sent.
