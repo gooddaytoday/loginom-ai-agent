@@ -10,7 +10,7 @@ export async function soapWizardCapability(page,task,readContext){
  const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
  const visible=async tid=>await find(tid).count()===1&&await find(tid).isVisible();
  const remaining=()=>{const ms=task.deadline-Date.now();need(ms>0,'operation deadline exceeded');return ms;};
- let step='wizard ownership',effect=false;
+ let step='wizard ownership',effect=false,nativeError;
  const guard=async()=>{
   remaining();
   const context=await readContext(page,binding);
@@ -67,13 +67,37 @@ export async function soapWizardCapability(page,task,readContext){
   if(c.FView?.el?.dom!==e||!active||!e.contains(active)||!tid?.startsWith(e.getAttribute('data-tid')+';'))throw Error('Native SOAP wizard page is unbound');
   return tid.slice(e.getAttribute('data-tid').length+1);
  });
+ const readError=async()=>{
+  await click(root+';btnError');
+  const dialog=await wait('SOAP wizard error dialog',()=>page.evaluate(()=>{
+   const visible=e=>e.checkVisibility({checkVisibilityCSS:true});
+   const windows=[...document.querySelectorAll('.x-window')].filter(visible),win=windows[0];
+   if(!win)return null;
+   const tid=win.getAttribute('data-tid');
+   if(windows.length!==1||!/^msgbox(?:-\d+)?$/.test(tid??'')||Ext.getCmp(win.id)?.el?.dom!==win)
+    throw Error('SOAP wizard error dialog owner is unavailable');
+   const one=suffix=>{
+    const matches=win.querySelectorAll('[data-tid='+JSON.stringify(tid+suffix)+']');
+    return matches.length===1&&visible(matches[0])?matches[0]:null;
+   };
+   const message=one(';cnt;cnt;MessagesView')?.innerText.trim(),ok=one(';tlb;ok');
+   if(!message||!ok)return null;
+   if(Ext.getCmp(ok.id)?.el?.dom!==ok)throw Error('SOAP wizard error dialog button is unbound');
+   return {message,ok:ok.getAttribute('data-tid')};
+  }));
+  nativeError=dialog.message;
+  await guard();
+  const p=await point(dialog.ok);
+  await guard();await page.mouse.click(p.x,p.y);await quiet();
+  throw Error(nativeError);
+ };
  const advance=async next=>{
   const before=await pageName();
   await click(root+';btnNext');
   await wait('wizard advance to '+next,async()=>{
    const name=await pageName();
    if(name!==before){need(name===next,'unexpected SOAP wizard page '+name);return true;}
-   if(await visible(root+';btnError'))throw Error('Loginom rejected '+before);
+   if(await visible(root+';btnError'))await readError();
    return false;
   });
   await quiet();
@@ -299,16 +323,25 @@ export async function soapWizardCapability(page,task,readContext){
   const operationPath=[service,port,wsdlBinding,name].join('>');
   const matchesOperation=row=>{
    if(!row.leaf)return false;
+   if(matches(row,operationPath))return true;
    const path=[...row.path];
-   path[path.length-1]=path.at(-1).replace(/\(inputoutput\)(?=(?:-\d+)?$)/,'');
+   path[path.length-1]=path.at(-1).replace(/\((?:input|output|,|\s)*\)(?=(?:-\d+)?$)/i,'');
    return matches({path},operationPath);
   };
   const methodRows=await expand(methodPage,'colChecker');
   const methods=methodRows.filter(matchesOperation);
   need(methods.length===1,'WSDL operation is missing or ambiguous: '+operationPath+'; visible paths: '+methodRows.slice(0,12).map(r=>parts(r.path).join('>')).join(', '));
   const method=methods[0];
-  need(!/soap\s*1[._ ]?2\b/i.test([method.hint,...method.path,...method.protocols].join(' '))
-   &&!method.protocols.some(protocol=>protocol==='1.2'),'SOAP 1.2 is unsupported in stage 1');
+  const nativeBinding=parts(method.path).slice(0,-1);
+  const metadata=(await tree(methodPage,'colInfo')).filter(row=>same(parts(row.path),nativeBinding));
+  need(metadata.length<=1,'WSDL binding information is ambiguous');
+  const hints=[method.hint,...method.protocols,...metadata.flatMap(row=>[row.text,row.hint,...row.protocols])];
+  const versions=[...new Set(hints.flatMap(hint=>[...hint.matchAll(/(?:\bSOAP\s*|^)1[._ ]?([12])\b/gi)].map(match=>match[1])))];
+  need(versions.length<=1,'WSDL binding version is ambiguous');
+  const soap_version=versions.length?'soap_1_'+versions[0]:undefined;
+  const wantedVersion=task.operation.soap_version??'soap_1_1';
+  need(soap_version===wantedVersion||!soap_version&&task.operation.soap_version===undefined,
+   'WSDL binding version differs or is unavailable for '+operationPath+'; requested '+wantedVersion+(soap_version?', observed '+soap_version:''));
   if(!method.checked)await click(method.checkbox??method.tid);
   await wait('selected WSDL operation',async()=>(await tree(methodPage,'colChecker')).filter(row=>row.checked&&matchesOperation(row)).length===1);
   await advance('WSDLRequestWizard');
@@ -420,11 +453,33 @@ export async function soapWizardCapability(page,task,readContext){
   }
   const advanced=await configureAdvanced(extra);
   await advance('DoneWizard');
+  const details={};
+  if(task.comment!==undefined){
+   const tid=pageRoot('DoneWizard')+';MarkdownEditor;txtEdit',selector='[data-tid='+JSON.stringify(tid)+']';
+   const editor=page.locator('textarea'+selector+','+selector+' textarea');
+   await wait('owned SOAP node comment',async()=>await editor.count()===1&&await editor.isEditable());
+   const comment=task.comment.replace(/\r\n?/g,'\n');
+   if(await editor.inputValue({timeout:remaining()})!==comment){
+    await guard();effect=true;await editor.fill(comment,{timeout:remaining()});
+    await guard();await editor.press('Tab',{timeout:remaining()});
+   }
+   await wait('SOAP node comment readback',async()=>await editor.inputValue({timeout:remaining()})===comment);
+   details.comment=await editor.inputValue({timeout:remaining()});
+  }
+  if(task.log_row_count!==undefined){
+   const tid=pageRoot('DoneWizard')+';cbxLogRowCount';
+   const flag=async()=>await visible(tid)?find(tid).evaluate(e=>e.classList.contains('x-form-cb-checked')):null;
+   const before=await wait('owned SOAP row logging option',async()=>{const value=await flag();return value===null?null:{value};});
+   if(before.value!==task.log_row_count)await click(tid+';DisplayEl');
+   await wait('SOAP node row logging readback',async()=>await flag()===task.log_row_count);
+   details.log_row_count=await flag();
+  }
   const node_context=await guard();
   const input_mapping=actualInput(inputRows);
   return {verified:true,cleanup_complete:true,effect_possible:effect,node_context,
-   configuration:{verified:true,node_context,operation:{service,port,binding:wsdlBinding,name},request,input_mapping,output_fields,fault_fields,...(headers?{headers}:{}),...advanced}};
+   configuration:{verified:true,node_context,operation:{service,port,binding:wsdlBinding,name,...(soap_version?{soap_version}:{})},
+    request,input_mapping,output_fields,fault_fields,...details,...advanced,...(headers?{headers}:{})}};
  }catch(error){
-  return {verified:false,cleanup_complete:!effect,effect_possible:effect,error:String(error.message).slice(0,630)+' (SOAP wizard: '+step+')'};
+  return {verified:false,cleanup_complete:!effect,effect_possible:effect,error:nativeError??String(error.message).slice(0,630)+' (SOAP wizard: '+step+')'};
  }
 }

@@ -279,13 +279,28 @@ test('local validation or staging failure never marks verification as dispatched
 });
 
 
+test('SOAP artifact preflight and download verify WSDL, schema, stylesheet and XML bytes',async()=>{
+ const bytes=Buffer.from('<fixture/>');
+ for(const extension of ['WSDL','xsd','xslt','xsl','xml']){
+  const f=await fixture({name:'fixture.'+extension,bytes});
+  try{
+   assert.doesNotThrow(()=>f.rt.preflightDeliveredArtifact(f.artifact));
+   const result=await f.rt.verifyArtifact(await f.request());
+   assert.equal(result.status,'SUCCEEDED');
+   assert.equal(result.output.bytes_verified,true);
+   assert.equal(result.output.sha256,createHash('sha256').update(bytes).digest('hex'));
+   assert.deepEqual(f.counts,{uploads:1,downloads:1,verifications:1});
+  }finally{await f.cleanup();}
+ }
+});
+
 test('Excel preflight and download retain exact byte/hash verification and format refusals',async()=>{
  const bytes=Buffer.from([0x50,0x4b,0xff,0x00]);
  for(const extension of ['XLSX','XLS']){
  const f=await fixture({name:'sales.'+extension,bytes});
  try {
   for(const name of ['sales.xlsx','sales.XLSX','sales.xls','sales.XLS','sales.csv','sales.tsv','sales.txt','response.json','response.JSON'])assert.doesNotThrow(()=>f.rt.preflightDeliveredArtifact({name}));
-  for(const name of ['sales.xlsm','file.lgp','sales.xlsx.exe','file.json.exe'])assert.throws(()=>f.rt.preflightDeliveredArtifact({name}),e=>e.code==='ARTIFACT_VERIFICATION_UNSUPPORTED');
+  for(const name of ['sales.xlsm','file.lgp','sales.xlsx.exe','file.json.exe','file.wsdl.exe'])assert.throws(()=>f.rt.preflightDeliveredArtifact({name}),e=>e.code==='ARTIFACT_VERIFICATION_UNSUPPORTED');
   const result=await f.rt.verifyArtifact(await f.request());
   assert.equal(result.status,'SUCCEEDED');assert.equal(result.output.bytes_verified,true);
   assert.equal(result.output.sha256,createHash('sha256').update(bytes).digest('hex'));
