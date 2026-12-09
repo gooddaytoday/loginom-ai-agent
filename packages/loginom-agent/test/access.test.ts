@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { next, permits, type Profile } from "../src/access"
+import { activatedSkill, next, permits, type Profile } from "../src/access"
 
 // The tool policy of guarantee G1, ported from 0.4 `toolPolicy` (`a080f7725c:packages/opencode/test/product/tool-policy.test.ts`)
 // with OpenCode 2 tool names. The dashboard profile (B2.9b) adds 0.4's two `loginom-dashboard` cases there and the two of
@@ -81,5 +81,23 @@ describe("grant transitions", () => {
 
   test("nothing grants the dashboard profile: its skill ID grants nothing in any other profile", () => {
     for (const profile of profiles) expect(next(profile, "loginom-dashboard")).toBe(profile)
+  })
+})
+
+// Owner decision skill-grant-persist-new-client: the fallback hint finds the automation skill an earlier task activated.
+describe("activated automation skill in the request history", () => {
+  const call = (id: string) => ({ role: "assistant", content: [{ type: "tool-call", id: "c" + id, name: "skill", input: { id } }] })
+  test("returns the latest automation skill the agent activated", () => {
+    expect(activatedSkill([call("loginom-automation"), { role: "user", content: [] }, call("workflow-refactor")])).toBe(
+      "workflow-refactor",
+    )
+  })
+  test("ignores reviews, Hub skills, other tools and an empty history", () => {
+    expect(activatedSkill([call("package-review"), call("hub.loginom-automation")])).toBeUndefined()
+    expect(activatedSkill([{ role: "assistant", content: [{ type: "tool-call", id: "x", name: "read", input: { id: "workflow-refactor" } }] }])).toBeUndefined()
+    expect(activatedSkill([])).toBeUndefined()
+  })
+  test("a later review hides an earlier automation skill", () => {
+    expect(activatedSkill([call("workflow-refactor"), call("package-review")])).toBeUndefined()
   })
 })

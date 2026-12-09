@@ -40,6 +40,25 @@ export function permits(profile: Profile, tool: string) {
   return !HostTaskScope.isAutomationProfile(profile) || tool !== "subagent"
 }
 
+/**
+ * The automation skill an earlier task of the chat activated, as the request history shows it; a later review ends it.
+ * Owner decision skill-grant-persist-new-client: the fallback hint for a chat without a kept grant.
+ */
+export function activatedSkill(messages: readonly { readonly role: string; readonly content: unknown }[]) {
+  const ids = messages.flatMap((message) =>
+    message.role === "assistant" && Array.isArray(message.content) ? message.content.flatMap(skillCall) : [],
+  )
+  const last = ids.findLast((id) => id === "package-review" || id === "loginom-automation" || id === "workflow-refactor")
+  return last === "package-review" ? undefined : last
+}
+
+function skillCall(part: unknown) {
+  if (typeof part !== "object" || part === null || !("type" in part) || part.type !== "tool-call") return []
+  if (!("name" in part) || part.name !== "skill" || !("input" in part)) return []
+  const input = part.input
+  return typeof input === "object" && input !== null && "id" in input && typeof input.id === "string" ? [input.id] : []
+}
+
 /** A verified bundled skill can grant its task profile. A dashboard keeps its base profile. */
 export function next(current: Profile, requested: unknown): Profile {
   if (requested !== "loginom-automation" && requested !== "package-review" && requested !== "workflow-refactor")

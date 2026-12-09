@@ -30,7 +30,7 @@ import { SessionMessage } from "@opencode/schema/session-message"
 import { Tool } from "@opencode/schema/tool"
 import { Global } from "@opencode/util/global"
 import { Predicate, Schema } from "effect"
-import { next, permits, type Profile } from "./access"
+import { activatedSkill, next, permits, type Profile } from "./access"
 import { appVerifiedHandler } from "./app-verified"
 import { AppVerifiedRpc } from "./app-verified-contract"
 import { BrowserRecovery } from "./browser-recovery"
@@ -269,6 +269,7 @@ export default (
       inherited: boolean
       skillDraft: boolean
       refactorRequested: boolean
+      scheduled: boolean
     }
     const turns = new Map<string, Promise<DeliveredTurn>>()
     const turn = (sessionID: string) => {
@@ -282,6 +283,7 @@ export default (
         refactorRequested: !active.inherited && !active.user?.skills?.length &&
           readPackageReviewPlan(active.user?.metadata?.[packageReviewPlanMarker]) !== undefined,
         inherited: active.inherited,
+        scheduled: active.user?.metadata?.schedule !== undefined,
       }))
       turns.set(sessionID, read)
       // A failed read is not kept, so the next check reads again.
@@ -318,6 +320,15 @@ export default (
       if (user.skills?.some((skill) => skill.id === "package-review")) current = attached(current, "package-review")
       for (const skill of user.skills ?? []) current = attached(current, skill.id)
       for (const call of active.tools) if (call.name === "skill") current = attached(current, call.input.id)
+      // Owner decision skill-grant-persist-new-client, as 0.4 skill-activation-persist: a chat keeps its automation
+      // grant for its next prompts. A scheduled wake never inherits it; an attached review ends it.
+      const kept = `loginom-grant:${sessionID}`
+      if (current === "loginom-automation" || current === "workflow-refactor") await ctx.storage.set(kept, current)
+      else if (current === "package-review") await ctx.storage.remove(kept)
+      else if (current === "default" && user.metadata?.schedule === undefined) {
+        const grant = await ctx.storage.get(kept)
+        if (grant === "loginom-automation" || grant === "workflow-refactor") current = attached(current, grant)
+      }
       return current
     }
     const profile = async (sessionID: string): Promise<Profile> => {
@@ -801,6 +812,15 @@ export default (
         event.system.push({
           type: "text",
           text: "The user submitted a package review plan. Use the skill tool to activate workflow-refactor before applying the selected improvements in the user prompt.",
+        })
+      }
+      // The fallback for a chat without a kept grant, such as one from an earlier version (decision skill-grant-persist-new-client).
+      const earlier = !current.steering && !current.inherited && !current.scheduled && current.profile === "default" &&
+        !current.refactorRequested && event.tools.skill ? activatedSkill(event.messages) : undefined
+      if (earlier && skillAllowed(earlier) && catalog.some((skill) => skill.id === earlier)) {
+        event.system.push({
+          type: "text",
+          text: `An earlier task of this chat used the ${earlier} skill. Loginom tools need it in each task: if the user's message continues that Loginom work, use the skill tool to activate ${earlier} first.`,
         })
       }
       if (event.tools[connectionRequiredTool]) {

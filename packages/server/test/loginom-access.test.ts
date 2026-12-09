@@ -749,9 +749,13 @@ describe("loginom.product access and tool gate (G1)", () => {
         })
         expect(names((yield* test.requests(wizard))[0])).toContain(probe)
         expect(test.ran(wizard)).toBe(1)
-        // The next prompt is a new task without a grant.
+        // Owner decision skill-grant-persist-new-client (0.4 skill-activation-persist): the next prompt of the same chat
+        // keeps the automation grant. An attached review makes a later task read-only and ends the kept grant.
         yield* test.prompt(wizard, script({ tool: probe }, { text: "end" }))
-        expect(test.ran(wizard)).toBe(1)
+        expect(test.ran(wizard)).toBe(2)
+        yield* test.prompt(wizard, script({ tool: probe }, { text: "end" }), ["package-review"])
+        yield* test.prompt(wizard, script({ tool: probe }, { text: "end" }))
+        expect(test.ran(wizard)).toBe(2)
 
         // User command: the bundled skill attached to the prompt.
         const command = yield* test.create("command")
@@ -768,6 +772,9 @@ describe("loginom.product access and tool gate (G1)", () => {
         expect(names(before)).not.toContain(probe)
         expect(names(after)).toContain(probe)
         expect(test.ran(agent)).toBe(1)
+        // The agent's own activation is kept for the chat's next prompt too, such as an answer to its question.
+        yield* test.prompt(agent, script({ tool: probe }, { text: "end" }))
+        expect(test.ran(agent)).toBe(2)
 
         // A Hub skill grants nothing, attached by the user or loaded by the agent.
         const hub = yield* test.create("hub")
@@ -1033,9 +1040,11 @@ describe("loginom.product access and tool gate (G1)", () => {
                 ),
               ),
           )
-        expect(names(yield* requestWith(removed))).not.toContain(probe)
+        // Owner decision skill-grant-persist-new-client: the chat keeps the wizard's automation grant, so removing the
+        // queued mention no longer leaves the delivered task without it.
+        expect(names(yield* requestWith(removed))).toContain(probe)
         yield* test.sessions.wait(sessionID)
-        expect(test.ran(sessionID)).toBe(1)
+        expect(test.ran(sessionID)).toBe(2)
 
         const ungranted = yield* test.sessions.prompt({ sessionID, text: "no skill", delivery: "queue", resume: false })
         const added = script({ tool: probe }, { text: "added skill end" })
@@ -1043,7 +1052,7 @@ describe("loginom.product access and tool gate (G1)", () => {
         yield* test.sessions.resume(sessionID)
         expect(names(yield* requestWith(added))).toContain(probe)
         yield* test.sessions.wait(sessionID)
-        expect(test.ran(sessionID)).toBe(2)
+        expect(test.ran(sessionID)).toBe(3)
       }).pipe(Effect.provideService(Flag.Overrides, undefined)),
     timeout,
   )
