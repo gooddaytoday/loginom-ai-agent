@@ -20,12 +20,11 @@
 | [Testing APIs Countries](https://api.testingapis.com/api/soap/countries?wsdl) | Тест успешен. `Countries → CountriesSoap → CountriesSoap → ListCountries` (SOAP 1.1, action `http://example.com/countries/ListCountries`) выполнился без входной таблицы и вернул 10 строк на порту 0, все с `RequestID=0`. Binding 1.2 виден в мастере; мастер остановил его настройку до Execute. |
 | [Testing APIs Calculator](https://api.testingapis.com/api/soap/calculator?wsdl) | Тест успешен. Мастер показал отдельные bindings `CalculatorSoap` 1.1 и `CalculatorSoap12` 1.2. В SOAP 1.1 сервер вернул SOAP fault на `Add` без входных значений и на `Divide` с сопоставленными столбцами. Успешный числовой результат калькулятора не подтверждён. |
 | [DataFlex CountryInfo](https://webservices.oorsprong.org/websamples.countryinfo/CountryInfoService.wso?WSDL) | Сообщение теста в `msgbox;cnt;cnt;MessagesView`: ошибка загрузки WSDL, `TCP/IP Socket error -2: Operation now in progress`. |
-| `http_fixture.py` на базе | `DataHandler.route` раздаёт REST/HTTP данные, redirect, echo и ошибки. У готового маршрута нет WSDL и SOAP-ответа; `/echo` отвечает JSON. |
 
 Для воспроизводимого публичного smoke подходит `Countries/ListCountries`.
-У `GetCountryInfo` и калькулятора скалярные входы. Для проверки группировки
-всех элементов, типов и стабильного fault предлагается согласовать SOAP-маршрут
-действующего HTTP fixture. Его договорённость описана в [приёмке](acceptance/README.md).
+У `GetCountryInfo` и калькулятора скалярные входы. Для проверки повторяемых
+элементов и структурированного fault используется `Sum` из развёрнутого
+тестового сервиса. Маршруты и входные данные описаны в [приёмке](acceptance/README.md).
 
 ## Компонент, мастер и порты
 
@@ -80,8 +79,8 @@
 `US, GB, IN, DE, FR, JP, BR, CA, AU, ZA`. На выходе 2 одна строка
 `RequestID=0, ErrorCode=0, ErrorDesc=Нет ошибок`.
 
-Для Calculator/Divide с тремя строками из `fixtures/divisions.csv`
-выход 0 содержал схему `RequestID, DivideResult` и ноль строк.
+Для Calculator/Divide с тремя входными строками выход 0 содержал схему
+`RequestID, DivideResult` и ноль строк.
 Выход 1 — `RequestID, FaultName, faultcode, faultstring`. Для ID 0, 1, 2
 получены `soap:Client` и `Element 'intA' is missing or is not a valid integer.`,
 ячейки `FaultName` визуально пусты. Выход 2 — `RequestID, ErrorCode,
@@ -97,8 +96,8 @@ ErrorDesc` в этом порядке. Для всех трёх строк `Erro
 0/1/2 вместо `RequestID` в хвосте схемы появилось исходное поле `intB`.
 Порядок полей: `DivideResult, intB`, `FaultName, faultcode, faultstring, intB`
 и `ErrorCode, ErrorDesc, intB` соответственно. Оба групповых вызова вернули
-fault. Калькулятор служит проверкой группировки на уровне нативной диагностики;
-передачу всех разных значений повторяемого элемента должен доказать Sum.
+fault. Калькулятор подтвердил группировку на уровне нативной диагностики.
+Передача разных значений повторяемого элемента подтверждена отдельно на `Sum`.
 
 `btnExecute` мастера и `mn;mniActivateNode` вызывают операцию. Отдельный
 Teach перед Execute для этих сценариев не потребовался. Команда
@@ -106,9 +105,33 @@ Teach перед Execute для этих сценариев не потребо�
 сохранённую группировку к изменившимся входным данным. После снятия
 активации предпросмотр показывает «Узел не активирован».
 
-Стабильный числовой ответ, различие типизированного NULL и пустой строки и
-передачу нескольких различных Items проверяет предлагаемый Sum. Поведение
-SOAP 1.2, auth, XSLT и резервного WSDL относится к последующим срезам.
+## Нативная проба на тестовом сервисе
+
+9 декабря 2026 г., Loginom 7.4.2, база этапа 1
+`0d244867795ac99e0b953b5c530cf416923baa51` (`v045-soap`, CLI 0.4.5).
+Loginom загрузил WSDL по HTTPS с проверкой сертификата и выполнил `Sum` и
+`Dates` через SOAP 1.1. Схемы приведены в наблюдавшемся порядке столбцов.
+
+| Операция и режим | Порт | Столбцы и типы |
+|---|---:|---|
+| `Sum` по строкам | 0 | `RequestID` integer, `Total` integer, `RequestId_1` string |
+| `Sum` по строкам | 1 | `RequestID` integer, `FaultName` string, `Code` string |
+| `Sum` по строкам | 2 | `RequestID` integer, `ErrorCode` integer, `ErrorDesc` string |
+| `Sum` по группам | 0 | `Total` integer, `OrderId` string, `RequestId` string |
+| `Sum` по группам | 1 | `FaultName` string, `Code` string, `OrderId` string |
+| `Sum` по группам | 2 | `ErrorCode` integer, `ErrorDesc` string, `OrderId` string |
+| `Dates` по строкам | 0 | `RequestID` integer, `RequestId_1` string |
+
+По строкам `Sum` отправил пять POST, по группам три. Для `ORD-A` все три
+`Item` (`10`, `20`, `11`) вошли в один запрос и дали `Total=41`. Отрицательное
+значение дало `Code=NEGATIVE_ITEM` на порту 1 и `ErrorCode=5` на порту 2.
+Журнал подтвердил `X-Case-Id` и сериализацию `Date` и `DateTime` для трёх
+политик временной зоны запроса. Подробности сверок есть в [приёмке](acceptance/README.md).
+
+Без входной таблицы Loginom отправил один `<Sum/>` без обязательного
+`RequestId`. Сервис вернул HTTP 400, на порту 2 появились `RequestID=0`
+и `ErrorCode=6`. Успешный вызов без входа и различие NULL и пустой строки
+в ответе имеют статус `not_checked`.
 
 Источники контракта мастеров и операций. [Подключение SOAP-сервиса](https://help.loginom.ru/userguide/integration/connections/list/soap-service.html),
 [SOAP-запрос](https://help.loginom.ru/userguide/processors/integration/soap-request.html),
