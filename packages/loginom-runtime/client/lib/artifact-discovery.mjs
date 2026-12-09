@@ -372,10 +372,12 @@ export async function discoverArtifactAndDownload(page,task,ui,download,reveal,w
  finally {if(owner)try{await owner.dispose();}catch{}}
 }
 
+export const artifactVerificationExtensions=/\.(?:csv|tsv|txt|xls|xlsx|lgd|db|json|wsdl|xsd|xslt?|xml)$/i;
+
 export function makeArtifactDiscoveryDownloadCode(options,{download,reveal}) {
  if(!options?.artifact?.upload||!options.snapshot?.observation_root?.ref||options.snapshot.file_storage?.status!=='observed'
    ||options.snapshot.file_storage.directory!==options.artifact.upload.directory||!/^MF;TF(?:-\d+)?$/.test(options.snapshot.workflow_ref?.prefix)
-   ||!(/\.(csv|tsv|txt|xlsx|lgd|db|json|wsdl|xsd|xslt?|xml)$/i.test(options.artifact.name)))throw Error('Discovery requires the exact observed authorized storage');
+   ||!artifactVerificationExtensions.test(options.artifact.name))throw Error('Discovery requires the exact observed authorized storage');
  return `async page=>(${discoverArtifactAndDownload.toString()})(page,${JSON.stringify(options)},${workspaceUiCapability.toString()},${download.toString()},${reveal.toString()},${waitArtifactDiscoveryReady.toString()})`;
 }
 

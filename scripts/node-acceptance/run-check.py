@@ -37,11 +37,11 @@ SOAP_SCENARIOS = {
     'soap-dates-with-zone': ('task-dates-with-zone.md', 'expected-dates.json', 'dates.csv', 'dates.wsdl'),
 }
 SOAP_STAGE2_SCENARIOS = {
-    'soap-stage2-dates': ('dates', ['stage2.wsdl', 'dates.xml'], 'stage2.wsdl'),
-    'soap-stage2-fault': ('fault', ['stage2.wsdl', 'fault.xml'], 'stage2.wsdl'),
-    'soap-stage2-raw-response': ('raw-response', ['stage2.wsdl', 'result.xml'], 'stage2.wsdl'),
-    'soap-stage2-repeat-parents': ('repeat-parents', ['stage2.wsdl', 'repeat.xml'], 'stage2.wsdl'),
-    'soap-stage2-strict-xsd': ('strict-xsd', ['stage2.wsdl', 'extra-attribute.xml'], 'stage2.wsdl'),
+    'soap-stage2-dates': ('dates', ['stage2.wsdl', 'dates.xml'], None),
+    'soap-stage2-fault': ('fault', ['stage2.wsdl', 'fault.xml'], None),
+    'soap-stage2-raw-response': ('raw-response', ['stage2.wsdl', 'result.xml'], None),
+    'soap-stage2-repeat-parents': ('repeat-parents', ['stage2.wsdl', 'repeat.xml'], None),
+    'soap-stage2-strict-xsd': ('strict-xsd', ['stage2.wsdl', 'extra-attribute.xml'], None),
     'soap-stage2-timeout': ('timeout', ['timeout-request.csv'], 'slow.wsdl?ms=8000'),
 }
 SOAP_STAGE_THREE_INPUTS = {
@@ -134,6 +134,10 @@ def soap_admin(run_id, token, *, reset=False):
                 return ledger
     except (OSError, ValueError, http.client.HTTPException):
         raise RuntimeError('SOAP_FIXTURE_REQUEST_FAILED') from None
+
+
+def uses_soap_fixture(spec):
+    return bool(spec.get('soap_wsdl') or spec.get('soap_simulation'))
 
 
 def soap_prompt(prompt, run_id, wsdl):
@@ -1049,7 +1053,7 @@ def scenario(name, case_root=None, *, cases=None):
         case, input_files, wsdl = SOAP_STAGE2_SCENARIOS[name]
         src = REPO / 'docs/node-development/nodes/integration-soaprequest/acceptance/stage2' / case
         return dict(source=src, prompt=src / 'task.md', data=src / 'data', base=None,
-                    input_files=input_files, expected_name='expected.json', soap_wsdl=wsdl)
+                    input_files=input_files, expected_name='expected.json', soap_wsdl=wsdl, soap_simulation=wsdl is None)
     if name.startswith('soap-') and name[5:] in SOAP_STAGE_THREE_INPUTS:
         case = name[5:]
         src = REPO / 'docs/node-development/nodes/integration-soaprequest/acceptance/stage3' / case
@@ -2690,7 +2694,7 @@ class Runner:
             if exports and not any(name in prompt for name in exports):
                 prompt += '\nВыгрузи и скачай итоговые таблицы в файлы ' + ', '.join(exports) + '.'
         skip_export = (spec.get('variable_only') or spec.get('tree_only') or spec.get('text_folder_masks')
-                       or spec.get('upload_only') or spec.get('soap_wsdl') or rejection or refusal or execution_error or lgd_corrupt)
+                       or spec.get('upload_only') or uses_soap_fixture(spec) or rejection or refusal or execution_error or lgd_corrupt)
         if skip_export: exports = []
         if not exports and not skip_export:
             count = spec.get('export_count', 2 if src.parent.name == 'datamining-clustering' else 1)
@@ -3254,7 +3258,7 @@ class Runner:
             assert self.current.get('tree-read') == 'PASS', 'TREE_READ_MISSING'
             self.current['csv'] = '— (tree)'
             return session, expected, None, None
-        if spec.get('soap_wsdl'):
+        if uses_soap_fixture(spec):
             return session, expected, None, None
         if spec.get('linreg_summary'):
             evidence = [event for log in profile.rglob('execution-events.jsonl') for _, event in records(log)]
@@ -3646,7 +3650,7 @@ class Runner:
                     case = r['scenario']
                     spec = scenario(case, self.options.get('case_root'), cases=self.options.get('cases'))
                     soap_token = None
-                    if spec.get('soap_wsdl'):
+                    if uses_soap_fixture(spec):
                         self.report.update(phase='soap-reset', phase_folder=str(folder))
                         if not self.options['cold']:
                             raise RuntimeError('SOAP_COLD_REQUIRED')
@@ -3699,7 +3703,7 @@ class Runner:
                                 '--saved', r['package'], '--expected', cold_expected, '--output', folder / 'cold',
                                 *(['--xlsx', actual, '--xlsx-expected', stage / 'xlsx-expected.json'] if spec.get('xlsx')
                                   else ['--excel-books', actual] if spec.get('excel_mode')
-                                  else [] if spec.get('variable_only') or spec.get('tree_only') or spec.get('text_folder_masks') or spec.get('soap_wsdl')
+                                  else [] if spec.get('variable_only') or spec.get('tree_only') or spec.get('text_folder_masks') or uses_soap_fixture(spec)
                                   else ['--csv', actual, '--csv-delimiter', delimiter, '--csv-header', spec.get('csv_header', 'names')]),
                                 *(['--csv-encoding', spec['csv_encoding'], '--text-export-case', spec['text_export_cases'][-1]] if spec.get('text_export_cases') else []),
                                 *(['--exact-port-windows'] if case == 'types300' else []),
@@ -3766,7 +3770,7 @@ def main():
     names = scenario_names(args.scenarios, args.case_root)
     assert 'types300' not in names or args.cold, 'TYPES300_COLD_REQUIRED'
     specs = [scenario(name, args.case_root, cases=args.cases) for name in names]
-    if any(spec.get('soap_wsdl') for spec in specs):
+    if any(uses_soap_fixture(spec) for spec in specs):
         if not args.cold:
             raise RuntimeError('SOAP_COLD_REQUIRED: use --cold for SOAP scenarios')
         if not SOAP_FIXTURE_VARS.is_file():

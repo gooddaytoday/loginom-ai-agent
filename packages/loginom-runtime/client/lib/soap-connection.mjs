@@ -60,7 +60,7 @@ export async function configureSoapConnection({page,task,fields,find,click,fill,
     xslt:check('pedXSLTOn;ValueControl','Преобразовать WSDL-описание с помощью XSLT'),
     ignore_certificate:check('pedIgnoreCertificateErrors;ValueControl','Не проверять сертификат сервера')};
   },fields);
-  need(safety.authentication&&safety.ignore_certificate!==true,'requires no credentials and certificate verification');
+  need(safety.authentication&&safety.ignore_certificate===false,'requires no credentials and certificate verification');
   const name=await text(labelTid),wsdl=await sourceOf(await text(urlTid)),modeCaption=await text(titleTid);
   const mode=Object.keys(titleModes).find(mode=>titleModes[mode]===modeCaption);
   need(mode,'native connection label mode is unavailable');
@@ -71,14 +71,15 @@ export async function configureSoapConnection({page,task,fields,find,click,fill,
  let observed=await read();
  if(readOnly)return observed;
  const requested=task.connection;
- if(existing)need(observed.name.trim()===requested.name&&(!requested.wsdl_url||observed.wsdl_url===requested.wsdl_url),'saved connection label or WSDL differs');
  const main=requested.wsdl??(requested.wsdl_url?{kind:'url',url:requested.wsdl_url}:undefined);
+ const same=(a,b)=>a?.kind===b?.kind&&sourceValue(a)===sourceValue(b);
+ if(existing)need(observed.name.trim()===requested.name&&(!main||same(observed.wsdl,main)),'saved connection label or WSDL differs');
  const enter=async(tid,wanted,selector='input')=>{
   await guard();
   if(await text(tid,selector)===wanted)return;
   await fill(tid,wanted,'Tab',selector);await committed(tid,wanted);
  };
- if(main)await enter(urlTid,sourceValue(main));
+ if(main&&!existing)await enter(urlTid,sourceValue(main));
  for(const [key,control] of [['reserve_wsdl',reserve],['wsdl_xslt',transform]]){
   const wanted=requested[key];
   if(!wanted)continue;
@@ -100,7 +101,6 @@ export async function configureSoapConnection({page,task,fields,find,click,fill,
  const comment=requested.comment?.replace(/\r\n?/g,'\n');
  if(comment!==undefined)await enter(descriptionTid,comment,'input,textarea');
  observed=await read();
- const same=(a,b)=>a?.kind===b?.kind&&sourceValue(a)===sourceValue(b);
  need(observed.wsdl&&(!main||same(observed.wsdl,main)),'main WSDL is missing or differs');
  for(const key of ['reserve_wsdl','wsdl_xslt']){
   const wanted=requested[key],actual=observed[key];

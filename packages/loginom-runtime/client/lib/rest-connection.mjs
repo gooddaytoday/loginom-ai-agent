@@ -116,19 +116,19 @@ export async function restConnectionCapability(page,t,readPlacementGraph=readGra
   };
   const moduleTid=t.workflow_ref.navigation_path.at(-2).tid,form=t.workflow_ref.prefix+';ConnectionsViewWizard',wizard=t.workflow_ref.prefix+';WizardModelConnectionForm',fields=wizard+';ConnectionWizard;';
   if(t.existing_target){
-   need(t.existing_target.document_id===t.document_id&&t.existing_target.workflow_id===t.workflow_ref.workflow_id,'existing REST owner differs');
+   need(t.existing_target.document_id===t.document_id&&t.existing_target.workflow_id===t.workflow_ref.workflow_id,'existing '+protocol+' owner differs');
    const graph=await readPlacementGraph(page,{request:{document_id:t.document_id,workflow_ref:t.workflow_ref},origin:t.origin,build:t.build,types});
    need(graph.complete===true&&graph.interaction_ready===true&&graph.document_id===t.document_id&&JSON.stringify(graph.workflow_ref)===JSON.stringify(t.workflow_ref),'complete owned graph required for existing '+protocol);
    const targets=graph.nodes.filter(n=>n.ref.node_id===t.existing_target.node_id);
    need(targets.length===1&&targets[0].type===targetType&&['document_id','workflow_id','node_id'].every(k=>targets[0].ref[k]===t.existing_target[k]),'existing '+protocol+' identity differs');
    const edges=(graph.rest_connection_links??[]).filter(e=>e.target===t.existing_target.node_id&&e.input==='connection:0');
-   need(edges.length<=1,'existing REST connection is ambiguous');
+   need(edges.length<=1,'existing '+protocol+' connection is ambiguous');
    if(edges.length){
     const edge=edges[0],sources=graph.nodes.filter(n=>n.ref.node_id===edge.source);
     need(sources.length===1&&sources[0].type===referenceIcon,'existing '+protocol+' connection reference differs');
     const tid=await page.evaluate(value=>{const id=typeof value==='string'?value:value.id,icon=typeof value==='string'?'bg-vendor-icon-restclientconnection':value.icon;const d=bg.app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab().Controller.FController.FDiagram;const ns=d.FNodes.FCollection.filter(n=>n.FGuid===id);if(ns.length!==1||ns[0].FIconCls!==icon)throw Error(typeof value==='string'?'REST connection reference changed':'SOAP connection reference changed');return d.FmxGraph.view.getState(ns[0].FCell)?.shape?.node?.getAttribute('data-tid');},soapSettings?{id:edge.source,icon:referenceIcon}:edge.source);
     need(tid?.startsWith(t.workflow_ref.prefix+';Graph;'),'existing '+protocol+' reference is not rendered');
-    await guard();need(await find(tid).count()===1,'existing REST reference is ambiguous');
+    await guard();need(await find(tid).count()===1,'existing '+protocol+' reference is ambiguous');
     const body=await find(tid).evaluate(e=>{const r=e.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2,hit=document.elementFromPoint(x,y),tid=e.getAttribute('data-tid'),part=hit?.closest('[data-tid]')?.getAttribute('data-tid');
      if(r.width<=0||r.height<=0||x<0||y<0||x>=innerWidth||y>=innerHeight||!(part===tid||part?.startsWith(tid+';')))throw Error('REST reference body is not reachable');return {x,y};});
     await page.mouse.move(body.x,body.y);await click(tid+';ReferenceInfo');
@@ -156,6 +156,8 @@ export async function restConnectionCapability(page,t,readPlacementGraph=readGra
   need(existing.length<=1,'connection name is ambiguous');
   const differentReference='requested connection differs from the existing '+protocol+' reference; use a new '+protocol+' target and operation_id';
   let tile=existing[0];
+  const customLabel=soapSettings&&t.connection.label?.mode==='custom'?t.connection.label.text.trim():null;
+  if(customLabel)need(!before.some(other=>other.tid!==tile?.tid&&other.name===customLabel),'saved SOAP connection label would be ambiguous');
   if(!tile){
    need(!soapSettings||!sourceConnectionId,differentReference);
    need(soapSettings?t.connection.wsdl??t.connection.wsdl_url:t.connection.base_url,soapSettings?'new connection requires wsdl or wsdl_url':'new connection requires base_url');
@@ -245,7 +247,7 @@ export async function restConnectionCapability(page,t,readPlacementGraph=readGra
    const graph=await readPlacementGraph(page,{request:{document_id:t.document_id,workflow_ref:t.workflow_ref},origin:t.origin,build:t.build,types});
    need(graph.complete===true&&graph.interaction_ready===true&&graph.document_id===t.document_id&&JSON.stringify(graph.workflow_ref)===JSON.stringify(t.workflow_ref)
     &&(graph.rest_connection_links??[]).filter(e=>e.target===t.existing_target.node_id&&e.input==='connection:0').length===1
-    &&graph.rest_connection_links.some(e=>JSON.stringify(e)===JSON.stringify(reusedReference.edge)),'existing REST connection changed during readback');
+    &&graph.rest_connection_links.some(e=>JSON.stringify(e)===JSON.stringify(reusedReference.edge)),'existing '+protocol+' connection changed during readback');
    return {verified:true,cleanup_complete:true,effect_possible:effect,connection:{...connection,reference_node_id:reusedReference.node_id},document_id:t.document_id,workflow_id:t.workflow_ref.workflow_id};
   }
   const header=t.workflow_ref.prefix+';ModelForm;pnlConnectionsContainer;p.h;p.t';

@@ -845,7 +845,7 @@ test('public server source discovery refuses foreign roots and unsupported files
  page.execute=()=>assert.fail('Invalid source must not invoke the browser');
  const r=runtime(page,{cacheDirectory:join(f.root,'runtime-cache'),getStorageBinding:()=>({directories:{inputs:'/worker',packages:'/worker',exports:'/worker'}})});
  assert.ok(r.tools.some(t=>t.name==='dock_storage_source'));
- for(const path of ['/foreign/full.csv','/worker/../foreign.csv','/worker/full.lgp'])
+ for(const path of ['/foreign/full.csv','/worker/../foreign.csv','/worker/full.lgp','/worker/service.wsdl'])
   await assert.rejects(r.serverDownload({operation_id:'source',path},'dock_storage_source'));
  assert.equal(r.hasActiveWork(),false);await r.cleanupServerCache();
 });

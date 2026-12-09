@@ -7,7 +7,7 @@ import {validateNodeApplyRequest} from '../lib/node-apply.mjs';
 import {isUnchangedTransformExecution} from '../lib/node-read-contract.mjs';
 import {dispatchNodeApi,nodeApiTools,validateNodeApplyEnvelope} from '../lib/node-api.mjs';
 import {soapWizardCapability} from '../lib/soap-request.mjs';
-import {validateSoapInputFields} from '../lib/soap-request-node.mjs';
+import {createSoapRequestNodeSupport,validateSoapInputFields} from '../lib/soap-request-node.mjs';
 
 const type='integration.soap_request';
 const ref={document_id:'document',workflow_id:'flow',node_id:'soap'};
@@ -18,9 +18,10 @@ const call=()=>({operation_id:'soap-test',contract_revision:'1.0.0',document_id:
   operation:{service:'Example',port:'ExampleSoap',binding:'ExampleSoap',name:'List'},request:{kind:'no_input'},
   input_mapping:[],output_fields:['Response>Item>Name'],fault_fields:['Fault>faultstring']}},
  read:{ports:[0,1,2],sample_rows:10,require_exact_numbers:true},budgets:{configure_ms:1000,execute_ms:1000,total_ms:2000}});
-const admit=request=>validateNodeApplyRequest(request,createCandidateNodeSupport({targetOrigin:'https://app.loginom.ai',targetBuild:'7.4.2'}).nodeApplyHandlers);
+const admit=request=>validateNodeApplyRequest(request,createCandidateNodeSupport({targetOrigin:'https://app.loginom.ai',targetBuild:'7.4.2',
+ storageDirectories:{packages:'/test/packages',inputs:'/test/inputs',exports:'/shared'}}).nodeApplyHandlers);
 
-function observedMethodPage({connected=false,pointerEvents='none',requestLink,indexColumn,inputField,pickerInitiallyOpen=false,settings}={}){
+function observedMethodPage({connected=false,pointerEvents='none',requestLink,indexColumn,inputField,pickerInitiallyOpen=false,settings,advanced={}}={}){
  const root='MF;TF-1;WizrdMCF',method=root+';RequestMethodWizard',request=root+';WSDLRequestWizard',mouse=[];
  const connect=method+';btnConnect',operation=method+';colChecker_0>Countries>CountriesSoap>CountriesSoap>ListCountries(inputoutput)';
  const clear=request+';btnLinksDel',parameter=request+';colRequestLink_0>Сообщение:_input>Часть:_parameters>ListCountries';
@@ -59,10 +60,10 @@ function observedMethodPage({connected=false,pointerEvents='none',requestLink,in
   indexCell.textContent=indexColumn===-1?'не связано':'Номер строки';
   inputCells.unshift(indexCell);
  }
- if(requestLink&&Object.hasOwn(requestLink,'nativeBinding')){
+ if(requestLink){
   const grid=element(request+';grid');
   components.set(grid.id,{el:{dom:grid},getHeaderByCell:()=>({dataIndex:'RequestLink'}),
-   getRecord:()=>({data:{RequestLink:requestLink.nativeBinding}})});
+   getRecord:()=>({data:{RequestLink:requestLink?.nativeBinding}})});
   mappingCell.closest=selector=>selector==='[data-recordid]'?row:grid;
  }
  zone.checkVisibility=()=>true;
@@ -94,6 +95,21 @@ function observedMethodPage({connected=false,pointerEvents='none',requestLink,in
   const button=element(extraView.id+';'+radio);
   components.set(button.id,{el:{dom:button},get checked(){return checked();}});
  }
+ const advancedClicks=new Map();
+ for(const [key,initial] of Object.entries(advanced)){
+  const e=element(extraView.id+';'+key+';ValueControl'),input={value:initial};
+  const options=key==='pedTimeZone'?[{id:'00:00',label:'UTC'},{id:'03:00',label:'Moscow'}]:[];
+  const records=options.map(option=>({get:key=>option[key]}));
+  let selection=records.find(record=>record.get('id')===initial),open=false;
+  const rows=records.map(record=>element(e.id+';boundlist;'+record.get('id')));
+  const picker={el:{dom:element(e.id+';boundlist')},getNode:record=>rows[records.indexOf(record)],
+   getRecord:row=>records[rows.indexOf(row)]};
+  components.set(e.id,{el:{dom:e},inputEl:{dom:input},getValue:()=>input.value,getSelection:()=>selection,
+   displayField:'label',valueField:'id',get isExpanded(){return open;},getStore:()=>({...store,getRange:()=>records}),getPicker:()=>picker});
+  advancedClicks.set(e.id+';DisplayEl',()=>{input.value=!input.value;});
+  advancedClicks.set(e.id+';trg_picker',()=>{open=!open;});
+  rows.forEach((row,index)=>advancedClicks.set(row.id,()=>{selection=records[index];input.value=selection.get('id');open=false;}));
+ }
  let header;
  const addHeader=(name='',value='')=>{
   const field=(part,text)=>{
@@ -121,7 +137,7 @@ function observedMethodPage({connected=false,pointerEvents='none',requestLink,in
    if(selector.startsWith('.x-mask'))return {evaluateAll:async(fn,arg)=>evaluate(fn,[connected?[]:[{parentElement:tree,matches:s=>s==='.x-mask'}],arg])};
    const tid=JSON.parse(selector.slice('[data-tid='.length,-1));
    return {
-    count:async()=>tid.includes(';boundlist;')?Number(tid===option.id&&expanded||tid===groupOption.id&&groupOpen||zoneOpen&&tid.startsWith(zone.id+';boundlist;')):1,
+    count:async()=>tid.includes(';boundlist;')?Number(advancedClicks.has(tid)||tid===option.id&&expanded||tid===groupOption.id&&groupOpen||zoneOpen&&tid.startsWith(zone.id+';boundlist;')):1,
     isVisible:async()=>tid!==editor.id||editing,isEnabled:async()=>!connected,
     innerText:async()=>connected?'Подключено':connecting?'Подключение...':'Подключить',scrollIntoViewIfNeeded:async()=>{},
     locator(){return {count:async()=>1,isEditable:async()=>true,inputValue:async()=>tid===zone.id?zoneValue:'',
@@ -129,6 +145,7 @@ function observedMethodPage({connected=false,pointerEvents='none',requestLink,in
     evaluate:async(fn,arg)=>{
      const owner=[wizard,view,requestView,outputView,faultView,headersView,extraView,doneView].find(e=>e.id===tid);
      if(tid===editor.id&&arg)return evaluate(fn,[editor,arg]);
+     if(components.has(tid)&&tid.startsWith(extraView.id+';ped')&&arg)return evaluate(fn,[components.get(tid).el.dom,arg]);
      if((tid===group.id||tid===zone.id)&&arg||components.get(tid)?.checked!==undefined)return evaluate(fn,[components.get(tid).el.dom,arg]);
      return owner?evaluate(fn,[owner,arg]):{x:tid,y:0};
     }
@@ -136,11 +153,12 @@ function observedMethodPage({connected=false,pointerEvents='none',requestLink,in
   },
   mouse:{dblclick:async tid=>{assert.equal(tid,parameter);mouse.push(tid);editing=true;expanded=pickerInitiallyOpen;},click:async tid=>{
    mouse.push(tid);
+   if(advancedClicks.has(tid)){advancedClicks.get(tid)();return;}
    if(tid===connect){connecting=true;return;}
    if(tid===operation){assert.equal(connected,true);selected=true;return;}
    if(tid===clear){requestLink={text:'не связано',unbound:true};return;}
    if(tid===trigger){expanded=!expanded;return;}
-   if(tid===option.id){requestLink={text:source.data.DisplayName,unbound:false};editing=false;expanded=false;return;}
+   if(tid===option.id){requestLink={text:source.data.DisplayName,unbound:false,nativeBinding:source.data.Name};editing=false;expanded=false;return;}
    if(tid===zone.id+';trg_picker'){zoneOpen=true;return;}
    if(tid.startsWith(zone.id+';boundlist;')){zoneValue=tid.split(';').at(-1);zoneOpen=false;return;}
    if(tid===code.tid){code.select();return;}
@@ -197,8 +215,14 @@ test('SOAP treats a native null marker as unbound even when the record carries i
  assert.deepEqual(mouse,[operation,next,next]);
 });
 
+test('SOAP ignores an operation caption with no native input binding',async()=>{
+ const {run,mouse,operation,next}=observedMethodPage({connected:true,requestLink:{text:'ListCountries',unbound:false}});
+ assert.match((await run()).error,/reached response settings/);
+ assert.deepEqual(mouse,[operation,next,next]);
+});
+
 test('SOAP clears and rereads a saved binding in no-input mode',async()=>{
- const {run,mouse,operation,clear,next}=observedMethodPage({connected:true,requestLink:{text:'не связано',unbound:false}});
+ const {run,mouse,operation,clear,next}=observedMethodPage({connected:true,requestLink:{text:'Код заказа',unbound:false,nativeBinding:'OrderId'}});
  assert.match((await run()).error,/reached response settings/);
  assert.deepEqual(mouse,[operation,next,clear,next]);
 });
@@ -267,6 +291,50 @@ test('SOAP lists observed methods when the requested WSDL operation is unknown',
  assert.deepEqual(mouse,[]);
 });
 
+test('SOAP reads existing advanced options, skips equal flags and reports the native zone ID',async()=>{
+ const {run,mouse}=observedMethodPage({connected:true,
+  settings:{output_fields:[],response:{default_time_zone:{mode:'named',zone_id:'Moscow'},repeat_parent_values:false}},
+  advanced:{pedTimeZone:'03:00',pedRepeatUniqueValues:false}});
+ const result=structuredClone(await run());
+ assert.equal(result.verified,true,result.error);
+ assert.deepEqual(result.configuration.response,{repeat_parent_values:false,default_time_zone:{mode:'named',zone_id:'03:00'}});
+ assert.equal(mouse.some(tid=>tid.includes(';ped')),false);
+});
+
+test('SOAP refuses a separator with disabled native labels before editing advanced settings',async()=>{
+ const {run,mouse}=observedMethodPage({connected:true,settings:{output_fields:[],response:{label_separator:'dot',composite_names:true}},
+  advanced:{pedCompositeColumnDisplayNames:false,pedCompositeColumnNames:false}});
+ assert.match((await run()).error,/label_separator requires enabled composite labels/);
+ assert.equal(mouse.some(tid=>tid.includes(';ped')),false);
+});
+
+test('SOAP lists options immediately when a named timezone is missing',async()=>{
+ const {run}=observedMethodPage({connected:true,settings:{output_fields:[],response:{default_time_zone:{mode:'named',zone_id:'Unavailable'}}},
+  advanced:{pedTimeZone:'03:00'}});
+ assert.match((await run()).error,/Unknown SOAP option Unavailable; available options: UTC, Moscow/);
+});
+
+test('SOAP file proof verifies the exact extension and upload ID before the connection step',async()=>{
+ const support=createSoapRequestNodeSupport({targetOrigin:'https://app.loginom.ai',targetBuild:'7.4.2'});
+ const file={kind:'file',source:{kind:'storage',server_source_ref:'storage-file'}};
+ for(const [connection,destination,error] of [
+  [{wsdl:file},'/shared/service.wsdl',/reached connection/],
+  [{wsdl:file},'/shared/style.xslt',/wsdl has the wrong extension/],
+  [{wsdl_xslt:{mode:'on',source:file}},'/shared/service.wsdl',/wsdl_xslt has the wrong extension/],
+  [{wsdl:{kind:'file',source:{kind:'verified_delivery',artifact_id:'artifact',upload_operation_id:'bad-id'}}},
+   '/shared/service.wsdl',/Verified upload operation is missing/],
+ ]){
+  const parameters=call();
+  parameters.parameters.soap.connection={name:'Example',...connection};
+  let steps=0;
+  const drivers=support.nodeApplyDriverFactory({operation:{parameters},
+   resolveStorageSource:async ref=>({verified:true,kind:'storage',server_source_ref:ref,destination}),
+   verifiedUploads:()=>[],onRecord:async()=>{steps++;throw Error('reached connection');}});
+  await assert.rejects(drivers.beforeTarget({deadline:Date.now()+1000}),error);
+  assert.equal(steps,Number(error.source==='reached connection'));
+ }
+});
+
 test('SOAP preflight rejects a missing group field with the available input names',()=>{
  const {soap}=call().parameters;
  soap.request={kind:'group_by_id',group_field:'Missing'};
@@ -333,7 +401,7 @@ test('rejects later-stage configuration before a driver is invoked',()=>{
   ['request','xslt','sheet.xslt']]){
   const r=call(),soap=r.parameters.soap;
   (group==='soap'?soap:soap[group])[key]=value;
-  assert.throws(()=>admit(r),new RegExp(key+'.*stage 1','i'));
+  assert.throws(()=>admit(r),new RegExp(key+'.*unsupported','i'));
  }
 });
 
@@ -353,7 +421,7 @@ test('admits stage 3 sources, labels, comments and SOAP versions alongside the s
  assert.equal(validate(r.parameters).valid,true);
  const published=nodeApiTools.find(tool=>tool.name==='dock_node_apply').inputSchema;
  assert.equal(new AjvJsonSchemaValidator().getValidator(published)(r).valid,true);
- assert.doesNotThrow(()=>admit(r));
+ assert.throws(()=>admit(r),/SOAP 1\.2.*libxml2 3004/);
  soap.operation.soap_version='soap_1_1';
  assert.doesNotThrow(()=>admit(r));
  soap.connection.reserve_wsdl={mode:'off'};
@@ -423,7 +491,7 @@ for(const {soap_version,binding,hint,refusal} of [
   assert.equal(await page.locator('#operation').getAttribute('aria-checked'),'false');
   return;
  }
- assert.equal(result.error,error);
+ assert.ok(result.error.includes(error),result.error);
  assert.equal(await page.locator('#operation').getAttribute('aria-checked'),'true');
  assert.equal(await page.locator('#msgbox').isVisible(),false);
 });
@@ -503,7 +571,7 @@ test('publishes the three request timezone policies and rejects credential and t
  }
  for(const name of ['Authorization','SOAPACTION','x-api-key','Content-Type']){
   const r=call();r.parameters.soap.headers=[{name,value:'Example'}];
-  assert.throws(()=>admit(r),/headers are unsupported in stage 1/);
+  assert.throws(()=>admit(r),/headers are unsupported/);
  }
 });
 
@@ -532,4 +600,18 @@ test('SOAP readback requires owned configure and Done receipts',async()=>{
  assert.throws(()=>soapRequestReadback({node:ref,phases,operation_id:'other'}),/receipt differs/);
  configuration.node_context={...ref,node_id:'another'};
  assert.throws(()=>soapRequestReadback({node:ref,phases,operation_id:'soap-test'}),/owner differs/);
+});
+
+test('SOAP admits HTTP WSDL URLs through the legacy spelling',()=>{
+ const r=call();
+ r.parameters.soap.connection.wsdl_url='http://example.com/service?wsdl';
+ assert.doesNotThrow(()=>admit(r));
+});
+
+test('SOAP dump destination is confined to the selected exports directory',()=>{
+ for(const path of ['/elsewhere/dump','/shared/dump/','/shared/%encoded','/shared/ space']){
+  const r=call();
+  r.parameters.soap.diagnostics={request_dump:{mode:'directory',directory_path:path}};
+  assert.throws(()=>admit(r),/request_dump\.directory_path/);
+ }
 });

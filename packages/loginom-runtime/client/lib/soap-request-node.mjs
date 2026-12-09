@@ -59,7 +59,7 @@ async function resolveSoapConnection(connection,options){
 
 export function createSoapRequestNodeSupport(config){
  const handler={type:'integration.soap_request',mode:'operation',revision:'soap-request-operation-v1',
-  parameterSchema:soapRequestParametersSchema,validate:validateSoapRequestParameters,readback:soapRequestReadback,
+  parameterSchema:soapRequestParametersSchema,validate:(parameters,mode,request)=>validateSoapRequestParameters(parameters,mode,request,config.storageDirectories),readback:soapRequestReadback,
   keepExecutionConsoleOpen:true,
   configurationObservation:{condition:'owned SOAP wizard',ready:s=>s.wizard?.status==='observed'&&s.prepared_node_context?.surface==='wizard'},
   configureAllOutputs:async()=>({verified:true,cleanup_complete:true,effect_possible:false,not_applicable:true,native_output_definitions_preserved:true}),

@@ -17,7 +17,7 @@ test('model schema inventory pins W1 variable inputs and excludes private cold w
  // LAB-4327 adds WSDL sources and node metadata.
  // LAB-4366 clarifies when to set SOAP diagnostics (-238 full, 0 compact).
  for(const [tools,bytes,hash] of [
-  [nodeApiTools,221693,'c68394eb8fa212b698c03d1098a6139570ac482fd8f8b664cc5dce6206e526c2'],
+  [nodeApiTools,220262,'97b640f4c312ee1fd7e8c733c23b30f79f576ced4e673fcfb533ccba8cc58615'],
   [nodeApiTools.map(userNodeTool),14866,'2bf9b9f3a8a5b052163f09b21d349b6f521f40f4731d99029ac1555e76eacf16'],
  ]){
   const json=JSON.stringify(tools.map(t=>t.inputSchema));

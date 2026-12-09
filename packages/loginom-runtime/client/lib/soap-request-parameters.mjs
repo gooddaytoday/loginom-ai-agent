@@ -1,7 +1,7 @@
-import {validateImportSource} from './storage-policy.mjs';
+import {requireStorageDestination,validateImportSource} from './storage-policy.mjs';
 
 const text=(maxLength=256)=>({type:'string',minLength:1,maxLength});
-const object=(properties,required=Object.keys(properties))=>({type:'object',additionalProperties:false,properties,required});
+const object=(properties,required=Object.keys(properties))=>({type:'object',additionalProperties:false,properties,...(required.length?{required}:{})});
 const list=(items,maxItems=64)=>({type:'array',maxItems,items});
 const choice=(...values)=>({type:'string',enum:values});
 const comment=maxLength=>({type:'string',maxLength,pattern:'^[^\\x00-\\x08\\x0b\\x0c\\x0e-\\x1f\\x7f]*$'});
@@ -15,8 +15,8 @@ const flag=description=>({type:'boolean',description});
 const setting=(properties,description,required=[])=>({...object(properties,required),description});
 export const soapResponseSchema=setting({
  default_time_zone:setting({
-  mode:describedChoice(['unset','named'],'Use the native empty setting or select an exact zone from the Loginom list.'),
-  zone_id:{...text(),description:'Exact zone value or label from the list. Required only in named mode.'},
+  mode:choice('unset','named'),
+  zone_id:{...text(),description:'Native zone ID or label in named mode.'},
  },'Zone for SOAP date/time values without an offset.', ['mode']),
  repeat_parent_values:flag('Repeat single parent values across child rows. False leaves them on the first row.'),
  xsd_validation:describedChoice(['relaxed','strict'],'Relaxed parsing or full response validation against the WSDL XSD.'),
@@ -25,30 +25,31 @@ export const soapResponseSchema=setting({
  label_separator:describedChoice(['dot','pipe','space','hyphen','underscore'],'Separator for enabled composite labels.'),
 },'Response and fault parsing. Unspecified fields retain their settings.');
 export const soapDiagnosticsSchema=setting({
- produce_error_descriptions:flag('Add ErrorDesc only on explicit request. Otherwise omit. ErrorCode is always available.'),
- produce_raw_output:flag('Add RawOutput only on explicit request for raw response/XML. Otherwise omit.'),
+ produce_error_descriptions:flag('ErrorDesc defaults on. Set false only if explicitly asked to remove it.'),
+ produce_raw_output:flag('RawOutput defaults off. Set true only on an explicit request for raw response/XML.'),
  overall_timeout:setting({
-  mode:describedChoice(['default','seconds'],'Clear timeout or set seconds.'),
-  seconds:{type:'integer',minimum:1,maximum:Number.MAX_SAFE_INTEGER,description:'Positive whole seconds, only in seconds mode.'},
+  mode:choice('default','seconds'),
+  seconds:{type:'integer',minimum:1,description:'Whole seconds in seconds mode.'},
  },'Whole-request timeout.', ['mode']),
  simulation:setting({
-  mode:describedChoice(['live','file'],'Call the service or parse SOAP XML from a file.'),
+  mode:choice('live','file'),
   file_path:{...text(2048),description:'Absolute Loginom storage file path, only in file mode.'},
  },'Response source.', ['mode']),
  request_dump:setting({
-  mode:describedChoice(['disabled','directory'],'Disable recording or use an existing directory.'),
-  directory_path:{...text(2048),description:'Absolute Loginom storage directory path, only in directory mode.'},
+  mode:choice('disabled','directory'),
+  directory_path:{...text(2048),description:'Existing directory under the selected exports directory.'},
  },'Record requests, even in simulation.', ['mode']),
 },'Port 2 and execution options. Omit unrequested settings to retain their values.');
 const soapVersion=choice('soap_1_1','soap_1_2');
 const operation=object({service:text(),port:text(),binding:text(),name:text(),soap_version:soapVersion},['service','port','binding','name']);
-const fileRef=object({kind:choice('storage','verified_delivery'),server_source_ref:text(128),artifact_id:text(128),upload_operation_id:text(128)},['kind']);
+const referenceId={type:'string'};
+const fileRef=object({kind:choice('storage','verified_delivery'),server_source_ref:referenceId,artifact_id:referenceId,upload_operation_id:referenceId},['kind']);
 const fileSource=object({kind:choice('file'),source:fileRef});
 const wsdlSource=object({kind:choice('url','file'),url:text(2048),source:fileRef},['kind']);
 const switchSource=source=>object({mode:choice('off','on'),source},['mode']);
 const connection=object({
  name:text(120),
- wsdl_url:{...text(2048),description:'Optional legacy HTTPS URL. For a WSDL file set wsdl.kind to file and omit wsdl_url.'},
+ wsdl_url:{...text(2048),description:'Legacy HTTP(S) URL. Prefer wsdl.'},
  wsdl:{...wsdlSource,description:'Main WSDL from an HTTP(S) URL or a verified file.'},
  reserve_wsdl:switchSource(wsdlSource),
  wsdl_xslt:switchSource(fileSource),
@@ -57,11 +58,11 @@ const connection=object({
 },['name']);
 export const soapRequestParametersSchema=object({soap:{...object({
  connection,
- operation:{...operation,description:'Exact WSDL names. Defaults to soap_1_1.'},
+ operation:{...operation,description:'Exact WSDL names. Only soap_1_1 is supported on Loginom 7.4.2.'},
  request:object({kind:{type:'string',enum:requestKinds},group_field:{...text(),description:'Technical name of a String or Integer column on table input 0. Group adjacent equal IDs without converting their type.'},timezone:{type:'string',enum:timezones,description:'Request Date/Time serialization. omit = no timezone; omit_date = omit only for Date; always = include for Date and DateTime. Omission retains native setting.'}},['kind']),
  input_mapping:{...list(object({path:text(512),field:text()})),description:'Complete input mapping: WSDL path to technical input field; [] for a parameterless operation.'},
- output_fields:{...fields,description:'Select response leaves by WSDL path, in native tree order. Use > between path segments, e.g. ListCountriesResponse>Countries>Country>Code.'},
- fault_fields:{...fields,description:'Select SOAP fault leaves by WSDL path (e.g. Fault>faultstring). [] clears. Omit to keep selection.'},
+ output_fields:{...fields,description:'Response leaves in native order. Use > between path segments.'},
+ fault_fields:{...fields,description:'SOAP fault leaf paths. [] clears. Omit to keep.'},
  headers:{...list(object({name:{...text(128),pattern:headerPattern},value:{type:'string',maxLength:2048,pattern:'^[^\\u0000-\\u001f\\u007f]*$'}}),32),description:'Replace custom literal HTTP headers. [] clears. Omit to retain. No credential or SOAP transport headers.'},
  response:soapResponseSchema,diagnostics:soapDiagnosticsSchema,
  comment:{...comment(100000),description:'Node Markdown comment. Empty clears it.'},
@@ -73,28 +74,28 @@ function shape(value,schema,path){
  if(schema.type==='object'){
   need(value&&typeof value==='object'&&!Array.isArray(value),path+' must be an object');
   for(const key of Object.keys(value)){
-   need(Object.hasOwn(schema.properties,key),path+'.'+key+' is unsupported in stage 1');
+   need(Object.hasOwn(schema.properties,key),path+'.'+key+' is unsupported');
    shape(value[key],schema.properties[key],path+'.'+key);
   }
-  for(const key of schema.required)need(Object.hasOwn(value,key),path+'.'+key+' is required');
+  for(const key of schema.required??[])need(Object.hasOwn(value,key),path+'.'+key+' is required');
  }else if(schema.type==='array'){
   need(Array.isArray(value)&&value.length<=schema.maxItems,path+' must be a bounded list');
   value.forEach((v,i)=>shape(v,schema.items,path+'['+i+']'));
  }else if(schema.type==='boolean'){
   need(typeof value==='boolean',path+' must be a boolean');
  }else if(schema.type==='integer'){
-  need(Number.isSafeInteger(value)&&value>=schema.minimum&&value<=schema.maximum,path+' must be a positive safe integer');
+  need(Number.isSafeInteger(value)&&value>=schema.minimum,path+' must be a positive safe integer');
  }else{
   const pattern=schema.pattern?new RegExp(schema.pattern):/^[^\x00-\x1f\x7f]*$/;
   need(typeof value==='string'&&value.length<=(schema.maxLength??512)&&(!schema.minLength||value.trim().length>0)&&pattern.test(value),path+' must be a bounded string');
   need(!schema.enum||schema.enum.includes(value),path+' must be one of '+schema.enum?.join(', '));
  }
 }
-export function validateSoapRequestParameters(parameters,mode,request){
+export function validateSoapRequestParameters(parameters,mode,request,storageDirectories){
  need(mode==='operation','only operation mode is supported');
  shape(parameters,soapRequestParametersSchema,'parameters');
  need(request.inputs.length<=1&&request.inputs.every(i=>i.input===0),'only data table input 0 is supported');
- need(!request.variable_inputs?.length,'SOAP variable inputs are outside stage 1');
+ need(!request.variable_inputs?.length,'SOAP variable inputs are unsupported');
  need(!request.mappings.length,'use parameters.soap.input_mapping, output_fields and fault_fields for SOAP mappings');
  need(request.read.ports.every(p=>[0,1,2].includes(p)),'output ports are 0 data, 1 fault and 2 diagnostics');
  const soap=parameters.soap;
@@ -102,6 +103,7 @@ export function validateSoapRequestParameters(parameters,mode,request){
   need(request.target.kind==='existing'&&!request.inputs.length&&request.finish==='execute','a new or edited node requires parameters.soap; an empty patch only executes the saved node');
   return;
  }
+ need(soap.operation.soap_version!=='soap_1_2','SOAP 1.2 is unavailable on Loginom 7.4.2 (libxml2 3004); use a SOAP 1.1 binding.');
  const {connection,request:settings,input_mapping,output_fields,fault_fields,headers,response,diagnostics}=soap;
  for(const [group,config,key,mode] of [
   ['response.default_time_zone',response?.default_time_zone,'zone_id','named'],
@@ -113,18 +115,22 @@ export function validateSoapRequestParameters(parameters,mode,request){
  }
  need(response?.label_separator===undefined||response.composite_labels!==false,
   'parameters.soap.response.label_separator requires enabled composite labels');
- for(const [key,path] of [['simulation.file_path',diagnostics?.simulation?.file_path],['request_dump.directory_path',diagnostics?.request_dump?.directory_path]]){
-  if(path===undefined)continue;
-  const absolute=key==='request_dump.directory_path'?path.replace(/\/$/,''):path;
-  need(/^\/(?:[^/\\]+\/)*[^/\\]+$/.test(absolute)&&absolute.split('/').every(part=>part!=='.'&&part!=='..'),
-   'parameters.soap.diagnostics.'+key+' must be an absolute Loginom storage path without traversal');
+ const simulationPath=diagnostics?.simulation?.file_path;
+ if(simulationPath!==undefined){
+  need(/^\/(?:[^/\\]+\/)*[^/\\]+$/.test(simulationPath)&&simulationPath.split('/').every(part=>part!=='.'&&part!=='..'),
+   'parameters.soap.diagnostics.simulation.file_path must be an absolute Loginom storage path without traversal');
+ }
+ const dumpPath=diagnostics?.request_dump?.directory_path;
+ if(dumpPath!==undefined){
+  try{requireStorageDestination(dumpPath,storageDirectories,'exports',{directory:true});}
+  catch(error){throw Error('SOAP request: parameters.soap.diagnostics.request_dump.directory_path: '+error.message);}
  }
  need(request.finish!=='close','explicit SOAP settings require finish done or execute');
  need(connection.wsdl_url===undefined||connection.wsdl===undefined,'choose connection.wsdl or connection.wsdl_url');
  if(connection.wsdl_url!==undefined){
   const url=URL.parse(connection.wsdl_url);
-  need(url?.protocol==='https:'&&!url.username&&!url.password&&!url.hash,
-   'connection.wsdl_url must be an HTTPS URL without credentials or fragment. For a file use connection.wsdl with kind=file and a verified source.');
+  need(['http:','https:'].includes(url?.protocol)&&!url.username&&!url.password&&!url.hash,
+   'connection.wsdl_url must be an HTTP(S) URL without credentials or fragment. For a file use connection.wsdl with kind=file and a verified source.');
  }
  for(const key of ['reserve_wsdl','wsdl_xslt']){
   const setting=connection[key];
@@ -155,7 +161,7 @@ export function validateSoapRequestParameters(parameters,mode,request){
  for(const header of headers??[]){
   const name=header.name.toLowerCase();
   need(headerToken.test(name)&&!names.has(name),'headers require unique HTTP token names');
-  need(!/^(?:soapaction|host|content-type|content-length|connection|transfer-encoding|cookie|set-cookie|(?:proxy-)?authorization)$/.test(name)&&!/(?:^|-)(?:api-?key|token|secret|password|auth)(?:-|$)/.test(name),'credential and SOAP transport headers are unsupported in stage 1');
+  need(!/^(?:soapaction|host|content-type|content-length|connection|transfer-encoding|cookie|set-cookie|(?:proxy-)?authorization)$/.test(name)&&!/(?:^|-)(?:api-?key|token|secret|password|auth)(?:-|$)/.test(name),'credential and SOAP transport headers are unsupported');
   names.add(name);
  }
 }

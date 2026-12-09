@@ -63,11 +63,12 @@ test('every registered user-v1 node card fits its type budget',async t=>{
    if(type==='integration.soap_request'){
     const diagnostics=card.parameter_schema.properties.soap.properties.diagnostics;
     assert.match(diagnostics.properties.produce_raw_output.description,/only.*explicit.*raw response\/XML/i);
-    assert.match(diagnostics.properties.produce_error_descriptions.description,/only.*explicit.*request/i);
+    assert.match(diagnostics.properties.produce_error_descriptions.description,/defaults on.*false only if explicitly asked/i);
     assert.match(diagnostics.description,/omit unrequested/i);
     if(modes?.includes('operation')){
      assert.match(card.guidance,/produce_raw_output:true.*только по явной просьбе/);
-     assert.ok(card.guidance.includes('InspectResponse>Batch>Индекс_(Line)'));
+     assert.match(card.guidance,/Индекс повторяемого X — лист `Индекс_\(X\)` у родителя X/);
+     assert.ok(card.guidance.includes('ORD-A'));
     }
    }
    cards.push(card);

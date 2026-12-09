@@ -64,13 +64,13 @@ test('SOAP accepts the observed credential-free WSDL and request settings',async
 });
 
 test('SOAP refuses credential modes or disabled certificate validation',async()=>{
- for(const draft of [{wsdlAuth:'Basic'},{requestAuth:'Basic'},{ignoreCertificate:true}])
+ for(const draft of [{wsdlAuth:'Basic'},{requestAuth:'Basic'},{ignoreCertificate:true},{ignoreCertificate:null}])
   await assert.rejects(observedConnection(draft),/no credentials.*certificate verification/);
 });
 
 test('SOAP applies reserve and XSLT, reads the committed values, and leaves fallback to native Connect',async()=>{
  const actions=[];
- const read=await observedConnection({readOnly:false,actions,connection:{name:'Countries',
+ const read=await observedConnection({readOnly:false,sourceValue:'/test-2/service.wsdl',actions,connection:{name:'Countries',
   wsdl:{kind:'file',path:'/test-2/service.wsdl'},
   reserve_wsdl:{mode:'on',source:{kind:'url',url:'https://example.org/new-reserve?wsdl'}},
   wsdl_xslt:{mode:'on',source:{kind:'file',path:'/test-2/new-sheet.xslt'}},
@@ -97,4 +97,14 @@ test('SOAP validates a saved WSDL in the browser before testing the native sourc
   await assert.rejects(observedConnection({readOnly:false,sourceValue}),/reached native source test/);
  for(const sourceValue of ['https://user@example.com/wsdl','https://example.com/wsdl#fragment'])
   await assert.rejects(observedConnection({readOnly:false,sourceValue}),/HTTP\(S\) without credentials or fragment/);
+});
+
+test('SOAP refuses a different main WSDL on a saved connection before editing',async()=>{
+ for(const requested of [{wsdl:{kind:'url',url:'http://example.org/new.wsdl'}},
+  {wsdl:{kind:'file',path:'/test-2/replacement.wsdl'}},{wsdl_url:'http://example.org/new.wsdl'}]){
+  const actions=[];
+  await assert.rejects(observedConnection({readOnly:false,actions,connection:{name:'Countries',...requested,
+   reserve_wsdl:{mode:'on',source:{kind:'url',url:'http://example.org/reserve.wsdl'}}}}),/saved connection.*WSDL differs/);
+  assert.deepEqual(actions,[]);
+ }
 });

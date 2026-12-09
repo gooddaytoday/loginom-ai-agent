@@ -1,14 +1,15 @@
 # SOAP-запрос · `integration.soap_request`
 
 <!-- mode: operation -->
-`dock_node_apply`: `mode:"operation"`, `parameters.soap`.
-WSDL: `connection.wsdl:{kind:"url",url}` или `{kind:"file",source}`. `source`: `{kind:"storage",server_source_ref}` или `{kind:"verified_delivery",artifact_id,upload_operation_id}`. Имя подключения — из readback.
+`dock_node_apply`: `mode:"operation"`, `parameters.soap`, `mappings:[]`.
 
-`operation`: имена WSDL и `soap_version`. `no_input`: `inputs:[]`, `input_mapping:[]`. `per_row` и `group_by_id`: вход 0. Для группы нужны String/Integer ID и смежные строки.
-`output_fields`: пути через `>`. Нативный индекс повтора: `InspectResponse>Batch>Индекс_(Line)`.
+`connection.wsdl` принимает URL HTTP(S) или файл. `reserve_wsdl` принимает URL или файл, `wsdl_xslt` — файл стилей. `mode:"on"` требует `source`, `"off"` отключает опцию без источника. Для файлов нужна проверенная ссылка. Выбирай подключение по текущему `connection.name`. Другой основной WSDL требует отдельного подключения. `connection.label` задаёт авто- или свою метку. Новое имя бери из readback. `connection.comment:""` очищает комментарий.
 
-`diagnostics`: только запрошенное. `produce_raw_output:true` — только по явной просьбе о сыром ответе/XML. Иначе опусти флаг. `produce_error_descriptions:true` — по явной просьбе. `ErrorCode` доступен всегда.
-`simulation:{mode:"file",file_path:"…"}` — SOAP XML на сервере. `label_separator` требует `composite_labels:true`.
+Для `operation` используй точные имена WSDL и SOAP 1.1. SOAP 1.2 в Loginom 7.4.2 — libxml2 3004. Для `no_input` передай `inputs:[]` и `input_mapping:[]`. Для `per_row` и `group_by_id` подключи таблицу на вход 0. Для группы нужны String/Integer ID и смежные строки, например `ORD-A`.
 
-`finish:"execute"`, `read.ports:[0,1,2]` — данные, fault, диагностика. Execute сохранённого узла: тот же NodeRef, `parameters:{}`, `inputs:[]`, `mappings:[]`.
+Листья WSDL указывай через `>`. Индекс повторяемого X — лист `Индекс_(X)` у родителя X. `label_separator` требует включённых составных меток.
+
+`produce_error_descriptions` по умолчанию вкл. Передавай `false` только по просьбе убрать ErrorDesc. `produce_raw_output:true` — только по явной просьбе о сыром ответе/XML (по умолчанию выкл.). Для `request_dump.directory_path` укажи путь внутри каталога экспорта без конечного `/`.
+
+`finish:"execute"`, `read.ports:[0,1,2]` — данные, fault, диагностика. Передавай нужный порт дальше через `inputs[].output`. Execute сохранённого узла — тот же NodeRef, `parameters:{}` и `inputs:[]`.
 <!-- /mode -->
