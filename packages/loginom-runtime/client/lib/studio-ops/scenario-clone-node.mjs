@@ -10,7 +10,7 @@ const graphLimits={nodes:200,links:400};
 export const scenarioCloneNodeOp = {
   tool:{
     name:'dock_scenario_clone_node',
-    description:'Clone one node with its settings and incoming links using the native Clone command in the active writable scenario. If Save renamed the package, prepare it again with dock_prepare open_package and the exact confirmed Save path. Verify the same scenario and observe the source GUID again. Use document_id and workflow_id from dock_prepare and the exact source node_id from dock_workspace_observe. Inspect the original operation_id and read the graph again if the outcome is uncertain.',
+    description:'Clone one node with its settings and incoming links using the native Clone command in the active writable scenario. If Save changed the package path, prepare it again with dock_prepare open_package and the exact confirmed Save path. Verify the same scenario and observe the source GUID again. Use document_id and workflow_id from dock_prepare and the exact source node_id from dock_workspace_observe. Inspect the original operation_id and read the graph again if the outcome is uncertain.',
     inputSchema:shape({operation_id:id,...identity}),
     annotations:{readOnlyHint:false, destructiveHint:false, idempotentHint:false, openWorldHint:false},
   },
@@ -22,13 +22,15 @@ export const scenarioCloneNodeOp = {
     const {metadata,loginomUrl}=studioWorkspace;
     const prepared=metadata.workspacePreparation;
     const state=prepared?.state;
+    const packagePath=state?.package_ref?.path;
     if (!metadata.workspaceReady || state?.status!=='READY' || state.document_id!==input.document_id
       || state.workflow_ref?.workflow_id!==input.workflow_id || metadata.workflowRef?.workflow_id!==input.workflow_id
-      || !state.loginom_account || state.package_ref?.read_only!==false)
+      || !state.loginom_account || state.package_ref?.read_only!==false
+      || (packagePath!==null && (typeof packagePath!=='string' || !packagePath.startsWith('/'))))
       throw Error('The active writable workflow must match the identities from dock_prepare');
     const {operation_id,...parameters}=input;
     const url=new URL(loginomUrl);
-    const checkpoint={sourceOperation:prepared.operation_id, sessionId:metadata.sessionId, account:state.loginom_account,
+    const checkpoint={sourceOperation:prepared.operation_id, sessionId:metadata.sessionId, account:state.loginom_account, packagePath,
       origin:url.origin, pathname:url.pathname, build:state.target.loginom_build,
       request:{document_id:input.document_id,workflow_ref:state.workflow_ref}};
     return {parameters,checkpoint,browserTask:{...checkpoint,parameters}};
@@ -118,11 +120,14 @@ async function cloneNode(page,task,readGraph,sameGraph,inspectSurface,types) {
     }
 
     if (!sameGraph(before,(await until(read)).graph)) throw Error('The graph changed before cloning');
-    const button=await inspect('clone');
-    if (!button) throw Error('The native Clone command is unavailable for the selected node');
     remaining();
+    // A lost browser reply cannot prove that the native command was never called.
     cloneDispatched=true;
-    await page.mouse.click(button.x,button.y);
+    const dispatch=await inspect('clone');
+    if (!dispatch?.dispatched) {
+      cloneDispatched=false;
+      throw Error(dispatch?.refused??'The native Clone command is unavailable for the selected node');
+    }
 
     const verify=async()=>{
       const snapshot=await read();
@@ -181,17 +186,21 @@ async function cloneNode(page,task,readGraph,sameGraph,inspectSurface,types) {
       output:{...parameters,clone_node_id:cloneId,clone_link_ids:linkIds}};
   } catch (error) {
     const message=String(error.message);
-    const saveHint=!cloneDispatched && message.includes('Workflow navigation changed');
+    const saveHint=!cloneDispatched && /^(Workflow navigation|Prepared package path) changed/.test(message);
     return {status:cloneDispatched?'AMBIGUOUS':'NOT_APPLIED',action_key:'scenario.clone_node',action_revision:'1',operation_id:task.operationId,
       phase:cloneDispatched?'unverified':'preconditions',effect_possible:cloneDispatched,cleanup_complete:!cloneDispatched,trace:[],output:{},
       error:{code:cloneDispatched?'SCENARIO_CLONE_UNCONFIRMED':'SCENARIO_CLONE_PREFLIGHT',message:saveHint
-        ? 'Workflow navigation changed. If Save renamed this package, use dock_prepare open_package with the confirmed path, or existing_workflow with the still-current full ref. Verify the same scenario and node GUID, then use a new Clone ID.'
+        ? message+'. If Save changed the package path, use dock_prepare open_package with the confirmed path. Verify the same scenario and node GUID, then use a new Clone ID.'
         : message.slice(0,240)}};
   }
 }
 
 function inspectSurface({task,control}) {
   const id=task.parameters.node_id;
+  const refuse=message=>{
+    if (control==='clone') return {refused:message};
+    throw Error(message);
+  };
   const {request}=task, prep=globalThis.__loginomDockPreparationV1, app=globalThis.bg?.app;
   const receipt=prep?.receipts?.get(task.sourceOperation), owner=receipt?.stepSession;
   const workflow=receipt?.stepWorkflowNode??receipt?.nodeTargetWorkflowNode;
@@ -212,7 +221,15 @@ function inspectSurface({task,control}) {
     || owner.connection!==conn || owner.nativeSession!==conn.Session || owner.remote!==conn.FRemoteSession
     || owner.local!==conn.FSession || owner.account!==task.account || conn.UserName!==task.account
     || receipt.packageNode?.ReadOnly!==false || tabs.length!==1 || tabs[0]!==receipt.tab || !tabs[0].classList.contains('x-tab-active'))
-    throw Error('The original writable Studio workflow is unavailable');
+    return refuse('The original writable Studio workflow is unavailable');
+
+  let packageNode=tree;
+  for (let depth=0; packageNode && !(packageNode instanceof app.PackageTreeNode) && depth<32; depth++)
+    packageNode=packageNode.ParentNode;
+  if (packageNode!==receipt.packageNode) return refuse('Prepared package identity changed');
+  const file=packageNode.PackageFileName;
+  const path=typeof file==='string' && file ? '/'+file.replaceAll('\\','/').replace(/^\/+/, '') : null;
+  if (path!==task.packagePath || path!==receipt.boundPackagePath) return refuse('Prepared package path changed');
 
   const visible=e=>e?.isConnected && e.getBoundingClientRect().width>0 && e.getBoundingClientRect().height>0
     && getComputedStyle(e).visibility!=='hidden';
@@ -228,18 +245,13 @@ function inspectSurface({task,control}) {
     const box=e.getBoundingClientRect(), x=box.x+box.width/2, y=box.y+box.height/2;
     return e.contains(document.elementFromPoint(x,y)) ? {x,y} : null;
   };
-  const ownedButton=(root,tid)=>{
-    const [button,...others]=exact(tid);
-    const component=button && globalThis.Ext?.getCmp?.(button.id);
-    return !others.length && root?.contains(button) && component?.el?.dom===button && component.disabled!==true ? point(button) : null;
-  };
   const diagram=model?.FDiagram, graph=diagram?.FmxGraph;
   if (tree!==workflow || !(model instanceof app.ModelForm) || !visible(graph?.container) || graph.isMouseDown
     || model.FCreateDraggedNodeStarted!==false || model.FDraggingOverGraph!==false || model.FDraggedNode) return null;
   // Studio can await server data inside a diagram update after leaving BeginSynchronize.
   if (model.FSynchronizeCount>0 || graph.model?.updateLevel>0) return null;
   const nodes=diagram.FNodes?.FCollection;
-  if (!Array.isArray(nodes) || nodes.length>task.graphLimits.nodes) throw Error('Native node identities are unavailable');
+  if (!Array.isArray(nodes) || nodes.length>task.graphLimits.nodes) return refuse('Native node identities are unavailable');
   const matches=nodes.filter(node=>node.FGuid===id);
   const node=matches.length===1 ? matches[0] : null;
   const body=node && graph.view.getState(node.FCell)?.shape?.node;
@@ -303,7 +315,7 @@ function inspectSurface({task,control}) {
       return {links:result.sort((a,b)=>a.id.localeCompare(b.id)),annotations,sourceSelected:single};
     };
   }
-  if (!node) throw Error('The requested node is unavailable');
+  if (!node) return refuse('The requested node is unavailable');
   if (!bound) return null;
   if (control==='select' || control==='reveal') {
     if (single) return {single:true};
@@ -334,7 +346,18 @@ function inspectSurface({task,control}) {
   if (!single) return null;
   if (control==='clone') {
     const form=model.FView?.el?.dom;
-    return !graph.cellEditor?.editingCell && form?.contains(graph.container)
-      ? ownedButton(form,prefix+';ModelForm;btnClone') : null;
+    const [button,...others]=exact(prefix+';ModelForm;btnClone');
+    const component=button && globalThis.Ext?.getCmp?.(button.id);
+    const native=app.ModelForm.prototype, handler=component?.handler;
+    if (!button || others.length || graph.cellEditor?.editingCell || !form?.contains(graph.container)
+      || !form.contains(button) || !component || component.el?.dom!==button
+      || component!==model.Items?.btnClone || component.disabled!==false || component.scope!==model
+      || typeof handler!=='function' || handler!==native.OnCloneNode || !point(button)
+      || typeof native.GetOneSelectedNode!=='function' || model.GetOneSelectedNode!==native.GetOneSelectedNode
+      || model.GetOneSelectedNode(false)!==node || Date.now()>=task.deadline) return null;
+    // Studio's exclusive ModelForm lock calls Clone synchronously or refuses it.
+    // The toolbar handler captures GetOneSelectedNode before its first yield.
+    handler.call(model,component);
+    return {dispatched:true};
   }
 }

@@ -185,7 +185,7 @@ async function openModuleScenario(page, task) {
       const workflowId=prep.id+'-'+(prep.sequence=(prep.sequence??0)+1);
       const verified=result({...ref,workflow_id:workflowId,navigation_path:path});
       for(const r of prep.receipts.values())if(r.workflowId===ref.workflow_id)r.phase='superseded';
-      Object.assign(attempt,{phase:'verified',workflowId,tab:source.tab,packageNode:pkg,crumbs:path,
+      Object.assign(attempt,{phase:'verified',workflowId,tab:source.tab,packageNode:pkg,boundPackagePath:source.boundPackagePath,crumbs:path,
         nodeTargetWorkflowNode:active,stepWorkflowNode:active,stepSession:owned,navigationResult:verified});
       return verified;
     }

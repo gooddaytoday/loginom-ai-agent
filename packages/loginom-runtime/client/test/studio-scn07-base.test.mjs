@@ -136,17 +136,19 @@ async function exerciseClone(t,{fault,kind='filter',limits,offscreen=false,final
       return {content:[{type:'text',text:JSON.stringify({...initialState,target,
         authenticated:true,created_draft:true,target_verified:true,effect_possible:true})}]};
     }
-    if (afterSave==='exact-path' && params.arguments.code.includes('"operation_id":"first-save"')) {
+    const saveId=['first-save','archive-save'].find(id=>params.arguments.code.includes(`"operation_id":"${id}"`));
+    if (afterSave==='exact-path' && saveId) {
+      const path=saveId==='first-save'?savedPath:'/worker/SCN07/Archive/Filter.lgp';
       // The Loginom Save transport is simulated. The real Dock executor
       // admits the operation and the real user-v1 bridge delivers its receipt.
-      const receipt={action_key:'package.save_checkpoint',action_revision:'2',operation_id:'first-save',
+      const receipt={action_key:'package.save_checkpoint',action_revision:'2',operation_id:saveId,
         status:'NOT_APPLIED',phase:'prepared',effect_possible:false,cleanup_complete:true,output:{},error:null,trace:[]};
       if (params.arguments.code.includes('"mode":"prepare"')) receipt.checkpoint={workflow_ref:workflowRef};
       else {
         saveCount++;
-        const navigation_path=rename(savedPath);
+        const navigation_path=rename(path);
         Object.assign(receipt,{status:'SUCCEEDED',phase:'verified',effect_possible:true,output:{
-          package_ref:{kind:'package',path:savedPath,active_identity:savedPath},reopened:false,workflow_preserved:true,
+          package_ref:{kind:'package',path,active_identity:path},reopened:false,workflow_preserved:true,
           save_completed:true,persisted_content_verified:false,
           workflow_continuations:[{document_id:'doc',previous_workflow_ref:workflowRef,workflow_ref:{...workflowRef,navigation_path}}] }});
       }
@@ -180,7 +182,7 @@ async function exerciseClone(t,{fault,kind='filter',limits,offscreen=false,final
   const metadata={client:'test',clientRevision:'d'.repeat(64),skillRevision:'a'.repeat(64),sessionId:'session',
     targetIdentity:{loginom_build:'7.4.2'},workspaceReady:true,workflowRef,
     workspacePreparation:{operation_id:'open',state:{operation_id:'open',status:'READY',document_id:'doc',
-      workflow_ref:workflowRef,loginom_account:'worker',target:{loginom_build:'7.4.2'},package_ref:{read_only:false}}}};
+      workflow_ref:workflowRef,loginom_account:'worker',target:{loginom_build:'7.4.2'},package_ref:{path:null,read_only:false}}}};
   const initialState=metadata.workspacePreparation.state;
   const draft=page.context.__loginomDockPreparationV1.receipts.get('open');
   const savedPath='/worker/SCN07/Filter.lgp';
@@ -281,13 +283,13 @@ async function exerciseClone(t,{fault,kind='filter',limits,offscreen=false,final
       assert.equal(refused?.status,'NOT_APPLIED',JSON.stringify(refused));
       assert.equal(refused.effect_possible,false);
       assert.equal(refused.error.code,'SCENARIO_CLONE_PREFLIGHT');
-      assert.match(refused.error.message,/Workflow navigation changed/);
+      assert.match(refused.error.message,/Prepared package path changed/);
       assert.deepEqual(clicks,[]);
       assert.deepEqual(graph.getSelectionCells(),[node.FCell]);
       const failureArgs={operation_id:'stale-clone',...identity,node_id:requestedNodeId};
       t.diagnostic(JSON.stringify({failureArgs,refused,observedPackage:saved.package_identity,nodes:saved.nodes.map(n=>n.node_id),links:saved.links}));
       if (afterSave==='hint') {
-        assert.match(refused.error.message,/dock_prepare.*open_package.*existing_workflow/);
+        assert.match(refused.error.message,/dock_prepare.*open_package/);
         assert.match(refused.error.message,/same scenario and node GUID/);
       }
       const beforeRefresh=await observe();
@@ -348,6 +350,34 @@ async function exerciseClone(t,{fault,kind='filter',limits,offscreen=false,final
       assert.equal(refreshed.nodes.find(n=>n.node_id===requestedNodeId)?.type,filterType);
       assert.deepEqual(graph.getSelectionCells(),[node.FCell]);
       t.diagnostic(JSON.stringify({args,state,observedNode:requestedNodeId}));
+      if (fault==='same filename in another directory') {
+        const archivePath='/worker/SCN07/Archive/Filter.lgp';
+        const save=await client.callTool({name:'dock_action_run',arguments:{action_key:'package.save_checkpoint',
+          operation_id:'archive-save',parameters:{path:archivePath,conflict_policy:'fail'}}});
+        const receipt=JSON.parse(save.content[0].text);
+        assert.equal(receipt.status,'SUCCEEDED',JSON.stringify(receipt));
+        assert.equal(receipt.output.package_ref.path,archivePath);
+        const archived=await observe();
+        assert.deepEqual(archived.package_identity,{name:'Filter',path:archivePath});
+        const assertRefused=async operation=>{
+          const result=(await clone(operation)).structuredContent;
+          const after=await observe();
+          assert.deepEqual({status:result.status,effectPossible:result.effect_possible,clicks,
+            nodes:after.nodes.map(n=>n.node_id),links:after.links},
+            {status:'NOT_APPLIED',effectPossible:false,clicks:[],nodes:archived.nodes.map(n=>n.node_id),links:archived.links});
+          assert.match(result.error.message,/dock_prepare.*open_package/);
+        };
+        await assertRefused('stale-path-clone');
+        // A node step can refresh host metadata without changing the browser preparation.
+        metadata.workspacePreparation.state={...state,package_ref:{...state.package_ref,path:archivePath}};
+        await assertRefused('observed-path-clone');
+        const rebound=(await prepare({intent:'open_package',operation_id:'bind-archive',package_path:archivePath})).workspace;
+        assert.equal(rebound.package_ref.path,archivePath);
+        assert.notEqual(rebound.workflow_ref.workflow_id,state.workflow_ref.workflow_id);
+        identity={document_id:rebound.document_id,workflow_id:rebound.workflow_ref.workflow_id};
+        const observed=await observe();
+        assert.equal(observed.nodes.find(n=>n.node_id===requestedNodeId)?.type,filterType);
+      }
     }
     if (limits) {
       const {FNodes,FLinks,FmxGraph}=model.FDiagram;
@@ -400,7 +430,12 @@ async function exerciseClone(t,{fault,kind='filter',limits,offscreen=false,final
       assert.deepEqual(clicks,[]);
       return;
     }
-    if (fault==='disabled command') {
+    if (fault==='selection changes before coordinate click') {
+      assert.deepEqual({status:result.status,commands:clicks},{
+        status:'SUCCEEDED',commands:[requestedNodeId],
+      });
+    }
+    if (['disabled command','native selection disagrees','foreign toolbar handler'].includes(fault)) {
       assert.equal(result?.status,'NOT_APPLIED',JSON.stringify(result));
       assert.equal(result.effect_possible,false);
       assert.deepEqual(clicks,[]);
@@ -461,7 +496,8 @@ async function exerciseClone(t,{fault,kind='filter',limits,offscreen=false,final
       assert.equal(result?.status,'AMBIGUOUS',JSON.stringify(result));
       assert.match(result.error.message,/changed an unexpected part of the graph/);
     }
-    if (fault && fault!=='reset join settings' && !recovering.includes(fault)) {
+    if (fault && !['reset join settings','selection changes before coordinate click','same filename in another directory'].includes(fault)
+      && !recovering.includes(fault)) {
       assert.equal(result?.status,'AMBIGUOUS',JSON.stringify(result));
       assert.equal(result.effect_possible,true);
       assert.deepEqual((await clone('clone')).structuredContent,result);
@@ -500,7 +536,7 @@ async function exerciseClone(t,{fault,kind='filter',limits,offscreen=false,final
     assert.deepEqual([...after.links].sort(),[...originalLinks,...newLinks].sort());
     assert.deepEqual(clicks,[node.FGuid]);
     if (afterSave) {
-      assert.equal(saveCount,afterSave==='exact-path'?1:0);
+      assert.equal(saveCount,fault==='same filename in another directory'?2:afterSave==='exact-path'?1:0);
       t.diagnostic(JSON.stringify({cloneArgs:{operation_id:'clone',...identity,node_id:requestedNodeId},result,
         cloneClicks:clicks.length,initialSaveReceipts:saveCount,additionalSaves:0,links:after.links}));
     }
@@ -604,12 +640,20 @@ test('SCN-07 explains the stale binding and resumes the same saved workflow',
   async t=>exerciseClone(t,{afterSave:'hint'}));
 test('SCN-07 binds the exact Save receipt path before cloning Filter',
   async t=>exerciseClone(t,{afterSave:'exact-path'}));
+test('SCN-07 rejects the same filename in another directory after Save As',
+  async t=>exerciseClone(t,{afterSave:'exact-path',fault:'same filename in another directory'}));
 test('SCN-07 refuses a different package or changed selection before Clone',
   async t=>exerciseClone(t,{afterSave:'foreign'}));
 test('SCN-07 scrolls to the observed GUID at x=1100 in a 1000px viewport before cloning',
   async t=>exerciseClone(t,{offscreen:true}));
 test('SCN-07 refuses selection when the observed GUID is replaced during scroll',
   async t=>exerciseClone(t,{offscreen:'guid changed'}));
+test('SCN-07 dispatches to the original GUID before selection can change between browser calls',
+  async t=>exerciseClone(t,{fault:'selection changes before coordinate click'}));
+test('SCN-07 refuses a Clone when the native resolver disagrees with the graph selection',
+  async t=>exerciseClone(t,{fault:'native selection disagrees'}));
+test('SCN-07 refuses a Clone with a foreign toolbar handler',
+  async t=>exerciseClone(t,{fault:'foreign toolbar handler'}));
 test('SCN-07 leaves an unknown click pending and never repeats it', async t=>exerciseClone(t,{fault:'lost click'}));
 test('SCN-07 leaves a clone with a different source pending', async t=>exerciseClone(t,{fault:'different source'}));
 test('SCN-07 refuses a clone if the original selection changed', async t=>exerciseClone(t,{fault:'selection lost'}));
@@ -661,7 +705,9 @@ function installNativeClone(page,model,byTid,node,tid,{fault,example,finalReadMs
   const save=page.add('button',prefix+';btnSave','',{x:460,y:30,width:20,height:20},form);
   clone.id='clone';
   clone.disabled=fault==='disabled command';
-  page.context.Ext={getCmp:id=>id===clone.id?{el:{dom:clone}}:null};
+  const toolbarClone={el:{dom:clone},disabled:clone.disabled,scope:model};
+  model.Items={btnClone:toolbarClone};
+  page.context.Ext={getCmp:id=>id===clone.id?toolbarClone:null};
   let transition;
   const decisionReads=[];
   let decisionReadDone=false;
@@ -710,93 +756,114 @@ function installNativeClone(page,model,byTid,node,tid,{fault,example,finalReadMs
   const active={Controller:{Node:{data:{node:workflow}},FController:model}};
   main.FItems.Workspace.getActiveTab=()=>active;
   page.context.__loginomDockPreparationV1={id:'doc',document,receipts:new Map([['open',{
-    request:JSON.stringify({session:'session'}),phase:'verified',workflowId:'wf',tab:page.tab,packageNode,
+    request:JSON.stringify({session:'session'}),phase:'verified',workflowId:'wf',tab:page.tab,packageNode,boundPackagePath:null,
     stepWorkflowNode:workflow,nodeTargetWorkflowNode:workflow,
     stepSession:{connection,nativeSession:connection.Session,account:connection.UserName},
   }]])};
+  app.ModelForm.prototype.GetOneSelectedNode=function () {
+    if (fault==='native selection disagrees') return byTid.get(prefix+';Graph;Sorting');
+    return selected.length===1 ? diagram.FNodes.FCollection.find(n=>n.FCell===selected[0]) : false;
+  };
+  app.ModelForm.prototype.OnCloneNode=function () {
+    assert.deepEqual(selected,[node.FCell]);
+    clicks.push(node.FGuid);
+    const label=example.label+'@0-0', cloneTid=tid.slice(0,-example.label.length)+label;
+    page.add('g',cloneTid,'',{x:540,y:100,width:100,height:60});
+    page.add('g',cloneTid+';Label;Label',label,{x:540,y:80,width:100,height:15});
+    page.add('g',cloneTid+';Setting','',{x:540,y:170,width:20,height:20});
+    const added=byTid.get(cloneTid);
+    added.FGuid='f7a9016c-a80a-41eb-952c-e56e8da60e4d';
+    added.FIconCls=node.FIconCls;
+    added.FLabel.FRawValue=label;
+    added.FCell.geometry={x:540,y:100};
+    added.data=structuredClone(node.data);
+    if (fault==='reset join settings') added.data={...added.data,mode:'inner',keys:[]};
+    for (const [source,output,input,portKind] of example.inputs) {
+      const cloneInput=['swapped inputs','swapped SVG inputs'].includes(fault)?1-input:input;
+      const drawing=page.add('path',linkTid(fault==='different source'?example.label:source,output,label,cloneInput,portKind),'',
+        {x:440,y:120+input*12,width:45,height:0},input===0 && fault==='sibling SVG line' ? siblingPane : drawPane);
+      drawing.checkVisibility=()=>drawing.style.visibility!=='hidden';
+      const edge=diagram.FLinks.FCollection.at(-1);
+      edge.FGuid='cloned-link-'+input;
+      edge.FTargetPort.FPortIndex=fault==='swapped SVG inputs'?input:cloneInput;
+      if (input===0 && fault?.startsWith('binding ')) {
+        const getState=graph.view.getState;
+        graph.view.getState=cell=>cell===edge.FCell && (fault!=='binding returns after 160 ms' || page.elapsed<160)
+          ? undefined : getState(cell);
+      }
+      if (input===0 && fault==='between reads: sibling SVG line') {
+        transition=()=>{
+          if (page.elapsed<80) return;
+          drawing.remove();
+          siblingPane.append(drawing);
+          transition=null;
+        };
+      }
+      if (input===0 && fault?.startsWith('between reads:') && recovering.includes(fault)) {
+        const states=page.graphModels.get(graph.container).states;
+        let stable=states.get(edge.FCell);
+        transition=()=>{
+          if (page.elapsed>=160) {
+            states.set(edge.FCell,stable);
+            transition=null;
+          } else if (fault==='between reads: missing binding') {
+            states.delete(edge.FCell);
+          } else if (drawing.isConnected) {
+            const replacement=page.add('path',null,'',drawing.box,drawPane);
+            replacement.attrs['data-tid']=drawing.getAttribute('data-tid');
+            replacement.checkVisibility=()=>true;
+            drawing.remove();
+            stable={shape:{node:replacement}};
+          }
+        };
+      }
+      if (input===0) {
+        if (fault==='missing SVG line' || fault==='detached SVG line') drawing.remove();
+        if (fault==='missing SVG line') page.graphModels.get(graph.container).states.delete(edge.FCell);
+        if (fault==='unidentified SVG line') delete drawing.attrs['data-tid'];
+        if (fault==='hidden SVG line') drawing.style.visibility='hidden';
+      }
+      if (input===0 && fault==='different SVG source') drawing.attrs['data-tid']=linkTid('Right',0,label,cloneInput);
+      if (input===0 && fault==='different SVG output') drawing.attrs['data-tid']=linkTid(source,0,label,cloneInput);
+      bindPortKind(edge,portKind);
+      if (fault==='extra link') diagram.FLinks.FCollection.push({...edge,FGuid:'extra-link'});
+    }
+    if (fault==='open diagram update') {
+      const links=diagram.FLinks.FCollection;
+      const original=links.shift();
+      graph.model={updateLevel:1};
+      transition=()=>{
+        if (page.elapsed<160) return;
+        links.unshift(original);
+        graph.model.updateLevel=0;
+        transition=null;
+      };
+    }
+    if (finalReadMs!==undefined) page.elapsed=29_910;
+    if (fault==='lost click') throw Error('Click response lost');
+    if (fault==='selection lost') selected=[added.FCell];
+    if (fault==='original changed') node.FCell.geometry.x++;
+    if (fault==='binding pending and original link changed') diagram.FLinks.FCollection[0].FGuid='replaced-original';
+  };
+  toolbarClone.handler=fault==='foreign toolbar handler'
+    ? ()=>assert.fail('The unbound handler was called')
+    : model.OnCloneNode;
   page.mouse.click=async (x,y)=>{
     const hit=document.elementFromPoint(x,y);
     const hitTid=hit?.getAttribute('data-tid');
     if (hit===clone) {
-      assert.deepEqual(selected,[node.FCell]);
-      clicks.push(node.FGuid);
-      const label=example.label+'@0-0', cloneTid=tid.slice(0,-example.label.length)+label;
-      page.add('g',cloneTid,'',{x:540,y:100,width:100,height:60});
-      page.add('g',cloneTid+';Label;Label',label,{x:540,y:80,width:100,height:15});
-      page.add('g',cloneTid+';Setting','',{x:540,y:170,width:20,height:20});
-      const added=byTid.get(cloneTid);
-      added.FGuid='f7a9016c-a80a-41eb-952c-e56e8da60e4d';
-      added.FIconCls=node.FIconCls;
-      added.FLabel.FRawValue=label;
-      added.FCell.geometry={x:540,y:100};
-      added.data=structuredClone(node.data);
-      if (fault==='reset join settings') added.data={...added.data,mode:'inner',keys:[]};
-      for (const [source,output,input,portKind] of example.inputs) {
-        const cloneInput=['swapped inputs','swapped SVG inputs'].includes(fault)?1-input:input;
-        const drawing=page.add('path',linkTid(fault==='different source'?example.label:source,output,label,cloneInput,portKind),'',
-          {x:440,y:120+input*12,width:45,height:0},input===0 && fault==='sibling SVG line' ? siblingPane : drawPane);
-        drawing.checkVisibility=()=>drawing.style.visibility!=='hidden';
-        const edge=diagram.FLinks.FCollection.at(-1);
-        edge.FGuid='cloned-link-'+input;
-        edge.FTargetPort.FPortIndex=fault==='swapped SVG inputs'?input:cloneInput;
-        if (input===0 && fault?.startsWith('binding ')) {
-          const getState=graph.view.getState;
-          graph.view.getState=cell=>cell===edge.FCell && (fault!=='binding returns after 160 ms' || page.elapsed<160)
-            ? undefined : getState(cell);
-        }
-        if (input===0 && fault==='between reads: sibling SVG line') {
-          transition=()=>{
-            if (page.elapsed<80) return;
-            drawing.remove();
-            siblingPane.append(drawing);
-            transition=null;
-          };
-        }
-        if (input===0 && fault?.startsWith('between reads:') && recovering.includes(fault)) {
-          const states=page.graphModels.get(graph.container).states;
-          let stable=states.get(edge.FCell);
-          transition=()=>{
-            if (page.elapsed>=160) {
-              states.set(edge.FCell,stable);
-              transition=null;
-            } else if (fault==='between reads: missing binding') {
-              states.delete(edge.FCell);
-            } else if (drawing.isConnected) {
-              const replacement=page.add('path',null,'',drawing.box,drawPane);
-              replacement.attrs['data-tid']=drawing.getAttribute('data-tid');
-              replacement.checkVisibility=()=>true;
-              drawing.remove();
-              stable={shape:{node:replacement}};
-            }
-          };
-        }
-        if (input===0) {
-          if (fault==='missing SVG line' || fault==='detached SVG line') drawing.remove();
-          if (fault==='missing SVG line') page.graphModels.get(graph.container).states.delete(edge.FCell);
-          if (fault==='unidentified SVG line') delete drawing.attrs['data-tid'];
-          if (fault==='hidden SVG line') drawing.style.visibility='hidden';
-        }
-        if (input===0 && fault==='different SVG source') drawing.attrs['data-tid']=linkTid('Right',0,label,cloneInput);
-        if (input===0 && fault==='different SVG output') drawing.attrs['data-tid']=linkTid(source,0,label,cloneInput);
-        bindPortKind(edge,portKind);
-        if (fault==='extra link') diagram.FLinks.FCollection.push({...edge,FGuid:'extra-link'});
+      // Model a selection change in a browser turn after the coordinate read.
+      if (fault==='selection changes before coordinate click') {
+        const sorting=byTid.get(prefix+';Graph;Sorting');
+        selected=[sorting.FCell];
+        clicks.push(sorting.FGuid);
+        const sortingClone=prefix+';Graph;Sorting@0-0';
+        page.add('g',sortingClone,'',{x:540,y:100,width:100,height:60});
+        page.add('g',sortingClone+';Label;Label','Sorting@0-0',{x:540,y:80,width:100,height:15});
+        Object.assign(byTid.get(sortingClone),{FGuid:'wrong-clone',FIconCls:sorting.FIconCls});
+        return;
       }
-      if (fault==='open diagram update') {
-        const links=diagram.FLinks.FCollection;
-        const original=links.shift();
-        graph.model={updateLevel:1};
-        transition=()=>{
-          if (page.elapsed<160) return;
-          links.unshift(original);
-          graph.model.updateLevel=0;
-          transition=null;
-        };
-      }
-      if (finalReadMs!==undefined) page.elapsed=29_910;
-      if (fault==='lost click') throw Error('Click response lost');
-      if (fault==='selection lost') selected=[added.FCell];
-      if (fault==='original changed') node.FCell.geometry.x++;
-      if (fault==='binding pending and original link changed') diagram.FLinks.FCollection[0].FGuid='replaced-original';
+      toolbarClone.handler.call(model,toolbarClone);
     } else if (hit===save) {
       clicks.push('save');
     } else if (byTid.has(hitTid)) {
