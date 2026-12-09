@@ -11,6 +11,7 @@ const cases={reuse:'D88 reuses the confirmed existing REST service reference wit
 Object.assign(cases,{reuse_hidden_controls:'D88 reveals a reference through its rendered body when its hover controls are absent',reuse_foreign:'D88 refuses a different requested service before changing its settings',reuse_module:'D88 refuses a reference whose source belongs to another module',reuse_changed:'D88 refuses a service edge changed during persisted readback',reuse_ambiguous:'D88 refuses ambiguous existing service edges',reuse_incomplete:'D88 refuses an incomplete graph before reference navigation',placement_below:'REST finds a free visible drop when its preferred row is below the canvas',placement_scrolled:'REST places one connection inside a zoomed translated and scrolled canvas',placement_full:'REST refuses an unconfirmed crowded-canvas reveal without starting a drag'});
 Object.assign(cases,{
  reuse_soap_alias:'SOAP reuses the linked service via its saved custom label',
+ reuse_soap_outline:'SOAP reuses the linked service when the outline retains a copy of its graph controls',
  reuse_soap_alias_foreign:'SOAP refuses an identically labelled tile with a different native connection ID',
  reuse_soap_alias_missing:'SOAP does not create connections when the saved label is absent on a linked node',
 });
@@ -71,12 +72,16 @@ for(const [scenario,title]of Object.entries(cases))test(title,async()=>{
  const nativeRead=(fn,arg)=>vm.runInContext('('+fn.toString()+')',scope)(arg);
  const previous={document:globalThis.document,innerWidth:globalThis.innerWidth,innerHeight:globalThis.innerHeight};
  globalThis.innerWidth=1280;globalThis.innerHeight=800;
- const locator=(selector,input=false)=>({
-  count:async()=>stage==='reuse_hidden_controls'&&selector.includes(';ReferenceInfo')&&!referenceMoves?0:selector.startsWith('.x-mask')?0:selector==='.x-window:visible'?(opening&&!confirmations?1:0):selector.includes('pnlConnections;headercontainer;text_Root>Текущий_модуль>')&&!expanded?0:1,
+ const diagramSelector='[data-tid='+JSON.stringify(prefix+';ModelForm;cmpDiagram')+']';
+ const locator=(selector,input=false,inCanvas=false)=>({
+  count:async()=>{
+   if(stage==='reuse_soap_outline'&&!inCanvas&&selector.includes(';Graph;↶Echo'))return 2;
+   return stage==='reuse_hidden_controls'&&selector.includes(';ReferenceInfo')&&!referenceMoves?0:selector.startsWith('.x-mask')?0:selector==='.x-window:visible'?(opening&&!confirmations?1:0):selector.includes('pnlConnections;headercontainer;text_Root>Текущий_модуль>')&&!expanded?0:1;
+  },
   hover:async()=>{assert.ok(selector.includes(';NodesControls'));if(stage==='reuse_hidden_controls'&&!referenceMoves)throw Error('NodesControls is not rendered before body hover');},
   click:async()=>{if(selector.includes('btnShowOutline')){outline=!outline;return;}if(selector.includes('bg-workflow-outline-toolbar')){nativeScale=stage==='placement_reselect'?Math.max(0.3855432894295314,nativeScale/1.1):nativeScale/1.1;zoomClicks++;if(stage==='placement_reselect')navigated=true;return;}assert.ok(selector.includes(';TreeExpander'));expanded=true;expansions++;},
   getAttribute:async()=> 'Уменьшить масштаб',waitFor:async()=>{},
-  locator:child=>child==='input'?locator(selector,true):locator(selector+' '+child),
+  locator:child=>child==='input'?locator(selector,true,inCanvas):selector===diagramSelector?locator(child,false,true):locator(selector+' '+child),
   // This is the observed Ext failure: its container claims visibility before
   // the actual input has a usable rectangle. Neither may cause a fill.
   isVisible:async()=>{visibleChecks++;if(selector.includes('bg-workflow-outline-toolbar'))return outline;if(stage.startsWith('refresh')&&selector==='[data-tid='+JSON.stringify(prefix+';ModelForm;pnlConnections;headercontainer;text_Root>Текущий_модуль;TreeText')+']')return refreshes>0&&++paletteReads>=3;return !(input&&selector.includes('pedURL')&&opening&&!confirmations);},
@@ -187,7 +192,7 @@ for(const [scenario,title]of Object.entries(cases))test(title,async()=>{
    return {name:'Echo',wsdl_url:url};
   }:undefined);
   if(soap){
-   if(stage==='reuse_soap_alias'){
+   if(['reuse_soap_alias','reuse_soap_outline'].includes(stage)){
     assert.equal(result.verified,true,result.error);
     assert.equal(result.connection.reference_node_id,'saved-reference');
     assert.equal(serviceGraphReads,2);
