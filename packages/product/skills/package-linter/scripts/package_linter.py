@@ -14,6 +14,7 @@ from pathlib import Path, PurePosixPath
 import re
 import stat
 import sys
+import unicodedata
 import zipfile
 from tempfile import TemporaryDirectory
 
@@ -66,9 +67,8 @@ def load(source):
             require(sum(i.file_size for i in entries) <= MAX_TOTAL, 'ZIP expanded byte limit exceeded')
             names = set()
             for item in entries:
-                name = item.filename
-                parts = PurePosixPath(name).parts
-                require(name and '\\' not in name and not name.startswith('/') and ':' not in name
+                name = item.orig_filename.replace('\\', '/')
+                require(name and '\x00' not in name and not name.startswith('/') and ':' not in name
                         and all(p not in ('.', '..', '') for p in name.rstrip('/').split('/')), 'Unsafe ZIP path')
                 require(name.casefold() not in names, 'Duplicate ZIP entry')
                 names.add(name.casefold())
@@ -76,8 +76,9 @@ def load(source):
                 require(not stat.S_ISLNK(item.external_attr >> 16), 'ZIP symbolic link')
                 require(item.file_size <= MAX_MEMBER, 'ZIP member byte limit exceeded')
                 require(item.file_size <= max(1024 * 1024, item.compress_size * 500), 'ZIP compression ratio limit exceeded')
-                if item.is_dir() or not name.lower().endswith('.xml'):
+                if name.endswith('/') or not name.lower().endswith('.xml'):
                     continue
+                parts = PurePosixPath(name).parts
                 data = archive.read(item)
                 parser = etree.XMLParser(resolve_entities=False, no_network=True, load_dtd=False, huge_tree=False)
                 root = etree.fromstring(data, parser)
@@ -111,6 +112,18 @@ def load(source):
     return source, payload, roots, dict(sorted(variable_roots.items())), metadata_roots
 
 
+def annotation_text(note):
+    """Read visible native XML text with the explicit body first."""
+    parts = [''.join(element.itertext()) for element in note.findall('Text')]
+    parts.extend((note.get('Text'), note.text))
+    parts.extend(child.tail for child in note)
+    for field in ('Caption', 'Description'):
+        parts.append(note.get(field))
+        parts.extend(''.join(element.itertext()) for element in note.findall(field))
+    text = (part.strip() for part in parts if part)
+    return '\n'.join(dict.fromkeys(part for part in text if part))
+
+
 def inspect(source):
     source, payload, roots, variable_roots, metadata_roots = load(source)
     result = {'schema_version': 1, 'source': {'path': str(source), 'sha256': hashlib.sha256(payload).hexdigest(), 'bytes': len(payload)},
@@ -138,12 +151,21 @@ def inspect(source):
         return {k: element.get(k) for k in ('__baseGuid', '__derived', '__deleted', 'GlobalNodeID', 'VendorGuid',
                                            'BasePackageGuid', 'BaseModuleGuid', 'BaseNodeGuid') if element.get(k) is not None}
 
+    def has_delta_marker(element):
+        return any(key in element.attrib for key in ('__baseGuid', '__derived', '__deleted'))
+
     def delta(element):
-        return any(any(key in p.attrib for key in ('__baseGuid', '__derived', '__deleted'))
-                   for p in [element, *element.iterancestors()])
+        return any(has_delta_marker(p) for p in [element, *element.iterancestors()])
 
     def deleted(element):
         return any(p.get('__deleted', '').lower() in ('true', '1') for p in [element, *element.iterancestors()])
+
+    def component_delta(element, nested_content=False):
+        # A removed variable or nested scenario does not change the live owner's identity.
+        nested_content = nested_content or element.tag in ('Variables', 'ModelUnit', 'WorkFlow')
+        if nested_content and element.get('__deleted', '').lower() in ('true', '1'):
+            return False
+        return has_delta_marker(element) or any(component_delta(child, nested_content) for child in element)
 
     metadata_by_name = {name.casefold(): (name, root) for name, root in metadata_roots.items()}
     if 'packageinfo.xml' in metadata_by_name:
@@ -164,7 +186,12 @@ def inspect(source):
                 if any(c in hint for c in ':@') or not hint.lower().endswith('.lgp'):
                     hint = None
                 name = item.find('Name')
-                result['declared_references'].append({'package_guid': name.get('Guid') if name is not None else item.get('PackageGuid'),
+                package_guid = item.get('PackageGuid')
+                if name is not None:
+                    package_guid = name.get('Guid') or package_guid
+                else:
+                    package_guid = package_guid or item.get('Guid')
+                result['declared_references'].append({'package_guid': package_guid,
                                                        'package_name': name.get('Name') if name is not None else None,
                                                        'hint_basename': hint, 'locator': loc(member, item),
                                                        'status': 'declared_opaque', 'usage': 'unknown'})
@@ -186,8 +213,8 @@ def inspect(source):
                                        'node': None, 'port': None, 'direction': 'package',
                                        'name': variable.get('Name'), 'label': variable.get('DisplayName'),
                                        'type': variable.get('DataType'), 'usage': 'explicit_package_declaration',
-                                       'provenance': provenance(variable)})
-            if delta(variable):
+                                       'explicitly_deleted': deleted(variable), 'provenance': provenance(variable)})
+            if delta(variable) and not deleted(variable):
                 result['coverage'].append({'locator': loc(member, variable), 'reason': 'inherited/delta package variable: active content not fully established'})
 
     for member, root in roots.items():
@@ -213,9 +240,16 @@ def inspect(source):
             if unit.tag not in ('Unit', 'ModelUnit'):
                 continue
             flow = unit.find('WorkFlow')
+            scope = loc(member, flow) if flow is not None else None
+            for view in unit.findall('ModelViews/Nodes/Item'):
+                engine = view.find('Component/Engine')
+                result['view_nodes'].append({'locator': loc(member, view), 'module': module, 'scope': scope,
+                                             'guid': view.get('Guid'), 'label': view.get('DisplayName') or view.get('Name'),
+                                             'engine_type': engine.get(XSI, '') if engine is not None else '',
+                                             'active_state': 'unknown_delta' if delta(view) else 'observed_materialized',
+                                             'explicitly_deleted': deleted(view)})
             if flow is None:
                 continue
-            scope = loc(member, flow)
             kind = 'catalog_definition' if any(p.tag == 'Vendors' for p in unit.iterancestors()) else 'workflow'
             row = {'id': scope, 'module': module, 'kind': kind, 'locator': scope, 'parent_scope': None,
                    'owner': None, 'node_count': 0, 'note_count': 0, 'variable_visibility': 'none_observed',
@@ -224,18 +258,11 @@ def inspect(source):
             scopes[flow] = row
             scope_elements[scope] = (member, unit, flow)
             result['scopes'].append(row)
-            for view in unit.findall('ModelViews/Nodes/Item'):
-                engine = view.find('Component/Engine')
-                result['view_nodes'].append({'locator': loc(member, view), 'module': module, 'scope': scope,
-                                             'guid': view.get('Guid'), 'label': view.get('DisplayName') or view.get('Name'),
-                                             'engine_type': engine.get(XSI, '') if engine is not None else '',
-                                             'active_state': 'unknown_delta' if delta(view) else 'observed_materialized',
-                                             'explicitly_deleted': deleted(view)})
             for container in ('Nodes', 'ServiceNodes', 'Visualizers'):
                 ids = set()
                 for node in flow.findall(container + '/Item'):
                     guid = node.get('Guid')
-                    is_delta = delta(node) or any(delta(e) for e in node.iterdescendants())
+                    is_delta = delta(node) or any(component_delta(child) for child in node)
                     require(guid or is_delta, 'Missing node GUID within scope/container')
                     if guid and not is_delta:
                         require(guid.casefold() not in ids, 'Duplicate node GUID within scope/container')
@@ -256,7 +283,7 @@ def inspect(source):
                     elements[identity] = node
                     result['nodes'].append(record)
                     row['node_count'] += 1
-                    if is_delta:
+                    if is_delta and not record['explicitly_deleted']:
                         row['variable_visibility'] = 'unknown'
                         result['coverage'].append({'locator': identity, 'reason': 'inherited/delta node: active identity and content not fully established'})
                     global_id = node.get('GlobalNodeID')
@@ -269,13 +296,14 @@ def inspect(source):
                             child_flow = node.find('Component/Engine/ModelUnit/WorkFlow')
                             if child_flow is not None:
                                 sockets = child_flow.findall('ServiceNodes/Item/Component/' + ('Output' if direction == 'Input' else 'Input') + 'Sockets/Item')
-                                sockets = [s for s in sockets if s.get('Guid') in {p.get('Guid') for p in ports}]
+                                port_guids = {p.get('Guid') for p in ports}
+                                sockets = [s for s in sockets if s.get('Guid') in port_guids and not deleted(s)]
                         by_guid = {s.get('Guid'): s for s in sockets}
                         for port in ports or sockets:
                             socket = by_guid.get(port.get('Guid'))
                             socket = socket if socket is not None else port
-                            socket_types = [e.get(XSI, '') for e in socket.iter()]
-                            variable = any('Variable' in t for t in socket_types) or socket.find('.//Variables') is not None
+                            variable = any((e.tag == 'Variables' or 'Variable' in e.get(XSI, '')) and not deleted(e)
+                                           for e in socket.iter())
                             record['inputs' if direction == 'Input' else 'outputs'].append({'guid': port.get('Guid'), 'kind': 'variables' if variable else 'data_or_unknown'})
                         for socket in sockets:
                             for field in socket.findall('.//ColumnDefs/Item'):
@@ -287,35 +315,38 @@ def inspect(source):
                                                            'port': socket.get('Guid'), 'direction': direction.lower(),
                                                            'name': variable.get('Name'), 'label': variable.get('DisplayName'),
                                                            'type': variable.get('DataType'), 'usage': 'explicit_socket_declaration',
-                                                           'provenance': provenance(variable)})
-                    if engine is not None and ('Script' in engine_type or 'Python' in engine_type or 'JavaScript' in engine_type
-                                               or any(e.tag in ('Script', 'Code', 'Expression', 'Expressions')
-                                                      or any(k.rsplit('}', 1)[-1] == 'Expression' for k in e.attrib) for e in engine.iter())):
+                                                           'explicitly_deleted': deleted(variable), 'provenance': provenance(variable)})
+                    if engine is not None and not deleted(engine) and (
+                            any(kind in engine_type for kind in ('Script', 'Python', 'JavaScript'))
+                            or any((e.tag in ('Script', 'Code', 'Expression', 'Expressions')
+                                    or any(k.rsplit('}', 1)[-1] == 'Expression' for k in e.attrib))
+                                   and not deleted(e) for e in engine.iter())):
                         row['variable_visibility'] = 'unknown'
                         result['coverage'].append({'locator': identity, 'reason': 'opaque code may contain additional variable uses'})
             for note in flow.findall('Annotations/Item'):
                 result['notes'].append({'locator': loc(member, note), 'scope': scope,
                                         'explicitly_deleted': deleted(note),
-                                        'text': ''.join(note.find('Text').itertext()) if note.find('Text') is not None else note.get('Text', ''),
+                                        'text': annotation_text(note),
                                         'provenance': provenance(note)})
                 row['note_count'] += 1
-                if any(note.get(k) is not None for k in ('__baseGuid', '__derived', '__deleted')):
+                if not deleted(note) and any(note.get(k) is not None for k in ('__baseGuid', '__derived', '__deleted')):
                     result['coverage'].append({'locator': loc(member, note), 'reason': 'inherited/delta annotation: active content not fully established'})
             for variable in unit.findall('Variables/Elements/Item'):
                 result['variables'].append({'locator': loc(member, variable), 'scope': scope, 'node': None, 'port': None,
                                            'direction': 'scope', 'name': variable.get('Name'), 'label': variable.get('DisplayName'),
                                            'type': variable.get('DataType'), 'usage': 'explicit_scope_declaration',
-                                           'provenance': provenance(variable)})
+                                           'explicitly_deleted': deleted(variable), 'provenance': provenance(variable)})
 
     for flow, row in scopes.items():
         owner = next((p for p in flow.iterancestors() if p in node_elements), None)
         parent = next((p for p in flow.iterancestors() if p in scopes), None)
         row['owner'] = node_elements[owner]['id'] if owner is not None else None
         row['parent_scope'] = scopes[parent]['id'] if parent is not None else None
-        if row['active_state'] == 'unknown_delta':
+        if row['active_state'] == 'unknown_delta' and not row['explicitly_deleted']:
             result['coverage'].append({'locator': row['locator'], 'reason': 'inherited/delta XML: active content not fully established'})
             row['variable_visibility'] = 'unknown'
-        if row['variable_visibility'] != 'unknown' and any(v['scope'] == row['id'] for v in result['variables']):
+        if row['variable_visibility'] != 'unknown' and any(v['scope'] == row['id'] and not v['explicitly_deleted']
+                                                            for v in result['variables']):
             row['variable_visibility'] = 'explicit_only'
 
     def relation(kind, consumer, targets, locator, **extra):
@@ -332,6 +363,10 @@ def inspect(source):
                 if not alias:
                     continue
                 declaration_loc = loc(member, declaration)
+                if deleted(declaration):
+                    relation('vendor_definition', declaration_loc, [], declaration_loc, explicitly_deleted=True,
+                             provenance=provenance(declaration), origin=origin(declaration))
+                    continue
                 targets = []
                 own = declaration.find('.//ModelUnit/WorkFlow')
                 if own is not None and own in scopes and not delta(own):
@@ -371,7 +406,8 @@ def inspect(source):
             if len(definitions) == 1 and own_instance:
                 record['vendor_name'] = definitions[0]['name']
             elif not definitions:
-                if node.find('Component/Engine/ModelUnit/WorkFlow') is not None:
+                child_flow = node.find('Component/Engine/ModelUnit/WorkFlow')
+                if child_flow is not None and not deleted(child_flow):
                     record['vendor_name'] = 'Подмодель'
                 elif 'Reference' in record['engine_type']:
                     record['vendor_name'] = 'Узел-ссылка'
@@ -391,8 +427,8 @@ def inspect(source):
             if len(definitions) > 1:
                 result['relations'][-1]['status'] = 'ambiguous'
 
-    def matching_ports(nodes, direction, endpoint):
-        guid = endpoint.get('PortGuid', '').casefold()
+    def matching_ports(nodes, direction, port_guid):
+        guid = (port_guid or '').casefold()
         if not guid:
             return [], []
         ports = [p for n in nodes for p in n[direction.lower() + 's'] if (p['guid'] or '').casefold() == guid]
@@ -406,47 +442,51 @@ def inspect(source):
         for node in [n for n in result['nodes'] if n['scope'] == scope and n['active_state'] == 'observed_materialized']:
             node_by_guid[node['guid'].casefold()].append(node)
         for container in ('Links', 'ServiceLinks'):
+            service_link = container == 'ServiceLinks'
             for link in flow.findall(container + '/Item'):
                 start, end = link.find('SourcePort'), link.find('TargetPort')
-                if start is None or end is None:
-                    result['coverage'].append({'locator': loc(member, link), 'reason': 'unrecognized link endpoints'})
-                    continue
-                sources = node_by_guid.get(start.get('NodeGuid', '').casefold(), [])
-                targets = node_by_guid.get(end.get('NodeGuid', '').casefold(), [])
-                outputs, source_names = matching_ports(sources, 'Output', start)
-                inputs, target_names = matching_ports(targets, 'Input', end)
-                kind = 'service_unknown' if container == 'ServiceLinks' else 'data'
-                if container == 'ServiceLinks':
+                start_attributes = start.attrib if start is not None else {}
+                end_attributes = end.attrib if end is not None else {}
+                source_port, target_port = start_attributes.get('PortGuid'), end_attributes.get('PortGuid')
+                sources = node_by_guid.get(start_attributes.get('NodeGuid', '').casefold(), [])
+                targets = node_by_guid.get(end_attributes.get('NodeGuid', '').casefold(), [])
+                outputs, source_names = matching_ports(sources, 'Output', source_port)
+                inputs, target_names = matching_ports(targets, 'Input', target_port)
+                if service_link:
+                    ports_match = len(source_names) == len(target_names) == 1
+                    kind = 'service_unknown'
                     if any('Synchronization' in name for name in source_names + target_names):
                         kind = 'control'
                     elif 'NodeReference' in target_names:
                         kind = 'component_reference'
-                if any(p['kind'] == 'variables' for p in outputs):
-                    kind = 'variables'
+                else:
+                    ports_match = len(outputs) == len(inputs) == 1
+                    kind = 'variables' if any(port['kind'] == 'variables' for port in outputs) else 'data'
                 locator = loc(member, link)
                 if delta(link):
                     status = 'unknown_delta'
-                elif len(sources) == len(targets) == 1 and (outputs or source_names) and (inputs or target_names):
+                elif len(sources) == len(targets) == 1 and ports_match:
                     status = 'resolved'
                 else:
                     status = 'unresolved_or_ambiguous'
+                is_deleted = deleted(link)
                 result['links'].append({'locator': locator, 'scope': scope, 'kind': kind, 'status': status,
+                                        'explicitly_deleted': is_deleted,
                                         'sources': [] if status == 'unknown_delta' else [n['id'] for n in sources],
                                         'targets': [] if status == 'unknown_delta' else [n['id'] for n in targets],
-                                        'source_port': start.get('PortGuid'), 'target_port': end.get('PortGuid')})
+                                        'source_port': source_port, 'target_port': target_port})
                 if status == 'resolved':
                     source_node, target_node = sources[0], targets[0]
                     source_node['outgoing'].append(locator)
                     target_node['incoming'].append(locator)
                     adjacent[source_node['id']].add(target_node['id'])
                     adjacent[target_node['id']].add(source_node['id'])
-                else:
+                elif not is_deleted:
                     result['coverage'].append({'locator': locator, 'reason': 'link endpoints unresolved/ambiguous or inherited/delta'})
-                    if not deleted(link):
-                        for node in sources:
-                            node['unresolved_outgoing'] = True
-                        for node in targets:
-                            node['unresolved_incoming'] = True
+                    for node in sources:
+                        node['unresolved_outgoing'] = True
+                    for node in targets:
+                        node['unresolved_incoming'] = True
         # Connected groups are observations only; isolated/outputless groups retain unknown purpose.
         remaining = {n['id'] for n in result['nodes'] if n['scope'] == scope and n['active_state'] == 'observed_materialized'}
         while remaining:
@@ -461,8 +501,13 @@ def inspect(source):
             remaining -= group
             result['groups'].append({'scope': scope, 'members': sorted(group), 'demand': 'unknown', 'terminal_role': 'unknown'})
     # Derived graph observations describe topology, never demand or business intent.
+    callers_by_target = defaultdict(list)
+    for reference in result['relations']:
+        if reference['status'] == 'resolved' and reference['kind'] in ('node_reference', 'vendor_instance'):
+            for target in reference['targets']:
+                callers_by_target[target].append(reference['consumer'])
     for node in result['nodes']:
-        node['callers'] = [r['consumer'] for r in result['relations'] if r['kind'] in ('node_reference', 'vendor_instance') and node['id'] in r['targets']]
+        node['callers'] = callers_by_target.get(node['id'], [])
         if (node['active_state'] == 'unknown_delta' or not node['incoming'] and node['unresolved_incoming']
                 or not node['outgoing'] and node['unresolved_outgoing']):
             node['topology'] = 'unknown'
@@ -471,10 +516,95 @@ def inspect(source):
         else:
             node['topology'] = 'source' if node['outgoing'] else 'isolated'
     for scope in result['scopes']:
-        scope['callers'] = [r['consumer'] for r in result['relations'] if r['kind'] in ('node_reference', 'vendor_instance') and scope['id'] in r['targets']]
+        scope['callers'] = callers_by_target.get(scope['id'], [])
     result['locators'] = sorted(known)
+    if result['variables']:
+        targets = subject_objects(result)
+        for variable in result['variables']:
+            variable['targetable'] = variable['locator'] in targets
     result['calculated'] = scoring.json_facts(result)
     return result
+
+
+OBJECT_CONTEXT = re.compile(
+    r'\b(?:(?P<variable>переменн(?:ая|ой|ую|ые|ых|ым|ыми)|variables?)|(?P<module>модул\w*|modules?)|'
+    r'(?P<submodel>подмодел\w*|submodels?)|(?P<node>уз(?:ел|л\w*)|nodes?)|'
+    r'(?P<other>пол(?:е|я|ю|ем|ей|ях|ям|ями)|заметк\w*|этап\w*|fields?|notes?))'
+    r'(?:\s+(?:с\s+(?:именем|меткой|названием)|по\s+(?:имени|метке|названию)|named))?\s*[:=]?\s*$')
+DIRECT_ACTION = re.compile(r'\b(?:переимен\w*|уточн\w*|замен\w*|удал\w*|описа\w*|описат\w*|'
+                           r'rename|replace|remove|describe|document)\s+$')
+QUOTED_NAMES = re.compile(r'«([^»]+)»|"([^"]+)"|\x60([^\x60]+)\x60|“([^”]+)”|„([^“]+)“|‘([^’]+)’|\'([^\']+)\'')
+
+
+def normalized_name(text):
+    return ' '.join(unicodedata.normalize('NFKC', text).casefold().split())
+
+
+def variable_aliases(evidence):
+    modules = {m['id']: m['name'] for m in evidence['modules']}
+    scopes = {s['id']: s for s in evidence['scopes']}
+    nodes = {n['id']: n for n in evidence['nodes']}
+    by_module = defaultdict(lambda: defaultdict(dict))
+    code_names = set()
+    for variable in evidence['variables']:
+        scope = scopes.get(variable['scope'])
+        module = scope['module'] if scope else None
+        context = {('module', normalized_name(modules[module]))} if module else set()
+        node = nodes.get(variable['node'])
+        if node:
+            context.update(('node', normalized_name(n)) for n in (node['label'], node['service_name']) if n)
+        while scope:
+            owner = nodes.get(scope['owner'])
+            if owner:
+                context.update(('submodel', normalized_name(n)) for n in (owner['label'], owner['service_name']) if n)
+            scope = scopes.get(scope['parent_scope'])
+        for key in ('name', 'label'):
+            value = (variable.get(key) or '').strip()
+            if not value:
+                continue
+            alias = normalized_name(value)
+            by_module[module][alias][variable['locator']] = context
+            if key == 'name' and (re.search(r'[_\d]|[a-z][A-Z]', value)
+                                  or re.fullmatch(r'[b-hj-z]', alias)):
+                code_names.add(alias)
+    return by_module, code_names
+
+
+def check_variable_mentions(row, aliases, code_names):
+    """Match the subject named in each recommendation sentence to the explicit targets."""
+    for part in [row['text'], *row.get('steps', [])]:
+        text = normalized_name(part)
+        mentioned = set()
+        context = set()
+        plain = list(text)
+        for match in QUOTED_NAMES.finditer(text):
+            alias = next(value for value in match.groups() if value is not None).strip()
+            kind = OBJECT_CONTEXT.search(text[:match.start()])
+            if kind and kind.lastgroup != 'variable':
+                context.add((kind.lastgroup, alias))
+            elif kind or alias in aliases:
+                mentioned.add(alias)
+            plain[match.start():match.end()] = ' ' * (match.end() - match.start())
+        plain = ''.join(plain)
+        for alias in aliases:
+            if alias not in plain:
+                continue
+            for match in re.finditer(r'(?<!\w)' + re.escape(alias) + r'(?!\w)', plain):
+                prefix = plain[:match.start()]
+                kind = OBJECT_CONTEXT.search(prefix)
+                if (kind and kind.lastgroup == 'variable') or (not kind and
+                        (alias in code_names or DIRECT_ACTION.search(prefix))):
+                    mentioned.add(alias)
+                    break
+        for alias in sorted(mentioned):
+            matches = aliases.get(alias, {})
+            if len(matches) > 1:
+                qualifiers = [{q for q in context if q[0] == kind} for kind in ('module', 'submodel', 'node')]
+                matches = {loc for loc, place in matches.items()
+                           if all(not choices or choices & place for choices in qualifiers)}
+            require(bool(matches) and set(matches).issubset(row['targets']),
+                    'Named variable needs its own resolved target: ' + alias
+                    + '. Specify its scope and exact variable target, or describe the group without naming it.')
 
 
 def check_assessment(assessment, evidence):
@@ -506,9 +636,15 @@ def check_assessment(assessment, evidence):
             citations(row)
 
     objects = subject_objects(evidence)
+    by_module, code_names = variable_aliases(evidence)
 
     def recommendations(owner, module=None):
         rows(owner, 'recommendations')
+        aliases = defaultdict(dict)
+        for owner_id, names in by_module.items():
+            if module is None or owner_id in (None, module):
+                for name, candidates in names.items():
+                    aliases[name].update(candidates)
         for row in owner['recommendations']:
             require({'text', 'evidence', 'scope', 'targets'} <= set(row) <= {'text', 'evidence', 'scope', 'targets', 'steps'},
                     'Recommendation requires text/evidence/scope/targets and optional steps only')
@@ -525,6 +661,7 @@ def check_assessment(assessment, evidence):
                     'General recommendation requires targets=[]; specific recommendation requires targets')
             if module is not None:
                 require(all(objects[t]['module'] == module for t in targets), 'Recommendation targets must belong to own module')
+            check_variable_mentions(row, aliases, code_names)
 
     def criteria(owner, calculated):
         values = owner.get('criteria')
@@ -711,13 +848,13 @@ def subject_objects(evidence):
         return not origin or bool(package and origin.casefold() == package.casefold())
 
     def materialized(record):
-        return own(record) and not any(k in record.get('provenance', {})
-                                       for k in ('__deleted', '__derived', '__baseGuid'))
+        return (own(record) and not record.get('explicitly_deleted')
+                and not any(k in record.get('provenance', {}) for k in ('__deleted', '__derived', '__baseGuid')))
 
     def resolved_scope(identity):
         scope = scopes[identity]
         owner = nodes.get(scope['owner'])
-        return (scope['active_state'] == 'observed_materialized' and materialized(scope)
+        return (scope.get('active_state', 'observed_materialized') == 'observed_materialized' and materialized(scope)
                 and (owner is None or (own(owner) and owner['active_state'] == 'observed_materialized'))
                 and (scope['parent_scope'] not in scopes or resolved_scope(scope['parent_scope'])))
 
@@ -742,7 +879,7 @@ def subject_objects(evidence):
     for scope in scopes.values():
         if resolved_scope(scope['id']):
             add(scope['id'], scope['module'], chain(scope['id']))
-    children = {s['owner']: s for s in scopes.values() if s['owner'] and not s['explicitly_deleted']}
+    children = {s['owner']: s for s in scopes.values() if s['owner'] and s['id'] in locations}
     for node in nodes.values():
         if node['active_state'] != 'observed_materialized' or not own(node) or not resolved_scope(node['scope']):
             continue
@@ -754,7 +891,7 @@ def subject_objects(evidence):
             base = locations[node['id']]
             add(field['locator'], base['module'], base['submodels'], base['objects'] + ((field['locator'], 'Поле', field['name'] or 'Без имени'),))
     for note in evidence['notes']:
-        if note['explicitly_deleted'] or not materialized(note) or not resolved_scope(note['scope']):
+        if not materialized(note) or not resolved_scope(note['scope']):
             continue
         title = next((line.strip() for line in note['text'].splitlines() if line.strip()), 'Без текста')
         title = re.sub(r'^#{1,6}(?:\s+|$)', '', title)
@@ -794,10 +931,11 @@ def render(evidence, assessment):
     source = evidence['source']
     criteria = {r['id']: r for r in assessment['criteria']}
     total, weights, contributions = score_parts(criteria)
+    unresolved_graph = any(scoring.unresolved(r) for r in evidence['relations']) or any(
+        scoring.unresolved(e) for e in evidence['links'])
     provisional = (any(r['status'] != 'assessed' for r in criteria.values())
                    or any(r['status'] != 'assessed' for m in assessment['modules'] for r in m['criteria'])
-                   or bool(evidence['coverage']) or any(r['status'] != 'resolved' for r in evidence['relations'])
-                   or any(e['status'] != 'resolved' for e in evidence['links']))
+                   or bool(evidence['coverage']) or unresolved_graph)
     timestamp = datetime.fromisoformat(assessment['analysis_at'].replace('Z', '+00:00')) if 'analysis_at' in assessment else datetime.now(timezone.utc)
     offset = timestamp.strftime('%z')
     date = timestamp.strftime('%d.%m.%Y, %H:%M') + ' (' + offset[:3] + ':' + offset[3:] + ')'
@@ -859,8 +997,7 @@ def render(evidence, assessment):
     lines += ['## Ограничения проверки', '']
     if criteria['variables']['status'] == 'unavailable':
         lines += ['- Именование переменных не удалось оценить полностью; направление исключено из итога.']
-    if (any(r['status'] != 'resolved' for r in evidence['relations'])
-            or any(e['status'] != 'resolved' for e in evidence['links'])):
+    if unresolved_graph:
         lines += ['- Часть связей между узлами или пакетами нельзя установить по файлу.']
     lines += ['- Выполнение сценария и правильность расчётов не проверялись.', '']
     return '\n'.join(lines)
@@ -874,14 +1011,14 @@ def report(source, assessment, output=None):
     require(output != source_path and not output.exists(), 'Output already exists or aliases source')
     require(output.suffix.lower() == '.md', 'Output must have .md extension')
     content = render(evidence, assessment)
-    require(hashlib.sha256(read_source(source_path)).hexdigest() == evidence['source']['sha256'], 'Source changed before report write')
     staging = None
     try:
         staging = TemporaryDirectory(dir=output.parent, prefix='.package-linter-')
         temporary = Path(staging.name) / 'report.md'
         with temporary.open('x', encoding='utf-8', newline='\n') as stream:
             stream.write(content)
-        # Windows rename refuses to replace; on POSIX an exclusive hard link does the same.
+        require(hashlib.sha256(read_source(source_path)).hexdigest() == evidence['source']['sha256'], 'Source changed before report write')
+        # Use Windows rename or a POSIX hard link for exclusive publication.
         if os.name == 'nt':
             temporary.rename(output)
         else:
