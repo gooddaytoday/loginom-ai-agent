@@ -1097,3 +1097,27 @@ test('node_finish caption refusal is public NODE_LABEL_NOT_PRESERVED, never NODE
  const {AjvJsonSchemaValidator}=await import('@modelcontextprotocol/sdk/validation/ajv');
  const validation=new AjvJsonSchemaValidator().getValidator(nodeApplyResultSchema)(result);assert.equal(validation.valid,true,validation.errorMessage);
 });
+
+// Owner decision node-rename-graph: the target phase renames an existing node on the graph. A caption-only
+// request must not reopen its wizard, whose input re-validation needs data an unexecuted copy may lack.
+const captionOnly=()=>{
+ const f=fixture(),node={document_id:'doc',workflow_id:'workflow',node_id:'node1'};
+ f.handlers.set('transform.group_data',{...f.handlers.get('imports.text'),modes:['aggregate']});
+ const p={...request(),target:{kind:'existing',type:'transform.group_data',label:'Выручка по городам',ref:node},mode:'aggregate',
+  parameters:{},finish:'done',read:{ports:[],sample_rows:0,require_exact_numbers:false}};
+ return {f,p,node};
+};
+test('caption-only change of an existing node completes after the graph rename without its wizard',async()=>{
+ const {f,p,node}=captionOnly(),result=await f.run(p);
+ assert.equal(result.status,'SUCCEEDED');
+ assert.deepEqual(f.calls,['source','target']);
+ assert.equal(result.configuration.status,'not_requested');
+ assert.deepEqual(result.node,node);
+ assert.ok(f.records.some(e=>e.phase==='node_checkpoint'));
+});
+test('a configuration change of an existing node still applies its wizard',async()=>{
+ const {f,p}=captionOnly();p.parameters={measures:[]};
+ const result=await f.run(p);
+ assert.equal(result.status,'SUCCEEDED');
+ assert.ok(['mapping','open','configure','finish'].every(call=>f.calls.includes(call)));
+});

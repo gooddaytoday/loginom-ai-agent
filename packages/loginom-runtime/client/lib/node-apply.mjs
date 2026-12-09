@@ -561,7 +561,12 @@ export async function applyNode({request, operation, handlers, drivers, record,
         &&value.target.executed===false&&value.target.unconnected_verified===true,
         'Creation without configuration was not verified');
     }});state.node=target.node;
-    if(request.mode===NODE_ADD_ONLY_MODE){
+    // Owner decision node-rename-graph: the target phase renamed an existing node on the graph. Without a
+    // configuration change its wizard would only re-validate inputs that an unexecuted copy may lack.
+    const captionOnly=request.target.kind==='existing'&&request.target.label!==undefined&&request.finish==='done'
+      &&Object.keys(request.parameters).length===0&&!request.inputs.length&&!request.mappings?.length
+      &&!request.bindings?.length&&!request.variable_inputs?.length&&!request.read?.ports?.length&&!request.read?.variable_ports?.length;
+    if(request.mode===NODE_ADD_ONLY_MODE||captionOnly){
       const result={operation_id:operation.id,status:'SUCCEEDED',effect_possible:state.effect_possible,
         phases:state.phases.map(({value,...p})=>p),node:state.node,execution:state.execution,output:state.output,
         package_saved:false,cleanup_complete:true,warnings:[],configuration:{status:'not_requested'},
