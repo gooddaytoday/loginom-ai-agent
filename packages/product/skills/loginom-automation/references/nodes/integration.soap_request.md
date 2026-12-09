@@ -1,11 +1,14 @@
 # SOAP-запрос · `integration.soap_request`
 
 <!-- mode: operation -->
-`dock_node_apply` с `mode:"operation"` и `parameters.soap`. Для WSDL укажи `connection.wsdl:{kind:"url",url}` или `{kind:"file",source}`. `source` — `{kind:"storage",server_source_ref}` или `{kind:"verified_delivery",artifact_id,upload_operation_id}`. При повторе бери имя подключения из readback.
+`dock_node_apply`: `mode:"operation"`, `parameters.soap`.
+WSDL: `connection.wsdl:{kind:"url",url}` или `{kind:"file",source}`. `source`: `{kind:"storage",server_source_ref}` или `{kind:"verified_delivery",artifact_id,upload_operation_id}`. Имя подключения — из readback.
 
-`operation` задаёт имена WSDL и `soap_version`. Для `no_input` используй `inputs:[]` и `input_mapping:[]`. `per_row` и `group_by_id` читают вход 0. Для группы нужен String/Integer ID и смежные строки. Пути листьев разделяй `>`.
+`operation`: имена WSDL и `soap_version`. `no_input`: `inputs:[]`, `input_mapping:[]`. `per_row` и `group_by_id`: вход 0. Для группы — смежные строки и String/Integer ID.
+`output_fields`: пути через `>`. Нативный индекс повтора: `InspectResponse>Batch>Индекс_(Line)`.
 
-Имитация — `diagnostics.simulation:{mode:"file",file_path:"…"}` с серверным путём SOAP XML. `label_separator` применяется с `composite_labels:true`.
+`diagnostics`: только запрошенное. `produce_raw_output:true` — только по явной просьбе о сыром ответе/XML. Иначе опусти флаг. `produce_error_descriptions:true` — по явной просьбе. `ErrorCode` доступен всегда.
+`simulation:{mode:"file",file_path:"…"}` — SOAP XML на сервере. `label_separator` требует `composite_labels:true`.
 
-`finish:"execute"`, `read.ports:[0,1,2]` читают данные, fault и диагностику. Для нового Execute по сохранённой конфигурации используй тот же NodeRef, `parameters:{}`, `inputs:[]`, `mappings:[]`.
+`finish:"execute"`, `read.ports:[0,1,2]` — данные, fault, диагностика. Execute сохранённого узла: тот же NodeRef, `parameters:{}`, `inputs:[]`, `mappings:[]`.
 <!-- /mode -->

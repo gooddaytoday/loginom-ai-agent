@@ -25,21 +25,21 @@ export const soapResponseSchema=setting({
  label_separator:describedChoice(['dot','pipe','space','hyphen','underscore'],'Separator for enabled composite labels.'),
 },'Response and fault parsing. Unspecified fields retain their settings.');
 export const soapDiagnosticsSchema=setting({
- produce_error_descriptions:flag('Include ErrorDesc on port 2. ErrorCode remains available.'),
- produce_raw_output:flag('Include RawOutput for the server response on port 2.'),
+ produce_error_descriptions:flag('Add ErrorDesc only on explicit request. Otherwise omit. ErrorCode is always available.'),
+ produce_raw_output:flag('Add RawOutput only on explicit request for raw response/XML. Otherwise omit.'),
  overall_timeout:setting({
-  mode:describedChoice(['default','seconds'],'Clear the native timeout or set an explicit number of seconds.'),
-  seconds:{type:'integer',minimum:1,maximum:Number.MAX_SAFE_INTEGER,description:'Positive whole seconds. Required only in seconds mode.'},
- },'Time limit for the entire SOAP request.', ['mode']),
+  mode:describedChoice(['default','seconds'],'Clear timeout or set seconds.'),
+  seconds:{type:'integer',minimum:1,maximum:Number.MAX_SAFE_INTEGER,description:'Positive whole seconds, only in seconds mode.'},
+ },'Whole-request timeout.', ['mode']),
  simulation:setting({
-  mode:describedChoice(['live','file'],'Call the service or parse a SOAP XML response file.'),
-  file_path:{...text(2048),description:'Absolute Loginom storage file path. Required only in file mode.'},
- },'Choose a live SOAP response or an uploaded response file.', ['mode']),
+  mode:describedChoice(['live','file'],'Call the service or parse SOAP XML from a file.'),
+  file_path:{...text(2048),description:'Absolute Loginom storage file path, only in file mode.'},
+ },'Response source.', ['mode']),
  request_dump:setting({
-  mode:describedChoice(['disabled','directory'],'Disable recording or save requests to an existing directory.'),
-  directory_path:{...text(2048),description:'Absolute Loginom storage directory path. Required only in directory mode.'},
- },'Record generated requests, including during file simulation.', ['mode']),
-},'Port 2, request timeout, simulation and recording. Unspecified fields retain their settings.');
+  mode:describedChoice(['disabled','directory'],'Disable recording or use an existing directory.'),
+  directory_path:{...text(2048),description:'Absolute Loginom storage directory path, only in directory mode.'},
+ },'Record requests, even in simulation.', ['mode']),
+},'Port 2 and execution options. Omit unrequested settings to retain their values.');
 const soapVersion=choice('soap_1_1','soap_1_2');
 const operation=object({service:text(),port:text(),binding:text(),name:text(),soap_version:soapVersion},['service','port','binding','name']);
 const fileRef=object({kind:choice('storage','verified_delivery'),server_source_ref:text(128),artifact_id:text(128),upload_operation_id:text(128)},['kind']);

@@ -22,6 +22,12 @@ test('JavaScript reference fits 6000 bytes and retains Data API guidance',async 
   'DataType.Real','Сумма→Summa','Integer','globals','Не задано'])assert.ok(reference.includes(rule),rule);
 });
 
+test('SOAP request reference fits 6000 bytes',async t=>{
+ const reference=await readFile(new URL('../../../product/skills/loginom-automation/references/nodes/integration.soap_request.md',import.meta.url));
+ t.diagnostic(JSON.stringify({soap_request_reference_bytes:reference.length}));
+ assert.ok(reference.length<=6000);
+});
+
 test('user-v1 model receives dock_node_apply within 20000 bytes',t=>{
  const full=nodeApiTools.find(tool=>tool.name==='dock_node_apply');
  // The model catalog consumes these three fields; outputSchema is not sent.
@@ -60,6 +66,16 @@ test('every registered user-v1 node card fits its type budget',async t=>{
    assert.deepEqual(card.guidance_modes,original.modes);
    const budget=NODE_CARD_BUDGET_EXCEPTIONS[type]??12000;
    assert.ok(bytes(card)<=budget,`${type} modes=${modes}: ${bytes(card)} > ${budget}`);
+   if(type==='integration.soap_request'){
+    const diagnostics=card.parameter_schema.properties.soap.properties.diagnostics;
+    assert.match(diagnostics.properties.produce_raw_output.description,/only.*explicit.*raw response\/XML/i);
+    assert.match(diagnostics.properties.produce_error_descriptions.description,/only.*explicit.*request/i);
+    assert.match(diagnostics.description,/omit unrequested/i);
+    if(modes?.includes('operation')){
+     assert.match(card.guidance,/produce_raw_output:true.*только по явной просьбе/);
+     assert.ok(card.guidance.includes('InspectResponse>Batch>Индекс_(Line)'));
+    }
+   }
    cards.push(card);
   }
  }
