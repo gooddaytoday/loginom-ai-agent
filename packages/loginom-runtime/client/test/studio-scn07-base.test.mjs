@@ -40,7 +40,7 @@ function bindPortKind(link,kind) {
   }
 }
 
-async function exerciseClone(t,{fault,kind='filter',limits,offscreen=false,finalReadMs}={}) {
+async function exerciseClone(t,{fault,kind='filter',limits,offscreen=false,finalReadMs,deliveryMs=0,alternatePorts=false}={}) {
   const example=cases[kind];
   const {page,tid,node,byTid,model,input,body}=scriptGraphFixture(example.label,'bg-vendor-icon-'+example.icon);
   if (kind==='source') {
@@ -77,8 +77,11 @@ async function exerciseClone(t,{fault,kind='filter',limits,offscreen=false,final
   });
   if (limits) fillGraph(page,model,byTid,limits);
   const {clicks,decisionReads}=installNativeClone(page,model,byTid,node,tid,{fault,example,finalReadMs});
+  // Dock and the native browser fixture share the same operation clock.
+  if (finalReadMs!==undefined) t.mock.method(Date,'now',page.context.Date.now);
   t.after(()=>assert.equal(clicks.filter(click=>click==='save').length,0));
   const graph=model.FDiagram.FmxGraph;
+  const alternate=alternatePorts && useAlternatePorts(page,model);
   if (offscreen) {
     body.box.x=node.FCell.geometry.x=1100;
     const hit=page.document.elementFromPoint.bind(page.document);
@@ -98,13 +101,37 @@ async function exerciseClone(t,{fault,kind='filter',limits,offscreen=false,final
   const release=JSON.parse(await readFile(new URL('../../../product/loginom-release.json',import.meta.url),'utf8'));
   const directory=await mkdtemp(join(tmpdir(),'studio-scn07-'));
   t.after(()=>rm(directory,{recursive:true,force:true}));
+  const journal=async()=>(
+    (await readFile(join(directory,'execution-events.jsonl'),'utf8')).trim().split('\n').map(line=>JSON.parse(line))
+      .filter(event=>event.operation_id==='clone')
+  );
+  const timing=[];
   const browser=new Server({name:'studio-fixture',version:'1'},{capabilities:{tools:{}}});
   browser.setRequestHandler(ListToolsRequestSchema,async()=>({tools:[{name:'browser_run_code_unsafe',inputSchema:{type:'object'}}]}));
   browser.setRequestHandler(CallToolRequestSchema,async({params})=>{
     const result=await runInContext('('+params.arguments.code+')',page.context)(page);
+    if (finalReadMs!==undefined && result.action_key==='scenario.clone_node') {
+      const ledger=page[Symbol.for('loginom-dock.operation-receipts.v1')];
+      const receipt=[...ledger.values()].find(entry=>entry.outcome?.operation_id==='clone');
+      assert.equal(receipt?.state,'completed');
+      assert.equal(receipt.outcome,result);
+      timing.push(['browser receipt',page.elapsed,result.status]);
+    }
     return {content:[{type:'text',text:JSON.stringify(result)}]};
   });
   const [browserTransport,serverTransport]=InMemoryTransport.createLinkedPair();
+  if (finalReadMs!==undefined) {
+    const send=serverTransport.send.bind(serverTransport);
+    serverTransport.send=async (message,options)=>{
+      if (message.result?.content?.some(item=>item.text?.includes('"action_key":"scenario.clone_node"'))) {
+        const events=await journal();
+        assert.deepEqual(events.map(event=>event.phase),['studio_op_admitted']);
+        page.elapsed+=deliveryMs;
+        timing.push(['MCP delivery',Date.now()-events[0].deadline_at+30_000]);
+      }
+      return send(message,options);
+    };
+  }
   const client=new Client({name:'cli-user-v1',version:'1'});
   const workflowRef={workflow_id:'wf',prefix:'MF;TF-1',tab_tid:page.tab.getAttribute('data-tid'),navigation_path:[]};
   const metadata={client:'test',clientRevision:'d'.repeat(64),skillRevision:'a'.repeat(64),sessionId:'session',
@@ -161,7 +188,18 @@ async function exerciseClone(t,{fault,kind='filter',limits,offscreen=false,final
     assert.deepEqual([...before.links].sort(),[...originalLinks].sort());
     const {tools}=await client.listTools();
     assert.ok(tools.some(tool=>tool.name===cloneTool),'the user profile exposes Clone');
+    if (alternatePorts==='foreign') alternate.wrongHit();
+    if (alternatePorts==='ambiguous') alternate.addCandidate();
     const result=(await clone('clone')).structuredContent;
+    if (alternatePorts==='foreign' || alternatePorts==='ambiguous') {
+      assert.equal(result?.status,'NOT_APPLIED',JSON.stringify(result));
+      assert.equal(result.effect_possible,false);
+      assert.match(result.error.message,/Visible port identity is not rendered/);
+      assert.deepEqual(graph.getSelectionCells(),[]);
+      assert.deepEqual(clicks,[]);
+      assert.deepEqual((await clone('clone')).structuredContent,result);
+      return;
+    }
     if (offscreen==='guid changed') {
       assert.equal(result?.status,'NOT_APPLIED',JSON.stringify(result));
       assert.ok(graph.container.scrollLeft>0,'the fixture must replace the GUID during scroll');
@@ -206,7 +244,17 @@ async function exerciseClone(t,{fault,kind='filter',limits,offscreen=false,final
     if (fault?.startsWith('binding ')) assert.deepEqual(clicks,[node.FGuid]);
     if (finalReadMs!==undefined) {
       assert.deepEqual(decisionReads,[29_910,29_990]);
-      assert.equal(page.elapsed,29_990+finalReadMs);
+      const decisionAt=29_990+finalReadMs;
+      assert.deepEqual(timing,[['browser receipt',decisionAt,result.status],['MCP delivery',decisionAt+deliveryMs]]);
+      assert.equal(page.elapsed,decisionAt+deliveryMs);
+      const events=await journal();
+      assert.deepEqual(events.map(event=>event.phase),['studio_op_admitted','studio_op_completed']);
+      assert.equal(events[1].deadline_at,events[0].deadline_at);
+      assert.equal(Date.now()-events[1].deadline_at,decisionAt+deliveryMs-30_000);
+      assert.equal(events[1].outcome.status,result.status);
+      assert.deepEqual(events[1].outcome.output,result.output);
+      assert.deepEqual((await clone('clone')).structuredContent,result);
+      assert.deepEqual(await journal(),events,'retry must reuse the Dock receipt without a browser round trip');
       if (fault==='deadline crossed by final read') {
         assert.equal(result?.status,'AMBIGUOUS',JSON.stringify(result));
         assert.match(result.error.message,/deadline elapsed/);
@@ -228,7 +276,7 @@ async function exerciseClone(t,{fault,kind='filter',limits,offscreen=false,final
       assert.deepEqual(clicks,[node.FGuid]);
       return;
     }
-    assert.equal(result?.status,'SUCCEEDED',JSON.stringify(result));
+    assert.equal(result?.status,'SUCCEEDED',JSON.stringify({result,clicks}));
     assert.deepEqual((await clone('clone')).structuredContent,result);
     if (recovering.includes(fault)) assert.ok(page.elapsed>=160);
     if (offscreen) assert.ok(graph.container.scrollLeft>0);
@@ -265,6 +313,39 @@ async function exerciseClone(t,{fault,kind='filter',limits,offscreen=false,final
   }
 }
 
+function useAlternatePorts(page,model) {
+  const {FmxGraph:graph,FLinks}=model.FDiagram;
+  const {states}=page.graphModels.get(graph.container);
+  const {FSourcePort,FTargetPort}=FLinks.FCollection[0];
+  const cells=new Map();
+  graph.container.scrollTop=graph.container.scrollLeft=0;
+  graph.getCellAt=x=>cells.get(x);
+  for (const [i,port] of [FSourcePort,FTargetPort].entries()) {
+    const signed=states.get(port.FCell).shape.node;
+    signed.box.x=600+i*30;
+    const alternate=page.add('g',null,'',{...signed.box},graph.container);
+    alternate.attrs['data-tid']='';
+    states.set(port.FCell,{shape:{node:alternate}});
+    port.FCell.visible=true;
+    delete port.FPortIndex;
+    cells.set(signed.box.x+signed.box.width/2-graph.container.box.x,port.FCell);
+  }
+  const signedInput=graph.container.querySelector('[data-tid="'+prefix+'Join;Input_Data-0"]');
+  return {
+    wrongHit:()=>cells.set(signedInput.box.x+signedInput.box.width/2-graph.container.box.x,FSourcePort.FCell),
+    addCandidate:()=>{
+      const rival=page.add('g',null,'',{...signedInput.box},graph.container);
+      rival.attrs['data-tid']=prefix+'Join;Input_Data-2';
+    },
+  };
+}
+
+test('SCN-07 clones both JoinData inputs with alternate SVG shapes at both ends of one link',
+  async t=>exerciseClone(t,{kind:'join',alternatePorts:true}));
+for (const alternatePorts of ['foreign','ambiguous']) {
+  test('SCN-07 refuses a JoinData port with '+alternatePorts+' hit-testing before Clone',
+    async t=>exerciseClone(t,{kind:'join',alternatePorts}));
+}
 test('SCN-07 clones a selected JoinData node through the same user tool', async t=>exerciseClone(t,{kind:'join'}));
 for (const fault of ['missing SVG line','detached SVG line','unidentified SVG line','hidden SVG line','sibling SVG line']) {
   test('SCN-07 keeps a two-input JoinData clone pending with '+fault,
@@ -316,6 +397,8 @@ test('SCN-07 rejects a stable Join if the decision read returns at 30,010 ms',
   async t=>exerciseClone(t,{kind:'join',fault:'deadline crossed by final read',finalReadMs:20}));
 test('SCN-07 accepts a stable Join if the decision read returns at 29,999 ms',
   async t=>exerciseClone(t,{kind:'join',finalReadMs:9}));
+test('SCN-07 delivers the 29,999 ms browser receipt to Dock at 30,010 ms',
+  async t=>exerciseClone(t,{kind:'join',finalReadMs:9,deliveryMs:11}));
 test('SCN-07 rejects the deletion of Left:2 → Join:0 before the decision read with the original still selected',
   async t=>exerciseClone(t,{kind:'join',fault:'original link deleted before decision read'}));
 test('SCN-07 duplicates a configured filter and its incoming link in user-v1', async t=>exerciseClone(t));

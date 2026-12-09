@@ -248,7 +248,7 @@ function inspectSurface({task,control}) {
     if (!Array.isArray(links) || links.length>task.graphLimits.links || !Array.isArray(notes) || notes.length>200)
       throw Error('Native diagram inventory is unavailable');
     const drawPane=graph.view.getDrawPane();
-    const endpoint=(port,direction)=>{
+    const endpoint=(port,direction,alternatePortTids)=>{
       const node=port?.parent;
       if (!nodes.includes(node) || port.FType!==direction || !Number.isInteger(port.FSubType)
         || !node.FGuid || port.FCell?.parent!==node.FCell) throw Error('Native port identity is unavailable');
@@ -256,7 +256,7 @@ function inspectSurface({task,control}) {
       const orderPort=direction===0?node.FOrderInputPort:node.FOrderOutputPort;
       const position=port===orderPort?0:collection?.indexOf(port);
       const drawing=graph.view.getState(port.FCell)?.shape?.node;
-      const portTid=drawing?.getAttribute('data-tid');
+      const portTid=alternatePortTids.get(port)??drawing?.getAttribute('data-tid');
       const bodyTid=graph.view.getState(node.FCell)?.shape?.node?.getAttribute('data-tid');
       const portName=bodyTid?.startsWith(graphPrefix) && portTid?.startsWith(bodyTid+';')
         ? portTid.slice(bodyTid.length+1) : null;
@@ -271,31 +271,33 @@ function inspectSurface({task,control}) {
       return {identity:{kind:port.FSubType,index,guid:port.FGuid??null},drawnEnd,
         indexMatches:drawnIndex===null || drawnIndex===index};
     };
-    const result=links.map(({FGuid,FSourcePort,FTargetPort,FCell})=>{
-      const output=endpoint(FSourcePort,1), input=endpoint(FTargetPort,0);
-      const shape=graph.view.getState(FCell)?.shape?.node;
-      const drawing=graph.container.contains(shape) ? shape : null;
-      const tid=drawing?.getAttribute('data-tid')??null;
-      const expectedTid=output.drawnEnd!==null && input.drawnEnd!==null
-        ? graphPrefix+output.drawnEnd+'|'+input.drawnEnd : null;
-      const drawingMatches=output.indexMatches && input.indexMatches
-        && (tid===null || tid===expectedTid);
-      const drawingBox=tid && drawing.getBoundingClientRect();
-      const drawingVisible=!!drawingBox && (drawingBox.width>0 || drawingBox.height>0)
-        && graph.container.contains(drawPane) && drawPane.contains(drawing)
-        && drawing.checkVisibility({opacityProperty:true,visibilityProperty:true});
-      return {id:FGuid,source:FSourcePort.parent.FGuid,output:output.identity,
-        target:FTargetPort.parent.FGuid,input:input.identity,tid,drawing,drawingMatches,drawingVisible,
-        pendingTid:tid===null ? expectedTid : null};
-    });
-    if (result.some(link=>typeof link.id!=='string'||!link.id) || new Set(result.map(link=>link.id)).size!==result.length)
-      throw Error('Native link identities are incomplete');
     const annotations=notes.map(note=>{
       const geometry=note.FCell?.geometry;
       if (!note.FGuid || !geometry) throw Error('Native annotation identity is unavailable');
       return [note.FGuid,note.FRawValue,note.FStyleNum,geometry.x,geometry.y,geometry.width,geometry.height];
     });
-    return {links:result.sort((a,b)=>a.id.localeCompare(b.id)),annotations,sourceSelected:single};
+    return alternatePortTids=>{
+      const result=links.map(({FGuid,FSourcePort,FTargetPort,FCell})=>{
+        const output=endpoint(FSourcePort,1,alternatePortTids), input=endpoint(FTargetPort,0,alternatePortTids);
+        const shape=graph.view.getState(FCell)?.shape?.node;
+        const drawing=graph.container.contains(shape) ? shape : null;
+        const tid=drawing?.getAttribute('data-tid')??null;
+        const expectedTid=output.drawnEnd!==null && input.drawnEnd!==null
+          ? graphPrefix+output.drawnEnd+'|'+input.drawnEnd : null;
+        const drawingMatches=output.indexMatches && input.indexMatches
+          && (tid===null || tid===expectedTid);
+        const drawingBox=tid && drawing.getBoundingClientRect();
+        const drawingVisible=!!drawingBox && (drawingBox.width>0 || drawingBox.height>0)
+          && graph.container.contains(drawPane) && drawPane.contains(drawing)
+          && drawing.checkVisibility({opacityProperty:true,visibilityProperty:true});
+        return {id:FGuid,source:FSourcePort.parent.FGuid,output:output.identity,
+          target:FTargetPort.parent.FGuid,input:input.identity,tid,drawing,drawingMatches,drawingVisible,
+          pendingTid:tid===null ? expectedTid : null};
+      });
+      if (result.some(link=>typeof link.id!=='string'||!link.id) || new Set(result.map(link=>link.id)).size!==result.length)
+        throw Error('Native link identities are incomplete');
+      return {links:result.sort((a,b)=>a.id.localeCompare(b.id)),annotations,sourceSelected:single};
+    };
   }
   if (!node) throw Error('The requested node is unavailable');
   if (!bound) return null;

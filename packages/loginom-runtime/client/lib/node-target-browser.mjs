@@ -18,8 +18,9 @@ export async function readGraph(page, task, inspectClone) {
   const observe = (task, inspectClone) => {
     const {request,types,origin,build,read_bindings=false,window_blocker_selector,
       track_link_guids=false,finishes,step_rebaseline=false,reopened}=task;
-    const clone=inspectClone?.({task,control:'graph'});
-    if (inspectClone && !clone) return null;
+    const readClone=inspectClone?.({task,control:'graph'});
+    if (inspectClone && !readClone) return null;
+    const alternatePortTids=readClone && new Map();
     const fail = message => { throw new Error(message); };
     const preparation = globalThis.__loginomDockPreparationV1;
     if (location.origin !== origin || globalThis.bg?.app?.Version !== build || preparation?.document !== document
@@ -171,6 +172,7 @@ export async function readGraph(page, task, inspectClone) {
           && (nativeRebound||[...exact(ptid)].filter(e=>containers[0].contains(e)).length===1)){
           const identity={graph,node:n,cell:p.FCell,guid:p.FGuid,data:p.data,nodeTid:tid,type:p.FType,subtype:p.FSubType,tid:ptid};
           if(step_rebaseline)stepPorts.push([p,identity]);else portIdentities.set(p,identity);
+          if(renderedPort!==element) alternatePortTids?.set(p,ptid);
         }
         const suffix = ptid.slice(tid.length + 1), m = /^(Input|Output)_Data(Tree)?-(\d+)$/.exec(suffix);
         const variable=/^(Input|Output)_Var-(\d+)$/.exec(suffix),control=suffix==='Input_ControlVar';
@@ -216,6 +218,8 @@ export async function readGraph(page, task, inspectClone) {
     }).sort((a,b)=>a.ref.node_id.localeCompare(b.ref.node_id));
     const links=[],variable_links=[],foreign_links=[],rest_connection_links=[];
     const linkGuids=new Map();
+    // Resolve native Clone links with the port identities proven in this read.
+    const clone=readClone?.(alternatePortTids);
     const nativeLinks=diagram.FLinks?.FCollection;
     const pendingTids=new Map(),unboundLinkIds=[];
     if (clone) {
