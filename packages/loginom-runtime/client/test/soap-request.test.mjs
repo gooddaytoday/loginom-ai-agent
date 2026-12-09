@@ -19,9 +19,10 @@ const call=()=>({operation_id:'soap-test',contract_revision:'1.0.0',document_id:
  read:{ports:[0,1,2],sample_rows:10,require_exact_numbers:true},budgets:{configure_ms:1000,execute_ms:1000,total_ms:2000}});
 const admit=request=>validateNodeApplyRequest(request,createCandidateNodeSupport({targetOrigin:'https://app.loginom.ai',targetBuild:'7.4.2'}).nodeApplyHandlers);
 
-function observedMethodPage({connected=false,pointerEvents='none'}={}){
- const root='MF;TF-1;WizrdMCF',method=root+';RequestMethodWizard',mouse=[];
+function observedMethodPage({connected=false,pointerEvents='none',requestLink}={}){
+ const root='MF;TF-1;WizrdMCF',method=root+';RequestMethodWizard',request=root+';WSDLRequestWizard',mouse=[];
  const connect=method+';btnConnect',operation=method+';colChecker_0>Countries>CountriesSoap>CountriesSoap>ListCountries(inputoutput)';
+ const clear=request+';btnLinksDel',parameter=request+';colRequestLink_0>Сообщение:_input>Часть:_parameters>ListCountries';
  const element=tid=>({id:tid,getAttribute:key=>key==='data-tid'?tid:null,contains:()=>true});
  const wizard=element(root),view=element(method),tree=element(method+';trpServices');
  const row={querySelectorAll:()=>[]};
@@ -30,7 +31,12 @@ function observedMethodPage({connected=false,pointerEvents='none'}={}){
   matches:()=>false,querySelector:()=>tid===operation&&selected,textContent:''});
  const services=[cell(operation),cell(operation.replaceAll('CountriesSoap','CountriesSoap12'))];
  view.querySelectorAll=()=>connected?services:[];
- const controller={FView:{el:{dom:wizard}},FCardLayout:{getActiveItem:()=>({el:{dom:view}})}};
+ const requestView=element(request),mappingCell=cell(parameter);
+ mappingCell.querySelector=selector=>selector==='.bg-cell-null-value'&&requestLink?.unbound?{}:null;
+ Object.defineProperty(mappingCell,'textContent',{get:()=>requestLink?.text});
+ requestView.querySelectorAll=()=>[mappingCell];
+ let activeView=view;
+ const controller={FView:{el:{dom:wizard}},FCardLayout:{getActiveItem:()=>({el:{dom:activeView}})}};
  const evaluate=(fn,args)=>vm.runInNewContext('('+fn.toString()+')',{
   getComputedStyle:()=>({pointerEvents}),
   Ext:{getCmp:()=>({el:{dom:tree},disabled:!connected,getXType:()=> 'treepanel'})},
@@ -45,22 +51,28 @@ function observedMethodPage({connected=false,pointerEvents='none'}={}){
    return {
     count:async()=>1,isVisible:async()=>true,isEnabled:async()=>!connected,
     innerText:async()=>connected?'Подключено':connecting?'Подключение...':'Подключить',scrollIntoViewIfNeeded:async()=>{},
-    evaluate:async(fn,arg)=>tid===root||tid===method?evaluate(fn,[tid===root?wizard:view,arg]):{x:tid,y:0}
+    evaluate:async(fn,arg)=>{
+     const owner={[root]:wizard,[method]:view,[request]:requestView}[tid];
+     return owner?evaluate(fn,[owner,arg]):{x:tid,y:0};
+    }
    };
   },
   mouse:{click:async tid=>{
    mouse.push(tid);
    if(tid===connect){connecting=true;return;}
    if(tid===operation){assert.equal(connected,true);selected=true;return;}
+   if(tid===clear){requestLink={text:'не связано',unbound:true};return;}
    assert.equal(tid,root+';btnNext');assert.equal(selected,true);
+   if(activeView===requestView)throw Error('reached response settings');
+   if(requestLink){activeView=requestView;return;}
    throw Error('reached request settings');
   }}
  };
  const binding={document_id:'document',workflow_ref:{prefix:'MF;TF-1',workflow_id:'flow'},node:{node_id:'soap'}};
- const task={...binding,deadline:560,operation:{service:'Countries',port:'CountriesSoap',binding:'CountriesSoap',name:'ListCountries'}};
+ const task={...binding,deadline:560,operation:{service:'Countries',port:'CountriesSoap',binding:'CountriesSoap',name:'ListCountries'},request:{kind:'no_input'},input_mapping:[]};
  const readContext=async()=>({verified:true,surface:'wizard',document_id:'document',workflow_id:'flow',node_id:'soap'});
  const run=vm.runInNewContext('('+soapWizardCapability.toString()+')',{Date:{now:()=>now}});
- return {run:()=>run(page,task,readContext),mouse,connect,operation,next:root+';btnNext'};
+ return {run:()=>run(page,task,readContext),mouse,connect,operation,clear,next:root+';btnNext'};
 }
 
 test('SOAP enables the observed disabled service tree and selects the exact Countries binding',async()=>{
@@ -79,6 +91,18 @@ test('SOAP leaves a service mask that can intercept clicks in place',async()=>{
  const {run,mouse}=observedMethodPage({pointerEvents:'auto'});
  assert.match((await run()).error,/operation deadline exceeded.*active SOAP wizard idle/);
  assert.deepEqual(mouse,[]);
+});
+
+test('SOAP accepts the native unbound marker as an empty no-input mapping',async()=>{
+ const {run,mouse,operation,next}=observedMethodPage({connected:true,requestLink:{text:'не связано',unbound:true}});
+ assert.match((await run()).error,/reached response settings/);
+ assert.deepEqual(mouse,[operation,next,next]);
+});
+
+test('SOAP clears and rereads a saved binding in no-input mode',async()=>{
+ const {run,mouse,operation,clear,next}=observedMethodPage({connected:true,requestLink:{text:'не связано',unbound:false}});
+ assert.match((await run()).error,/reached response settings/);
+ assert.deepEqual(mouse,[operation,next,clear,next]);
 });
 
 test('admits a native SOAP operation without a table and all three outputs',()=>{
@@ -174,7 +198,12 @@ test('admits stage 3 sources, labels, comments and SOAP versions alongside the s
  assert.throws(()=>admit(r),/boolean/);
 });
 
-test('SOAP 1.2 selects the native binding and returns the complete wizard refusal',async t=>{
+for(const {soap_version,binding,hint,refusal} of [
+ {soap_version:'soap_1_2',binding:'Sum12',hint:'SOAP 1.2'},
+ {soap_version:'soap_1_1',binding:'Sum11',hint:''},
+ {soap_version:'soap_1_2',binding:'Sum12',hint:'',refusal:/version differs or is unavailable/},
+ {soap_version:'soap_1_1',binding:'Sum12',hint:'SOAP 1.2',refusal:/observed soap_1_2/},
+])test(soap_version+(refusal?' rejects '+(hint||'missing binding metadata'):' selects the native binding and returns the complete wizard refusal'),async t=>{
  const executablePath=process.env.LOGINOM_DOCK_TEST_BROWSER;
  if(!executablePath)return t.skip('Requires pinned Chromium');
  const {chromium}=await import('playwright');
@@ -186,8 +215,8 @@ test('SOAP 1.2 selects the native binding and returns the complete wizard refusa
  const error="Ошибка libxml2 (код 3004): Element '{http://www.w3.org/2001/XMLSchema}attribute', attribute 'ref': References from this schema to components in the namespace 'http://www.w3.org/XML/1998/namespace' are not allowed, since not indicated by an import statement.";
  await page.setContent(`<section id="wizard" data-tid="${root}">
   <div id="method" data-tid="${method}">
-   <div data-recordid="binding"><span data-tid="${method};colInfo_0>SumService>Sum12>Sum12">SOAP 1.2</span></div>
-   <div data-recordid="operation"><button id="operation" data-tid="${method};colChecker_0>SumService>Sum12>Sum12>Sum(inputoutput)" aria-checked="false">Sum</button></div>
+   <div data-recordid="binding"><span data-tid="${method};colInfo_0>SumService>${binding}>${binding}">${hint}</span></div>
+   <div data-recordid="operation"><button id="operation" data-tid="${method};colChecker_0>SumService>${binding}>${binding}>Sum(inputoutput)" aria-checked="false">Sum</button></div>
   </div>
   <button id="next" data-tid="${root};btnNext">Далее</button>
   <button id="show-error" data-tid="${root};btnError" hidden>Ошибка</button>
@@ -209,9 +238,14 @@ test('SOAP 1.2 selects the native binding and returns the complete wizard refusa
  });
  const request=call(),context={verified:true,surface:'wizard',...ref};
  const task={document_id:ref.document_id,workflow_ref:request.workflow_ref,node:ref,origin:'null',build:'7.4.2',deadline:Date.now()+5000,
-  operation:{service:'SumService',port:'Sum12',binding:'Sum12',name:'Sum',soap_version:'soap_1_2'}};
+  operation:{service:'SumService',port:binding,binding,name:'Sum',soap_version}};
  const result=await soapWizardCapability(page,task,async()=>context);
  assert.equal(result.verified,false);
+ if(refusal){
+  assert.match(result.error,refusal);
+  assert.equal(await page.locator('#operation').getAttribute('aria-checked'),'false');
+  return;
+ }
  assert.equal(result.error,error);
  assert.equal(await page.locator('#operation').getAttribute('aria-checked'),'true');
  assert.equal(await page.locator('#msgbox').isVisible(),false);

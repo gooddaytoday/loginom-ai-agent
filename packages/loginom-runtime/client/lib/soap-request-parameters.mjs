@@ -21,8 +21,8 @@ const authModes=['none','username_password','basic','oauth_token','client_certif
 const auth=(...extra)=>object({mode:choice(...authModes,...extra),username:{type:'string'},secret:{type:'string',maxLength:4096},certificate_path:{type:'string'},key_path:{type:'string'}},['mode']);
 const connection=object({
  name:text(120),
- wsdl_url:{...text(2048),description:'Legacy HTTPS WSDL URL.'},
- wsdl:wsdlSource,
+ wsdl_url:{...text(2048),description:'Optional legacy HTTPS URL. For a WSDL file set wsdl.kind to file and omit wsdl_url.'},
+ wsdl:{...wsdlSource,description:'Main WSDL from an HTTP(S) URL or a verified file.'},
  reserve_wsdl:switchSource(wsdlSource),
  wsdl_xslt:switchSource(fileSource),
  label:object({mode:choice('automatic','custom'),text:text(5000)},['mode']),
@@ -85,7 +85,8 @@ export function validateSoapRequestParameters(parameters,mode,request){
  need(connection.wsdl_url===undefined||connection.wsdl===undefined,'choose connection.wsdl or connection.wsdl_url');
  if(connection.wsdl_url!==undefined){
   const url=URL.parse(connection.wsdl_url);
-  need(url?.protocol==='https:'&&!url.username&&!url.password&&!url.hash,'connection.wsdl_url must be an HTTPS URL without credentials or fragment');
+  need(url?.protocol==='https:'&&!url.username&&!url.password&&!url.hash,
+   'connection.wsdl_url must be an HTTPS URL without credentials or fragment. For a file use connection.wsdl with kind=file and a verified source.');
  }
  for(const key of ['reserve_wsdl','wsdl_xslt']){
   const setting=connection[key];

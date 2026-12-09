@@ -5,11 +5,11 @@
 
 В `dock_node_apply` укажи `mode:"operation"` и заполни `parameters.soap` по карточке типа. Если мастер Loginom вернёт libxml2 3004, сообщи его текст.
 
-`connection.name` находит подключение в модуле и по умолчанию задаёт метку нового. При повторном использовании бери сохранённое имя из readback. Для нового укажи `wsdl:{kind:"url",url}` (HTTP(S)) или `{kind:"file",source}`. Прежнее `wsdl_url` принимает HTTPS. Для файла укажи `source:{kind:"storage",server_source_ref}` из `dock_storage_list` или `{kind:"verified_delivery",artifact_id,upload_operation_id}` из подтверждённой доставки.
+`connection.name` находит подключение в модуле и по умолчанию задаёт метку нового. При повторном использовании бери имя из readback. Для URL выбери `wsdl:{kind:"url",url}` (HTTP(S)). Для файла WSDL выбери `wsdl:{kind:"file",source}` и пропусти `wsdl_url`. Для `source` возьми `{kind:"storage",server_source_ref}` из `dock_storage_list` или `{kind:"verified_delivery",artifact_id,upload_operation_id}` из подтверждённой доставки.
 
 `reserve_wsdl:{mode:"on",source}` принимает тот же вид источника, что и `wsdl`. `wsdl_xslt:{mode:"on",source}` принимает проверенный XSL/XSLT с `kind:"file"`. `{mode:"off"}` выключает соответствующую настройку.
 
-`wsdl_auth` — загрузка WSDL, `operation_auth` — вызовы, `{mode:"same_as_wsdl"}` — как у WSDL. `username_password` (Basic/Digest) и `basic` (сразу Basic): `username`, пароль в `secret`; `oauth_token`: токен в `secret`; `client_certificate_files`: `certificate_path`, `key_path` — пути хранилища, пароль ключа в `secret`. `secret` не возвращается: меняя доступ, передай снова. Без объекта доступ не меняется. `verify_server_certificate:false` и `connect_timeout_ms` — только по просьбе. Ошибки доступа вызова — на порту 2.
+`wsdl_auth` — загрузка WSDL, `operation_auth` — вызовы или `{mode:"same_as_wsdl"}`. `username_password` (Basic/Digest) и `basic` (сразу): `username`, пароль в `secret`; `oauth_token`: токен в `secret`; `client_certificate_files`: `certificate_path`, `key_path` — пути, пароль ключа в `secret`. `secret` только на запись. Без объекта — без изменений. `verify_server_certificate:false` и `connect_timeout_ms` — по просьбе. Отказ доступа вызова — порт 2.
 
 - Вызов без таблицы: `inputs:[]`, `request:{kind:"no_input"}`, `input_mapping:[]`. Операция должна допускать вызов без параметров.
 - Вызов на каждую строку: подключи таблицу к `inputs[].input:0`, установи `request:{kind:"per_row"}`.

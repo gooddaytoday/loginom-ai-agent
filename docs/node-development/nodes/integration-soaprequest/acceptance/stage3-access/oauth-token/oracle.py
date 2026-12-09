@@ -12,7 +12,7 @@ import json
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-LABEL = "Сумма: токен"
+LABEL = "Сумма: OAuth"
 INT32 = (-2**31, 2**31 - 1)
 
 

@@ -6,13 +6,13 @@
     },
     {
       "type": "integration.soap_request",
-      "label": "Сумма: токен"
+      "label": "Сумма: OAuth"
     }
   ],
   "outputs": [
     {
       "output_node_type": "integration.soap_request",
-      "output_node_label": "Сумма: токен",
+      "output_node_label": "Сумма: OAuth",
       "output_port": 0,
       "ordered": true,
       "columns": [

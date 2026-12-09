@@ -54,7 +54,7 @@
         "operation"
       ],
       "ledger_proposal": "GET .wsdl 200; на каждую строку ровно один POST /sum11 200, ни одного 401",
-      "label": "Сумма: токен"
+      "label": "Сумма: OAuth"
     },
     "split-wsdl-basic-op-token": {
       "run_id": "s3a-split-wsdl-basic-op-token",
