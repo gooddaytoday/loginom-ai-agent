@@ -134,8 +134,11 @@ async function cloneNode(page,task,readGraph,sameGraph,inspectSurface,types) {
       const cloneId=nodeKey(added[0]);
       const incoming=after.nativeLinks.filter(link=>link.target===cloneId && link.source!==cloneId);
       const linkIds=incoming.map(link=>link.id), addedIds=new Set(linkIds);
-      const newDrawings=new Set(incoming.map(link=>link.tid).filter(Boolean));
-      const originalLink=link=>!addedIds.has(link.native_link_guid);
+      // The DOM can show a clone line before getState binds it to its native edge.
+      const awaitingBinding=incoming.some(link=>link.pendingTid);
+      const newDrawings=new Set(incoming.map(link=>link.tid??link.pendingTid).filter(Boolean));
+      const originalLink=link=>!addedIds.has(link.native_link_guid)
+        && !(awaitingBinding && !link.native_link_guid && link.target===cloneId);
       if (!sameGraph(before,{...after,nodes:after.nodes.filter(node=>nodeKey(node)!==cloneId),
         nativeLinks:after.nativeLinks.filter(link=>!addedIds.has(link.id)),
         links:after.links.filter(originalLink),variable_links:after.variable_links.filter(originalLink),
@@ -221,6 +224,7 @@ function inspectSurface({task,control}) {
     const links=diagram.FLinks?.FCollection, notes=diagram.FAnnotation?.FCollection;
     if (!Array.isArray(links) || links.length>task.graphLimits.links || !Array.isArray(notes) || notes.length>200)
       throw Error('Native diagram inventory is unavailable');
+    const drawPane=graph.view.getDrawPane();
     const endpoint=(port,direction)=>{
       const node=port?.parent;
       if (!nodes.includes(node) || port.FType!==direction || !Number.isInteger(port.FSubType)
@@ -248,14 +252,17 @@ function inspectSurface({task,control}) {
       const output=endpoint(FSourcePort,1), input=endpoint(FTargetPort,0);
       const drawing=graph.view.getState(FCell)?.shape?.node;
       const tid=drawing?.getAttribute('data-tid')??null;
+      const expectedTid=output.drawnEnd!==null && input.drawnEnd!==null
+        ? graphPrefix+output.drawnEnd+'|'+input.drawnEnd : null;
       const drawingMatches=output.indexMatches && input.indexMatches
-        && (tid===null || (output.drawnEnd!==null && input.drawnEnd!==null && tid===graphPrefix+output.drawnEnd+'|'+input.drawnEnd));
+        && (tid===null || tid===expectedTid);
       const drawingBox=tid && drawing.getBoundingClientRect();
       const drawingVisible=!!drawingBox && (drawingBox.width>0 || drawingBox.height>0)
-        && graph.container.contains(drawing.closest('svg'))
+        && graph.container.contains(drawPane) && drawPane.contains(drawing)
         && drawing.checkVisibility({opacityProperty:true,visibilityProperty:true});
       return {id:FGuid,source:FSourcePort.parent.FGuid,output:output.identity,
-        target:FTargetPort.parent.FGuid,input:input.identity,tid,drawingMatches,drawingVisible};
+        target:FTargetPort.parent.FGuid,input:input.identity,tid,drawingMatches,drawingVisible,
+        pendingTid:drawing ? null : expectedTid};
     });
     if (result.some(link=>typeof link.id!=='string'||!link.id) || new Set(result.map(link=>link.id)).size!==result.length)
       throw Error('Native link identities are incomplete');
