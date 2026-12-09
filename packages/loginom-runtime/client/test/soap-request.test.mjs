@@ -19,7 +19,7 @@ const call=()=>({operation_id:'soap-test',contract_revision:'1.0.0',document_id:
  read:{ports:[0,1,2],sample_rows:10,require_exact_numbers:true},budgets:{configure_ms:1000,execute_ms:1000,total_ms:2000}});
 const admit=request=>validateNodeApplyRequest(request,createCandidateNodeSupport({targetOrigin:'https://app.loginom.ai',targetBuild:'7.4.2'}).nodeApplyHandlers);
 
-function observedMethodPage({connected=false,pointerEvents='none',requestLink,inputField}={}){
+function observedMethodPage({connected=false,pointerEvents='none',requestLink,inputField,pickerInitiallyOpen=false}={}){
  const root='MF;TF-1;WizrdMCF',method=root+';RequestMethodWizard',request=root+';WSDLRequestWizard',mouse=[];
  const connect=method+';btnConnect',operation=method+';colChecker_0>Countries>CountriesSoap>CountriesSoap>ListCountries(inputoutput)';
  const clear=request+';btnLinksDel',parameter=request+';colRequestLink_0>Сообщение:_input>Часть:_parameters>ListCountries';
@@ -36,10 +36,12 @@ function observedMethodPage({connected=false,pointerEvents='none',requestLink,in
  const option=element(editor.id+';boundlist;item-17');
  let editing=false,expanded=false;
  const source={data:{Name:'OrderId',DisplayName:'Код заказа'},get(key){return this.data[key];}};
- const store={getRange:()=>[source]};
+ const store={isLoaded:()=>true,isLoading:()=>false,getRange:()=>[source]};
  const combo={el:{dom:editor},getStore:()=>store,displayField:'DisplayName',valueField:'Name',getSelection:()=>null,
+  get isExpanded(){return expanded;},
   picker:{el:{dom:element('boundlist')},getNode:record=>record===source&&expanded?option:null,getRecord:()=>source}};
- for(const e of [editor,combo.picker.el.dom,option])e.checkVisibility=()=>true;
+ for(const e of [editor,option])e.checkVisibility=()=>true;
+ combo.picker.el.dom.checkVisibility=()=>expanded;
  editor.querySelector=()=>({});
  mappingCell.querySelector=selector=>selector==='.bg-cell-null-value'&&requestLink?.unbound?{}:null;
  Object.defineProperty(mappingCell,'textContent',{get:()=>requestLink?.text});
@@ -68,12 +70,12 @@ function observedMethodPage({connected=false,pointerEvents='none',requestLink,in
     }
    };
   },
-  mouse:{dblclick:async tid=>{assert.equal(tid,parameter);mouse.push(tid);editing=true;},click:async tid=>{
+  mouse:{dblclick:async tid=>{assert.equal(tid,parameter);mouse.push(tid);editing=true;expanded=pickerInitiallyOpen;},click:async tid=>{
    mouse.push(tid);
    if(tid===connect){connecting=true;return;}
    if(tid===operation){assert.equal(connected,true);selected=true;return;}
    if(tid===clear){requestLink={text:'не связано',unbound:true};return;}
-   if(tid===trigger){expanded=true;return;}
+   if(tid===trigger){expanded=!expanded;return;}
    if(tid===option.id){requestLink={text:source.data.DisplayName,unbound:false};editing=false;expanded=false;return;}
    assert.equal(tid,root+';btnNext');assert.equal(selected,true);
    if(activeView===requestView)throw Error('reached response settings');
@@ -124,6 +126,13 @@ test('SOAP maps a technical name through the active picker record with a differe
   connected:true,requestLink:{text:'не связано',unbound:true},inputField:'OrderId'});
  assert.match((await run()).error,/reached response settings/);
  assert.deepEqual(mouse,[operation,next,parameter,trigger,option,next]);
+});
+
+test('SOAP selects the native field without toggling a picker opened by the cell editor',async()=>{
+ const {run,mouse,operation,next,parameter,option}=observedMethodPage({
+  connected:true,requestLink:{text:'не связано',unbound:true},inputField:'OrderId',pickerInitiallyOpen:true});
+ assert.match((await run()).error,/reached response settings/);
+ assert.deepEqual(mouse,[operation,next,parameter,option,next]);
 });
 
 test('SOAP rejects an unknown field with available technical names before opening the picker',async()=>{
