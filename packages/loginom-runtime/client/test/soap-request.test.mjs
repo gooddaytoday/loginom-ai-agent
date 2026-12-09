@@ -206,8 +206,8 @@ test('admits SOAP access settings and refuses incomplete or unavailable modes be
  assert.equal(published(r).valid,true);
  assert.doesNotThrow(()=>admit(r));
  for(const access of [{mode:'none'},{mode:'username_password',username:'user',secret:'x'},
-  {mode:'client_certificate_files',certificate:'storage-cert',key:'storage-key'},
-  {mode:'client_certificate_files',certificate:'storage-cert',key:'storage-key',secret:'key-password'}]){
+  {mode:'client_certificate_files',certificate_path:'/user/client.pem',key_path:'/user/client.key'},
+  {mode:'client_certificate_files',certificate_path:'/user/client.p12',key_path:'/user/client.pem',secret:'key-password'}]){
   const valid=structuredClone(r);valid.parameters.soap.connection.wsdl_auth=access;
   assert.doesNotThrow(()=>admit(valid),JSON.stringify(access));
  }
@@ -220,7 +220,11 @@ test('admits SOAP access settings and refuses incomplete or unavailable modes be
   ['operation_auth',{mode:'oauth_token'},/operation_auth\.secret is required by mode oauth_token/],
   ['operation_auth',{mode:'oauth_token',secret:'x',username:'user'},/username is not used by mode oauth_token/],
   ['operation_auth',{mode:'same_as_wsdl',secret:'x'},/secret is not used by mode same_as_wsdl/],
-  ['wsdl_auth',{mode:'client_certificate_files',certificate:'storage-cert'},/key is required/],
+  ['wsdl_auth',{mode:'client_certificate_files',certificate_path:'/user/client.pem'},/key_path is required/],
+  ['wsdl_auth',{mode:'client_certificate_files',certificate_path:'/user/../client.pem',key_path:'/user/client.key'},/certificate_path must be an absolute Loginom storage path/],
+  ['wsdl_auth',{mode:'client_certificate_files',certificate_path:'/user/client.pem',key_path:'client.key'},/key_path must be an absolute/],
+  ['wsdl_auth',{mode:'client_certificate_files',certificate_path:'/user/client.txt',key_path:'/user/client.key'},/certificate or key extension/],
+  ['wsdl_auth',{mode:'basic',username:' ',secret:'x'},/username must be a non-empty bounded string/],
   ['wsdl_auth',{mode:'none',password:'x'},/password is unsupported/],
  ]){
   const invalid=structuredClone(r);invalid.parameters.soap.connection[key]=access;

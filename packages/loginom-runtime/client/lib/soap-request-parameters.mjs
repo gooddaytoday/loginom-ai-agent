@@ -18,7 +18,7 @@ const wsdlSource=object({kind:choice('url','file'),url:text(2048),source:fileRef
 const switchSource=source=>object({mode:choice('off','on'),source},['mode']);
 const authModes=['none','username_password','basic','oauth_token','client_certificate_files'];
 // Field bounds are checked in validate; the published schema stays compact.
-const auth=(...extra)=>object({mode:choice(...authModes,...extra),username:{type:'string'},secret:{type:'string',maxLength:4096},certificate:{type:'string'},key:{type:'string'}},['mode']);
+const auth=(...extra)=>object({mode:choice(...authModes,...extra),username:{type:'string'},secret:{type:'string',maxLength:4096},certificate_path:{type:'string'},key_path:{type:'string'}},['mode']);
 const connection=object({
  name:text(120),
  wsdl_url:{...text(2048),description:'Legacy HTTPS WSDL URL.'},
@@ -108,13 +108,17 @@ export function validateSoapRequestParameters(parameters,mode,request){
   const access=connection[key];
   if(!access)continue;
   const fields={username_password:['username','secret'],basic:['username','secret'],oauth_token:['secret'],
-   client_certificate_files:['certificate','key','secret']}[access.mode]??[];
-  for(const field of ['username','secret','certificate','key'])
+   client_certificate_files:['certificate_path','key_path','secret']}[access.mode]??[];
+  for(const field of ['username','secret','certificate_path','key_path'])
    need(fields.includes(field)||access[field]===undefined,'connection.'+key+'.'+field+' is not used by mode '+access.mode);
   for(const field of fields.filter(field=>field!=='secret'||access.mode!=='client_certificate_files'))
    need(access[field]!==undefined,'connection.'+key+'.'+field+' is required by mode '+access.mode);
   for(const field of fields)need(access[field]===undefined||access[field].trim()&&access[field].length<=(field==='secret'?4096:field==='username'?256:128),
    'connection.'+key+'.'+field+' must be a non-empty bounded string');
+  // Exact Loginom file storage paths; the files are not downloaded.
+  for(const [field,extension] of [['certificate_path',/\.(?:pem|crt|cer|der|pfx|p12)$/i],['key_path',/\.(?:pem|key)$/i]])
+   need(access[field]===undefined||access[field].startsWith('/')&&!access[field].startsWith('//')&&!/[\\:*?%#\x00-\x1f\x7f]/.test(access[field])
+    &&!access[field].split('/').includes('..')&&extension.test(access[field]),'connection.'+key+'.'+field+' must be an absolute Loginom storage path with a certificate or key extension');
  }
  if(connection.label)need((connection.label.mode==='custom')===(connection.label.text!==undefined),
   'custom connection label requires text; automatic label must omit text');

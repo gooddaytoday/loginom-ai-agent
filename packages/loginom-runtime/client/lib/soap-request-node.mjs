@@ -40,21 +40,6 @@ async function resolveSoapConnection(connection,options){
   const file={kind:'file',path:verified.destination};
   result[key]=key==='wsdl'?file:{mode:field.mode,source:file};
  }
- // Certificate files are storage references; the browser receives their exact
- // verified paths under the names used by the readback.
- for(const key of ['wsdl_auth','operation_auth']){
-  if(!connection[key])continue;
-  const {certificate,key:privateKey,...access}=connection[key];
-  for(const [name,ref,extension] of [['certificate_path',certificate,/\.(?:pem|crt|cer|der|pfx|p12)$/i],['key_path',privateKey,/\.(?:pem|key)$/i]]){
-   if(ref===undefined)continue;
-   const source={kind:'storage',server_source_ref:ref},storage=await options.resolveStorageSource(ref);
-   const {source:verified}=verifyTextImportSource({source,settings:{source:{source_path:storage.destination}}},
-    options.verifiedUploads(),options.uploadHistory?.(),storage,'parameters.soap.connection.'+key);
-   need(extension.test(verified.destination),'verified file for '+key+' '+name+' has the wrong extension');
-   access[name]=verified.destination;
-  }
-  result[key]=access;
- }
  return result;
 }
 
