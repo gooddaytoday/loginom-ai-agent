@@ -163,7 +163,7 @@ CONN-29	connections	В очереди	2	0	-	-	-	-	-	-
 CONN-30	connections	Не проверено	2	0	-	-	-	-	-	-
 CONN-31	connections	Не проверено	2	0	-	-	-	-	-	-
 CONN-32	connections	Не проверено	2	0	-	-	-	-	-	-
-VIEW-01	visualizers	Поддержано	-	0	-	-	-	-	-	-
+VIEW-01	visualizers	Поддержано	1	0	-	-	-	-	-	-
 VIEW-02	visualizers	Подтверждённый пробел	1	0	-	-	-	-	-	-
 VIEW-03	visualizers	Подтверждённый пробел	1	0	-	-	-	-	-	-
 VIEW-04	visualizers	Подтверждённый пробел	2	0	-	-	-	-	-	-
@@ -177,8 +177,8 @@ VIEW-11	visualizers	Подтверждённый пробел	2	0	-	-	-	-	-	-
 VIEW-12	visualizers	Подтверждённый пробел	2	0	-	-	-	-	-	-
 VIEW-13	visualizers	Подтверждённый пробел	2	0	-	-	-	-	-	-
 VIEW-14	visualizers	Подтверждённый пробел	2	0	-	-	-	-	-	-
-VIEW-15	visualizers	Поддержано	-	0	-	-	-	-	-	-
-VIEW-16	visualizers	Не проверено	-	0	-	-	-	-	-	-
+VIEW-15	visualizers	Поддержано	2	0	-	-	-	-	-	-
+VIEW-16	visualizers	Не проверено	2	0	-	-	-	-	-	-
 VIEW-17	visualizers	В очереди	1	0	-	-	-	-	-	-
 VIEW-18	visualizers	В очереди	1	0	-	-	-	-	-	-
 VIEW-19	visualizers	В очереди	1	0	-	-	-	-	-	-
@@ -235,7 +235,7 @@ SCHED-26	scheduler	Не проверено	2	0	-	-	-	-	-	-
 SCHED-27	scheduler	В очереди	2	0	-	-	-	-	-	-
 SCHED-28	scheduler	Не проверено	2	0	-	-	-	-	-	-
 COL-01	collaboration	Подтверждённый пробел	2	0	-	-	-	-	-	-
-COL-02	collaboration	Поддержано	1	0	-	-	-	-	-	-
+COL-02	collaboration	Частично	1	0	-	-	-	-	-	-
 COL-03	collaboration	Подтверждённый пробел	1	0	-	-	-	-	-	-
 COL-04	collaboration	Подтверждённый пробел	2	0	-	-	-	-	-	-
 COL-05	collaboration	Частично	2	0	-	-	-	-	-	-
@@ -244,19 +244,19 @@ COL-07	collaboration	Поддержано	2	0	-	-	-	-	-	-
 COL-08	collaboration	Поддержано	2	0	-	-	-	-	-	-
 COL-09	collaboration	Поддержано	2	0	-	-	-	-	-	-
 COL-10	collaboration	Подтверждённый пробел	2	0	-	-	-	-	-	-
-COL-11	collaboration	Не проверено	-	0	-	-	-	-	-	-
-COL-12	collaboration	Не проверено	-	0	-	-	-	-	-	-
-COL-13	collaboration	Не проверено	-	0	-	-	-	-	-	-
-COL-14	collaboration	Не проверено	-	0	-	-	-	-	-	-
-COL-15	collaboration	Не проверено	-	0	-	-	-	-	-	-
-COL-16	collaboration	Не проверено	-	0	-	-	-	-	-	-
-COL-17	collaboration	Не проверено	-	0	-	-	-	-	-	-
-COL-18	collaboration	Не проверено	-	0	-	-	-	-	-	-
-COL-19	collaboration	Не проверено	-	0	-	-	-	-	-	-
-COL-20	collaboration	Не проверено	-	0	-	-	-	-	-	-
-COL-21	collaboration	Не проверено	-	0	-	-	-	-	-	-
-COL-22	collaboration	Не проверено	-	0	-	-	-	-	-	-
-COL-23	collaboration	Не проверено	-	0	-	-	-	-	-	-
+COL-11	collaboration	Не проверено	2	0	-	-	-	-	-	-
+COL-12	collaboration	Не проверено	2	0	-	-	-	-	-	-
+COL-13	collaboration	Не проверено	2	0	-	-	-	-	-	-
+COL-14	collaboration	Не проверено	2	0	-	-	-	-	-	-
+COL-15	collaboration	Не проверено	2	0	-	-	-	-	-	-
+COL-16	collaboration	Не проверено	2	0	-	-	-	-	-	-
+COL-17	collaboration	Не проверено	2	0	-	-	-	-	-	-
+COL-18	collaboration	Не проверено	2	0	-	-	-	-	-	-
+COL-19	collaboration	Не проверено	2	0	-	-	-	-	-	-
+COL-20	collaboration	Не проверено	2	0	-	-	-	-	-	-
+COL-21	collaboration	Не проверено	2	0	-	-	-	-	-	-
+COL-22	collaboration	Не проверено	2	0	-	-	-	-	-	-
+COL-23	collaboration	Не проверено	2	0	-	-	-	-	-	-
 COL-24	collaboration	В очереди	2	0	-	-	-	-	-	-
 COL-25	collaboration	В очереди	2	0	-	-	-	-	-	-
 COL-26	collaboration	Не проверено	2	0	-	-	-	-	-	-
