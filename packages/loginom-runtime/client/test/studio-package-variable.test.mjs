@@ -78,6 +78,8 @@ function loadDraft({workflowRef, path, readOnly, delayGridAfterApply}) {
     });
   }
   const actions = window.packageVariableActions = {add:0,apply:0,save:0,filteredReads:0};
+  window.packageVariableTableReads = 0;
+  window.packageVariableSaveAs = 0;
   window.packageVariableFilters = [];
   window.packageVariableFilterUnknown = false;
   window.packageVariableVisibleCount = undefined;
@@ -229,6 +231,8 @@ function loadDraft({workflowRef, path, readOnly, delayGridAfterApply}) {
       delayGridAfterApply = false;
       Object.assign(editor.GetNewRecord().data,{Name:field('name').value,DisplayName:field('label').value,DataType:kind,
         DataValue:field('null').checked ? null : raw()});
+      if (Object.hasOwn(window,'packageVariableAppliedValue'))
+        editor.GetNewRecord().data.DataValue = window.packageVariableAppliedValue;
       if (window.changeOtherRow) rows[0].DataValue = 99;
       if (window.replaceKeepNegativeZero) rows[0].DataValue = 0;
       if (window.replaceKeepDateWithString) rows[0].DataValue = rows[0].DataValue.toISOString();
@@ -256,6 +260,7 @@ function loadDraft({workflowRef, path, readOnly, delayGridAfterApply}) {
       surface.innerHTML = `<section id="vars">
         <button id="add" data-tid="${prefix};PackageVariablesForm;btnAdd">Добавить</button>
         <button id="save">Сохранить</button>
+        <button id="save-as">Сохранить как</button>
         <div id="grid" data-tid="${prefix};PackageVariablesForm;grdPackageVariables"></div>
       </section>`;
       const form = controller.FController = Object.assign(new PackageVariablesForm(),{
@@ -282,14 +287,17 @@ function loadDraft({workflowRef, path, readOnly, delayGridAfterApply}) {
           return window.packageVariableFilters.length>0;
         },
         getFilters:()=>({items:window.packageVariableFilters}),
-        getData:()=>({
-          ...full,
-          items:visibleRecords(),
-          getSource:()=>{
-            if (window.packageVariableSourceUnavailable) return undefined;
-            return window.packageVariableFilters.length ? full : null;
-          },
-        }),
+        getData:()=>{
+          window.packageVariableTableReads++;
+          return {
+            ...full,
+            items:visibleRecords(),
+            getSource:()=>{
+              if (window.packageVariableSourceUnavailable) return undefined;
+              return window.packageVariableFilters.length ? full : null;
+            },
+          };
+        },
         getCount:()=>visibleRecords().length,getTotalCount:()=>2,
       };
       bind('grid',{getStore:()=>store});
@@ -300,6 +308,7 @@ function loadDraft({workflowRef, path, readOnly, delayGridAfterApply}) {
       };
       form.Items.btnAdd = components.get('add');
       document.querySelector('#save').onclick = () => { actions.save++; };
+      document.querySelector('#save-as').onclick = () => { window.packageVariableSaveAs++; };
       render();
     };
   };
@@ -737,6 +746,150 @@ for (const [type,value,DataType,expectedValue,loseReply] of [
     assert.equal(receipt.outcome.status,'SUCCEEDED');
     assert.deepEqual(receipt.outcome.output,{document_id:'doc',name:'Zero',type,value:expectedValue});
     assert.equal(bridge.hasUnsettledWork(),false);
+  });
+}
+
+test('VAR-05 rejects a rounded Variant Integer whose decimal text matches', browserTest, async t => {
+  const {page,client,bridge,readRows,readActions} = await openDraft(t);
+  const before = await readRows();
+  const value = '1000000000000000100';
+  await page.evaluate(value=>{window.packageVariableAppliedValue = Number(value);},value);
+  const reply = (await client.callTool({name:tool,arguments:{...request.arguments,type:'variant',
+    value:{type:'integer',value}}})).structuredContent;
+  const rows = await readRows();
+  const actions = await readActions();
+  const raw = rows.at(-1).DataValue;
+  const exact = String(BigInt(raw));
+  t.diagnostic(JSON.stringify({requested:value,decimalText:String(raw),exact,status:reply?.status,actions}));
+  assert.equal(String(raw),value);
+  assert.equal(exact,'1000000000000000128');
+  assert.deepEqual(rows.slice(0,-1),before);
+  assert.deepEqual(actions,{add:1,apply:1,save:0,filteredReads:0});
+  assert.equal(reply?.status,'AMBIGUOUS');
+  assert.equal(bridge.hasUnsettledWork(),true);
+});
+
+for (const [label,type,input,observed,status] of [
+  ['largest safe Int64 number','integer','9007199254740991',9007199254740991,'SUCCEEDED'],
+  ['exact but unsafe Int64 number','integer','9007199254740992',9007199254740992,'AMBIGUOUS'],
+  ['rounded adjacent Int64 number','integer','9007199254740993',9007199254740992,'AMBIGUOUS'],
+  ['exact adjacent Int64 bigint','integer','9007199254740993',9007199254740993n,'SUCCEEDED'],
+  ['exact large Variant Integer bigint','variant',{type:'integer',value:'1000000000000000100'},1000000000000000100n,'SUCCEEDED'],
+  ['integral Variant number with no subtype','variant',{type:'integer',value:7},7,'AMBIGUOUS'],
+  ['Variant Integer stored as a string','variant',{type:'integer',value:7},'7','AMBIGUOUS'],
+  ['Float positive zero','float',0,0,'SUCCEEDED'],
+  ['Float negative zero','float',0,-0,'AMBIGUOUS'],
+]) {
+  test('VAR-05 reads the exact numeric value and type: '+label, browserTest, async t => {
+    const {page,client,bridge,readRows,readActions} = await openDraft(t);
+    const before = await readRows();
+    await page.evaluate(value=>{window.packageVariableAppliedValue = value;},observed);
+    const reply = (await client.callTool({name:tool,arguments:{...request.arguments,type,value:input}})).structuredContent;
+    const rows = await readRows();
+    const {declaredType,valueType,exact,reads} = await page.evaluate(()=>{
+      const {DataType,DataValue} = window.packageRows.at(-1);
+      return {declaredType:DataType,valueType:typeof DataValue,reads:window.packageVariableTableReads,
+        exact:Object.is(DataValue,-0) ? '-0' : Number.isInteger(DataValue) ? String(BigInt(DataValue)) : String(DataValue)};
+    });
+    const actions = await readActions();
+    t.diagnostic(JSON.stringify({input,declaredType,valueType,exact,reads,status:reply?.status,actions}));
+    assert.deepEqual(rows.slice(0,-1),before);
+    assert.equal(valueType,typeof observed);
+    assert.ok(Object.is(rows.at(-1).DataValue,typeof observed==='bigint'?String(observed):observed));
+    assert.deepEqual(actions,{add:1,apply:1,save:0,filteredReads:0});
+    assert.equal(reply?.status,status);
+    assert.equal(bridge.hasUnsettledWork(),status==='AMBIGUOUS');
+    await page.evaluate(()=>{delete window.packageVariableAppliedValue;});
+    const following = {...request,arguments:{...request.arguments,operation_id:'next-add',name:'NextTag'}};
+    const next = await client.callTool(following);
+    if (status==='SUCCEEDED') {
+      assert.equal(next.structuredContent?.status,'SUCCEEDED');
+      assert.deepEqual((await readRows()).slice(0,-1),rows);
+    } else {
+      assert.match(next.content[0].text,/pending Dock operation/);
+      assert.deepEqual(await readActions(),actions);
+    }
+  });
+}
+
+for (const [condition,expectedReads] of [
+  ['original',1],['document',0],['tab',0],['package',0],['editor',0],
+  ['untrusted click',0],['record',1],['incomplete collection',1],
+]) {
+  test('VAR-05 recovers a lost Apply click reply with '+condition, browserTest, async t => {
+    const {page,client,bridge,readRows,readActions} = await openDraft(t);
+    const before = await readRows();
+    const evaluateHandle = page.evaluateHandle.bind(page);
+    page.evaluateHandle = async (fn,args)=>{
+      const handle = await evaluateHandle(fn,args);
+      if (args?.stage==='apply' && args.handle) {
+        const click = handle.click.bind(handle);
+        handle.click = async options=>{
+          if (options.trial) return click(options);
+          if (condition==='editor') await page.evaluate(()=>{
+            const view = window.Ext.getCmp('editor');
+            const original = view.Controller;
+            view.Controller = Object.assign(Object.create(Object.getPrototypeOf(original)),original);
+          });
+          if (condition==='untrusted click') await handle.evaluate(button=>button.click());
+          else await click(options);
+          throw Error('Fixture lost the Apply click reply after dispatch');
+        };
+      }
+      return handle;
+    };
+    const operation_id = request.arguments.operation_id;
+    const initial = (await client.callTool(request)).structuredContent;
+    assert.equal(initial?.status,'AMBIGUOUS');
+    const inspect = {name:'dock_operation_inspect',arguments:{operation_id}};
+    const pending = JSON.parse((await client.callTool(inspect)).content[0].text).output;
+    assert.equal(pending.state,'pending');
+    assert.deepEqual(pending.recovery_options,['accept_observed_state']);
+    const next = {...request,arguments:{...request.arguments,operation_id:'next-add',name:'NextTag'}};
+    assert.match((await client.callTool(next)).content[0].text,/pending Dock operation/);
+    const observed = await client.callTool({name:'dock_workspace_observe',arguments:{}});
+    const {observation_id,operation} = JSON.parse(observed.content[0].text).output;
+    assert.equal(operation.operation_id,operation_id);
+    await page.evaluate(condition=>{
+      const prep = window.__loginomDockPreparationV1;
+      if (condition==='document') prep.id = 'foreign-doc';
+      if (condition==='tab') document.querySelector('#other-tab').click();
+      if (condition==='package') {
+        const source = prep.receipts.get('prepare');
+        const original = source.packageNode;
+        source.packageNode = Object.assign(Object.create(Object.getPrototypeOf(original)),original);
+      }
+      if (condition==='record') window.replacePackageVariableRecord();
+      if (condition==='incomplete collection') window.packageVariableSourceUnavailable = true;
+      window.packageVariableTableReads = 0;
+    },condition);
+    const recovered = await client.callTool({name:'dock_operation_recover',arguments:{
+      operation_id,recovery_operation_id:'recover-lost-click',strategy:'accept_observed_state',observation_id,
+    }});
+    const receipt = JSON.parse(recovered.content[0].text);
+    const {tableReads,saveAs} = await page.evaluate(()=>({
+      tableReads:window.packageVariableTableReads,saveAs:window.packageVariableSaveAs,
+    }));
+    const rows = await readRows();
+    const actions = await readActions();
+    t.diagnostic(JSON.stringify({condition,initial:initial.status,recovered:receipt.status,error:receipt.error?.code,
+      pending:bridge.hasUnsettledWork(),tableReads,rows,actions,saveAs}));
+    assert.deepEqual(rows,[...before,areaTag]);
+    assert.deepEqual(actions,{add:1,apply:1,save:0,filteredReads:0});
+    assert.equal(saveAs,0);
+    assert.equal(tableReads,expectedReads);
+    if (condition==='original') {
+      assert.equal(receipt.status,'SUCCEEDED',JSON.stringify(receipt));
+      assert.deepEqual(receipt.output,{document_id:'doc',name:areaTag.Name,type:'string',value:null});
+      assert.equal(bridge.hasUnsettledWork(),false);
+      assert.equal((await client.callTool(request)).structuredContent?.status,'SUCCEEDED');
+    } else {
+      assert.equal(receipt.error?.code,'REQUEST_REJECTED',JSON.stringify(receipt));
+      assert.equal(bridge.hasUnsettledWork(),true);
+      assert.equal(JSON.parse((await client.callTool(inspect)).content[0].text).output.state,'pending');
+      assert.match((await client.callTool(next)).content[0].text,/pending Dock operation/);
+    }
+    assert.deepEqual(await readActions(),actions);
   });
 }
 

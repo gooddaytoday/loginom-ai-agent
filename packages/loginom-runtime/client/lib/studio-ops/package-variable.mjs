@@ -135,6 +135,16 @@ async function createVariable(page,task,inspect) {
           } finally {
             await ownership.evaluate(owner=>owner.stopObserving());
           }
+        } else if (stage==='apply') {
+          if (!await observe(stage,{...extra,expected:element,armApply:true}))
+            throw Error('Package variable Apply is unavailable');
+          // Keep the original identities even if Playwright loses the click reply.
+          page[proofKey] = {operationId:task.operationId,sessionId:task.sessionId,ownership};
+          try {
+            await element[action]({timeout:remaining()});
+          } finally {
+            await ownership.evaluate(owner=>owner.stopObservingApply());
+          }
         } else {
           if (!await observe(stage,{...extra,expected:element})) throw Error('Package variable control changed');
           await element[action]({timeout:remaining()});
@@ -186,8 +196,6 @@ async function createVariable(page,task,inspect) {
       }
     }
     await gesture('apply');
-    // Keep the original browser-side identities for this operation's read-only recovery.
-    page[proofKey] = {operationId:task.operationId,sessionId:task.sessionId,ownership};
     await wait('verify');
     return result('SUCCEEDED');
   } catch {
@@ -199,10 +207,12 @@ async function createVariable(page,task,inspect) {
   }
 }
 
-function inspectPackage({task,stage,expected,handle,before,ownership,armAdd}) {
+function inspectPackage({task,stage,expected,handle,before,ownership,armAdd,armApply}) {
   const {workflowRef:workflow,parameters,types,labels} = task;
   const {type,value} = parameters;
   const scalar = type==='variant' ? value : {type,value};
+  if (stage==='verify' && ownership?.applyObserved!==true)
+    throw Error('Package variable Apply was not observed');
   const bg = globalThis.bg;
   const prep = globalThis.__loginomDockPreparationV1;
   const app = bg?.app;
@@ -325,11 +335,12 @@ function inspectPackage({task,stage,expected,handle,before,ownership,armAdd}) {
     if (declaredType===types.variant) {
       // An integral JS number can represent either a native integer or an integral float.
       if (Number.isInteger(raw) || !isDate && !['boolean','number','bigint','string'].includes(rawType))
-        throw Error('Package variable Variant subtype unavailable');
+        return undefined;
       kind = bg.GetValueType(raw);
     }
     switch (kind) {
       case types.integer:
+        // A number outside the safe range can stand for more than one Int64.
         if (Number.isSafeInteger(raw)) return [kind,'number',exactNumber(raw)];
         if (rawType==='bigint' && raw>=-(2n**63n) && raw<2n**63n) return [kind,'bigint',String(raw)];
         break;
@@ -348,7 +359,7 @@ function inspectPackage({task,stage,expected,handle,before,ownership,armAdd}) {
         if (rawType==='string') return [kind,raw];
         break;
     }
-    throw Error('Package variable value representation unavailable');
+    return undefined;
   };
   const snapshot = ({data}) => {
     if (Reflect.ownKeys(data).some(key=>!fields.includes(key) && !metadataKeys.includes(key)))
@@ -365,24 +376,26 @@ function inspectPackage({task,stage,expected,handle,before,ownership,armAdd}) {
       || [model.Hidden,model.Readonly].some(flag=>flag!==undefined && typeof flag!=='boolean'))
       throw Error('Package variable model unavailable');
     if (Object.hasOwn(model,'Index')) model.Index = exactNumber(model.Index);
-    if (Object.hasOwn(model,'DataValue')) model.DataValue = snapshotValue(model.DataValue,model.DataType);
+    if (Object.hasOwn(model,'DataValue')) {
+      model.DataValue = snapshotValue(model.DataValue,model.DataType);
+      if (model.DataValue===undefined) throw Error('Package variable value representation unavailable');
+    }
     return model;
   };
   const unchanged = items => JSON.stringify(items.map(snapshot))===JSON.stringify(ownership?.before ?? before);
-  const exactValue = raw => {
+  const exactValue = (raw,declaredType) => {
     if (value===null) return raw===null;
-    if (raw===null || raw===undefined || type==='variant' && bg.GetValueType(raw)!==types[scalar.type]) return false;
+    if (snapshotValue(raw,declaredType)?.[0]!==types[scalar.type]) return false;
     switch (scalar.type) {
       case 'datetime': {
-        if (!(raw instanceof Date) || !Number.isFinite(raw.getTime())) return false;
         const pad = (n,length=2)=>String(n).padStart(length,'0');
         const date = [pad(raw.getFullYear(),4),pad(raw.getMonth()+1),pad(raw.getDate())].join('-');
         const time = [pad(raw.getHours()),pad(raw.getMinutes()),pad(raw.getSeconds())].join(':');
         return date+'T'+time+'.'+pad(raw.getMilliseconds(),3)===(scalar.value.length===19?scalar.value+'.000':scalar.value);
       }
       case 'integer':
-        return bg.GetValueType(raw)===types.integer && String(raw)===String(scalar.value);
-      default: return raw===scalar.value;
+        return !Object.is(raw,-0) && BigInt(raw)===BigInt(scalar.value);
+      default: return Object.is(raw,scalar.value);
     }
   };
   if (stage==='start' || stage==='rows') {
@@ -397,7 +410,7 @@ function inspectPackage({task,stage,expected,handle,before,ownership,armAdd}) {
     if (!unchanged(present ? full.filter(row=>row!==draft) : full)) throw Error('Package variable inventory differs');
     if (!present) return null;
     const data = draft.data;
-    if (data.Name!==parameters.name || data.DataType!==types[type] || !exactValue(data.DataValue))
+    if (data.Name!==parameters.name || data.DataType!==types[type] || !exactValue(data.DataValue,data.DataType))
       throw Error('Package variable inventory differs');
     return true;
   }
@@ -499,7 +512,7 @@ function inspectPackage({task,stage,expected,handle,before,ownership,armAdd}) {
   }
   if (type==='variant' && value!==null && inner?.GetDataType()!==types[scalar.type])
     throw Error('Package variable subtype not confirmed');
-  if (stage==='valueMatches') return exactValue(variant.Value);
+  if (stage==='valueMatches') return exactValue(variant.Value,types[scalar.type]);
   if (stage==='value') return owned(current.inputEl?.dom);
   if (stage==='booleanRadio') {
     const radio = unique(current.items.items.filter(item=>item.inputValue===bg.BooleanToString(value)));
@@ -509,7 +522,21 @@ function inspectPackage({task,stage,expected,handle,before,ownership,armAdd}) {
   if (stage==='booleanChoice') return pick(current.picker,scalar.value,bg.BooleanToString(scalar.value));
   if (stage!=='apply' || native(field('edtName'))?.getValue()!==parameters.name
     || native(field('edtDisplayName'))?.getValue()!==parameters.name || isNull!==(value===null)
-    || (!isNull && (!exactValue(variant.Value) || current.getActiveErrors().length)))
+    || (!isNull && (!exactValue(variant.Value,types[scalar.type]) || current.getActiveErrors().length)))
     throw Error('Package variable draft changed before confirmation');
-  return control(field('btnApply'));
+  const button = field('btnApply');
+  const applyControl = control(button);
+  if (armApply && applyControl) {
+    const trackApply = event => {
+      if (!event.isTrusted || !event.composedPath().includes(button)) return;
+      try {
+        ownership.applyObserved = inspectPackage({task,stage,expected:button,ownership})===true;
+      } catch {
+        ownership.applyObserved = false;
+      }
+    };
+    window.addEventListener('click',trackApply,true);
+    ownership.stopObservingApply = () => window.removeEventListener('click',trackApply,true);
+  }
+  return applyControl;
 }
