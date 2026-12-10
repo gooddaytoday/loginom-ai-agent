@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, expect, test } from "bun:test"
+import { afterAll, beforeAll, expect, spyOn, test } from "bun:test"
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink } from "node:fs/promises"
 import { join } from "node:path"
 import { tmpdir } from "node:os"
@@ -134,6 +134,7 @@ test.each([undefined, false, true].flatMap((policy) => [false, true].map((headle
       join(resources, "runtime/src/managed-entry.mjs"),
       `
     import {appendFileSync} from 'node:fs';
+    let taskCalled=false;
     process.on('message', m => {
       if(m.operation==='start') {
         appendFileSync(${JSON.stringify(join(directory, "starts.jsonl"))}, JSON.stringify({
@@ -147,9 +148,15 @@ test.each([undefined, false, true].flatMap((policy) => [false, true].map((headle
           :{protocol:1,generation:m.input.generation,chat:m.input.chat,ready:true}});
       }
       if(m.operation==='dashboardRead') process.send({id:m.id,result:null});
-      if(m.operation==='call') process.send({id:m.id,result:{result:{ok:true},recoveryPending:false,activeWork:false}});
+      if(m.operation==='call') {
+        taskCalled=true;
+        process.send({id:m.id,result:{result:{ok:true},recoveryPending:false,activeWork:false}});
+      }
       if(m.operation==='interrupt') process.send({id:m.id,result:{interrupted:true}});
-      if(m.operation==='close') process.send({id:m.id,result:{closed:true}},()=>process.disconnect());
+      if(m.operation==='close') {
+        if(taskCalled) process.send({event:'package_unsaved_mutations_discarded', text:'DO_NOT_FORWARD'});
+        process.send({id:m.id,result:{closed:true}},()=>process.disconnect());
+      }
     });
   `,
     )
@@ -209,7 +216,17 @@ test.each([undefined, false, true].flatMap((policy) => [false, true].map((headle
       ).toEqual({ ok: true })
       await host.request("release", { run: "one" })
     } finally {
-      await host.close()
+      const stderr = spyOn(process.stderr, "write")
+      try {
+        await host.close()
+        const warnings = stderr.mock.calls.map(([text]) => String(text))
+        expect(warnings.filter((text) => text.includes("Unsaved Loginom changes were discarded"))).toHaveLength(
+          input.policy === true ? 1 : 0,
+        )
+        expect(warnings.join("")).not.toContain("DO_NOT_FORWARD")
+      } finally {
+        stderr.mockRestore()
+      }
     }
     expect(await host.exited).toEqual({ code: 0, signal: null })
     const starts = (await readFile(join(directory, "starts.jsonl"), "utf8"))

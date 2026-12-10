@@ -26,16 +26,18 @@ function fixture(overrides = {}) {
   };
   const node = {DisplayName:'result',get PackageFileName(){return state.path;}, get ReadOnly(){return state.readonly;},
     Package:{}, HasRunningNodes:() => state.running};
-  const m = {PackageNodes:{get Count(){return state.count;}, Items:() => node}, HasRunningNodes:() => state.running,
+  const m = {PackageNodes:{get Count(){return state.count;}, Items:() => node}, HasRunningNodes:() => state.sessionRunning??state.running,
     FServerConnection:{get UserName(){return state.account;}, Connected:true, Session:{IsPackageModified:async () => {
       events.push('modified-read'); if (state.racePath) state.path = state.racePath; if(state.raceReadOnly!==undefined)state.readonly=state.raceReadOnly;
       if(state.raceTab)state.tab=false; if(state.raceTabTid)state.tabTid=state.raceTabTid;
       if(state.maskOnModifiedRead){state.mask=true;state.maskOnModifiedRead=false;}
+      if(state.runningOnModifiedRead)state.sessionRunning=true;
       state.clock+=state.modifiedReadElapsed??0;
       return state.modified;
     }}}, async ClosePackage(target, suppressEvents, processAfterCall) {
       events.push('close'); assert.equal(target,node); assert.equal(suppressEvents,false); assert.equal(processAfterCall,true);
       if ((state.closePrompt || state.modified)&&!state.closeWithoutPrompt) { state.dialog=true; return new Promise(resolve => {
+        if(state.runningOnPrompt)state.sessionRunning=true;
         state.confirm=()=>{state.count=0;state.tab=false;state.dialog=false;resolve(true);};
       }); }
       if (state.closeThrows) throw Error('upstream private failure');
@@ -43,8 +45,14 @@ function fixture(overrides = {}) {
       return state.closeResult;
     }};
   const dialog = {getBoundingClientRect:() => ({x:0,y:0,width:10,height:10}),getAttribute:()=>'fixture-mask',closest:()=>dialog};
+  const prompt = () => state.prompt??'Сохранить изменения в пакете "result"?';
+  const message = {...dialog,get innerText(){return prompt();},getAttribute:()=>'msgbox;cnt;cnt;cmp'};
+  const no = {...dialog,getAttribute:name=>name==='data-tid'?'msgbox;tlb;no':null,
+    click(){events.push('discard');state.confirm();}};
   const tab = {getAttribute:() => state.tabTid ?? options.tabTid};
   const doc = {querySelectorAll:query => {
+    if(query.includes('cnt;cnt;cmp'))return state.dialog?[message]:[];
+    if(query.includes('tlb;no'))return state.dialog?[no]:[];
     if(query.includes('MF;AppMenuForm'))return state.menu ? Array(state.menuCount??1).fill(dialog) : [];
     if(query.includes('btnAvatar'))return state.avatarAbsent ? [] : [dialog];
     // Timeout adds a plain backdrop; initial masks also expose busy markers.
@@ -81,7 +89,7 @@ function fixture(overrides = {}) {
         state.menu=true;
       }
     }, async count(){return state.dialog?1:0;},
-    async innerText(){fail('logout_account_readback');return query.includes('cnt;cnt;cmp')?(state.prompt??'Сохранить изменения в пакете "result"?'):state.account;},
+    async innerText(){fail('logout_account_readback');return query.includes('cnt;cnt;cmp')?prompt():state.account;},
     async isVisible(){fail('logout_readback');return !state.loggedOut;},
   });
   const page = {locator,
@@ -127,6 +135,45 @@ function fixture(overrides = {}) {
     return vm.runInNewContext('('+code+')',{Date:Clock})(page);
   }};
 }
+
+test('isolated CLI closes a renamed package with native modified and no edits', async () => {
+  const f=fixture({modified:true});
+  const result=await f.run({cliDiscard:'no_mutations'});
+  assert.equal(result.status,'SUCCEEDED');
+  assert.equal(result.unsaved_changes_discarded,true);
+  assert.equal(result.unsaved_mutations_discarded,false);
+  assert.deepEqual(f.events,['modified-read','close','discard','tab-detached','avatar','logout','login-visible']);
+});
+
+for(const change of [{running:true},{sessionRunning:true},{runningOnModifiedRead:true},{runningOnPrompt:true}])
+test('isolated CLI preserves the package when running nodes are detected '+JSON.stringify(change), async () => {
+  const f=fixture({modified:true,...change});
+  const result=await f.run({cliDiscard:'unsaved_mutations'});
+  assert.equal(result.status,'BLOCKED');
+  assert.equal(result.reason,'RUNNING_NODES');
+  assert.equal(result.unsaved_changes_discarded,false);
+  assert.equal(f.events.includes('discard'),false);
+  assert.equal(f.events.includes('close'),change.runningOnPrompt===true);
+});
+
+for(const [change,reason] of [[{count:2},'PACKAGE_INVENTORY_CHANGED'],
+  [{prompt:'Сохранить изменения в пакете "another"?'},'CLI_SAVE_PROMPT_CHANGED']])
+test('isolated CLI refuses discard for '+reason, async () => {
+  const f=fixture({modified:true,...change});
+  const result=await f.run({cliDiscard:'unsaved_mutations'});
+  assert.equal(result.status,'BLOCKED');
+  assert.equal(result.reason,reason);
+  assert.equal(result.unsaved_changes_discarded,false);
+  assert.equal(f.events.includes('discard'),false);
+});
+
+for(const modified of [false,true])test('isolated CLI records discarded edits without a save prompt, modified='+modified, async () => {
+  const f=fixture({modified,closeWithoutPrompt:true});
+  const result=await f.run({cliDiscard:'unsaved_mutations'});
+  assert.equal(result.status,'SUCCEEDED');
+  assert.equal(result.unsaved_changes_discarded,true);
+  assert.equal(result.unsaved_mutations_discarded,true);
+});
 
 test('saved owned package closes with native guards, tabs disappear, then logout', async () => {
   const f=fixture(), result=await f.run();

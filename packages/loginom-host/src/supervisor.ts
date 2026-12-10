@@ -34,7 +34,7 @@ export type Launch = {
   resourceCacheVersion?: string
 }
 
-type ProcessLaunch = Pick<Launch, "node" | "entry" | "stateDir" | "generation" | "environment"> & { diagnosticSecrets?: string[] }
+type ProcessLaunch = Pick<Launch, "node" | "entry" | "stateDir" | "generation" | "environment" | "closeSavedPackageOnShutdown"> & { diagnosticSecrets?: string[] }
 export type KnowledgeLaunch = ProcessLaunch & { helpRoot: string }
 
 export class RuntimeStartupError extends Error {
@@ -197,6 +197,12 @@ async function superviseProcess(
   child.on("exit", fail)
   child.on("error", fail)
   child.on("message", async (message) => {
+    if (input.closeSavedPackageOnShutdown === true && closing.promise && message && typeof message === "object"
+      && "event" in message && message.event === "package_unsaved_mutations_discarded") {
+      // Only a fixed shutdown event crosses the private Host boundary.
+      if (process.connected) process.send?.({ event: message.event }, () => {})
+      return
+    }
     if (!message || typeof message !== "object" || !("id" in message) || typeof message.id !== "string") return
     const request = pending.get(message.id)
     if (!request) return
