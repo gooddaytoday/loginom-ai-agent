@@ -46,6 +46,21 @@ export function writeIntent(input, workspace, { owner, uploadPath, knownOperatio
   };
 }
 
+// An executed node read is a write without step facts, so its own settled receipt from dock_node_wait or a resolved
+// dock_operation_inspect settles it. A failed run with complete cleanup releases the chat; its effect stays uncertain.
+export function executedReadVerdict(reply, operationId) {
+  let result = reply?.structuredContent;
+  if (!result && reply?.content?.[0]?.type === 'text') {
+    try { result = JSON.parse(reply.content[0].text); } catch { return; }
+  }
+  const receipt = result?.action_key === 'operation.inspect'
+    ? result.status === 'SUCCEEDED' && result.output?.state === 'resolved' ? result.output.outcome : undefined
+    : result?.state === 'settled' ? result : undefined;
+  if (receipt?.operation_id !== operationId || receipt.cleanup_complete !== true) return;
+  if (receipt.status === 'SUCCEEDED') return 'applied';
+  if (['NOT_APPLIED', 'FAILED'].includes(receipt.status)) return receipt.effect_possible === false ? 'not_applied' : 'released';
+}
+
 export function writeReplyVerdict(reply, name, args, beforeDispatch = false) {
   const stepWrite = stepWriteTool(name, args);
   // A dispatched step must settle through its step receipt.

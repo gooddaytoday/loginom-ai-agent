@@ -750,6 +750,101 @@ test("a verified continuation settles the original desktop write record", async 
   }
 }, 15000)
 
+// An executed node read is a write without step facts; its own settled receipt must release the chat for the next write.
+test.each(["wait-succeeded", "wait-failed", "inspect"])("a settled executed node read releases the next write: %s", async (scenario) => {
+  const node = process.env.LOGINOM_AI_AGENT_TEST_NODE
+  if (!node) throw Error("Set LOGINOM_AI_AGENT_TEST_NODE to the pinned Node binary")
+  const directory = await mkdtemp(join(tmpdir(), "loginom-executed-read-"))
+  const resources = join(directory, "resources")
+  await mkdir(join(resources, "runtime/src"), { recursive: true })
+  await stageKnowledgeFixture(resources)
+  await mkdir(join(resources, "bin"))
+  await symlink(node, join(resources, "bin/node"))
+  await Bun.write(join(resources, "resource-manifest.json"), JSON.stringify({ endpoint: "http://example.test" }))
+  await Bun.write(join(resources, "runtime/src/managed-entry.mjs"), `
+    const owner = '10000000-0000-4000-8000-000000000000';
+    const path = '/user/package.lgp';
+    const scenario = ${JSON.stringify(scenario)};
+    const text = value => ({content:[{type:'text',text:JSON.stringify(value)}]});
+    const settled = status => ({operation_id:'verify',state:'settled',status,action_key:'node.apply',
+      effect_possible:true,cleanup_complete:true});
+    process.on('message', ({id,operation,input}) => {
+      const send = result => process.send({id,result});
+      if (operation === 'start') return send({protocol:1,generation:input.generation,chat:input.chat,ready:true});
+      if (operation === 'close') return process.send({id,result:{closed:true}}, () => process.disconnect());
+      if (operation === 'list') return send({prepared:true,tools:['dock_node_read','dock_node_wait','dock_operation_inspect','dock_node_apply']
+        .map(name=>({name,inputSchema:{type:'object'}}))});
+      if (operation === 'write-outcome.prepare') return send(['dock_node_read','dock_node_apply'].includes(input.name) ? {
+        effect:'node', operation:input.name, paths:[path],
+        receipt:{owner,operationID:input.arguments.operation_id,fresh:true},
+        baseline:{document:'doc',workflow:'wf',packagePath:path,savedDigest:null,draft:false},
+      } : {effect:'read'});
+      if (operation !== 'call') return;
+      const observed = input.observeOnly ? {writeOwner:owner} : {};
+      if (input.name === 'dock_prepare') return send({result:{},recoveryPending:false,activeWork:false});
+      if (input.name === 'dock_node_read')
+        return send({result:text({operation_id:'verify',state:'running'}),recoveryPending:false,activeWork:false});
+      if (input.name === 'dock_node_wait') return send({result:{
+        ...text(scenario === 'inspect' ? {operation_id:'verify',state:'running'} : settled(scenario === 'wait-failed' ? 'FAILED' : 'SUCCEEDED')),
+        ...(scenario === 'wait-failed' && {isError:true}),
+        _meta:{loginomFields:{stepNode:{document_id:'doc',workflow_id:'wf',node_id:'node'}}}},
+        recoveryPending:false,activeWork:false,...observed});
+      if (input.name === 'dock_operation_inspect') return send({result:text({status:'SUCCEEDED',action_key:'operation.inspect',
+        operation_id:'verify',output:input.arguments.unresolved
+          ? {operation_id:'verify',state:'unresolved'}
+          : {operation_id:'verify',state:'resolved',outcome:settled('SUCCEEDED')}}),
+        recoveryPending:false,activeWork:false,...observed});
+      const operationId = input.arguments.operation_id;
+      return send({result:{_meta:{loginomFields:{operationId,state:'settled',
+        step:{outcome:'completed',retryAvailable:false,persistence:'unknown',save:null}}}},
+        recoveryPending:false,activeWork:false});
+    });
+  `)
+  const root = join(directory, "profile")
+  const codec = credentials("linux")
+  const store = connectionStore(join(root, "connection"), codec)
+  await store.stage({ generation: 1, revision: 1, url: "http://example.test", username: "user", apiKey: "fixture", password: "" })
+  await store.activate(1)
+  const host = await createLoginomHost({ root, resources, codec, environment: {}, desktopWriteOutcomes: true })
+  const requests = new EventEmitter()
+  const replies = new EventEmitter()
+  const port = loginomHostPort({
+    postMessage: (value) => replies.emit("message", { data: value }),
+    on: requests.on.bind(requests),
+    start() {},
+  }, host)
+  const client = transport({
+    postMessage: (value) => requests.emit("message", { data: value }),
+    on: replies.on.bind(replies),
+    start() {},
+  })
+  const chat = createHash("sha256").update("chat").digest("hex")
+  const call = (name: string, args: Record<string, unknown>) =>
+    client.request("call", { run: "one", name, args, userMessage: "original" })
+  try {
+    await waitForKnowledge(host)
+    await client.request("acquire", { run: "one", session: "chat" })
+    await prepareRun(client, "one")
+    await call("dock_node_read", { operation_id: "verify", execution: "execute" })
+    await expect(call("dock_node_apply", { operation_id: "blocked" })).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
+    await call("dock_node_wait", { operation_id: "verify" })
+    if (scenario === "inspect") {
+      await call("dock_operation_inspect", { operation_id: "verify", unresolved: true })
+      await expect(call("dock_node_apply", { operation_id: "still-blocked" })).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
+      await call("dock_operation_inspect", { operation_id: "verify" })
+    }
+    expect(host.writes!.pending(chat)).toEqual([])
+    await expect(call("dock_node_apply", { operation_id: "next" })).resolves.toMatchObject({
+      _meta: { loginomFields: { operationId: "next", step: { outcome: "completed" } } },
+    })
+  } finally {
+    client.close()
+    await port.close()
+    await host.close()
+    await rm(directory, { recursive: true, force: true })
+  }
+}, 15000)
+
 test.each(["after-call", "during-admission", "disconnect-before-exit", "strict-before-dispatch", "desktop-before-dispatch",
   "strict-sample-cleanup", "desktop-sample-cleanup", "desktop-sample-drain"])(
   "a chat runtime restarts at most twice in one turn: %s",

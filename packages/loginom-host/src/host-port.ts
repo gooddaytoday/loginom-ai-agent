@@ -7,7 +7,7 @@ import { hostException, hostFailure, uncertainCall } from "./errors"
 import { runtimeCallTimeout, writeOutcomePrepareTimeout } from "../../loginom-runtime/src/call-timeout.mjs"
 import { StepCheckRequest, StepFields, StepOperationId } from "./step-state"
 import { stepWriteTool } from "../../loginom-runtime/client/lib/step-retry.mjs"
-import { isReadCall } from "../../loginom-runtime/client/lib/write-outcome.mjs"
+import { executedReadVerdict, isReadCall } from "../../loginom-runtime/client/lib/write-outcome.mjs"
 import { HostTaskScope } from "./task-scope"
 import { DashboardDelete, DashboardRead, DashboardPublish } from "./dashboard"
 import { NodeOutputReceipt } from "./node-output"
@@ -1175,6 +1175,15 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
                 try { await writes.finish(entry, verdict, step.step) }
                 finally { writes.release(entry) }
               }
+            }
+            const readID = !write && !step && !result.recoveryPending &&
+              (input.name === "dock_node_wait" || input.name === "dock_operation_inspect") ? requestedOperationId : undefined
+            const read = readID ? writes.find(run.chat, undefined, readID) : undefined
+            const readVerdict = read?.operation === "dock_node_read" ? executedReadVerdict(result.result, readID) : undefined
+            if (read && readVerdict && read.status === "unknown" && read.receipt.fresh && read.generation === lease.generation &&
+              "writeOwner" in result && result.writeOwner === read.receipt.owner && writes.reserveCheck(read)) {
+              try { await writes.finish(read, readVerdict) }
+              finally { writes.release(read) }
             }
           }
           const recoveryRequired = result.recoveryPending && !("activeWork" in result && result.activeWork === true)
