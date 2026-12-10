@@ -455,7 +455,7 @@ export async function largeUploadNative(page, task) {
   if(!Number.isSafeInteger(bytes)||bytes<0||bytes>t.artifact.bytes)fail();
   const errors=[...document.querySelectorAll('.bg-error-messages')].filter(visible).concat([...document.querySelectorAll('[data-tid$=";p.h;p.t"]')].filter(e=>/^msgbox(?:-\d+)?;p\.h;p\.t$/.test(e.getAttribute('data-tid')??'')&&visible(e)));
   const quiet=sender.FActiveLoadersCount===0&&paths.length===0&&b.input.files?.length===0&&sender.FLastConflictResult===undefined;
-  const gesture=(tid,kind)=>{const elements=all(tid);if(elements.length!==1)fail();b.gesture={tid,element:elements[0]};return {tid,kind};};
+  const gesture=(tid,kind,record)=>{const elements=all(tid);if(elements.length!==1)fail();b.gesture={tid,element:elements[0],record};return {tid,kind};};
   if(t.mode==='poll')return {active:sender.FActiveLoadersCount,bytes,quiet,error:errors.length>0};
   if(t.mode==='cancel'&&quiet){
    // OnDispose decrements active before the awaited DeleteFile and OnLoadEnd
@@ -535,7 +535,7 @@ export async function largeUploadNative(page, task) {
      ||ownRecords.length!==1||!rowEl||!b.grid.contains(rowEl)
      ||record!==ownRecords[0]||component.getNode?.(ownRecords[0])!==rowEl
      ||ownRecords[0].internalId==null||rowEl.getAttribute?.('data-recordid')!==String(ownRecords[0].internalId))fail();
-   return {clean:false,gesture:gesture(tid,'select')};
+   return {clean:false,gesture:gesture(tid,'select',record)};
   }
   if(t.mode==='delete'){
    const selected=component.getSelectionModel?.().getSelection?.();
@@ -561,7 +561,21 @@ export async function largeUploadNative(page, task) {
   }
   const handle=await target.elementHandle();
   try{
-   if(!handle||!await handle.evaluate((el,t)=>{const b=globalThis[Symbol.for('loginom-dock.large-upload.v1')]?.get(t.id);const form=globalThis.bg?.app?.Application?.FInstance?.FMainForm?.Items?.Workspace?.getActiveTab?.()?.Controller?.FController;
+   if(!handle||!await handle.evaluate((el,t)=>{
+    const b=globalThis[Symbol.for('loginom-dock.large-upload.v1')]?.get(t.id);
+    const form=globalThis.bg?.app?.Application?.FInstance?.FMainForm?.Items?.Workspace?.getActiveTab?.()?.Controller?.FController;
+    if(!b||document!==b.document||form!==b.form||form.FFileSenderManager!==b.sender||form.FFileInput!==b.input
+      ||b.gesture?.element!==el||b.gesture.tid!==t.tid||!el.isConnected||el.getAttribute('data-tid')!==t.tid)return false;
+    if(t.kind==='select'){
+     // Studio can recycle the same cell and TID for another FileStore record.
+     const {component,grid,store}=b,row=el.closest?.('.x-grid-item');
+     if(!row||!grid.contains(el)||!grid.contains(row)||el.textContent?.trim()!==t.name
+       ||globalThis.Ext?.getCmp?.(grid.id)!==component||component.getStore?.()!==store||store.isLoading?.()!==false)return false;
+     const record=component.getRecord?.(row),data=record?.data;
+     return !!record&&record===b.gesture.record&&store.getRange?.()?.includes(record)===true
+      &&component.getNode?.(record)===row&&record.internalId!=null&&row.getAttribute('data-recordid')===String(record.internalId)
+      &&data?.Type===0&&data.FileName===t.name&&data.FilePath===t.destination&&data.id===t.destination;
+    }
     if(t.kind==='acknowledge_source_error'){
      const e=b?.errorAck,instance=globalThis.bg?.ext?.errormessage?.ErrorMsg?.FInstance;
      if(!e||instance!==e.instance||instance.FMessageBox!==e.message||instance.FErrorMessageInfo!==e.info
@@ -569,7 +583,8 @@ export async function largeUploadNative(page, task) {
        ||e.body.textContent?.trim()!==e.text||b.loader?.IsDisposed!==true||b.loader.FFileDeleted!==true
        ||b.sender.FActiveLoadersCount!==0||Object.keys(b.sender.FCurrentUploadFilePaths??{}).length||b.input.files?.length)return false;
     }
-    return b&&document===b.document&&form===b.form&&form.FFileSenderManager===b.sender&&form.FFileInput===b.input&&b.gesture?.element===el&&b.gesture.tid===t.tid&&el.isConnected&&el.getAttribute('data-tid')===t.tid;},{id:task.operation_id,tid:read.gesture.tid,kind:read.gesture.kind})){
+    return true;
+   },{id:task.operation_id,tid:read.gesture.tid,kind:read.gesture.kind,name:task.artifact.name,destination:task.artifact.upload.destination})){
     if(read.gesture.kind==='cancel')return {...read,gesture:undefined,quiet:false,waiting:true};
     throw Error('LOGINOM_UPLOAD_UNCERTAIN');
    }

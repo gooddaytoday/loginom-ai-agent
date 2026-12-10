@@ -654,7 +654,7 @@ test('upload dialog guard leaves other confirms untouched and removes only its o
  assert.equal(page[Symbol.for('loginom-dock.upload-debug-dialog.v1')],undefined);
 });
 
-for(const fault of ['none','colliding_label','foreign_record','foreign_node','wrong_recordid'])test('large upload cleanup verifies exact filename and native row record before selecting: '+fault,async()=>{
+for(const fault of ['none','colliding_label','foreign_record','foreign_node','wrong_recordid','late_label','late_record'])test('large upload cleanup verifies exact filename and native row record before selecting: '+fault,async()=>{
  const {largeUploadNative}=await import('../lib/artifact-discovery.mjs');
  const f=largeNativeFixture(),studio='7.5.0-beta+build.8672';
  const ownName='own-part.csv',ownDest='/user/'+ownName,otherName='own_part.csv',otherDest='/user/'+otherName;
@@ -675,6 +675,18 @@ for(const fault of ['none','colliding_label','foreign_record','foreign_node','wr
  const gridComponent=f.realm.Ext.getCmp();
  gridComponent.getRecord=el=>el===rowDom?(fault==='colliding_label'||fault==='foreign_record'?otherRecord:ownRecord):null;
  gridComponent.getNode=rec=>rec===ownRecord?(fault==='foreign_node'?{}:rowDom):null;
+ if(fault.startsWith('late_')){
+  const locate=f.page.locator;
+  f.page.locator=selector=>{
+   const locator=locate(selector),elementHandle=locator.elementHandle;
+   locator.elementHandle=async()=>{
+    if(fault==='late_label')cell.textContent=otherName;
+    else gridComponent.getRecord=()=>otherRecord;
+    return elementHandle();
+   };
+   return locator;
+  };
+ }
  if(fault==='none'){
   const res=await call('cleanup');
   assert.equal(res.clean,false);
