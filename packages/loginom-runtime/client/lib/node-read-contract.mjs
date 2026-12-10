@@ -106,14 +106,22 @@ function retainedConditionSource(request,node,sourceId,ports){
   &&[0,1].every(index=>activity.filter(branch=>branch?.port===index&&typeof branch.executed==='boolean').length===1)
   &&activity.filter(branch=>branch.executed).length===1
   &&port?.port===active?.port&&request.read?.ports?.length===1&&request.read.ports[0]===active?.port;
- const rereadValid=request.mode===NODE_READ_MODE&&request.finish==='done'&&request.parameters?.execution_policy==='existing'
+ const rereadBase=request.mode===NODE_READ_MODE
   &&typeof request.parameters?.source_operation_id==='string'&&request.parameters.source_operation_id.length>0
   &&node.configuration?.status==='not_requested'&&node.configuration?.readback===undefined
   &&node.phases?.filter(p=>p.phase==='finish'&&p.receipt_id===sourceId+':finish'&&p.status==='verified').length===1
+  &&(port?.port===0||port?.port===1)&&request.read?.ports?.length===1&&request.read.ports[0]===port?.port;
+ const observedRead=request.parameters?.observed_schema===true&&prior===undefined
+  &&request.parameters?.schemas?.length===1&&request.parameters.schemas[0]?.port===port?.port&&request.parameters.schemas[0]?.schema===null;
+ const rereadBound=request.finish==='done'&&request.parameters?.execution_policy==='existing'
+  &&request.parameters?.observed_schema===undefined
   &&prior&&typeof prior==='object'&&!Array.isArray(prior)
   &&Object.keys(prior).sort().join(',')==='execution_id,port_guid'
-  &&prior.execution_id===execution_id&&prior.port_guid===port?.port_guid
-  &&(port?.port===0||port?.port===1)&&request.read?.ports?.length===1&&request.read.ports[0]===port?.port;
+  &&prior.execution_id===execution_id&&prior.port_guid===port?.port_guid;
+ const rereadObserved=request.finish==='done'&&request.parameters?.execution_policy==='existing'&&observedRead;
+ const rereadExecuted=request.finish==='execute'&&request.parameters?.execution_policy==='execute'&&prior===undefined
+  &&(request.parameters?.observed_schema===undefined||observedRead);
+ const rereadValid=rereadBase&&(rereadBound||rereadObserved||rereadExecuted);
  need(common&&(applyValid||rereadValid),
   'Invalid parameters.source_operation_id: Condition branch ownership or receipts differ');
  const activePort=applyValid?active.port:port.port;

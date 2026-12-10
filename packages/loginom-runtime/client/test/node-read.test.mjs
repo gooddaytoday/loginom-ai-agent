@@ -281,6 +281,58 @@ for(const active of [0,1])test('Condition public existing read distinguishes bot
   nullBound.parameters.condition_source=null;
   assert.throws(()=>validateNodeApplyRequest(nullBound,conditionHandlers),/retained execution and port identity/);
  });
+ await t.test('a chained existing read from a browser-recovery read receipt succeeds and binds execution and port',async()=>{
+  const output=prior.outcome.output.output.ports[0];
+  const conditionHandlers=new Map([['control.condition',{modes:['variable_branch'],revision:'test',validate(){throw Error('Configuration validation must not run');},configure(){throw Error('Configuration must not run');}}]]);
+  const recoverySource={kind:'browser_recovery',status:'continuable',facts:['node_released_on_quiet_graph'],node:{...node},
+   request:{contract_revision:prior.parameters.contract_revision,workflow_ref:structuredClone(prior.parameters.workflow_ref),
+    target:{kind:'existing',type:'control.condition',ref:{...node}}}};
+  const recoveryRequest=buildNodeReadRequest(bindings.expandNodeRead({
+   operation_id:'rec-read-'+active,source_operation_id:'rec-source',execution:'existing',read:{ports:[active]}}),recoverySource);
+  assert.equal(recoveryRequest.parameters.observed_schema,true);
+  assert.equal(recoveryRequest.parameters.condition_source,undefined);
+  validateNodeApplyRequest(recoveryRequest,conditionHandlers);
+  const recFixture=portReadFixture(recoveryRequest,structuredClone(output),[nativeExecution()]);
+  delete recFixture.operation.nodeApply;
+  const recOutcome=await applyNode({request:recoveryRequest,operation:{id:recoveryRequest.operation_id},handlers:conditionHandlers,drivers:{...recFixture.driver,
+   prepareTarget:async(_,ctx)=>{await recFixture.driver.beforeTarget(ctx);return {verified:true,cleanup_complete:true,node};}},
+   record:async e=>structuredClone(e),now:()=>1});
+  assert.equal(recOutcome.status,'SUCCEEDED');
+  const recReceipt={parameters:recoveryRequest,outcome:{status:'SUCCEEDED',cleanup_complete:true,output:recOutcome}};
+  const chainCalls=[];
+  const chainRuntime={tools:nodeApiTools,startNodeRead(args){
+   const request=buildNodeReadRequest(args,args.source_operation_id===recoveryRequest.operation_id?recReceipt:undefined);
+   validateNodeApplyRequest(request,conditionHandlers);
+   chainCalls.push(request);
+   return request;
+  }};
+  const readAfterRecovery=(port,id='post-rec-'+port)=>dispatchNodeApi(chainRuntime,'dock_node_read',bindings.expandNodeRead({
+   operation_id:id,source_operation_id:recoveryRequest.operation_id,execution:'existing',read:{ports:[port]}}));
+  await assert.rejects(readAfterRecovery(1-active),new RegExp('Condition output '+(1-active)+' did not execute:.*blocked'));
+  assert.deepEqual(chainCalls,[]);
+  const chainedRequest=await readAfterRecovery(active,'post-rec-same');
+  assert.deepEqual(chainedRequest.parameters.condition_source,{execution_id:output.execution_id,port_guid:output.port_guid});
+  const sameRun=portReadFixture(chainedRequest,structuredClone(output),[nativeExecution()]);
+  const sameResult=await sameRun.run();
+  assert.equal(sameResult.execution_id,output.execution_id);
+  assert.equal(sameRun.calls.length,1);
+  assert.equal(sameRun.calls[0].expectedPortGuid,output.port_guid);
+  assert.equal(sameRun.launches,0);
+  const changedSnapshot=nativeExecution();
+  changedSnapshot.root_id='new-root';
+  const staleRun=portReadFixture(chainedRequest,structuredClone(output),[changedSnapshot]);
+  await assert.rejects(staleRun.run(),error=>error.code==='NODE_OUTPUT_NOT_FRESH'&&/original Condition execution/.test(error.message));
+  assert.deepEqual(staleRun.calls,[]);
+  assert.equal(staleRun.launches,0);
+  for(const mutate of [
+   r=>{r.parameters.parameters.schemas=[{port:active,schema}];},
+   r=>{r.parameters.parameters.condition_source={execution_id:output.execution_id,port_guid:output.port_guid};},
+   r=>{r.parameters.parameters.observed_schema=false;},
+  ]){
+   const bad=structuredClone(recReceipt);mutate(bad);
+   assert.throws(()=>buildNodeReadRequest({operation_id:'bad-rec',source_operation_id:recoveryRequest.operation_id,execution:'existing',read:{ports:[active]}},bad),/ownership or receipts differ/);
+  }
+ });
 });
 test('unknown, failed, unsettled, file-only and absent-port sources refuse before execution',()=>{
  for(const mutate of [s=>s.outcome.status='FAILED',s=>s.outcome.cleanup_complete=false,s=>s.outcome.output.execution.status='pending',s=>s.parameters.target.type='exports.text',s=>s.outcome.output.output.ports=[]]){
