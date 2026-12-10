@@ -541,18 +541,21 @@ async function prepareWorkspace(page, options) {
       &&!Object.keys(sender.FCurrentUploadFilePaths??{}).length&&input?.isConnected===true&&input.files?.length===0;
     const filesReady=filesIdle&&(options.identityOnly||filesDirectoryMatches);
     let node = card?.Controller?.Node?.data?.node;
-    let packageNode = null, workflowNode = null;
+    let packageNode = null, workflowNode = null, scenarioModule = null;
     const activeNode=node;
     const seen = new Set();
+    const copyObservation=mode==='observe'&&options.copySourcePath!==null;
     for (let depth=0; node && depth<32 && !seen.has(node); depth++) {
       seen.add(node);
       if (!workflowNode&&app.WorkFlowTreeNode&&node instanceof app.WorkFlowTreeNode) workflowNode=node;
+      if(copyObservation&&!scenarioModule&&(app.ModelUnitItemTreeNode&&node instanceof app.ModelUnitItemTreeNode
+        ||app.ModelUnitTreeNode&&node instanceof app.ModelUnitTreeNode))scenarioModule=node;
       if (app.PackageTreeNode && node instanceof app.PackageTreeNode) { packageNode=node; break; }
       node=node.ParentNode;
     }
     const savedPath=file=>typeof file==='string'&&file?'/'+file.replaceAll('\\','/').replace(/^\/+/, ''):null;
     const path=savedPath(packageNode?.PackageFileName);
-    const ready = !!tab && graph?.length===1 && visible(graph[0]) && workarea?.length===1 && visible(workarea[0])
+    let ready = !!tab && graph?.length===1 && visible(graph[0]) && workarea?.length===1 && visible(workarea[0])
       && !!packageNode && crumbs.length>2 && crumbs.length<=32 && blockers.length===0;
     // A pressed restore binds the whole page: until it settles on its own
     // operation, or a reload starts a new document, no other operation may
@@ -580,7 +583,7 @@ async function prepareWorkspace(page, options) {
       ||mode==='reserve'&&mainForm.FMapTree.PackageNodes?.Count!==0
         &&!(mainForm.FMapTree.PackageNodes?.Count===1&&ready&&path===options.packagePath)))return {error:'RELOAD_IDENTITY_UNVERIFIED'};
     if (receipt && receipt.request !== request) return {error:'OPERATION_CONFLICT'};
-    // The package and tab are stable before the graph and its navigation are ready.
+    // Pin the source before the graph and its navigation are ready.
     if(mode==='observe'&&firstEntryObservation&&tab&&path!==null&&path===options.copySourcePath){
       state.activeCopySource={operationId:options.operationId,request,deadline,path,tab,packageNode,
         ref:{document_id:state.id,tab_tid:tabTid}};
@@ -592,6 +595,13 @@ async function prepareWorkspace(page, options) {
       if(tab&&tab!==observed.tab||packageNode&&packageNode!==observed.packageNode||path!==null&&path!==observed.path
         ||ready&&card?.tab?.el?.dom!==tab)
         return {error:'WORKFLOW_CHANGED'};
+      if(tab===observed.tab&&card?.tab?.el?.dom===tab&&packageNode===observed.packageNode){
+        // Each native module owns one scenario, even when its workflow node is rebuilt.
+        const scenarioOwner=scenarioModule??workflowNode;
+        if(scenarioOwner&&observed.scenarioOwner&&scenarioOwner!==observed.scenarioOwner)return {error:'WORKFLOW_CHANGED'};
+        observed.scenarioOwner??=scenarioOwner;
+      }
+      if(observed.scenarioOwner&&(!workflowNode||scenarioModule&&workflowNode.ParentNode!==scenarioModule))ready=false;
       if(ready&&!observed.source){
         observed.ref.navigation_path=crumbs;
         observed.source={tab,packageNode,stepWorkflowNode:workflowNode,stepSession:{connection:serverConnection,

@@ -141,7 +141,7 @@ function pageFixture({ authenticated = false, workflow = false, nativeWorkflow =
     tab.workflowNode=Object.assign(new WorkFlowTreeNode(),{ParentNode:packages.get(tab)});
     tab.model=Object.assign(new ModelForm(),{FDiagram:{FmxGraph:{container:tab.graph}}});
     tab.card={tab:{el:{dom:tab}},get Controller(){
-      return {Node:{data:{node:nativeWorkflow&&packages.has(tab)?tab.workflowNode:packages.get(tab)}},
+      return {Node:{data:{node:tab.activeNode??(nativeWorkflow&&packages.has(tab)?tab.workflowNode:packages.get(tab))}},
         FController:tab.filesForm??(nativeWorkflow?tab.model:undefined)};
     }};
     tab.crumbs.at(-1).id=prefix+'-workflow-crumb';
@@ -444,7 +444,10 @@ for (const entry of ['ready', 'masked', 'graph missing']) test('working copy fro
 });
 
 for (const scenario of ['one Open','observe','reserve','effect','open_submit','masked switch','graph missing switch',
-  'graph settles','Open enables','switch while Open disabled','Open stays disabled','foreign picker']) {
+  'graph settles','nested graph settles','nested graph settles with stale outer diagram',
+  'same-tab scenario switch','same-tab scenario switch from module',
+  'same-tab scenario switch from connections',
+  'Open enables','switch while Open disabled','Open stays disabled','foreign picker']) {
   test('working copy from an already active source: '+scenario, async () => {
     const workspace=pageFixture({authenticated:true,workflow:true,nativeWorkflow:true});
     const sourcePath='/test-account/Original.lgp';
@@ -460,13 +463,39 @@ for (const scenario of ['one Open','observe','reserve','effect','open_submit','m
     workspace.events.length=0;
     const graph=source.graph;
     const masked=scenario==='masked switch';
-    const missing=['graph missing switch','graph settles'].includes(scenario);
+    const sameTabSwitch=scenario.startsWith('same-tab scenario switch');
+    const nested=scenario.startsWith('nested graph settles');
+    const settles=scenario==='graph settles'||nested;
+    const missing=scenario==='graph missing switch'||settles||sameTabSwitch;
+    let navigate;
+    if(settles||sameTabSwitch){
+      const app=workspace.context.bg.app;
+      app.ModelUnitItemTreeNode=class ModelUnitItemTreeNode {};
+      const parent=source.workflowNode.ParentNode;
+      const module=Object.assign(new app.ModelUnitItemTreeNode(),{ParentNode:parent});
+      source.workflowNode.ParentNode=module;
+      source.activeNode=scenario.endsWith('from module')?module:{ParentNode:{ParentNode:source.workflowNode}};
+      let selectedModule=module;
+      if(nested){
+        app.ModelUnitTreeNode=class ModelUnitTreeNode {};
+        selectedModule=Object.assign(new app.ModelUnitTreeNode(),{ParentNode:{ParentNode:source.workflowNode}});
+        source.activeNode=selectedModule;
+      }
+      if(scenario.endsWith('from connections'))source.activeNode={ParentNode:module};
+      navigate=()=>{
+        const owner=sameTabSwitch?Object.assign(new app.ModelUnitItemTreeNode(),{ParentNode:parent}):selectedModule;
+        source.workflowNode=Object.assign(new app.WorkFlowTreeNode(),{ParentNode:owner});
+        source.activeNode=null;
+        source.graph=graph;
+        if(settles)source.crumbs.at(-1).textContent='Ready workflow';
+      };
+    }
     if(masked){
       const query=workspace.context.document.querySelectorAll;
       workspace.context.document.querySelectorAll=selector=>selector.includes('.bg-mask-message')&&workspace.activeTab()===source
         ? [{...graph,matches:()=>true}]:query(selector);
     }
-    if(missing)source.graph=null;
+    if(missing&&!scenario.endsWith('stale outer diagram'))source.graph=null;
     let injected=false,elapsed=0;
     const clock={now:()=>elapsed};
     workspace.context.Date=clock;
@@ -491,11 +520,8 @@ for (const scenario of ['one Open','observe','reserve','effect','open_submit','m
       const observed=await evaluate(fn,args);
       if(!injected&&(args?.mode==='observe'&&(masked||missing||scenario==='observe')||scenario==='reserve'&&args?.mode===scenario)){
         injected=true;
-        if(scenario==='graph settles'){
-          source.graph=graph;
-          source.workflowNode=Object.assign(new workspace.context.bg.app.WorkFlowTreeNode(),{ParentNode:source.workflowNode.ParentNode});
-          source.crumbs.at(-1).textContent='Ready workflow';
-        }else workspace.activate(foreign);
+        if(navigate)navigate();
+        else workspace.activate(foreign);
       }
       return observed;
     };
@@ -504,14 +530,14 @@ for (const scenario of ['one Open','observe','reserve','effect','open_submit','m
     const raw=await execute(workspace,options,clock);
     const receipt=parseWorkspacePreparation({content:[{type:'text',text:JSON.stringify(raw)}]});
     const opens=workspace.events.filter(event=>event==='open_package').length;
-    const succeeds=['one Open','graph settles','Open enables'].includes(scenario);
+    const succeeds=settles||['one Open','Open enables'].includes(scenario);
     assert.equal(opens,succeeds?1:0,JSON.stringify(receipt));
     assert.equal(graph.innerHTML,'<g id="original-node"></g>');
     if(!succeeds){
       assert.equal(receipt.status,'NOT_READY');
       assert.equal(receipt.reason,scenario==='Open stays disabled'?'DEADLINE':'WORKFLOW_CHANGED');
       assert.equal(receipt.effect_possible,false);
-      assert.equal(workspace.activeTab(),scenario==='Open stays disabled'?source:foreign);
+      assert.equal(workspace.activeTab(),scenario==='Open stays disabled'||sameTabSwitch?source:foreign);
       if(['open_submit','switch while Open disabled','Open stays disabled'].includes(scenario)){
         assert.ok(workspace.events.includes('close_picker'));
         workspace.activate(source);
