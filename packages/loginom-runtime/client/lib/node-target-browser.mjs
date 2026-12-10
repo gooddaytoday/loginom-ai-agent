@@ -9,14 +9,18 @@ import {nodePlacementViewport,nodePlacementPoint,nodePlacementPosition,nodePlace
 // Read cached graph objects and rendered SVG only. Never dereference the data
 // proxy or call Loginom server methods. GUID + prepared document/workflow is the
 // identity; labels and native port indexes are rebound on every observation.
-export async function readGraph(page, task) {
+export async function readGraph(page, task, inspectClone) {
   // Reuse completed browser receipts, not captions alone, to recognize a
   // source renamed by our own wizard completion in this prepared workflow.
   const finishes=[...(page[Symbol.for('loginom-dock.operation-receipts.v1')]?.values()??[])]
     .filter(r=>r.state==='completed'&&r.outcome?.status==='SUCCEEDED'&&r.outcome.action_key==='ui.act'&&r.outcome.cleanup_complete===true)
     .map(r=>({context:r.outcome.output?.prepared_node_context,trace:r.outcome.trace}));
-  return page.evaluate(({ request, types, origin, build, read_bindings=false, window_blocker_selector,
-    track_link_guids=false, finishes, step_rebaseline=false, reopened }) => {
+  const observe = (task, inspectClone) => {
+    const {request,types,origin,build,read_bindings=false,window_blocker_selector,
+      track_link_guids=false,finishes,step_rebaseline=false,reopened}=task;
+    const readClone=inspectClone?.({task,control:'graph'});
+    if (inspectClone && !readClone) return null;
+    const alternatePortTids=readClone && new Map();
     const fail = message => { throw new Error(message); };
     const preparation = globalThis.__loginomDockPreparationV1;
     if (location.origin !== origin || globalThis.bg?.app?.Version !== build || preparation?.document !== document
@@ -168,6 +172,7 @@ export async function readGraph(page, task) {
           && (nativeRebound||[...exact(ptid)].filter(e=>containers[0].contains(e)).length===1)){
           const identity={graph,node:n,cell:p.FCell,guid:p.FGuid,data:p.data,nodeTid:tid,type:p.FType,subtype:p.FSubType,tid:ptid};
           if(step_rebaseline)stepPorts.push([p,identity]);else portIdentities.set(p,identity);
+          if(renderedPort!==element) alternatePortTids?.set(p,ptid);
         }
         const suffix = ptid.slice(tid.length + 1), m = /^(Input|Output)_Data(Tree)?-(\d+)$/.exec(suffix);
         const variable=/^(Input|Output)_Var-(\d+)$/.exec(suffix),control=suffix==='Input_ControlVar';
@@ -213,8 +218,16 @@ export async function readGraph(page, task) {
     }).sort((a,b)=>a.ref.node_id.localeCompare(b.ref.node_id));
     const links=[],variable_links=[],foreign_links=[],rest_connection_links=[];
     const linkGuids=new Map();
+    // Resolve native Clone links with the port identities proven in this read.
+    const clone=readClone?.(alternatePortTids);
     const nativeLinks=diagram.FLinks?.FCollection;
-    if(track_link_guids&&Array.isArray(nativeLinks)&&nativeLinks.length<=400){
+    const pendingTids=new Map(),unboundLinkIds=[];
+    if (clone) {
+      for (const {id,drawing,pendingTid} of clone.links) {
+        if (drawing) linkGuids.set(drawing,linkGuids.has(drawing)?null:id);
+        if (pendingTid) pendingTids.set(pendingTid,pendingTids.has(pendingTid)?null:id);
+      }
+    } else if(track_link_guids&&Array.isArray(nativeLinks)&&nativeLinks.length<=400){
       for(const link of nativeLinks){
         const shape=link.FCell&&graph.view.getState(link.FCell)?.shape?.node;
         if(!shape||typeof link.FGuid!=='string'||!link.FGuid)continue;
@@ -224,6 +237,12 @@ export async function readGraph(page, task) {
     for(const e of containers[0].querySelectorAll('[data-tid]')) {
       const tid=e.getAttribute('data-tid'), parts=tid.split(';Graph;'); if(parts.length!==2)continue;
       const body=parts[1];if(!/^[^|]+\|Output_[^;|]+\|[^|]+\|Input_[^;|]+$/.test(body))continue;
+      const pendingId=pendingTids.get(tid);
+      // Exact native terminals identify a candidate drawing, while only getState can bind it.
+      if (pendingId && !linkGuids.has(e)) {
+        unboundLinkIds.push(pendingId);
+        continue;
+      }
       const nativeIdentity=linkGuids.get(e)?{native_link_guid:linkGuids.get(e)}:{};
       const endpoints=body.split('|');
       const prefix=parts[0]+';Graph;',s=byTid.get(prefix+endpoints[0]+';'+endpoints[1]),t=byTid.get(prefix+endpoints[2]+';'+endpoints[3]);
@@ -248,12 +267,19 @@ export async function readGraph(page, task) {
     }
     links.sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b)));foreign_links.sort();
     variable_links.sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b)));
-    if(links.length+variable_links.length+foreign_links.length>400)fail('Graph link bound exceeded');
+    if(links.length+variable_links.length+foreign_links.length+unboundLinkIds.length>400)fail('Graph link bound exceeded');
     rest_connection_links.sort((a,b)=>a.tid.localeCompare(b.tid));
     for(const [port,identity] of stepPorts)portIdentities.set(port,identity);
-    return {complete:true,document_id:request.document_id,workflow_ref:request.workflow_ref,dom_epoch:domEpoch,nodes,links,foreign_links,...(variable_links.length?{variable_links}:{}),...(rest_connection_links.length?{rest_connection_links}:{}),...(read_bindings?{native_bindings:nativeBindings}:{}),
+    const cloneGraph=clone ? {nativeLinks:clone.links.map(({drawing,...link})=>link),annotations:clone.annotations,
+      unboundLinkIds,sourceSelected:clone.sourceSelected} : {};
+    return {complete:true,document_id:request.document_id,workflow_ref:request.workflow_ref,dom_epoch:domEpoch,nodes,links,foreign_links,...(variable_links.length?{variable_links}:{}),...(rest_connection_links.length?{rest_connection_links}:{}),...(read_bindings?{native_bindings:nativeBindings}:{}),...cloneGraph,
       interaction_ready:model.FCreateDraggedNodeStarted===false && model.FDraggingOverGraph===false && !model.FDraggedNode};
-  },{...task,finishes});
+  };
+  // The fixed Clone reader and the SVG projection must run in the same browser turn.
+  const args={...task,finishes};
+  return inspectClone
+    ? page.evaluate(`(${observe})(${JSON.stringify(args)},${inspectClone})`)
+    : page.evaluate(observe,args);
 }
 
 // Fixed UI gestures used only through the enclosing graph phase. The complete
