@@ -164,7 +164,10 @@ function inspectRenameSurface({task,phase,element,value,graphEpoch,nodeState}) {
   if (nodes.length!==1 || node.FLocked===true || nativeLabel?.parent!==node || nativeLabel.FCell?.parent!==node.FCell
     || nativeLabel.FRawValue!==expectedLabel)
     throw Error('The original node label is unavailable');
-  const state=JSON.stringify([node.FState,node.FStatus]);
+  // FState reflects transient canvas hover/selection and drops 1 -> 0 when
+  // dblclick opens the inline label editor on a newly placed node; compare
+  // execution status and running state instead.
+  const state=JSON.stringify([node.FStatus,node.FRunning===true]);
   if (nodeState!==undefined && state!==nodeState) throw Error('The node state changed during renaming');
   if (phase==='closed') return;
 

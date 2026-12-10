@@ -12,7 +12,7 @@ const request = {
 };
 const workflow_ref = {workflow_id:'flow', prefix:'MF;TF', tab_tid:'tab', navigation_path:[]};
 
-function fixture({afterRename, afterOpen, beforeConfirm, loseReply = false, withRestLink = false} = {}) {
+function fixture({afterRename, afterOpen, beforeConfirm, loseReply = false, withRestLink = false, initialState = 0} = {}) {
   const origin='https://studio.example';
   const metadata={workspaceReady:true, sessionId:'session', workflowRef:workflow_ref,
     workspacePreparation:{operation_id:'open', state:{status:'READY', document_id:'doc', workflow_ref,
@@ -48,8 +48,9 @@ function fixture({afterRename, afterOpen, beforeConfirm, loseReply = false, with
   const source=addNode('source','Источник',NODE_TYPES['imports.text'].icon_class,120,'Output');
   const grouping=addNode('grouping','Группировка',
     withRestLink ? 'bg-vendor-icon-restclient' : NODE_TYPES['transform.group_data'].icon_class,680,'Input');
-  grouping.node.FState=0;
+  grouping.node.FState=initialState;
   grouping.node.FStatus=0;
+  grouping.node.FRunning=false;
   const link={FGuid:'existing',FCell:{source:source.port.FCell,target:grouping.port.FCell}};
   const drawLink=label=>states.set(link.FCell,{shape:{node:element('MF;TF;Graph;Источник|Output_Data-0|'+label+'|Input_Data-0')}});
   drawLink(request.current_label);
@@ -131,7 +132,7 @@ function fixture({afterRename, afterOpen, beforeConfirm, loseReply = false, with
       },dispose:async()=>{}};
     focused=editor;
     editedCell=grouping.node.FLabel.FCell;
-    afterOpen?.({connection});
+    afterOpen?.({connection,node:grouping.node});
   };
 
   const browser={Date:{now:()=>clock},location:{origin,pathname:'/app/'},document,innerWidth:1000,innerHeight:1000,
@@ -218,12 +219,19 @@ test('SCN-05 sends no editor input if the Studio connection changes after openin
   assert.deepEqual(gestures,['edit label']);
 });
 
-test('SCN-05 reports uncertainty if the renamed node changes state', async()=>{
-  const {runtime,graph}=fixture({afterRename:({node})=>{node.FState=1;}});
+test('SCN-05 reports uncertainty if the renamed node changes execution status', async()=>{
+  const {runtime,graph}=fixture({afterRename:({node})=>{node.FStatus=1;}});
   const result=await runtime.runStudioOp(findStudioOp('dock_scenario_rename'),request);
   assert.equal((await graph()).nodes[0].label,'Сводка');
   assert.equal(result.status,'AMBIGUOUS',JSON.stringify(result));
   assert.match(result.error.message,/node state changed/);
+});
+
+test('SCN-05 succeeds when opening the inline label editor changes transient canvas FState (1 -> 0)', async()=>{
+  const {runtime,graph}=fixture({initialState:1, afterOpen:({node})=>{node.FState=0;}});
+  const result=await runtime.runStudioOp(findStudioOp('dock_scenario_rename'),request);
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal((await graph()).nodes[0].label,'Сводка');
 });
 
 for (const change of ['changeCell','moveFocus']) {
