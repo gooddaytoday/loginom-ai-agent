@@ -1,8 +1,8 @@
-import { fork } from "node:child_process"
+import childProcess from "node:child_process"
 import { randomUUID } from "node:crypto"
 import { appendFile, mkdir, rename, rm, writeFile } from "node:fs/promises"
 import { isAbsolute, join } from "node:path"
-import { tmpdir } from "node:os"
+import { beforeCleanupDeadline, prepareWindowsBrowserProfile, retireClosedBrowserProfile, retirePickerProfile } from "./browser-profile"
 import { hostError, hostException } from "./errors"
 import { runtimeNoProxyKey } from "./system-proxy/environment"
 import { startupDiagnostic } from "../../loginom-runtime/client/lib/catalog.mjs"
@@ -182,18 +182,14 @@ export async function supervise(input: Launch, signal?: AbortSignal, onWindow?: 
   const picker = input.packageFolder !== undefined || input.packageScan === true
   if ((picker || input.validation) && (!Number.isSafeInteger(input.generation) || input.generation < 1 || !/^[a-zA-Z0-9_-]{1,160}$/.test(input.chat)))
     throw Error("LOGINOM_START_INVALID")
-  const packageBrowserProfile = picker && process.platform === "win32" ? join(tmpdir(), "lb" + randomUUID()) : undefined
-  const pickerProfiles = picker ? [
-    join(input.stateDir, "generations", String(input.generation), "chats", input.chat),
-    ...(packageBrowserProfile ? [packageBrowserProfile] : []),
-  ] : []
+  const pickerProfiles = picker ? [join(input.stateDir, "generations", String(input.generation), "chats", input.chat)] : []
   // Browser validation follows the separate local Help check in Host.
   const runtime = await superviseProcess(
     { ...input, validationChat: input.validation ? input.chat : undefined,
       diagnosticSecrets: [input.connection.apiKey, input.connection.password, input.connection.username] },
-    { ...input, packageBrowserProfile, environment: undefined, closeDiagnosticsDir: undefined, protocol: 1,
+    { ...input, environment: undefined, closeDiagnosticsDir: undefined, protocol: 1,
       ...(input.validation ? { validationJournalByHost: true } : {}), ...(onWindow ? { observeWindow: true } : {}) },
-    Math.max(1, Math.min(input.packageView ? packageViewStartupTimeout : input.validation ? 210_000 : 120_000,
+    Math.max(0, Math.min(input.packageView ? packageViewStartupTimeout : input.validation ? 210_000 : 120_000,
       (input.startupDeadline ?? Infinity) - Date.now())),
     signal,
     // Both short sessions may have already submitted a login when cancelled.
@@ -201,6 +197,7 @@ export async function supervise(input: Launch, signal?: AbortSignal, onWindow?: 
       : input.closeSavedPackageOnShutdown === true || input.acceptanceCleanupPackage || input.packageView ? guardedCloseTimeout : 15_000,
     pickerProfiles,
     onWindow,
+    process.platform === "win32",
   )
   const ready = runtime.ready
   if (
@@ -246,13 +243,15 @@ export async function superviseKnowledge(input: KnowledgeLaunch, signal?: AbortS
 
 async function superviseProcess(
   input: ProcessLaunch,
-  start: unknown,
+  start: object,
   timeout = 120_000,
   signal?: AbortSignal,
   closeTimeout = 5000,
   pickerProfiles: readonly string[] = [],
   onWindow?: (value: unknown) => void,
+  ownsBrowserProfile = false,
 ) {
+  const startupDeadline = performance.now() + timeout
   if (signal?.aborted) throw RuntimeStartupError.cancelledBeforeSpawn(signal)
   if (![input.node, input.entry, input.stateDir].every(isAbsolute)) throw new Error("LOGINOM_ABSOLUTE_PATH_REQUIRED")
   await mkdir(input.stateDir, { recursive: true, mode: 0o700 })
@@ -272,11 +271,22 @@ async function superviseProcess(
     if (attemptPath) await rename(attemptPath + ".expected", attemptPath + ".cancelled-before-spawn").catch(() => undefined)
     throw RuntimeStartupError.cancelledBeforeSpawn(signal)
   }
-  const child = fork(input.entry, [], {
+  const environment = runtimeEnvironment(input.environment ?? process.env)
+  const browserProfile = ownsBrowserProfile
+    ? await prepareWindowsBrowserProfile(environment, input.stateDir, startupDeadline, signal).catch((cause: unknown) => {
+        throw new RuntimeStartupError(new Error("LOGINOM_RUNTIME_FAILED", { cause }), true)
+      })
+    : undefined
+  if (ownsBrowserProfile && !browserProfile) {
+    if (attemptPath) void rename(attemptPath + ".expected", attemptPath + ".cancelled-before-spawn").catch(() => undefined)
+    if (signal?.aborted) throw RuntimeStartupError.cancelledBeforeSpawn(signal)
+    throw new RuntimeStartupError(new Error("LOGINOM_RUNTIME_TIMEOUT"), true)
+  }
+  const child = childProcess.fork(input.entry, [], {
     execPath: input.node,
     execArgv: ["--use-system-ca"],
     cwd: input.stateDir,
-    env: runtimeEnvironment(input.environment ?? process.env),
+    env: environment,
     stdio: ["ignore", "ignore", "ignore", "ipc"],
   })
   const pending = new Map<
@@ -392,12 +402,38 @@ async function superviseProcess(
       }
       const reply = response.result
       const kill = () => { if (!child.killed) child.kill("SIGKILL") }
-      const timer = guardedClose ? undefined : setTimeout(kill, runtimeExitTimeout)
       try {
-        const outcome = expired ? await Promise.race([exited, expired]) : await exited
-        if (!outcome) kill()
-        if (outcome && input.validationChat)
-          await publishValidationPhases(input.startupLogDir ?? input.stateDir, input.validationChat, validationChecked)
+        // Windows shares one local cleanup budget between actual exit, profile
+        // verification and removal.
+        const cleanupDeadline = browserProfile ? performance.now() + runtimeExitTimeout : undefined
+        const waitForExit = () => expired ? Promise.race([exited, expired]) : exited
+        // Preserve the Runtime's 3 s exit fallback and leave time to confirm a forced exit.
+        const exitGrace = cleanupDeadline === undefined ? runtimeExitTimeout
+          : response.error === "LOGINOM_RUNTIME_TIMEOUT" ? closeReplyAllowance : runtimeExitTimeout - 500
+        const gracefulExit = expired && cleanupDeadline === undefined ? await waitForExit()
+          : await beforeCleanupDeadline(performance.now() + exitGrace, waitForExit)
+        if (!gracefulExit) kill()
+        const exit = gracefulExit ?? (cleanupDeadline !== undefined
+          ? await beforeCleanupDeadline(cleanupDeadline, () => exited)
+          : expired ? undefined : await beforeCleanupDeadline(performance.now() + runtimeExitTimeout, () => exited))
+        const publishValidation = async () => {
+          if (exit && input.validationChat)
+            await publishValidationPhases(input.startupLogDir ?? input.stateDir, input.validationChat, validationChecked)
+        }
+        const [profiles, retired] = await Promise.all([
+          cleanupDeadline === undefined
+            ? Promise.allSettled(pickerProfiles.map((path) =>
+                rm(path, { recursive: true, force: true, maxRetries: 4, retryDelay: 100 })))
+                .then((results) => results.map((result) => result.status === "fulfilled"))
+            : exit ? Promise.all(pickerProfiles.map((path) => retirePickerProfile(path, cleanupDeadline))) : [],
+          browserProfile && cleanupDeadline !== undefined
+            ? exit ? retireClosedBrowserProfile(browserProfile, input.stateDir, attemptId, cleanupDeadline) : undefined
+            : true,
+        ])
+        const cleanupTimedOut = cleanupDeadline !== undefined &&
+          (retired === undefined || profiles.some((removed) => removed === undefined))
+        if (cleanupDeadline === undefined) await publishValidation()
+        else await beforeCleanupDeadline(cleanupDeadline, publishValidation)
         // Private transport evidence, not a cleanup receipt. Never include the
         // remote reply or exception text; they may contain sensitive values.
         const path = join(diagnosticsDir ?? input.stateDir, `runtime-close-${child.pid}-${attemptId}.json`)
@@ -408,28 +444,28 @@ async function superviseProcess(
           request_error: response.error,
           ...(closing.auditError ? { audit_error: closing.auditError } : {}),
           closed_ack: !!reply && typeof reply === "object" && "closed" in reply && reply.closed === true,
-          exit_code: outcome?.code ?? null, exit_signal: outcome?.signal ?? null,
+          exit_code: exit?.code ?? null, exit_signal: exit?.signal ?? null,
+          ...(cleanupTimedOut ? { cleanup_timeout: true } : {}),
           ...(startupFailure.value ? { startup_failure: startupFailure.value } : {}),
         }) + "\n", { mode: 0o600, flag: "wx" })
           .then(() => rename(temporary, path))
           .catch(() => rm(temporary, { force: true }).catch(() => undefined))
-        await (expired ? Promise.race([diagnostic, expired]) : diagnostic)
-        const profiles = await Promise.allSettled(pickerProfiles.map((path) =>
-          rm(path, { recursive: true, force: true, maxRetries: 4, retryDelay: 100 })))
+        if (cleanupDeadline === undefined) await (expired ? Promise.race([diagnostic, expired]) : diagnostic)
+        else await beforeCleanupDeadline(cleanupDeadline, () => diagnostic)
         if (
-          profiles.some((result) => result.status === "rejected") ||
+          retired !== true ||
+          profiles.some((removed) => removed !== true) ||
           !reply ||
           typeof reply !== "object" ||
           !("closed" in reply) ||
           reply.closed !== true ||
-          !outcome ||
-          outcome.code !== 0 ||
-          outcome.signal
+          !gracefulExit ||
+          gracefulExit.code !== 0 ||
+          gracefulExit.signal
         )
           throw Object.assign(new Error("LOGINOM_RUNTIME_CLEANUP_FAILED"), closing.auditError
             ? { code: "LOGINOM_RUNTIME_CLEANUP_FAILED", audit_error: closing.auditError } : {})
       } finally {
-        clearTimeout(timer)
         clearTimeout(closeTimer)
       }
     })()
@@ -441,7 +477,9 @@ async function superviseProcess(
   signal?.addEventListener("abort", cancel, { once: true })
   const started = performance.now()
   try {
-    const ready = await request("start", start, timeout)
+    signal?.throwIfAborted()
+    const startTimeout = browserProfile ? Math.max(1, Math.ceil(startupDeadline - performance.now())) : timeout
+    const ready = await request("start", browserProfile ? { ...start, windowsBrowserProfile: browserProfile.path } : start, startTimeout)
     signal?.throwIfAborted()
     if (
       !ready ||
