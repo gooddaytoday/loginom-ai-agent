@@ -50,6 +50,8 @@ type History = {
   attempted: ReadonlySet<string>
   writes: readonly WriteFailure[]
   missing: readonly RetryOrigin[]
+  /** The messages after the last prompt: the run that is in progress while the agent works. */
+  latest: ReadonlySet<string>
 }
 
 const retrySource = Schema.decodeUnknownOption(Schema.NonEmptyString)
@@ -155,6 +157,11 @@ function recoverTurn(
       succeeded(attempt.result)
     )
       for (const [key, failure] of writes) if (!failure.contents) writes.delete(key)
+
+    // A later step that succeeded shows that the agent went past an earlier step that changed nothing; its answer says
+    // what was left undone. A step with an unknown effect keeps its card until it is checked or the copy is saved.
+    if (succeeded(attempt.result) && !isRead(attempt.call))
+      for (const [key, failure] of writes) if (failure.step?.outcome === "not_applied" && !failure.contents) writes.delete(key)
   }
 
   const readFailure: Failure | undefined = read && {
@@ -283,7 +290,17 @@ export function recoveryHistory(
     attempted,
     writes: [...writes.values()].filter((failure) => !closedElsewhere(failure)),
     missing,
+    latest: new Set(transcript.slice(start).map((message) => message.id)),
   }
+}
+
+/**
+ * Whether a card stays shown while the agent works. Its actions are disabled meanwhile and the agent may still get past
+ * the failure, so a card from the run in progress waits for the run's end; a card from a finished run and a retry stay.
+ */
+export function shownWhileBusy(history: Pick<History, "latest">, recovery: Recovery, state: State = { kind: "idle" }) {
+  return !!recovery.retry || pending(state, recovery.retry) ||
+    (recovery.failure.kind === "write" && !history.latest.has(recovery.failure.messageID))
 }
 
 export function currentRecovery(history: History, state: (failure: Failure) => State): Recovery | undefined {

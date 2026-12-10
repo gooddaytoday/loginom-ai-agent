@@ -5,7 +5,7 @@ import { createMemo, createSignal, lazy, onCleanup, Show, Suspense } from "solid
 import { createStore, produce } from "solid-js/store"
 import type definition from "../index"
 import { WriteOutcomeRpc } from "./contracts"
-import { checkedOperation, currentRecovery, failureKey, recoveryHistory, pending, type Failure, type State } from "./machine"
+import { checkedOperation, currentRecovery, failureKey, recoveryHistory, shownWhileBusy, type Failure, type State } from "./machine"
 import { readRecoveryHistory, readRetryOrigins } from "./retry-origin"
 
 export function registerStepFailure(ctx: Parameters<Plugin.Setup<typeof definition>>[0]) {
@@ -203,6 +203,7 @@ export function registerStepFailure(ctx: Parameters<Plugin.Setup<typeof definiti
                   session={input.session}
                   active={input.active}
                   busy={input.busy}
+                  shownWhileBusy={shownWhileBusy(history(), active(), stateFor(key, active().failure))}
                   state={stateFor(key, active().failure)}
                   readingAcceptances={acceptance.loading}
                   accepted={() => {
@@ -252,7 +253,7 @@ export function registerStepFailure(ctx: Parameters<Plugin.Setup<typeof definiti
         check !== "applied" &&
         check !== "released" &&
         check !== "resolved_by_user" &&
-        (current.failure.kind === "write" || !props.busy || !!current.retry || pending(state))
+        (!props.busy || shownWhileBusy(history, current, state))
       )
     })
 

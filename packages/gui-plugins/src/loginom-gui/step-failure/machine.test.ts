@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { unknownWriteStep } from "@loginom-ai-agent/loginom-host/step-state"
 import type { SessionMessageAssistantTool, SessionMessageInfo } from "@opencode/client/promise"
-import { currentRecovery, recoveryHistory } from "./machine"
+import { currentRecovery, recoveryHistory, shownWhileBusy } from "./machine"
 
 const writeID = "7e0cba6c-6ae5-4db4-b482-c9d42a0160f7"
 
@@ -172,4 +172,48 @@ test("a refused request shows no failure card", () => {
 
   expect(current([refused])).toBeUndefined()
   expect(current([refused, next])).toBeUndefined()
+})
+
+const apply = (id: string, created: number, loginom: Record<string, unknown>, failed = true): SessionMessageInfo => ({
+  id,
+  type: "assistant",
+  agent: "build",
+  model: { id: "fixture", providerID: "test" },
+  time: { created, completed: created + 1 },
+  content: [{ type: "tool", id: id + "-call", name: "loginom_dock_node_apply",
+    time: { created, ran: created, completed: created + 1 },
+    state: failed
+      ? { status: "error", input: { operation_id: id }, error: { type: "tool.error", message: "FAILED" },
+        metadata: { loginom: { v: 1, operationId: id, state: "settled", ...loginom } } }
+      : { status: "completed", input: { operation_id: id }, content: [{ type: "text", text: "SUCCEEDED" }],
+        metadata: { loginom: { v: 1, operationId: id, state: "settled", ...loginom } } } }],
+})
+const unapplied = { status: "FAILED", effectPossible: false, cleanupComplete: true,
+  step: { outcome: "not_applied", retryAvailable: true, persistence: "step_unsaved", save: null } }
+const completed = { status: "SUCCEEDED", step: { outcome: "completed", retryAvailable: false, persistence: "unknown", save: null } }
+const recovery = (messages: SessionMessageInfo[]) => currentRecovery(recoveryHistory(messages), () => ({ kind: "idle" }))
+
+// A step that changed nothing and that the agent went past is reported by its answer, not by a card.
+test("a later successful step closes an earlier step that changed nothing", () => {
+  expect(recovery([apply("failed", 1, unapplied)])).toMatchObject({ failure: { operationId: "failed" } })
+  expect(recovery([apply("failed", 1, unapplied), apply("next", 3, completed, false)])).toBeUndefined()
+})
+
+test("a step with an unknown effect keeps its card after a later successful step", () => {
+  const unknown = { status: "FAILED", step: { outcome: "check_required", retryAvailable: false, persistence: "unknown", save: null } }
+  expect(recovery([apply("unknown", 1, unknown), apply("next", 3, completed, false)]))
+    .toMatchObject({ failure: { operationId: "unknown" } })
+})
+
+// The card's actions are disabled while the agent works, and the agent may still get past the failure.
+test("while the agent works, only a card from a finished run or a retry stays shown", () => {
+  const prompt = (id: string, created: number): SessionMessageInfo =>
+    ({ id, type: "user", time: { created }, text: "Продолжай" })
+  const unknown = { status: "FAILED", step: { outcome: "check_required", retryAvailable: false, persistence: "unknown", save: null } }
+  const running = recoveryHistory([prompt("task", 0), apply("unknown", 1, unknown)])
+  const finished = recoveryHistory([prompt("task", 0), apply("unknown", 1, unknown), prompt("next", 3)])
+  const [current] = running.writes
+  expect(shownWhileBusy(running, { failure: current })).toBe(false)
+  expect(shownWhileBusy(running, { failure: current, retry: { id: "retry", status: "pending" } })).toBe(true)
+  expect(shownWhileBusy(finished, { failure: current })).toBe(true)
 })

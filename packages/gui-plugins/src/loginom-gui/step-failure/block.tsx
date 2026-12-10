@@ -26,6 +26,8 @@ export default function Block(props: {
   session: MountedSession
   active: boolean
   busy: boolean
+  /** Whether the card stays shown while the agent works (`shownWhileBusy`). */
+  shownWhileBusy: boolean
   retry?: Retry
   state: State
   readingAcceptances: boolean
@@ -289,7 +291,7 @@ export default function Block(props: {
   }
 
   return (
-    <Show when={props.failure.kind === "write" || !props.busy || waiting() || props.retry !== undefined}>
+    <Show when={!props.busy || props.shownWhileBusy}>
       <section
         ref={card}
         tabIndex={-1}
