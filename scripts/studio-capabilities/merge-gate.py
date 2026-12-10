@@ -52,16 +52,17 @@ class CIPending(RuntimeError):
     pass
 
 
-def run(*args):
+def run(*args, binary=False):
     env = {**os.environ, "GH_REPO": REPO} if args[0] == "gh" else None
-    result = subprocess.run(args, cwd=ROOT, env=env, capture_output=True, text=True, timeout=90)
+    result = subprocess.run(args, cwd=ROOT, env=env, capture_output=True, text=not binary, timeout=90)
     if args[:3] == ("gh", "pr", "checks") and result.returncode in (1, 8):
         if result.stdout.lstrip().startswith("["):
             return result.stdout
         if result.stderr.startswith("no checks reported"):
             return "[]"
     if result.returncode:
-        raise RuntimeError(f"{' '.join(args[:3])}: {result.stderr.strip() or 'command failed'}")
+        stderr = result.stderr.decode(errors="replace") if binary else result.stderr
+        raise RuntimeError(f"{' '.join(args[:3])}: {stderr.strip() or 'command failed'}")
     return result.stdout
 
 
@@ -134,12 +135,15 @@ def verify_owner_comment(approval_url, approval_issue, owner_id, pr_decision):
     url = urlsplit(approval_url)
     comment = re.fullmatch(rf"comment-({UUID})", url.fragment)
     issue_id = re.search(rf"/issues/({UUID})/?$", url.path)
-    config = run(*MULTICA, "config", "show")
-    server = urlsplit(next(
-        (line.strip().removeprefix("server_url:").strip()
-         for line in config.splitlines() if line.strip().startswith("server_url:")), "",
-    ))
-    if not comment or not issue_id or url.scheme not in ("http", "https") or (
+    server_url = os.getenv("MULTICA_SERVER_URL", "").strip()
+    if not server_url:
+        config = run(*MULTICA, "config", "show")
+        server_url = next(
+            (line.strip().removeprefix("server_url:").strip()
+             for line in config.splitlines() if line.strip().startswith("server_url:")), "",
+        )
+    server = urlsplit(server_url)
+    if not comment or not issue_id or not server.hostname or url.scheme not in ("http", "https") or (
         url.scheme, url.netloc
     ) != (server.scheme, server.netloc):
         raise RuntimeError("APPROVAL_REQUIRED: provide a Multica issue comment URL")
@@ -164,22 +168,25 @@ def verify_owner_comment(approval_url, approval_issue, owner_id, pr_decision):
 
 
 def file_changes(base, head):
-    fields = run("git", "diff", "--raw", "--no-renames", "-z", base, head, "--").split("\0")[:-1]
+    fields = run(
+        "git", "diff", "--raw", "--no-abbrev", "--no-renames", "--ignore-submodules=none",
+        "-z", base, head, "--", binary=True,
+    ).split(b"\0")[:-1]
     changes = {}
     for record, path in zip(fields[::2], fields[1::2], strict=True):
-        old_mode, new_mode, _, _, state = record[1:].split()
-        changes[path] = old_mode, new_mode, state
+        old_mode, new_mode, old_blob, new_blob, state = record[1:].decode("ascii").split()
+        changes[os.fsdecode(path)] = old_mode, new_mode, old_blob, new_blob, state
     return changes
 
 
 def registry_parts(commit):
-    source = run("git", "show", f"{commit}:{REGISTRY}")
-    imports, declaration, rest = source.partition("export const STUDIO_OPS = Object.freeze([")
-    entries, end, suffix = rest.partition("]);")
+    source = run("git", "show", f"{commit}:{REGISTRY}", binary=True)
+    imports, declaration, rest = source.partition(b"export const STUDIO_OPS = Object.freeze([")
+    entries, end, suffix = rest.partition(b"]);")
     if not declaration or not end:
         raise ValueError("unrecognized Studio registry")
     bindings = {}
-    for line in imports.splitlines():
+    for line in imports.decode("utf-8").splitlines():
         if not line.strip():
             continue
         match = re.fullmatch(
@@ -189,15 +196,15 @@ def registry_parts(commit):
         if not match or match[1] in bindings:
             raise ValueError("unrecognized Studio registry import")
         bindings[match[1]] = (STUDIO_OPS + match[3], line)
-    entries = [item.strip() for item in entries.rstrip().removesuffix(",").split(",")]
+    entries = [item.strip() for item in entries.decode("utf-8").rstrip().removesuffix(",").split(",")]
     if len(entries) != len(bindings) or set(entries) != bindings.keys():
         raise ValueError("unrecognized Studio registry entries")
     return bindings, entries, suffix
 
 
-def registry_additions(base, head):
-    before, old_entries, old_suffix = registry_parts(base)
-    after, new_entries, new_suffix = registry_parts(head)
+def registry_additions(base_parts, head_parts):
+    before, old_entries, old_suffix = base_parts
+    after, new_entries, new_suffix = head_parts
     if ([key for key in after if key in before] != list(before)
             or any(after[key] != before[key] for key in before)
             or [key for key in new_entries if key in before] != old_entries
@@ -220,16 +227,16 @@ def studio_additive(paths, obligations):
     head = obligations["head"]
     for base in {obligations["base"], obligations["merge_base"]}:
         changes = file_changes(base, head)
-        added = {path for path, (_, mode, state) in changes.items()
+        added = {path for path, (_, mode, _, _, state) in changes.items()
                  if state == "A" and mode in ("100644", "100755")}
         if not new_paths <= added:
             return False
         if REGISTRY in paths:
-            old_mode, new_mode, state = changes.get(REGISTRY, ("", "", ""))
+            old_mode, new_mode, _, _, state = changes.get(REGISTRY, ("", "", "", "", ""))
             if state != "M" or not same_regular_mode(old_mode, new_mode):
                 return False
             try:
-                registrations = registry_additions(base, head)
+                registrations = registry_additions(registry_parts(base), registry_parts(head))
             except ValueError:
                 return False
             if not registrations or not {path for path, _ in registrations.values()} <= new_paths:
@@ -250,25 +257,45 @@ def verify_approval(obligations, args):
                          args.owner_id or os.getenv("STUDIO_OWNER_ID"), decision)
 
 
-def verify_trivial_rebase(previous, head, merge_base):
-    for path, (old_mode, new_mode, state) in file_changes(previous, head).items():
-        if path == REGISTRY and state == "M" and same_regular_mode(old_mode, new_mode):
-            try:
-                additions = registry_additions(previous, head)
-                base_imports, base_entries, _ = registry_parts(merge_base)
-                head_imports, head_entries, _ = registry_parts(head)
-            except ValueError:
-                additions = None
-            # The delta may inherit registrations from the rebased target branch.
-            if (additions and additions.items() <= base_imports.items()
-                    and [key for key in head_imports if key in base_imports]
-                    == [key for key in base_imports if key in head_imports]
-                    and [key for key in head_entries if key in base_imports]
-                    == [key for key in base_entries if key in head_imports]):
-                continue
+def same_registry_additions(previous_base, previous, base, head):
+    try:
+        previous_parts = registry_parts(previous)
+        head_parts = registry_parts(head)
+        reviewed = registry_additions(registry_parts(previous_base), previous_parts)
+        rebased = registry_additions(registry_parts(base), head_parts)
+    except (RuntimeError, ValueError):
+        return False
+    return (reviewed is not None and rebased is not None
+            and list(reviewed.items()) == list(rebased.items())
+            and [key for key in previous_parts[1] if key in reviewed]
+            == [key for key in head_parts[1] if key in rebased])
+
+
+def verify_trivial_rebase(previous, head, base):
+    try:
+        run("git", "merge-base", "--is-ancestor", base, head)
+        previous_base = run("git", "merge-base", base, previous).strip()
+    except RuntimeError as error:
+        raise RuntimeError("REVIEW_REQUIRED: cannot verify rebase ancestry against the current base") from error
+
+    reviewed = file_changes(previous_base, previous)
+    upstream = file_changes(previous_base, base)
+    rebased = file_changes(base, head)
+    for path in sorted(reviewed.keys() | rebased.keys()):
         is_doc = path == SKILL + "SKILL.md" or re.fullmatch(SKILL + r"references/studio/[^/]+\.md", path)
-        if is_doc and (same_regular_mode(old_mode, new_mode)
-                       or (state in ("A", "D") and {old_mode, new_mode} == {"000000", "100644"})):
+        if path == REGISTRY:
+            deltas = [changes[path] for changes in (reviewed, rebased) if path in changes]
+            if (all(state == "M" and same_regular_mode(old, new) for old, new, _, _, state in deltas)
+                    and same_registry_additions(previous_base, previous, base, head)):
+                continue
+        elif is_doc:
+            if path not in rebased:
+                continue
+            old_mode, new_mode, _, _, state = rebased[path]
+            if path not in upstream and (same_regular_mode(old_mode, new_mode)
+                                         or (state in ("A", "D") and {old_mode, new_mode} == {"000000", "100644"})):
+                continue
+        elif path not in upstream and reviewed.get(path) == rebased.get(path):
             continue
         raise RuntimeError(f"REVIEW_REQUIRED: non-trivial rebase delta at {path!r}")
 
@@ -307,7 +334,7 @@ def check_pr(args):
     if obligations["head"] != args.reviewed_sha or obligations["base"] != base:
         raise RuntimeError("BASE_CHANGED: acceptance obligations were calculated on different refs")
     if previous_sha:
-        verify_trivial_rebase(previous_sha, args.reviewed_sha, obligations["merge_base"])
+        verify_trivial_rebase(previous_sha, args.reviewed_sha, base)
     verify_approval(obligations, args)
     if pr_base(args.pr, args.reviewed_sha) != base:
         raise RuntimeError("BASE_CHANGED: the PR base advanced during checks")
