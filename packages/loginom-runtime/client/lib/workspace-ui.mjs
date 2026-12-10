@@ -2395,6 +2395,7 @@ function readRenderedInputMapping(observation) {
         }
       }
     }
+    const sortingComboOwners=new Map();
     if(wizard.status==='observed'&&wizard.stage==='sorting'){
       const collectionTid=wizard.root_tid+';SortingWizard;SortingColumnCollection';
       const collections=[...document.querySelectorAll('[data-tid='+JSON.stringify(collectionTid)+']')].filter(e=>wizardForms[0].contains(e)&&visible(e));
@@ -2405,6 +2406,7 @@ function readRenderedInputMapping(observation) {
         const value=String(inputs[0].value??'');
         if(value.length<=256){
           const owner_ref=refOf(owners[0]),input_ref=refOf(inputs[0]);
+          sortingComboOwners.set(ownerTid,owners[0]);
           wizardCombos.set(ownerTid,{name:'max_threads',scope:'sorting',owner_ref,input_ref,root_ref:wizard.root_ref,value});
           wizard.settings={status:'draft_ui_values',applied_verified:false,fields:{max_threads:{status:'observed',value,value_length_utf16:value.length,truncated:false,owner_ref,input_ref,enabled:true,read_only:inputs[0].readOnly===true}}};
         }
@@ -2923,8 +2925,11 @@ function readRenderedInputMapping(observation) {
     const comboPart=element=>{
       const tid=getTid(element)??'';
       for(const [ownerTid,field] of wizardCombos) {
-        if(tid===ownerTid+';trg_picker')return field.scope!=='import_column' || wizard.import_column_editor?.picker_status==='observed' && wizard.import_column_editor.picker_ref===state.ids.get(element)
-          ? {kind:'picker',field}:null;
+        if(tid===ownerTid+';trg_picker'){
+          if(field.scope==='sorting'&&!sortingComboOwners.get(ownerTid)?.contains(element))return null;
+          return field.scope!=='import_column' || wizard.import_column_editor?.picker_status==='observed' && wizard.import_column_editor.picker_ref===state.ids.get(element)
+            ? {kind:'picker',field}:null;
+        }
         const cacheList=field.scope==='reform_node'?/^(boundlist(?:-\d+)?);[^;]+$/.exec(tid.slice(ownerTid.length+1)):null;
         const prefix=ownerTid+';'+(cacheList?.[1]??'boundlist')+';';
         if(!tid.startsWith(prefix) || !tid.slice(prefix.length) || tid.slice(prefix.length).includes(';'))continue;
@@ -2947,10 +2952,11 @@ function readRenderedInputMapping(observation) {
     const booleanBindingBase=wizard.stage==='grouping'?wizard.root_tid+';GroupDataWizard;pedSortResult':wizard.stage==='sorting'?wizard.root_tid+';SortingWizard;'+(studio75Tid?'':'SortingColumnCollection;')+'chkLocaleAware':null;
     const booleanBindingOwners=booleanBindingBase?(wizard.stage==='sorting'?(tids.get(wizard.root_tid+';SortingWizard;SortingColumnCollection')??[]).filter(e=>wizardForms[0].contains(e)&&visible(e)):[wizardForms[0]]):[];
     const booleanBindingOwner=booleanBindingOwners.length===1?booleanBindingOwners[0]:null;
-    if(booleanBindingBase&&booleanBindingOwner){
-      const es=(tids.get(booleanBindingBase+';VariableControl')??[]).filter(e=>booleanBindingOwner.contains(e)&&visible(e));
-      const c=es.length===1?globalThis.Ext?.getCmp?.(es[0].id):null,picker=c?.picker,store=c?.getStore?.(),rows=store?.getData?.()?.items;
-      if(c?.el?.dom===es[0]&&picker?.pickerField===c&&!store.isLoading?.()&&Array.isArray(rows)&&rows.length<=1000)for(const e of picker.el?.dom?.querySelectorAll('[data-recordid]')??[]){
+    const booleanBindingControls=booleanBindingBase&&booleanBindingOwner?(tids.get(booleanBindingBase+';VariableControl')??[]).filter(e=>booleanBindingOwner.contains(e)&&visible(e)):[];
+    const booleanBindingControl=booleanBindingControls.length===1?booleanBindingControls[0]:null;
+    if(booleanBindingControl){
+      const c=globalThis.Ext?.getCmp?.(booleanBindingControl.id),picker=c?.picker,store=c?.getStore?.(),rows=store?.getData?.()?.items;
+      if(c?.el?.dom===booleanBindingControl&&picker?.pickerField===c&&!store.isLoading?.()&&Array.isArray(rows)&&rows.length<=1000)for(const e of picker.el?.dom?.querySelectorAll('[data-recordid]')??[]){
         const r=rows.find(r=>String(r.internalId)===e.getAttribute('data-recordid')),v=r?.get?.(r.getFields?.()[2]?.getName?.());
         if(r&&picker.getRecord(e)===r&&v?.DataType===1&&typeof v.DisplayName==='string'&&Number.isSafeInteger(v.Index))booleanBindingCells.set(refOf(e),{name:v.DisplayName,index:v.Index,type:'boolean',record_id:String(r.internalId)});
       }
@@ -3474,7 +3480,7 @@ function readRenderedInputMapping(observation) {
     };
     const binningControl=element=>wizard.stage==='binning'&&((getTid(element)??'').startsWith(wizard.root_tid+';MethodSettingsWizard-1;')&&/;(?:colDisplayName_\d+|colMethodType_\d+|colLowerBoundValue_\d+|colUpperBoundValue_\d+|colBinLabel_\d+|trg_picker|boundlist;[^;]+)$/.test(getTid(element))||(getTid(element)??'').startsWith('MethodSettingFrame;')&&/;(?:DisplayEl|trg_picker|boundlist;[^;]+)$/.test(getTid(element)));
     const coarseClassesControl=element=>wizard.stage==='coarse_classes'&&(getTid(element)??'').startsWith(wizard.root_tid+';CoarseClassesWizard-1;')&&/;(?:colColumnDisplayName_[^;]+|colColumnPurpose_[^;]+|trg_picker|boundlist;[^;]+|DisplayEl)$/.test(getTid(element)??'') || wizard.stage==='coarse_classes_model'&&(getTid(element)??'').startsWith(wizard.root_tid+';CoarseClassesWizard-2;CoarseClassesEditor;')&&/;(?:colColumnUsePrevBinning_[^;]+|colCoarseClassIndex_[0-9]+|colCoarseClassHighBorder_[0-9]+)$/.test(getTid(element)??'');
-    const interesting = element => wizard.stage==='learn_partition'&&['pedSamplingMethod','ByColumnMethodForm;pedPartitionColumn','ValidationSettings;pedLearnValidationMethod','ValidationSettings;pedKFoldsSamplingMethod'].some(key=>(getTid(element)??'').startsWith(wizard.root_tid+';LearnPartitionWizard;'+key+';ValueControl;'))&&/;(?:trg_picker|boundlist;[^;]+)$/.test(getTid(element)??'') || booleanBindingCells.has(state.ids.get(element)) || !!booleanBindingBase&&!!booleanBindingOwner&&booleanBindingOwner.contains(element)&&(getTid(element)===booleanBindingBase+';SwitchButton'||getTid(element)===booleanBindingBase+';VariableControl;trg_picker') || importBindingCells.has(state.ids.get(element)) || wizard.stage==='text_import_file'&&(getTid(element)??'').startsWith(wizard.root_tid+';ImportTextFilePreviewWizard;edtFileName;')&&/;(?:SwitchButton|trg_picker)$/.test(getTid(element)??'') || ['lin_regression','lin_regression_details'].includes(wizard.stage)&&/;WizrdMCF;LinRegressionWizard(?:-1)?;ped(?:RegressionMethod|RegSelQuality|RidgeSetupMethod|LassoSetupMethod);ValueControl;(?:trg_picker|boundlist;[^;]+)$/.test(getTid(element)??'') || coarseClassesControl(element) || wizard.stage==='table_tree'&&(/;DataToTreeWizard;(?:colNodes_|colFields_|colDelete_)/.test(getTid(element)??'')|| (getTid(element)??'').startsWith('EditDataTreeNodeDefForm;')) || nodeErrorToastObservation&&getTid(element)==='toast;p.h;close'&&errorToast(element.closest('[data-tid="toast"]')) || binningControl(element) || ['table_tree','tree_json','json_tree','tree_table'].includes(wizard.stage)&&/;(?:TreeCheckbox|TreeExpander|trg_picker)$/.test(getTid(element)??'') || /;WizrdMCF;LogRegressionWizard(?:-1)?;ped(?:EventType|EventId|RegressionMethod|RegSelQuality|RidgeSetupMethod|LassoSetupMethod);ValueControl;(?:trg_picker|boundlist;[^;]+)$/.test(getTid(element)??'') || ['sampling','data_partition'].includes(wizard.stage)
+    const interesting = element => wizard.stage==='learn_partition'&&['pedSamplingMethod','ByColumnMethodForm;pedPartitionColumn','ValidationSettings;pedLearnValidationMethod','ValidationSettings;pedKFoldsSamplingMethod'].some(key=>(getTid(element)??'').startsWith(wizard.root_tid+';LearnPartitionWizard;'+key+';ValueControl;'))&&/;(?:trg_picker|boundlist;[^;]+)$/.test(getTid(element)??'') || booleanBindingCells.has(state.ids.get(element)) || !!booleanBindingBase&&!!booleanBindingOwner&&booleanBindingOwner.contains(element)&&(getTid(element)===booleanBindingBase+';SwitchButton'||getTid(element)===booleanBindingBase+';VariableControl;trg_picker'&&booleanBindingControl?.contains(element)) || importBindingCells.has(state.ids.get(element)) || wizard.stage==='text_import_file'&&(getTid(element)??'').startsWith(wizard.root_tid+';ImportTextFilePreviewWizard;edtFileName;')&&/;(?:SwitchButton|trg_picker)$/.test(getTid(element)??'') || ['lin_regression','lin_regression_details'].includes(wizard.stage)&&/;WizrdMCF;LinRegressionWizard(?:-1)?;ped(?:RegressionMethod|RegSelQuality|RidgeSetupMethod|LassoSetupMethod);ValueControl;(?:trg_picker|boundlist;[^;]+)$/.test(getTid(element)??'') || coarseClassesControl(element) || wizard.stage==='table_tree'&&(/;DataToTreeWizard;(?:colNodes_|colFields_|colDelete_)/.test(getTid(element)??'')|| (getTid(element)??'').startsWith('EditDataTreeNodeDefForm;')) || nodeErrorToastObservation&&getTid(element)==='toast;p.h;close'&&errorToast(element.closest('[data-tid="toast"]')) || binningControl(element) || ['table_tree','tree_json','json_tree','tree_table'].includes(wizard.stage)&&/;(?:TreeCheckbox|TreeExpander|trg_picker)$/.test(getTid(element)??'') || /;WizrdMCF;LogRegressionWizard(?:-1)?;ped(?:EventType|EventId|RegressionMethod|RegSelQuality|RidgeSetupMethod|LassoSetupMethod);ValueControl;(?:trg_picker|boundlist;[^;]+)$/.test(getTid(element)??'') || ['sampling','data_partition'].includes(wizard.stage)
       &&(getTid(element)??'').startsWith(wizard.root_tid+';')
       &&(/;(?:pedSamplingMethod|pedTestPriorityPosition);ValueControl;(?:trg_picker|boundlist;[^;]+)$/.test(getTid(element)??'')
         || /;(?:StratifiedMethodForm;grdStratifiedGrid;headercontainer;UsageFlag_[^;]+|BiasedMethodForm;colDisplayName_[^;]+|BiasedMethodForm;colBiasedValue_[^;]+)$/.test(getTid(element)??'')
@@ -3584,7 +3590,8 @@ function readRenderedInputMapping(observation) {
       const tid=getTid(element),ownerTid=tid?.replace(/;(?:Display|Input)El$/,'');
       if (ownerTid!==tid && element.matches('.x-form-checkbox,.x-form-radio')) {
         const owners=tids.get(ownerTid)??[];
-        if (owners.length===1 && owners[0].contains(element)) return {kind:element.matches('.x-form-radio')?'radio':'checkbox',
+        const sortingOwned=!(wizard.stage==='sorting'&&studio75Tid&&ownerTid===wizard.root_tid+';SortingWizard;chkLocaleAware;ValueControl')||!!booleanBindingOwner?.contains(owners[0]);
+        if (owners.length===1 && sortingOwned && owners[0].contains(element)) return {kind:element.matches('.x-form-radio')?'radio':'checkbox',
           checked:owners[0].classList.contains('x-form-cb-checked'),indeterminate:false,source:'loginom_ext',owner_ref:refOf(owners[0])};
       }
       const value=element.getAttribute('aria-checked');

@@ -128,3 +128,17 @@ test('Studio 7.5 refuses sorting max_threads and boolean binding controls outsid
  picker.pickerField=cmp;page.context.Ext={getCmp:id=>id==='foreign-bind-75'?cmp:null};
  assert.equal((await page.observe()).ui.elements.some(e=>e.boolean_binding),false);
 });
+test('Studio 7.5 refuses sorting max_threads trg_picker moved outside its registered field owner',async()=>{
+ const {page,fields}=fixture({build:'7.5.0-beta+build.8672'});
+ const form=page.document.querySelectorAll('[data-tid="MF;TF-1;WizrdMCF"]')[0];
+ const snapshot=await page.observe();
+ const picker=snapshot.ui.elements.find(e=>e.wizard_combo?.kind==='picker');assert.ok(picker);
+ // Move only trg_picker outside cbxMaxThreadCount;ValueControl and SortingColumnCollection.
+ const trigger=page.document.querySelectorAll('[data-tid="MF;TF-1;WizrdMCF;SortingWizard;cbxMaxThreadCount;ValueControl;trg_picker"]')[0];
+ trigger.remove();form.append(trigger);
+ const result=await page.execute({mode:'act',operation_id:'test-primitive',expected_build:'7.5.0-beta+build.8672',action:{verb:'click',ref:picker.ref},snapshot});
+ assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+ assert.deepEqual(page.events,[]);
+ assert.equal((await page.observe()).ui.elements.some(e=>e.wizard_combo?.kind==='picker'),false);
+ assert.ok(fields.cbxMaxThreadCount.owner.parentElement);
+});

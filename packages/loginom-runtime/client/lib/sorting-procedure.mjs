@@ -69,8 +69,12 @@ export async function configureSorting(channel,p,{newNode=false,bound=false}={})
  const locale=p.compare_with_locale??(newNode?true:baseline.options.chkLocaleAware.value);
  let s=await observe('sorting locale before change');need(bound||!s.node_sorting.options.chkLocaleAware.switch_pressed,'Variable-driven sorting locale unsupported');
  if(!bound&&s.node_sorting.options.chkLocaleAware.value!==locale){
-  const localeTid=optionBase(s)+'chkLocaleAware;ValueControl;DisplayEl';
-  await channel.perform({condition:'set sorting locale explicitly',initialObservation:s,ready,identity:()=>({locale}),resolve:s=>{const es=s.ui.elements.filter(e=>e.tid===localeTid&&e.allowed_actions.includes('set_checked'));need(es.length===1,'Sorting locale control unavailable');return {verb:'set_checked',ref:es[0].ref,checked:locale};}});
+  const localeTid=optionBase(s)+'chkLocaleAware;ValueControl;DisplayEl',rootTid=s.wizard.root_tid,rootRef=s.wizard.root_ref;
+  const localeOwnerRef=s.ui.elements.find(e=>e.tid===localeTid&&e.allowed_actions.includes('set_checked'))?.signature?.check_state?.owner_ref;
+  const sameLocale=x=>x.wizard?.root_tid===rootTid&&(rootRef===undefined||x.wizard?.root_ref===rootRef);
+  await channel.perform({condition:'set sorting locale explicitly',initialObservation:s,ready:x=>ready(x)&&sameLocale(x),
+   identity:x=>({locale,root_tid:x.wizard?.root_tid,root_ref:x.wizard?.root_ref,owner_ref:x.ui.elements.find(e=>e.tid===localeTid)?.signature?.check_state?.owner_ref??null}),
+   resolve:x=>{const es=x.ui.elements.filter(e=>e.tid===localeTid&&(localeOwnerRef===undefined||e.signature?.check_state?.owner_ref===localeOwnerRef)&&e.allowed_actions.includes('set_checked'));need(es.length===1,'Sorting locale control unavailable');return {verb:'set_checked',ref:es[0].ref,checked:locale};}});
  }
  if(p.max_threads!==undefined){
   s=await observe('sorting maximum before change');
@@ -79,8 +83,15 @@ export async function configureSorting(channel,p,{newNode=false,bound=false}={})
    const rootTid=s.wizard.root_tid,rootRef=s.wizard.root_ref,initialField=s.wizard?.settings?.fields?.max_threads;
    need(initialField?.status==='observed'&&typeof initialField.owner_ref==='string'&&typeof initialField.input_ref==='string','Sorting maximum field owner unavailable');
    const tid=optionBase(s)+'cbxMaxThreadCount;ValueControl';
-   await channel.perform({condition:'open sorting maximum choices',initialObservation:s,ready,identity:s=>s.prepared_node_context,
-    resolve:s=>{const es=s.ui.elements.filter(e=>e.tid===tid+';trg_picker'&&e.allowed_actions.includes('click'));need(es.length===1,'Sorting maximum picker unavailable');return {verb:'click',ref:es[0].ref};}});
+   const sameField=x=>x.wizard?.stage==='sorting'&&x.wizard.root_tid===rootTid&&(rootRef===undefined||x.wizard.root_ref===rootRef)
+    &&x.wizard?.settings?.fields?.max_threads?.status==='observed'
+    &&x.wizard.settings.fields.max_threads.owner_ref===initialField.owner_ref
+    &&x.wizard.settings.fields.max_threads.input_ref===initialField.input_ref;
+   await channel.perform({condition:'open sorting maximum choices',initialObservation:s,ready:x=>ready(x)&&sameField(x),
+    identity:x=>({node:x.prepared_node_context,root_tid:x.wizard?.root_tid,root_ref:x.wizard?.root_ref,owner_ref:x.wizard?.settings?.fields?.max_threads?.owner_ref,input_ref:x.wizard?.settings?.fields?.max_threads?.input_ref}),
+    resolve:x=>{need(sameField(x),'Sorting maximum field owner changed');
+     const es=x.ui.elements.filter(e=>e.tid===tid+';trg_picker'&&(!e.wizard_combo||e.wizard_combo.kind==='picker'&&e.wizard_combo.field.scope==='sorting'&&e.wizard_combo.field.name==='max_threads'&&e.wizard_combo.field.owner_ref===initialField.owner_ref&&e.wizard_combo.field.input_ref===initialField.input_ref)&&e.allowed_actions.includes('click'));
+     need(es.length===1,'Sorting maximum picker unavailable');return {verb:'click',ref:es[0].ref};}});
    const label=p.max_threads===0?'Автоопределение':String(p.max_threads);
    const choice=s=>s.ui.elements.filter(e=>e.tid===tid+';boundlist;'+label&&e.wizard_combo?.kind==='option'
     &&e.wizard_combo.field.scope==='sorting'&&e.wizard_combo.field.name==='max_threads'&&e.wizard_combo.label===label

@@ -223,4 +223,22 @@ test('sorting configures locale and max_threads via SortingWizard option TIDs on
   await assert.rejects(g.run({max_threads:4}),/Readiness/);
   assert.deepEqual(g.gestures.map(a=>[a.verb,a.ref]),[['click','threads']]);
  }
+ for(const build of ['7.4.2','7.5.0-beta+build.8672']){
+  // Simulate createNodeProcedure refresh after UI_EPOCH_CHANGED before click:
+  // if the refreshed snapshot exposes a different max_threads owner_ref with the same TID,
+  // open-picker ready/identity/resolve must refuse before issuing any click.
+  const fields=[{name:'Amount',label:'Сумма',type:'real'}];
+  const node_context={verified:true,document_id:'doc',workflow_id:'flow',node_id:'sort',surface:'wizard'};
+  const configuration={verified:true,node_context,input_fields:fields,keys:[{...fields[0],record_id:'a',order:0,direction:'ASC'}],selections:{selected:[]},options:{chkLocaleAware:{value:true,switch_pressed:false},chkBufferWhole:{value:false},cbxMaxThreadCount:{value:0,switch_pressed:false}}};
+  const base='root;SortingWizard;'+(build==='7.5.0-beta+build.8672'?'':'SortingColumnCollection;');
+  const makeSnap=ownerRef=>({loginom_build:build,prepared_node_context:node_context,wizard:{stage:'sorting',root_tid:'root',root_ref:'wizard-1',settings:{fields:{max_threads:{status:'observed',truncated:false,value:'0',owner_ref:ownerRef,input_ref:'max-input'}}}},node_sorting:structuredClone(configuration),ui:{elements:[{ref:'threads-'+ownerRef,tid:base+'cbxMaxThreadCount;ValueControl;trg_picker',wizard_combo:{kind:'picker',field:{scope:'sorting',name:'max_threads',owner_ref:ownerRef,input_ref:'max-input'}},allowed_actions:['click']}]}});
+  const gestures=[];
+  const channel={observe:async spec=>{const s=makeSnap('max-owner-1');assert.ok(spec.ready(s));return s;},
+   perform:async spec=>{const initial=spec.initialObservation,refreshed=makeSnap('max-owner-2');
+    const sameId=JSON.stringify(spec.identity(initial))===JSON.stringify(spec.identity(refreshed));
+    if(!spec.ready(refreshed)||!sameId)throw Error('REFRESH_REFUSED');
+    gestures.push(spec.resolve(refreshed));}};
+  await assert.rejects(configureSorting(channel,{max_threads:4}),/REFRESH_REFUSED|owner|unavailable/i);
+  assert.deepEqual(gestures,[]);
+ }
 });
