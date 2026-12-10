@@ -22,8 +22,8 @@ export const scenarioLinkRemoveOp = {
     if (!metadata.workspaceReady || state?.status!=='READY' || state.document_id!==request.document_id
       || ref?.workflow_id!==request.workflow_id || metadata.workflowRef?.workflow_id!==request.workflow_id
       || !state.loginom_account || state.package_ref?.read_only===true) throw Error('A matching editable prepared scenario is required');
-    // The active diagram can retain a graph namespace from an earlier tab.
-    if (!/^MF;TF(?:-\d+)?;Graph;[^|;]+\|Output_Data-\d+\|[^|;]+\|Input_Data-\d+$/.test(request.link_tid))
+    // The active diagram can retain a graph namespace from an earlier tab, and node keys may contain semicolons.
+    if (!/^MF;TF(?:-\d+)?;Graph;[^\x00-\x1f\x7f|]+\|Output_Data-\d+\|[^\x00-\x1f\x7f|]+\|Input_Data-\d+$/.test(request.link_tid))
       throw Error('Supply the exact observed table-data link in the prepared graph');
     const url=new URL(loginomUrl);
     const checkpoint={sourceOperation:source.operation_id,documentId:state.document_id,workflowRef:ref,
@@ -53,7 +53,7 @@ async function removeScenarioLink(page,task) {
     const visible=e=>e.isConnected && e.getBoundingClientRect().width>0 && e.getBoundingClientRect().height>0
       && getComputedStyle(e).visibility!=='hidden';
     const find=selector=>[...document.querySelectorAll(selector)].filter(visible);
-    const raw=tid=>[...document.querySelectorAll('[data-tid='+JSON.stringify(tid)+']')];
+    const raw=tid=>[...document.querySelectorAll('[data-tid]')].filter(e=>e.getAttribute('data-tid')===tid);
     const exact=tid=>raw(tid).filter(visible);
     const tabs=exact(ref.tab_tid),roots=exact(ref.prefix+';ModelForm;cmpDiagram');
     const tab=tabs[0];
@@ -140,9 +140,10 @@ async function removeScenarioLink(page,task) {
     if (edges.length!==1 || candidates.length!==1) throw Error('SCENARIO_LINK_NOT_UNIQUE');
     const [link]=candidates;
     const from=link.FSourcePort,to=link.FTargetPort;
-    const [namespace,endpoints]=edge.getAttribute('data-tid').split(';Graph;');
-    const prefix=namespace+';Graph;';
-    const [fromNode,fromPort,toNode,toPort]=endpoints.split('|');
+    const actualTid=edge.getAttribute('data-tid');
+    const graphAt=actualTid.indexOf(';Graph;');
+    const prefix=actualTid.slice(0,graphAt+7);
+    const [fromNode,fromPort,toNode,toPort]=actualTid.slice(graphAt+7).split('|');
     const bound=(port,tid,type)=>{
       const element=shape(port.FCell);
       const matches=exact(tid);

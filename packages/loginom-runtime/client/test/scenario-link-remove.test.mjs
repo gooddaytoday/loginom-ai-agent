@@ -18,8 +18,10 @@ const prefix='MF;TF-1';
 const request={operation_id:'remove-link',document_id:'document',workflow_id:'workflow',
   link_tid:prefix+';Graph;Сортировка|Output_Data-0|Фильтр_строк|Input_Data-0'};
 
-async function fixture(t,variant,tabPrefix=prefix) {
-  const workflow={workflow_id:request.workflow_id,tab_tid:'scenario-tab',prefix:tabPrefix,
+async function fixture(t,variant,tabPrefix=prefix,customNodes={from:'Сортировка',to:'Фильтр_строк'}) {
+  const linkTid=`${prefix};Graph;${customNodes.from}|Output_Data-0|${customNodes.to}|Input_Data-0`;
+  const req={...request,link_tid:linkTid};
+  const workflow={workflow_id:req.workflow_id,tab_tid:'scenario-tab',prefix:tabPrefix,
     navigation_path:[{tid:tabPrefix+';cnrNaviMode;b.s_1',label:'Сценарий'}]};
   const browser=await chromium.launch({executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER,headless:true,chromiumSandbox:true,args:['--no-proxy-server']});
   t.after(()=>browser.close());
@@ -30,10 +32,10 @@ async function fixture(t,variant,tabPrefix=prefix) {
     <div data-tid="${tabPrefix};ModelForm">
     <div data-tid="${tabPrefix};ModelForm;tlbModel"><button data-tid="${tabPrefix};ModelForm;btnRemoveSelected">Remove</button></div>
     <svg data-tid="${tabPrefix};ModelForm;cmpDiagram" width="640" height="160">
-      <path d="M 40,40 L 160,40" stroke="black" stroke-width="8" data-tid="${request.link_tid}"/>
+      <path d="M 40,40 L 160,40" stroke="black" stroke-width="8" data-tid="${linkTid}"/>
       <path d="M 220,80 L 340,80" stroke="black" stroke-width="8"/>
-      <circle cx="40" cy="40" r="4" data-tid="${prefix};Graph;Сортировка;Output_Data-0"/>
-      <circle cx="160" cy="40" r="4" data-tid="${prefix};Graph;Фильтр_строк;Input_Data-0"/>
+      <circle cx="40" cy="40" r="4" data-tid="${prefix};Graph;${customNodes.from};Output_Data-0"/>
+      <circle cx="160" cy="40" r="4" data-tid="${prefix};Graph;${customNodes.to};Input_Data-0"/>
     </svg>
     </div>
     <svg data-tid="MF;TF-5;ModelForm;cmpDiagram" width="640" height="160"></svg>
@@ -43,7 +45,7 @@ async function fixture(t,variant,tabPrefix=prefix) {
     </div>`}));
   await page.goto(origin+'/app/');
   await page.evaluate(({request,workflow,variant})=>{
-    const byTid=tid=>document.querySelector('[data-tid='+JSON.stringify(tid)+']');
+    const byTid=tid=>[...document.querySelectorAll('[data-tid]')].find(el=>el.getAttribute('data-tid')===tid);
     const container=document.querySelector('svg');
     const edge=byTid(request.link_tid),other=container.querySelectorAll('path')[1];
     const [out,inlet]=container.querySelectorAll('circle');
@@ -105,7 +107,7 @@ async function fixture(t,variant,tabPrefix=prefix) {
       phase:'verified',workflowId:workflow.workflow_id,stepWorkflowNode:nativeWorkflow,packageNode:{},
       tab:byTid(workflow.tab_tid),request:JSON.stringify({session:'session'}),
       stepSession:{account:'worker',connection,nativeSession:connection.Session}}]])};
-  },{request,workflow,variant});
+  },{request:req,workflow,variant});
   const metadata={workspaceReady:true,sessionId:'session',workflowRef:workflow,
     workspacePreparation:{operation_id:'prepared',state:{status:'READY',document_id:request.document_id,
       workflow_ref:workflow,loginom_account:'worker',target:{loginom_build:'7.4.2'}}}};
@@ -160,6 +162,28 @@ test('SCN-03 refuses a missing link before touching the canvas',async t=>{
   assert.equal(outcome.status,'NOT_APPLIED',JSON.stringify(outcome));
   assert.equal(f.runtime.hasUnsettledWork(),false);
   assert.deepEqual((await f.state()).events,[]);
+});
+
+test('SCN-03 removes an observed link whose node keys contain semicolons',async t=>{
+  const customNodes={from:'Source;_one',to:'Дубликаты;_in:_Key'};
+  const semicolonRequest={...request,
+    link_tid:`${prefix};Graph;${customNodes.from}|Output_Data-0|${customNodes.to}|Input_Data-0`};
+  const f=await fixture(t,undefined,prefix,customNodes);
+  const before=await f.state();
+  const result=await f.run(semicolonRequest);
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.output.link_tid,semicolonRequest.link_tid);
+  assert.deepEqual(await f.state(),{...before,events:['select','toolbar','confirm'],links:['unrelated']});
+});
+
+test('SCN-03 rejects control characters in link_tid before touching the canvas',async t=>{
+  const f=await fixture(t,undefined,prefix,{from:'Sort',to:'Filter'});
+  const before=await f.state();
+  await assert.rejects(
+    f.run({...request,link_tid:`${prefix};Graph;Sor\t|Output_Data-0|Filter|Input_Data-0`}),
+    /Supply the exact observed table-data link/,
+  );
+  assert.deepEqual(await f.state(),before);
 });
 
 for (const [variant,events] of [
