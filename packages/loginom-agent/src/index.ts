@@ -320,14 +320,17 @@ export default (
       if (user.skills?.some((skill) => skill.id === "package-review")) current = attached(current, "package-review")
       for (const skill of user.skills ?? []) current = attached(current, skill.id)
       for (const call of active.tools) if (call.name === "skill") current = attached(current, call.input.id)
-      // Owner decision skill-grant-persist-new-client, as 0.4 skill-activation-persist: a chat keeps its automation
-      // grant for its next prompts. A scheduled wake never inherits it; an attached review ends it.
+      // Owner decision skill-grant-persist-new-client, as 0.4 skill-activation-persist: a chat keeps its last skill grant
+      // for its next prompts, a review its read-only tools. A scheduled wake never inherits it, and a review plan from
+      // «Исправить» starts outside the review so that workflow-refactor can grant its edits.
       const kept = `loginom-grant:${sessionID}`
-      if (current === "loginom-automation" || current === "workflow-refactor") await ctx.storage.set(kept, current)
-      else if (current === "package-review") await ctx.storage.remove(kept)
+      if (current === "loginom-automation" || current === "workflow-refactor" || current === "package-review")
+        await ctx.storage.set(kept, current)
       else if (current === "default" && user.metadata?.schedule === undefined) {
         const grant = await ctx.storage.get(kept)
-        if (grant === "loginom-automation" || grant === "workflow-refactor") current = attached(current, grant)
+        const plan = readPackageReviewPlan(user.metadata?.[packageReviewPlanMarker]) !== undefined
+        if (grant === "loginom-automation" || grant === "workflow-refactor" || (grant === "package-review" && !plan))
+          current = attached(current, grant)
       }
       return current
     }

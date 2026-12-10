@@ -750,7 +750,7 @@ describe("loginom.product access and tool gate (G1)", () => {
         expect(names((yield* test.requests(wizard))[0])).toContain(probe)
         expect(test.ran(wizard)).toBe(1)
         // Owner decision skill-grant-persist-new-client (0.4 skill-activation-persist): the next prompt of the same chat
-        // keeps the automation grant. An attached review makes a later task read-only and ends the kept grant.
+        // keeps the automation grant. An attached review makes a later task read-only and replaces the kept grant.
         yield* test.prompt(wizard, script({ tool: probe }, { text: "end" }))
         expect(test.ran(wizard)).toBe(2)
         yield* test.prompt(wizard, script({ tool: probe }, { text: "end" }), ["package-review"])
@@ -784,6 +784,36 @@ describe("loginom.product access and tool gate (G1)", () => {
           script({ tool: "skill", input: { id: "hub.loginom-automation" } }, { tool: probe }, { text: "end" }),
         )
         expect(test.ran(hub)).toBe(0)
+      }).pipe(Effect.provideService(Flag.Overrides, undefined)),
+    timeout,
+  )
+
+  it.live(
+    "a review chat keeps its read-only review tools for the next prompt; a review plan starts without them",
+    () =>
+      Effect.gen(function* () {
+        const test = yield* boot()
+        // Owner decision skill-grant-persist-new-client: a follow-up such as «проверь открытый пакет» continues the
+        // attached review with its tools and without the automation tools.
+        const review = yield* test.create("review")
+        yield* test.prompt(review, script({ text: "end" }), ["package-review"])
+        yield* test.prompt(review, script({ tool: probe }, { text: "end" }))
+        const followUp = (yield* test.requests(review)).at(-1)
+        expect(names(followUp)).toContain("loginom_package_inspect")
+        expect(names(followUp)).not.toContain(probe)
+        expect(test.ran(review)).toBe(0)
+        // «Исправить» sends a review plan: that task starts outside the read-only review, so workflow-refactor can grant it.
+        yield* test.sessions.prompt({
+          sessionID: review,
+          text: script({ text: "end" }),
+          metadata: { loginomPackageReviewPlan: {
+            version: 1, reviewTurnID: "review", packagePath: "/user/Продажи.lgp", packageName: "Продажи.lgp",
+            mode: "batch", selected: [], customItems: ["выровнять узлы"],
+          } },
+        }).pipe(Effect.andThen(test.sessions.wait(review)))
+        const plan = (yield* test.requests(review)).at(-1)
+        expect(names(plan)).not.toContain("loginom_package_inspect")
+        expect(JSON.stringify(plan)).toContain("The user submitted a package review plan")
       }).pipe(Effect.provideService(Flag.Overrides, undefined)),
     timeout,
   )
