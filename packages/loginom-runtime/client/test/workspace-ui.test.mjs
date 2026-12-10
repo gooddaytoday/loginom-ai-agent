@@ -6933,6 +6933,31 @@ test('typed input-port finish uses one gesture and quiet exact graph return with
   }
 });
 
+test('Studio 7.5 port-wizard finish resolves hyphenated graph node via FormatNodeLabel without GUID binding',async()=>{
+  const studio='7.5.0-beta+build.8672';
+  for(const wrongGraphKey of [false,true]){
+    const {page,crumbs}=await inputPortFinishFixture('valid');
+    page.context.bg.app.Version=studio;
+    for(const c of crumbs.slice(5))c.attrs['data-tid']=c.attrs['data-tid'].replace('Revenue','Revenue_2026');
+    crumbs[5].ownText='Revenue-2026';
+    const baseClick=page.mouse.click;
+    page.mouse.click=async(...args)=>{
+      await baseClick(...args);
+      const graph=page.document.querySelectorAll('[data-tid="MF;TF-5;ModelForm;cmpDiagram"]')[0];
+      const key=wrongGraphKey?'Revenue_2026':'Revenue-2026';
+      for(const old of [...graph.children])old.remove();
+      const node=page.add('g','MF;TF-5;Graph;'+key,'',{x:100,y:200,width:150,height:80},graph);
+      page.add('span','MF;TF-5;Graph;'+key+';Label;Label','Revenue-2026',{x:110,y:220,width:120,height:30},node);
+    };
+    const snapshot=await page.execute({mode:'observe',expected_build:studio});
+    const done=snapshot.output.ui.elements.find(e=>e.wizard_finish?.mode==='input_port');
+    assert.ok(done,'input_port done control observed on Studio 7.5');
+    const result=await page.execute({mode:'act',expected_build:studio,snapshot:snapshot.output,action:{verb:'finish_wizard',ref:done.ref}});
+    assert.equal(result.status,wrongGraphKey?'AMBIGUOUS':'SUCCEEDED',String(wrongGraphKey)+JSON.stringify(result.error));
+    assert.equal(result.trace.some(e=>e.event==='input_port_finish_verified'),!wrongGraphKey);
+  }
+});
+
 for(const fault of ['none','foreign node','foreign workflow','other component','other title']){
   test('LAB-2082 opens the bound Join wizard from its automatic graph caption: '+fault,async()=>{
     const icon=fault==='other component'?'bg-vendor-icon-calcdata':'bg-vendor-icon-joindata';

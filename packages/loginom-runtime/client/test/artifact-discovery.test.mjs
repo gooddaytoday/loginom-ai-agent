@@ -653,3 +653,34 @@ test('upload dialog guard leaves other confirms untouched and removes only its o
  assert.equal(dismissed,1);assert.equal(removed,1);
  assert.equal(page[Symbol.for('loginom-dock.upload-debug-dialog.v1')],undefined);
 });
+
+for(const fault of ['none','colliding_label','foreign_record','foreign_node','wrong_recordid'])test('large upload cleanup verifies exact filename and native row record before selecting: '+fault,async()=>{
+ const {largeUploadNative}=await import('../lib/artifact-discovery.mjs');
+ const f=largeNativeFixture(),studio='7.5.0-beta+build.8672';
+ const ownName='own-part.csv',ownDest='/user/'+ownName,otherName='own_part.csv',otherDest='/user/'+otherName;
+ f.realm.bg.app.Version=studio;f.task.expected_build=studio;
+ f.task.artifact.name=ownName;f.task.artifact.upload.destination=ownDest;
+ const otherRecord={internalId:1,data:{Type:0,FileName:otherName,FilePath:otherDest,id:otherDest,Size:10,Time:'2026-10-28T00:00:00Z'}};
+ const ownRecord={internalId:2,data:{Type:0,FileName:ownName,FilePath:ownDest,id:ownDest,Size:f.task.artifact.bytes,Time:'2026-10-28T00:00:00Z'}};
+ f.records.push(otherRecord);
+ const call=mode=>largeUploadNative(f.page,{...f.task,mode});
+ await call('bind');
+ f.records.push(ownRecord);f.store.loadCount++;
+ await call('refresh');
+ const tid='MF;TF-2;FileStorageForm;colName_own_part.csv';
+ const renderedText=fault==='colliding_label'?otherName:ownName;
+ const rowDom={isConnected:true,getAttribute:k=>k==='data-recordid'?String(fault==='wrong_recordid'?otherRecord.internalId:ownRecord.internalId):null};
+ const cell=f.element(tid,renderedText);
+ cell.closest=sel=>sel==='.x-grid-item'?rowDom:null;
+ const gridComponent=f.realm.Ext.getCmp();
+ gridComponent.getRecord=el=>el===rowDom?(fault==='colliding_label'||fault==='foreign_record'?otherRecord:ownRecord):null;
+ gridComponent.getNode=rec=>rec===ownRecord?(fault==='foreign_node'?{}:rowDom):null;
+ if(fault==='none'){
+  const res=await call('cleanup');
+  assert.equal(res.clean,false);
+  assert.deepEqual(f.clicks,['MF;TF-2;FileStorageForm;btnRefresh',tid]);
+ }else{
+  await assert.rejects(()=>call('cleanup'),/LOGINOM_UPLOAD_UNCERTAIN/);
+  assert.deepEqual(f.clicks,['MF;TF-2;FileStorageForm;btnRefresh']);
+ }
+});

@@ -5393,9 +5393,10 @@ function readRenderedInputMapping(observation) {
             const boundKey=bound?.verified===true&&bound.surface==='graph'
               &&bound.node_id===task.prepared_node_context?.node.node_id&&bound.tid?.startsWith(graphPrefix)
               ?bound.tid.slice(graphPrefix.length):null;
-            const key=boundKey??(port&&finishOwner.node.tid?.startsWith(nodePrefix)
+            const studio75=fresh.loginom_build==='7.5.0-beta+build.8672';
+            const key=boundKey??(port&&finishOwner.node.tid?.startsWith(nodePrefix)&&(!studio75||!/[-@>]/.test(expected))
               ?finishOwner.node.tid.slice(nodePrefix.length)
-              :fresh.loginom_build==='7.5.0-beta+build.8672'?(expected.replace(/[&"'\\\s\x00-\x1F\x7F;@]/g,'_').replace(/,/g,'')||'_'):expected.replace(/\s/g,'_').replace(/,/g,''));
+              :studio75?(expected.replace(/[&"'\\\s\x00-\x1F\x7F;@]/g,'_').replace(/,/g,'')||'_'):expected.replace(/\s/g,'_').replace(/,/g,''));
             const exactBodies=fresh.ui.elements.filter(e=>e.graph_node?.part==='body'&&e.graph_node.node_label===key);
             const nativeBody=fresh.prepared_node_context?.verified===true&&fresh.prepared_node_context.surface==='graph'
               &&exactBodies.length===1&&exactBodies[0].tid===fresh.prepared_node_context.tid;

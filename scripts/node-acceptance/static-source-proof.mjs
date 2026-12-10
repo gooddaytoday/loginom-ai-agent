@@ -130,6 +130,7 @@ export async function observeStaticSources({load,graph,channelFor,account,reveal
 export async function verifyStaticSourceBytes({load,runtime,execute,sources,allowed,account,origin,build,output}){
  const {findNativeStorageRow}=await load('client/lib/text-export-output.mjs');
  const {makeArtifactDownloadCode}=await load('client/lib/executor.mjs');
+ const {storageTidSuffix}=await load('client/lib/storage-policy.mjs');
  const read=async options=>{
   const r=await runtime.observe(options);need(r.status==='SUCCEEDED','storage observation');
   const s=structuredClone(r.output);let cursor=s.page?.next_cursor,pages=0;
@@ -138,7 +139,7 @@ export async function verifyStaticSourceBytes({load,runtime,execute,sources,allo
  };
  const act=async(s,e,verb='click',extra={})=>{
   const ownFolder=verb==='double_click'&&s.file_storage?.directory==='/'&&e.label===account
-   &&e.tid===s.workflow_ref.prefix+';FileStorageForm;colName_'+account&&e.storage_entry?.kind==='folder';
+   &&e.tid===s.workflow_ref.prefix+';FileStorageForm;colName_'+storageTidSuffix(account,s.loginom_build)&&e.storage_entry?.kind==='folder';
   for(let attempt=0;attempt<2;attempt++){
    const r=await runtime.uiAct({verb,ref:e.ref,...extra},{operationId:'cold-source-nav-'+randomId(),observationId:s.observation_id});
    if(attempt===0&&ownFolder&&r.status==='NOT_APPLIED'&&r.phase==='preconditions'

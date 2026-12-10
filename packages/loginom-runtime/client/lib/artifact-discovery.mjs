@@ -527,7 +527,14 @@ export async function largeUploadNative(page, task) {
    if(b.deleteClicked)fail();
    const suffix=t.expected_build==='7.5.0-beta+build.8672'?(t.artifact.name.replace(/[&"'\\\s\x00-\x1F\x7F;-]/g,'_').replace(/,/g,'')||'_'):t.artifact.name.replace(/\s/g,'_').replace(/,/g,'');
    const tid=prefix+';FileStorageForm;colName_'+suffix,els=all(tid);
-   if(els.length!==1||!visible(els[0])||!b.grid.contains(els[0]))fail();
+   const ownRecords=(store.getRange?.()??[]).filter(r=>matches(r.data));
+   const rowEl=els[0]?.closest?.('.x-grid-item')??null;
+   const record=rowEl?component.getRecord?.(rowEl):null;
+   if(els.length!==1||!visible(els[0])||!b.grid.contains(els[0])
+     ||els[0].textContent?.trim()!==t.artifact.name
+     ||ownRecords.length!==1||!rowEl||!b.grid.contains(rowEl)
+     ||record!==ownRecords[0]||component.getNode?.(ownRecords[0])!==rowEl
+     ||ownRecords[0].internalId==null||rowEl.getAttribute?.('data-recordid')!==String(ownRecords[0].internalId))fail();
    return {clean:false,gesture:gesture(tid,'select')};
   }
   if(t.mode==='delete'){
