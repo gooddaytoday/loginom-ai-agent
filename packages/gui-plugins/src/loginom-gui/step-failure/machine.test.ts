@@ -137,3 +137,39 @@ test("a later verified save of the working copy closes an earlier unconfirmed st
   expect(current([step, next, save("refused", 4, "FAILED")])).toMatchObject({ failure: { id: "step-call" } })
   expect(current([step, next, save("saved", 4, "SUCCEEDED")])).toBeUndefined()
 })
+
+// A request the runtime refused before it ran changed nothing, and its next step tells the agent to correct it. The agent
+// does so in the same task, so a card would report a failure that the task's answer does not have.
+test("a refused request shows no failure card", () => {
+  const tool = (id: string, created: number, state: SessionMessageAssistantTool["state"]): SessionMessageInfo => ({
+    id,
+    type: "assistant",
+    agent: "build",
+    model: { id: "fixture", providerID: "test" },
+    time: { created, completed: created + 1 },
+    content: [{ type: "tool", id: id + "-call", name: "loginom_dock_node_apply",
+      time: { created, ran: created, completed: created + 1 }, state }],
+  })
+  const refused = tool("refused", 1, {
+    status: "error",
+    input: { operation_id: "baseline-result" },
+    error: { type: "tool.error", message: "REQUEST_REJECTED" },
+    metadata: { loginom: {
+      v: 1, operationId: "baseline-result", state: "settled", status: "NOT_APPLIED", phase: "request_rejected",
+      effectPossible: false, cleanupComplete: true,
+      step: { outcome: "not_applied", retryAvailable: true, persistence: "step_unsaved", save: null },
+      error: { code: "REQUEST_REJECTED", message: "Explicit union tables and prefixes required", source: "runtime" },
+    } },
+  })
+  const next = tool("next", 3, {
+    status: "completed",
+    input: { operation_id: "rewire-city" },
+    content: [{ type: "text", text: "SUCCEEDED" }],
+    metadata: { loginom: { v: 1, operationId: "rewire-city", state: "settled", status: "SUCCEEDED",
+      step: { outcome: "completed", retryAvailable: false, persistence: "unknown", save: null } } },
+  })
+  const current = (messages: SessionMessageInfo[]) => currentRecovery(recoveryHistory(messages), () => ({ kind: "idle" }))
+
+  expect(current([refused])).toBeUndefined()
+  expect(current([refused, next])).toBeUndefined()
+})

@@ -235,7 +235,9 @@ export function attemptsIn<Tool extends StepTool>(
     for (const { current, value, rejected } of calls) {
       const part = current.call
       if (rejected) {
-        if (writeFailure(current)) attempts.push(current)
+        // A request the runtime refused before it ran changed nothing, and its next step has the agent correct it.
+        const refused = value?.phase === "request_rejected" && value.step?.outcome === "not_applied"
+        if (!refused && writeFailure(current)) attempts.push(current)
         continue
       }
 
