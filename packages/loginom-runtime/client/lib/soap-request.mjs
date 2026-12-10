@@ -144,10 +144,12 @@ export async function soapWizardCapability(page,task,readContext){
   });
  },{name,column});
  const parts=path=>path.filter(segment=>!/^\d+$/.test(segment));
+ const undecorated=name=>name.replace(/-\d+$/,'');
+ const sameName=(observed,requested)=>observed===requested||undecorated(observed)===requested;
  const matches=(row,path)=>{
   const native=parts(row.path),requested=path.split('>');
   const tail=native.slice(-requested.length);
-  return tail.length===requested.length&&tail.every((v,i)=>v===requested[i]||v.replace(/-\d+$/,'')===requested[i]);
+  return tail.length===requested.length&&tail.every((v,i)=>sameName(v,requested[i]));
  };
  const expand=async(name,column)=>{
   const opened=new Set();
@@ -372,26 +374,54 @@ export async function soapWizardCapability(page,task,readContext){
    return (await tree(methodPage,'colChecker')).length>0;
   });
   const {service,port,binding:wsdlBinding,name}=task.operation;
-  const operationPath=[service,port,wsdlBinding,name].join('>');
   const methodPath=row=>{
    const path=[...row.path];
    path[path.length-1]=path.at(-1).replace(/\((?:inputoutput|input\s*,\s*output|input|output)\)(?=(?:-\d+)?$)/i,'');
    return path;
   };
-  const matchesOperation=row=>row.leaf&&matches({path:methodPath(row)},operationPath);
   const methodRows=await expand(methodPage,'colChecker');
-  const methods=methodRows.filter(matchesOperation);
+  const bindings=new Map();
+  for(const row of methodRows){
+   const path=parts(row.path).slice(0,-1),names=path.slice(-3);
+   if(!row.leaf||names.length!==3||!sameName(names[0],service)||!sameName(names[1],port))continue;
+   const key=JSON.stringify(path);
+   if(!bindings.has(key))bindings.set(key,{path,name:names[2],methods:[]});
+   bindings.get(key).methods.push(row);
+  }
+  const available=[...bindings.values()],metadata=await tree(methodPage,'colInfo');
+  const availableNames=available.slice(0,12).map(binding=>binding.name).join(', ')||'(none)';
+  const bindingVersion=binding=>{
+   const info=metadata.filter(row=>same(parts(row.path),binding.path));
+   need(info.length<=1,'WSDL binding information is ambiguous; available bindings: '+availableNames);
+   const hints=[...binding.methods.flatMap(row=>[row.hint,...row.protocols]),...info.flatMap(row=>[row.text,row.hint,...row.protocols])]
+    .map(hint=>hint.replace(/\bhttps?:\/\/[^\s]+/gi,''));
+   const versions=[...new Set(hints.flatMap(hint=>[...hint.matchAll(/(?:\bSOAP\s*|^)1[._ ]?([12])\b/gi)].map(match=>match[1])))];
+   need(versions.length<=1,'WSDL binding version is ambiguous; available bindings: '+availableNames);
+   return versions.length?'soap_1_'+versions[0]:undefined;
+  };
+  const wantedVersion=task.operation.soap_version??'soap_1_1';
+  let candidates,bindingName=wsdlBinding;
+  if(bindingName===undefined){
+   // The wizard may omit metadata for the default SOAP 1.1 variant.
+   candidates=available.filter(binding=>(bindingVersion(binding)??'soap_1_1')===wantedVersion);
+  }else{
+   candidates=available.filter(binding=>sameName(binding.name,bindingName));
+   // Loginom can show the port name at the binding level. Recognize the
+   // conventional WSDL "<name>Binding" spelling within this port only.
+   if(!candidates.length&&bindingName.endsWith('Binding')){
+    bindingName=bindingName.slice(0,-'Binding'.length);
+    candidates=available.filter(binding=>sameName(binding.name,bindingName));
+   }
+  }
+  need(candidates.length===1,'WSDL binding is missing or ambiguous: '+[service,port,wsdlBinding??'(omitted)'].join('>')+'; available bindings: '+availableNames);
+  const selectedBinding=candidates[0];
+  bindingName??=selectedBinding.name;
+  const operationPath=[service,port,bindingName,name].join('>');
+  const matchesOperation=row=>row.leaf&&matches({path:methodPath(row)},operationPath);
+  const methods=selectedBinding.methods.filter(matchesOperation);
   need(methods.length===1,'WSDL operation is missing or ambiguous: '+operationPath+'; visible paths: '+methodRows.slice(0,12).map(r=>parts(r.path).join('>')).join(', '));
   const method=methods[0];
-  const nativeBinding=parts(method.path).slice(0,-1);
-  const metadata=(await tree(methodPage,'colInfo')).filter(row=>same(parts(row.path),nativeBinding));
-  need(metadata.length<=1,'WSDL binding information is ambiguous');
-  const hints=[method.hint,...method.protocols,...metadata.flatMap(row=>[row.text,row.hint,...row.protocols])]
-   .map(hint=>hint.replace(/\bhttps?:\/\/[^\s]+/gi,''));
-  const versions=[...new Set(hints.flatMap(hint=>[...hint.matchAll(/(?:\bSOAP\s*|^)1[._ ]?([12])\b/gi)].map(match=>match[1])))];
-  need(versions.length<=1,'WSDL binding version is ambiguous');
-  const soap_version=versions.length?'soap_1_'+versions[0]:undefined;
-  const wantedVersion=task.operation.soap_version??'soap_1_1';
+  const soap_version=bindingVersion(selectedBinding);
   need((soap_version??'soap_1_1')===wantedVersion,
    'WSDL binding version differs or is unavailable for '+operationPath+'; requested '+wantedVersion+(soap_version?', observed '+soap_version:''));
   if(!method.checked)await click(method.checkbox??method.tid);
@@ -400,9 +430,9 @@ export async function soapWizardCapability(page,task,readContext){
    return selected.length===1&&matchesOperation(selected[0])?selected[0]:null;
   });
   const operationKeys=['service','port','binding','name'];
-  const requestedPath=[service,port,wsdlBinding,name];
+  const requestedPath=[service,port,bindingName,name];
   const observedOperation=Object.fromEntries(parts(methodPath(selectedMethod)).slice(-4).map((part,i)=>
-   [operationKeys[i],part===requestedPath[i]?part:part.replace(/-\d+$/,'')]));
+   [operationKeys[i],part===requestedPath[i]?part:undecorated(part)]));
   await advance('WSDLRequestWizard');
   const requestPage='WSDLRequestWizard';
   const readInputLinks=()=>tree(requestPage,'colRequestLink');

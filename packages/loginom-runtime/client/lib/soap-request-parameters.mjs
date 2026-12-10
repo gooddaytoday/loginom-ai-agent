@@ -18,12 +18,12 @@ export const soapResponseSchema=setting({
   mode:choice('unset','named'),
   zone_id:{...text(),description:'Native zone ID or label in named mode.'},
  },'Zone for SOAP date/time values without an offset.', ['mode']),
- repeat_parent_values:flag('Repeat parent values across child rows.'),
- xsd_validation:describedChoice(['relaxed','strict'],'Validate against the WSDL XSD in strict mode.'),
- composite_names:flag('Use compound technical names for XML output fields.'),
- composite_labels:flag('Use XML paths in output labels.'),
- label_separator:describedChoice(['dot','pipe','space','hyphen','underscore'],'Separator for enabled composite labels.'),
-},'Response and fault parsing.');
+ repeat_parent_values:flag('Defaults on. Set false only for a request to keep parent values on the first child row.'),
+ xsd_validation:describedChoice(['relaxed','strict'],'Defaults to relaxed. Use strict only if requested.'),
+ composite_names:flag('Defaults off. Enable only if compound technical names are requested.'),
+ composite_labels:flag('Loginom defaults on. Set false only if simple output labels are explicitly requested.'),
+ label_separator:describedChoice(['dot','pipe','space','hyphen','underscore'],'Defaults to dot. Change only with composite labels.'),
+},'Response and faults. Omit unrequested settings.');
 export const soapDiagnosticsSchema=setting({
  produce_error_descriptions:flag('ErrorDesc defaults on. Set false only if explicitly asked to remove it.'),
  produce_raw_output:flag('RawOutput defaults off. Set true only on an explicit request for raw response/XML.'),
@@ -41,7 +41,7 @@ export const soapDiagnosticsSchema=setting({
  },'Record requests, even in simulation.', ['mode']),
 },'Port 2 and execution options. Omit unrequested settings to retain their values.');
 const soapVersion=choice('soap_1_1','soap_1_2');
-const operation=object({service:text(),port:text(),binding:text(),name:text(),soap_version:soapVersion},['service','port','binding','name']);
+const operation=object({service:text(),port:text(),binding:text(),name:text(),soap_version:soapVersion},['service','port','name']);
 const referenceId={type:'string'};
 const fileRef=object({kind:choice('storage','verified_delivery'),server_source_ref:referenceId,artifact_id:referenceId,upload_operation_id:referenceId},['kind']);
 const fileSource=object({kind:choice('file'),source:fileRef});
@@ -65,7 +65,7 @@ const connection=object({
 },['name']);
 export const soapRequestParametersSchema=object({soap:{...object({
  connection,
- operation:{...operation,description:'Wizard tree names. Binding is the level under port. SOAP 1.1.'},
+ operation:{...operation,description:'Wizard names. Omit binding for a sole SOAP 1.1 variant. Otherwise use the level under port.'},
  request:object({kind:{type:'string',enum:requestKinds},group_field:{...text(),description:'Technical name of a String or Integer column on input 0.'},timezone:{type:'string',enum:timezones,description:'Request offset: omit, omit_date (Date only), always. Omission retains setting.'}},['kind']),
  input_mapping:{...list(object({path:text(512),field:text()})),description:'Map WSDL paths to technical field names.'},
  output_fields:{...fields,description:'Response leaves in native order. Use > between path segments.'},

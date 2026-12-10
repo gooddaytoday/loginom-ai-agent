@@ -21,18 +21,26 @@ const call=()=>({operation_id:'soap-test',contract_revision:'1.0.0',document_id:
 const admit=request=>validateNodeApplyRequest(request,createCandidateNodeSupport({targetOrigin:'https://app.loginom.ai',targetBuild:'7.4.2',
  storageDirectories:{packages:'/test/packages',inputs:'/test/inputs',exports:'/shared'}}).nodeApplyHandlers);
 
-function observedMethodPage({connected=false,pointerEvents='none',requestLink,indexColumn,inputField,pickerInitiallyOpen=false,settings,advanced={}}={}){
+function observedMethodPage({connected=false,pointerEvents='none',requestLink,indexColumn,inputField,pickerInitiallyOpen=false,settings,advanced={},bindings}={}){
  const root='MF;TF-1;WizrdMCF',method=root+';RequestMethodWizard',request=root+';WSDLRequestWizard',mouse=[];
  const connect=method+';btnConnect',operation=method+';colChecker_0>Countries>CountriesSoap>CountriesSoap>ListCountries(inputoutput)';
  const clear=request+';btnLinksDel',parameter=request+';colRequestLink_0>Сообщение:_input>Часть:_parameters>ListCountries';
  const element=tid=>({id:tid,getAttribute:key=>key==='data-tid'?tid:null,contains:()=>true});
  const wizard=element(root),view=element(method),tree=element(method+';trpServices');
  const row={querySelectorAll:()=>[]};
- let selected=false,connecting=false,now=0;
+ let selected,connecting=false,now=0;
  const cell=tid=>Object.assign(element(tid),{checkVisibility:()=>true,closest:selector=>selector==='[data-recordid]'?row:null,
-  matches:()=>false,querySelector:()=>tid===operation&&selected,textContent:''});
- const services=[cell(operation),cell(operation.replaceAll('CountriesSoap','CountriesSoap12'))];
- view.querySelectorAll=()=>connected?services:[];
+  matches:()=>false,querySelector:()=>tid===selected,textContent:''});
+ const methodOptions=bindings?.map(({name,info,operation:methodName='ListCountries'})=>{
+  const path='0>Countries>CountriesSoap>'+name;
+  const methodCell=cell(method+';colChecker_'+path+'>'+methodName+'(inputoutput)');
+  const infoCell=cell(method+';colInfo_'+path);
+  infoCell.textContent=info??'';
+  return {methodCell,infoCell};
+ });
+ const services=methodOptions?.map(option=>option.methodCell)??[cell(operation),cell(operation.replaceAll('CountriesSoap','CountriesSoap12'))];
+ view.querySelectorAll=selector=>connected?(bindings&&selector.includes('colInfo_')
+  ?[...new Map(methodOptions.map(({infoCell})=>[infoCell.id,infoCell])).values()]:services):[];
  const requestView=element(request),mappingCell=cell(parameter);
  const editor=element(request+';celleditor;combo'), trigger=editor.id+';trg_picker';
  const option=element(editor.id+';boundlist;item-17');
@@ -155,7 +163,7 @@ function observedMethodPage({connected=false,pointerEvents='none',requestLink,in
    mouse.push(tid);
    if(advancedClicks.has(tid)){advancedClicks.get(tid)();return;}
    if(tid===connect){connecting=true;return;}
-   if(tid===operation){assert.equal(connected,true);selected=true;return;}
+   if(services.some(cell=>cell.id===tid)){assert.equal(connected,true);selected=tid;return;}
    if(tid===clear){requestLink={text:'не связано',unbound:true};return;}
    if(tid===trigger){expanded=!expanded;return;}
    if(tid===option.id){requestLink={text:source.data.DisplayName,unbound:false,nativeBinding:source.data.Name};editing=false;expanded=false;return;}
@@ -168,7 +176,7 @@ function observedMethodPage({connected=false,pointerEvents='none',requestLink,in
    if(tid===extraView.id+';rbComplex;DisplayEl'){grouped=true;return;}
    if(tid===group.id+';trg_picker'){groupOpen=true;return;}
    if(tid===groupOption.id){groupSelection=source;groupOpen=false;return;}
-   assert.equal(tid,root+';btnNext');assert.equal(selected,true);
+   assert.equal(tid,root+';btnNext');assert.ok(selected);
    if(settings){const pages=[view,requestView,outputView,faultView,headersView,extraView,doneView];activeView=pages[pages.indexOf(activeView)+1];return;}
    if(activeView===requestView)throw Error('reached response settings');
    if(requestLink){activeView=requestView;return;}
@@ -289,6 +297,38 @@ test('SOAP lists observed methods when the requested WSDL operation is unknown',
  const {run,mouse}=observedMethodPage({connected:true,settings:{operation:{service:'Countries',port:'CountriesSoap',binding:'CountriesSoap',name:'Unknown'}}});
  assert.match((await run()).error,/Unknown; visible paths: .*ListCountries/);
  assert.deepEqual(mouse,[]);
+});
+
+for(const [title,requested,bindings,selected] of [
+ ['normalizes a WSDL Binding suffix', 'CountriesSoapBinding', [{name:'CountriesSoap'}], 'CountriesSoap'],
+ ['retains a numeric suffix in the native binding name', 'CountriesSoap-5Binding', [{name:'CountriesSoap-5'}], 'CountriesSoap-5'],
+ ['omits binding for a sole native default', undefined, [{name:'CountriesSoap'}], 'CountriesSoap'],
+ ['omits binding when only one variant supports SOAP 1.1', undefined,
+  [{name:'OtherSoap',info:'SOAP 1.2'},{name:'CountriesSoap',info:'SOAP 1.1'}], 'CountriesSoap'],
+ ['counts a binding once when it exposes multiple methods', undefined,
+  [{name:'CountriesSoap',info:'SOAP 1.1'},{name:'CountriesSoap',info:'SOAP 1.1',operation:'ListCurrencies'}], 'CountriesSoap'],
+ ['rejects multiple supported bindings before choosing the method', undefined,
+  [{name:'CountriesSoap'},{name:'SecondSoap',operation:'ListCurrencies'}]],
+ ['rejects ambiguous normalized aliases', 'CountriesSoapBinding', [{name:'CountriesSoap'},{name:'CountriesSoap-1'}]],
+ ['rejects an unrelated binding name', 'UnknownBinding', [{name:'CountriesSoap'}]],
+ ['rejects an omitted binding when all variants are SOAP 1.2', undefined, [{name:'CountriesSoap',info:'SOAP 1.2'}]],
+])test('SOAP '+title,async()=>{
+ const operation={service:'Countries',port:'CountriesSoap',name:'ListCountries',...(requested===undefined?{}:{binding:requested})};
+ const {run,mouse}=observedMethodPage({connected:true,bindings,settings:{operation,output_fields:[]}});
+ const result=await run();
+ if(selected){
+  assert.equal(result.verified,true,result.error);
+  assert.equal(result.configuration.operation.binding,selected);
+ }else{
+  assert.match(result.error,/binding is missing or ambiguous: .*available bindings: .*CountriesSoap/);
+  assert.deepEqual(mouse,[]);
+ }
+});
+
+test('SOAP operation binding is optional at admission',()=>{
+ const r=call();
+ delete r.parameters.soap.operation.binding;
+ assert.doesNotThrow(()=>admit(r));
 });
 
 test('SOAP reads existing advanced options, skips equal flags and reports the native zone ID',async()=>{
