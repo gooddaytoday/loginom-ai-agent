@@ -106,9 +106,13 @@ async function cloneNode(page,task,readGraph,sameGraph,inspectSurface,types) {
     });
     let selection=await until(()=>inspect('select'));
     if (selection.offscreen) {
+      const alreadySelected=selection.single;
       await until(()=>inspect('reveal'));
-      if (!sameGraph(before,(await until(read)).graph)) throw Error('The graph changed while revealing the requested node');
+      const revealed=await until(read);
+      if (!sameGraph(before,revealed.graph)) throw Error('The graph changed while revealing the requested node');
+      if (alreadySelected && !revealed.sourceSelected) throw Error('The selected node changed while revealing it');
       selection=await selectable();
+      if (alreadySelected && !selection.single) throw Error('The selected node changed while revealing it');
     }
     if (!selection.single) {
       if (selection.multiple) {
@@ -330,11 +334,23 @@ function inspectSurface({task,control}) {
   }
   if (!node) return refuse('The requested node is unavailable');
   if (!bound) return unavailable();
+  const menuPoint=()=>{
+    if (!visible(body)) return null;
+    const box=body.getBoundingClientRect(), canvas=graph.container.getBoundingClientRect();
+    // A node's hover controls can cover its center. Only use a hit on its native body.
+    for (const dx of [.5,.1,.9,.25,.75]) for (const dy of [.5,.1,.9,.25,.75]) {
+      const x=box.x+box.width*dx, y=box.y+box.height*dy, hit=document.elementFromPoint(x,y);
+      if (body.contains(hit) && hit?.closest('[data-tid]')===body
+        && graph.getCellAt(x-canvas.x+graph.container.scrollLeft,y-canvas.y+graph.container.scrollTop)===node.FCell)
+        return {x,y};
+    }
+    return null;
+  };
   if (control==='select' || control==='reveal') {
     const selectedState=single ? {single:true} : null;
     if (single) {
       const [button,...others]=exact(cloneTid);
-      if (!button || others.length || visible(button)) return selectedState;
+      if (!button || others.length || visible(button) || menuPoint()) return selectedState;
     }
     if (graph.cellEditor?.editingCell) return selectedState;
     const p=single ? null : point(body);
@@ -344,16 +360,13 @@ function inspectSurface({task,control}) {
       const left=Math.max(canvas.x,0), right=Math.min(canvas.x+canvas.width,innerWidth);
       const top=Math.max(canvas.y,0), bottom=Math.min(canvas.y+canvas.height,innerHeight);
       const x=box.x+box.width/2, y=box.y+box.height/2;
-      const inView=single
-        ? box.x<right && box.x+box.width>left && box.y<bottom && box.y+box.height>top
-        : x>=left && x<right && y>=top && y<bottom;
-      if (left>=right || top>=bottom || inView) return selectedState;
+      if (left>=right || top>=bottom || !single && x>=left && x<right && y>=top && y<bottom) return selectedState;
       // Scroll the owned canvas before rechecking the GUID and opening its menu or selecting it.
       if (control==='reveal') {
         graph.container.scrollLeft+=x-(left+right)/2;
         graph.container.scrollTop+=y-(top+bottom)/2;
       }
-      return {offscreen:true};
+      return {offscreen:true,single};
     }
     if (selected.length<2) return {point:p,empty:!selected.length};
     const box=graph.container.getBoundingClientRect();
@@ -411,16 +424,8 @@ function inspectSurface({task,control}) {
       || component!==model.Items?.btnClone || component.disabled!==false || component.scope!==model
       || typeof handler!=='function' || handler!==native.OnCloneNode) return unavailable();
     if (!visible(button)) {
-      if (!visible(body)) return unavailable();
-      const box=body.getBoundingClientRect(), canvas=graph.container.getBoundingClientRect();
-      // A node's hover controls can cover its center. Only use a hit on its native body.
-      for (const dx of [.5,.1,.9,.25,.75]) for (const dy of [.5,.1,.9,.25,.75]) {
-        const x=box.x+box.width*dx, y=box.y+box.height*dy, hit=document.elementFromPoint(x,y);
-        if (body.contains(hit) && hit?.closest('[data-tid]')===body
-          && graph.getCellAt(x-canvas.x+graph.container.scrollLeft,y-canvas.y+graph.container.scrollTop)===node.FCell)
-          return {menuPoint:{x,y}};
-      }
-      return unavailable();
+      const p=menuPoint();
+      return p ? {menuPoint:p} : unavailable();
     }
     if (!point(button) || Date.now()>=task.deadline) return unavailable();
     return dispatchResult(handler.call(model,component));

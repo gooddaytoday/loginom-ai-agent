@@ -43,7 +43,7 @@ function bindPortKind(link,kind) {
 }
 
 async function exerciseClone(t,{fault,kind='filter',limits,offscreen=false,finalReadMs,deliveryMs=0,alternatePorts=false,afterSave,
-  contextMenu=kind==='savedFilter'}={}) {
+  contextMenu=kind==='savedFilter',changeOnScroll}={}) {
   const example=cases[kind];
   const savedFilter=kind==='savedFilter';
   const {page,tid,node,byTid,model,input,body}=scriptGraphFixture(example.label,'bg-vendor-icon-'+example.icon);
@@ -113,7 +113,7 @@ async function exerciseClone(t,{fault,kind='filter',limits,offscreen=false,final
     }
   }
   if (limits) fillGraph(page,model,byTid,limits);
-  const {clicks,menuOpens,handlerCalls,decisionReads,holdServerProgress,releaseServerProgress}=installNativeClone(page,model,byTid,node,tid,
+  const {clicks,menuOpens,handlerCalls,decisionReads,holdServerProgress,releaseServerProgress,setSelection}=installNativeClone(page,model,byTid,node,tid,
     {fault,example,finalReadMs,contextMenu});
   // Dock and the native browser fixture share the same operation clock.
   if (finalReadMs!==undefined) t.mock.method(Date,'now',page.context.Date.now);
@@ -124,8 +124,10 @@ async function exerciseClone(t,{fault,kind='filter',limits,offscreen=false,final
     const box=body.getBoundingClientRect();
     await page.mouse.click(box.x+10,box.y+10);
   }
+  const atEdge=offscreen==='partial' || offscreen==='manual scroll';
+  const scrolls=[];
   if (offscreen) {
-    body.box.x=node.FCell.geometry.x=1100;
+    body.box.x=node.FCell.geometry.x=atEdge ? 996 : 1100;
     const hit=page.document.elementFromPoint.bind(page.document);
     page.document.elementFromPoint=(x,y)=>x>=0 && x<page.context.innerWidth ? hit(x,y) : null;
     let scrollLeft=0;
@@ -133,14 +135,18 @@ async function exerciseClone(t,{fault,kind='filter',limits,offscreen=false,final
     Object.defineProperty(graph.container,'scrollLeft',{
       get:()=>scrollLeft,
       set:x=>{
+        scrolls.push(x-scrollLeft);
         for (const element of graph.container.descendants()) element.box.x-=x-scrollLeft;
         scrollLeft=x;
         if (offscreen==='guid changed') node.FGuid='replacement';
+        changeOnScroll?.({page,graph,node,setSelection,other:byTid.get(prefix+example.inputs[0][0])});
       },
     });
     if (savedFilter) {
       assert.deepEqual(graph.getSelectionCells(),[node.FCell]);
-      assert.ok(body.getBoundingClientRect().x>=page.context.innerWidth);
+      const {x,width}=body.getBoundingClientRect();
+      assert.equal(width,100);
+      assert.equal(Math.max(0,page.context.innerWidth-x),atEdge ? 4 : 0);
     }
     if (offscreen==='manual scroll') graph.container.scrollLeft=300;
   }
@@ -478,6 +484,21 @@ async function exerciseClone(t,{fault,kind='filter',limits,offscreen=false,final
       return;
     }
     const result=(await clone('clone')).structuredContent;
+    if (atEdge) {
+      const copies=model.FDiagram.FNodes.FCollection.length-before.nodes.length;
+      t.diagnostic(JSON.stringify({status:result.status,effectPossible:result.effect_possible,scrolls,
+        menuOpens:menuOpens.length,cloneCalls:handlerCalls.length,copies}));
+      if (changeOnScroll) {
+        assert.deepEqual({status:result.status,effectPossible:result.effect_possible,menuOpens,handlerCalls,copies},
+          {status:'NOT_APPLIED',effectPossible:false,menuOpens:[],handlerCalls:[],copies:0});
+        assert.equal(scrolls.length,1);
+        assert.deepEqual(clicks,[]);
+        return;
+      }
+      assert.deepEqual({status:result.status,menuOpens:menuOpens.length,cloneCalls:handlerCalls.length,copies},
+        {status:'SUCCEEDED',menuOpens:1,cloneCalls:1,copies:1});
+      assert.equal(scrolls.length,1);
+    }
     if (contextMenu) {
       if (savedFilter && offscreen && result?.status==='NOT_APPLIED') {
         const after=await observe();
@@ -744,8 +765,25 @@ test('SCN-07 LAB-4389 clones the saved PackageName Filter with the toolbar hidde
   async t=>exerciseClone(t,{kind:'savedFilter'}));
 test('SCN-07 reveals the already selected offscreen Filter for Clone through the node menu',
   async t=>exerciseClone(t,{kind:'savedFilter',offscreen:true}));
-test('SCN-07 clones the already selected offscreen Filter after manual scroll',
+test('SCN-07 reveals the selected Filter with only four pixels visible before opening its menu',
+  async t=>exerciseClone(t,{kind:'savedFilter',offscreen:'partial'}));
+test('SCN-07 clones the same four-pixel Filter after a manual scroll',
   async t=>exerciseClone(t,{kind:'savedFilter',offscreen:'manual scroll'}));
+for (const [changed,changeOnScroll] of Object.entries({
+  'package path':({page})=>{
+    page.context.__loginomDockPreparationV1.receipts.get('open').packageNode.PackageFileName='/fixture/Other.lgp';
+  },
+  workflow:({page})=>{
+    const active=page.app.Application.FInstance.FMainForm.FItems.Workspace.getActiveTab();
+    active.Controller.Node.data.node=new page.app.WorkFlowTreeNode();
+  },
+  GUID:({node})=>{node.FGuid='replacement';},
+  selection:({setSelection,other})=>{setSelection([other.FCell]);},
+  'native cell under the point':({graph,other})=>{graph.getCellAt=()=>other.FCell;},
+})) {
+  test('SCN-07 refuses Clone if revealing the four-pixel Filter changes the '+changed,
+    async t=>exerciseClone(t,{kind:'savedFilter',offscreen:'partial',changeOnScroll}));
+}
 for (const fault of ['missing menu command','duplicate menu command','disabled menu command','foreign menu handler',
   'stale menu selection','stale menu package path','pre-existing menu']) {
   test('SCN-07 refuses Clone with '+fault, async t=>exerciseClone(t,{kind:'savedFilter',fault}));
@@ -1065,5 +1103,6 @@ function installNativeClone(page,model,byTid,node,tid,{fault,example,finalReadMs
     graph.getCellAt=()=>node.FCell;
     if (fault==='pre-existing menu') page.add('div','mn','',{x:720,y:260,width:120,height:50});
   }
-  return {clicks,menuOpens,handlerCalls,decisionReads,holdServerProgress,releaseServerProgress};
+  return {clicks,menuOpens,handlerCalls,decisionReads,holdServerProgress,releaseServerProgress,
+    setSelection:cells=>{selected=cells;}};
 }
