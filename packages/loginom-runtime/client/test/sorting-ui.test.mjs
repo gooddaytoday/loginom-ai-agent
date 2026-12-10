@@ -141,4 +141,11 @@ test('Studio 7.5 refuses sorting max_threads trg_picker moved outside its regist
  assert.deepEqual(page.events,[]);
  assert.equal((await page.observe()).ui.elements.some(e=>e.wizard_combo?.kind==='picker'),false);
  assert.ok(fields.cbxMaxThreadCount.owner.parentElement);
+ // Detached chkLocaleAware DisplayEl with aria-checked outside SortingColumnCollection must not expose set_checked.
+ const detachedLocale=page.add('span','MF;TF-1;WizrdMCF;SortingWizard;chkLocaleAware;ValueControl;DisplayEl','',{x:10,y:170,width:20,height:20},form);
+ detachedLocale.attrs.class='x-form-checkbox';detachedLocale.attrs.role='checkbox';detachedLocale.attrs['aria-checked']='true';
+ const localeSnap=await page.observe();
+ const localeEl=localeSnap.ui.elements.find(e=>e.tid==='MF;TF-1;WizrdMCF;SortingWizard;chkLocaleAware;ValueControl;DisplayEl');
+ assert.equal(localeEl?.allowed_actions.includes('set_checked')??false,false);
+ assert.equal(localeEl?.signature?.check_state??null,null);
 });

@@ -3588,12 +3588,13 @@ function readRenderedInputMapping(observation) {
       // E2E wizard.ts:425-455 and app_consts.ts:245: exact owner tid and
       // x-form-cb-checked are Loginom's Ext checkbox state, not input.value.
       const tid=getTid(element),ownerTid=tid?.replace(/;(?:Display|Input)El$/,'');
+      const sortingLocaleCheck=wizard.stage==='sorting'&&studio75Tid&&ownerTid===wizard.root_tid+';SortingWizard;chkLocaleAware;ValueControl';
       if (ownerTid!==tid && element.matches('.x-form-checkbox,.x-form-radio')) {
         const owners=tids.get(ownerTid)??[];
-        const sortingOwned=!(wizard.stage==='sorting'&&studio75Tid&&ownerTid===wizard.root_tid+';SortingWizard;chkLocaleAware;ValueControl')||!!booleanBindingOwner?.contains(owners[0]);
-        if (owners.length===1 && sortingOwned && owners[0].contains(element)) return {kind:element.matches('.x-form-radio')?'radio':'checkbox',
+        if (owners.length===1 && (!sortingLocaleCheck || !!booleanBindingOwner?.contains(owners[0])) && owners[0].contains(element)) return {kind:element.matches('.x-form-radio')?'radio':'checkbox',
           checked:owners[0].classList.contains('x-form-cb-checked'),indeterminate:false,source:'loginom_ext',owner_ref:refOf(owners[0])};
       }
+      if (sortingLocaleCheck) return null;
       const value=element.getAttribute('aria-checked');
       if (['checkbox','radio'].includes(role) && ['true','false','mixed'].includes(value)) return {kind:role,checked:value==='mixed'?null:value==='true',indeterminate:value==='mixed',source:'aria'};
       return null;
