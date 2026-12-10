@@ -110,10 +110,20 @@ export async function findNativeStorageRow({name,read,roots,ready,act,guard}) {
   if(binding===null)binding=value;else need(value===binding,'Export search folder changed');
  };
  const table=()=>ready(async()=>{const r=await roots();const es=r.ui.elements.filter(e=>e.tid===r.workflow_ref?.prefix+';FileStorageForm;pnlFileStorage;tbl');need(es.length<=1,'Export table ambiguous');return es.length?read({root_ref:es[0].ref}):r;},s=>s.file_storage?.status==='observed');
+ const issuedRow=s=>{
+  const matches=s.ui.elements.filter(e=>e.tid===s.workflow_ref?.prefix+suffix);
+  need(matches.length<=1,'Export file row is ambiguous');
+  return matches[0];
+ };
+ const readRow=async row=>{
+  const found=await read({root_ref:row.ref,storage_name:name});
+  bind(found);
+  need(issuedRow(found)?.label===name,'Export file name changed');
+  return found;
+ };
  guard();
- const initial=await read({discover_roots:true,storage_name:name});
- const issued=initial.ui.elements.filter(e=>e.tid===initial.workflow_ref?.prefix+suffix);need(issued.length<=1,'Export file row is ambiguous');
- if(issued.length){const found=await read({root_ref:issued[0].ref,storage_name:name});bind(found);need(found.ui.elements.filter(e=>e.tid===found.workflow_ref.prefix+suffix&&e.label===name).length===1,'Export file name changed');return found;}
+ const initial=issuedRow(await read({discover_roots:true,storage_name:name}));
+ if(initial)return readRow(initial);
  let s=await table();bind(s);
  // Loginom 7.4.2 Files has no name filter (LAB-1872). Approach the target's
  // native place without the per-step row lookup: each gesture is issued from
@@ -148,11 +158,12 @@ export async function findNativeStorageRow({name,read,roots,ready,act,guard}) {
  // The operation deadline still bounds the whole search through guard().
  for(let step=jumps;step<=EXPORT_SEARCH_SCROLLS;step++){
   guard();
-  const r=await read({discover_roots:true,storage_name:name});
-  const matches=r.ui.elements.filter(e=>e.tid===r.workflow_ref?.prefix+suffix);
-  need(matches.length<=1,'Export file row is ambiguous');
-  if(matches.length){const found=await read({root_ref:matches[0].ref,storage_name:name});bind(found);need(found.ui.elements.filter(e=>e.tid===found.workflow_ref.prefix+suffix&&e.label===name).length===1,'Export file name changed');return found;}
+  const row=issuedRow(await read({discover_roots:true,storage_name:name}));
+  if(row)return readRow(row);
   s=await table();bind(s);
+  // The target can render between discovery and the table read.
+  const rendered=issuedRow(s);
+  if(rendered?.interaction?.state==='point_observed')return readRow(rendered);
   const anchors=s.ui.elements.filter(e=>e.tid?.startsWith(s.workflow_ref.prefix+';FileStorageForm;colName_')&&e.scroll&&e.allowed_actions.includes('scroll')&&e.interaction?.state==='point_observed');
   if(!anchors.length)throw unavailable(s,'no_scroll_owner');
   const e=anchors[0],scroll=e.scroll;

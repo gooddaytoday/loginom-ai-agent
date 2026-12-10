@@ -638,6 +638,32 @@ for(const fault of [null,'document','workflow'])test('empty workspace toolbar di
  if(fault)assert.match(result.error.message,/toolbar owner changed/);
 });
 
+test('delivery opens a visible folder found in the table after exact discovery misses it',async()=>{
+ const f=fixture(),observe=f.runtime.observe;
+ f.runtime.observe=async options=>{
+  const result=await observe(options),s=result.output;
+  if(s.file_storage.directory!=='/')return result;
+  if(!options.rootRef){
+   s.ui.elements=options.storageName?[]:s.ui.elements.filter(e=>!e.storage_entry);
+   delete s.active_tab_ref;
+   delete s.file_storage;
+  }else if(options.rootRef.endsWith(';NavigationBar;NavigationPanel')){
+   s.ui.elements=s.ui.elements.filter(e=>!e.storage_entry);
+  }else if(options.rootRef.endsWith(';colName_user')){
+   s.ui.elements=s.ui.elements.filter(e=>e.tid.endsWith(';colName_user'));
+  }else{
+   const folder=s.ui.elements.find(e=>e.tid.endsWith(';colName_user'));
+   folder.interaction={state:'point_observed'};
+  }
+  return result;
+ };
+ const result=await f.service.deliver(request);
+ assert.equal(result.outcome.status,'SUCCEEDED',JSON.stringify(result));
+ assert.deepEqual(f.calls,['double_click','double_click','upload','inspect','verify','inspect']);
+ assert.equal(result.outcome.bytes,f.artifact.bytes);
+ assert.equal(result.outcome.sha256,f.artifact.sha256);
+});
+
 test('an inaccessible input folder reports an admitted artifact and never uploads',async()=>{
  const f=fixture(),observe=f.runtime.observe;
  f.runtime.observe=async options=>{
