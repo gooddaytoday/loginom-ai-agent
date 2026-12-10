@@ -220,6 +220,7 @@ function inspectSurface({task,control}) {
   const tree=card?.Controller?.Node?.data?.node;
   const prefix=request.workflow_ref.prefix;
   const graphPrefix=prefix+';Graph;';
+  const cloneTid=prefix+';ModelForm;btnClone';
   const exact=tid=>[...document.querySelectorAll('[data-tid='+JSON.stringify(tid)+']')];
   const tabs=exact(request.workflow_ref.tab_tid);
   if (Date.now()>=task.deadline || location.origin!==task.origin || location.pathname!==task.pathname
@@ -330,17 +331,24 @@ function inspectSurface({task,control}) {
   if (!node) return refuse('The requested node is unavailable');
   if (!bound) return unavailable();
   if (control==='select' || control==='reveal') {
-    if (single) return {single:true};
-    if (graph.cellEditor?.editingCell) return null;
-    const p=point(body);
+    const selectedState=single ? {single:true} : null;
+    if (single) {
+      const [button,...others]=exact(cloneTid);
+      if (!button || others.length || visible(button)) return selectedState;
+    }
+    if (graph.cellEditor?.editingCell) return selectedState;
+    const p=single ? null : point(body);
     if (!p) {
-      if (!visible(body)) return null;
+      if (!visible(body)) return selectedState;
       const canvas=graph.container.getBoundingClientRect(), box=body.getBoundingClientRect();
       const left=Math.max(canvas.x,0), right=Math.min(canvas.x+canvas.width,innerWidth);
       const top=Math.max(canvas.y,0), bottom=Math.min(canvas.y+canvas.height,innerHeight);
       const x=box.x+box.width/2, y=box.y+box.height/2;
-      if (left>=right || top>=bottom || x>=left && x<right && y>=top && y<bottom) return null;
-      // Scroll the owned canvas as in node placement. Selection needs a fresh GUID and hit test.
+      const inView=single
+        ? box.x<right && box.x+box.width>left && box.y<bottom && box.y+box.height>top
+        : x>=left && x<right && y>=top && y<bottom;
+      if (left>=right || top>=bottom || inView) return selectedState;
+      // Scroll the owned canvas before rechecking the GUID and opening its menu or selecting it.
       if (control==='reveal') {
         graph.container.scrollLeft+=x-(left+right)/2;
         graph.container.scrollTop+=y-(top+bottom)/2;
@@ -397,7 +405,7 @@ function inspectSurface({task,control}) {
       }
       return result;
     }
-    const [button,...others]=exact(prefix+';ModelForm;btnClone');
+    const [button,...others]=exact(cloneTid);
     const component=button && ext?.getCmp?.(button.id), handler=component?.handler;
     if (menus.length || !button || others.length || !form.contains(button) || !component || component.el?.dom!==button
       || component!==model.Items?.btnClone || component.disabled!==false || component.scope!==model

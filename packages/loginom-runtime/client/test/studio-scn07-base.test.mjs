@@ -120,6 +120,10 @@ async function exerciseClone(t,{fault,kind='filter',limits,offscreen=false,final
   t.after(()=>assert.equal(clicks.filter(click=>click==='save'||click==='save as').length,0));
   const graph=model.FDiagram.FmxGraph;
   const alternate=alternatePorts && useAlternatePorts(page,model);
+  if (savedFilter) {
+    const box=body.getBoundingClientRect();
+    await page.mouse.click(box.x+10,box.y+10);
+  }
   if (offscreen) {
     body.box.x=node.FCell.geometry.x=1100;
     const hit=page.document.elementFromPoint.bind(page.document);
@@ -134,6 +138,11 @@ async function exerciseClone(t,{fault,kind='filter',limits,offscreen=false,final
         if (offscreen==='guid changed') node.FGuid='replacement';
       },
     });
+    if (savedFilter) {
+      assert.deepEqual(graph.getSelectionCells(),[node.FCell]);
+      assert.ok(body.getBoundingClientRect().x>=page.context.innerWidth);
+    }
+    if (offscreen==='manual scroll') graph.container.scrollLeft=300;
   }
   const scope={scope:'graph'};
   const release=JSON.parse(await readFile(new URL('../../../product/loginom-release.json',import.meta.url),'utf8'));
@@ -209,8 +218,6 @@ async function exerciseClone(t,{fault,kind='filter',limits,offscreen=false,final
     initialState.package_ref={path,read_only:false};
     draft.packageNode.PackageFileName=draft.boundPackagePath=path;
     draft.packageNode.PackageName='Filter';
-    const box=body.getBoundingClientRect();
-    await page.mouse.click(box.x+10,box.y+10);
   }
   const savedPath='/worker/SCN07/Filter.lgp';
   let rename,saveCount=0;
@@ -472,7 +479,14 @@ async function exerciseClone(t,{fault,kind='filter',limits,offscreen=false,final
     }
     const result=(await clone('clone')).structuredContent;
     if (contextMenu) {
-      t.diagnostic(JSON.stringify({result,menuOpens,clicks}));
+      if (savedFilter && offscreen && result?.status==='NOT_APPLIED') {
+        const after=await observe();
+        assert.deepEqual(after.nodes,before.nodes);
+        assert.deepEqual(after.links,before.links);
+        assert.deepEqual(nativeLinks(),nativeBefore);
+        t.diagnostic('The original graph is unchanged after Clone was refused');
+      }
+      t.diagnostic(JSON.stringify({result,menuOpens,clicks,scrollLeft:graph.container.scrollLeft}));
       assert.deepEqual(menuOpens,fault==='pre-existing menu'?[]:[requestedNodeId]);
     }
     if (contextMenu && ['missing menu command','duplicate menu command','disabled menu command','foreign menu handler',
@@ -589,7 +603,9 @@ async function exerciseClone(t,{fault,kind='filter',limits,offscreen=false,final
     assert.equal(result?.status,'SUCCEEDED',JSON.stringify({result,clicks}));
     assert.deepEqual((await clone('clone')).structuredContent,result);
     if (recovering.includes(fault)) assert.ok(page.elapsed>=160);
-    if (offscreen) assert.ok(graph.container.scrollLeft>0);
+    if (offscreen==='manual scroll') assert.equal(graph.container.scrollLeft,300);
+    else if (offscreen) assert.ok(graph.container.scrollLeft>0);
+    else if (contextMenu) assert.equal(graph.container.scrollLeft,0);
     assert.deepEqual(model.FDiagram.FmxGraph.getSelectionCells(),[node.FCell],
       'the original node must be the only selection when Clone completes');
     const after=await observe();
@@ -616,6 +632,7 @@ async function exerciseClone(t,{fault,kind='filter',limits,offscreen=false,final
     }
     assert.deepEqual([...after.links].sort(),[...originalLinks,...newLinks].sort());
     if (contextMenu) {
+      assert.deepEqual(handlerCalls,[requestedNodeId]);
       const newNativeLinks=example.inputs.map(([source,output,input])=>
         ['cloned-link-'+input,byTid.get(prefix+source).FGuid,output,cloned.FGuid,input]);
       assert.deepEqual(nativeLinks(),[...nativeBefore,...newNativeLinks]);
@@ -725,6 +742,10 @@ test('SCN-07 rejects the deletion of Left:2 → Join:0 before the decision read 
 test('SCN-07 duplicates a configured filter and its incoming link in user-v1', async t=>exerciseClone(t));
 test('SCN-07 LAB-4389 clones the saved PackageName Filter with the toolbar hidden and the node menu available',
   async t=>exerciseClone(t,{kind:'savedFilter'}));
+test('SCN-07 reveals the already selected offscreen Filter for Clone through the node menu',
+  async t=>exerciseClone(t,{kind:'savedFilter',offscreen:true}));
+test('SCN-07 clones the already selected offscreen Filter after manual scroll',
+  async t=>exerciseClone(t,{kind:'savedFilter',offscreen:'manual scroll'}));
 for (const fault of ['missing menu command','duplicate menu command','disabled menu command','foreign menu handler',
   'stale menu selection','stale menu package path','pre-existing menu']) {
   test('SCN-07 refuses Clone with '+fault, async t=>exerciseClone(t,{kind:'savedFilter',fault}));
