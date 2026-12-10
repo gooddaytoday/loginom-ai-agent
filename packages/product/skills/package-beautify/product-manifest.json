@@ -49,8 +49,8 @@
     },
     {
       "path": "references/diagrams.md",
-      "size": 187224,
-      "sha256": "cff7aeabb12a746b70aa7fc79b7dfd685fd43a701c7931a832d0987d425b7c8a"
+      "size": 187817,
+      "sha256": "848c238f58bb96a83aa64cc9fb5dcfdb7f1512e965dd823b754b491daa36cb36"
     },
     {
       "path": "references/diagrams/archive-decisions.mmd",
@@ -99,8 +99,8 @@
     },
     {
       "path": "references/diagrams/full-process.mmd",
-      "size": 31542,
-      "sha256": "c87cb634aa3b5fee4f7a5e3a5fd32e7990c58dee2791f97ef111905d1aad0d36"
+      "size": 32015,
+      "sha256": "57be318eaa2a80e68482b8e6d491350a6e73b754232d053f80fb94200851c908"
     },
     {
       "path": "references/diagrams/graph-projections.mmd",
@@ -169,8 +169,8 @@
     },
     {
       "path": "references/diagrams/workflow.mmd",
-      "size": 8744,
-      "sha256": "ab2024491067871b393593060bb14c77386e1ddf98cb7dd8501d4a73cf877a35"
+      "size": 8864,
+      "sha256": "745e57f6e81175da929061bbad0e31539147a0af8d966854ba2adccc33f42733"
     },
     {
       "path": "references/export-completion.md",
@@ -214,8 +214,8 @@
     },
     {
       "path": "references/product-runtime.md",
-      "size": 13967,
-      "sha256": "aca27c7b1acf7d04abdb8eb80cec4e6cb4075e400094314da94e2259df991199"
+      "size": 14323,
+      "sha256": "5aec28501bf8c15f8edc4e0660574ca32105adb530b518ef31023c14cf255c52"
     },
     {
       "path": "references/proposal.md",
@@ -239,8 +239,8 @@
     },
     {
       "path": "references/runs.md",
-      "size": 77490,
-      "sha256": "8bdf52ff23f56172f7a9bd1fd9a56c983a1f5e2fd1bd2fbd82871d416041f522"
+      "size": 78443,
+      "sha256": "81f4e0236815db0ec8abb9806b31d9c87f13e2cf0343a121fafe49cb7afa9736"
     },
     {
       "path": "references/scope-input-projections.md",
@@ -514,8 +514,8 @@
     },
     {
       "path": "scripts/run_manager.py",
-      "size": 85927,
-      "sha256": "66a11ae1d416ea8d5f7a92b2d18973e03b8d44215c616dddaf0c308d918b3d83"
+      "size": 88940,
+      "sha256": "713238da1f2be10049c91b08f1af42b5d915a9aa07f0353a24bf3f86f3969bce"
     },
     {
       "path": "scripts/same_module_relocation.py",

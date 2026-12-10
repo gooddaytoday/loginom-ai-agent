@@ -42,6 +42,7 @@ flowchart TD
     RECIPE_MODULES["Затем обоснованные модули и их метки<br/>Либо сохранить существующие модули с содержательными подмоделями"]
     RECIPE_ARCHIVE["Затем один порученный рекомендованный набор Archive<br/>Либо исключён объёмом; правдивые основания и строгие защиты"]
     RECIPE_EDITORIAL["Обещать только поддержанные метки/заметки по полным source-facts из prepare<br/>visible_rename_blocker: пропуск; require_renames/require_notes не defaults"]
+    RUN_WORK["begin: новый отдельный work и закреплённая идентичность каталога<br/>В папке исходника допустима новая дочерняя папка, включая новый родительский путь<br/>Пути зависимостей, соседних файлов прогона и ссылки исключены"]
   end
   subgraph STAGES["Один общий цикл для каждого технического этапа"]
     CURRENT["Взять текущий проверенный источник<br/>Свежий source-bound prepare по нужному анализу; заполнить смысловые поля"]
@@ -166,7 +167,8 @@ flowchart TD
   RECIPE_STRUCTURE -->|выполнить или пропустить| RECIPE_MODULES
   RECIPE_MODULES -->|выполнить или пропустить| RECIPE_ARCHIVE
   RECIPE_ARCHIVE -->|выполнить или пропустить| RECIPE_EDITORIAL
-  RECIPE_EDITORIAL -->|порядок этапов зафиксирован| CURRENT
+  RECIPE_EDITORIAL -->|порядок этапов зафиксирован| RUN_WORK
+  RUN_WORK -->|work зарегистрирован| CURRENT
   CURRENT --> D06
   D06 -->|структура| STRUCTURE_OP
   D06 -->|модули| MODULES_OP
@@ -269,7 +271,7 @@ flowchart TD
   classDef stop_actorAlgorithm fill:#FFCDD2,stroke:#3572B0,color:#762929,stroke-width:3px;
   classDef success_actorLLM fill:#C8E6C9,stroke:#7651A8,color:#194D29,stroke-width:3px;
   class CHAT,PATH,STORAGE,LOCAL_SCOPE process_actorUser;
-  class D01,D02,GRAPH,RESULT_PREFLIGHT,NOOP,CURRENT,ENDPOINT_NATIVE,ENDPOINT_DYNAMIC,ENDPOINT_FIXED,ENDPOINT_IDENTITY,SIZE_NOTES,BIND,PREDICTION,APPLY,COMPLETE,FINISH,UPLOAD,FP_PREPARE,FP_COMPILE,FP_PROOF,RETAINED_INHERITED,SOURCE_CONTEXT,DETAIL_BODY,DETAIL_CONTROL,DETAIL_TITLE,DETAIL_SAFETY process_actorAlgorithm;
+  class D01,D02,GRAPH,RESULT_PREFLIGHT,NOOP,RUN_WORK,CURRENT,ENDPOINT_NATIVE,ENDPOINT_DYNAMIC,ENDPOINT_FIXED,ENDPOINT_IDENTITY,SIZE_NOTES,BIND,PREDICTION,APPLY,COMPLETE,FINISH,UPLOAD,FP_PREPARE,FP_COMPILE,FP_PROOF,RETAINED_INHERITED,SOURCE_CONTEXT,DETAIL_BODY,DETAIL_CONTROL,DETAIL_TITLE,DETAIL_SAFETY process_actorAlgorithm;
   class D03,ORIGINAL_RESULTS,ROLE_SPLIT,ROLE_EXCEPTION,COMPACT,DOMINANT,PARALLEL,CONTAINER,D09,REF_FORWARD,OPTIONS,RECIPE_CLEANUP,RECIPE_STRUCTURE,RECIPE_MODULES,RECIPE_ARCHIVE,RECIPE_EDITORIAL,D06,STRUCTURE_OP,RESULTS,ACTION,MODULES_OP,ARCHIVE_OP,EDITORIAL_OP,COSMETIC_SKIP,NOTE_TEXT,REPORT,D11,FP_FACTS,FP_AUTHOR process_actorLLM;
   class RESULT_REQUIRED,RESULT_VALID,D04,ENDPOINT_FACTS,HAS_NOTES,PREFLIGHT,D07,D08,INTERIM,RETRY_ALLOWED,D10,PARTIAL,REMOTE,SOURCE_CONTEXT_FINAL decision_actorAlgorithm;
   class ROLES,COHESION,CONTEXT,EARLY_LIMIT,PROJECT_READY,PERMISSIONS,SMALL,TERMINAL,COSMETIC_SUPPORT,SEMANTIC_CHECK,CORRECT,DECOMPOSITION_GATE,COSMETIC_GATE,LIMIT,EXIT_PARTIAL decision_actorLLM;

@@ -122,11 +122,30 @@ def data_dependency(path,context,budget):
     except OSError:return {**record,'reason':'data_file_access_unverified'}
 
 
+def unlinked_work_path(work, source_root=None):
+    path = Path(os.path.abspath(work))
+    for candidate in (*reversed(path.parents), path):
+        try:
+            details = candidate.lstat()
+        except FileNotFoundError:
+            continue
+        linked = stat.S_ISLNK(details.st_mode) or getattr(details, 'st_file_attributes', 0) & 1024
+        if linked:
+            require(candidate != path and
+                    (source_root is None or not candidate.parent.resolve().is_relative_to(source_root)),
+                    'Evidence workdir cannot use a symlink or reparse point')
+    return path.resolve()
+
+
 def state_path(work):
     return Path(work).resolve() / 'run.json'
 
 
 def save(work, state):
+    root = Path(state['source_root']) if 'source_root' in state else None
+    work = unlinked_work_path(work, root)
+    if 'work_identity' in state:
+        require(directory_identity(work) == state['work_identity'], 'Evidence directory replaced')
     path = state_path(work)
     require(not path.is_symlink(), 'State file cannot be a symlink')
     descriptor, name = tempfile.mkstemp(prefix='.run-', dir=path.parent)
@@ -146,12 +165,18 @@ def load(work):
 def _capture_state(work):
     path = state_path(work)
     require(not path.is_symlink(), 'State file cannot be a symlink')
+    details = path.lstat()
+    require(stat.S_ISREG(details.st_mode) and not getattr(details, 'st_file_attributes', 0) & 1024,
+            'State file must be regular and cannot be a symlink or reparse point')
     captured = path.read_bytes()
     state = json.loads(captured.decode('utf8'), object_pairs_hook=beautify.unique_keys)
     require(state.get('version') == 1 and str(uuid.UUID(state['run_id'])) == state['run_id'], 'Unsupported run state')
     root = Path(state['source_root'])
     require(root.is_absolute() and root.resolve() == root and Path(state['source']).parent == root, 'Invalid registered source root')
-    require(Path(state['work']) == path.parent and not path.parent.is_relative_to(root), 'Evidence must remain outside user source root')
+    work = unlinked_work_path(work, root)
+    require(Path(state['work']) == work and not root.is_relative_to(work), 'Invalid registered evidence workdir')
+    if work.is_relative_to(root) or 'work_identity' in state:
+        require(directory_identity(work) == state.get('work_identity'), 'Evidence directory replaced')
     return state, captured, path
 
 
@@ -257,13 +282,46 @@ def hide(path):
     require(attributes != 0xFFFFFFFF and ctypes.windll.kernel32.SetFileAttributesW(str(path), attributes | 2), 'Cannot hide owned temporary file')
 
 
+def child_work_directories(work, root, receipts):
+    adjacent_name = work.relative_to(root).parts[0].rstrip(' .').casefold()
+    require(not adjacent_name.endswith(('.lgp', '.changes.md')) and
+            not adjacent_name.startswith('.package-beautify-'), 'Evidence workdir aliases an adjacent run artifact')
+    directories = [work]
+    for parent in work.parents:
+        if os.path.lexists(parent):
+            require(parent.is_dir(), 'Evidence workdir parent is not a directory')
+            break
+        directories.append(parent)
+    for receipt in receipts:
+        if not receipt['hint'] or '://' in receipt['path']:
+            continue
+        # References.xml paths are lexical Windows-style hints. Compare local
+        # footprints without resolving or inspecting opaque library targets.
+        path = Path(receipt['path'].replace('\\', '/'))
+        if path.is_absolute():
+            path = Path(os.path.abspath(path))
+            require(not any(directory.is_relative_to(path) or path.is_relative_to(directory)
+                            for directory in directories),
+                    'Evidence workdir overlaps a dependency path')
+    return list(reversed(directories))
+
+
 def begin(source, work, *, contract=None):
-    source = Path(source).resolve(); work = Path(work).resolve()
-    require(source.suffix.lower() == '.lgp' and not work.is_relative_to(source.parent), 'Evidence workdir must be outside source root')
+    source = Path(source).resolve(); work = unlinked_work_path(work, source.parent)
+    require(source.suffix.lower() == '.lgp', 'Source must be a local .lgp file')
+    require(not source.parent.is_relative_to(work), 'Evidence workdir cannot contain the source root')
+    require(not os.path.lexists(work), 'Evidence workdir already exists')
     fingerprint = identity(source); beautify.load(source)
     if contract is not None:validate_contract(source,contract)
-    work.mkdir(parents=True, exist_ok=False)
-    state = {'version':1, 'run_id':str(uuid.uuid4()), 'source':str(source), 'source_root':str(source.parent), 'source_identity':fingerprint, 'work':str(work), 'implementation':implementation_hash(), 'dependencies':dependencies(source), 'status':'active', 'stages':[]}
+    receipts = dependencies(source)
+    child_work = work.is_relative_to(source.parent)
+    directories = child_work_directories(work, source.parent, receipts) if child_work else [work]
+    implementation_pin = implementation_hash()
+    for directory in directories:
+        if child_work:
+            unlinked_work_path(directory.parent, source.parent)
+        directory.mkdir(mode=0o700, parents=not child_work, exist_ok=False)
+    state = {'version':1, 'run_id':str(uuid.uuid4()), 'source':str(source), 'source_root':str(source.parent), 'source_identity':fingerprint, 'work':str(work), 'work_identity':directory_identity(work), 'implementation':implementation_pin, 'dependencies':receipts, 'status':'active', 'stages':[]}
     save(work, state)
     if contract is not None:
         state['contract']=json.loads(json.dumps(contract));state['contract_sha256']=contract_digest(contract);state['attempts']=[]
