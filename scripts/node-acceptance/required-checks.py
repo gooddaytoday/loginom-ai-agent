@@ -29,8 +29,15 @@ RULES = (
     (('scripts/node-acceptance/**',), ('acceptance-tests',), ()),
     (('packages/opencode/**', 'packages/protocol/**', 'packages/schema/**',
       'packages/loginom-host/src/host-port.ts', 'packages/loginom-runtime/executor/schemas/**',
-      'packages/client/src/generated*/**', C + 'node-contracts.*', C + 'effect-contracts.mjs',
-      C + 'node-read-contract.mjs', C + 'node-result-schema.mjs', C + 'bridge.mjs', C + 'executor.mjs'), ('main-chat-approval',), ()),
+      'packages/client/src/generated*/**', *CONTRACTS, C + 'bridge.mjs', C + 'executor.mjs',
+      C + 'node-api.mjs', C + 'node-apply.mjs', C + 'text-export-output.mjs',
+      C + 'package-cleanup.mjs', C + 'managed-entry.mjs', C + 'workspace.mjs',
+      C + 'node-target-browser.mjs', C + 'node-output-context.mjs', C + 'crosstable-variables.mjs',
+      C + 'storage-policy.mjs', C + 'imports-database-parameters.mjs', C + 'studio-ops/*'),
+     ('main-chat-approval',), ()),
+    ((C + 'imports-database-*', C + 'rest-connection*', C + 'studio-ops/connection-*',
+      'scripts/node-acceptance/required-checks.py', 'scripts/studio-capabilities/merge-gate.py'),
+     ('owner-approval-always',), ()),
     ((C + '*read*.mjs', C + '*output*.mjs', C + '*context*.mjs', C + 'node-*.mjs',
       C + 'workspace*.mjs', C + 'ui*.mjs', C + 'observ*.mjs', C + 'native*.mjs',
       C + 'bridge.mjs', 'packages/loginom-runtime/src/connection-check.mjs'), ('live-ui',), ()),
@@ -216,9 +223,10 @@ def select(paths):
     checks, cases = {}, set()
     # Legacy globs match across slashes. Studio has its own acceptance scope.
     studio_paths = {p for p in paths if p.startswith(C + 'studio-ops/')}
-    paths = paths - studio_paths
+    legacy_live_paths = paths - studio_paths
     for patterns, ids, scenarios in RULES:
-        matches = sorted(p for p in paths if any(fnmatchcase(p, pattern) for pattern in patterns))
+        scope = legacy_live_paths if 'live-ui' in ids else paths
+        matches = sorted(p for p in scope if any(fnmatchcase(p, pattern) for pattern in patterns))
         if matches:
             cases.update(scenarios)
             for check in ids:
@@ -227,8 +235,7 @@ def select(paths):
         # The default live-ui scenarios already include s1.
         if cases or 'live-ui' not in checks:
             cases.add('s1')
-        for check in ('client-full', 'live-ui'):
-            checks.setdefault(check, set()).update(studio_paths)
+        checks.setdefault('live-ui', set()).update(studio_paths)
     return checks, sorted(cases) or ['s1', 's3', 's5', 'n18', 'n19', 'n20']
 
 
@@ -363,6 +370,7 @@ def obligations(base, head):
         'live-ui': (live, 'D79: живые сценарии обязательны; офлайн-replay не заменяет; сценарии по типу узла из run-check.md'),
         'cold-export': (live, 'cold Export только с --csv <скачанный CSV>; уже покрыто run-check --cold, тот же запуск'),
         'main-chat-approval': (None, 'стоп: нужно разрешение основного чата; agent / публичный контракт'),
+        'owner-approval-always': (None, 'стоп: отдельное решение владельца для этого PR'),
     })
     overlap = paths & changed(ancestor, base)
     if overlap:

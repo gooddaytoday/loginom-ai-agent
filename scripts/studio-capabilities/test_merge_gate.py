@@ -3,6 +3,7 @@ from importlib.util import module_from_spec, spec_from_file_location
 from io import StringIO
 import json
 from pathlib import Path
+import subprocess
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
@@ -15,9 +16,14 @@ SHA = "a" * 40
 BASE_SHA = "b" * 40
 ISSUE = "00000000-0000-4000-8000-000000000001"
 COMMENT = "00000000-0000-4000-8000-000000000002"
+WAVE = "00000000-0000-4000-8000-000000000003"
 PROTECTED = "packages/schema/file, name.ts"
 APPROVAL = f"https://studio.example.invalid/lab/issues/{ISSUE}#comment-{COMMENT}"
+WAVE_APPROVAL = APPROVAL.replace(ISSUE, WAVE)
 MERGE_SHA = "d" * 40
+STUDIO_OPS = "packages/loginom-runtime/client/lib/studio-ops/"
+REGISTRY = STUDIO_OPS + "registry.mjs"
+SKILL = "packages/product/skills/loginom-automation/SKILL.md"
 
 
 class MergeGateTest(unittest.TestCase):
@@ -27,14 +33,15 @@ class MergeGateTest(unittest.TestCase):
             "headRefOid": SHA, "baseRefOid": BASE_SHA, **changes,
         }
 
-    def check_pr(self, command, *args):
+    def check_pr(self, command, *args, head=SHA, owner_env=""):
         output = StringIO()
         with (
             patch.object(gate, "run", side_effect=command),
+            patch.dict("os.environ", {"STUDIO_OWNER_ID": owner_env}),
             contextlib.redirect_stderr(output),
             contextlib.redirect_stdout(output),
         ):
-            status = gate.main(["check-pr", "--pr", "42", "--reviewed-sha", SHA, *args])
+            status = gate.main(["check-pr", "--pr", "42", "--reviewed-sha", head, *args])
         return status, output.getvalue()
 
     def test_refuses_a_pr_into_the_wrong_branch_before_reading_checks(self):
@@ -75,8 +82,9 @@ class MergeGateTest(unittest.TestCase):
                 self.assertEqual(calls[-1][:3], ("gh", "pr", "checks"))
 
     def services(
-        self, *, pr_changes=None, checks=None, check_head=SHA, paths=None, new_files=(),
-        comment_author="owner", merged=True,
+        self, *, pr_changes=None, checks=None, check_head=None, paths=None, new_files=(),
+        comment_author="owner", comment_type="member", content="Разрешаю изменение из карточки.",
+        merged=True, git=None, head=SHA, base=BASE_SHA,
     ):
         calls = []
         rows = checks if checks is not None else [
@@ -91,32 +99,44 @@ class MergeGateTest(unittest.TestCase):
                 if "mergeCommit" in args[-1]:
                     return json.dumps(self.pr_status(
                         state="MERGED" if merged else "OPEN", mergeCommit={"oid": MERGE_SHA} if merged else None,
+                        headRefOid=head,
                     ))
-                return json.dumps(self.pr_status(**(pr_changes or {})))
+                return json.dumps(self.pr_status(**{
+                    "headRefOid": head, "baseRefOid": base, **(pr_changes or {}),
+                }))
             if args[:3] == ("gh", "pr", "checks"):
                 return json.dumps(rows)
             if args[:2] == ("gh", "api"):
-                self.assertIn(f"/commits/{SHA}/check-runs?", args[2])
+                self.assertIn(f"/commits/{head}/check-runs?", args[2])
                 return json.dumps([{"check_runs": [
-                    {"head_sha": check_head, "name": row["name"], "details_url": row["link"],
+                    {"head_sha": check_head or head, "name": row["name"], "details_url": row["link"],
                      "status": "completed", "conclusion": "success", "app": {"id": 15368}}
                     for row in rows
                 ]}])
             if args[:2] == ("git", "fetch") or args[:3] == ("gh", "pr", "merge"):
                 return ""
+            if args[0] == "git" and git:
+                return git(*args[1:])
             if args[:2] == ("git", "diff"):
-                return "".join(path + "\0" for path in new_files)
+                if "--name-only" in args:
+                    return "".join(path + "\0" for path in new_files)
+                return "".join(f":000000 100644 0000000 1111111 A\0{path}\0" for path in new_files)
             if args[0] == "python3":
-                return json.dumps({"head": SHA, "base": BASE_SHA, "merge_base": BASE_SHA, "paths": paths or {}})
-            if args[:3] == ("multica", "--profile", "studio-local"):
-                if args[3:5] == ("config", "show"):
+                return json.dumps({"head": head, "base": base, "merge_base": base, "paths": paths or {}})
+            if args[:len(gate.MULTICA)] == gate.MULTICA:
+                args = args[len(gate.MULTICA):]
+                if args[:2] == ("config", "show"):
                     return "server_url: https://studio.example.invalid\n"
-                if args[3:5] == ("issue", "get"):
-                    return json.dumps({"id": ISSUE, "creator_type": "member", "creator_id": "owner"})
-                if args[3:6] == ("issue", "comment", "list"):
+                if args[:2] == ("issue", "get"):
+                    root = args[2] in ("LAB-3108", ISSUE)
+                    return json.dumps({
+                        "id": ISSUE if root else WAVE, "creator_type": "member",
+                        "creator_id": "owner" if root else "wave-author",
+                    })
+                if args[:3] == ("issue", "comment", "list"):
                     return json.dumps([{
-                        "id": COMMENT, "issue_id": ISSUE, "author_type": "member",
-                        "author_id": comment_author, "content": "Разрешаю изменение из карточки.",
+                        "id": COMMENT, "issue_id": ISSUE if args[3] in ("LAB-3108", ISSUE) else WAVE,
+                        "author_type": comment_type, "author_id": comment_author, "content": content,
                     }])
             self.fail(f"Unexpected command: {args}")
         return command, calls
@@ -208,10 +228,12 @@ class MergeGateTest(unittest.TestCase):
                 self.assertIn(failure, message)
                 self.assertFalse(any(args[:3] == ("gh", "pr", "merge") for args in calls))
 
-    def test_existing_protected_paths_require_an_owner_comment_but_new_paths_pass(self):
+    def test_public_protected_paths_require_an_owner_comment_even_for_additions(self):
         obligation = {"main-chat-approval": [PROTECTED]}
         command, calls = self.services(paths=obligation, new_files=[PROTECTED])
-        self.assertEqual(self.check_pr(command)[0], 0)
+        code, message = self.check_pr(command)
+        self.assertEqual(code, 1, message)
+        self.assertIn("APPROVAL_REQUIRED", message)
         self.assertFalse(any(args[:3] == ("gh", "pr", "merge") for args in calls))
 
         command, calls = self.services(paths=obligation)
@@ -225,6 +247,122 @@ class MergeGateTest(unittest.TestCase):
 
         command, _ = self.services(paths=obligation)
         self.assertEqual(self.check_pr(command, "--approval-url", APPROVAL)[0], 0)
+
+    def test_wave_approval_requires_the_trusted_owner(self):
+        obligation = {"main-chat-approval": [STUDIO_OPS + "scenario-link.mjs"]}
+        for author, author_type, expected in (("wave-author", "member", 1), ("owner", "agent", 1), ("owner", "member", 0)):
+            with self.subTest(author=author, author_type=author_type):
+                command, _ = self.services(paths=obligation, comment_author=author, comment_type=author_type)
+                code, message = self.check_pr(command, "--approval-url", WAVE_APPROVAL, "--approval-issue", "LAB-42")
+                self.assertEqual(code, expected, message)
+                if expected:
+                    self.assertIn("APPROVAL_REQUIRED", message)
+
+        command, _ = self.services(paths=obligation, comment_author="configured-owner")
+        self.assertEqual(self.check_pr(command, "--approval-url", WAVE_APPROVAL, owner_env="configured-owner")[0], 0)
+        self.assertEqual(self.check_pr(command, "--approval-url", WAVE_APPROVAL, "--owner-id", "configured-owner")[0], 0)
+        self.assertEqual(self.check_pr(command, "--approval-url", WAVE_APPROVAL, "--approval-issue", "LAB-3108")[0], 1)
+
+    def test_owner_only_paths_require_an_explicit_pr_decision_even_for_additions(self):
+        for path in (STUDIO_OPS + "connection-card.mjs", "scripts/node-acceptance/required-checks.py",
+                     "scripts/studio-capabilities/merge-gate.py"):
+            with self.subTest(path=path):
+                obligation = {"main-chat-approval": [path], "owner-approval-always": [path]}
+                for content, expected in (("", 1), ("Одобряю пакет волны.", 1),
+                                          ("APPROVED; решение PR #43", 1), ("APPROVED; решение PR #42", 0)):
+                    command, _ = self.services(paths=obligation, new_files=[path], content=content)
+                    args = ("--approval-url", WAVE_APPROVAL) if content else ()
+                    code, message = self.check_pr(command, *args)
+                    self.assertEqual(code, expected, message)
+                    if expected:
+                        self.assertIn("APPROVAL_REQUIRED", message)
+
+    def git_fixture(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        root = Path(directory.name)
+
+        def git(*args):
+            return subprocess.check_output(["git", *args], cwd=root, text=True)
+
+        def commit(files):
+            for name, content in files.items():
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(content, encoding="utf-8")
+            git("add", "--all")
+            git("commit", "-qm", "fixture")
+            return git("rev-parse", "HEAD").strip()
+
+        git("init", "-q")
+        git("config", "user.name", "Test")
+        git("config", "user.email", "test@example.invalid")
+        return root, git, commit
+
+    def test_new_studio_operation_with_only_additive_registration(self):
+        _, git, commit = self.git_fixture()
+        before = (gate.ROOT / REGISTRY).read_text(encoding="utf-8")
+        after = "import {fooOp} from './foo.mjs';\n" + before.replace("scenarioRenameOp]);", "scenarioRenameOp, fooOp]);")
+        base = commit({REGISTRY: before})
+        module = STUDIO_OPS + "foo.mjs"
+        head = commit({REGISTRY: after, module: "export const fooOp = {};"})
+        paths = {"main-chat-approval": [REGISTRY, module]}
+        command, _ = self.services(paths=paths, git=git, head=head, base=base)
+        self.assertEqual(self.check_pr(command, head=head)[0], 0)
+
+        for registry in (after.replace("packageVariableOp,", ""), after.replace("return `async", "return `async /* changed */"),
+                         after.replace("from './foo.mjs'", "from './scenario-link.mjs'")):
+            with self.subTest(registry=registry.splitlines()[0]):
+                head = commit({REGISTRY: registry})
+                command, _ = self.services(paths=paths, git=git, head=head, base=base)
+                code, message = self.check_pr(command, head=head)
+                self.assertEqual(code, 1, message)
+                self.assertIn("APPROVAL_REQUIRED", message)
+
+    def test_trivial_rebase_only_reuses_two_passes_for_the_previous_head(self):
+        _, git, commit = self.git_fixture()
+        before = (gate.ROOT / REGISTRY).read_text(encoding="utf-8")
+        after = "import {fooOp} from './foo.mjs';\n" + before.replace("scenarioRenameOp]);", "scenarioRenameOp, fooOp]);")
+        module = STUDIO_OPS + "foo.mjs"
+        original_base = commit({REGISTRY: before, module: "export const fooOp = {};"})
+        previous = commit({"reviewed.txt": "reviewed"})
+        git("checkout", "-q", "--detach", original_base)
+        base = commit({REGISTRY: after})
+        ref = SKILL.replace("SKILL.md", "references/studio/example.md")
+        head = commit({"reviewed.txt": "reviewed", SKILL: "Updated index", ref: "Updated reference"})
+        evidence_dir = TemporaryDirectory()
+        self.addCleanup(evidence_dir.cleanup)
+        evidence = Path(evidence_dir.name) / "reviews.txt"
+        passes = f"CURSOR_REVIEW=PASS:{previous}\nCODEX_REVIEW=PASS:{previous}\n"
+        evidence.write_text(passes, encoding="utf-8")
+        review_args = ("--require-code-review", "--review-evidence-file", str(evidence))
+        rebase_args = (*review_args, "--allow-trivial-rebase-from", previous)
+
+        command, _ = self.services(git=git, head=head, base=base)
+        self.assertEqual(self.check_pr(command, *review_args, head=head)[0], 1)
+        code, message = self.check_pr(command, *rebase_args, head=head)
+        self.assertEqual(code, 0, message)
+
+        evidence.write_text(passes + f"CODEX_REVIEW=FAIL:{head}\n", encoding="utf-8")
+        code, message = self.check_pr(command, *rebase_args, head=head)
+        self.assertEqual(code, 1, message)
+        self.assertIn("REVIEW_FAILED", message)
+        evidence.write_text(passes, encoding="utf-8")
+        for path, content in ((REGISTRY, after.replace("return `async", "return `async /* changed */")),
+                              (module, "export const fooOp = { changed: true };"),
+                              (ref.replace("/studio/", "/nodes/"), "Unrelated reference")):
+            with self.subTest(path=path):
+                git("checkout", "-q", "--detach", head)
+                updated = commit({path: content})
+                command, _ = self.services(git=git, head=updated, base=base)
+                code, message = self.check_pr(command, *rebase_args, head=updated)
+                self.assertEqual(code, 1, message)
+                self.assertIn("REVIEW_REQUIRED", message)
+
+        command, _ = self.services(git=git, head=head, base=original_base)
+        code, message = self.check_pr(command, *rebase_args, head=head)
+        self.assertEqual(code, 1, message)
+        self.assertIn("REVIEW_REQUIRED", message)
 
     def test_upstream_requires_success_of_the_latest_push_run_at_the_fetched_sha(self):
         workflow_ids = {"test.yml": 101, "typecheck.yml": 102}

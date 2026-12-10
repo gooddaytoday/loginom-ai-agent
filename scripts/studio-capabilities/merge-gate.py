@@ -16,8 +16,14 @@ ROOT = Path(__file__).resolve().parents[2]
 REPO = "gooddaytoday/loginom-ai-agent"
 BASE = "studio-capabilities"
 SHA = re.compile(r"[0-9a-f]{40}")
-MULTICA = ("multica", "--profile", "studio-local")
+UUID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
+MULTICA = ((os.environ["MULTICA_CLI_PATH"],) if os.getenv("MULTICA_CLI_PATH")
+           else ("multica", "--profile", "studio-local"))
 OWNER_ISSUE = "LAB-3108"
+STUDIO_OPS = "packages/loginom-runtime/client/lib/studio-ops/"
+REGISTRY = STUDIO_OPS + "registry.mjs"
+SKILL = "packages/product/skills/loginom-automation/"
+IDENTIFIER = r"[A-Za-z_$][\w$]*"
 ACTIONS_APP_ID = 15368
 SECRET_SCAN = "Secret scan"
 PENDING = {"QUEUED", "IN_PROGRESS", "PENDING", "REQUESTED", "WAITING"}
@@ -120,66 +126,175 @@ def verify_pr_checks(pr, reviewed_sha):
         raise RuntimeError("CI_HEAD_MISMATCH: required checks are missing on the reviewed SHA")
 
 
-def verify_owner_comment(approval_url):
+def multica_issue(issue):
+    return json.loads(run(*MULTICA, "issue", "get", issue, "--output", "json"))
+
+
+def verify_owner_comment(approval_url, approval_issue, owner_id, pr_decision):
     url = urlsplit(approval_url)
-    comment = re.fullmatch(r"comment-([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})", url.fragment)
+    comment = re.fullmatch(rf"comment-({UUID})", url.fragment)
+    issue_id = re.search(rf"/issues/({UUID})/?$", url.path)
     config = run(*MULTICA, "config", "show")
     server = urlsplit(next(
         (line.strip().removeprefix("server_url:").strip()
          for line in config.splitlines() if line.strip().startswith("server_url:")), "",
     ))
-    if not comment or url.scheme not in ("http", "https") or (
+    if not comment or not issue_id or url.scheme not in ("http", "https") or (
         url.scheme, url.netloc
     ) != (server.scheme, server.netloc):
-        raise RuntimeError(f"APPROVAL_REQUIRED: provide an owner comment URL from {OWNER_ISSUE}")
-    issue = json.loads(run(*MULTICA, "issue", "get", OWNER_ISSUE, "--output", "json"))
-    if issue["creator_type"] != "member" or not url.path.rstrip("/").endswith("/issues/" + issue["id"]):
-        raise RuntimeError(f"APPROVAL_REQUIRED: the comment must be on {OWNER_ISSUE}")
+        raise RuntimeError("APPROVAL_REQUIRED: provide a Multica issue comment URL")
+    if approval_issue and multica_issue(approval_issue)["id"] != issue_id[1]:
+        raise RuntimeError("APPROVAL_REQUIRED: the comment URL does not match --approval-issue")
+    if not owner_id:
+        anchor = multica_issue(OWNER_ISSUE)
+        if anchor["creator_type"] != "member" or not anchor["creator_id"]:
+            raise RuntimeError(f"APPROVAL_REQUIRED: cannot determine the owner from {OWNER_ISSUE}")
+        owner_id = anchor["creator_id"]
     comments = json.loads(run(
-        *MULTICA, "issue", "comment", "list", OWNER_ISSUE, "--thread", comment[1], "--full", "--output", "json",
+        *MULTICA, "issue", "comment", "list", issue_id[1], "--thread", comment[1], "--full", "--output", "json",
     ))
-    if not any(
-        row["id"] == comment[1] and row["issue_id"] == issue["id"]
-        and row["author_type"] == "member" and row["author_id"] == issue["creator_id"]
-        and row["content"].strip()
-        for row in comments
-    ):
-        raise RuntimeError(f"APPROVAL_REQUIRED: the comment is not an owner decision on {OWNER_ISSUE}")
-
-
-def verify_approval(obligations, approval_url):
-    paths = set(obligations["paths"].get("main-chat-approval", []))
-    if not paths:
-        return
-    for base in {obligations["base"], obligations["merge_base"]}:
-        added = run(
-            "git", "diff", "--no-renames", "--diff-filter=A", "--name-only", "-z",
-            base, obligations["head"], "--",
-        )
-        if not paths.issubset(added.split("\0")):
-            if not approval_url:
-                raise RuntimeError(f"APPROVAL_REQUIRED: provide the owner comment URL from {OWNER_ISSUE}")
-            verify_owner_comment(approval_url)
+    for row in comments:
+        if (row["id"] == comment[1] and row["issue_id"] == issue_id[1]
+                and row["author_type"] == "member" and row["author_id"] == owner_id
+                and row["content"].strip()):
+            if pr_decision and pr_decision not in row["content"].splitlines():
+                raise RuntimeError(f"APPROVAL_REQUIRED: the owner comment must contain {pr_decision}")
             return
+    raise RuntimeError("APPROVAL_REQUIRED: the linked comment is not from the trusted owner")
 
 
-def verify_code_review(evidence_file, reviewed_sha):
+def file_changes(base, head):
+    fields = run("git", "diff", "--raw", "--no-renames", "-z", base, head, "--").split("\0")[:-1]
+    changes = {}
+    for record, path in zip(fields[::2], fields[1::2], strict=True):
+        old_mode, new_mode, _, _, state = record[1:].split()
+        changes[path] = old_mode, new_mode, state
+    return changes
+
+
+def registry_parts(commit):
+    source = run("git", "show", f"{commit}:{REGISTRY}")
+    imports, declaration, rest = source.partition("export const STUDIO_OPS = Object.freeze([")
+    entries, end, suffix = rest.partition("]);")
+    if not declaration or not end:
+        raise ValueError("unrecognized Studio registry")
+    bindings = {}
+    for line in imports.splitlines():
+        if not line.strip():
+            continue
+        match = re.fullmatch(
+            rf"""import\s+\{{\s*({IDENTIFIER})\s*\}}\s+from\s+(['"])\./([A-Za-z0-9_-]+\.mjs)\2;""",
+            line,
+        )
+        if not match or match[1] in bindings:
+            raise ValueError("unrecognized Studio registry import")
+        bindings[match[1]] = (STUDIO_OPS + match[3], line)
+    entries = [item.strip() for item in entries.rstrip().removesuffix(",").split(",")]
+    if len(entries) != len(bindings) or set(entries) != bindings.keys():
+        raise ValueError("unrecognized Studio registry entries")
+    return bindings, entries, suffix
+
+
+def registry_additions(base, head):
+    before, old_entries, old_suffix = registry_parts(base)
+    after, new_entries, new_suffix = registry_parts(head)
+    if ([key for key in after if key in before] != list(before)
+            or any(after[key] != before[key] for key in before)
+            or [key for key in new_entries if key in before] != old_entries
+            or old_suffix != new_suffix):
+        return None
+    additions = {key: binding for key, binding in after.items() if key not in before}
+    if {path for path, _ in additions.values()} & {path for path, _ in before.values()}:
+        return None
+    return additions
+
+
+def same_regular_mode(old_mode, new_mode):
+    return old_mode == new_mode and new_mode in ("100644", "100755")
+
+
+def studio_additive(paths, obligations):
+    if any(not path.startswith(STUDIO_OPS) for path in paths):
+        return False
+    new_paths = paths - {REGISTRY}
+    head = obligations["head"]
+    for base in {obligations["base"], obligations["merge_base"]}:
+        changes = file_changes(base, head)
+        added = {path for path, (_, mode, state) in changes.items()
+                 if state == "A" and mode in ("100644", "100755")}
+        if not new_paths <= added:
+            return False
+        if REGISTRY in paths:
+            old_mode, new_mode, state = changes.get(REGISTRY, ("", "", ""))
+            if state != "M" or not same_regular_mode(old_mode, new_mode):
+                return False
+            try:
+                registrations = registry_additions(base, head)
+            except ValueError:
+                return False
+            if not registrations or not {path for path, _ in registrations.values()} <= new_paths:
+                return False
+    return True
+
+
+def verify_approval(obligations, args):
+    owner_paths = obligations["paths"].get("owner-approval-always", [])
+    main_paths = set(obligations["paths"].get("main-chat-approval", []))
+    if not owner_paths and (not main_paths or studio_additive(main_paths, obligations)):
+        return
+    category = "owner-approval-always" if owner_paths else "main-chat-approval"
+    if not args.approval_url:
+        raise RuntimeError(f"APPROVAL_REQUIRED: {category} requires --approval-url")
+    decision = f"APPROVED; решение PR #{args.pr}" if owner_paths else None
+    verify_owner_comment(args.approval_url, args.approval_issue,
+                         args.owner_id or os.getenv("STUDIO_OWNER_ID"), decision)
+
+
+def verify_trivial_rebase(previous, head, merge_base):
+    for path, (old_mode, new_mode, state) in file_changes(previous, head).items():
+        if path == REGISTRY and state == "M" and same_regular_mode(old_mode, new_mode):
+            try:
+                additions = registry_additions(previous, head)
+                base_imports, base_entries, _ = registry_parts(merge_base)
+                head_imports, head_entries, _ = registry_parts(head)
+            except ValueError:
+                additions = None
+            # The delta may inherit registrations from the rebased target branch.
+            if (additions and additions.items() <= base_imports.items()
+                    and [key for key in head_imports if key in base_imports]
+                    == [key for key in base_imports if key in head_imports]
+                    and [key for key in head_entries if key in base_imports]
+                    == [key for key in base_entries if key in head_imports]):
+                continue
+        is_doc = path == SKILL + "SKILL.md" or re.fullmatch(SKILL + r"references/studio/[^/]+\.md", path)
+        if is_doc and (same_regular_mode(old_mode, new_mode)
+                       or (state in ("A", "D") and {old_mode, new_mode} == {"000000", "100644"})):
+            continue
+        raise RuntimeError(f"REVIEW_REQUIRED: non-trivial rebase delta at {path!r}")
+
+
+def verify_code_review(evidence_file, reviewed_sha, previous_sha):
     if evidence_file is None:
         raise RuntimeError("REVIEW_REQUIRED: provide --review-evidence-file")
+    verdict_sha = previous_sha or reviewed_sha
     lines = set(evidence_file.read_text(encoding="utf-8").split("\n"))
     for reviewer in ("CURSOR_REVIEW", "CODEX_REVIEW"):
-        if f"{reviewer}=FAIL:{reviewed_sha}" in lines:
-            raise RuntimeError(f"REVIEW_FAILED: {reviewer}=FAIL:{reviewed_sha}")
-        if f"{reviewer}=PASS:{reviewed_sha}" not in lines:
-            raise RuntimeError(f"REVIEW_REQUIRED: missing {reviewer}=PASS:{reviewed_sha}")
+        for sha in (reviewed_sha, verdict_sha):
+            if f"{reviewer}=FAIL:{sha}" in lines:
+                raise RuntimeError(f"REVIEW_FAILED: {reviewer}=FAIL:{sha}")
+        if f"{reviewer}=PASS:{verdict_sha}" not in lines:
+            raise RuntimeError(f"REVIEW_REQUIRED: missing {reviewer}=PASS:{verdict_sha}")
 
 
 def check_pr(args):
     if args.pr < 1 or not SHA.fullmatch(args.reviewed_sha):
         raise RuntimeError("Provide a positive PR number and a 40-character lowercase reviewed SHA")
+    previous_sha = args.allow_trivial_rebase_from
+    if previous_sha is not None and not SHA.fullmatch(previous_sha):
+        raise RuntimeError("REVIEW_REQUIRED: provide a 40-character lowercase SHA for --allow-trivial-rebase-from")
     base = pr_base(args.pr, args.reviewed_sha)
-    if args.require_code_review:
-        verify_code_review(args.review_evidence_file, args.reviewed_sha)
+    if args.require_code_review or previous_sha:
+        verify_code_review(args.review_evidence_file, args.reviewed_sha, previous_sha)
     verify_pr_checks(args.pr, args.reviewed_sha)
     run(
         "git", "fetch", "--no-tags", "origin",
@@ -191,7 +306,9 @@ def check_pr(args):
     ))
     if obligations["head"] != args.reviewed_sha or obligations["base"] != base:
         raise RuntimeError("BASE_CHANGED: acceptance obligations were calculated on different refs")
-    verify_approval(obligations, args.approval_url)
+    if previous_sha:
+        verify_trivial_rebase(previous_sha, args.reviewed_sha, obligations["merge_base"])
+    verify_approval(obligations, args)
     if pr_base(args.pr, args.reviewed_sha) != base:
         raise RuntimeError("BASE_CHANGED: the PR base advanced during checks")
     if args.merge:
@@ -265,8 +382,11 @@ def main(argv=None):
     pr.add_argument("--pr", required=True, type=int)
     pr.add_argument("--reviewed-sha", required=True)
     pr.add_argument("--approval-url")
+    pr.add_argument("--approval-issue", help="optional Multica issue key/ID to match against the approval URL")
+    pr.add_argument("--owner-id", help=f"trusted member ID (default: STUDIO_OWNER_ID or creator of {OWNER_ISSUE})")
     pr.add_argument("--require-code-review", action="store_true", help="require both reviewers to pass the reviewed SHA")
     pr.add_argument("--review-evidence-file", type=Path, help="UTF-8 file with exact review verdict lines")
+    pr.add_argument("--allow-trivial-rebase-from", metavar="SHA", help="reuse both PASS verdicts for a verified rebase delta")
     pr.add_argument("--merge", action="store_true")
     upstream = commands.add_parser("check-upstream")
     upstream.add_argument("--branch", required=True, choices=["loginom"])
