@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import {decodePortCell,makeNodePortOutputCode,readNodePortOutput,variantCapability} from '../lib/node-port-output.mjs';
+import {buildNodeReadRequest} from '../lib/node-read-contract.mjs';
+import {createNodeProcedure} from '../lib/node-procedure.mjs';
 import {collectNativeRuntime} from '../lib/collapse-native-runtime.mjs';
 import {nativeRuntimePins} from '../lib/collapse-native-runtime-pins.mjs';
 import {directNativeRuntimePins} from '../lib/direct-source-native-pins.mjs';
@@ -10,7 +12,7 @@ import {adaptCell} from '../lib/variant-native-values.mjs';
 
 const portGuid='11111111-1111-1111-1111-111111111111';
 const execution={verified:true,cleanup_complete:true,status:'completed',owner_verified:true,execution_id:'doc:root:1',group_id:'1',process_id:'1.1',process_record_id:'child'};
-function fixture({rows=[[{constructor:{name:'Int64'},toString:()=> '9007199254740993'},1.2345678901234567,'']],types=[4,3,5],clock,treeOutput=false,treeRows=1,batch,getValueAsString}={}) {
+function fixture({rows=[[{constructor:{name:'Int64'},toString:()=> '9007199254740993'},1.2345678901234567,'']],types=[4,3,5],clock,treeOutput=false,treeRows=1,batch,getValueAsString,build='7.4.2'}={}) {
  const binding={document_id:'doc',workflow_ref:{workflow_id:'flow',prefix:'MF;TF-1',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',navigation_path:[{tid:'MF;TF-1;cnrNaviMode;b.s_Scenario',label:'Scenario'}]},node:{document_id:'doc',workflow_id:'flow',node_id:'node'}};
  const rpcCalls=[],uiCalls=[],disposed=[],elements=new Map();
  const el=tid=>{const e={id:tid,getAttribute:k=>k==='data-tid'?tid:null,classList:{contains:k=>k==='x-tab-active'},getBoundingClientRect:()=>({width:100,height:100}),contains:x=>e===x||e.children?.includes(x)};elements.set(tid,e);return e;};
@@ -36,20 +38,25 @@ function fixture({rows=[[{constructor:{name:'Int64'},toString:()=> '900719925474
  }
  const output=proxy('output',{$S:session,$:{$OW:0,$O:9},QueryInterface:async()=>dataSource});
  const node={FGuid:'node',FCell:{},FStatus:1,FRunning:false,FLocked:false,data:{$S:session}};
- const port={FGuid:portGuid,FCell:{},FStatus:1,FType:1,FSubType:1,FParam:0,FPortIndex:0,parent:node,data:{$S:session,get_Output:async()=>output}};node.FPorts=[{FCollection:[port]}];
+ const port={FGuid:portGuid,FCell:{visible:true},FStatus:1,FType:1,FSubType:1,FParam:0,FPortIndex:0,parent:node,data:{$S:session,get_Output:async()=>output}};node.FPorts=[{FCollection:[port]}];
  if(treeOutput){port.FSubType=4;port.FCell.parent=node.FCell;}
- const d={FNodes:{FCollection:[node]},FmxGraph:{container:graph,view:{getState:cell=>({shape:{node:cell===node.FCell?body:portDom}})},getSelectionCells:()=>[node.FCell]}};
+ const rendered=new Map([[node.FCell,body],[port.FCell,portDom]]);
+ const d={FNodes:{FCollection:[node]},FmxGraph:{container:graph,view:{getState:cell=>rendered.has(cell)?{shape:{node:rendered.get(cell)}}:null},getSelectionCells:()=>[node.FCell]}};
  const model=Object.assign(new ModelForm(),{FDiagram:d});
  const child={internalId:'child',data:{id:'1.1',Status:3,ErrorDetails:'',ModelNode:node.data},childNodes:[]};
  const group={internalId:'group',data:{id:'1',Status:3,ErrorDetails:'',loaded:true},childNodes:[child]};
  const root={internalId:'root',data:{loaded:true},childNodes:[group]},store={getRoot:()=>root,isLoading:()=>false};
  const tree=el('ConsoleForm;ProgressForm;trpProgress;treepanel;tree');
  const prep={document:null,id:'doc',receipts:new Map([['prepared',{phase:'verified',workflowId:'flow',tab,packageNode,nodeTargetWorkflowNode:workflow}]])};
- const document={querySelectorAll:q=>{if(q.startsWith('[data-tid^='))return [crumb];const tid=JSON.parse(q.slice(10,-1));return elements.has(tid)?[elements.get(tid)]:[];}};prep.document=document;
- const app={Version:'7.4.2',PackageTreeNode,WorkFlowTreeNode,ModelForm,Application:{FInstance:{FMainForm:{Items:{Workspace:{getActiveTab:()=>({Controller:{FController:model,Node:{data:{node:workflow}}}})}}}}}};
+ const document={querySelectorAll:q=>{if(q.startsWith('[data-tid^='))return [crumb];const tid=JSON.parse(q.slice(10,-1));return [...elements.values()].filter(e=>e.getAttribute('data-tid')===tid);}};prep.document=document;
+ const app={Version:build,PackageTreeNode,WorkFlowTreeNode,ModelForm,Application:{FInstance:{FMainForm:{Items:{Workspace:{getActiveTab:()=>({Controller:{FController:model,Node:{data:{node:workflow}}}})}}}}}};
  const context=vm.createContext({document,bg:{app,IBGDataSource:{},IBGDataTree:{__riid:83},rpc:{TIBGDataSourceRpcCachedInternal_Proxy:{GetValues:batch},TIBGDataSource_Proxy:{prototype:{GetValueAsString:getValueAsString}}}},Out:class {},location:{origin:'http://example.test'},__loginomDockPreparationV1:prep,Ext:{getCmp:id=>id===tree.id?{getStore:()=>store}:null},TextEncoder,getComputedStyle:()=>({visibility:'visible'}),Date:clock?class extends Date{static now(){return clock.now;}}:Date});
  const page={evaluate:async(fn,arg)=>structuredClone(await vm.runInContext('('+fn.toString()+')('+JSON.stringify(arg)+')',context))};
- return {page,binding,columnItems,columns,node,port,portDom,integerColumn,dataSource,helper,child,group,root,store,output,disposed,rpcCalls,uiCalls,run:request=>vm.runInNewContext('('+makeNodePortOutputCode(binding,request,{origin:'http://example.test',build:'7.4.2',deadline:Date.now()+10000})+')')(page)};
+ const addPort=(port,tid)=>{
+  node.FPorts[0].FCollection.push(port);
+  if(tid){const dom=el(body.id+';'+tid);dom.querySelectorAll=portDom.querySelectorAll;graph.children.push(dom);rendered.set(port.FCell,dom);}
+ };
+ return {page,binding,columnItems,columns,node,port,portDom,integerColumn,dataSource,helper,child,group,root,store,output,disposed,rpcCalls,uiCalls,addPort,run:request=>vm.runInNewContext('('+makeNodePortOutputCode(binding,request,{origin:'http://example.test',build,deadline:Date.now()+10000})+')')(page)};
 }
 
 test('tree_io serialized reader retains completed-port ownership and disposes every acquired proxy',async()=>{
@@ -772,4 +779,57 @@ test('exact read returns native Real NaN and infinities as marked exact cells, d
   [[false,null,'NaN','exact_non_finite'],[false,null,'Infinity','exact_non_finite'],[false,null,'-Infinity','exact_non_finite'],[true,null,null,'exact_null'],[false,1.5,null,'17_significant_digits']]);
  assert.equal(JSON.stringify(result.output.sample).includes('null,"non_finite":"NaN"'),true);
  assert.deepEqual(decodePortCell(NaN,'variant').cell.non_finite,'NaN');assert.deepEqual(decodePortCell(2.5,'real').limitations,[]);
+});
+
+const siblingGuid='33333333-3333-3333-3333-333333333333';
+const readFirst={port:0,execution,sampleRows:1,requireExactNumbers:false};
+for(const build of ['7.4.2','7.5.0-beta+build.8672'])for(const subtype of [1,2,4])
+test(`missing visible output TID (subtype ${subtype}) on ${build} refuses the same-schema sibling before get_Output`,async()=>{
+ const treeOutput=subtype!==1;
+ const f=fixture({build,treeOutput}),accessed=[];
+ const outputFor=i=>async()=>{accessed.push(i);return f.output;};
+ f.port.FSubType=subtype;
+ f.port.data.get_Output=outputFor(0);
+ f.addPort({...f.port,FGuid:siblingGuid,FPortIndex:1,FCell:{...f.port.FCell},data:{...f.port.data,get_Output:outputFor(1)}},treeOutput?'Output_DataTree-1':'Output_Data-1');
+ const originalTid=f.portDom.getAttribute;
+ for(const wrongTid of [null,'MF;TF-1;Graph;Neighbour;Output_Data-0']){
+  f.portDom.getAttribute=()=>wrongTid;
+  const result=await f.run(readFirst);
+  assert.deepEqual({result:{...result},accessed},{result:{verified:false,cleanup_complete:true,reason:'port_identity'},accessed:[]});
+ }
+ f.portDom.getAttribute=originalTid;
+ for(const [FType,FSubType,visible] of [[0,1,true],[0,4,true],[1,3,true],[1,1,false],[1,2,false],[1,4,false],[1,10,true]])
+  f.addPort({FType,FSubType,FCell:{visible}});
+ const result=await f.run(readFirst);
+ assert.equal(result.verified,true,JSON.stringify(result));
+ assert.equal(result.output.port_guid,portGuid);
+ assert.deepEqual(accessed,[0]);
+});
+
+test('Read passes only the requested port GUID from an owned completed source to the native reader',async()=>{
+ const f=fixture();let accesses=0;
+ f.port.data.get_Output=async()=>{accesses++;return f.output;};
+ const source={parameters:{operation_id:'source',document_id:'doc',workflow_ref:f.binding.workflow_ref,
+  target:{kind:'existing',type:'transform.sorting',ref:f.binding.node}},outcome:{status:'SUCCEEDED',cleanup_complete:true,
+  output:{operation_id:'source',node:f.binding.node,cleanup_complete:true,execution,
+   output:{evidence_ref:'source:read',execution_id:execution.execution_id,ports:[
+    {port:0,port_guid:siblingGuid,fresh:true,freshness_basis:'completed_execution_port_source',execution_id:execution.execution_id,
+     schema:[{name:'I',label:'I',type:'integer'}]}]}}}};
+ const build=source=>buildNodeReadRequest({operation_id:'read',source_operation_id:'source',read:{ports:[0]}},source);
+ const request=build(source),operation={id:'read',parameters:request,deadline:Date.now()+10000,action:{action_key:'node.apply',revision:'1'}};
+ const channel=createNodeProcedure({operation,preparedNodeContext:f.binding,targetOrigin:'http://example.test',targetBuild:'7.4.2',
+  execute:code=>vm.runInNewContext('('+code+')')(f.page),record:async event=>event});
+ await assert.rejects(channel.readOutputPort(readFirst),error=>error.code==='NODE_OUTPUT_READ_REFUSED'&&/port_binding_changed/.test(error.message));
+ assert.equal(accesses,0);
+ source.outcome.output.output.ports[0].port_guid=portGuid;
+ operation.parameters=build(source);
+ assert.equal((await channel.readOutputPort(readFirst)).output.port_guid,portGuid);
+ assert.equal(accesses,1);
+ for(const change of [s=>s.outcome.output.operation_id='foreign',s=>s.outcome.output.node={...f.binding.node,node_id:'neighbour'},
+  s=>s.outcome.output.output.evidence_ref='foreign:read',s=>s.outcome.output.output.ports[0].fresh=false,
+  s=>s.outcome.output.output.ports[0].execution_id='old',s=>s.outcome.output.output.ports[0].port=1]){
+  const foreign=structuredClone(source);change(foreign);
+  if(foreign.outcome.output.output.ports[0].port===1)assert.throws(()=>build(foreign),/choose ports present/);
+  else assert.equal(build(foreign).parameters.schemas[0].port_guid,undefined);
+ }
 });
