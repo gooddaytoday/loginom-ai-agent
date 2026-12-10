@@ -123,7 +123,15 @@ async function cloneNode(page,task,readGraph,sameGraph,inspectSurface,types) {
     remaining();
     // A lost browser reply cannot prove that the native command was never called.
     cloneDispatched=true;
-    const dispatch=await inspect('clone');
+    let dispatch=await inspect('clone');
+    if (dispatch?.menuPoint) {
+      cloneDispatched=false;
+      remaining();
+      await page.mouse.click(dispatch.menuPoint.x,dispatch.menuPoint.y,{button:'right'});
+      remaining();
+      cloneDispatched=true;
+      dispatch=await inspect('clone-menu');
+    }
     if (dispatch?.refused) {
       cloneDispatched=false;
       throw Error(dispatch.refused);
@@ -198,11 +206,12 @@ async function cloneNode(page,task,readGraph,sameGraph,inspectSurface,types) {
 
 function inspectSurface({task,control}) {
   const id=task.parameters.node_id;
+  const dispatching=control==='clone' || control==='clone-menu';
   const refuse=message=>{
-    if (control==='clone') return {refused:message};
+    if (dispatching) return {refused:message};
     throw Error(message);
   };
-  const unavailable=()=>control==='clone' ? refuse('The native Clone command is unavailable for the selected node') : null;
+  const unavailable=()=>dispatching ? refuse('The native Clone command is unavailable for the selected node') : null;
   const {request}=task, prep=globalThis.__loginomDockPreparationV1, app=globalThis.bg?.app;
   const receipt=prep?.receipts?.get(task.sourceOperation), owner=receipt?.stepSession;
   const workflow=receipt?.stepWorkflowNode??receipt?.nodeTargetWorkflowNode;
@@ -243,7 +252,8 @@ function inspectSurface({task,control}) {
   });
   if (blockers.length) return unavailable();
   const point=e=>{
-    if (!visible(e) || e.disabled || e.closest('.x-btn-disabled,.x-item-disabled,[aria-disabled="true"]')) return null;
+    if (!visible(e) || e.disabled || e.closest('.x-btn-disabled,.x-item-disabled,.x-menu-item-disabled,[aria-disabled="true"]'))
+      return null;
     const box=e.getBoundingClientRect(), x=box.x+box.width/2, y=box.y+box.height/2;
     return e.contains(document.elementFromPoint(x,y)) ? {x,y} : null;
   };
@@ -346,22 +356,65 @@ function inspectSurface({task,control}) {
     return null;
   }
   if (!single) return unavailable();
-  if (control==='clone') {
+  if (dispatching) {
     const form=model.FView?.el?.dom;
-    const [button,...others]=exact(prefix+';ModelForm;btnClone');
-    const component=button && globalThis.Ext?.getCmp?.(button.id);
-    const native=app.ModelForm.prototype, handler=component?.handler;
-    if (!button || others.length || graph.cellEditor?.editingCell || !form?.contains(graph.container)
-      || !form.contains(button) || !component || component.el?.dom!==button
-      || component!==model.Items?.btnClone || component.disabled!==false || component.scope!==model
-      || typeof handler!=='function' || handler!==native.OnCloneNode || !point(button)
+    const native=app.ModelForm.prototype, ext=globalThis.Ext;
+    if (graph.cellEditor?.editingCell || !form?.contains(graph.container)
       || typeof native.GetOneSelectedNode!=='function' || model.GetOneSelectedNode!==native.GetOneSelectedNode
       || model.GetOneSelectedNode(false)!==node || Date.now()>=task.deadline) return unavailable();
     // In Studio 7.4.2 the exclusive lock returns undefined before entering
     // Clone. Once entered, the async handler always returns a Promise.
-    const accepted=handler.call(model,component);
-    if (task.build==='7.4.2' && accepted===undefined)
-      return refuse('The native Clone command was refused before execution');
-    return {dispatched:true};
+    const dispatchResult=accepted=>task.build==='7.4.2' && accepted===undefined
+      ? refuse('The native Clone command was refused before execution')
+      : {dispatched:true};
+    const menus=exact('mn').filter(visible);
+    if (control==='clone-menu') {
+      const menu=model.FNodeContextMenu, [root]=menus;
+      if (menus.length!==1 || menu?.el?.dom!==root || ext?.getCmp?.(root.id)!==menu) return unavailable();
+      const items=exact('mn;mniCloneNode').filter(visible);
+      const [item]=items;
+      const component=item && ext.getCmp(item.id), handler=component?.handler;
+      if (items.length!==1 || !root.contains(item) || !component || component.el?.dom!==item
+        || !menu.items?.items?.includes(component) || component.disabled!==false || !point(item)
+        || component.scope!==model || typeof handler!=='function' || handler!==native.OnCloneNode
+        || typeof item.click!=='function' || Date.now()>=task.deadline) {
+        menu.hide();
+        return unavailable();
+      }
+      // Ext dispatches the handler synchronously and drops its return value.
+      let called=false, result;
+      component.handler=function (...args) {
+        if (called || this!==model) return;
+        called=true;
+        const accepted=handler.apply(this,args);
+        result=dispatchResult(accepted);
+        return accepted;
+      };
+      try {
+        item.click();
+      } finally {
+        component.handler=handler;
+      }
+      return result;
+    }
+    const [button,...others]=exact(prefix+';ModelForm;btnClone');
+    const component=button && ext?.getCmp?.(button.id), handler=component?.handler;
+    if (menus.length || !button || others.length || !form.contains(button) || !component || component.el?.dom!==button
+      || component!==model.Items?.btnClone || component.disabled!==false || component.scope!==model
+      || typeof handler!=='function' || handler!==native.OnCloneNode) return unavailable();
+    if (!visible(button)) {
+      if (!visible(body)) return unavailable();
+      const box=body.getBoundingClientRect(), canvas=graph.container.getBoundingClientRect();
+      // A node's hover controls can cover its center. Only use a hit on its native body.
+      for (const dx of [.5,.1,.9,.25,.75]) for (const dy of [.5,.1,.9,.25,.75]) {
+        const x=box.x+box.width*dx, y=box.y+box.height*dy, hit=document.elementFromPoint(x,y);
+        if (body.contains(hit) && hit?.closest('[data-tid]')===body
+          && graph.getCellAt(x-canvas.x+graph.container.scrollLeft,y-canvas.y+graph.container.scrollTop)===node.FCell)
+          return {menuPoint:{x,y}};
+      }
+      return unavailable();
+    }
+    if (!point(button) || Date.now()>=task.deadline) return unavailable();
+    return dispatchResult(handler.call(model,component));
   }
 }

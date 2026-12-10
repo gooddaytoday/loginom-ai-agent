@@ -17,8 +17,9 @@ const filterType='transform.filter_data';
 const prefix='MF;TF-1;Graph;';
 const cases={
   filter:{label:'Filter',icon:'filterdata',type:filterType,inputs:[['Sorting',0,0]]},
+  savedFilter:{label:'PackageName',icon:'filterdata',type:filterType,inputs:[['Order_ASC',0,0]]},
   join:{label:'Join',icon:'joindata',type:'transform.join_data',inputs:[['Left',2,0],['Right',0,1]],
-    settings:{mode:'right',caseSensitive:true,includeJoinedKeys:true,keys:[['LKey','RKey'],['LPart','RPart']]}},
+    settings:{mode:'full',caseSensitive:true,includeJoinedKeys:true,keys:[['LKey','RKey'],['LPart','RPart']]}},
   source:{label:'Import',icon:'importtextfile',type:'imports.text',inputs:[],settings:{separator:';',hasHeader:true}},
   connection:{label:'Request',icon:'restclient',type:'integration.rest_request',inputs:[['Connection',0,0,'Connection']],
     settings:{method:'GET',path:'/example'}},
@@ -41,15 +42,17 @@ function bindPortKind(link,kind) {
   }
 }
 
-async function exerciseClone(t,{fault,kind='filter',limits,offscreen=false,finalReadMs,deliveryMs=0,alternatePorts=false,afterSave}={}) {
+async function exerciseClone(t,{fault,kind='filter',limits,offscreen=false,finalReadMs,deliveryMs=0,alternatePorts=false,afterSave,
+  contextMenu=kind==='savedFilter'}={}) {
   const example=cases[kind];
+  const savedFilter=kind==='savedFilter';
   const {page,tid,node,byTid,model,input,body}=scriptGraphFixture(example.label,'bg-vendor-icon-'+example.icon);
   if (kind==='source') {
     node.FPorts[0].FCollection.length=0;
     input.remove();
   }
   const expectedSettings=example.settings??{conditions:[{column:'PackageName',operator:'not_null',type:'string'}]};
-  const requestedNodeId='42e7502e-9fbb-4bff-8188-2e907fed167c';
+  const requestedNodeId=savedFilter?'00000000-0000-4000-8000-000000000101':'42e7502e-9fbb-4bff-8188-2e907fed167c';
   node.FGuid=requestedNodeId;
   node.FLabel.FRawValue=example.label;
   node.FCell.geometry={x:100,y:100};
@@ -62,8 +65,8 @@ async function exerciseClone(t,{fault,kind='filter',limits,offscreen=false,final
     page.add('g',prefix+source,'',{x,y:100,width:80,height:60});
     page.add('g',prefix+source+';Label;Label',source,{x,y:80,width:80,height:15});
     const upstream=byTid.get(prefix+source);
-    upstream.FGuid=`f4e7502e-9fbb-4bff-8188-2e907fed167${index}`;
-    if (kind==='filter') upstream.FIconCls='bg-vendor-icon-sorting';
+    upstream.FGuid=savedFilter?'00000000-0000-4000-8000-000000000102':`f4e7502e-9fbb-4bff-8188-2e907fed167${index}`;
+    if (example.type===filterType && portKind!=='Var') upstream.FIconCls='bg-vendor-icon-sorting';
     upstream.FLabel.FRawValue=source;
     upstream.FCell.geometry={x,y:100};
     if (kind==='join' && output===2)
@@ -76,10 +79,13 @@ async function exerciseClone(t,{fault,kind='filter',limits,offscreen=false,final
     bindPortKind(native,portKind);
     return link;
   });
-  if (afterSave) {
+  if (afterSave || savedFilter) {
+    const csv=savedFilter?'filter1.csv':'CSV';
+    const variables=savedFilter?'Переменные_сценария':'Variables';
     for (const [label,icon,x,id] of [
-      ['CSV','importtextfile',370,'a4e7502e-9fbb-4bff-8188-2e907fed1670'],
-      ['Variables','variables',450,'b4e7502e-9fbb-4bff-8188-2e907fed1670'],
+      [csv,'importtextfile',370,savedFilter?'00000000-0000-4000-8000-000000000103':'a4e7502e-9fbb-4bff-8188-2e907fed1670'],
+      [variables,savedFilter?'modelvariables':'variables',450,
+        savedFilter?'00000000-0000-4000-8000-000000000104':'b4e7502e-9fbb-4bff-8188-2e907fed1670'],
     ]) {
       page.add('g',prefix+label,'',{x,y:200,width:80,height:60});
       page.add('g',prefix+label+';Label;Label',label,{x,y:180,width:80,height:15});
@@ -88,17 +94,30 @@ async function exerciseClone(t,{fault,kind='filter',limits,offscreen=false,final
       extra.FLabel.FRawValue=label;
       extra.FCell.geometry={x,y:200};
     }
-    const csvLink=linkTid('CSV',0,'Sorting',0);
+    const csvLink=linkTid(csv,0,example.inputs[0][0],0);
     page.add('path',csvLink,'',{x:360,y:150,width:30,height:55});
     const edge=model.FDiagram.FLinks.FCollection.at(-1);
     edge.FSourcePort.FPortIndex=edge.FTargetPort.FPortIndex=0;
     originalLinks.push(csvLink);
+    if (savedFilter) {
+      const variableLink=linkTid(variables,4,csv,0,'Var');
+      page.add('path',variableLink,'',{x:480,y:240,width:30,height:55});
+      const edge=model.FDiagram.FLinks.FCollection.at(-1);
+      edge.FSourcePort.FPortIndex=4;
+      edge.FTargetPort.FPortIndex=0;
+      bindPortKind(edge,'Var');
+      originalLinks.push(variableLink);
+      const originalLinkIds=['00000000-0000-4000-8000-000000000105','00000000-0000-4000-8000-000000000106',
+        '00000000-0000-4000-8000-000000000107'];
+      model.FDiagram.FLinks.FCollection.forEach((link,i)=>{link.FGuid=originalLinkIds[i];});
+    }
   }
   if (limits) fillGraph(page,model,byTid,limits);
-  const {clicks,decisionReads,holdServerProgress,releaseServerProgress}=installNativeClone(page,model,byTid,node,tid,{fault,example,finalReadMs});
+  const {clicks,menuOpens,handlerCalls,decisionReads,holdServerProgress,releaseServerProgress}=installNativeClone(page,model,byTid,node,tid,
+    {fault,example,finalReadMs,contextMenu});
   // Dock and the native browser fixture share the same operation clock.
   if (finalReadMs!==undefined) t.mock.method(Date,'now',page.context.Date.now);
-  t.after(()=>assert.equal(clicks.filter(click=>click==='save').length,0));
+  t.after(()=>assert.equal(clicks.filter(click=>click==='save'||click==='save as').length,0));
   const graph=model.FDiagram.FmxGraph;
   const alternate=alternatePorts && useAlternatePorts(page,model);
   if (offscreen) {
@@ -185,6 +204,14 @@ async function exerciseClone(t,{fault,kind='filter',limits,offscreen=false,final
       workflow_ref:workflowRef,loginom_account:'worker',target:{loginom_build:'7.4.2'},package_ref:{path:null,read_only:false}}}};
   const initialState=metadata.workspacePreparation.state;
   const draft=page.context.__loginomDockPreparationV1.receipts.get('open');
+  if (savedFilter) {
+    const path='/fixture/scn07/Filter.lgp';
+    initialState.package_ref={path,read_only:false};
+    draft.packageNode.PackageFileName=draft.boundPackagePath=path;
+    draft.packageNode.PackageName='Filter';
+    const box=body.getBoundingClientRect();
+    await page.mouse.click(box.x+10,box.y+10);
+  }
   const savedPath='/worker/SCN07/Filter.lgp';
   let rename,saveCount=0;
   if (afterSave) {
@@ -405,10 +432,15 @@ async function exerciseClone(t,{fault,kind='filter',limits,offscreen=false,final
       return;
     }
     const before=await observe();
-    assert.equal(before.nodes.length,afterSave?4:1+example.inputs.length);
+    assert.equal(before.nodes.length,afterSave||savedFilter?4:1+example.inputs.length);
     assert.equal(before.nodes.find(n=>n.node_id===node.FGuid)?.type,example.type);
-    if (kind==='filter') assert.equal(before.nodes.find(n=>n.node_id===byTid.get(prefix+'Sorting').FGuid)?.type,'transform.sorting');
+    if (kind==='filter'||savedFilter)
+      assert.equal(before.nodes.find(n=>n.node_id===byTid.get(prefix+example.inputs[0][0]).FGuid)?.type,'transform.sorting');
     assert.deepEqual([...before.links].sort(),[...originalLinks].sort());
+    if (savedFilter) assert.equal(before.package_identity.path,draft.boundPackagePath);
+    const nativeLinks=()=>model.FDiagram.FLinks.FCollection.map(l=>[l.FGuid,l.FSourcePort.parent.FGuid,l.FSourcePort.FPortIndex,
+      l.FTargetPort.parent.FGuid,l.FTargetPort.FPortIndex]);
+    const nativeBefore=contextMenu?nativeLinks():null;
     const {tools}=await client.listTools();
     assert.ok(tools.some(tool=>tool.name===cloneTool),'the user profile exposes Clone');
     if (alternatePorts==='foreign') alternate.wrongHit();
@@ -421,7 +453,10 @@ async function exerciseClone(t,{fault,kind='filter',limits,offscreen=false,final
       const elapsed=page.elapsed;
       await releaseServerProgress();
       assert.deepEqual(clicks,[]);
+      assert.deepEqual(handlerCalls,[node.FGuid]);
+      if (contextMenu) assert.deepEqual(menuOpens,[node.FGuid]);
       assert.deepEqual(graphSnapshot(await observe()),graphSnapshot(before));
+      if (contextMenu) assert.deepEqual(nativeLinks(),nativeBefore);
       const replay=(await clone('clone')).structuredContent;
       const next=await clone('another-clone');
       assert.deepEqual({status:refusal?.status,effect:refusal?.effect_possible,cleanup:refusal?.cleanup_complete,
@@ -431,9 +466,25 @@ async function exerciseClone(t,{fault,kind='filter',limits,offscreen=false,final
       assert.match(refusal.error.message,/refused before execution/);
       assert.deepEqual(replay,refusal);
       assert.deepEqual(clicks,[node.FGuid]);
+      assert.deepEqual(handlerCalls,[node.FGuid,node.FGuid]);
+      if (contextMenu) assert.deepEqual(menuOpens,[node.FGuid,node.FGuid]);
       return;
     }
     const result=(await clone('clone')).structuredContent;
+    if (contextMenu) {
+      t.diagnostic(JSON.stringify({result,menuOpens,clicks}));
+      assert.deepEqual(menuOpens,fault==='pre-existing menu'?[]:[requestedNodeId]);
+    }
+    if (contextMenu && ['missing menu command','duplicate menu command','disabled menu command','foreign menu handler',
+      'stale menu selection','stale menu package path','pre-existing menu'].includes(fault)) {
+      assert.equal(result?.status,'NOT_APPLIED',JSON.stringify(result));
+      assert.equal(result.error.code,'SCENARIO_CLONE_PREFLIGHT');
+      assert.equal(result.effect_possible,false);
+      assert.deepEqual(clicks,[]);
+      assert.deepEqual(nativeLinks(),nativeBefore);
+      assert.deepEqual((await clone('clone')).structuredContent,result);
+      return;
+    }
     if (alternatePorts==='foreign' || alternatePorts==='ambiguous') {
       assert.equal(result?.status,'NOT_APPLIED',JSON.stringify(result));
       assert.equal(result.effect_possible,false);
@@ -523,6 +574,10 @@ async function exerciseClone(t,{fault,kind='filter',limits,offscreen=false,final
       assert.deepEqual((await clone('clone')).structuredContent,result);
       assert.match(JSON.stringify(await clone('another-clone')),/pending Dock operation/);
       assert.deepEqual(clicks,[node.FGuid]);
+      if (contextMenu && fault==='missing dispatch reply') {
+        const beforeIds=new Set(before.nodes.map(n=>n.node_id));
+        assert.deepEqual((await observe()).nodes.filter(n=>!beforeIds.has(n.node_id)).map(n=>n.type),[example.type]);
+      }
       if (fault==='accepted without graph change') {
         assert.match(result.error.message,/deadline elapsed/);
         const after=await observe();
@@ -560,6 +615,12 @@ async function exerciseClone(t,{fault,kind='filter',limits,offscreen=false,final
       assert.ok(cloneDrawings.every(drawing=>graph.view.getDrawPane().contains(drawing)));
     }
     assert.deepEqual([...after.links].sort(),[...originalLinks,...newLinks].sort());
+    if (contextMenu) {
+      const newNativeLinks=example.inputs.map(([source,output,input])=>
+        ['cloned-link-'+input,byTid.get(prefix+source).FGuid,output,cloned.FGuid,input]);
+      assert.deepEqual(nativeLinks(),[...nativeBefore,...newNativeLinks]);
+      t.diagnostic(JSON.stringify({before:nativeBefore,after:nativeLinks(),originalSettings:node.data,cloneSettings:cloned.data}));
+    }
     assert.deepEqual(clicks,[node.FGuid]);
     if (afterSave) {
       assert.equal(saveCount,fault==='same filename in another directory'?2:afterSave==='exact-path'?1:0);
@@ -662,6 +723,18 @@ test('SCN-07 delivers the 29,999 ms browser receipt to Dock at 30,010 ms',
 test('SCN-07 rejects the deletion of Left:2 → Join:0 before the decision read with the original still selected',
   async t=>exerciseClone(t,{kind:'join',fault:'original link deleted before decision read'}));
 test('SCN-07 duplicates a configured filter and its incoming link in user-v1', async t=>exerciseClone(t));
+test('SCN-07 LAB-4389 clones the saved PackageName Filter with the toolbar hidden and the node menu available',
+  async t=>exerciseClone(t,{kind:'savedFilter'}));
+for (const fault of ['missing menu command','duplicate menu command','disabled menu command','foreign menu handler',
+  'stale menu selection','stale menu package path','pre-existing menu']) {
+  test('SCN-07 refuses Clone with '+fault, async t=>exerciseClone(t,{kind:'savedFilter',fault}));
+}
+test('SCN-07 keeps a context-menu Clone pending after losing its dispatch reply',
+  async t=>exerciseClone(t,{kind:'savedFilter',fault:'missing dispatch reply'}));
+test('SCN-07 keeps a context-menu Clone pending if its handler throws after copying',
+  async t=>exerciseClone(t,{kind:'savedFilter',fault:'lost click'}));
+test('SCN-07 preserves Full Join settings and the sources of both inputs through the node menu',
+  async t=>exerciseClone(t,{kind:'join',contextMenu:true}));
 test('SCN-07 explains the stale binding and resumes the same saved workflow',
   async t=>exerciseClone(t,{afterSave:'hint'}));
 test('SCN-07 binds the exact Save receipt path before cloning Filter',
@@ -682,6 +755,8 @@ test('SCN-07 refuses a Clone with a foreign toolbar handler',
   async t=>exerciseClone(t,{fault:'foreign toolbar handler'}));
 test('SCN-07 releases Dock when the native progress queue refuses Clone before execution',
   async t=>exerciseClone(t,{fault:'busy progress queue'}));
+test('SCN-07 releases Dock when the native progress queue refuses Clone from the node menu',
+  async t=>exerciseClone(t,{kind:'savedFilter',fault:'busy progress queue'}));
 test('SCN-07 leaves an accepted Clone pending when its dispatch reply is missing',
   async t=>exerciseClone(t,{fault:'missing dispatch reply'}));
 test('SCN-07 leaves an accepted Clone pending when the graph still matches at the deadline',
@@ -713,12 +788,14 @@ function fillGraph(page,model,byTid,{nodes,links}) {
   while (model.FDiagram.FNodes.FCollection.length<nodes) addNode('Extra'+byTid.size);
 }
 
-function installNativeClone(page,model,byTid,node,tid,{fault,example,finalReadMs}) {
+function installNativeClone(page,model,byTid,node,tid,{fault,example,finalReadMs,contextMenu}) {
   const prefix='MF;TF-1';
   const {app,document}=page;
   const diagram=model.FDiagram;
   const graph=diagram.FmxGraph;
   const clicks=[];
+  const menuOpens=[];
+  const handlerCalls=[];
   let selected=[];
   diagram.FAnnotation={FCollection:[]};
   const form=page.add('div',prefix+';ModelForm','',{x:0,y:0,width:0,height:0});
@@ -735,6 +812,7 @@ function installNativeClone(page,model,byTid,node,tid,{fault,example,finalReadMs
   graph.getSelectionCells=()=>selected;
   const clone=page.add('button',prefix+';ModelForm;btnClone','',{x:420,y:30,width:20,height:20},form);
   const save=page.add('button',prefix+';btnSave','',{x:460,y:30,width:20,height:20},form);
+  const saveAs=page.add('button',prefix+';btnSaveAs','',{x:490,y:30,width:20,height:20},form);
   clone.id='clone';
   clone.disabled=fault==='disabled command';
   const toolbarClone={el:{dom:clone},disabled:clone.disabled,scope:model};
@@ -774,7 +852,7 @@ function installNativeClone(page,model,byTid,node,tid,{fault,example,finalReadMs
     if (trackDecision && clicks.length===1 && graphRead && decisionReads.length<2)
       decisionReads.push(page.elapsed);
     if (final && finalReadMs!==undefined) page.elapsed+=finalReadMs;
-    if (fault==='missing dispatch reply' && args?.control==='clone' && result?.dispatched)
+    if (fault==='missing dispatch reply' && ['clone','clone-menu'].includes(args?.control) && result?.dispatched)
       return undefined;
     return result;
   };
@@ -785,7 +863,7 @@ function installNativeClone(page,model,byTid,node,tid,{fault,example,finalReadMs
   page.context.Date=Clock;
   page.waitForTimeout=async ms=>{page.elapsed+=ms;};
   for (const [name,link] of diagram.FLinks.FCollection.entries()) {
-    link.FGuid='original-'+name;
+    link.FGuid??='original-'+name;
     const drawing=graph.view.getState(link.FCell).shape.node;
     drawing.remove();
     drawPane.append(drawing);
@@ -893,6 +971,8 @@ function installNativeClone(page,model,byTid,node,tid,{fault,example,finalReadMs
     if (fault==='binding pending and original link changed') diagram.FLinks.FCollection[0].FGuid='replaced-original';
   };
   app.ModelForm.prototype.OnCloneNode=function () {
+    assert.equal(this,model);
+    handlerCalls.push(node.FGuid);
     if (progress) return undefined;
     copySelectedNode();
     return Promise.resolve();
@@ -900,9 +980,42 @@ function installNativeClone(page,model,byTid,node,tid,{fault,example,finalReadMs
   toolbarClone.handler=fault==='foreign toolbar handler'
     ? ()=>assert.fail('The unbound handler was called')
     : model.OnCloneNode;
-  page.mouse.click=async (x,y)=>{
+  if (contextMenu) clone.style.visibility='hidden';
+  page.mouse.click=async (x,y,{button}={})=>{
     const hit=document.elementFromPoint(x,y);
     const hitTid=hit?.getAttribute('data-tid');
+    if (button==='right') {
+      assert.ok(contextMenu);
+      assert.equal(hitTid,tid);
+      assert.deepEqual(selected,[node.FCell]);
+      menuOpens.push(node.FGuid);
+      const root=page.add('div','mn','',{x,y,width:120,height:50});
+      const menu={el:{dom:root},items:{items:[]},hide:()=>root.remove()};
+      model.FNodeContextMenu=menu;
+      root.id='node-menu';
+      const count=fault==='missing menu command'?0:fault==='duplicate menu command'?2:1;
+      for (let i=0;i<count;i++) {
+        const item=page.add('div','mn;mniCloneNode','Клонировать узел',{x,y:y+i*25,width:120,height:25},root);
+        item.id='node-menu-clone-'+i;
+        const handler=fault==='foreign menu handler' ? ()=>assert.fail('The unbound handler was called') : model.OnCloneNode;
+        const component={el:{dom:item},disabled:fault==='disabled menu command',handler,scope:model};
+        item.click=()=>{
+          menu.hide();
+          try {
+            component.handler.call(component.scope,component);
+          } catch (error) {
+            // A DOM click does not propagate an exception thrown by its listener.
+            if (fault!=='lost click' || error.message!=='Click response lost') throw error;
+          }
+        };
+        menu.items.items.push(component);
+      }
+      const getCmp=page.context.Ext.getCmp;
+      page.context.Ext.getCmp=id=>id===root.id?menu:menu.items.items.find(item=>item.el.dom.id===id)??getCmp(id);
+      if (fault==='stale menu selection') selected=[byTid.get(prefix+';Graph;'+example.inputs[0][0]).FCell];
+      if (fault==='stale menu package path') packageNode.PackageFileName='/multica-studio-reviewer/Another/Filter.lgp';
+      return;
+    }
     if (hit===clone) {
       // Model a selection change in a browser turn after the coordinate read.
       if (fault==='selection changes before coordinate click') {
@@ -918,11 +1031,18 @@ function installNativeClone(page,model,byTid,node,tid,{fault,example,finalReadMs
       toolbarClone.handler.call(model,toolbarClone);
     } else if (hit===save) {
       clicks.push('save');
+    } else if (hit===saveAs) {
+      clicks.push('save as');
     } else if (byTid.has(hitTid)) {
       selected=[byTid.get(hitTid).FCell];
     } else {
       assert.fail('Unexpected click on '+hitTid);
     }
   };
-  return {clicks,decisionReads,holdServerProgress,releaseServerProgress};
+  if (contextMenu) {
+    graph.container.scrollLeft=graph.container.scrollTop=0;
+    graph.getCellAt=()=>node.FCell;
+    if (fault==='pre-existing menu') page.add('div','mn','',{x:720,y:260,width:120,height:50});
+  }
+  return {clicks,menuOpens,handlerCalls,decisionReads,holdServerProgress,releaseServerProgress};
 }

@@ -65,7 +65,7 @@ SCN-04	scenario-canvas	Подтверждённый пробел	1	0	-	-	-	-	-	-
 SCN-05	scenario-canvas	Отложено	1	0	1995	-	-	Кандидат	LAB-4291	-
 SCN-06	scenario-canvas	Частично	1	0	-	-	-	-	-	-
 SCN-25	scenario-canvas	В очереди	1	0	-	-	-	-	-	-
-SCN-07	scenario-canvas	Подтверждённый пробел	1	0	-	-	-	-	-	-
+SCN-07	scenario-canvas	Кандидат	1	0	1997	-	-	-	LAB-4389	-
 SCN-08	scenario-canvas	Подтверждённый пробел	1	0	-	-	-	-	-	-
 SCN-09	scenario-canvas	Подтверждённый пробел	1	0	-	-	-	-	-	-
 SCN-10	scenario-canvas	Подтверждённый пробел	1	0	-	-	-	-	-	-
@@ -113,7 +113,7 @@ VAR-01	variables	Поддержано	1	0	-	-	-	-	-	-
 VAR-02	variables	Поддержано	1	0	-	-	-	-	-	-
 VAR-03	variables	Поддержано	1	0	-	-	-	-	-	-
 VAR-04	variables	Поддержано	1	0	-	-	-	-	-	-
-VAR-05	variables	Кандидат	1	0	1994	-	-	-	LAB-4359	-
+VAR-05	variables	Кандидат	1	0	1994	-	-	-	LAB-4385	-
 VAR-06	variables	Подтверждённый пробел	1	0	-	-	-	-	-	-
 VAR-07	variables	Подтверждённый пробел	1	0	-	-	-	-	-	-
 VAR-08	variables	Подтверждённый пробел	1	0	-	-	-	-	-	-
