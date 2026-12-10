@@ -5,6 +5,7 @@ import { createObservationPages } from '../lib/observation-pages.mjs';
 import { makeWorkspaceUiCode, validateUiAction, validateNodeUiAction, workspaceUiCapability, makeBlockingWindowDiagnosticCode } from '../lib/workspace-ui.mjs';
 import { assertActionOutcome } from '../lib/action-catalog.mjs';
 import { NODE_TYPES } from '../lib/node-contracts.mjs';
+import { findStudioOp } from '../lib/studio-ops/registry.mjs';
 
 import {Page,Element,Document,build,origin,clone,fixtureClock,scriptGraphFixture} from './support/workspace-ui-fixture.mjs';
 
@@ -4993,6 +4994,17 @@ test('relocated native graph namespace belongs to the active diagram instead of 
       assert.ok(!snapshot.ui.elements.some(e=>e.tid?.includes(';Graph;foreign')));
       const narrow=await page.execute({mode:'observe',root_ref:snapshot.graph_identity.container_ref});
       assert.deepEqual(narrow.output.graph_identity,snapshot.graph_identity);assert.deepEqual(narrow.output.nodes,snapshot.nodes);
+      if(mode==='valid') {
+        const workflowRef={...snapshot.workflow_ref,workflow_id:'workflow'};
+        const metadata={workspaceReady:true,sessionId:'session',workflowRef,
+          workspacePreparation:{operation_id:'prepared',state:{status:'READY',document_id:'document',
+            workflow_ref:workflowRef,loginom_account:'test-user',target:{loginom_build:build}}}};
+        const [link_tid]=snapshot.links;
+        const operation=findStudioOp('dock_scenario_link_remove');
+        const prepared=operation.prepare({document_id:'document',workflow_id:'workflow',link_tid},
+          {studioWorkspace:{metadata,loginomUrl:origin}});
+        assert.equal(prepared.parameters.link_tid,link_tid);
+      }
     }else {assert.equal(snapshot.nodes.length,0);assert.equal(snapshot.links.length,0);assert.ok(!snapshot.ui.elements.some(e=>e.scope==='graph'));}
     const roots=await page.execute({mode:'observe',discover_roots:true});
     assert.equal(roots.output.graph_identity.status,mode==='duplicate_container'?'ambiguous':'unobserved');
