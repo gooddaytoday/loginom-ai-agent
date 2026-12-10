@@ -674,8 +674,8 @@ export async function applyNode({request, operation, handlers, drivers, record,
         result.error={code:'NODE_CONFIGURATION_READBACK_FAILED',message:String(error.message).slice(0,1000)};
         result.next_step={tool:'dock_action_run',original_operation_id:operation.id,
           instruction:'All node phases and cleanup are verified, but the final configuration readback failed. The execution and output receipts are retained. '
-            +'Do not resume this operation, repeat Execute, or recreate the node. Saving or another action is allowed; '
-            +'use package.save_checkpoint with a NEW operation_id and the task package path to save the current scenario, and report the readback failure.'};
+            +'Do not resume this operation, repeat Execute, or recreate the node. Report the readback failure. '
+            +'Save the package only if the user explicitly asked to save it.'};
       }
     }
     await acknowledge({phase:'node_checkpoint',signature,result});state.result=structuredClone(result);
@@ -740,7 +740,7 @@ export async function applyNode({request, operation, handlers, drivers, record,
             +' with expected_source_sha256:'+state.javascript_wizard_refusal.retained_source.source_sha256
             +'. Preserve inputs:[] and mappings:[]. Do not recreate or save the package; no explicit Execute was sent.'}
           :state.export_download_refusal?{tool:'dock_action_run',original_operation_id:operation.id,
-          instruction:'The native export completed, but its download was not confirmed. The original scenario is restored, its temporary download lease released and no phase remains unresolved. Save the scenario with dock_action_run using action_key package.save_checkpoint, a NEW operation_id and the task package path in parameters.path. Report the download as unconfirmed. Do not resume this failed operation, repeat export, or recreate the node.'}
+          instruction:'The native export completed, but its download was not confirmed. The original scenario is restored, its temporary download lease released and no phase remains unresolved. Report the download as unconfirmed. Do not resume this failed operation, repeat export, or recreate the node. Save the package only if the user explicitly asked to save it.'}
           :state.javascript_read_refusal?{tool:'dock_node_apply',original_operation_id:operation.id,
           instruction:'JavaScript full reading exceeds the bounded row, cell or byte window. The owned output read has confirmed cleanup and execution is retained. No phase remains unresolved; saving or another action is allowed. Do not recreate or reconfigure the node. Use a NEW operation_id on the SAME existing target with parameters:{}, inputs:[], mappings:[], finish:"execute" and read:{ports:[0],sample_rows:100,require_exact_numbers:true} without full coverage for a sample, or verify the complete downloaded CSV Export.'}
           :state.native_read_refusal?{tool:'dock_node_apply',original_operation_id:operation.id,
@@ -836,8 +836,8 @@ export async function releaseNodeApply({operation,handlers,drivers,record,signal
     next_step:exportRelease?{tool:'dock_action_run',original_operation_id:operation.id,
       instruction:'The stopped text export was released, but its settings, execution and file output remain unverified. '
         +'Do not resume this operation, repeat the export or recreate the node: a file may already have been written. '
-        +'Save the retained scenario with dock_action_run using action_key package.save_checkpoint, a NEW operation_id '
-        +'and the task package path in parameters.path, or continue work on other nodes. Report export and download as unconfirmed.'}
+        +'Report export and download as unconfirmed. Work on other nodes can continue. '
+        +'Save the package only if the user explicitly asked to save it.'}
       :readSource?{tool:'dock_node_read',original_operation_id:operation.id,
       instruction:(readingOnly?'This output read was released. ':'The node is configured and executed; only reading its output stopped. ')
         +'To read the output, call dock_node_read with a NEW operation_id and source_operation_id:"'+readSource+'". Saving the package and work on other nodes are allowed now.'}

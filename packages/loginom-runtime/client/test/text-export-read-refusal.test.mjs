@@ -72,7 +72,7 @@ test('settled export download refusal admits a real save without retrying downlo
  assert.equal(job.outcome.status,'FAILED',JSON.stringify(job));
  assert.equal(job.outcome.output.pending_phase,null);assert.equal(job.outcome.cleanup_complete,true);
  assert.equal(job.outcome.output.next_step.tool,'dock_action_run');
- assert.match(job.outcome.output.next_step.instruction,/package.save_checkpoint[\s\S]*NEW operation_id/);
+ assert.match(job.outcome.output.next_step.instruction,/Save the package only if the user explicitly asked to save it/);
  assert.match(job.outcome.output.next_step.instruction,/download as unconfirmed/);
  assert.deepEqual(job.outcome.output.output,{status:'not_refreshed',evidence_ref:null,ports:[]});
  assert.equal(operation.nodeApply.pending,null);assert.equal(f.hasUnsettledWork(),false);
@@ -245,7 +245,7 @@ for(const kind of ['success','download_refusal','ambiguous_download','download_t
   assert.equal(files,false);assert.equal(releases,1);assert.equal(retained,0);
   const {f,job,page}=await stoppedExport(result.nodePhaseRefusal);
   assert.equal(job.outcome.status,'FAILED');assert.equal(job.outcome.output.pending_phase,null);assert.equal(f.hasUnsettledWork(),false);
-  assert.match(job.outcome.output.next_step.instruction,/package.save_checkpoint[\s\S]*download as unconfirmed/);
+  assert.match(job.outcome.output.next_step.instruction,/download as unconfirmed.*Save the package only if the user explicitly asked to save it/);
   const saved=await f.run('package.save_checkpoint',{path:'/user/data/packages/read-refusal.lgp',conflict_policy:'fail'},{operationId:'save-read-refusal'});
   assert.equal(saved.status,'SUCCEEDED',JSON.stringify(saved));assert.equal(page.packagePath,'/user/data/packages/read-refusal.lgp');
  }

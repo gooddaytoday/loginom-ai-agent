@@ -409,7 +409,7 @@ export async function readNativeExportFile(options,ctx,configuration,execution){
       'Export refusal workflow is not quiet or changed');
      return {verified:true,cleanup_complete:true,quiet:true,node_context:graph.prepared_node_context};},
     release:async()=>{await lease.release();released=true;}});
-   if(refusal)throw Object.assign(Error('The native export completed, but downloading was not confirmed. The original quiet workflow is restored. Save the scenario and report downloading as unconfirmed; do not repeat the export.'),{nodePhaseRefusal:refusal});
+   if(refusal)throw Object.assign(Error('The native export completed, but downloading was not confirmed. The original quiet workflow is restored. Report downloading as unconfirmed. Do not repeat the export. Save the package only if the user explicitly asked to save it.'),{nodePhaseRefusal:refusal});
    throw error;
   }catch(restorationError){uncertain=true;throw restorationError;}
  }finally{if(!uncertain&&!retained&&!released)await lease.release();}

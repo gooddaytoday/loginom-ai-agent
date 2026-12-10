@@ -3296,8 +3296,8 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       facts: ['export_file_storage_row_observed', 'export_file_bytes_verified'], attested_by_model: structuredClone(attested),
       node: structuredClone(operation.nodeApply.node), file_artifacts: [structuredClone(file)] };
     receipt.next_step = { tool: 'dock_action_run', original_operation_id: operation.id,
-      instruction: 'The exported file is now downloaded and byte-verified (file_artifacts). Do not export again. Save the '
-        + 'package with package.save_checkpoint and a NEW operation_id if it is not saved yet, then report the file.' };
+      instruction: 'The exported file is now downloaded and byte-verified (file_artifacts). Report the verified file without repeating the export. '
+        + 'Save the package only if the user explicitly asked to save it.' };
     const event = { operation_id: operation.id, action_key: 'node.apply', action_revision: operation.nodeApply.request.contract_revision,
       phase: 'browser_recovery_receipt', receipt };
     const ack = await onRecord(event);
@@ -4538,7 +4538,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       return settled({...outcome,output:{node:null,package_saved:false,
         warnings:outcome.status==='SUCCEEDED'&&deleted?['Deleted node '+JSON.stringify(deleted.label)+' ('+deleted.type+') with '
           +(result.removed_links.length+result.removed_variable_links.length+result.removed_service_links.length)
-          +' own link(s); other nodes and links are unchanged. The package is not saved: use package.save_checkpoint.',
+          +' own link(s); other nodes and links are unchanged. The deletion is in memory only. Save the package only if the user explicitly asked to save it.',
           ...unused.map(id=>'Its connection reference '+JSON.stringify(finalGraph.nodes.find(n=>n.ref.node_id===id).label)+' ('+id+') is now unused by any REST. '
             +'When this REST was replaced, delete that reference too with dock_node_delete (NodeRef only, no label).')]
           :outcome.status==='NOT_APPLIED'?['Nothing was deleted: '+String(result.error??'precondition refused')]:[],
