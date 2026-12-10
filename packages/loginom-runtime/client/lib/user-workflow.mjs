@@ -16,7 +16,7 @@ export function userActionTool(tool) {
     batch.dependencies={refresh:['node_types']};
   }
   copy.description=tool.name==='dock_action_run'
-    ? 'Save the completed scenario with package.save_checkpoint. REST connection references require Close/Open and at most one extra Save; the application rebinds issued workflow/node identities for continued work. Use package.save_as for explicitly requested reopen. Request missing parameters with dock_action_describe; create/configure nodes through dock_node_apply.'
+    ? 'Save the package with package.save_checkpoint only if the user explicitly asked to save it. REST connection references require Close/Open and at most one extra Save; the application rebinds issued workflow/node identities for continued work. Use package.save_as for explicitly requested reopen. Request missing parameters with dock_action_describe; create/configure nodes through dock_node_apply.'
     : 'List nodes with {}. Single: action_key alone; never combine action_key with a batch. Pass JSON arrays directly for action_keys, node_types and modes, even for one item. For example: {"action_keys":["package.save_checkpoint"],"node_types":["imports.text"]}. Cards contain parameter_schema and prepared skill guidance. Without modes get common guidance and guidance_modes; request selected modes for their rules before applying. Read-only.';
   return copy;
 }
@@ -93,7 +93,7 @@ export function userNodeTool(tool) {
   copy.inputSchema.properties={finish:copy.inputSchema.properties.finish,...copy.inputSchema.properties};
   copy.description = tool.name==='dock_node_resume'
     ? 'Continue the original node operation with identical original parameters after inspecting it. Never repeat an unresolved effect with a new ID.'
-    : 'Create or update ONE node. Include REQUIRED top-level finish beside parameters: "finish":"execute" runs and reads output, "done" commits only, "close" discards. First read dock_action_describe({node_types:[type],modes:[mode]}) for rules and parameter_schema. Use issued document_id/workflow_id; choose analytical settings yourself. Position, mappings and read are optional; deadlines are managed. Wait on the SAME operation_id; save the package separately.';
+    : 'Create or update ONE node. Include REQUIRED top-level finish beside parameters: "finish":"execute" runs and reads output, "done" commits only, "close" discards. First read dock_action_describe({node_types:[type],modes:[mode]}) for rules and parameter_schema. Use issued document_id/workflow_id; choose analytical settings yourself. Position, mappings and read are optional; deadlines are managed. Wait on the SAME operation_id. Save the package separately only if the user explicitly asked to save.';
   return copy;
 }
 
