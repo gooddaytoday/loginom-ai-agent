@@ -4,13 +4,13 @@
 
 Это статический Python CLI: [оператор](../scripts/package_linter.py), [расчёт](../scripts/scoring.py), [каталог типов](../resources/vendor-types.json). Новый backend tool, TaskScope и `metadata.loginom-generated` не нужны. Проверка качества — самостоятельная задача `package-linter` в профиле default. Не активируй `package-docs` или `loginom-automation` для проверки качества и её отчёта; Dock mutation и управление активным сценарием не требуются. При реальном конфликте системных правил или permissions сообщи о препятствии; навык не позволяет обходить правила.
 
-**До канонического D01 (inspect), чтения пользовательского .lgp и создания отчёта** проверь выбранный Python. Требуется Python 3.9–3.11 и lxml; поставка навыка не утверждает их наличие. Отсутствующий executable означает `MISSING_PYTHON: выбранный Python 3.9–3.11 недоступен`: остановись без чтения источника и записи результатов. Для доступного интерпретатора выполни следующий блок с `-B -X utf8 -c` или через stdin. При необходимости задай `PYTHONDONTWRITEBYTECODE=1`, `PYTHONUTF8=1` только текущему процессу.
+**До канонического D01 (inspect), чтения пользовательского .lgp и создания отчёта** проверь выбранный Python. Требуется Python 3.9–3.15 и lxml; поставка навыка не утверждает их наличие. Отсутствующий executable означает `MISSING_PYTHON: выбранный Python 3.9–3.15 недоступен`: остановись без чтения источника и записи результатов. Для доступного интерпретатора выполни следующий блок с `-B -X utf8 -c` или через stdin. При необходимости задай `PYTHONDONTWRITEBYTECODE=1`, `PYTHONUTF8=1` только текущему процессу.
 
 <!-- runtime-preflight:start -->
 ```python
 import sys
-if not (3, 9) <= sys.version_info[:2] <= (3, 11):
-    print('UNSUPPORTED_PYTHON: required Python 3.9-3.11', file=sys.stderr)
+if not (3, 9) <= sys.version_info[:2] <= (3, 15):
+    print('UNSUPPORTED_PYTHON: required Python 3.9-3.15', file=sys.stderr)
     raise SystemExit(2)
 try:
     from lxml import etree

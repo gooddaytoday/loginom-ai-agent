@@ -104,12 +104,20 @@ def quality(algorithm, semantic, maximum):
     return 50 * (algorithm + Decimal(semantic) / maximum)
 
 
+def unresolved(row):
+    return not row.get('explicitly_deleted') and row['status'] != 'resolved'
+
+
 def facts(evidence, module=None):
     """Own screens are counted once; separate module roots never add depth."""
-    scopes = [s for s in evidence['scopes'] if (module is None or s['module'] == module) and not s.get('explicitly_deleted')]
+
+    def deleted(row):
+        return row.get('explicitly_deleted') or row.get('provenance', {}).get('__deleted', '').lower() in ('true', '1')
+
+    scopes = [s for s in evidence['scopes'] if (module is None or s['module'] == module) and not deleted(s)]
     scope_ids = {s['id'] for s in scopes}
     nodes = [n for n in evidence['nodes'] if n['scope'] in scope_ids and n['kind'] == 'node'
-             and n['guid'] and n['provenance'].get('__deleted', '').lower() not in ('true', '1')]
+             and n['guid'] and not deleted(n)]
     node_ids = {n['id'] for n in nodes}
     by_scope = {s['id']: [n for n in nodes if n['scope'] == s['id']] for s in scopes}
     children = {n['id']: [s for s in scopes if s['owner'] == n['id']] for n in nodes}
@@ -154,19 +162,20 @@ def facts(evidence, module=None):
             roles.append('divergence')
         if owner and owner['topology'] in ('source', 'terminal'):
             roles.append(owner['topology'])
-        if not roles and (owner is None or owner['topology'] == 'unknown' or owner['unresolved_incoming'] or owner['unresolved_outgoing']):
+        if not roles and (owner is None or owner['topology'] == 'unknown' or owner.get('unresolved_incoming') or owner.get('unresolved_outgoing')):
             roles.append('unknown')
         if not roles:
             roles.append('linear' if incoming == outgoing == 1 else 'isolated')
             suspicious += 1
         small_details.append({'scope': scope['id'], 'roles': roles, 'demand': 'unknown'})
     limitations = []
-    if any(n['active_state'] == 'unknown_delta' for n in evidence['nodes'] if n['scope'] in scope_ids):
+    if any(n['active_state'] == 'unknown_delta' and not deleted(n)
+           for n in evidence['nodes'] if n['scope'] in scope_ids):
         limitations.append('incomplete_active_content')
     member = module.rsplit('#', 1)[0] if module is not None else None
-    if any(r['status'] != 'resolved' and (member is None or r['consumer'].rsplit('#', 1)[0] == member) for r in evidence['relations']):
+    if any(unresolved(r) and (member is None or r['consumer'].rsplit('#', 1)[0] == member) for r in evidence['relations']):
         limitations.append('unresolved_dependencies')
-    if any(e['status'] != 'resolved' and e['scope'] in scope_ids for e in evidence['links']):
+    if any(unresolved(e) and e['scope'] in scope_ids for e in evidence['links']):
         limitations.append('unresolved_links')
     if any('isolated' in row['roles'] for row in small_details):
         limitations.append('isolated_submodel_demand_unknown')
@@ -187,8 +196,7 @@ def facts(evidence, module=None):
                              'overcrowded': overcrowded, 'critical': critical, 'flat_large': flat,
                              'too_deep': deep, 'submodels': len(submodels), 'small': small,
                              'suspicious_small': suspicious, 'small_roles': small_details}}
-    notes = [n for n in evidence['notes'] if n['scope'] in scope_ids and n['text'].strip() and not n.get('explicitly_deleted')
-             and n['provenance'].get('__deleted', '').lower() not in ('true', '1')]
+    notes = [n for n in evidence['notes'] if n['scope'] in scope_ids and n['text'].strip() and not deleted(n)]
     trivial = sum(len(n['text'].strip()) < 20 for n in notes)
     note_forced = {}
     if not notes:
@@ -229,7 +237,7 @@ def facts(evidence, module=None):
                               'duplicates': duplicate, 'partial_repeats': partial, 'too_short': short}}
     # A fallback socket declaration may occur twice in evidence; its source address is one observation.
     variable_rows = [v for v in evidence['variables'] if v['scope'] in scope_ids or module is None and v.get('ownership') == 'package']
-    variables = list({v['locator']: v for v in variable_rows if v.get('provenance', {}).get('__deleted', '').lower() not in ('true', '1')}.values())
+    variables = list({v['locator']: v for v in variable_rows if not deleted(v)}.values())
     names = [v['name'] or '' for v in variables]
     consistent, dominant, violations = variable_style(names)
     cyrillic = sum(any(c.isalpha() and 'CYRILLIC' in unicodedata.name(c, '') for c in v['label'] or '')
