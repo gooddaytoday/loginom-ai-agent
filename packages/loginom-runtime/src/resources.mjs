@@ -1,7 +1,9 @@
-import { mkdir, readFile, readlink, lstat, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, open, readFile, readlink, lstat, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream, lstatSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, sep } from 'node:path';
+
+const smallResourceLimit = 64 * 1024;
 
 // The Host may verify with its bundled Node identity (Electron/Bun is not that
 // Node). A manifestHash binds a runtime to the manifest its Host verified; it
@@ -49,12 +51,10 @@ export async function verifyResources(root, { nodeVersion = process.versions.nod
       ? stored.files : undefined;
   const files = Object.create(null);
   const verification = { mode: 'full', hashedFiles: 0, cachedFiles: 0 };
-  let next = 0, failure, hashing = Promise.resolve();
-  // Bound memory and disk pressure, including on first-run antivirus scans.
-  // Drain every active stream before returning a failure to the owner.
-  // Serialize Windows hashing: four concurrent reads previously coincided with
-  // severe disk/antivirus pressure. Metadata checks remain bounded and parallel.
+  let next = 0, failure, streaming = Promise.resolve();
+  // Drain every active read before returning a failure to the owner.
   await Promise.all(Array.from({ length: Math.min(4, manifest.files.length) }, async () => {
+    let buffer;
     while (!failure && next < manifest.files.length) {
       const item = manifest.files[next++];
       try {
@@ -87,16 +87,24 @@ export async function verifyResources(root, { nodeVersion = process.versions.nod
         if (fingerprint.ino !== '0' && !Object.values(fingerprint).includes('undefined')
           && previous?.sha256 === item.sha256 && same(previous, fingerprint)) verification.cachedFiles++;
         else {
+          const small = item.directory !== true && before.size <= BigInt(smallResourceLimit);
           const read = async () => {
             if (failure) return;
             const hash = createHash('sha256');
             if (item.directory === true) hash.update(item.link);
+            else if (small) {
+              buffer ??= Buffer.allocUnsafe(smallResourceLimit + 1);
+              hash.update(await readSmallResource(file, Number(before.size), buffer, signal));
+            }
             else for await (const chunk of createReadStream(file, { highWaterMark: 256 * 1024, signal })) hash.update(chunk);
             if (hash.digest('hex') !== item.sha256 || !same(fingerprint, metadata(await stat(file, { bigint: true }))))
               throw Error('LOGINOM_RESOURCE_HASH_MISMATCH');
             verification.hashedFiles++;
           };
-          if (process.platform === 'win32') await (hashing = hashing.then(read, read)); else await read();
+          // Keep long reads serialized on Windows to limit disk and antivirus pressure.
+          if (process.platform === 'win32' && !small && item.directory !== true)
+            await (streaming = streaming.then(read, read));
+          else await read();
         }
         files[item.path] = { ...fingerprint, sha256: item.sha256 };
       } catch (error) { failure ??= error; }
@@ -131,4 +139,23 @@ export async function verifyResources(root, { nodeVersion = process.versions.nod
     manifestHash: digest,
     verification,
   };
+}
+
+async function readSmallResource(file, size, buffer, signal) {
+  signal?.throwIfAborted();
+  const handle = await open(file, 'r');
+  try {
+    let length = 0;
+    // Read one extra byte to detect growth while keeping the per-worker memory bounded.
+    while (length <= size) {
+      signal?.throwIfAborted();
+      const { bytesRead } = await handle.read(buffer, length, size + 1 - length, length);
+      if (bytesRead === 0) break;
+      length += bytesRead;
+    }
+    if (length !== size) throw Error('LOGINOM_RESOURCE_HASH_MISMATCH');
+    return buffer.subarray(0, length);
+  } finally {
+    await handle.close();
+  }
 }
