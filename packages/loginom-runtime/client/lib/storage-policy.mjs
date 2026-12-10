@@ -35,10 +35,14 @@ export function requireStorageDestination(path, directories, purpose, { director
   return path;
 }
 
-export function storageTidSuffix(name) {
+export function storageTidSuffix(name, build = null) {
   if (typeof name !== 'string' || !name || /[\/\\\x00-\x1f\x7f]/.test(name)) throw Error('Invalid Loginom entry name');
   // The matching visible label and object kind must also be checked: the
-  // native TID conversion is not injective (spaces/underscores and commas).
+  // native TID conversion is not injective (spaces/underscores, commas, and
+  // Studio 7.5 FormatDataTid delimiters/hyphens).
+  if (build === '7.5.0-beta+build.8672') {
+    return name.replace(/[&"'\\\s\x00-\x1F\x7F;-]/g, '_').replaceAll(',', '') || '_';
+  }
   return name.replace(/\s/g, '_').replaceAll(',', '');
 }
 
@@ -150,7 +154,7 @@ export function createServerSourceRegistry({getBinding}) {
     async inspect(ref,observe) {
       const source=this.peek(ref),name=source.path.slice(source.path.lastIndexOf('/')+1);
       const roots=await observe({discover_roots:true,storage_name:name});
-      const tid=roots.output?.workflow_ref?.prefix+';FileStorageForm;colName_'+storageTidSuffix(name);
+      const tid=roots.output?.workflow_ref?.prefix+';FileStorageForm;colName_'+storageTidSuffix(name,roots.output?.loginom_build??source.binding?.loginom_build);
       const matches=roots.output?.ui?.elements?.filter(e=>e.tid===tid)??[];
       if(roots.status!=='SUCCEEDED'||matches.length!==1||typeof matches[0].ref!=='string')
         throw Error('LOGINOM_FILE_CHANGED: storage file row is missing or ambiguous; observe the file again');

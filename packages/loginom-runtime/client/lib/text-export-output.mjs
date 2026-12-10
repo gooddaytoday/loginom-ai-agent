@@ -40,7 +40,7 @@ export async function navigateExportDirectory({directory,inDirectory,row,act}){
   const identity=JSON.stringify([workflow,current]);need(!visited.has(identity),'Export storage navigation cycle');visited.add(identity);
   const part=parts[index];s=await row(part);
   need(s.file_storage?.directory===current&&JSON.stringify(s.workflow_ref)===workflow,'Export storage parent differs');
-  const e=one(s.ui.elements.filter(e=>e.tid===s.workflow_ref.prefix+';FileStorageForm;colName_'+storageTidSuffix(part)&&e.label===part&&e.storage_entry?.kind==='folder'));
+  const e=one(s.ui.elements.filter(e=>e.tid===s.workflow_ref.prefix+';FileStorageForm;colName_'+storageTidSuffix(part,s.loginom_build)&&e.label===part&&e.storage_entry?.kind==='folder'));
   await act(s,e,'double_click');s=await inDirectory(undefined,s);
   // Native folder reuse can restore a preview tab below the destination.
   // Return only that confirmed descendant to Files; unrelated folders refuse.
@@ -99,7 +99,7 @@ const exportSearchBudget=scroll=>Math.min(EXPORT_SEARCH_SCROLLS,3*Math.ceil(Math
 // absence still needs both directions from the kept scroll position.
 const NATIVE_FILE_ORDER=new Intl.Collator('ru',{numeric:true});
 export async function findNativeStorageRow({name,read,roots,ready,act,guard}) {
- const suffix=';FileStorageForm;colName_'+storageTidSuffix(name);
+ const rowTid=s=>s.workflow_ref?.prefix+';FileStorageForm;colName_'+storageTidSuffix(name,s.loginom_build);
  let binding=null,owner=null,lastTop=null,direction=null,reversed=false,budget=null;
  const exhausted=()=>Object.assign(Error('Export file search scroll budget exhausted'),{code:'EXPORT_SEARCH_BUDGET_EXHAUSTED'});
  const unavailable=(s,reason)=>Object.assign(new Error('Storage entry is unavailable in the observed folder: '+JSON.stringify(name)+' in '+JSON.stringify(s.file_storage.directory)),
@@ -111,7 +111,7 @@ export async function findNativeStorageRow({name,read,roots,ready,act,guard}) {
  };
  const table=()=>ready(async()=>{const r=await roots();const es=r.ui.elements.filter(e=>e.tid===r.workflow_ref?.prefix+';FileStorageForm;pnlFileStorage;tbl');need(es.length<=1,'Export table ambiguous');return es.length?read({root_ref:es[0].ref}):r;},s=>s.file_storage?.status==='observed');
  const issuedRow=s=>{
-  const matches=s.ui.elements.filter(e=>e.tid===s.workflow_ref?.prefix+suffix);
+  const matches=s.ui.elements.filter(e=>e.tid===rowTid(s));
   need(matches.length<=1,'Export file row is ambiguous');
   return matches[0];
  };
@@ -135,7 +135,7 @@ export async function findNativeStorageRow({name,read,roots,ready,act,guard}) {
  for(let j=s,dir=null,top=null;jumps<EXPORT_SEARCH_SCROLLS;){
   guard();
   // The target already rendered in this observation: inspect it below.
-  if(j.ui.elements.some(e=>e.tid===j.workflow_ref?.prefix+suffix))break;
+  if(j.ui.elements.some(e=>e.tid===rowTid(j)))break;
   const anchors=j.ui.elements.filter(e=>e.tid?.startsWith(j.workflow_ref.prefix+';FileStorageForm;colName_')&&e.scroll&&e.allowed_actions?.includes('scroll')&&e.interaction?.state==='point_observed');
   const files=j.ui.elements.filter(r=>r.tid?.startsWith(j.workflow_ref.prefix+';FileStorageForm;colName_')&&r.storage_entry?.kind==='file'&&typeof r.label==='string');
   if(!anchors.length||!files.length)break;
@@ -373,7 +373,7 @@ export async function readNativeExportFile(options,ctx,configuration,execution){
   }else await act(details,refresh);
   await inDirectory(directory);
   s=await row(name);need(s.file_storage?.directory===directory,'Export file directory differs');
-  const e=one(s.ui.elements.filter(e=>e.tid===s.workflow_ref.prefix+';FileStorageForm;colName_'+storageTidSuffix(name)&&e.label===name)),bytes=e.storage_entry?.bytes;
+  const e=one(s.ui.elements.filter(e=>e.tid===s.workflow_ref.prefix+';FileStorageForm;colName_'+storageTidSuffix(name,s.loginom_build)&&e.label===name)),bytes=e.storage_entry?.bytes;
   need(Number.isSafeInteger(bytes)&&bytes>=0&&bytes<=16*1024*1024,'Export output size is unavailable or exceeds limit');
   let id;
   readStep='download';

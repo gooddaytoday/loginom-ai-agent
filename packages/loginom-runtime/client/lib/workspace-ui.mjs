@@ -303,10 +303,15 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
       seenElements.add(element);dom.push(element);
     };
     const regionSelector='[data-tid$=";FileStorageForm;btnRefresh"],[data-tid$=";btnProduceType;mn"],[data-tid$=";ReplaceColumnsWizard;btnTypeChange;mn"],[data-tid$=";CalcDataWizard;btnCalcMode;mn"],[data-tid="mn"],[data-tid="mnUnionGrid"],[data-tid="mnContextData"],[data-tid="ConsoleForm"],[data-tid="MF;ConsoleForm"],[data-tid$=";FileStorageForm;pnlFileStorage;tbl"],[data-tid$=";PreviewForm;DataSetForm"],[data-tid$=";ViewsForm;BrowseView"],[data-tid$=";ViewsForm"],[data-tid="MF;cntMain;tlbMainToolbar"],[data-tid="MF;MainMenuForm"],[data-tid="MF;cntMain;cntWorkspace;Workspace;t.br"],[role="dialog"],.x-window,.bg-dialog,[role="grid"],table,[role="form"],[data-tid$=";WizrdMCF"],[data-tid$=";boundlist"],[data-tid*=";WizrdMCF;ReformColumnsWizard;pedDataSourceCachingMethod;ValueControl;boundlist-"],[data-tid$=";MapTreeForm;tree"],[data-tid$=";cmpDiagram"],[data-tid$=";pnlWorkarea"],[data-tid$="NavigationBar;NavigationPanel"]';
-    // E2E utils/selectors.Format: whitespace -> underscore, comma removed.
+    // Studio 7.4.2 maps whitespace -> underscore and removes commas;
+    // Studio 7.5.0-beta+build.8672 (bg/ext/tid/Data.js) also normalizes
+    // FormatDataTid ([&"'\\\s\x00-\x1F\x7F;-]) and FormatTreeDataTid (+ '>') to '_'.
+    const studio75Tid=globalThis.bg?.app?.Version==='7.5.0-beta+build.8672';
+    const formatDataTid=value=>studio75Tid?(value.replace(/[&"'\\\s\x00-\x1F\x7F;-]/g,'_').replace(/,/g,'')||'_'):value.replace(/\s/g,'_').replace(/,/g,'');
+    const formatTreeDataTid=value=>studio75Tid?(value.replace(/[&"'\\\s\x00-\x1F\x7F;>-]/g,'_').replace(/,/g,'')||'_'):value.replace(/\s/g,'_').replace(/,/g,'');
     // This finds candidates, not filesystem identity or absence. CSS hex escapes
     // keep arbitrary filename characters data rather than selector syntax.
-    const storageSuffix=storageName===null ? null : ';FileStorageForm;colName_'+storageName.replace(/\s/g,'_').replace(/,/g,'');
+    const storageSuffix=storageName===null ? null : ';FileStorageForm;colName_'+formatDataTid(storageName);
     const storageSelector=storageSuffix===null ? null : '[data-tid$="'+Array.from(storageSuffix,char=>'\\'+char.codePointAt(0).toString(16)+' ').join('')+'"]';
     // Indexed Table roots use the same E2E IdSuffix convention as the first
     // view. The candidate selector also finds descendants: admit only exact
@@ -666,7 +671,7 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
           :preparedNodeWizard&&['','Настройка'].includes(suffix);
         if(bound&&app?.ModelNodeTreeNode&&native instanceof app.ModelNodeTreeNode&&native.FGuid===preparedNodeId
           &&component.el?.dom===node&&node.querySelectorAll('.bg-vendor-icon-calcdata').length===1
-          &&parts[5]===node.textContent.trim().replace(/\s/g,'_').replace(/,/g,'')
+          &&parts[5]===formatTreeDataTid(node.textContent.trim())
           &&!node.isContentEditable&&!node.closest('[contenteditable="true"],a[href]'))
           return stem+[...parts.slice(0,5),parts[5].replace(/token|токен/gi,'caption'),...parts.slice(6)].join('>');
       }
@@ -807,7 +812,7 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
         const row=element.closest('.x-grid-item'),label=element.textContent?.trim();
         if(grids.length===1&&row&&grids[0].contains(row)&&row.contains(element)
           &&typeof label==='string'&&label.length>0&&label.length<=240
-          &&tid===stem+label.replace(/\s/g,'_').replace(/,/g,''))controlTid=stem;
+          &&tid===stem+formatDataTid(label))controlTid=stem;
       }
       // A native-bound process caption may contain the node's name, including
       // "JavaScript". Only its data suffix is exempt: editor/name/id/link and
@@ -1151,7 +1156,7 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
       &&getComputedStyle(e).opacity!=='0'&&!e.hasAttribute('hidden')&&!sensitive(e)
       &&(tids.get(getTid(e))??[]).length===1
       &&e.querySelectorAll('[class*="bg-vendor-icon-"]').length===1
-      &&e.textContent.trim().length>0&&(getTid(e)??'').endsWith('>'+e.textContent.trim().replace(/\s/g,'_').replace(/,/g,''));
+      &&e.textContent.trim().length>0&&(getTid(e)??'').endsWith('>'+formatTreeDataTid(e.textContent.trim()));
     if(workflow) {
       // E2E navigation.GetCurrentTabPath: inspect the current tab's visible
       // breadcrumb buttons, not document.title. This is observed context only;
@@ -1273,7 +1278,7 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
           const unique=new Set(items.map(i=>i.tid)).size===items.length;
           const bounded=items.every(i=>i.tid.length<=2048&&i.label.length<240)&&items.reduce((n,i)=>n+i.tid.length+i.label.length,0)<=4096;
           const chain=items.every((i,n)=>i.tid.slice(prefix.length).split('>').length===n+1&&(!n||i.tid.startsWith(items[n-1].tid+'>')));
-          const format=s=>s.replace(/\s/g,'_').replace(/,/g,'');
+          const format=formatTreeDataTid;
           const node=items[workflowDepth];
           const graphPrefix=workflow.prefix+';Graph;';
           const nativeKey=preparedNodeId&&preparedGraphTid?.startsWith(graphPrefix)?preparedGraphTid.slice(graphPrefix.length):null;
@@ -1314,7 +1319,7 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
           &&getComputedStyle(e).display==='none'&&getComputedStyle(e).visibility==='visible'&&getComputedStyle(e).opacity!=='0'
           &&!e.hasAttribute('hidden')&&!sensitive(e)&&(tids.get(getTid(e))??[]).length===1
           &&e.querySelectorAll('[class*="bg-vendor-icon-"]').length===1
-          &&e.textContent.trim().length>0&&(getTid(e)??'').endsWith('>'+e.textContent.trim().replace(/\s/g,'_').replace(/,/g,''));
+          &&e.textContent.trim().length>0&&(getTid(e)??'').endsWith('>'+formatTreeDataTid(e.textContent.trim()));
         const joinInputOverflow=preparedInputPort?.direction==='input'&&[0,1].includes(preparedInputPort.port)
           &&preparedInputPort.native_index===preparedInputPort.port&&['bg-vendor-icon-joindata','bg-vendor-icon-ungroupdata'].includes(preparedInputPort.node_icon_class)
           &&crumbs.length===workflowDepth+4&&crumbs[workflowDepth].querySelectorAll('.bg-vendor-icon-joindata,.bg-vendor-icon-ungroupdata').length===1;
@@ -1363,7 +1368,7 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
           const unique=new Set(items.map(i=>i.tid)).size===items.length;
           const bounded=items.every(i=>i.tid.length<=2048&&i.label.length<240)&&items.reduce((n,i)=>n+i.tid.length+i.label.length,0)<=4096;
           const chain=items.every((i,n)=>i.tid.slice(prefix.length).split('>').length===n+1&&(!n||i.tid.startsWith(items[n-1].tid+'>')));
-          const format=s=>s.replace(/\s/g,'_').replace(/,/g,'');
+          const format=formatTreeDataTid;
           const node=items[workflowDepth],folder=items[workflowDepth+1],port=items[workflowDepth+2],last=items[workflowDepth+3];
           const exact=items[0].tid===prefix+'Сервер'&&items[1].label==='Пакеты'
             &&node.label&&folder.label==='Входные порты'&&port.label&&last.label==='Настройка'
@@ -2924,7 +2929,7 @@ function readRenderedInputMapping(observation) {
           const t=getTid(e)??'';return t.startsWith(ownerTid+';')&&/^boundlist(?:-\d+)?$/.test(t.slice(ownerTid.length+1));
         }):tids.get(ownerTid+';boundlist')??[]).filter(visible);
         if(lists.length!==1 || !lists[0].contains(element) || sensitive(lists[0]))return null;
-        const displayed=textOf(element,true),label=field.scope==='sorting'&&field.name==='max_threads'&&displayed==='Автоопределение (0)'?'Автоопределение':displayed,formatted=label.replace(/\s/g,'_').replace(/,/g,'');
+        const displayed=textOf(element,true),label=field.scope==='sorting'&&field.name==='max_threads'&&displayed==='Автоопределение (0)'?'Автоопределение':displayed,formatted=formatDataTid(label);
         if(!label || label.length>=240 || tid!==prefix+formatted)return null;
         if(field.scope==='import_column' && !(field.name==='type'
           ? ['Целый','Вещественный','Строковый','Логический','Дата/Время','Переменный']
@@ -3092,7 +3097,7 @@ function readRenderedInputMapping(observation) {
           ||row.getAttribute('data-recordid')!==String(record.internalId)||row.getAttribute('data-boundview')!==grid.id
           ||d.IsCountCase!==false||typeof d.DisplayName!=='string'||!d.DisplayName||!Number.isSafeInteger(d.Index)
           ||![0,1,2,3].includes(d.Disposition)||available&&d.Disposition!==0)continue;
-        const key=d.DisplayName.replace(/\s/g,'_').replace(/,/g,'');
+        const key=formatDataTid(d.DisplayName);
         const cells=[...row.querySelectorAll('[data-tid]')].filter(e=>getTid(e)===base+column+key&&!e.closest('.x-grid-row-summary'));
         if(cells.length!==1||!visible(cells[0])||sensitive(cells[0]))continue;
         crossTableCells.set(refOf(cells[0]),{input_index:d.Index,record_id:String(record.internalId),label:d.DisplayName,
@@ -5343,7 +5348,8 @@ function readRenderedInputMapping(observation) {
         if(task.action.verb==='confirm_wizard_close') {
           const confirmation=current.ui.elements.find(e=>e.ref===task.action.ref).wizard_close_confirmation;
           const path=(confirmation.input_port?confirmation.owner.node_path.slice(0,-1):confirmation.output_port?confirmation.owner.path.slice(0,-4):confirmation.owner.path.slice(0,-2)).map(({tid,label})=>({tid,label}));
-          const key=confirmation.owner.node.label.replace(/\s/g,'_').replace(/,/g,'');
+          const formatNodeLabel=(value,build)=>build==='7.5.0-beta+build.8672'?(value.replace(/[&"'\\\s\x00-\x1F\x7F;@]/g,'_').replace(/,/g,'')||'_'):value.replace(/\s/g,'_').replace(/,/g,'');
+          const key=formatNodeLabel(confirmation.owner.node.label,current.loginom_build);
           const returnedNode=s=>{
             const before=current.prepared_node_context,after=s.prepared_node_context;
             if(task.prepared_node_context)return before?.verified===true&&after?.verified===true
@@ -5389,7 +5395,7 @@ function readRenderedInputMapping(observation) {
               ?bound.tid.slice(graphPrefix.length):null;
             const key=boundKey??(port&&finishOwner.node.tid?.startsWith(nodePrefix)
               ?finishOwner.node.tid.slice(nodePrefix.length)
-              :expected.replace(/\s/g,'_').replace(/,/g,''));
+              :fresh.loginom_build==='7.5.0-beta+build.8672'?(expected.replace(/[&"'\\\s\x00-\x1F\x7F;@]/g,'_').replace(/,/g,'')||'_'):expected.replace(/\s/g,'_').replace(/,/g,''));
             const exactBodies=fresh.ui.elements.filter(e=>e.graph_node?.part==='body'&&e.graph_node.node_label===key);
             const nativeBody=fresh.prepared_node_context?.verified===true&&fresh.prepared_node_context.surface==='graph'
               &&exactBodies.length===1&&exactBodies[0].tid===fresh.prepared_node_context.tid;

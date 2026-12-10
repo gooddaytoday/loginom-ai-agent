@@ -160,6 +160,34 @@ test('host accepts a discovered reference only for the prepared document tab wor
   const changed=structuredClone(raw);changed.trace[0][key]='foreign';assert.throws(()=>verifiedDiscoveryReference(artifact,binding,changed),/not bound/);
  }
  const duplicate=structuredClone(raw);duplicate.trace.push(duplicate.trace[0]);assert.throws(()=>verifiedDiscoveryReference(artifact,binding,duplicate));
+ const hyphenArtifact={name:'lab3763-r5-cli-a.csv',upload:{directory:'/tid75-local-b'}};
+ const hyphenRaw={output:{file_ref:'ui-file'},trace:[{event:'artifact_file_discovered',file_ref:'ui-file',file_tid:'MF;TF-2;FileStorageForm;colName_lab3763_r5_cli_a.csv',
+  directory:'/tid75-local-b',...binding}]};
+ assert.equal(verifiedDiscoveryReference(hyphenArtifact,binding,hyphenRaw,'7.5.0-beta+build.8672'),'ui-file');
+ assert.throws(()=>verifiedDiscoveryReference(hyphenArtifact,binding,hyphenRaw,'7.4.2'),/not bound/);
+ const raw74=structuredClone(hyphenRaw);raw74.trace[0].file_tid='MF;TF-2;FileStorageForm;colName_lab3763-r5-cli-a.csv';
+ assert.equal(verifiedDiscoveryReference(hyphenArtifact,binding,raw74,'7.4.2'),'ui-file');
+ assert.throws(()=>verifiedDiscoveryReference(hyphenArtifact,binding,raw74,'7.5.0-beta+build.8672'),/not bound/);
+});
+
+test('Studio 7.5 discovery matches FormatDataTid hyphenated filename and records exact file_tid',async()=>{
+ const prefix='MF;TF-2',name='lab3763-r5-cli-a.csv',fileTid=prefix+';FileStorageForm;colName_lab3763_r5_cli_a.csv',studio='7.5.0-beta+build.8672';
+ const snapshot={authenticated:true,origin:'https://test',loginom_build:studio,workflow_ref:{prefix},dom_epoch:{document:'doc',revision:1},
+  active_tab_ref:'tab',package_identity:null,file_storage:{status:'observed',directory:'/tid75-local-b'},observation_root:{ref:'nav'},ui:{elements:[],masks:[],dialogs:[]}};
+ const task={snapshot,artifact:{name,bytes:42,upload:{directory:'/tid75-local-b'}},expected_origin:'https://test',expected_build:studio,operation_id:'verify'};
+ const ui=async(p,options)=>{
+  const s=structuredClone(snapshot);
+  if(options.discover_roots)s.ui.elements=[{tid:fileTid,ref:'file'}];
+  if(options.root_ref==='file')s.ui.elements=[{tid:fileTid,ref:'file',label:name,storage_entry:{bytes:42}}];
+  return {status:'SUCCEEDED',output:s};
+ };
+ let downloads=0;
+ const download=async(p,t)=>{downloads++;assert.equal(t.file_ref,'file');return {status:'SUCCEEDED',effect_possible:true,cleanup_complete:true,trace:[{event:'download_saved'}]};};
+ const ready=async()=>({load_count:1,complete:true,empty_native_store:false});
+ const r=await discoverArtifactAndDownload({},task,ui,download,()=>{},ready);
+ assert.equal(r.status,'SUCCEEDED',JSON.stringify(r));
+ assert.equal(downloads,1);
+ assert.equal(r.trace.find(e=>e.event==='artifact_file_discovered')?.file_tid,fileTid);
 });
 
 test('discovery preflight accepts TXT CSV TSV XLSX and keeps storage ownership and format refusals',async()=>{

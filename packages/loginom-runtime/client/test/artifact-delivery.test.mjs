@@ -664,6 +664,37 @@ test('delivery opens a visible folder found in the table after exact discovery m
  assert.equal(result.outcome.sha256,f.artifact.sha256);
 });
 
+for(const wrongLabel of [false,true])test('Studio 7.5 delivery resolves hyphenated folder TID with exact label check: wrongLabel='+wrongLabel,async()=>{
+ const f=fixture();
+ f.artifact.name='lab3763-r5-cli-a.csv';
+ f.artifact.upload.directory='/tid75-local-b';
+ f.artifact.upload.destination='/tid75-local-b/lab3763-r5-cli-a.csv';
+ let directory='/';
+ const prefix='MF;TF-2',nav=prefix+';NavigationBar;NavigationPanel';
+ const folderTid=prefix+';FileStorageForm;colName_tid75_local_b';
+ const fileTid=prefix+';FileStorageForm;colName_lab3763_r5_cli_a.csv';
+ f.runtime.observe=async()=>({status:'SUCCEEDED',output:{observation_id:'obs',loginom_build:'7.5.0-beta+build.8672',
+  dom_epoch:{document:'doc',revision:1},active_tab_ref:'tab',workflow_ref:{prefix},
+  file_storage:{status:'observed',directory},
+  ui:{elements:[
+   {tid:nav,ref:'ui-nav',label:'',allowed_actions:['click']},
+   {tid:prefix+';FileStorageForm;pnlFileStorage;tbl',ref:'ui-tbl',label:'',allowed_actions:[]},
+   {tid:prefix+';cnrNaviMode;b.s_Сервер>Файлы',ref:'ui-root',label:'Файлы',allowed_actions:['click']},
+   directory==='/'
+    ? {tid:folderTid,ref:'ui-folder',label:wrongLabel?'tid75_local_b':'tid75-local-b',allowed_actions:['click','double_click'],interaction:{state:'point_observed'},storage_entry:{kind:'folder'}}
+    : {tid:fileTid,ref:'ui-file',label:'lab3763-r5-cli-a.csv',allowed_actions:['click','double_click']}
+  ]}}});
+ f.runtime.uiAct=async(a,o)=>{f.calls.push(a.verb);if(a.verb==='double_click'&&a.ref==='ui-folder')directory='/tid75-local-b';return {operation_id:o.operationId,action_key:'ui.act',status:'SUCCEEDED',cleanup_complete:true};};
+ const result=await f.service.deliver(request);
+ if(wrongLabel){
+  assert.equal(result.outcome.status,'NOT_APPLIED');
+  assert.ok(!f.calls.includes('upload'));
+ }else{
+  assert.equal(result.outcome.status,'SUCCEEDED',JSON.stringify(result));
+  assert.deepEqual(f.calls,['double_click','upload','inspect','verify','inspect']);
+ }
+});
+
 test('an inaccessible input folder reports an admitted artifact and never uploads',async()=>{
  const f=fixture(),observe=f.runtime.observe;
  f.runtime.observe=async options=>{

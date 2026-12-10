@@ -71,7 +71,14 @@ test('storage paths reject traversal, ambiguous escaping and broad root grants',
 test('native storage selectors require exact labels in addition to converted suffixes', () => {
   assert.equal(storageTidSuffix('Мои данные, 1.csv'), 'Мои_данные_1.csv');
   assert.equal(storageTidSuffix('a b'), storageTidSuffix('a_b'));
+  assert.equal(storageTidSuffix('tid75-local-b'), 'tid75-local-b');
+  assert.equal(storageTidSuffix('tid75-local-b', '7.4.2'), 'tid75-local-b');
+  assert.equal(storageTidSuffix('tid75-local-b', '7.5.0-beta+build.8672'), 'tid75_local_b');
+  assert.equal(storageTidSuffix('lab3763-r5-cli-a.csv', '7.5.0-beta+build.8672'), 'lab3763_r5_cli_a.csv');
+  assert.equal(storageTidSuffix('a&b"c\'d;e-f, g.csv', '7.5.0-beta+build.8672'), 'a_b_c_d_e_f_g.csv');
+  assert.equal(storageTidSuffix(',', '7.5.0-beta+build.8672'), '_');
   assert.throws(() => storageTidSuffix('a/b'));
+  assert.throws(() => storageTidSuffix('a/b', '7.5.0-beta+build.8672'));
 });
 test('storage binding records observed account independently of the selected directory', () => {
   const binding = createStorageBinding({ sessionId: 'dock-session', origin: 'http://loginom.local', build: '7.4.2',

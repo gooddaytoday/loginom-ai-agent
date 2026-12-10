@@ -739,7 +739,7 @@ export function makeServerSourceDownloadCode(options) {
     ||!Number.isSafeInteger(options.deadline_at)||options.deadline_at<=Date.now()
     ||!name||!/\.(csv|tsv|txt|xlsx|lgd)$/i.test(name)||b.destination!==b.directory+'/'+name
     ||s.file_storage?.directory!==b.directory||m.length!==1||m[0].label!==name
-    ||m[0].tid!==s.workflow_ref?.prefix+';FileStorageForm;colName_'+storageTidSuffix(name)
+    ||m[0].tid!==s.workflow_ref?.prefix+';FileStorageForm;colName_'+storageTidSuffix(name,options.expected_build)
     ||m[0].storage_entry?.bytes!==b.bytes||m[0].storage_entry?.mtime!==b.mtime
     ||m[0].storage_entry?.path!==b.destination||m[0].storage_entry?.bytes_source!=='native_file_store')
     throw Error('Server download requires its exact native file row');
@@ -768,7 +768,7 @@ export function makeNativeOutputDownloadCode(options){
  const b=options?.output_binding,a=options?.artifact,s=options?.snapshot;
  const matches=s?.ui?.elements?.filter(e=>e.ref===options.file_ref)??[];
  if(!b||!b.execution_id||!b.node_id||!b.session_id||b.destination!==b.directory+'/'+a?.name
-   ||matches.length!==1||matches[0].label!==a.name||matches[0].tid!==s.workflow_ref?.prefix+';FileStorageForm;colName_'+storageTidSuffix(a.name)
+   ||matches.length!==1||matches[0].label!==a.name||matches[0].tid!==s.workflow_ref?.prefix+';FileStorageForm;colName_'+storageTidSuffix(a.name,options.expected_build)
    ||!Number.isSafeInteger(options.expected_bytes)||options.expected_bytes<0||options.expected_bytes>16777216
    ||matches[0].storage_entry?.bytes!==options.expected_bytes||s.file_storage?.directory!==b.directory)throw Error('Native output download binding differs');
  requireExportDestination(b.destination,options.storage_directories);
@@ -785,9 +785,8 @@ export function makeNativeOutputDownloadCode(options){
 export function makeArtifactDownloadCode(options) {
   const artifact=options?.artifact,snapshot=options?.snapshot;
   const matches=snapshot?.ui?.elements?.filter(item=>item.ref===options.file_ref) ?? [];
-  const suffix=artifact?.name?.replace(/\s/g,'_').replace(/,/g,'');
   if(!artifact?.upload || !/\.(?:csv|tsv|txt|xls|xlsx|lgd|db|json)$/i.test(artifact.name) || matches.length!==1
-    || matches[0].label!==artifact.name || matches[0].tid!==snapshot.workflow_ref?.prefix+';FileStorageForm;colName_'+suffix)
+    || matches[0].label!==artifact.name || matches[0].tid!==snapshot.workflow_ref?.prefix+';FileStorageForm;colName_'+storageTidSuffix(artifact.name,options.expected_build))
     throw new Error('Download requires the exact observed authorized CSV/TSV/TXT/XLS/XLSX/LGD/DB/JSON file');
   const shared={expected_build:options.expected_build,expected_origin:options.expected_origin};
   // Upload may have observed the folder tree. Verification owns the separately
@@ -2286,7 +2285,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     },
     download:async({source,path,operation_id,signal,deadline,onProgress})=>{
       const roots=await runtime.observe({scope:'roots',storageName:source.destination.slice(source.destination.lastIndexOf('/')+1)});
-      const row=roots.output.ui.elements.find(e=>e.tid===roots.output.workflow_ref.prefix+';FileStorageForm;colName_'+storageTidSuffix(source.destination.slice(source.destination.lastIndexOf('/')+1)));
+      const row=roots.output.ui.elements.find(e=>e.tid===roots.output.workflow_ref.prefix+';FileStorageForm;colName_'+storageTidSuffix(source.destination.slice(source.destination.lastIndexOf('/')+1),targetBuild));
       if(!row)throw Error('LOGINOM_FILE_CHANGED');
       const observed=await runtime.observe({rootRef:row.ref,observationId:roots.output.observation_id});
       const snapshot=observations.get(observed.output.observation_id);
@@ -2493,7 +2492,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     if(!attempt.byteOutcome && raw.status==='SUCCEEDED') {
       const expected={artifact_id:artifact.artifact_id,upload_grant_id:artifact.upload.grant_id,
         upload_operation_id:operation.id,destination:artifact.upload.destination,suggested_name:artifact.name,
-        download_completed:true,bytes_verification_required:true,file_ref:attempt.checkpoint.discovery?verifiedDiscoveryReference(artifact,attempt.checkpoint.discovery,raw):attempt.parameters.file_ref,
+        download_completed:true,bytes_verification_required:true,file_ref:attempt.checkpoint.discovery?verifiedDiscoveryReference(artifact,attempt.checkpoint.discovery,raw,targetBuild):attempt.parameters.file_ref,
         observation_id:attempt.parameters.observation_id};
       if(fingerprint('download.output',raw.output)!==fingerprint('download.output',expected) || raw.cleanup_complete!==true
         || raw.phase!=='downloaded' || raw.effect_possible!==true || raw.error!==null)

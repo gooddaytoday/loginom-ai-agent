@@ -1,4 +1,5 @@
 import {workspaceUiCapability} from './workspace-ui.mjs';
+import {storageTidSuffix} from './storage-policy.mjs';
 
 // Private package path: retain the native owner before the existing upload,
 // then observe completion without changing its original submission receipt.
@@ -100,7 +101,8 @@ export async function waitArtifactDiscoveryReady(page,task,deadline,trace,minimu
   const masks=[...document.querySelectorAll('.x-mask,.x-mask-msg,.bg-mask-message')].filter(visible);
   const dialogs=[...document.querySelectorAll('[role="dialog"],.x-message-box')].filter(visible);
   const rect=b.element.getBoundingClientRect(),x=rect.x+Math.min(rect.width/2,300),y=rect.y+Math.min(rect.height/2,200),hit=document.elementFromPoint(x,y);
-  const fileTid=t.snapshot.workflow_ref.prefix+';FileStorageForm;colName_'+t.artifact.name.replace(/\s/g,'_').replace(/,/g,'');
+  const fileSuffix=t.expected_build==='7.5.0-beta+build.8672'?(t.artifact.name.replace(/[&"'\\\s\x00-\x1F\x7F;-]/g,'_').replace(/,/g,'')||'_'):t.artifact.name.replace(/\s/g,'_').replace(/,/g,'');
+  const fileTid=t.snapshot.workflow_ref.prefix+';FileStorageForm;colName_'+fileSuffix;
   const files=[...b.element.querySelectorAll('[data-tid='+JSON.stringify(fileTid)+']')].filter(visible);
   const fileReady=files.length===1&&files[0].textContent.trim()===t.artifact.name&&(()=>{
     const box=files[0].getBoundingClientRect(),top=document.elementFromPoint(box.x+box.width/2,box.y+box.height/2);
@@ -231,7 +233,7 @@ export async function discoverArtifactAndDownload(page,task,ui,download,reveal,w
    dialogs:(s.ui?.dialogs??[]).slice(0,8).map(e=>({ref:e.ref??null,title:String(e.title??'').slice(0,160)}))};
  };
  const readDirectory=()=>ui(page,{...base,mode:'observe',root_ref:task.snapshot.observation_root.ref});
- const suffix=task.artifact.name.replace(/\s/g,'_').replace(/,/g,''),prefix=task.snapshot.workflow_ref.prefix;
+ const suffix=task.expected_build==='7.5.0-beta+build.8672'?(task.artifact.name.replace(/[&"'\\\s\x00-\x1F\x7F;-]/g,'_').replace(/,/g,'')||'_'):task.artifact.name.replace(/\s/g,'_').replace(/,/g,''),prefix=task.snapshot.workflow_ref.prefix;
  const tid=prefix+';FileStorageForm;colName_'+suffix,gridTid=prefix+';FileStorageForm;pnlFileStorage;tbl';
  // Artifact verification already owns a 60-second browser budget. Leave a
  // small transport margin, but allow slow Windows/Loginom uploads to publish
@@ -381,9 +383,9 @@ export function makeArtifactDiscoveryDownloadCode(options,{download,reveal}) {
 
 // The discovered reference did not exist at lease preparation. Accept it only
 // through the pinned discovery receipt bound to that preparation's native context.
-export function verifiedDiscoveryReference(artifact,binding,raw) {
+export function verifiedDiscoveryReference(artifact,binding,raw,build=binding?.loginom_build??null) {
  const matches=raw.trace?.filter(e=>e.event==='artifact_file_discovered')??[];
- const proof=matches[0],tid=binding?.workflow_ref?.prefix+';FileStorageForm;colName_'+artifact.name.replace(/\s/g,'_').replace(/,/g,'');
+ const proof=matches[0],tid=binding?.workflow_ref?.prefix+';FileStorageForm;colName_'+storageTidSuffix(artifact.name,build);
  if(matches.length!==1||!/^ui-[a-zA-Z0-9-]{1,124}$/.test(proof.file_ref)||proof.file_ref!==raw.output?.file_ref
    ||proof.file_tid!==tid||proof.directory!==artifact.upload.directory||proof.document!==binding.document
    ||proof.active_tab_ref!==binding.active_tab_ref||JSON.stringify(proof.workflow_ref)!==JSON.stringify(binding.workflow_ref))
@@ -523,7 +525,8 @@ export async function largeUploadNative(page, task) {
    if(own.length===0)return {clean:true};
    if(own.length!==1||own[0].Type!==0||own[0].FilePath!==t.artifact.upload.destination||own[0].FileName!==t.artifact.name||own[0].id!==t.artifact.upload.destination)fail();
    if(b.deleteClicked)fail();
-   const tid=prefix+';FileStorageForm;colName_'+t.artifact.name.replace(/\s/g,'_').replace(/,/g,''),els=all(tid);
+   const suffix=t.expected_build==='7.5.0-beta+build.8672'?(t.artifact.name.replace(/[&"'\\\s\x00-\x1F\x7F;-]/g,'_').replace(/,/g,'')||'_'):t.artifact.name.replace(/\s/g,'_').replace(/,/g,'');
+   const tid=prefix+';FileStorageForm;colName_'+suffix,els=all(tid);
    if(els.length!==1||!visible(els[0])||!b.grid.contains(els[0]))fail();
    return {clean:false,gesture:gesture(tid,'select')};
   }

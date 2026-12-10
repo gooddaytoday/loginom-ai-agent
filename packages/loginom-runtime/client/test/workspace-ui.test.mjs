@@ -1428,6 +1428,54 @@ test('storage-name discovery uses escaped fixed lookup and no table traversal', 
   assert.equal(detail.output.ui.elements[0].label,name);
 });
 
+test('Studio 7.5 storage-name discovery, readonly storage guard and combo options follow FormatDataTid', async () => {
+  const studio='7.5.0-beta+build.8672';
+  const page=new Page({ clock: fixtureClock().Date });
+  page.context.bg.app.Version=studio;
+  const grid=page.add('div','MF;TF-1;FileStorageForm;pnlFileStorage;tbl','');
+  const row=page.add('table',null,'',undefined,grid);row.attrs.class='x-grid-item';
+  const folderCell=page.add('td','MF;TF-1;FileStorageForm;colName_tid75_local_b','tid75-local-b',undefined,row);
+  const pyRow=page.add('table',null,'',undefined,grid);pyRow.attrs.class='x-grid-item';
+  const pyCell=page.add('td','MF;TF-1;FileStorageForm;colName_python_script.csv','python-script.csv',undefined,pyRow);
+  let lookup='';
+  const qsa=page.document.querySelectorAll.bind(page.document);
+  page.document.querySelectorAll=selector=>{
+    if(selector.startsWith('[data-tid$="\\')) {
+      lookup=selector;
+      const decoded=selector.replace(/\\([a-f0-9]+) /g,(_,hex)=>String.fromCodePoint(parseInt(hex,16)));
+      const suffix=decoded.slice('[data-tid$="'.length,-2);
+      return [folderCell,pyCell].filter(c=>c.attrs['data-tid'].endsWith(suffix));
+    }
+    return qsa(selector);
+  };
+  const roots=await page.execute({mode:'observe',discover_roots:true,storage_name:'tid75-local-b',expected_build:studio});
+  assert.equal(roots.status,'SUCCEEDED',JSON.stringify(roots.error));
+  assert.equal(lookup.replace(/\\([a-f0-9]+) /g,(_,hex)=>String.fromCodePoint(parseInt(hex,16))),
+    '[data-tid$=";FileStorageForm;colName_tid75_local_b"]');
+  const folderRef=roots.output.ui.elements.find(e=>e.tid===folderCell.attrs['data-tid'])?.ref;
+  assert.ok(folderRef);
+  const pyRoots=await page.execute({mode:'observe',discover_roots:true,storage_name:'python-script.csv',expected_build:studio});
+  const pyRef=pyRoots.output.ui.elements.find(e=>e.tid===pyCell.attrs['data-tid'])?.ref;
+  assert.ok(pyRef);
+  const pyDetail=await page.execute({mode:'observe',root_ref:pyRef,expected_build:studio});
+  assert.equal(pyDetail.status,'SUCCEEDED',JSON.stringify(pyDetail.error));
+  const pyElem=pyDetail.output.ui.elements.find(e=>e.tid===pyCell.attrs['data-tid']);
+  assert.equal(pyElem?.label,'python-script.csv');
+  assert.ok(pyElem.allowed_actions.includes('double_click'));
+  // Text Import encoding combobox option on Studio 7.5 formats UTF-8 -> UTF_8 via FormatDataTid.
+  const comboPage=new Page({ clock: fixtureClock().Date });
+  comboPage.context.bg.app.Version=studio;
+  const src=importSourceFixture(comboPage);
+  const ownerTid=src.base+'edtCodePage;ValueControl';
+  comboPage.add('div',ownerTid+';trg_picker','',undefined,src.owners.encoding);
+  const list=comboPage.add('div',ownerTid+';boundlist','');
+  comboPage.add('li',ownerTid+';boundlist;UTF_8_(65001)','UTF-8 (65001)',undefined,list);
+  const obs=await comboPage.execute({mode:'observe',expected_build:studio});
+  const opt=obs.output.ui.elements.find(e=>e.tid===ownerTid+';boundlist;UTF_8_(65001)');
+  assert.equal(opt?.wizard_combo?.kind,'option');
+  assert.equal(opt?.wizard_combo?.label,'UTF-8 (65001)');
+});
+
 test('nested breadcrumb button parts are one segment and incomplete paths explain refusal', async () => {
   const page=new Page();page.add('div','MF;TF-1;FileStorageForm;pnlFileStorage;tbl');
   const bar=page.add('div','MF;TF-1;NavigationBar;NavigationPanel');
