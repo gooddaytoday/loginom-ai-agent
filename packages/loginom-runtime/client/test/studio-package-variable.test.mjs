@@ -82,10 +82,11 @@ function loadDraft({workflowRef, path, readOnly, delayGridAfterApply}) {
   window.packageVariableFilterUnknown = false;
   window.packageVariableVisibleCount = undefined;
   window.packageVariableSourceUnavailable = false;
+  window.packageVariableReverseGrid = false;
   window.packageVariableReplacement = undefined;
   const rows = window.packageRows = [
-    {Name:'Keep',DisplayName:'Existing',DataType:4,DataValue:7,Hidden:false},
-    {Name:'Another',DisplayName:'Another',DataType:5,DataValue:'unchanged',Hidden:false},
+    {Index:0,Name:'Keep',DisplayName:'Existing',Description:'First',DataType:4,DataValue:7,Hidden:false,Readonly:true},
+    {Index:1,Name:'Another',DisplayName:'Another',Description:'Second',DataType:5,DataValue:'unchanged',Hidden:false,Readonly:false},
   ];
   const records = new Map(rows.map(data=>[data,{data}]));
   const collectionListeners = new Set();
@@ -261,7 +262,10 @@ function loadDraft({workflowRef, path, readOnly, delayGridAfterApply}) {
         FView:{el:{dom:document.querySelector('#vars')}},FRestricted:false,Items:{},
       });
       const proxy = new CollectionProxy();
-      const visibleRecords = () => allRecords().slice(0,window.packageVariableVisibleCount);
+      const visibleRecords = () => {
+        const visible = allRecords().slice(0,window.packageVariableVisibleCount);
+        return window.packageVariableReverseGrid ? visible.reverse() : visible;
+      };
       const full = {
         get items(){return allRecords();},
         on:(event,listener)=>collectionListeners.add(listener),
@@ -400,48 +404,167 @@ test('VAR-05 creates an unset AreaTag with the disabled DisplayName filter', bro
   assert.deepEqual({add,apply,save},{add:1,apply:1,save:0});
 });
 
-for (const [label,change] of [
-  ['creates an unset AreaTag with a cyclic field',null],
-  ['detects an existing value change with a cyclic field','value'],
-  ['detects replacement of a cycle with null','cycle'],
-]) {
-  test('VAR-05 '+label, browserTest, async t => {
+for (const change of ['metadata','value']) {
+  test('VAR-05 preserves model fields with Studio metadata, change='+change, browserTest, async t => {
     const {page,client,readActions} = await openDraft(t);
+    const readFields = () => page.evaluate(() => window.packageRows.map(
+      ({Index,Name,DisplayName,Description,DataType,DataValue,Hidden,Readonly}) =>
+        ({Index,Name,DisplayName,Description,DataType,DataValue,Hidden,Readonly})));
+    const before = await readFields();
     await page.evaluate(change => {
-      window.packageVariableFilters = [{property:'DisplayName',value:'',getDisabled:()=>true}];
-      for (const [index,row] of window.packageRows.entries()) {
-        const name = 'ControlLAB4359A_'+(index+1);
-        Object.assign(row,{Name:name,DisplayName:name,DataType:5,DataValue:'test-LAB4359A-'+(index+1)});
-      }
       const row = window.packageRows[0];
-      const metadata = {label:'existing'};
-      metadata.self = metadata;
-      row.FixtureMetadata = metadata;
+      const cycle = {};
+      cycle.self = cycle;
+      window.metadataReads = 0;
+      window.metadataLabel = 'before';
+      for (const key of ['$id','$self','$inside']) {
+        Object.defineProperty(row,key,{enumerable:true,get() {
+          window.metadataReads++;
+          return key==='$id' ? window.metadataLabel : cycle;
+        }});
+      }
       document.addEventListener('click',event=>{
         if (event.target.id!=='apply') return;
-        if (change==='value') row.DataValue = 'changed';
-        if (change==='cycle') metadata.self = null;
+        window.metadataLabel = 'after';
+        if (change==='value') row.DataValue = 99;
       });
     },change);
-    await page.locator('#crumb2').click();
-    await page.locator('#variables').dblclick();
-    const readRows = () => page.evaluate(() => window.packageRows.map(({FixtureMetadata,...row}) => ({
-      ...row, ...(FixtureMetadata && {metadata:[FixtureMetadata.label,FixtureMetadata.self===FixtureMetadata]}),
-    })));
-    const before = await readRows();
     const reply = (await client.callTool(request)).structuredContent;
-    const after = await readRows();
-    const {add,apply,save} = await readActions();
-    t.diagnostic(JSON.stringify({reply,before,after,add,apply,save}));
-    assert.deepEqual({add,apply,save},{add:1,apply:1,save:0});
-    assert.equal(reply?.status,change ? 'AMBIGUOUS' : 'SUCCEEDED');
-    if (!change) assert.deepEqual(reply.output,{document_id:'doc',name:'AreaTag',type:'string',value:null});
-    const expectedOriginal = {...before[0]};
-    if (change==='value') expectedOriginal.DataValue = 'changed';
-    if (change==='cycle') expectedOriginal.metadata = ['existing',false];
-    assert.deepEqual(after,[expectedOriginal,before[1],areaTag]);
+    assert.deepEqual(await readActions(),{add:1,apply:1,save:0,filteredReads:0});
+    assert.deepEqual((await readFields()).slice(0,2),[
+      {...before[0],DataValue:change==='value' ? 99 : before[0].DataValue},before[1],
+    ]);
+    assert.equal(await page.evaluate(()=>window.metadataLabel),'after');
+    assert.equal(reply?.status,change==='value' ? 'AMBIGUOUS' : 'SUCCEEDED');
+    assert.equal(await page.evaluate(()=>window.metadataReads),0);
   });
 }
+
+for (const order of ['source','grid']) {
+  test('VAR-05 verifies order in the full source, reordered='+order, browserTest, async t => {
+    const {page,client,bridge,readRows,readActions} = await openDraft(t);
+    const before = await readRows();
+    await page.evaluate(order=>{
+      window.packageVariableFilters = [{getDisabled:()=>true}];
+      document.addEventListener('click',event=>{
+        if (event.target.id!=='apply') return;
+        if (order==='grid') window.packageVariableReverseGrid = true;
+        else {
+          const rows = window.packageRows;
+          [rows[0],rows[1]] = [rows[1],rows[0]];
+        }
+      });
+    },order);
+    const reply = (await client.callTool(request)).structuredContent;
+    assert.deepEqual(await readRows(),[...(order==='source' ? before.toReversed() : before),areaTag]);
+    assert.equal(reply?.status,order==='source' ? 'AMBIGUOUS' : 'SUCCEEDED');
+    assert.equal(bridge.hasUnsettledWork(),order==='source');
+    if (order==='source') {
+      const repeated = await client.callTool(request);
+      assert.equal(repeated.structuredContent?.status,'AMBIGUOUS');
+      const next = await client.callTool({...request,arguments:{...request.arguments,operation_id:'next-write',name:'Next'}});
+      assert.match(next.content[0].text,/pending Dock operation/);
+    }
+    const {add,apply,save} = await readActions();
+    assert.deepEqual({add,apply,save},{add:1,apply:1,save:0});
+  });
+}
+
+for (const [key,value] of [
+  ['Index',9],['Name','Renamed'],['DisplayName','Relabeled'],['Description','Rewritten'],
+  ['DataType',3],['DataValue',99],['Hidden',true],['Readonly',false],
+]) {
+  test('VAR-05 detects a change to '+key, browserTest, async t => {
+    const {page,client,readRows,readActions} = await openDraft(t);
+    const before = await readRows();
+    await page.evaluate(({key,value})=>{
+      document.getElementById('dialogs').addEventListener('click',event=>{
+        if (event.target.id==='apply') window.packageRows[0][key] = value;
+      });
+    },{key,value});
+    const reply = (await client.callTool(request)).structuredContent;
+    assert.deepEqual(await readRows(),[{...before[0],[key]:value},before[1],areaTag],key);
+    assert.equal(reply?.status,'AMBIGUOUS',key);
+    assert.deepEqual(await readActions(),{add:1,apply:1,save:0,filteredReads:0},key);
+  });
+}
+
+const instant = new Date('2026-03-04T05:06:07.008Z');
+for (const [label,kind,original,replacement,status] of [
+  ['missing-to-null',5,undefined,null,'AMBIGUOUS'],
+  ['null-to-empty',5,null,'','AMBIGUOUS'],
+  ['variant-null-to-empty',6,null,'','AMBIGUOUS'],
+  ['variant-integer-to-string',6,7n,'7','AMBIGUOUS'],
+  ['variant-boolean-to-string',6,false,'false','AMBIGUOUS'],
+  ['variant-adjacent-int64',6,9223372036854775806n,9223372036854775807n,'AMBIGUOUS'],
+  ['integer-unchanged-int64',4,9007199254740993n,9007199254740993n,'SUCCEEDED'],
+  ['variant-adjacent-float',6,1.0000000000000002,1.0000000000000004,'AMBIGUOUS'],
+  ['datetime-adjacent-ms',2,instant,new Date(instant.getTime()+1),'AMBIGUOUS'],
+  ['datetime-same-ms',2,instant,new Date(instant.getTime()),'SUCCEEDED'],
+]) {
+  test('VAR-05 compares typed values, '+label, browserTest, async t => {
+    const {page,client,readRows,readActions} = await openDraft(t);
+    await page.evaluate(({kind,original,replacement})=>{
+      const row = window.packageRows[0];
+      row.DataType = kind;
+      if (original===undefined) delete row.DataValue;
+      else row.DataValue = original;
+      document.getElementById('dialogs').addEventListener('click',event=>{
+        if (event.target.id==='apply') row.DataValue = replacement;
+      });
+    },{kind,original,replacement});
+    const reply = (await client.callTool(request)).structuredContent;
+    assert.equal(reply?.status,status,label);
+    assert.deepEqual((await readRows()).at(-1),areaTag,label);
+    assert.deepEqual(await readActions(),{add:1,apply:1,save:0,filteredReads:0},label);
+  });
+}
+
+test('VAR-05 refuses an unknown field or value before Add', browserTest, async t => {
+  const {page,client,bridge,reset,readActions} = await openDraft(t);
+  for (const condition of ['unknown-field','unknown-value','unsafe-integer','numeric-variant']) {
+    await reset();
+    await page.evaluate(condition=>{
+      const row = window.packageRows[0];
+      window.unknownReads = 0;
+      if (condition==='unknown-field') {
+        Object.defineProperty(row,'UnknownField',{enumerable:true,get() {
+          window.unknownReads++;
+          return 'unknown';
+        }});
+      }
+      if (condition==='unknown-value') row.DataValue = {decimal:'7'};
+      if (condition==='unsafe-integer') row.DataValue = Number.MAX_SAFE_INTEGER+1;
+      if (condition==='numeric-variant') row.DataType = 6;
+    },condition);
+    const reply = (await client.callTool({...request,arguments:{...request.arguments,operation_id:condition}})).structuredContent;
+    assert.equal(reply?.status,'NOT_APPLIED',condition);
+    assert.equal(reply.error.code,'PACKAGE_VARIABLE_UNAVAILABLE',condition);
+    assert.equal(reply.effect_possible,false,condition);
+    assert.equal(bridge.hasUnsettledWork(),false,condition);
+    assert.equal(await page.evaluate(()=>window.unknownReads),0,condition);
+    assert.deepEqual(await readActions(),{add:0,apply:0,save:0,filteredReads:0},condition);
+  }
+});
+
+test('VAR-05 leaves an unknown value after Apply pending', browserTest, async t => {
+  const {page,client,bridge,readActions} = await openDraft(t);
+  await page.evaluate(()=>{
+    document.addEventListener('click',event=>{
+      if (event.target.id==='apply') window.packageRows[0].DataValue = {decimal:'7'};
+    });
+  });
+  const reply = (await client.callTool(request)).structuredContent;
+  assert.equal(reply?.status,'AMBIGUOUS');
+  assert.equal(reply.error.code,'PACKAGE_VARIABLE_UNCONFIRMED');
+  assert.equal(bridge.hasUnsettledWork(),true);
+  const inspected = await client.callTool({name:'dock_operation_inspect',arguments:{operation_id:request.arguments.operation_id}});
+  assert.equal(JSON.parse(inspected.content[0].text).output.state,'pending');
+  assert.equal((await client.callTool(request)).structuredContent?.status,'AMBIGUOUS');
+  const next = await client.callTool({...request,arguments:{...request.arguments,operation_id:'next-write',name:'Next'}});
+  assert.match(next.content[0].text,/pending Dock operation/);
+  assert.deepEqual(await readActions(),{add:1,apply:1,save:0,filteredReads:0});
+});
 
 test('VAR-05 refuses an active filter, unproven inventory or duplicate before Add', browserTest, async t => {
   const {page,client,bridge,reset,readRows,readActions} = await openDraft(t);

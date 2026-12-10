@@ -313,31 +313,62 @@ function inspectPackage({task,stage,expected,handle,before,ownership,armAdd}) {
     throw Error('Incomplete package variable grid');
   const sourceRecords = new Set(full);
   if (records.some(record=>!sourceRecords.delete(record))) throw Error('Incomplete package variable grid');
-  const snapshot = ({data}) => {
-    if (typeof data.Name!=='string') throw Error('Package variable name unavailable');
-    // $self is a remote object proxy. Every local model field is compared.
-    const fields = Object.entries(data).filter(([key])=>key!=='$self').sort(([a],[b])=>a.localeCompare(b))
-      .map(([key,v])=>v instanceof Date ? [key,'datetime',v.getTime()] : [key,v]);
-    const ancestors = [];
-    const cycles = [];
-    const json = JSON.stringify(fields,function(key,v){
-      if (v && typeof v==='object') {
-        while (ancestors.length && ancestors.at(-1).value!==this) ancestors.pop();
-        const target = ancestors.findIndex(entry=>entry.value===v);
-        if (target!==-1) {
-          // Record the edge separately so a real null cannot compare equal to a cycle.
-          cycles.push([ancestors.map(entry=>entry.key).concat(key),target]);
-          return null;
-        }
-        ancestors.push({key,value:v});
+  const fields = ['Index','Name','DisplayName','Description','DataType','DataValue','Hidden','Readonly'];
+  // IPackageVariableModel.Fields defines the saved fields. The store adds these record keys.
+  const metadataKeys = ['$id','$self','$inside'];
+  const exactNumber = n => Object.is(n,-0) ? '-0' : n;
+  const snapshotValue = (raw,declaredType) => {
+    if (raw===null || raw===undefined) return raw;
+    const rawType = typeof raw;
+    const isDate = raw instanceof Date;
+    let kind = declaredType;
+    if (declaredType===types.variant) {
+      // An integral JS number can represent either a native integer or an integral float.
+      if (Number.isInteger(raw) || !isDate && !['boolean','number','bigint','string'].includes(rawType))
+        throw Error('Package variable Variant subtype unavailable');
+      kind = bg.GetValueType(raw);
+    }
+    switch (kind) {
+      case types.integer:
+        if (Number.isSafeInteger(raw)) return [kind,'number',exactNumber(raw)];
+        if (rawType==='bigint' && raw>=-(2n**63n) && raw<2n**63n) return [kind,'bigint',String(raw)];
+        break;
+      case types.float:
+        if (Number.isFinite(raw)) return [kind,exactNumber(raw)];
+        break;
+      case types.datetime: {
+        const time = isDate ? Date.prototype.getTime.call(raw) : NaN;
+        if (Number.isFinite(time)) return [kind,time];
+        break;
       }
-      if (typeof v==='bigint') return {bigint:String(v)};
-      if (Object.is(v,-0)) return {number:'-0'};
-      return typeof v==='number'&&!Number.isFinite(v)?{number:String(v)}:v;
-    });
-    return JSON.stringify([json,cycles]);
+      case types.boolean:
+        if (rawType==='boolean') return [kind,raw];
+        break;
+      case types.string:
+        if (rawType==='string') return [kind,raw];
+        break;
+    }
+    throw Error('Package variable value representation unavailable');
   };
-  const unchanged = (items) => JSON.stringify(items.map(snapshot).sort())===JSON.stringify(ownership?.before ?? before);
+  const snapshot = ({data}) => {
+    if (Reflect.ownKeys(data).some(key=>!fields.includes(key) && !metadataKeys.includes(key)))
+      throw Error('Unexpected package variable field');
+    const model = Object.fromEntries(fields.flatMap(key=>{
+      const property = Object.getOwnPropertyDescriptor(data,key);
+      if (!property) return [];
+      if (property.value===undefined) throw Error('Package variable field unavailable');
+      return [[key,property.value]];
+    }));
+    if (typeof model.Name!=='string' || !Object.values(types).includes(model.DataType)
+      || (Object.hasOwn(model,'Index') && !Number.isSafeInteger(model.Index))
+      || [model.DisplayName,model.Description].some(text=>text!=null && typeof text!=='string')
+      || [model.Hidden,model.Readonly].some(flag=>flag!==undefined && typeof flag!=='boolean'))
+      throw Error('Package variable model unavailable');
+    if (Object.hasOwn(model,'Index')) model.Index = exactNumber(model.Index);
+    if (Object.hasOwn(model,'DataValue')) model.DataValue = snapshotValue(model.DataValue,model.DataType);
+    return model;
+  };
+  const unchanged = items => JSON.stringify(items.map(snapshot))===JSON.stringify(ownership?.before ?? before);
   const exactValue = raw => {
     if (value===null) return raw===null;
     if (raw===null || raw===undefined || type==='variant' && bg.GetValueType(raw)!==types[scalar.type]) return false;
@@ -354,21 +385,24 @@ function inspectPackage({task,stage,expected,handle,before,ownership,armAdd}) {
       default: return raw===scalar.value;
     }
   };
-  if (stage==='start' || stage==='rows') return dialog ? null : {
-    names:records.map(row=>row.data.Name.toUpperCase()), snapshot:records.map(snapshot).sort(),
-  };
+  if (stage==='start' || stage==='rows') {
+    if (dialog) return null;
+    const original = full.map(snapshot);
+    return {names:full.map(row=>row.data.Name.toUpperCase()),snapshot:original};
+  }
   if (stage==='verify') {
     if (dialog) return null;
-    const matches = records.filter(({data})=>data.Name.toUpperCase()===parameters.name.toUpperCase());
-    if (!matches.length && unchanged(records)) return null;
-    const data = matches[0]?.data;
-    if (matches.length!==1 || matches[0]!==ownership.draft || data.Name!==parameters.name || data.DataType!==types[type]
-      || !exactValue(data.DataValue) || !unchanged(records.filter(row=>row!==matches[0])))
+    const draft = ownership.draft;
+    const present = full.includes(draft);
+    if (!unchanged(present ? full.filter(row=>row!==draft) : full)) throw Error('Package variable inventory differs');
+    if (!present) return null;
+    const data = draft.data;
+    if (data.Name!==parameters.name || data.DataType!==types[type] || !exactValue(data.DataValue))
       throw Error('Package variable inventory differs');
     return true;
   }
   if (stage==='add') {
-    if (dialog || !unchanged(records)) throw Error('Package variables changed before opening the editor');
+    if (dialog || !unchanged(full)) throw Error('Package variables changed before opening the editor');
     const component = form.Items.btnAdd;
     const button = component?.el?.dom;
     if (!button || !visible(button) || !root.contains(button) || component.isDisabled())
@@ -406,7 +440,7 @@ function inspectPackage({task,stage,expected,handle,before,ownership,armAdd}) {
     || editor.AddMode!==true || !draft || draft!==ownership?.draft || !records.includes(draft)
     || ownership.editor && ownership.editor!==editor)
     throw Error('Package variable editor owner unavailable');
-  if ((!ownership.editor || stage==='apply') && !unchanged(records.filter(row=>row!==draft)))
+  if ((!ownership.editor || stage==='apply') && !unchanged(full.filter(row=>row!==draft)))
     throw Error('Package variables changed while editing the draft');
   ownership.editor ??= editor;
   const field = suffix => {
