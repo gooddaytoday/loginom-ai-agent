@@ -113,7 +113,7 @@ async function exerciseClone(t,{fault,kind='filter',limits,offscreen=false,final
     }
   }
   if (limits) fillGraph(page,model,byTid,limits);
-  const {clicks,menuOpens,handlerCalls,decisionReads,holdServerProgress,releaseServerProgress,setSelection}=installNativeClone(page,model,byTid,node,tid,
+  const {clicks,menuOpens,handlerCalls,decisionReads,holdServerProgress,releaseServerProgress,setSelection,escapes}=installNativeClone(page,model,byTid,node,tid,
     {fault,example,finalReadMs,contextMenu});
   // Dock and the native browser fixture share the same operation clock.
   if (finalReadMs!==undefined) t.mock.method(Date,'now',page.context.Date.now);
@@ -661,7 +661,7 @@ async function exerciseClone(t,{fault,kind='filter',limits,offscreen=false,final
     }
     assert.equal(result?.status,'SUCCEEDED',JSON.stringify({result,clicks}));
     if (fault==='clone opens label editor') {
-      assert.equal(clicks.escapes(),1);
+      assert.equal(escapes(),1);
       assert.equal(graph.cellEditor.editingCell,null);
     }
     assert.deepEqual((await clone('clone')).structuredContent,result);
@@ -904,7 +904,7 @@ function installNativeClone(page,model,byTid,node,tid,{fault,example,finalReadMs
   const clicks=[];
   const menuOpens=[];
   const handlerCalls=[];
-  let selected=[];
+  let selected=[], escapeCount=0;
   diagram.FAnnotation={FCollection:[]};
   const form=page.add('div',prefix+';ModelForm','',{x:0,y:0,width:0,height:0});
   graph.container.remove();
@@ -1014,16 +1014,14 @@ function installNativeClone(page,model,byTid,node,tid,{fault,example,finalReadMs
       added.FLabel.FCell.visible=true;
       cloneLabel.style.visibility='hidden';
       graph.cellEditor={editingCell:added.FLabel.FCell};
-      let escapes=0;
       page.keyboard={press:async key=>{
         assert.equal(key,'Escape');
-        escapes++;
+        escapeCount++;
         if (graph.cellEditor?.editingCell===added.FLabel.FCell) {
           graph.cellEditor.editingCell=null;
           cloneLabel.style.visibility='visible';
         }
       }};
-      clicks.escapes=()=>escapes;
     }
     if (fault==='foreign label editor after clone') {
       added.FLabel.FCell.visible=true;
@@ -1174,5 +1172,5 @@ function installNativeClone(page,model,byTid,node,tid,{fault,example,finalReadMs
     if (fault==='pre-existing menu') page.add('div','mn','',{x:720,y:260,width:120,height:50});
   }
   return {clicks,menuOpens,handlerCalls,decisionReads,holdServerProgress,releaseServerProgress,
-    setSelection:cells=>{selected=cells;}};
+    setSelection:cells=>{selected=cells;},escapes:()=>escapeCount};
 }
