@@ -15,13 +15,13 @@
       "ordered": true,
       "columns": [
         {
-          "name": "Total",
-          "type": "integer",
+          "name": "OrderId",
+          "type": "string",
           "label_any": true
         },
         {
-          "name": "OrderId",
-          "type": "string",
+          "name": "Total",
+          "type": "integer",
           "label_any": true
         },
         {
@@ -51,17 +51,17 @@
       "ordered": true,
       "columns": [
         {
+          "name": "OrderId",
+          "type": "string",
+          "label_any": true
+        },
+        {
           "name": "FaultName",
           "type": "string",
           "label_any": true
         },
         {
           "name": "Code",
-          "type": "string",
-          "label_any": true
-        },
-        {
-          "name": "OrderId",
           "type": "string",
           "label_any": true
         }
@@ -82,17 +82,17 @@
       "ordered": true,
       "columns": [
         {
+          "name": "OrderId",
+          "type": "string",
+          "label_any": true
+        },
+        {
           "name": "ErrorCode",
           "type": "integer",
           "label_any": true
         },
         {
           "name": "ErrorDesc",
-          "type": "string",
-          "label_any": true
-        },
-        {
-          "name": "OrderId",
           "type": "string",
           "label_any": true
         }

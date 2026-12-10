@@ -133,6 +133,33 @@ Loginom загрузил WSDL по HTTPS с проверкой сертифик�
 и `ErrorCode=6`. Успешный вызов без входа и различие NULL и пустой строки
 в ответе имеют статус `not_checked`.
 
+### Повторная сверка порядка группового Sum
+
+9 декабря 2026 г., LAB-4315, Loginom 7.4.2 с `?testable=true`.
+В своей паре нативно выполнены два варианта. В первом заново исполнен узел,
+который обработчик `soap-stage-one@166357a3f5` сразу настроил на группы.
+Во втором повторена последовательность пробы LAB-4318. Сначала выполнен
+тот же запрос по строкам с заголовком `X-Case-Id: lab4318-rows`,
+затем тот же узел переведён на группы по `OrderId`.
+В групповых вариантах `OrderId` передавался в `RequestId`, а `Item`
+в повторяющийся `Item`. Выбраны `Total`, `RequestId` и `SumFault.Code`,
+описания кодов завершения включены. В обоих вариантах ledger подтвердил
+три POST с массивами `[10,20,11]`, `[5]`, `[-1]` и статусами 200/200/500.
+
+| Порт | Сразу настроен на группы | После выполнения по строкам |
+|---|---|---|
+| 0 | `OrderId, Total, RequestId` | `Total, OrderId, RequestId` |
+| 1 | `OrderId, FaultName, Code` | `FaultName, Code, OrderId` |
+| 2 | `OrderId, ErrorCode, ErrorDesc` | `ErrorCode, ErrorDesc, OrderId` |
+
+Технические имена сняты из `PreviewWindow;PreviewForm;DataSetForm;normalHeaderCt`.
+Дополнительное исполнение первого узла с тем же `X-Case-Id: lab4318-rows`
+сохранило `OrderId` первым на всех портах. Ledger подтвердил заголовок
+и массивы в трёх запросах. При одинаковых групповых настройках порядок
+различался после перехода из режима по строкам. `soap-sum-groups`
+создаёт узел сразу с группировкой, поэтому `acceptance/oracle.py`
+фиксирует первый наблюдавшийся порядок.
+
 Источники контракта мастеров и операций. [Подключение SOAP-сервиса](https://help.loginom.ru/userguide/integration/connections/list/soap-service.html),
 [SOAP-запрос](https://help.loginom.ru/userguide/processors/integration/soap-request.html),
 [операции Testing APIs](https://testingapis.com/guides/free-soap-api-for-testing/).

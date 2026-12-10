@@ -14,6 +14,7 @@ import {createUserWorkflowBindings} from '../lib/user-workflow.mjs';
 import {javascriptCodeReadback} from '../lib/javascript-code-node.mjs';
 import {restRequestReadback} from '../lib/rest-request-node.mjs';
 import {existingOutputExecution} from '../lib/node-execution-evidence.mjs';
+import {journalCopy} from '../lib/execution-journal.mjs';
 const node={document_id:'doc',workflow_id:'wf',node_id:'node'};
 const schema=[{index:0,name:'value',label:'Value',type:'real'}];
 const source=()=>({parameters:{contract_revision:'1.0.0',target:{type:'transform.calculator',label:'Calculation'},workflow_ref:{workflow_id:'wf',prefix:'MF;TF-1',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',navigation_path:[{tid:'MF;TF-1;path',label:'Scenario'}]}},outcome:{status:'SUCCEEDED',cleanup_complete:true,output:{node,cleanup_complete:true,execution:{status:'completed'},output:{ports:[{port:0,schema}]}}}});
@@ -424,7 +425,7 @@ for(const sourcePreview of [true,false])test('production existing JS read admits
  const preflight=vm.runInNewContext('('+preflightSortingSource.toString()+')',{
   preflightTabularSource:vm.runInNewContext('('+preflightTabularSource.toString()+')',{
    need:(ok,message)=>{if(!ok)throw Error(message);},createNodeProcedure:()=>({observe:async()=>state}),
-   managedJavascriptPreviewAdmission,alignReadSchema,makeJavascriptManagedSelectionReadCode:()=>'',
+   managedJavascriptPreviewAdmission,alignReadSchema,journalCopy,makeJavascriptManagedSelectionReadCode:()=>'',
    openNodeSchemaPreview:async()=>({node_preview_schema:{fields:output.schema,inventory_complete:true,node_id:target.node_id,port:0}}),
    closeNodeSchemaPreview:async()=>state,
   }),resolveSortingParameters,

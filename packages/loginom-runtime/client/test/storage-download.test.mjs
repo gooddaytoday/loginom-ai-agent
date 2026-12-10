@@ -13,10 +13,10 @@ import {createTextImportNodeSupport,verifyDeferredTextImportSources} from '../li
 import {NodeProcedureStepError} from '../lib/node-procedure.mjs';
 import {createExcelExportNodeSupport} from '../lib/exports-excel-node.mjs';
 
-async function sourceNavigation(t,fault,options={}) {
+async function sourceNavigation(t,fault,options={},filename='full.csv',sourceOptions={}) {
  const f=await fixture(t),page=new Page(),base=page.uiSnapshot(),records=[],deadlines=[];
  let epoch=0,checks=0,opened=false,refreshed=false;
- const native={kind:'file',path:'/worker/full.csv',bytes:3,mtime:'native-time',bytes_source:'native_file_store'};
+ const native={kind:'file',path:'/worker/'+filename,bytes:3,mtime:'native-time',bytes_source:'native_file_store'};
  const toolbar='MF;cntMain;tlbMainToolbar',button=toolbar+';btnFilestorage';
  const element=tid=>({ref:page.uiReference(tid),tid,kind:'control',scope:'workspace',label:'',enabled:true,visible:true,
   identity:{anchor_tid:tid,path:[]},signature:{tag:'button',tid},bounding_box:{x:10,y:10,width:20,height:20},
@@ -40,8 +40,8 @@ async function sourceNavigation(t,fault,options={}) {
    if(arg.discoverRoots){state.ui.elements=[element(toolbar)];delete state.package_identity;}
    else state.observation_root={ref:arg.rootRef,identity:element(arg.rootRef===page.uiReference(toolbar)?toolbar:button).identity};
   }else{
-   const nav=element(page.prefix+';NavigationBar;NavigationPanel'),file=element(page.prefix+';FileStorageForm;colName_full.csv');
-   file.label='full.csv';file.storage_entry={...native};
+   const nav=element(page.prefix+';NavigationBar;NavigationPanel'),file=element(page.prefix+';FileStorageForm;colName_'+filename);
+   file.label=filename;file.storage_entry={...native};
    state.ui.elements=[nav,element(page.prefix+';FileStorageForm;pnlFileStorage;tbl'),file];
    state.file_storage={status:'observed',directory:'/worker'};
   }
@@ -50,7 +50,7 @@ async function sourceNavigation(t,fault,options={}) {
  const r=runtime(page,{...options,cacheDirectory:join(f.root,'navigation'),onRecord:async record=>{records.push(record);return record;},
   execute:code=>{for(const match of code.matchAll(/"deadline_at":(\d+)/g))deadlines.push(Number(match[1]));return page.execute(code);},
   getStorageBinding:()=>({session_id:'s',document_id:'d',origin:base.origin,loginom_account:'worker',directories:{inputs:'/worker',packages:'/worker',exports:'/worker'}})});
- const result=await r.serverDownload({operation_id:'source',path:'/worker/full.csv'},'dock_storage_source');
+ const result=await r.serverDownload({operation_id:'source',path:'/worker/'+filename},'dock_storage_source',sourceOptions);
  return {result,records,deadlines,page,refreshed,runtime:r,native,showGraph:()=>{opened=false;}};
 }
 
@@ -845,9 +845,18 @@ test('public server source discovery refuses foreign roots and unsupported files
  page.execute=()=>assert.fail('Invalid source must not invoke the browser');
  const r=runtime(page,{cacheDirectory:join(f.root,'runtime-cache'),getStorageBinding:()=>({directories:{inputs:'/worker',packages:'/worker',exports:'/worker'}})});
  assert.ok(r.tools.some(t=>t.name==='dock_storage_source'));
- for(const path of ['/foreign/full.csv','/worker/../foreign.csv','/worker/full.lgp'])
+ for(const path of ['/foreign/full.csv','/worker/../foreign.csv','/worker/full.lgp','/worker/service.wsdl'])
   await assert.rejects(r.serverDownload({operation_id:'source',path},'dock_storage_source'));
  assert.equal(r.hasActiveWork(),false);await r.cleanupServerCache();
+});
+
+test('WSDL discovery requires the private SOAP source scope',async t=>{
+ const f=await sourceNavigation(t,undefined,{},'service.wsdl',{sourceOperation:'soap-apply',soapSource:true});
+ assert.equal(f.result.status,'SUCCEEDED');
+ assert.equal(f.result.output.source.path,'/worker/service.wsdl');
+ const request={operation_id:'import-source',path:'/worker/service.wsdl'};
+ await assert.rejects(f.runtime.serverDownload(request,'dock_storage_source',{sourceOperation:'import-apply'}),/Server source must be CSV/);
+ await assert.rejects(f.runtime.serverDownload(request,'dock_storage_source',{soapSource:true}),/Server source must be CSV/);
 });
 
 test('source discovery waits through the old graph tab before reading the new Files navigation root',async t=>{

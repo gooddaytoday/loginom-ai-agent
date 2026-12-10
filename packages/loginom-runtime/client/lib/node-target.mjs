@@ -69,7 +69,7 @@ export function verifyNodeTargetEffect(effect, after, positionMatches) {
     // Loginom 7.4.2 also connects a nearby REST reference on a manual drop.
     // Only the native reader's typed GUID pair may explain a new foreign tid.
     const service=(after.rest_connection_links??[]).filter(e=>!(before.foreign_links??[]).includes(e.tid));
-    if(service.length>1 || service.some(e=>!['integration.rest_request','imports.database'].includes(p.type)||e.target!==id
+    if(service.length>1 || service.some(e=>!['integration.rest_request','integration.soap_request','imports.database'].includes(p.type)||e.target!==id
       ||!before.nodes.some(n=>n.ref.node_id===e.source)||!nativeRestServiceEdge(after,e))
       ||!same(after.foreign_links?.filter(tid=>!service.some(e=>e.tid===tid)),before.foreign_links)
       ||!same((after.rest_connection_links??[]).filter(e=>!service.includes(e)),before.rest_connection_links??[]))return null;
@@ -192,6 +192,7 @@ function nativeRestServiceEdge(graph,edge){
   const source=graph.nodes.filter(n=>n.ref.node_id===edge.source),target=graph.nodes.filter(n=>n.ref.node_id===edge.target);
   return edge.output==='connection:0'&&edge.input==='connection:0'&&graph.foreign_links?.filter(tid=>tid===edge.tid).length===1
     &&source.length===1&&target.length===1&&(source[0].type==='bg-vendor-icon-restclientconnection'&&target[0].type==='integration.rest_request'
+     ||source[0].type==='bg-vendor-icon-wsdlclientconnection'&&target[0].type==='integration.soap_request'
      ||source[0].type==='bg-vendor-icon-sqliteunidacdbconnection'&&target[0].type==='imports.database')
     &&source[0].other_ports?.includes('Output_Connection-0')&&target[0].other_ports?.includes('Input_Connection-0')
     &&[source[0],target[0]].every(n=>n.ref.document_id===graph.document_id&&n.ref.workflow_id===graph.workflow_ref.workflow_id);
@@ -214,7 +215,7 @@ async function settleMoveMismatch({operation,state,effect,receipt,graph,adapter,
       effects:state.receipts.map(({id,kind,verified})=>({id,kind,verified})),configured:false,executed:false,package_saved:false}};
   const event={operation_id:operation.id,phase:'node_target_checkpoint',internal_provenance:'node_target_v1',target_state:settled};
   const ack=await record(event);
-  if(!same(ack?.target_state,journalCopy(event).target_state))throw Error('Node target journal acknowledgement differs');
+  if(!same(ack?.target_state,journalCopy(event,ack).target_state))throw Error('Node target journal acknowledgement differs');
   Object.assign(state,settled);
   return true;
 }
@@ -258,7 +259,7 @@ export async function prepareNodeTarget({ request, operation, adapter, record, s
   const save = async (phase, detail) => {
     const event = { operation_id: operation.id, phase, internal_provenance: 'node_target_v1', ...structuredClone(detail) };
     const ack = await record(event);
-    const expected = journalCopy(event);
+    const expected = journalCopy(event, ack);
     if (!ack || !same(ack[phase === 'node_target_effect_prepared' ? 'effect' : phase === 'node_target_refusal_observed' ? 'refusal' : 'target_state'], expected[phase === 'node_target_effect_prepared' ? 'effect' : phase === 'node_target_refusal_observed' ? 'refusal' : 'target_state'])) throw new Error('Node target journal acknowledgement differs');
   };
   const observe = async () => {
@@ -654,7 +655,7 @@ export async function inspectNodeTarget({request,operation,adapter,record,deadli
   }else if(!same(state.completed?state.final_graph:(state.last_graph??state.baseline),graph))throw new Error('Partial node target graph changed');
   if(state.completed && !same(state.final_graph,graph))throw new Error('Completed node target changed');
   const event={operation_id:operation.id,phase:'node_target_checkpoint',internal_provenance:'node_target_v1',target_state:structuredClone(state)};
-  const ack=await record(event);if(!same(ack?.target_state,journalCopy(event).target_state))throw new Error('Node target journal acknowledgement differs');
+  const ack=await record(event);if(!same(ack?.target_state,journalCopy(event,ack).target_state))throw new Error('Node target journal acknowledgement differs');
   operation.targetPhase=state;
   if(state.move_mismatch)return structuredClone(state.result);
   return state.completed?{...structuredClone(state.result),cleanup_complete:true}:{status:'AMBIGUOUS',phase:'target_partial',cleanup_complete:true,pending:null,node_id:state.targetId,

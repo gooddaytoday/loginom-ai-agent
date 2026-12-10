@@ -97,5 +97,8 @@ export function createRedactor(knownValues = []) {
   return { redact(value, {preserveJsonText = false} = {}) {
     try { collect(value); return clean(value, new Set(), 0, preserveJsonText); }
     catch { return { type: 'redaction_failure', omitted: true, reason: 'Content omitted because redaction could not complete' }; }
-  }, prime(value) { collect(value); }, text };
+  }, prime(value) { collect(value); }, snapshot() {
+    const values = [...known];
+    return (value, options) => createRedactor(values).redact(value, options);
+  }, text };
 }

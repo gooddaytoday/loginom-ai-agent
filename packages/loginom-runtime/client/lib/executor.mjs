@@ -7,7 +7,7 @@ import {requireStorageDestination,requireExportDestination,storageTidSuffix,crea
 import {preflightExcelExportDestination} from './exports-excel-procedure.mjs';
 import {buildNodeReadRequest,NODE_READ_MODE} from './node-read-contract.mjs';
 import {resolveArtifactUploadConflict} from './artifact-upload-conflict.mjs';
-import {makeArtifactDiscoveryDownloadCode,verifiedDiscoveryReference,completePackageUpload,waitArtifactDiscoveryReady,makeLargeUploadCode,guardUploadDebugDialog} from './artifact-discovery.mjs';
+import {artifactVerificationExtensions,makeArtifactDiscoveryDownloadCode,verifiedDiscoveryReference,completePackageUpload,waitArtifactDiscoveryReady,makeLargeUploadCode,guardUploadDebugDialog} from './artifact-discovery.mjs';
 import {createArtifactDelivery} from './artifact-delivery.mjs';
 import {findNativeStorageRow} from './text-export-output.mjs';
 import { prepareNodeTarget, inspectNodeTarget, releaseNodeTarget, verifyPendingWorkflowReceipt, proveReloadedNode } from './node-target.mjs';
@@ -780,18 +780,18 @@ export function makeNativeOutputDownloadCode(options){
 
 // Trusted adapter only: every public reference must additionally be checked
 // against createObservationPages.assertIssued before this code is constructed.
-// This candidate covers CSV/TSV/TXT/XLSX/LGD double-click downloads only; package files require
+// This adapter covers admitted double-click downloads; package files require
 // an explicit download command instead of opening their scenario.
 export function makeArtifactDownloadCode(options) {
   const artifact=options?.artifact,snapshot=options?.snapshot;
   const matches=snapshot?.ui?.elements?.filter(item=>item.ref===options.file_ref) ?? [];
   const suffix=artifact?.name?.replace(/\s/g,'_').replace(/,/g,'');
-  if(!artifact?.upload || !/\.(?:csv|tsv|txt|xls|xlsx|lgd|db|json)$/i.test(artifact.name) || matches.length!==1
+  if(!artifact?.upload || !artifactVerificationExtensions.test(artifact.name) || matches.length!==1
     || matches[0].label!==artifact.name || matches[0].tid!==snapshot.workflow_ref?.prefix+';FileStorageForm;colName_'+suffix)
-    throw new Error('Download requires the exact observed authorized CSV/TSV/TXT/XLS/XLSX/LGD/DB/JSON file');
+    throw new Error('Download requires the exact observed authorized CSV/TSV/TXT/XLS/XLSX/LGD/DB/JSON/WSDL/XSD/XSL/XSLT/XML file');
   const shared={expected_build:options.expected_build,expected_origin:options.expected_origin};
   // Upload may have observed the folder tree. Verification owns the separately
-  // issued exact CSV/TSV/TXT/XLSX/LGD ref, so its narrow reads must follow that file, not the
+  // issued exact file ref, so its narrow reads must follow that file, not the
   // earlier upload region. Global context/blocker guards remain in native reads.
   const observe=makeWorkspaceUiCode({mode:'observe',root_ref:options.file_ref,...shared},{downloadToastObservation:true});
   const act=makeWorkspaceUiCode({mode:'act',snapshot,action:{verb:'double_click',ref:options.file_ref},...shared},{snapshotArgument:true});
@@ -2662,7 +2662,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
           const event={operation_id:operation.id,action_key:'node.apply',action_revision:state.request.contract_revision,
             phase:'node_checkpoint',signature:state.signature,result:outcome};
           const ack=await onRecord(event);
-          if(!ack||fingerprint('ack',ack.result)!==fingerprint('ack',event.result))throw Error('Node target failure journal acknowledgement differs');
+          if(!ack||fingerprint('ack',ack.result)!==fingerprint('ack',journalCopy(event,ack).result))throw Error('Node target failure journal acknowledgement differs');
           state.pending=null;state.cleanup_complete=true;state.result=structuredClone(outcome);
         }
         if(result.cleanup_complete===true && !operation.targetPhase.pending
@@ -2673,7 +2673,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
           const event={operation_id:operation.id,action_key:'node.apply',action_revision:state.request.contract_revision,
             phase:'node_target_reconciled',signature:state.signature,result:structuredClone(result)};
           const ack=await onRecord(event);
-          if(!ack || fingerprint('ack',Object.fromEntries(Object.keys(event).map(k=>[k,ack[k]])))!==fingerprint('ack',journalCopy(event)))
+          if(!ack || fingerprint('ack',Object.fromEntries(Object.keys(event).map(k=>[k,ack[k]])))!==fingerprint('ack',journalCopy(event,ack)))
             throw Error('Node target recovery journal acknowledgement differs');
           state.pending=null;state.cleanup_complete=true;state.target_reconciled=true;
           operation.outcome=nodeApplyOutcome(operation,{...operation.outcome.output,pending_phase:null,cleanup_complete:true,
@@ -2832,7 +2832,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       phase:'node_operation_released',signature:state.signature,receipt:{...state.pending,proof},result};
     return {result,publish:recordRelease=>reopened.publish(async()=>{
       const ack=await onRecord(event);
-      if(!ack||fingerprint('ack',Object.fromEntries(Object.keys(event).map(k=>[k,ack[k]])))!==fingerprint('ack',journalCopy(event)))
+      if(!ack||fingerprint('ack',Object.fromEntries(Object.keys(event).map(k=>[k,ack[k]])))!==fingerprint('ack',journalCopy(event,ack)))
         throw Error('Node phase journal acknowledgement differs');
       await recordRelease();
     })};
@@ -3200,7 +3200,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       const event = { operation_id: operation.id, action_key: 'node.apply', action_revision: request.contract_revision,
         phase: 'browser_recovery_receipt', receipt };
       const ack = await onRecord(event);
-      if (!ack || fingerprint('ack', Object.fromEntries(Object.keys(event).map(k => [k, ack[k]]))) !== fingerprint('ack', event))
+      if (!ack || fingerprint('ack', Object.fromEntries(Object.keys(event).map(k => [k, ack[k]]))) !== fingerprint('ack', journalCopy(event, ack)))
         throw new Error('Browser recovery receipt journal acknowledgement differs');
       // The lock is released only after the receipt is durable.
       operation.outcome = nodeApplyOutcome(operation, result); operation.cleanupConfirmed = true;
@@ -3244,7 +3244,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     const event = { operation_id: operation.id, action_key: 'node.apply', action_revision: operation.nodeApply.request.contract_revision,
       phase: 'browser_recovery_receipt', receipt };
     const ack = await onRecord(event);
-    if (!ack || fingerprint('ack', Object.fromEntries(Object.keys(event).map(k => [k, ack[k]]))) !== fingerprint('ack', event))
+    if (!ack || fingerprint('ack', Object.fromEntries(Object.keys(event).map(k => [k, ack[k]]))) !== fingerprint('ack', journalCopy(event, ack)))
       throw new Error('Browser recovery receipt journal acknowledgement differs');
     operation.exportRecovered = true;
     if (operation.outcome?.output) {
@@ -3369,7 +3369,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     return session;
   }});
   const runtime=Object.freeze({
-    serverDownload(request,name,{signal,sourceOperation,deadlineAt,consume,downloadOperation=false,onWorkflowReturn,exportDestination=false}={}) {
+    serverDownload(request,name,{signal,sourceOperation,deadlineAt,consume,downloadOperation=false,onWorkflowReturn,exportDestination=false,soapSource=false}={}) {
       if(!serverDownloads&&!exportDestination)throw Error('Server download cache is unavailable');
       if(name==='dock_storage_source'||name==='dock_storage_list'||exportDestination)return (async()=>{
         if(storageNavigating||serverDownloads?.unsettled&&!downloadOperation||running||pending
@@ -3386,7 +3386,8 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         const path=exportDestination?requireExportDestination(request.path,directories)
           :listing?requireStorageDestination(typeof request.path==='string'&&request.path.length>1?request.path.replace(/\/$/,''):request.path,directories,'inputs',{directory:true})
           :requireStorageDestination(request.path,directories,'inputs');
-        if(!listing&&!downloadOperation&&!/\.(csv|tsv|txt|xlsx|lgd)$/i.test(path))throw Error('Server source must be CSV/TSV/TXT/XLSX/LGD');
+        if(!listing&&!downloadOperation&&!/\.(csv|tsv|txt|xlsx|lgd)$/i.test(path)
+          &&!(sourceOperation&&soapSource&&/\.(wsdl|xslt?)$/i.test(path)))throw Error('Server source must be CSV/TSV/TXT/XLSX/LGD');
         if(listing)storageListPattern(request.pattern);
         const id=request.operation_id,signature=exportDestination?'storage.export_destination:'+path
           :listing?'storage.list:'+JSON.stringify([path,request.pattern??null]):'storage.source:'+path;
@@ -4344,7 +4345,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       } finally {running=false;}
     },
     preflightDeliveredArtifact(artifact,snapshot) {
-      if(!/\.(?:csv|tsv|txt|xls|xlsx|lgd|db|json)$/i.test(artifact?.name??''))throw Object.assign(Error('Server-copy verification supports only admitted CSV/TSV/TXT/XLS/XLSX/LGD/DB/JSON files; no upload was submitted'),{code:'ARTIFACT_VERIFICATION_UNSUPPORTED'});
+      if(!artifactVerificationExtensions.test(artifact?.name??''))throw Object.assign(Error('Server-copy verification supports admitted CSV/TSV/TXT/XLS/XLSX/LGD/DB/JSON/WSDL/XSD/XSL/XSLT/XML files; no upload was submitted'),{code:'ARTIFACT_VERIFICATION_UNSUPPORTED'});
       if(snapshot)makeArtifactDiscoveryDownloadCode({artifact,snapshot},{download:browserArtifactDownload,reveal:browserArtifactReveal});
     },
     uploadDeliveredArtifact:options=>runtime.upload({...options,decideConflicts:true}),
@@ -4483,13 +4484,13 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       const checkExcelDestination=request.target.type==='exports.excel'&&getStorageBinding()?.document_id===request.document_id;
       if(!operation&&!addOnly&&(serverDownloads||checkExcelDestination)){
         const proofs=new Map(),deadline=Math.min(admissionDeadline,now()+request.budgets.configure_ms);
-        const resolve=async(ref,receipt=scanReceipt)=>{
+        const resolve=async(ref,receipt=scanReceipt,soapSource=false)=>{
           if(!proofs.has(ref)){
             // Restore Files before claiming the node gate. Compare the old
             // witness; a new reference from navigation cannot approve drift.
             const source=currentSource(ref);
             const proof=await runtime.serverDownload({operation_id:randomUUID(),path:source.path},'dock_storage_source',
-              {signal,sourceOperation:operationId,deadlineAt:deadline,consume:state=>serverSources.resolve(ref,{status:'SUCCEEDED',output:state})});
+              {signal,sourceOperation:operationId,deadlineAt:deadline,soapSource,consume:state=>serverSources.resolve(ref,{status:'SUCCEEDED',output:state})});
             proofs.set(ref,proof);
           }
           return serverDownloads.bind(proofs.get(ref),receipt);
@@ -4512,6 +4513,11 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
             if(request.parameters.source?.kind==='storage')await resolve(request.parameters.source.server_source_ref);
             if(['imports.text','imports.excel'].includes(request.target.type)&&request.parameters.source?.kind==='verified_sources')
               for(const source of request.parameters.source.sources)if(source.kind==='storage')await resolve(source.server_source_ref);
+            if(request.target.type==='integration.soap_request'){
+              const c=request.parameters.soap?.connection;
+              for(const source of [c?.wsdl,c?.reserve_wsdl?.source,c?.wsdl_xslt?.source])
+                if(source?.kind==='file'&&source.source?.kind==='storage')await resolve(source.source.server_source_ref,undefined,true);
+            }
           }
         }catch(error){
           if(running||pending&&pending.id!==error.storageNavigationOperationId)throw error;

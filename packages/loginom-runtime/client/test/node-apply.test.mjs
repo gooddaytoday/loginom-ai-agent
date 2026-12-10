@@ -15,6 +15,7 @@ import {booleanBindingSchema} from '../lib/variable-binding-parameters.mjs';
 import {validateGroupingParameters} from '../lib/grouping-parameters.mjs';
 import {validateSortingParameters} from '../lib/sorting-parameters.mjs';
 import {compactNodeResult} from '../lib/user-results.mjs';
+import {runRestStep} from '../lib/rest-step.mjs';
 for(const cleanup of [true,false])test('proved native error uses NODE_EXECUTION_FAILED and standard release; cleanup='+cleanup,async()=>{
  const f=fixture(),message='Количество строк (2) в обучающем наборе не должно быть меньше количества коэффициентов (4) модели';
  f.drivers.finish=async()=>{throw Object.assign(Error(message),{nodeExecutionFailure:{code:'NODE_EXECUTION_FAILED',message,native:{source:'loginom_error_toast'}}});};
@@ -48,6 +49,44 @@ function fixture({badPhase,badResult,failJournal,failAfter,signal}={}){
  const run=(r=request(),extra={})=>applyNode({request:r,operation,handlers,drivers,record,signal,now:()=>time,...extra});
  return {run,calls,records,operation,handlers,drivers,setTime:v=>{time=v}};
 }
+for(const {username,secret,wsdl} of [
+ {username:'admin',secret:'admin',wsdl:'https://example.com/service?wsdl'},
+ {username:'reader',secret:'soap',wsdl:'https://soap.example.com/service?wsdl'},
+]) test('SOAP step accepts a durable redacted acknowledgement for '+wsdl,async t=>{
+ const directory=await mkdtemp(join(tmpdir(),'dock-soap-journal-'));
+ t.after(()=>rm(directory,{recursive:true,force:true}));
+ const record=createExecutionJournal({directory,metadata:{}}),f=fixture(),r=request();
+ const connection={wsdl:{kind:'url',url:wsdl},wsdl_auth:{mode:'username_password',username}};
+ await record({phase:'node_apply_prepared',request:{parameters:{soap:{connection:{
+  ...connection,wsdl_auth:{...connection.wsdl_auth,secret},
+ }}}}});
+ const output={verified:true,connection};
+ const received=await runRestStep({operation:f.operation,onRecord:record,receiptOptions:()=>({}),execute:async()=>({
+  status:'SUCCEEDED',operation_id:'apply1:n1',action_key:'node.soap.connection.internal',cleanup_complete:true,
+  effect_possible:true,output,
+ })},{document_id:r.document_id,workflow_ref:r.workflow_ref,deadline:Date.now()+1000},
+ 'connection',()=> 'async () => ({})',{connection},{},'soap');
+ assert.deepEqual(received,output);
+ const lines=(await readFile(join(directory,'execution-events.jsonl'),'utf8')).trim().split('\n');
+ const [prepared,completed]=lines.slice(1).map(JSON.parse);
+ assert.equal(prepared.phase,'node_step_prepared');
+ assert.equal(completed.phase,'node_step_completed');
+ assert.doesNotMatch(JSON.stringify(prepared.action.connection),new RegExp(secret));
+ assert.doesNotMatch(JSON.stringify(completed.outcome.output.connection),new RegExp(secret));
+});
+
+test('a later node accepts journal acknowledgements containing previously learned secrets',async t=>{
+ const directory=await mkdtemp(join(tmpdir(),'dock-session-journal-'));
+ t.after(()=>rm(directory,{recursive:true,force:true}));
+ const record=createExecutionJournal({directory,metadata:{}}),f=fixture(),r=request();
+ await record({phase:'node_apply_prepared',request:{parameters:{soap:{connection:{wsdl_auth:{secret:'admin'}}}}}});
+ r.target.label='admin notes';
+ const result=await f.run(r,{record});
+ assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+ const lines=(await readFile(join(directory,'execution-events.jsonl'),'utf8')).trim().split('\n');
+ assert.equal(JSON.parse(lines[1]).request.target.label,'[redacted] notes');
+ assert.ok(f.calls.includes('target'));
+});
 test('verified relink receipt survives node checkpoint and compact model delivery',async()=>{
  const f=fixture(),prepare=f.drivers.prepareTarget,r=request();r.finish='done';r.read.ports=[];
  const removed={source:'original',output:0,target:'node1',input:0},created={source:'filter',output:1,target:'node1',input:0};

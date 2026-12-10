@@ -199,6 +199,7 @@ patch по схеме его типа. Дождись подтверждённо
 | Зависимость ряда от лагов | `research.auto_correlation` / time_domain | [читать](references/nodes/research.auto_correlation.md) |
 | Пирсон числовых полей | `research.corr_analysis` / pearson | [читать](references/nodes/research.corr_analysis.md) |
 | Факторный анализ | `research.factor_analysis` / pca_fixed, apply | [читать](references/nodes/research.factor_analysis.md) |
+| SOAP/WSDL | `integration.soap_request` / operation | [читать](references/nodes/integration.soap_request.md) |
 | REST GET | `integration.rest_request` / request | [читать](references/nodes/integration.rest_request.md) |
 | Линейная регрессия/прогноз | `datamining.lin_regression` / enter, apply, forward | [читать](references/nodes/datamining.lin_regression.md) |
 | Кластеры/масштабирование | `datamining.clustering` / k_means | [читать](references/nodes/datamining.clustering.md) |

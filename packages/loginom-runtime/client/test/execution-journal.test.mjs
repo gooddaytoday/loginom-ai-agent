@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createExecutionJournal } from '../lib/execution-journal.mjs';
+import { createExecutionJournal, journalCopy } from '../lib/execution-journal.mjs';
 import {createRedactor} from '../lib/redact.mjs';
 
 test('JSON business text retains its exact whitespace in durable evidence and ACK',async t=>{
@@ -52,6 +52,19 @@ test('operation evidence is durable, ordered and redacted independently of trans
   assert.equal(redactor.text('user-password'),'[redacted]',
     'the source reader must inherit secrets learned by the same journal');
   if (process.platform !== 'win32') assert.equal((await stat(path)).mode & 0o777, 0o600);
+});
+
+test('acknowledgement copy uses the secrets known when its record was written', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'dock-execution-journal-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const record = createExecutionJournal({ directory, metadata: {} });
+  const event = { phase: 'prepared', detail: 'example word' };
+  const [before] = await Promise.all([record(event), record({ phase: 'other', secret: 'example word' })]);
+  const after = await record(event);
+  assert.equal(journalCopy(event, before).detail, 'example word');
+  assert.equal(journalCopy(event, after).detail, '[redacted]');
+  before.detail = 'altered';
+  assert.equal(journalCopy(event, before).detail, 'example word');
 });
 
 test('journal fails before mutation when evidence cannot be persisted safely', async t => {
