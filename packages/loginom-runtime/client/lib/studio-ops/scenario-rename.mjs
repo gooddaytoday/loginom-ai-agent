@@ -60,7 +60,17 @@ async function renameScenarioNode(page,task,readGraph,inspectSurface,types) {
     effect_possible:effectPossible, cleanup_complete:status!=='AMBIGUOUS', error, trace:[],
     output:status==='SUCCEEDED'?{...ids,node_id,label}:{},
   });
-  const comparable=graph=>JSON.stringify({...graph,nodes:graph.nodes.map(({dom_epoch,...node})=>node)});
+  const comparable=graph=>{
+    const restLinks=(graph.rest_connection_links??[]).map(({tid,...link})=>link)
+      .sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b)));
+    const restTids=new Set((graph.rest_connection_links??[]).map(link=>link.tid));
+    return JSON.stringify({
+      ...graph,
+      nodes:graph.nodes.map(({dom_epoch,...node})=>node),
+      foreign_links:(graph.foreign_links??[]).filter(tid=>!restTids.has(tid)),
+      ...(restLinks.length?{rest_connection_links:restLinks}:{}),
+    });
+  };
   try {
     remaining();
     const before=await read();

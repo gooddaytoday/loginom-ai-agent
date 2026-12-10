@@ -36,7 +36,7 @@
 `loginom_dock_workspace_observe` с `scope:"graph"`. Найди узел по точной
 текущей подписи. Если совпадений несколько, уточни узел у пользователя.
 
-Вызови `loginom_dock_scenario_rename` с `operation_id`, `document_id` и
+Вызови `loginom_dock_scenario_rename` с новым `operation_id`, `document_id` и
 `workflow_id` из подготовленного сценария, `node_id` из графа, точной
 `current_label` и новой `label`. Это подходит и для ненастроенного узла.
 После успешной квитанции перечитай граф и подтверди новую подпись того же

@@ -12,7 +12,7 @@ const request = {
 };
 const workflow_ref = {workflow_id:'flow', prefix:'MF;TF', tab_tid:'tab', navigation_path:[]};
 
-function fixture({afterRename, afterOpen, beforeConfirm, loseReply = false} = {}) {
+function fixture({afterRename, afterOpen, beforeConfirm, loseReply = false, withRestLink = false} = {}) {
   const origin='https://studio.example';
   const metadata={workspaceReady:true, sessionId:'session', workflowRef:workflow_ref,
     workspacePreparation:{operation_id:'open', state:{status:'READY', document_id:'doc', workflow_ref,
@@ -46,19 +46,53 @@ function fixture({afterRename, afterOpen, beforeConfirm, loseReply = false} = {}
     return {node,port,redraw,drawing:redraw(label)};
   };
   const source=addNode('source','Источник',NODE_TYPES['imports.text'].icon_class,120,'Output');
-  const grouping=addNode('grouping','Группировка',NODE_TYPES['transform.group_data'].icon_class,680,'Input');
+  const grouping=addNode('grouping','Группировка',
+    withRestLink ? 'bg-vendor-icon-restclient' : NODE_TYPES['transform.group_data'].icon_class,680,'Input');
   grouping.node.FState=0;
   grouping.node.FStatus=0;
   const link={FGuid:'existing',FCell:{source:source.port.FCell,target:grouping.port.FCell}};
   const drawLink=label=>states.set(link.FCell,{shape:{node:element('MF;TF;Graph;Источник|Output_Data-0|'+label+'|Input_Data-0')}});
   drawLink(request.current_label);
+  const allNodes=[grouping.node,source.node];
+  const allLinks=[link];
+  let drawRestLink;
+  if (withRestLink) {
+    const restConn=addNode('rest-conn','REST-подключение','bg-vendor-icon-restclientconnection',120,'Output');
+    restConn.port.FSubType=2;
+    restConn.port.FCell.edges=[];
+    const restInPort={FGuid:'grouping-conn-in',FCell:{parent:grouping.node.FCell,visible:true,edges:[]},
+      parent:grouping.node,data:{},FType:0,FSubType:2};
+    grouping.node.FPorts[0].FCollection.push(restInPort);
+    const prevRedrawConn=restConn.redraw;
+    restConn.redraw=value=>{
+      const d=prevRedrawConn(value);
+      states.set(restConn.port.FCell,{shape:{node:element('MF;TF;Graph;'+value+';Output_Connection-0')}});
+      return d;
+    };
+    restConn.redraw('REST-подключение');
+    const prevRedrawGrouping=grouping.redraw;
+    grouping.redraw=value=>{
+      const d=prevRedrawGrouping(value);
+      states.set(restInPort.FCell,{shape:{node:element('MF;TF;Graph;'+value+';Input_Connection-0')}});
+      return d;
+    };
+    grouping.drawing=grouping.redraw(request.current_label);
+    const restEdge={source:restConn.port.FCell,target:restInPort.FCell};
+    restConn.port.FCell.edges.push(restEdge);
+    restInPort.FCell.edges.push(restEdge);
+    const restLink={FGuid:'rest-link-1',FCell:restEdge};
+    drawRestLink=label=>states.set(restEdge,{shape:{node:element('MF;TF;Graph;REST-подключение|Output_Connection-0|'+label+'|Input_Connection-0')}});
+    drawRestLink(request.current_label);
+    allNodes.push(restConn.node);
+    allLinks.push(restLink);
+  }
 
   class PackageTreeNode {}
   class WorkFlowTreeNode {}
   class ModelForm {}
   const pkg=Object.assign(new PackageTreeNode(),{ReadOnly:false});
   const workflow=Object.assign(new WorkFlowTreeNode(),{ParentNode:pkg});
-  const diagram={FNodes:{FCollection:[grouping.node,source.node]}, FLinks:{FCollection:[link]},
+  const diagram={FNodes:{FCollection:allNodes}, FLinks:{FCollection:allLinks},
     FmxGraph:{container:canvas,view:{getState:cell=>states.get(cell)},
       cellEditor:{get textarea(){return editor;},getEditingCell:()=>editedCell}}};
   const model=Object.assign(new ModelForm(),{FDiagram:diagram,FCreateDraggedNodeStarted:false,FDraggingOverGraph:false});
@@ -89,6 +123,7 @@ function fixture({afterRename, afterOpen, beforeConfirm, loseReply = false} = {}
         const label=keyboardValue;
         grouping.redraw(label);
         drawLink(label);
+        drawRestLink?.(label);
         editor=null;
         focused=null;
         editedCell=null;
@@ -221,5 +256,19 @@ test('SCN-05 requires the diagram to be free of a wizard after the label changes
   assert.equal((await graph()).nodes[0].label,'Сводка');
   assert.equal(result.status,'AMBIGUOUS',JSON.stringify(result));
   assert.match(result.error.message,/blocked by a Studio window/);
+  assert.deepEqual(gestures,['edit label','commit label']);
+});
+
+test('SCN-05 succeeds when renaming a node updates the TID of an unchanged REST connection link', async()=>{
+  const {runtime,graph,gestures}=fixture({withRestLink:true});
+  const before=await graph();
+  assert.equal(before.rest_connection_links?.length,1);
+  assert.equal(before.rest_connection_links[0].native_link_guid,'rest-link-1');
+  const result=await runtime.runStudioOp(findStudioOp('dock_scenario_rename'),request);
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  const after=await graph();
+  assert.equal(after.rest_connection_links?.length,1);
+  assert.equal(after.rest_connection_links[0].native_link_guid,'rest-link-1');
+  assert.match(after.rest_connection_links[0].tid,/\|Сводка\|Input_Connection-0$/);
   assert.deepEqual(gestures,['edit label','commit label']);
 });
