@@ -7,7 +7,7 @@
 
 `wsdl_auth` для WSDL, `operation_auth` для вызовов (или `same_as_wsdl`). Пароль/токен/пароль ключа — `secret`, только на запись. `verify_server_certificate:false` — по просьбе.
 
-`binding` — под портом. Опусти при одном SOAP 1.1. SOAP 1.2 на 7.4.2 — libxml2 3004. `no_input` — пустые `inputs` и `input_mapping`. Для групп нужны String/Integer ID и смежные строки (`ORD-A`). Выбирай листья путями через `>`. Индекс повторяемого X — лист `Индекс_(X)` у родителя X. `label_separator` требует составных меток. `composite_labels:false` — только по просьбе о простых метках.
+`binding` — под портом. Опусти при одном SOAP 1.1. SOAP 1.2 на 7.4.2 — libxml2 3004. `no_input` — пустые `inputs` и `input_mapping`. Для групп нужны String/Integer ID и смежные строки (например, `A`). Выбирай листья путями через `>`. Индекс повторяемого X — лист `Индекс_(X)` у родителя X. `label_separator` требует составных меток. `composite_labels:false` — только по просьбе о простых метках.
 
 ErrorDesc по умолчанию вкл., `produce_error_descriptions:false` только по просьбе убрать его. `produce_raw_output:true` — только по явной просьбе о сыром ответе/XML (по умолчанию выкл.). `request_dump` пишет в каталог экспорта.
 

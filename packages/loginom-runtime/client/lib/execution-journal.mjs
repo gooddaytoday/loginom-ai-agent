@@ -3,9 +3,12 @@ import { constants } from 'node:fs';
 import { join } from 'node:path';
 import { createRedactor } from './redact.mjs';
 
-// Match the journal representation while retaining the original live refs.
-export function journalCopy(event){
-  const cleaned=createRedactor().redact(event,{preserveJsonText:true});
+const acknowledgementRedactors = new WeakMap();
+
+// Match the redaction state at the time of this write while retaining live refs.
+export function journalCopy(event, acknowledgement){
+  const redact=acknowledgementRedactors.get(acknowledgement)??createRedactor().redact;
+  const cleaned=redact(event,{preserveJsonText:true});
   if(cleaned?.type==='redaction_failure')throw Error('Node target evidence could not be redacted');
   return cleaned;
 }
@@ -23,6 +26,7 @@ export function createExecutionJournal({ directory, metadata, knownSecrets = [],
         manifest_sha256: metadata.actionManifestDigest,
         target: metadata.targetIdentity ?? null, ...record,
       }, {preserveJsonText:true});
+      const snapshot = redactor.snapshot();
       const handle = await open(path,
         constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | (constants.O_NOFOLLOW ?? 0), 0o600);
       try {
@@ -30,6 +34,7 @@ export function createExecutionJournal({ directory, metadata, knownSecrets = [],
         await handle.sync();
       } finally { await handle.close(); }
       if (cleaned.type === 'redaction_failure') throw new Error('Execution evidence could not be redacted');
+      acknowledgementRedactors.set(cleaned, snapshot);
       return cleaned;
     };
     const next = pending.then(write);

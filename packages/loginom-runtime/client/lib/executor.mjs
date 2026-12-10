@@ -2662,7 +2662,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
           const event={operation_id:operation.id,action_key:'node.apply',action_revision:state.request.contract_revision,
             phase:'node_checkpoint',signature:state.signature,result:outcome};
           const ack=await onRecord(event);
-          if(!ack||fingerprint('ack',ack.result)!==fingerprint('ack',event.result))throw Error('Node target failure journal acknowledgement differs');
+          if(!ack||fingerprint('ack',ack.result)!==fingerprint('ack',journalCopy(event,ack).result))throw Error('Node target failure journal acknowledgement differs');
           state.pending=null;state.cleanup_complete=true;state.result=structuredClone(outcome);
         }
         if(result.cleanup_complete===true && !operation.targetPhase.pending
@@ -2673,7 +2673,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
           const event={operation_id:operation.id,action_key:'node.apply',action_revision:state.request.contract_revision,
             phase:'node_target_reconciled',signature:state.signature,result:structuredClone(result)};
           const ack=await onRecord(event);
-          if(!ack || fingerprint('ack',Object.fromEntries(Object.keys(event).map(k=>[k,ack[k]])))!==fingerprint('ack',journalCopy(event)))
+          if(!ack || fingerprint('ack',Object.fromEntries(Object.keys(event).map(k=>[k,ack[k]])))!==fingerprint('ack',journalCopy(event,ack)))
             throw Error('Node target recovery journal acknowledgement differs');
           state.pending=null;state.cleanup_complete=true;state.target_reconciled=true;
           operation.outcome=nodeApplyOutcome(operation,{...operation.outcome.output,pending_phase:null,cleanup_complete:true,
@@ -2832,7 +2832,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       phase:'node_operation_released',signature:state.signature,receipt:{...state.pending,proof},result};
     return {result,publish:recordRelease=>reopened.publish(async()=>{
       const ack=await onRecord(event);
-      if(!ack||fingerprint('ack',Object.fromEntries(Object.keys(event).map(k=>[k,ack[k]])))!==fingerprint('ack',journalCopy(event)))
+      if(!ack||fingerprint('ack',Object.fromEntries(Object.keys(event).map(k=>[k,ack[k]])))!==fingerprint('ack',journalCopy(event,ack)))
         throw Error('Node phase journal acknowledgement differs');
       await recordRelease();
     })};
@@ -3200,7 +3200,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       const event = { operation_id: operation.id, action_key: 'node.apply', action_revision: request.contract_revision,
         phase: 'browser_recovery_receipt', receipt };
       const ack = await onRecord(event);
-      if (!ack || fingerprint('ack', Object.fromEntries(Object.keys(event).map(k => [k, ack[k]]))) !== fingerprint('ack', journalCopy(event)))
+      if (!ack || fingerprint('ack', Object.fromEntries(Object.keys(event).map(k => [k, ack[k]]))) !== fingerprint('ack', journalCopy(event, ack)))
         throw new Error('Browser recovery receipt journal acknowledgement differs');
       // The lock is released only after the receipt is durable.
       operation.outcome = nodeApplyOutcome(operation, result); operation.cleanupConfirmed = true;
@@ -3244,7 +3244,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     const event = { operation_id: operation.id, action_key: 'node.apply', action_revision: operation.nodeApply.request.contract_revision,
       phase: 'browser_recovery_receipt', receipt };
     const ack = await onRecord(event);
-    if (!ack || fingerprint('ack', Object.fromEntries(Object.keys(event).map(k => [k, ack[k]]))) !== fingerprint('ack', journalCopy(event)))
+    if (!ack || fingerprint('ack', Object.fromEntries(Object.keys(event).map(k => [k, ack[k]]))) !== fingerprint('ack', journalCopy(event, ack)))
       throw new Error('Browser recovery receipt journal acknowledgement differs');
     operation.exportRecovered = true;
     if (operation.outcome?.output) {

@@ -7,11 +7,12 @@ import {makeJavascriptManagedSelectionReadCode,dispatchManagedJavascriptBody} fr
 import {alignReadSchema} from './node-read-contract.mjs';
 import {createNodeProcedure,NodeProcedureStepError,NodeReadinessTimeout} from './node-procedure.mjs';
 import {withBrowserReceipt} from './executor.mjs';
+import {journalCopy} from './execution-journal.mjs';
 import {resolveGroupingParameters} from './grouping-parameters.mjs';
 const need=(v,m)=>{if(!v)throw Error(m);};
 const canonical=v=>Array.isArray(v)?v.map(canonical):v&&typeof v==='object'?Object.fromEntries(Object.keys(v).sort().map(k=>[k,canonical(v[k])])):v;
 const same=(a,b)=>JSON.stringify(canonical(a))===JSON.stringify(canonical(b));
-const acknowledged=(saved,event)=>same(Object.fromEntries(Object.keys(event).map(k=>[k,saved?.[k]])),event);
+const acknowledged=(saved,event)=>same(Object.fromEntries(Object.keys(event).map(k=>[k,saved?.[k]])),journalCopy(event,saved));
 const graphDomain=g=>({...g,nodes:g.nodes.map(({dom_epoch,...n})=>n)});
 // Shared by every tabular source preflight. The original F3 is never replayed.
 // A completed late opening may settle by reads; otherwise release must close
@@ -292,8 +293,8 @@ export async function preflightInactiveTabularSource(options,{channel,binding,po
  need(after.length===1&&after[0].port_guid===port.port_guid&&after[0].active===false,'Inactive '+label+' source identity or activity changed');
  const proof={verified:true,cleanup_complete:true,settings_changed:false,source:binding.node,port:port.index,schema:fields,
   cancellation,node_context:returned.prepared_node_context,parameters_valid:!error,source_activity:{before:false,after:false,changed:false}};
- const phase=label+'_preflight_completed',saved=await onRecord({phase,operation_id:operation.id,proof});
- need(saved?.phase===phase&&JSON.stringify(saved.proof)===JSON.stringify(proof),label+' preflight was not durably acknowledged');
+ const event={phase:label+'_preflight_completed',operation_id:operation.id,proof};
+ need(acknowledged(await onRecord(event),event),label+' preflight was not durably acknowledged');
  if(error){error.nodePhaseRefusal={phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true};throw error;}
  return proof;
 }

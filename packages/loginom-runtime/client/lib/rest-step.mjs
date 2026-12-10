@@ -1,5 +1,6 @@
 import {createHash} from 'node:crypto';
 import {withBrowserReceipt} from './executor.mjs';
+import {journalCopy} from './execution-journal.mjs';
 
 // Reuse the existing private node-step journal and browser receipt. An unknown
 // reply leaves the enclosing node phase pending; it never repeats this procedure.
@@ -9,11 +10,18 @@ export async function runRestStep(options,ctx,kind,makeCode,parameters,config,pr
  const step=operation.nodeStepSequence=(operation.nodeStepSequence??0)+1;
  const id=operation.id+':n'+step,key='node.'+protocol+'.'+kind+'.internal';
  const name=protocol.toUpperCase();
+ // SOAP credentials are supplied separately to the connection procedure.
+ if(protocol==='soap'&&[parameters.connection?.wsdl_auth,parameters.connection?.operation_auth].some(auth=>auth&&Object.hasOwn(auth,'secret')))
+  throw Error(name+' step was not durably prepared');
  const action={verb:protocol+'_'+kind,...parameters};
  const signature=createHash('sha256').update(JSON.stringify([id,action,ctx.document_id,ctx.workflow_ref,ctx.node??null])).digest('hex');
- const entry=(phase,value)=>onRecord({operation_id:operation.id,action_key:'node.apply',action_revision:'1.0.0',phase,internal_provenance:'client_node_procedure_v1',step,internal_operation_id:id,...value});
- const prepared=await entry('node_step_prepared',{action,signature});
- if(prepared?.signature!==signature||JSON.stringify(prepared.action)!==JSON.stringify(action))throw Error(name+' step was not durably prepared');
+ const entry=async(phase,value,message)=>{
+  const event={operation_id:operation.id,action_key:'node.apply',action_revision:'1.0.0',phase,internal_provenance:'client_node_procedure_v1',step,internal_operation_id:id,...value};
+  const saved=await onRecord(event);
+  const expected=journalCopy(event,saved);
+  if(!saved||JSON.stringify(Object.fromEntries(Object.keys(expected).map(k=>[k,saved[k]])))!==JSON.stringify(expected))throw Error(name+' '+message);
+ };
+ await entry('node_step_prepared',{action,signature},'step was not durably prepared');
  ctx.signal?.throwIfAborted();
  const code=makeCode({...parameters,document_id:ctx.document_id,workflow_ref:ctx.workflow_ref,node:ctx.node??null,origin:config.targetOrigin,build:config.targetBuild,deadline:ctx.deadline});
  const envelope=`async page=>{const r=await (${code})(page);return {status:r.verified?'SUCCEEDED':r.effect_possible?'AMBIGUOUS':'NOT_APPLIED',action_key:${JSON.stringify(key)},action_revision:'1',operation_id:${JSON.stringify(id)},phase:${JSON.stringify(kind)},effect_possible:r.effect_possible,cleanup_complete:r.cleanup_complete,output:r,error:r.error?{code:${JSON.stringify(protocol.toUpperCase()+'_STEP_UNCONFIRMED')},message:r.error}:null,trace:[]}}`;
@@ -24,8 +32,7 @@ export async function runRestStep(options,ctx,kind,makeCode,parameters,config,pr
  operation.cleanupConfirmed=result.cleanup_complete===true;operation.nodeEffectPossible ||= result.effect_possible===true;
  const checkpoint=kind==='connection'?result.output?.pre_target_checkpoint:null;
  if(checkpoint)operation.cleanupConfirmed=false;
- const completed=await entry('node_step_completed',{outcome:result});
- if(JSON.stringify(completed?.outcome)!==JSON.stringify(result))throw Error(name+' step outcome was not durably preserved');
+ await entry('node_step_completed',{outcome:result},'step outcome was not durably preserved');
  if(checkpoint&&!operation.targetPhase&&!operation.nodeApply?.node&&operation.nodeApply?.pending?.phase==='target'
    &&result.cleanup_complete===true&&checkpoint.graph?.complete===true
    &&checkpoint.graph.interaction_ready===true&&checkpoint.graph.document_id===ctx.document_id

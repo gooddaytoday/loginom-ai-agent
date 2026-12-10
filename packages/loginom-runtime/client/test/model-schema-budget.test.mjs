@@ -73,7 +73,7 @@ test('every registered user-v1 node card fits its type budget',async t=>{
     if(modes?.includes('operation')){
      assert.match(card.guidance,/produce_raw_output:true.*только по явной просьбе/);
      assert.match(card.guidance,/Индекс повторяемого X — лист `Индекс_\(X\)` у родителя X/);
-     assert.ok(card.guidance.includes('ORD-A'));
+     assert.match(card.guidance,/String\/Integer ID и смежные строки/);
     }
    }
    cards.push(card);

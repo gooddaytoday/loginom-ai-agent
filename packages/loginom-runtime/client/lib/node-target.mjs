@@ -215,7 +215,7 @@ async function settleMoveMismatch({operation,state,effect,receipt,graph,adapter,
       effects:state.receipts.map(({id,kind,verified})=>({id,kind,verified})),configured:false,executed:false,package_saved:false}};
   const event={operation_id:operation.id,phase:'node_target_checkpoint',internal_provenance:'node_target_v1',target_state:settled};
   const ack=await record(event);
-  if(!same(ack?.target_state,journalCopy(event).target_state))throw Error('Node target journal acknowledgement differs');
+  if(!same(ack?.target_state,journalCopy(event,ack).target_state))throw Error('Node target journal acknowledgement differs');
   Object.assign(state,settled);
   return true;
 }
@@ -259,7 +259,7 @@ export async function prepareNodeTarget({ request, operation, adapter, record, s
   const save = async (phase, detail) => {
     const event = { operation_id: operation.id, phase, internal_provenance: 'node_target_v1', ...structuredClone(detail) };
     const ack = await record(event);
-    const expected = journalCopy(event);
+    const expected = journalCopy(event, ack);
     if (!ack || !same(ack[phase === 'node_target_effect_prepared' ? 'effect' : phase === 'node_target_refusal_observed' ? 'refusal' : 'target_state'], expected[phase === 'node_target_effect_prepared' ? 'effect' : phase === 'node_target_refusal_observed' ? 'refusal' : 'target_state'])) throw new Error('Node target journal acknowledgement differs');
   };
   const observe = async () => {
@@ -655,7 +655,7 @@ export async function inspectNodeTarget({request,operation,adapter,record,deadli
   }else if(!same(state.completed?state.final_graph:(state.last_graph??state.baseline),graph))throw new Error('Partial node target graph changed');
   if(state.completed && !same(state.final_graph,graph))throw new Error('Completed node target changed');
   const event={operation_id:operation.id,phase:'node_target_checkpoint',internal_provenance:'node_target_v1',target_state:structuredClone(state)};
-  const ack=await record(event);if(!same(ack?.target_state,journalCopy(event).target_state))throw new Error('Node target journal acknowledgement differs');
+  const ack=await record(event);if(!same(ack?.target_state,journalCopy(event,ack).target_state))throw new Error('Node target journal acknowledgement differs');
   operation.targetPhase=state;
   if(state.move_mismatch)return structuredClone(state.result);
   return state.completed?{...structuredClone(state.result),cleanup_complete:true}:{status:'AMBIGUOUS',phase:'target_partial',cleanup_complete:true,pending:null,node_id:state.targetId,
