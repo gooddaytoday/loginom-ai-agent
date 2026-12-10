@@ -15,6 +15,12 @@ export function inputMappingState(mapping,node){
  return {node:structuredClone(node),port:{direction:p.direction,port:p.port,native_index:p.native_index,port_guid:p.port_guid},
   autosync:mapping.autosync,source_fields:fields(mapping.source_fields),target_fields:fields(mapping.target_fields)};
 }
+// The service connections the graph reader records: each connection node serves only its own request node.
+const serviceConnections=[
+ ['bg-vendor-icon-restclientconnection',['integration.rest_request','bg-vendor-icon-restclient']],
+ ['bg-vendor-icon-wsdlclientconnection',['integration.soap_request','bg-vendor-icon-wsdlclient']],
+ ['bg-vendor-icon-sqliteunidacdbconnection',['imports.database','bg-vendor-icon-dbimport']],
+];
 export function inputMappingGraph(graph,node){
  need(graph?.complete===true&&graph.document_id===node.document_id&&graph.workflow_ref?.workflow_id===node.workflow_id
   &&Array.isArray(graph.foreign_links),'complete prepared graph required');
@@ -23,8 +29,8 @@ export function inputMappingGraph(graph,node){
  const service=graph.rest_connection_links??[];
  need(service.length===graph.foreign_links.length && new Set(service.map(e=>e.tid)).size===service.length
   && service.every(e=>graph.foreign_links.includes(e.tid)&&e.output==='connection:0'&&e.input==='connection:0'
-   &&graph.nodes.filter(n=>n.ref.node_id===e.source&&n.type==='bg-vendor-icon-restclientconnection'&&!n.locked).length===1
-   &&graph.nodes.filter(n=>n.ref.node_id===e.target&&['integration.rest_request','bg-vendor-icon-restclient'].includes(n.type)&&!n.locked).length===1),
+   &&serviceConnections.some(([connection,requests])=>graph.nodes.filter(n=>n.ref.node_id===e.source&&n.type===connection&&!n.locked).length===1
+    &&graph.nodes.filter(n=>n.ref.node_id===e.target&&requests.includes(n.type)&&!n.locked).length===1)),
   'complete prepared graph required');
  const nodes=[node.node_id,links[0].source].map(id=>{
   const found=graph.nodes.filter(n=>n.ref.node_id===id);need(found.length===1&&!found[0].locked,'unlocked source/target required');

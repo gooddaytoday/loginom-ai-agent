@@ -43,6 +43,18 @@ test('Calculator mapping admits its REST source connection while unrelated forei
  const replacement=structuredClone(graph);replacement.nodes[2].ref.node_id='replacement';replacement.rest_connection_links[0].source='replacement';
  assert.equal(sameInputRecovery(before,inputMappingGraph(replacement,node)),false);
 });
+for(const [service,connection] of [['integration.soap_request','bg-vendor-icon-wsdlclientconnection'],['bg-vendor-icon-wsdlclient','bg-vendor-icon-wsdlclientconnection'],
+ ['imports.database','bg-vendor-icon-sqliteunidacdbconnection'],['bg-vendor-icon-dbimport','bg-vendor-icon-sqliteunidacdbconnection']])
+ test('Calculator mapping admits the service connection of its '+service+' source',()=>{
+  const graph={complete:true,document_id:'d',workflow_ref:{workflow_id:'w'},foreign_links:['service-edge'],
+   rest_connection_links:[{tid:'service-edge',source:'connection',target:'service',output:'connection:0',input:'connection:0'}],
+   links:[{source:'service',output:0,target:'n',input:0}],
+   nodes:[['n','transform.calculator'],['service',service],['connection',connection]].map(([id,type])=>({ref:{...node,node_id:id},type,label:'Same',inputs:[0],outputs:[0],locked:false}))};
+  assert.deepEqual(inputMappingGraph(graph,node).rest_connection_links,graph.rest_connection_links);
+  for(const change of [g=>g.nodes[2].type='bg-vendor-icon-restclientconnection',g=>g.nodes[1].type='integration.rest_request',g=>g.nodes[2].locked=true]){
+   const bad=structuredClone(graph);change(bad);assert.throws(()=>inputMappingGraph(bad,node),/complete prepared graph/);
+  }
+ });
 test('Calculator mapping admits two native REST service edges to different unlocked REST nodes',()=>{
  const graph={complete:true,document_id:'d',workflow_ref:{workflow_id:'w'},foreign_links:['service-1','service-2'],
   rest_connection_links:[1,2].map(i=>({tid:'service-'+i,source:'connection-'+i,target:'rest-'+i,output:'connection:0',input:'connection:0'})),
