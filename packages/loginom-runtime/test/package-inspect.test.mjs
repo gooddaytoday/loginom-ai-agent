@@ -171,6 +171,8 @@ function nativeFixture({ modified = false, connected = true, account = username,
     IBGSortingEngine: Symbol("IBGSortingEngine"),
     IBGJavaScriptEngine: Symbol("IBGJavaScriptEngine"),
     IBGJoinDataEngine: Symbol("IBGJoinDataEngine"),
+    IBGCalcData: Symbol("IBGCalcData"),
+    IBGDataRecoveryEngine: Symbol("IBGDataRecoveryEngine"),
   }
   if (missingInterface) delete interfaces[missingInterface]
   const proxy = (label, methods) => {
@@ -390,6 +392,57 @@ test("reads the join type, case sensitivity, joined key fields and key pairs of 
     caseSensitive: true,
     includeJoinedKeyFields: false,
     keys: [{ left: "operator_id", right: "operator_id" }, { left: "call_type", right: "type" }],
+  })
+})
+
+// A live Loginom 7.4.2 Calculator keeps its expressions in ExprColumns; its ColumnDefs hold only the input fields.
+test("reads whole Calculator expressions from its expression columns", async () => {
+  const expression = "If(total > 0, Round(margin / total * 100, 2), Null)".padEnd(900, " ")
+  const fixture = nativeFixture({ scan: ({ component, flow, module, proxy }) => {
+    const rows = (name, entries) => proxy(name, { get_Count: async () => entries.length, getItem: async (index) => proxy(`${name} ${index}`, entries[index]) })
+    const calculator = component(1, "MarginShare", "Margin share", {
+      IBGCalcData: {
+        get_ColumnDefs: async () => rows("input fields", [{ get_Name: async () => "total", get_DisplayName: async () => "Total" }]),
+        get_ExprColumns: async () => rows("expressions", [{
+          get_Name: async () => "margin_share", get_DisplayName: async () => "Margin share", get_Expression: async () => expression,
+          get_DataType: async () => 3, get_Intermediate: async () => false,
+        }]),
+      },
+    })
+    return [module(0, () => flow("main workflow", [calculator]))]
+  } })
+
+  const result = await inspectStoredPackage(fixture.page, options())
+
+  assert.deepEqual(result.modules[0].workflow.nodes[0].settings.expressions, [
+    { name: "margin_share", displayName: "Margin share", expression, dataType: 3, intermediate: false },
+  ])
+  assert.equal(result.truncated, false)
+})
+
+// Any engine without its own reader still reports its fields and its settable scalar properties (a getter with a
+// matching setter), as observed on 21 Loginom 7.4.2 engine kinds. Technical tuning properties are left out.
+test("reads the fields and settable scalar properties of an engine without its own reader", async () => {
+  const fixture = nativeFixture({ scan: ({ component, flow, module, proxy }) => {
+    const fields = [{ get_Name: async () => "amount", get_DisplayName: async () => "Amount", get_UsageType: async () => 3, get_DataType: async () => 3 }]
+    const recovery = component(1, "FillGaps", "Fill gaps", {
+      IBGDataRecoveryEngine: {
+        get_ColumnDefs: async () => proxy("fields", { get_Count: async () => 1, getItem: async () => proxy("field", fields[0]) }),
+        get_MaxNullsPercent: async () => 30, set_MaxNullsPercent: async () => undefined,
+        get_OrderedSample: async () => true, set_OrderedSample: async () => undefined,
+        get_MaxThreadCount: async () => 4, set_MaxThreadCount: async () => undefined,
+        get_TuneDataSource: async () => proxy("tune", {}),
+      },
+    })
+    return [module(0, () => flow("main workflow", [recovery]))]
+  } })
+
+  const result = await inspectStoredPackage(fixture.page, options())
+
+  assert.deepEqual(result.modules[0].workflow.nodes[0].settings, {
+    columns: [{ name: "amount", displayName: "Amount", usageType: 3, dataType: 3, usageLabel: "active", dataTypeLabel: "float" }],
+    maxNullsPercent: 30,
+    orderedSample: true,
   })
 })
 

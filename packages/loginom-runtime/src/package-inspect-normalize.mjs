@@ -3,6 +3,7 @@ import { packageStoragePath } from './package-folder-path.mjs';
 export const MAX_INSPECT_BYTES = 512 * 1024;
 // A script is returned whole up to this many characters, so the review reads its logic instead of a preview.
 export const MAX_INSPECT_SCRIPT_CHARS = 20_000;
+export const MAX_INSPECT_EXPRESSION_CHARS = 4_000;
 export const MAX_INSPECT_NODES = 400;
 export const MAX_INSPECT_LINKS = 1200;
 export const MAX_INSPECT_DEPTH = 16;
@@ -113,7 +114,8 @@ export function normalizePackageInspection(raw) {
     return safe.slice(0, count);
   };
   const settingsValue = (value, key) => {
-    if (typeof value === 'string') return text(value, key === 'script' ? MAX_INSPECT_SCRIPT_CHARS : 1024);
+    if (typeof value === 'string')
+      return text(value, key === 'script' ? MAX_INSPECT_SCRIPT_CHARS : key === 'expression' ? MAX_INSPECT_EXPRESSION_CHARS : 1024);
     if (value === null || typeof value === 'boolean' || Number.isFinite(value)) return value;
     throw invalidInspection();
   };

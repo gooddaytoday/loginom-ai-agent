@@ -1,12 +1,12 @@
 import { randomUUID } from "node:crypto"
 import { storagePath } from "./package-folder.mjs"
 import {
-  MAX_INSPECT_BYTES, MAX_INSPECT_DEPTH, MAX_INSPECT_LINKS, MAX_INSPECT_NODES, MAX_INSPECT_SCRIPT_CHARS,
+  MAX_INSPECT_BYTES, MAX_INSPECT_DEPTH, MAX_INSPECT_LINKS, MAX_INSPECT_NODES, MAX_INSPECT_EXPRESSION_CHARS, MAX_INSPECT_SCRIPT_CHARS,
   normalizeInspectPath, normalizePackageInspection, redactInspectUrl,
 } from "./package-inspect-normalize.mjs"
 
 export {
-  MAX_INSPECT_BYTES, MAX_INSPECT_DEPTH, MAX_INSPECT_LINKS, MAX_INSPECT_NODES, MAX_INSPECT_SCRIPT_CHARS,
+  MAX_INSPECT_BYTES, MAX_INSPECT_DEPTH, MAX_INSPECT_LINKS, MAX_INSPECT_NODES, MAX_INSPECT_EXPRESSION_CHARS, MAX_INSPECT_SCRIPT_CHARS,
   normalizePackageInspection, redactInspectUrl,
 }
 
@@ -28,7 +28,7 @@ export async function inspectStoredPackage(page, { path, origin, username, signa
   const reading = page.evaluate(inspectBrowser, {
     path: nativePath, requestedPath, origin, username, deadline, failed, timedOut, cleanupFailed, controlKey, operation,
     maxBytes: MAX_INSPECT_BYTES, maxDepth: MAX_INSPECT_DEPTH, maxLinks: MAX_INSPECT_LINKS, maxNodes: MAX_INSPECT_NODES,
-    maxScriptChars: MAX_INSPECT_SCRIPT_CHARS,
+    maxScriptChars: MAX_INSPECT_SCRIPT_CHARS, maxExpressionChars: MAX_INSPECT_EXPRESSION_CHARS,
   })
   const cancel = () => {
     void page.evaluate(({ controlKey, operation }) => {
@@ -51,7 +51,7 @@ export async function inspectStoredPackage(page, { path, origin, username, signa
 
 async function readBrowserInspection(input, redact) {
   const { path, requestedPath, origin, username, deadline, failed, timedOut, cleanupFailed, maxBytes, maxDepth, maxLinks, maxNodes,
-    maxScriptChars } = input
+    maxScriptChars, maxExpressionChars } = input
   const bg = globalThis.bg
   if (!bg?.IBGExportTextFile || !bg.IBGModelGenericComponentEngine) return { error: failed }
   const app = bg?.app
@@ -143,11 +143,14 @@ async function readBrowserInspection(input, redact) {
     "CompareValueLowerBound", "CompareValueUpperBound", "CompareValueListAsString", "CaseSensitive"]
   const columnFields = ["Name", "DisplayName", "UsageType", "DataType"]
   const sortFields = ["Name", "DisplayName", "SortDirection"]
-  const expressionFields = ["Name", "DisplayName", "Expression", "Formula"]
+  const expressionFields = ["Name", "DisplayName", "Expression", "DataType", "Intermediate"]
   const importFields = ["FileName", "CodePage", "Delimiter", "DelimiterChar", "RowsToSkip", "FirstLineAsTitle"]
   const unionFields = ["UsePrefixes", "ColumnNamePrefix", "JoinedCount"]
   // Loginom 7.4.2 JoinType codes, in the order of the Join wizard's list.
   const joinTypes = ["inner", "left", "right", "full", "difference"]
+  // Settable engine properties that tune performance or repeat what a dedicated reader returns.
+  const technicalProperties = new Set(["Index", "LinksBackwardCompatibility", "MaxThreadCount", "ParallelProcessing",
+    "BufferWhole", "DimValuesCached", "CachingMethod", "StatRequestColName", "Code", "Script", "SQL"])
 
   async function values(object, fields, decode = scalar) {
     const fieldsRead = await together(fields.map(field => invoke(object, `get_${field}`, true)))
@@ -177,18 +180,29 @@ async function readBrowserInspection(input, redact) {
     }
   }
 
-  async function settingRows(collection, fields) {
+  async function settingRows(collection, fields, decode = scalar) {
     const rows = []
     if (collection && !Array.isArray(collection) && typeof collection.get_Count !== "function")
       collection = await invoke(collection, "get_Items", true) ?? collection
     const entry = scalar(collection)
     if (entry !== undefined && entry !== null) return [entry]
     if (collection && typeof collection.get_Count !== "function" && !Array.isArray(collection)) {
-      const row = await values(collection, fields)
+      const row = await values(collection, fields, decode)
       return Object.keys(row).length ? [row] : rows
     }
-    await each(collection, 64, async item => { rows.push(scalar(item) ?? await values(item, fields)) }, true)
+    await each(collection, 64, async item => { rows.push(scalar(item) ?? await values(item, fields, decode)) }, true)
     return rows
+  }
+
+  function settableProperties(engine) {
+    const methods = new Set()
+    for (let level = engine; level && level !== Object.prototype; level = Object.getPrototypeOf(level))
+      for (const name of Object.getOwnPropertyNames(level)) if (typeof engine[name] === "function") methods.add(name)
+    return [...methods].flatMap(name => {
+      const property = name.slice(4)
+      return name.startsWith("get_") && !property.startsWith("_") && methods.has(`set_${property}`)
+        && !technicalProperties.has(property) ? [property] : []
+    }).sort().slice(0, 24)
   }
 
   async function settingsOf(matched) {
@@ -200,17 +214,16 @@ async function readBrowserInspection(input, redact) {
     if (fileExport) Object.assign(settings, await values(fileExport, ["FileName"]))
     const filter = await invoke(matched.get("IBGFilterDataEngine"), "get_Filter", true)
     if (filter) settings.conditions = await settingRows(filter, conditionFields)
-    const columns = await invoke(matched.get("IBGGroupDataEngine"), "get_ColumnDefs", true)
-    if (columns) settings.columns = await settingRows(columns, columnFields)
     const union = matched.get("IBGCustomUnionDataEngine")
     if (union) Object.assign(settings, await values(union, unionFields))
     const sorting = await invoke(matched.get("IBGSortingEngine"), "get_SortingColumns", true)
     if (sorting) settings.sortingColumns = await settingRows(sorting, sortFields)
     const calculator = matched.get("IBGCalcData") ?? matched.get("IBGCalcVariables")
     if (calculator) {
-      const expressions = await invoke(calculator, "get_Expressions", true)
-        ?? await invoke(calculator, "get_ColumnDefs", true) ?? await invoke(calculator, "get_Items", true)
-      if (expressions != null) settings.expressions = await settingRows(expressions, expressionFields)
+      const expressions = await invoke(calculator, "get_ExprColumns", true)
+        ?? await invoke(calculator, "get_Expressions", true) ?? await invoke(calculator, "get_Items", true)
+      const expression = value => typeof value === "string" ? text(value, maxExpressionChars) : scalar(value)
+      if (expressions != null) settings.expressions = await settingRows(expressions, expressionFields, expression)
     }
     const join = matched.get("IBGJoinDataEngine")
     if (join) {
@@ -236,6 +249,20 @@ async function readBrowserInspection(input, redact) {
         settings.scriptLength = script.length
         settings.script = text(script, maxScriptChars)
         break
+      }
+    }
+    // Any engine kind: its fields with their roles, then its settable scalar properties.
+    for (const engine of matched.values()) {
+      if (settings.columns) break
+      const columns = await invoke(engine, "get_ColumnDefs", true)
+      if (columns) settings.columns = await settingRows(columns, columnFields)
+    }
+    for (const engine of matched.values()) {
+      for (const property of settableProperties(engine)) {
+        const key = property[0].toLowerCase() + property.slice(1)
+        if (key in settings) continue
+        const value = scalar(await invoke(engine, `get_${property}`, true))
+        if (value !== undefined) settings[key] = value
       }
     }
     return settings
