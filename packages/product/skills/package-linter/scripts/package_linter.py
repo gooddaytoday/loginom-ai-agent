@@ -531,9 +531,13 @@ OBJECT_CONTEXT = re.compile(
     r'(?P<submodel>подмодел\w*|submodels?)|(?P<node>уз(?:ел|л\w*)|nodes?)|'
     r'(?P<other>пол(?:е|я|ю|ем|ей|ях|ям|ями)|заметк\w*|этап\w*|fields?|notes?))'
     r'(?:\s+(?:с\s+(?:именем|меткой|названием)|по\s+(?:имени|метке|названию)|named))?\s*[:=]?\s*$')
-DIRECT_ACTION = re.compile(r'\b(?:переимен\w*|уточн\w*|замен\w*|удал\w*|описа\w*|описат\w*|'
-                           r'rename|replace|remove|describe|document)\s+$')
+DIRECT_ACTION = re.compile(r'\b(?:(?P<rename>переимен\w*|rename(?:\s+the)?)|уточн\w*|замен\w*|удал\w*|'
+                           r'описа\w*|описат\w*|replace|remove|describe|document)\s+$')
+RENAME_CONNECTOR = re.compile(r'\s+(?:в|to)\s+')
+SCOPE_PREPOSITION = re.compile(r'\s+(?:в|in(?:\s+the)?)\s+')
+SCOPE_QUALIFIER_KINDS = ('module', 'submodel', 'node')
 QUOTED_NAMES = re.compile(r'«([^»]+)»|"([^"]+)"|\x60([^\x60]+)\x60|“([^”]+)”|„([^“]+)“|‘([^’]+)’|\'([^\']+)\'')
+BARE_NAME = re.compile(r'(?<![\w-])\w[\w-]*')
 
 
 def normalized_name(text):
@@ -574,16 +578,21 @@ def check_variable_mentions(row, aliases, code_names):
     """Match the subject named in each recommendation sentence to the explicit targets."""
     for part in [row['text'], *row.get('steps', [])]:
         text = normalized_name(part)
-        mentioned = set()
+        mentions = []
         context = set()
+        qualifier_ends = {}
+        name_spans = set()
         plain = list(text)
         for match in QUOTED_NAMES.finditer(text):
             alias = next(value for value in match.groups() if value is not None).strip()
             kind = OBJECT_CONTEXT.search(text[:match.start()])
             if kind and kind.lastgroup != 'variable':
                 context.add((kind.lastgroup, alias))
+                name_spans.add(match.span())
+                if kind.lastgroup in SCOPE_QUALIFIER_KINDS:
+                    qualifier_ends[kind.start()] = match.end()
             elif kind or alias in aliases:
-                mentioned.add(alias)
+                mentions.append((alias, match.start(), match.end()))
             plain[match.start():match.end()] = ' ' * (match.end() - match.start())
         plain = ''.join(plain)
         for alias in aliases:
@@ -594,12 +603,36 @@ def check_variable_mentions(row, aliases, code_names):
                 kind = OBJECT_CONTEXT.search(prefix)
                 if (kind and kind.lastgroup == 'variable') or (not kind and
                         (alias in code_names or DIRECT_ACTION.search(prefix))):
-                    mentioned.add(alias)
-                    break
+                    mentions.append((alias, match.start(), match.end()))
+        if not mentions:
+            continue
+        # A renamed object can be a variable, field, node, or other named object. A bare
+        # source that did not match a variable mention needs an explicit nonvariable type.
+        name_spans.update((start, end) for _, start, end in mentions)
+        bare_spans = {match.span() for match in BARE_NAME.finditer(plain)
+                      if RENAME_CONNECTOR.match(text, match.end()) or SCOPE_PREPOSITION.match(text, match.end())}
+        destination_starts = set()
+        for start, end in name_spans | bare_spans:
+            prefix = text[:start]
+            kind = OBJECT_CONTEXT.search(prefix)
+            if (start, end) not in name_spans and (not kind or kind.lastgroup == 'variable'):
+                continue
+            action = DIRECT_ACTION.search(prefix[:kind.start()] if kind else prefix)
+            if not (action and action.group('rename')):
+                continue
+            qualifier = SCOPE_PREPOSITION.match(text, end)
+            while qualifier and qualifier.end() in qualifier_ends:
+                end = qualifier_ends[qualifier.end()]
+                qualifier = SCOPE_PREPOSITION.match(text, end)
+            connector = RENAME_CONNECTOR.match(text, end)
+            if connector:
+                destination_starts.add(connector.end())
+        # The same alias can still name an existing variable in a separate action.
+        mentioned = {alias for alias, start, _ in mentions if start not in destination_starts}
         for alias in sorted(mentioned):
             matches = aliases.get(alias, {})
             if len(matches) > 1:
-                qualifiers = [{q for q in context if q[0] == kind} for kind in ('module', 'submodel', 'node')]
+                qualifiers = [{q for q in context if q[0] == kind} for kind in SCOPE_QUALIFIER_KINDS]
                 matches = {loc for loc, place in matches.items()
                            if all(not choices or choices & place for choices in qualifiers)}
             require(bool(matches) and set(matches).issubset(row['targets']),
