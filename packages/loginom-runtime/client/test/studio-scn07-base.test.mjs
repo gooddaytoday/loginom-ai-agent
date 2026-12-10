@@ -640,7 +640,7 @@ async function exerciseClone(t,{fault,kind='filter',limits,offscreen=false,final
       assert.equal(result?.status,'AMBIGUOUS',JSON.stringify(result));
       assert.match(result.error.message,/changed an unexpected part of the graph/);
     }
-    if (fault && !['reset join settings','selection changes before coordinate click','same filename in another directory'].includes(fault)
+    if (fault && !['reset join settings','selection changes before coordinate click','same filename in another directory','clone opens label editor'].includes(fault)
       && !recovering.includes(fault)) {
       assert.equal(result?.status,'AMBIGUOUS',JSON.stringify(result));
       assert.equal(result.effect_possible,true);
@@ -660,6 +660,10 @@ async function exerciseClone(t,{fault,kind='filter',limits,offscreen=false,final
       return;
     }
     assert.equal(result?.status,'SUCCEEDED',JSON.stringify({result,clicks}));
+    if (fault==='clone opens label editor') {
+      assert.equal(clicks.escapes(),1);
+      assert.equal(graph.cellEditor.editingCell,null);
+    }
     assert.deepEqual((await clone('clone')).structuredContent,result);
     if (recovering.includes(fault)) assert.ok(page.elapsed>=160);
     if (offscreen==='manual scroll') assert.equal(graph.container.scrollLeft,300);
@@ -801,6 +805,10 @@ test('SCN-07 rejects the deletion of Left:2 → Join:0 before the decision read 
 test('SCN-07 duplicates a configured filter and its incoming link in user-v1', async t=>exerciseClone(t));
 test('SCN-07 LAB-4389 clones the saved PackageName Filter with the toolbar hidden and the node menu available',
   async t=>exerciseClone(t,{kind:'savedFilter'}));
+test('SCN-07 dismisses the inline label editor opened on a duplicated Filter clone',
+  async t=>exerciseClone(t,{kind:'savedFilter',fault:'clone opens label editor'}));
+test('SCN-07 does not press Escape when a foreign node label editor is open after Clone',
+  async t=>exerciseClone(t,{kind:'savedFilter',fault:'foreign label editor after clone'}));
 test('SCN-07 reveals the already selected offscreen Filter for Clone through the node menu',
   async t=>exerciseClone(t,{kind:'savedFilter',offscreen:true}));
 test('SCN-07 reveals the selected Filter with only four pixels visible before opening its menu',
@@ -994,7 +1002,7 @@ function installNativeClone(page,model,byTid,node,tid,{fault,example,finalReadMs
     if (fault==='accepted without graph change') return;
     const label=example.label+'@0-0', cloneTid=tid.slice(0,-example.label.length)+label;
     page.add('g',cloneTid,'',{x:540,y:100,width:100,height:60});
-    page.add('g',cloneTid+';Label;Label',label,{x:540,y:80,width:100,height:15});
+    const cloneLabel=page.add('g',cloneTid+';Label;Label',label,{x:540,y:80,width:100,height:15});
     page.add('g',cloneTid+';Setting','',{x:540,y:170,width:20,height:20});
     const added=byTid.get(cloneTid);
     added.FGuid='f7a9016c-a80a-41eb-952c-e56e8da60e4d';
@@ -1002,6 +1010,27 @@ function installNativeClone(page,model,byTid,node,tid,{fault,example,finalReadMs
     added.FLabel.FRawValue=label;
     added.FCell.geometry={x:540,y:100};
     added.data=structuredClone(node.data);
+    if (fault==='clone opens label editor') {
+      added.FLabel.FCell.visible=true;
+      cloneLabel.style.visibility='hidden';
+      graph.cellEditor={editingCell:added.FLabel.FCell};
+      let escapes=0;
+      page.keyboard={press:async key=>{
+        assert.equal(key,'Escape');
+        escapes++;
+        if (graph.cellEditor?.editingCell===added.FLabel.FCell) {
+          graph.cellEditor.editingCell=null;
+          cloneLabel.style.visibility='visible';
+        }
+      }};
+      clicks.escapes=()=>escapes;
+    }
+    if (fault==='foreign label editor after clone') {
+      added.FLabel.FCell.visible=true;
+      cloneLabel.style.visibility='hidden';
+      graph.cellEditor={editingCell:node.FLabel.FCell};
+      page.keyboard={press:async ()=>{ assert.fail('Escape must not be pressed for a foreign label editor'); }};
+    }
     if (fault==='reset join settings') added.data={...added.data,mode:'inner',keys:[]};
     for (const [source,output,input,portKind] of example.inputs) {
       const cloneInput=['swapped inputs','swapped SVG inputs'].includes(fault)?1-input:input;

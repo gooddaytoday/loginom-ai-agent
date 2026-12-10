@@ -48,7 +48,7 @@ export const scenarioCloneNodeOp = {
 async function cloneNode(page,task,readGraph,sameGraph,inspectSurface,types) {
   const {parameters}=task;
   const nodeId=parameters.node_id;
-  let cloneDispatched=false;
+  let cloneDispatched=false, beforeIds=null;
   const remaining=()=>{
     const ms=task.deadline-Date.now();
     if (ms<=0) throw Error('The Clone verification deadline elapsed');
@@ -62,7 +62,7 @@ async function cloneNode(page,task,readGraph,sameGraph,inspectSurface,types) {
       await page.waitForTimeout(Math.min(80,remaining()));
     }
   };
-  const inspect=control=>page.evaluate(inspectSurface,{task,control});
+  const inspect=(control,extra)=>page.evaluate(inspectSurface,{task,control,...extra});
   const read=async()=>{
     try {
       const snapshot=await readGraph(page,{...task,types},inspectSurface);
@@ -71,6 +71,14 @@ async function cloneNode(page,task,readGraph,sameGraph,inspectSurface,types) {
       return {sourceSelected,graph:{...graph,variable_links:graph.variable_links??[],rest_connection_links:graph.rest_connection_links??[]}};
     } catch (error) {
       const message=String(error.message);
+      if (cloneDispatched && beforeIds && message.includes('Node label is not bound')) {
+        const editor=await inspect('clone-label-editor',{beforeIds:[...beforeIds]});
+        if (editor?.editingCloneLabel) {
+          remaining();
+          await page.keyboard.press('Escape');
+        }
+        return null;
+      }
       if (message.includes('Graph is blocked') || cloneDispatched && /Node identity is not rendered|Node label is not bound|Visible port identity is not rendered/.test(message))
         return null;
       throw error;
@@ -89,7 +97,7 @@ async function cloneNode(page,task,readGraph,sameGraph,inspectSurface,types) {
   }).sort();
   try {
     const {graph:before}=await until(read);
-    const beforeIds=new Set(before.nodes.map(nodeKey));
+    beforeIds=new Set(before.nodes.map(nodeKey));
     const original=before.nodes.find(node=>nodeKey(node)===nodeId);
     if (!original || beforeIds.size!==before.nodes.length) throw Error('The requested node is not uniquely observable');
     const expected=inputs(before.nativeLinks.filter(link=>link.target===nodeId));
@@ -208,7 +216,7 @@ async function cloneNode(page,task,readGraph,sameGraph,inspectSurface,types) {
   }
 }
 
-function inspectSurface({task,control}) {
+function inspectSurface({task,control,beforeIds}) {
   const id=task.parameters.node_id;
   const dispatching=control==='clone' || control==='clone-menu';
   const refuse=message=>{
@@ -276,6 +284,12 @@ function inspectSurface({task,control}) {
   const bound=tid?.startsWith(graphPrefix) && exact(tid).length===1 && graph.container.contains(body);
   const selected=bound ? graph.getSelectionCells() : [];
   const single=selected.length===1 && selected[0]===node.FCell;
+  if (control==='clone-label-editor') {
+    const editing=graph.cellEditor?.editingCell;
+    if (!editing || !Array.isArray(beforeIds)) return {editingCloneLabel:false};
+    const added=nodes.filter(candidate=>!beforeIds.includes(candidate.FGuid));
+    return {editingCloneLabel:added.length===1 && editing===added[0].FLabel?.FCell};
+  }
   if (control==='graph') {
     const links=diagram.FLinks?.FCollection, notes=diagram.FAnnotation?.FCollection;
     if (!Array.isArray(links) || links.length>task.graphLimits.links || !Array.isArray(notes) || notes.length>200)
