@@ -115,6 +115,20 @@ test('REST C1 requires four single-method cases and excludes the retired eight-r
  for(const name of ['rest-post-body','rest-put-body','rest-patch-body','rest-delete'])assert.ok(text.includes(name));
  assert.ok(!text.includes('rest-methods-body'));
 });
+for(const path of ['rest-connection.mjs','rest-step.mjs','rest-request.mjs'])
+test(`shared REST code also requires SOAP acceptance: ${path}`,t=>{
+ const r=repo(t);r.commit('packages/loginom-runtime/client/lib/'+path);const text=r.list();
+ for(const name of ['n11','soap-sum-rows','soap-access-basic'])assert.ok(text.includes(name),name);
+});
+
+test('SOAP access fixtures require cold access scenarios',t=>{
+ const r=repo(t);
+ r.commit('docs/node-development/nodes/integration-soaprequest/fixtures/stage3-access/basic/items.csv');
+ const text=r.list();
+ assert.ok(ids(text).includes('cold-export'));
+ for(const name of ['soap-access-username-password','soap-access-basic','soap-access-digest','soap-access-oauth-token',
+  'soap-access-split-wsdl-basic-op-token','soap-access-same-as-wsdl'])assert.ok(text.includes(name),name);
+});
 test('REST reference keeps literal and variable headers without the deferred query case',t=>{
  const r=repo(t);r.commit('packages/product/skills/loginom-automation/references/nodes/integration.rest_request.md');
  const text=r.list();

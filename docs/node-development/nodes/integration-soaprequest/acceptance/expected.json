@@ -1,0 +1,139 @@
+{
+  "package_path": "{{PACKAGE_PATH}}",
+  "null_marker": "?",
+  "nodes": [
+    {
+      "type": "integration.soap_request"
+    }
+  ],
+  "outputs": [
+    {
+      "output_node_type": "integration.soap_request",
+      "output_node_label": "Сумма по строкам",
+      "output_port": 0,
+      "column_order": "exact",
+      "ordered": true,
+      "columns": [
+        {
+          "name": "RequestID",
+          "type": "integer",
+          "label_any": true
+        },
+        {
+          "name": "Total",
+          "type": "integer",
+          "label_any": true
+        },
+        {
+          "name": "RequestId_1",
+          "type": "string",
+          "label_any": true
+        }
+      ],
+      "rows": [
+        {
+          "RequestID": 0,
+          "Total": 10,
+          "RequestId_1": "ORD-A"
+        },
+        {
+          "RequestID": 1,
+          "Total": 20,
+          "RequestId_1": "ORD-A"
+        },
+        {
+          "RequestID": 2,
+          "Total": 11,
+          "RequestId_1": "ORD-A"
+        },
+        {
+          "RequestID": 3,
+          "Total": 5,
+          "RequestId_1": "ORD-B"
+        }
+      ]
+    },
+    {
+      "output_node_type": "integration.soap_request",
+      "output_node_label": "Сумма по строкам",
+      "output_port": 1,
+      "column_order": "exact",
+      "ordered": true,
+      "columns": [
+        {
+          "name": "RequestID",
+          "type": "integer",
+          "label_any": true
+        },
+        {
+          "name": "FaultName",
+          "type": "string",
+          "label_any": true
+        },
+        {
+          "name": "Code",
+          "type": "string",
+          "label_any": true
+        }
+      ],
+      "rows": [
+        {
+          "RequestID": 4,
+          "FaultName": "SumFault",
+          "Code": "NEGATIVE_ITEM"
+        }
+      ]
+    },
+    {
+      "output_node_type": "integration.soap_request",
+      "output_node_label": "Сумма по строкам",
+      "output_port": 2,
+      "column_order": "exact",
+      "ordered": true,
+      "columns": [
+        {
+          "name": "RequestID",
+          "type": "integer",
+          "label_any": true
+        },
+        {
+          "name": "ErrorCode",
+          "type": "integer",
+          "label_any": true
+        },
+        {
+          "name": "ErrorDesc",
+          "type": "string",
+          "label_any": true
+        }
+      ],
+      "rows": [
+        {
+          "RequestID": 0,
+          "ErrorCode": 0,
+          "ErrorDesc": "Нет ошибок"
+        },
+        {
+          "RequestID": 1,
+          "ErrorCode": 0,
+          "ErrorDesc": "Нет ошибок"
+        },
+        {
+          "RequestID": 2,
+          "ErrorCode": 0,
+          "ErrorDesc": "Нет ошибок"
+        },
+        {
+          "RequestID": 3,
+          "ErrorCode": 0,
+          "ErrorDesc": "Нет ошибок"
+        },
+        {
+          "RequestID": 4,
+          "ErrorCode": 5,
+          "ErrorDesc": "Сервер вернул сообщение об ошибке"
+        }
+      ]
+    }
+  ]
+}

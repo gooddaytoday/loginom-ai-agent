@@ -13,10 +13,14 @@ function redactJournalEvent(redactor,event) {
   });
 }
 
-// Match the journal representation while retaining the original live refs.
-export function journalCopy(event){
-  const cleaned=redactJournalEvent(createRedactor(),event);
-  if(cleaned?.type==='redaction_failure')throw Error('Node target evidence could not be redacted');
+const acknowledgementRedactors = new WeakMap();
+
+// Match the redaction state at the time of this write while retaining live refs.
+// Pass the exact object returned by the journal. A clone silently falls back
+// to a fresh redactor without the secrets learned by the journal.
+export function journalCopy(event, acknowledgement){
+  const cleaned=redactJournalEvent(acknowledgementRedactors.get(acknowledgement)??createRedactor(),event);
+  if(cleaned?.type==='redaction_failure')throw Error('Execution evidence could not be redacted');
   return cleaned;
 }
 
@@ -79,11 +83,13 @@ export function createExecutionJournal({ directory, metadata, knownSecrets = [],
         manifest_sha256: metadata.actionManifestDigest,
         target: metadata.targetIdentity ?? null, ...record,
       });
+      const snapshot = redactor.snapshot();
       const line = JSON.stringify(cleaned) + '\n';
       if (terminal) {
         if (cleaned.type !== 'redaction_failure') await sealJournal(path, line, { signal, publish });
       } else await writeAuditFile({ operation: 'append', paths: [path], data: line, signal });
       if (cleaned.type === 'redaction_failure') throw new Error('Execution evidence could not be redacted');
+      acknowledgementRedactors.set(cleaned, snapshot);
       return cleaned;
     };
     const next = pending.then(write);

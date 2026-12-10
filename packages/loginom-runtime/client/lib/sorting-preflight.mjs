@@ -6,6 +6,7 @@ import {createNodeProcedure} from './node-procedure.mjs';
 import {withBrowserReceipt} from './executor.mjs';
 import {resolveSortingParameters} from './sorting-parameters.mjs';
 import {createNodeExecutionProcedure,finishConfiguredGraph} from './node-execution-procedure.mjs';
+import {journalCopy} from './execution-journal.mjs';
 const need=(v,m)=>{if(!v)throw Error(m);};
 // Cancel discards the port draft, but Loginom keeps the source inactive.
 // Restore only activity lost by this inspection, through the ordinary owned
@@ -116,8 +117,9 @@ export async function preflightTabularSource(options,ctx,config,{required,resolv
  const proof={verified:true,cleanup_complete:true,settings_changed:false,source:input.source,port:input.output,schema:fields,preview:preview.node_preview_schema,node_context:returned.prepared_node_context,parameters_valid:!error,
   source_activity:{before:port.active,after:after[0].active,changed:false},
   ...(admission?{managed_javascript_source:{source_operation_id:admission.source_operation_id,execution_id:admission.execution_id}}:{})};
- const completed=label+'_preflight_completed',saved=await onRecord({phase:completed,operation_id:operation.id,proof});
- need(saved?.phase===completed&&JSON.stringify(saved.proof)===JSON.stringify(proof),label+' preflight was not durably acknowledged');
+ const event={phase:label+'_preflight_completed',operation_id:operation.id,proof};
+ const saved=await onRecord(event),expected=journalCopy(event,saved);
+ need(saved?.phase===expected.phase&&JSON.stringify(saved.proof)===JSON.stringify(expected.proof),label+' preflight was not durably acknowledged');
  delete operation.groupingPreview;
  if(error){error.nodePhaseRefusal={phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true};throw error;}
  return proof;

@@ -14,6 +14,12 @@ test('model schema inventory pins W1 variable inputs and excludes private cold w
  // #1383 expands composite_names guidance (+112 full, 0 compact).
  // LAB-2108 adds the calculator JavaScript read-once guidance (+320 full, 0 compact).
  // LAB-2105 explains when a label separator applies (+164 full, 0 compact).
+ // LAB-4315 registers SOAP parameters and admits the three native output ports.
+ // LAB-4326 extends parameters.soap with response and diagnostics in the full schema.
+ // LAB-4327 adds WSDL sources and node metadata.
+ // LAB-4366 clarifies when to set SOAP diagnostics (-238 full, 0 compact).
+ // LAB-4333 adds SOAP access settings.
+ // LAB-4384 clarifies SOAP response defaults and makes binding optional (+352 full, 0 compact).
  for(const [tools,bytes,hash] of [
   [nodeApiTools,205663,'faec69566111464e1f486b34b4d0b9decdfe549914c626b3b666a4e50815081c'],
   [nodeApiTools.map(userNodeTool),14839,'6d59bccb09e8d3fd7d56aa2711c7ccfc2bef03461ab1fd6273177cb3f75763a0'],

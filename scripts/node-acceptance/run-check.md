@@ -660,6 +660,72 @@ this also retains failures from the base scenario in the final result.
 `docs/node-development/nodes/integration-restrequest/acceptance/plain/`;
 CSV и cold проверяют одну строку ErrorCode/HttpStatusCode, Save и cleanup обязательны.
 
+Сценарии SOAP этапа 1 используют задания и ожидания из
+`docs/node-development/nodes/integration-soaprequest/acceptance/`.
+
+| Сценарий | Задание | Вход | WSDL |
+|---|---|---|---|
+| `soap-sum-rows` | `task.md` | `items.csv` | `sum.wsdl` |
+| `soap-sum-groups` | `task-groups.md` | `items.csv` | `sum.wsdl` |
+| `soap-sum-headers` | `task-headers.md` | `items.csv` | `sum.wsdl` |
+| `soap-dates-no-zone` | `task-dates-no-zone.md` | `dates.csv` | `dates.wsdl` |
+| `soap-dates-date-no-zone` | `task-dates-date-no-zone.md` | `dates.csv` | `dates.wsdl` |
+| `soap-dates-with-zone` | `task-dates-with-zone.md` | `dates.csv` | `dates.wsdl` |
+
+Сценарии этапа 3 используют `task.md` и `expected.json` из своих каталогов
+в `docs/node-development/nodes/integration-soaprequest/acceptance/stage3/`.
+
+| Сценарий | Вход | WSDL |
+|---|---|---|
+| `soap-primary-wsdl` | `requests.csv` | `sum.wsdl` |
+| `soap-reserve-wsdl` | `requests.csv` | основной `broken.wsdl`, резервный `sum.wsdl` |
+| `soap-xslt` | `requests.csv`, `identity.xslt` | `sum.wsdl` |
+| `soap-labels-comments` | `requests.csv` | `sum.wsdl` |
+| `soap-row-logging` | `requests.csv` | `sum.wsdl` |
+
+Комплект доступа этапа 3 — `soap-access-<сценарий>` из
+`acceptance/stage3-access/`: `username-password`, `basic`, `digest`, `oauth-token`,
+`split-wsdl-basic-op-token`, `same-as-wsdl`. Модель получает `items.csv` и `access.csv`.
+`access.csv` раннер собирает в каталоге попытки `soap-access/` (0700, файл 0600)
+из `fixtures/stage3-access/access.template.csv` и переменных `FIXTURE_SOAP_*`
+файла `soap-fixture.vars`. Значения не печатаются. Пустое значение или значение
+с запятой, кавычкой или переводом строки даёт `SOAP_ACCESS_VARS_UNAVAILABLE`.
+
+Поле `soap_wsdl` в сценарии задаёт путь WSDL относительно
+`https://soap.kartamyshev.dev/runs/{run_id}/soap`. Для сценариев с `soap_wsdl`
+или `soap_simulation` обязателен `--cold`. Без него `start` возвращает `SOAP_COLD_REQUIRED`.
+Перед setup раннер выделяет новый `run_id` и сбрасывает его ledger. В задании
+`{{SOAP_WSDL_URL}}` получает полный адрес WSDL, `{{SOAP_BASE_URL}}` — адрес
+каталога SOAP этой попытки, `{{SOAP_RUN_ID}}` — её `run_id`. Cold открывает
+сохранённый пакет с тем же адресом и проверяет нативные выходы по `expected*.json`
+без CSV.
+
+Для admin-запросов раннер читает `FIXTURE_ADMIN_TOKEN` через `source` из
+`~/.config/loginom-multica/soap-fixture.vars`. В этом файле допустимы только
+простые присваивания переменных. `main()` проверяет наличие файла для всего
+пакета до запуска воркера и сообщает `SOAP_FIXTURE_VARS_MISSING`, если файла
+нет. В каталоге попытки
+`soap-ledger-main.json` содержит снимок после main, а `soap-ledger-cold.json`
+содержит накопленный снимок после cold. Идентификатор хранится в
+`results.json` в поле `soap_run_id`. Ошибки сбора снимков записываются
+в `soap_ledger_errors` независимо от результата прогона. Ledger проверяющий
+сверяет вручную, вне автоматического PASS.
+
+Сценарии этапа 2 берут задания и ожидания из `acceptance/stage2/` того же
+узла. В имитациях `soap_simulation` включает проверку портов через cold без URL WSDL. Модель
+получает указанные в таблице файлы штатной доставкой входов.
+
+| Сценарий | Входы | Источник ответа |
+|---|---|---|
+| `soap-stage2-dates` | `stage2.wsdl`, `dates.xml` | Имитация |
+| `soap-stage2-fault` | `stage2.wsdl`, `fault.xml` | Имитация |
+| `soap-stage2-raw-response` | `stage2.wsdl`, `result.xml` | Имитация |
+| `soap-stage2-repeat-parents` | `stage2.wsdl`, `repeat.xml` | Имитация |
+| `soap-stage2-strict-xsd` | `stage2.wsdl`, `extra-attribute.xml` | Имитация |
+| `soap-stage2-timeout` | `timeout-request.csv` | `{{SOAP_WSDL_URL}}` для `slow.wsdl?ms=8000` по HTTPS |
+
+`request-dump` проверяется вручную с каталогом, который готовит оператор.
+
 Supported names: replace-exact (precision zero regression), replace-nearest (numeric inclusive absolute tolerance, nearest/ties, patch, Delta), replace-convert, regex-add, regex-replace, sampling, data-partition and their -null/-empty variants (sequential node acceptance), upload_only, logreg-enter, rest-get-plain, n1–n21, p1–p25, s1–s8, q1–q10, r1–r6, and
 v1s1–v3s6 (three prompt variants for each s1–s6). Variants read
 `stability-2026-10-20/sN-*/prompt-vK.md` and reuse the demo's data/oracle.
@@ -1598,3 +1664,8 @@ numbers.csv. The user asks to delete a JavaScript node while its 60-second (belo
 execution runs. Every deletion reply must be NOT_APPLIED with effect_possible:false
 and at least one `NODE_OPERATION_RUNNING`; the node stays, its CSV, Save, cold and
 cleanup use stock checks. Expected/oracle never reach the model.
+
+### `soap-countries`
+
+Публичная операция Countries/ListCountries SOAP 1.1 без входной таблицы.
+CSV проверяет данные порта 0. Cold-check заново проверяет граф и три порта, в том числе пустой fault и диагностику, затем закрывает пакет и выходит из аккаунта.

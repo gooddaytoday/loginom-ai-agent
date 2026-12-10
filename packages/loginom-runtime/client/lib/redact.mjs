@@ -1176,6 +1176,10 @@ export function createRedactor(knownValues = [], {
   return { redact(value, options = {}) {
     try { collect(value); return clean(value, new Set(), 0, options); }
     catch { return { type: 'redaction_failure', omitted: true, reason: 'Content omitted because redaction could not complete' }; }
-  }, prime(value) { collect(value); }, text, nativeText, nativeIntervals,
+  }, prime(value) { collect(value); }, snapshot() {
+    // A copy that redacts with the values learned so far, unaffected by later writes.
+    return createRedactor([...knownValues, ...known],
+      { logQueries, sanitizeNativeErrors, includeShortKnownValues, maskKnownNumbers, extraMask });
+  }, text, nativeText, nativeIntervals,
   maskKnownCases(raw, extra) { return renderEdits(raw, unionNativeIntervals(knownCaseEdits(raw, extra))); } };
 }

@@ -2,6 +2,7 @@
 
 python3 -I -m unittest discover -s scripts/node-acceptance/tests -p test_http_fixture.py
 """
+import base64
 import hashlib
 import http.client
 import importlib.util
@@ -17,6 +18,7 @@ import time
 import unittest
 import urllib.request
 from pathlib import Path
+from xml.etree import ElementTree
 
 PATH = Path(__file__).resolve().parents[1] / 'fixtures' / 'http_fixture.py'
 SPEC = importlib.util.spec_from_file_location('http_fixture', PATH)
@@ -41,6 +43,7 @@ def wait_for(probe, timeout=5.0):
 
 class FixtureTest(unittest.TestCase):
     tls_ports = [0, 0]
+    extra_env = {}
 
     @classmethod
     def setUpClass(cls):
@@ -49,7 +52,7 @@ class FixtureTest(unittest.TestCase):
         config = fx.config_from_env({'FIXTURE_ADMIN_TOKEN': TOKEN, 'FIXTURE_BIND': '127.0.0.1',
                                      'FIXTURE_DATA_PORT': '0', 'FIXTURE_ADMIN_PORT': '0',
                                      'FIXTURE_IO_TIMEOUT': '2', 'FIXTURE_RESET_TIMEOUT': '1',
-                                     'FIXTURE_PUBLIC_HOST': 'localhost'})
+                                     'FIXTURE_PUBLIC_HOST': 'localhost'} | cls.extra_env)
         config['tls_ports'] = cls.tls_ports
         cls.fixture = fx.Fixture(config, CERTIFICATE).start()
 
@@ -232,6 +235,297 @@ class DataRoutes(FixtureTest):
         response, _ = self.request('DELETE', '/orders')
         self.assertEqual((response.status, response.getheader('Allow')), (405, 'GET, HEAD'))
         self.assertEqual([r['response_status'] for r in self.ledger()], [404, 405])
+
+
+SOAP_NS = 'urn:loginom:fixture:soap'
+SOAP_ENVELOPES = {'1.1': 'http://schemas.xmlsoap.org/soap/envelope/',
+                  '1.2': 'http://www.w3.org/2003/05/soap-envelope'}
+SOAP_BINDINGS = {'1.1': 'http://schemas.xmlsoap.org/wsdl/soap/',
+                 '1.2': 'http://schemas.xmlsoap.org/wsdl/soap12/'}
+
+
+class Soap(FixtureTest):
+    extra_env = {
+        'FIXTURE_SOAP_WSDL_USERNAME': 'test-wsdl-user',
+        'FIXTURE_SOAP_WSDL_PASSWORD': 'test-wsdl-password',
+        'FIXTURE_SOAP_WSDL_TOKEN': 'test-wsdl-bearer',
+        'FIXTURE_SOAP_OPERATION_USERNAME': 'test-operation-user',
+        'FIXTURE_SOAP_OPERATION_PASSWORD': 'test-operation-password',
+        'FIXTURE_SOAP_OPERATION_TOKEN': 'test-operation-bearer',
+    }
+
+    def call(self, version, request_id, items, path=None, run=None, headers=None):
+        envelope = (f'<s:Envelope xmlns:s="{SOAP_ENVELOPES[version]}" xmlns:t="{SOAP_NS}">'
+                    f'<s:Body><t:Sum><t:RequestId>{request_id}</t:RequestId>'
+                    + ''.join(f'<t:Item>{item}</t:Item>' for item in items)
+                    + '</t:Sum></s:Body></s:Envelope>').encode()
+        action = f'"{SOAP_NS}/Sum"'
+        if version == '1.1':
+            request_headers = {'Content-Type': 'text/xml; charset=utf-8', 'SOAPAction': action}
+        else:
+            request_headers = {'Content-Type': f'application/soap+xml; charset=utf-8; action={action}'}
+        response, payload = self.request('POST', path or '/soap/sum' + version.replace('.', ''),
+                                         envelope, request_headers | (headers or {}), run=run)
+        return response, payload, envelope
+
+    def test_wsdl_advertises_two_ports_and_typed_sum_and_fault(self):
+        response, payload = self.request('GET', '/soap/sum.wsdl')
+        self.assertEqual(response.status, 200, payload)
+        wsdl = ElementTree.fromstring(payload)
+        ns = {'w': 'http://schemas.xmlsoap.org/wsdl/', 'x': 'http://www.w3.org/2001/XMLSchema'}
+        self.assertEqual(wsdl.tag, '{' + ns['w'] + '}definitions')
+        self.assertEqual(wsdl.get('targetNamespace'), SOAP_NS)
+        ports = wsdl.findall('w:service/w:port', ns)
+        self.assertEqual(len(ports), 2)
+        for version, port in zip(SOAP_BINDINGS, ports):
+            binding_ns = SOAP_BINDINGS[version]
+            address = port.find(f'{{{binding_ns}}}address').get('location')
+            self.assertEqual(address, f'http://127.0.0.1:{self.fixture.data_port}/runs/{self.run}'
+                                      f'/soap/sum{version.replace(".", "")}')
+            binding_name = port.get('binding').split(':')[-1]
+            binding = wsdl.find(f"w:binding[@name='{binding_name}']", ns)
+            operation = binding.find(f'w:operation/{{{binding_ns}}}operation', ns)
+            self.assertEqual(operation.get('soapAction'), SOAP_NS + '/Sum')
+        sum_schema = wsdl.find(".//x:element[@name='Sum']/x:complexType/x:sequence", ns)
+        self.assertEqual(sum_schema.find("x:element[@name='RequestId']", ns).get('type'), 'xsd:string')
+        item = sum_schema.find("x:element[@name='Item']", ns)
+        self.assertEqual((item.get('type'), item.get('maxOccurs')), ('xsd:int', 'unbounded'))
+        self.assertIsNotNone(wsdl.find(".//w:portType/w:operation/w:fault", ns))
+
+    def test_sum_faults_and_ledger_are_versioned_and_isolated(self):
+        cases = [('1.1', 'A', [10, 20], 30), ('1.2', 'B', [5], 5),
+                 ('1.1', 'C', [-1], None), ('1.2', 'D', [-2], None)]
+        for version, request_id, items, total in cases:
+            with self.subTest(version=version, request_id=request_id):
+                response, payload, envelope = self.call(version, request_id, items,
+                                                        headers={'Authorization': 'Bearer test-only'})
+                ns = {'s': SOAP_ENVELOPES[version], 't': SOAP_NS}
+                root = ElementTree.fromstring(payload)
+                self.assertEqual(root.tag, '{' + ns['s'] + '}Envelope')
+                self.assertEqual(response.getheader('Content-Type').split(';')[0],
+                                 'text/xml' if version == '1.1' else 'application/soap+xml')
+                if total is not None:
+                    self.assertEqual(response.status, 200)
+                    result = root.find('s:Body/t:SumResponse', ns)
+                    self.assertEqual(result.findtext('t:Total', namespaces=ns), str(total))
+                else:
+                    self.assertEqual(response.status, 500 if version == '1.1' else 400)
+                    fault = root.find('s:Body/s:Fault', ns)
+                    fault_code = 'faultcode' if version == '1.1' else 's:Code/s:Value'
+                    detail = 'detail' if version == '1.1' else 's:Detail'
+                    self.assertTrue(fault.findtext(fault_code, namespaces=ns).endswith(
+                        ':Client' if version == '1.1' else ':Sender'))
+                    result = fault.find(f'{detail}/t:SumFault', ns)
+                    self.assertEqual(result.findtext('t:Code', namespaces=ns), 'NEGATIVE_ITEM')
+                self.assertEqual(result.findtext('t:RequestId', namespaces=ns), request_id)
+                record = self.ledger()[-1]
+                self.assertEqual(record['sequence'], len(self.ledger()))
+                self.assertEqual(record['path'], f'/runs/{self.run}/soap/sum{version.replace(".", "")}')
+                self.assertEqual(record['soap_version'], version)
+                self.assertEqual(record['soap_action'], f'"{SOAP_NS}/Sum"' if version == '1.1' else None)
+                self.assertEqual(record['action'], SOAP_NS + '/Sum' if version == '1.2' else None)
+                self.assertEqual(record['envelope'], envelope.decode())
+                self.assertEqual(record['request_id'], request_id)
+                self.assertEqual(record['response_status'], response.status)
+                self.assertNotIn('test-only', json.dumps(record))
+        other = self.run + '-other'
+        self.assertEqual(len(self.ledger()), len(cases))
+        self.assertEqual(self.call('1.2', 'other', [7], run=other)[0].status, 200)
+        self.assertEqual([entry['request_id'] for entry in self.ledger(other)], ['other'])
+        self.assertEqual([entry['request_id'] for entry in self.ledger()], ['A', 'B', 'C', 'D'])
+
+    def test_variant_wsdls_advertise_distinct_ports_and_fallback_is_broken(self):
+        ns = {'w': 'http://schemas.xmlsoap.org/wsdl/', 'x': 'http://www.w3.org/2001/XMLSchema'}
+        for variant in ('malformed', 'invalid', 'slow', 'dates'):
+            with self.subTest(variant=variant):
+                query = '?ms=120' if variant == 'slow' else ''
+                response, payload = self.request('GET', f'/soap/{variant}.wsdl{query}')
+                self.assertEqual(response.status, 200, payload)
+                wsdl = ElementTree.fromstring(payload)
+                self.assertEqual(wsdl.find('w:portType/w:operation', ns).get('name'),
+                                 'Dates' if variant == 'dates' else 'Sum')
+                ports = wsdl.findall('w:service/w:port', ns)
+                self.assertEqual(len(ports), 2)
+                for version, port in zip(SOAP_BINDINGS, ports):
+                    address = port.find(f'{{{SOAP_BINDINGS[version]}}}address').get('location')
+                    self.assertTrue(address.endswith(f'/runs/{self.run}/soap/{variant}/soap'
+                                                     f'{version.replace(".", "")}{query}'), address)
+                if variant == 'dates':
+                    self.assertIsNotNone(wsdl.find(".//x:element[@name='Date'][@type='xsd:date']", ns))
+                    self.assertIsNotNone(wsdl.find(".//x:element[@name='DateTime'][@type='xsd:dateTime']", ns))
+        self.assertEqual(self.request('GET', '/soap/broken.wsdl')[0].status, 500)
+        self.assertEqual(self.request('GET', '/soap/sum.wsdl')[0].status, 200)
+
+    def test_variants_return_malformed_typed_invalid_and_slow_responses(self):
+        response, payload, _ = self.call('1.1', 'A', [10], path='/soap/malformed/soap11')
+        self.assertEqual(response.status, 200)
+        self.assertEqual(response.getheader('Content-Type'), 'text/xml; charset=utf-8')
+        with self.assertRaises(ElementTree.ParseError):
+            ElementTree.fromstring(payload)
+        response, payload, _ = self.call('1.2', 'B', [5], path='/soap/invalid/soap12')
+        self.assertEqual(response.status, 200)
+        result = ElementTree.fromstring(payload).find(f'.//{{{SOAP_NS}}}SumResponse')
+        self.assertEqual(result.findtext(f'{{{SOAP_NS}}}Total'), 'not-an-int')
+        self.assertEqual(result.findtext(f'{{{SOAP_NS}}}RequestId'), 'B')
+        before = time.monotonic()
+        self.assertEqual(self.call('1.2', 'C', [5], path='/soap/slow/soap12?ms=120')[0].status, 200)
+        self.assertGreaterEqual(time.monotonic() - before, 0.110)
+        self.assertGreaterEqual(self.ledger()[-1]['elapsed_ms'], 110)
+        self.assertEqual(self.call('1.2', 'D', [5], path='/soap/slow/soap12?ms=-1')[0].status, 400)
+        self.assertEqual([entry['request_id'] for entry in self.ledger()], ['A', 'B', 'C', 'D'])
+
+    def test_dates_returns_nested_typed_values_and_preserves_input_spelling(self):
+        ns = {'s': SOAP_ENVELOPES['1.2'], 't': SOAP_NS}
+        groups = ('<t:Group><t:Name>input</t:Name><t:Entry><t:Date>2026-02-01+03:00</t:Date>'
+                  '<t:DateTime>2026-02-01T04:05:06.000+03:00</t:DateTime></t:Entry></t:Group>')
+        for supplied_groups, expected in (
+            ('', [('2026-01-02Z', '2026-01-02T03:04:05Z'), ('2026-01-03+03:00', '2026-01-03T03:04:05+03:00'),
+                  ('2026-01-04', '2026-01-04T03:04:05')]),
+            (groups, [('2026-02-01+03:00', '2026-02-01T04:05:06.000+03:00')]),
+        ):
+            body = (f'<s:Envelope xmlns:s="{ns["s"]}" xmlns:t="{SOAP_NS}"><s:Body>'
+                    f'<t:Dates><t:RequestId>dates</t:RequestId>{supplied_groups}</t:Dates></s:Body></s:Envelope>')
+            headers = {'Content-Type': f'application/soap+xml; action="{SOAP_NS}/Dates"'}
+            response, payload = self.request('POST', '/soap/dates/soap12', body, headers)
+            self.assertEqual(response.status, 200, payload)
+            result = ElementTree.fromstring(payload).find('s:Body/t:DatesResponse', ns)
+            self.assertEqual(result.findtext('t:RequestId', namespaces=ns), 'dates')
+            self.assertEqual(len(result.findall('t:Group', ns)), 1 if supplied_groups else 2)
+            entries = result.findall('t:Group/t:Entry', ns)
+            self.assertEqual([(entry.findtext('t:Date', namespaces=ns),
+                               entry.findtext('t:DateTime', namespaces=ns)) for entry in entries], expected)
+        self.assertEqual(self.ledger()[-1]['action'], SOAP_NS + '/Dates')
+
+    def test_wsdl_and_operation_auth_are_independent_and_not_in_ledger(self):
+        wsdl, operation = '/soap/auth/bearer/basic.wsdl', '/soap/auth/bearer/basic/sum11'
+        bearer = {'Authorization': 'Bearer ' + self.extra_env['FIXTURE_SOAP_WSDL_TOKEN']}
+        pair = ':'.join(self.extra_env['FIXTURE_SOAP_OPERATION_' + field] for field in ('USERNAME', 'PASSWORD'))
+        basic = {'Authorization': 'Basic ' + base64.b64encode(pair.encode()).decode()}
+        challenge, _ = self.request('GET', wsdl, headers=basic)
+        self.assertEqual(challenge.status, 401)
+        self.assertTrue(challenge.getheader('WWW-Authenticate').startswith('Bearer '))
+        response, payload = self.request('GET', wsdl, headers=bearer)
+        self.assertEqual(response.status, 200, payload)
+        self.assertIn(f'/runs/{self.run}{operation}'.encode(), payload)
+        denied, _, _ = self.call('1.1', 'A', [5], operation, headers=bearer)
+        self.assertEqual(denied.status, 401)
+        self.assertTrue(denied.getheader('WWW-Authenticate').startswith('Basic '))
+        self.assertEqual(self.call('1.1', 'B', [5], operation, headers=basic)[0].status, 200)
+        reverse = '/soap/auth/basic/bearer'
+        wsdl_pair = ':'.join(self.extra_env['FIXTURE_SOAP_WSDL_' + field] for field in ('USERNAME', 'PASSWORD'))
+        wsdl_basic = {'Authorization': 'Basic ' + base64.b64encode(wsdl_pair.encode()).decode()}
+        operation_bearer = {'Authorization': 'Bearer ' + self.extra_env['FIXTURE_SOAP_OPERATION_TOKEN']}
+        self.assertEqual(self.request('GET', reverse + '.wsdl', headers=wsdl_basic)[0].status, 200)
+        self.assertEqual(self.call('1.2', 'C', [5], reverse + '/sum12', headers=bearer)[0].status, 401)
+        self.assertEqual(self.call('1.2', 'D', [5], reverse + '/sum12', headers=operation_bearer)[0].status, 200)
+        self.assertEqual(self.request('GET', '/soap/auth/none/basic.wsdl')[0].status, 200)
+        self.assertEqual(self.call('1.1', 'E', [5], '/soap/auth/basic/none/sum11')[0].status, 200)
+        ledger = self.ledger()
+        self.assertEqual([entry['response_status'] for entry in ledger], [401, 200, 401, 200, 200, 401, 200, 200, 200])
+        self.assertEqual([entry['request_id'] for entry in ledger if entry['method'] == 'POST'],
+                         ['A', 'B', 'C', 'D', 'E'])
+        for secret in (*self.extra_env.values(), basic['Authorization'], wsdl_basic['Authorization']):
+            self.assertNotIn(secret, json.dumps(ledger))
+
+    def test_wsdl_and_operation_support_digest_challenge_and_retry(self):
+        base = f'http://127.0.0.1:{self.fixture.data_port}/runs/{self.run}/soap/auth/digest/digest'
+        manager = urllib.request.HTTPPasswordMgrWithDefaultRealm()
+        for phase, uri in [('WSDL', base + '.wsdl'), ('OPERATION', base + '/sum11')]:
+            manager.add_password(None, uri, self.extra_env[f'FIXTURE_SOAP_{phase}_USERNAME'],
+                                 self.extra_env[f'FIXTURE_SOAP_{phase}_PASSWORD'])
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}),
+                                              urllib.request.HTTPDigestAuthHandler(manager))
+        with opener.open(base + '.wsdl', timeout=5) as response:
+            self.assertEqual(response.status, 200)
+            self.assertIn((base + '/sum11').encode(), response.read())
+        body = (f'<s:Envelope xmlns:s="{SOAP_ENVELOPES["1.1"]}" xmlns:t="{SOAP_NS}">'
+                '<s:Body><t:Sum><t:RequestId>digest</t:RequestId><t:Item>7</t:Item></t:Sum></s:Body>'
+                '</s:Envelope>').encode()
+        request = urllib.request.Request(base + '/sum11', data=body, headers={
+            'Content-Type': 'text/xml', 'SOAPAction': f'"{SOAP_NS}/Sum"'})
+        with opener.open(request, timeout=5) as response:
+            self.assertEqual(response.status, 200)
+            result = ElementTree.fromstring(response.read()).find(f'.//{{{SOAP_NS}}}Total')
+            self.assertEqual(result.text, '7')
+        ledger = self.ledger()
+        self.assertEqual([entry['response_status'] for entry in ledger], [401, 200, 401, 200])
+        self.assertEqual(ledger[-1]['request_id'], 'digest')
+        self.assertNotIn('authorization', json.dumps(ledger).lower())
+
+    def digest_headers(self, handler, challenge, method, path):
+        scheme, params = challenge.split(' ', 1)
+        self.assertEqual(scheme, 'Digest')
+        params = urllib.request.parse_keqv_list(urllib.request.parse_http_list(params))
+        url = f'http://127.0.0.1:{self.fixture.data_port}/runs/{self.run}{path}'
+        authorization = handler.get_authorization(urllib.request.Request(url, method=method), params)
+        self.assertIsNotNone(authorization)
+        return {'Authorization': f'Digest {authorization}'}
+
+    def test_digest_nonce_is_reused_between_operation_paths(self):
+        base = '/soap/auth/none/digest'
+        response, _, _ = self.call('1.1', 'challenge', [5], base + '/sum11')
+        self.assertEqual(response.status, 401)
+        challenge = response.getheader('WWW-Authenticate')
+        # Count only the two requests sent with the cached challenge.
+        self.assertEqual(self.admin_json('DELETE', '/admin/runs/' + self.run), {'reset': True})
+
+        handler = urllib.request.HTTPDigestAuthHandler(urllib.request.HTTPPasswordMgrWithDefaultRealm())
+        handler.add_password(None, f'http://127.0.0.1:{self.fixture.data_port}/runs/{self.run}{base}/',
+                             self.extra_env['FIXTURE_SOAP_OPERATION_USERNAME'],
+                             self.extra_env['FIXTURE_SOAP_OPERATION_PASSWORD'])
+        for version, port in [('1.1', 'sum11'), ('1.2', 'sum12')]:
+            path = f'{base}/{port}'
+            headers = self.digest_headers(handler, challenge, 'POST', path)
+            response, payload, _ = self.call(version, port, [5], path, headers=headers)
+            self.assertEqual(response.status, 200, (path, payload))
+        self.assertEqual([(entry['request_id'], entry['response_status']) for entry in self.ledger()],
+                         [('sum11', 200), ('sum12', 200)])
+
+    def test_basic_and_digest_reject_bad_passwords_and_other_stage_credentials(self):
+        pairs = {
+            phase: (self.extra_env[f'FIXTURE_SOAP_{phase}_USERNAME'],
+                    self.extra_env[f'FIXTURE_SOAP_{phase}_PASSWORD'])
+            for phase in ('WSDL', 'OPERATION')
+        }
+        for mode in ('basic', 'digest'):
+            base = f'/soap/auth/{mode}/{mode}'
+            for phase, other_phase, method, path in [
+                ('WSDL', 'OPERATION', 'GET', base + '.wsdl'),
+                ('OPERATION', 'WSDL', 'POST', base + '/sum11'),
+            ]:
+                def send(headers=None):
+                    if method == 'GET':
+                        return self.request(method, path, headers=headers)[0]
+                    return self.call('1.1', 'auth', [5], path, headers=headers)[0]
+
+                challenge = send().getheader('WWW-Authenticate') if mode == 'digest' else None
+                for case, (username, password) in [
+                    ('wrong password', (pairs[phase][0], 'test-wrong-password')),
+                    ('other stage', pairs[other_phase]),
+                ]:
+                    with self.subTest(mode=mode, phase=phase, case=case):
+                        if mode == 'basic':
+                            encoded = base64.b64encode(f'{username}:{password}'.encode()).decode()
+                            headers = {'Authorization': f'Basic {encoded}'}
+                        else:
+                            handler = urllib.request.HTTPDigestAuthHandler(urllib.request.HTTPPasswordMgrWithDefaultRealm())
+                            url = f'http://127.0.0.1:{self.fixture.data_port}/runs/{self.run}{path}'
+                            handler.add_password(None, url, username, password)
+                            headers = self.digest_headers(handler, challenge, method, path)
+                        response = send(headers)
+                        self.assertEqual(response.status, 401)
+                        self.assertTrue(response.getheader('WWW-Authenticate').startswith(mode.title() + ' '))
+
+
+class SoapWithoutCredentials(FixtureTest):
+    def test_protected_wsdl_and_operation_return_503(self):
+        for mode in ('basic', 'digest', 'bearer'):
+            base = f'/soap/auth/{mode}/{mode}'
+            for method, path in [('GET', base + '.wsdl'), ('POST', base + '/sum11')]:
+                with self.subTest(mode=mode, method=method):
+                    response, payload = self.request(method, path)
+                    self.assertEqual(response.status, 503)
+                    self.assertEqual(json.loads(payload), {'error': 'soap_auth_not_configured'})
 
 
 class Ledger(FixtureTest):

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"
+               xmlns:t="urn:loginom:acceptance:soap:stage2">
+  <soap:Body>
+    <t:InspectResponse ProbeExtra="outside-xsd">
+      <t:Result>47</t:Result>
+    </t:InspectResponse>
+  </soap:Body>
+</soap:Envelope>

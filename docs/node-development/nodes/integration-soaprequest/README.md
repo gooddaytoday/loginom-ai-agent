@@ -1,23 +1,27 @@
 # SOAP-запрос
 
-Устойчивый ID: `component.integration.SoapRequest`. Slug: `integration-soaprequest`. Исторический номер не назначен.
+Устойчивый ID — `component.integration.SoapRequest`. Slug — `integration-soaprequest`.
+Исторический номер не назначен.
 
-[Подплан](plan.md) · [реестр](../../registry.json).
+[Подплан](plan.md) · [Наблюдения этапа 0](discovery.md) · [Приёмка этапа 1](acceptance/README.md) · [Реестр](../../registry.json).
 
 ## Состояние
 
-На базе `loginom@dada8010e` обработчика нет, статус `discovery_required`. Следующая карточка Multica — этап 0 отдельно; этап 1 только после решения владельца по необходимым ему W; полный перечень по всем этапам: W1, W2, W3.
+Подплан для базы 0.4.5 в статусе `ready_for_development`. Loginom загрузил
+WSDL и выполнил `Sum` по строкам и группам с раздельными результатами
+и fault. Оставшиеся проверки перечислены в [подплане](plan.md#4-проверки-приёмка-и-завершение).
 
-## Планируемый объём по этапам
+## Объём по этапам
 
-- Этап 1 — Операции, группы и три выхода.
-- Этап 2 — Разбор ответа, fault и debugging modes.
-- Этап 3 — WSDL/auth/protocol матрица.
+- Этап 1 — операция, сопоставления, три выхода, режимы отправки, HTTP-заголовки и временная зона запроса.
+- Этап 2 — разбор ответа, fault и режимы отладки. См. [наблюдения этапа 2](discovery-stage2.md).
+- Этап 3 — WSDL, аутентификация и протоколы. Документ наблюдений появится с PR #2007, документ проверки доступности — с PR #2002.
 
-Внешняя среда: Loginom Standard/Enterprise/Cloud; контролируемый WSDL1.1/SOAP1.1 и SOAP1.2 сервис Sum с ledger, fault/delay/malformed endpoints; тестовые TLS/auth профили и резервный WSDL. Её отсутствие — Blocked; готовность реестра этим PR не меняется.
+Для первого этапа используется Loginom 7.4.2 и развёрнутый WSDL 1.1 для `Sum`
+с повторяемым аргументом и объявленным `SumFault`.
 
 ## Источники
 
 - [Справка](https://help.loginom.ru/userguide/processors/integration/soap-request.html), `loginom-help@353e506b:data/processors/integration/soap-request.md`.
-- `e2e-tests@486caef44` — источник требований, не результаты прогона.
-- Runtime `node-contracts.mjs:8-22`, `node-support.mjs:27-41`; контракт приёмки `scripts/node-acceptance/expected-outputs.mjs`.
+- `e2e-tests@486caef44` — исторические требования.
+- Runtime `node-contracts.mjs`, `node-support.mjs` и `rest-connection.mjs`. Контракт приёмки — `scripts/node-acceptance/expected-outputs.mjs`.

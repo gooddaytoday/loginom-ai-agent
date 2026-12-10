@@ -712,3 +712,32 @@ test('a refusal before any release gesture stays a settled unresolved result', a
   assert.equal(verified.status, 'unresolved');
   assert.equal(verified.uncertain, false);
 });
+
+for (const includeSecretInRequest of [true, false]) test('a recovery receipt is acknowledged with a secret ' +
+  (includeSecretInRequest ? 'in the request' : 'learned from an earlier request'), async t => {
+  const {mkdtemp,readFile,rm}=await import('node:fs/promises');
+  const {tmpdir}=await import('node:os');
+  const {join}=await import('node:path');
+  const {createExecutionJournal}=await import('../lib/execution-journal.mjs');
+  const directory=await mkdtemp(join(tmpdir(),'recovery-secret-'));
+  t.after(()=>rm(directory,{recursive:true,force:true}));
+  const record = createExecutionJournal({ directory, metadata: { sessionId: 'session' } });
+  const f = fixture({ record });
+  const secret = 'Recovery-Pass-77cd', request = f.request('apply');
+  if (includeSecretInRequest) request.parameters.connection = { secret };
+  else await record({phase:'node_apply_prepared',request:{parameters:{soap:{connection:{wsdl_auth:{secret}}}}}});
+  f.runtime.startNodeApply(request);
+  assert.equal((await f.runtime.waitNodeApply('apply', { timeoutMs: 1000 })).outcome.output.pending_phase, 'finish');
+  await f.runtime.recover('apply', { strategy: 'abandon_operation', recoveryOperationId: 'release-1' });
+  const basis = f.runtime.browserRecoveryBasis('apply');
+  assert.equal((await f.runtime.browserRecoveryHandoff('apply')).stopped, true);
+  f.state.release = proved;
+  const verified = await f.runtime.verifyBrowserRecovery({ operationId: 'apply', step: basis.step,
+    attested: { actions_performed: ['Clicked Cancel in the wizard showing ' + secret] } });
+  assert.equal(verified.status, 'continuable');
+  assert.equal(f.runtime.hasUnsettledWork(), false);
+  const journal = await readFile(join(directory, 'execution-events.jsonl'), 'utf8');
+  const receipt = journal.trim().split('\n').map(line=>JSON.parse(line)).find(e=>e.phase==='browser_recovery_receipt');
+  assert.deepEqual(receipt.receipt.attested_by_model.actions_performed, ['Clicked Cancel in the wizard showing [redacted]']);
+  assert.doesNotMatch(journal, /Recovery-Pass-77cd/);
+});

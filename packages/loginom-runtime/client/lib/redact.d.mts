@@ -19,6 +19,7 @@ export function createRedactor(
 ): {
   redact(value: unknown, options?: { omitWorkspaceUiText?: boolean; preserveJsonText?: boolean; preserveUnredacted?: boolean; sanitizeNativeErrors?: boolean }): unknown
   prime(value: unknown): void
+  snapshot(): (value: unknown, options?: { preserveJsonText?: boolean }) => unknown
   text(raw: string): string
   nativeText(raw: string): string
   maskKnownCases(raw: string, extra?: string[]): string

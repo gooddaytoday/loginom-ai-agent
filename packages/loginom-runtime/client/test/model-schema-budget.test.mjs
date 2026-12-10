@@ -51,7 +51,7 @@ test('every registered user-v1 node card fits its type budget',async t=>{
   for(const modes of [undefined,...original.modes.map(mode=>[mode]),original.modes]){
    description.node_types=await loader.describeNodes([original],modes);
    const reply={content:[{type:'text',text:JSON.stringify(description)}]};
-   if(['control.supernode','control.supernode_output','programming.javascript','imports.text','transform.filter_data','transform.ungroup_data','transform.col_union_data','transform.replace_columns'].includes(type))t.diagnostic(JSON.stringify({type,modes,card_bytes:bytes(description.node_types[0]),wire_bytes:bytes(reply)}));
+   if(['control.supernode','control.supernode_output','programming.javascript','imports.text','integration.soap_request','transform.filter_data','transform.ungroup_data','transform.col_union_data','transform.replace_columns'].includes(type))t.diagnostic(JSON.stringify({type,modes,card_bytes:bytes(description.node_types[0]),wire_bytes:bytes(reply)}));
    assert.equal(boundedUserToolReply(reply,{tool:'dock_action_describe'}),reply,type+': '+modes);
    const card=description.node_types[0];
    if(type==='imports.text')assert.ok(bytes(card)<=12000,`Text Import card: ${bytes(card)} > 12000`);
@@ -60,6 +60,22 @@ test('every registered user-v1 node card fits its type budget',async t=>{
    assert.deepEqual(card.guidance_modes,original.modes);
    const budget=NODE_CARD_BUDGET_EXCEPTIONS[type]??12000;
    assert.ok(bytes(card)<=budget,`${type} modes=${modes}: ${bytes(card)} > ${budget}`);
+   if(type==='integration.soap_request'){
+    const {diagnostics,response,operation}=card.parameter_schema.properties.soap.properties;
+    assert.match(diagnostics.properties.produce_raw_output.description,/only.*explicit.*raw response\/XML/i);
+    assert.match(diagnostics.properties.produce_error_descriptions.description,/defaults on.*false only if explicitly asked/i);
+    assert.match(diagnostics.description,/omit unrequested/i);
+    assert.match(response.properties.composite_labels.description,/defaults on.*false only if.*explicitly requested/i);
+    assert.match(response.properties.composite_names.description,/defaults off.*only if.*requested/i);
+    assert.match(response.properties.repeat_parent_values.description,/defaults on.*false only for a request/i);
+    assert.match(response.description,/omit unrequested/i);
+    assert.equal(operation.required.includes('binding'),false);
+    if(modes?.includes('operation')){
+     assert.match(card.guidance,/produce_raw_output:true.*только по явной просьбе/);
+     assert.match(card.guidance,/Индекс повторяемого X — лист `Индекс_\(X\)` у родителя X/);
+     assert.match(card.guidance,/String\/Integer ID и смежные строки/);
+    }
+   }
    cards.push(card);
   }
  }

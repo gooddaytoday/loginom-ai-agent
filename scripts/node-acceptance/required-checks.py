@@ -14,6 +14,9 @@ import sys
 C = 'packages/loginom-runtime/client/lib/'
 CONTRACTS = (C + 'node-contracts.*', C + 'effect-contracts.mjs',
              C + 'node-read-contract.mjs', C + 'node-result-schema.mjs')
+SOAP_ACCESS_SCENARIOS = ('soap-access-username-password', 'soap-access-basic', 'soap-access-digest',
+                         'soap-access-oauth-token', 'soap-access-split-wsdl-basic-op-token',
+                         'soap-access-same-as-wsdl')
 # The only path-rule table: glob(s), stable check IDs, suggested run-check cases.
 RULES = (
     ((C + 'loop-*.mjs', 'docs/node-development/nodes/control-loop/acceptance/**',
@@ -121,6 +124,21 @@ RULES = (
     (('scripts/node-acceptance/scenarios/linreg-elastic/**',), ('live-ui',), ('linreg-elastic',)),
     (('scripts/node-acceptance/scenarios/linreg-lasso/**',), ('live-ui',), ('linreg-lasso',)),
     ((C + 'linregression-*.mjs', 'packages/product/skills/loginom-automation/references/nodes/datamining.lin_regression.md'), ('live-ui',), ('n20', 'r3', 'r4', 'linreg-forward-f', 'linreg-backward-f', 'linreg-stepwise-f', 'linreg-ridge', 'linreg-lasso', 'linreg-coefficients', 'linreg-elastic', 'linreg-partition-sequential', 'linreg-summary', 'linreg-categorical')),
+    ((C + 'soap-*.mjs', 'scripts/node-acceptance/soap-countries/**',
+      'docs/node-development/nodes/integration-soaprequest/acceptance/stage2/**',
+      'docs/node-development/nodes/integration-soaprequest/acceptance/stage3/**',
+      'docs/node-development/nodes/integration-soaprequest/acceptance/stage3-access/**',
+      'packages/product/skills/loginom-automation/references/nodes/integration.soap_request.md'),
+     ('live-ui', 'cold-export'), ('soap-countries', 'soap-sum-rows', 'soap-sum-groups', 'soap-sum-headers',
+                                  'soap-dates-no-zone', 'soap-dates-date-no-zone', 'soap-dates-with-zone',
+                                  'soap-stage2-dates', 'soap-stage2-fault', 'soap-stage2-raw-response',
+                                  'soap-stage2-repeat-parents', 'soap-stage2-strict-xsd', 'soap-stage2-timeout',
+                                  'soap-primary-wsdl', 'soap-reserve-wsdl', 'soap-xslt',
+                                  'soap-labels-comments', 'soap-row-logging', *SOAP_ACCESS_SCENARIOS)),
+    (('docs/node-development/nodes/integration-soaprequest/fixtures/stage3-access/**',),
+     ('live-ui', 'cold-export'), SOAP_ACCESS_SCENARIOS),
+    ((C + 'rest-connection.mjs', C + 'rest-step.mjs', C + 'rest-request.mjs'),
+     ('live-ui', 'cold-export'), ('soap-sum-rows', 'soap-access-basic')),
     ((C + 'rest-*.mjs',), ('live-ui',), ('n11', 'r5', 'r6')),
     ((C + 'rest-request*.mjs', C + 'rest-connection.mjs',
       'docs/node-development/nodes/integration-restrequest/acceptance/modes/*-body/**',
@@ -145,6 +163,9 @@ RULES = (
      ('live-ui',), ('rest-error-descriptions',)),
     (('packages/product/skills/loginom-automation/references/nodes/integration.rest_request.md',),
      ('live-ui',), ('rest-headers', 'rest-variables')),
+    (('docs/node-development/nodes/integration-soaprequest/acceptance/**',),
+     ('live-ui',), ('soap-sum-rows', 'soap-sum-groups', 'soap-sum-headers',
+                    'soap-dates-no-zone', 'soap-dates-date-no-zone', 'soap-dates-with-zone')),
     (('docs/node-development/variables/acceptance/**', C + 'package-persistence.mjs'),
      ('live-ui',), ('rest-query-variables',)),
     (('docs/node-development/nodes/preprocessing-*/acceptance/v040/**', C + 'sampling-*.mjs', C + 'data-partition-*.mjs', 'scripts/node-acceptance/sampling-modes.mjs'), ('live-ui',), ('sampling-uniform', 'partition-uniform', 'partition-test-priority')),

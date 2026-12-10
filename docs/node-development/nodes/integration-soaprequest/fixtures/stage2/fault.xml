@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"
+               xmlns:t="urn:loginom:acceptance:soap:stage2">
+  <soap:Body>
+    <soap:Fault>
+      <faultcode>soap:Server</faultcode>
+      <faultstring>Stage 2 deliberate fault</faultstring>
+      <detail><t:InspectFault>rejected</t:InspectFault></detail>
+    </soap:Fault>
+  </soap:Body>
+</soap:Envelope>

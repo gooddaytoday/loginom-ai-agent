@@ -145,6 +145,19 @@ test('journal masks browser cookie arrays and URL sessions while keeping its Doc
   assert.doesNotMatch(bytes,/fixture-cookie-|fixture-browser-session/);
 });
 
+test('acknowledgement copy uses the secrets known when its record was written', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'dock-execution-journal-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const record = createExecutionJournal({ directory, metadata: {} });
+  const event = { phase: 'prepared', detail: 'example word' };
+  const [before] = await Promise.all([record(event), record({ phase: 'other', secret: 'example word' })]);
+  const after = await record(event);
+  assert.equal(journalCopy(event, before).detail, 'example word');
+  assert.equal(journalCopy(event, after).detail, '[redacted]');
+  before.detail = 'altered';
+  assert.equal(journalCopy(event, before).detail, 'example word');
+});
+
 test('journal fails before mutation when evidence cannot be persisted safely', async t => {
   if (process.platform === 'win32') return t.skip('POSIX symlink protection');
   const directory = await mkdtemp(join(tmpdir(), 'dock-execution-symlink-'));

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"
+               xmlns:t="urn:loginom:acceptance:soap:stage2">
+  <soap:Body>
+    <t:InspectResponse>
+      <t:StampZ>2026-01-02T22:15:00Z</t:StampZ>
+      <t:StampOffset>2026-01-03T01:15:00+03:00</t:StampOffset>
+      <t:StampLocal>2026-01-03T01:15:00</t:StampLocal>
+    </t:InspectResponse>
+  </soap:Body>
+</soap:Envelope>

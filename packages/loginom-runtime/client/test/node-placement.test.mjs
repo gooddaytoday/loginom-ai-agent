@@ -592,6 +592,31 @@ for(const available of [12,11,0])test('D28 prepared cold top96 requires12px upwa
  assert.equal(scroll.after.node_bounds.y,96+available);assert.equal(scroll.after.scroll.y,0);assert.equal(f.state().open,false);
 });
 
+test('LAB-4327 reveals the node without counting its open comment tooltip',async()=>{
+ const drawing=(suffix,box)=>({getAttribute:()=> 'owned'+suffix,getBoundingClientRect:()=>box});
+ const body=drawing('',{x:884,y:180,width:56,height:104});
+ const drawings=[body,drawing(';Label;Label',{x:879,y:145,width:66,height:32}),
+  drawing(';Input_Connection-0',{x:868,y:192,width:15,height:24})];
+ const canvas={getBoundingClientRect:()=>({x:324,y:100,width:950,height:494}),contains:e=>e===body,
+  querySelectorAll:()=>drawings,scrollLeft:0,scrollTop:0};
+ const diagram={FNodes:{FCollection:[{FGuid:'soap',FCell:{}}]},FmxGraph:{container:canvas,
+  view:{scale:1,translate:{x:0,y:0},getState:()=>({shape:{node:body}})}}};
+ const read=runInNewContext('('+nodePlacementViewport.toString()+')',{
+  innerWidth:1280,innerHeight:800,bg:{app:{Application:{FInstance:{FMainForm:{Items:{Workspace:{
+   getActiveTab:()=>({Controller:{FController:{FDiagram:diagram}}})
+  }}}}}}}});
+ const expected={x:868,y:145,width:77,height:139};
+ assert.deepEqual(structuredClone(read(canvas,'soap').node_bounds),expected);
+ // The visible comment panel and its SVG text both reach above the inset.
+ drawings.push(drawing(';Note',{x:964.5,y:100.5,width:102,height:60}),
+  drawing(';Note;Label',{x:973,y:102,width:90,height:44}));
+ assert.deepEqual(structuredClone(read(canvas,'soap').node_bounds),expected);
+ const f=fixture();f.args.nodeId='soap';f.args.root.evaluate=async()=>structuredClone(read(canvas,'soap'));
+ const result=await revealNodePlacement(f.args);
+ assert.equal(result.fully_visible,true);
+ assert.equal(result.zoom_steps,0);
+});
+
 // LAB-82 main-0-execution-events.jsonl:443: full body (1163,140,56,104),
 // label (1136,90,111,48). The body is inside the eight-pixel canvas inset.
 for(const target of ['body','drawing'])test('D28 Export open uses the full selected footprint: '+target,async()=>{

@@ -6,7 +6,7 @@ export const userActionKeys=['package.save_checkpoint','package.save_as'];
 export function defaultUserNodeReadPorts(finish='',type='') {
   if(finish!=='execute'||['variables.from_table','exports.text','exports.excel','exports.lgd'].includes(type))return [];
   if(type==='research.quality')return [0,1,2,3,4];
-  if(type==='preprocessing.coarse_classes')return [0,1,2];
+  if(['preprocessing.coarse_classes','integration.soap_request'].includes(type))return [0,1,2];
   return ['datamining.assn_rules','transform.filter_data','integration.rest_request','datamining.clustering'].includes(type)?[0,1]:[0];
 }
 const exportCreationDefaults=Object.freeze({encoding:'UTF-8',delimiter:',',header:'names',bom:false,line_ending:'LF',decimal_separator:'.',null_marker:'',text_qualifier:'"'});

@@ -1,0 +1,59 @@
+{
+  "encoding": "UTF-8",
+  "bom": false,
+  "newline": "LF",
+  "delimiter": ",",
+  "header": true,
+  "null_marker": "?",
+  "nulls_present": false,
+  "empty_string": "\"\"",
+  "decimal": ".",
+  "files": [
+    {
+      "path": "data/items.csv",
+      "bytes": 57,
+      "sha256": "bf881a6b6b4808b79e038b0a2ec3ccf1606604c115facf4758c27888709559a9",
+      "rows": 5,
+      "columns": [
+        {
+          "name": "OrderId",
+          "label": "OrderId",
+          "type": "string"
+        },
+        {
+          "name": "Item",
+          "label": "Item",
+          "type": "integer"
+        }
+      ]
+    },
+    {
+      "path": "data/dates.csv",
+      "bytes": 73,
+      "sha256": "65b5cc621907ac87a7078674c82deb39144a3f02d660f0073a52e63128526e8e",
+      "rows": 1,
+      "columns": [
+        {
+          "name": "RequestId",
+          "label": "RequestId",
+          "type": "string"
+        },
+        {
+          "name": "Name",
+          "label": "Name",
+          "type": "string"
+        },
+        {
+          "name": "Date",
+          "label": "Date",
+          "type": "datetime"
+        },
+        {
+          "name": "DateTime",
+          "label": "DateTime",
+          "type": "datetime"
+        }
+      ]
+    }
+  ]
+}

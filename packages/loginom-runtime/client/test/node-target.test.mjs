@@ -1,8 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {mkdtemp,readFile,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import { inspectNodeTarget, prepareNodeTarget, releaseNodeTarget, verifyNodeTargetEffect } from '../lib/node-target.mjs';
 import { describeNodeTypes, validateNodeTargetRequest } from '../lib/node-contracts.mjs';
-import {journalCopy} from '../lib/execution-journal.mjs';
+import {createExecutionJournal,journalCopy} from '../lib/execution-journal.mjs';
 const ref = id => ({ document_id: 'doc', workflow_id: 'wf', node_id: id });
 const workflow = { workflow_id: 'wf', tab_tid: 'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1', prefix: 'MF;TF-1', navigation_path: [{tid:'path',label:'Scenario'}] };
 const source = { ref: ref('source'), type: 'imports.text', label: 'Source', position: {x:8,y:8}, inputs: [], outputs: [0] };
@@ -67,6 +70,21 @@ test('manual graph edit after an admitted create retains the new node and stops 
  assert.deepEqual(f.calls,['create']);
  assert.deepEqual(f.graph.nodes.map(node=>node.label),['Edited by hand','Union']);
 });
+test('node target saves its graph when the journal has already learned a node label as a secret',async t=>{
+ const directory=await mkdtemp(join(tmpdir(),'dock-target-journal-'));
+ t.after(()=>rm(directory,{recursive:true,force:true}));
+ const f=fixture(),record=createExecutionJournal({directory,metadata:{}});
+ const secret='Customer source label';
+ await record({phase:'node_apply_prepared',request:{parameters:{soap:{connection:{wsdl_auth:{secret}}}}}});
+ f.graph.nodes[0].label=secret;
+ const result=await prepareNodeTarget({request:request(),operation:f.operation,adapter:f.adapter,record});
+ assert.equal(result.status,'SUCCEEDED',result.error);
+ assert.equal(f.graph.nodes[0].label,secret);
+ const lines=(await readFile(join(directory,'execution-events.jsonl'),'utf8')).trim().split('\n').map(line=>JSON.parse(line));
+ const checkpoint=lines.findLast(e=>e.phase==='node_target_checkpoint');
+ assert.equal(checkpoint.target_state.final_graph.nodes[0].label,'[redacted]');
+});
+
 test('failed native marker records fresh topology privately without node labels or URLs',async()=>{
  const f=fixture();f.graph.nodes[0].label='https://private.invalid/?token=secret';
  const mutate=f.adapter.mutate;
