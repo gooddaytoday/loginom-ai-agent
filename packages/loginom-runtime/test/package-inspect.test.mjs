@@ -7,6 +7,7 @@ import {
   MAX_INSPECT_DEPTH,
   MAX_INSPECT_LINKS,
   MAX_INSPECT_NODES,
+  MAX_INSPECT_SCRIPT_CHARS,
   normalizePackageInspection,
   redactInspectUrl,
 } from "../src/package-inspect.mjs"
@@ -141,7 +142,7 @@ test("fits the UTF-8 byte budget while retaining graph identity and export evide
   const details = "Описание строки\n".repeat(320)
   const nodes = Array.from({ length: MAX_INSPECT_NODES }, (_, index) => node(index + 1, {
     description: details,
-    settings: { scriptLength: 10_000, scriptPreview: details, compareValue: details },
+    settings: { scriptLength: 10_000, script: details, compareValue: details },
   }))
   const exportNode = { label: "Publish orders", guid: guid(MAX_INSPECT_NODES), module: "Orders", engineKind: "IBGExportTextFile" }
   const raw = inspection([workflow({ nodes })], { exportsPresent: [exportNode] })
@@ -169,6 +170,7 @@ function nativeFixture({ modified = false, connected = true, account = username,
     IBGFilterDataEngine: Symbol("IBGFilterDataEngine"),
     IBGSortingEngine: Symbol("IBGSortingEngine"),
     IBGJavaScriptEngine: Symbol("IBGJavaScriptEngine"),
+    IBGJoinDataEngine: Symbol("IBGJoinDataEngine"),
   }
   if (missingInterface) delete interfaces[missingInterface]
   const proxy = (label, methods) => {
@@ -346,8 +348,49 @@ test("reads bounded native setting records independently of missing optional pro
   assert.deepEqual(result.modules[0].workflow.nodes.map((entry) => entry.settings), [
     { conditions: [{ name: "total", displayName: "Total", relationType: 3, relationLabel: ">=", compareValue: 100, caseSensitive: false }] },
     { sortingColumns: [{ name: "date", displayName: "Date" }] },
-    { scriptLength: script.length, scriptPreview: script.slice(0, 400) },
+    { scriptLength: script.length, script },
   ])
+})
+
+test("returns a script whole up to its own limit and marks a longer one truncated", async () => {
+  const long = "x".repeat(MAX_INSPECT_SCRIPT_CHARS + 1)
+  const fixture = nativeFixture({ scan: ({ component, flow, module }) => {
+    const code = component(1, "LongScript", "Long script", { IBGJavaScriptEngine: { get_Script: async () => long } })
+    return [module(0, () => flow("main workflow", [code]))]
+  } })
+
+  const result = await inspectStoredPackage(fixture.page, options())
+
+  assert.deepEqual(result.modules[0].workflow.nodes[0].settings, { scriptLength: long.length, script: long.slice(0, MAX_INSPECT_SCRIPT_CHARS) })
+  assert.equal(result.truncated, true)
+})
+
+// Getter names and values were read from a live Loginom 7.4.2 Join on 10.12.2026: a saved Join without a
+// JoinType attribute reported 1, the second entry of the wizard's inner/left/right/full/difference list.
+test("reads the join type, case sensitivity, joined key fields and key pairs of a Join", async () => {
+  const fixture = nativeFixture({ scan: ({ component, flow, module, proxy }) => {
+    const side = (name) => proxy(`key ${name}`, { get_Name: async () => name })
+    const pair = (left, right) => () => proxy(`link ${left}`, { get_Left: async () => side(left), get_Right: async () => side(right) })
+    const keys = [pair("operator_id", "operator_id"), pair("call_type", "type")]
+    const join = component(1, "JoinReference", "Join reference", {
+      IBGJoinDataEngine: {
+        get_JoinType: async () => 1,
+        get_CaseSensitive: async () => true,
+        get_IncludeJoinedKeyFields: async () => false,
+        get_Links: async () => proxy("links", { get_Count: async () => keys.length, getItem: async (index) => keys[index]() }),
+      },
+    })
+    return [module(0, () => flow("main workflow", [join]))]
+  } })
+
+  const result = await inspectStoredPackage(fixture.page, options())
+
+  assert.deepEqual(result.modules[0].workflow.nodes[0].settings, {
+    joinType: "left",
+    caseSensitive: true,
+    includeJoinedKeyFields: false,
+    keys: [{ left: "operator_id", right: "operator_id" }, { left: "call_type", right: "type" }],
+  })
 })
 
 test("applies node and link limits across modules while reporting exports past the node limit", async () => {

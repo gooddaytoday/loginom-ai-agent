@@ -1,12 +1,12 @@
 import { randomUUID } from "node:crypto"
 import { storagePath } from "./package-folder.mjs"
 import {
-  MAX_INSPECT_BYTES, MAX_INSPECT_DEPTH, MAX_INSPECT_LINKS, MAX_INSPECT_NODES,
+  MAX_INSPECT_BYTES, MAX_INSPECT_DEPTH, MAX_INSPECT_LINKS, MAX_INSPECT_NODES, MAX_INSPECT_SCRIPT_CHARS,
   normalizeInspectPath, normalizePackageInspection, redactInspectUrl,
 } from "./package-inspect-normalize.mjs"
 
 export {
-  MAX_INSPECT_BYTES, MAX_INSPECT_DEPTH, MAX_INSPECT_LINKS, MAX_INSPECT_NODES,
+  MAX_INSPECT_BYTES, MAX_INSPECT_DEPTH, MAX_INSPECT_LINKS, MAX_INSPECT_NODES, MAX_INSPECT_SCRIPT_CHARS,
   normalizePackageInspection, redactInspectUrl,
 }
 
@@ -28,6 +28,7 @@ export async function inspectStoredPackage(page, { path, origin, username, signa
   const reading = page.evaluate(inspectBrowser, {
     path: nativePath, requestedPath, origin, username, deadline, failed, timedOut, cleanupFailed, controlKey, operation,
     maxBytes: MAX_INSPECT_BYTES, maxDepth: MAX_INSPECT_DEPTH, maxLinks: MAX_INSPECT_LINKS, maxNodes: MAX_INSPECT_NODES,
+    maxScriptChars: MAX_INSPECT_SCRIPT_CHARS,
   })
   const cancel = () => {
     void page.evaluate(({ controlKey, operation }) => {
@@ -49,7 +50,8 @@ export async function inspectStoredPackage(page, { path, origin, username, signa
 }
 
 async function readBrowserInspection(input, redact) {
-  const { path, requestedPath, origin, username, deadline, failed, timedOut, cleanupFailed, maxBytes, maxDepth, maxLinks, maxNodes } = input
+  const { path, requestedPath, origin, username, deadline, failed, timedOut, cleanupFailed, maxBytes, maxDepth, maxLinks, maxNodes,
+    maxScriptChars } = input
   const bg = globalThis.bg
   if (!bg?.IBGExportTextFile || !bg.IBGModelGenericComponentEngine) return { error: failed }
   const app = bg?.app
@@ -144,6 +146,8 @@ async function readBrowserInspection(input, redact) {
   const expressionFields = ["Name", "DisplayName", "Expression", "Formula"]
   const importFields = ["FileName", "CodePage", "Delimiter", "DelimiterChar", "RowsToSkip", "FirstLineAsTitle"]
   const unionFields = ["UsePrefixes", "ColumnNamePrefix", "JoinedCount"]
+  // Loginom 7.4.2 JoinType codes, in the order of the Join wizard's list.
+  const joinTypes = ["inner", "left", "right", "full", "difference"]
 
   async function values(object, fields, decode = scalar) {
     const fieldsRead = await together(fields.map(field => invoke(object, `get_${field}`, true)))
@@ -208,13 +212,29 @@ async function readBrowserInspection(input, redact) {
         ?? await invoke(calculator, "get_ColumnDefs", true) ?? await invoke(calculator, "get_Items", true)
       if (expressions != null) settings.expressions = await settingRows(expressions, expressionFields)
     }
+    const join = matched.get("IBGJoinDataEngine")
+    if (join) {
+      const type = await invoke(join, "get_JoinType", true)
+      settings.joinType = joinTypes[type] ?? scalar(type) ?? null
+      Object.assign(settings, await values(join, ["CaseSensitive", "IncludeJoinedKeyFields"]))
+      const links = await invoke(join, "get_Links", true)
+      if (links) {
+        const keys = []
+        await each(links, 64, async link => {
+          const [left, right] = await together([invoke(link, "get_Left", true), invoke(link, "get_Right", true)])
+          const [leftName, rightName] = await together([invoke(left, "get_Name", true), invoke(right, "get_Name", true)])
+          keys.push({ left: scalar(leftName) ?? null, right: scalar(rightName) ?? null })
+        }, true)
+        settings.keys = keys
+      }
+    }
     const code = matched.get("IBGJavaScriptEngine") ?? matched.get("IBGPythonEngine") ?? matched.get("IBGSQLScriptEngine")
     if (code) {
       for (const getter of ["get_Script", "get_Code", "get_SQL"]) {
         const script = await invoke(code, getter, true)
         if (typeof script !== "string") continue
         settings.scriptLength = script.length
-        settings.scriptPreview = text(script, 400)
+        settings.script = text(script, maxScriptChars)
         break
       }
     }
