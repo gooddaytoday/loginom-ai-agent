@@ -21,8 +21,8 @@ test('model schema inventory pins W1 variable inputs and excludes private cold w
  // LAB-4333 adds SOAP access settings.
  // LAB-4384 clarifies SOAP response defaults and makes binding optional (+352 full, 0 compact).
  for(const [tools,bytes,hash] of [
-  [nodeApiTools,205663,'faec69566111464e1f486b34b4d0b9decdfe549914c626b3b666a4e50815081c'],
-  [nodeApiTools.map(userNodeTool),14839,'6d59bccb09e8d3fd7d56aa2711c7ccfc2bef03461ab1fd6273177cb3f75763a0'],
+  [nodeApiTools,221536,'c20599ca39529f3cdd3f4415c7f0dd9de5bae5379280061621978aa47b71759f'],
+  [nodeApiTools.map(userNodeTool),14866,'2bf9b9f3a8a5b052163f09b21d349b6f521f40f4731d99029ac1555e76eacf16'],
  ]){
   const json=JSON.stringify(tools.map(t=>t.inputSchema));
   assert.equal(Buffer.byteLength(json),bytes);
