@@ -100,19 +100,19 @@ async function captureWorkspaceStep(page, options) {
       // ordinary reservation and verification path.
       return {status:'UNAVAILABLE'};
     }
+    const file=packageNode.PackageFileName;
+    const path=typeof file==='string'&&file?'/'+file.replaceAll('\\','/').replace(/^\/+/, ''):null;
     if(prepareId){
       // The operation ID was free at lookup, before the asynchronous tab
       // gesture. Do not overwrite a receipt that appeared before verification.
       if(state.receipts.has(prepareId))return refused('OPERATION_CONFLICT');
       state.receipts.set(prepareId,{request,
-        phase:'verified',stepRefresh:true,workflowId,tab:source.tab,packageNode,nodeTargetWorkflowNode:source.nodeTargetWorkflowNode,
+        phase:'verified',stepRefresh:true,workflowId,tab:source.tab,packageNode,boundPackagePath:path,nodeTargetWorkflowNode:source.nodeTargetWorkflowNode,
         stepWorkflowNode:owner,crumbs,stepSession:session,
         navigationParentWorkflow:source.navigationParentWorkflow,navigationParentReceipt:source.navigationParentReceipt});
     }
     if(prepareId||replayId)for(const record of records)record.crumbs=crumbs;
     if(activation)delete state.stepActivation;
-    const file=packageNode.PackageFileName;
-    const path=typeof file==='string'&&file?'/'+file.replaceAll('\\','/').replace(/^\/+/, ''):null;
     return {status:'READY',document_id:state.id,loginom_account:connection.UserName,refresh_ports:!!source.nodeTargetPortIdentities,
       workflow_ref:{tab_tid:tabTid,prefix,navigation_path:crumbs,workflow_id:workflowId},
       package_ref:{path,name:packageNode.PackageName??null,persisted:path!==null,
@@ -513,6 +513,8 @@ async function prepareWorkspace(page, options) {
       if (options.intent==='open_package' && path!==options.packagePath) return null;
       if (!current) return {error:'RECEIPT_MISSING'};
       current.tab=tab;current.packageNode=packageNode;current.crumbs=crumbs;current.phase='verified';
+      // A replay can refresh the observed package without changing the original binding.
+      if(!Object.hasOwn(current,'boundPackagePath'))current.boundPackagePath=path;
       if(knownWorkflow){
         current.nodeTargetWorkflowNode=knownWorkflow.nodeTargetWorkflowNode;
         current.navigationParentWorkflow=knownWorkflow.navigationParentWorkflow;
@@ -789,6 +791,7 @@ async function navigatePreparedGraph(page, options) {
       existing.navigationParentWorkflow=direction==='enter'?source.nodeTargetWorkflowNode:source.navigationParentReceipt?.navigationParentWorkflow;
       existing.navigationParentReceipt=direction==='enter'?source:source.navigationParentReceipt?.navigationParentReceipt;
       const path=typeof packageNode.PackageFileName==='string'&&packageNode.PackageFileName?'/'+packageNode.PackageFileName.replaceAll('\\','/').replace(/^\/+/, ''):null;
+      existing.boundPackagePath=path;
       existing.navigationResult={document_id:p.id,loginom_account:app.Application.FInstance.FMainForm.FMapTree?.FServerConnection?.UserName??null,
         workflow_ref:{workflow_id:existing.workflowId,tab_tid:ref.tab_tid,prefix:ref.prefix,navigation_path:crumbs},
         package_ref:{path,name:packageNode.PackageName??null,persisted:path!==null,

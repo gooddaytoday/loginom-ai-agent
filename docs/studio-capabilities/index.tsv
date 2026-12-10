@@ -65,7 +65,7 @@ SCN-04	scenario-canvas	Подтверждённый пробел	1	0	-	-	-	-	-	-
 SCN-05	scenario-canvas	Отложено	1	0	1995	-	-	Кандидат	LAB-4291	-
 SCN-06	scenario-canvas	Частично	1	0	-	-	-	-	-	-
 SCN-25	scenario-canvas	В очереди	1	0	-	-	-	-	-	-
-SCN-07	scenario-canvas	Кандидат	1	0	1997	-	-	-	LAB-4389	-
+SCN-07	scenario-canvas	Принято	1	0	1997	a7058b5b1de8bf52130b59baf385bbc0f9b2e4d9	-	-	LAB-4470	-
 SCN-08	scenario-canvas	Подтверждённый пробел	1	0	-	-	-	-	-	-
 SCN-09	scenario-canvas	Подтверждённый пробел	1	0	-	-	-	-	-	-
 SCN-10	scenario-canvas	Подтверждённый пробел	1	0	-	-	-	-	-	-
