@@ -2,6 +2,7 @@ import {
   packageReviewMarker,
   packageReviewReportTool,
   readPackageReviewReport,
+  type PackageReviewReport,
 } from "@loginom-ai-agent/loginom-agent/package-review"
 import { createKeyed, type Plugin } from "@opencode/plugin/gui"
 import { onIdle, TurnResultRenderer } from "@opencode/plugin/gui/builtin"
@@ -39,16 +40,20 @@ export function setupPackageReview(
     },
   )
 
-  function draftFor(key: string, sessionKey: string) {
+  function draftFor(key: string, sessionKey: string, report: PackageReviewReport) {
     const existing = drafts.get(key)
+
     if (existing) return existing.draft
 
     const lifetime = new AbortController()
+
     const draft: PackageReviewDraft = {
-      state: createSignal({ selection: initialReviewSelectionState() }),
+      state: createSignal({ selection: initialReviewSelectionState(report) }),
       signal: lifetime.signal,
     }
+
     drafts.set(key, { sessionKey, draft, lifetime })
+
     return draft
   }
 
@@ -73,7 +78,9 @@ export function setupPackageReview(
           }
         }
       })
+
       const turnID = createMemo(() => review()?.turnID)
+
       const submittedPlan = createMemo(() => {
         const id = turnID()
 
@@ -81,6 +88,7 @@ export function setupPackageReview(
 
         // The turn result receives assistant rows only. A submitted plan lives in the session transcript.
         const session = props.session
+
         return findSubmittedPlan(session.server.data.session.message.list(session.id), id)
       })
 
@@ -96,7 +104,7 @@ export function setupPackageReview(
                     session={props.session}
                     submittedPlan={submittedPlan()}
                     openStoredSchema={connection(props.session.server.id) ? schema.openPackage : undefined}
-                    draft={draftFor(key, props.session.key)}
+                    draft={draftFor(key, props.session.key, current().report)}
                   />
                 </Suspense>
               )}

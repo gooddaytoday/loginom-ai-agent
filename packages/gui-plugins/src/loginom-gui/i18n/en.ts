@@ -1073,6 +1073,7 @@ export default {
   "packageReview.counts": "Errors {{errors}} · Structure {{structure}} · Readability {{readability}}",
   "packageReview.openSchema": "Open diagram",
   "packageReview.exports": "Export nodes in this package",
+  "packageReview.nodes": "Nodes: {{names}}",
   "packageReview.noFindings": "No errors or issues found",
   "packageReview.selectErrors": "Select errors ({{count}})",
   "packageReview.selectAll": "Select all",

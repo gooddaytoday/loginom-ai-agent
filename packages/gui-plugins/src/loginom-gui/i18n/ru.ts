@@ -1083,6 +1083,7 @@ export default {
   "packageReview.counts": "Ошибки {{errors}} · Структура {{structure}} · Читаемость {{readability}}",
   "packageReview.openSchema": "Открыть схему",
   "packageReview.exports": "В пакете есть выгрузки",
+  "packageReview.nodes": "Узлы: {{names}}",
   "packageReview.noFindings": "Ошибок и замечаний не найдено",
   "packageReview.selectErrors": "Выбрать ошибки ({{count}})",
   "packageReview.selectAll": "Выбрать всё",

@@ -31,13 +31,17 @@ import type { PackageSchemaNavigation } from "./package-schema/renderer"
 
 // Owner decision base-skills-set: what the agent fixes, what the analyst decides, and notes.
 const kinds = ["fix", "decision", "note"] as const
+
 const modes = ["batch", "stepwise"] as const
+
 const chipClass = "h-auto min-h-6 min-w-0 max-w-full whitespace-normal py-0.5 text-start wrap-anywhere"
+
 const inputClass =
   "w-full min-w-0 resize-y rounded-md border border-v2-border-border-base bg-v2-background-bg-base px-2.5 py-1.5 " +
   "text-13-regular placeholder:text-v2-text-text-muted focus-visible:outline-2 focus-visible:outline-v2-border-border-focus"
 
 type Finding = PackageReviewReport["findings"][number]
+
 type Editor = {
   readonly state: ReviewSelectionState
   readonly locked: boolean
@@ -67,9 +71,11 @@ export function PackageReviewCard(props: {
   const [draft, setDraft] = props.draft?.state ?? createSignal<DraftState>({ selection: initialReviewSelectionState(props.report) })
   const state = () => draft().selection
   const submitted = () => props.submittedPlan ?? draft().acceptedPlan
+
   const busy = () =>
     !props.session.server.connected || props.session.pending ||
     props.session.server.data.session.status(props.session.id) === "running"
+
   const lifetime = new AbortController()
   const signal = props.draft?.signal ?? lifetime.signal
   const headingID = createUniqueId()
@@ -93,11 +99,13 @@ export function PackageReviewCard(props: {
     structure: props.report.findings.filter((finding) => finding.category === "structure"),
     readability: props.report.findings.filter((finding) => finding.category === "readability"),
   }))
+
   const byKind = createMemo(() => ({
     fix: props.report.findings.filter((finding) => (finding.kind ?? "fix") === "fix"),
     decision: props.report.findings.filter((finding) => finding.kind === "decision"),
     note: props.report.findings.filter((finding) => finding.kind === "note"),
   }))
+
   const openSchema = () => props.openStoredSchema?.(props.session, props.report.packagePath)
 
   async function submit() {
@@ -200,7 +208,7 @@ export function PackageReviewCard(props: {
               </Show>
             </div>
           </Show>
-          <ReviewFindings grouped={byKind()} editor={editor} openSchema={props.openStoredSchema ? openSchema : undefined} />
+          <ReviewFindings grouped={byKind()} editor={editor} />
 
           <div class="flex min-w-0 flex-col items-start gap-2 border-t border-v2-border-border-muted pt-3">
             <Show when={state().customItems.length}>
@@ -289,7 +297,7 @@ export function PackageReviewCard(props: {
               </Collapsible.Trigger>
               <Collapsible.Content class="flex min-w-0 flex-col gap-3 pt-2">
                 <ReportOverview report={props.report} />
-                <ReviewFindings grouped={byKind()} openSchema={props.openStoredSchema ? openSchema : undefined} />
+                <ReviewFindings grouped={byKind()} />
               </Collapsible.Content>
             </Collapsible>
           </>
@@ -321,7 +329,6 @@ function ReportOverview(props: { report: PackageReviewReport }) {
 function ReviewFindings(props: {
   grouped: Record<(typeof kinds)[number], readonly Finding[]>
   editor?: Editor
-  openSchema?: () => void
 }) {
   const ctx = usePlugin<typeof definition>()
   const empty = () => kinds.every((kind) => props.grouped[kind].length === 0)
@@ -335,7 +342,7 @@ function ReviewFindings(props: {
               <h4 class="text-13-medium">{ctx.t(`packageReview.kind.${kind}`)}</h4>
               <ul class="min-w-0 divide-y divide-v2-border-border-muted rounded-md border border-v2-border-border-muted">
                 <For each={props.grouped[kind]}>
-                  {(finding) => <FindingRow finding={finding} editor={props.editor} openSchema={props.openSchema} />}
+                  {(finding) => <FindingRow finding={finding} editor={props.editor} />}
                 </For>
               </ul>
             </section>
@@ -346,7 +353,7 @@ function ReviewFindings(props: {
   )
 }
 
-function FindingRow(props: { finding: Finding; editor?: Editor; openSchema?: () => void }) {
+function FindingRow(props: { finding: Finding; editor?: Editor }) {
   const ctx = usePlugin<typeof definition>()
   const selection = () => props.editor && getFindingSelection(props.editor.state, props.finding.id)
   const single = () => props.finding.approaches.length === 1 ? props.finding.approaches[0] : undefined
@@ -354,6 +361,7 @@ function FindingRow(props: { finding: Finding; editor?: Editor; openSchema?: () 
   const custom = () => isCustomFindingSelection(selection())
   const needsNote = () => custom() && !selection()?.note.trim()
   const noteHint = createUniqueId()
+
   const choose = (approachId: string, customMode?: false) =>
     props.editor?.update((value) => setFindingApproach(value, props.finding.id, approachId, customMode))
 
@@ -380,24 +388,11 @@ function FindingRow(props: { finding: Finding; editor?: Editor; openSchema?: () 
           {ctx.t(`packageReview.severity.${props.finding.severity}`)}
         </span>
       </div>
+      {/* Owner decision review-verifies-itself: node names are context, not buttons that read as choices. */}
       <Show when={props.finding.nodes.length}>
-        <div class="flex min-w-0 flex-wrap items-center gap-1">
-          <For each={props.finding.nodes}>
-            {(node) => (
-              <Show when={props.openSchema} fallback={
-                <span class="min-w-0 max-w-full rounded-md border border-v2-border-border-muted px-2 py-0.5 text-12-regular text-v2-text-text-muted wrap-anywhere">
-                  {node.label}
-                </span>
-              }>
-                {(open) => (
-                  <Button size="small" variant="outline" class={chipClass} onClick={() => open()()}>
-                    {node.label}
-                  </Button>
-                )}
-              </Show>
-            )}
-          </For>
-        </div>
+        <p class="min-w-0 text-12-regular text-v2-text-text-muted wrap-anywhere">
+          {ctx.t("packageReview.nodes", { names: props.finding.nodes.map((node) => node.label).join(", ") })}
+        </p>
       </Show>
       <p class="min-w-0 text-12-regular text-v2-text-text-muted wrap-anywhere whitespace-pre-line">{props.finding.evidence}</p>
 
