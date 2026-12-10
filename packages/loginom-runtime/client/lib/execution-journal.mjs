@@ -6,10 +6,12 @@ import { createRedactor } from './redact.mjs';
 const acknowledgementRedactors = new WeakMap();
 
 // Match the redaction state at the time of this write while retaining live refs.
+// Pass the exact object returned by the journal. A clone silently falls back
+// to a fresh redactor without the secrets learned by the journal.
 export function journalCopy(event, acknowledgement){
   const redact=acknowledgementRedactors.get(acknowledgement)??createRedactor().redact;
   const cleaned=redact(event,{preserveJsonText:true});
-  if(cleaned?.type==='redaction_failure')throw Error('Node target evidence could not be redacted');
+  if(cleaned?.type==='redaction_failure')throw Error('Execution evidence could not be redacted');
   return cleaned;
 }
 

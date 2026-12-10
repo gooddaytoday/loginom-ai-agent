@@ -763,8 +763,8 @@ test('the journaled SOAP configure step carries no connection secret',async t=>{
    cleanup_complete:true,effect_possible:true,output:{verified:true,cleanup_complete:true,effect_possible:true,configuration:{verified:true}}})},
   {document_id:'document',workflow_ref:request.workflow_ref,node:ref,deadline:Date.now()+5000},'configure',makeSoapWizardCode,parameters,
   {targetOrigin:'https://app.loginom.ai',targetBuild:'7.4.2'},'soap');
- // Observed in the stage-3 access kit: the raw settings fail the durable prepare check.
- await assert.rejects(run({id:'raw'},soap),/SOAP step was not durably prepared/);
+ await assert.rejects(run({id:'raw'},soap),{message:'SOAP step action must not contain connection secrets'});
+ await assert.rejects(readFile(join(directory,'execution-events.jsonl'),'utf8'),{code:'ENOENT'});
  const settings=soapConfigureSettings(soap);
  assert.deepEqual(settings.connection.operation_auth,{mode:'basic',username:'lab-user'});
  assert.equal(soap.connection.operation_auth.secret,'Configure-Pass-51ab');

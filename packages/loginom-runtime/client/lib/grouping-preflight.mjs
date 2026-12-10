@@ -237,8 +237,8 @@ export async function preflightGroupingSource(options,ctx,config){
  const returned=await closeNodeSchemaPreview(options,channel,preview,binding,port,{label:'grouping'});
  const proof={verified:true,cleanup_complete:true,settings_changed:false,source:input.source,port:input.output,schema:fields,preview:preview.node_preview_schema,node_context:returned.prepared_node_context,parameters_valid:!error,
   ...(admission?{managed_javascript_source:{source_operation_id:admission.source_operation_id,execution_id:admission.execution_id}}:{})};
- const saved=await onRecord({phase:'grouping_preflight_completed',operation_id:operation.id,proof});
- need(saved?.phase==='grouping_preflight_completed'&&JSON.stringify(saved.proof)===JSON.stringify(proof),'Grouping preflight was not durably acknowledged');
+ const event={phase:'grouping_preflight_completed',operation_id:operation.id,proof};
+ need(acknowledged(await onRecord(event),event),'Grouping preflight was not durably acknowledged');
  delete operation.groupingPreview;
  if(error){error.nodePhaseRefusal={phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true};throw error;}
  return proof;

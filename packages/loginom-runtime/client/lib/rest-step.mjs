@@ -12,7 +12,7 @@ export async function runRestStep(options,ctx,kind,makeCode,parameters,config,pr
  const name=protocol.toUpperCase();
  // SOAP credentials are supplied separately to the connection procedure.
  if(protocol==='soap'&&[parameters.connection?.wsdl_auth,parameters.connection?.operation_auth].some(auth=>auth&&Object.hasOwn(auth,'secret')))
-  throw Error(name+' step was not durably prepared');
+  throw Error('SOAP step action must not contain connection secrets');
  const action={verb:protocol+'_'+kind,...parameters};
  const signature=createHash('sha256').update(JSON.stringify([id,action,ctx.document_id,ctx.workflow_ref,ctx.node??null])).digest('hex');
  const entry=async(phase,value,message)=>{

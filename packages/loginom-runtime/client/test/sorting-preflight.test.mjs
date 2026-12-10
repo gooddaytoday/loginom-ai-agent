@@ -1,5 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {mkdtemp,readFile,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {createExecutionJournal} from '../lib/execution-journal.mjs';
+import {preflightGroupingSource} from '../lib/grouping-preflight.mjs';
 import {preflightSortingSource} from '../lib/sorting-preflight.mjs';
 import {preflightCalculatorSource} from '../lib/calculator-preflight.mjs';
 import {preflightTabularSource} from '../lib/sorting-preflight.mjs';
@@ -70,6 +75,32 @@ test('LAB-894 Calculator table preflight leaves the explicit W1 mapping to its o
  assert.equal(proof.parameters_valid,true);assert.deepEqual(proof.schema,f.fields);
  assert.deepEqual(f.request,before);assert.equal(f.preview,false);
  assert.equal(f.events.at(-1).phase,'calculator_preflight_completed');
+});
+
+for(const [phase,preflight,parameters] of [
+ ['grouping_preflight_completed',preflightGroupingSource,{
+  group_by:[{kind:'input_field',name:'Client'}],
+  measures:[{field:{kind:'input_field',name:'AmountUSD'},function:'sum',name:'Total',label:'Total'}],
+ }],
+ ['sorting_preflight_completed',preflightSortingSource,{keys:[{field:{kind:'input_field',name:'AmountUSD'},direction:'DESC'}]}],
+]) test(phase+' accepts a durable proof redacted with a previously learned secret',async t=>{
+ const directory=await mkdtemp(join(tmpdir(),'dock-preflight-journal-'));
+ t.after(()=>rm(directory,{recursive:true,force:true}));
+ const record=createExecutionJournal({directory,metadata:{}}),f=mappedSourceFixture();
+ const secret='Customer ledger label';
+ await record({phase:'node_apply_prepared',request:{parameters:{soap:{connection:{wsdl_auth:{secret}}}}}});
+ f.fields[0].label=secret;
+ f.request.parameters=parameters;
+ f.request.mappings=[];
+ f.options.onRecord=record;
+ const proof=await preflight(f.options,{deadline:f.options.operation.deadline},f.config);
+ assert.equal(proof.parameters_valid,true);
+ assert.equal(proof.schema[0].label,secret);
+ assert.equal(f.preview,false);
+ const lines=(await readFile(join(directory,'execution-events.jsonl'),'utf8')).trim().split('\n').map(line=>JSON.parse(line));
+ const completed=lines.at(-1);
+ assert.equal(completed.phase,phase);
+ assert.equal(completed.proof.schema[0].label,'[redacted]');
 });
 
 for(const kind of ['variables','control'])test('table preflight selects its own port after '+kind+' mapping',async()=>{
