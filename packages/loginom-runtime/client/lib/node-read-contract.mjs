@@ -139,7 +139,16 @@ export function buildNodeReadRequest(args,source,{saves=[]}={}){
  const readSchemas=schemas.filter(p=>ports.includes(p.port)).map(entry=>{
   const proofs=ownedOutput?output.ports.filter(p=>p.port===entry.port):[];
   const proof=proofs[0];
-  return proofs.length===1&&proof.fresh===true&&proof.freshness_basis==='completed_execution_port_source'
+  const fullNative=proofs.length===1&&proof.freshness_basis===undefined&&proof.port===0
+   &&proof.exact_table?.complete===true&&proof.read_coverage?.table_complete===true
+   &&proof.cell_precision?.cells==='exact_native'&&proof.cell_precision.temporal==='native_serial_only'
+   &&proof.read_consistency?.kind==='observed_local'&&proof.read_consistency.changed===false
+   &&proof.read_consistency.exclusive_operation===true&&proof.read_consistency.stability_basis==='owned_static_completed_fixture'
+   &&proof.binding?.document_id===node.node.document_id&&proof.binding.workflow_id===node.node.workflow_id
+   &&proof.binding.node_id===node.node.node_id&&proof.binding.port_guid===proof.port_guid
+   &&proof.binding.execution?.status==='completed'&&proof.binding.execution.execution_id===execution.execution_id;
+  return proofs.length===1&&proof.fresh===true
+    &&(proof.freshness_basis==='completed_execution_port_source'||fullNative)
     &&proof.execution_id===execution.execution_id&&typeof proof.port_guid==='string'&&proof.port_guid.length>0
    ?{...entry,port_guid:proof.port_guid}:entry;
  });

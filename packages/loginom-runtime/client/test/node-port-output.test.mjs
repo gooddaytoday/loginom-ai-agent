@@ -833,3 +833,39 @@ test('Read passes only the requested port GUID from an owned completed source to
   else assert.equal(build(foreign).parameters.schemas[0].port_guid,undefined);
  }
 });
+
+test('Read preserves port GUID from verified full native Collapse receipts and refuses foreign native bindings',async()=>{
+ const f=fixture();let accesses=0;
+ f.port.data.get_Output=async()=>{accesses++;return f.output;};
+ const nativePort=guid=>({port:0,port_guid:guid,fresh:true,execution_id:execution.execution_id,
+  schema:[{name:'I',label:'I',type:'integer'}],exact_table:{rows:[],complete:true},
+  read_coverage:{cells_read:0,rows_read:0,columns_read:1,table_complete:true},
+  cell_precision:{cells:'exact_native',temporal:'native_serial_only'},
+  read_consistency:{kind:'observed_local',changed:false,exclusive_operation:true,stability_basis:'owned_static_completed_fixture',atomic_snapshot:false,unobserved_aba_excluded:false},
+  binding:{read_id:'read-1',document_id:f.binding.node.document_id,workflow_id:f.binding.node.workflow_id,package_id:'pkg',node_id:f.binding.node.node_id,port_guid:guid,
+   execution:{status:'completed',execution_id:execution.execution_id}}});
+ const source={parameters:{operation_id:'source',document_id:'doc',workflow_ref:f.binding.workflow_ref,
+  target:{kind:'existing',type:'transform.collapse',ref:f.binding.node}},outcome:{status:'SUCCEEDED',cleanup_complete:true,
+  output:{operation_id:'source',node:f.binding.node,cleanup_complete:true,execution,
+   output:{evidence_ref:'source:read',execution_id:execution.execution_id,ports:[nativePort(siblingGuid)]}}}};
+ const build=(s,extra={})=>buildNodeReadRequest({operation_id:'read',source_operation_id:'source',read:{ports:[0]},...extra},s);
+ const operation={id:'read',parameters:build(source),deadline:Date.now()+10000,action:{action_key:'node.apply',revision:'1'}};
+ const channel=createNodeProcedure({operation,preparedNodeContext:f.binding,targetOrigin:'http://example.test',targetBuild:'7.4.2',
+  execute:code=>vm.runInNewContext('('+code+')')(f.page),record:async event=>event});
+ await assert.rejects(channel.readOutputPort(readFirst),error=>error.code==='NODE_OUTPUT_READ_REFUSED'&&/port_binding_changed/.test(error.message));
+ assert.equal(accesses,0);
+ source.outcome.output.output.ports=[nativePort(portGuid)];
+ operation.parameters=build(source);
+ assert.equal((await channel.readOutputPort(readFirst)).output.port_guid,portGuid);
+ assert.equal(accesses,1);
+ assert.equal(build(source,{execution:'execute'}).parameters.schemas[0].port_guid,undefined);
+ for(const mutate of [p=>p.freshness_basis='grid',p=>p.exact_table.complete=false,p=>p.read_coverage.table_complete=false,
+  p=>p.cell_precision.cells='display',p=>p.cell_precision.temporal='civil',p=>p.read_consistency.kind='remote',
+  p=>p.read_consistency.changed=true,p=>p.read_consistency.exclusive_operation=false,
+  p=>p.read_consistency.stability_basis='external',p=>p.binding.document_id='other',p=>p.binding.workflow_id='other',
+  p=>p.binding.node_id='neighbour',p=>p.binding.port_guid=siblingGuid,p=>p.binding.execution.status='running',
+  p=>p.binding.execution.execution_id='old',p=>delete p.binding]){
+  const bad=structuredClone(source);mutate(bad.outcome.output.output.ports[0]);
+  assert.equal(build(bad).parameters.schemas[0].port_guid,undefined);
+ }
+});
