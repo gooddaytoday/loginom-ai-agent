@@ -421,7 +421,7 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
       '[data-tid$=";WizrdMCF;ImportTextFileParamsWizard;ColumnDefsTuning;seReadRowCount"]','[data-tid$=";WizrdMCF;ImportTextFileParamsWizard;ColumnDefsTuning;seReadRowCount"] input',
       ...['edtMultipleDelimiters;ValueControl','edtMultipleDelimiters;ValueControl;InputEl','edtMultipleDelimiters;ValueControl;DisplayEl'].map(name=>'[data-tid$=";WizrdMCF;ImportTextFileParamsWizard;'+name+'"]'),
       ...['SwitchButton','VariableControl','VariableControl;trg_picker','VariableControl;boundlist'].flatMap(name=>{const owner='[data-tid$=";WizrdMCF;ImportTextFilePreviewWizard;edtFileName;'+name+'"]';return [owner,owner+' input',owner+' [data-recordid]'];}),
-      ...['GroupDataWizard;pedSortResult','SortingWizard;SortingColumnCollection;chkLocaleAware'].flatMap(base=>['SwitchButton','VariableControl','VariableControl;trg_picker','VariableControl;boundlist'].flatMap(part=>{const owner='[data-tid$=";WizrdMCF;'+base+';'+part+'"]';return [owner,owner+' input',owner+' [data-recordid]'];})),
+      ...['GroupDataWizard;pedSortResult',studio75Tid?'SortingWizard;chkLocaleAware':'SortingWizard;SortingColumnCollection;chkLocaleAware'].flatMap(base=>['SwitchButton','VariableControl','VariableControl;trg_picker','VariableControl;boundlist'].flatMap(part=>{const owner='[data-tid$=";WizrdMCF;'+base+';'+part+'"]';return [owner,owner+' input',owner+' [data-recordid]'];})),
       ...['edtConnection','edtFileName;ValueControl','edtCodePage;ValueControl','edtRowsToSkip;ValueControl','cbbFileInfoColumnsType;ValueControl','cbbMaxThreadCount;ValueControl'].flatMap(name=>{
         const owner='[data-tid$=";WizrdMCF;ImportTextFilePreviewWizard;'+name+'"]';return [owner,owner+' input',owner+' textarea'];}),
       '[data-tid$=";WizrdMCF;ImportTextFilePreviewWizard;cntConnection"]',
@@ -2395,7 +2395,7 @@ function readRenderedInputMapping(observation) {
       }
     }
     if(wizard.status==='observed'&&wizard.stage==='sorting'){
-      const ownerTid=wizard.root_tid+';SortingWizard;SortingColumnCollection;cbxMaxThreadCount;ValueControl';
+      const ownerTid=wizard.root_tid+';SortingWizard;'+(studio75Tid?'':'SortingColumnCollection;')+'cbxMaxThreadCount;ValueControl';
       // The boundlist is an observation root; its exact native owner is outside that subtree.
       const owners=[...document.querySelectorAll('[data-tid='+JSON.stringify(ownerTid)+']')],inputs=owners.length===1?[...owners[0].querySelectorAll('input')].filter(visible):[];
       if(owners.length===1&&inputs.length===1&&wizardForms[0].contains(owners[0])&&enabled(inputs[0])&&!sensitive(owners[0])&&!sensitive(inputs[0])){
@@ -2941,7 +2941,7 @@ function readRenderedInputMapping(observation) {
     // Filter rows and their child delete/check icons retain the native record
     // identity in their signature, even when Loginom reuses a cell test ID.
     const booleanBindingCells=new Map();
-    const booleanBindingBase=wizard.stage==='grouping'?wizard.root_tid+';GroupDataWizard;pedSortResult':wizard.stage==='sorting'?wizard.root_tid+';SortingWizard;SortingColumnCollection;chkLocaleAware':null;
+    const booleanBindingBase=wizard.stage==='grouping'?wizard.root_tid+';GroupDataWizard;pedSortResult':wizard.stage==='sorting'?wizard.root_tid+';SortingWizard;'+(studio75Tid?'':'SortingColumnCollection;')+'chkLocaleAware':null;
     if(booleanBindingBase){
       const es=(tids.get(booleanBindingBase+';VariableControl')??[]).filter(e=>wizardForms[0].contains(e)&&visible(e));
       const c=es.length===1?globalThis.Ext?.getCmp?.(es[0].id):null,picker=c?.picker,store=c?.getStore?.(),rows=store?.getData?.()?.items;
@@ -3388,7 +3388,7 @@ function readRenderedInputMapping(observation) {
       for(const row of rows){const index=Number(row.getAttribute('data-recordindex')),r=records[index],d=r?.data;
         if(!Number.isSafeInteger(index)||index<0||!r?.isModel||typeof d?.Name!=='string'||!d.Name||row.getAttribute('data-recordid')!==String(r.internalId)||row.getAttribute('data-boundview')!==grid.id)continue;
         for(const [column,part] of role==='available'?[['colFieldDisplayName_','field']]:[['colSortDisplayName_','field'],['colSortDirection_','direction'],['colCaseSensitive_','case'],['colActionDelete_','delete']]){
-          const cells=[...row.querySelectorAll('[data-tid]')].filter(e=>getTid(e)===base+column+d.Name);
+          const cells=[...row.querySelectorAll('[data-tid]')].filter(e=>getTid(e)===base+column+(studio75Tid?formatDataTid(d.Name):d.Name));
           if(cells.length!==1||!visible(cells[0])||sensitive(cells[0]))continue;
           if(part==='case'&&![5,6].includes(d.DataType))continue;
           const targets=part==='field'?[cells[0]]:[...cells[0].querySelectorAll('img[role="button"]')];

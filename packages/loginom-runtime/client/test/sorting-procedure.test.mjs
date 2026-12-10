@@ -36,18 +36,19 @@ test('lost Sorting initial Next reply is never replayed',async()=>{
  const f=inputColumnsFixture(()=>{},true);await assert.rejects(f.run(),/Lost Next reply/);assert.equal(f.actions.length,1);
 });
 
-function fixture({newNode=false,locale=true}={}) {
+function fixture({newNode=false,locale=true,build='7.4.2',optionPrefix}={}) {
  const fields=[{name:'Amount',label:'Сумма',type:'real'},{name:'Name',label:'Имя',type:'string'}];
  const node_context={verified:true,document_id:'doc',workflow_id:'flow',node_id:'sort',surface:'wizard'};
  const configuration={verified:true,node_context,input_fields:fields,keys:[{...fields[0],record_id:'a',order:0,direction:'ASC'}],selections:{selected:[]},options:{chkLocaleAware:{value:locale,switch_pressed:false},chkBufferWhole:{value:false},cbxMaxThreadCount:{value:0,switch_pressed:false}}};
+ const optBase=optionPrefix??('root;SortingWizard;'+(build==='7.5.0-beta+build.8672'?'':'SortingColumnCollection;'));
  const gestures=[];const flags={};
- const snapshot=()=>({prepared_node_context:{...node_context,...(flags.foreignPicker&&flags.pickerOpen?{node_id:'foreign'}:{})},wizard:{stage:'sorting',root_tid:'root',settings:{fields:{max_threads:{status:'observed',truncated:false,value:String(configuration.options.cbxMaxThreadCount.value),owner_ref:flags.foreignCommitOwner&&flags.uncommittedAuto?'foreign':'max-owner',input_ref:'max-input'}}}},node_sorting:{...structuredClone(configuration),...(flags.pickerOpen&&flags.openChoiceUnknown||flags.uncommittedAuto?{verified:false,reason:'sorting_option'}:{})},ui:{elements:[
+ const snapshot=()=>({loginom_build:build,prepared_node_context:{...node_context,...(flags.foreignPicker&&flags.pickerOpen?{node_id:'foreign'}:{})},wizard:{stage:'sorting',root_tid:'root',settings:{fields:{max_threads:{status:'observed',truncated:false,value:String(configuration.options.cbxMaxThreadCount.value),owner_ref:flags.foreignCommitOwner&&flags.uncommittedAuto?'foreign':'max-owner',input_ref:'max-input'}}}},node_sorting:{...structuredClone(configuration),...(flags.pickerOpen&&flags.openChoiceUnknown||flags.uncommittedAuto?{verified:false,reason:'sorting_option'}:{})},ui:{elements:[
   ...configuration.keys.flatMap(k=>['field','direction','delete',...(k.type==='string'?['case']:[])].map(part=>({ref:k.name+':'+part,tid:part,sorting_field:{field_key:k.name,record_id:k.record_id,role:'selected',part},allowed_actions:['click']}))),
   ...configuration.input_fields.filter(f=>!configuration.keys.some(k=>k.name===f.name)).map(f=>({ref:f.name+':available',tid:'available',sorting_field:{field_key:f.name,record_id:'input-'+f.name,role:'available',part:'field'},allowed_actions:['click']})),
   {ref:'max-input',tid:null,allowed_actions:['press']},
-  {ref:'threads',tid:'root;SortingWizard;SortingColumnCollection;cbxMaxThreadCount;ValueControl;trg_picker',allowed_actions:['click']},
-  ...[0,1,2,4,8,16,32].map(n=>({ref:'threads:'+n,tid:'root;SortingWizard;SortingColumnCollection;cbxMaxThreadCount;ValueControl;boundlist;'+(n||'Автоопределение'),label:n?String(n):'Автоопределение',wizard_combo:{kind:'option',label:n?String(n):'Автоопределение',field:{scope:'sorting',name:'max_threads',owner_ref:'max-owner',input_ref:'max-input'}},allowed_actions:['select_wizard_option']})),
-  {ref:'locale',tid:'root;SortingWizard;SortingColumnCollection;chkLocaleAware;ValueControl;DisplayEl',allowed_actions:['set_checked']}
+  {ref:'threads',tid:optBase+'cbxMaxThreadCount;ValueControl;trg_picker',allowed_actions:['click']},
+  ...[0,1,2,4,8,16,32].map(n=>({ref:'threads:'+n,tid:optBase+'cbxMaxThreadCount;ValueControl;boundlist;'+(n||'Автоопределение'),label:n?String(n):'Автоопределение',wizard_combo:{kind:'option',label:n?String(n):'Автоопределение',field:{scope:'sorting',name:'max_threads',owner_ref:'max-owner',input_ref:'max-input'}},allowed_actions:['select_wizard_option']})),
+  {ref:'locale',tid:optBase+'chkLocaleAware;ValueControl;DisplayEl',allowed_actions:['set_checked']}
  ]}});
  const channel={observe:async spec=>{const s=snapshot();if(!spec.ready(s))throw Error('Readiness refused');return s;},perform:async spec=>{
   const action=spec.resolve(snapshot());gestures.push(action);
@@ -204,4 +205,13 @@ test('sorting commits native zero with Tab before requesting the strict literal 
  assert.deepEqual(f.gestures.map(a=>[a.verb,a.ref,a.key]),[['click','threads',undefined],['select_wizard_option','threads:0',undefined],['press','max-input','Tab']]);
  const g=fixture();g.configuration.options.cbxMaxThreadCount.value=2;g.flags.autoNeedsCommit=true;g.flags.foreignCommitOwner=true;
  await assert.rejects(g.run({max_threads:0}),/Readiness/);assert.equal(g.gestures.some(a=>a.verb==='press'),false);
+});
+test('sorting configures locale and max_threads via SortingWizard option TIDs on Studio 7.5 and refuses cross-version TIDs',async()=>{
+ const f=fixture({build:'7.5.0-beta+build.8672'});
+ const r=await f.run({compare_with_locale:false,max_threads:4});
+ assert.equal(r.configuration.options.chkLocaleAware.value,false);
+ assert.equal(r.configuration.options.cbxMaxThreadCount.value,4);
+ assert.deepEqual(f.gestures.map(a=>[a.verb,a.ref]),[['set_checked','locale'],['click','threads'],['select_wizard_option','threads:4']]);
+ await assert.rejects(fixture({build:'7.5.0-beta+build.8672',optionPrefix:'root;SortingWizard;SortingColumnCollection;'}).run({compare_with_locale:false}),/Sorting locale control unavailable/);
+ await assert.rejects(fixture({build:'7.4.2',optionPrefix:'root;SortingWizard;'}).run({max_threads:4}),/Sorting maximum picker unavailable/);
 });

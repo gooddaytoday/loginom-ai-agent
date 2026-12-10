@@ -123,3 +123,15 @@ test('browser boolean reader requires one visible owned selected native record a
  assert.equal(read().value,false);assert.equal(read().name,'Flag');
  rows.push(record);assert.equal(read(),null);rows.pop();element.owned=false;assert.equal(read(),null);
 });
+test('sorting boolean binding uses SortingWizard;chkLocaleAware on Studio 7.5 and refuses legacy prefix',async()=>{
+ const f=booleanFixture('transform.sorting');
+ const runWith=async(build,tid)=>{
+  const actions=[],state={loginom_build:build,wizard:{stage:'sorting',root_tid:'owned',root_ref:'wizard'},node_sorting:{verified:true},ui:{elements:[{tid:tid+';SwitchButton',ref:'switch',allowed_actions:['click']}]}};
+  const channel={observe:async s=>{assert.ok(s.ready(state));return state;},perform:async s=>{actions.push(s.resolve(state));throw Error('OWNED_PICKER');}};
+  await assert.rejects(configureBooleanBinding(channel,{type:'transform.sorting',bindings:[f.binding],bindingMapping:f.mapping,bindingSource:f.proof}),tid===(build==='7.5.0-beta+build.8672'?'owned;SortingWizard;chkLocaleAware':'owned;SortingWizard;SortingColumnCollection;chkLocaleAware')?/OWNED_PICKER/:/Owned variable binding control unavailable/);
+  return actions;
+ };
+ assert.deepEqual(await runWith('7.5.0-beta+build.8672','owned;SortingWizard;chkLocaleAware'),[{verb:'click',ref:'switch'}]);
+ assert.deepEqual(await runWith('7.5.0-beta+build.8672','owned;SortingWizard;SortingColumnCollection;chkLocaleAware'),[]);
+ assert.deepEqual(await runWith('7.4.2','owned;SortingWizard;chkLocaleAware'),[]);
+});

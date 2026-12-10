@@ -65,20 +65,21 @@ export async function configureSorting(channel,p,{newNode=false,bound=false}={})
    }
   }
  }
+ const optionBase=s=>s.wizard.root_tid+';SortingWizard;'+(s.loginom_build==='7.5.0-beta+build.8672'?'':'SortingColumnCollection;');
  const locale=p.compare_with_locale??(newNode?true:baseline.options.chkLocaleAware.value);
  let s=await observe('sorting locale before change');need(bound||!s.node_sorting.options.chkLocaleAware.switch_pressed,'Variable-driven sorting locale unsupported');
  if(!bound&&s.node_sorting.options.chkLocaleAware.value!==locale){
-  await channel.perform({condition:'set sorting locale explicitly',initialObservation:s,ready,identity:()=>({locale}),resolve:s=>{const es=s.ui.elements.filter(e=>e.tid===s.wizard.root_tid+';SortingWizard;SortingColumnCollection;chkLocaleAware;ValueControl;DisplayEl'&&e.allowed_actions.includes('set_checked'));need(es.length===1,'Sorting locale control unavailable');return {verb:'set_checked',ref:es[0].ref,checked:locale};}});
+  await channel.perform({condition:'set sorting locale explicitly',initialObservation:s,ready,identity:()=>({locale}),resolve:s=>{const es=s.ui.elements.filter(e=>e.tid===optionBase(s)+'chkLocaleAware;ValueControl;DisplayEl'&&e.allowed_actions.includes('set_checked'));need(es.length===1,'Sorting locale control unavailable');return {verb:'set_checked',ref:es[0].ref,checked:locale};}});
  }
  if(p.max_threads!==undefined){
   s=await observe('sorting maximum before change');
   need(s.node_sorting.options.cbxMaxThreadCount.switch_pressed===false,'Variable-driven sorting maximum unsupported');
   if(s.node_sorting.options.cbxMaxThreadCount.value!==p.max_threads){
-   const tid=s.wizard.root_tid+';SortingWizard;SortingColumnCollection;cbxMaxThreadCount;ValueControl';
+   const tid=s=>optionBase(s)+'cbxMaxThreadCount;ValueControl';
    await channel.perform({condition:'open sorting maximum choices',initialObservation:s,ready,identity:s=>s.prepared_node_context,
-    resolve:s=>{const es=s.ui.elements.filter(e=>e.tid===tid+';trg_picker'&&e.allowed_actions.includes('click'));need(es.length===1,'Sorting maximum picker unavailable');return {verb:'click',ref:es[0].ref};}});
+    resolve:s=>{const es=s.ui.elements.filter(e=>e.tid===tid(s)+';trg_picker'&&e.allowed_actions.includes('click'));need(es.length===1,'Sorting maximum picker unavailable');return {verb:'click',ref:es[0].ref};}});
    const label=p.max_threads===0?'Автоопределение':String(p.max_threads);
-   const choice=s=>s.ui.elements.filter(e=>e.tid===tid+';boundlist;'+label&&e.wizard_combo?.kind==='option'
+   const choice=s=>s.ui.elements.filter(e=>e.tid===tid(s)+';boundlist;'+label&&e.wizard_combo?.kind==='option'
     &&e.wizard_combo.field.scope==='sorting'&&e.wizard_combo.field.name==='max_threads'&&e.wizard_combo.label===label&&e.allowed_actions.includes('select_wizard_option'));
    // An expanded native combo can temporarily return null; keep the scalar reader strict.
    // The option still needs the same verified wizard/node and exact combo owner.
