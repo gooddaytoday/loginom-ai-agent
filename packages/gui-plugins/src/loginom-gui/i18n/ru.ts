@@ -476,6 +476,7 @@ export default {
   "component.autocorrelation": "Автокорреляция",
   "component.corranalysis": "Корреляционный анализ",
   "component.restclient": "REST-запрос",
+  "component.wsdlclient": "SOAP-запрос",
   "component.linregression": "Линейная регрессия",
   "component.clusterization": "Кластеризация",
   "component.crosstab": "Кросс-таблица",

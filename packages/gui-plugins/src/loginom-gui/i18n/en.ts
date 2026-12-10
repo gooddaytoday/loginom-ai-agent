@@ -470,6 +470,7 @@ export default {
   "component.autocorrelation": "Autocorrelation",
   "component.corranalysis": "Correlation analysis",
   "component.restclient": "REST request",
+  "component.wsdlclient": "SOAP request",
   "component.linregression": "Linear regression",
   "component.clusterization": "Clustering",
   "component.crosstab": "Cross table",

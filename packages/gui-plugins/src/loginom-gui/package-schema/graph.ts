@@ -258,6 +258,7 @@ const components = [
   ["autocorrelation", "research.auto_correlation"],
   ["corranalysis", "research.corr_analysis"],
   ["restclient", "integration.rest_request"],
+  ["wsdlclient", "integration.soap_request"],
   ["linregression", "datamining.lin_regression"],
   ["clusterization", "datamining.clustering"],
   ["crosstab", "transform.cross_table"],
