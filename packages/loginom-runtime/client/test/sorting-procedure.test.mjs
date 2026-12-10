@@ -40,16 +40,20 @@ function fixture({newNode=false,locale=true,build='7.4.2',optionPrefix}={}) {
  const fields=[{name:'Amount',label:'Сумма',type:'real'},{name:'Name',label:'Имя',type:'string'}];
  const node_context={verified:true,document_id:'doc',workflow_id:'flow',node_id:'sort',surface:'wizard'};
  const configuration={verified:true,node_context,input_fields:fields,keys:[{...fields[0],record_id:'a',order:0,direction:'ASC'}],selections:{selected:[]},options:{chkLocaleAware:{value:locale,switch_pressed:false},chkBufferWhole:{value:false},cbxMaxThreadCount:{value:0,switch_pressed:false}}};
- const optBase=optionPrefix??('root;SortingWizard;'+(build==='7.5.0-beta+build.8672'?'':'SortingColumnCollection;'));
+ const optBase=s=>optionPrefix??(s.rootTid+';SortingWizard;'+(build==='7.5.0-beta+build.8672'?'':'SortingColumnCollection;'));
  const gestures=[];const flags={};
- const snapshot=()=>({loginom_build:build,prepared_node_context:{...node_context,...(flags.foreignPicker&&flags.pickerOpen?{node_id:'foreign'}:{})},wizard:{stage:'sorting',root_tid:'root',settings:{fields:{max_threads:{status:'observed',truncated:false,value:String(configuration.options.cbxMaxThreadCount.value),owner_ref:flags.foreignCommitOwner&&flags.uncommittedAuto?'foreign':'max-owner',input_ref:'max-input'}}}},node_sorting:{...structuredClone(configuration),...(flags.pickerOpen&&flags.openChoiceUnknown||flags.uncommittedAuto?{verified:false,reason:'sorting_option'}:{})},ui:{elements:[
+ const snapshot=()=>{
+  const rootTid=flags.replacedWizard&&flags.pickerOpen?'root-2':'root';
+  const ownerRef=flags.replacedFieldOwner&&flags.pickerOpen?'max-owner-2':'max-owner';
+  const base=optBase({rootTid});
+  return {loginom_build:build,prepared_node_context:{...node_context,...(flags.foreignPicker&&flags.pickerOpen?{node_id:'foreign'}:{})},wizard:{stage:'sorting',root_tid:rootTid,root_ref:flags.replacedWizard&&flags.pickerOpen?'wizard-2':'wizard-1',settings:{fields:{max_threads:{status:'observed',truncated:false,value:String(configuration.options.cbxMaxThreadCount.value),owner_ref:flags.foreignCommitOwner&&flags.uncommittedAuto?'foreign':ownerRef,input_ref:'max-input'}}}},node_sorting:{...structuredClone(configuration),...(flags.pickerOpen&&flags.openChoiceUnknown||flags.uncommittedAuto?{verified:false,reason:'sorting_option'}:{})},ui:{elements:[
   ...configuration.keys.flatMap(k=>['field','direction','delete',...(k.type==='string'?['case']:[])].map(part=>({ref:k.name+':'+part,tid:part,sorting_field:{field_key:k.name,record_id:k.record_id,role:'selected',part},allowed_actions:['click']}))),
   ...configuration.input_fields.filter(f=>!configuration.keys.some(k=>k.name===f.name)).map(f=>({ref:f.name+':available',tid:'available',sorting_field:{field_key:f.name,record_id:'input-'+f.name,role:'available',part:'field'},allowed_actions:['click']})),
   {ref:'max-input',tid:null,allowed_actions:['press']},
-  {ref:'threads',tid:optBase+'cbxMaxThreadCount;ValueControl;trg_picker',allowed_actions:['click']},
-  ...[0,1,2,4,8,16,32].map(n=>({ref:'threads:'+n,tid:optBase+'cbxMaxThreadCount;ValueControl;boundlist;'+(n||'Автоопределение'),label:n?String(n):'Автоопределение',wizard_combo:{kind:'option',label:n?String(n):'Автоопределение',field:{scope:'sorting',name:'max_threads',owner_ref:'max-owner',input_ref:'max-input'}},allowed_actions:['select_wizard_option']})),
-  {ref:'locale',tid:optBase+'chkLocaleAware;ValueControl;DisplayEl',allowed_actions:['set_checked']}
- ]}});
+  {ref:'threads',tid:base+'cbxMaxThreadCount;ValueControl;trg_picker',allowed_actions:['click']},
+  ...[0,1,2,4,8,16,32].map(n=>({ref:'threads:'+n,tid:base+'cbxMaxThreadCount;ValueControl;boundlist;'+(n||'Автоопределение'),label:n?String(n):'Автоопределение',wizard_combo:{kind:'option',label:n?String(n):'Автоопределение',field:{scope:'sorting',name:'max_threads',owner_ref:ownerRef,input_ref:'max-input'}},allowed_actions:['select_wizard_option']})),
+  {ref:'locale',tid:base+'chkLocaleAware;ValueControl;DisplayEl',allowed_actions:['set_checked']}
+ ]}};};
  const channel={observe:async spec=>{const s=snapshot();if(!spec.ready(s))throw Error('Readiness refused');return s;},perform:async spec=>{
   const action=spec.resolve(snapshot());gestures.push(action);
   if(flags.failBeforeGesture)throw Error('ownership changed before gesture');
@@ -214,4 +218,9 @@ test('sorting configures locale and max_threads via SortingWizard option TIDs on
  assert.deepEqual(f.gestures.map(a=>[a.verb,a.ref]),[['set_checked','locale'],['click','threads'],['select_wizard_option','threads:4']]);
  await assert.rejects(fixture({build:'7.5.0-beta+build.8672',optionPrefix:'root;SortingWizard;SortingColumnCollection;'}).run({compare_with_locale:false}),/Sorting locale control unavailable/);
  await assert.rejects(fixture({build:'7.4.2',optionPrefix:'root;SortingWizard;'}).run({max_threads:4}),/Sorting maximum picker unavailable/);
+ for(const build of ['7.4.2','7.5.0-beta+build.8672'])for(const flag of ['replacedWizard','replacedFieldOwner']){
+  const g=fixture({build});g.flags[flag]=true;
+  await assert.rejects(g.run({max_threads:4}),/Readiness/);
+  assert.deepEqual(g.gestures.map(a=>[a.verb,a.ref]),[['click','threads']]);
+ }
 });

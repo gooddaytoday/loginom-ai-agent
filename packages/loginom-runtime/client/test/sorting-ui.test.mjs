@@ -74,7 +74,8 @@ test('sorting maximum picker and FormatDataTid field cells bind on Studio 7.5 wh
  page.add('td','MF;TF-1;WizrdMCF;SortingWizard;SortingColumnCollection;colFieldDisplayName_Total_Net','Total-Net',{x:10,y:50,width:120,height:20},row);
  const record={isModel:true,internalId:'rec-1',data:{Name:'Total-Net',DisplayName:'Total-Net',DataType:3}};
  const store={$className:'Ext.data.ChainedStore',isLoading:()=>false,getData:()=>({items:[record]})};
- const bindOwner=page.add('div','MF;TF-1;WizrdMCF;SortingWizard;chkLocaleAware;VariableControl','',{x:10,y:100,width:120,height:20},form);
+ const collection=page.document.querySelectorAll('[data-tid="MF;TF-1;WizrdMCF;SortingWizard;SortingColumnCollection"]')[0];
+ const bindOwner=page.add('div','MF;TF-1;WizrdMCF;SortingWizard;chkLocaleAware;VariableControl','',{x:10,y:100,width:120,height:20},collection);
  bindOwner.id='sort-bind-75';bindOwner.attrs.id='sort-bind-75';
  const bindList=page.add('div','MF;TF-1;WizrdMCF;SortingWizard;chkLocaleAware;VariableControl;boundlist','',{x:10,y:130,width:120,height:30},form);
  const bindRow=page.add('li',null,'Flag',{x:10,y:130,width:120,height:20},bindList);bindRow.attrs['data-recordid']='var-1';bindRow.attrs.role='option';
@@ -101,4 +102,29 @@ test('sorting maximum picker and FormatDataTid field cells bind on Studio 7.5 wh
  const stale74=await fixture({build:'7.4.2',optionBase:'MF;TF-1;WizrdMCF;SortingWizard'}).page.observe();
  assert.equal(stale74.wizard.settings,undefined);
  assert.equal(stale74.ui.elements.some(e=>e.wizard_combo?.kind==='option'),false);
+});
+test('Studio 7.5 refuses sorting max_threads and boolean binding controls outside SortingColumnCollection',async()=>{
+ const {page,fields}=fixture({build:'7.5.0-beta+build.8672'});
+ const form=page.document.querySelectorAll('[data-tid="MF;TF-1;WizrdMCF"]')[0];
+ const snapshot=await page.observe();
+ const option=snapshot.ui.elements.find(e=>e.wizard_combo?.kind==='option');assert.ok(option);
+ // Move cbxMaxThreadCount outside SortingColumnCollection (same wizard form, same TID) before act.
+ const property=fields.cbxMaxThreadCount.owner.parentElement;
+ property.remove();form.append(property);
+ const result=await page.execute({mode:'act',operation_id:'test-primitive',expected_build:'7.5.0-beta+build.8672',action:{verb:'select_wizard_option',ref:option.ref},snapshot});
+ assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+ assert.deepEqual(page.events,[]);
+ const detached=await page.observe();
+ assert.equal(detached.wizard.settings,undefined);
+ assert.equal(detached.ui.elements.some(e=>e.wizard_combo?.kind==='option'),false);
+ // A chkLocaleAware VariableControl outside SortingColumnCollection must not bind either.
+ const foreignBind=page.add('div','MF;TF-1;WizrdMCF;SortingWizard;chkLocaleAware;VariableControl','',{x:10,y:100,width:120,height:20},form);
+ foreignBind.id='foreign-bind-75';
+ const foreignList=page.add('div','MF;TF-1;WizrdMCF;SortingWizard;chkLocaleAware;VariableControl;boundlist','',{x:10,y:130,width:120,height:30},form);
+ const foreignRow=page.add('li',null,'Flag',{x:10,y:130,width:120,height:20},foreignList);foreignRow.attrs['data-recordid']='var-1';foreignRow.attrs.role='option';
+ const varRec={internalId:'var-1',get:()=>({DataType:1,DisplayName:'Flag',Index:0}),getFields:()=>[{},{},{getName:()=>'v'}]};
+ const picker={el:{dom:foreignList},getRecord:e=>e===foreignRow?varRec:null};
+ const cmp={el:{dom:foreignBind},picker,getStore:()=>({isLoading:()=>false,getData:()=>({items:[varRec]})})};
+ picker.pickerField=cmp;page.context.Ext={getCmp:id=>id==='foreign-bind-75'?cmp:null};
+ assert.equal((await page.observe()).ui.elements.some(e=>e.boolean_binding),false);
 });

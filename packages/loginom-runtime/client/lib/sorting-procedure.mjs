@@ -69,21 +69,27 @@ export async function configureSorting(channel,p,{newNode=false,bound=false}={})
  const locale=p.compare_with_locale??(newNode?true:baseline.options.chkLocaleAware.value);
  let s=await observe('sorting locale before change');need(bound||!s.node_sorting.options.chkLocaleAware.switch_pressed,'Variable-driven sorting locale unsupported');
  if(!bound&&s.node_sorting.options.chkLocaleAware.value!==locale){
-  await channel.perform({condition:'set sorting locale explicitly',initialObservation:s,ready,identity:()=>({locale}),resolve:s=>{const es=s.ui.elements.filter(e=>e.tid===optionBase(s)+'chkLocaleAware;ValueControl;DisplayEl'&&e.allowed_actions.includes('set_checked'));need(es.length===1,'Sorting locale control unavailable');return {verb:'set_checked',ref:es[0].ref,checked:locale};}});
+  const localeTid=optionBase(s)+'chkLocaleAware;ValueControl;DisplayEl';
+  await channel.perform({condition:'set sorting locale explicitly',initialObservation:s,ready,identity:()=>({locale}),resolve:s=>{const es=s.ui.elements.filter(e=>e.tid===localeTid&&e.allowed_actions.includes('set_checked'));need(es.length===1,'Sorting locale control unavailable');return {verb:'set_checked',ref:es[0].ref,checked:locale};}});
  }
  if(p.max_threads!==undefined){
   s=await observe('sorting maximum before change');
   need(s.node_sorting.options.cbxMaxThreadCount.switch_pressed===false,'Variable-driven sorting maximum unsupported');
   if(s.node_sorting.options.cbxMaxThreadCount.value!==p.max_threads){
-   const tid=s=>optionBase(s)+'cbxMaxThreadCount;ValueControl';
+   const rootTid=s.wizard.root_tid,rootRef=s.wizard.root_ref,initialField=s.wizard?.settings?.fields?.max_threads;
+   need(initialField?.status==='observed'&&typeof initialField.owner_ref==='string'&&typeof initialField.input_ref==='string','Sorting maximum field owner unavailable');
+   const tid=optionBase(s)+'cbxMaxThreadCount;ValueControl';
    await channel.perform({condition:'open sorting maximum choices',initialObservation:s,ready,identity:s=>s.prepared_node_context,
-    resolve:s=>{const es=s.ui.elements.filter(e=>e.tid===tid(s)+';trg_picker'&&e.allowed_actions.includes('click'));need(es.length===1,'Sorting maximum picker unavailable');return {verb:'click',ref:es[0].ref};}});
+    resolve:s=>{const es=s.ui.elements.filter(e=>e.tid===tid+';trg_picker'&&e.allowed_actions.includes('click'));need(es.length===1,'Sorting maximum picker unavailable');return {verb:'click',ref:es[0].ref};}});
    const label=p.max_threads===0?'Автоопределение':String(p.max_threads);
-   const choice=s=>s.ui.elements.filter(e=>e.tid===tid(s)+';boundlist;'+label&&e.wizard_combo?.kind==='option'
-    &&e.wizard_combo.field.scope==='sorting'&&e.wizard_combo.field.name==='max_threads'&&e.wizard_combo.label===label&&e.allowed_actions.includes('select_wizard_option'));
+   const choice=s=>s.ui.elements.filter(e=>e.tid===tid+';boundlist;'+label&&e.wizard_combo?.kind==='option'
+    &&e.wizard_combo.field.scope==='sorting'&&e.wizard_combo.field.name==='max_threads'&&e.wizard_combo.label===label
+    &&e.wizard_combo.field.owner_ref===initialField.owner_ref&&e.wizard_combo.field.input_ref===initialField.input_ref
+    &&e.allowed_actions.includes('select_wizard_option'));
    // An expanded native combo can temporarily return null; keep the scalar reader strict.
    // The option still needs the same verified wizard/node and exact combo owner.
-   const owned=s=>s.wizard?.stage==='sorting'&&s.prepared_node_context?.verified===true
+   const owned=s=>s.wizard?.stage==='sorting'&&s.wizard.root_tid===rootTid&&(rootRef===undefined||s.wizard.root_ref===rootRef)
+    &&s.prepared_node_context?.verified===true
     &&['document_id','workflow_id','node_id'].every(k=>s.prepared_node_context[k]===baseline.node_context[k]);
    const pickerReady=s=>owned(s)&&choice(s).length===1;
    const opened=await channel.observe({condition:'sorting maximum choices',readSorting:true,ready:pickerReady});
