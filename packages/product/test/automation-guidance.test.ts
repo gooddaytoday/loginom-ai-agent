@@ -217,6 +217,7 @@ test("relocated large-file and JavaScript rules stay reachable from the entry", 
   expect(large).toContain("(workflow.md#серверный-источник-и-cache)")
   expect(skill).toMatch(/Use a JavaScript node only[\s\S]*?\(references\/nodes\/programming.javascript.md\)/)
   expect(skill).toContain("Do not remove existing JS nodes automatically")
+  expect(skill).toContain("Never use any custom-code node (including `programming.javascript` and `programming.python`")
   expect(javascript).toMatch(/unknown functions,\s*invalid parameters,\s*transient failure,\s*unavailable terminal\/\s*execute_code and incomplete preview are not gaps/)
 })
 

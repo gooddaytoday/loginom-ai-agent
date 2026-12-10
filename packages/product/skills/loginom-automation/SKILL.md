@@ -224,6 +224,7 @@ Use a JavaScript node only if the user explicitly requests that node or if you h
 operation cannot be expressed as a composition of standard nodes. Read the admission rules in the
 [node file](references/nodes/programming.javascript.md) before choosing JavaScript.
 Do not remove existing JS nodes automatically.
+Never use any custom-code node (including `programming.javascript` and `programming.python`, or Loginom file/OS APIs inside them) to copy, move, rename, delete, unpack, or organize server storage files when a dedicated storage tool is absent or refuses. Report the exact capability boundary without mutating the scenario graph.
 Delete nodes only on explicit request. Delete a Supernode («Подмодель») or Loop («Цикл») with nested nodes only after confirmation.
 
 Read the [workflow](references/workflow.md) before the first node.
