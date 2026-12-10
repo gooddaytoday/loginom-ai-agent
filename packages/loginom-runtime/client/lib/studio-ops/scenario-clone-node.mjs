@@ -100,8 +100,8 @@ async function cloneNode(page,task,readGraph,sameGraph,inspectSurface,types) {
     if (before.nodes.length>=task.graphLimits.nodes
       || Math.max(drawnLinks,before.nativeLinks.length)+expected.length>task.graphLimits.links)
       throw Error('The graph has no room to verify the new node and its incoming connections');
-    const selectable=()=>until(async()=>{
-      const state=await inspect('select');
+    const selectable=(control='select')=>until(async()=>{
+      const state=await inspect(control);
       return state?.offscreen ? null : state;
     });
     let selection=await until(()=>inspect('select'));
@@ -111,7 +111,7 @@ async function cloneNode(page,task,readGraph,sameGraph,inspectSurface,types) {
       const revealed=await until(read);
       if (!sameGraph(before,revealed.graph)) throw Error('The graph changed while revealing the requested node');
       if (alreadySelected && !revealed.sourceSelected) throw Error('The selected node changed while revealing it');
-      selection=await selectable();
+      selection=await selectable('select-revealed');
       if (alreadySelected && !selection.single) throw Error('The selected node changed while revealing it');
     }
     if (!selection.single) {
@@ -337,16 +337,19 @@ function inspectSurface({task,control}) {
   const menuPoint=()=>{
     if (!visible(body)) return null;
     const box=body.getBoundingClientRect(), canvas=graph.container.getBoundingClientRect();
+    let foreignCell=false;
     // A node's hover controls can cover its center. Only use a hit on its native body.
     for (const dx of [.5,.1,.9,.25,.75]) for (const dy of [.5,.1,.9,.25,.75]) {
       const x=box.x+box.width*dx, y=box.y+box.height*dy, hit=document.elementFromPoint(x,y);
-      if (body.contains(hit) && hit?.closest('[data-tid]')===body
-        && graph.getCellAt(x-canvas.x+graph.container.scrollLeft,y-canvas.y+graph.container.scrollTop)===node.FCell)
-        return {x,y};
+      if (!body.contains(hit) || hit?.closest('[data-tid]')!==body) continue;
+      const cell=graph.getCellAt(x-canvas.x+graph.container.scrollLeft,y-canvas.y+graph.container.scrollTop);
+      if (cell===node.FCell) return {x,y};
+      foreignCell ||= cell!=null;
     }
+    if (control==='select-revealed' && foreignCell) return refuse('The native hit belongs to another cell');
     return null;
   };
-  if (control==='select' || control==='reveal') {
+  if (control==='select' || control==='reveal' || control==='select-revealed') {
     const selectedState=single ? {single:true} : null;
     if (single) {
       const [button,...others]=exact(cloneTid);

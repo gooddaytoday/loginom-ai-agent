@@ -124,7 +124,9 @@ async function exerciseClone(t,{fault,kind='filter',limits,offscreen=false,final
     const box=body.getBoundingClientRect();
     await page.mouse.click(box.x+10,box.y+10);
   }
-  const atEdge=offscreen==='partial' || offscreen==='manual scroll';
+  const atEdge=['partial','manual scroll','rendering after scroll'].includes(offscreen);
+  if (atEdge) t.mock.method(Date,'now',page.context.Date.now);
+  const nativeHit=graph.getCellAt;
   const scrolls=[];
   if (offscreen) {
     body.box.x=node.FCell.geometry.x=atEdge ? 996 : 1100;
@@ -139,6 +141,21 @@ async function exerciseClone(t,{fault,kind='filter',limits,offscreen=false,final
         for (const element of graph.container.descendants()) element.box.x-=x-scrollLeft;
         scrollLeft=x;
         if (offscreen==='guid changed') node.FGuid='replacement';
+        if (fault==='foreign cell after scroll') {
+          const other=byTid.get(prefix+example.inputs[0][0]);
+          graph.getCellAt=()=>other.FCell;
+        }
+        if (offscreen==='rendering after scroll') {
+          graph.model??={};
+          graph.model.updateLevel=1;
+          const wait=page.waitForTimeout;
+          page.waitForTimeout=async ms=>{
+            assert.deepEqual({menuOpens,handlerCalls,clicks},{menuOpens:[],handlerCalls:[],clicks:[]});
+            await wait(ms);
+            graph.model.updateLevel=0;
+            page.waitForTimeout=wait;
+          };
+        }
         changeOnScroll?.({page,graph,node,setSelection,other:byTid.get(prefix+example.inputs[0][0])});
       },
     });
@@ -486,8 +503,28 @@ async function exerciseClone(t,{fault,kind='filter',limits,offscreen=false,final
     const result=(await clone('clone')).structuredContent;
     if (atEdge) {
       const copies=model.FDiagram.FNodes.FCollection.length-before.nodes.length;
+      const {deadline_at:deadline}=(await journal())[0];
+      const decisionAt=Date.now();
       t.diagnostic(JSON.stringify({status:result.status,effectPossible:result.effect_possible,scrolls,
-        menuOpens:menuOpens.length,cloneCalls:handlerCalls.length,copies}));
+        menuOpens:menuOpens.length,cloneCalls:handlerCalls.length,copies,
+        saves:clicks.filter(click=>click==='save').length,saveAs:clicks.filter(click=>click==='save as').length,
+        elapsed:page.elapsed,beforeDeadline:decisionAt<deadline,error:result.error}));
+      if (fault==='foreign cell after scroll') {
+        assert.deepEqual({status:result.status,effect:result.effect_possible,cleanup:result.cleanup_complete},
+          {status:'NOT_APPLIED',effect:false,cleanup:true});
+        assert.equal(result.error.code,'SCENARIO_CLONE_PREFLIGHT');
+        assert.deepEqual({menuOpens,handlerCalls,clicks,copies},{menuOpens:[],handlerCalls:[],clicks:[],copies:0});
+        assert.equal(scrolls.length,1);
+        assert.deepEqual(nativeLinks(),nativeBefore);
+        assert.deepEqual((await clone('clone')).structuredContent,result);
+        graph.getCellAt=nativeHit;
+        const next=(await clone('another-clone')).structuredContent;
+        t.diagnostic(JSON.stringify({next:next?.status,elapsed:page.elapsed,beforeOriginalDeadline:Date.now()<deadline}));
+        assert.equal(next?.status,'SUCCEEDED',JSON.stringify(next));
+        assert.match(result.error.message,/native hit belongs to another cell/);
+        assert.ok(decisionAt<deadline && Date.now()<deadline,'refusal and the next Clone must finish before the original deadline');
+        return;
+      }
       if (changeOnScroll) {
         assert.deepEqual({status:result.status,effectPossible:result.effect_possible,menuOpens,handlerCalls,copies},
           {status:'NOT_APPLIED',effectPossible:false,menuOpens:[],handlerCalls:[],copies:0});
@@ -498,6 +535,7 @@ async function exerciseClone(t,{fault,kind='filter',limits,offscreen=false,final
       assert.deepEqual({status:result.status,menuOpens:menuOpens.length,cloneCalls:handlerCalls.length,copies},
         {status:'SUCCEEDED',menuOpens:1,cloneCalls:1,copies:1});
       assert.equal(scrolls.length,1);
+      if (offscreen==='rendering after scroll') assert.equal(graph.model.updateLevel,0);
     }
     if (contextMenu) {
       if (savedFilter && offscreen && result?.status==='NOT_APPLIED') {
@@ -769,6 +807,10 @@ test('SCN-07 reveals the selected Filter with only four pixels visible before op
   async t=>exerciseClone(t,{kind:'savedFilter',offscreen:'partial'}));
 test('SCN-07 clones the same four-pixel Filter after a manual scroll',
   async t=>exerciseClone(t,{kind:'savedFilter',offscreen:'manual scroll'}));
+test('SCN-07 releases Dock before the deadline when the revealed Filter has a foreign native hit',
+  async t=>exerciseClone(t,{kind:'savedFilter',offscreen:'partial',fault:'foreign cell after scroll'}));
+test('SCN-07 waits for the diagram update after revealing the four-pixel Filter',
+  async t=>exerciseClone(t,{kind:'savedFilter',offscreen:'rendering after scroll'}));
 for (const [changed,changeOnScroll] of Object.entries({
   'package path':({page})=>{
     page.context.__loginomDockPreparationV1.receipts.get('open').packageNode.PackageFileName='/fixture/Other.lgp';
@@ -779,7 +821,6 @@ for (const [changed,changeOnScroll] of Object.entries({
   },
   GUID:({node})=>{node.FGuid='replacement';},
   selection:({setSelection,other})=>{setSelection([other.FCell]);},
-  'native cell under the point':({graph,other})=>{graph.getCellAt=()=>other.FCell;},
 })) {
   test('SCN-07 refuses Clone if revealing the four-pixel Filter changes the '+changed,
     async t=>exerciseClone(t,{kind:'savedFilter',offscreen:'partial',changeOnScroll}));
