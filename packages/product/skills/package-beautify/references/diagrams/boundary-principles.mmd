@@ -1,0 +1,45 @@
+flowchart TD
+  %% Planning evidence: concrete whole proposal; nearest native stage proved separately; later pending; observations never approval.
+  P01["Назвать существующий результат"]
+  P02["Разделять подготовку и бизнес-использование по умолчанию<br/>Дополнительные модули требуют отдельного выигрыша"]
+  P03["Объяснить контракт результата стадии<br/>Он необходим, но недостаточен для дополнительного модуля"]
+  P04["Выбрать связную ответственность<br/>Проверить большие и боковые ветви до раскладки"]
+  P05{"Переиспользуется результат или алгоритм?"}
+  OWNER["Результат: доказанный владелец и ссылки"]
+  CALLS["Переиспользование алгоритма<br/>Сохранить вызовы и параметры"]
+  P06["Сохранить необходимый контекст и неизвестность"]
+  P07["Оценить все модули и прежние границы"]
+  P08["Учесть экспорт, просмотры, ресурсы и управление"]
+  P09["Самостоятельные смысловые группы<br/>Без пустых и лишних обёрток"]
+  P10["Понятные метки и содержательные заметки"]
+  SUPPORT{"Точные проверки допускают перенос?"}
+  CHECK["Проверить фактические места и численные критерии"]
+  PURPOSE["Оценить границы результатов и достижение смысла задачи"]
+  STOP["Сохранить неподдержанный контекст<br/>Сообщить ограничение"]
+  P01 --> P02
+  P02 --> P03
+  P03 --> P04
+  P04 --> P05
+  P05 -->|результат| OWNER
+  P05 -->|алгоритм| CALLS
+  OWNER --> P06
+  CALLS --> P06
+  P06 --> P07
+  P07 --> P08
+  P08 --> P09
+  P09 --> P10
+  P10 --> SUPPORT
+  SUPPORT -->|да| CHECK
+  CHECK --> PURPOSE
+  SUPPORT -->|нет| STOP
+
+  classDef process_actorLLM fill:#EAF2FF,stroke:#7651A8,color:#17324D,stroke-width:3px;
+  classDef decision_actorLLM fill:#FFF3CD,stroke:#7651A8,color:#594400,stroke-width:3px;
+  classDef decision_actorAlgorithm fill:#FFF3CD,stroke:#3572B0,color:#594400,stroke-width:3px;
+  classDef process_actorAlgorithm fill:#EAF2FF,stroke:#3572B0,color:#17324D,stroke-width:3px;
+  classDef stop_actorLLM fill:#FFCDD2,stroke:#7651A8,color:#762929,stroke-width:3px;
+  class P01,P02,P03,P04,OWNER,CALLS,P06,P07,P08,P09,P10,PURPOSE process_actorLLM;
+  class P05 decision_actorLLM;
+  class SUPPORT decision_actorAlgorithm;
+  class CHECK process_actorAlgorithm;
+  class STOP stop_actorLLM;

@@ -1,0 +1,76 @@
+flowchart TD
+  %% Planning evidence: concrete whole proposal; nearest native stage proved separately; later pending; observations never approval.
+  INPUT["Основной пакет и метаданные References.xml"]
+  PRIMARY{"Основной пакет допускает безопасное чтение?"}
+  REJECT["Отклонить основной пакет с конкретной причиной"]
+  RAW{"Самостоятельная raw-запись или inherited delta-область?"}
+  INVENTORY["Сохранить Guid/baseGuid inventory и unknown-контекст<br/>Tombstone не live draft; эффективный WorkFlow не материализуется"]
+  LIBRARY["Внешняя ссылка: не читать и не проверять файл"]
+  UNRESOLVED["external-opaque-not-inspected<br/>exists/readable/sha256 неизвестны; библиотечных доменов нет"]
+  NEED{"Нужен перенос внешнего экземпляра?"}
+  LIMIT["Сохранить объект на месте<br/>Указать недоказанный локальный контекст"]
+  PROOF{"Native local frame, binding и caller context доказаны?<br/>Local alias имеет приоритет; unknown не даёт разрешения"}
+  KIND{"Exec invocation или целый derived owner?"}
+  EXEC["Внешняя база не исследуется и не перемещается<br/>Проверить собственные caller-dependent overrides"]
+  DERIVED["Проверить локальный owner context и binding<br/>Неизменные delta/ModelUnit/порты; никакой standalone перестройки"]
+  MOVE["Доказанный целый объект: explicit BaseNode или implicit source-only proof<br/>Structure → Generic-carrier → допустимый Modules; guards неизменны"]
+  VERIFY["Свежие local binding, payload, metadata и размещение<br/>Forward/inverse; raw counts не доказывают effective API"]
+  ARCHIVE["Допуск Archive проверяется отдельно"]
+  API_ASSESS{"Свежие порты и привязки:<br/>что подтверждено сейчас?"}
+  API_FULL["Подтверждён полный портовый API<br/>Право переноса проверяется отдельно"]
+  API_EXEC["Exec: ограниченное изменение колонок<br/>Подтверждены только число и виды портов"]
+  API_LOOP["Цикл по уникальным группам: число и виды портов<br/>Табличный вид статуса — вывод по QA/native-примерам"]
+  API_SCHEMA_LIMIT["Схема колонок не подтверждена<br/>schema_verified=false; сокеты не создаются"]
+  API_PORTS{"Все известные ширины моделей/ссылок ≤4 по каждой стороне?<br/>Неизвестный сосед не скрывает известное превышение"}
+  API_UNKNOWN["PORT_LIMIT_UNVERIFIED: неизвестное не равно нулю<br/>Новый/изменённый opaque API не получает exemption"]
+  OPAQUE_ORIGIN{"Истинный original и точная lineage?<br/>Неизменны API/payload/binding/References; native Ref цепь уникальна и ациклична"}
+  OPAQUE_KEEP["Сохранить исходную opaque обязанность<br/>effective API остаётся unknown, без автоматического partial<br/>Не schema/native/movement proof; остальные цели проверяются"]
+  API_WIDE["Превышение сохраняется в диагностике<br/>Исправить проект; бюджет не повышать<br/>Sealed source-context: exact original excess pending, новые caps строги"]
+  CONTINUE["Продолжить поддержанную независимую работу"]
+  INPUT --> PRIMARY
+  PRIMARY -->|нет| REJECT
+  PRIMARY -->|да| RAW
+  RAW -->|да| INVENTORY
+  INVENTORY --> CONTINUE
+  INVENTORY --> API_ASSESS
+  API_ASSESS -->|полный API| API_FULL
+  API_ASSESS -->|ограниченный Exec| API_EXEC
+  API_ASSESS -->|поддержанный групповой Цикл| API_LOOP
+  API_ASSESS -->|внешний effective API unknown| OPAQUE_ORIGIN
+  API_ASSESS -->|другой неизвестный API| API_UNKNOWN
+  OPAQUE_ORIGIN -->|да| OPAQUE_KEEP
+  OPAQUE_ORIGIN -->|нет| API_UNKNOWN
+  OPAQUE_KEEP --> API_PORTS
+  API_FULL --> API_PORTS
+  API_EXEC --> API_SCHEMA_LIMIT
+  API_LOOP --> API_SCHEMA_LIMIT
+  API_SCHEMA_LIMIT --> API_PORTS
+  API_PORTS -->|да| CONTINUE
+  API_PORTS -->|нет| API_WIDE
+  API_WIDE --> CONTINUE
+  API_UNKNOWN --> CONTINUE
+  RAW -->|нет, полный собственный экземпляр| LIBRARY
+  LIBRARY --> UNRESOLVED
+  UNRESOLVED --> NEED
+  NEED -->|да| PROOF
+  NEED -->|нет| CONTINUE
+  PROOF -->|нет| LIMIT
+  PROOF -->|да| KIND
+  KIND -->|Exec| EXEC
+  KIND -->|derived owner| DERIVED
+  EXEC --> MOVE
+  DERIVED --> MOVE
+  MOVE --> VERIFY
+  VERIFY --> ARCHIVE
+  ARCHIVE --> CONTINUE
+
+  classDef process_actorUser fill:#EAF2FF,stroke:#667085,color:#17324D,stroke-width:3px;
+  classDef decision_actorAlgorithm fill:#FFF3CD,stroke:#3572B0,color:#594400,stroke-width:3px;
+  classDef process_actorAlgorithm fill:#EAF2FF,stroke:#3572B0,color:#17324D,stroke-width:3px;
+  classDef decision_actorLLM fill:#FFF3CD,stroke:#7651A8,color:#594400,stroke-width:3px;
+  classDef process_actorLLM fill:#EAF2FF,stroke:#7651A8,color:#17324D,stroke-width:3px;
+  class INPUT process_actorUser;
+  class PRIMARY,RAW,PROOF,KIND,API_ASSESS,API_PORTS,OPAQUE_ORIGIN decision_actorAlgorithm;
+  class REJECT,INVENTORY,LIBRARY,UNRESOLVED,EXEC,DERIVED,MOVE,VERIFY,ARCHIVE,API_FULL,API_EXEC,API_LOOP,API_SCHEMA_LIMIT,API_UNKNOWN,OPAQUE_KEEP,API_WIDE process_actorAlgorithm;
+  class NEED decision_actorLLM;
+  class LIMIT,CONTINUE process_actorLLM;

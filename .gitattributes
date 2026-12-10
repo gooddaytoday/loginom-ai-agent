@@ -18,5 +18,8 @@ evals/fixtures/** -text
 docs/node-development/**/fixtures/** -text
 docs/node-development/**/acceptance/**/data/** -text
 
+# Product beautify manifests describe byte-exact exported runtime files.
+packages/product/skills/package-beautify/** -text
+
 # Product linter manifests describe byte-exact exported runtime files.
 packages/product/skills/package-linter/** -text

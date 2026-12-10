@@ -1,0 +1,26 @@
+flowchart TD
+  %% Planning evidence: concrete whole proposal; nearest native stage proved separately; later pending; observations never approval.
+  RS_FACTS["Shared narrow native Ref; current private consumer groups"]
+  RS_CHOOSE["Выбрать точные scoped private consumers<br/>Отдельный reference_specializations prestage"]
+  RS_PROOF{"Fresh canonical carrier, Ref, bindings и all-XML privacy доказаны?"}
+  RS_RETAIN["Сохранить старый Ref/binding с residual deliveries<br/>Без residual — первый selected consumer по id"]
+  RS_CLONE["Создать только canonical narrow Ref/binding clones<br/>Тот же carrier; computation и API не копируются"]
+  RS_VERIFY["Actual full inverse, exact scope/node sets и counts<br/>Document envelope и исходные payload сохраняются"]
+  RS_NEXT["Отдельный scoped input_internalizations<br/>Заменить только current delivery на все inner uses"]
+  RS_FINAL["Fresh ledger и actual Ref → carrier → source<br/>Каждый original route/fanout остаётся обязательным"]
+  RS_STOP["Назвать точный guard; оставить неподдержанный Ref целиком"]
+  RS_FACTS --> RS_CHOOSE
+  RS_CHOOSE --> RS_PROOF
+  RS_PROOF -->|да| RS_RETAIN
+  RS_PROOF -->|нет| RS_STOP
+  RS_RETAIN --> RS_CLONE
+  RS_CLONE --> RS_VERIFY
+  RS_VERIFY --> RS_NEXT
+  RS_NEXT --> RS_FINAL
+
+  classDef process_actorAlgorithm fill:#EAF2FF,stroke:#3572B0,color:#17324D,stroke-width:3px;
+  classDef process_actorLLM fill:#EAF2FF,stroke:#7651A8,color:#17324D,stroke-width:3px;
+  classDef decision_actorAlgorithm fill:#FFF3CD,stroke:#3572B0,color:#594400,stroke-width:3px;
+  class RS_FACTS,RS_RETAIN,RS_CLONE,RS_VERIFY,RS_NEXT,RS_FINAL process_actorAlgorithm;
+  class RS_CHOOSE,RS_STOP process_actorLLM;
+  class RS_PROOF decision_actorAlgorithm;

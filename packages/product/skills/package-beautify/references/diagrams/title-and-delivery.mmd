@@ -1,0 +1,41 @@
+flowchart TD
+  %% Planning evidence: concrete whole proposal; nearest native stage proved separately; later pending; observations never approval.
+  TD_POLICY["Прочитать GenerateNodeTitle presence/raw/state, origin, inherited и reserved"]
+  TD_ADMIT{"Local: explicit false либо authored title_mode=manual<br/>External/unresolved: сохранить метку и title flag; inherited/reserved закрыты"}
+  TD_RENAME["Проверить полный rename plan; manual меняет флаг только выбранных rename на false"]
+  TD_KEEP["Сохранить flag/метку; назвать точную причину политики<br/>Absent/true/raw не объявлять доказанным native UI lock"]
+  TD_NATIVE["Отметить native title save/reopen UNVERIFIED<br/>Offline proof не подтверждает native UI; guards и original goal сохраняются"]
+  TD_REPLAY["Проверить implementation pin, source/context hashes и свежий replay, включая Editorial<br/>Исходная папка доставки задаёт контекст; папка evidence только хранит снимки<br/>При смене версии создать новый run из исходника"]
+  TD_READY{"Проверить required steps/results/layout и исходную цель"}
+  TD_REPORT["Подготовить текст отчёта и обоснование full/partial статуса"]
+  TD_PAIR["Собрать и проверить пару пакет + отчёт; оба файла и две прямые ссылки<br/>Сверить сохранность исходника<br/>Recover продолжает зарегистрированную выдачу или её очистку"]
+  EXIT_FULL["Завершить доставку с подтверждённой исходной целью"]
+  EXIT_PARTIAL["Завершить согласованную partial_original_goal доставку с явным долгом"]
+  STOP["Сохранить источник; отклонить stale/tampered или недоставленную пару"]
+  TD_POLICY --> TD_ADMIT
+  TD_ADMIT -->|допуск возможен| TD_RENAME
+  TD_ADMIT -->|blocker| TD_KEEP
+  TD_KEEP --> TD_NATIVE
+  TD_RENAME --> TD_REPLAY
+  TD_NATIVE --> TD_REPLAY
+  TD_REPLAY -->|pin/hash/replay не совпали| STOP
+  TD_REPLAY -->|проверены| TD_READY
+  TD_READY -->|полная цель либо явно принятая допустимая часть| TD_REPORT
+  TD_READY -->|обязательные критерии не выполнены| STOP
+  TD_REPORT --> TD_PAIR
+  TD_PAIR -->|пара проверена, цель достигнута| EXIT_FULL
+  TD_PAIR -->|пара проверена, partial принят| EXIT_PARTIAL
+  TD_PAIR -->|доставка не подтверждена| STOP
+
+  classDef process_actorAlgorithm fill:#EAF2FF,stroke:#3572B0,color:#17324D,stroke-width:3px;
+  classDef decision_actorAlgorithm fill:#FFF3CD,stroke:#3572B0,color:#594400,stroke-width:3px;
+  classDef decision_actorLLM fill:#FFF3CD,stroke:#7651A8,color:#594400,stroke-width:3px;
+  classDef process_actorLLM fill:#EAF2FF,stroke:#7651A8,color:#17324D,stroke-width:3px;
+  classDef success_actorLLM fill:#C8E6C9,stroke:#7651A8,color:#194D29,stroke-width:3px;
+  classDef stop_actorLLM fill:#FFCDD2,stroke:#7651A8,color:#762929,stroke-width:3px;
+  class TD_POLICY,TD_RENAME,TD_REPLAY,TD_PAIR process_actorAlgorithm;
+  class TD_ADMIT,TD_READY decision_actorAlgorithm;
+  class TD_KEEP,TD_NATIVE,EXIT_PARTIAL decision_actorLLM;
+  class TD_REPORT process_actorLLM;
+  class EXIT_FULL success_actorLLM;
+  class STOP stop_actorLLM;

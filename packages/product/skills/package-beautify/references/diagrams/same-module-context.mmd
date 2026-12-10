@@ -1,0 +1,22 @@
+flowchart TD
+  %% Planning evidence: concrete whole proposal; nearest native stage proved separately; later pending; observations never approval.
+  SC_SELECT["Явный same_module_relocations: ROOT group внутри того же Unit<br/>Не произвольное сокращение external Reference"]
+  SC_CONTEXT["Полный local envelope, исходные deliveries, Component/defaults/порты<br/>Canonical ROOT PackageVariables V и известный T: identity relay к прежнему inlet<br/>Sync, FileName binding, Global/BaseNode continuity; activation/order сохраняются"]
+  SC_PROOF{"Fresh closed source-bound proof всех затронутых контекстов?<br/>Native catalog zero callers: exact declaration/base и closed views co-move<br/>Без access promotion и alias normalization"}
+  SC_KEEP["Сохранить неподдержанный контекст и точный guard<br/>External API остаётся unknown; unknown control не разрешён"]
+  SC_MOVE["Совместно сгруппировать доказанный состав в том же Unit<br/>Исходные computation/API/payload и bindings сохраняются"]
+  SC_ACTUAL["Fresh ACTUAL revalidation и полный inverse к ORIGINAL<br/>Проверить current routes, контекст и final caps; raw ROOT не закрывает require_submodels"]
+  SC_LIMIT["Отдельно проверить whole original goal и ограничения<br/>Offline proof не подтверждает native execution или неизвестный API"]
+  SC_SELECT --> SC_CONTEXT
+  SC_CONTEXT --> SC_PROOF
+  SC_PROOF -->|нет| SC_KEEP
+  SC_PROOF -->|да| SC_MOVE
+  SC_MOVE --> SC_ACTUAL
+  SC_ACTUAL --> SC_LIMIT
+
+  classDef process_actorLLM fill:#EAF2FF,stroke:#7651A8,color:#17324D,stroke-width:3px;
+  classDef process_actorAlgorithm fill:#EAF2FF,stroke:#3572B0,color:#17324D,stroke-width:3px;
+  classDef decision_actorAlgorithm fill:#FFF3CD,stroke:#3572B0,color:#594400,stroke-width:3px;
+  class SC_SELECT,SC_KEEP,SC_LIMIT process_actorLLM;
+  class SC_CONTEXT,SC_MOVE,SC_ACTUAL process_actorAlgorithm;
+  class SC_PROOF decision_actorAlgorithm;

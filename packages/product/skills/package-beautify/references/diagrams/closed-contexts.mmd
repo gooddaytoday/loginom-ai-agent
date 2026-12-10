@@ -1,0 +1,24 @@
+flowchart TD
+  %% Planning evidence: concrete whole proposal; nearest native stage proved separately; later pending; observations never approval.
+  CC_FACTS["Outputless private wrapper и exact scoped inputs<br/>Empty OutputSockets может отсутствовать"]
+  CC_CHOOSE["Выбрать отдельный closed_context_unwraps stage<br/>Без grouping и других prestages"]
+  CC_PROOF{"Собственный fresh private/native context + all-XML closure?<br/>Current Ref feed: exact canonical carrier в той же Unit"}
+  CC_MOVE["Поднять intact children/catalogs/Exec bindings/views<br/>Каждый input заменить всеми bypass uses"]
+  CC_VERIFY["Actual position-exact inverse; только direct selected XY<br/>Exact parent scopes/post-node sets и unchanged payload"]
+  CC_LEDGER["Original shell/privacy либо proved prior creation stage<br/>Exact verified lineage + current full inverse"]
+  CC_NEXT["Отдельный Structure/Modules/Editorial<br/>Неизменные final element/port/depth/module caps"]
+  CC_STOP["Назвать точный guard; сохранить неподдержанный wrapper"]
+  CC_FACTS --> CC_CHOOSE
+  CC_CHOOSE --> CC_PROOF
+  CC_PROOF -->|да| CC_MOVE
+  CC_PROOF -->|нет| CC_STOP
+  CC_MOVE --> CC_VERIFY
+  CC_VERIFY --> CC_LEDGER
+  CC_LEDGER --> CC_NEXT
+
+  classDef process_actorAlgorithm fill:#EAF2FF,stroke:#3572B0,color:#17324D,stroke-width:3px;
+  classDef process_actorLLM fill:#EAF2FF,stroke:#7651A8,color:#17324D,stroke-width:3px;
+  classDef decision_actorAlgorithm fill:#FFF3CD,stroke:#3572B0,color:#594400,stroke-width:3px;
+  class CC_FACTS,CC_MOVE,CC_VERIFY,CC_LEDGER,CC_NEXT process_actorAlgorithm;
+  class CC_CHOOSE,CC_STOP process_actorLLM;
+  class CC_PROOF decision_actorAlgorithm;

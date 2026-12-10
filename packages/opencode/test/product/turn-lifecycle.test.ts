@@ -116,6 +116,28 @@ describe("turnLifecycle", () => {
     expect(prompt).toContain("other than quality assessment or linting, always activate package-docs")
   })
 
+  test("offline local package improvement uses package-beautify with a Host available", async () => {
+    const requests = connect()
+    const { run } = acquire()
+    const system = await Effect.runPromise(
+      Effect.scoped(run.pipe(Effect.map((turn) => turn.system(["read", "bash", "skill", "loginom_dock_prepare"])))),
+    )
+    const prompt = system.join("\n")
+    expect(prompt).toContain(
+      "For a request explicitly limited to offline improvement of an existing local .lgp file, use package-beautify if available.",
+    )
+    expect(prompt).toContain("Leave Loginom, loginom-automation, package-docs and Dock inactive for this workflow.")
+    expect(prompt).toContain("If package-beautify is unavailable, report that it is required.")
+    expect(prompt).toContain(
+      "After the user approves the rework plan, save a new .lgp and Markdown change report alongside it.",
+    )
+    expect(prompt).toContain(
+      "To create, change or execute a scenario in Loginom, first activate the bundled loginom-automation skill.",
+    )
+    expect(system.some((line) => line.startsWith("Для работы со сценарием начни с loginom_dock_prepare:"))).toBe(true)
+    expect(requests.map((request) => request.method)).toEqual(["acquire", "release"])
+  })
+
   test("only a catalog with loginom_dock_prepare but no browser Dock tools tells the model to prepare first", async () => {
     connect()
     const { run } = acquire()

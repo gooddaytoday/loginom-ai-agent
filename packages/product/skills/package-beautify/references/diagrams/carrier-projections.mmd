@@ -1,0 +1,49 @@
+flowchart TD
+  %% Planning evidence: concrete whole proposal; nearest native stage proved separately; later pending; observations never approval.
+  CP_FACTS["Исходные API, потребители и compute/control контекст"]
+  CP_PLAN["Исследовать реальную decomposition<br/>physical split / safe unwrap / переупаковка"]
+  CP_PHYSICAL{"Есть проверенный physical plan с узкими интерфейсами?"}
+  CP_STRICT["Зафиксировать strict goal до init<br/>Выполнить physical plan без позднего downgrade"]
+  CP_FALLBACK_PROOF{"Поддержанный fallback доказан?<br/>Source-bound guard либо bounded intact-atom barrier"}
+  CP_COUNT["До init посчитать source + carriers + per-consumer refs<br/>Без лишних carriers; source + 10 carriers = 11 ROOT"]
+  CP_CONSUMER["Самостоятельно выбрать consumer goal до init<br/>Без A/B; source_structure_policy=verified для внутренней структуры<br/>Public/reused API сохраняется; omitted — прежняя неизменность"]
+  CP_WIRE["Scoped source/carriers; local Guid stays local<br/>Proof-only wiring: full actual inverse + exact node set<br/>Временный count может быть >40; plan budget не повышается"]
+  CP_ORGANIZE["Следующий source-bound Structure<br/>Fresh operator verify + check_design/topology до ledger<br/>Initial-descendant API manifest; scoped base: source_restructures<br/>Anchored declarations и exact empty same-owner Exec<br/>Source + carriers вместе; API и leaf payload сохраняются"]
+  CP_MOVE_GUARD{"Отказал конкретный hierarchy candidate?"}
+  CP_KEEP["Оставить именно protected candidate<br/>Exact module/scope/id/reason; пересмотреть остальных"]
+  CP_REMAINING["Применить проверенный план и остальные обещанные этапы<br/>Modules / Editorial / results / adaptive"]
+  CP_FINAL["Final ACTUAL counts включают все carriers/refs<br/>Неизменные caps, обязательные результаты и этапы"]
+  CP_GOAL{"Все исходные критерии фактически достигнуты?"}
+  CP_DONE["Полная цель подтверждена<br/>Native execution офлайн не доказан"]
+  CP_PENDING["Конкретное ограничение; цель pending<br/>Caps не повышать, независимые шаги продолжаются"]
+  CP_FACTS --> CP_PLAN
+  CP_PLAN --> CP_PHYSICAL
+  CP_PHYSICAL -->|да| CP_STRICT
+  CP_STRICT --> CP_REMAINING
+  CP_PHYSICAL -->|нет| CP_FALLBACK_PROOF
+  CP_FALLBACK_PROOF -->|да| CP_COUNT
+  CP_FALLBACK_PROOF -->|нет| CP_PENDING
+  CP_COUNT --> CP_CONSUMER
+  CP_CONSUMER --> CP_WIRE
+  CP_WIRE --> CP_ORGANIZE
+  CP_ORGANIZE --> CP_MOVE_GUARD
+  CP_MOVE_GUARD -->|да| CP_KEEP
+  CP_KEEP --> CP_ORGANIZE
+  CP_MOVE_GUARD -->|нет| CP_REMAINING
+  CP_REMAINING --> CP_FINAL
+  CP_FINAL --> CP_GOAL
+  CP_GOAL -->|да| CP_DONE
+  CP_GOAL -->|нет| CP_PENDING
+  DETAIL_EXACT["Проверить exact-consumer fallback и immutable demand_map<br/>См. exact-consumer.mmd"]
+  CP_PLAN -.-> DETAIL_EXACT
+
+  classDef process_actorAlgorithm fill:#EAF2FF,stroke:#3572B0,color:#17324D,stroke-width:3px;
+  classDef process_actorLLM fill:#EAF2FF,stroke:#7651A8,color:#17324D,stroke-width:3px;
+  classDef decision_actorAlgorithm fill:#FFF3CD,stroke:#3572B0,color:#594400,stroke-width:3px;
+  classDef success_actorAlgorithm fill:#C8E6C9,stroke:#3572B0,color:#194D29,stroke-width:3px;
+  classDef decision_actorLLM fill:#FFF3CD,stroke:#7651A8,color:#594400,stroke-width:3px;
+  class CP_FACTS,CP_COUNT,CP_WIRE,CP_REMAINING,CP_FINAL,DETAIL_EXACT process_actorAlgorithm;
+  class CP_PLAN,CP_STRICT,CP_CONSUMER,CP_ORGANIZE,CP_KEEP process_actorLLM;
+  class CP_PHYSICAL,CP_FALLBACK_PROOF,CP_MOVE_GUARD,CP_GOAL decision_actorAlgorithm;
+  class CP_DONE success_actorAlgorithm;
+  class CP_PENDING decision_actorLLM;

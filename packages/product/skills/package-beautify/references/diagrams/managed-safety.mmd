@@ -1,0 +1,52 @@
+flowchart TD
+  %% Planning evidence: concrete whole proposal; nearest native stage proved separately; later pending; observations never approval.
+  MS_ADMISSION{"Отдельный structural_admission в prediction/preflight<br/>Ограниченная проверка продуктов данных rebuilt candidate; technical valid отдельно"}
+  MS_DEBT["requires_repair: переработать структуру<br/>Текущий input_debt и новый finding сами по себе не дают права оставить долг"]
+  MS_ORIGINAL["retained_original_pending только из проверенного ORIGINAL baseline<br/>Точные witnesses и действующие условия; generic prediction не переносит managed authority"]
+  MS_TERMINAL{"Зарегистрирован retained_source_context со строгой структурной целью?<br/>Editorial или Modules moves=[]; впереди нет незакрытого Structure/Modules/Archive?"}
+  MS_REFUSE["Известный preflight refusal до apply<br/>Терминальный косметический шаг не устраняет структурный долг"]
+  MS_ORDINARY["Fresh authored: полный terminal_role / principal / completion review; actual XML и adaptive fit обязательны<br/>Применимые обычные guards и строгий finish<br/>Будущий структурный шаг — возможность исправить, а не доказательство допуска"]
+  MS_ROUTE_CHECK{"В записанном XML подтверждены выбранные completion paths?<br/>У каждого WorkFlow проверены стандартный выход источника и вход узла вывода"}
+  MS_ROUTE_OK["Продолжить проверки принятия этапа или финального пакета"]
+  MS_ROUTE_MISSING["Сохранить work и фактический снимок<br/>Вернуть module, scope, XML path, ожидаемые и найденные маршруты с GUID портов"]
+  MS_DIAGNOSTIC["Известный pre-apply отказ обещанного Modules после фактической Structure<br/>Проверить точный step, операцию, исходник и план"]
+  MS_PROTECTED{"Native отказ воспроизводится с разрешённым кодом и защищённым witness?"}
+  MS_RECORD["record_blocked_step: закрепить типизированное доказательство<br/>Повторить на исходном snapshot при finish; только этот Modules шаг может остаться pending"]
+  MS_UNSUPPORTED["Разобрать конкретную причину: поддержанный кандидат выполнить<br/>Malformed, stale, corruption или unknown apply не дают допустимого ограничения"]
+  MS_TIMEOUT["Долгие bind/preflight/stage/check/finish — по одному оператору<br/>recommended_tool_timeout_ms=600000 — metadata харнесса при поддержке"]
+  MS_PENDING{"При таймауте проверить run_manager check<br/>pending_attempts: preflighting/applying даже при integrity valid=true?"}
+  MS_HOLD["blocked_pending_attempt: сохранить work, файлы и резервную копию runtime<br/>Не повторять stage, не публиковать, не восстанавливать пару и не очищать"]
+  MS_QUIESCENT{"Старый процесс завершён; ORIGINAL, контекст и зависимости проверены заново?"}
+  MS_RESTART["При необходимости один отдельный run с новым work/ID и текущим implementation pin<br/>Свежие bind/stage из ORIGINAL; прежнее конкретное согласие в силе"]
+  MS_STOP["Сохранить состояние и остановить зависимые действия"]
+  MS_ADMISSION -->|requires_repair: хотя бы один finding без допустимого ORIGINAL proof, включая неизменённый input_debt| MS_DEBT
+  MS_ADMISSION -->|retained_original_pending: все findings подтверждены как точный защищённый ORIGINAL долг| MS_ORIGINAL
+  MS_ADMISSION -->|нет source-product blockers или не применимо| MS_ORDINARY
+  MS_ADMISSION -->|неизвестно| MS_STOP
+  MS_ORIGINAL --> MS_ORDINARY
+  MS_DEBT --> MS_TERMINAL
+  MS_TERMINAL -->|все условия выполнены| MS_REFUSE
+  MS_TERMINAL -->|вне области этого guard| MS_ORDINARY
+  MS_ORDINARY -->|Structure после записи или финальная сверка reviewed interfaces| MS_ROUTE_CHECK
+  MS_ROUTE_CHECK -->|все участники подтверждены| MS_ROUTE_OK
+  MS_ROUTE_CHECK -->|маршрут разорван| MS_ROUTE_MISSING
+  MS_DIAGNOSTIC --> MS_PROTECTED
+  MS_PROTECTED -->|да| MS_RECORD
+  MS_PROTECTED -->|нет| MS_UNSUPPORTED
+  MS_TIMEOUT -->|исход не подтверждён| MS_PENDING
+  MS_PENDING -->|да или статус неизвестен| MS_HOLD
+  MS_PENDING -->|нет и исход доказан| MS_ORDINARY
+  MS_HOLD --> MS_QUIESCENT
+  MS_QUIESCENT -->|да и требуется технический перезапуск| MS_RESTART
+  MS_QUIESCENT -->|нет или работа не продолжается| MS_STOP
+
+  classDef decision_actorAlgorithm fill:#FFF3CD,stroke:#3572B0,color:#594400,stroke-width:3px;
+  classDef process_actorLLM fill:#EAF2FF,stroke:#7651A8,color:#17324D,stroke-width:3px;
+  classDef process_actorAlgorithm fill:#EAF2FF,stroke:#3572B0,color:#17324D,stroke-width:3px;
+  classDef stop_actorAlgorithm fill:#FFCDD2,stroke:#3572B0,color:#762929,stroke-width:3px;
+  classDef stop_actorLLM fill:#FFCDD2,stroke:#7651A8,color:#762929,stroke-width:3px;
+  class MS_ADMISSION,MS_TERMINAL,MS_ROUTE_CHECK,MS_PROTECTED,MS_PENDING,MS_QUIESCENT decision_actorAlgorithm;
+  class MS_DEBT,MS_UNSUPPORTED,MS_TIMEOUT process_actorLLM;
+  class MS_ORIGINAL,MS_ORDINARY,MS_ROUTE_OK,MS_DIAGNOSTIC,MS_RECORD,MS_RESTART process_actorAlgorithm;
+  class MS_REFUSE,MS_ROUTE_MISSING,MS_HOLD stop_actorAlgorithm;
+  class MS_STOP stop_actorLLM;

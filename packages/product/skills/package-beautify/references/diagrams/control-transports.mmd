@@ -1,0 +1,37 @@
+flowchart TD
+  %% Planning evidence: concrete whole proposal; nearest native stage proved separately; later pending; observations never approval.
+  CT_PLAN["Выбрать отдельный common_starts либо export_completions stage"]
+  CT_MAP["Проверить immutable original IDs и полный current fanout/manifest<br/>Один rewrite на original module/scope/run; caps 4/10/5 сохранены"]
+  CT_KIND{"Проверить вид управляющего переноса"}
+  CT_START["Проверить каждый префикс общего запуска и его потомков<br/>При retain_data_inputs сверить T/V порты и сохранить связи данных на месте<br/>Нулевой входящий разрез данных, прежние Sync-маршруты"]
+  CT_IMPORT["Сверить допустимое семейство собственных импортов<br/>При allow_native_lgd доказать буквальный путь, пустую конфигурацию и табличный выход"]
+  CT_EXPORT["Проверить exact Excel/Native grammar и один export/prefix<br/>Только ordinary ancestors; нулевой outgoing data cut"]
+  CT_APPLY["Перенести исходные control endpoints<br/>Сохранить original final delivery GUID/target/payload"]
+  CT_VERIFY["Проверить actual previous-physical inverse и свежий managed replay<br/>Diagnostic correspondence не принимает новые findings"]
+  CT_LIMIT["Зафиксировать offline proof и native scheduling UNVERIFIED<br/>Completion не считать data result; продолжить required results/layout"]
+  STOP["Сохранить источник и остановить неподдержанный stage"]
+  CT_PLAN --> CT_MAP
+  CT_MAP -->|proof недостаточен| STOP
+  CT_MAP -->|proof достаточен| CT_KIND
+  CT_KIND -->|common_starts| CT_IMPORT
+  CT_KIND -->|export_completions| CT_EXPORT
+  CT_START -->|cut недопустим| STOP
+  CT_EXPORT -->|grammar или cut недопустимы| STOP
+  CT_IMPORT -->|импорт подтверждён| CT_START
+  CT_START -->|разрез подтверждён| CT_APPLY
+  CT_IMPORT -->|импорт не подтверждён| STOP
+  CT_EXPORT -->|допуск подтверждён| CT_APPLY
+  CT_APPLY --> CT_VERIFY
+  CT_VERIFY -->|расхождение| STOP
+  CT_VERIFY -->|сохранность доказана| CT_LIMIT
+
+  classDef process_actorLLM fill:#EAF2FF,stroke:#7651A8,color:#17324D,stroke-width:3px;
+  classDef process_actorAlgorithm fill:#EAF2FF,stroke:#3572B0,color:#17324D,stroke-width:3px;
+  classDef decision_actorAlgorithm fill:#FFF3CD,stroke:#3572B0,color:#594400,stroke-width:3px;
+  classDef decision_actorLLM fill:#FFF3CD,stroke:#7651A8,color:#594400,stroke-width:3px;
+  classDef stop_actorLLM fill:#FFCDD2,stroke:#7651A8,color:#762929,stroke-width:3px;
+  class CT_PLAN process_actorLLM;
+  class CT_MAP,CT_START,CT_IMPORT,CT_EXPORT,CT_APPLY,CT_VERIFY process_actorAlgorithm;
+  class CT_KIND decision_actorAlgorithm;
+  class CT_LIMIT decision_actorLLM;
+  class STOP stop_actorLLM;

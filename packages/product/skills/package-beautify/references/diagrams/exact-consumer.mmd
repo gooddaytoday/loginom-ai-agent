@@ -1,0 +1,33 @@
+flowchart TD
+  %% Planning evidence: concrete whole proposal; nearest native stage proved separately; later pending; observations never approval.
+  EC_FACTS["Зафиксировать source SHA и каждую occurrence доставки<br/>Сохранить scoped consumer, endpoints и payload hash"]
+  EC_PHYSICAL{"Проверить поддержку физической замены оболочки"}
+  EC_PROOF["Проверить catalog/binding closure, observers и actual inverse<br/>Не выводить native binding из одного XML совпадения"]
+  EC_FALLBACK["Выбрать согласованный exact_consumer_fallback<br/>Сохранить исходный широкий owner и вычисления"]
+  EC_COHORT["Разделить used ports по одинаковым scoped consumer incidence<br/>Каждая сквозная группа ≤4 выхода; unused ports оставить исходнику"]
+  EC_CURRENT["Проверить immutable original demand_map и current source<br/>Разрешить только verified Editorial* перед одной projection"]
+  EC_VERIFY["Проверить exact reference API, все original deliveries и actual inverse<br/>Сохранить required steps/results/layout и meaningful decomposition"]
+  EC_PARTIAL["Доставить только explicit partial_original_goal<br/>Зафиксировать physical_split=false и native debt"]
+  STOP["Сохранить контекст и назвать недостающий operator/proof<br/>Не объявлять неизвестность математической невозможностью"]
+  EC_FACTS --> EC_PHYSICAL
+  EC_PHYSICAL -->|исследовать предпочтительный вариант| EC_PROOF
+  EC_PROOF -->|нет квалифицированного оператора| EC_FALLBACK
+  EC_PROOF -->|требуется отдельное доказательство| STOP
+  EC_PHYSICAL -->|согласован запасной вариант| EC_FALLBACK
+  EC_FALLBACK --> EC_COHORT
+  EC_COHORT --> EC_CURRENT
+  EC_CURRENT -->|map/prelude не подтверждены| STOP
+  EC_CURRENT -->|подтверждены| EC_VERIFY
+  EC_VERIFY -->|расхождение| STOP
+  EC_VERIFY -->|проверено| EC_PARTIAL
+
+  classDef process_actorAlgorithm fill:#EAF2FF,stroke:#3572B0,color:#17324D,stroke-width:3px;
+  classDef decision_actorAlgorithm fill:#FFF3CD,stroke:#3572B0,color:#594400,stroke-width:3px;
+  classDef process_actorLLM fill:#EAF2FF,stroke:#7651A8,color:#17324D,stroke-width:3px;
+  classDef decision_actorLLM fill:#FFF3CD,stroke:#7651A8,color:#594400,stroke-width:3px;
+  classDef stop_actorLLM fill:#FFCDD2,stroke:#7651A8,color:#762929,stroke-width:3px;
+  class EC_FACTS,EC_PROOF,EC_COHORT,EC_CURRENT,EC_VERIFY process_actorAlgorithm;
+  class EC_PHYSICAL decision_actorAlgorithm;
+  class EC_FALLBACK process_actorLLM;
+  class EC_PARTIAL decision_actorLLM;
+  class STOP stop_actorLLM;
