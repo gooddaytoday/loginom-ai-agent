@@ -125,6 +125,35 @@ test('execution navigation retains an owned package caption containing an access
  assert.deepEqual(f.page.events,[]);
 });
 
+for(const caption of ['SOAP_access_username_password','SOAP_access_oauth_token','Пакет_пароль_токен']) {
+ test('Table return retains the prepared scenario for '+caption,async()=>{
+  const f=fixture({hidden:false,vendor:'wsdlclient'});
+  const panel=f.crumb.parentElement;
+  f.crumb.remove();
+  const previous=f.crumbs[2].ownText.trim();
+  for(const crumb of f.crumbs.slice(2,5))crumb.attrs['data-tid']=crumb.attrs['data-tid'].replace(previous,caption);
+  f.crumbs[2].ownText=caption;
+  const path=f.crumbs.slice(0,5).map(e=>({tid:e.attrs['data-tid'],label:e.ownText.trim()}));
+  f.binding.workflow_ref.navigation_path=path;
+  Object.assign(f.owner,{surface:'views',tid:'MF;TF-5;ViewsForm'});
+  const scenario=path.at(-1);
+  f.page.add('div','MF;TF-5;ViewsForm;BrowseView','Таблица',{x:48,y:100,width:900,height:600});
+  const input=f.page.add('input',scenario.tid+'>Authentication','',{x:48,y:72,width:120,height:24},panel);
+  input.attrs.name='access_token';
+  input.value='fixture-credential-value';
+  const observed=await f.observe();
+  assert.equal(observed.status,'SUCCEEDED');
+  assert.equal(observed.output.workflow_navigation.status,'observed');
+  assert.equal(observed.output.workflow_navigation.control_tid,scenario.tid);
+  assert.ok(observed.output.ui.elements.some(e=>e.tid===scenario.tid&&e.allowed_actions.includes('click')));
+  assert.equal(observed.output.ui.elements.some(e=>e.tid===input.attrs['data-tid']),false);
+  assert.doesNotMatch(JSON.stringify(observed.output),/fixture-credential-value/);
+  f.crumbs[4].attrs['aria-label']='Пароль';
+  const unsafe=await f.observe();
+  assert.equal(unsafe.output.workflow_navigation.status,'unobserved');
+ });
+}
+
 // LAB-454 direct-final-1:2349 / direct-final-2:2295: both Scenario and
 // Group Data captions overflow after Execute, with navigation-only traversal.
 for(const run of ['direct-final-1','direct-final-2'])for(const fault of [null,'visible_label','unverified','node_id','native_guid','native_component','visibility','hidden_attribute','opacity','duplicate','duplicate_panel']) {

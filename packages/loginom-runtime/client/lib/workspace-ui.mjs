@@ -223,7 +223,7 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
       &&['document_id','workflow_id','node_id'].every(k=>typeof previousNode[k]==='string'&&previousNode[k]===nodeContext[k])
       &&typeof previousPort?.port_guid==='string'&&previousPort.port_guid.length>0
       &&typeof previousPort?.opening_operation_id==='string'&&previousPort.opening_operation_id.length>0;
-    const observed = await page.evaluate(({rootRef,discoverRoots,downloadToastObservation,nodeErrorToastObservation,quietGraphObservation,storageName,columnPage,mappingPage,tableFormatPage,cacheReadPredicates,definitionPrefix,preparedWorkflowPath,preparedNodeId,preparedNativeNodeId,preparedGraphTid,preparedPendingWizardNode,preparedNavigationNode,preparedOutputPort,preparedInputPort,preparedNodeWizard,preparedPortReturn,inventoryTypes}) => {
+    const observed = await page.evaluate(({rootRef,discoverRoots,downloadToastObservation,nodeErrorToastObservation,quietGraphObservation,storageName,columnPage,mappingPage,tableFormatPage,cacheReadPredicates,definitionPrefix,preparedWorkflowPath,preparedNodeId,preparedNativeNodeId,preparedGraphTid,preparedViewsTid,preparedPendingWizardNode,preparedNavigationNode,preparedOutputPort,preparedInputPort,preparedNodeWizard,preparedPortReturn,inventoryTypes}) => {
     try {
     const scanStarted = Date.now(), maxElements = 6000, maxWork = 250000;
     let maxMs = 500;
@@ -633,10 +633,11 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
     const definitionMetadataTid=memoRead(element=>{
       const tid=getTid(element)??'';
       const stem=definitionPrefix+';cnrNaviMode;b.s_';
-      // The toolbar repeats the package name in every breadcrumb TID. In a
-      // native-bound graph, classify the exact prepared path as navigation
-      // metadata, while still checking every other sensitive attribute.
-      if(preparedNodeId&&preparedNativeNodeId===preparedNodeId&&preparedGraphTid?.startsWith(definitionPrefix+';Graph;')
+      // The toolbar repeats the package name in every breadcrumb TID on the
+      // graph and its output views. Classify the exact native-bound path as
+      // navigation metadata, while still checking every other sensitive attribute.
+      if(preparedNodeId&&preparedNativeNodeId===preparedNodeId
+        &&(preparedGraphTid?.startsWith(definitionPrefix+';Graph;')||preparedViewsTid===definitionPrefix+';ViewsForm')
         &&tid.startsWith(stem)&&sensitivePattern.test(tid)&&element.matches('a,button')
         &&!element.isContentEditable&&!element.closest('[contenteditable="true"],a[href]')) {
         const crumb=preparedWorkflowPath?.find(item=>item.tid===tid)
@@ -4446,6 +4447,7 @@ function readRenderedInputMapping(observation) {
     preparedNodeId:task.prepared_node_context?.node.node_id??null,
     preparedNativeNodeId:nodeContext?.node_id??null,
     preparedGraphTid:nodeContext?.surface==='graph'&&nodeContext.node_id===task.prepared_node_context?.node.node_id?nodeContext.tid:null,
+    preparedViewsTid:nodeContext?.surface==='views'?nodeContext.tid:null,
     preparedPendingWizardNode:nodeContext?.surface==='graph'?nodeContext.pending_wizard_node??null:null,
     // The deactivation question can hide its node breadcrumb before Settings
     // exists. Reuse the native GUID/component-bound overflow reader for that
