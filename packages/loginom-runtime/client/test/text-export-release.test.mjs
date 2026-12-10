@@ -75,7 +75,7 @@ for(const phase of phases)test('text export releases stopped '+phase+' with own 
  assert.ok(f.events.some(e=>e.phase==='node_operation_released'&&e.receipt.proof.cleanup.wizard_closed));
  assert.deepEqual(f.drivers.releasePendingPhases,phases);
  assert.equal(f.operation.nodeApply.deadline,1);assert.equal(f.events.find(e=>e.phase==='node_operation_released').receipt.deadline,1);
- assert.equal(r.next_step.tool,'dock_action_run');assert.match(r.next_step.instruction,/package.save_checkpoint/);
+ assert.equal(r.next_step.tool,'dock_action_run');assert.match(r.next_step.instruction,/Save the package only if the user explicitly asked to save it/);
  assert.match(r.next_step.instruction,/Do not[\s\S]*repeat[\s\S]*export/);
 });
 
@@ -212,7 +212,7 @@ for(const phase of ['input_mapping','configure'])for(const browserRecovery of [f
   const release=saved.find(e=>e.phase==='node_operation_released');
   assert.deepEqual(release.result,f.events.find(e=>e.phase==='node_operation_released').result);
   assert.equal(release.result.next_step.tool,'dock_action_run');
-  assert.match(release.result.next_step.instruction,/package.save_checkpoint/);
+  assert.match(release.result.next_step.instruction,/Save the package only if the user explicitly asked to save it/);
   assert.equal(release.result.configuration.status,'unknown');assert.equal(release.result.execution.status,'unknown');
   assert.equal(release.result.package_saved,false);assert.equal(f.runtime.hasUnsettledWork(),false);
   assert.equal(f.calls.filter(c=>c===phase).length,1);

@@ -265,7 +265,7 @@ test('dock_node_delete deletes through the public tool and reports a user-v1 rec
  assert.deepEqual(f.calls,['delete_node']);
  const reply=JSON.parse(nodeResultReply(result,{userProfile:true,tool:'dock_node_delete'}).content[0].text);
  assert.equal(reply.status,'SUCCEEDED');assert.equal(reply.output.status,'deleted');assert.equal(reply.package_saved,false);
- assert.match(reply.limitations[0],/Deleted node "Фильтр".*2 own link.*package.save_checkpoint/);
+ assert.match(reply.limitations[0],/Deleted node "Фильтр".*2 own link.*deletion is in memory only.*Save the package only if the user explicitly asked to save it/);
  const again=await dispatchNodeApi(f.runtime,'dock_node_delete',args);
  assert.equal(again.outcome.status,'SUCCEEDED');assert.deepEqual(f.calls,['delete_node']);
  await assert.rejects(dispatchNodeApi(f.runtime,'dock_node_delete',{...args,node:{...args.node,workflow_id:'other'}}),/another workflow/);

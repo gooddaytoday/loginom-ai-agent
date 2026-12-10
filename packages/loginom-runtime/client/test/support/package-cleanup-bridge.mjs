@@ -546,7 +546,7 @@ test('storage return refusal is only an extra MCP text block',async t=>{
       const reply=await client.callTool({name,arguments:{operation_id:'storage',...args}});
       assert.deepEqual(reply.structuredContent,f.storageReceipt);
       assert.deepEqual(reply.content,[{type:'text',text:JSON.stringify(f.storageReceipt)},
-        {type:'text',text:'The original workflow tab was not restored, so call dock_prepare(intent="existing_workflow") before Save.'}]);
+        {type:'text',text:'The original workflow tab was not restored. If the user explicitly asked to save the package, call dock_prepare(intent="existing_workflow") before saving.'}]);
     }
   }finally{await client.close();await bridge.close();}
 });
