@@ -18,6 +18,10 @@ The successful operation leaves that visualizer open.
   or `"asc"` to apply a single-column sort in the Table and read the resulting
   row order. Prefer the actual column name. A unique displayed label also
   works. A sort can replace the existing sort in that card.
+  If Dock adds the Table and then finds the sort column unavailable, the
+  `card_created` phase confirms creation only. `output.sort_error.code` is
+  `VISUALIZER_COLUMN_UNAVAILABLE`. Retry with a new `operation_id`, the
+  returned `view_guid` and a corrected `sort.column`.
 - **Statistics:** Returns the row count and up to twelve fields from StatView.
   The native indicators include min, max, mean, null count and unique count.
   A null indicator means the value was unavailable in the visualizer.

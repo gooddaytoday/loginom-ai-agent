@@ -1,6 +1,7 @@
 import {previewWireSize,USER_PREVIEW_WIRE_BUDGET} from '../user-preview-budget.mjs';
 
 const actionKey = 'visualizer.card';
+const columnUnavailableCode = 'VISUALIZER_COLUMN_UNAVAILABLE';
 const id = {type:'string', pattern:'^[A-Za-z0-9_.:-]{1,128}$'};
 const guid = {type:'string', pattern:'^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$'};
 const kind = {enum:['table','statistics','quality']};
@@ -31,7 +32,8 @@ export const visualizerCardOp = {
     annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:true,openWorldHint:false},
   },
   action:{action_key:actionKey, revision:'1', capability:actionKey, timeout_ms:60_000,
-    output_schema:shape({...identity,port_guid:guid,view_guid:guid,created:{type:'boolean'},table,sort,statistics,quality},
+    output_schema:shape({...identity,port_guid:guid,view_guid:guid,created:{type:'boolean'},table,sort,statistics,quality,
+      sort_error:shape({code:{const:columnUnavailableCode},message:text})},
       [...Object.keys(identity),'port_guid','view_guid','created'])},
   enabled:({userProfile})=>userProfile,
   connectionGuard:'in-receipt',
@@ -51,14 +53,18 @@ export const visualizerCardOp = {
       origin,pathname,build:state.target.loginom_build, workflow:state.workflow_ref};
     return {parameters,checkpoint,browserTask:{...checkpoint,parameters,actionKey}};
   },
-  browserCode:task=>`(${runVisualizer.toString()})(page,${JSON.stringify(task)},${visualizerSession.toString()})`,
+  browserCode:task=>`(${runVisualizer.toString()})(page,${JSON.stringify(task)},${visualizerSession.toString()},${JSON.stringify(columnUnavailableCode)})`,
   validateReceipt({parameters},outcome) {
     if (outcome.status!=='SUCCEEDED') return;
     const {output}=outcome;
+    const onlyCardCreated=Object.hasOwn(output,'sort_error');
+    const expectedSort=onlyCardCreated?undefined:parameters.sort;
     if (Object.keys(identity).some(key=>output[key]!==parameters[key])
       || (parameters.view_guid!==undefined && (output.view_guid!==parameters.view_guid || output.created))
-      || ['table','statistics','quality'].some(key=>Object.hasOwn(output,key)!==(key===parameters.kind))
-      || output.sort?.column!==parameters.sort?.column || output.sort?.direction!==parameters.sort?.direction
+      || outcome.phase!==(onlyCardCreated?'card_created':'verified')
+      || (onlyCardCreated && (!output.created || !outcome.effect_possible || !parameters.sort))
+      || ['table','statistics','quality'].some(key=>Object.hasOwn(output,key)!==(!onlyCardCreated && key===parameters.kind))
+      || output.sort?.column!==expectedSort?.column || output.sort?.direction!==expectedSort?.direction
       || previewWireSize(outcome)+Buffer.byteLength(JSON.stringify(outcome))+1000>USER_PREVIEW_WIRE_BUDGET)
       throw Error('Visualizer receipt differs from the admitted request');
   },
@@ -66,14 +72,16 @@ export const visualizerCardOp = {
   inspectInstruction:'Inspect the original operation and the node’s visualizer cards before making another change.',
 };
 
-async function runVisualizer(page,task,createSession) {
+async function runVisualizer(page,task,createSession,columnUnavailableCode) {
   const {parameters}=task;
+  const {sort,...card}=parameters;
   let session, effect=false, created=false, viewGuid, portGuid, stageName='start';
   const receipt=(status,error=null,snapshot={})=>({
     status, action_key:task.actionKey, action_revision:'1', operation_id:task.operationId,
-    phase:status==='SUCCEEDED'?'verified':effect?'unverified':'preconditions',
+    phase:status==='SUCCEEDED'?(snapshot.sort_error?'card_created':'verified'):effect?'unverified':'preconditions',
     effect_possible:effect,cleanup_complete:status!=='AMBIGUOUS',error,trace:[],
-    output:status==='SUCCEEDED'?{...parameters,port_guid:portGuid,view_guid:viewGuid,created,...snapshot}:{},
+    output:status==='SUCCEEDED'?{...card,port_guid:portGuid,view_guid:viewGuid,created,...snapshot,
+      ...(sort && !snapshot.sort_error?{sort}:{})}:{},
   });
   const remaining=()=>{
     const ms=task.deadline-Date.now();
@@ -130,10 +138,12 @@ async function runVisualizer(page,task,createSession) {
     }
     await gesture('card',viewGuid,{method:'dblclick'});
     const initial=await wait('active',viewGuid);
-    if (parameters.sort) {
+    if (sort) {
       const sorting=await wait('sort_state',viewGuid);
-      if (!sorting.found) return receipt(effect?'AMBIGUOUS':'NOT_APPLIED',{
-        code:'VISUALIZER_COLUMN_UNAVAILABLE',message:'Use the exact Table field name or a unique column label.'});
+      if (!sorting.found) {
+        const error={code:columnUnavailableCode,message:'Use the exact Table field name or a unique column label.'};
+        return created?receipt('SUCCEEDED',null,{sort_error:error}):receipt('NOT_APPLIED',error);
+      }
       if (!sorting.applied) {
         effect=true;
         await read('sort',viewGuid);
@@ -475,7 +485,10 @@ function visualizerSession(task) {
     const order=request.sort && table.store.getSorters().getRange().filter(value=>
       !bg.ext.IsInitialOrderSorter(value) && !bg.ext.IsStubSorterConfig(value));
     const applied=sortColumn && order.length===1 && order[0].getProperty()===sortColumn.getSortParam() && order[0].getDirection()===direction;
-    if (stage==='sort_state') return firstRecords(table.store)?{found:!!sortColumn?.isSortable(),applied:!!applied}:null;
+    if (stage==='sort_state') {
+      if (!sortColumn?.isSortable()) return {found:false};
+      return firstRecords(table.store)?{found:true,applied:!!applied}:null;
+    }
     if (stage==='sort') {
       require(sortColumn?.isSortable() && !applied,'Table sort target changed');
       sortedRecords=firstRecords(table.store);

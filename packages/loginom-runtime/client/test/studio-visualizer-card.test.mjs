@@ -201,6 +201,29 @@ test('VIEW-03 sorts the same existing Table both ways and verifies the returned 
   assert.deepEqual(f.gestures,['ViewsForm','open card','Value DESC','scenario','ViewsForm','open card','Value ASC']);
 });
 
+test('VIEW-03 lets a corrected sort reuse the Table created for an unavailable column',async()=>{
+  const f=fixture();
+  const unavailable=await f.run({sort:{column:'Missing',direction:'asc'}});
+  const sort={column:'Value',direction:'asc'};
+  const result=await f.run({operation_id:'retry-sort',view_guid:cardGuid,sort});
+
+  assert.equal(unavailable.status,'SUCCEEDED');
+  assert.equal(unavailable.phase,'card_created');
+  assert.equal(unavailable.cleanup_complete,true);
+  assert.equal(unavailable.effect_possible,true);
+  assert.equal(unavailable.output.created,true);
+  assert.equal(unavailable.output.view_guid,cardGuid);
+  assert.equal(unavailable.output.sort_error.code,'VISUALIZER_COLUMN_UNAVAILABLE');
+  assert.equal(Object.hasOwn(unavailable.output,'sort'),false);
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.output.created,false);
+  assert.equal(result.output.view_guid,cardGuid);
+  assert.deepEqual(result.output.sort,sort);
+  assert.deepEqual(result.output.table.rows.map(row=>row[0]),['1','2','3']);
+  assert.deepEqual((await f.runtime.inspect({operationId:request.operation_id})).output.outcome,unavailable);
+  assert.deepEqual(f.gestures,['ViewsForm','vendor','Add','open card','scenario','ViewsForm','open card','Value ASC']);
+});
+
 test('VIEW-03 does not accept a sorter change with stale cached rows',async()=>{
   const f=fixture({existing:true,sortingStalls:true});
   const result=await f.run({sort:{column:'Value',direction:'asc'}});
