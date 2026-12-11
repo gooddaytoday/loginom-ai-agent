@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {chromium} from 'playwright';
 import {createActionRuntime} from '../lib/executor.mjs';
+import {createStorageBinding} from '../lib/storage-policy.mjs';
 import {findStudioOp} from '../lib/studio-ops/registry.mjs';
 import {createUserWorkflowBindings} from '../lib/user-workflow.mjs';
 import {prepareWorkspaceSession} from '../lib/workspace.mjs';
@@ -40,7 +41,7 @@ test('foreign origins, unsupported schemes and malformed share paths receive no-
 
 async function browserFixture(t,{loseReply=false,nativeBackslashes=false,dirty=false,retainOnClose=false,
   loseFocusOnClose=false,transientMask=false,initialPath=null,draftDirty=false,draftNotEmpty=false,draftRunning=false,
-  draftEditedDuringOpen=false}={}) {
+  draftEditedDuringOpen=false,draftHasLinks=false,packageDirectory=null}={}) {
   const browser=await chromium.launch({executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER,chromiumSandbox:true,args:['--no-proxy-server']});
   t.after(()=>browser.close());
   const page=await browser.newPage({viewport:{width:1280,height:800}});
@@ -49,7 +50,7 @@ async function browserFixture(t,{loseReply=false,nativeBackslashes=false,dirty=f
   let documentNavigations=0;
   page.on('framenavigated',frame=>{if(frame===page.mainFrame())documentNavigations++;});
   await page.evaluate(({submodelGuid,reportGuid,nativeBackslashes,dirty,retainOnClose,loseFocusOnClose,transientMask,
-    initialPath,draftDirty,draftNotEmpty,draftRunning,draftEditedDuringOpen})=>{
+    initialPath,draftDirty,draftNotEmpty,draftRunning,draftEditedDuringOpen,draftHasLinks})=>{
     const calls=globalThis.studioCalls={opened:[],shown:[],saves:0,closeRequests:[]};
     class PackageTreeNode {}
     class WorkFlowTreeNode {}
@@ -153,24 +154,32 @@ async function browserFixture(t,{loseReply=false,nativeBackslashes=false,dirty=f
     const draftWorkflow=node('workflow',draft,WorkFlowTreeNode);
     tab.Controller.Node=record(draftWorkflow);
     tab.Controller.FController=new ModelForm();
-    tab.Controller.FController.FDiagram={FNodes:{FCollection:draftNotEmpty?[{}]:[]}};
+    const nodes=[{FIconCls:'bg-vendor-icon-modelvariables',FRunning:false}];
+    if(draftNotEmpty)nodes.push({FIconCls:'bg-vendor-icon-sort',FRunning:false});
+    tab.Controller.FController.FDiagram={FNodes:{FCollection:nodes},FLinks:{FCollection:draftHasLinks?[{}]:[]}};
     globalThis.bg={app:{Version:'7.4.2',Application:{FInstance:{FMainForm:main}},PackageTreeNode,WorkFlowTreeNode,ModelForm}};
     globalThis.__loginomDockPreparationV1={id:'doc',document,receipts:new Map([['prepare',{
       phase:'verified',workflowId:'old-workflow',request:JSON.stringify({session:'session',intent:initialPath?'open_package':'new_draft'}),
       stepSession,tab:originalElement,packageNode:draft,packageInventoryBefore:0,stepWorkflowNode:draftWorkflow,
     }]])};
   },{submodelGuid,reportGuid,nativeBackslashes,dirty,retainOnClose,loseFocusOnClose,transientMask,
-    initialPath,draftDirty,draftNotEmpty,draftRunning,draftEditedDuringOpen});
+    initialPath,draftDirty,draftNotEmpty,draftRunning,draftEditedDuringOpen,draftHasLinks});
   const state={status:'READY',document_id:'doc',loginom_account:'worker',target:{loginom_build:'7.4.2'},
     created_draft:!initialPath,ownership_verified:!initialPath,
     workflow_ref:{workflow_id:'old-workflow',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1'},
     package_ref:{path:initialPath,persisted:!!initialPath}};
   const metadata={workspaceReady:true,sessionId:'session',workflowRef:state.workflow_ref,
     workspacePreparation:{operation_id:'prepare',state}};
+  if(packageDirectory)metadata.storageBinding=createStorageBinding({
+    sessionId:metadata.sessionId,origin,build:'7.4.2',documentId:'doc',account:'worker',
+    directories:{packages:packageDirectory,inputs:'/worker/inputs',exports:'/worker/exports'},
+  });
   const bindings=createUserWorkflowBindings();
   const runtime=createActionRuntime({
     pinned:{actions:new Map(),selectors:new Map()},
-    studioWorkspace:{metadata,loginomUrl,remember:value=>bindings.remember(value),save:async()=>{}},
+    getStorageBinding:()=>metadata.storageBinding,
+    studioWorkspace:{metadata,loginomUrl,requireStorageBinding:!!packageDirectory,
+      remember:value=>bindings.remember(value),save:async()=>{}},
     execute:async code=>{
       const outcome=await Function('return (' + code + ')')()(page);
       if(loseReply && code.includes('function browserReceipt(') && !code.includes('"receipt_read":true'))
@@ -180,6 +189,26 @@ async function browserFixture(t,{loseReply=false,nativeBackslashes=false,dirty=f
   });
   return {page,runtime,metadata,bindings,documentNavigations:()=>documentNavigations};
 }
+
+test('a managed Share URL stays inside the selected package directory',async t=>{
+  const f=await browserFixture(t,{packageDirectory:'/worker/team'});
+  const open=(operation_id,share)=>f.runtime.runStudioOp(op,{operation_id,url:loginomUrl+'#packages/'+share});
+  const before=structuredClone(f.metadata);
+  const refused=await open('outside-directory','shared/sales.lgp/Unit2');
+  assert.equal(refused.status,'NOT_APPLIED',JSON.stringify(refused));
+  assert.equal(refused.error.code,'SHARE_PACKAGE_PATH_REFUSED');
+  assert.equal(refused.effect_possible,false);
+  assert.deepEqual(f.metadata,before);
+  assert.deepEqual(await f.page.evaluate(()=>studioCalls),{opened:[],shown:[],saves:0,closeRequests:[]});
+
+  const nested='team/Studio-QA-runner-8/copies/sales.lgp';
+  for(const [owner,tail] of [['.','Unit2/workflow'],['worker','Unit2']]){
+    const result=await open('inside-directory-'+owner,owner+'/'+nested+'/'+tail);
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    assert.equal(result.output.package_ref.path,'/worker/'+nested);
+  }
+  assert.deepEqual(await f.page.evaluate(()=>studioCalls.opened),['/worker/'+nested]);
+});
 
 test('a personal scenario link resolves the account folder and awaits the native Unit2 thenable',async t=>{
   const f=await browserFixture(t);
@@ -341,6 +370,7 @@ test('both share formats open the six exact target kinds and reuse each open pac
 
 for(const [kind,options] of [
   ['a modified draft',{draftDirty:true}],['a non-empty draft',{draftNotEmpty:true}],
+  ['a draft with links',{draftHasLinks:true}],
   ['a running draft',{draftRunning:true}],['another saved package',{initialPath:'/worker/other.lgp'}],
 ])test('a Share URL refuses to switch away from '+kind+' before Open',async t=>{
   const f=await browserFixture(t,options);

@@ -333,7 +333,8 @@ if(process.env.LOGINOM_DOCK_TEST_BROWSER)for(const [fault,delay] of [
           packages.push(node);
           activeTab.Controller.Node=tree('workflow',node,WorkFlowTreeNode);
           const model=activeTab.Controller.FController=new ModelForm();
-          model.FDiagram={FNodes:{FCollection:[]}};
+          model.FDiagram={FNodes:{FCollection:[{FIconCls:'bg-vendor-icon-modelvariables',FRunning:false}]},
+            FLinks:{FCollection:[]}};
           prepare('new_draft',before);
         };
         at('MF;cntMain;tlbMainToolbar;btnAvatar').onclick=()=>{

@@ -1,3 +1,5 @@
+import {requireStorageDestination} from '../storage-policy.mjs';
+
 const string = {type:'string',minLength:1};
 const kinds = ['module','workflow','submodel','submodel_workflow','reports','report'];
 const actionKey = 'package.open_url';
@@ -40,12 +42,16 @@ export const packageOpenUrlOp = {
       || requireStorageBinding && (storage?.document_id!==checkpoint.documentId || storage.session_id!==checkpoint.sessionId
         || storage.origin!==checkpoint.origin || storage.loginom_build!==checkpoint.build || storage.loginom_account!==checkpoint.account))
       return {parameters:target,checkpoint,browserTask:{refusal:'SHARE_WORKSPACE_CHANGED'}};
+    if(requireStorageBinding){
+      try { requireStorageDestination(target.package_path,storage.directories,'packages'); }
+      catch { return {parameters:target,checkpoint,browserTask:{refusal:'SHARE_PACKAGE_PATH_REFUSED'}}; }
+    }
     return {parameters:target,checkpoint,browserTask:{...checkpoint,...target}};
   },
   browserCode:task=>`(${openShareTarget.toString()})(page,${JSON.stringify(task)})`,
   verifyCode:task=>`async page=>(${openShareTarget.toString()})(page,${JSON.stringify({...task,verifyOnly:true})})`,
   matchesPublished(previous,prepared) {
-    return prepared.checkpoint?.sourceOperation===previous.id
+    return !prepared.browserTask.refusal && prepared.checkpoint?.sourceOperation===previous.id
       && prepared.checkpoint.documentId===previous.checkpoint?.documentId
       && prepared.checkpoint.account===previous.checkpoint.account
       && prepared.checkpoint.sessionId===previous.checkpoint.sessionId
@@ -112,8 +118,14 @@ async function openShareTarget(page,task) {
   const receipt=(status,output,error,effect_possible=false,trace=[])=>({status,output,error,effect_possible,
     action_key:'package.open_url',action_revision:'1',operation_id:task.operationId,
     phase:status==='SUCCEEDED'?'verified':effect_possible?'verification':'preconditions',cleanup_complete:status!=='AMBIGUOUS',trace});
-  if(task.refusal)return receipt('NOT_APPLIED',{}, {code:task.refusal,message:task.refusal==='INVALID_SHARE_URL'
-    ? 'Supply a valid Studio Share URL from the configured Loginom origin.' : 'A prepared Studio connection is required.'});
+  if(task.refusal){
+    const messages={
+      INVALID_SHARE_URL:'Supply a valid Studio Share URL from the configured Loginom origin.',
+      SHARE_PACKAGE_PATH_REFUSED:'The Share URL must point to a package in the selected Loginom package directory.',
+      SHARE_WORKSPACE_CHANGED:'A prepared Studio connection is required.',
+    };
+    return receipt('NOT_APPLIED',{}, {code:task.refusal,message:messages[task.refusal]});
+  }
   const result=await page.evaluate(async task=>{
     const app=globalThis.bg?.app, prep=globalThis.__loginomDockPreparationV1;
     const main=app?.Application?.FInstance?.FMainForm, map=main?.FMapTree, store=main?.FMapStore;
@@ -237,11 +249,14 @@ async function openShareTarget(page,task) {
       const openedByUs=!pkg;
       const draft=source.packageNode, nativeDraft=draft?.Package;
       const draftIsSafe=()=>{
-        const model=current?.FController, nodes=model?.FDiagram?.FNodes?.FCollection;
+        const model=current?.FController, diagram=model?.FDiagram;
+        const nodes=diagram?.FNodes?.FCollection, links=diagram?.FLinks?.FCollection;
         return main.Items.Workspace===workspace && currentTab?.Controller===current && current?.Node?.data?.node===currentNode
           && source.tab?.isConnected && source.tab.getAttribute('data-tid')===task.draftTabTid
           && draft instanceof app.PackageTreeNode && nativeDraft && draft.Package===nativeDraft && pathOf(draft)===null
-          && currentNode===source.stepWorkflowNode && model instanceof app.ModelForm && Array.isArray(nodes) && nodes.length===0
+          && currentNode===source.stepWorkflowNode && model instanceof app.ModelForm
+          && Array.isArray(nodes) && (nodes.length===0 || nodes.length===1 && nodes[0]?.FIconCls==='bg-vendor-icon-modelvariables')
+          && Array.isArray(links) && links.length===0
           && draft.HasRunningNodes?.()===false && map.HasRunningNodes?.()===false;
       };
       if(openedByUs){
