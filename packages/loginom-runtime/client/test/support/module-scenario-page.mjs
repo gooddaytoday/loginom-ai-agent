@@ -12,7 +12,8 @@ const navigatorPackageTid='MF;MapTreeForm;colNavigation_'+base+';TreeText';
 
 export const targetModuleGuid='00000000-0000-4000-8000-00000000000a';
 
-export function modulePage({lostClick=false,duplicate=false,changeOwner=false,foreignControl=null,depth=0,fromPackage=false,sameLabel=false}={}) {
+export function modulePage({lostClick=false,duplicate=false,changeOwner=false,foreignControl=null,depth=0,fromPackage=false,sameLabel=false,
+  getNodeName=ids=>ids}={}) {
   class PackageTreeNode {}
   class WorkFlowTreeNode {}
   class ModelForm {}
@@ -22,8 +23,8 @@ export function modulePage({lostClick=false,duplicate=false,changeOwner=false,fo
   const moduleTid=tilePrefix+moduleKey;
   const targetTid=prefix+';ListViewForm;MapTreeForm;colNavigation_'+base+'>'+moduleKey+'>Сценарий';
   const pkg=new PackageTreeNode();
-  const module={ParentNode:pkg,DisplayName:'Модуль1',GetNodeName:()=>['Unit1','00000000-0000-4000-8000-000000000001']};
-  const targetModule={ParentNode:pkg,DisplayName:moduleLabel,GetNodeName:()=>['Unit2',targetModuleGuid]};
+  const module={ParentNode:pkg,DisplayName:'Модуль1',GetNodeName:()=>getNodeName(['Unit1','00000000-0000-4000-8000-000000000001'])};
+  const targetModule={ParentNode:pkg,DisplayName:moduleLabel,GetNodeName:()=>getNodeName(['Unit2',targetModuleGuid])};
   const source=Object.assign(new WorkFlowTreeNode(),{ParentNode:module});
   const target=Object.assign(new WorkFlowTreeNode(),{ParentNode:targetModule});
   module.FWorkflowNode=source;
@@ -101,7 +102,7 @@ export function modulePage({lostClick=false,duplicate=false,changeOwner=false,fo
     stepSession:{connection,nativeSession:connection.Session,account:connection.UserName,remote:connection.FRemoteSession},
     request:JSON.stringify({session:'session',intent:'new_draft',packagePath:null,workflowRef:null})
   }]])};
-  const ctx=vm.createContext({document,location:{origin,pathname:'/app/'},getComputedStyle:()=>({visibility:'visible',display:'block'}),
+  const ctx=vm.createContext({document,location:{origin,pathname:'/app/'},getComputedStyle:()=>({visibility:'visible',display:'block'}),setTimeout,clearTimeout,
     __loginomDockPreparationV1:state, Ext:{getCmp(id){
       if(components.has(id))return components.get(id);
       const e=[tabEl,...controls].find(item=>item.id===id);

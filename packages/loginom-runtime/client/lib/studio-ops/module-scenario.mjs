@@ -95,22 +95,11 @@ async function openModuleScenario(page, task) {
     if(ms<=0)throw Error('MODULE_SCENARIO_TIMEOUT');
     return ms;
   };
-  const inspect=(phase,control=null)=>page.evaluate(({task,phase,control})=>{
+  const inspect=(phase,control=null)=>page.evaluate(async ({task,phase,control})=>{
     const ref=task.workflowRef, prep=globalThis.__loginomDockPreparationV1, app=globalThis.bg?.app;
     const main=app?.Application?.FInstance?.FMainForm, conn=main?.FMapTree?.FServerConnection;
     const source=prep?.receipts?.get(task.sourceOperation), attempt=prep?.receipts?.get(task.operationId);
     const owned=source?.stepSession;
-    if (Date.now()>=task.deadline || location.origin!==task.origin || location.pathname!==task.pathname
-      || app?.Version!==task.build || prep?.document!==document || prep.id!==task.documentId
-      || prep.stepActivation || [...prep.receipts.values()].some(r=>r.restore?.pending||r.restore?.replaced)
-      || prep.connectionGuard?.get(task.sessionId)?.pending || !owned || conn?.Connected!==true || !conn.Session || main.FReconnecting===true
-      || conn.UserName!==task.account || owned.account!==task.account || owned.connection!==conn
-      || owned.nativeSession!==conn.Session || owned.remote!==conn.FRemoteSession || owned.local!==conn.FSession
-      || source.workflowId!==ref.workflow_id || JSON.parse(source.request).session!==task.sessionId
-      || (source.phase!=='verified' && !(phase==='verify' && attempt?.phase==='verified' && source.phase==='superseded'))
-      || (attempt && (attempt.navigationSource!==source || attempt.moduleLabel!==task.moduleLabel || attempt.moduleId!==task.moduleId
-        || (phase==='package' && attempt.stage!=='navigator'))))
-      throw Error('MODULE_WORKSPACE_CHANGED');
     const visible=e=>e.isConnected && e.getBoundingClientRect().width>0 && e.getBoundingClientRect().height>0
       && getComputedStyle(e).visibility!=='hidden';
     const elements=selector=>[...document.querySelectorAll(selector)].filter(visible);
@@ -129,28 +118,64 @@ async function openModuleScenario(page, task) {
       }
       return native(element);
     };
-    const tabs=exact(ref.tab_tid);
-    if(tabs.length!==1 || tabs[0]!==source.tab || !tabs[0].classList.contains('x-tab-active'))throw Error('MODULE_TAB_CHANGED');
-    const blockers=elements('[role="dialog"],.x-window,.bg-dialog,.x-message-box,.bg-mask-message,.x-mask-msg,.x-form-invalid-under').filter(e=>{
-      // open_package retains its native-hidden picker (including children with layout).
-      const picker=e.closest?.('[data-tid="OpenDialogForm"]')??e;
-      if(picker.getAttribute('data-tid')!=='OpenDialogForm')return true;
-      const component=globalThis.Ext?.getCmp?.(picker.id);
-      return !(component?.$className==='bg.filedialog.view.OpenDialogForm' && component.el?.dom===picker && component.hidden===true
-        && [...prep.receipts.values()].some(r=>r.openDialogElement===picker && r.openDialog===component));
-    });
-    if(blockers.length){
-      if(blockers.every(e=>e.matches('.bg-mask-message,.x-mask-msg')))return null;
+    const workspaceReady=()=>{
+      if (Date.now()>=task.deadline)throw Error('MODULE_SCENARIO_TIMEOUT');
+      if (location.origin!==task.origin || location.pathname!==task.pathname
+        || globalThis.bg?.app!==app || app?.Version!==task.build || prep!==globalThis.__loginomDockPreparationV1
+        || prep?.document!==document || prep.id!==task.documentId
+        || prep.receipts.get(task.sourceOperation)!==source || prep.receipts.get(task.operationId)!==attempt
+        || source?.stepSession!==owned || app.Application?.FInstance?.FMainForm!==main || main?.FMapTree?.FServerConnection!==conn
+        || prep.stepActivation || [...prep.receipts.values()].some(r=>r.restore?.pending||r.restore?.replaced)
+        || prep.connectionGuard?.get(task.sessionId)?.pending || !owned || conn?.Connected!==true || !conn.Session || main.FReconnecting===true
+        || conn.UserName!==task.account || owned.account!==task.account || owned.connection!==conn
+        || owned.nativeSession!==conn.Session || owned.remote!==conn.FRemoteSession || owned.local!==conn.FSession
+        || source.workflowId!==ref.workflow_id || JSON.parse(source.request).session!==task.sessionId
+        || (source.phase!=='verified' && !(phase==='verify' && attempt?.phase==='verified' && source.phase==='superseded'))
+        || (attempt && (attempt.navigationSource!==source || attempt.moduleLabel!==task.moduleLabel || attempt.moduleId!==task.moduleId
+          || (phase==='package' && attempt.stage!=='navigator'))))
+        throw Error('MODULE_WORKSPACE_CHANGED');
+      const tabs=exact(ref.tab_tid);
+      if(tabs.length!==1 || tabs[0]!==source.tab || !tabs[0].classList.contains('x-tab-active'))throw Error('MODULE_TAB_CHANGED');
+      const blockers=elements('[role="dialog"],.x-window,.bg-dialog,.x-message-box,.bg-mask-message,.x-mask-msg,.x-form-invalid-under').filter(e=>{
+        // open_package retains its native-hidden picker (including children with layout).
+        const picker=e.closest?.('[data-tid="OpenDialogForm"]')??e;
+        if(picker.getAttribute('data-tid')!=='OpenDialogForm')return true;
+        const component=globalThis.Ext?.getCmp?.(picker.id);
+        return !(component?.$className==='bg.filedialog.view.OpenDialogForm' && component.el?.dom===picker && component.hidden===true
+          && [...prep.receipts.values()].some(r=>r.openDialogElement===picker && r.openDialog===component));
+      });
+      if(!blockers.length)return true;
+      if(blockers.every(e=>e.matches('.bg-mask-message,.x-mask-msg')))return false;
       throw Error('MODULE_UI_BLOCKED');
-    }
+    };
+    if(!workspaceReady())return null;
+    const pkg=source.packageNode;
+    if(!(pkg instanceof app.PackageTreeNode))throw Error('MODULE_PACKAGE_CHANGED');
+    // Resolve the native inventory before any gesture, including the no-op path.
+    const matchingNodes=()=>{
+      const entries=pkg.FSubNodes?.FItems;
+      if(!Array.isArray(entries))throw Error('MODULE_INVENTORY_UNVERIFIED');
+      return entries.filter(node=>node.ParentNode===pkg && node.FWorkflowNode instanceof app.WorkFlowTreeNode
+        && node.DisplayName?.trim()===task.moduleLabel);
+    };
+    const nodes=matchingNodes();
+    let timer;
+    const matching=await Promise.race([
+      Promise.all(nodes.map(async node=>({node,ids:await node.GetNodeName?.()}))),
+      new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('MODULE_SCENARIO_TIMEOUT')),Math.max(0,task.deadline-Date.now()));}),
+    ]).finally(()=>clearTimeout(timer));
+    if(!workspaceReady())return null;
+    const currentNodes=matchingNodes();
+    if(source.packageNode!==pkg || currentNodes.length!==nodes.length || currentNodes.some((node,i)=>node!==nodes[i]))
+      throw Error('MODULE_INVENTORY_UNVERIFIED');
     const crumbPrefix=ref.prefix+';cnrNaviMode;b.s_';
     const crumbs=[...document.querySelectorAll('[data-tid^='+JSON.stringify(crumbPrefix)+']')];
     const path=crumbs.map(e=>({tid:e.getAttribute('data-tid'),label:e.textContent.trim()}));
     const same=(c,d)=>c?.tid===d?.tid && c?.label===d?.label;
-    const original=source.nodeTargetWorkflowNode??source.stepWorkflowNode, pkg=source.packageNode;
+    const original=source.nodeTargetWorkflowNode??source.stepWorkflowNode;
     const packageIndex=2, packageCrumb=ref.navigation_path[packageIndex];
     const prefixMatches=()=>ref.navigation_path.slice(0,3).every((c,i)=>same(c,path[i])) && native(crumbs[packageIndex])===pkg;
-    if(!(pkg instanceof app.PackageTreeNode) || !(original instanceof app.WorkFlowTreeNode)
+    if(!(original instanceof app.WorkFlowTreeNode)
       || !packageCrumb?.tid.startsWith(crumbPrefix) || ref.navigation_path.length!==source.crumbs?.length
       || !ref.navigation_path.every((c,i)=>same(c,source.crumbs[i])))
       throw Error('MODULE_PACKAGE_CHANGED');
@@ -178,12 +203,6 @@ async function openModuleScenario(page, task) {
       if(!owned.length && elements(selector).some(matches))throw Error('MODULE_CONTROL_CHANGED');
       return owned;
     };
-    // Resolve against the native package inventory before any UI gesture,
-    // including the no-op path when the current module has a duplicate label.
-    const entries=pkg.FSubNodes?.FItems;
-    if(!Array.isArray(entries))throw Error('MODULE_INVENTORY_UNVERIFIED');
-    const matching=entries.filter(node=>node.ParentNode===pkg && node.FWorkflowNode instanceof app.WorkFlowTreeNode
-      && node.DisplayName?.trim()===task.moduleLabel).map(node=>({node,ids:node.GetNodeName?.()}));
     if(matching.some(({ids})=>!Array.isArray(ids)||!/^Unit[0-9]+$/.test(ids[0])))throw Error('MODULE_INVENTORY_UNVERIFIED');
     const selected=task.moduleId?matching.filter(({ids})=>ids[0]===task.moduleId||ids[1]?.toLowerCase()===task.moduleId):matching;
     if(selected.length>1){
