@@ -27,8 +27,11 @@ Set `mode: "add"` and explicitly choose:
 
 - `autolink: true` with `source_node_id`. Place the new node in the free
   area to the right of that source, within 192 model units of its origin,
-  on the same row. Dock verifies exactly one new link from the
-  declared source to the new node.
+  on the same row. Before dragging, Dock refuses positions where another
+  source could win and reserves one link per potential compatible input
+  subtype, using the output subtypes in horizontal reach as an upper bound.
+  Choose a clearer position if the source cannot be established. Dock
+  verifies exactly one new link from the declared source to the new node.
 - `autolink: false`. Omit `source_node_id`. Dock holds Alt for the drop
   and verifies zero new links. The graph may already contain 400 links.
 

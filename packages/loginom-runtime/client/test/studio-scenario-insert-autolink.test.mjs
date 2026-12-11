@@ -30,7 +30,8 @@ const base={operation_id:'edit',document_id:'document',workflow_id:'workflow',
 const insert={...base,mode:'insert',link_guid:'direct'};
 const paletteTid='MF;TF;ModelForm;colVendors_Компоненты>Трансформация>Калькулятор;TreeText';
 
-function studio({direct=true, nodes=2, links=direct?1:0, restoreFailures=0, failDownstream=false, lostReply=false, autolinkSubtype=1}={}) {
+function studio({direct=true, nodes=2, links=direct?1:0, restoreFailures=0, failDownstream=false, lostReply=false,
+  autolinkSubtypes=[1], nearbySourceX, promptReadFailures=0}={}) {
   let now=Date.now();
   const clock={now:()=>now};
   const gestures=[];
@@ -45,7 +46,8 @@ function studio({direct=true, nodes=2, links=direct?1:0, restoreFailures=0, fail
     },
   });
   const canvas='MF;TF;ModelForm;cmpDiagram';
-  const root=element(canvas,()=>rect(0,0,350,240));
+  const form=element('MF;TF;ModelForm',()=>rect(0,0,350,274));
+  const root=element(canvas,()=>rect(0,0,350,240),form);
   root.scrollLeft=16;
   root.scrollTop=0;
   const tab=element('tab',()=>rect(10,0,100,20));
@@ -70,21 +72,29 @@ function studio({direct=true, nodes=2, links=direct?1:0, restoreFailures=0, fail
   const graph={container:root,view,connectionHandler:handler,getSelectionCells:()=>selection,
     getCellAt:(x,y)=>hitTest({x:x-root.scrollLeft,y:y-root.scrollTop})?.cell??null};
   const allNodes=[], allLinks=[];
+  const addPort=(node,direction,subtype=1)=>{
+    const g=node.FCell.geometry;
+    const cell={id:node.FGuid+'-'+direction+(subtype===1?'':'-'+subtype),parent:node.FCell,edges:[]};
+    const port={FGuid:cell.id,FCell:cell,FType:direction,FSubType:subtype,parent:node,
+      GetCoordsForAutoLink:()=>({left:g.x+view.translate.x+(direction?57:-16)+7.5*view.scale,top:g.y+view.translate.y+18})};
+    // Model hover redraws the ports without retaining a data-tid.
+    const svg=element(null,()=>{
+      const p=project(g.x+direction*56-4,g.y+12);
+      return rect(p.x,p.y,8*view.scale,12*view.scale);
+    },root);
+    svg.cell=cell;
+    drawings.set(cell,svg);
+    node.FPorts.push({FCollection:[port]});
+    return port;
+  };
   const addNode=(id,icon,x,y,input=true,output=true)=>{
     const g={x,y,width:56,height:56};
     const node={FGuid:id,FIconCls:'bg-vendor-icon-'+icon,FCell:{geometry:g},FPorts:[], GetNodeName:async()=>id};
     const body=element(id,()=>{const p=project(x,y);return rect(p.x,p.y,56*view.scale,56*view.scale);},root);
     body.cell=node.FCell;
     drawings.set(node.FCell,body);
-    for (const [direction,exists] of [input,output].entries()) if (exists) {
-      const cell={id:id+'-'+direction,parent:node.FCell,edges:[]};
-      const port={FGuid:cell.id,FCell:cell,FType:direction,FSubType:1,parent:node};
-      // Model hover redraws the ports without retaining a data-tid.
-      const svg=element(null,()=>{const p=project(x+direction*56-4,y+12);return rect(p.x,p.y,8*view.scale,12*view.scale);},root);
-      svg.cell=cell;
-      drawings.set(cell,svg);
-      node.FPorts.push({FCollection:[port]});
-    }
+    if (input) addPort(node,0);
+    if (output) addPort(node,1);
     allNodes.push(node);
     return node;
   };
@@ -100,9 +110,10 @@ function studio({direct=true, nodes=2, links=direct?1:0, restoreFailures=0, fail
     to.FCell.edges.push(cell);
     allLinks.push({FGuid:id,FCell:cell,FSourcePort:from,FTargetPort:to});
   };
-  const sorting=addNode('sorting','sorting',96,96);
-  port(sorting,1).FSubType=autolinkSubtype;
+  const sorting=addNode('sorting','sorting',96,96,true,false);
+  for (const subtype of autolinkSubtypes) addPort(sorting,1,subtype);
   const filter=addNode('filter','filterdata',560,96);
+  if (nearbySourceX!==undefined) addNode('other','sorting',nearbySourceX,96);
   if (direct) addLink('direct',port(sorting,1),port(filter,0));
   for (let i=2;i<nodes;i++) addNode('filler-'+i,'sorting',800+i*70,650);
   if (links>allLinks.length) {
@@ -116,27 +127,35 @@ function studio({direct=true, nodes=2, links=direct?1:0, restoreFailures=0, fail
       ...allLinks.map(link=>drawings.get(link.FCell)),root];
     return candidates.find(e=>(e.parent!==root || contains(root.getBoundingClientRect(),p)) && contains(e.getBoundingClientRect(),p))??null;
   };
-  remove.click=()=>{assert.equal(selection.length,1);gestures.push('remove');popup=true;};
+  const classes=new Set();
+  form.matches=selector=>classes.has(selector);
+  const closePrompt=()=>{popup=false;classes.delete('.bg-mask-message');};
+  remove.click=()=>{
+    assert.equal(selection.length,1);
+    gestures.push('remove');
+    popup=true;
+    classes.add('.bg-mask-message');
+  };
   yes.click=()=>{
     gestures.push('confirm');
     const [cell]=selection;
     for (const terminal of [cell.source,cell.target]) terminal.edges.splice(terminal.edges.indexOf(cell),1);
     allLinks.splice(allLinks.findIndex(link=>link.FCell===cell),1);
-    popup=false;
+    closePrompt();
   };
-  no.click=()=>{gestures.push('cancel');popup=false;};
+  no.click=()=>{gestures.push('cancel');closePrompt();};
 
   class ModelForm {}
   const model=new ModelForm();
-  model.FDiagram={FmxGraph:graph,FNodes:{FCollection:allNodes},FLinks:{FCollection:allLinks},
+  model.FDiagram={FmxGraph:graph,FInitialScale:1,FNodes:{FCollection:allNodes},FLinks:{FCollection:allLinks},
     FHandlers:{FConnectionHandler:{FDelegationHandler:delegation}},FValidatedConnectionsCache:{FCache:{}}};
   const workflow={}, connection={Connected:true,UserName:'worker',Session:{}};
   const card={Controller:{FController:model,Node:{data:{node:workflow}}}};
   const document={querySelectorAll(query){
     if (query.startsWith('[data-tid^=')) return [];
-    if (!query.startsWith('[data-tid=')) return popup?[dialog]:[];
+    if (!query.startsWith('[data-tid=')) return popup?[dialog,form]:[];
     const tid=JSON.parse(query.slice(10,-1));
-    return [tab,root,palette,remove,...(popup?[message,yes,no]:[])].filter(el=>el.tid===tid);
+    return [tab,form,root,palette,remove,...(popup?[message,yes,no]:[])].filter(el=>el.tid===tid);
   },elementFromPoint:(x,y)=>hitTest({x,y})};
   const receipt={phase:'verified', workflowId:'workflow',tab,request:JSON.stringify({session:'session'}),
     stepWorkflowNode:workflow,packageNode:{ReadOnly:false},stepSession:{account:'worker',connection,nativeSession:connection.Session}};
@@ -152,6 +171,10 @@ function studio({direct=true, nodes=2, links=direct?1:0, restoreFailures=0, fail
       if (args?.command==='restore' && restoreFailures>0) {
         restoreFailures--;
         throw Error('viewport restore interrupted');
+      }
+      if (['confirm_remove','cancel_remove'].includes(args?.command) && promptReadFailures>0) {
+        promptReadFailures--;
+        throw Error('confirmation read interrupted');
       }
       return runInNewContext('('+fn+')',pageEnv)(structuredClone(args));
     },
@@ -188,10 +211,17 @@ function studio({direct=true, nodes=2, links=direct?1:0, restoreFailures=0, fail
           gestures.push(alt?'drop with Alt':'drop with autolinking');
           const x=Math.round(((point.x+root.scrollLeft)/view.scale-view.translate.x)/8)*8;
           const y=Math.round(((point.y+root.scrollTop)/view.scale-view.translate.y)/8)*8;
-          const created=addNode('new','calcdata',x,y);
-          if (!alt) {
-            port(created,0).FSubType=autolinkSubtype;
-            addLink('auto',port(sorting,1),port(created,0));
+          const created=addNode('new','calcdata',x,y,alt);
+          if (!alt) for (const subtype of autolinkSubtypes) {
+            const input=addPort(created,0,subtype);
+            const target=input.GetCoordsForAutoLink();
+            const candidates=linkPorts().filter(p=>p.FType===1 && p.FSubType===input.FSubType).map(p=>{
+              const output=p.GetCoordsForAutoLink();
+              const dx=target.left-output.left, dy=target.top-output.top;
+              return {port:p,dx,dy,distance:dx*dx+dy*dy};
+            }).filter(p=>p.dx>0 && p.dx<192).sort((a,b)=>a.distance-b.distance);
+            if (candidates.length && Math.abs(candidates[0].dy)<64)
+              addLink('auto-'+subtype,candidates[0].port,input);
           }
         } else if (handler.first && handler.marker.validState) {
           const from=linkPorts().find(port=>port.FCell===held);
@@ -252,10 +282,36 @@ for (const autolink of [true,false]) test('SCN-27 verifies '+(autolink?'one nati
 });
 
 test('SCN-27 counts a native non-table autolink to the new node',async ()=>{
-  const f=studio({direct:false,autolinkSubtype:3});
+  const f=studio({direct:false,autolinkSubtypes:[3]});
   const result=await f.runtime.runStudioOp(op,{...base,mode:'add',autolink:true,source_node_id:'sorting'});
   assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
   assert.deepEqual(f.links(),[['sorting','new']]);
+});
+
+test('SCN-27 refuses a closer compatible source before dragging',async ()=>{
+  const f=studio({direct:false,nearbySourceX:176});
+  const result=await f.runtime.runStudioOp(op,{...base,mode:'add',autolink:true,source_node_id:'sorting'});
+  assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+  assert.equal(result.error.code,'SCENARIO_AUTOLINK_SOURCE_AMBIGUOUS');
+  assert.deepEqual(f.gestures,[]);
+  assert.deepEqual(f.links(),[]);
+});
+
+test('SCN-27 accepts a farther aligned output and one free link at the limit',async ()=>{
+  const f=studio({direct:false,nearbySourceX:24,links:399});
+  const result=await f.runtime.runStudioOp(op,{...base,mode:'add',autolink:true,source_node_id:'sorting'});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(f.links().length,400);
+  assert.deepEqual(f.links().at(-1),['sorting','new']);
+});
+
+test('SCN-27 reserves two compatible input types before dragging at 399 links',async ()=>{
+  const f=studio({direct:false,links:399,autolinkSubtypes:[1,3]});
+  const result=await f.runtime.runStudioOp(op,{...base,mode:'add',autolink:true,source_node_id:'sorting'});
+  assert.equal(f.links().length,399);
+  assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+  assert.equal(result.error.code,'SCENARIO_GRAPH_LIMIT');
+  assert.deepEqual(f.gestures,[]);
 });
 
 test('SCN-04 can address the unique table edge by endpoints',async ()=>{
@@ -308,6 +364,24 @@ async function recover(f,operationId) {
   return f.runtime.recover(operationId,{strategy:'accept_observed_state',recoveryOperationId:'reconcile',
     observationId:observation.output.observation_id});
 }
+
+test('verifyCode dismisses the owned masked removal prompt without deleting the original link',async ()=>{
+  const f=studio({promptReadFailures:2});
+  const result=await f.runtime.runStudioOp(op,insert);
+  assert.equal(result.status,'AMBIGUOUS',JSON.stringify(result));
+  assert.equal(result.phase,'remove_direct');
+  assert.deepEqual(f.links(),[['sorting','filter'],['sorting','new']]);
+  const gestures=f.gestures.slice();
+
+  const accepted=await recover(f,insert.operation_id);
+  assert.equal(accepted.status,'SUCCEEDED',JSON.stringify(accepted));
+  assert.equal(accepted.phase,'observed_state_accepted');
+  assert.equal(accepted.output.direct_link_present,true);
+  assert.equal(accepted.output.package_saved,false);
+  assert.deepEqual(f.links(),[['sorting','filter'],['sorting','new']]);
+  assert.deepEqual(f.gestures,[...gestures,'cancel']);
+  assert.equal(f.runtime.hasUnsettledWork(),false);
+});
 
 test('recovery retries viewport restoration and releases the pending operation without repeating a mutation',async ()=>{
   const f=studio({restoreFailures:1});

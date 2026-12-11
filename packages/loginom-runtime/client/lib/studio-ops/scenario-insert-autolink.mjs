@@ -281,7 +281,9 @@ async function inspectStudio({task,command,parameters}) {
     if (!dialog || message.length!==1 || buttons.length!==1 || !dialog.contains(buttons[0])
       || message[0].textContent.trim()!=='Удалить выделенную связь?' || !selection(attempt.cell)
       || (box && (box.el?.dom!==dialog || !box.cfg || box.cfg===attempt.previousConfig))
-      || blockers.some(e=>!dialog.contains(e) && !e.contains(dialog))) return false;
+      || blockers.some(e=>!dialog.contains(e) && !e.contains(dialog)
+        // Studio masks this model form while its own link confirmation is open.
+        && !(e.matches('.bg-mask-message') && e.getAttribute('data-tid')===prefix && e.contains(root)))) return false;
     if (!reach(buttons[0]) || buttons[0].matches(':disabled,[aria-disabled="true"],.x-btn-disabled')) return false;
     attempt.confirmed=true;
     buttons[0].click();
@@ -356,9 +358,32 @@ async function inspectStudio({task,command,parameters}) {
   const tablePort=(node,direction,i=0)=>node?.FPorts.flatMap(group=>group.FCollection)
     .filter(port=>table(port,direction))[i];
   const position={x:Math.round(p.position.x/8)*8,y:Math.round(p.position.y/8)*8};
+  const checkAutolink=()=>{
+    const sourceNode=nativeNodes.get(p.source_node_id);
+    const initialScale=diagram.FInitialScale;
+    require(Number.isFinite(initialScale) && initialScale>0,'SCENARIO_AUTOLINK_ZONE_REQUIRED');
+    const x=(position.x+view.translate.x)*initialScale;
+    // Cover the native input terminal's left offset and zoom-dependent center.
+    const left=x-16*initialScale, right=x+8*view.scale/initialScale;
+    const candidates=[...nativePorts.values()].flatMap(port=>{
+      if (port.FType!==1 || ![1,2,3,6].includes(port.FSubType)) return [];
+      const point=port.GetCoordsForAutoLink();
+      return point && point.left>left-192 && point.left<right ? [{port,...point}] : [];
+    });
+    const intended=candidates.filter(({port})=>port.parent===sourceNode);
+    require(intended.length && sourceNode.FLocked!==true,'SCENARIO_AUTOLINK_ZONE_REQUIRED');
+    // At most one input per compatible subtype can autolink. Before dragging,
+    // the output subtypes in reach bound the compatible input subtypes.
+    const possibleLinks=new Set(candidates.map(({port})=>port.FSubType)).size;
+    require(links.length+possibleLinks<=400,'SCENARIO_GRAPH_LIMIT');
+    // An aligned, closer output of the same subtype wins for every possible input height.
+    require(candidates.every(candidate=>candidate.port.parent===sourceNode || intended.some(own=>
+      own.port.FSubType===candidate.port.FSubType && own.top===candidate.top
+      && own.left>candidate.left && own.left<left)),'SCENARIO_AUTOLINK_SOURCE_AMBIGUOUS');
+  };
   if (command==='preflight') {
     require(idle(),'SCENARIO_GRAPH_BUSY');
-    require(nodes.length+1<=200 && links.length+(p.mode==='insert'||p.autolink?1:0)<=400,'SCENARIO_GRAPH_LIMIT');
+    require(nodes.length+1<=200 && links.length+(p.mode==='insert'?1:0)<=400,'SCENARIO_GRAPH_LIMIT');
     // Reserve room for the node body at the native snapped position.
     require(!nodeFacts.some(g=>position.x<g.x+g.width && position.x+56>g.x
       && position.y<g.y+g.height && position.y+56>g.y),'SCENARIO_POSITION_OCCUPIED');
@@ -375,10 +400,9 @@ async function inspectStudio({task,command,parameters}) {
       && direct.source_node_id!==direct.target_node_id,'SCENARIO_DIRECT_TABLE_LINK_REQUIRED');
     if (p.autolink) {
       const anchor=nodeFacts.find(node=>node.id===p.source_node_id);
-      const sourceNode=nativeNodes.get(p.source_node_id);
-      require(anchor && sourceNode.FLocked!==true && [...nativePorts.values()].some(port=>port.parent===sourceNode && port.FType===1)
-        && position.x>=anchor.x+anchor.width && position.x<=anchor.x+192
+      require(anchor && position.x>=anchor.x+anchor.width && position.x<=anchor.x+192
         && Math.abs(position.y-anchor.y)<=anchor.height,'SCENARIO_AUTOLINK_ZONE_REQUIRED');
+      checkAutolink();
     }
     const originalView=viewport();
     require(originalView.every(Number.isFinite) && originalView[0]>0 && typeof view.scaleAndTranslate==='function',
@@ -468,8 +492,10 @@ async function inspectStudio({task,command,parameters}) {
       return true;
     }
     const plan={point:destination,palette:palette()};
-    if (command==='check_drop_start') require(equal(plan.point,parameters.point)
-      && equal(plan.palette,parameters.palette),'SCENARIO_PALETTE_POSITION_CHANGED');
+    if (command==='check_drop_start') {
+      require(equal(plan.point,parameters.point) && equal(plan.palette,parameters.palette),'SCENARIO_PALETTE_POSITION_CHANGED');
+      if (p.autolink) checkAutolink();
+    }
     return plan;
   }
 
