@@ -1,3 +1,5 @@
+import {createTextRedactor} from '../redact.mjs';
+
 const id = {type:'string', pattern:'^[A-Za-z0-9_.:-]{1,128}$'};
 const identity = {document_id:id, workflow_id:id};
 const modes = ['activate_node','activate_from','activate_all','deactivate_node','deactivate_subnodes','deactivate_all',
@@ -54,7 +56,8 @@ export const scenarioExecutionOp = {
       packagePath:state.package_ref?.path??null};
     return {parameters,checkpoint,browserTask:{...checkpoint,parameters}};
   },
-  browserCode:task=>`page.evaluate(${executeScenario.toString()},${JSON.stringify(task)})`,
+  browserCode:task=>`page.evaluate(task=> (${executeScenario.toString()})(task,(${createTextRedactor.toString()})().text),
+    ${JSON.stringify(task)})`,
   verifyCode:task=>`async page=>page.evaluate(({operationId,deadline})=>{
     const receipt=globalThis.__loginomDockPreparationV1?.scenarioExecutionReceipt;
     return receipt?.operationId===operationId ? receipt.verify(deadline) : null;
@@ -72,7 +75,7 @@ export const scenarioExecutionOp = {
   inspectInstruction:'Inspect the original operation, observe the same scenario, and recover with accept_observed_state when offered.',
 };
 
-async function executeScenario(task) {
+async function executeScenario(task,redactText) {
   const {document_id,workflow_id,mode,node_id,process_id,confirm_external_effects,wait_ms=85_000,error_offset=0,error_ref}=task.parameters;
   const ids={document_id,workflow_id,mode,...(node_id?{node_id}:{}),...(process_id?{process_id}:{})};
   let effect=false,refusal,deadline=task.deadline;
@@ -275,9 +278,9 @@ async function executeScenario(task) {
         for (const value of [e.Message,e.StackTrace]) if (typeof value==='string' && value) text.push(value);
         if (Array.isArray(e.InnerExceptions)) pending.push(...e.InnerExceptions);
       }
-      const whole=text.join('\n');
+      const whole=redactText(text.join('\n'));
       need(whole.length>0 && error_offset<whole.length,'The current error has no diagnostic at that offset');
-      const exceptionClass=String(info.ExceptionClass??'');
+      const exceptionClass=redactText(String(info.ExceptionClass??''));
       let end=Math.min(error_offset+2600,whole.length);
       if (end<whole.length && /[\uD800-\uDBFF]/.test(whole[end-1])) end--;
       let continuation={};
@@ -524,20 +527,48 @@ async function executeScenario(task) {
     need(JSON.stringify(await readStatuses(affected))===JSON.stringify(before),'The server activation states changed before launch');
     assertDispatch(affected);
     let activationIssued=false,waitUntil;
+    const activeNodes=()=>affected.filter(e=>e.view.FRunning===true);
     const observeRunning=recovering=>{
       if (!activationIssued || (!recovering && Date.now()<waitUntil)) return null;
-      const running=affected.filter(e=>e.view.FRunning===true);
+      const running=activeNodes();
       if (!running.length) return null;
-      const progress=main.FConsolePanel?.Controller?.FProgressForm;
+      const panel=main.FConsolePanel,consoleForm=panel?.Controller,progress=consoleForm?.FProgressForm;
       const store=progress?.FTreeStore;
-      const rows=store?.isLoading?.()?[]:processRows(store?.getRoot?.())??[];
-      const matches=rows.filter(row=>runningStatus(row.data?.Status) && row.data.CanCancelProcess===true &&
-        processNumber(row.data.id) && running.some(e=>sameNode(row,e)));
-      const row=matches.length===1 && rows.filter(row=>String(row.data?.id)===String(matches[0].data.id)).length===1
-        ? matches[0]:null;
-      const owners=row?running.filter(e=>sameNode(row,e)):[];
-      return {result:'running',runningIds:running.map(e=>e.id),...(owners.length===1?
-        {process_id:String(row.data.id),process_node_id:owners[0].id}:{})};
+      const currentRows=()=>store?.isLoading?.()?[]:processRows(store?.getRoot?.())??[];
+      const rows=currentRows(),targets=[];
+      for (const row of rows){
+        const record=row.data,number=String(record?.id),process=record?.Process;
+        if (!runningStatus(record?.Status) || record.CanCancelProcess!==true || !processNumber(number)
+          || rows.some(other=>other!==row && String(other.data?.id)===number)) continue;
+        const owners=running.filter(e=>sameNode(row,e));
+        if (owners.length===1) targets.push({row,record,number,process,node:owners[0]});
+      }
+      // Releasing the Dock operation makes exact in-session cancellation possible.
+      // Keep native ownership separately so other operations cannot overwrite it.
+      const launches=prep.scenarioRunningLaunches??=new Map();
+      for (const [id,launch] of launches) if (!launch.isRunning()) launches.delete(id);
+      if (!launches.has(task.operationId)) launches.set(task.operationId,{
+        packageNode:receipt.packageNode,sessionId:task.sessionId,connection:conn,serverSession:owner.nativeSession,
+        isRunning:()=>activeNodes().length>0,
+        async stop(canStop){
+          for (const {row,record,number,process,node} of targets){
+            const bound=()=>{
+              if (!canStop() || main.FReconnecting || conn.FRemoteSession!==owner.remote || conn.FSession!==owner.local
+                || main.FConsolePanel!==panel || panel.Controller!==consoleForm || consoleForm.View!==panel
+                || consoleForm.FProgressForm!==progress || progress.FTreeStore!==store || progress.Items?.trpProgress?.getStore?.()!==store
+                || row.data!==record || record.Process!==process || node.view.FRunning!==true || !sameNode(row,node)
+                || String(record.id)!==number || !runningStatus(record.Status) || record.CanCancelProcess!==true) return false;
+              const matches=currentRows().filter(candidate=>String(candidate.data?.id)===number);
+              return matches.length===1 && matches[0]===row;
+            };
+            if (typeof process?.GetState!=='function' || typeof progress?.DoActionStop!=='function' || !bound()) continue;
+            const state=await process.GetState();
+            if (String(state?.Number)===number && runningStatus(state.Status) && bound()) await progress.DoActionStop(row);
+          }
+        },
+      });
+      return {result:'running',runningIds:running.map(e=>e.id),...(targets.length===1?
+        {process_id:targets[0].number,process_node_id:targets[0].node.id}:{})};
     };
     watch(affected,(nodes,recovering)=>{
       if (!native?.settled || !idle(affected)) return null;

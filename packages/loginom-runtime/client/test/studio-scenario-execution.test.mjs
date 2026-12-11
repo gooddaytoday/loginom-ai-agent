@@ -3,8 +3,10 @@ import test from 'node:test';
 import {runInNewContext} from 'node:vm';
 import {actionReply} from '../lib/bridge.mjs';
 import {createActionRuntime} from '../lib/executor.mjs';
+import {makePackageCleanupCode,parsePackageCleanupResult} from '../lib/package-cleanup.mjs';
 import {findStudioOp} from '../lib/studio-ops/registry.mjs';
 import {compactActionResult} from '../lib/user-results.mjs';
+import {closeManagedResources} from '../../src/managed-resources-close.mjs';
 
 const ids={document_id:'document',workflow_id:'scenario'};
 const workflow_ref={workflow_id:ids.workflow_id,prefix:'MF;TF',tab_tid:'scenario-tab',navigation_path:[]};
@@ -33,7 +35,7 @@ function fixture({loseReply=false,origin='https://studio.example',poll}={}) {
     const nativePort=node=>({Parent:{ParentNode:node.data}});
     serverLinks.push({SourcePort:nativePort(from),TargetPort:nativePort(to)});
   };
-  const tab={isConnected:true,classList:{contains:cls=>cls==='x-tab-active'}};
+  const tab={isConnected:true,classList:{contains:cls=>cls==='x-tab-active'},getAttribute:()=>workflow_ref.tab_tid};
   const canvas={isConnected:true,getBoundingClientRect:()=>({width:800,height:580})};
   class ModelForm {}
   class WorkFlowTreeNode {}
@@ -53,13 +55,15 @@ function fixture({loseReply=false,origin='https://studio.example',poll}={}) {
     Save:()=>calls.push(['save']),SaveAs:()=>calls.push(['save as'])};
   const tabSelector='[data-tid="scenario-tab"]';
   const canvasSelector='[data-tid="MF;TF;ModelForm;cmpDiagram"]';
-  const document={querySelectorAll:selector=>selector===tabSelector?[tab]:selector===canvasSelector?[canvas]:[]};
+  const document={querySelectorAll:selector=>selector===tabSelector?[tab]:selector===canvasSelector?[canvas]:[],
+    contains:element=>element===tab&&tab.isConnected};
   const receipt={phase:'verified',workflowId:ids.workflow_id,tab,packageNode,stepWorkflowNode:tree,
-    request:JSON.stringify({session:'session'}),stepSession:{connection:conn,nativeSession:conn.Session,account:conn.UserName}};
+    request:JSON.stringify({session:'session',intent:'new_draft'}),packageInventoryBefore:0,
+    stepSession:{connection:conn,nativeSession:conn.Session,account:conn.UserName}};
   const app={Version:'7.4.2',ModelForm,WorkFlowTreeNode,PackageTreeNode,Application:{FInstance:{FMainForm:main}}};
   let time=Date.now();
   const browser={Date:{now:()=>time},document,location:{origin,pathname:'/app/'},getComputedStyle:()=>({visibility:'visible'}),
-    Out:class {},TextEncoder,crypto:globalThis.crypto,bg:{
+    Out:class {},TextEncoder,URL,Map,crypto:globalThis.crypto,bg:{
     app,TBGNodeActivateMode:{namSynchronous:1},TBGProcessingMode:{pmExecute:0},
   },__loginomDockPreparationV1:{document,id:ids.document_id,receipts:new Map([['open',receipt]])},
   clearTimeout,setTimeout:(resolve,ms)=>{
@@ -85,7 +89,7 @@ function fixture({loseReply=false,origin='https://studio.example',poll}={}) {
       return structuredClone(result);
     }});
   const run=(mode,params={})=>runtime.runStudioOp(op(),{...ids,operation_id:mode,mode,...params});
-  return {run,runtime,calls,addNode,addLink,nativeWorkflow,diagram,browser,main};
+  return {run,runtime,calls,addNode,addLink,nativeWorkflow,diagram,browser,main,packageNode,tab,page};
 }
 
 test('SCN-13 executes existing Calculator and JavaScript nodes and waits for server status',async()=>{
@@ -341,6 +345,83 @@ for (const wait_ms of [0,undefined]) {
   });
 }
 
+for (const cancelAt of ['shutdown','in session','replaced process'])
+test('CLI shutdown handles a released scenario launch with cancellation '+cancelAt,async()=>{
+  const {run,addNode,calls,main,packageNode,tab,page}=fixture({poll:()=>5_000});
+  const node=addNode('calc','calcdata');
+  const data={id:'9.1',ModelNode:node.data,Status:1,CanCancelProcess:true};
+  let finishLaunch;
+  data.Process={
+    GetState:()=>({Number:data.id,Status:data.Status}),
+    Cancel:()=>{
+      calls.push(['cancel',data.id]);
+      data.Status=4;
+      node.FRunning=false;
+      finishLaunch();
+    },
+  };
+  installProcesses(main,[{data,isModel:true,childNodes:[]}]);
+  node.data.Activate=()=>{
+    calls.push(['activate','calc']);
+    node.FRunning=true;
+    return new Promise(resolve=>{finishLaunch=resolve;});
+  };
+  const started=await run('activate_node',{node_id:'calc',wait_ms:0});
+  assert.equal(started.output.result,'running');
+  assert.equal(started.output.process_id,data.id);
+  if (cancelAt==='in session') {
+    const stopped=await run('cancel_process',{process_id:data.id,node_id:'calc'});
+    assert.equal(stopped.output.outcome,'canceled',JSON.stringify(stopped));
+  }
+  if (cancelAt==='replaced process') data.Process={...data.Process,
+    Cancel:()=>calls.push(['unexpected replacement cancel'])};
+
+  const map=main.FMapTree;
+  packageNode.Package={};
+  packageNode.HasRunningNodes=map.HasRunningNodes=()=>node.FRunning;
+  map.PackageNodes={get Count(){return tab.isConnected?1:0;},Items:()=>packageNode};
+  map.FServerConnection.Session.IsPackageModified=async()=>false;
+  map.ClosePackage=async target=>{
+    assert.equal(target,packageNode);
+    assert.equal(node.FRunning,false,'native package close ran before the process stopped');
+    calls.push(['close']);
+    tab.isConnected=false;
+    return true;
+  };
+  let loggedOut=false;
+  page.locator=query=>({
+    locator:()=>page.locator(query),
+    waitFor:async({state})=>assert.ok(state==='detached'?!tab.isConnected:loggedOut),
+    innerText:async()=>map.FServerConnection.UserName,
+    isVisible:async()=>!loggedOut,
+    click:async()=>{if(query.includes('btnLogOut')){calls.push(['logout']);loggedOut=true;}},
+  });
+  page.waitForTimeout=ms=>ms<=100?new Promise(resolve=>setTimeout(resolve,ms)):new Promise(()=>{});
+  page.waitForFunction=async fn=>{
+    for (let i=0;i<8;i++) if (await page.evaluate(fn)) return;
+    assert.fail('native close did not settle');
+  };
+  const options={sessionId:'session',documentId:ids.document_id,account:map.FServerConnection.UserName,
+    packagePath:null,loginomUrl:'https://studio.example/app/',loginomBuild:'7.4.2',tabTid:workflow_ref.tab_tid,
+    unsavedDraft:true,cliDiscard:'no_mutations',timeoutMs:cancelAt==='replaced process'?100:8000};
+  const cleanupCode=makePackageCleanupCode(options);
+  let cleanup;
+  const shutdown=closeManagedResources({bridge:{close:async()=>{
+    const raw=await runInNewContext('('+cleanupCode+')')(page);
+    cleanup=parsePackageCleanupResult({content:[{type:'text',text:JSON.stringify(raw)}]},options);
+    return {package_cleanup:{...cleanup,policy:'unsaved_draft'},browser_transport_closed:true,
+      browser_process_terminated:true,clipboard_leases_retained:0};
+  }}},[]);
+  if (cancelAt==='replaced process') {
+    await assert.rejects(shutdown,/LOGINOM_RUNTIME_CLEANUP_FAILED/);
+    assert.equal(cleanup.reason,'RUNNING_NODES');
+    assert.deepEqual(calls,[['activate','calc']]);
+    return;
+  }
+  await shutdown.catch(error=>assert.fail(JSON.stringify({message:error.message,cleanup})));
+  assert.deepEqual(calls,[['activate','calc'],['cancel','9.1'],['close'],['logout']]);
+});
+
 test('SCN-43 cancels only the exact running node process and verifies native cancellation',async()=>{
   const {run,addNode,calls,main}=fixture();
   const target=addNode('target','javascript','Duplicate'),other=addNode('other','javascript','Duplicate');
@@ -412,6 +493,32 @@ test('SCN-43 reads the full server error without a filter change or opening a Me
     assert.equal(progress.FShowCompletedProcesses,checked);
     assert.deepEqual(calls,[]);
   }
+});
+
+test('SCN-43 redacts server credentials before splitting the diagnostic into pages',async()=>{
+  const {run,addNode}=fixture();
+  const node=addNode('rest','restrequest','REST',3);
+  const querySecret='fake-query-value';
+  const url='https://fake-user:fake-password@example.test/path?keep=42&access_token='+querySecret+'&sig=fake-signature';
+  const bearer='fake-bearer-value',apiKey='fake-api-value with suffix',cookie='fake-cookie-value';
+  const prefix='x'.repeat(2600-url.indexOf(querySecret)-3);
+  node.data.GetLastActivateExceptionInfo=async ref=>{
+    ref.$={ExceptionClass:'RestException',Message:prefix+url,
+      StackTrace:['at request','Authorization: Bearer '+bearer,'X-Api-Key: '+apiKey,
+        'Cookie: name='+cookie,'at scenario'].join('\n')};
+    return true;
+  };
+
+  const first=await run('read_error',{node_id:'rest'});
+  assert.equal(first.status,'SUCCEEDED',JSON.stringify(first));
+  assert.ok(first.output.next_error_offset);
+  const second=await run('read_error',{operation_id:'next-error-page',node_id:'rest',
+    error_offset:first.output.next_error_offset,error_ref:first.output.error_ref});
+  assert.equal(second.status,'SUCCEEDED',JSON.stringify(second));
+  assert.equal(second.output.next_error_offset,undefined);
+  assert.equal(first.output.diagnostic+second.output.diagnostic,
+    prefix+'https://example.test/path?keep=42&access_token=%5Bredacted%5D&sig=%5Bredacted%5D\nat request\n'+
+    'Authorization: [redacted]\nX-Api-Key: [redacted]\nCookie: [redacted]\nat scenario');
 });
 
 for (const mode of ['activate_node','deactivate_node','cancel_process']) {
