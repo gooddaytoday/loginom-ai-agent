@@ -106,7 +106,7 @@ async function runVisualizer(page,task,createSession,columnUnavailableCode) {
     try {
       const element=control.asElement();
       if (!element) throw Error('Visualizer control disappeared');
-      if (method!=='hover') await element[method]({trial:true,timeout:remaining()});
+      await element[method]({trial:true,timeout:remaining()});
       if (!await session.evaluate((s,input)=>s.step(input),{stage,arg,expected:element}))
         throw Error('Visualizer control changed');
       const timeout=remaining();
@@ -121,8 +121,13 @@ async function runVisualizer(page,task,createSession,columnUnavailableCode) {
     const port=await wait('port');
     if (port.refusal) return receipt('NOT_APPLIED',{code:port.refusal,message:port.message});
     portGuid=port.guid;
-    if (!await read('visualizers')) await gesture('node',undefined,{method:'hover'});
-    if (!await read('visualizers')) await gesture('node');
+    if (!await read('visualizers')) {
+      const {point}=await wait('node');
+      if (point) {
+        remaining();
+        await page.mouse.click(point.x,point.y);
+      }
+    }
     await gesture('visualizers');
     const views=await wait('views');
     if (parameters.view_guid && !views.matches.includes(parameters.view_guid))
@@ -202,7 +207,7 @@ function visualizerSession(task) {
     && exact(tid).filter(e=>!root || root.contains(e)).length===1;
   const matches=(element,tid,root)=>visible(element) && bound(element,tid,root);
   const require=(ok,message)=>{if (!ok) throw Error(message);};
-  let graphNode, nodeData, port, viewsForm, portPanel;
+  let graphNode, nodeData, nodeCell, nodeTid, port, viewsForm, portPanel;
   let addAttempted=false, calcDispatched=false, sortedRecords;
 
   function surface() {
@@ -356,19 +361,45 @@ function visualizerSession(task) {
       const diagram=s.model.FDiagram, graph=diagram.FmxGraph;
       const natives=diagram.FNodes?.FCollection?.filter(n=>n.FGuid===request.node_id);
       require(natives?.length===1 && (!graphNode || graphNode===natives[0]),'Requested graph node unavailable');
-      const node=natives[0], drawing=graph.view.getState(node.FCell)?.shape?.node;
+      const node=natives[0];
+      if (stage!=='port') {
+        require(node===graphNode && node.data===nodeData && node.FCell===nodeCell,'Graph node owner changed');
+        const selected=graph.getSelectionCells();
+        const nodeSelected=selected.length===1 && selected[0]===nodeCell;
+        if (stage==='visualizers') {
+          if (!nodeSelected) return null;
+          const button=node.Controls?.Visualizer;
+          const element=graph.view.getState(button?.FCell)?.shape?.node;
+          const tid=nodeTid+';Visualizers';
+          // Resolve the current toolbar cell after selection redraws the graph.
+          return button?.Node===node && matches(element,tid,s.root)?control(element):null;
+        }
+        if (nodeSelected && node.GetState()===1) return {};
+        const drawing=graph.view.getState(nodeCell)?.shape?.node;
+        if (!matches(drawing,nodeTid,s.root)) return null;
+        const box=drawing.getBoundingClientRect();
+        for (const dy of [0.5,0.25,0.75]) for (const dx of [0.5,0.25,0.75]) {
+          const x=box.x+box.width*dx, y=box.y+box.height*dy;
+          const hit=document.elementFromPoint(x,y);
+          if (drawing.contains(hit) && hit?.closest('[data-tid]')===drawing) return {point:{x,y}};
+        }
+        return null;
+      }
+      const drawing=graph.view.getState(node.FCell)?.shape?.node;
       const tid=tag(drawing);
       require(tid?.startsWith(prefix+';Graph;') && s.root.contains(drawing) && matches(drawing,tid,s.root),'Node drawing unavailable');
-      if (stage==='node') return control(drawing);
-      if (stage==='visualizers') {
-        const targets=exact(tid+';Visualizers').filter(e=>s.root.contains(e));
-        return targets.length===1?control(targets[0]):null;
-      }
-      const sockets=node.FPorts.flatMap(list=>list.FCollection).filter(p=>
-        p.parent===node && p.FCell.parent===node.FCell && matches(graph.view.getState(p.FCell)?.shape?.node,tid+';'+request.output_port,s.root));
-      require(sockets.length===1 && guid(sockets[0].FGuid) && sockets[0].FType===1,'Requested output port unavailable');
+      const variable=request.output_port.startsWith('Output_Var-');
+      const outputTid=tid+';'+request.output_port;
+      const sockets=node.FPorts.flatMap(list=>list.FCollection).filter(p=>{
+        if (p.parent!==node || p.FCell.parent!==node.FCell || p.FType!==1) return false;
+        // A variable port may retain its native identifier during an SVG redraw.
+        if (variable && p.FSubType===3 && diagram.TestIdentifier?.GetId(p.FCell)===outputTid) return true;
+        return matches(graph.view.getState(p.FCell)?.shape?.node,outputTid,s.root);
+      });
+      require(sockets.length===1 && guid(sockets[0].FGuid) && (!variable || sockets[0].FSubType===3),
+        'Requested output port unavailable');
       const refusal=(refusal,message)=>({refusal,message});
-      if (request.output_port.startsWith('Output_Var-'))
+      if (variable)
         return refusal('VISUALIZER_VARIABLE_PORT','Studio hides variable outputs in ViewsForm.');
       if (request.output_port.startsWith('Output_DataTree-'))
         return refusal('VISUALIZER_TREE_PORT','Studio 7.4.2 cannot add this visualizer to a data-tree output. Use Quick Preview (Быстрый просмотр).');
@@ -377,6 +408,8 @@ function visualizerSession(task) {
         return refusal('VISUALIZER_INACTIVE','The node and output must already be active. Activate them explicitly if appropriate.');
       graphNode=node;
       nodeData=node.data;
+      nodeCell=node.FCell;
+      nodeTid=tid;
       port={guid:candidate.FGuid,socket};
       return {guid:port.guid};
     }

@@ -18,7 +18,8 @@ const modes={
 };
 
 function fixture({kind='table',outputPort=request.output_port,active=true,socketActive=true,
-  lostReply=false,lostAdd=false,existing=false,qualityReady=false,sortingStalls=false,largeCells=false,escapedCells=false}={}) {
+  lostReply=false,lostAdd=false,existing=false,qualityReady=false,sortingStalls=false,largeCells=false,escapedCells=false,
+  delayedLaunch=false, selectedBeforeLaunch=false, redrawnVariable=false}={}) {
   const gestures=[];
   const origin='https://studio.example';
   const prefix='MF;TF-1', viewTid=prefix+';ViewsForm';
@@ -39,18 +40,29 @@ function fixture({kind='table',outputPort=request.output_port,active=true,socket
   const tabEl=element('scenario-tab'), crumb=element('scenario-crumb');
   const graph=element(prefix+';ModelForm;cmpDiagram');
   const nodeTid=prefix+';Graph;Source';
-  const drawing=element(nodeTid,graph), output=element(nodeTid+';'+outputPort,graph), launch=element(nodeTid+';Visualizers',graph);
+  let launchPolls=0, launchRequested=false, selectedCells=[];
+  const drawing=element(nodeTid,graph), output=element(redrawnVariable?null:nodeTid+';'+outputPort,graph);
+  const launch=element(nodeTid+';Visualizers',graph,{shown:()=>!delayedLaunch || launchRequested && !launchPolls});
   const pkg={ReadOnly:false}, workflow={ParentNode:pkg};
   const socket={Status:Promise.resolve(socketActive?3:2)};
-  const node={FGuid:'node',FRunning:!active,data:{Status:Promise.resolve(active?4:2)},FCell:{}};
-  const port={FGuid:portGuid,parent:node,FCell:{parent:node.FCell},FType:1,data:{Socket:Promise.resolve(socket)}};
+  const node={FGuid:'node',FRunning:!active,data:{Status:Promise.resolve(active?4:2)},FCell:{},
+    GetState:()=>launchRequested || !delayedLaunch?1:0};
+  const launchCell={};
+  node.Controls={Visualizer:{Node:node,FCell:launchCell}};
+  if (!delayedLaunch || selectedBeforeLaunch) selectedCells=[node.FCell];
+  drawing.getBoundingClientRect=()=>({x:0,y:0,width:40,height:40});
+  drawing.closest=selector=>selector==='[data-tid]'?drawing:null;
+  const port={FGuid:portGuid,parent:node,FCell:{parent:node.FCell},FType:1,
+    FSubType:outputPort.startsWith('Output_Var-')?3:1,data:{Socket:Promise.resolve(socket)}};
   node.FPorts=[{FCollection:[port]}];
-  const rects=new Map([[node.FCell,drawing],[port.FCell,output]]);
+  const rects=new Map([[node.FCell,drawing],[port.FCell,output],[launchCell,launch]]);
   const tree={ParentNode:workflow,FGuid:'node',FModelNode:node.data};
   class ModelForm {}
   class ViewsForm {}
   const scenario=Object.assign(new ModelForm(),{FDiagram:{FNodes:{FCollection:[node]},
-    FmxGraph:{container:graph,view:{getState:cell=>({shape:{node:rects.get(cell)}})}}}});
+    TestIdentifier:{GetId:cell=>cell===port.FCell?nodeTid+';'+outputPort:null},
+    FmxGraph:{container:graph,getSelectionCells:()=>selectedCells,
+      view:{getState:cell=>launchPolls && (cell===node.FCell || cell===launchCell)?null:{shape:{node:rects.get(cell)}}}}}});
   const tab={Controller:{FController:scenario,Node:{data:{node:workflow}}}};
   const root=element(viewTid,null,{shown:()=>tab.Controller.FController===views});
   const settingsVisible=()=>!views.FActiveViewGuid;
@@ -70,6 +82,13 @@ function fixture({kind='table',outputPort=request.output_port,active=true,socket
       if (!trial) await fn();
     };
   };
+  gesture(drawing,()=>{},'hover');
+  gesture(drawing,()=>{
+    gestures.push('select node');
+    selectedCells=[node.FCell];
+    launchRequested=true;
+    launchPolls=2;
+  });
   gesture(launch,()=>{gestures.push('ViewsForm');tab.Controller.FController=views;tab.Controller.Node.data.node=tree;});
   gesture(crumb,()=>{gestures.push('scenario');views.FActiveViewGuid=null;tab.Controller.FController=scenario;tab.Controller.Node.data.node=workflow;});
   gesture(vendorEl,()=>{gestures.push('vendor');selected[0]={data:{text:caption,vendor:{}}};});
@@ -130,7 +149,8 @@ function fixture({kind='table',outputPort=request.output_port,active=true,socket
   const connection={Connected:true,UserName:'worker',Session:{}};
   const app={Version:'7.4.2',ModelForm,Application:{FInstance:{FMainForm:{
     Items:{Workspace:{getActiveTab:()=>tab}},FMapTree:{FServerConnection:connection}}}}};
-  const document={querySelectorAll:selector=>elements.filter(el=>selector==='[data-tid='+JSON.stringify(el.tid)+']')};
+  const document={querySelectorAll:selector=>elements.filter(el=>selector==='[data-tid='+JSON.stringify(el.tid)+']'),
+    elementFromPoint:(x,y)=>x===20 && y===20?graph:drawing};
   const original={phase:'verified',workflowId:'flow',tab:tabEl,packageNode:pkg,stepWorkflowNode:workflow,
     request:JSON.stringify({session:'session'}),stepSession:{account:'worker',connection,nativeSession:connection.Session}};
   const metadata={workspaceReady:true,sessionId:'session',workflowRef,workspacePreparation:{operation_id:'prepare',
@@ -149,12 +169,17 @@ function fixture({kind='table',outputPort=request.output_port,active=true,socket
   function handle(value) {
     return {evaluate:(fn,input)=>fn(value,{...input,expected:input?.expected?.native??input?.expected}),
       evaluateHandle:async(fn,input)=>handle(await fn(value,input)),dispose:async()=>{},
-      asElement:()=>value?.tid?{native:value,click:value.click,dblclick:value.dblclick}:null};
+      asElement:()=>value?.tid?{native:value,click:value.click,dblclick:value.dblclick,hover:value.hover}:null};
   }
   const page={
     evaluateHandle:async(fn,arg)=>handle(await runInNewContext('('+fn.toString()+')',browser)(arg)),
+    mouse:{click:async (x,y)=>{
+      assert.equal(document.elementFromPoint(x,y),drawing);
+      await drawing.click();
+    }},
     waitForTimeout:async ms=>{
       clock+=ms;
+      if (launchPolls) launchPolls--;
       if (calculationPolls && !--calculationPolls) {
         const base=views.FViewDescList[cardGuid].BaseView;
         base.FReadyFlag=true;
@@ -186,6 +211,18 @@ test('VIEW-02 creates one Table, opens it and reports native columns and rows',a
   assert.equal(f.views.FActiveViewGuid,cardGuid);
   assert.deepEqual(await f.run(),result);
   assert.deepEqual(f.gestures,['ViewsForm','vendor','Add','open card']);
+});
+
+for (const selectedBeforeLaunch of [false,true]) test('VIEW-02 waits for Visualizers through an asynchronous redraw'+
+  (selectedBeforeLaunch?' on an already selected node':' after selection'),async()=>{
+  const f=fixture({delayedLaunch:true,selectedBeforeLaunch});
+  const sort={column:'Value',direction:'desc'};
+  const result=await f.run({sort});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.output.created,true);
+  assert.deepEqual(result.output.sort,sort);
+  assert.deepEqual(result.output.table.rows.map(row=>row[0]),['3','2','1']);
+  assert.deepEqual(f.gestures,['select node','ViewsForm','vendor','Add','open card','Value DESC']);
 });
 
 test('VIEW-03 sorts the same existing Table both ways and verifies the returned order',async()=>{
@@ -254,6 +291,7 @@ for (const existing of [false,true]) test('VIEW-06 clicks Calculate and waits fo
 
 for (const [options,code] of [
   [{outputPort:'Output_Var-0'},'VISUALIZER_VARIABLE_PORT'],
+  [{outputPort:'Output_Var-0',redrawnVariable:true},'VISUALIZER_VARIABLE_PORT'],
   [{outputPort:'Output_DataTree-0'},'VISUALIZER_TREE_PORT'],
   [{active:false},'VISUALIZER_INACTIVE'],
   [{socketActive:false},'VISUALIZER_INACTIVE'],
