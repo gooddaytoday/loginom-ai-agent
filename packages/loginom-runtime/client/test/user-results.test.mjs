@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { compactNodeResult, compactActionResult, compactKnowledgeBundle, userResultSchema } from '../lib/user-results.mjs';
+import { nodeResultReply } from '../lib/node-result-reply.mjs';
 import { AjvJsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/ajv';
 const validate = new AjvJsonSchemaValidator().getValidator(userResultSchema);
 
@@ -27,6 +28,29 @@ test('compact dirty port 4 snapshot retains the exact Variant subtype',()=>{
  const result=compactNodeResult({operation_id:'snapshot',outcome:{status:'SUCCEEDED',cleanup_complete:true,output:{output:{variable_ports:[port]}}}});
  assert.deepEqual(result.output.variable_ports,[port]);
  assert.equal(validate(result).valid,true);
+});
+
+for(const [source,native_source,port,execution_id] of [
+ ['execution','VariablesForm',0,'run-1'],
+ ['snapshot','VariablesEditValuesWizard',4,null],
+])test(`dock_node_read delivers an exact 8,000-character Variant string from ${native_source}`,()=>{
+ const value='abCD012?'.repeat(1000);
+ const utf8_hex=Buffer.from(value,'utf8').toString('hex');
+ const cell={type:'variant',cell_type:'string',is_null:false,value,precision:'exact_native',representation:'native_string',
+  native:{tag:8,encoding:'utf8',utf8_hex}};
+ const variablePort={port,kind:'variables',port_guid:'variable-port',fresh:true,source,native_source,read_id:'read-1',execution_id,
+  complete:true,count:1,completeness:{loaded:true,count:1,store_count:1,unique_ids:1},
+  variables:[{id:7,index:0,name:'LongText',label:'LongText',type:'variant',cell}]};
+ const raw={operation_id:'read-1',state:'settled',outcome:{status:'SUCCEEDED',cleanup_complete:true,
+  output:{output:{status:'complete',ports:[],variable_ports:[variablePort]}}}};
+ const reply=nodeResultReply(raw,{userProfile:true,tool:'dock_node_read'});
+ const delivered=JSON.parse(reply.content[0].text);
+ assert.equal(delivered.result_delivery,undefined,delivered.error?.code);
+ assert.equal(validate(delivered).valid,true);
+ assert.deepEqual(reply.structuredContent,delivered);
+ assert.deepEqual(delivered.output.variable_ports[0].variables[0].cell,{...cell,native:{tag:8,encoding:'utf8'}});
+ assert.equal(cell.native.utf8_hex,utf8_hex);
+ assert.ok(Buffer.byteLength(JSON.stringify(reply),'utf8')<20_000);
 });
 
 test('input Done readiness failure explains the retained checkpoint and recovery route',()=>{
