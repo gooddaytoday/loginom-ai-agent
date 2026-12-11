@@ -23,16 +23,22 @@ test('foreign origins, unsupported schemes and malformed share paths receive no-
     'https://other.studio.example.test/app/'+hash,origin+':8443/app/'+hash,'blob:'+loginomUrl+hash,
     hash,loginomUrl+'#packages/%2e%2e/sales.lgp/Unit2',loginomUrl+'#packages/./a%2fb.lgp/Unit2',
     loginomUrl+'#packages/./sales%zz.lgp/Unit2',loginomUrl+'#packages/./sales.lgp/Unit2/workflow/extra',
+    ...[
+      'shared/%2e%2e/folder/sales.lgp/Unit2', './folder/./sales.lgp/Unit2',
+      'shared/folder//sales.lgp/Unit2', './bad%2ffolder/sales.lgp/Unit2',
+      'shared/archive.LGP/folder/sales.lgp/Unit2', './folder/sales.lgp/Unit2/..',
+      'shared/folder/sales/Unit2',
+    ].map(path=>loginomUrl+'#packages/'+path),
   ];
   for(const [index,url] of links.entries()){
     const result=await runtime.runStudioOp(op,{operation_id:'invalid-'+index,url});
     assert.equal(result.status,'NOT_APPLIED');
     assert.equal(result.effect_possible,false);
-    assert.equal(result.error.code,'INVALID_SHARE_URL');
+    assert.equal(result.error.code,'INVALID_SHARE_URL',url);
   }
 });
 
-async function browserFixture(t,{loseReply=false}={}) {
+async function browserFixture(t,{loseReply=false,nativeBackslashes=false}={}) {
   const browser=await chromium.launch({executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER,chromiumSandbox:true,args:['--no-proxy-server']});
   t.after(()=>browser.close());
   const page=await browser.newPage({viewport:{width:1280,height:800}});
@@ -40,7 +46,7 @@ async function browserFixture(t,{loseReply=false}={}) {
   await page.goto(loginomUrl);
   let documentNavigations=0;
   page.on('framenavigated',frame=>{if(frame===page.mainFrame())documentNavigations++;});
-  await page.evaluate(({submodelGuid,reportGuid})=>{
+  await page.evaluate(({submodelGuid,reportGuid,nativeBackslashes})=>{
     const calls=globalThis.studioCalls={opened:[],shown:[],saves:0};
     class PackageTreeNode {}
     class WorkFlowTreeNode {}
@@ -82,6 +88,7 @@ async function browserFixture(t,{loseReply=false}={}) {
       async DoOpenPackageFile(path) {
         calls.opened.push(path);
         const pkg=buildPackage(path);
+        if(nativeBackslashes)pkg.PackageFileName=path.slice(1).replaceAll('/','\\');
         return {Node:packageRecords.get(pkg),Tab:null};
       },
       async ShowNode(target) {
@@ -113,7 +120,7 @@ async function browserFixture(t,{loseReply=false}={}) {
       phase:'verified',workflowId:'old-workflow',request:JSON.stringify({session:'session'}),
       stepSession,tab:tabElement,packageNode:draft,
     }]])};
-  },{submodelGuid,reportGuid});
+  },{submodelGuid,reportGuid,nativeBackslashes});
   const state={status:'READY',document_id:'doc',loginom_account:'worker',target:{loginom_build:'7.4.2'},
     workflow_ref:{workflow_id:'old-workflow'},package_ref:{path:null}};
   const metadata={workspaceReady:true,sessionId:'session',workflowRef:state.workflow_ref,
@@ -148,15 +155,17 @@ test('a personal scenario link resolves the account folder and awaits the native
   assert.equal(f.documentNavigations(),0);
 });
 
-test('a stale Share URL settles and permits the next link and workspace preparation',async t=>{
+test('a stale Share URL in a nested folder settles and permits the next link and workspace preparation',async t=>{
   const f=await browserFixture(t);
-  const base=loginomUrl+'#packages/./sales.lgp/';
+  const base=loginomUrl+'#packages/worker/team/sales.lgp/';
   const operationId='open-stale-scenario';
-  const refused=await f.runtime.runStudioOp(op,{operation_id:operationId,url:base+'Unit99/workflow'});
+  const refused=await f.runtime.runStudioOp(op,{operation_id:operationId,url:base+'Unit999/workflow'});
   assert.equal(refused.status,'FAILED',JSON.stringify(refused));
   assert.equal(refused.error.code,'SHARE_TARGET_NOT_FOUND');
   assert.equal(refused.effect_possible,true);
   assert.equal(refused.cleanup_complete,true);
+  assert.equal(f.runtime.hasUnsettledWork(),false);
+  assert.deepEqual(await f.page.evaluate(()=>studioCalls),{opened:['/worker/team/sales.lgp'],shown:[],saves:0});
   assert.doesNotThrow(()=>f.runtime.assertPreparationAllowed());
   const inspected=await f.runtime.inspect({operationId});
   assert.equal(inspected.output.state,'resolved');
@@ -172,7 +181,32 @@ test('a stale Share URL settles and permits the next link and workspace preparat
   });
   assert.equal(prepared.status,'READY');
   assert.deepEqual(prepared.workflow_ref,opened.output.workflow_ref);
-  assert.deepEqual(await f.page.evaluate(()=>studioCalls),{opened:['/worker/sales.lgp'],shown:['workflow'],saves:0});
+  assert.deepEqual(await f.page.evaluate(()=>studioCalls),{opened:['/worker/team/sales.lgp'],shown:['workflow'],saves:0});
+  assert.equal(f.documentNavigations(),0);
+});
+
+test('nested Share URLs resolve the full native package path',async t=>{
+  const f=await browserFixture(t,{nativeBackslashes:true});
+  const cases=[
+    {owner:'shared',parts:['Отчёты за год','Продажи.lgp'],tail:'Unit2/workflow',kind:'workflow'},
+    {owner:'.',parts:['Отчёты за год','Копии','Продажи 2026.LGP'],
+      tail:'Unit1/workflow/'+submodelGuid+'/unit/workflow',kind:'submodel_workflow'},
+  ];
+  for(const {owner,parts,tail,kind} of cases){
+    await t.test(kind,async()=>{
+      const path='/'+[owner==='.'?'worker':owner,...parts].join('/');
+      const hash='#packages/'+[owner,...parts].map(encodeURIComponent).join('/')+'/'+tail;
+      const result=await f.runtime.runStudioOp(op,{operation_id:'nested-'+kind,url:loginomUrl+hash});
+      assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+      assert.equal(result.output.target_kind,kind);
+      assert.equal(result.output.target_path,tail);
+      assert.deepEqual(result.output.package_ref,{path,persisted:true,read_only:owner==='.'});
+      assert.deepEqual(f.metadata.workflowRef,result.output.workflow_ref);
+      assert.equal(await f.page.evaluate(()=>studioCalls.opened.at(-1)),path);
+    });
+  }
+  const calls=await f.page.evaluate(()=>studioCalls);
+  assert.equal(calls.saves,0);
   assert.equal(f.documentNavigations(),0);
 });
 

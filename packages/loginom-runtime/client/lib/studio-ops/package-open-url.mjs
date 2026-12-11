@@ -88,15 +88,18 @@ function parseShareUrl(value,origin,account) {
     const url=new URL(value);
     if(!/^https?:\/\//i.test(value) || url.origin!==origin || url.username || url.password
       || !url.hash.startsWith('#packages/'))return null;
-    const [folder,file,...target]=url.hash.slice('#packages/'.length).split('/').map(decodeURIComponent);
-    if(!safeSegment(file) || !/^.+\.lgp$/i.test(file) || folder!=='.' && !safeSegment(folder))return null;
-    const target_path=target.join('/');
-    if(target.some(part=>!safeSegment(part)))return null;
+    const [folder,...segments]=url.hash.slice('#packages/'.length).split('/').map(decodeURIComponent);
+    if((folder!=='.' && !safeSegment(folder)) || segments.some(part=>!safeSegment(part)))return null;
+    const isPackageFile=part=>/\.lgp$/i.test(part);
+    const fileIndex=segments.findIndex(isPackageFile);
+    if(fileIndex<0 || fileIndex!==segments.findLastIndex(isPackageFile))return null;
+    const target_path=segments.slice(fileIndex+1).join('/');
     const paths=[unit,unit+'/workflow',unit+'/workflow/'+guid,unit+'/workflow/'+guid+'/unit/workflow','reports','reports/'+guid];
     const index=paths.findIndex(path=>new RegExp('^'+path+'$','i').test(target_path));
     if(index<0)return null;
     const owner=folder==='.'?account:folder;
-    return {package_path:safeSegment(owner)?'/'+owner+'/'+file:null,target_path,target_kind:kinds[index]};
+    const package_path=safeSegment(owner)?'/'+[owner,...segments.slice(0,fileIndex+1)].join('/'):null;
+    return {package_path,target_path,target_kind:kinds[index]};
   } catch { return null; }
 }
 
