@@ -4,6 +4,7 @@ import {runInNewContext} from 'node:vm';
 import {actionReply} from '../lib/bridge.mjs';
 import {compactActionResult} from '../lib/user-results.mjs';
 import {createActionRuntime} from '../lib/executor.mjs';
+import {makePackageCleanupCode} from '../lib/package-cleanup.mjs';
 import {findStudioOp} from '../lib/studio-ops/registry.mjs';
 
 const op=findStudioOp('dock_visualizer_card');
@@ -21,14 +22,15 @@ function fixture({kind='table',outputPort=request.output_port,active=true,socket
   lostReply=false,lostAdd=false,existing=false,qualityReady=false,sortingStalls=false,largeCells=false,escapedCells=false,
   delayedLaunch=false, selectedBeforeLaunch=false, redrawnVariable=false, loseOutputTid=false,
   selectionClickRequired=false, redrawLaunch=false, launchOverlay=null, bodyOverlay=false, replaceOutput=false, socketError=null,
-  outputTidMissing=false,
-  qualityInnerTarget=false, qualityStalls=false}={}) {
+  outputTidMissing=false, nestedTable=false, reuseRows=false, alternateCache=false, missingRows=false,
+  qualityInnerTarget=false, qualityStalls=false, nestedQuality=false}={}) {
   const gestures=[];
   const origin='https://studio.example';
   const prefix='MF;TF-1', viewTid=prefix+';ViewsForm';
   const workflowRef={workflow_id:'flow',prefix,tab_tid:'scenario-tab',
     navigation_path:[{tid:'scenario-crumb',label:'Сценарий'}]};
   const elements=[];
+  const components=new Map();
   const element=(tid,parent=null,{shown=()=>true,text=''}={})=>{
     const el={tid,parent,id:'elt-'+elements.length,textContent:text,isConnected:true,
       getAttribute:key=>key==='data-tid'?el.tid:null,
@@ -38,7 +40,8 @@ function fixture({kind='table',outputPort=request.output_port,active=true,socket
       closest:selector=>selector==='[data-tid]'?(tid?el:parent?.closest(selector)):null,
       getBoundingClientRect:()=>({x:0,y:0,width:40,height:40}),
       querySelectorAll:query=>elements.filter(child=>child.isConnected&&child!==el&&el.contains(child)
-        && (query==='[data-tid]'?child.tid:query==='[data-tid='+JSON.stringify(child.tid)+']'))};
+        && (query==='[data-tid]'?child.tid:query==='[data-tid='+JSON.stringify(child.tid)+']'
+          || query.startsWith('[data-tid$=')&&child.tid?.endsWith(JSON.parse(query.slice(11,-1)))))};
     elements.push(el);
     return el;
   };
@@ -59,7 +62,9 @@ function fixture({kind='table',outputPort=request.output_port,active=true,socket
     launchIcon=element(null,launch);
     gesture(launch,()=>{gestures.push('ViewsForm');tab.Controller.FController=views;tab.Controller.Node.data.node=tree;});
   }
-  const pkg={ReadOnly:false}, workflow={ParentNode:pkg};
+  const packagePath='/fixtures/table.lgp';
+  const pkg={ReadOnly:false,PackageFileName:packagePath,Package:{},HasRunningNodes:()=>false};
+  const workflow={ParentNode:pkg};
   const socket={Status:Promise.resolve(socketActive?3:2)};
   const node={FGuid:'node',FRunning:!active,data:{Status:Promise.resolve(active?4:2)},FCell:{}};
   if (!delayedLaunch || selectedBeforeLaunch) selectedCells=[node.FCell];
@@ -107,7 +112,7 @@ function fixture({kind='table',outputPort=request.output_port,active=true,socket
   gesture(crumb,()=>{gestures.push('scenario');views.FActiveViewGuid=null;tab.Controller.FController=scenario;tab.Controller.Node.data.node=workflow;});
   gesture(vendorEl,()=>{gestures.push('vendor');selected[0]={data:{text:caption,vendor:{}}};});
 
-  let calculationPolls=0, qualityMaskPolls=0, qualityButton, qualityTarget;
+  let calculationPolls=0, qualityMaskPolls=0, qualityButton, qualityTarget, qualityMetricPolls=0, finishSort;
   function addCard() {
     const card=element(viewTid+';ViewerCard',panel);
     const base=Object.assign(new View(),{FStatus:4});
@@ -129,15 +134,39 @@ function fixture({kind='table',outputPort=request.output_port,active=true,socket
       const store={$className:'Ext.data.BufferedStore', totalCount:rowCount,
         data:{_pageSize:100,map:{1:{value:makeRows(largeCells?Array.from({length:rowCount},(_,i)=>i):rowValues)}}},
         isLoading:()=>false,getSorters:()=>({getRange:()=>order})};
+      if (missingRows) delete store.data.map['1'];
+      if (alternateCache) {
+        const {value}=store.data.map['1'];
+        store.data={};
+        store.getAt=index=>value[index];
+      }
       const columns=columnNames.map(name=>({...dom(element(name,body,{text:name})),dataIndex:name,
-        getSortParam:()=>name,isSortable:()=>true,sort(direction){
+        getSortParam:()=>nestedTable?'native-sort-param':name,isSortable:()=>true,sort(direction){
           gestures.push(name+' '+direction);
-          order[0]={getProperty:()=>name,getDirection:()=>direction};
-          if (!sortingStalls) {
-            store.data.map[1].value=makeRows(direction==='ASC'?[1,2,3]:[3,2,1]);
+          order[0]={getProperty:()=>name,getDirection:()=>nestedTable?direction.toLowerCase():direction};
+          if (sortingStalls) return;
+          const values=direction==='ASC'?[1,2,3]:[3,2,1];
+          if (!reuseRows) store.data.map['1'].value=makeRows(values);
+          else {
+            proxy.FViewDataInvalid=true;
+            finishSort=()=>{
+              const rows=store.data.map['1'].value;
+              rows.splice(0,rows.length,...values.map(value=>rows.find(row=>row.data.Value.ValueText===String(value))));
+              rows.forEach((row,index)=>{row.data.$RowIndex=index;});
+              proxy.FViewDataInvalid=false;
+              if (nestedTable) store.loadCount++;
+            };
           }
         }}));
-      Object.assign(base,{Items:{grdData:{getStore:()=>store,normalGrid:{headerCt:{getGridColumns:()=>columns}}}},
+      const getStore=()=>store, headerCt={getGridColumns:()=>columns};
+      if (nestedTable) {
+        const locked=element(body.tid+';grdData;grd;tbl',body);
+        const normal=element(body.tid+';grdData;grd-1;tbl',body);
+        components.set(locked.id,{...dom(locked),getStore});
+        components.set(normal.id,{...dom(normal),getStore,headerCt});
+        store.loadCount=1;
+      } else base.Items={grdData:{getStore,normalGrid:{headerCt}}};
+      Object.assign(base,{
         FBrowseViewDataProxyController:proxy,FBrowseViewDataSourceController:{FDataStore:store},
         FBrowseViewColumnsController:{FColumnNames:columns.map(c=>c.dataIndex)}});
     }
@@ -147,19 +176,34 @@ function fixture({kind='table',outputPort=request.output_port,active=true,socket
         FStatisticsStore:{getData:()=>({items}),isLoading:()=>false}});
     }
     if (kind==='quality') {
-      const button=element(viewTid+';QualityView;btnCalculateQualityStatistics',body,{shown:()=>!base.FReadyFlag && !base.FCalculating});
-      const inner=qualityInnerTarget?element(null,button):null;
+      const toolbar=nestedQuality?element(body.tid+';toolbar',body):body;
+      const button=element(toolbar.tid+';btnCalculateQualityStatistics',toolbar,{shown:()=>!base.FReadyFlag && !base.FCalculating});
+      const inner=qualityInnerTarget||nestedQuality?element(null,button):null;
       qualityButton=button;
       qualityTarget=inner??button;
       button.getBoundingClientRect=()=>({x:100,y:0,width:120,height:40});
       if (inner) inner.getBoundingClientRect=()=>({x:105,y:5,width:40,height:30});
       const report={columns:'2',rows:'3',filled:'100,00%',complete:'100,00%',useful:'2 из 2',rpv:'1,5'};
+      const buttonCmp={...dom(button),btnEl:qualityInnerTarget?{dom:inner}:undefined,
+        getItemId:()=> 'btnCalculateQualityStatistics',isDisabled:()=>false};
       const store={getById:key=>({data:{ProgressValue:{Text:base.FReadyFlag?report[key]:'Не вычислено'}}})};
-      Object.assign(base,{FReadyFlag:qualityReady,FCalculating:false,FDataSetQualityStore:store,FColumnsStatsStore:{isLoading:()=>false},
-        SetReadyFlag(value){gestures.push('clear quality readiness');this.FReadyFlag=value;},
-        Items:{grdDataSetQuality:{getStore:()=>store},
-          btnCalculateQualityStatistics:{...dom(button),btnEl:inner?{dom:inner}:undefined,
-            getItemId:()=> 'btnCalculateQualityStatistics',isDisabled:()=>false}}});
+      if (nestedQuality) {
+        const grid=element(body.tid+';qualityPanel;grdDataSetQuality',body);
+        const text=(key,field)=>({[field]:base.FReadyFlag && (key!=='rpv'||!qualityMetricPolls)?report[key]:'Не вычислено'});
+        store.getById=()=>null;
+        store.getData=()=>({items:[
+          {data:{Type:'rpv',...text('rpv','DisplayValue')}},
+          {data:{ID:'rows',...text('rows','ProgressValue')}},
+          {data:{Metric:'columns',...text('columns','ValueText')}},
+          {data:{Id:'useful',...text('useful','DisplayValue')}},
+          {data:{Type:'filled',...text('filled','ValueText')}},
+          {data:{Id:'complete',...text('complete','ProgressValue')}},
+        ]});
+        components.set(grid.id,{...dom(grid),getStore:()=>store});
+        components.set(button.id,buttonCmp);
+      } else Object.assign(base,{FReadyFlag:qualityReady,FCalculating:false,FDataSetQualityStore:store,FColumnsStatsStore:{isLoading:()=>false},
+        Items:{grdDataSetQuality:{getStore:()=>store},btnCalculateQualityStatistics:buttonCmp}});
+      base.SetReadyFlag=function(value){gestures.push('clear quality readiness');this.FReadyFlag=value;};
       if (inner) gesture(button,()=>{});
       gesture(qualityTarget,()=>{
         gestures.push('btnCalculateQualityStatistics');
@@ -175,10 +219,24 @@ function fixture({kind='table',outputPort=request.output_port,active=true,socket
     if (lostAdd) throw Error('Add acknowledgement lost');
   });
 
-  const connection={Connected:true,UserName:'worker',Session:{}};
+  let packageOpen=true, loggedOut=false;
+  const connection={Connected:true,UserName:'worker',Session:{IsPackageModified:async()=>false}};
+  const mapTree={FServerConnection:connection,HasRunningNodes:()=>false,
+    PackageNodes:{get Count(){return Number(packageOpen);},Items:()=>pkg},
+    async ClosePackage(target,suppressEvents,processAfterCall){
+      assert.equal(target,pkg);
+      assert.equal(target.ReadOnly,false);
+      assert.equal(suppressEvents,false);
+      assert.equal(processAfterCall,true);
+      assert.equal(tab.Controller.FController,scenario);
+      gestures.push('ClosePackage');
+      packageOpen=tabEl.isConnected=false;
+      return true;
+    }};
   const app={Version:'7.4.2',ModelForm,Application:{FInstance:{FMainForm:{
-    Items:{Workspace:{getActiveTab:()=>tab}},FMapTree:{FServerConnection:connection}}}}};
-  const document={querySelectorAll:selector=>elements.filter(el=>el.isConnected&&selector==='[data-tid='+JSON.stringify(el.tid)+']'),
+    Items:{Workspace:{getActiveTab:()=>tab}},FMapTree:mapTree}}}};
+  const document={contains:el=>elements.includes(el)&&el.isConnected,
+    querySelectorAll:selector=>elements.filter(el=>el.isConnected&&selector==='[data-tid='+JSON.stringify(el.tid)+']'),
     elementFromPoint:(x,y)=>x>=100?(!qualityMaskPolls && qualityTarget?.checkVisibility()
       ?x>=105 && x<=145 && y>=5 && y<=35?qualityTarget:qualityButton
       :root):
@@ -192,15 +250,15 @@ function fixture({kind='table',outputPort=request.output_port,active=true,socket
     state:{status:'READY',document_id:'doc',workflow_ref:workflowRef,package_ref:{read_only:false},loginom_account:'worker',
       target:{loginom_build:'7.4.2'}}}};
   let clock=globalThis.Date.now();
-  const Date={now:()=>clock};
-  const browser={Date,TextEncoder,document,location:{origin,pathname:'/app/'},__loginomDockPreparationV1:{document,id:'doc',receipts:new Map([['prepare',original]])},
+  const Date=class extends globalThis.Date {static now(){return clock;}};
+  const browser={Date,Map,TextEncoder,document,location:{origin,pathname:'/app/'},__loginomDockPreparationV1:{document,id:'doc',receipts:new Map([['prepare',original]])},
     innerWidth:800,innerHeight:600,getComputedStyle:el=>({visibility:el.checkVisibility()?'visible':'hidden'}),
     bg:{app,ext:{IsInitialOrderSorter:()=>false,IsStubSorterConfig:()=>false,
-      grid:{column:{Sort:(column,direction)=>column.sort(direction)}}},
+      grid:{column:nestedTable?{}:{Sort:(column,direction)=>column.sort(direction)}}},
       TBGStatViewIndicatorType:{svitMin:0,svitMax:1,svitMean:2,svitNullCount:3,svitUniqueCount:4},
       TBGDataSetQuality:{dsqColCount:'columns',dsqRowCount:'rows',dsqFullColumns:'filled',dsqFullRecords:'complete',
         dsqUsefulColumns:'useful',dsqIndexRPV:'rpv'}},
-    Ext:{getCmp:id=>id===crumb.id?{...dom(crumb),_node:{data:{node:workflow}}}:null},
+    Ext:{getCmp:id=>id===crumb.id?{...dom(crumb),_node:{data:{node:workflow}}}:components.get(id)},
   };
   function handle(value) {
     return {evaluate:async(fn,input)=>{
@@ -221,7 +279,24 @@ function fixture({kind='table',outputPort=request.output_port,active=true,socket
       asElement:()=>value?.isConnected?{native:value,click:value.click,dblclick:value.dblclick,hover:value.hover}:null};
   }
   const page={
+    evaluate:async(fn,arg)=>runInNewContext('('+fn.toString()+')',browser)(arg),
     evaluateHandle:async(fn,arg)=>handle(await runInNewContext('('+fn.toString()+')',browser)(arg)),
+    waitForFunction:async(fn,arg)=>{
+      for (let poll=0;poll<5;poll++) if (await page.evaluate(fn,arg)) return;
+      throw Error('Timed out waiting for package close');
+    },
+    locator:selector=>({
+      click:async()=>{
+        if (selector.includes('btnLogOut')) {
+          loggedOut=true;
+          gestures.push('LogOut');
+        } else assert.match(selector,/btnAvatar/);
+      },
+      innerText:async()=>connection.UserName,
+      waitFor:async()=>assert.equal(tabEl.isConnected,false),
+      locator:()=>({waitFor:async()=>assert.equal(loggedOut,true)}),
+      isVisible:async()=>!loggedOut,
+    }),
     mouse:{
       move:async (x,y)=>{
         const hit=document.elementFromPoint(x,y);
@@ -235,12 +310,18 @@ function fixture({kind='table',outputPort=request.output_port,active=true,socket
     },
     waitForTimeout:async ms=>{
       clock+=ms;
+      if (finishSort) {
+        finishSort();
+        finishSort=null;
+      }
       if (launchPolls) launchPolls--;
       if (qualityMaskPolls) qualityMaskPolls--;
+      if (qualityMetricPolls) qualityMetricPolls--;
       if (calculationPolls && !--calculationPolls) {
         const base=views.FViewDescList[cardGuid].BaseView;
         base.FReadyFlag=true;
-        base.FCalculating=false;
+        base.FCalculating=nestedQuality?undefined:false;
+        if (nestedQuality) qualityMetricPolls=2;
       }
     },
   };
@@ -252,7 +333,22 @@ function fixture({kind='table',outputPort=request.output_port,active=true,socket
       return structuredClone(result);
     },
   });
-  return {runtime,gestures,views,run:(override={})=>runtime.runStudioOp(op,{...request,kind,output_port:outputPort,...override})};
+  return {runtime,gestures,views,run:(override={})=>runtime.runStudioOp(op,{...request,kind,output_port:outputPort,...override}),
+    async shutdown(){
+      await runtime.closeNodeOperations();
+      assert.equal(runtime.hasUnsettledWork(),false);
+      runtime.assertPreparationAllowed();
+      clock=globalThis.Date.now();
+      const code=makePackageCleanupCode({sessionId:'session',documentId:'doc',account:'worker',tabTid:tabEl.tid,
+        packagePath,loginomUrl:origin+'/app/',loginomBuild:'7.4.2',cliDiscard:'no_mutations'});
+      const result=await runInNewContext(code,{Date})(page);
+      assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+      assert.equal(result.package_closed,true);
+      assert.equal(result.logged_out,true);
+      assert.equal(pkg.ReadOnly,false);
+      assert.deepEqual(gestures.slice(-2),['ClosePackage','LogOut']);
+      assert.ok(!gestures.some(gesture=>/save/i.test(gesture)));
+    }};
 }
 
 test('VIEW-02 creates one Table, opens it and reports native columns and rows',async()=>{
@@ -358,6 +454,27 @@ test('VIEW-03 sorts the same existing Table both ways and verifies the returned 
   assert.deepEqual(f.gestures,['ViewsForm','open card','Value DESC','scenario','ViewsForm','open card','Value ASC']);
 });
 
+for (const nestedTable of [true,false]) test('VIEW-02 sorts reused BufferedStore records from '+
+  (nestedTable?'the locked and normal DOM views':'the native Items grid without a load counter'),async()=>{
+  const f=fixture({nestedTable,reuseRows:true});
+  const sort={column:'Value',direction:'asc'};
+  const result=await f.run({sort});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.deepEqual(result.output.sort,sort);
+  assert.deepEqual(result.output.table,{
+    columns:[{name:'Value',label:'Value'},{name:'Label',label:'Label'}],
+    rows:[['1','row 1'],['2','row 2'],['3','row 3']],
+    row_count:3,column_count:2,row_offset:0,truncated:false,
+  });
+  assert.deepEqual(f.gestures,['ViewsForm','vendor','Add','open card','Value ASC']);
+});
+
+test('VIEW-02 reads the locked Table via getAt when the cache lacks the native page map',async()=>{
+  const result=await fixture({nestedTable:true,alternateCache:true}).run();
+  assert.equal(result.phase,'verified',JSON.stringify(result));
+  assert.deepEqual(result.output.table.rows,[['3','row 3'],['1','row 1'],['2','row 2']]);
+});
+
 test('VIEW-03 lets a corrected sort reuse the Table created for an unavailable column',async()=>{
   const f=fixture();
   const unavailable=await f.run({sort:{column:'Missing',direction:'asc'}});
@@ -381,12 +498,33 @@ test('VIEW-03 lets a corrected sort reuse the Table created for an unavailable c
   assert.deepEqual(f.gestures,['ViewsForm','vendor','Add','open card','scenario','ViewsForm','open card','Value ASC']);
 });
 
-test('VIEW-03 does not accept a sorter change with stale cached rows',async()=>{
-  const f=fixture({existing:true,sortingStalls:true});
+for (const existing of [false,true]) test('VIEW-02 reports a stale sort and permits saved-package shutdown on an '+
+  (existing?'existing':'added')+' Table',async()=>{
+  const f=fixture({existing,sortingStalls:true});
   const result=await f.run({sort:{column:'Value',direction:'asc'}});
-  assert.equal(result.status,'AMBIGUOUS');
-  assert.deepEqual(result.output,{});
-  assert.deepEqual(f.gestures,['ViewsForm','open card','Value ASC']);
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.phase,existing?'snapshot_unavailable':'card_created');
+  assert.equal(result.output.created,!existing);
+  assert.equal(result.output.table,undefined);
+  assert.equal(result.output.sort,undefined);
+  const {code,message}=result.output.table_error;
+  assert.equal(code,'VISUALIZER_TABLE_UNAVAILABLE');
+  assert.match(message,/stage=snapshot reason=sort_refresh/);
+  for (const field of ['has_grid=true','has_store=true','loading=false','view_invalid=false','req_prepare=false',
+    'applied=true','sorter_count=1','total_count=3','row_count=3','has_records=true']) assert.ok(message.includes(field),message);
+  assert.doesNotMatch(message,/Value|row [123]/);
+  assert.equal((await f.runtime.inspect({operationId:request.operation_id})).output.state,'resolved');
+  assert.deepEqual(f.gestures,['ViewsForm',...(existing?[]:['vendor','Add']),'open card','Value ASC','scenario']);
+  await f.shutdown();
+});
+
+test('VIEW-02 reports missing rows after opening a Table without sorting and permits shutdown',async()=>{
+  const f=fixture({nestedTable:true,missingRows:true});
+  const result=await f.run();
+  assert.equal(result.phase,'card_created',JSON.stringify(result));
+  assert.equal(result.output.table,undefined);
+  assert.match(result.output.table_error.message,/stage=snapshot reason=rows_unavailable .*row_count=3 has_records=false/);
+  await f.shutdown();
 });
 
 test('VIEW-05 reads min, max and mean from StatView',async()=>{
@@ -409,13 +547,24 @@ for (const existing of [false,true]) test('VIEW-06 clicks Calculate and waits fo
     ['ViewsForm','vendor','Add','open card','btnCalculateQualityStatistics']);
 });
 
+test('VIEW-06 calculates six metrics through nested QualityView controls with unset initial flags',async()=>{
+  const f=fixture({kind:'quality',nestedQuality:true});
+  const result=await f.run();
+  assert.equal(result.phase,'verified',JSON.stringify(result));
+  assert.deepEqual(result.output.quality,{columns:'2',rows:'3',full_columns:'100,00%',full_records:'100,00%',useful_columns:'2 из 2',rpv:'1,5'});
+  assert.deepEqual(f.gestures,['ViewsForm','vendor','Add','open card','btnCalculateQualityStatistics']);
+});
+
 for (const existing of [true,false]) test('VIEW-06 allows teardown after stalled calculation on an '+(existing?'existing':'added')+' card',async()=>{
   const f=fixture({kind:'quality',existing,qualityStalls:true});
   const result=await f.run();
   assert.equal(result.status,existing?'NOT_APPLIED':'SUCCEEDED',JSON.stringify(result));
   assert.equal(result.cleanup_complete,true);
   assert.equal(result.effect_possible,!existing);
-  assert.equal(existing?result.error.code:result.output.quality_error.code,'VISUALIZER_QUALITY_UNAVAILABLE');
+  const {code,message}=existing?result.error:result.output.quality_error;
+  assert.equal(code,'VISUALIZER_QUALITY_UNAVAILABLE');
+  assert.match(message,/stage=snapshot reason=calculating has_btn=true has_store=true ready_flag=(false|unset) calculating=true metric_count=0/);
+  assert.doesNotMatch(message,/Не вычислено|100,00%/);
   if (!existing) {
     assert.equal(result.phase,'card_created');
     assert.equal(result.output.created,true);
@@ -427,9 +576,7 @@ for (const existing of [true,false]) test('VIEW-06 allows teardown after stalled
   ]);
   assert.equal(f.views.FActiveViewGuid,null);
   assert.equal((await f.runtime.inspect({operationId:request.operation_id})).output.state,'resolved');
-  await f.runtime.closeNodeOperations();
-  assert.equal(f.runtime.hasUnsettledWork(),false);
-  assert.doesNotThrow(()=>f.runtime.assertPreparationAllowed());
+  await f.shutdown();
 });
 
 for (const [options,code] of [

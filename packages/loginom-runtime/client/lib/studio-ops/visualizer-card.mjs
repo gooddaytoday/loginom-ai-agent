@@ -3,6 +3,7 @@ import {previewWireSize,USER_PREVIEW_WIRE_BUDGET} from '../user-preview-budget.m
 const actionKey = 'visualizer.card';
 const columnUnavailableCode = 'VISUALIZER_COLUMN_UNAVAILABLE';
 const qualityUnavailableCode = 'VISUALIZER_QUALITY_UNAVAILABLE';
+const tableUnavailableCode = 'VISUALIZER_TABLE_UNAVAILABLE';
 const id = {type:'string', pattern:'^[A-Za-z0-9_.:-]{1,128}$'};
 const guid = {type:'string', pattern:'^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$'};
 const kind = {enum:['table','statistics','quality']};
@@ -35,7 +36,8 @@ export const visualizerCardOp = {
   action:{action_key:actionKey, revision:'1', capability:actionKey, timeout_ms:60_000,
     output_schema:shape({...identity,port_guid:guid,view_guid:guid,created:{type:'boolean'},table,sort,statistics,quality,
       sort_error:shape({code:{const:columnUnavailableCode},message:text}),
-      quality_error:shape({code:{const:qualityUnavailableCode},message:text})},
+      quality_error:shape({code:{const:qualityUnavailableCode},message:text}),
+      table_error:shape({code:{const:tableUnavailableCode},message:{...text,maxLength:320}})},
       [...Object.keys(identity),'port_guid','view_guid','created'])},
   enabled:({userProfile})=>userProfile,
   connectionGuard:'in-receipt',
@@ -55,19 +57,22 @@ export const visualizerCardOp = {
       origin,pathname,build:state.target.loginom_build, workflow:state.workflow_ref};
     return {parameters,checkpoint,browserTask:{...checkpoint,parameters,actionKey}};
   },
-  browserCode:task=>`(${runVisualizer.toString()})(page,${JSON.stringify(task)},${visualizerSession.toString()},${JSON.stringify(columnUnavailableCode)},${JSON.stringify(qualityUnavailableCode)})`,
+  browserCode:task=>`(${runVisualizer.toString()})(page,${JSON.stringify(task)},${visualizerSession.toString()},${JSON.stringify(columnUnavailableCode)},${JSON.stringify(qualityUnavailableCode)},${JSON.stringify(tableUnavailableCode)})`,
   validateReceipt({parameters},outcome) {
     if (outcome.status!=='SUCCEEDED') return;
     const {output}=outcome;
     const sortFailed=Object.hasOwn(output,'sort_error'), qualityFailed=Object.hasOwn(output,'quality_error');
-    const onlyCardCreated=sortFailed || qualityFailed;
-    const expectedSort=onlyCardCreated?undefined:parameters.sort;
+    const tableFailed=Object.hasOwn(output,'table_error');
+    const failures=Number(sortFailed)+Number(qualityFailed)+Number(tableFailed);
+    const phase=failures?(output.created?'card_created':'snapshot_unavailable'):'verified';
+    const expectedSort=failures?undefined:parameters.sort;
     if (Object.keys(identity).some(key=>output[key]!==parameters[key])
       || (parameters.view_guid!==undefined && (output.view_guid!==parameters.view_guid || output.created))
-      || outcome.phase!==(onlyCardCreated?'card_created':'verified')
-      || (onlyCardCreated && (!output.created || !outcome.effect_possible))
+      || outcome.phase!==phase || failures>1
+      || (failures && (!outcome.effect_possible || (!output.created && !(tableFailed && parameters.sort))))
       || (sortFailed && !parameters.sort) || (qualityFailed && parameters.kind!=='quality')
-      || ['table','statistics','quality'].some(key=>Object.hasOwn(output,key)!==(!onlyCardCreated && key===parameters.kind))
+      || (tableFailed && parameters.kind!=='table')
+      || ['table','statistics','quality'].some(key=>Object.hasOwn(output,key)!==(!failures && key===parameters.kind))
       || output.sort?.column!==expectedSort?.column || output.sort?.direction!==expectedSort?.direction
       || previewWireSize(outcome)+Buffer.byteLength(JSON.stringify(outcome))+1000>USER_PREVIEW_WIRE_BUDGET)
       throw Error('Visualizer receipt differs from the admitted request');
@@ -76,18 +81,19 @@ export const visualizerCardOp = {
   inspectInstruction:'Inspect the original operation and the node’s visualizer cards before making another change.',
 };
 
-async function runVisualizer(page,task,createSession,columnUnavailableCode,qualityUnavailableCode) {
+async function runVisualizer(page,task,createSession,columnUnavailableCode,qualityUnavailableCode,tableUnavailableCode) {
   const {parameters}=task;
   const {sort,...card}=parameters;
-  let session, effect=false, created=false, qualityOpened=false, viewGuid, portGuid, stageName='start';
+  let session, effect=false, created=false, cardOpened=false, viewGuid, portGuid, stageName='start';
   let deadline=task.deadline, failure='verification_failed';
   const receipt=(status,error=null,snapshot={})=>({
     status, action_key:task.actionKey, action_revision:'1', operation_id:task.operationId,
-    phase:status==='SUCCEEDED'?(snapshot.sort_error || snapshot.quality_error?'card_created':'verified'):
+    phase:status==='SUCCEEDED'?(snapshot.table_error || snapshot.sort_error || snapshot.quality_error
+      ?(created?'card_created':'snapshot_unavailable'):'verified'):
       status==='AMBIGUOUS'?'unverified':'preconditions',
     effect_possible:effect,cleanup_complete:status!=='AMBIGUOUS',error,trace:[],
     output:status==='SUCCEEDED'?{...card,port_guid:portGuid,view_guid:viewGuid,created,...snapshot,
-      ...(sort && !snapshot.sort_error?{sort}:{})}:{},
+      ...(sort && !snapshot.sort_error && !snapshot.table_error?{sort}:{})}:{},
   });
   const remaining=()=>{
     const ms=deadline-Date.now();
@@ -160,10 +166,10 @@ async function runVisualizer(page,task,createSession,columnUnavailableCode,quali
       viewGuid=await wait('added',views.all);
       created=true;
     }
-    // Keep time to return to the prepared scenario if QualityView cannot finish.
-    if (parameters.kind==='quality') deadline-=4000;
+    // Reserve time within the original deadline for a verified return to the scenario.
+    if (parameters.kind!=='statistics') deadline-=4000;
     await gesture('card',viewGuid,{method:'dblclick'});
-    qualityOpened=parameters.kind==='quality';
+    cardOpened=true;
     const initial=await wait('active',viewGuid);
     if (sort) {
       const sorting=await wait('sort_state',viewGuid);
@@ -181,17 +187,28 @@ async function runVisualizer(page,task,createSession,columnUnavailableCode,quali
       await gesture('calculate',viewGuid,{atPoint:true});
     }
     const snapshot=await wait('snapshot',viewGuid);
-    effect ||= qualityOpened;
+    effect ||= parameters.kind==='quality';
     return receipt('SUCCEEDED',null,snapshot);
   } catch {
     const failedStage=stageName;
-    if (qualityOpened) {
+    let diagnosticMessage;
+    const qualityOpened=cardOpened && parameters.kind==='quality';
+    const tableOpened=cardOpened && parameters.kind==='table';
+    if (qualityOpened || tableOpened) {
       deadline=task.deadline;
+      const {reason,card:details}=(await session.evaluate(s=>s.diagnostics).catch(()=>null))??{};
+      diagnosticMessage=[`stage=${failedStage}`,`reason=${reason??failure}`,
+        ...Object.entries(details??{}).map(([key,value])=>`${key}=${value}`)].join(' ');
       try {
-        await gesture('scenario',viewGuid);
-        await wait('scenario_return');
-        const error={code:qualityUnavailableCode,message:'Quality statistics were unavailable. Studio returned to the scenario.'};
-        return created?receipt('SUCCEEDED',null,{quality_error:error}):receipt('NOT_APPLIED',error);
+        if (!await read('scenario_return')) {
+          await gesture('scenario',viewGuid);
+          await wait('scenario_return');
+        }
+        const error={code:qualityOpened?qualityUnavailableCode:tableUnavailableCode,message:diagnosticMessage};
+        if (qualityOpened) return created?receipt('SUCCEEDED',null,{quality_error:error}):receipt('NOT_APPLIED',error);
+        // A confirmed card can be retained when its preview fails. A thrown
+        // sort dispatch still has an unknown outcome and needs inspection.
+        if (failedStage!=='sort') return effect?receipt('SUCCEEDED',null,{table_error:error}):receipt('NOT_APPLIED',error);
       } catch {}
     }
     // A native incompatibility message is the only modal this operation owns.
@@ -205,9 +222,9 @@ async function runVisualizer(page,task,createSession,columnUnavailableCode,quali
     const {reason,selected=false,visCount=0,visPoint=false}=(!uncertain && session
       ? await session.evaluate(s=>s.diagnostics).catch(()=>null):null)??{};
     return receipt(uncertain?'AMBIGUOUS':'NOT_APPLIED',{code:uncertain?'VISUALIZER_UNCONFIRMED':'VISUALIZER_PREFLIGHT',
-      message:uncertain?('Studio visualizer step '+failedStage+' was unconfirmed. Inspect the original operation before another change.')
+      message:diagnosticMessage??(uncertain?('Studio visualizer step '+failedStage+' was unconfirmed. Inspect the original operation before another change.')
         :('Could not verify Studio visualizer step '+failedStage
-          +`. reason=${reason??failure} selected=${selected} vis_count=${visCount} vis_point=${visPoint}.`)});
+          +`. reason=${reason??failure} selected=${selected} vis_count=${visCount} vis_point=${visPoint}.`))});
   } finally { await session?.dispose().catch(()=>{}); }
 }
 
@@ -240,6 +257,12 @@ function visualizerSession(task) {
     && exact(tid).filter(e=>!root || root.contains(e)).length===1;
   const matches=(element,tid,root)=>visible(element) && bound(element,tid,root);
   const diagnostics={reason:null,selected:false,visCount:0,visPoint:false};
+  const flag=value=>value===undefined?'unset':!!value;
+  const nonnegative=value=>Number.isSafeInteger(value) && value>=0?value:null;
+  const unready=reason=>{
+    diagnostics.reason=reason;
+    return null;
+  };
   const require=(ok,reason)=>{
     if (!ok) {
       diagnostics.reason=reason;
@@ -264,7 +287,7 @@ function visualizerSession(task) {
     return element.contains(hit) && hit.closest('[data-tid]')===element && (!interactive || interactive===element);
   },ys);
   let graphBinding, graphNode, nodeData, nodeCell, nodeTid, port, viewsForm, portPanel, openedCard;
-  let addAttempted=false, calcDispatched=false, sortedRecords;
+  let addAttempted=false, calcDispatched=false, recalculating=false, sortBefore;
 
   function surface() {
     const conn=main?.FMapTree?.FServerConnection, controller=tab?.Controller;
@@ -307,16 +330,42 @@ function visualizerSession(task) {
     require(!dialogs().length,'dialog_open');
   }
 
-  function tableState(base) {
+  const component=element=>{
+    const cmp=element?.id && globalThis.Ext?.getCmp?.(element.id);
+    return cmp?.el?.dom===element?cmp:null;
+  };
+  function qualityComponent(base,root,name) {
+    const item=base.Items?.[name];
+    if (item?.el?.dom && root.contains(item.el.dom)) return item;
+    const elements=root.querySelectorAll('[data-tid$=";'+name+'"]');
+    return elements.length===1?component(elements[0]):null;
+  }
+  const masked=()=>[...document.querySelectorAll('.x-mask-msg,.bg-mask-message')].some(visible);
+
+  function tableState(base,root) {
+    const grids=['grdData;grd;tbl','grdData;grd-1;tbl'].map(suffix=>
+      [...root.querySelectorAll('[data-tid='+JSON.stringify(tag(root)+';'+suffix)+']')]);
+    const hasNativeGrids=grids.some(elements=>elements.length);
+    const [locked,normal]=grids.map(elements=>elements.length===1 && visible(elements[0])?component(elements[0]):null);
     const grid=base.Items?.grdData;
     const store=base.FBrowseViewDataSourceController?.FDataStore;
     const proxy=base.FBrowseViewDataProxyController;
-    const columns=grid?.normalGrid?.headerCt?.getGridColumns?.();
+    const columns=(hasNativeGrids?normal:grid?.normalGrid)?.headerCt?.getGridColumns?.();
     const names=base.FBrowseViewColumnsController?.FColumnNames;
-    if (store?.$className!=='Ext.data.BufferedStore' || grid?.getStore()!==store || store.isLoading()
-      || proxy?.FRequiredPrepareViewData!==false || proxy.FViewDataInvalid!==false
-      || !Array.isArray(names) || columns?.length!==names.length || columns.some((c,i)=>c.dataIndex!==names[i]))
-      return null;
+    const loading=store?.isLoading?.();
+    Object.assign(diagnostics.card,{has_grid:hasNativeGrids || !!grid,has_store:!!store,loading:flag(loading),
+      view_invalid:flag(proxy?.FViewDataInvalid),req_prepare:flag(proxy?.FRequiredPrepareViewData),
+      total_count:nonnegative(store?.totalCount),row_count:nonnegative(proxy?.FTotalRowCount)});
+    if (sortBefore?.store===store && (loading || proxy?.FRequiredPrepareViewData || proxy?.FViewDataInvalid))
+      sortBefore.refreshing=true;
+    if (store?.$className!=='Ext.data.BufferedStore'
+      || (hasNativeGrids?locked?.getStore?.()!==store || normal?.getStore?.()!==store:grid?.getStore?.()!==store))
+      return unready('grid_store_binding');
+    if (masked()) return unready('table_masked');
+    if (loading || proxy?.FRequiredPrepareViewData!==false || proxy.FViewDataInvalid!==false)
+      return unready('table_pending');
+    if (!Array.isArray(names) || columns?.length!==names.length || columns.some((c,i)=>c.dataIndex!==names[i]))
+      return unready('table_columns');
     return {columns,store,proxy};
   }
 
@@ -336,10 +385,17 @@ function visualizerSession(task) {
     const indexes=columns.slice(0,6);
     if (sortColumn && !indexes.includes(sortColumn)) indexes[5]=sortColumn;
     const records=firstRecords(store);
-    if (!records || (sortedRecords?.length && records.some(record=>sortedRecords.includes(record)))) return null;
+    if (!records) return unready('rows_unavailable');
+    if (sortBefore) {
+      if (store!==sortBefore.store) return unready('store_changed');
+      const loaded=Number.isSafeInteger(sortBefore.loadCount) && store.loadCount>sortBefore.loadCount;
+      const refreshed=loaded || sortBefore.refreshing || records.some((record,index)=>record!==sortBefore.records[index]
+        || record.data[sortColumn.dataIndex]?.ValueText!==sortBefore.values[index]);
+      if (!refreshed) return unready('sort_refresh');
+    }
     const rowCount=proxy.FTotalRowCount, rowOffset=proxy.FPageIndex*proxy.FPageSize;
     if (![rowCount,rowOffset,store.totalCount].every(n=>Number.isSafeInteger(n)&&n>=0)
-      || store.totalCount!==Math.min(proxy.FPageSize,Math.max(0,rowCount-rowOffset))) return null;
+      || store.totalCount!==Math.min(proxy.FPageSize,Math.max(0,rowCount-rowOffset))) return unready('row_count');
     const rows=records.map(record=>indexes.map(column=>clip(record.data[column.dataIndex]?.ValueText)));
     const preview=boundPreview({columns:indexes.map(c=>({name:clip(c.dataIndex),label:clip(columnLabel(c))})),
       rows,row_count:rowCount,column_count:columns.length,row_offset:rowOffset},'rows');
@@ -350,9 +406,14 @@ function visualizerSession(task) {
   function firstRecords(store) {
     const count=Math.min(8,store.totalCount), cache=store.data;
     const size=cache?._pageSize;
-    if (!Number.isSafeInteger(count) || count<0 || !Number.isSafeInteger(size) || size<1) return null;
-    const records=Array.from({length:count},(_,index)=>cache.map?.[Math.floor(index/size)+1]?.value?.[index%size]);
-    return records.every((record,index)=>record?.isModel===true && record.data?.$RowIndex===index)?records:null;
+    if (!Number.isSafeInteger(count) || count<0) return null;
+    const records=Array.from({length:count},(_,index)=>{
+      const page=Number.isSafeInteger(size) && size>0?cache.map?.[String(Math.floor(index/size)+1)]?.value:null;
+      return page?.[index%size]??store.getAt?.(index);
+    });
+    const complete=records.every((record,index)=>record?.isModel===true && record.data?.$RowIndex===index);
+    diagnostics.card.has_records=complete && records.length>0;
+    return complete?records:null;
   }
 
   function statisticsSnapshot(base) {
@@ -369,23 +430,40 @@ function visualizerSession(task) {
         max:stat(data,'Max'),mean:stat(data,'Mean'),null_count:stat(data,'NullCount'),unique_count:stat(data,'UniqueCount')}))},'fields');
   }
 
-  function qualitySnapshot(base) {
-    const store=base.FDataSetQualityStore;
-    const items=base.Items;
-    if (!calcDispatched || base.FReadyFlag!==true || base.FCalculating!==false
-      || !store || store!==items.grdDataSetQuality?.getStore() || store.isLoading?.()
-      || base.FColumnsStatsStore?.isLoading?.()) return null;
+  function qualitySnapshot(base,store) {
+    if (base.FCalculating) return unready('calculating');
+    if (!calcDispatched || (recalculating && base.FReadyFlag!==true)) return unready('calculation_pending');
+    if (!store || store.isLoading?.()) return unready('quality_store');
     const keys={columns:'dsqColCount',rows:'dsqRowCount',full_columns:'dsqFullColumns',
       full_records:'dsqFullRecords',useful_columns:'dsqUsefulColumns',rpv:'dsqIndexRPV'};
-    const metrics=Object.fromEntries(Object.entries(keys).map(([field,key])=>[
-      field,clip(store.getById(bg.TBGDataSetQuality[key])?.data?.ProgressValue?.Text),
-    ]));
-    for (const key of Object.keys(metrics)) if (metrics[key]==='Не вычислено') metrics[key]=null;
-    return metrics.columns && metrics.rows?metrics:null;
+    const entries=Object.entries(keys), items=store.getData?.()?.items??[];
+    const enums=entries.map(([,key])=>bg.TBGDataSetQuality?.[key]);
+    const identities=items.map(({data})=>{
+      const value=data?.Metric??data?.Type??data?.Id??data?.ID;
+      return value==null?-1:entries.findIndex(([,key],index)=>value===key || String(value)===String(enums[index]??key));
+    });
+    const nativeOrder=items.length===entries.length && identities.every((identity,index)=>identity===-1 || identity===index);
+    const metrics=Object.fromEntries(entries.map(([field],index)=>{
+      const key=enums[index];
+      const byId=key==null?null:store.getById?.(key);
+      const position=identities.indexOf(index);
+      const byIdIdentity=identities[items.indexOf(byId)]??-1;
+      const data=((position>=0 && position===identities.lastIndexOf(index)?items[position]:null)
+        ??(byIdIdentity===-1 || byIdIdentity===index?byId:null)
+        ??(nativeOrder?items[index]:null))?.data;
+      const progress=data?.ProgressValue;
+      const value=scalar(progress?.Text??(typeof progress==='string'?progress:null)??data?.ValueText??data?.DisplayValue);
+      return [field,typeof value==='string' && (!value.trim() || value.trim()==='Не вычислено')?null:value];
+    }));
+    diagnostics.card.metric_count=Object.values(metrics).filter(value=>value!==null).length;
+    return diagnostics.card.metric_count===entries.length?metrics:unready('metrics_pending');
   }
 
   async function step({stage,arg,handle,expected}) {
     diagnostics.reason=null;
+    if (request.kind==='table') diagnostics.card={has_grid:false,has_store:false,loading:'unset',
+      view_invalid:'unset',req_prepare:'unset',applied:false,sorter_count:0,total_count:null,row_count:null,has_records:false};
+    if (request.kind==='quality') diagnostics.card={has_btn:false,has_store:false,ready_flag:'unset',calculating:false,metric_count:0};
     const s=surface();
     const control=(element,onClick,point)=>{
       if (point===null || (point===undefined && !visible(element))) return null;
@@ -418,7 +496,7 @@ function visualizerSession(task) {
       const cmp=element&&globalThis.Ext?.getCmp(element.id);
       return cmp?._node?.data?.node===workflow && cmp.el?.dom===element && matches(element,crumb.tid)?control(element):null;
     }
-    if (stage==='scenario_return') return s?.kind==='graph'?true:null;
+    if (stage==='scenario_return') return s?.kind==='graph' && !masked()?true:null;
     if (['port','node','visualizers'].includes(stage)) {
       if (s?.kind!=='graph') return null;
       const diagram=s.model.FDiagram, graph=diagram.FmxGraph;
@@ -565,9 +643,19 @@ function visualizerSession(task) {
 
     const base=view.BaseView, root=base?.FView?.el?.dom;
     if (model.FActiveViewGuid!==arg || base?.constructor?.name!==viewType || !s.root.contains(root)
-      || !cardTid(tag(root),viewType) || !matches(root,tag(root),s.root) || base.FStatus!==4) return null;
+      || !cardTid(tag(root),viewType) || !matches(root,tag(root),s.root) || base.FStatus!==4) return unready('card_not_ready');
+    let qualityButton, qualityStore;
+    if (request.kind==='quality') {
+      qualityButton=qualityComponent(base,root,'btnCalculateQualityStatistics');
+      const grid=qualityComponent(base,root,'grdDataSetQuality')??base.Items?.grdDataSetQuality;
+      const gridStore=grid?.getStore?.();
+      qualityStore=base.FDataSetQualityStore??gridStore;
+      if (gridStore && gridStore!==qualityStore) qualityStore=null;
+      Object.assign(diagnostics.card,{has_btn:!!qualityButton,has_store:!!qualityStore,
+        ready_flag:flag(base.FReadyFlag),calculating:!!base.FCalculating});
+    }
     if (stage==='active') {
-      if (request.kind==='quality' && (base.FCalculating===true || typeof base.FReadyFlag!=='boolean')) return null;
+      if (request.kind==='quality' && base.FCalculating) return unready('calculating');
       return {calculated:base.FReadyFlag===true};
     }
     if (stage==='quality_reset' || (stage==='calculate' && expected)) {
@@ -577,28 +665,33 @@ function visualizerSession(task) {
         && matches(root,tag(root),s.root) && base.FStatus===4,'card_changed');
     }
     if (stage==='quality_reset') {
-      require(base.FReadyFlag===true && base.FCalculating!==true,'quality_changed');
+      require(base.FReadyFlag===true && !base.FCalculating,'quality_changed');
       // Studio hides Calculate after a completed run. Clear the view’s ready flag,
       // as its overview selection handler does, to let the same button calculate again.
       base.SetReadyFlag(false);
+      recalculating=true;
       return true;
     }
     if (stage==='calculate') {
       require(!calcDispatched && request.kind==='quality','quality_changed');
-      const button=base.Items?.btnCalculateQualityStatistics;
+      const button=qualityButton;
       const wrapper=button?.el?.dom;
-      if (base.FCalculating===true || base.FReadyFlag!==false || !wrapper || !root.contains(wrapper)
-        || button.getItemId()!=='btnCalculateQualityStatistics' || button.isDisabled()) return null;
+      if (base.FCalculating || base.FReadyFlag) return unready('calculation_pending');
+      if (!visible(wrapper) || button.isDisabled?.() || button.disabled===true
+        || (button.getItemId?.()!=='btnCalculateQualityStatistics'
+          && !tag(wrapper)?.endsWith(';btnCalculateQualityStatistics'))) return unready('button_unavailable');
       const inner=button.btnEl?.dom, target=inner?.isConnected && wrapper.contains(inner)?inner:wrapper;
-      const point=hitPoint(target,hit=>{
+      const accepts=hit=>{
         if (!wrapper.contains(hit) || (!target.contains(hit) && !hit.contains(target))) return false;
         const interactive=hit.closest(interactiveSelector);
         return !interactive || interactive===wrapper || interactive===target;
-      });
-      return control(target,()=>{calcDispatched=true;},point);
+      };
+      const point=(target===wrapper?hitPoint(wrapper,hit=>hit!==wrapper && accepts(hit)):null)
+        ??hitPoint(target,accepts);
+      return point?control(target,()=>{calcDispatched=true;},point):unready('button_occluded');
     }
     if (request.kind==='quality') {
-      const quality=qualitySnapshot(base);
+      const quality=qualitySnapshot(base,qualityStore);
       return quality?{quality}:null;
     }
     if (request.kind==='statistics') {
@@ -609,7 +702,7 @@ function visualizerSession(task) {
       await requireActive(model);
       require(model.FActiveViewGuid===arg && model.FViewDescList[arg]===view,'card_changed');
     }
-    const table=tableState(base);
+    const table=tableState(base,root);
     if (!table) {
       require(stage!=='sort','table_changed');
       return null;
@@ -618,19 +711,30 @@ function visualizerSession(task) {
     const direction=request.sort?.direction.toUpperCase();
     const order=request.sort && table.store.getSorters().getRange().filter(value=>
       !bg.ext.IsInitialOrderSorter(value) && !bg.ext.IsStubSorterConfig(value));
-    const applied=sortColumn && order.length===1 && order[0].getProperty()===sortColumn.getSortParam() && order[0].getDirection()===direction;
+    const sorter=order?.length===1?order[0]:null;
+    const property=sorter?.getProperty();
+    const applied=sortColumn && property!=null && (property===sortColumn.getSortParam?.() || property===sortColumn.dataIndex)
+      && String(sorter.getDirection()).toUpperCase()===direction;
+    Object.assign(diagnostics.card,{applied:!!applied,sorter_count:order?.length??0});
     if (stage==='sort_state') {
       if (!sortColumn?.isSortable()) return {found:false};
-      return firstRecords(table.store)?{found:true,applied:!!applied}:null;
+      return firstRecords(table.store)?{found:true,applied:!!applied}:unready('rows_unavailable');
     }
     if (stage==='sort') {
       require(sortColumn?.isSortable() && !applied,'table_changed');
-      sortedRecords=firstRecords(table.store);
-      require(sortedRecords,'table_changed');
-      bg.ext.grid.column.Sort(sortColumn,direction,false);
+      const records=firstRecords(table.store);
+      require(records,'table_changed');
+      sortBefore={store:table.store,loadCount:table.store.loadCount,records,
+        values:records.map(record=>record.data[sortColumn.dataIndex]?.ValueText)};
+      const column=bg.ext.grid?.column;
+      if (typeof column?.Sort==='function') column.Sort(sortColumn,direction,false);
+      else {
+        require(typeof sortColumn.sort==='function','sort_unavailable');
+        sortColumn.sort(direction);
+      }
       return true;
     }
-    if (request.sort && !applied) return null;
+    if (request.sort && !applied) return unready('sort_pending');
     const preview=tableSnapshot(table,sortColumn);
     return preview?{table:preview}:null;
   }
