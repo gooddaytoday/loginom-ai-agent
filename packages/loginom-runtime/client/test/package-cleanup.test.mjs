@@ -1149,3 +1149,46 @@ test('failed-open checkOnly verifies binding without starting the 30s cleanup de
   assert.ok(receipt.failedOpenCleanupDeadline > now);
   assert.equal(receipt.failedOpenCleanup, true);
 });
+
+for (const unsavedDraft of [false, true])
+test('failed-open retry resumes logout after confirmed close failed at logout_click (draft=' + unsavedDraft + ')', async () => {
+  const {makeFailedOpenCleanupCode} = await import('../lib/package-cleanup.mjs');
+  const f = failedOpenFixture('unclosable tab');
+  f.state.failStage = 'logout_click';
+  f.state.timeoutMs = 8000;
+  const receipt = f.context.__loginomDockPreparationV1.receipts.get('prepare');
+  if (unsavedDraft) {
+    f.state.path = null;
+    receipt.draftSubmitted = true;
+    receipt.openSubmitted = false;
+    receipt.request = JSON.stringify({session: options.sessionId, intent: 'new_draft', packagePath: null});
+  }
+  const baseOpts = {...options, operationId: 'prepare', packagePath: unsavedDraft ? null : options.packagePath,
+    ...(unsavedDraft ? {unsavedDraft: true} : {})};
+  const runCode = async code => {
+    const deadline = code.match(/deadline=(\d+)/)?.[1];
+    if (deadline) { f.state.deadline = Number(deadline); f.state.clock = f.state.deadline - 30000; }
+    f.context.Date = class extends Date { static now() { return f.state.clock; } };
+    return vm.runInContext('(' + code + ')', f.context)(f.page);
+  };
+  const bound1 = await runCode(makeFailedOpenCleanupCode({...baseOpts, bindOnly: true}));
+  assert.equal(bound1.document_id, options.documentId);
+  const first = await runCode(makeFailedOpenCleanupCode({...baseOpts, documentId: bound1.document_id, account: bound1.account}));
+  assert.deepEqual([first.status, first.reason, first.stage, first.package_closed, first.logged_out],
+    ['BLOCKED', 'CLEANUP_UNCONFIRMED', 'logout_click', true, false]);
+  assert.equal(f.events.filter(e => e === 'close').length, 1);
+  // Clear transient logout failure; checkOnly + actual retry must both bind cleanly and finish logout without second close.
+  f.state.failStage = null;
+  const checkBound = await runCode(makeFailedOpenCleanupCode({...baseOpts, bindOnly: true, checkOnly: true}));
+  assert.equal(checkBound.document_id, options.documentId);
+  const bound2 = await runCode(makeFailedOpenCleanupCode({...baseOpts, bindOnly: true}));
+  assert.equal(bound2.document_id, options.documentId);
+  const second = await runCode(makeFailedOpenCleanupCode({...baseOpts, documentId: bound2.document_id, account: bound2.account}));
+  assert.deepEqual([second.status, second.package_closed, second.logged_out, second.unsaved_changes_discarded],
+    ['SUCCEEDED', true, true, false]);
+  assert.equal(f.events.filter(e => e === 'close').length, 1);
+  assert.equal(f.events.filter(e => e === 'logout').length, 1);
+  // After logout succeeds, another bind attempt must fail closed.
+  const afterLogout = await runCode(makeFailedOpenCleanupCode({...baseOpts, bindOnly: true}));
+  assert.equal(afterLogout.status, 'BLOCKED');
+});

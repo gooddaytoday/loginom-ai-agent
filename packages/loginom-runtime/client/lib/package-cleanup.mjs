@@ -81,10 +81,23 @@ function bindFailedOpen(o) {
     ||r.packageInventoryBefore!==0||r.openAccount!==account||r.openConnection!==m?.FServerConnection
     ||!r.openServerSession||r.openServerSession!==m?.FServerConnection?.Session
     ||m?.FServerConnection?.Connected!==true||m.FServerConnection.UserName!==account
-    ||m.PackageNodes?.Count!==1||!Array.isArray(r.before)||Date.now()>=o.deadline)return null;
+    ||!Array.isArray(r.before)||Date.now()>=o.deadline)return null;
   let request;try{request=JSON.parse(r.request);}catch{return null;}
   if(request.session!==o.sessionId||request.intent!==(o.unsavedDraft?'new_draft':'open_package')
     ||(o.unsavedDraft?request.packagePath!=null:request.packagePath!==o.packagePath))return null;
+  if(m.PackageNodes?.Count===0&&r.failedOpenCleanup===true&&r.tab&&r.packageNode
+    &&typeof r.failedOpenTabTid==='string'&&typeof r.failedOpenReadOnly==='boolean') {
+    const cleanup=globalThis.__loginomDockCleanupV1;
+    const visible=e=>!!e.getBoundingClientRect().width&&!!e.getBoundingClientRect().height&&getComputedStyle(e).visibility!=='hidden';
+    const menus=[...document.querySelectorAll('[data-tid="MF;AppMenuForm"]')].filter(visible);
+    if(cleanup?.document!==document||cleanup.close_confirmed!==true||cleanup.logged_out===true
+      ||cleanup.connection!==m.FServerConnection||!cleanup.serverSession
+      ||cleanup.serverSession!==m.FServerConnection.Session||document.contains(r.tab)
+      ||[...document.querySelectorAll('[role="dialog"],.x-message-box,.bg-mask-message,.x-mask-msg')].some(visible)
+      ||menus.length>1)return null;
+    return {document_id:prep.id,account,tab_tid:r.failedOpenTabTid,read_only:r.failedOpenReadOnly,cleanup_deadline:o.deadline};
+  }
+  if(m.PackageNodes?.Count!==1)return null;
   const node=m.PackageNodes.Items(0),normalize=p=>typeof p==='string'&&p?'/'+p.replaceAll('\\','/').replace(/^\/+/, ''):null;
   if(normalize(node.PackageFileName)!==o.packagePath||typeof node.ReadOnly!=='boolean'
     ||o.unsavedDraft&&(!r.openError||node.ReadOnly!==false))return null;
@@ -102,8 +115,8 @@ function bindFailedOpen(o) {
   }
   r.failedOpenCleanupDeadline=Math.min(r.failedOpenCleanupDeadline??o.deadline,o.deadline);
   if(Date.now()>=r.failedOpenCleanupDeadline)return null;
-  r.tab=tab;r.packageNode=node;r.failedOpenCleanup=true;
-  return {document_id:prep.id,account,tab_tid:tab.getAttribute('data-tid'),read_only:node.ReadOnly,cleanup_deadline:r.failedOpenCleanupDeadline};
+  r.tab=tab;r.packageNode=node;r.failedOpenCleanup=true;r.failedOpenReadOnly=node.ReadOnly;r.failedOpenTabTid=tab.getAttribute('data-tid');
+  return {document_id:prep.id,account,tab_tid:r.failedOpenTabTid,read_only:node.ReadOnly,cleanup_deadline:r.failedOpenCleanupDeadline};
 }
 
 // Journal snapshot only: no preparation binding or native mutations.
