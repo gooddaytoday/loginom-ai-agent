@@ -68,10 +68,12 @@ async function fixture(t, options={}) {
     const events=[], matched=new Map(), selections=[], links=[], labels=[];
     let counts=false, showing=options.orderMode??false, currentState=null, selectedPort=null;
     const record=value=>events.push(value);
+    const drawPane=document.createElementNS(svg.namespaceURI,'g');
+    svg.append(drawPane);
     const addDrawing=(name,attrs,cell)=>{
       const element=document.createElementNS(svg.namespaceURI,name);
       for (const [k,v] of Object.entries(attrs)) element.setAttribute(k,v);
-      svg.append(element);
+      drawPane.append(element);
       matched.set(cell,element);
       return element;
     };
@@ -118,6 +120,8 @@ async function fixture(t, options={}) {
       return n;
     });
     const [a,b,c]=nodes;
+    const overlayPane=document.createElementNS(svg.namespaceURI,'g');
+    svg.append(overlayPane);
     const addLink=(from,to,id='order-link')=>{
       links.push({FGuid:id,FSourcePort:from,FTargetPort:to,FCell:{source:from.FCell,target:to.FCell}});
       from.show?.(true);
@@ -135,18 +139,28 @@ async function fixture(t, options={}) {
       return rect.width>0 && rect.height>0 && x>=rect.left && x<=rect.right && y>=rect.top && y<=rect.bottom;
     };
     const cellAt=(x,y)=>[...matched].reverse().find(([,e])=>loc(e,x,y))?.[0];
+    const canvasPoint=(x,y)=>{
+      const bounds=root.getBoundingClientRect();
+      return {x:x-bounds.left+root.scrollLeft,y:y-bounds.top+root.scrollTop};
+    };
     const delegation={FMouseDown:false};
     const handler={marker:{},reset(){
       this.first=null; this.previous=null; this.marker.validState=null; currentState=null;
     }};
-    const view={scale:1,translate:{x:0,y:0},
-      getState:cell=>({shape:{node:matched.get(cell)},text:{node:matched.get(cell)}}),
+    const view={scale:1,translate:{x:0,y:0},getDrawPane:()=>drawPane,
+      getState(cell){
+        const element=matched.get(cell);
+        const rect=element?.getBoundingClientRect();
+        return rect && {cell,...canvasPoint(rect.x,rect.y),width:rect.width,height:rect.height,
+          shape:{node:element},text:{node:element}};
+      },
       setScale(scale) {this.scale=scale; svg.style.zoom=scale; record('zoom');},
       scaleAndTranslate(scale,x,y) {this.setScale(scale);this.translate={x,y};}};
-    const graph={container:root,view,connectionHandler:handler,getCellAt:cellAt,
+    const graph={container:root,view,connectionHandler:handler,
+      getCellAt(x,y){const offset=canvasPoint(0,0);return cellAt(x-offset.x,y-offset.y);},
       setSelectionCell(cell){selections.splice(0,selections.length,cell);},
       getSelectionCells:()=>selections,getModel:()=>({contains:cell=>links.some(link=>link.FCell===cell)})};
-    globalThis.mxUtils={convertPoint:(_root,x,y)=>({x,y})};
+    globalThis.mxUtils={convertPoint:(_root,x,y)=>canvasPoint(x,y)};
     root.addEventListener('pointerdown',event=>{
       if(event.button!==0) return;
       const cell=cellAt(event.clientX,event.clientY);
@@ -156,9 +170,35 @@ async function fixture(t, options={}) {
       handler.first={}; handler.previous={cell};
     });
     root.addEventListener('pointermove',event=>{
-      if(!currentState) return;
       const cell=cellAt(event.clientX,event.clientY);
       const target=nodes.map(n=>n.GetOrderInputPort()).find(port=>port.FCell===cell);
+      if (options.coverOrderPort==='foreign cell' && cell===a.GetOrderOutputPort().FCell) {
+        const shape=matched.get(a.GetOrderOutputPort().FCell);
+        const foreign=matched.get(c.FCell);
+        foreign.setAttribute('x',Number(shape.getAttribute('cx'))-8);
+        drawPane.append(foreign);
+        record('foreign cell');
+      }
+      if (options.coverOrderPort==='dialog' && currentState && target && !overlayPane.childElementCount) {
+        const overlay=matched.get(cell).cloneNode();
+        overlay.setAttribute('role','dialog');
+        overlayPane.append(overlay);
+        record('dialog');
+      }
+      if (options.hoverOverlay) {
+        const hovered=currentState?target:cell===a.GetOrderOutputPort().FCell?a.GetOrderOutputPort():null;
+        const shape=matched.get(hovered?.FCell);
+        if (shape && shape!==overlayPane.hoveredShape) {
+          shape.removeAttribute('data-tid');
+          const overlay=shape.cloneNode();
+          overlayPane.replaceChildren(overlay);
+          overlayPane.hoveredShape=shape;
+          if (document.elementFromPoint(event.clientX,event.clientY)!==overlay)
+            throw Error('Fixture hover overlay did not take the pointer hit');
+          record(hovered.FType===1?'hover output':'hover input');
+        }
+      }
+      if(!currentState) return;
       handler.marker.validState=target&&!options.rejectDrop?{cell}:null;
     });
     root.addEventListener('pointerup',()=>{
@@ -359,6 +399,21 @@ test('rejected drag cancels the exact held port and restores zoom and scroll', {
   assert.equal(after.down,false);
 });
 
+for (const coverOrderPort of ['dialog','foreign cell']) {
+  test('SCN-31 refuses an order-link gesture covered by '+coverOrderPort, {skip}, async t=>{
+    const f=await fixture(t,{orderMode:true,coverOrderPort}), before=await f.state();
+    const result=await f.run('covered-port','add_order_link',pair());
+    assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+    assert.equal(result.effect_possible,false);
+    assert.equal(f.runtime.hasUnsettledWork(),false);
+    const after=await f.state();
+    assert.deepEqual(after.links,[]);
+    assert.deepEqual(after.events,[coverOrderPort]);
+    assert.deepEqual(after.viewport,before.viewport);
+    assert.equal(after.down,false);
+  });
+}
+
 test('lost browser transport confirmation is inspected without repeating the mutation', {skip}, async t=>{
   const f=await fixture(t,{loseReceipt:true});
   assert.equal((await f.run('lost-reply','set_port_label',label())).status,'AMBIGUOUS');
@@ -370,10 +425,13 @@ test('lost browser transport confirmation is inspected without repeating the mut
 });
 
 for (const {interrupted,mode,fields,options,editEvents} of [
+  {mode:'add_order_link',fields:pair(),options:{hoverOverlay:true,orderMode:true},
+    editEvents:['hover output','hover input','link','remove']},
   {interrupted:'postcondition',mode:'add_order_link',fields:pair(),options:{failProof:true,orderMode:true},editEvents:['link']},
   {interrupted:'viewport restore',mode:'set_port_label',fields:label(),options:{failRestore:true,initialScroll:260},
     editEvents:['await node','label']},
-]) test('MCP accept_observed_state settles an interrupted '+interrupted+' and permits managed CLI shutdown', {skip}, async t=>{
+]) test(interrupted?'MCP accept_observed_state settles an interrupted '+interrupted+' and permits managed CLI shutdown'
+  :'SCN-31 creates and removes an order link under hover overlays and shuts down without saving', {skip}, async t=>{
   const f=await fixture(t,options), before=await f.state();
   const directory=await mkdtemp(join(tmpdir(),'studio-ports-order-'));
   t.after(()=>rm(directory,{recursive:true,force:true}));
@@ -403,29 +461,39 @@ for (const {interrupted,mode,fields,options,editEvents} of [
     const [agentTransport,bridgeTransport]=InMemoryTransport.createLinkedPair();
     await Promise.all([bridge.server.connect(bridgeTransport),client.connect(agentTransport)]);
     const call=async (name,args)=>JSON.parse((await client.callTool({name,arguments:args})).content[0].text);
-    const operation_id='interrupted-edit';
+    const operation_id='edit';
     const first=await call(op.tool.name,request(operation_id,mode,fields));
-    assert.equal(first.status,'AMBIGUOUS',JSON.stringify(first));
-    assert.equal(bridge.hasUnsettledWork(),true);
-    const applied=await f.state();
-    assert.deepEqual(applied.events,editEvents);
-    if (options.failRestore) {
-      assert.equal(applied.labels[1],fields.label);
-      assert.notDeepEqual(applied.viewport,before.viewport);
+    if (!interrupted) {
+      assert.equal(first.status,'SUCCEEDED',JSON.stringify(first));
+      assert.equal(first.output.package_saved,false);
+      assert.deepEqual((await f.state()).links,[['order-link','a-1-Order','b-0-Order']]);
+      const removed=await call(op.tool.name,request('delete-hovered','remove_order_link',pair()));
+      assert.equal(removed.status,'SUCCEEDED',JSON.stringify(removed));
+      assert.equal(removed.output.package_saved,false);
+      assert.deepEqual((await f.state()).links,[]);
+    } else {
+      assert.equal(first.status,'AMBIGUOUS',JSON.stringify(first));
+      assert.equal(bridge.hasUnsettledWork(),true);
+      const applied=await f.state();
+      assert.deepEqual(applied.events,editEvents);
+      if (options.failRestore) {
+        assert.equal(applied.labels[1],fields.label);
+        assert.notDeepEqual(applied.viewport,before.viewport);
+      }
+      const inspected=await call('dock_operation_inspect',{operation_id});
+      assert.deepEqual(inspected.output.recovery_options,['accept_observed_state'],JSON.stringify(inspected));
+      const observed=await call('dock_workspace_observe',{});
+      const settled=await call('dock_operation_recover',{operation_id,strategy:'accept_observed_state',
+        recovery_operation_id:'prove-edit',observation_id:observed.output.observation_id});
+      assert.equal(settled.status,'SUCCEEDED',JSON.stringify(settled));
+      assert.equal(settled.cleanup_complete,true);
+      const recovered=await f.state();
+      assert.deepEqual(recovered.viewport,before.viewport);
+      assert.deepEqual(recovered.labels,applied.labels);
+      assert.deepEqual(recovered.links,applied.links);
+      assert.deepEqual(recovered.events,editEvents);
     }
-    const inspected=await call('dock_operation_inspect',{operation_id});
-    assert.deepEqual(inspected.output.recovery_options,['accept_observed_state'],JSON.stringify(inspected));
-    const observed=await call('dock_workspace_observe',{});
-    const settled=await call('dock_operation_recover',{operation_id,strategy:'accept_observed_state',
-      recovery_operation_id:'prove-edit',observation_id:observed.output.observation_id});
-    assert.equal(settled.status,'SUCCEEDED',JSON.stringify(settled));
-    assert.equal(settled.cleanup_complete,true);
     assert.equal(bridge.hasUnsettledWork(),false);
-    const recovered=await f.state();
-    assert.deepEqual(recovered.viewport,before.viewport);
-    assert.deepEqual(recovered.labels,applied.labels);
-    assert.deepEqual(recovered.links,applied.links);
-    assert.deepEqual(recovered.events,editEvents);
     await closeManagedResources({client,bridge,browser:f.browser},[]);
     assert.equal(cleanup.receipt.package_closed,true);
     assert.equal(cleanup.receipt.logged_out,true);

@@ -90,11 +90,11 @@ async function runPortsOrder(page,task,surface) {
         } else if (mode==='add_order_link') {
           const {from,to}=await wait('reveal');
           await page.mouse.move(from.x,from.y);
-          await inspect('press',from);
+          if (!await inspect('press',from)) throw Error('The Studio diagram is blocked before mouse down');
           held=true;
           await page.mouse.down();
           await page.mouse.move(to.x,to.y,{steps:12});
-          await inspect('drop',to);
+          if (!await inspect('drop',to)) throw Error('The Studio diagram is blocked before mouse up');
           attempted=true;
           await page.mouse.up();
           held=false;
@@ -178,7 +178,12 @@ async function portsOrderSurface({task,phase,point}) {
     return !!(e?.isConnected && box.width>0 && box.height>0 && getComputedStyle(e).visibility!=='hidden');
   };
   const modal='.x-window,.bg-dialog,.x-message-box,[role="dialog"],[role="alertdialog"],[aria-modal="true"]';
-  const blockers=[...document.querySelectorAll(modal+',.bg-mask-message,.x-mask-msg,[data-tid$=";WizrdMCF"]')].filter(e=>{
+  const gesture=['reveal','press','drop'].includes(phase) && p.mode==='add_order_link';
+  const removing=p.mode==='remove_order_link';
+  const blockerSelector=modal+',.bg-mask-message,.x-mask-msg,[data-tid$=";WizrdMCF"]'
+    +(gesture || removing?',.x-menu,[role="menu"]':'')
+    +(gesture || (removing && !phase.startsWith('confirm') && !closing)?',.x-mask':'');
+  const blockers=[...document.querySelectorAll(blockerSelector)].filter(e=>{
     if (!visible(e)) return false;
     const picker=e.closest('[data-tid="OpenDialogForm"]');
     const component=picker && globalThis.Ext?.getCmp?.(picker.id);
@@ -215,7 +220,7 @@ async function portsOrderSurface({task,phase,point}) {
 
   const handler=graph.connectionHandler;
   const viewport=()=>({scale:view.scale,x:view.translate?.x,y:view.translate?.y,left:root.scrollLeft,top:root.scrollTop});
-  const sameView=()=>!original.viewport || Object.entries(viewport()).every(([k,v])=>original.viewport[k]===v);
+  const sameView=(expected=original.viewport)=>!expected || Object.entries(viewport()).every(([k,v])=>expected[k]===v);
   const idle=()=>!graph.isMouseDown && !handler?.first && !model.FCreateDraggedNodeStarted
     && !model.FDraggingOverGraph && !model.FDraggedNode && !graph.isEditing?.();
   const restoreViewport=()=>{
@@ -412,16 +417,26 @@ async function portsOrderSurface({task,phase,point}) {
 
   const before=snapshot();
   if (!before || !graphSame(original.before,before)) fail('The link inventory changed before the gesture');
+  if (p.mode==='remove_order_link' && (!links.includes(original.link) || original.link.FCell!==original.linkCell
+    || original.linkCell.source!==from.FCell || original.linkCell.target!==to.FCell))
+    fail('The selected execution-order link changed');
   for (const port of [from,to]) if (port) node(port.parent.FGuid);
   if (p.mode==='set_port_label' && from.FDisplayName!==original.label) fail('The original port label changed');
   const portsToShow=to?[from,to]:[from];
   const hitPort=(port,at)=>{
-    const hit=document.elementFromPoint(at.x,at.y), element=drawing(port.FCell);
+    const hit=document.elementFromPoint(at.x,at.y);
     if (!hit || !root.contains(hit)) return false;
-    // The alternate shape can lose its TID when hovered or covered by a drag icon.
     const local=globalThis.mxUtils?.convertPoint(root,at.x,at.y);
-    return local && graph.getCellAt(local.x,local.y)===port.FCell
-      && (element?.contains(hit) || hit===root || graph.isMouseDown);
+    if (!local || graph.getCellAt(local.x,local.y)!==port.FCell) return false;
+    if (!to) return hit===root || drawing(port.FCell)?.contains(hit);
+    // Studio can redraw the hovered port under an mxGraph overlay and remove its TID.
+    const svg=view.getDrawPane?.()?.ownerSVGElement;
+    if (hit!==root && hit!==svg && (!svg || hit.ownerSVGElement!==svg)
+      && !(graph.isMouseDown && handler.selectedIcon?.node?.contains(hit))) return false;
+    const bounds=root.getBoundingClientRect(), state=view.getState(port.FCell);
+    return at.x>=bounds.left && at.x<bounds.right && at.y>=bounds.top && at.y<bounds.bottom
+      && state?.cell===port.FCell && state.width>0 && state.height>0
+      && local.x>=state.x && local.x<=state.x+state.width && local.y>=state.y && local.y<=state.y+state.height;
   };
   const position=port=>{
     const box=drawing(port.FCell)?.getBoundingClientRect();
@@ -457,16 +472,19 @@ async function portsOrderSurface({task,phase,point}) {
     }
     if (!points.every((at,i)=>at && hitPort(portsToShow[i],at))) fail('The exact ports are not reachable together');
     if (!to) original.opened='menu';
+    else original.gestureViewport=viewport();
     return {from:points[0],to:points[1]};
   }
   if (phase==='press') {
-    if (occupied(from,to) || !hitPort(from,point)) fail('The execution-order ports changed before mouse down');
+    if (!sameView(original.gestureViewport) || occupied(from,to) || !hitPort(from,point))
+      fail('The execution-order ports changed before mouse down');
     return true;
   }
   if (phase==='drop') {
     const delegation=diagram.FHandlers?.FConnectionHandler?.FDelegationHandler;
     if (!graph.isMouseDown || !handler?.first || handler.previous?.cell!==from.FCell || delegation?.FMouseDown!==true
-      || handler.error!=null || handler.marker?.validState?.cell!==to.FCell || !hitPort(to,point))
+      || handler.error!=null || handler.marker?.validState?.cell!==to.FCell
+      || !sameView(original.gestureViewport) || !hitPort(to,point))
       fail('Studio did not validate the exact execution-order target');
     original.committed=true;
     return true;
@@ -494,7 +512,6 @@ async function portsOrderSurface({task,phase,point}) {
     return true;
   }
   if (phase==='select') {
-    if (!links.includes(original.link)) fail('The selected execution-order link changed');
     graph.setSelectionCell(original.linkCell);
     return true;
   }
