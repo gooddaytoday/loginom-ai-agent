@@ -110,16 +110,24 @@ async function openModuleScenario(page, task) {
       const c=e&&globalThis.Ext?.getCmp?.(e.id);
       return c && c.el?.dom===e?c._node?.data?.node:null;
     };
-    const rowNode=(element,root)=>{
+    const rowRecord=(element,root)=>{
       for(let e=element;e&&root.contains(e);e=e.parentElement){
         const view=globalThis.Ext?.getCmp?.(e.id);
         if(view?.el?.dom!==e || typeof view.getRecord!=='function')continue;
         const item=view.findItemByChild?.(element);
-        const node=item&&view.getRecord(item)?.data?.node;
-        if(node)return node;
+        const record=item&&view.getRecord(item);
+        if(record?.data?.node)return record;
       }
-      return native(element);
     };
+    const rowNode=(element,root)=>rowRecord(element,root)?.data.node??native(element);
+    const navigatorTree=()=>{
+      const trees=exact('MF;MapTreeForm;tree');
+      if(trees.length>1)throw Error('MODULE_CONTROL_AMBIGUOUS');
+      return trees[0];
+    };
+    const navigatorButton=()=>exact('MF;cntMain;tlbMainToolbar;btnNavigator');
+    const navigatorRows=(tree,part)=>[...tree.querySelectorAll('[data-tid^="MF;MapTreeForm;colNavigation_"]')]
+      .filter(e=>visible(e)&&e.getAttribute('data-tid').endsWith(';'+part));
     const workspaceReady=()=>{
       if (Date.now()>=task.deadline)throw Error('MODULE_SCENARIO_TIMEOUT');
       if (location.origin!==task.origin || location.pathname!==task.pathname
@@ -197,7 +205,9 @@ async function openModuleScenario(page, task) {
     };
     const ancestors=ancestorsOf(active);
     if(!ancestors.has(pkg) || !ancestorsOf(original).has(pkg))throw Error('MODULE_PACKAGE_CHANGED');
+    const atPackage=active===pkg && path.length===packageIndex+1 && prefixMatches();
     if(!attempt && (tab!==source.tab || tabTid!==ref.tab_tid)
+      && !(atPackage && source.tab?.isConnected===false)
       && (!(active instanceof app.WorkFlowTreeNode) || active.ParentNode?.ParentNode===pkg || !ancestors.has(original)))
       throw Error('MODULE_TAB_CHANGED');
     const graph=()=>{
@@ -225,10 +235,27 @@ async function openModuleScenario(page, task) {
     if(attempt && attempt.module!==target)throw Error('MODULE_TARGET_UNVERIFIED');
     const result=workflow_ref=>({document_id:prep.id,workflow_ref,
       ...(task.moduleId?{module_id:ids[0]===task.moduleId?ids[0]:ids[1].toLowerCase()}:{})});
-    let controls, opensNavigator=false;
+    let controls, controlRoot=root, repeatPhase=false, gesture=phase==='module'?'dblclick':'click';
+    const navigateTo=node=>{
+      gesture='click';
+      controlRoot=navigatorTree();
+      if(!controlRoot){
+        repeatPhase=true;
+        return navigatorButton();
+      }
+      const rows=navigatorRows(controlRoot,'TreeText').filter(e=>rowNode(e,controlRoot)===node);
+      if(rows.length)return rows;
+      repeatPhase=true;
+      const parents=new Set();
+      for(let parent=node.ParentNode;parent&&!parents.has(parent);parent=parent.ParentNode)parents.add(parent);
+      return navigatorRows(controlRoot,'TreeExpander').filter(e=>{
+        const record=rowRecord(e,controlRoot);
+        return parents.has(record?.data.node)&&record.isExpanded?.()===false;
+      });
+    };
     if(phase==='package'){
       if(active===pkg && !attempt){
-        if(!prefixMatches() || path.length!==packageIndex+1)throw Error('MODULE_PACKAGE_UNVERIFIED');
+        if(!atPackage)throw Error('MODULE_PACKAGE_UNVERIFIED');
         return {atPackage:true};
       }
       if(!(active instanceof app.WorkFlowTreeNode) || !ancestors.has(original) || !graph()
@@ -243,26 +270,22 @@ async function openModuleScenario(page, task) {
       }
       if(!controls?.length){
         // The global Navigator stays available when Ext hides the package breadcrumb.
-        const trees=exact('MF;MapTreeForm;tree');
-        if(trees.length>1)throw Error('MODULE_CONTROL_AMBIGUOUS');
-        if(trees.length===1){
-          controls=[...trees[0].querySelectorAll('[data-tid^="MF;MapTreeForm;colNavigation_"]')]
-            .filter(e=>visible(e)&&e.getAttribute('data-tid').endsWith(';TreeText')&&rowNode(e,trees[0])===pkg);
-        }else{
-          if(attempt)return null;
-          opensNavigator=true;
-          controls=exact('MF;cntMain;tlbMainToolbar;btnNavigator');
-        }
+        controls=navigateTo(pkg);
       }
     }else if(phase==='module'){
-      if(attempt && attempt.stage!=='package')throw Error('MODULE_STAGE_CHANGED');
+      if(attempt && !['package','module_navigator'].includes(attempt.stage))throw Error('MODULE_STAGE_CHANGED');
       if(attempt && active===attempt.start)return null;
-      if(active!==pkg || !prefixMatches() || path.length!==packageIndex+1)throw Error('MODULE_PACKAGE_UNVERIFIED');
+      if(!atPackage)throw Error('MODULE_PACKAGE_UNVERIFIED');
       controls=inActiveForm('[data-tid^='+JSON.stringify(prefix+';PackageListForm;cntTile;ListView;headercontainer;title_')+']',task.moduleLabel);
       controls=controls.filter(e=>{
         const node=rowNode(e,root);
         return node?node===target:matching.length===1&&controls.length===1;
       });
+      if(matching.length>1 && (!controls.length || attempt?.stage==='module_navigator')){
+        // Package tiles can lack native node records. Resolve the duplicate in
+        // the Navigator by node identity, including when its branch is collapsed.
+        controls=navigateTo(target);
+      }
     }else if(phase==='scenario'){
       if(attempt?.stage!=='module')throw Error('MODULE_STAGE_CHANGED');
       if(active===pkg)return null;
@@ -295,23 +318,26 @@ async function openModuleScenario(page, task) {
     if(controls.length!==1)return null;
     const tid=controls[0].getAttribute('data-tid');
     if(exact(tid).length!==1)throw Error('MODULE_CONTROL_AMBIGUOUS');
+    const navigatorStep=phase+':'+tid;
+    if(repeatPhase && attempt?.navigatorSteps?.has(navigatorStep))return null;
     if(phase!=='package' && attempt){
       if(control){
         const owner=attempt.controlOwner;
-        if(owner?.tab!==tab || owner.controller!==controller || owner.view!==view || owner.root!==root || owner.active!==active
-          || owner.element!==control || !root.contains(control))throw Error('MODULE_CONTROL_CHANGED');
+        if(owner?.tab!==tab || owner.controller!==controller || owner.view!==view || owner.root!==controlRoot || owner.active!==active
+          || owner.element!==control || (controlRoot && !controlRoot.contains(control)))throw Error('MODULE_CONTROL_CHANGED');
         delete attempt.controlOwner;
-      }else attempt.controlOwner={tab,controller,view,root,active,element:controls[0]};
+      }else attempt.controlOwner={tab,controller,view,root:controlRoot,active,element:controls[0]};
     }
     if(control){
       if(control!==controls[0])throw Error('MODULE_CONTROL_CHANGED');
       const record=attempt??{request:source.request,phase:'effect_possible',navigationSource:source,moduleLabel:task.moduleLabel,moduleId:task.moduleId,module:target};
-      record.stage=opensNavigator?'navigator':phase;
+      record.stage=repeatPhase?(phase==='package'?'navigator':'module_navigator'):phase;
+      if(repeatPhase)(record.navigatorSteps??=new Set()).add(navigatorStep);
       if(phase==='package')record.start=active;
       if(phase==='scenario')record.workflow=active.FWorkflowNode;
       prep.receipts.set(task.operationId,record);
     }
-    return {tid,opensNavigator};
+    return {tid,repeatPhase,gesture};
   },{task,phase,control});
   const wait=async phase=>{
     for(;;){
@@ -340,14 +366,15 @@ async function openModuleScenario(page, task) {
           message:'Несколько модулей с этой меткой. Уточните module_id и вызовите операцию с новым operation_id.'});
         if(observed.atPackage)break;
         const element=await page.locator('[data-tid='+JSON.stringify(observed.tid)+']').elementHandle({timeout:remaining()});
-        const gesture=phase==='module'?'dblclick':'click';
+        const {gesture}=observed;
         try{
           await element[gesture]({trial:true,timeout:remaining()});
-          if((await inspect(phase,element))?.tid!==observed.tid)throw Error('MODULE_CONTROL_CHANGED');
+          const current=await inspect(phase,element);
+          if(current?.tid!==observed.tid || current.gesture!==gesture)throw Error('MODULE_CONTROL_CHANGED');
           effectPossible=true;
           await element[gesture]({timeout:remaining()});
         }finally{await element.dispose();}
-      }while(observed.opensNavigator);
+      }while(observed.repeatPhase);
     }
     return receipt('SUCCEEDED',await wait('verify'),null);
   }catch(error){

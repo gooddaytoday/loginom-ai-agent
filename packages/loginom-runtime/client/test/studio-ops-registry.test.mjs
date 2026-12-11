@@ -8,6 +8,7 @@ import {Client} from '@modelcontextprotocol/sdk/client/index.js';
 import {InMemoryTransport} from '@modelcontextprotocol/sdk/inMemory.js';
 import {Server} from '@modelcontextprotocol/sdk/server/index.js';
 import {CallToolRequestSchema,ListToolsRequestSchema} from '@modelcontextprotocol/sdk/types.js';
+import {closeManagedResources} from '../../src/managed-resources-close.mjs';
 import {createBridge} from '../lib/bridge.mjs';
 import {createArtifactStore} from '../lib/artifacts.mjs';
 import {createActionRuntime} from '../lib/executor.mjs';
@@ -28,13 +29,18 @@ for(const [scenario,reason] of [
   ['different tab receipt session','TAB_IDENTITY_CHANGED'],
   ['detached tab','TAB_IDENTITY_CHANGED'],
   ['unsettled module operation','AMBIGUOUS_OPERATION'],
+  ['package page with inactive picker',null],
+  ['package page with active picker at exit','DIALOG_OR_OPERATION_OPEN'],
+  ['package page with remounted tab',null],
 ])test('CLI shutdown after module navigation: '+scenario,async t=>{
   const directory=await mkdtemp(join(tmpdir(),'studio-module-cleanup-'));
   t.after(()=>rm(directory,{recursive:true,force:true}));
   const resources=await createBundledSkillFixture(t);
   const redraw=scenario==='redrawn tab';
-  const ui=modulePage({depth:2,tabChange:redraw?'navigator':'package'});
-  const {receipt:open}=ui.retainPackagePicker();
+  const fromPackage=scenario.startsWith('package page');
+  const remounted=scenario==='package page with remounted tab';
+  const ui=modulePage({depth:fromPackage?0:2,fromPackage,tabChange:fromPackage?(remounted?'entry':null):redraw?'navigator':'package'});
+  const {receipt:open,native:picker}=ui.retainPackagePicker({mask:fromPackage&&!remounted});
   const prepared=ui.metadata.workspacePreparation.state;
   const packagePath=prepared.package_ref.path;
   const node=open.packageNode;
@@ -112,9 +118,9 @@ for(const [scenario,reason] of [
     const unsettled=scenario==='unsettled module operation';
     assert.equal(switched.structuredContent?.status,unsettled?'AMBIGUOUS':'SUCCEEDED',JSON.stringify(switched));
     assert.equal(bridge.hasUnsettledWork(),unsettled);
-    assert.match(metadata.workflowRef.tab_tid,redraw||unsettled?/;tb-1$/:/;tb-2$/);
+    assert.match(metadata.workflowRef.tab_tid,redraw||unsettled||fromPackage&&!remounted?/;tb-1$/:/;tb-2$/);
     const navigation=ui.state.receipts.get('switch');
-    assert.equal(open.tab.isConnected,false);
+    assert.equal(open.tab.isConnected,fromPackage&&!remounted);
     assert.equal(navigation.tab.isConnected,true);
     if(scenario==='different package node'){
       const replacement={...node};
@@ -123,6 +129,9 @@ for(const [scenario,reason] of [
     if(scenario==='different preparation session')metadata.workspacePreparation.state.session_id='another-session';
     if(scenario==='different tab receipt session')navigation.request=JSON.stringify({...JSON.parse(navigation.request),session:'another-session'});
     if(scenario==='detached tab')navigation.tab.isConnected=false;
+    if(scenario==='package page with active picker at exit')picker.hidden=false;
+    if(reason)await assert.rejects(closeManagedResources({bridge},[]),/LOGINOM_RUNTIME_CLEANUP_FAILED/);
+    else await closeManagedResources({bridge},[]);
     const {package_cleanup:cleanup}=await bridge.close();
     assert.equal(cleanup.status,reason?'BLOCKED':'SUCCEEDED',JSON.stringify(cleanup));
     assert.equal(cleanup.reason,reason);
@@ -264,6 +273,18 @@ test('verification after a lost gesture must resolve the requested native duplic
   const verified=await recover('correct-duplicate');
   assert.equal(verified.status,'SUCCEEDED',JSON.stringify(verified));
   assert.equal(verified.output.module_id,'Unit2');
+  assert.deepEqual(f.gestures,f.expectedGestures);
+});
+
+for(const depth of [0,2])test(`MOD-05 selects Unit2 via Navigator with unbound duplicate tiles (depth ${depth})`,async()=>{
+  const f=modulePage({sameLabel:true,unboundTiles:true,fromPackage:depth===0,depth,getNodeName:thenableName});
+  const options={...request,module_label:'Модуль1',module_id:'Unit2'};
+  const {browserTask}=op.prepare(options,{studioWorkspace:{metadata:f.metadata,loginomUrl:f.origin+'/app/'}});
+  const code=op.browserCode({...browserTask,operationId:options.operation_id,deadline:Date.now()+500});
+  const result=await runInNewContext('page=>'+code)(f.page);
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.output.module_id,'Unit2');
+  assert.match(result.output.workflow_ref.navigation_path.at(-1).tid,/>Модуль1-4>Сценарий$/);
   assert.deepEqual(f.gestures,f.expectedGestures);
 });
 

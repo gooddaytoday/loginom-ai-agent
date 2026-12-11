@@ -252,7 +252,24 @@ async function closeOwnedPackage(page, options, deadline, guardedDismiss) {
         &&state.serverSession===m.FServerConnection.Session;
       if(!ownerBound())return {reason:'CLEANUP_SESSION_CHANGED'};
       const visible = e => !!e.getBoundingClientRect().width && !!e.getBoundingClientRect().height && getComputedStyle(e).visibility !== 'hidden';
-      if (!o.failedOpenOperation&&[...document.querySelectorAll('[role="dialog"],.x-message-box,.bg-mask-message,.x-mask-msg')].some(visible)) return {reason:'DIALOG_OR_OPERATION_OPEN'};
+      // Studio can retain laid-out children of the native-hidden Open picker.
+      const blockingDialog = (selector, node) => [...document.querySelectorAll(selector)].some(e=>{
+        if(!visible(e))return false;
+        if(!o.cliDiscard || !node)return true;
+        const picker=e.closest?.('[data-tid="OpenDialogForm"]')??e;
+        if(picker.getAttribute('data-tid')!=='OpenDialogForm')return true;
+        const component=globalThis.Ext?.getCmp?.(picker.id);
+        const inactive=component?.$className==='bg.filedialog.view.OpenDialogForm' && component.el?.dom===picker && component.hidden===true
+          && [...prep.receipts.values()].some(r=>{
+            if(r.packageNode!==node || r.openDialogElement!==picker || r.openDialog!==component
+              || r.stepSession?.connection!==state.connection || r.stepSession.nativeSession!==state.serverSession)return false;
+            try { return JSON.parse(r.request).session===o.sessionId; } catch { return false; }
+          });
+        return !inactive;
+      });
+      const operationBlockers='[role="dialog"],.x-message-box,.bg-mask-message,.x-mask-msg';
+      if (!o.failedOpenOperation && blockingDialog(operationBlockers,m.PackageNodes?.Count===1?m.PackageNodes.Items(0):null))
+        return {reason:'DIALOG_OR_OPERATION_OPEN'};
       // Absence is safe only after our OK, with the original empty inventory
       // and submitted Open still bound to these exact native session handles.
       if(o.failedOpenOperation&&state.open_error_dismiss_started&&m.PackageNodes?.Count===0) {
@@ -418,11 +435,12 @@ async function closeOwnedPackage(page, options, deadline, guardedDismiss) {
       if(!openOwnerBound())return {reason:'FAILED_OPEN_OWNER_CHANGED'};
       if (o.diagnosticWaitForIdle || o.cliDiscard) {
         if (Date.now() >= deadline) return {reason:'CLEANUP_DEADLINE_EXCEEDED'};
-        if ([...document.querySelectorAll('[role="dialog"],.x-message-box,.bg-mask-message,.x-mask-msg')].some(visible)) return {reason:'DIALOG_OR_OPERATION_OPEN'};
+        if (blockingDialog(operationBlockers,node)) return {reason:'DIALOG_OR_OPERATION_OPEN'};
       }
       if(Date.now()>=deadline)return {reason:'CLEANUP_DEADLINE_EXCEEDED'};
       if(!ownerBound())return {reason:'CLEANUP_SESSION_CHANGED'};
       state.tab=prepared.tab;state.close_started=true;
+      state.hasCloseDialog=()=>blockingDialog('[role="dialog"],.x-message-box',node);
       if (o.cliDiscard && modified === true) state.confirmDiscard = () => {
         if (!ownerBound() || globalThis.__loginomDockPreparationV1 !== prep || prep.id !== o.documentId
             || m.FServerConnection.UserName !== o.account || m.FServerConnection.Connected !== true
@@ -495,8 +513,7 @@ async function closeOwnedPackage(page, options, deadline, guardedDismiss) {
     receipt.stage = 'close_wait';
     await page.waitForFunction(() => {
       const state = globalThis.__loginomDockCleanupV1;
-      const visible = e => !!e.getBoundingClientRect().width && !!e.getBoundingClientRect().height && getComputedStyle(e).visibility !== 'hidden';
-      return state?.done || [...document.querySelectorAll('[role="dialog"],.x-message-box')].some(visible);
+      return state?.done || state?.hasCloseDialog?.();
     }, undefined, {timeout:remaining()});
     const cliDirty = !!options.cliDiscard && before.modified === true;
     if (cliDirty) {
