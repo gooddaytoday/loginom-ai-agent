@@ -1,7 +1,12 @@
 # Manual Linux PTY acceptance. Runtime fixture uses no Chromium or external provider.
-import os, json, pathlib, tempfile, subprocess, pty, select, time, fcntl, termios, struct, signal, shutil, sys, threading, sqlite3
+import os, json, pathlib, tempfile, subprocess, pty, select, time, fcntl, termios, struct, signal, shutil, sys, threading, sqlite3, hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 prompt_mode = "--prompt" in sys.argv
+retry_exit = "--retry-exit" in sys.argv
+clean_exit = "--clean-exit" in sys.argv
+exit_probe = retry_exit or clean_exit
+assert not (retry_exit and clean_exit), "Choose one exit scenario"
+assert not exit_probe or prompt_mode, "Exit scenarios require --prompt"
 cancel_startup = "--cancel-startup" in sys.argv
 cancel_stdin = "--cancel-stdin" in sys.argv or cancel_startup
 assert not cancel_stdin or not prompt_mode, "--cancel-stdin does not run a prompt"
@@ -29,18 +34,34 @@ workspace=root/'workspace'; workspace.mkdir()
 csv=b'amount\n10\n20\n25\n'
 if attachment_mode: (workspace/'sales.csv').write_bytes(csv)
 (bundle/'bin').mkdir(parents=True); (bundle/'runtime/src').mkdir(parents=True)
-(bundle/'bin/node').symlink_to(repo/'packages/desktop/resources/loginom/bin/node')
-(bundle/'resource-manifest.json').write_text(json.dumps({}))
+shutil.copy2(os.environ.get('LOGINOM_AI_AGENT_TEST_NODE') or repo/'packages/desktop/resources/loginom/bin/node',bundle/'bin/node')
 (bundle/'runtime/src/managed-entry.mjs').write_text('''import { appendFileSync, existsSync } from 'node:fs';
+let dirty=false, prepared=false;
+const trace=stage=>appendFileSync(new URL('../../fixture-exit.jsonl',import.meta.url),JSON.stringify({stage,pid:process.pid})+'\\n');
 appendFileSync(new URL('../../fixture-pids.jsonl', import.meta.url),JSON.stringify([process.pid,process.ppid])+'\\n');
 process.on('message', m => {
  if(m.operation==='start')appendFileSync(new URL('../../fixture-starts.jsonl', import.meta.url),JSON.stringify({chat:m.input.chat,headless:m.input.headless})+'\\n');
  if(m.operation==='start'){const delayed=existsSync(new URL('../../delay-start',import.meta.url));if(delayed)appendFileSync(new URL('../../starting',import.meta.url),'1');setTimeout(()=>process.send({id:m.id,result:{protocol:1,generation:m.input.connection.apiKey==='' && m.input.connection.password==='' ? m.input.generation : -1,chat:m.input.chat,checked:true,ready:true}}),delayed?2000:0);}
- if(m.operation==='list')process.send({id:m.id,result:{tools:[{name:'probe',description:'Probe the private TUI host',inputSchema:{type:'object',properties:{}}}]}});
- if(m.operation==='call'){appendFileSync(new URL('../../fixture-calls.jsonl',import.meta.url),JSON.stringify(m.input)+'\\n');process.send({id:m.id,result:{recoveryPending:false,result:{content:[{type:'text',text:'TUI private host completed'}]}}});}
+ if(m.operation==='list')process.send({id:m.id,result:{prepared,tools:[
+  {name:'probe',description:'Probe the private TUI host',inputSchema:{type:'object',properties:{}}},
+  {name:'dock_action_run',description:'Save the prepared package',inputSchema:{type:'object',properties:{action_key:{type:'string'},parameters:{type:'object'}}}}
+ ]}});
+ if(m.operation==='work')process.send({id:m.id,result:{activeWork:false,unsettledWork:false,dispatching:false}});
+ if(m.operation==='call'){
+  if(m.input.name==='dock_prepare'){
+   prepared=true;dirty=!existsSync(new URL('../../clean-package',import.meta.url));trace(dirty?'modified':'clean');
+  }
+  if(m.input.name==='dock_action_run'&&m.input.arguments?.action_key==='package.save_checkpoint'){dirty=false;trace('saved');}
+  appendFileSync(new URL('../../fixture-calls.jsonl',import.meta.url),JSON.stringify(m.input)+'\\n');
+  process.send({id:m.id,result:{recoveryPending:false,result:{content:[{type:'text',text:'TUI private host completed'}]}}});
+ }
  if(m.operation==='admit')process.send({id:m.id,result:{admitted:true}});
  if(m.operation==='interrupt')process.send({id:m.id,result:{interrupted:true}});
- if(m.operation==='close'){const delayed=existsSync(new URL('../../delay-start',import.meta.url));if(delayed)appendFileSync(new URL('../../closing',import.meta.url),'1');setTimeout(()=>process.send({id:m.id,result:{closed:true}},()=>process.disconnect()),delayed?500:0);}
+ if(m.operation==='prepareExit'){
+  trace(dirty?'refused':'confirmed');
+  process.send({id:m.id,result:dirty?{ready:false,reason:'UNSAVED_CHANGES'}:{ready:true}});
+ }
+ if(m.operation==='close'){trace('closed');const delayed=existsSync(new URL('../../delay-start',import.meta.url));if(delayed)appendFileSync(new URL('../../closing',import.meta.url),'1');setTimeout(()=>process.send({id:m.id,result:{closed:true}},()=>process.disconnect()),delayed?500:0);}
 });'''.replace("m.input.connection.password===''", "m.input.connection.password==='fixture-password'" if password_setup else "m.input.connection.password===''"))
 bun=shutil.which('bun')
 assert bun, 'Bun is required'
@@ -48,6 +69,21 @@ binary=os.environ.get('LOGINOM_AI_AGENT_TEST_CLI_EXE')
 if binary: assert pathlib.Path(binary).is_absolute() and pathlib.Path(binary).is_file()
 command=[binary] if binary else [bun,'run','src/standalone.ts']
 subprocess.run([bun,'script/build-node-host.ts',str(bundle/'host')],cwd=repo/'packages/loginom-host',check=True,capture_output=True)
+subprocess.run([bun,'-e','import { stageKnowledgeFixture } from "./test/fixtures/knowledge.ts"; await stageKnowledgeFixture(process.argv.at(-1))',str(bundle)],
+               cwd=repo/'packages/loginom-host',check=True,capture_output=True)
+fixture_browser='runtime/src/managed-entry.mjs'
+files=[]
+if clean_exit: (bundle/'clean-package').touch()
+if exit_probe:
+ for skill in ('loginom-automation','loginom-dashboard','package-docs','package-linter'):
+  file=bundle/'skills'/skill/'SKILL.md'
+  file.parent.mkdir(parents=True)
+  file.write_text(f'---\nname: {skill}\ndescription: Offline TUI fixture\n---\n')
+for path in ('bin/node',fixture_browser,*(file.relative_to(bundle).as_posix() for file in (bundle/'skills').glob('*/SKILL.md'))):
+ with (bundle/path).open('rb') as resource:
+  files.append({'path':path,'sha256':hashlib.file_digest(resource,'sha256').hexdigest()})
+version=subprocess.check_output([bundle/'bin/node','-p','process.versions.node'],text=True).strip()
+(bundle/'resource-manifest.json').write_text(json.dumps({'protocol':1,'nodeVersion':version,'node':'bin/node','browser':fixture_browser,'files':files}))
 env=dict(os.environ,LOGINOM_AI_AGENT_CLI_PROFILE=str(profile),LOGINOM_AI_AGENT_CLI_BUNDLE=str(bundle),LOGINOM_AI_AGENT_PURE='1',BUN_RUNTIME_TRANSPILER_CACHE_PATH='0',TERM='xterm-256color')
 if not unconfigured and not onboarding:
  setup=subprocess.run(command+['loginom','setup','--stdin-json','--format','json'],input='{}',text=True,capture_output=True,cwd=repo/'packages/opencode',env=env,timeout=15)
@@ -88,14 +124,27 @@ class Provider(BaseHTTPRequestHandler):
  def do_POST(self):
   body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
   title = "Generate a title for this conversation" in json.dumps(body)
-  state["tool_advertised"] |= any(t.get("function", {}).get("name") == "loginom_probe" for t in body.get("tools", []))
+  names={tool.get("function", {}).get("name") for tool in body.get("tools", [])}
+  expected_tool=("loginom_dock_action_run" if phase["call"]=="call_save" else "loginom_dock_prepare") if exit_probe else "loginom_probe"
+  state["tool_advertised"] |= expected_tool in names
   tool_result = any(m.get("role") == "tool" and m.get("tool_call_id") == phase["call"] and "TUI private host completed" in str(m.get("content")) for m in body.get("messages", []))
   state["tool_result"] |= tool_result
   delta = {"content": "TUI fixture title" if title else "standalone tui completed"}
   finish = "stop"
   if not title and not tool_result and not unconfigured:
-   delta = {"tool_calls": [{"index": 0, "id": phase["call"], "type": "function", "function": {"name": "loginom_probe", "arguments": "{}"}}]}
-   finish = "tool-calls"
+   call=phase["call"]
+   arguments={}
+   if exit_probe and expected_tool not in names:
+    call+="_skill"
+    expected_tool="skill"
+    arguments={"name":"loginom-automation"}
+   elif phase["call"]=="call_save":
+    arguments={"action_key":"package.save_checkpoint","parameters":{"path":"/user/fixture.lgp"}}
+   elif exit_probe:
+    arguments={"intent":"open_package","package_path":"/user/fixture.lgp"}
+   if not exit_probe or not any(m.get("tool_call_id")==call for m in body.get("messages", [])):
+    delta = {"tool_calls": [{"index": 0, "id": call, "type": "function", "function": {"name": expected_tool, "arguments": json.dumps(arguments)}}]}
+    finish = "tool-calls"
   chunks = [{"id": "tui-test", "object": "chat.completion.chunk", "choices": [{"index": 0, "delta": value, "finish_reason": reason}]} for value, reason in [(delta, None), ({}, finish)]]
   data = ("".join("data: " + json.dumps(chunk) + "\n\n" for chunk in chunks) + "data: [DONE]\n\n").encode()
   self.send_response(200); self.send_header("Content-Type", "text/event-stream"); self.send_header("Content-Length", str(len(data))); self.end_headers(); self.wfile.write(data)
@@ -126,8 +175,11 @@ if proxy_notice:
  for key in ['HTTP_PROXY','HTTPS_PROXY','ALL_PROXY','NO_PROXY','http_proxy','https_proxy','all_proxy','no_proxy','NODE_USE_ENV_PROXY']:
   env.pop(key, None)
 master,slave=pty.openpty(); fcntl.ioctl(slave,termios.TIOCSWINSZ,struct.pack('HHHH',35,120,0,0))
-child=subprocess.Popen(command+(['--session','not-a-session'] if invalid_session else [])+([str(workspace)] if attachment_mode else [])+(['--no-headless'] + (['--continue'] if latest_mode else ['--session',session_id]) if resume_mode else ['--headless']) + (['--model','test/test-model','--dangerously-skip-permissions'] + ([] if attachment_mode or resume_mode else ['--prompt',('Say hello without Loginom' if unconfigured else 'Call loginom_probe and report the result')]) if prompt_mode else []),cwd=repo/'packages/opencode',env=env,stdin=slave,stdout=slave,stderr=slave,start_new_session=True)
+initial_prompt='Open the fixture package' if exit_probe else 'Say hello without Loginom' if unconfigured else 'Call loginom_probe and report the result'
+child=subprocess.Popen(command+(['--session','not-a-session'] if invalid_session else [])+([str(workspace)] if attachment_mode or exit_probe else [])+(['--no-headless'] + (['--continue'] if latest_mode else ['--session',session_id]) if resume_mode else ['--headless']) + (['--model','test/test-model','--dangerously-skip-permissions'] + ([] if attachment_mode or resume_mode else ['--prompt',initial_prompt]) if prompt_mode else []),cwd=repo/'packages/opencode',env=env,stdin=slave,stdout=slave,stderr=slave,start_new_session=True)
 os.close(slave); output=bytearray(); start=time.monotonic(); sent=0; setup_skipped=False; ready_at=None; setup_step=0; attachment_step=0; attachment_at=None; resumed=False
+retry_ready_at=None
+same_process_after_refusal=False
 setup_steps=[('Настроить Loginom сейчас?',b'\x1b[D\r'),('URL Loginom',b'\x03' if cancel_setup else b'\r'),('Имя пользователя',b'\r'),('Пароль Loginom',b'\x1b[B\r' if password_setup else b'\r')]
 if password_setup: setup_steps.append(('Новый пароль',b'fixture-password\r'))
 while child.poll() is None and time.monotonic()-start<(90 if attachment_mode else 30):
@@ -156,6 +208,15 @@ while child.poll() is None and time.monotonic()-start<(90 if attachment_mode els
   os.write(master,b'\x1b');sent=1
  if ready_at is not None and time.monotonic()-ready_at>5 and sent==1:
   os.write(master,b'\x04');sent=2
+ if retry_exit and sent==2 and b'UNSAVED_CHANGES' in output:
+  same_process_after_refusal=child.poll() is None and (profile/'.writer').exists()
+  phase['call']='call_save'; state['finished']=False
+  os.write(master,b'Save the package\r');sent=3
+ if retry_exit and sent==3 and state['finished']:
+  if retry_ready_at is None: retry_ready_at=time.monotonic()
+  # The HTTP fixture can finish streaming before the TUI releases the model turn's Host lease.
+  if time.monotonic()-retry_ready_at>2:
+   os.write(master,b'\x04');sent=4
 (root/"terminal.txt").write_bytes(output)
 forced=child.poll() is None
 if forced: os.killpg(child.pid,signal.SIGTERM)
@@ -183,7 +244,7 @@ result['history_verified'] = False
 if prompt_mode:
  with sqlite3.connect('file:' + str(profile/'data/loginom-ai-agent.db') + '?mode=ro', uri=True) as db:
   parts = [json.loads(row[0]) for row in db.execute('select data from part')]
- result['history_verified'] = (unconfigured or any(p.get('tool') == 'loginom_probe' and p.get('state', {}).get('status') == 'completed' and p.get('state', {}).get('output') == 'TUI private host completed' for p in parts)) and any(p.get('type') == 'text' and p.get('text') == 'standalone tui completed' for p in parts)
+ result['history_verified'] = (unconfigured or any(p.get('tool') == ('loginom_dock_prepare' if exit_probe else 'loginom_probe') and p.get('state', {}).get('status') == 'completed' and p.get('state', {}).get('output') == 'TUI private host completed' for p in parts)) and any(p.get('type') == 'text' and p.get('text') == 'standalone tui completed' for p in parts)
 if resume_mode:
  with sqlite3.connect('file:' + str(profile/'data/loginom-ai-agent.db') + '?mode=ro', uri=True) as db:
   sessions=list(db.execute('select id from session'))
@@ -201,6 +262,17 @@ if attachment_mode:
 if proxy_notice:
  assert b'SYSTEM_PROXY_NOT_APPLIED' in output, 'Proxy warning must stay inside the TUI screen'
  result['proxy_notice']=True
+if exit_probe:
+ events=[json.loads(line) for line in (bundle/'fixture-exit.jsonl').read_text().splitlines()]
+ changed=next((row for row in events if row['stage']==('modified' if retry_exit else 'clean')),None)
+ assert changed, 'The fixture must open the package before Ctrl-D'
+ stages=[row['stage'] for row in events if row['pid']==changed['pid']]
+ if retry_exit:
+  assert same_process_after_refusal and sent==4, f'Ctrl-D must show the refusal and keep the TUI open, code={child.returncode}, stages={stages}'
+  assert stages==['modified','refused','saved','confirmed','closed'], stages
+ else:
+  assert stages==['clean','confirmed','closed'], stages
+ result['exit_stages']=stages
 print(json.dumps(result))
 if invalid_session:
  sys.exit(0 if child.returncode==2 and not forced and not result['guard'] and not alive and b'CLI_ARGUMENT_INVALID' in output else 1)

@@ -19,9 +19,10 @@ import { win32InstallCtrlCGuard } from "@opencode-ai/tui/terminal-win32"
 import type { Port } from "@loginom-ai-agent/loginom-host/transport"
 import { parentLoginomBridge } from "../tui/loginom-bridge"
 
-const loginom = { port: undefined as Port | undefined }
-export function setTuiLoginomHost(port?: Port) {
+const loginom: { port?: Port; prepareExit?: () => Promise<string | undefined> } = {}
+export function setTuiLoginomHost(port?: Port, prepareExit?: () => Promise<string | undefined>) {
   loginom.port = port
+  loginom.prepareExit = prepareExit
 }
 
 const startup = { warning: undefined as string | undefined }
@@ -343,6 +344,7 @@ export const TuiThreadCommand = cmd({
               return [tui, server]
             },
             config,
+            prepareExit: loginom.prepareExit,
             pluginHost: createLegacyTuiPluginHost(),
             directory: cwd,
             fetch: transport.fetch,

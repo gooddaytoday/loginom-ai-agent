@@ -965,54 +965,12 @@ export async function createBridge(config, session, { browserTransport: managedB
       return userProfile && ['local','action'].includes(catalog.routes.get(request.params.name))
         ?boundedUserToolReply(reply,{tool:request.params.name,operationId:request.params.arguments?.operation_id}):reply;
     });
-    return { server, catalog,
-      applyWithScanReceipt(args,receipt,extra) {
-        return callTool({params:{name:'dock_node_apply',arguments:args}},extra,null,receipt);
-      },
-      async prepareLocalPackage(args,pair,extra) {
-        if(!userProfile||!actionRuntime||!config.storageDirectories||args?.intent!=='open_package'
-          ||Object.hasOwn(args,'package_path')||Object.hasOwn(args,'workflow_ref'))
-          throw Error('Private package preparation requires open_package with one admitted source');
-        const artifact=session.artifactStore.getUploadGrant(pair?.artifactID,pair?.uploadGrantID);
-        if(!/\.lgp$/i.test(artifact.name)||artifact.upload.overwrite!=='reject')
-          throw Error('Private package preparation requires an admitted .lgp with reject upload policy');
-        requireStorageDestination(artifact.upload.destination,config.storageDirectories,'packages');
-        return callTool({params:{name:'dock_prepare',arguments:args}},extra,artifact);
-      },
-      hasActiveWork: () => !clipboardUncertain && (!!actionRuntime?.hasActiveWork() || recovery.unsettled()),
-      cancelArtifactDeliveries: () => actionRuntime?.cancelArtifactDeliveries(),
-      hasUnsettledWork: () => !!actionRuntime?.hasUnsettledWork() || recovery.unsettled() || clipboardUncertain || heldLeases.size > 0, close() {
-      shutdownStarted = true;
-      closing ??= (async () => {
-        let lifecycleCleanupFailed=false;
-        for(const cleanup of [()=>actionRuntime?.closeArtifactDeliveries(),()=>actionRuntime?.closeNodeOperations?.(),
-          ()=>actionRuntime?.cleanupServerCache(),()=>recovery.close()]){
-          try{await cleanup();}catch{lifecycleCleanupFailed=true;}
-        }
-        if(config.storageDirectories&&actionRuntime){
-          // Diagnostics are read without the connection guard, including after
-          // a disconnect. They never certify package or transport cleanup.
-          try{
-            const response=await browser.callTool({name:'browser_run_code_unsafe',arguments:{
-              code:`async page=>{
-                const timeline=await page.evaluate(()=>{
-                  const recorded=globalThis.__loginomConnectionTimelineV1;
-                  if(!Array.isArray(recorded?.samples))return null;
-                  return {resolution_ms:1000,dropped:Number.isSafeInteger(recorded.dropped)?recorded.dropped:0,
-                    samples:recorded.samples.slice(0,128).filter(s=>Number.isSafeInteger(s?.at)).map(s=>({
-                      at:s.at,connected:typeof s.connected==='boolean'?s.connected:null,reconnecting:s.reconnecting===true,
-                      remote_session:s.remote_session===true,local_session:s.local_session===true,restore_prompt:s.restore_prompt===true,
-                    }))};
-                });
-                return {status:'SUCCEEDED',action_key:'connection.timeline',action_revision:'1',phase:'observed',
-                  effect_possible:false,trace:[],error:null,output:{timeline}};
-              }`,
-            }},undefined,{timeout:1000});
-            const timeline=parseCapabilityResult(response,{redactor}).output.timeline;
-            if(timeline)await recordExecution({phase:'native_connection_timeline',timeline});
-          }catch{ /* Diagnostic availability cannot change shutdown. */ }
-        }
-        const normalCleanup = config.closeSavedPackageOnShutdown === true;
+    const shutdown = {
+      preparingExit: undefined,
+      confirmedExitCleanup: undefined,
+      async cleanupPackage(interactive, lifecycleCleanupFailed) {
+        const runCleanup = config.closeSavedPackageOnShutdown === true;
+        const normalCleanup = interactive || runCleanup;
         // MCP cancellation settles the caller before the admitted browser task.
         // Read its final receipt only after that task has left the shared gate.
         if (normalCleanup && session.metadata.workspaceReady !== true
@@ -1137,19 +1095,85 @@ export async function createBridge(config, session, { browserTransport: managedB
           }
           cleanup = {...cleanup, session_id:session.metadata.sessionId,
             save_operation_id:saveOperationId ?? null,
-            ...(normalCleanup ? {package_path:packagePath ?? null, policy:unsavedDraft?'unsaved_draft':openedPackage||failedOpen?'opened_saved_package':'last_confirmed_own_save'} : {})};
+            ...(runCleanup ? {package_path:packagePath ?? null, policy:unsavedDraft?'unsaved_draft':openedPackage||failedOpen?'opened_saved_package':'last_confirmed_own_save'} : {})};
           try {
-            await writeFile(join(session.directory,normalCleanup?'saved-package-cleanup.json':'package-cleanup.json'), JSON.stringify(cleanup,null,2)+'\n', {mode:0o600});
-            await recordExecution({event:normalCleanup?'managed_saved_package_cleanup':config.acceptanceCleanupPackage?'isolated_package_cleanup':'saved_package_cleanup', cleanup});
+            await writeFile(join(session.directory,runCleanup?'saved-package-cleanup.json':'package-cleanup.json'), JSON.stringify(cleanup,null,2)+'\n', {mode:0o600});
+            await recordExecution({event:runCleanup?'managed_saved_package_cleanup':config.acceptanceCleanupPackage?'isolated_package_cleanup':'saved_package_cleanup', cleanup});
           } catch (error) {
             if (config.acceptanceCleanupPackage) throw error;
-            cleanup = {...cleanup, status:'BLOCKED', reason:'CLEANUP_EVIDENCE_UNCONFIRMED'};
+            if (!interactive) cleanup = {...cleanup, status:'BLOCKED', reason:'CLEANUP_EVIDENCE_UNCONFIRMED'};
           }
-          if (config.acceptanceCleanupPackage && !['SUCCEEDED','SKIPPED_UNPREPARED'].includes(cleanup.status)) return {
-            browser_transport_closed:false, browser_process_terminated:false, clipboard_leases_retained:heldLeases.size,
-            package_cleanup:cleanup,
-          };
         }
+        return cleanup;
+      },
+    };
+    return { server, catalog,
+      applyWithScanReceipt(args,receipt,extra) {
+        return callTool({params:{name:'dock_node_apply',arguments:args}},extra,null,receipt);
+      },
+      async prepareLocalPackage(args,pair,extra) {
+        if(!userProfile||!actionRuntime||!config.storageDirectories||args?.intent!=='open_package'
+          ||Object.hasOwn(args,'package_path')||Object.hasOwn(args,'workflow_ref'))
+          throw Error('Private package preparation requires open_package with one admitted source');
+        const artifact=session.artifactStore.getUploadGrant(pair?.artifactID,pair?.uploadGrantID);
+        if(!/\.lgp$/i.test(artifact.name)||artifact.upload.overwrite!=='reject')
+          throw Error('Private package preparation requires an admitted .lgp with reject upload policy');
+        requireStorageDestination(artifact.upload.destination,config.storageDirectories,'packages');
+        return callTool({params:{name:'dock_prepare',arguments:args}},extra,artifact);
+      },
+      hasActiveWork: () => !clipboardUncertain && (!!actionRuntime?.hasActiveWork() || recovery.unsettled()),
+      cancelArtifactDeliveries: () => actionRuntime?.cancelArtifactDeliveries(),
+      hasUnsettledWork: () => !!actionRuntime?.hasUnsettledWork() || recovery.unsettled() || clipboardUncertain || heldLeases.size > 0,
+    close({prepareOnly = false} = {}) {
+      if (prepareOnly) {
+        if (closing) throw Error('Runtime shutdown already started');
+        if (shutdown.confirmedExitCleanup) return Promise.resolve({package_cleanup:shutdown.confirmedExitCleanup});
+        shutdownStarted = true;
+        shutdown.preparingExit ??= shutdown.cleanupPackage(true, false).then(cleanup => {
+          if (['SUCCEEDED','SKIPPED_UNPREPARED'].includes(cleanup.status)) shutdown.confirmedExitCleanup = cleanup;
+          return {package_cleanup:cleanup};
+        }).finally(() => {
+          shutdown.preparingExit = undefined;
+          shutdownStarted = !!(closing || shutdown.confirmedExitCleanup);
+        });
+        return shutdown.preparingExit;
+      }
+      shutdownStarted = true;
+      closing ??= (async () => {
+        await shutdown.preparingExit?.catch(() => undefined);
+        let lifecycleCleanupFailed=false;
+        for(const cleanup of [()=>actionRuntime?.closeArtifactDeliveries(),()=>actionRuntime?.closeNodeOperations?.(),
+          ()=>actionRuntime?.cleanupServerCache(),()=>recovery.close()]){
+          try{await cleanup();}catch{lifecycleCleanupFailed=true;}
+        }
+        if(config.storageDirectories&&actionRuntime){
+          // Diagnostics are read without the connection guard, including after
+          // a disconnect. They never certify package or transport cleanup.
+          try{
+            const response=await browser.callTool({name:'browser_run_code_unsafe',arguments:{
+              code:`async page=>{
+                const timeline=await page.evaluate(()=>{
+                  const recorded=globalThis.__loginomConnectionTimelineV1;
+                  if(!Array.isArray(recorded?.samples))return null;
+                  return {resolution_ms:1000,dropped:Number.isSafeInteger(recorded.dropped)?recorded.dropped:0,
+                    samples:recorded.samples.slice(0,128).filter(s=>Number.isSafeInteger(s?.at)).map(s=>({
+                      at:s.at,connected:typeof s.connected==='boolean'?s.connected:null,reconnecting:s.reconnecting===true,
+                      remote_session:s.remote_session===true,local_session:s.local_session===true,restore_prompt:s.restore_prompt===true,
+                    }))};
+                });
+                return {status:'SUCCEEDED',action_key:'connection.timeline',action_revision:'1',phase:'observed',
+                  effect_possible:false,trace:[],error:null,output:{timeline}};
+              }`,
+            }},undefined,{timeout:1000});
+            const timeline=parseCapabilityResult(response,{redactor}).output.timeline;
+            if(timeline)await recordExecution({phase:'native_connection_timeline',timeline});
+          }catch{ /* Diagnostic availability cannot change shutdown. */ }
+        }
+        const cleanup = shutdown.confirmedExitCleanup ?? await shutdown.cleanupPackage(false, lifecycleCleanupFailed);
+        if (config.acceptanceCleanupPackage && cleanup && !['SUCCEEDED','SKIPPED_UNPREPARED'].includes(cleanup.status)) return {
+          browser_transport_closed:false, browser_process_terminated:false, clipboard_leases_retained:heldLeases.size,
+          package_cleanup:cleanup,
+        };
         await server.close(); const closed=await closeClients();
         if (closed[1].status === 'fulfilled') await awaitBrowserExit();
         const browserTransportClosed = closed[1].status === 'fulfilled' && browserProcessTerminated;
@@ -1162,7 +1186,7 @@ export async function createBridge(config, session, { browserTransport: managedB
         // A failed transport close does not prove that an unconfirmed paste has
         // stopped. Retain leases while this process lives; process exit still
         // releases kernel locks and is not cross-process recovery evidence.
-        if(lifecycleCleanupFailed&&!cleanup)throw Error('Runtime lifecycle cleanup is unconfirmed');
+        if(lifecycleCleanupFailed&&(!cleanup||shutdown.confirmedExitCleanup))throw Error('Runtime lifecycle cleanup is unconfirmed');
         return { browser_transport_closed: browserTransportClosed,
           browser_process_terminated: browserProcessTerminated, clipboard_leases_retained: heldLeases.size,
           ...(cleanup ? {package_cleanup:cleanup} : {}) };

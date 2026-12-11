@@ -105,7 +105,9 @@ class ExternalClient {
       if(this.f.scenario==='foreign-path')value.package_path=secondPath;
       if(this.f.scenario==='foreign-account')value.account='foreign';
       if(this.f.scenario==='discard-receipt')value.unsaved_changes_discarded=true;
-      if(['mutated-after-save','opened-dirty','draft-dirty','draft-nav-refused-dirty'].includes(this.f.scenario))value={...value,status:'BLOCKED',package_closed:false,logged_out:false,reason:'UNSAVED_CHANGES'};
+      if(['mutated-after-save','opened-dirty','draft-dirty','draft-nav-refused-dirty'].includes(this.f.scenario)
+          || this.f.scenario==='interactive-dirty'&&this.f.saves===1)
+        value={...value,status:'BLOCKED',package_closed:false,logged_out:false,reason:'UNSAVED_CHANGES'};
       // Mirrors the native close guard (package-cleanup.mjs: PackageNodes.Count !== 1).
       if(this.f.drafts&&this.f.drafts.size!==1)value={...value,status:'BLOCKED',package_closed:false,logged_out:false,
         packages_before:this.f.drafts.size,packages_after:this.f.drafts.size,reason:'PACKAGE_INVENTORY_CHANGED'};
@@ -153,7 +155,7 @@ mock.module(new URL('../../lib/executor.mjs',import.meta.url).href,{namedExports
   }
   return {tools:f.storageReturn?[...executor.executorTools,...serverDownloadTools]:executor.executorTools,
     serverDownload:async(_args,_name,{onWorkflowReturn})=>{onWorkflowReturn?.(f.storageReturn);return f.storageReceipt;},
-    describe:()=>({available_node_types:[],actions:[],node_types:[],available_node_types:[]}),assertPreparationAllowed(){if(f.busy)throw Error('busy');},hasUnsettledWork:()=>f.unsettled || (f.scenario==='product-gate-unsettled' && ++f.workChecks>1),async cleanupServerCache(){},closeArtifactDeliveries:async()=>{},
+    describe:()=>({available_node_types:[],actions:[],node_types:[],available_node_types:[]}),assertPreparationAllowed(){if(f.busy)throw Error('busy');},hasActiveWork:()=>f.busy,hasUnsettledWork:()=>f.unsettled || (f.scenario==='product-gate-unsettled' && ++f.workChecks>1),async cleanupServerCache(){},closeArtifactDeliveries:async()=>{},
     requestFailure:error=>{
       f.failureMessages??=[];f.failureMessages.push(error.message);
       return {status:'NOT_APPLIED',operation_id:'refused-save',effect_possible:false,cleanup_complete:true};
@@ -395,6 +397,54 @@ test('managed shutdown records the native connection timeline before closing the
    const entry=journal.trim().split('\n').map(line=>JSON.parse(line)).find(event=>event.phase==='native_connection_timeline');
    assert.deepEqual(entry?.timeline,{resolution_ms:1000,dropped:1,samples});
  }finally{await bridge.close();await rm(directory,{recursive:true,force:true});}
+});
+
+test('interactive exit retains the original bridge until an explicit Save permits retry',async t=>{
+  const directory=await mkdtemp(join(tmpdir(),'cleanup-interactive-'));
+  const resources=await createBundledSkillFixture(t),catalog=await createActionCatalogFixture(target);
+  const f=current={scenario:'interactive-dirty',events:[],busy:false,saves:0,path,receipts:new Map(),catalog};
+  const session={directory,browserCli:'/test/browser',browserRoot:'/test',browserConfig:'/test/config',
+    metadata:{client:'test',sessionId:'own-session',clientRevision:'a'.repeat(64)},async save(){},
+    artifactStore:{list:()=>[],async releaseUploads(){f.events.push('release-uploads');}}};
+  const bridge=await createBridge({resources:resources.resources,actionManifestUri:catalog.manifestUri,actionManifestSha256:catalog.manifestSha256,
+    mode:'executor-replay',resultProfile:'user-v1',apiKey:'test-only',endpoint:'https://dock.invalid/mcp',stateDir:directory,
+    loginomUrl:'http://loginom.invalid/app',replayBootstrap:true,replayLoginUser:'test-2'},session);
+  const client=new AgentClient({name:'interactive-cleanup',version:'1'});
+  const state={bridge,session,client,browser:{async close(){f.events.push('managed-browser-close');}}};
+  const save=async operation_id=>{
+    const saved=await client.callTool({name:'dock_action_run',arguments:{action_key:'package.save_checkpoint',parameters:{path},operation_id}});
+    assert.equal(JSON.parse(saved.content[0].text).status,'SUCCEEDED');
+  };
+  const prepareExit=()=>closeManagedResources(state,[],{prepareOnly:true});
+  try{
+    const [a,b]=InMemoryTransport.createLinkedPair();await bridge.server.connect(b);await client.connect(a);
+    const prepared=await client.callTool({name:'dock_prepare',arguments:{}});
+    assert.notEqual(prepared.isError,true,JSON.stringify(prepared));
+    await save('own-save');
+    const result=await prepareExit();
+    const refused=JSON.parse(await readFile(join(directory,'package-cleanup.json'),'utf8'));
+    assert.equal(Object.hasOwn(refused,'policy'),false);
+    assert.deepEqual([refused.status,refused.reason,refused.package_closed,refused.logged_out,refused.unsaved_changes_discarded],
+      ['BLOCKED','UNSAVED_CHANGES',false,false,false]);
+    assert.deepEqual(result,{ready:false,reason:'UNSAVED_CHANGES'},JSON.stringify(f.events));
+    assert.equal(f.saves,1);
+    assert.equal(f.events.includes('browser-close'),false);
+    assert.equal(f.events.includes('managed-browser-close'),false);
+    assert.equal(f.events.includes('release-uploads'),false);
+    assert.equal(f.cleanupOptions.diagnosticDiscard,false);
+    await save('explicit-save');
+    assert.deepEqual(await prepareExit(),{ready:true});
+    const confirmed=JSON.parse(await readFile(join(directory,'package-cleanup.json'),'utf8'));
+    assert.equal(confirmed.save_operation_id,'explicit-save');
+    assert.equal(confirmed.session_id,refused.session_id);
+    assert.equal(confirmed.document_id,refused.document_id);
+    assert.deepEqual([confirmed.status,confirmed.package_closed,confirmed.logged_out,confirmed.unsaved_changes_discarded],
+      ['SUCCEEDED',true,true,false]);
+    assert.equal(f.events.includes('browser-close'),false);
+    await closeManagedResources(state,[]);
+    assert.deepEqual(f.events.filter(event=>['package-cleanup','browser-close','managed-browser-close','release-uploads'].includes(event)),
+      ['package-cleanup','package-cleanup','browser-close','release-uploads','managed-browser-close']);
+  }finally{await client.close();await bridge.close();await rm(directory,{recursive:true,force:true});}
 });
 
 for(const scenario of ['opened-clean','opened-read-only','opened-dirty','opened-path-mismatch','opened-busy','opened-unsettled','opened-not-persisted'])

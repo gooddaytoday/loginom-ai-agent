@@ -144,6 +144,7 @@ export type TuiInput = {
   args: Args
   config: TuiConfig.Resolved
   onSnapshot?: () => Promise<string[]>
+  prepareExit?: () => Promise<string | undefined>
   directory?: string
   fetch?: typeof fetch
   headers?: RequestInit["headers"]
@@ -212,12 +213,28 @@ export const run = Effect.fn("Tui.run")(function* (input: TuiInput) {
         if (renderer.isDestroyed) return
 
         await render(() => {
+          const [exitRefusal, setExitRefusal] = createSignal<string | undefined>(undefined, { equals: false })
+          let checkingExit = false
+          const finishExit = (reason?: unknown) => {
+            if (renderer.isDestroyed) return
+            exit.reason = reason
+            destroyRenderer(renderer)
+          }
           return (
             <ExitProvider
               exit={(reason) => {
                 if (renderer.isDestroyed) return
-                exit.reason = reason
-                destroyRenderer(renderer)
+                if (reason !== undefined || !input.prepareExit) return finishExit(reason)
+                if (checkingExit) return
+                checkingExit = true
+                void input.prepareExit().then((refusal) => {
+                  if (refusal) setExitRefusal(refusal)
+                  else finishExit()
+                }).catch(() => {
+                  setExitRefusal("Не удалось подтвердить закрытие сеанса Loginom.")
+                }).finally(() => {
+                  checkingExit = false
+                })
               }}
             >
               <EpilogueProvider set={(value) => (exit.epilogue = value)}>
@@ -287,6 +304,7 @@ export const run = Effect.fn("Tui.run")(function* (input: TuiInput) {
                                                                     <UpdateNotificationProvider updater={input.updater}>
                                                                       <App
                                                                         onSnapshot={input.onSnapshot}
+                                                                        exitRefusal={exitRefusal}
                                                                         pluginHost={input.pluginHost}
                                                                       />
                                                                     </UpdateNotificationProvider>
@@ -335,7 +353,11 @@ export const run = Effect.fn("Tui.run")(function* (input: TuiInput) {
   })
 })
 
-function App(props: { onSnapshot?: () => Promise<string[]>; pluginHost: TuiPluginHost }) {
+function App(props: {
+  onSnapshot?: () => Promise<string[]>
+  exitRefusal: () => string | undefined
+  pluginHost: TuiPluginHost
+}) {
   const startup = useTuiStartup()
   const tuiConfig = useTuiConfig()
   const route = useRoute()
@@ -348,6 +370,10 @@ function App(props: { onSnapshot?: () => Promise<string[]>; pluginHost: TuiPlugi
   const event = useEvent()
   const sdk = useSDK()
   const toast = useToast()
+  createEffect(() => {
+    const message = props.exitRefusal()
+    if (message) toast.show({ message, variant: "warning" })
+  })
   const themeState = useTheme()
   const { theme, mode, setMode, locked, lock, unlock } = themeState
   const sync = useSync()

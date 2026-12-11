@@ -27,6 +27,7 @@ const state = {
   startupStarted: performance.now(),
   startupStateDir: undefined,
   closing: undefined,
+  exitPreparation: undefined,
   bridge: undefined,
   client: undefined,
   controller: undefined,
@@ -278,6 +279,20 @@ async function handle(message) {
     }
     if (state.closing) throw Error("LOGINOM_RUNTIME_CLOSING")
     if (!state.client) throw Error("LOGINOM_NOT_READY")
+    if (message.operation === "prepareExit") {
+      state.exitPreparation ??= closeManagedResources(state, requests, { prepareOnly: true })
+      const attempt = state.exitPreparation
+      let result
+      try {
+        result = await attempt
+      } finally {
+        if (!result?.ready && state.exitPreparation === attempt) state.exitPreparation = undefined
+      }
+      send({ id: message.id, result })
+      return
+    }
+    if (state.exitPreparation && message.operation !== "work" && message.operation !== "interrupt")
+      throw Error("LOGINOM_RUNTIME_CLOSING")
     if (["dashboardRead", "dashboardPublish", "dashboardVersions", "dashboardDelete"].includes(message.operation)) {
       if (message.operation === "dashboardVersions" || message.operation === "dashboardDelete") {
         if (message.input?.generation !== state.owner.generation) throw Error("LOGINOM_GENERATION_UNAVAILABLE")
@@ -348,8 +363,10 @@ async function handle(message) {
       return
     }
     if (message.operation === "interrupt") {
-      state.bridge?.cancelArtifactDeliveries?.()
-      state.controller?.abort()
+      if (!state.exitPreparation) {
+        state.bridge?.cancelArtifactDeliveries?.()
+        state.controller?.abort()
+      }
       send({ id: message.id, result: { interrupted: true } })
       return
     }

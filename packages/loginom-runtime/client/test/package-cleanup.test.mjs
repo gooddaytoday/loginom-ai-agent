@@ -137,6 +137,22 @@ test('saved owned package closes with native guards, tabs disappear, then logout
   const again=await f.run();assert.equal(again.reason,'CLEANUP_ALREADY_ATTEMPTED');assert.equal(f.events.filter(e=>e==='close').length,1);
 });
 
+test('native dirty refusal preserves the tab and permits close after an explicit same-package Save', async () => {
+  const f=fixture({modified:true});
+  const refused=await f.run();
+  assert.deepEqual([refused.status,refused.reason,refused.package_closed,refused.logged_out,refused.unsaved_changes_discarded],
+    ['BLOCKED','UNSAVED_CHANGES',false,false,false]);
+  assert.deepEqual(f.events,['modified-read']);
+  assert.equal(f.state.tab,true);
+  assert.equal(f.state.count,1);
+  // The fixture's external Studio Save clears the native dirty bit.
+  f.state.modified=false;
+  const confirmed=await f.run();
+  assert.deepEqual([confirmed.status,confirmed.package_closed,confirmed.logged_out,confirmed.unsaved_changes_discarded],
+    ['SUCCEEDED',true,true,false]);
+  assert.deepEqual(f.events,['modified-read','modified-read','close','tab-detached','avatar','logout','login-visible']);
+});
+
 for(const mode of ['saved','readonly','diagnostic discard'])for(const changedAt of ['native Close','logout account readback'])
 test('cleanup refuses a replacement server session after '+changedAt+' for '+mode,async()=>{
  const f=fixture({readonly:mode==='readonly',modified:mode==='diagnostic discard'});
