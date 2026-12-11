@@ -73,7 +73,7 @@ test('read-only reconciliation can finish a lost removal without deleting twice'
 const unreachable='Link endpoint ports are unreachable: {"ready":false,"scale":0.3855432894295314,"canvas":{"x":324,"y":100,"width":1182,"height":756},"ports":[{"x":261,"y":573,"width":6,"height":9},{"x":1562,"y":197,"width":6,"height":9}],"zoom_steps":1}';
 test('a replacement whose new ports cannot share the canvas keeps the old link and refuses before any effect',async()=>{
  const f=fixture(),before=structuredClone(f.graph),probes=[];
- f.adapter.probeLink=async(effect)=>{probes.push(effect.parameters.edge);return {reachable:false,error:unreachable};};
+ f.adapter.probeLink=async(effect)=>{probes.push(effect.parameters.edge);return {reachable:false,reason:'link_ports_unreachable',error:unreachable};};
  const result=await f.run();
  assert.equal(result.status,'NOT_APPLIED');assert.match(result.error,/ports are unreachable.*existing link was kept/);
  assert.deepEqual(f.calls,[]);assert.deepEqual(f.graph,before);
@@ -83,6 +83,15 @@ test('a reachable replacement probes its new ports once, then replaces',async()=
  const f=fixture();let probes=0;f.adapter.probeLink=async()=>{probes++;return {reachable:true};};
  const result=await f.run();assert.equal(result.status,'SUCCEEDED',result.error);
  assert.deepEqual(f.calls,['remove_link','connect']);assert.equal(probes,1);
+});
+for(const persistent of [false,true])test('a redraw during the replacement probe re-observes instead of refusing: '+(persistent?'persistent':'transient'),async()=>{
+ const f=fixture(),before=structuredClone(f.graph);let probes=0;
+ f.adapter.probeLink=async()=>++probes===1||persistent?{reachable:false,reason:'connect_graph_changed',error:'Graph changed before link probe'}:{reachable:true};
+ const result=await f.run();
+ if(persistent){
+  assert.equal(result.status,'NOT_APPLIED');assert.match(result.error,/^Graph changed before link probe; the existing link was kept/);
+  assert.equal(probes,3);assert.deepEqual(f.calls,[]);assert.deepEqual(f.graph,before);
+ }else{assert.equal(result.status,'SUCCEEDED',result.error);assert.equal(probes,2);assert.deepEqual(f.calls,['remove_link','connect']);}
 });
 test('a connect refused for unreachable ports settles without a dead-end pending effect',async()=>{
  const f=fixture(),mutate=f.adapter.mutate;

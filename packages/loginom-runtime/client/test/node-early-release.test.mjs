@@ -559,3 +559,47 @@ for(const transport of [false,true])test('LAB-506 mask refusal releases settled 
   f.runtime.assertPreparationAllowed();
  }
 });
+
+// Live D7a9ad: Join input 0 lost its link, then abandon was refused with
+// "Original target effect remains unresolved" (1301px pair, 1182px canvas).
+const unreachable='Link endpoint ports are unreachable: {"ready":false,"scale":0.3855432894295314,"canvas":{"x":324,"y":100,"width":1182,"height":756},"ports":[{"x":261,"y":573,"width":6,"height":9},{"x":1562,"y":197,"width":6,"height":9}],"zoom_steps":1}';
+function relinkFixture(probe){
+  const f=fixture('relink','transform.union_data'),ref=id=>({document_id:'doc',workflow_id:'wf',node_id:id}),graph=f.state.graph;
+  graph.nodes.push({ref:ref('source'),type:'imports.text',label:'Source',inputs:[],outputs:[0],position:{x:64,y:64},locked:false},
+    {ref:ref('filter'),type:'transform.filter_data',label:'Filter',inputs:[0],outputs:[0,1],position:{x:200,y:64},locked:false},
+    {ref:ref('target'),type:'transform.union_data',label:'Target',inputs:[0,1],outputs:[0],position:{x:3600,y:64},locked:false});
+  graph.links.push({source:'source',output:0,target:'filter',input:0},{source:'source',output:0,target:'target',input:0});
+  f.request.target={kind:'existing',type:'transform.union_data',ref:ref('target')};
+  f.request.inputs=[{source:ref('filter'),output:0,input:0,replace_existing:true}];
+  f.adapter.probeLink=async()=>probe;
+  f.adapter.mutate=async effect=>{
+    f.calls.push(effect.kind);
+    if(effect.kind!=='remove_link')return {status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true,reason:'link_ports_unreachable',error:unreachable};
+    graph.links=graph.links.filter(e=>JSON.stringify(e)!==JSON.stringify(effect.parameters.edge));
+    return {status:'SUCCEEDED',cleanup_complete:true,effect_possible:true};
+  };
+  return f;
+}
+test('an unreachable replacement is a plain refusal that keeps the link and blocks nothing',async()=>{
+  const f=relinkFixture({reachable:false,reason:'link_ports_unreachable',error:unreachable}),before=structuredClone(f.state.graph);
+  f.runtime.startNodeApply(f.request);
+  const job=await f.runtime.waitNodeApply('apply',{timeoutMs:1000});
+  assert.equal(job.outcome.status,'NOT_APPLIED',JSON.stringify(job.outcome));
+  assert.equal(job.outcome.effect_possible,false);
+  // Same pre-effect refusal shape as an occupied input: nothing to inspect or recover.
+  assert.equal(job.outcome.cleanup_complete,true);assert.equal(job.outcome.output?.pending_phase??null,null);
+  assert.match(job.outcome.error.message,/ports are unreachable.*existing link was kept/);
+  assert.deepEqual(f.calls,[]);assert.deepEqual(f.state.graph,before);
+  assert.doesNotThrow(()=>f.runtime.assertPreparationAllowed());
+});
+test('a connect refused after a verified removal can be abandoned',async()=>{
+  const f=relinkFixture({reachable:true});
+  f.runtime.startNodeApply(f.request);
+  const job=await f.runtime.waitNodeApply('apply',{timeoutMs:1000});
+  assert.notEqual(job.outcome.status,'SUCCEEDED');assert.match(JSON.stringify(job.outcome),/ports are unreachable/);
+  assert.equal(f.state.operation.targetPhase.pending,null);
+  const result=await release(f);
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
+  assert.doesNotThrow(()=>f.runtime.assertPreparationAllowed());
+  assert.deepEqual(f.calls,['remove_link','connect']);
+});

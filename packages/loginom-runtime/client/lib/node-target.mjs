@@ -54,8 +54,6 @@ const settledGraphRefusal=(effect,recovery,receipt,graph)=>recovery?.completed==
 
 const keepBefore = (effect,request) => effect.kind==='move'||effect.kind==='connect'
   &&(effect.parameters.edge.kind==='variables'||request.target.type==='transform.join_data'&&effect.parameters.edge.input===1);
-// Minimum zoom is native; only a closer layout makes such a pair drawable.
-const unreachableHint='Move the target nearer its source with target.position, then retry with a NEW operation_id';
 const conflict = message => Object.assign(Error(message), {code:'NODE_GRAPH_CONFLICT'});
 const edgeKey = e => [e.source, e.output, e.target, e.input,...(e.kind?[e.kind]:[])].join('|');
 const connectionKeys = ['links','variable_links','rest_connection_links'];
@@ -390,7 +388,7 @@ export async function prepareNodeTarget({ request, operation, adapter, record, s
         // A refused deletion is reported, never re-dispatched under a new receipt.
         // Unreachable ports repeat the same navigation result; do not retry.
         if(refresh<2&&kind!=='delete_node'&&receipt.reason!=='link_ports_unreachable'){original=after;continue;}
-        throw new Error('Graph gesture refused before effect: '+(receipt.error??'unknown precondition')+(receipt.reason==='link_ports_unreachable'?'. '+unreachableHint:''));
+        throw new Error('Graph gesture refused before effect: '+(receipt.error??'unknown precondition'));
       }
       state.pending.receipt = structuredClone(receipt);
       await commit();
@@ -597,9 +595,15 @@ let capacity=request.target.kind==='new'?NODE_TYPES[request.target.type].tabular
     const replaced=graph.links.filter(e=>(state.replacements??[]).some(r=>same(r.removed,e))
       ||restInputReplacement(graph)&&edgeKey(e)===edgeKey(operation.restQueryInput.edge));
     for(const edge of desired.filter(d=>replaced.some(e=>e.target===d.target&&e.input===d.input)&&!graph.links.some(e=>edgeKey(e)===edgeKey(d)))){
-      budget();
-      const probe=await adapter.probeLink?.({id:operation.id+':probe:'+edgeKey(edge),kind:'connect',parameters:{edge},before:graph},operation.deadline,signal);
-      if(probe&&probe.reachable!==true)throw Error(probe.error+'; the existing link was kept. '+unreachableHint);
+      if(typeof adapter.probeLink!=='function')break;
+      // A redraw can stale the observed binding; only geometry is a refusal.
+      let probe;
+      for(let attempt=0;attempt<3&&probe?.reachable!==true&&probe?.reason!=='link_ports_unreachable';attempt++){
+        budget();
+        const before=attempt?await adapter.observe(request,operation.deadline,signal):graph;
+        probe=await adapter.probeLink({id:operation.id+':probe:'+edgeKey(edge)+':'+attempt,kind:'connect',parameters:{edge},before},operation.deadline,signal);
+      }
+      if(probe.reachable!==true)throw Error((probe.reason==='link_ports_unreachable'?probe.error:'Graph changed before link probe')+'; the existing link was kept');
     }
     for (const edge of graph.links.filter(e => (e.target === state.targetId || addOnly && e.source===state.targetId)
       && !desired.some(d => edgeKey(d) === edgeKey(e)))) {

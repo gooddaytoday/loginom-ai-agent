@@ -1294,7 +1294,7 @@ export function createNodeTargetBrowserAdapter({execute,origin,build,pinned,reco
         const bound=revealed.bound,hoverTask=revealed.hoverTask;
         // A covered source is refused before any hover or drag; never strand it.
         const graph=await call(`async page=>(${prepareLinkHover.toString()})(page,${JSON.stringify(hoverTask)},${readGraph.toString()},${samePlacementGraph.toString()},${revealNodePlacement.toString()},${nodePlacementViewport.toString()},${nodePlacementPoint.toString()},${observeLinkGraph.toString()},${linkPortGeometry.toString()})`,deadline).catch(error=>{
-          if(!String(error.message).startsWith('Link hover source is covered'))throw error;
+          if(!String(error.message).includes('Link hover source is covered'))throw error;
           return {status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true,reason:'link_source_covered',error:error.message};
         });
         if(graph?.status==='NOT_APPLIED')return graph;
