@@ -68,6 +68,31 @@ test('read-only reconciliation can finish a lost removal without deleting twice'
  const result=await f.run();assert.equal(result.status,'SUCCEEDED',result.error);assert.deepEqual(f.calls,['remove_link','connect']);
  assert.equal(result.replaced_links[0].removed.source,'source');
 });
+// Live D7a9ad: Join input 0 lost its link because the new pair, 1301px apart at
+// minimum zoom, could not share the 1182px canvas.
+const unreachable='Link endpoint ports are unreachable: {"ready":false,"scale":0.3855432894295314,"canvas":{"x":324,"y":100,"width":1182,"height":756},"ports":[{"x":261,"y":573,"width":6,"height":9},{"x":1562,"y":197,"width":6,"height":9}],"zoom_steps":1}';
+test('a replacement whose new ports cannot share the canvas keeps the old link and refuses before any effect',async()=>{
+ const f=fixture(),before=structuredClone(f.graph),probes=[];
+ f.adapter.probeLink=async(effect)=>{probes.push(effect.parameters.edge);return {reachable:false,error:unreachable};};
+ const result=await f.run();
+ assert.equal(result.status,'NOT_APPLIED');assert.match(result.error,/ports are unreachable.*existing link was kept/);
+ assert.deepEqual(f.calls,[]);assert.deepEqual(f.graph,before);
+ assert.deepEqual(probes,[{source:'filter',output:0,target:'target',input:0}]);
+});
+test('a reachable replacement probes its new ports once, then replaces',async()=>{
+ const f=fixture();let probes=0;f.adapter.probeLink=async()=>{probes++;return {reachable:true};};
+ const result=await f.run();assert.equal(result.status,'SUCCEEDED',result.error);
+ assert.deepEqual(f.calls,['remove_link','connect']);assert.equal(probes,1);
+});
+test('a connect refused for unreachable ports settles without a dead-end pending effect',async()=>{
+ const f=fixture(),mutate=f.adapter.mutate;
+ f.adapter.mutate=async effect=>effect.kind==='connect'
+  ?(f.calls.push('connect'),{status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true,reason:'link_ports_unreachable',error:unreachable})
+  :mutate(effect);
+ const result=await f.run();
+ assert.notEqual(result.status,'SUCCEEDED');assert.match(result.error,/ports are unreachable/);
+ assert.deepEqual(f.calls,['remove_link','connect']);assert.equal(f.operation.targetPhase.pending,null);
+});
 test('the same source with a different output also needs explicit permission',async()=>{
  const f=fixture();f.request.inputs[0].source=ref('source');f.request.inputs[0].output=1;
  const result=await f.run();assert.equal(result.status,'SUCCEEDED',result.error);

@@ -575,6 +575,13 @@ for(const mutation of ['different source','different output','foreign encoder','
  const before=structuredClone(f.graph),result=await f.run(r);assert.equal(result.status,'NOT_APPLIED');
  assert.deepEqual(f.calls,[]);assert.deepEqual(f.graph,before);
 });
+test('D19 keeps the raw REST input when the encoder link cannot share the canvas',async()=>{
+ const {f,r,raw}=restReplacementFixture(),before=structuredClone(f.graph),probes=[];
+ f.adapter.probeLink=async effect=>{probes.push(effect.parameters.edge);return {reachable:false,reason:'link_ports_unreachable',error:'Link endpoint ports are unreachable: {}'};};
+ const result=await f.run(r);assert.equal(result.status,'NOT_APPLIED');assert.match(result.error,/existing link was kept/);
+ assert.deepEqual(f.calls,[]);assert.deepEqual(f.graph,before);assert.ok(f.graph.links.some(e=>JSON.stringify(e)===JSON.stringify(raw)));
+ assert.deepEqual(probes,[{source:'encoder',output:0,target:'rest',input:0}]);
+});
 test('D19 lost disconnect reply remains uncertain and is never repeated',async()=>{
  const {f,r}=restReplacementFixture(),mutate=f.adapter.mutate;
  f.adapter.mutate=async e=>{await mutate(e);throw Error('lost reply');};

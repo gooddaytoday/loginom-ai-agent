@@ -1023,7 +1023,9 @@ export async function prepareLinkHover(page,task,read,sameGraph,reveal,readViewp
       const target=task.effect.parameters.edge.target;
       const navigation=await reveal({page,root,nodeId:target===undefined?node.ref.node_id:[node.ref.node_id,target].map(node_id=>({node_id,ports_only:true})),position:node.position,prefix:task.request.workflow_ref.prefix,
         scrollNode:true,remaining,guard,readViewport,project});
-      if(target!==undefined){const geometry=await portGeometry(page,task);if(!geometry.ready)throw Error('Link endpoint ports are unreachable: '+JSON.stringify({...geometry,zoom_steps:navigation.zoom_steps}));}
+      // Precedes every hover/link gesture, like the read-only refusals above.
+      if(target!==undefined){const geometry=await portGeometry(page,task);if(!geometry.ready)return {status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true,
+        reason:'link_ports_unreachable',error:'Link endpoint ports are unreachable: '+JSON.stringify({...geometry,zoom_steps:navigation.zoom_steps})};}
       await guard();point=null;
       continue;
     }
@@ -1113,6 +1115,53 @@ export function createNodeTargetBrowserAdapter({execute,origin,build,pinned,reco
   };
   const workflowOptions=(value,ctx)=>({receipt_namespace:'node-workflow:'+value.document_id,receipt_id:ctx.receipt_id,
     operation_id:ctx.receipt_id,receipt_signature:createHash('sha256').update(JSON.stringify(value)).digest('hex')});
+  // Bind the exact ports and bring both into one view; never drag. A pair
+  // that cannot share the canvas even at minimum zoom is a refusal.
+  const revealLink=async(effect,deadline,signal)=>{
+    const graph=await observeGraph(request,deadline);
+    signal?.throwIfAborted();if(Date.now()>=deadline)throw Error('Connect deadline elapsed');
+    if(!samePlacementGraph(effect.before,graph))return {status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true,reason:'connect_graph_changed'};
+    const edge=effect.parameters.edge,source=graph.nodes.find(n=>n.ref.node_id===edge.source),target=graph.nodes.find(n=>n.ref.node_id===edge.target);
+    if(!source||source.locked||!target||target.locked)throw Error('Exact unlocked link endpoints required');
+    // Reuse the complete native graph reader, including its strictly verified
+    // rendered-port cache fallback; a second SVG-only resolver loses that identity.
+    const bindingGraph=await observeGraph(request,deadline,{readBindings:true});
+    const {native_bindings:bindings,...observed}=bindingGraph;
+    if(!samePlacementGraph(graph,observed))return {status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true,reason:'connect_binding_graph_changed'};
+    const resolve=(id,direction,index)=>{
+      const matches=bindings.filter(b=>b.node_id===id);
+      if(edge.kind){
+        const kind=direction==='outputs'?'variables':edge.kind,ports=matches.length===1?matches[0][direction==='outputs'?'variable_outputs':'variable_inputs']?.filter(p=>p.kind===kind&&p.port===index):[];
+        if(ports?.length!==1)throw Error('Exact variable port disappeared');
+        return {label:matches[0].label,index:ports[0].native_index,kind:kind==='control'?'control_var':'var'};
+      }
+      if(matches.length!==1||!Number.isInteger(matches[0][direction][index]))throw Error('Exact tabular port disappeared');
+      const kind=matches[0][direction==='inputs'?'input_kinds':'output_kinds']?.[index]??'data';
+      if(!['data','tree'].includes(kind))throw Error('Unknown owned port kind');
+      return {label:matches[0].label,index:matches[0][direction][index],kind};
+    };
+    const bound={source:resolve(edge.source,'outputs',edge.output),target:resolve(edge.target,'inputs',edge.input)};
+    if(bound.source.kind!==bound.target.kind&&!(bound.source.kind==='var'&&bound.target.kind==='control_var'))throw Error('Incompatible source and target port kinds');
+    signal?.throwIfAborted();if(Date.now()>=deadline)throw Error('Connect deadline elapsed');
+    const hoverTask=task({effect,deadline,target_tid:request.workflow_ref.prefix+';Graph;'+bound.target.label+';Input_'+(bound.target.kind==='control_var'?'ControlVar':(bound.target.kind==='var'?'Var-':bound.target.kind==='tree'?'DataTree-':'Data-')+bound.target.index),source_tid:request.workflow_ref.prefix+';Graph;'+bound.source.label+';Output_'+(bound.source.kind==='var'?'Var-':bound.source.kind==='tree'?'DataTree-':'Data-')+bound.source.index});
+    const navigation=await call(`async page=>{
+      const t=${JSON.stringify(hoverTask)},remaining=()=>{
+        if(page[Symbol.for('loginom-dock.node-target-cancel')]?.has(t.effect.id))throw Error('Node target cancelled');
+        const value=t.deadline-Date.now();if(value<=0)throw Error('Connect deadline elapsed');return value;
+      };
+      const guard=async()=>{remaining();const graph=await (${observeLinkGraph.toString()})(page,t,${readGraph.toString()});remaining();if(!(${samePlacementGraph.toString()})(t.effect.before,graph))throw Error('Graph changed during link source navigation; next_step: dock_operation_inspect for the original node operation before retrying');};
+      await guard();
+      const geometry=await (${linkPortGeometry.toString()})(page,t);
+      if(geometry.ready)return {zoom_steps:0};
+      const navigation=await (${revealNodePlacement.toString()})({page,root:page.locator('[data-tid='+JSON.stringify(t.request.workflow_ref.prefix+';ModelForm;cmpDiagram')+']'),
+        nodeId:${JSON.stringify([source.ref.node_id,target.ref.node_id].map(node_id=>({node_id,ports_only:true})))},position:${JSON.stringify(source.position)},prefix:t.request.workflow_ref.prefix,
+        remaining,guard,readViewport:${nodePlacementViewport.toString()},project:${nodePlacementPoint.toString()}});
+      await guard();const after=await (${linkPortGeometry.toString()})(page,t);
+      if(!after.ready)return {unreachable:'Link endpoint ports are unreachable: '+JSON.stringify({...after,zoom_steps:navigation.zoom_steps})};return navigation;
+    }`,deadline);
+    if(navigation?.unreachable)return {status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true,reason:'link_ports_unreachable',error:navigation.unreachable};
+    return {bound,hoverTask};
+  };
   return {
     async needsWorkflowActivation(value,ctx){
       ctx.signal?.throwIfAborted();
@@ -1212,6 +1261,12 @@ export function createNodeTargetBrowserAdapter({execute,origin,build,pinned,reco
       // Cycles are rejected against the full tabular graph before any creation.
       if(value.target.kind==='existing')for(const input of [...value.inputs,...value.variable_inputs??[]]){const seen=new Set(),queue=[value.target.ref.node_id];while(queue.length){const id=queue.pop();if(id===input.source.node_id)throw new Error('Requested link would create a cycle');if(seen.has(id))continue;seen.add(id);queue.push(...[...graph.links,...graph.variable_links??[]].filter(e=>e.source===id).map(e=>e.target));}}
     },
+    // View navigation only, before a replacement deletes its old link.
+    async probeLink(effect,deadline,signal){
+      if(!pinned)return {reachable:true};
+      const revealed=await revealLink(effect,deadline,signal);
+      return revealed.status==='NOT_APPLIED'?{reachable:false,reason:revealed.reason,error:revealed.error??'Graph changed before link probe'}:{reachable:true};
+    },
     positionMatches:(node,position,effect)=>{
       const geometry=effect?.receipt?.move_geometry;
       if(Math.abs(node.position.x-Math.round(position.x/8)*8)<0.1&&Math.abs(node.position.y-Math.round(position.y/8)*8)<0.1)return true;
@@ -1234,49 +1289,14 @@ export function createNodeTargetBrowserAdapter({execute,origin,build,pinned,reco
         // A loading mask can arrive after any freshly created/renamed node,
         // not only Text Export. Re-observe read-only until that transient mask
         // clears before dispatching the single admitted link gesture.
-        let graph=await observeGraph(request,deadline);
-        signal?.throwIfAborted();if(Date.now()>=deadline)throw Error('Connect deadline elapsed');
-        if(!samePlacementGraph(effect.before,graph))return {status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true,reason:'connect_graph_changed'};
-        const edge=effect.parameters.edge,source=graph.nodes.find(n=>n.ref.node_id===edge.source),target=graph.nodes.find(n=>n.ref.node_id===edge.target);
-        if(!source||source.locked||!target||target.locked)throw Error('Exact unlocked link endpoints required');
-        // Reuse the complete native graph reader, including its strictly verified
-        // rendered-port cache fallback; a second SVG-only resolver loses that identity.
-        const bindingGraph=await observeGraph(request,deadline,{readBindings:true});
-        const {native_bindings:bindings,...observed}=bindingGraph;
-        if(!samePlacementGraph(graph,observed))return {status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true,reason:'connect_binding_graph_changed'};
-        const resolve=(id,direction,index)=>{
-          const matches=bindings.filter(b=>b.node_id===id);
-          if(edge.kind){
-            const kind=direction==='outputs'?'variables':edge.kind,ports=matches.length===1?matches[0][direction==='outputs'?'variable_outputs':'variable_inputs']?.filter(p=>p.kind===kind&&p.port===index):[];
-            if(ports?.length!==1)throw Error('Exact variable port disappeared');
-            return {label:matches[0].label,index:ports[0].native_index,kind:kind==='control'?'control_var':'var'};
-          }
-          if(matches.length!==1||!Number.isInteger(matches[0][direction][index]))throw Error('Exact tabular port disappeared');
-          const kind=matches[0][direction==='inputs'?'input_kinds':'output_kinds']?.[index]??'data';
-          if(!['data','tree'].includes(kind))throw Error('Unknown owned port kind');
-          return {label:matches[0].label,index:matches[0][direction][index],kind};
-        };
-        const bound={source:resolve(edge.source,'outputs',edge.output),target:resolve(edge.target,'inputs',edge.input)};
-        if(bound.source.kind!==bound.target.kind&&!(bound.source.kind==='var'&&bound.target.kind==='control_var'))throw Error('Incompatible source and target port kinds');
-        signal?.throwIfAborted();if(Date.now()>=deadline)throw Error('Connect deadline elapsed');
-        const hoverTask=task({effect,deadline,target_tid:request.workflow_ref.prefix+';Graph;'+bound.target.label+';Input_'+(bound.target.kind==='control_var'?'ControlVar':(bound.target.kind==='var'?'Var-':bound.target.kind==='tree'?'DataTree-':'Data-')+bound.target.index),source_tid:request.workflow_ref.prefix+';Graph;'+bound.source.label+';Output_'+(bound.source.kind==='var'?'Var-':bound.source.kind==='tree'?'DataTree-':'Data-')+bound.source.index});
-        await call(`async page=>{
-          const t=${JSON.stringify(hoverTask)},remaining=()=>{
-            if(page[Symbol.for('loginom-dock.node-target-cancel')]?.has(t.effect.id))throw Error('Node target cancelled');
-            const value=t.deadline-Date.now();if(value<=0)throw Error('Connect deadline elapsed');return value;
-          };
-          const guard=async()=>{remaining();const graph=await (${observeLinkGraph.toString()})(page,t,${readGraph.toString()});remaining();if(!(${samePlacementGraph.toString()})(t.effect.before,graph))throw Error('Graph changed during link source navigation; next_step: dock_operation_inspect for the original node operation before retrying');};
-          await guard();
-          const geometry=await (${linkPortGeometry.toString()})(page,t);
-          if(geometry.ready)return {zoom_steps:0};
-          const navigation=await (${revealNodePlacement.toString()})({page,root:page.locator('[data-tid='+JSON.stringify(t.request.workflow_ref.prefix+';ModelForm;cmpDiagram')+']'),
-            nodeId:${JSON.stringify([source.ref.node_id,target.ref.node_id].map(node_id=>({node_id,ports_only:true})))},position:${JSON.stringify(source.position)},prefix:t.request.workflow_ref.prefix,
-            remaining,guard,readViewport:${nodePlacementViewport.toString()},project:${nodePlacementPoint.toString()}});
-          await guard();const after=await (${linkPortGeometry.toString()})(page,t);
-          if(!after.ready)throw Error('Link endpoint ports are unreachable: '+JSON.stringify({...after,zoom_steps:navigation.zoom_steps}));return navigation;
-        }`,deadline);
-
-        graph=await call(`async page=>(${prepareLinkHover.toString()})(page,${JSON.stringify(hoverTask)},${readGraph.toString()},${samePlacementGraph.toString()},${revealNodePlacement.toString()},${nodePlacementViewport.toString()},${nodePlacementPoint.toString()},${observeLinkGraph.toString()},${linkPortGeometry.toString()})`,deadline);
+        const revealed=await revealLink(effect,deadline,signal);
+        if(revealed.status==='NOT_APPLIED')return revealed;
+        const bound=revealed.bound,hoverTask=revealed.hoverTask;
+        // A covered source is refused before any hover or drag; never strand it.
+        const graph=await call(`async page=>(${prepareLinkHover.toString()})(page,${JSON.stringify(hoverTask)},${readGraph.toString()},${samePlacementGraph.toString()},${revealNodePlacement.toString()},${nodePlacementViewport.toString()},${nodePlacementPoint.toString()},${observeLinkGraph.toString()},${linkPortGeometry.toString()})`,deadline).catch(error=>{
+          if(!String(error.message).startsWith('Link hover source is covered'))throw error;
+          return {status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true,reason:'link_source_covered',error:error.message};
+        });
         if(graph?.status==='NOT_APPLIED')return graph;
         const legacy=bound=>({kind:'node',node_label:bound.label,workflow_ref:{tab_tid:request.workflow_ref.tab_tid,prefix:request.workflow_ref.prefix}});
         const params={source_node:legacy(bound.source),target_node:legacy(bound.target),

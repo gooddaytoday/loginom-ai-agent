@@ -81,3 +81,15 @@ for(const fault of ['position','locked','ports','node_id','document','links'])te
  await assert.rejects(prepareLinkHover({locator:()=>{effects++;}}, {effect:{before}},async()=>after,samePlacementGraph),/Graph changed before link hover/);
  assert.equal(effects,0);
 });
+
+// Live D7a9ad: the hover reveal reaches minimum zoom and the pair still overflows.
+test('hover reveal that cannot bring both ports into view is a gesture-free refusal',async()=>{
+ const graph={document_id:'doc',dom_epoch:1,nodes:[{ref:{node_id:'s'},position:{x:64,y:64}}],links:[]};let moves=0,reveals=0;
+ const source={count:async()=>1,evaluate:async()=>({reveal:true})};
+ const page={locator:()=>({locator:()=>source}),mouse:{move:async()=>{moves++;}},evaluate:async()=>{}};
+ const task={deadline:Date.now()+10000,request:{workflow_ref:{prefix:'wf'}},effect:{id:'connect',before:graph,parameters:{edge:{source:'s',output:0,target:'t',input:0}}},source_tid:'port'};
+ const result=await prepareLinkHover(page,task,async()=>graph,samePlacementGraph,async()=>{reveals++;return {zoom_steps:1};},null,null,undefined,
+  async()=>({ready:false,scale:0.3855432894295314,canvas:{x:324,y:100,width:1182,height:756},ports:[{x:261,y:573,width:6,height:9},{x:1562,y:197,width:6,height:9}]}));
+ assert.deepEqual({...result,error:undefined},{status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true,reason:'link_ports_unreachable',error:undefined});
+ assert.match(result.error,/^Link endpoint ports are unreachable: .*"zoom_steps":1/);assert.equal(reveals,1);assert.equal(moves,0);
+});

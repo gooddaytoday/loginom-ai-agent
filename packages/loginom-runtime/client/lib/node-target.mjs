@@ -54,6 +54,8 @@ const settledGraphRefusal=(effect,recovery,receipt,graph)=>recovery?.completed==
 
 const keepBefore = (effect,request) => effect.kind==='move'||effect.kind==='connect'
   &&(effect.parameters.edge.kind==='variables'||request.target.type==='transform.join_data'&&effect.parameters.edge.input===1);
+// Minimum zoom is native; only a closer layout makes such a pair drawable.
+const unreachableHint='Move the target nearer its source with target.position, then retry with a NEW operation_id';
 const conflict = message => Object.assign(Error(message), {code:'NODE_GRAPH_CONFLICT'});
 const edgeKey = e => [e.source, e.output, e.target, e.input,...(e.kind?[e.kind]:[])].join('|');
 const connectionKeys = ['links','variable_links','rest_connection_links'];
@@ -386,8 +388,9 @@ export async function prepareNodeTarget({ request, operation, adapter, record, s
         // New receipt ID, same graph identity and original deadline. No retry
         // is allowed unless this exact gesture was proved not dispatched.
         // A refused deletion is reported, never re-dispatched under a new receipt.
-        if(refresh<2&&kind!=='delete_node'){original=after;continue;}
-        throw new Error('Graph gesture refused before effect: '+(receipt.error??'unknown precondition'));
+        // Unreachable ports repeat the same navigation result; do not retry.
+        if(refresh<2&&kind!=='delete_node'&&receipt.reason!=='link_ports_unreachable'){original=after;continue;}
+        throw new Error('Graph gesture refused before effect: '+(receipt.error??'unknown precondition')+(receipt.reason==='link_ports_unreachable'?'. '+unreachableHint:''));
       }
       state.pending.receipt = structuredClone(receipt);
       await commit();
@@ -589,6 +592,15 @@ let capacity=request.target.kind==='new'?NODE_TYPES[request.target.type].tabular
       });
     }
     const desired = request.inputs.map(i => ({ source: i.source.node_id, output: i.output, target: state.targetId, input: i.input }));
+    // Deleting a pre-existing link first is irreversible here: refuse while it
+    // remains if its new pair cannot share the canvas even at minimum zoom.
+    const replaced=graph.links.filter(e=>(state.replacements??[]).some(r=>same(r.removed,e))
+      ||restInputReplacement(graph)&&edgeKey(e)===edgeKey(operation.restQueryInput.edge));
+    for(const edge of desired.filter(d=>replaced.some(e=>e.target===d.target&&e.input===d.input)&&!graph.links.some(e=>edgeKey(e)===edgeKey(d)))){
+      budget();
+      const probe=await adapter.probeLink?.({id:operation.id+':probe:'+edgeKey(edge),kind:'connect',parameters:{edge},before:graph},operation.deadline,signal);
+      if(probe&&probe.reachable!==true)throw Error(probe.error+'; the existing link was kept. '+unreachableHint);
+    }
     for (const edge of graph.links.filter(e => (e.target === state.targetId || addOnly && e.source===state.targetId)
       && !desired.some(d => edgeKey(d) === edgeKey(e)))) {
       const owned = (state.auto_created_links ?? []).some(a => addOnly?same(a,edge):edgeKey(a)===edgeKey(edge))
