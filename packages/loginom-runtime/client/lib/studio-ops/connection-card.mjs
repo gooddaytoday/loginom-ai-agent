@@ -19,9 +19,11 @@ const limits = {cards:200,nodes:200,links:400};
 // SQLite values are plain IDs or Studio storage paths, never connection URIs.
 function sqliteValue(value, mode) {
   if (typeof value!=='string' || value.length>512 || value.trim()!==value || !value) return false;
-  if ((mode??(value.startsWith('/')?'file':'memory'))==='memory') return /^[A-Za-z0-9/_.]+$/.test(value);
+  // The Studio list exposes the path without the memory flag.
+  const absolute = value.startsWith('/');
+  if ((mode??(absolute?'file':'memory'))==='memory') return !absolute && /^[A-Za-z0-9/_.]+$/.test(value);
   const segment = part => /^[\p{L}\p{N}_. -]+$/u.test(part) && part!=='.' && part!=='..' && part.trim()===part;
-  return value.startsWith('/') && value.slice(1).split('/').every(segment);
+  return absolute && value.slice(1).split('/').every(segment);
 }
 
 function connectionGuid(value) {
@@ -67,7 +69,7 @@ export const connectionCardOp = {
     if (args.label && (!args.label.trim() || (action==='create' && /[;|<>"'\\\p{Cc}]/u.test(args.label))))
       throw Error('Use a nonblank connection label without Studio delimiters when creating a card');
     if (['create','update'].includes(action) && !sqliteValue(args.database, args.mode??'memory'))
-      throw Error('Use a nonblank SQLite database ID or an absolute Studio storage path for file mode');
+      throw Error('Use a nonblank SQLite database ID without a leading slash or an absolute Studio storage path for file mode');
     const {origin,pathname}=new URL(loginomUrl);
     const parameters={document_id,workflow_id,action,...args};
     const checkpoint={sourceOperation:source.operation_id, sessionId:metadata.sessionId,

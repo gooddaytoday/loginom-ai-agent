@@ -11,6 +11,13 @@ export function createRedactor(knownValues = []) {
   const scalar = value => JSON.isRawJSON(value) ? JSON.parse(value.rawJSON) : value;
   function text(raw, connection = false) {
     let value = raw;
+    if (connection || connectionDiagnostic.test(raw)) {
+      // Consume the whole connection URL before credential patterns can split its path.
+      value = value.replace(/https?:\/\/[^\s<>"`]+/gi, rawUrl => {
+        try { return new URL(rawUrl).origin+'/'; }
+        catch { return '[URL omitted: invalid]'; }
+      });
+    }
     for (const secret of [...known].sort((a, b) => b.length - a.length)) {
       for (const variant of new Set([secret, encodeURIComponent(secret), JSON.stringify(secret).slice(1, -1)])) {
         value = value.replaceAll(variant, marker);
@@ -27,8 +34,7 @@ export function createRedactor(knownValues = []) {
       .replace(/https?:\/\/[^\s<>"'`]+/gi, rawUrl => {
         try {
           const url = new URL(rawUrl);
-          if (connection || connectionDiagnostic.test(raw)
-              || url.pathname.split('/').some(part => secretField(decodeURIComponent(part)))) return url.origin+'/';
+          if (url.pathname.split('/').some(part => secretField(decodeURIComponent(part)))) return url.origin+'/';
           if (url.username || url.password) { url.username = ''; url.password = ''; }
           for (const key of [...url.searchParams.keys()]) {
             if (secretField(key) || /^(?:key|sig|signature|auth|credential)$/i.test(key)) url.searchParams.set(key, marker);

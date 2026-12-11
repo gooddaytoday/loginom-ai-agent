@@ -350,6 +350,33 @@ test('CONN-01 creates only a SQLite card in the chosen mode and replays its veri
   }
 });
 
+test('SQLite memory IDs reject a leading slash and round-trip through create, read, update and activation', async()=>{
+  const f=fixture({initial:[]});
+  const create={action:'create',label:'Cache',mode:'memory'};
+  await assert.rejects(f.run({...create,database:'/cache//tenant',operation_id:'invalid-create'}),/SQLite database ID/u);
+  assert.deepEqual(f.gestures,[]);
+
+  const created=await f.run({...create,database:'cache/tenant',operation_id:'create'});
+  assert.equal(created.status,'SUCCEEDED',JSON.stringify(created));
+  const connection_id=created.output.connection_id;
+  assert.equal(created.output.database,'cache/tenant');
+  const read=await f.run({action:'read',connection_id,operation_id:'read'});
+  assert.equal(read.status,'SUCCEEDED',JSON.stringify(read));
+  assert.equal(read.output.database,'cache/tenant');
+
+  const update={action:'update',connection_id};
+  const before=f.gestures.length;
+  await assert.rejects(f.run({...update,database:'/cache/tenant',operation_id:'invalid-update'}),/SQLite database ID/u);
+  assert.equal(f.gestures.length,before);
+  const updated=await f.run({...update,database:'cache//other',operation_id:'update'});
+  assert.equal(updated.status,'SUCCEEDED',JSON.stringify(updated));
+  assert.equal(updated.output.database,'cache//other');
+  const activated=await f.run({action:'set_active',connection_id,active:true,operation_id:'activate'});
+  assert.equal(activated.status,'SUCCEEDED',JSON.stringify(activated));
+  assert.equal(activated.output.active,true);
+  assert.equal(activated.output.database,'cache//other');
+});
+
 test('CONN-02 changes only the selected in-memory ID and preserves the mode', async()=>{
   const f=fixture({initial:[{}, {id:restId,value:'old_db'}]});
   const result=await f.run({action:'update',connection_id:sqliteId,database:'cache/tenant'});
@@ -424,8 +451,12 @@ test('CONN-08 keeps REST URL paths out of receipts, graph observations and durab
   const directory=await mkdtemp(join(tmpdir(),'dock-connection-journal-'));
   t.after(()=>rm(directory,{recursive:true,force:true}));
   const record=createExecutionJournal({directory,metadata:{}});
-  for (const [prefix,segment] of [['','token-abc123'],['REST: ','opaque-endpoint-456']]) {
-    const url='https://example.invalid/'+segment+'/v1';
+  for (const [prefix,path,segment] of [
+    ['','/token-abc123/v1','token-abc123'],
+    ['REST: ','/opaque-endpoint-456/v1','opaque-endpoint-456'],
+    ['','/odata/Items(\'sample-id\',Region=\'test\')/part','sample-id'],
+  ]) {
+    const url='https://example.invalid'+path;
     const label=prefix+url;
     const f=fixture({initial:[{id:restId,IconCls:restIcon,label,value:url}],onRecord:record});
     const receipt=await f.run({action:'add_reference',...(prefix?{label}:{connection_id:restId})});
