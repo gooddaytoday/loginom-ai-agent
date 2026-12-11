@@ -3,12 +3,15 @@ import vm from 'node:vm';
 
 // LAB-1543 DOM: entering keeps TF-1 and changes breadcrumbs; service GUIDs
 // repeat. Leaving can retain the selected owner's breadcrumb.
-export function nestedWorkspacePage({loseReply=false,foreignOwner=false,block=false,trialFail=null,loseDispatchReply=false,entryOnSelection=false,foreignSelection=false,playwrightErrors=false,tablePorts=false,linkMask=null,disconnectAt=null,replaceDrag=false,dragStart='press',targetIcon=null}={}) {
+export function nestedWorkspacePage({loseReply=false,foreignOwner=false,block=false,trialFail=null,loseDispatchReply=false,entryOnSelection=false,foreignSelection=false,playwrightErrors=false,tablePorts=false,linkMask=null,disconnectAt=null,replaceDrag=false,dragStart='press',targetIcon=null,linkViewport=false,appendInput=false,rejectLink=false}={}) {
   class PackageTreeNode {}; class WorkFlowTreeNode {}; class ModelForm {};
   const prefix='MF;TF-1',tabTid='MF;cntMain;cntWorkspace;Workspace;t.br;tb-1';
   const element=(tid,text='')=>({tid,textContent:text,isConnected:true,getAttribute:()=>tid,
     getBoundingClientRect:()=>({width:20,height:20}),classList:{contains:()=>true},querySelectorAll:s=>s==='.maptree-icon-workflow'&&text==='Scenario'?[{}]:[]});
   const tab=element(tabTid),root=element(prefix+';ModelForm;cmpDiagram');
+  const views=[];
+  if(linkViewport) Object.assign(root,{scrollLeft:120,scrollTop:12,
+    getBoundingClientRect:()=>({x:100,y:100,width:900,height:600})});
   const pkg=new PackageTreeNode();pkg.PackageFileName='/worker/nested.lgp';
   const outer=Object.assign(new WorkFlowTreeNode(),{ParentNode:pkg});
   const owner={FGuid:'supernode',ParentNode:outer};
@@ -29,25 +32,36 @@ export function nestedWorkspacePage({loseReply=false,foreignOwner=false,block=fa
   const calc=add('calc','Калькулятор','bg-vendor-icon-calcdata');
   const input=add('input','Входной_узел','bg-vendor-icon-nullvendor');
   const output=add('output','Выходной_узел','bg-vendor-icon-nullvendor');
-  const tablePortsFor = () => [
-    {node:add('sorting','Сортировка','bg-vendor-icon-sorting'),direction:'Output',x:10},
-    {node:add('filter','Фильтр строк','bg-vendor-icon-filterdata'),direction:'Input',x:50},
-    {node:add('other-filter','Другой фильтр','bg-vendor-icon-filterdata'),direction:'Input',x:90},
-  ].map(({node,direction,x},i)=>{
+  const addPort=({node,direction,x,suffix=direction+'_Data-0',subtype=1},i)=>{
     const nodeTid=states.get(node.FCell).shape.node.tid;
-    const drawing={...element(nodeTid+';'+direction+'_Data-0'),contains:e=>e===drawing,
-      getBoundingClientRect:()=>({x,y:10,width:20,height:20})};
+    const drawing={...element(nodeTid+';'+suffix),contains:e=>e===drawing,
+      getBoundingClientRect:()=>{
+        if(!linkViewport)return {x,y:10,width:20,height:20};
+        const scale=graph.view.scale;
+        return {x:100+(i===0?100:i===1?(linkViewport==='scroll'?800:2200):400)*scale-root.scrollLeft,
+          y:100+200*scale-root.scrollTop,width:16*scale,height:24*scale};
+      }};
     const cell={id:'port-'+i,parent:node.FCell,visible:true,edges:[]};
-    const port={FCell:cell,FGuid:'native-'+i,FType:direction==='Output'?1:0,FSubType:1,parent:node,data:{}};
+    const port={FCell:cell,FGuid:'native-'+i,FType:direction==='Output'?1:0,FSubType:subtype,parent:node,data:{}};
     node.FPorts.push({FCollection:[port]});
     states.set(cell,{shape:{node:drawing}});
     return {node,drawing,cell};
-  });
+  };
+  const tablePortsFor=()=>{
+    const target=appendInput?add('filter','Объединение','bg-vendor-icon-uniondata'):add('filter','Фильтр строк','bg-vendor-icon-filterdata');
+    return [
+      {node:add('sorting','Сортировка','bg-vendor-icon-sorting'),direction:'Output',x:10},
+      {node:target,direction:'Input',x:50},
+      {node:add('other-filter','Другой фильтр','bg-vendor-icon-filterdata'),direction:'Input',x:90},
+      ...(appendInput?[{node:target,direction:'Input',x:150,suffix:'Input_Add',subtype:10}]:[]),
+    ].map(addPort);
+  };
   const outerPorts=tablePorts?tablePortsFor():[],innerPorts=tablePorts?tablePortsFor():[];
-  const addLink=([{node:sourceNode,cell:source},{node:targetNode,cell:target}],guid)=>{
+  const addLink=([{node:sourceNode,cell:source,drawing:sourceDrawing},{node:targetNode,cell:target,drawing:targetDrawing}],guid)=>{
     const cell={source,target};
     source.edges.push(cell);target.edges.push(cell);
-    const tid=prefix+';Graph;'+sourceNode.FLabel.FRawValue+'|Output_Data-0|'+targetNode.FLabel.FRawValue+'|Input_Data-0';
+    const tid=prefix+';Graph;'+[sourceNode.FLabel.FRawValue,sourceDrawing.tid.split(';').at(-1),
+      targetNode.FLabel.FRawValue,targetDrawing.tid.split(';').at(-1)].join('|');
     states.set(cell,{shape:{node:element(tid)}});
     return {FGuid:guid,FCell:cell};
   };
@@ -58,11 +72,15 @@ export function nestedWorkspacePage({loseReply=false,foreignOwner=false,block=fa
   const links=()=>current===outer?outerLinks:innerLinks;
   const drawings=()=>[...ports().map(port=>port.drawing),...links().map(link=>states.get(link.FCell).shape.node)];
   const graph={container:root,view:{getState:cell=>states.get(cell)}};
+  const viewport=()=>({scale:graph.view.scale,x:root.scrollLeft,y:root.scrollTop});
+  let pressViewport;
+  if(linkViewport) Object.assign(graph.view,{scale:1,translate:{x:0,y:0},
+    setScale(scale){this.scale=scale;views.push(scale);}});
   root.contains=e=>[...states.values()].some(s=>s.shape?.node===e||s.text?.node===e);
   root.querySelectorAll=q=>drawings().filter(e=>q==='[data-tid]'||q==='[data-tid='+JSON.stringify(e.tid)+']');
   const diagram={FmxGraph:graph,GenericInputNode:input,GenericOutputNode:output,get FIsSubmodel(){return current===inner;},
     FLinks:{get FCollection(){return links();}},
-    FNodes:{get FCollection(){return [...(current===outer?[composite,service]:[calc,innerService,input,output]),...ports().map(port=>port.node)];}}};
+    FNodes:{get FCollection(){return [...(current===outer?[composite,service]:[calc,innerService,input,output]),...new Set(ports().map(port=>port.node))];}}};
   const model=Object.assign(new ModelForm(),{FDiagram:diagram});
   let linkMasked=false, linkMaskShown=false, elapsed=0;
   const form={...element(prefix+';ModelForm'),contains:e=>e===root,
@@ -108,11 +126,15 @@ export function nestedWorkspacePage({loseReply=false,foreignOwner=false,block=fa
     ];
     return all().filter(e=>q==='[data-tid='+JSON.stringify(e.tid)+']');
   },
-    elementsFromPoint(x){
-      const drawing=ports().find(({drawing})=>drawing.getBoundingClientRect().x+10===x)?.drawing;
+    elementsFromPoint(x,y){
+      if(linkViewport && (x<100 || x>=1000 || y<100 || y>=700))return [];
+      const drawing=ports().find(({drawing})=>{
+        const box=drawing.getBoundingClientRect();
+        return box.x+box.width/2===x;
+      })?.drawing;
       return iconShown&&drawing===ports()[1]?.drawing?[icon,drawing]:drawing?[drawing]:[];
     },
-    elementFromPoint(x){return this.elementsFromPoint(x)[0];}};
+    elementFromPoint(x,y){return this.elementsFromPoint(x,y)[0];}};
   root.ownerDocument=document;
   const releaseListeners=new Map();
   let originalMouseDown, originalFireEvent;
@@ -133,7 +155,7 @@ export function nestedWorkspacePage({loseReply=false,foreignOwner=false,block=fa
   const connection={UserName:'worker',Connected:true,Session:{}};
   app.Application={FInstance:{FMainForm:{Items:{Workspace:workspace},FMapTree:{FServerConnection:connection}}}};
   class BrowserDate extends Date { static now(){return Date.now()+elapsed;} }
-  const context=vm.createContext({document,window,Date:BrowserDate,setTimeout,clearTimeout,location:{origin:'https://app.loginom.ai',pathname:'/app/'},getComputedStyle:()=>({visibility:'visible'}),
+  const context=vm.createContext({document,window,Date:BrowserDate,setTimeout,clearTimeout,innerWidth:1000,innerHeight:800,location:{origin:'https://app.loginom.ai',pathname:'/app/'},getComputedStyle:()=>({visibility:'visible'}),
     __loginomDockPreparationV1:preparation,bg:{app},Ext:{getCmp:id=>id===picker.id?pickerComponent:undefined}});
   const handles=new WeakMap();
   const page={evaluate:(fn,args)=>{
@@ -195,6 +217,7 @@ export function nestedWorkspacePage({loseReply=false,foreignOwner=false,block=fa
     receipt.stepSession={connection,nativeSession:connection.Session,account:connection.UserName};
     Object.assign(model,{FCreateDraggedNodeStarted:false,FDraggingOverGraph:false});
     let escaped=false;
+    const linkEndpoints=()=>[ports()[0],ports()[appendInput?4:1]];
     page.keyboard={press:async key=>{
       assert.equal(key,'Escape');
       gestures.push('Escape');
@@ -214,10 +237,10 @@ export function nestedWorkspacePage({loseReply=false,foreignOwner=false,block=fa
         me.consume();
       },
       start(state){
-        const [{cell:source},{cell:target}]=ports();
+        const [{cell:source},{cell:target}]=linkEndpoints();
         graph.isMouseDown=true;
         Object.assign(this,{first:{},previous:state,marker:{validState:{cell:target}}});
-        diagram.FValidatedConnectionsCache={FCache:{[source.id]:{[target.id]:true}}};
+        diagram.FValidatedConnectionsCache={FCache:{[source.id]:{[target.id]:!rejectLink}}};
         this.fireEvent({getName:()=>'start',getProperty:name=>name==='state'?state:null});
       },
       fireEvent(event){
@@ -232,8 +255,16 @@ export function nestedWorkspacePage({loseReply=false,foreignOwner=false,block=fa
     ({mouseDown:originalMouseDown,fireEvent:originalFireEvent}=graph.connectionHandler);
     diagram.FHandlers={FConnectionHandler:{}};
     page.mouse={
+      click:async(x,y)=>{
+        assert.ok(appendInput);
+        assert.equal(document.elementFromPoint(x,y),ports()[3].drawing);
+        clicks++;
+        const node=ports()[3].node;
+        ports().push(addPort({node,direction:'Input',x:120,suffix:'Input_Data-2'},4));
+      },
       move:async(...point)=>{moves.push(point);},
       down:async()=>{
+        pressViewport=viewport();
         gestures.push('down');
         const [{cell:source,drawing}]=ports();
         const handler=graph.connectionHandler, state={cell:source};
@@ -257,11 +288,12 @@ export function nestedWorkspacePage({loseReply=false,foreignOwner=false,block=fa
         if(suppressed)return;
         if(windows.includes(recoveryDialog))throw Error('Release reached recovery dialog');
         graph.isMouseDown=false;
-        if(!escaped && graph.connectionHandler.first)links().push(addLink(ports(),'link-'+(current===outer?'outer':'inner')));
+        if(!escaped && graph.connectionHandler.first)links().push(addLink(linkEndpoints(),'link-'+(current===outer?'outer':'inner')));
       },
     };
   }
   return {page,ref,receipt,preparation,gestures,moves,pickerComponent,windows,maskShown:()=>linkMaskShown,
+    views,viewport,pressViewport:()=>pressViewport,
     recovery:()=>({open:windows.includes(recoveryDialog),declined,session:connection.Session}),
     pressObservationStopped:()=>graph.connectionHandler.mouseDown===originalMouseDown
       && graph.connectionHandler.fireEvent===originalFireEvent && releaseListeners.size===0,

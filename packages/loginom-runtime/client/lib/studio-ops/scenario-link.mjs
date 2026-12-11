@@ -6,14 +6,16 @@ import {readGraph} from '../node-target-browser.mjs';
 const id = {type:'string', pattern:'^[A-Za-z0-9_.:-]{1,128}$'};
 const identity = {document_id:id, workflow_id:id, source_node_id:id, target_node_id:id};
 const input = {operation_id:id, ...identity};
-const output = {...identity, output_port:{const:0}, input_port:{const:0}};
+const portIndex = {type:'integer', minimum:0, maximum:Number.MAX_SAFE_INTEGER};
+const ports = {output_port:portIndex, input_port:portIndex};
+const output = {...identity, ...ports};
 const objectShape = properties => ({type:'object', additionalProperties:false, properties, required:Object.keys(properties)});
 
 export const scenarioLinkOp = {
   tool:{
     name:'dock_scenario_link',
-    description:'Connect existing table output 0 to a free table input 0 in the active prepared scenario. Use document_id and workflow_id from dock_prepare and exact source_node_id and target_node_id from dock_workspace_observe. Use this for a link alone, including before configuration. Re-read the graph after the action. Inspect the original operation_id if the outcome is uncertain.',
-    inputSchema:objectShape(input),
+    description:'Connect table ports in the prepared scenario. Use exact node IDs and zero-based logical output_port and input_port from the graph (default 0). The target input must be free. Set add_input:true with the next input_port to allow one Input_Add click. Re-read the graph after the action and inspect the original operation_id if the outcome is uncertain.',
+    inputSchema:{...objectShape(input), properties:{...input,...ports,add_input:{type:'boolean'}}},
     annotations:{readOnlyHint:false, destructiveHint:false, idempotentHint:true, openWorldHint:false},
   },
   action:{action_key:'scenario.link', revision:'1', capability:'scenario.link', timeout_ms:30_000, output_schema:objectShape(output)},
@@ -28,7 +30,9 @@ export const scenarioLinkOp = {
       || !state.loginom_account || state.package_ref?.read_only!==false)
       throw Error('The active writable workflow must match the identities from dock_prepare');
     if (request.source_node_id===request.target_node_id) throw Error('Use two distinct existing nodes');
-    const {operation_id,...parameters} = request;
+    if (request.add_input && request.input_port===undefined) throw Error('Specify the next logical input_port to allow Input_Add');
+    const {operation_id,output_port=0,input_port=0,add_input=false,...ids} = request;
+    const parameters = {...ids,output_port,input_port,add_input};
     const url = new URL(loginomUrl);
     const checkpoint = {sourceOperation:prepared.operation_id, sessionId:metadata.sessionId,
       account:state.loginom_account, origin:url.origin, pathname:url.pathname, build:state.target.loginom_build,
@@ -37,7 +41,8 @@ export const scenarioLinkOp = {
   },
   browserCode: task => `(${connectScenarioPorts.toString()})(page,${JSON.stringify(task)},${readGraph.toString()},${samePlacementGraph.toString()},${readNodeTargetLinkValidation.toString()},${inspectScenarioPorts.toString()},${JSON.stringify(NODE_TYPES)})`,
   validateReceipt(operation,outcome) {
-    if (outcome.status==='SUCCEEDED' && Object.entries(operation.parameters).some(([key,value])=>outcome.output[key]!==value))
+    const {add_input,...expected}=operation.parameters;
+    if (outcome.status==='SUCCEEDED' && Object.entries(expected).some(([key,value])=>outcome.output[key]!==value))
       throw Error('The verified link differs from the admitted endpoints');
   },
   uncertainCode:'SCENARIO_LINK_UNCONFIRMED',
@@ -45,8 +50,10 @@ export const scenarioLinkOp = {
 };
 
 async function connectScenarioPorts(page,task,readGraph,sameGraph,readValidation,inspectPorts,types) {
-  let effectPossible=false, held=false, binding;
-  const {source_node_id:source,target_node_id:target}=task.parameters;
+  let effectPossible=false, held=false, binding, viewport, before, nodes;
+  let inputAdded=false, dragStarted=false, dropStarted=false, rejected=false;
+  const {add_input,...output}=task.parameters;
+  const {source_node_id:source,target_node_id:target,output_port,input_port}=output;
   const remaining=()=>{
     const ms=task.deadline-Date.now();
     if (ms<=0) throw Error('The link verification deadline elapsed');
@@ -64,48 +71,117 @@ async function connectScenarioPorts(page,task,readGraph,sameGraph,readValidation
       return snapshot();
     }
   };
-  const result=(status,error=null)=>({
+  const result=(status,error=null,linkAbsent=false)=>({
     status, action_key:'scenario.link', action_revision:'1', operation_id:task.operationId,
-    phase:status==='SUCCEEDED'?'verified':effectPossible?'unverified':'preconditions',
-    effect_possible:effectPossible, cleanup_complete:status!=='AMBIGUOUS', error, trace:[],
-    output:status==='SUCCEEDED'?{...task.parameters,output_port:0,input_port:0}:{},
+    phase:status==='SUCCEEDED'?'verified':inputAdded?'port_added':effectPossible?'unverified':rejected?'rejected':'preconditions',
+    effect_possible:effectPossible, cleanup_complete:status!=='AMBIGUOUS' || linkAbsent, error, trace:[],
+    output:status==='SUCCEEDED'?output:inputAdded?{input_port,port_added:true,...(linkAbsent?{link_created:false}:{})}:{},
   });
+  const endpoint=(snapshot,id,ports,index)=>{
+    const node=snapshot.nodes.find(node=>node.ref.node_id===id);
+    const binding=snapshot.native_bindings.find(binding=>binding.node_id===id);
+    const kinds=ports==='outputs'?'output_kinds':'input_kinds';
+    const nativeIndex=binding?.[ports]?.[index];
+    if (!node || node.locked || !Number.isInteger(nativeIndex) || (binding[kinds]?.[index]??'data')!=='data')
+      throw Error('Both selected table ports must be observable and unlocked');
+    return {id,tid:binding.label,index:nativeIndex};
+  };
+  const nodesFor=snapshot=>[endpoint(snapshot,source,'outputs',output_port),endpoint(snapshot,target,'inputs',input_port)];
+  const inspect=async(options={})=>page.evaluate(inspectPorts,{task,nodes,...options});
+  const finish=async outcome=>{
+    if (!viewport) return outcome;
+    try {
+      if (!await viewport.evaluate(original=>original.restore())) throw Error('The original viewport could not be restored');
+      return outcome;
+    } catch {
+      return {...result('AMBIGUOUS',{code:'SCENARIO_LINK_VIEW_UNCONFIRMED',message:'The original viewport could not be restored'}),
+        output:outcome.status==='SUCCEEDED'?{...outcome.output,link_created:true,...(inputAdded?{port_added:true}:{})}:outcome.output};
+    } finally {
+      await viewport.dispose().catch(()=>{});
+    }
+  };
+  const revealPorts=async(adding=false)=>{
+    const points=await inspect({geometry:true,adding});
+    if (points.target && (adding || points.source)) return points;
+    viewport??=await page.evaluateHandle(inspectPorts,{task,captureViewport:true});
+    const revealed=await inspect({geometry:true,adding,binding:viewport,reveal:true});
+    if (!revealed.target || (!adding && !revealed.source)) throw Error('Both table ports must be visible and reachable');
+    return revealed;
+  };
+  const exact=({source:s,output,target:t,input})=>s===source && output===output_port && t===target && input===input_port;
   try {
     remaining();
-    const before=await read();
+    before=await read();
     if (!before.interaction_ready) throw Error('The active diagram is busy');
-    const endpoint=(id,ports)=>{
-      const node=before.nodes.find(node=>node.ref.node_id===id);
-      const binding=before.native_bindings.find(binding=>binding.node_id===id);
-      const kinds=ports==='outputs'?'output_kinds':'input_kinds';
-      if (!node || node.locked || binding?.[ports]?.[0]!==0 || (binding[kinds]?.[0]??'data')!=='data')
-        throw Error('Both existing table ports 0 must be observable and unlocked');
-      return {id,tid:binding.label};
-    };
-    const nodes=[endpoint(source,'outputs'),endpoint(target,'inputs')];
-    const inspect=async(geometry,binding,drop)=>page.evaluate(inspectPorts,{task,nodes,geometry,binding,drop});
-    const exact=({source:s,output,target:t,input})=>s===source && output===0 && t===target && input===0;
     const original=before.links.filter(exact);
-    const current=await inspect(!original.length);
-    if (original.length===1 && original[0].native_link_guid && current.incoming.length===1
-      && current.incoming[0]===original[0].native_link_guid) return result('SUCCEEDED');
-    if (original.length || current.incoming.length) throw Error('Table input 0 is already occupied');
+    if (!original.length) {
+      if (before.links.length+before.foreign_links.length+(before.variable_links?.length??0)>=400)
+        throw Error('The active diagram has reached the 400-link limit');
+      if (before.links.some(link=>link.target===target && link.input===input_port))
+        throw Error('The selected table input is already occupied');
+      const downstream=new Set([target]);
+      for (const id of downstream) for (const link of before.links) if (link.source===id) downstream.add(link.target);
+      if (downstream.has(source)) throw Error('The selected ports would create a cycle');
+    }
 
+    const targetBinding=before.native_bindings.find(node=>node.node_id===target);
+    if (add_input && input_port===targetBinding?.inputs?.length) {
+      const targetNode=before.nodes.find(node=>node.ref.node_id===target);
+      if (!targetNode?.other_ports?.includes('Input_Add') || !targetBinding.inputs.length
+        || targetBinding.input_kinds?.some(kind=>kind!=='data'))
+        throw Error('The selected node has no observable table Input_Add');
+      nodes=[endpoint(before,source,'outputs',output_port),{id:target,tid:targetBinding.label}];
+      await revealPorts(true);
+      if (!sameGraph(before,await read())) throw Error('The diagram changed before Input_Add');
+      const {target:plus}=await inspect({geometry:true,adding:true,checkAdd:true});
+      if (!plus) throw Error('Input_Add is not reachable');
+      remaining();
+      effectPossible=true;
+      await page.mouse.click(plus.x,plus.y);
+      for (;;) {
+        remaining();
+        const after=await read();
+        const grown=after.native_bindings.find(node=>node.node_id===target);
+        if (grown?.inputs.length===input_port+1) {
+          const trimmed={...after,nodes:after.nodes.map(node=>node.ref.node_id===target?{...node,inputs:node.inputs.slice(0,-1),
+            other_ports:[...new Set([...node.other_ports,'Input_Add'])].sort()}:node),
+            native_bindings:after.native_bindings.map(node=>node.node_id===target?{...node,inputs:node.inputs.slice(0,-1)}:node)};
+          if (!sameGraph(before,trimmed)) throw Error('The diagram changed beyond the requested added input');
+          const endpoints=nodesFor(after);
+          const added=await inspect({nodes:endpoints});
+          inputAdded=true;
+          if (added.incoming.length) throw Error('The added table input is already occupied');
+          before=after;
+          break;
+        }
+        if (!sameGraph(before,after)) throw Error('The diagram changed while observing Input_Add');
+        await page.waitForTimeout(Math.min(50,remaining()));
+      }
+    }
+
+    nodes=nodesFor(before);
+    const existing=await inspect();
+    if (original.length===1 && original[0].native_link_guid && existing.incoming.length===1
+      && existing.incoming[0]===original[0].native_link_guid) return result('SUCCEEDED');
+    if (original.length || existing.incoming.length) throw Error('The selected table input is already occupied');
+
+    const current=await revealPorts();
     await page.mouse.move(current.source.x,current.source.y);
     const stable=await read();
     if (!sameGraph(before,stable)) throw Error('The diagram changed before the link gesture');
     binding=await page.evaluateHandle(inspectPorts,{task,nodes,geometry:true,capture:true});
     const points=await binding.evaluate(value=>value.ports);
-    if (points.incoming.length || points.source.x!==current.source.x || points.source.y!==current.source.y)
+    if (points.incoming.length || !points.target || points.source?.x!==current.source.x || points.source.y!==current.source.y)
       throw Error('The ports changed before the link gesture');
     const context={request:task.request,dom_epoch:stable.dom_epoch,nodes};
-    const parameters={source_port:{kind:'data',index:0},target_port:{kind:'data',index:0}};
+    const parameters={source_port:{kind:'data',index:nodes[0].index},target_port:{kind:'data',index:nodes[1].index}};
     remaining();
     effectPossible=true;
+    dragStarted=true;
     held=true;
     await page.mouse.down();
     await binding.evaluate(value=>value.stopObservingPress?.());
-    await inspect(false,binding);
+    await inspect({binding});
     await page.mouse.move(points.target.x,points.target.y,{steps:16});
     let destination=points.target, moved=false;
     const waitForMask=async observed=>{
@@ -115,21 +191,24 @@ async function connectScenarioPorts(page,task,readGraph,sameGraph,readValidation
     };
     for (;;) {
       remaining();
-      if (await waitForMask(await inspect(false,binding))) continue;
+      if (await waitForMask(await inspect({binding}))) continue;
       let validation;
       try {
         validation=await readValidation(page,context,parameters);
       } catch (error) {
-        if (await waitForMask(await inspect(false,binding))) continue;
+        if (await waitForMask(await inspect({binding}))) continue;
         throw error;
       }
-      if (validation.state==='rejected') throw Error('Studio rejected the table ports');
+      if (validation.state==='rejected') {
+        rejected=true;
+        throw Error('Studio rejected the table ports');
+      }
       if (validation.state==='pending') {
         await page.waitForTimeout(Math.min(50,remaining()));
         continue;
       }
       if (!validation.target_ready || validation.point.x!==destination.x || validation.point.y!==destination.y) {
-        if (await waitForMask(await inspect(false,binding))) continue;
+        if (await waitForMask(await inspect({binding}))) continue;
         if (moved) throw Error('The exact table target is not ready');
         destination=validation.point;
         await page.mouse.move(destination.x,destination.y);
@@ -137,9 +216,10 @@ async function connectScenarioPorts(page,task,readGraph,sameGraph,readValidation
         continue;
       }
       // The form can be masked again between validation and release.
-      if (!await waitForMask(await inspect(false,binding,destination))) break;
+      if (!await waitForMask(await inspect({binding,drop:destination}))) break;
     }
     remaining();
+    dropStarted=true;
     await page.mouse.up();
     held=false;
 
@@ -149,19 +229,27 @@ async function connectScenarioPorts(page,task,readGraph,sameGraph,readValidation
       const after=await read().catch(()=>null);
       if (after) {
         const added=after.links.filter(exact);
-        if (!sameGraph(before,{...after,links:after.links.filter(link=>!exact(link))}))
+        const preserved={...after,links:after.links.filter(link=>!exact(link))};
+        const targetBefore=before.nodes.find(node=>node.ref.node_id===target);
+        // Auto-labelled Join changes its title when the second input is connected.
+        if (added.length===1 && targetBefore.type==='transform.join_data' && input_port===1) {
+          preserved.nodes=after.nodes.map(node=>node.ref.node_id===target?{...node,label:targetBefore.label}:node);
+          preserved.native_bindings=after.native_bindings.map(node=>node.node_id===target?{...node,label:nodes[1].tid}:node);
+        }
+        if (!sameGraph(before,preserved))
           throw Error('An unrelated part of the diagram changed');
         remaining();
-        const native=await inspect(false).catch(()=>null);
+        const native=await inspect({nodes:nodesFor(after)}).catch(()=>null);
         if (added.length===1 && added[0].native_link_guid && native?.incoming.length===1 && native.incoming[0]===added[0].native_link_guid) {
           remaining();
-          return result('SUCCEEDED');
+          return await finish(result('SUCCEEDED'));
         }
       }
       await page.waitForTimeout(Math.min(80,remaining()));
     }
   } catch (error) {
     if (held && binding) {
+      let released=false;
       try {
         const cancelled=await binding.evaluate(original=>{
           const {root,graph,diagram,source,handler,gesture}=original;
@@ -191,16 +279,26 @@ async function connectScenarioPorts(page,task,readGraph,sameGraph,readValidation
           };
           return true;
         });
-        if (cancelled) await page.mouse.up();
+        if (cancelled) {
+          await page.mouse.up();
+          released=true;
+        }
       } catch {
         // An interrupted cancellation still leaves the original receipt pending.
       } finally {
-        await binding.evaluate(original=>original.finishRelease?.()).catch(()=>{});
+        await binding.evaluate(original=>original.finishRelease?.()).then(()=>{if (released) held=false;}).catch(()=>{});
       }
     }
-    return result(effectPossible?'AMBIGUOUS':'NOT_APPLIED',{
-      code:effectPossible?'SCENARIO_LINK_UNCONFIRMED':'SCENARIO_LINK_PREFLIGHT', message:String(error.message).slice(0,240),
-    });
+    const message=String(error.message).slice(0,200);
+    const noDrop=!held && !dropStarted && (rejected || inputAdded);
+    const unchanged=noDrop && dragStarted && await read().then(async after=>
+      sameGraph(before,after) && !(await inspect()).incoming.length).catch(()=>false);
+    if (inputAdded && (!dragStarted || unchanged))
+      return await finish(result('AMBIGUOUS',{code:'SCENARIO_LINK_INPUT_ADDED',message:'Input added; link not created. '+message},true));
+    if (rejected && unchanged) effectPossible=false;
+    return await finish(result(effectPossible?'AMBIGUOUS':'NOT_APPLIED',{
+      code:effectPossible?'SCENARIO_LINK_UNCONFIRMED':rejected?'SCENARIO_LINK_REJECTED':'SCENARIO_LINK_PREFLIGHT',message,
+    }));
   } finally {
     if (binding) {
       await binding.evaluate(value=>value.stopObservingPress?.()).catch(()=>{});
@@ -209,7 +307,7 @@ async function connectScenarioPorts(page,task,readGraph,sameGraph,readValidation
   }
 }
 
-function inspectScenarioPorts({task,nodes,geometry,capture,binding,drop}) {
+function inspectScenarioPorts({task,nodes,geometry,capture,binding,drop,captureViewport,reveal,adding,checkAdd}) {
   const {request}=task, prep=globalThis.__loginomDockPreparationV1, app=globalThis.bg?.app;
   const receipt=prep?.receipts?.get(task.sourceOperation), owner=receipt?.stepSession;
   const workflow=receipt?.stepWorkflowNode??receipt?.nodeTargetWorkflowNode;
@@ -234,7 +332,9 @@ function inspectScenarioPorts({task,nodes,geometry,capture,binding,drop}) {
   const form=model.FView?.el?.dom;
   const handler=graph.connectionHandler;
   const delegation=diagram.FHandlers?.FConnectionHandler?.FDelegationHandler;
-  if (binding) {
+  if ((capture || checkAdd || drop) && diagram.FLinks.FCollection.length>=400)
+    throw Error('The active diagram has reached the 400-link limit');
+  if (binding && !reveal) {
     const [activeTab,...otherTabs]=exact(request.workflow_ref.tab_tid);
     const [root,...otherRoots]=exact(prefix+';ModelForm;cmpDiagram');
     if (binding.prep!==prep || binding.receipt!==receipt || binding.owner!==owner || binding.workflow!==workflow
@@ -259,7 +359,7 @@ function inspectScenarioPorts({task,nodes,geometry,capture,binding,drop}) {
   const windowSelector='[role="dialog"],[role="alertdialog"],[aria-modal="true"],.x-window,.bg-dialog,.x-mask-msg,[data-tid$=";WizrdMCF"]';
   const blockers=[...document.querySelectorAll(windowSelector+',.bg-mask-message')].filter(activeBlocker);
   // Loginom marks the ModelForm element itself while refreshing its graph.
-  if (binding && (binding.maskSeen || blockers.includes(form))) {
+  if (binding && !reveal && (binding.maskSeen || blockers.includes(form))) {
     const forms=exact(prefix+';ModelForm');
     if (forms.length!==1 || forms[0]!==form || !form.isConnected || !form.contains(graph.container))
       throw Error('The active ModelForm mask owner changed');
@@ -270,18 +370,42 @@ function inspectScenarioPorts({task,nodes,geometry,capture,binding,drop}) {
   }
   if (blockers.length)
     throw Error('Close the Studio dialog before linking table ports');
-  const bind=(endpoint,kind,direction)=>{
-    const tid=prefix+';Graph;'+endpoint.tid+';'+direction+'_Data-0';
+  if (captureViewport) {
+    const root=graph.container, view=graph.view, {scale,translate}=view;
+    const scroll={x:root.scrollLeft,y:root.scrollTop};
+    if (![scale,translate?.x,translate?.y,scroll.x,scroll.y].every(Number.isFinite) || scale<=0)
+      throw Error('The original viewport is unavailable');
+    const translation={x:translate.x,y:translate.y};
+    const original={root,graph,view,changed:false};
+    original.restore=()=>{
+      if (!original.changed) return true;
+      if (root.ownerDocument!==document || main.Items.Workspace.getActiveTab()!==tab || tab.Controller?.Node?.data?.node!==workflow
+        || tab.Controller.FController!==model || model.FDiagram!==diagram || diagram.FmxGraph!==graph
+        || graph.container!==root || graph.view!==view || !root.isConnected || graph.isMouseDown) return false;
+      if (view.scale!==scale || view.translate.x!==translation.x || view.translate.y!==translation.y) {
+        if (typeof view.scaleAndTranslate==='function') view.scaleAndTranslate(scale,translation.x,translation.y);
+        else view.setScale(scale);
+      }
+      root.scrollLeft=scroll.x;
+      root.scrollTop=scroll.y;
+      return view.scale===scale && view.translate.x===translation.x && view.translate.y===translation.y
+        && root.scrollLeft===scroll.x && root.scrollTop===scroll.y;
+    };
+    return original;
+  }
+  const bind=(endpoint,kind,direction,add=false)=>{
+    const tid=prefix+';Graph;'+endpoint.tid+';'+(add?'Input_Add':direction+'_Data-'+endpoint.index);
     const owners=diagram.FNodes.FCollection.filter(node=>node.FGuid===endpoint.id);
     const node=owners[0];
     const drawings=[...graph.container.querySelectorAll('[data-tid='+JSON.stringify(tid)+']')];
     const matches=owners.length===1 && node.FLocked!==true ? node.FPorts.flatMap(group=>group.FCollection).filter(port=>{
-      if (port.parent!==node || port.FCell?.parent!==node.FCell || port.FType!==kind || port.FSubType!==1) return false;
+      if (port.parent!==node || port.FCell?.parent!==node.FCell || port.FType!==kind || port.FSubType!==(add?10:1)
+        || (!add && (!port.FGuid || !port.data))) return false;
       if (graph.view.getState(port.FCell)?.shape?.node===drawings[0]) return true;
       // Hover can replace a port's SVG. The complete graph reader verifies
       // the alternate drawing against the original native cell.
       const cached=receipt.nodeTargetPortIdentities?.get(port);
-      return cached?.tid===tid && cached.graph===graph && cached.node===node && cached.cell===port.FCell
+      return !add && cached?.tid===tid && cached.graph===graph && cached.node===node && cached.cell===port.FCell
         && cached.guid===port.FGuid && cached.data===port.data;
     }) : [];
     if (matches.length!==1 || drawings.length!==1)
@@ -289,7 +413,37 @@ function inspectScenarioPorts({task,nodes,geometry,capture,binding,drop}) {
     const port=matches[0];
     return {node,port,cell:port.FCell,guid:port.FGuid,data:port.data,drawing:drawings[0]};
   };
-  const source=bind(nodes[0],1,'Output'), target=bind(nodes[1],0,'Input');
+  const endpoints=()=>[bind(nodes[0],1,'Output'),bind(nodes[1],0,'Input',adding)];
+  if (reveal) {
+    const root=graph.container, view=graph.view;
+    if (binding?.root!==root || binding.graph!==graph || binding.view!==view || graph.isMouseDown || handler?.first)
+      throw Error('The viewport changed before revealing the ports');
+    const canvas=root.getBoundingClientRect();
+    const left=Math.max(canvas.x,0)+3, top=Math.max(canvas.y,0)+3;
+    const right=Math.min(canvas.x+canvas.width,innerWidth)-3, bottom=Math.min(canvas.y+canvas.height,innerHeight)-3;
+    const bounds=()=>{
+      const [source,target]=endpoints();
+      const boxes=(adding?[target]:[source,target]).map(({drawing})=>drawing.getBoundingClientRect());
+      return {x1:Math.min(...boxes.map(b=>b.x)),x2:Math.max(...boxes.map(b=>b.x+b.width)),
+        y1:Math.min(...boxes.map(b=>b.y)),y2:Math.max(...boxes.map(b=>b.y+b.height))};
+    };
+    let {x1,x2,y1,y2}=bounds();
+    const minScale=0.3855432894295314;
+    if ((x2-x1>right-left || y2-y1>bottom-top) && view.scale>minScale) {
+      binding.changed=true;
+      view.setScale(minScale);
+      ({x1,x2,y1,y2}=bounds());
+    }
+    const x=x1<left?x1-left:Math.max(0,x2-right);
+    const y=y1<top?y1-top:Math.max(0,y2-bottom);
+    if (x || y) {
+      binding.changed=true;
+      root.scrollLeft+=x;
+      root.scrollTop+=y;
+    }
+  }
+  const [source,target]=endpoints();
+  if (checkAdd && (graph.isMouseDown || handler?.first)) throw Error('The diagram is busy before Input_Add');
   const incoming=(target.cell.edges??[]).map(cell=>{
     const links=diagram.FLinks.FCollection.filter(link=>link.FCell===cell);
     if (links.length!==1 || !links[0].FGuid || cell.target!==target.cell) throw Error('The input link identity is unavailable');
@@ -301,10 +455,9 @@ function inspectScenarioPorts({task,nodes,geometry,capture,binding,drop}) {
     // The verified drag's selected icon can sit directly over the bound input.
     if (hit && dragIcon?.contains(hit))
       hit=document.elementsFromPoint(x,y).find(element=>!dragIcon.contains(element));
-    if (!visible(drawing) || !hit || !drawing.contains(hit)) throw Error('Both table ports must be visible and reachable');
-    return {x,y};
+    return visible(drawing) && hit && drawing.contains(hit)?{x,y}:null;
   };
-  if (binding) {
+  if (binding && !reveal) {
     const samePort=(original,current)=>original.node===current.node && original.port===current.port
       && original.cell===current.cell && original.guid===current.guid && original.data===current.data;
     if (!samePort(binding.source,source) || !samePort(binding.target,target) || incoming.length)
@@ -314,10 +467,11 @@ function inspectScenarioPorts({task,nodes,geometry,capture,binding,drop}) {
         || diagram.FValidatedConnectionsCache?.FCache?.[source.cell.id]?.[target.cell.id]!==true)
         throw Error('The exact table target is not ready');
       const current=point(target,handler.currentState?.cell===target.cell?handler.selectedIcon?.node:null);
+      if (!current) throw Error('Both table ports must be visible and reachable');
       if (current.x!==drop.x || current.y!==drop.y) throw Error('The exact table target is not ready');
     }
   }
-  const ports={incoming,...(geometry?{source:point(source),target:point(target)}:{})};
+  const ports={incoming,...(geometry?{source:adding?null:point(source),target:point(target)}:{})};
   if (!capture) return ports;
   const original={prep,receipt,owner,workflow,tab,model,diagram,graph,form,root:graph.container,handler,source,target,ports};
   if (graph.isMouseDown || handler?.first || typeof handler?.mouseDown!=='function' || typeof handler.fireEvent!=='function')

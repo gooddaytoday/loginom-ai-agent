@@ -15,7 +15,7 @@ const request = {
 const workflow_ref = {workflow_id:'workflow', prefix:'MF;TF', tab_tid:'tab', navigation_path:[]};
 const edge = {source:'sorting', output:0, target:'filter', input:0};
 
-function fixture(links = [], {postDropReadFailures=0,postDropInspectFailures=0} = {}) {
+function fixture(links = [], {postDropReadFailures=0,postDropInspectFailures=0,connection=edge,rename=false} = {}) {
   const metadata = {
     workspaceReady:true, sessionId:'session', workflowRef:workflow_ref,
     workspacePreparation:{operation_id:'open', state:{
@@ -42,7 +42,11 @@ function fixture(links = [], {postDropReadFailures=0,postDropInspectFailures=0} 
     mouse:{
       move:async()=>{},
       down:async()=>gestures.push('down'),
-      up:async()=>{gestures.push('up'); graph.links = [...graph.links, {...edge,native_link_guid:'added'}];},
+      up:async()=>{
+        gestures.push('up');
+        graph.links = [...graph.links, {...connection,native_link_guid:'added'}];
+        if (rename) graph.nodes[1].label=graph.native_bindings[1].label='Левое';
+      },
     },
     waitForTimeout:async ms=>{now+=ms;},
     evaluateHandle:async (inspect,args)=>{
@@ -51,19 +55,24 @@ function fixture(links = [], {postDropReadFailures=0,postDropInspectFailures=0} 
     },
     evaluate:async (_read,args)=>{
       if (args.types) {
+        if (graph.links.length>400) throw Error('Graph link bound exceeded');
         if (gestures.includes('up') && postDropReadFailures>0) {
           postDropReadFailures--;
           throw Error('Graph read interrupted after drop');
         }
         return structuredClone(graph);
       }
-      if (args.context) return {state:'ready',point:target,target_ready:true};
+      if (args.context) {
+        assert.equal(args.parameters.source_port.index,graph.native_bindings[0].outputs[connection.output]);
+        assert.equal(args.parameters.target_port.index,graph.native_bindings[1].inputs[connection.input]);
+        return {state:'ready',point:target,target_ready:true};
+      }
       if (!args.geometry && gestures.includes('up') && postDropInspectFailures>0) {
         postDropInspectFailures--;
         throw Error('Native link inspection interrupted after drop');
       }
       return {source:{x:50,y:40},target,
-        incoming:graph.links.filter(link=>link.target===edge.target).map(link=>link.native_link_guid)};
+        incoming:graph.links.filter(link=>link.target===connection.target && link.input===connection.input).map(link=>link.native_link_guid)};
     },
   };
   const runtime = createActionRuntime({
@@ -77,6 +86,8 @@ function fixture(links = [], {postDropReadFailures=0,postDropInspectFailures=0} 
 test('a prepared user workflow can link existing table ports with one drag and graph readback', async ()=>{
   const op = findStudioOp('dock_scenario_link');
   assert.ok(op?.enabled({userProfile:true}), 'user profile has no link-only Studio operation');
+  assert.ok(op.tool.description.length<=500);
+  assert.ok(Buffer.byteLength(JSON.stringify(op.tool.inputSchema))<=20_000);
   const {runtime,gestures,graph} = fixture();
   const result = await runtime.runStudioOp(op,request);
   assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
@@ -95,6 +106,64 @@ test('a different existing connection on table input 0 is preserved', async ()=>
   assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
   assert.equal(result.effect_possible,false);
   assert.deepEqual(graph.links,[taken]);
+  assert.deepEqual(gestures,[]);
+});
+
+for (const count of [399,400]) test('checks the '+count+'-link graph before a new link gesture', async ()=>{
+  const links=Array.from({length:count},(_,i)=>({source:'n-'+i,output:0,target:'another-node',input:i,native_link_guid:'existing-'+i}));
+  const {runtime,gestures,graph}=fixture(links);
+  const result=await runtime.runStudioOp(findStudioOp('dock_scenario_link'),request);
+  assert.equal(result.status,count===399?'SUCCEEDED':'NOT_APPLIED',JSON.stringify(result));
+  assert.equal(result.effect_possible,count===399);
+  assert.equal(graph.links.length,400);
+  assert.deepEqual(gestures,count===399?['down','up']:[]);
+});
+
+test('the exact existing link is still recognized at the graph limit', async ()=>{
+  const links=Array.from({length:399},(_,i)=>({source:'n-'+i,output:0,target:'another-node',input:i,native_link_guid:'existing-'+i}));
+  const {runtime,gestures}=fixture([...links,{...edge,native_link_guid:'exact'}]);
+  const result=await runtime.runStudioOp(findStudioOp('dock_scenario_link'),request);
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.effect_possible,false);
+  assert.deepEqual(gestures,[]);
+});
+
+test('an existing return path is refused before a gesture could create a cycle', async ()=>{
+  const links=[{source:'filter',output:0,target:'middle',input:0,native_link_guid:'first'},
+    {source:'middle',output:0,target:'sorting',input:0,native_link_guid:'second'}];
+  const {runtime,gestures,graph}=fixture(links);
+  const result=await runtime.runStudioOp(findStudioOp('dock_scenario_link'),request);
+  assert.equal(result.status,'NOT_APPLIED');
+  assert.equal(result.effect_possible,false);
+  assert.match(result.error.message,/cycle/);
+  assert.deepEqual(gestures,[]);
+  assert.deepEqual(graph.links,links);
+});
+
+test('links logical ports with different native indexes and follows Join by GUID after auto-renaming', async ()=>{
+  const connection={...edge,output:1,input:1};
+  const first={...edge,source:'another-source',native_link_guid:'first'};
+  const {runtime,gestures,graph}=fixture([first],{connection,rename:true});
+  Object.assign(graph.nodes[1],{type:'transform.join_data',label:'Слияние',inputs:[0,1]});
+  Object.assign(graph.native_bindings[1],{label:'Слияние',inputs:[0,2]});
+  graph.nodes[0].outputs=[0,1];
+  graph.native_bindings[0].outputs=[0,3];
+  const op=findStudioOp('dock_scenario_link');
+  const result=await runtime.runStudioOp(op,{...request,output_port:1,input_port:1});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.output.input_port,1);
+  assert.equal(result.output.output_port,1);
+  assert.equal(graph.nodes[1].label,'Левое');
+  assert.deepEqual(graph.links,[first,{...connection,native_link_guid:'added'}]);
+  assert.deepEqual(gestures,['down','up']);
+});
+
+test('a tree port is refused before a table link gesture', async ()=>{
+  const {runtime,gestures,graph}=fixture();
+  graph.native_bindings[1].input_kinds=['tree'];
+  const result=await runtime.runStudioOp(findStudioOp('dock_scenario_link'),request);
+  assert.equal(result.status,'NOT_APPLIED');
+  assert.equal(result.effect_possible,false);
   assert.deepEqual(gestures,[]);
 });
 
@@ -148,6 +217,7 @@ const disconnects=['press','ready','press with replacement','ready with replacem
   'press with programmatic','press with duplicate','press with synthetic'];
 for (const direction of ['enter','leave']) for (const windowState of [
   'hidden picker','temporary ModelForm mask','owned target icon','foreign target icon',...disconnects,...Object.keys(maskFailures),
+  'scrolled','zoomed','zoomed with foreign target icon','rejected link','appended input','appended input with rejected link',
   'open picker','unowned picker','.x-window','[role="alertdialog"]','[aria-modal="true"]','.bg-dialog',
 ]) {
   test('linking after '+direction+' on a package opened through the file picker ('+windowState+')', async ()=>{
@@ -155,9 +225,12 @@ for (const direction of ['enter','leave']) for (const windowState of [
     const [phase,foreignStart] = windowState.split(' with ');
     const disconnectAt = disconnects.includes(windowState)?phase:null;
     const replaceDrag = foreignStart==='replacement';
-    const targetIcon=windowState.endsWith('target icon')?windowState.split(' ')[0]:null;
+    const targetIcon=windowState.endsWith('target icon')?windowState.split(' ').at(-3):null;
+    const linkViewport=windowState==='scrolled'?'scroll':windowState.startsWith('zoomed')?'zoom':null;
+    const appendInput=windowState.startsWith('appended input');
+    const rejectLink=windowState.endsWith('rejected link');
     const browser = nestedWorkspacePage({tablePorts:true,linkMask,disconnectAt,replaceDrag,
-      dragStart:replaceDrag?undefined:foreignStart,targetIcon});
+      dragStart:replaceDrag?undefined:foreignStart,targetIcon,linkViewport,appendInput,rejectLink});
     const op = findStudioOp('dock_scenario_link');
     const loginomUrl = 'https://app.loginom.ai/app/';
     const navigate = (ref,operationId) => browser.execute(makeWorkspacePrepareCode({
@@ -173,7 +246,8 @@ for (const direction of ['enter','leave']) for (const windowState of [
         workspacePreparation:{operation_id:state.operation_id,state}}, loginomUrl},
       execute:async code=>structuredClone(await browser.execute(code)),
     });
-    const linkRequest = state => ({...request,document_id:state.document_id,workflow_id:state.workflow_ref.workflow_id});
+    const linkRequest = state => ({...request,document_id:state.document_id,workflow_id:state.workflow_ref.workflow_id,
+      ...(appendInput?{input_port:1,add_input:true}:{})});
     const entered = await navigate(browser.ref,'enter');
     assert.equal(entered.status,'READY',JSON.stringify(entered));
     const state = direction==='enter'?entered:await navigate(entered.workflow_ref,'leave');
@@ -192,7 +266,7 @@ for (const direction of ['enter','leave']) for (const windowState of [
 
     if (windowState==='open picker') browser.pickerComponent.hidden=false;
     if (windowState==='unowned picker') delete browser.receipt.openDialogElement;
-    if (!disconnectAt && !linkMask && !targetIcon && !windowState.endsWith('picker')) browser.windows.push({
+    if (!disconnectAt && !linkMask && !targetIcon && !linkViewport && !appendInput && !rejectLink && !windowState.endsWith('picker')) browser.windows.push({
       selector:windowState,
       closest:()=>null,
       getBoundingClientRect:()=>({x:300,y:200,width:240,height:180}),
@@ -201,7 +275,15 @@ for (const direction of ['enter','leave']) for (const windowState of [
     const runtime = preparedRuntime(state);
     const originalSession=browser.recovery().session;
     const originalLinks=browser.rawLinks();
+    const originalViewport=browser.viewport();
     const result = await runtime.runStudioOp(op,linkRequest(state));
+    if (linkViewport) {
+      const zoomed=linkViewport==='zoom';
+      assert.deepEqual(browser.views,zoomed?[0.3855432894295314,originalViewport.scale]:[],JSON.stringify(result));
+      assert.notEqual(browser.pressViewport().x,originalViewport.x);
+      assert.equal(browser.pressViewport().scale,zoomed?0.3855432894295314:originalViewport.scale);
+      assert.deepEqual(browser.viewport(),originalViewport);
+    }
     assert.equal(browser.pressObservationStopped(),true);
     if (disconnectAt) {
       assert.deepEqual(browser.recovery(),{open:true,declined:false,session:originalSession});
@@ -218,7 +300,34 @@ for (const direction of ['enter','leave']) for (const windowState of [
     }
     if (maskFailures[windowState]) browser.clearLinkBlockers();
     const after = structuredClone(await read());
-    assert.equal(browser.clicks(),clicks);
+    assert.equal(browser.clicks(),clicks+Number(appendInput));
+    if (appendInput || rejectLink) {
+      const target=after.nodes.find(node=>node.ref.node_id==='filter');
+      assert.deepEqual(target.inputs,appendInput?[0,1]:[0]);
+      assert.deepEqual(browser.gestures,rejectLink?['down','cancel','up']:['down','up']);
+      assert.equal(result.status,rejectLink?appendInput?'AMBIGUOUS':'NOT_APPLIED':'SUCCEEDED',JSON.stringify(result));
+      assert.equal(result.effect_possible,appendInput);
+      if (rejectLink) {
+        assert.deepEqual(after.links,before.links);
+        assert.equal(result.cleanup_complete,true);
+        assert.match(result.error.message,/Studio rejected/);
+        if (appendInput) {
+          assert.equal(result.error.code,'SCENARIO_LINK_INPUT_ADDED');
+          assert.deepEqual(result.output,{input_port:1,port_added:true,link_created:false});
+          assert.equal((await runtime.inspect({operationId:request.operation_id})).output.state,'pending');
+          await assert.rejects(runtime.runStudioOp(op,{...linkRequest(state),operation_id:'retry-link'}),/pending Dock operation/);
+        }
+      } else {
+        assert.equal(result.output.input_port,1);
+        const guid=direction==='enter'?'link-inner':'link-outer';
+        assert.deepEqual(after.links.find(link=>link.native_link_guid===guid),{...edge,input:1,native_link_guid:guid});
+        assert.deepEqual(after.links.filter(link=>link.native_link_guid!==guid),before.links);
+        assert.equal((await runtime.runStudioOp(op,{...linkRequest(state),operation_id:'existing-link'})).status,'SUCCEEDED');
+      }
+      assert.deepEqual(await runtime.runStudioOp(op,linkRequest(state)),result);
+      assert.equal(browser.clicks(),clicks+Number(appendInput));
+      return;
+    }
     if (maskFailures[windowState] || targetIcon==='foreign') {
       assert.equal(browser.maskShown(),Boolean(linkMask));
       assert.equal(result.status,'AMBIGUOUS',JSON.stringify(result));
@@ -231,7 +340,7 @@ for (const direction of ['enter','leave']) for (const windowState of [
       assert.deepEqual(browser.gestures,windowState==='gesture changed'?['down']:['down','cancel','up']);
       return;
     }
-    if (windowState!=='hidden picker' && !linkMask && !targetIcon) {
+    if (windowState!=='hidden picker' && !linkMask && !targetIcon && !linkViewport) {
       assert.deepEqual({
         status:result.status, gestures:browser.gestures, graphUnchanged:isDeepStrictEqual(after,before),
       },{status:'NOT_APPLIED',gestures:[],graphUnchanged:true});
@@ -251,7 +360,10 @@ for (const direction of ['enter','leave']) for (const windowState of [
     assert.equal(next.status,'SUCCEEDED');
     assert.equal((await runtime.inspect({operationId:'next-link'})).output.state,'resolved');
     assert.deepEqual(structuredClone(await read()),after);
-    assert.deepEqual(structuredClone(browser.moves),[[20,20],[60,20,{steps:16}]]);
+    if (linkViewport) {
+      assert.equal(browser.moves.length,2);
+      assert.ok(browser.moves.every(([x,y])=>x>=100 && x<1000 && y>=100 && y<700));
+    } else assert.deepEqual(structuredClone(browser.moves),[[20,20],[60,20,{steps:16}]]);
     assert.deepEqual(browser.gestures,['down','up']);
   });
 }
