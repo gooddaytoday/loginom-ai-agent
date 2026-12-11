@@ -20,6 +20,7 @@ import {CallToolRequestSchema,ListToolsRequestSchema} from '@modelcontextprotoco
 import {createBridge} from '../lib/bridge.mjs';
 import {createArtifactStore} from '../lib/artifacts.mjs';
 import {createActionRuntime} from '../lib/executor.mjs';
+import {closeManagedResources} from '../../src/managed-resources-close.mjs';
 
 const op=findStudioOp('dock_derived_component');
 const origin='https://studio.example';
@@ -29,12 +30,17 @@ const canvasTid='MF;TF;ModelForm;cmpDiagram';
 const create={kind:'create',node_id:'base',allow_execute:false,allow_derived:true};
 const request=(change,operation_id='lifecycle')=>({operation_id,document_id:'doc',workflow_id:'wf',change});
 
-function fixture({sourceClass,numberOfNodes=1,studioError=false,linked=false,ignoreRestore=false,badUpdate=false,badReset=false}={}) {
+function fixture({
+  sourceClass,numberOfNodes=1,studioError=false,linked=false,ignoreRestore=false,badUpdate=false,badReset=false,
+  baseDeletedNode=false,loseLocalNode=false,localLinkDeleted=false,restoreLocalLink=false,cliDraft=false,
+  scale=1,translate={x:0,y:0},
+}={}) {
   const gestures=[], dom=new Map(), components=new Map(), keyState=new Set();
   const box=(x=0,y=0,width=800,height=700)=>({x,y,left:x,top:y,width,height,right:x+width,bottom:y+height});
   const el=(id,rect=box())=>({id,isConnected:true,getBoundingClientRect:()=>rect,contains:e=>e?.id===id});
   const tab=el('tab');
   tab.classList={contains:name=>name==='x-tab-active'};
+  tab.getAttribute=name=>name==='data-tid'?workflowRef.tab_tid:null;
   dom.set('tab',tab);
   const canvas=el('canvas',box(260,30));
   let scroll=27, restoreFails=ignoreRestore;
@@ -87,10 +93,14 @@ function fixture({sourceClass,numberOfNodes=1,studioError=false,linked=false,ign
   const classes={GenericNode,GenericInheritedNode,ExecuteNode,LoopNode,ReferenceNode};
   const original=new classes[sourceClass??(linked?'GenericInheritedNode':'GenericNode')]('base');
   const instanceFilter=node('filter','local-filter','Old filter');
+  const formerBaseNode=node('removed-in-base','inherited-copy','Removed upstream');
+  const localNode=node('local-only','local-only-global','Local addition');
+  const instanceGroup=node('group','local-group','Group');
+  const oldNodes=[instanceFilter,...(baseDeletedNode?[formerBaseNode,localNode]:[]),...(localLinkDeleted?[instanceGroup]:[])];
   original.data={GlobalNodeID:'instance-global',Guid:'base',VendorModified:true,Vendor:derivedVendor,
-    Component:component(workflow([instanceFilter],[]))};
+    Component:component(workflow(oldNodes,[]))};
   const graph={
-    model:{updateLevel:0,contains:()=>true},view:{getState:()=>({x:10,y:15,width:32,height:32})},
+    model:{updateLevel:0,contains:()=>true},view:{scale,translate,getState:()=>({x:10,y:15,width:32,height:32})},
     container:canvas,getSelectionCells:()=>selection,setSelectionCells:cells=>{selection=cells;},getCellAt:()=>null,
   };
   let selection=[];
@@ -99,6 +109,10 @@ function fixture({sourceClass,numberOfNodes=1,studioError=false,linked=false,ign
     SelectItems:chosen=>{gestures.push('select');selection=chosen.map(n=>n.FCell);}};
   const field=value=>({getValue:()=>value,setValue:v=>{value=v;}});
   const closeForm=()=>dom.delete(formTid);
+  const formButton=(id,handler)=>({
+    el:{dom:{...el(id),click:handler}},
+    fireEvent:()=>{throw Error('Ext button events do not invoke the handler');},
+  });
   class ModelForm {
     GetOneSelectedNode() { return nodes.find(n=>selection.length===1 && selection[0]===n.FCell); }
     async OnDeriveModelNode() {
@@ -118,12 +132,12 @@ function fixture({sourceClass,numberOfNodes=1,studioError=false,linked=false,ign
       referring=vendorItem;
       const root=el('form');
       const fields={chbAllowExecNode:field(true),chbAllowDerivedNode:field(false),edtGUID:field('{vendor}'),
-        btnCancel:{fireEvent:()=>{gestures.push('cancel');referring=null;closeForm();}},
-        btnApply:{fireEvent:()=>{
+        btnCancel:formButton('cancel',()=>{gestures.push('cancel');referring=null;closeForm();}),
+        btnApply:formButton('apply',()=>{
           gestures.push('apply');
           referring.Vendor.Targets=Number(fields.chbAllowExecNode.getValue())+2*Number(fields.chbAllowDerivedNode.getValue());
           closeForm();
-        }},
+        }),
       };
       dom.set(formTid,root);
       components.set(root.id,{itemId:'frmConfigureDerivedVendorForm',el:{dom:root},down:key=>fields[key.slice(1)]});
@@ -131,7 +145,9 @@ function fixture({sourceClass,numberOfNodes=1,studioError=false,linked=false,ign
     async OnUpdateConfiguration() {
       gestures.push('mniUpdateConfiguration');
       const filter=node('filter','local-filter',badUpdate?'Old filter':'Filter v2'), group=node('group','local-group','Group');
-      original.data.Component=component(workflow([filter,group],[edge(filter,group)]));
+      const nextNodes=[filter,group,...(baseDeletedNode&&!loseLocalNode?[localNode]:[])];
+      const nextLinks=localLinkDeleted&&!restoreLocalLink?[]:[edge(filter,group)];
+      original.data.Component=component(workflow(nextNodes,nextLinks));
       original.data.VendorModified=false;
       scroll=140;
     }
@@ -170,17 +186,52 @@ function fixture({sourceClass,numberOfNodes=1,studioError=false,linked=false,ign
   const receipt={phase:'verified',workflowId:'wf',request:'{"session":"session"}',stepSession,tab,
     packageNode:pkg,boundPackagePath:null,nodeTargetWorkflowNode:tree};
   const state={id:'doc',receipts:new Map([['prepare',receipt]])};
+  const shutdown=[], saves={save:0,saveAs:0};
+  const map={FServerConnection:conn};
+  if (cliDraft) {
+    receipt.request=JSON.stringify({session:'session',intent:'new_draft'});
+    receipt.packageInventoryBefore=0;
+    Object.assign(pkg,{Package:{},DisplayName:'Fixture draft',HasRunningNodes:()=>false});
+    conn.Session.IsPackageModified=()=>true;
+    Object.assign(map,{
+      PackageNodes:{Count:1,Items:()=>pkg},HasRunningNodes:()=>false,
+      SavePackage:()=>{saves.save++;},SavePackageAs:()=>{saves.saveAs++;},
+      ClosePackage(target,...flags){
+        assert.equal(target,pkg);
+        assert.deepEqual(flags,[false,true]);
+        shutdown.push('close');
+        const message=el('save-message'), no=el('discard');
+        message.innerText='Сохранить изменения в пакете Fixture draft?';
+        message.getAttribute=()=> 'msgbox;cnt;cnt;cmp';
+        no.getAttribute=name=>name==='data-tid'?'msgbox;tlb;no':null;
+        dom.set('cli-save-prompt',message);dom.set('cli-discard',no);
+        return new Promise(resolve=>{no.click=()=>{
+          shutdown.push('discard');
+          dom.delete('cli-save-prompt');dom.delete('cli-discard');
+          map.PackageNodes.Count=0;
+          tab.isConnected=false;
+          resolve(true);
+        };});
+      },
+    });
+  }
   const controller={Node:{data:{node:tree}},FController:model};
   const context={
+    Map,
     document:{
-      querySelectorAll:selector=>selector.startsWith('[data-tid=') ? [dom.get(JSON.parse(selector.slice(10,-1)))].filter(Boolean)
-        : [dom.get(formTid),dom.get('msgbox')].filter(Boolean),
+      contains:element=>element?.isConnected===true,
+      querySelectorAll:selector=>{
+        if (selector.startsWith('[data-tid=')) return [dom.get(JSON.parse(selector.slice(10,-1)))].filter(Boolean);
+        if (selector.endsWith('cnt;cnt;cmp"]')) return [dom.get('cli-save-prompt')].filter(Boolean);
+        if (selector.endsWith('tlb;no"]')) return [dom.get('cli-discard')].filter(Boolean);
+        return [dom.get(formTid),dom.get('msgbox'),dom.get('cli-save-prompt')].filter(Boolean);
+      },
       elementFromPoint:x=>x<260?row:canvas,
     },
     location:{origin,pathname:'/app/'},getComputedStyle:()=>({visibility:'visible'}),innerWidth:1060,innerHeight:740,
     mx:{node:classes},Ext:{getCmp:id=>components.get(id)},SetOf:{in:(bit,mask)=>Boolean((1<<bit)&mask)},
     safeCast:async value=>value,
-    bg:{app:{Version:'7.4.2',ModelForm,Application:{FInstance:{FMainForm:{FMapTree:{FServerConnection:conn},
+    bg:{app:{Version:'7.4.2',ModelForm,Application:{FInstance:{FMainForm:{FMapTree:map,
       Items:{Workspace:{getActiveTab:()=>({Controller:controller})}}}}}},
       IBGModelGenericComponentEngine:{},IBGDerivedModelComponentVendor:{},TBGDerivedModelComponentTarget:{ctExecNode:0,ctDerivedNode:1},
       select:(value,fn)=>value && fn(value),selectAll:(value,fn)=>Array.from({length:value.Count},(_,i)=>fn(value.Items(i))),
@@ -189,13 +240,15 @@ function fixture({sourceClass,numberOfNodes=1,studioError=false,linked=false,ign
   };
   state.document=context.document;
   const vm=runInNewContext('globalThis',context);
-  let dragging=false, dropped=false;
+  let dragging=false, dropped=false, dropPoint;
   const page={
     evaluate:async (fn,data)=>structuredClone(await vm.eval('('+fn.toString()+')')(structuredClone(data))),
     waitForTimeout:async ()=>{},
     keyboard:{down:async key=>keyState.add(key),up:async key=>keyState.delete(key)},
-    mouse:{down:async()=>{dragging=true;dropped=false;},up:async()=>{dragging=false;},move:async x=>{
-      if (!dragging || dropped || x<260) return;
+    mouse:{down:async()=>{dragging=true;dropped=false;},up:async()=>{dragging=false;},move:async (x,y)=>{
+      if (!dragging || x<260) return;
+      dropPoint={x,y};
+      if (dropped) return;
       dropped=true;
       const mode=keyState.has('Control')?'derived':keyState.has('Shift')?'loop':'execute';
       gestures.push('drag:'+mode);
@@ -208,17 +261,35 @@ function fixture({sourceClass,numberOfNodes=1,studioError=false,linked=false,ign
   const metadata={workspaceReady:true,sessionId:'session',workflowRef,workspacePreparation:{operation_id:'prepare',
     state:{status:'READY',document_id:'doc',workflow_ref:workflowRef,package_ref:{read_only:false,path:null},loginom_account:'worker',
       target:{loginom_build:'7.4.2'}}}};
+  if (cliDraft) {
+    Object.assign(metadata.workspacePreparation,{attempted:true,identity:JSON.stringify({intent:'new_draft'})});
+    const prepared=metadata.workspacePreparation.state;
+    prepared.created_draft=true;
+    prepared.package_ref.persisted=false;
+    page.waitForFunction=async fn=>assert.ok(await page.evaluate(fn));
+    page.locator=selector=>{
+      const tid=JSON.parse(selector.slice(10,-1));
+      if (tid===workflowRef.tab_tid) return {waitFor:async({state})=>{
+        assert.equal(state,'detached');assert.equal(tab.isConnected,false);
+      }};
+      if (tid==='MF;cntMain;tlbMainToolbar;btnAvatar') return {click:async()=>shutdown.push('avatar'),isVisible:async()=>conn.Connected};
+      if (tid==='MF;AppMenuForm;p.h;p.t') return {innerText:async()=>conn.UserName};
+      if (tid==='MF;AppMenuForm;btnLogOut') return {click:async()=>{shutdown.push('logout');conn.Connected=false;}};
+      if (tid==='LoginForm;Login;edtUsername') return {locator:()=>({waitFor:async()=>assert.equal(conn.Connected,false)})};
+      throw Error('Unexpected shutdown locator: '+tid);
+    };
+  }
   const observe={action_key:'workspace.observe',action_revision:'1',operation_id:'read-ui',phase:'observed',status:'SUCCEEDED',
     effect_possible:false,error:null,trace:[],output:{origin,loginom_build:'7.4.2',authenticated:true,workflow_ref:workflowRef,ui:{elements:[]}}};
   const execute=async code=>code.includes('function workspaceUiCapability(')?observe:runInNewContext(code)(page);
-  return {metadata,gestures,page,openPorts,execute,get view(){return [canvas.scrollTop,canvas.scrollLeft,offset.y,accordion.collapsed,
+  return {metadata,gestures,page,openPorts,execute,shutdown,saves,get dropPoint(){return dropPoint;},get view(){return [canvas.scrollTop,canvas.scrollLeft,offset.y,accordion.collapsed,
     panelSection.collapsed,folderCollapsed,vendorSelection[0]?.data.vendorGuid];},allowRestore:()=>{restoreFails=false;},
     get mask(){return derivedVendor.Targets;},get scenario(){return original.data.Component.Engine.Model.WorkFlow;},
     runtime:createActionRuntime({pinned:{actions:new Map(),selectors:new Map()},
       studioWorkspace:{metadata,loginomUrl:origin+'/app/'},execute})};
 }
 
-test('SCN-36 commits both ConfigureDerivedVendorForm flags and verifies the native vendor',async()=>{
+test('SCN-37 applies both ConfigureDerivedVendorForm flags through the DOM button',async()=>{
   const f=fixture();
   const result=await f.runtime.runStudioOp(op,request(create));
   assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
@@ -229,7 +300,7 @@ test('SCN-36 commits both ConfigureDerivedVendorForm flags and verifies the nati
 });
 
 for (const sourceClass of ['LoopNode','ExecuteNode','ReferenceNode']) {
-  test('SCN-36 refuses '+sourceClass+' before any gesture',async()=>{
+  test('SCN-37 refuses '+sourceClass+' before any gesture',async()=>{
     const f=fixture({sourceClass});
     const result=await f.runtime.runStudioOp(op,request(create));
     assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
@@ -241,7 +312,7 @@ for (const sourceClass of ['LoopNode','ExecuteNode','ReferenceNode']) {
   });
 }
 
-test('SCN-36 closes the known Studio error without retaining a pending operation',async()=>{
+test('SCN-37 closes the known Studio error without retaining a pending operation',async()=>{
   const f=fixture({studioError:true});
   const result=await f.runtime.runStudioOp(op,request(create));
   assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
@@ -252,7 +323,7 @@ test('SCN-36 closes the known Studio error without retaining a pending operation
   assert.deepEqual(f.gestures,['select','derive','dismiss']);
 });
 
-test('recovery cancels the original unsubmitted form and verifies its native rollback',async()=>{
+test('recovery DOM-clicks Cancel on the original unsubmitted form and verifies its native rollback',async()=>{
   const f=fixture();
   const evaluate=f.page.evaluate;
   f.page.evaluate=(fn,args)=>{
@@ -274,7 +345,7 @@ test('recovery cancels the original unsubmitted form and verifies its native rol
 });
 
 for (const mode of ['execute','loop','derived']) {
-  test('SCN-37 drags '+mode+' from the derived palette, verifies its FGuid and restores the view',async()=>{
+  test('SCN-38 drags '+mode+' from the derived palette, verifies its FGuid and restores the view',async()=>{
     const f=fixture();
     const before=f.view;
     const result=await f.runtime.runStudioOp(op,request({kind:'instantiate',mode,vendor_id:'vendor'}));
@@ -287,7 +358,29 @@ for (const mode of ['execute','loop','derived']) {
   });
 }
 
-test('SCN-37 admits the 200th node and refuses the 201st before touching the view',async()=>{
+test('palette placement stays within model bounds when the canvas is zoomed, translated and scrolled',async()=>{
+  const f=fixture({scale:2,translate:{x:5,y:5}});
+  const result=await f.runtime.runStudioOp(op,request({kind:'instantiate',mode:'execute',vendor_id:'vendor'}));
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  const {x,y}=f.dropPoint;
+  const modelX=(x-260+13)/2-5, modelY=(y-30+27)/2-5;
+  assert.ok([modelX,modelY].every(value=>value>=64 && value<=10000),JSON.stringify({modelX,modelY}));
+});
+
+test('a pointer failure before the drag leaves the graph untouched and restores the palette',async()=>{
+  const f=fixture();
+  const before=f.view;
+  f.page.mouse.move=async()=>{throw Error('pointer unavailable');};
+  const result=await f.runtime.runStudioOp(op,request({kind:'instantiate',mode:'execute',vendor_id:'vendor'}));
+  assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+  assert.equal(result.effect_possible,false);
+  assert.equal(result.cleanup_complete,true);
+  assert.equal(f.runtime.hasUnsettledWork(),false);
+  assert.deepEqual(f.gestures,[]);
+  assert.deepEqual(f.view,before);
+});
+
+test('SCN-38 admits the 200th node and refuses the 201st before touching the view',async()=>{
   const instantiate={kind:'instantiate',mode:'derived',vendor_id:'vendor'};
   const f=fixture({numberOfNodes:199});
   const result=await f.runtime.runStudioOp(op,request(instantiate));
@@ -301,7 +394,7 @@ test('SCN-37 admits the 200th node and refuses the 201st before touching the vie
   assert.deepEqual(f.gestures,['drag:derived']);
 });
 
-test('SCN-37 protects the uniquely identified native IsDerived socket',async()=>{
+test('SCN-36 protects the uniquely identified native IsDerived socket',async()=>{
   const f=fixture();
   f.openPorts();
   const run=name=>f.runtime.runStudioOp(op,request({kind:'delete_socket',direction:'input',name},name));
@@ -317,7 +410,7 @@ test('SCN-37 protects the uniquely identified native IsDerived socket',async()=>
 const update={kind:'update',node_id:'base',locally_deleted_node_ids:['sort']};
 const reset={kind:'reset',node_id:'base',removed_nodes:[{node_id:'sort',previous_global_node_id:'deleted-global'}]};
 
-test('SCN-38 and SCN-39 preserve the deletion on Update and restore its FGuid with a new GlobalNodeID on Reset',async()=>{
+test('SCN-36 and SCN-39 preserve the deletion on Update and restore its FGuid with a new GlobalNodeID on Reset',async()=>{
   const f=fixture({linked:true});
   const initial=f.view;
   const updated=await f.runtime.runStudioOp(op,request(update,'update'));
@@ -335,9 +428,38 @@ test('SCN-38 and SCN-39 preserve the deletion on Update and restore its FGuid wi
   assert.deepEqual(f.view,initial);
 });
 
-for (const [option,change] of [['badUpdate',update],['badReset',reset]]) {
-  test('the native completion alone cannot prove '+change.kind,async()=>{
-    const f=fixture({linked:true,[option]:true});
+test('Update removes a child deleted in the base and preserves a locally added child',async()=>{
+  const f=fixture({linked:true,baseDeletedNode:true});
+  f.page.waitForTimeout=async()=>{throw Error('test verification deadline');};
+  const result=await f.runtime.runStudioOp(op,request({...update,base_deleted_node_ids:['removed-in-base']}));
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  const {Nodes}=f.scenario;
+  assert.deepEqual(Array.from({length:Nodes.Count},(_,i)=>Nodes.Items(i).Guid),['filter','group','local-only']);
+  assert.equal(f.runtime.hasUnsettledWork(),false);
+});
+
+const updateWithDeletedLink={...update,locally_deleted_links:[{
+  source_node_id:'filter',source_port_id:'out',target_node_id:'group',target_port_id:'in',
+}]};
+
+test('Update preserves a locally deleted inherited link between surviving nodes',async()=>{
+  const f=fixture({linked:true,localLinkDeleted:true});
+  f.page.waitForTimeout=async()=>{throw Error('test verification deadline');};
+  const result=await f.runtime.runStudioOp(op,request(updateWithDeletedLink));
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(f.scenario.Nodes.Count,2);
+  assert.equal(f.scenario.Links.Count,0);
+  assert.equal(f.runtime.hasUnsettledWork(),false);
+});
+
+for (const [scenario,options,change] of [
+  ['Update left the old label',{badUpdate:true},update],
+  ['Update lost a local node',{baseDeletedNode:true,loseLocalNode:true},{...update,base_deleted_node_ids:['removed-in-base']}],
+  ['Update recreated the locally deleted link',{localLinkDeleted:true,restoreLocalLink:true},updateWithDeletedLink],
+  ['Reset reused the removed node identity',{badReset:true},reset],
+]) {
+  test('native completion is insufficient when '+scenario,async()=>{
+    const f=fixture({linked:true,...options});
     f.page.waitForTimeout=async()=>{throw Error('test verification deadline');};
     const result=await f.runtime.runStudioOp(op,request(change));
     assert.equal(result.status,'AMBIGUOUS',JSON.stringify(result));
@@ -346,10 +468,8 @@ for (const [option,change] of [['badUpdate',update],['badReset',reset]]) {
   });
 }
 
-test('the MCP route inspects, observes and recovers after view restoration fails, then closes the transport without saving',async t=>{
+async function connectMcp(t,f,{cliDraft=false}={}) {
   const directory=await mkdtemp(join(tmpdir(),'studio-derived-'));
-  t.after(()=>rm(directory,{recursive:true,force:true}));
-  const f=fixture({linked:true,ignoreRestore:true});
   const release=JSON.parse(await readFile(new URL('../../../product/loginom-release.json',import.meta.url),'utf8'));
   const browser=new Server({name:'studio-fixture',version:'1'},{capabilities:{tools:{}}});
   browser.setRequestHandler(ListToolsRequestSchema,async()=>({tools:[{name:'browser_run_code_unsafe',inputSchema:{type:'object'}}]}));
@@ -362,42 +482,66 @@ test('the MCP route inspects, observes and recovers after view restoration fails
   const metadata={...f.metadata,client:'test',clientRevision:'d'.repeat(64),skillRevision:'a'.repeat(64),
     targetIdentity:{loginom_build:'7.4.2'}};
   let bridge;
-  try {
-    await browser.connect(serverTransport);
-    bridge=await createBridge({mode:'executor-replay',resultProfile:'user-v1',bundledCatalog:true,
-      loginomUrl:origin+'/app/',stateDir:directory,actionManifestUri:release.actionManifestUri,
-      actionManifestSha256:release.actionManifestSha256},
-    {directory,metadata,artifactStore:await createArtifactStore({directory:join(directory,'input')}),save:async()=>{}},{browserTransport});
-    const [agentTransport,bridgeTransport]=InMemoryTransport.createLinkedPair();
-    await Promise.all([bridge.server.connect(bridgeTransport),client.connect(agentTransport)]);
-    const call=async(name,args)=>{
-      const result=await client.callTool({name,arguments:args});
-      assert.equal(result.isError,undefined,JSON.stringify(result));
-      return JSON.parse(result.content[0].text);
-    };
-    const pending=await call(op.tool.name,request(update));
-    assert.equal(pending.status,'AMBIGUOUS',JSON.stringify(pending));
-    assert.equal(pending.cleanup_complete,false);
-    assert.equal(f.view[0],140);
-    assert.equal(bridge.hasUnsettledWork(),true);
-    const inspected=await call('dock_operation_inspect',{operation_id:'lifecycle'});
-    assert.deepEqual(inspected.output.recovery_options,['accept_observed_state']);
-    f.allowRestore();
-    const observed=await call('dock_workspace_observe',{scope:'all'});
-    const proof=await call('dock_operation_recover',{operation_id:'lifecycle',strategy:'accept_observed_state',
-      recovery_operation_id:'recovery',observation_id:observed.output.observation_id});
-    assert.equal(proof.status,'SUCCEEDED',JSON.stringify(proof));
-    assert.equal(proof.cleanup_complete,true);
-    assert.equal(proof.output.package_saved,false);
-    assert.equal(f.view[0],27);
-    assert.equal(bridge.hasUnsettledWork(),false);
-    assert.deepEqual(f.gestures,['select','mniUpdateConfiguration']);
-    const closed=await bridge.close();
-    assert.equal(closed.browser_transport_closed,true);
-    assert.equal(closed.clipboard_leases_retained,0);
-  } finally {
-    await client.close();
-    await bridge?.close();
-    await browser.close();
-  }
+  t.after(async()=>{
+    try {
+      await client.close();
+      await bridge?.close();
+      await browser.close();
+    } finally {
+      await rm(directory,{recursive:true,force:true});
+    }
+  });
+  await browser.connect(serverTransport);
+  bridge=await createBridge({mode:'executor-replay',resultProfile:'user-v1',bundledCatalog:true,
+    loginomUrl:origin+'/app/',stateDir:directory,closeSavedPackageOnShutdown:cliDraft,actionManifestUri:release.actionManifestUri,
+    actionManifestSha256:release.actionManifestSha256},
+  {directory,metadata,artifactStore:await createArtifactStore({directory:join(directory,'input')}),save:async()=>{}},{browserTransport});
+  const [agentTransport,bridgeTransport]=InMemoryTransport.createLinkedPair();
+  await Promise.all([bridge.server.connect(bridgeTransport),client.connect(agentTransport)]);
+  const call=async(name,args)=>{
+    const result=await client.callTool({name,arguments:args});
+    assert.equal(result.isError,undefined,JSON.stringify(result));
+    return JSON.parse(result.content[0].text);
+  };
+  return {bridge,call};
+}
+
+test('the MCP route inspects, observes and recovers after view restoration fails',async t=>{
+  const f=fixture({linked:true,ignoreRestore:true});
+  const {bridge,call}=await connectMcp(t,f);
+  const pending=await call(op.tool.name,request(update));
+  assert.equal(pending.status,'AMBIGUOUS',JSON.stringify(pending));
+  assert.equal(pending.cleanup_complete,false);
+  assert.equal(f.view[0],140);
+  assert.equal(bridge.hasUnsettledWork(),true);
+  const inspected=await call('dock_operation_inspect',{operation_id:'lifecycle'});
+  assert.deepEqual(inspected.output.recovery_options,['accept_observed_state']);
+  f.allowRestore();
+  const observed=await call('dock_workspace_observe',{scope:'all'});
+  const proof=await call('dock_operation_recover',{operation_id:'lifecycle',strategy:'accept_observed_state',
+    recovery_operation_id:'recovery',observation_id:observed.output.observation_id});
+  assert.equal(proof.status,'SUCCEEDED',JSON.stringify(proof));
+  assert.equal(proof.cleanup_complete,true);
+  assert.equal(proof.output.package_saved,false);
+  assert.equal(f.view[0],27);
+  assert.equal(bridge.hasUnsettledWork(),false);
+  assert.deepEqual(f.gestures,['select','mniUpdateConfiguration']);
+  const closed=await bridge.close();
+  assert.equal(closed.browser_transport_closed,true);
+  assert.equal(closed.clipboard_leases_retained,0);
+});
+
+test('managed CLI closes the dirty draft after DOM Apply with zero Save and Save As calls',async t=>{
+  const f=fixture({cliDraft:true});
+  const {bridge,call}=await connectMcp(t,f,{cliDraft:true});
+  const result=await call(op.tool.name,request(create));
+  const closed=await bridge.close();
+  assert.equal(closed.package_cleanup?.status,'SUCCEEDED',JSON.stringify(closed));
+  await closeManagedResources({bridge},[]);
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(closed.package_cleanup.policy,'unsaved_draft');
+  assert.equal(closed.package_cleanup.unsaved_changes_discarded,true);
+  assert.equal(closed.package_cleanup.save_operation_id,null);
+  assert.deepEqual(f.shutdown,['close','discard','avatar','logout']);
+  assert.deepEqual(f.saves,{save:0,saveAs:0});
 });

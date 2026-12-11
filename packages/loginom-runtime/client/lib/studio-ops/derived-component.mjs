@@ -5,11 +5,13 @@ const bool = {type:'boolean'};
 const shape = (properties,required=Object.keys(properties)) => ({type:'object',additionalProperties:false,properties,required});
 const ids = {type:'array',items:id,maxItems:200,uniqueItems:true};
 const removed = {type:'array',items:shape({node_id:id,previous_global_node_id:id}),maxItems:200};
+const linkIds = shape({source_node_id:id,source_port_id:id,target_node_id:id,target_port_id:id});
 const modes = ['execute','loop','derived'];
 const variants = {
   create:shape({kind:{const:'create'},node_id:id,allow_execute:bool,allow_derived:bool}),
   instantiate:shape({kind:{const:'instantiate'},vendor_id:id,mode:{enum:modes}}),
-  update:shape({kind:{const:'update'},node_id:id,locally_deleted_node_ids:ids}),
+  update:shape({kind:{const:'update'},node_id:id,locally_deleted_node_ids:ids,base_deleted_node_ids:ids,
+    locally_deleted_links:{type:'array',items:linkIds,maxItems:400}},['kind','node_id','locally_deleted_node_ids']),
   reset:shape({kind:{const:'reset'},node_id:id,removed_nodes:removed},['kind','node_id']),
   delete_socket:shape({kind:{const:'delete_socket'},direction:{enum:['input','output']},name:text,rank:{type:'integer',minimum:0}},
     ['kind','direction']),
@@ -92,6 +94,7 @@ async function run(page,task,inStudio) {
           await page.mouse.move(from.x,from.y);
           await page.mouse.down();
           try {
+            await phase('startDrag');
             // Ext can start the drag on the first move and enter its drop target on the next.
             await page.mouse.move(to.x-4,to.y);
             await page.mouse.move(to.x,to.y);
@@ -256,11 +259,21 @@ async function inStudio({task,name}) {
       const base=await vendor.BaseComponent;
       const instance=await nativeSnapshot(await node.Component), expected=await nativeSnapshot(base);
       const deleted=change.kind==='update'?change.locally_deleted_node_ids.map(normalized):[];
+      const baseDeleted=new Set((change.base_deleted_node_ids??[]).map(normalized));
+      const deletedLinks=new Set((change.locally_deleted_links??[]).map(link=>JSON.stringify([
+        link.source_node_id,link.source_port_id,link.target_node_id,link.target_port_id,
+      ].map(normalized))));
       const removed=change.removed_nodes??[];
       const missing=id=>expected.nodes.has(id) && !instance.nodes.has(id);
       if (deleted.some(id=>!missing(id)) || removed.some(n=>!missing(normalized(n.node_id)))
+        || [...baseDeleted].some(id=>!instance.nodes.has(id) || expected.nodes.has(id))
+        || [...deletedLinks].some(edge=>{
+          const [from,,to]=JSON.parse(edge);
+          return !expected.edges.includes(edge) || instance.edges.includes(edge)
+            || !instance.nodes.has(from) || !instance.nodes.has(to);
+        })
         || new Set(removed.map(n=>normalized(n.node_id))).size!==removed.length) throw Error('DERIVED_BASELINE_CHANGED');
-      readback={base,expected,instance,deleted,removed,global:normalized(await node.GlobalNodeID)};
+      readback={base,expected,instance,deleted,baseDeleted,deletedLinks,removed,global:normalized(await node.GlobalNodeID)};
       if (!valid(readback.global)) throw Error('DERIVED_NODE_ID_UNAVAILABLE');
     }
     assertOwner();
@@ -305,9 +318,10 @@ async function inStudio({task,name}) {
     if (change.kind!=='create' || !entry.commandStarted || entry.applySent || entry.cancelSent || entry.commandPending) return;
     const owned=await ownedForm();
     const button=owned?.dialog.down('#btnCancel');
-    if (button && !button.disabled) {
+    const target=button?.el?.dom;
+    if (!button?.disabled && visible(target)) {
       entry.cancelSent=true;
-      button.fireEvent('click',button);
+      target.click();
     }
   };
 
@@ -350,16 +364,21 @@ async function inStudio({task,name}) {
     entry.effect=true;
     entry.commandPending=true;
     // Keep completion in the page even if the caller loses the browser reply.
-    const command=component.handler.call(model,component);
-    if (!command || typeof command.then!=='function') {
-      entry.effect=false;
-      entry.commandPending=false;
-      throw Error('DERIVED_COMMAND_REFUSED');
+    let observing=false;
+    try {
+      const command=component.handler.call(model,component);
+      if (!command || typeof command.then!=='function') {
+        entry.effect=false;
+        throw Error('DERIVED_COMMAND_REFUSED');
+      }
+      Promise.resolve(command).then(()=>{entry.commandDone=true;},error=>{
+        if (change.kind==='create' && /Создание производного компонента по данному узлу невозможно/.test(String(error?.message??error)))
+          entry.refusal='DERIVED_SOURCE_UNSUPPORTED';
+      }).finally(()=>{entry.commandPending=false;});
+      observing=true;
+    } finally {
+      if (!observing) entry.commandPending=false;
     }
-    Promise.resolve(command).then(()=>{entry.commandDone=true;},error=>{
-      if (change.kind==='create' && /Создание производного компонента по данному узлу невозможно/.test(String(error?.message??error)))
-        entry.refusal='DERIVED_SOURCE_UNSUPPORTED';
-    }).finally(()=>{entry.commandPending=false;});
     return true;
   }
   if (name==='apply') {
@@ -372,10 +391,17 @@ async function inStudio({task,name}) {
     if (!exec || !derived || !button || button.disabled || entry.applySent) return null;
     exec.setValue(change.allow_execute);
     derived.setValue(change.allow_derived);
-    if (exec.getValue()!==change.allow_execute || derived.getValue()!==change.allow_derived) return null;
+    const target=button.el?.dom;
+    if (exec.getValue()!==change.allow_execute || derived.getValue()!==change.allow_derived
+      || form()!==dialog || dialog.down('#btnApply')!==button || button.disabled || !visible(target)) return null;
     entry.vendorId=guid;
     entry.applySent=true;
-    button.fireEvent('click',button);
+    target.click();
+    return true;
+  }
+  if (name==='startDrag') {
+    if (!entry.dragReady || entry.effect) throw Error('DERIVED_PALETTE_ITEM_UNAVAILABLE');
+    entry.effect=true;
     return true;
   }
   if (name==='drag') {
@@ -402,13 +428,17 @@ async function inStudio({task,name}) {
     if (nodes.length!==entry.ids.length || nodes.some(n=>!entry.ids.includes(n.FGuid))
       || JSON.stringify(links)!==JSON.stringify(entry.links)) throw Error('DERIVED_GRAPH_CHANGED');
     const area=canvas.getBoundingClientRect(), footprints=[...nodes,...diagram.FAnnotation.FCollection].map(n=>graph.view.getState(n.FCell));
-    if (footprints.some(box=>!box)) throw Error('DERIVED_GRAPH_UNAVAILABLE');
+    const {scale,translate}=graph.view;
+    if (footprints.some(box=>!box) || !Number.isFinite(scale) || scale<=0
+      || ![translate?.x,translate?.y,canvas.scrollLeft,canvas.scrollTop].every(Number.isFinite))
+      throw Error('DERIVED_GRAPH_UNAVAILABLE');
     for (let y=Math.max(0,area.top)+64;y<Math.min(area.bottom,innerHeight)-85;y+=32) {
       for (let x=Math.max(0,area.left)+80;x<Math.min(area.right,innerWidth)-120;x+=40) {
         const hit=document.elementFromPoint(x,y), localX=x-area.left+canvas.scrollLeft, localY=y-area.top+canvas.scrollTop;
-        if (!canvas.contains(hit) || hit.closest('[data-tid*=";Graph;"]') || graph.getCellAt(localX,localY)
+        const modelX=localX/scale-translate.x, modelY=localY/scale-translate.y;
+        if (modelX<64 || modelX>10000 || modelY<64 || modelY>10000 || !canvas.contains(hit) || hit.closest('[data-tid*=";Graph;"]') || graph.getCellAt(localX,localY)
           || footprints.some(b=>localX>b.x-200 && localX<b.x+b.width+200 && localY>b.y-135 && localY<b.y+b.height+135)) continue;
-        entry.effect=true;
+        entry.dragReady=true;
         return {from,to:{x,y}};
       }
     }
@@ -445,7 +475,7 @@ async function inStudio({task,name}) {
   }
 
   const node=nodes.find(n=>n.FGuid===change.node_id)?.GetData();
-  const {base,expected,instance,deleted,removed,global}=entry.readback;
+  const {base,expected,instance,deleted,baseDeleted,deletedLinks,removed,global}=entry.readback;
   if (!entry.commandDone || !node || normalized(await node.GlobalNodeID)!==global || await node.VendorModified!==false) return null;
   const currentBase=await nativeSnapshot(base), actual=await nativeSnapshot(await node.Component);
   assertOwner();
@@ -468,12 +498,13 @@ async function inStudio({task,name}) {
     }
   }
   for (const [id,n] of actual.nodes) if (!expected.nodes.has(id)
-    && (resetting || !same(n,instance.nodes.get(id)))) return null;
-  if (!resetting && [...instance.nodes.keys()].some(id=>!expected.nodes.has(id) && !actual.nodes.has(id))) return null;
+    && (resetting || baseDeleted.has(id) || !same(n,instance.nodes.get(id)))) return null;
+  if (!resetting && [...instance.nodes.keys()].some(id=>!expected.nodes.has(id) && !baseDeleted.has(id) && !actual.nodes.has(id))) return null;
   const expectedEdges=expected.edges.filter(edge=>{
     const [from,,to]=JSON.parse(edge);
-    return !deleted.includes(from) && !deleted.includes(to);
+    return !deleted.includes(from) && !deleted.includes(to) && !deletedLinks.has(edge);
   });
-  if (resetting ? !same(actual.edges,expectedEdges) : expectedEdges.some(edge=>!actual.edges.includes(edge))) return null;
+  if (resetting ? !same(actual.edges,expectedEdges) : expectedEdges.some(edge=>!actual.edges.includes(edge))
+    || actual.edges.some(edge=>deletedLinks.has(edge))) return null;
   return {applied:true,node_id:change.node_id,...(resetting?{restored_nodes}:{})};
 }
