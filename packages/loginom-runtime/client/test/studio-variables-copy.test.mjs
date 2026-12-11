@@ -476,6 +476,7 @@ async function startDock(t,f,{cli=true,mode='headless',packagePath=null}={}) {
   const version=release.actionManifestUri.split('/').at(-2);
   const prepared=packagePath?{
     ...metadata.workspacePreparation.state,authenticated:true,target_verified:true,effect_possible:true,operation_id:'prepare',
+    session_id:metadata.sessionId,
     target:JSON.parse(await readFile(new URL(`../../executor/catalog-releases/${version}/manifest.json`,import.meta.url),'utf8')).compatibility,
   }:null;
   const browser=new Server({name:'studio-fixture',version:'1'},{capabilities:{tools:{}}});
@@ -525,6 +526,8 @@ test('refuses the masked deactivation prompt and CLI closes the saved package cl
   assert.deepEqual(await f.read(),{...before,refusals:1});
   const shutdown=await bridge.close();
   assert.equal(shutdown.package_cleanup.status,'SUCCEEDED',JSON.stringify(shutdown));
+  assert.equal(shutdown.package_cleanup.policy,'opened_saved_package');
+  assert.equal(shutdown.package_cleanup.package_path,packagePath);
   assert.equal(shutdown.package_cleanup.package_closed,true);
   assert.equal(shutdown.package_cleanup.logged_out,true);
   assert.equal((await f.read()).counters.save+(await f.read()).counters.saveAs,0);
