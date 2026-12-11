@@ -1,0 +1,389 @@
+import {decodePortCell, readNativeVariableCells, readTreePortSource, variantCapability} from '../node-port-output.mjs';
+import {readVariableRecords} from '../node-output-context.mjs';
+import {budgetUserPreview, USER_PREVIEW_WIRE_BUDGET} from '../user-preview-budget.mjs';
+
+const id={type:'string',pattern:'^[A-Za-z0-9_.:-]{1,128}$'};
+const kinds={enum:['table','variables','tree']};
+const index={type:'integer',minimum:0,maximum:99};
+const identity={document_id:id,workflow_id:id,node_id:id,port_kind:kinds,port_index:index};
+const object=(properties,required=Object.keys(properties))=>({type:'object',additionalProperties:false,properties,required});
+const actionKey='scenario.preview';
+const portOutput=object({port:index,port_guid:id,port_kind:kinds,sample_complete:{type:'boolean'},
+  row_count:{type:'integer',minimum:0},schema:{type:'array',items:{type:'object',additionalProperties:true}},
+  sample:{type:'array',items:{type:'array',items:{type:'object',additionalProperties:true}}},
+  sample_rows:{type:'integer',minimum:0,maximum:100},tree:{type:'object',additionalProperties:true},
+  variable_count:{type:'integer',minimum:0},variables:{type:'array',items:{type:'object',additionalProperties:true}},
+},['port','port_guid','port_kind','sample_complete']);
+const cacheNote='Кэш Studio не отслеживает изменения внешнего файла на диске. Прочитаны активные данные Studio.';
+
+export const scenarioPreviewOp={
+  tool:{
+    name:'dock_scenario_preview',
+    description:'Read one active output of an existing node from Quick Preview, including manually executed nodes. Use prepared document/workflow IDs and the observed node ID, port kind and zero-based port index. Table view defaults to grid; view:"first_row" opens the record form. Set pin:true only on explicit request. Otherwise the temporary window closes. Inactive outputs refuse. Studio does not track external file changes in its cache.',
+    inputSchema:object({operation_id:id,...identity,view:{enum:['grid','first_row']},pin:{type:'boolean'},
+      sample_rows:{type:'integer',minimum:0,maximum:100}},['operation_id',...Object.keys(identity)]),
+    annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:true,openWorldHint:false},
+  },
+  action:{action_key:actionKey,revision:'1',capability:actionKey,timeout_ms:30_000,output_schema:object({
+    ...identity,view:{enum:['grid','first_row','variables','tree']},pinned:{type:'boolean'},package_saved:{const:false},
+    execution_started:{const:false},completeness:{enum:['complete','truncated']},ports:{type:'array',minItems:1,maxItems:1,items:portOutput},
+    limitations:{type:'array',items:{type:'string'}},
+  })},
+  enabled:({userProfile})=>userProfile,
+  connectionGuard:'in-receipt',
+  prepare(request,{studioWorkspace}) {
+    const {metadata,loginomUrl}=studioWorkspace;
+    const source=metadata.workspacePreparation,state=source?.state,ref=state?.workflow_ref;
+    if(!metadata.workspaceReady||state?.status!=='READY'||state.document_id!==request.document_id
+      ||ref?.workflow_id!==request.workflow_id||metadata.workflowRef?.workflow_id!==request.workflow_id||!state.loginom_account)
+      throw Error('A matching prepared scenario is required');
+    if(request.port_kind!=='table'&&(request.view!==undefined||request.sample_rows!==undefined)
+      ||request.view==='first_row'&&request.sample_rows!==undefined)throw Error('Use view and sample_rows only for a table grid or view:first_row for the record form');
+    const {operation_id,view=request.port_kind==='table'?'grid':request.port_kind,pin=false,sample_rows=20,...ids}=request;
+    const parameters={...ids,view,pin};
+    const {origin,pathname}=new URL(loginomUrl);
+    const checkpoint={sourceOperation:source.operation_id,sessionId:metadata.sessionId,account:state.loginom_account,
+      build:state.target.loginom_build,ref,origin,pathname};
+    return {parameters,checkpoint,browserTask:{...checkpoint,parameters,sampleRows:sample_rows}};
+  },
+  browserCode:task=>`(()=>{
+    const USER_PREVIEW_WIRE_BUDGET=${USER_PREVIEW_WIRE_BUDGET};
+    return (${previewScenarioPort.toString()})(page,${JSON.stringify(task)},${inspectPreview.toString()},
+      ${budgetUserPreview.toString()},USER_PREVIEW_WIRE_BUDGET,${JSON.stringify(cacheNote)},${JSON.stringify(actionKey)},
+      ${JSON.stringify({decode:decodePortCell.toString(),variables:readVariableRecords.toString(),variableCells:readNativeVariableCells.toString(),tree:readTreePortSource.toString(),variant:variantCapability})});
+  })()`,
+  validateReceipt(operation,outcome) {
+    if(outcome.status==='SUCCEEDED'&&(
+      Object.keys(identity).some(key=>outcome.output[key]!==operation.parameters[key])
+      ||outcome.output.view!==operation.parameters.view||outcome.output.pinned!==operation.parameters.pin
+      ||outcome.output.ports[0]?.port!==operation.parameters.port_index
+      ||outcome.output.ports[0]?.port_kind!==operation.parameters.port_kind
+      ||outcome.output.completeness!==(outcome.output.ports[0].sample_complete?'complete':'truncated')))
+      throw Error('The active preview receipt differs from the admitted request');
+  },
+  uncertainCode:'SCENARIO_PREVIEW_UNCONFIRMED',
+  inspectInstruction:'Inspect the original operation and Quick Preview before another action.',
+};
+
+async function previewScenarioPort(page,task,inspect,budget,wireBudget,cacheNote,actionKey,readers) {
+  const {pin,...ids}=task.parameters;
+  let menuAttempted=false,openAttempted=false,clean=true,result,error,portGuid;
+  const phase=mode=>page.evaluate(inspect,{task,mode,readers,portGuid,wireBudget});
+  const wait=async(mode,until)=>{
+    while(Date.now()<until){
+      const value=await phase(mode);
+      if(value!==null)return value;
+      await page.waitForTimeout(80);
+    }
+    throw Error('SCENARIO_PREVIEW_TIMEOUT');
+  };
+  const receipt=(status,output={},error=null)=>({status,output,error,action_key:actionKey,action_revision:'1',
+    operation_id:task.operationId,phase:status==='SUCCEEDED'?'verified':clean?'preconditions':'verification',
+    effect_possible:!clean||status==='SUCCEEDED'&&pin,cleanup_complete:clean,trace:[]});
+  try{
+    const until=task.deadline-4000;
+    const point=await phase('ready');
+    portGuid=point.portGuid;
+    await page.mouse.move(point.x,point.y);
+    const target=await phase('port');
+    menuAttempted=true;
+    await page.mouse.click(target.x,target.y,{button:'right'});
+    await wait('menu',until);
+    openAttempted=true;
+    if(!await phase('open'))throw Error('SCENARIO_PREVIEW_TIMEOUT');
+    if(ids.view==='first_row'){
+      const first=await wait('first_row',until);
+      if(first==='form'){
+        await page.keyboard.press('Alt+ArrowUp');
+      }else if(first!==false){
+        await page.mouse.click(first.x,first.y);
+        if(!await phase('show_form'))throw Error('SCENARIO_PREVIEW_TIMEOUT');
+        await wait('form',until);
+      }
+    }else if(ids.port_kind==='table'&&await wait('table_view',until)==='form'){
+      await page.keyboard.press('Alt+1');
+    }
+    const port=await wait('read',until);
+    await phase('confirm');
+    result=receipt('SUCCEEDED',{...ids,pinned:pin,package_saved:false,execution_started:false,
+      completeness:'truncated',ports:[port],limitations:[cacheNote]});
+    const wireSize=()=>{
+      result.output.completeness=port.sample_complete?'complete':'truncated';
+      return new TextEncoder().encode(JSON.stringify({
+        content:[{type:'text',text:JSON.stringify(result)}],structuredContent:result,
+      })).length+2000;
+    };
+    budget({output:result.output,limitations:result.output.limitations},{wireSize,allowCompleteTreePreview:true});
+    while(wireSize()>wireBudget&&port.variables?.length){
+      port.variables.pop();
+      port.sample_complete=false;
+    }
+    if(wireSize()>wireBudget)throw Error('SCENARIO_PREVIEW_BUDGET');
+    if(pin){
+      await phase('pin');
+      await wait('pinned',task.deadline-1000);
+      return result;
+    }
+  }catch(cause){
+    const code=String(cause?.message??'').match(/\bSCENARIO_[A-Z_]+\b/)?.[0]??'SCENARIO_PREVIEW_UNAVAILABLE';
+    error={code,message:{
+      SCENARIO_PORT_INACTIVE:'Узел не активирован или выход сейчас недоступен. Пересчёт не запускался.',
+      SCENARIO_EXPORT_PREVIEW_FORBIDDEN:'Чтение узлов экспорта запрещено.',
+      SCENARIO_PREVIEW_BUDGET:'Результат просмотра превышает лимит ответа.',
+    }[code]??'Не удалось подтвердить чтение выбранного выхода в «Быстром просмотре».'};
+  }
+  if(menuAttempted){
+    clean=false;
+    try{
+      if(await phase('owned_menu')){
+        await page.keyboard.press('Escape');
+      }else if(openAttempted){
+        await wait('close',task.deadline-1000);
+      }
+      await wait('closed',task.deadline);
+      clean=error?.code!=='SCENARIO_PREVIEW_UNCONFIRMED';
+    }catch{}
+  }
+  if(!clean)return receipt('AMBIGUOUS',{}, {code:'SCENARIO_PREVIEW_UNCONFIRMED',message:'Состояние «Быстрого просмотра» не подтверждено. Проверьте исходную операцию.'});
+  return error?receipt('NOT_APPLIED',{},error):result;
+}
+
+async function inspectPreview({task,mode,readers,portGuid,wireBudget}) {
+  const need=(condition,code='SCENARIO_PREVIEW_UNAVAILABLE')=>{if(!condition)throw Error(code);};
+  const {node_id,port_kind,port_index,view}=task.parameters;
+  const {prefix}=task.ref;
+  const app=globalThis.bg?.app, prep=globalThis.__loginomDockPreparationV1;
+  const source=prep?.receipts?.get(task.sourceOperation),owned=source?.stepSession;
+  const main=app?.Application?.FInstance?.FMainForm,conn=main?.FMapTree?.FServerConnection;
+  const controller=main?.Items?.Workspace?.getActiveTab()?.Controller;
+  const workflow=controller?.Node?.data?.node,model=controller?.FController;
+  const graph=model?.FDiagram?.FmxGraph;
+  const visible=element=>element?.checkVisibility({checkVisibilityCSS:true});
+  const find=selector=>[...document.querySelectorAll(selector)].filter(visible);
+  const exact=tid=>find('[data-tid='+JSON.stringify(tid)+']');
+  const one=elements=>elements.length===1?elements[0]:null;
+  const inside=(root,suffix)=>one(find('[data-tid$='+JSON.stringify(';'+suffix)+']').filter(el=>root?.contains(el)));
+  const tab=one(exact(task.ref.tab_tid));
+  const crumbs=find('[data-tid^='+JSON.stringify(prefix+';cnrNaviMode;b.s_')+']');
+  need(Date.now()<task.deadline&&app?.Version===task.build&&location.origin===task.origin&&location.pathname===task.pathname
+    &&prep?.document===document&&prep.id===task.parameters.document_id&&!prep.stepActivation
+    &&!prep.connectionGuard?.get(task.sessionId)?.pending&&![...prep.receipts.values()].some(r=>r.restore?.pending||r.restore?.replaced)
+    &&source?.phase==='verified'&&source.workflowId===task.ref.workflow_id&&JSON.parse(source.request).session===task.sessionId
+    &&owned?.account===task.account&&conn?.Connected===true&&conn.UserName===task.account&&main.FReconnecting!==true
+    &&owned.connection===conn&&conn.Session&&owned.nativeSession===conn.Session
+    &&owned.remote===conn.FRemoteSession&&owned.local===conn.FSession&&workflow
+    &&workflow===(source.nodeTargetWorkflowNode??source.stepWorkflowNode)&&source.packageNode
+    &&tab&&tab===source.tab&&tab.classList.contains('x-tab-active')
+    &&crumbs.length===task.ref.navigation_path.length&&crumbs.every((e,i)=>
+      e.getAttribute('data-tid')===task.ref.navigation_path[i].tid&&e.textContent.trim()===task.ref.navigation_path[i].label)
+    &&model instanceof app.ModelForm&&graph?.container===one(exact(prefix+';ModelForm;cmpDiagram')));
+
+  const manager=model.FPreviewManager,form=manager?.FPreviewForm;
+  const window=manager?.FPreviewWindow?.FView?.el?.dom;
+  const menus=exact('mn'),menu=one(menus);
+  const dialogs=find('.x-window,.bg-dialog,.x-message-box,[role="dialog"],.bg-mask-message,.x-mask-msg');
+  need(manager&&form&&!dialogs.some(el=>el!==window&&!window?.contains(el)));
+  const ownedMenu=port=>menu&&model.FPortContextMenu?.el?.dom===menu&&Ext.getCmp(menu.id)===model.FPortContextMenu
+    &&model.FCurrentPortMenu===port;
+  if(mode==='closed')return !visible(window)&&!manager.FPreviewVisible&&!menus.length?true:null;
+  const nodes=model.FDiagram.FNodes?.FCollection;
+  need(Array.isArray(nodes)&&nodes.length<=200);
+  const node=one(nodes.filter(n=>n.FGuid===node_id));
+  need(node?.data);
+  need(!['bg-vendor-icon-exporttextfile','bg-vendor-icon-exportexcelfile','bg-vendor-icon-exportnative'].includes(node.FIconCls),
+    'SCENARIO_EXPORT_PREVIEW_FORBIDDEN');
+  const drawing=cell=>graph.view.getState(cell)?.shape?.node;
+  const tid=drawing(node.FCell)?.getAttribute('data-tid');
+  const portTID=tid+';Output_'+{table:'Data',variables:'Var',tree:'DataTree'}[port_kind]+'-'+port_index;
+  need(tid?.includes(';Graph;')&&graph.container.contains(drawing(node.FCell))&&Array.isArray(node.FPorts)
+    &&node.FPorts.length<=16&&node.FPorts.every(p=>Array.isArray(p.FCollection)&&p.FCollection.length<=100));
+  const ports=node.FPorts.flatMap(p=>p.FCollection);
+  const drawn=one(exact(portTID).filter(el=>graph.container.contains(el)));
+  const port=one(ports.filter(p=>drawn&&drawing(p.FCell)===drawn));
+  need(port?.data&&port.FGuid&&port.parent===node&&port.FCell.parent===node.FCell&&port.FType===1
+    &&(port_kind==='tree'?Number.isInteger(port.FSubType):port.FSubType===(port_kind==='table'?1:3))
+    &&(!portGuid||port.FGuid===portGuid)&&(port.FPortIndex===undefined||port.FPortIndex===port_index));
+  const ownsPreview=()=>form.FCurrentPreviewNode===node&&form.FCurrentPreviewPort===port;
+  const point=element=>{
+    need(visible(element)&&!element.matches(':disabled,[aria-disabled="true"],.x-btn-disabled,.x-menu-item-disabled'));
+    const {x,y,width,height}=element.getBoundingClientRect(),px=x+width/2,py=y+height/2;
+    need(element.contains(document.elementFromPoint(px,py))&&px>=0&&py>=0&&px<innerWidth&&py<innerHeight);
+    return {x:px,y:py};
+  };
+
+  if(mode==='ready'||mode==='port'||mode==='confirm'){
+    const confirming=mode==='confirm';
+    need(confirming?visible(window)&&ownsPreview():!visible(window)&&!manager.FPreviewVisible&&!menus.length
+      &&!model.FCreateDraggedNodeStarted&&!model.FDraggingOverGraph&&!graph.isMouseDown);
+    need(!node.FRunning,'SCENARIO_PORT_INACTIVE');
+    if(mode!=='port'){
+      const nodeData=node.data,portData=port.data;
+      let nodeStatus,socketStatus;
+      (await bg.selectAsync(nodeData,n=>[n,n.Status]))(n=>{nodeStatus=n.Status;});
+      (await bg.selectAsync(portData,p=>[p,bg.select(p.Socket,s=>[s,s.Status])]))(p=>{socketStatus=p.Socket?.Status;});
+      need(node.data===nodeData&&port.data===portData&&!node.FRunning&&nodeStatus===4&&socketStatus===3,'SCENARIO_PORT_INACTIVE');
+    }
+    if(confirming){
+      need(visible(window)&&ownsPreview());
+      return true;
+    }
+    const p=point(drawn),box=graph.container.getBoundingClientRect();
+    need(graph.getCellAt(p.x-box.x+(graph.container.scrollLeft??0),p.y-box.y+(graph.container.scrollTop??0))===port.FCell);
+    return {...p,portGuid:port.FGuid};
+  }
+  if(mode==='owned_menu')return !!ownedMenu(port);
+  if(mode==='menu'||mode==='open'){
+    if(!menu)return null;
+    need(ownedMenu(port)&&!manager.FPreviewVisible&&!visible(window)&&!node.FRunning);
+    const item=one(exact('mn;mniShowDataPreview'));
+    if(!item)return null;
+    need(menu.contains(item)&&!item.closest('.x-item-disabled,.x-menu-item-disabled'));
+    if(mode==='open')item.click();
+    return true;
+  }
+  if(mode==='close'){
+    if(!visible(window))return null;
+    need(ownsPreview());
+    const close=inside(window,'p.h;close');
+    need(close);
+    close.click();
+    return true;
+  }
+  if(!manager.FPreviewVisible||!ownsPreview())return null;
+  if(mode==='pinned')return !visible(window)&&visible(form.FView?.el?.dom)?true:null;
+  if(!visible(window))return null;
+  need(!node.FRunning);
+  if(mode==='pin'){
+    const button=inside(window,'btnDown');
+    need(button&&!button.matches(':disabled,[aria-disabled="true"],.x-btn-disabled'));
+    button.click();
+    return true;
+  }
+  const native=element=>{
+    const cmp=element&&Ext.getCmp(element.id);
+    return cmp?.el?.dom===element?cmp:null;
+  };
+  const dataGrid=inside(window,{table:'grdDataTable',variables:'grdValuePreview',tree:'trpTreePreview'}[port_kind]);
+  const decode=(0,eval)('('+readers.decode+')');
+  const base={port:port_index,port_guid:port.FGuid,port_kind};
+
+  if(port_kind==='table'){
+    const dataset=inside(window,'DataSetForm');
+    const data=native(dataset)?.Controller,source=data?.FDataSource,table=data?.FDataTable;
+    const rowCount=table?.FTotalRowCount;
+    if(!source||source!==table.FDataSource||!Number.isSafeInteger(rowCount)||rowCount<0)return null;
+    need(data.FModelNode===node.data&&Object.values(form.FFormCache).includes(data));
+    const recordForm=inside(window,'grdDataForm');
+    if(mode==='first_row'||mode==='table_view'){
+      if(mode==='first_row'&&!rowCount)return false;
+      if(recordForm){
+        if(!window.contains(document.activeElement))native(recordForm)?.focus?.();
+        need(window.contains(document.activeElement));
+        return 'form';
+      }
+      if(!dataGrid)return null;
+      if(mode==='table_view')return 'grid';
+      if(!inside(window,'btnForm'))return null;
+      const first=find('[data-tid^='+JSON.stringify(dataset.getAttribute('data-tid')+';normalHeaderCt;')+']')
+        .find(el=>dataGrid.contains(el)&&el.getAttribute('data-tid').endsWith('_0'));
+      return first?point(first):null;
+    }
+    if(mode==='show_form'){
+      const button=inside(window,'btnForm');
+      need(button&&!button.matches(':disabled,[aria-disabled="true"],.x-btn-disabled'));
+      button.click();
+      return true;
+    }
+    if(mode==='form')return recordForm?true:null;
+    if(mode==='read'&&!(view==='first_row'?recordForm||rowCount===0&&dataGrid:dataGrid))return null;
+    const store=data.FColumnInfosStore,records=store?.getData?.()?.items;
+    if(!Array.isArray(records)||!records.length||store.isLoading())return null;
+    need(records.length===store.getCount()&&records.length<=1000);
+    const schema=records.map((record,index)=>{
+      const field=record.data,type={1:'boolean',2:'datetime',3:'real',4:'integer',5:'string',6:'variant'}[field?.DataType];
+      need(record.isModel===true&&type&&typeof field.Name==='string'&&field.Name.length>0&&field.Name.length<=128
+        &&typeof field.DisplayName==='string'&&field.DisplayName.length<=1024);
+      return {index,name:field.Name,label:field.DisplayName,type};
+    });
+    need(new Set(schema.map(c=>c.name.toLowerCase())).size===schema.length);
+    const awaitTask=async value=>typeof value?.continueWith==='function'
+      ?new Promise((resolve,reject)=>value.continueWith(t=>{try{resolve(t.getAwaitedResult());}catch(e){reject(e);}})):await value;
+    const stable=()=>need(ownsPreview()&&visible(window)&&!node.FRunning&&data.FDataSource===source
+      &&data.FDataTable===table&&table.FTotalRowCount===rowCount&&store.getData().items===records&&Date.now()<task.deadline-4000);
+    const sample=[],limit=view==='first_row'?1:Math.min(task.sampleRows,Math.floor(1000/schema.length));
+    const encoder=new TextEncoder();
+    let bytes=0;
+    for(let i=0;i<Math.min(limit,rowCount);i++){
+      const row=[];
+      for(const field of schema){
+        stable();
+        const isNull=await awaitTask(source.IsNull(i,field.index));
+        need(typeof isNull==='boolean');
+        const raw=isNull?null:await awaitTask(source.AsVariant(i,field.index));
+        stable();
+        need(isNull||raw!=null);
+        const value=decode(raw,field.type);
+        need(value.limitations.length===0);
+        row.push(value.cell);
+      }
+      bytes+=encoder.encode(JSON.stringify(row)).length;
+      if(bytes>wireBudget)break;
+      sample.push(row);
+    }
+    return {...base,row_count:rowCount,schema,sample,sample_rows:sample.length,
+      sample_complete:sample.length===(view==='first_row'?Math.min(1,rowCount):rowCount)};
+  }
+  if(!dataGrid)return null;
+  if(port_kind==='variables'){
+    const store=native(dataGrid)?.getStore?.(),variables=native(inside(window,'VariablesForm'))?.Controller;
+    if(!store||store.isLoading()||store.complete!==true||store.loadCount<1)return null;
+    need(variables?.FModelNode===node.data&&store===variables.FVariablesStore&&Object.values(form.FFormCache).includes(variables));
+    const read=(0,eval)('('+readers.variables+')');
+    let result;
+    if(store.getData().items.some(record=>record.data.DataType===6)){
+      const metadata=read(store,'preview',decode,false,{metadataOnly:true});
+      const records=store.getData().items.slice();
+      const stable=()=>need(ownsPreview()&&visible(window)&&!node.FRunning&&visible(dataGrid)&&!store.isLoading()
+        &&store.getData().items.length===records.length&&records.every((r,i)=>r===store.getData().items[i])
+        &&JSON.stringify(read(store,'preview',decode,false,{metadataOnly:true}))===JSON.stringify(metadata));
+      const readCells=(0,eval)('('+readers.variableCells+')');
+      const cells=await readCells(port,metadata,{deadline:task.deadline-4000,stable},readers.variant);
+      need(!cells.pending,'SCENARIO_PREVIEW_UNCONFIRMED');
+      need(!cells.error);
+      result=read(store,'preview',decode,false,{variantCells:cells.cells});
+    }else{
+      result=read(store,'preview',decode);
+    }
+    return {...base,variables:result.variables,variable_count:result.count,sample_complete:true};
+  }
+  const store=native(dataGrid)?.getStore?.();
+  if(!store||store.isLoading())return null;
+  const proxies=[];
+  let nativeReader;
+  const track=proxy=>{need(proxy);proxies.push(proxy);return proxy;};
+  const live=()=>need(ownsPreview()&&visible(window)&&visible(dataGrid)&&!node.FRunning&&Date.now()<task.deadline-4000);
+  const call=async fn=>{live();const value=await fn();live();return value;};
+  try{
+    const output=await call(async()=>track(await port.data.get_Output()));
+    const treeSource=await call(async()=>track(await output.QueryInterface(bg.IBGDataTree)));
+    need(port.data.$S&&treeSource.$S===port.data.$S&&output.$S===treeSource.$S&&treeSource.$?.$I===bg.IBGDataTree.__riid);
+    const read=(0,eval)('('+readers.tree+')');
+    const capability=readers.variant;
+    const tree=await read(treeSource,call,track,decode,async reader=>{
+      const getter=treeSource.GetReader;
+      const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(Function.prototype.toString.call(getter))))).map(n=>n.toString(16).padStart(2,'0')).join('');
+      need(hash===capability.treePins.get_reader&&reader.$S===treeSource.$S);
+      const load=key=>(0,eval)('('+capability[key]+')'),nativeDecode=load('decode'),adapt=load('adapt');
+      nativeReader=await load('read')(reader,{deadline:task.deadline-4000,treeValue:true,stable:live},nativeDecode,load('collect'),capability.pins,capability.treePins);
+      return async(row,index)=>{
+        const raw=await nativeReader.read(row,index);
+        return adapt(raw,{type:'variant'},{dateProfile:'loginom-7.4.2-native-oadate',civilTime:raw.civilTime},nativeDecode);
+      };
+    },false,true);
+    return {...base,tree,sample_complete:tree.complete};
+  }finally{
+    let released=!nativeReader?.unsettled;
+    if(released)for(const proxy of proxies.reverse())try{await proxy.dispose();}catch{released=false;}
+    need(released,'SCENARIO_PREVIEW_UNCONFIRMED');
+  }
+}

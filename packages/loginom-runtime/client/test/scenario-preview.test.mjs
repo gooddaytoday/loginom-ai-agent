@@ -1,0 +1,254 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import vm from 'node:vm';
+import {createActionRuntime} from '../lib/executor.mjs';
+import {validateActionParameters} from '../lib/action-catalog.mjs';
+import {findStudioOp} from '../lib/studio-ops/registry.mjs';
+
+const prefix='MF;TF';
+const diagramTid=prefix+';ModelForm;cmpDiagram';
+const windowTid=prefix+';ModelForm;PreviewWindow';
+const tabTid=prefix+';tab';
+const nodeTid=prefix+';Graph;Filter';
+const ref={prefix,tab_tid:tabTid,workflow_id:'workflow',navigation_path:[]};
+const args={operation_id:'preview',document_id:'document',workflow_id:'workflow',node_id:'node',port_kind:'table',port_index:1};
+
+function fixture({kind='table',values=[17],allowClose=true,startForm=false}={}) {
+  const effects=[];
+  const elements=[];
+  const components=new Map();
+  const element=(tid,parent=null,shown=()=>true,onClick)=>{
+    const el={id:tid,checkVisibility:shown,getAttribute:()=>tid,
+      getBoundingClientRect:()=>({x:1,y:1,width:10,height:10}),contains:e=>e===el||!!e&&el.contains(e.parent),
+      matches:()=>false,closest:()=>null,classList:{contains:c=>c==='x-tab-active'&&tid===tabTid},
+      parent,click:onClick,querySelectorAll:selector=>query(selector).filter(e=>e!==el&&el.contains(e))};
+    elements.push(el);
+    return el;
+  };
+  const query=selector=>{
+    const [,operator,json]=/^\[data-tid([\^$]?)=(.+)\]$/.exec(selector)??[];
+    if(!json)return [];
+    const key=JSON.parse(json);
+    return elements.filter(e=>operator==='^'?e.id.startsWith(key):operator==='$'?e.id.endsWith(key):e.id===key);
+  };
+  let stage='graph',hit;
+  const preview=()=>['preview','form','pinned'].includes(stage);
+  const tab=element(tabTid),root=element(diagramTid),body=element(nodeTid,root);
+  const suffix={table:'Data',variables:'Var',tree:'DataTree'}[kind];
+  const portEl=element(nodeTid+';Output_'+suffix+'-1',root),otherEl=element(nodeTid+';Output_'+suffix+'-0',root);
+  const menu=element('mn',null,()=>stage==='menu');
+  element('mn;mniShowDataPreview',menu,()=>stage==='menu',()=>{stage=startForm?'form':'preview';effects.push('preview');});
+  const window=element(windowTid,null,()=>preview()&&stage!=='pinned');
+  element(windowTid+';p.h;close',window,()=>preview()&&stage!=='pinned',()=>{if(allowClose)stage='graph';effects.push('close');});
+
+  const node={FGuid:'node',data:{Status:4},FRunning:false,FStatus:0,FIconCls:'bg-vendor-icon-filter',FCell:{el:body}};
+  const output=(el,index)=>({FGuid:'port'+index,FType:1,FSubType:{table:1,variables:3,tree:5}[kind],FPortIndex:index,parent:node,
+    FCell:{el,parent:node.FCell},data:{Socket:{Status:3}}});
+  const other=output(otherEl,0),port=output(portEl,1);
+  node.FPorts=[{FCollection:[other,port]}];
+  const graph={container:root,getCellAt:()=>port.FCell,view:{getState:cell=>({shape:{node:cell.el}})}};
+
+  const view=element(windowTid+';PreviewForm',window,preview);
+  const dataset=element(view.id+';DataSetForm',view,()=>preview()&&kind==='table');
+  const grid=element(dataset.id+';grdDataTable',dataset,()=>stage==='preview'&&kind==='table');
+  const firstCell=element(dataset.id+';normalHeaderCt;Id_0',grid,()=>stage==='preview'&&values.length>0);
+  element(dataset.id+';btnForm',dataset,()=>stage==='preview'&&kind==='table',()=>{stage='form';effects.push('form');});
+  const formGrid=element(dataset.id+';grdDataForm',dataset,()=>stage==='form');
+  element(view.id+';btnDown',view,preview,()=>{stage='pinned';effects.push('pin');});
+  const schema=[{isModel:true,data:{Name:'Id',DisplayName:'ID',DataType:typeof values[0]==='string'?5:4}}];
+  const source={IsNull:async row=>values[row]===null,AsVariant:async row=>values[row]};
+  const data={FView:{el:{dom:dataset}},FModelNode:node.data,FColumnInfosStore:{isLoading:()=>false,getCount:()=>1,getData:()=>({items:schema})},
+    FDataSource:source,FDataTable:{FDataSource:source,FTotalRowCount:values.length}};
+  components.set(dataset.id,{el:{dom:dataset},Controller:data});
+  components.set(grid.id,{el:{dom:grid},getStore:()=>({isLoading:()=>false})});
+  const variables=element(view.id+';VariablesForm',view,()=>preview()&&kind==='variables');
+  const varGrid=element(variables.id+';grdValuePreview',variables,()=>preview()&&kind==='variables');
+  const items=[{isModel:true,data:{ID:1,Index:0,Name:'Total',DisplayName:'Total',DataType:4,ValueVariant:0}},
+    {isModel:true,data:{ID:2,Index:1,Name:'Missing',DisplayName:'Missing',DataType:5,ValueVariant:null}}];
+  const varStore={isLoading:()=>false,complete:true,loadCount:1,getCount:()=>2,getTotalCount:()=>2,getData:()=>({items})};
+  const varForm={FModelNode:node.data,FVariablesStore:varStore};
+  components.set(variables.id,{el:{dom:variables},Controller:varForm});
+  components.set(varGrid.id,{el:{dom:varGrid},getStore:()=>varStore});
+  const treeGrid=element(view.id+';DataTreeForm;trpTreePreview',view,()=>preview()&&kind==='tree');
+  components.set(treeGrid.id,{el:{dom:treeGrid},getStore:()=>({isLoading:()=>false})});
+  const rpcSession={};
+  const proxy=(name,methods={})=>({...methods,$S:rpcSession,dispose:async()=>resources.push(name)});
+  const resources=[];
+  const child=proxy('leaf',{get_Name:async()=>'count',get_DisplayName:async()=>'Count',get_IsContainer:async()=>false,
+    get_IsArray:async()=>false,get_DataType:async()=>4});
+  const children=proxy('children',{get_Count:async()=>1,getItem:async()=>child});
+  const treeRoot=proxy('root',{get_Name:async()=>'Root',get_DisplayName:async()=>'Root',get_IsContainer:async()=>true,
+    get_IsArray:async()=>false,get_SubNodes:async()=>children});
+  const reader=proxy('reader',{GetRowCount:async()=>1,AsVariant:async()=>42});
+  const sourceTree=proxy('tree',{$:{ $I:101 },get_RootNodeDef:async()=>treeRoot,GetReader:async()=>reader});
+  port.data.$S=rpcSession;
+  port.data.get_Output=async()=>proxy('output',{QueryInterface:async()=>sourceTree});
+  const form={FCurrentPreviewNode:node,FCurrentPreviewPort:port,FFormCache:{data,varForm},FView:{el:{dom:view}}};
+  const manager={get FPreviewVisible(){return preview();},FPreviewWindow:{FView:{el:{dom:window}}},FPreviewForm:form};
+  const model=Object.assign(new (class ModelForm {})(),{FDiagram:{FmxGraph:graph,FNodes:{FCollection:[node]}},
+    FPreviewManager:manager,FPortContextMenu:{el:{dom:menu}},FCurrentPortMenu:port});
+  components.set(menu.id,model.FPortContextMenu);
+  const packageNode={},workflow={ParentNode:packageNode},session={};
+  const connection={Connected:true,UserName:'analyst',Session:session};
+  const receipt={phase:'verified',workflowId:ref.workflow_id,tab,packageNode,stepWorkflowNode:workflow,
+    request:JSON.stringify({session:'session'}),stepSession:{account:'analyst',connection,nativeSession:session}};
+  const card={Controller:{Node:{data:{node:workflow}},FController:model}};
+  const main={Items:{Workspace:{getActiveTab:()=>card}},FMapTree:{FServerConnection:connection}};
+  const document={querySelectorAll:query,get activeElement(){return stage==='form'?formGrid:null;},elementFromPoint:()=>stage==='preview'?firstCell:hit};
+  const location={origin:'https://example.test',pathname:'/'};
+  const context=vm.createContext({document,location,Ext:{getCmp:id=>components.get(id)},innerWidth:100,innerHeight:100,TextEncoder,
+    bg:{app:{Version:'7.4.2',ModelForm:model.constructor,Application:{FInstance:{FMainForm:main}}},
+      IBGDataTree:{__riid:101},select:value=>value,selectAsync:async value=>callback=>{callback(value);}},
+    __loginomDockPreparationV1:{document,id:'document',receipts:new Map([['prep',receipt]])}});
+  let elapsed=0;
+  const page={evaluate:(fn,input)=>vm.runInContext('('+fn.toString()+')',context)(input),
+    mouse:{move:async()=>effects.push('hover'),click:async(_x,_y,{button}={})=>{
+      if(button==='right'){stage='menu';effects.push('contextmenu');}
+      else{assert.equal(stage,'preview');effects.push('select first row');}
+    }},keyboard:{press:async key=>{
+      assert.equal(stage,'form');
+      if(key==='Alt+1')stage='preview';
+      else assert.equal(key,'Alt+ArrowUp');
+      effects.push(key);
+    }},waitForTimeout:async()=>{elapsed+=10000;}};
+  context.Date={now:()=>Date.now()+elapsed};
+  hit=portEl;
+  const workspace={loginomUrl:'https://example.test/',metadata:{workspaceReady:true,sessionId:'session',workflowRef:ref,
+    workspacePreparation:{operation_id:'prep',state:{status:'READY',document_id:'document',workflow_ref:ref,
+      loginom_account:'analyst',target:{loginom_build:'7.4.2'}}}}};
+  return {effects,resources,node,port,workspace,page};
+}
+
+async function run(f,request=args) {
+  const op=findStudioOp('dock_scenario_preview');
+  assert.ok(op,'registered scenario preview');
+  const runtime=createActionRuntime({pinned:{actions:new Map(),selectors:new Map()},
+    studioWorkspace:f.workspace,execute:async code=>vm.runInThisContext(code)(f.page)});
+  const outcome=await runtime.runStudioOp(op,request);
+  assert.equal(runtime.hasUnsettledWork(),outcome.status==='AMBIGUOUS');
+  return outcome;
+}
+
+test('reads the second active table output of a manually executed node and closes the temporary preview',async()=>{
+  const f=fixture();
+  const result=await run(f);
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
+  assert.equal(result.output.port_index,1);
+  assert.equal(result.output.ports[0].sample[0][0].value,'17');
+  assert.equal(result.output.completeness,'complete');
+  assert.deepEqual(f.effects,['hover','contextmenu','preview','close']);
+});
+
+test('first-row form returns just the selected record, and an empty table returns no record',async()=>{
+  for(const values of [[17,18],[]]){
+    const f=fixture({values});
+    const result=await run(f,{...args,view:'first_row'});
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
+    assert.equal(result.output.ports[0].row_count,values.length);
+    assert.deepEqual(result.output.ports[0].sample.map(row=>row[0].value),values.length?['17']:[]);
+    assert.equal(result.output.completeness,'complete');
+    assert.deepEqual(f.effects,values.length?['hover','contextmenu','preview','select first row','form','close']:['hover','contextmenu','preview','close']);
+  }
+});
+
+test('explicit pin leaves the same preview docked and never dispatches close',async()=>{
+  const f=fixture();
+  const result=await run(f,{...args,pin:true});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
+  assert.equal(result.output.pinned,true);
+  assert.equal(result.output.package_saved,false);
+  assert.equal(result.output.execution_started,false);
+  assert.deepEqual(f.effects,['hover','contextmenu','preview','pin']);
+});
+
+test('variable preview preserves typed zero and explicit NULL',async()=>{
+  const f=fixture({kind:'variables'});
+  const result=await run(f,{...args,port_kind:'variables'});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
+  assert.deepEqual(result.output.ports[0].variables.map(v=>[v.name,v.cell.type,v.cell.value,v.cell.is_null]),
+    [['Total','integer','0',false],['Missing','string',null,true]]);
+  assert.deepEqual(f.effects,['hover','contextmenu','preview','close']);
+});
+
+test('tree preview returns typed hierarchy, releases its proxies and closes',async()=>{
+  const f=fixture({kind:'tree'});
+  const result=await run(f,{...args,port_kind:'tree'});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
+  const {schema,instances}=result.output.ports[0].tree;
+  assert.equal(schema[1].name,'count');
+  assert.deepEqual(instances[0].children,[1]);
+  assert.equal(instances[1].value,'42');
+  assert.equal(result.output.completeness,'complete');
+  assert.deepEqual(f.resources,['reader','leaf','children','root','tree','output']);
+  assert.deepEqual(f.effects,['hover','contextmenu','preview','close']);
+});
+
+test('readiness requires both server statuses and a nonrunning node before any gesture',async()=>{
+  for(const deactivate of [f=>{f.port.data.Socket.Status=2;},f=>{f.node.data.Status=3;},f=>{f.node.FRunning=true;}]){
+    const f=fixture();
+    f.node.FStatus=1;
+    f.port.FStatus=1;
+    deactivate(f);
+    const result=await run(f);
+    assert.equal(result.status,'NOT_APPLIED');
+    assert.equal(result.error.code,'SCENARIO_PORT_INACTIVE');
+    assert.deepEqual(f.effects,[]);
+  }
+});
+
+test('all three export types refuse before UI effects',async()=>{
+  for(const icon of ['exporttextfile','exportexcelfile','exportnative']){
+    const f=fixture();
+    f.node.FIconCls='bg-vendor-icon-'+icon;
+    const result=await run(f);
+    assert.equal(result.error.code,'SCENARIO_EXPORT_PREVIEW_FORBIDDEN');
+    assert.deepEqual(f.effects,[]);
+  }
+});
+
+test('large table samples are budgeted and flagged as truncated',async()=>{
+  const result=await run(fixture({values:Array(30).fill('Я'.repeat(1000))}),{...args,sample_rows:30});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
+  assert.equal(result.output.completeness,'truncated');
+  const port=result.output.ports[0];
+  assert.ok(port.sample_rows>0&&port.sample_rows<port.row_count);
+  assert.equal(port.sample_complete,false);
+  const wire={content:[{type:'text',text:JSON.stringify(result)}],structuredContent:result};
+  assert.ok(Buffer.byteLength(JSON.stringify(wire))<=46000);
+});
+
+test('rejects invalid scalar types without leaving the temporary window',async()=>{
+  const f=fixture({values:[1.5]});
+  const result=await run(f);
+  assert.equal(result.status,'NOT_APPLIED');
+  assert.equal(result.cleanup_complete,true);
+  assert.deepEqual(f.effects,['hover','contextmenu','preview','close']);
+});
+
+test('the public tool fits the advertised limits and admits only the active preview request',()=>{
+  const tool=findStudioOp('dock_scenario_preview').tool;
+  assert.ok(tool.description.length<=500);
+  assert.ok(Buffer.byteLength(JSON.stringify(tool.inputSchema))<=20000);
+  assert.doesNotThrow(()=>validateActionParameters(tool.inputSchema,args));
+  for(const extra of [{execution:'execute'},{source_operation_id:'older'},{port_index:-1},{port_kind:'unknown'},{pin:'yes'},{position:0}]){
+    assert.throws(()=>validateActionParameters(tool.inputSchema,{...args,...extra}));
+  }
+});
+
+test('an unconfirmed close retains the original operation and withholds its data',async()=>{
+  const f=fixture({allowClose:false});
+  const result=await run(f);
+  assert.equal(result.status,'AMBIGUOUS');
+  assert.equal(result.cleanup_complete,false);
+  assert.deepEqual(result.output,{});
+  assert.deepEqual(f.effects,['hover','contextmenu','preview','close']);
+});
+
+test('uses the requested table view even if Studio opens the port in form mode',async()=>{
+  for(const [request,key] of [[args,'Alt+1'],[{...args,view:'first_row'},'Alt+ArrowUp']]){
+    const f=fixture({startForm:true});
+    const result=await run(f,request);
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
+    assert.deepEqual(f.effects,['hover','contextmenu','preview',key,'close']);
+  }
+});
