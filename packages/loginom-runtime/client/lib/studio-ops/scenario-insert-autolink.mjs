@@ -363,12 +363,12 @@ async function inspectStudio({task,command,parameters}) {
     const initialScale=diagram.FInitialScale;
     require(Number.isFinite(initialScale) && initialScale>0,'SCENARIO_AUTOLINK_ZONE_REQUIRED');
     const x=(position.x+view.translate.x)*initialScale;
-    // Cover the native input terminal's left offset and zoom-dependent center.
-    const left=x-16*initialScale, right=x+8*view.scale/initialScale;
+    const inputLeft=x-16*initialScale;
+    const inputAnchorX=inputLeft+7.5*view.scale/initialScale;
     const candidates=[...nativePorts.values()].flatMap(port=>{
       if (port.FType!==1 || ![1,2,3,6].includes(port.FSubType)) return [];
       const point=port.GetCoordsForAutoLink();
-      return point && point.left>left-192 && point.left<right ? [{port,...point}] : [];
+      return point && point.left>inputLeft-192 && point.left<inputAnchorX ? [{port,...point}] : [];
     });
     const intended=candidates.filter(({port})=>port.parent===sourceNode);
     require(intended.length && sourceNode.FLocked!==true,'SCENARIO_AUTOLINK_ZONE_REQUIRED');
@@ -376,10 +376,10 @@ async function inspectStudio({task,command,parameters}) {
     // the output subtypes in reach bound the compatible input subtypes.
     const possibleLinks=new Set(candidates.map(({port})=>port.FSubType)).size;
     require(links.length+possibleLinks<=400,'SCENARIO_GRAPH_LIMIT');
-    // An aligned, closer output of the same subtype wins for every possible input height.
+    // Both outputs are left of the input anchor, so the aligned output with greater X is closer.
     require(candidates.every(candidate=>candidate.port.parent===sourceNode || intended.some(own=>
       own.port.FSubType===candidate.port.FSubType && own.top===candidate.top
-      && own.left>candidate.left && own.left<left)),'SCENARIO_AUTOLINK_SOURCE_AMBIGUOUS');
+      && own.left>candidate.left)),'SCENARIO_AUTOLINK_SOURCE_AMBIGUOUS');
   };
   if (command==='preflight') {
     require(idle(),'SCENARIO_GRAPH_BUSY');

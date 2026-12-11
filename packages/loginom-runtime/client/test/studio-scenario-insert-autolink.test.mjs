@@ -281,6 +281,27 @@ for (const autolink of [true,false]) test('SCN-27 verifies '+(autolink?'one nati
   assert.deepEqual(f.gestures,autolink?['drop with autolinking']:['Alt down','drop with Alt','Alt up']);
 });
 
+for (const [offset,status] of [
+  [56,'NOT_APPLIED'],[64,'NOT_APPLIED'],[72,'NOT_APPLIED'],
+  [80,'SUCCEEDED'],[96,'SUCCEEDED'],[160,'SUCCEEDED'],
+]) test(`SCN-27 returns ${status} at source offset +${offset}`,async ()=>{
+  const f=studio({direct:false});
+  const result=await f.runtime.runStudioOp(op,{...base,mode:'add',autolink:true,source_node_id:'sorting',
+    position:{x:96+offset,y:96}});
+  assert.equal(result.status,status,JSON.stringify(result));
+  if (status==='NOT_APPLIED') {
+    assert.equal(result.phase,'preflight');
+    assert.equal(result.effect_possible,false);
+    assert.equal(result.error.code,'SCENARIO_AUTOLINK_ZONE_REQUIRED');
+    assert.deepEqual(f.gestures,[]);
+    assert.deepEqual(f.links(),[]);
+  } else {
+    assert.equal(result.output.package_saved,false);
+    assert.deepEqual(f.gestures,['drop with autolinking']);
+    assert.deepEqual(f.links(),[['sorting','new']]);
+  }
+});
+
 test('SCN-27 counts a native non-table autolink to the new node',async ()=>{
   const f=studio({direct:false,autolinkSubtypes:[3]});
   const result=await f.runtime.runStudioOp(op,{...base,mode:'add',autolink:true,source_node_id:'sorting'});
@@ -295,6 +316,16 @@ test('SCN-27 refuses a closer compatible source before dragging',async ()=>{
   assert.equal(result.error.code,'SCENARIO_AUTOLINK_SOURCE_AMBIGUOUS');
   assert.deepEqual(f.gestures,[]);
   assert.deepEqual(f.links(),[]);
+});
+
+test('SCN-27 prefers the requested source to a farther aligned output at offset +80',async ()=>{
+  const f=studio({direct:false,nearbySourceX:24});
+  const result=await f.runtime.runStudioOp(op,{...base,mode:'add',autolink:true,source_node_id:'sorting',
+    position:{x:176,y:96}});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.output.package_saved,false);
+  assert.deepEqual(f.gestures,['drop with autolinking']);
+  assert.deepEqual(f.links(),[['sorting','new']]);
 });
 
 test('SCN-27 accepts a farther aligned output and one free link at the limit',async ()=>{
