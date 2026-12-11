@@ -46,6 +46,10 @@ variables when the wizard reopens. In that case the result shows
 
 If Studio requests node deactivation before opening the port, the operation
 declines and returns to the graph. Use an inactive node before trying again.
-On `AMBIGUOUS`, inspect the original `operation_id` with
-`dock_operation_inspect` and reconcile the observed port before attempting
-another change.
+On `AMBIGUOUS`, call `dock_operation_inspect` with the original
+`operation_id`. If it offers `accept_observed_state`, observe the same
+workflow with `dock_workspace_observe`, then call `dock_operation_recover`
+with that strategy, the original `operation_id`, the fresh `observation_id`,
+and a new `recovery_operation_id`. Dock rereads the original port and clears
+the pending operation when it confirms the result. Wait for confirmation
+before attempting another change.

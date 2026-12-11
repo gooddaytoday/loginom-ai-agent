@@ -59,16 +59,19 @@ export const variablesMappingOp = {
       parameters.value = {...parameters.value,value:0};
     const {origin,pathname} = new URL(loginomUrl);
     const checkpoint = {source:source.operation_id, sessionId:metadata.sessionId, account:state.loginom_account,
-      workflow:state.workflow_ref, origin, pathname, build:state.target.loginom_build};
+      workflowRef:state.workflow_ref, origin, pathname, build:state.target.loginom_build};
     return {parameters,checkpoint,browserTask:{...checkpoint,parameters,types,actionKey,maxReportedLinks}};
   },
   browserCode: task => `(${runVariablesMapping.toString()})(page,${JSON.stringify(task)},${inspectVariablesMapping.toString()})`,
+  verifyCode(task) {
+    return `async page => ${this.browserCode({...task,verifyOnly:true})}`;
+  },
   validateReceipt({parameters},outcome) {
     if (outcome.status==='SUCCEEDED' && [...Object.keys(identity),'kind','change','name'].some(key=>outcome.output[key]!==parameters[key]))
       throw Error('The verified variable operation differs from the admitted request');
   },
   uncertainCode:'VARIABLE_MAPPING_UNCONFIRMED',
-  inspectInstruction:'Inspect the original operation_id and the prepared port before making another variable change.',
+  inspectInstruction:'Inspect the original operation_id. If recovery is offered, observe the prepared workflow and use accept_observed_state for that same operation.',
 };
 
 function matchesValue(type,value) {
@@ -92,11 +95,16 @@ function matchesValue(type,value) {
 
 async function runVariablesMapping(page,task,inspect) {
   const {kind,change,name,source,type,value,document_id,workflow_id,node_id} = task.parameters;
+  const proofKey = Symbol.for('loginom-dock.variables-mapping-proof.v1');
   let effect = false;
   let started = false;
   let cleanup = true;
   let portGuid;
+  let before;
   let donePending = false;
+  const captureProof = changed => {
+    page[proofKey] = {operationId:task.operationId,sessionId:task.sessionId,portGuid,before,changed};
+  };
   const observe = (step,detail) => page.evaluate(inspect,{task,step,detail});
   const wait = async (step,detail) => {
     const end = Math.min(task.deadline,Date.now()+4000);
@@ -110,7 +118,10 @@ async function runVariablesMapping(page,task,inspect) {
   const require = (condition,message) => {if (!condition) throw Error(message);};
   const click = async (step,detail,options={}) => {
     const point = await wait(step,detail);
-    if (step==='show' || step==='done') effect = true;
+    if (step==='show' || step==='done') {
+      captureProof(true);
+      effect = true;
+    }
     if (step==='done') donePending = true;
     await page.mouse.click(point.x,point.y,options);
   };
@@ -176,15 +187,29 @@ async function runVariablesMapping(page,task,inspect) {
     status,phase:status==='SUCCEEDED'?'verified':effect?'unverified':'preconditions',
     effect_possible:effect || !cleanup,cleanup_complete:cleanup,trace:[],output,error,
   });
-  const success = (changed,details={}) => result('SUCCEEDED',null,{
-    document_id,workflow_id,node_id,kind,change,port_guid:portGuid,changed,...(name?{name}:{}),...details,
-  });
+  const success = (changed,details={}) => {
+    if (!task.verifyOnly) page[proofKey].confirmed = true;
+    return result('SUCCEEDED',null,{
+      document_id,workflow_id,node_id,kind,change,port_guid:portGuid,changed,...(name?{name}:{}),...details,
+    });
+  };
+  const isMapping = kind==='mapping';
   const same = (left,right) => JSON.stringify(left)===JSON.stringify(right);
   const targetRow = state => state.rows.find(row=>row.name.toUpperCase()===name?.toUpperCase());
   const links = state => state.rows.flatMap(row=>row.source?[{name:row.name,source:row.source}]:[]);
   const mappingOutput = state => {
     const actual = links(state);
     return {autosync:state.autosync,links:actual.slice(0,task.maxReportedLinks),link_count:actual.length};
+  };
+  const confirmed = (state,changed) => {
+    if (!isMapping) return success(changed);
+    const details = mappingOutput(state);
+    if (change==='link') details.source = targetRow(state).source;
+    if (change==='clear_links') {
+      details.auto_relinked = details.link_count>0;
+      details.requested_state_reached = !details.auto_relinked;
+    }
+    return success(changed,details);
   };
   const civil = text => text.length===19?text+'.000':text;
   const canonical = (type,value) => {
@@ -194,6 +219,7 @@ async function runVariablesMapping(page,task,inspect) {
     if (type==='datetime') return civil(value);
     return value;
   };
+  const wanted = type===undefined ? undefined : canonical(type,value);
   const setValue = async old => {
     const edit = Boolean(old);
     if (edit) await click('row',{name:old.name});
@@ -238,9 +264,71 @@ async function runVariablesMapping(page,task,inspect) {
     await click('apply',old?.name??name);
     await untilSurface(['wizard']);
   };
+  const check = (before,snapshot,readback) => {
+    const old = targetRow(before);
+    // Studio can compact numeric IDs when reopening the port. Name is the
+    // persistent identity, while ID is useful within a single wizard.
+    const identity = ({id,...row}) => readback?row:{id,...row};
+    const current = targetRow(snapshot);
+    const comparable = row => {
+      const {source,value,...definition} = identity(row);
+      return definition;
+    };
+    if (change==='clear_links') {
+      require(same(snapshot.rows.map(comparable),before.rows.map(comparable)),
+        'The output inventory changed beyond its links');
+      for (const [index,row] of snapshot.rows.entries()) {
+        const previous = before.rows[index];
+        if (!previous.source && !row.source)
+          require(same(row.value,previous.value),'An unlinked variable value changed');
+      }
+      if (!readback) require(!links(snapshot).length,'Studio did not clear the links in the wizard');
+      return;
+    }
+    const survivors = rows => rows.filter(row=>row.name!==(old?.name??name)).map(identity);
+    require(same(survivors(snapshot.rows),survivors(before.rows)),'A neighboring variable changed');
+    if (change==='remove') {
+      require(!current && (!isMapping || snapshot.autosync===false),'Variable deletion or autosync was not verified');
+    } else if (change==='link') {
+      require(current?.source===source && same(comparable(current),comparable(old)),
+        'The requested mapping link was not verified');
+    } else {
+      require(current?.name===(old?.name??name) && current.type===task.types[type] && same(current.value,wanted)
+        && current.label===(old?.label??name)
+        && (!old || (readback || current.id===old.id) && same(current.metadata,old.metadata))
+        && current.source===null,'The typed variable or its metadata did not match');
+    }
+  };
   try {
-    await wait('start');
+    const proof = task.verifyOnly ? page[proofKey] : null;
+    if (task.verifyOnly) {
+      require(proof?.operationId===task.operationId && proof.sessionId===task.sessionId
+        && proof.changed===!task.verifyNoOp && proof.portGuid,'The original variable port proof is unavailable');
+      ({portGuid,before} = proof);
+      effect = proof.changed;
+    } else {
+      delete page[proofKey];
+    }
+    await wait('start',task.verifyOnly?portGuid:undefined);
     started = true;
+    if (task.verifyOnly) {
+      if (change==='show') {
+        const target = await wait('target');
+        require(target.visible && target.guid===portGuid,'The original control port is unavailable');
+        return success(effect);
+      }
+      const after = await open();
+      if (effect) {
+        check(before,after,true);
+        if (change==='clear_links' && !proof.confirmed)
+          require(!links(after).length,'The original link clear could not be confirmed');
+      } else {
+        const withoutIds = ({rows,...inventory}) => ({...inventory,rows:rows.map(({id,...row})=>row)});
+        require(same(withoutIds(before),withoutIds(after)),'The original variable inventory changed');
+      }
+      await close();
+      return confirmed(after,effect);
+    }
     if (change==='show') {
       const before = await wait('target');
       portGuid = before.guid;
@@ -252,13 +340,11 @@ async function runVariablesMapping(page,task,inspect) {
         await untilSurface(['graph']);
         const after = await wait('target');
         require(after.visible && after.guid===portGuid,'The control port did not become visible');
-      }
+      } else captureProof(false);
       return success(!before.visible);
     }
-    const before = await open();
+    before = await open();
     const old = targetRow(before);
-    const isMapping = kind==='mapping';
-    const wanted = type===undefined ? undefined : canonical(type,value);
     if (change==='default') {
       require(old && old.source===null && old.type===task.types[type],
         'An existing unlinked control variable of the requested type is required');
@@ -273,8 +359,8 @@ async function runVariablesMapping(page,task,inspect) {
       || ['upsert','default'].includes(change) && old?.type===task.types[type] && same(old.value,wanted);
     if (unchanged) {
       await close();
-      return success(false,isMapping?{...mappingOutput(before),...(change==='link'?{source:old.source}:{}),
-        ...(change==='clear_links'?{auto_relinked:false,requested_state_reached:true}:{})}:{});
+      captureProof(false);
+      return confirmed(before,false);
     }
     if (change==='remove') {
       await click('row',{name:old.name});
@@ -298,55 +384,14 @@ async function runVariablesMapping(page,task,inspect) {
     }
 
     const draft = await inventory();
-    const check = (snapshot,readback) => {
-      // Studio can compact numeric IDs when reopening the port. Name is the
-      // persistent identity, while ID is useful within a single wizard.
-      const identity = ({id,...row}) => readback?row:{id,...row};
-      const current = targetRow(snapshot);
-      const comparable = row => {
-        const {source,value,...definition} = identity(row);
-        return definition;
-      };
-      if (change==='clear_links') {
-        require(same(snapshot.rows.map(comparable),before.rows.map(comparable)),
-          'The output inventory changed beyond its links');
-        for (const [index,row] of snapshot.rows.entries()) {
-          const previous = before.rows[index];
-          if (!previous.source && !row.source)
-            require(same(row.value,previous.value),'An unlinked variable value changed');
-        }
-        if (!readback) require(!links(snapshot).length,'Studio did not clear the links in the wizard');
-        return;
-      }
-      const survivors = rows => rows.filter(row=>row.name!==(old?.name??name)).map(identity);
-      require(same(survivors(snapshot.rows),survivors(before.rows)),'A neighboring variable changed');
-      if (change==='remove') {
-        require(!current && (!isMapping || snapshot.autosync===false),'Variable deletion or autosync was not verified');
-      } else if (change==='link') {
-        require(current?.source===source && same(comparable(current),comparable(old)),
-          'The requested mapping link was not verified');
-      } else {
-        require(current?.name===(old?.name??name) && current.type===task.types[type] && same(current.value,wanted)
-          && current.label===(old?.label??name)
-          && (!old || (readback || current.id===old.id) && same(current.metadata,old.metadata))
-          && current.source===null,'The typed variable or its metadata did not match');
-      }
-    };
-    check(draft,false);
+    check(before,draft,false);
     await click('done');
     await untilSurface(['graph']);
     donePending = false;
     const after = await open();
-    check(after,true);
+    check(before,after,true);
     await close();
-    if (!isMapping) return success(true);
-    const details = mappingOutput(after);
-    if (change==='link') details.source = targetRow(after).source;
-    if (change==='clear_links') {
-      details.auto_relinked = details.link_count>0;
-      details.requested_state_reached = !details.auto_relinked;
-    }
-    return success(true,details);
+    return confirmed(after,true);
   } catch (error) {
     if (started) {
       try {
@@ -365,7 +410,7 @@ async function runVariablesMapping(page,task,inspect) {
 
 function inspectVariablesMapping({task,step,detail}) {
   const {kind,port:ordinal,document_id,node_id,workflow_id} = task.parameters;
-  const {prefix,tab_tid} = task.workflow;
+  const {prefix,tab_tid} = task.workflowRef;
   const bg = globalThis.bg;
   const app = bg?.app;
   const prep = globalThis.__loginomDockPreparationV1;
@@ -443,7 +488,7 @@ function inspectVariablesMapping({task,step,detail}) {
   if (step==='start') {
     owned(!owner && graph && !dialog && !menu && !wrapper && closed(),'A quiet prepared diagram is required');
     const map = prep.variablesMappingReceipts??=new Map();
-    map.set(task.operationId,{workflow,package:receipt.packageNode});
+    map.set(task.operationId,{workflow,package:receipt.packageNode,guid:detail});
     return true;
   }
   owned(owner?.workflow===workflow && owner.package===receipt.packageNode,'The original variable operation was lost');

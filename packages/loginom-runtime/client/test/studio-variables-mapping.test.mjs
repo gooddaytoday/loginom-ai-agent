@@ -1,8 +1,17 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {existsSync} from 'node:fs';
+import {mkdtemp,readFile,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import {chromium} from 'playwright';
 import {runInNewContext} from 'node:vm';
+import {Client} from '@modelcontextprotocol/sdk/client/index.js';
+import {InMemoryTransport} from '@modelcontextprotocol/sdk/inMemory.js';
+import {Server} from '@modelcontextprotocol/sdk/server/index.js';
+import {CallToolRequestSchema,ListToolsRequestSchema} from '@modelcontextprotocol/sdk/types.js';
+import {createArtifactStore} from '../lib/artifacts.mjs';
+import {createBridge} from '../lib/bridge.mjs';
 import {createActionRuntime} from '../lib/executor.mjs';
 import {findStudioOp} from '../lib/studio-ops/registry.mjs';
 
@@ -207,16 +216,26 @@ test('VAR-19 reports when Studio restores a cleared link on reopen', async () =>
   assert.ok(ui.gestures.includes('clear_links'));
 });
 
-test('actionRuntime replays only the receipt on a lost reply and blocks a new write until inspection', async () => {
-  const ui = variablePage({rows:[row('Threshold',4,'10')]});
-  const issued = {...request,kind:'control',change:'default',name:'Threshold',type:'integer',value:25};
+for (const scenario of ['applied default','unchanged default','clear with native relink'])
+test('actionRuntime revalidates a lost reply for '+scenario+' and blocks a new write until inspection', async () => {
+  const clear = scenario==='clear with native relink';
+  const changed = scenario!=='unchanged default';
+  const expectedRows = clear?[row('Threshold',4,'10','Threshold')]:[row('Threshold',4,'25')];
+  const ui = variablePage(clear?{rows:expectedRows,relinks:{Threshold:'Threshold'}}
+    :{rows:[row('Threshold',4,changed?'10':'25')]});
+  const issued = clear?{...request,kind:'mapping',change:'clear_links',port:'control'}
+    :{...request,kind:'control',change:'default',name:'Threshold',type:'integer',value:25};
   const op = findStudioOp('dock_variables_mapping');
+  let lost = false;
   const runtime = createActionRuntime({
     pinned:{actions:new Map(),selectors:new Map()},
     studioWorkspace,
     execute:async code=>{
       const result = await runInNewContext(code)(ui.page);
-      if (result.action_key===op.action.action_key) throw Error('Lost original reply');
+      if (!lost && result.action_key===op.action.action_key) {
+        lost = true;
+        throw Error('Lost original reply');
+      }
       return structuredClone(result);
     },
   });
@@ -228,9 +247,109 @@ test('actionRuntime replays only the receipt on a lost reply and blocks a new wr
   const inspected = await runtime.inspect({operationId:issued.operation_id});
   assert.equal(inspected.output.outcome.status,'SUCCEEDED',JSON.stringify(inspected));
   assert.equal(runtime.hasUnsettledWork(),false);
-  assert.equal(ui.gestures.filter(action=>action==='done').length,1);
-  assert.deepEqual(ui.rows,[row('Threshold',4,'25')]);
+  assert.equal(inspected.output.outcome.output.changed,changed);
+  if (clear) assert.equal(inspected.output.outcome.output.auto_relinked,true);
+  assert.equal(ui.gestures.filter(action=>action==='open').length,changed?3:2);
+  assert.equal(ui.gestures.filter(action=>action==='done').length,changed?1:0);
+  if (!clear) assert.deepEqual(ui.rows,expectedRows);
   assert.equal(ui.gestures.some(action=>/save/i.test(action)),false);
+});
+
+test('a failed post-Done readback can be recovered on the original port before another operation and CLI cleanup', async t => {
+  const ui = variablePage({rows:[row('Threshold',4,'10')]});
+  const evaluate = ui.page.evaluate;
+  let failedReadback = false;
+  let foreignPort = false;
+  ui.page.evaluate = async (inspect,args) => {
+    if (foreignPort && args.step==='target') return {visible:true,guid:'other-port'};
+    if (!failedReadback && args.step==='inventory' && ui.gestures.includes('done')) {
+      failedReadback = true;
+      throw Error('Readback interrupted after Done');
+    }
+    return evaluate(inspect,args);
+  };
+  const directory = await mkdtemp(join(tmpdir(),'studio-mapping-recovery-'));
+  t.after(() => rm(directory,{recursive:true,force:true}));
+  const release = JSON.parse(await readFile(new URL('../../../product/loginom-release.json',import.meta.url),'utf8'));
+  const {loginomUrl} = studioWorkspace;
+  const origin = new URL(loginomUrl).origin;
+  const metadata = structuredClone(studioWorkspace.metadata);
+  const prepared = metadata.workspacePreparation;
+  const workflow = prepared.state.workflow_ref;
+  Object.assign(metadata,{client:'test',clientRevision:'d'.repeat(64),skillRevision:'a'.repeat(64),
+    workflowRef:workflow,targetIdentity:prepared.state.target});
+  Object.assign(prepared,{attempted:true,identity:JSON.stringify({intent:'new_draft'})});
+  Object.assign(prepared.state,{created_draft:true,package_ref:{read_only:false,persisted:false,path:null}});
+
+  const browser = new Server({name:'studio-fixture',version:'1'},{capabilities:{tools:{}}});
+  browser.setRequestHandler(ListToolsRequestSchema,async()=>({tools:[{name:'browser_run_code_unsafe',inputSchema:{type:'object'}}]}));
+  browser.setRequestHandler(CallToolRequestSchema,async({params})=>{
+    const code = params.arguments.code;
+    let result;
+    if (code.includes('function workspaceUiCapability(')) {
+      result = {action_key:'workspace.observe',action_revision:'1',operation_id:'observe',phase:'observed',
+        status:'SUCCEEDED',effect_possible:false,error:null,trace:[],
+        output:{origin,loginom_build:'7.4.2',authenticated:true,workflow_ref:workflow,ui:{elements:[]}}};
+    } else if (code.includes('async function closeOwnedPackage')) {
+      const [options] = JSON.parse('['+code.slice(code.lastIndexOf(')(page,')+7,-1)+']');
+      assert.equal(options.tabTid,workflow.tab_tid);
+      assert.equal(options.cliDiscard,'unsaved_mutations');
+      ui.gestures.push('close package');
+      result = {version:1,session_id:'session',document_id:'doc',account:'test',package_path:null,
+        status:'SUCCEEDED',package_closed:true,logged_out:true,unsaved_changes_discarded:true,
+        unsaved_mutations_discarded:true,packages_before:1,packages_after:0,reason:null};
+    } else {
+      result = await runInNewContext(code)(ui.page);
+    }
+    return {content:[{type:'text',text:JSON.stringify(result)}]};
+  });
+  const [browserTransport,serverTransport] = InMemoryTransport.createLinkedPair();
+  await browser.connect(serverTransport);
+  const bridge = await createBridge({mode:'executor-replay',resultProfile:'user-v1',bundledCatalog:true,
+    loginomUrl,stateDir:directory,closeSavedPackageOnShutdown:true,
+    actionManifestUri:release.actionManifestUri,actionManifestSha256:release.actionManifestSha256},
+    {directory,metadata,artifactStore:await createArtifactStore({directory:join(directory,'input')}),save:async()=>{}},
+    {browserTransport});
+  const client = new Client({name:'studio-agent',version:'1'});
+  const [agentTransport,bridgeTransport] = InMemoryTransport.createLinkedPair();
+  try {
+    await Promise.all([bridge.server.connect(bridgeTransport),client.connect(agentTransport)]);
+    const call = (name,args) => client.callTool({name,arguments:args});
+    const edit = {...request,kind:'control',change:'default',name:'Threshold',type:'integer',value:25};
+    const outcome = await call('dock_variables_mapping',edit);
+    assert.equal(outcome.structuredContent?.status,'AMBIGUOUS',JSON.stringify(outcome));
+    assert.deepEqual(ui.rows,[row('Threshold',4,'25')]);
+    assert.equal(bridge.hasUnsettledWork(),true);
+    const blocked = await call('dock_variables_mapping',{...edit,operation_id:'next'});
+    assert.match(blocked.content[0].text,/pending Dock operation/);
+
+    const inspected = JSON.parse((await call('dock_operation_inspect',{operation_id:edit.operation_id})).content[0].text);
+    assert.deepEqual(inspected.output.recovery_options,['accept_observed_state'],JSON.stringify(inspected));
+    const observation = JSON.parse((await call('dock_workspace_observe',{scope:'all'})).content[0].text);
+    const recovery = {operation_id:edit.operation_id,
+      observation_id:observation.output?.observation_id,
+      strategy:'accept_observed_state',recovery_operation_id:'verify-edit'};
+    foreignPort = true;
+    const refused = await call('dock_operation_recover',{...recovery,recovery_operation_id:'verify-foreign'});
+    assert.equal(JSON.parse(refused.content[0].text).request_rejected,true,JSON.stringify(refused));
+    assert.equal(bridge.hasUnsettledWork(),true);
+    assert.equal(ui.gestures.filter(action=>action==='open').length,2);
+    foreignPort = false;
+    const recovered = await call('dock_operation_recover',recovery);
+    assert.equal(JSON.parse(recovered.content[0].text).status,'SUCCEEDED',JSON.stringify(recovered));
+    assert.equal(bridge.hasUnsettledWork(),false);
+    assert.equal(ui.gestures.filter(action=>action==='open').length,3);
+    assert.equal((await call('dock_variables_mapping',{...edit,operation_id:'next'})).structuredContent?.status,'SUCCEEDED');
+    const closed = await bridge.close();
+    assert.equal(closed.package_cleanup?.status,'SUCCEEDED',JSON.stringify(closed));
+    assert.equal(closed.package_cleanup.package_closed,true);
+    assert.equal(ui.gestures.filter(action=>action==='done').length,1);
+    assert.equal(ui.gestures.filter(action=>action==='close package').length,1);
+    assert.equal(ui.gestures.some(action=>/save/i.test(action)),false);
+  } finally {
+    await client.close();
+    await bridge.close();
+  }
 });
 
 const browserPath = process.env.LOGINOM_DOCK_TEST_BROWSER || chromium.executablePath();
