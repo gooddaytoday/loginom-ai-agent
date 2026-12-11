@@ -1,0 +1,479 @@
+const key = 'scenario.derived_component';
+const id = {type:'string',pattern:'^[A-Za-z0-9_.:-]{1,128}$'};
+const text = {type:'string',minLength:1,maxLength:128};
+const bool = {type:'boolean'};
+const shape = (properties,required=Object.keys(properties)) => ({type:'object',additionalProperties:false,properties,required});
+const ids = {type:'array',items:id,maxItems:200,uniqueItems:true};
+const removed = {type:'array',items:shape({node_id:id,previous_global_node_id:id}),maxItems:200};
+const modes = ['execute','loop','derived'];
+const variants = {
+  create:shape({kind:{const:'create'},node_id:id,allow_execute:bool,allow_derived:bool}),
+  instantiate:shape({kind:{const:'instantiate'},vendor_id:id,mode:{enum:modes}}),
+  update:shape({kind:{const:'update'},node_id:id,locally_deleted_node_ids:ids}),
+  reset:shape({kind:{const:'reset'},node_id:id,removed_nodes:removed},['kind','node_id']),
+  delete_socket:shape({kind:{const:'delete_socket'},direction:{enum:['input','output']},name:text,rank:{type:'integer',minimum:0}},
+    ['kind','direction']),
+};
+const output = shape({document_id:id,workflow_id:id,kind:{enum:Object.keys(variants)},applied:bool,package_saved:{const:false},
+  node_id:id,vendor_id:id,mode:{enum:modes},allow_execute:bool,allow_derived:bool,
+  restored_nodes:{type:'array',items:shape({node_id:id,global_node_id:id}),maxItems:200}},
+['document_id','workflow_id','kind','applied','package_saved']);
+
+export const derivedComponentOp = {
+  tool:{name:'dock_derived_component',
+    description:'Create a derived component from a submodel, drag an instance from the derived palette, or update/reset an inherited submodel in the active writable scenario. Treat inherited sockets as protected. Use observed native GUIDs. See references/studio/derived-components.md.',
+    inputSchema:shape({operation_id:id,document_id:id,workflow_id:id,change:{oneOf:Object.values(variants)}}),
+    annotations:{readOnlyHint:false,destructiveHint:true,idempotentHint:false,openWorldHint:false}},
+  action:{action_key:key,capability:key,revision:'1',timeout_ms:30_000,output_schema:output},
+  enabled:({userProfile})=>userProfile,
+  connectionGuard:'in-receipt',
+  prepare({operation_id,...parameters},{studioWorkspace:{metadata,loginomUrl}}) {
+    const source=metadata.workspacePreparation, state=source?.state, workflowRef=state?.workflow_ref;
+    if (!metadata.workspaceReady || state?.status!=='READY' || state.document_id!==parameters.document_id
+      || workflowRef?.workflow_id!==parameters.workflow_id || metadata.workflowRef?.workflow_id!==parameters.workflow_id
+      || state.package_ref?.read_only!==false || !state.loginom_account || state.target?.loginom_build!=='7.4.2')
+      throw Error('A matching writable Studio 7.4.2 scenario is required');
+    if (parameters.change.kind==='create' && !parameters.change.allow_execute && !parameters.change.allow_derived)
+      throw Error('The component must allow at least one target kind');
+    if (parameters.change.kind==='delete_socket' && parameters.change.name===undefined && parameters.change.rank===undefined)
+      throw Error('Identify the socket by its native Name or Rank');
+    const {origin,pathname}=new URL(loginomUrl);
+    const checkpoint={sourceOperation:source.operation_id,workflowRef,sessionId:metadata.sessionId,
+      account:state.loginom_account,packagePath:state.package_ref.path,build:state.target.loginom_build,origin,pathname};
+    return {parameters,checkpoint,browserTask:{...checkpoint,parameters}};
+  },
+  browserCode:task=>`(${run})(page,${JSON.stringify(task)},${inStudio})`,
+  verifyCode:task=>`async page=>(${run})(page,${JSON.stringify({...task,verifyOnly:true})},${inStudio})`,
+  validateReceipt({parameters},outcome) {
+    if (outcome.status!=='SUCCEEDED') return;
+    const {change,document_id,workflow_id}=parameters, out=outcome.output;
+    if (out.document_id!==document_id || out.workflow_id!==workflow_id || out.kind!==change.kind
+      || out.applied!==outcome.effect_possible || ['node_id','vendor_id','mode','allow_execute','allow_derived']
+        .some(field=>Object.hasOwn(change,field) && out[field]!==change[field]))
+      throw Error('Derived component receipt differs from the admitted request');
+  },
+  uncertainCode:'DERIVED_COMPONENT_UNCONFIRMED',
+  inspectInstruction:'Inspect the original operation, observe the same scenario, then recover with accept_observed_state. Do not retry the edit or save.',
+};
+
+async function run(page,task,inStudio) {
+  const phase=(name)=>page.evaluate(inStudio,{task,name});
+  const wait=async name=>{
+    while (Date.now()+150<task.deadline) {
+      const result=await phase(name);
+      if (result) return result;
+      await page.waitForTimeout(80);
+    }
+    throw Error('DERIVED_READBACK_TIMEOUT');
+  };
+  const change=task.parameters.change;
+  const receipt=(status,effect,clean,output={},code)=>({status,output,action_key:'scenario.derived_component',action_revision:'1',
+    operation_id:task.operationId,phase:status==='SUCCEEDED'?'verified':effect?'unverified':'preconditions',
+    effect_possible:effect,cleanup_complete:clean,trace:[],error:code?{code,message:({
+      DERIVED_SOURCE_UNSUPPORTED:'Studio cannot create a derived component from this node type.',
+      DERIVED_SOCKET_PROTECTED:'Studio does not allow inherited sockets to be deleted (IsDerived: true).',
+      DERIVED_NODE_LIMIT:'Adding a node would exceed the 200-node scenario limit.',
+      DERIVED_NO_FREE_POINT:'No reachable free point was found on the active canvas.',
+      DERIVED_SOCKET_NOT_PROVEN:'The requested inherited socket was not uniquely verified in the ports editor.',
+      DERIVED_TARGET_DISABLED:'The component does not allow the requested node kind.',
+      DERIVED_ALREADY_EXISTS:'The submodel already has a referring component.',
+    })[code]??'The original Studio state could not be verified and cleaned up.'}:null});
+  let began=task.verifyOnly===true;
+  try {
+    if (!task.verifyOnly) {
+      const ready=await phase('begin');
+      if (ready.refusal) return receipt('NOT_APPLIED',false,true,{},ready.refusal);
+      began=true;
+      if (change.kind==='instantiate') {
+        const {from,to}=await wait('drag');
+        const modifier={loop:'Shift',derived:'Control'}[change.mode];
+        if (modifier) await page.keyboard.down(modifier);
+        try {
+          await page.mouse.move(from.x,from.y);
+          await page.mouse.down();
+          try {
+            // Ext can start the drag on the first move and enter its drop target on the next.
+            await page.mouse.move(to.x-4,to.y);
+            await page.mouse.move(to.x,to.y);
+          } finally {
+            await page.mouse.up();
+          }
+        } finally {
+          if (modifier) await page.keyboard.up(modifier);
+        }
+      } else {
+        await phase('command');
+        if (change.kind==='create') await wait('apply');
+      }
+    }
+    const proof=await wait('proof');
+    await wait('restore');
+    if (proof.refusal && !task.verifyOnly) return receipt('NOT_APPLIED',false,true,{},proof.refusal);
+    return receipt('SUCCEEDED',proof.applied,true,{document_id:task.parameters.document_id,workflow_id:task.parameters.workflow_id,
+      kind:change.kind,package_saved:false,...proof});
+  } catch (error) {
+    let clean=!began, effect=began;
+    if (began) {
+      try {
+        const state=await phase('cleanup');
+        clean=state?.restored===true;
+        effect=state?.effect!==false;
+      } catch {
+        clean=false;
+      }
+    }
+    const code=String(error?.message).match(/\bDERIVED_[A-Z_]+\b/)?.[0]??'DERIVED_COMPONENT_UNCONFIRMED';
+    return receipt(!effect && clean && !task.verifyOnly?'NOT_APPLIED':'AMBIGUOUS',effect,clean,{},code);
+  }
+}
+
+async function inStudio({task,name}) {
+  const {parameters:{document_id,change},workflowRef:ref}=task;
+  const {bg,Ext,mx}=globalThis, app=bg?.app;
+  const prep=globalThis.__loginomDockPreparationV1, source=prep?.receipts?.get(task.sourceOperation), owner=source?.stepSession;
+  const main=app?.Application?.FInstance?.FMainForm, conn=main?.FMapTree?.FServerConnection;
+  const controller=main?.Items?.Workspace?.getActiveTab()?.Controller, tree=controller?.Node?.data?.node, model=controller?.FController;
+  const exact=tid=>[...document.querySelectorAll('[data-tid='+JSON.stringify(tid)+']')];
+  const visible=e=>e?.isConnected && e.getBoundingClientRect().width>0 && e.getBoundingClientRect().height>0
+    && getComputedStyle(e).visibility!=='hidden';
+  const [tab,...otherTabs]=exact(ref.tab_tid);
+  const pkg=source?.packageNode, file=pkg?.PackageFileName;
+  const path=typeof file==='string' && file ? '/'+file.replaceAll('\\','/').replace(/^\/+/, '') : null;
+  const assertOwner=()=>{
+    if (Date.now()>=task.deadline || location.origin!==task.origin || location.pathname!==task.pathname
+      || prep?.document!==document || prep.id!==document_id || app?.Version!==task.build || !owner
+      || prep.stepActivation || prep.connectionGuard?.get(task.sessionId)?.pending
+      || [...prep.receipts.values()].some(r=>r.restore?.pending || r.restore?.replaced)
+      || source.phase!=='verified' || source.workflowId!==ref.workflow_id || JSON.parse(source.request).session!==task.sessionId
+      || conn.Connected!==true || !conn.Session || owner.connection!==conn || owner.nativeSession!==conn.Session
+      || owner.remote!==conn.FRemoteSession || owner.local!==conn.FSession || main.FReconnecting===true
+      || owner.account!==task.account || conn.UserName!==task.account || pkg?.ReadOnly!==false
+      || path!==task.packagePath || path!==source.boundPackagePath
+      || !tab || otherTabs.length || tab!==source.tab || !tab.classList.contains('x-tab-active')
+      || main.Items.Workspace.getActiveTab()?.Controller!==controller || controller.FController!==model)
+      throw Error('DERIVED_WORKFLOW_CHANGED');
+  };
+  assertOwner();
+
+  if (change.kind==='delete_socket') {
+    // The local port editor can replace the workflow view within the same tab.
+    const gridTid=ref.prefix+';WizrdMCF;GenericModelComponentWizard;grdModelPorts';
+    const grids=exact(gridTid).filter(visible);
+    const grid=grids.length===1 && Ext.getCmp(grids[0].id);
+    const wizard=model?.FWizardItems?.FItems?.find(i=>i.FWizard?.Items?.grdModelPorts===grid)?.FWizard;
+    const matches=wizard?.FSocketStore?.getRange().filter(({data})=>data.SocketType===(change.direction==='input'?0:1)
+      && (change.name===undefined || data.Name===change.name) && (change.rank===undefined || data.Rank===change.rank))??[];
+    return {refusal:matches.length===1 && matches[0].data.IsDerived===true?'DERIVED_SOCKET_PROTECTED':'DERIVED_SOCKET_NOT_PROVEN'};
+  }
+
+  const prefix=ref.prefix+';ModelForm;', diagram=model?.FDiagram, graph=diagram?.FmxGraph, canvas=graph?.container;
+  if (tree!==(source.nodeTargetWorkflowNode??source.stepWorkflowNode) || !(model instanceof app.ModelForm)
+    || !visible(canvas) || !exact(prefix+'cmpDiagram').includes(canvas)) throw Error('DERIVED_WORKFLOW_CHANGED');
+  const native=model.Items, panel=native.pnlDerivedVendors, accordion=native.pnlVendorsAccordeon;
+  const panelSection=native.pnlDerivedVendorsContainer;
+  const dialogs=()=>[...document.querySelectorAll('.x-window,[role="dialog"],[role="alertdialog"]')].filter(visible);
+  const busy=()=>graph.isMouseDown || graph.model.updateLevel>0 || graph.cellEditor?.editingCell
+    || model.FSynchronizeCount>0 || model.FCreateDraggedNodeStarted || model.FDraggingOverGraph || model.FDraggedNode;
+  const inventory=()=>{
+    const nodes=diagram.FNodes?.FCollection, links=diagram.FLinks?.FCollection;
+    if (!Array.isArray(nodes) || !Array.isArray(links) || nodes.length>200 || links.length>400
+      || nodes.some(n=>typeof n.FGuid!=='string') || new Set(nodes.map(n=>n.FGuid)).size!==nodes.length
+      || links.some(l=>typeof l.FGuid!=='string') || new Set(links.map(l=>l.FGuid)).size!==links.length)
+      throw Error('DERIVED_GRAPH_UNAVAILABLE');
+    return {nodes, links:links.map(l=>l.FGuid).sort()};
+  };
+  const normalized=value=>String(value??'').replace(/^\{|\}$/g,'').toLowerCase();
+  const valid=value=>typeof value==='string' && /^[A-Za-z0-9_.:-]{1,128}$/.test(value);
+  const vendorGuid=async item=>item ? normalized(await item.VendorGuid) : '';
+  const pickVendor=guid=>{
+    const candidates=[];
+    panel.getStore().getRoot()?.cascadeBy(record=>{
+      if (model.IsDerivedVendorTreeNode(record) && normalized(record.data.vendorGuid)===normalized(guid)) candidates.push(record);
+    });
+    if (candidates.length!==1) throw Error('DERIVED_PALETTE_ITEM_UNAVAILABLE');
+    return candidates[0];
+  };
+  const target=bg.TBGDerivedModelComponentTarget, flags=globalThis.SetOf;
+  const allows=(mask,kind)=>flags.in(kind==='derived'?target.ctDerivedNode:target.ctExecNode,mask);
+
+  // The graph uses the model's component engine to open the generic model's Workflow.
+  const nested=async component=>{
+    const engine=await globalThis.safeCast(await component?.Engine,bg.IBGModelGenericComponentEngine);
+    const unit=await engine?.Model;
+    const workflow=await unit?.WorkFlow;
+    if (!workflow) throw Error('DERIVED_SUBMODEL_UNAVAILABLE');
+    return workflow;
+  };
+  const nativeSnapshot=async component=>{
+    const flow=await nested(component);
+    const [nodes,serviceNodes,links,serviceLinks]=await Promise.all([flow.Nodes,flow.ServiceNodes,flow.Links,flow.ServiceLinks]);
+    const counts=await Promise.all([nodes,serviceNodes,links,serviceLinks].map(list=>list?.Count));
+    if (!counts.every(n=>Number.isSafeInteger(n) && n>=0) || counts[0]+counts[1]>200 || counts[2]+counts[3]>400)
+      throw Error('DERIVED_SUBMODEL_LIMIT');
+    const items=list=>Array.from({length:list.Count},(_,i)=>list.Items(i));
+    const nodeFields=n=>[n.Guid,n.GlobalNodeID,n.DisplayName];
+    const portFields=p=>[p.Guid,bg.select(p.Parent,c=>[bg.select(c.ParentNode,n=>[n.Guid])])];
+    const linkFields=l=>[bg.select(l.SourcePort,portFields),bg.select(l.TargetPort,portFields)];
+    let result;
+    (await bg.selectAsync(flow,w=>[
+      bg.selectAll(w.Nodes,nodeFields),bg.selectAll(w.ServiceNodes,nodeFields),
+      bg.selectAll(w.Links,linkFields),bg.selectAll(w.ServiceLinks,linkFields),
+    ]))(w=>{
+      const list=[...items(w.Nodes),...items(w.ServiceNodes)]
+        .map(n=>({id:normalized(n.Guid),global:normalized(n.GlobalNodeID),label:n.DisplayName}));
+      const endpoint=p=>[normalized(p?.Parent?.ParentNode?.Guid),normalized(p?.Guid)];
+      const edges=[...items(w.Links),...items(w.ServiceLinks)].map(link=>[...endpoint(link.SourcePort),...endpoint(link.TargetPort)]);
+      if (list.length>200 || edges.length>400 || list.some(n=>!valid(n.id)||!valid(n.global)||typeof n.label!=='string')
+        || new Set(list.map(n=>n.id)).size!==list.length || new Set(list.map(n=>n.global)).size!==list.length
+        || edges.some(edge=>edge.some(value=>!valid(value))))
+        throw Error('DERIVED_SUBMODEL_UNAVAILABLE');
+      result={nodes:list.map(n=>[n.id,n]),edges:edges.map(edge=>JSON.stringify(edge)).sort()};
+    });
+    return {nodes:new Map(result.nodes),edges:result.edges};
+  };
+
+  const operations=prep.derivedComponents??=new Map();
+  let entry=operations.get(task.operationId);
+  if (name==='begin') {
+    if (entry || busy() || dialogs().length || model.ReadOnly===true) throw Error('DERIVED_GRAPH_BUSY');
+    const before=inventory();
+    const found=before.nodes.find(n=>n.FGuid===change.node_id), node=found?.GetData();
+    const ids=before.nodes.map(n=>n.FGuid);
+    let readback, record;
+    if (change.kind==='create') {
+      if (!(found instanceof mx.node.GenericNode)) return {refusal:'DERIVED_SOURCE_UNSUPPORTED'};
+      if (await model.FModelUnit.FindReferringVendor(node)) return {refusal:'DERIVED_ALREADY_EXISTS'};
+    } else if (change.kind==='instantiate') {
+      if (ids.length>=200) return {refusal:'DERIVED_NODE_LIMIT'};
+      record=pickVendor(change.vendor_id);
+      const vendor=await globalThis.safeCast(record.data.vendor,bg.IBGDerivedModelComponentVendor);
+      if (!vendor || !allows(await vendor.Targets,change.mode)) return {refusal:'DERIVED_TARGET_DISABLED'};
+    } else {
+      if (!(found instanceof mx.node.GenericInheritedNode)) return {refusal:'DERIVED_SOURCE_UNSUPPORTED'};
+      if (change.kind==='update' && !(await node.VendorModified)) return {refusal:'DERIVED_CONFIGURATION_CURRENT'};
+      const vendor=await globalThis.safeCast(await node.Vendor,bg.IBGDerivedModelComponentVendor);
+      if (!vendor) return {refusal:'DERIVED_VENDOR_UNAVAILABLE'};
+      const base=await vendor.BaseComponent;
+      const instance=await nativeSnapshot(await node.Component), expected=await nativeSnapshot(base);
+      const deleted=change.kind==='update'?change.locally_deleted_node_ids.map(normalized):[];
+      const removed=change.removed_nodes??[];
+      const missing=id=>expected.nodes.has(id) && !instance.nodes.has(id);
+      if (deleted.some(id=>!missing(id)) || removed.some(n=>!missing(normalized(n.node_id)))
+        || new Set(removed.map(n=>normalized(n.node_id))).size!==removed.length) throw Error('DERIVED_BASELINE_CHANGED');
+      readback={base,expected,instance,deleted,removed,global:normalized(await node.GlobalNodeID)};
+      if (!valid(readback.global)) throw Error('DERIVED_NODE_ID_UNAVAILABLE');
+    }
+    assertOwner();
+    const current=inventory();
+    if (busy() || dialogs().length || current.nodes.length!==ids.length || current.nodes.some((n,i)=>n!==before.nodes[i])
+      || JSON.stringify(current.links)!==JSON.stringify(before.links)) throw Error('DERIVED_GRAPH_CHANGED');
+    entry={source,model,graph,found,node,readback,record,ids,links:before.links,change,
+      selection:graph.getSelectionCells(),x:canvas.scrollLeft,y:canvas.scrollTop,
+      effect:false};
+    operations.set(task.operationId,entry);
+    return {ready:true};
+  }
+  if (!entry || entry.source!==source || entry.model!==model || entry.graph!==graph
+    || JSON.stringify(entry.change)!==JSON.stringify(change)) throw Error('DERIVED_CHECKPOINT_UNAVAILABLE');
+
+  const formTid=prefix+'ConfigureDerivedVendorForm';
+  const form=()=>{
+    const roots=exact(formTid).filter(visible);
+    if (roots.length!==1 || dialogs().some(root=>root!==roots[0]&&!root.contains(roots[0])&&!roots[0].contains(root))) return null;
+    const cmp=Ext.getCmp(roots[0].id);
+    return cmp?.el.dom===roots[0] && cmp.itemId==='frmConfigureDerivedVendorForm' ? cmp : null;
+  };
+  const ownedForm=async()=>{
+    const dialog=form(), guid=normalized(dialog?.down('#edtGUID')?.getValue());
+    if (!valid(guid) || !entry.commandDone) return null;
+    const item=await model.FModelUnit.FindReferringVendor(entry.node);
+    const itemGuid=await vendorGuid(item);
+    assertOwner();
+    return itemGuid===guid && form()===dialog ? {dialog,guid} : null;
+  };
+  const rejectDialog=()=>{
+    if (change.kind!=='create' || !entry.commandStarted || entry.applySent) return false;
+    const msg=exact('msgbox;cnt;cnt;cmp').filter(visible);
+    if (msg.length!==1 || !/^Создание производного компонента по данному узлу невозможно[.!]?$/.test(msg[0].textContent.trim())) return false;
+    const dialog=msg[0].closest('.x-window'), buttons=exact('msgbox;tlb;ok').filter(visible);
+    if (buttons.length!==1 || !dialog?.contains(buttons[0])) return false;
+    buttons[0].click();
+    entry.refusal='DERIVED_SOURCE_UNSUPPORTED';
+    return true;
+  };
+  const cancelForm=async()=>{
+    if (change.kind!=='create' || !entry.commandStarted || entry.applySent || entry.cancelSent || entry.commandPending) return;
+    const owned=await ownedForm();
+    const button=owned?.dialog.down('#btnCancel');
+    if (button && !button.disabled) {
+      entry.cancelSent=true;
+      button.fireEvent('click',button);
+    }
+  };
+
+  const restore=()=>{
+    if (busy() || dialogs().length || entry.commandPending) return null;
+    graph.setSelectionCells(entry.selection.filter(cell=>graph.model.contains(cell)));
+    if (entry.palette) {
+      const view=entry.palette;
+      const selection=panel.getSelectionModel();
+      selection.deselectAll();
+      selection.select(view.selection.filter(record=>record.getTreeStore()===panel.getStore()));
+      for (const parent of view.collapsed) if (parent.isExpanded()) parent.collapse(false);
+      view.scroll?.scrollTo(view.position.x,view.position.y);
+      if (view.activeSection?.collapsed) view.activeSection.expand(false);
+      else if (!view.activeSection && view.section && !panelSection.collapsed) panelSection.collapse(null,false);
+      if (view.accordion && !accordion.collapsed) accordion.collapse(null,false);
+    }
+    canvas.scrollLeft=entry.x;
+    canvas.scrollTop=entry.y;
+    return canvas.scrollLeft===entry.x && canvas.scrollTop===entry.y ? {restored:true,effect:entry.effect} : null;
+  };
+  if (name==='restore') return restore();
+  if (name==='cleanup') {
+    rejectDialog();
+    await cancelForm();
+    return restore();
+  }
+
+  if (name==='command') {
+    if (entry.commandStarted || busy() || dialogs().length || !inventory().nodes.includes(entry.found))
+      throw Error('DERIVED_GRAPH_CHANGED');
+    diagram.SelectItems([entry.found],[]);
+    if (model.GetOneSelectedNode(false)!==entry.found) throw Error('DERIVED_NODE_SELECTION_CHANGED');
+    const component=change.kind==='create'?native.btnDeriveModelNode:model.FNodeContextMenu.getComponent(
+      change.kind==='update'?'mniUpdateConfiguration':'mniResetConfiguration');
+    const method={create:'OnDeriveModelNode',update:'OnUpdateConfiguration',reset:'OnResetConfiguration'}[change.kind];
+    if (component?.handler!==app.ModelForm.prototype[method] || component.scope!==model
+      || change.kind==='create' && component.disabled) throw Error('DERIVED_CONTROL_UNAVAILABLE');
+    entry.commandStarted=true;
+    entry.effect=true;
+    entry.commandPending=true;
+    // Keep completion in the page even if the caller loses the browser reply.
+    const command=component.handler.call(model,component);
+    if (!command || typeof command.then!=='function') {
+      entry.effect=false;
+      entry.commandPending=false;
+      throw Error('DERIVED_COMMAND_REFUSED');
+    }
+    Promise.resolve(command).then(()=>{entry.commandDone=true;},error=>{
+      if (change.kind==='create' && /Создание производного компонента по данному узлу невозможно/.test(String(error?.message??error)))
+        entry.refusal='DERIVED_SOURCE_UNSUPPORTED';
+    }).finally(()=>{entry.commandPending=false;});
+    return true;
+  }
+  if (name==='apply') {
+    rejectDialog();
+    if (entry.refusal) return true;
+    const owned=await ownedForm();
+    if (!owned || entry.commandPending) return null;
+    const {dialog,guid}=owned;
+    const exec=dialog.down('#chbAllowExecNode'), derived=dialog.down('#chbAllowDerivedNode'), button=dialog.down('#btnApply');
+    if (!exec || !derived || !button || button.disabled || entry.applySent) return null;
+    exec.setValue(change.allow_execute);
+    derived.setValue(change.allow_derived);
+    if (exec.getValue()!==change.allow_execute || derived.getValue()!==change.allow_derived) return null;
+    entry.vendorId=guid;
+    entry.applySent=true;
+    button.fireEvent('click',button);
+    return true;
+  }
+  if (name==='drag') {
+    if (entry.effect || busy() || dialogs().length || pickVendor(change.vendor_id)!==entry.record)
+      throw Error('DERIVED_PALETTE_ITEM_UNAVAILABLE');
+    const view=panel.getView();
+    if (!entry.palette) {
+      const scroll=view.getScrollable(), collapsed=[];
+      for (let parent=entry.record.parentNode;parent;parent=parent.parentNode) if (!parent.isExpanded()) collapsed.push(parent);
+      const activeSection=[native.pnlVendorsContainer,panelSection,native.pnlConnectionsContainer].find(p=>p && !p.collapsed);
+      entry.palette={scroll,position:scroll?.getPosition(),collapsed,selection:panel.getSelection(),activeSection,
+        section:panelSection.collapsed,accordion:accordion.collapsed};
+      if (accordion.collapsed) accordion.expand(false);
+      if (panelSection.collapsed) panelSection.expand(false);
+      panel.ensureVisible(entry.record,{animate:false});
+      return null;
+    }
+    const row=view.getNode(entry.record);
+    if (!visible(row)) return null;
+    const box=row.getBoundingClientRect(), from={x:box.x+box.width/2,y:box.y+box.height/2};
+    if (!row.contains(document.elementFromPoint(from.x,from.y)) || view.getRecord(row)!==entry.record) return null;
+    const {nodes,links}=inventory();
+    if (nodes.length>=200) throw Error('DERIVED_NODE_LIMIT');
+    if (nodes.length!==entry.ids.length || nodes.some(n=>!entry.ids.includes(n.FGuid))
+      || JSON.stringify(links)!==JSON.stringify(entry.links)) throw Error('DERIVED_GRAPH_CHANGED');
+    const area=canvas.getBoundingClientRect(), footprints=[...nodes,...diagram.FAnnotation.FCollection].map(n=>graph.view.getState(n.FCell));
+    if (footprints.some(box=>!box)) throw Error('DERIVED_GRAPH_UNAVAILABLE');
+    for (let y=Math.max(0,area.top)+64;y<Math.min(area.bottom,innerHeight)-85;y+=32) {
+      for (let x=Math.max(0,area.left)+80;x<Math.min(area.right,innerWidth)-120;x+=40) {
+        const hit=document.elementFromPoint(x,y), localX=x-area.left+canvas.scrollLeft, localY=y-area.top+canvas.scrollTop;
+        if (!canvas.contains(hit) || hit.closest('[data-tid*=";Graph;"]') || graph.getCellAt(localX,localY)
+          || footprints.some(b=>localX>b.x-200 && localX<b.x+b.width+200 && localY>b.y-135 && localY<b.y+b.height+135)) continue;
+        entry.effect=true;
+        return {from,to:{x,y}};
+      }
+    }
+    throw Error('DERIVED_NO_FREE_POINT');
+  }
+  if (name!=='proof') throw Error('DERIVED_PHASE_UNAVAILABLE');
+  rejectDialog();
+  if (task.verifyOnly) await cancelForm();
+  if (busy() || dialogs().length || entry.commandPending) return null;
+  if (change.kind==='create') {
+    const item=await model.FModelUnit.FindReferringVendor(entry.node);
+    assertOwner();
+    if ((entry.refusal || entry.cancelSent) && !item) return task.verifyOnly
+      ? {applied:false,node_id:change.node_id,allow_execute:change.allow_execute,allow_derived:change.allow_derived}
+      : {refusal:entry.refusal};
+    if (!entry.applySent || await vendorGuid(item)!==entry.vendorId) return null;
+    const vendor=await globalThis.safeCast(await item.Vendor,bg.IBGDerivedModelComponentVendor), mask=await vendor?.Targets;
+    assertOwner();
+    if (mask==null || allows(mask,'execute')!==change.allow_execute || allows(mask,'derived')!==change.allow_derived) return null;
+    return {applied:true,node_id:change.node_id,vendor_id:entry.vendorId,allow_execute:change.allow_execute,allow_derived:change.allow_derived};
+  }
+  const {nodes,links}=inventory();
+  if (change.kind==='instantiate') {
+    const added=nodes.filter(n=>!entry.ids.includes(n.FGuid));
+    const type={execute:mx.node.ExecuteNode,loop:mx.node.LoopNode,derived:mx.node.GenericInheritedNode}[change.mode];
+    if (!entry.effect || added.length!==1 || nodes.length!==entry.ids.length+1 || JSON.stringify(links)!==JSON.stringify(entry.links)
+      || added[0].constructor!==type) return null;
+    if (change.mode==='derived') {
+      const linked=await model.FModelUnit.GetReferringVendorItem(await added[0].GetData().Vendor);
+      if (await vendorGuid(linked)!==normalized(change.vendor_id)) return null;
+    }
+    assertOwner();
+    return {applied:true,node_id:added[0].FGuid,vendor_id:change.vendor_id,mode:change.mode};
+  }
+
+  const node=nodes.find(n=>n.FGuid===change.node_id)?.GetData();
+  const {base,expected,instance,deleted,removed,global}=entry.readback;
+  if (!entry.commandDone || !node || normalized(await node.GlobalNodeID)!==global || await node.VendorModified!==false) return null;
+  const currentBase=await nativeSnapshot(base), actual=await nativeSnapshot(await node.Component);
+  assertOwner();
+  const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+  if (!same([...expected.nodes].sort(),[...currentBase.nodes].sort()) || !same(expected.edges,currentBase.edges)) return null;
+  const resetting=change.kind==='reset', previousGlobals=new Set([...instance.nodes.values()].map(n=>n.global));
+  const restored_nodes=[];
+  for (const [id,n] of expected.nodes) {
+    const current=actual.nodes.get(id), previous=instance.nodes.get(id);
+    if (deleted.includes(id)) {
+      if (current) return null;
+      continue;
+    }
+    if (!current || current.label!==n.label || previous && !resetting && current.global!==previous.global) return null;
+    if (resetting && !previous) {
+      const prior=removed.find(r=>normalized(r.node_id)===id);
+      if (previousGlobals.has(current.global) || current.global===n.global
+        || current.global===normalized(prior?.previous_global_node_id)) return null;
+      restored_nodes.push({node_id:id,global_node_id:current.global});
+    }
+  }
+  for (const [id,n] of actual.nodes) if (!expected.nodes.has(id)
+    && (resetting || !same(n,instance.nodes.get(id)))) return null;
+  if (!resetting && [...instance.nodes.keys()].some(id=>!expected.nodes.has(id) && !actual.nodes.has(id))) return null;
+  const expectedEdges=expected.edges.filter(edge=>{
+    const [from,,to]=JSON.parse(edge);
+    return !deleted.includes(from) && !deleted.includes(to);
+  });
+  if (resetting ? !same(actual.edges,expectedEdges) : expectedEdges.some(edge=>!actual.edges.includes(edge))) return null;
+  return {applied:true,node_id:change.node_id,...(resetting?{restored_nodes}:{})};
+}
