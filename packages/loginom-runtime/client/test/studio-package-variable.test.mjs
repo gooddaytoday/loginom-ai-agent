@@ -53,6 +53,7 @@ function loadDraft({workflowRef, path, readOnly, delayGridAfterApply}) {
   class PackageTreeNode {}
   class WorkFlowTreeNode {}
   class ModelForm {}
+  class PackageListForm {}
   class PackageVariablesForm {}
   class PackageVariableEditForm {}
   class CollectionProxy { enablePaging = false; }
@@ -72,12 +73,13 @@ function loadDraft({workflowRef, path, readOnly, delayGridAfterApply}) {
   const variables = {ParentNode:pkg};
   const connection = {Connected:true, Session:{}, UserName:'worker'};
   const controller = {Node:{data:{node:workflow}}, async DoShowNode(node) {
+    if (node===pkg) return showPackage();
     if (node!==workflow) throw Error('Wrong workflow');
     showScenario();
   }};
   window.Ext = {getCmp:id=>components.get(id)};
   window.bg = {GetValueType:getValueType,BooleanToString:String,ext:{CollectionProxy},
-    app:{Version:'7.4.2',PackageTreeNode,WorkFlowTreeNode,ModelForm,PackageVariablesForm,PackageVariableEditForm,Application:{FInstance:{FMainForm:{
+    app:{Version:'7.4.2',PackageTreeNode,WorkFlowTreeNode,ModelForm,PackageListForm,PackageVariablesForm,PackageVariableEditForm,Application:{FInstance:{FMainForm:{
     FMapTree:{FServerConnection:connection},Items:{Workspace:{getActiveTab:()=>({Controller:controller})}},
   }}}}};
   window.__loginomDockPreparationV1 = {id:'doc', document, receipts:new Map([['prepare',{
@@ -98,6 +100,7 @@ function loadDraft({workflowRef, path, readOnly, delayGridAfterApply}) {
   }
   const actions = window.packageVariableActions = {add:0,apply:0,save:0,filteredReads:0};
   window.packageVariableTableReads = 0;
+  window.packageVariableLoadChecks = 0;
   window.packageVariableSaveAs = 0;
   window.packageVariableFilters = [];
   window.packageVariableFilterUnknown = false;
@@ -282,7 +285,7 @@ function loadDraft({workflowRef, path, readOnly, delayGridAfterApply}) {
   window.packageVariableOwner = pkg;
   function showScenario() {
     controller.Node.data.node = workflow;
-    document.title = navigation_path.map(({label})=>label).filter(Boolean).join(' > ');
+    document.title = 'pkg.lgp — Loginom';
     for (const [offset,node] of scenarioNodes.entries()) {
       const index = offset+3;
       const {tid,label} = navigation_path[index];
@@ -290,20 +293,21 @@ function loadDraft({workflowRef, path, readOnly, delayGridAfterApply}) {
         document.querySelector('#crumbs').insertAdjacentHTML('beforeend',`<button id="crumb${index}" data-tid="${tid}">${label}</button>`);
       bind('crumb'+index,{_node:{data:{node}}}).hidden = index>=6 && matchMedia('(max-width: 1280px)').matches;
     }
-    surface.innerHTML = `<section id="scenario"><div id="graph" data-tid="${prefix};ModelForm;cmpDiagram"></div></section>`;
+    surface.innerHTML = `<section id="scenario"><div id="graph" style="height:1px" data-tid="${prefix};ModelForm;cmpDiagram"></div></section>`;
     controller.FController = Object.assign(new ModelForm(),{
       FView:{el:{dom:document.querySelector('#scenario')}},FDiagram:{FmxGraph:{container:document.querySelector('#graph')}},
     });
   }
   showScenario();
-  bind('crumb2',{_node:{data:{node:pkg}}}).onclick = () => {
+  bind('crumb2',{_node:{data:{node:pkg}}}).onclick = showPackage;
+  function showPackage() {
     controller.Node.data.node = pkg;
     document.title = 'Черновик';
     for (const crumb of [...document.querySelector('#crumbs').children].slice(3)) crumb.remove();
     surface.innerHTML = `<section id="package">
       <button id="variables" data-tid="${prefix};PackageListForm;cntTile;ListView;headercontainer;title_Переменные">Переменные</button>
     </section>`;
-    controller.FController = {FView:{el:{dom:document.querySelector('#package')}}};
+    controller.FController = Object.assign(new PackageListForm(),{FView:{el:{dom:document.querySelector('#package')}}});
     document.querySelector('#variables').ondblclick = () => {
       controller.Node.data.node = variables;
       document.title = 'Черновик > Переменные';
@@ -355,7 +359,7 @@ function loadDraft({workflowRef, path, readOnly, delayGridAfterApply}) {
       const store = form.FVariablesStore = {
         getProxy:()=>proxy,
         isLoading:()=>gridLoading,
-        isLoaded:()=>true,
+        isLoaded:()=>++window.packageVariableLoadChecks>(window.packageVariableInitialLoadChecks??0),
         getRemoteFilter:()=>false,
         isFiltered:()=>{
           if (window.packageVariableFilters.length) actions.filteredReads++;
@@ -387,7 +391,7 @@ function loadDraft({workflowRef, path, readOnly, delayGridAfterApply}) {
       document.querySelector('#save-as').onclick = () => { window.packageVariableSaveAs++; };
       render();
     };
-  };
+  }
 }
 
 const browserTest = {
@@ -455,7 +459,7 @@ test('VAR-05/06/07 return to the prepared submodel when Studio hides its trailin
   const {page,client,readRows,readActions} = await openDraft(t,{nested:true});
   assert.equal(page.viewportSize().width,1280);
   const title = await page.title();
-  assert.match(title,/Подмодель > Модуль > Сценарий$/);
+  assert.equal(title,'pkg.lgp — Loginom');
   const before = await readRows();
   for (const [op,extra] of [['create',{type:'string'}],['update',{value:'new'}],['delete',{}]]) {
     assert.equal(await page.locator('#crumb7').isVisible(),false);
@@ -477,6 +481,68 @@ test('VAR-05 returns to the prepared graph even when started on the Variables pa
   await page.locator('#variables').dblclick();
   assert.equal((await client.callTool(request)).structuredContent?.status,'SUCCEEDED');
   assert.equal(await page.locator('#graph').count(),1);
+});
+
+test('VAR-05 uses native package navigation when the package breadcrumb is hidden at 1280px', browserTest, async t => {
+  const {page,client,readRows} = await openDraft(t,{nested:true});
+  assert.equal(page.viewportSize().width,1280);
+  const breadcrumb = page.locator('#crumb2');
+  await breadcrumb.evaluate(element=>{ element.style.display = 'none'; });
+  assert.equal(await breadcrumb.isVisible(),false);
+  const reply = (await client.callTool(request)).structuredContent;
+  assert.equal(reply?.status,'SUCCEEDED',JSON.stringify(reply));
+  assert.deepEqual((await readRows()).at(-1),areaTag);
+  assert.equal(await page.locator('#graph').isVisible(),true);
+});
+
+test('VAR-05 waits for the package variable store before reading rows', browserTest, async t => {
+  const {page,client,readRows} = await openDraft(t,{path:'/packages/pkg.lgp'});
+  await page.evaluate(()=>{ window.packageVariableInitialLoadChecks = 2; });
+  const reply = (await client.callTool(request)).structuredContent;
+  assert.equal(reply?.status,'SUCCEEDED',JSON.stringify(reply));
+  assert.deepEqual((await readRows()).at(-1),areaTag);
+  assert.equal(await page.locator('#graph').isVisible(),true);
+});
+
+test('VAR-05/06/07 preserve saved package rows with ExtJS IDs and an Integer Variant neighbour', browserTest, async t => {
+  const {page,client,reset,readRows,readActions} = await openDraft(t,{path:'/packages/pkg.lgp'});
+  for (const rawVariant of [1,1n]) {
+    await reset();
+    await page.evaluate(raw=>{
+      window.packageRows.splice(0,window.packageRows.length,
+        {id:'record-1',Index:0,Name:'AreaTag',DisplayName:'AreaTag',DataType:5,DataValue:'pkg_old'},
+        {id:'record-2',Index:1,Name:'KeepNote',DisplayName:'KeepNote',DataType:5,DataValue:'keep'},
+        {id:'record-3',Index:2,Name:'KeepVariant',DisplayName:'KeepVariant',DataType:6,DataValue:raw},
+      );
+      window.bg.GetValueType = typeof raw==='number' ? undefined : ()=>-1;
+    },rawVariant);
+    const [target,...neighbours] = await readRows();
+    for (const [mode,name,args,expectedRows] of [
+      ['update','AreaTag',{value:'pkg_new'},[{...target,DataValue:'pkg_new'},...neighbours]],
+      ['delete','AreaTag',{},neighbours],
+      ['create','SubCheck',{type:'string'},[...neighbours,{...areaTag,Name:'SubCheck',DisplayName:'SubCheck'}]],
+    ]) {
+      const reply = (await client.callTool({name:'dock_package_variable_'+mode,arguments:{
+        operation_id:mode+'-saved-'+typeof rawVariant,document_id:'doc',name,...args,
+      }})).structuredContent;
+      assert.equal(reply?.status,'SUCCEEDED',JSON.stringify(reply));
+      assert.deepEqual(await readRows(),expectedRows);
+      assert.equal(await page.locator('#graph').isVisible(),true);
+    }
+    assert.equal((await readActions()).save,0);
+    assert.equal(await page.evaluate(()=>window.packageVariableSaveAs),0);
+  }
+});
+
+test('VAR-05 requires the native subtype to confirm the changed Variant', browserTest, async t => {
+  const {page,client,readActions} = await openDraft(t);
+  await page.evaluate(()=>{ delete window.bg.GetValueType; });
+  const reply = (await client.callTool({name:tool,arguments:{
+    ...request.arguments,type:'variant',value:{type:'integer',value:1},
+  }})).structuredContent;
+  assert.equal(reply?.status,'AMBIGUOUS',JSON.stringify(reply));
+  assert.match(reply.error.message,/stage=verify reason=inventory_changed/);
+  assert.deepEqual(await readActions(),{add:1,apply:1,save:0,filteredReads:0});
 });
 
 test('VAR-06 edits only the existing package row selected by case-insensitive Name', browserTest, async t => {
@@ -780,11 +846,29 @@ test('VAR-05 refuses an unknown field or value before Add', browserTest, async t
     const reply = (await client.callTool({...request,arguments:{...request.arguments,operation_id:condition}})).structuredContent;
     assert.equal(reply?.status,'NOT_APPLIED',condition);
     assert.equal(reply.error.code,'PACKAGE_VARIABLE_UNAVAILABLE',condition);
+    assert.match(reply.error.message,condition==='unknown-field'
+      ? /stage=rows reason=unexpected_field/ : /stage=rows reason=value_representation_unavailable/,condition);
     assert.equal(reply.effect_possible,false,condition);
     assert.equal(bridge.hasUnsettledWork(),false,condition);
     assert.equal(await page.evaluate(()=>window.unknownReads),0,condition);
     assert.deepEqual(await readActions(),{add:0,apply:0,save:0,filteredReads:0},condition);
   }
+});
+
+test('VAR-05 reports the failed stage without including native error text', browserTest, async t => {
+  const {page,client,readActions} = await openDraft(t);
+  const privateValue = 'fixture package variable value';
+  await page.evaluate(value=>{
+    Object.defineProperty(window,'packageVariableVisibleCount',{get() { throw Error(value); }});
+  },privateValue);
+  const reply = (await client.callTool(request)).structuredContent;
+  assert.equal(reply?.error.code,'PACKAGE_VARIABLE_UNAVAILABLE');
+  assert.match(reply.error.message,/stage=rows reason=native_error/);
+  assert.equal(reply.error.message.includes(privateValue),false);
+  assert.equal(reply.effect_possible,false);
+  assert.equal(reply.cleanup_complete,true);
+  assert.equal(await page.locator('#graph').isVisible(),true);
+  assert.deepEqual(await readActions(),{add:0,apply:0,save:0,filteredReads:0});
 });
 
 test('VAR-05 leaves an unknown value after Apply pending', browserTest, async t => {

@@ -146,39 +146,78 @@ function prepareVariable(request,{studioWorkspace},mode) {
 async function changeVariable(page,task,inspect) {
   const proofKey = Symbol.for('loginom-dock.package-variable-proof.v1');
   let editorDispatched = task.verifyOnly===true;
+  let returnRequired = false;
+  let cleanupComplete = true;
+  let lastStage = 'start';
   let ownership;
   const {mode,parameters} = task;
   let output;
   const result = (status,code,message) => ({
     action_key:task.actionKey, action_revision:'1', operation_id:task.operationId,
     status, phase:status==='SUCCEEDED'?'verified':editorDispatched?'verification':'preconditions',
-    effect_possible:editorDispatched, cleanup_complete:status!=='AMBIGUOUS', trace:[],
+    effect_possible:editorDispatched, cleanup_complete:cleanupComplete && status!=='AMBIGUOUS', trace:[],
     output:status==='SUCCEEDED'?output:{},
     error:code?{code,message}:null,
   });
-  const remaining = () => {
-    const ms = task.deadline-Date.now();
-    if (ms<=0) throw Error('Package variables deadline elapsed');
+  const failureReasons = new Map([
+    ['Prepared package changed','package_changed'],
+    ['Prepared package tab changed','tab_changed'],
+    ['Prepared package breadcrumb changed','package_breadcrumb_changed'],
+    ['Unexpected package dialog','unexpected_dialog'],
+    ['Prepared scenario unavailable','scenario_unavailable'],
+    ['Package navigation changed','navigation_changed'],
+    ['Package variables page changed','page_changed'],
+    ['Package variable grid owner changed','grid_owner_changed'],
+    ['Incomplete package variable grid','incomplete_grid'],
+    ['Package variable filter state unavailable','filter_state_unavailable'],
+    ['Unexpected package variable field','unexpected_field'],
+    ['Package variable field unavailable','field_unavailable'],
+    ['Package variable model unavailable','model_unavailable'],
+    ['Package variable value representation unavailable','value_representation_unavailable'],
+    ['Package variable inventory differs','inventory_changed'],
+    ['Package variable Apply was not observed','apply_unobserved'],
+    ['Package variables deadline elapsed','deadline_elapsed'],
+    ['Package variable store has not loaded','store_not_loaded'],
+  ]);
+  const diagnostic = (error,prefix='') => {
+    const message = String(error?.message ?? '').split('\n',1)[0].replace(/^(?:page\.evaluate(?:Handle)?: )?(?:Error: )?/,'');
+    const reason = failureReasons.get(message) ?? (error?.name==='TimeoutError' ? 'deadline_elapsed' : 'native_error');
+    return prefix+'stage='+lastStage+' '+prefix+'reason='+reason;
+  };
+  const remaining = (pending = null) => {
+    // Leave time to restore the graph after a preflight wait without extending the action deadline.
+    const reserve = editorDispatched || lastStage==='return' || lastStage==='returned' ? 0 : 1000;
+    const ms = task.deadline-Date.now()-reserve;
+    if (ms<=0) throw Error(pending==='store_not_loaded' ? 'Package variable store has not loaded' : 'Package variables deadline elapsed');
     return ms;
   };
-  const observe = (stage,extra={}) => page.evaluate(inspect,{task,stage,ownership,...extra});
+  const observe = (stage,extra={},method='evaluate') => {
+    lastStage = stage;
+    return page[method](inspect,{task,stage,ownership,...extra});
+  };
   const wait = async (stage,extra) => {
+    lastStage = stage;
+    let pending = null;
     for (;;) {
-      remaining();
-      const observed = await observe(stage,extra);
-      if (observed!==null) return observed;
-      await page.waitForTimeout(Math.min(80,remaining()));
+      remaining(pending);
+      pending = await observe(stage,{...extra,poll:true});
+      if (pending!==null && pending!=='store_not_loaded') return pending;
+      if (pending==='store_not_loaded') returnRequired = true;
+      await page.waitForTimeout(Math.min(80,remaining(pending)));
     }
   };
   const returnToScenario = async () => {
-    await observe('return');
+    await wait('return');
     await wait('returned');
   };
   // Resolve a unique owned control, then validate the exact handle again after
   // Playwright's actionability checks. No selector is supplied by the caller.
   const gesture = async (stage,action='click',extra={}) => {
-    await wait(stage,extra);
-    const control = await page.evaluateHandle(inspect,{task,stage,ownership,...extra,handle:true});
+    if (await wait(stage,extra)==='native') {
+      if (!await observe('showPackage')) throw Error('Package navigation changed');
+      return;
+    }
+    const control = await observe(stage,{...extra,handle:true},'evaluateHandle');
     try {
       const element = control.asElement();
       if (!element) throw Error('Package variable control disappeared');
@@ -190,7 +229,7 @@ async function changeVariable(page,task,inspect) {
       } else {
         await element[action]({trial:true,timeout:remaining()});
         if (stage==='add') {
-          ownership = await page.evaluateHandle(inspect,{task,stage,...extra,expected:element,armAdd:true});
+          ownership = await observe(stage,{...extra,expected:element,armAdd:true},'evaluateHandle');
           if (!await ownership.evaluate(owner=>owner!==null)) throw Error('Package variable Add is unavailable');
           try {
             const timeout = remaining();
@@ -218,6 +257,7 @@ async function changeVariable(page,task,inspect) {
   };
   try {
     if (task.verifyOnly) {
+      lastStage = 'verify';
       const proof = page[proofKey];
       if (task.verifyNoOp || proof?.operationId!==task.operationId || proof.sessionId!==task.sessionId)
         throw Error('Package variable Apply proof unavailable');
@@ -232,6 +272,7 @@ async function changeVariable(page,task,inspect) {
     await previous?.ownership.dispose();
 
     const start = await wait('start');
+    returnRequired = true;
     if (start==='scenario') {
       await gesture('package');
     }
@@ -249,7 +290,7 @@ async function changeVariable(page,task,inspect) {
         await returnToScenario();
         return result('NOT_APPLIED','PACKAGE_VARIABLE_NOT_FOUND','No package variable has this name.');
       }
-      ownership = await page.evaluateHandle(inspect,{task,stage:'select',before:before.snapshot});
+      ownership = await observe('select',{before:before.snapshot},'evaluateHandle');
       desired = await ownership.evaluate(owner=>owner.output);
       if (!desired) {
         await ownership.dispose();
@@ -258,7 +299,8 @@ async function changeVariable(page,task,inspect) {
         return result('NOT_APPLIED','PACKAGE_VARIABLE_VALUE_INCOMPATIBLE','Supply a value compatible with the selected type, or null.');
       }
       editorDispatched = true;
-      await observe(mode==='delete' ? 'delete' : 'edit');
+      if (!await observe(mode==='delete' ? 'delete' : 'edit'))
+        throw Error('Package variable editor did not open');
     }
     if (mode==='delete') await gesture('confirmDelete');
     else {
@@ -290,17 +332,23 @@ async function changeVariable(page,task,inspect) {
     output = await wait('verify');
     await returnToScenario();
     return result('SUCCEEDED');
-  } catch {
-    if (!editorDispatched) await returnToScenario().catch(()=>{});
+  } catch (error) {
+    let details = diagnostic(error);
+    if (!editorDispatched && lastStage!=='return' && lastStage!=='returned') {
+      try { await returnToScenario(); } catch (cleanupError) {
+        cleanupComplete = !returnRequired;
+        details += ' '+diagnostic(cleanupError,'cleanup_');
+      }
+    } else cleanupComplete = false;
     return editorDispatched
-      ? result('AMBIGUOUS','PACKAGE_VARIABLE_UNCONFIRMED','Studio did not confirm the change and return to the scenario. Inspect this operation before making another change.')
-      : result('NOT_APPLIED','PACKAGE_VARIABLE_UNAVAILABLE','The prepared package variables controls could not be verified.');
+      ? result('AMBIGUOUS','PACKAGE_VARIABLE_UNCONFIRMED','Studio did not confirm the change and return to the scenario. Inspect this operation before making another change. '+details)
+      : result('NOT_APPLIED','PACKAGE_VARIABLE_UNAVAILABLE','The prepared package variables controls could not be verified. '+details);
   } finally {
     if (page[proofKey]?.ownership!==ownership) await ownership?.dispose();
   }
 }
 
-function inspectPackage({task,stage,expected,handle,before,ownership,armAdd,armApply},matchesValue) {
+function inspectPackage({task,stage,expected,handle,before,ownership,armAdd,armApply,poll},matchesValue) {
   const {workflowRef:workflow,parameters,types,labels,mode} = task;
   const desired = ownership?.output ?? parameters;
   const {type,value} = desired;
@@ -308,6 +356,9 @@ function inspectPackage({task,stage,expected,handle,before,ownership,armAdd,armA
   if (stage==='verify' && ownership?.applyObserved!==true)
     throw Error('Package variable Apply was not observed');
   const bg = globalThis.bg;
+  const nativeVariantType = raw => {
+    try { return bg.GetValueType?.(raw); } catch { return undefined; }
+  };
   const prep = globalThis.__loginomDockPreparationV1;
   const app = bg?.app;
   const main = app?.Application?.FInstance?.FMainForm;
@@ -352,8 +403,6 @@ function inspectPackage({task,stage,expected,handle,before,ownership,armAdd,armA
   const form = controller?.FController;
   const root = form?.FView?.el?.dom;
   const {prefix,navigation_path:path} = workflow;
-  const pkgCrumb = unique(path.flatMap(({tid})=>exact(tid)).filter(el=>native(el)?._node?.data?.node===pkg));
-  if (!pkgCrumb) throw Error('Prepared package breadcrumb changed');
 
   const activeBlocker = el => {
     const picker = el.closest('[data-tid="OpenDialogForm"]');
@@ -369,60 +418,77 @@ function inspectPackage({task,stage,expected,handle,before,ownership,armAdd,armA
     throw Error('Unexpected package dialog');
   if (all('.bg-mask-message,.x-mask-msg').some(activeBlocker)) return null;
   const scenario = source.nodeTargetWorkflowNode??source.stepWorkflowNode;
-  if (stage==='return' || stage==='returned' || stage==='verify' && active===scenario) {
+  const graphReady = () => {
+    const graph = unique(exact(prefix+';ModelForm;cmpDiagram'));
+    const bounds = graph?.getBoundingClientRect();
+    return bounds?.width>0 && bounds.height>0
+      && form instanceof app.ModelForm && form.FDiagram?.FmxGraph?.container===graph;
+  };
+  const scenarioStage = stage==='return' || stage==='returned' || stage==='verify' && active===scenario;
+  if (scenarioStage || stage==='package' || stage==='showPackage') {
     let scenarioPackage = scenario;
-    for (let depth=0; scenarioPackage && depth<32 && !(scenarioPackage instanceof app.PackageTreeNode); depth++)
+    let depth = 0;
+    for (; scenarioPackage && depth<32 && !(scenarioPackage instanceof app.PackageTreeNode); depth++)
       scenarioPackage = scenarioPackage.ParentNode;
     if (dialog || !(scenario instanceof app.WorkFlowTreeNode) || scenarioPackage!==pkg)
       throw Error('Prepared scenario unavailable');
+    if (stage==='package' || stage==='showPackage') {
+      if (active!==scenario) throw Error('Prepared scenario changed');
+      if (!graphReady()) return null;
+      const crumb = unique(path.flatMap(({tid})=>exact(tid)).filter(el=>native(el)?._node?.data?.node===pkg));
+      const expectedCrumb = path.at(-1-depth);
+      if (!crumb && expectedCrumb && exact(expectedCrumb.tid).length)
+        throw Error('Prepared package breadcrumb changed');
+      if (stage==='showPackage') {
+        if (crumb) return null;
+        return Promise.resolve(controller.DoShowNode(pkg)).then(()=>true);
+      }
+      if (!crumb && !handle && !expected) return 'native';
+      return control(crumb);
+    }
     if (active===scenario) {
-      const graph = unique(exact(prefix+';ModelForm;cmpDiagram'));
-      if (!(form instanceof app.ModelForm) || !graph || form.FDiagram?.FmxGraph?.container!==graph) return null;
-      // Narrow Studio layouts hide trailing breadcrumbs even on the correct native scenario.
-      const label = path.at(-1)?.label;
-      if (!label || !document.title.includes(label)) return null;
+      if (!graphReady()) return null;
       if (stage==='verify' && !ownership?.gridVerified) throw Error('Package variable grid proof unavailable');
       return stage==='verify' ? desired : true;
     }
-    if (stage==='returned') return null;
-    const onVariables = active?.ParentNode===pkg && form instanceof app.PackageVariablesForm;
-    if (!(onVariables || active===pkg && !ownership) || !root || !visible(root)
+    if (stage==='returned' || !active) return null;
+    if (active!==pkg && active.ParentNode!==pkg || active===pkg && ownership
       || ownership && (ownership.form!==form || !ownership.gridVerified))
       throw Error('Prepared package variables page changed before returning');
-    return controller.DoShowNode(scenario);
+    if (!root || !visible(root) || active!==pkg && !(form instanceof app.PackageVariablesForm)) return null;
+    return Promise.resolve(controller.DoShowNode(scenario)).then(()=>true);
   }
   if (stage==='start') {
     if (dialog) throw Error('Prepared package page required');
-    if (type==='variant' && value?.type==='float' && bg.GetValueType(value.value)!==types.float)
+    if (type==='variant' && value?.type==='float' && nativeVariantType(value.value)!==types.float)
       throw Error('The native Variant editor cannot preserve this float subtype');
     if (active===scenario) return 'scenario';
     if (active===pkg) return 'package';
   }
-  if (stage==='package') {
-    if (dialog || active!==scenario) throw Error('Prepared scenario changed');
-    return control(pkgCrumb);
-  }
   if (stage==='variables') {
-    if (active===scenario) return null;
-    if (dialog || active!==pkg || !root || !visible(root)) throw Error('Package navigation changed');
+    if (dialog) throw Error('Package navigation changed');
+    if (!active || active===scenario || !root || !visible(root)) return null;
+    if (active!==pkg) throw Error('Package navigation changed');
+    if (typeof app.PackageListForm==='function' && !(form instanceof app.PackageListForm)) return null;
     const tile = unique(exact(prefix+';PackageListForm;cntTile;ListView;headercontainer;title_Переменные'));
     return control(tile && root.contains(tile) && tile.textContent.trim()==='Переменные' ? tile : null);
   }
 
-  if (active===pkg) return null;
-  if (active?.ParentNode!==pkg || !root || !visible(root)) throw Error('Package variables page changed');
-  if (!(form instanceof app.PackageVariablesForm) || form.FRestricted!==false)
-    throw Error('Writable package variables page required');
-  const grid = form.Items.grdPackageVariables;
+  if (!active || active===pkg || !root || !visible(root)) return null;
+  if (active.ParentNode!==pkg) throw Error('Package variables page changed');
+  if (!(form instanceof app.PackageVariablesForm)) return null;
+  const grid = form.Items?.grdPackageVariables;
   const gridElement = grid?.el?.dom;
   if (!gridElement || !visible(gridElement) || !root.contains(gridElement)) return null;
+  if (form.FRestricted!==false) throw Error('Writable package variables page required');
   const store = grid.getStore();
+  if (!store || !form.FVariablesStore) return null;
   if (store!==form.FVariablesStore || ownership && (ownership.form!==form || ownership.store!==store))
     throw Error('Package variable grid owner changed');
-  if (store.isLoading()) return null;
+  if (store.isLoading() || store.isLoaded()!==true) return poll ? 'store_not_loaded' : null;
   const proxy = store.getProxy();
   if (!(proxy instanceof bg.ext.CollectionProxy) || proxy.enablePaging!==false
-    || store.isLoaded()!==true || store.getRemoteFilter()!==false)
+    || store.getRemoteFilter()!==false)
     throw Error('Incomplete package variable grid');
   const filtered = store.isFiltered();
   if (typeof filtered!=='boolean') throw Error('Package variable filter state unavailable');
@@ -444,7 +510,7 @@ function inspectPackage({task,stage,expected,handle,before,ownership,armAdd,armA
   if (records.some(record=>!sourceRecords.delete(record))) throw Error('Incomplete package variable grid');
   const fields = ['Index','Name','DisplayName','Description','DataType','DataValue','Hidden','Readonly'];
   // IPackageVariableModel.Fields defines the saved fields. The store adds these record keys.
-  const metadataKeys = ['$id','$self','$inside'];
+  const metadataKeys = ['$id','$self','$inside','id'];
   const exactNumber = n => Object.is(n,-0) ? '-0' : n;
   const snapshotValue = (raw,declaredType) => {
     if (raw===null || raw===undefined) return raw;
@@ -454,13 +520,14 @@ function inspectPackage({task,stage,expected,handle,before,ownership,armAdd,armA
     if (declaredType===types.variant) {
       if (!isDate && !['boolean','number','bigint','string'].includes(rawType))
         return undefined;
-      kind = bg.GetValueType(raw);
+      kind = nativeVariantType(raw);
     }
+    const int64 = rawType==='bigint' && raw>=-(2n**63n) && raw<2n**63n;
     switch (kind) {
       case types.integer:
         // A number outside the safe range can stand for more than one Int64.
         if (Number.isSafeInteger(raw)) return [kind,'number',exactNumber(raw)];
-        if (rawType==='bigint' && raw>=-(2n**63n) && raw<2n**63n) return [kind,'bigint',String(raw)];
+        if (int64) return [kind,'bigint',String(raw)];
         break;
       case types.float:
         if (Number.isFinite(raw)) return [kind,exactNumber(raw)];
@@ -476,6 +543,13 @@ function inspectPackage({task,stage,expected,handle,before,ownership,armAdd,armA
       case types.string:
         if (rawType==='string') return [kind,raw];
         break;
+    }
+    // Keep an exact neighbour snapshot even when Studio cannot classify a loaded numeric Variant.
+    // The Variant tag cannot satisfy exactValue's concrete subtype check.
+    if (declaredType===types.variant) {
+      if (Number.isFinite(raw) && (!Number.isInteger(raw) || Number.isSafeInteger(raw)))
+        return [types.variant,'number',exactNumber(raw)];
+      if (int64) return [types.variant,'bigint',String(raw)];
     }
     return undefined;
   };
