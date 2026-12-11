@@ -672,13 +672,24 @@ export async function mutateGraph(page, task, read, scrollExport, readViewport, 
       const linkIdentities=await nativeLinks();
       const link=find(linkTid);
       if(await link.count()!==1)throw new Error('Owned link is not uniquely rendered');
-      const hit=await link.evaluate(e=>{
+      const hitTest=()=>link.evaluate(e=>{
         const paths=[e,...e.querySelectorAll('path')].filter(p=>typeof p.getTotalLength==='function');
-        for(const path of paths){const matrix=path.getScreenCTM();if(!matrix)continue;for(const fraction of [.5,.25,.75]){
+        for(const path of paths){const matrix=path.getScreenCTM();if(!matrix)continue;for(const fraction of [.5,.25,.75,.9,.1]){
           const p=path.getPointAtLength(path.getTotalLength()*fraction),q=new DOMPoint(p.x,p.y).matrixTransform(matrix),top=document.elementFromPoint(q.x,q.y);
           if(top&&(top===e||e.contains(top)))return {x:q.x,y:q.y};}}
         throw new Error('Owned link has no reachable curve point');
       });
+      let hit=await hitTest().catch(error=>{if(service||!String(error.message).includes('no reachable curve point'))throw error;return null;});
+      if(!hit){
+        // Another link's navigation may have moved the view: reveal this link,
+        // or only its target end when it is wider than the canvas, then retry.
+        const canvas=find(task.request.workflow_ref.prefix+';ModelForm;cmpDiagram');
+        const navigate=ids=>revealPosition({page,root:canvas,nodeId:ids.map(node_id=>({node_id,ports_only:true})),
+          position:before.nodes.find(n=>n.ref.node_id===ids[0]).position,prefix:task.request.workflow_ref.prefix,scrollNode:true,
+          remaining,readViewport,project:projectPosition,guard:async()=>{remaining();await ensureContext();guardGraph(before,await read(page,task),'Graph changed during link navigation');}});
+        if(!(await navigate([p.edge.source,p.edge.target])).fully_visible)await navigate([p.edge.target]);
+        hit=await hitTest();
+      }
       // Selection can fail to appear. Leave time to return its ambiguous receipt
       // before the enclosing transport deadline, without repeating the gesture.
       if(remaining()<=1000)throw new Error('Insufficient deadline for owned link selection');
@@ -903,10 +914,28 @@ async function linkPortGeometry(page,task) {
       return {rect:b,visible:b.width>0&&b.height>0&&style.visibility!=='hidden'&&style.display!=='none'
         &&x>=0&&y>=0&&x<=innerWidth&&y<=innerHeight,reachable:x<innerWidth&&y<innerHeight&&(hit===e||e.contains(hit))};
     });
-    return {ready:ports.every(p=>p?.visible)&&ports[0].reachable,
+    return {ready:ports.every(p=>p?.visible)&&ports[0].reachable,source_reachable:ports[0]?.reachable===true,
       scale:globalThis.bg?.app?.Application.FInstance.FMainForm.Items.Workspace.getActiveTab()?.Controller.FController.FDiagram.FmxGraph.view.scale,
       canvas:roots.length===1?rect(roots[0]):null,ports:ports.map(p=>p?.rect??null)};
   },task);
+}
+
+// A pair wider than the canvas at minimum zoom: keep the source hit-testable
+// and scroll the held drag by the smallest delta that brings the target inside
+// the canvas inset, within the native scroll range. Null when impossible.
+export function planLinkDragScroll(geometry,scroll){
+  const source=geometry?.ports?.[0],target=geometry?.ports?.[1],canvas=geometry?.canvas;
+  if(geometry?.source_reachable!==true||!source||!target||!canvas
+    ||![scroll?.left,scroll?.top,scroll?.max_left,scroll?.max_top].every(Number.isFinite))return null;
+  const axis=(center,start,size,position,max)=>{
+    const low=start+16,high=start+size-16;
+    if(high<=low)return null;
+    const delta=Math.round(center<low?center-low:center>high?center-high:0);
+    return position+delta>=0&&position+delta<=max?delta:null;
+  };
+  const x=axis(target.x+target.width/2,canvas.x,canvas.width,scroll.left,scroll.max_left);
+  const y=axis(target.y+target.height/2,canvas.y,canvas.height,scroll.top,scroll.max_top);
+  return x===null||y===null||x===0&&y===0?null:{x,y};
 }
 
 // Settle hover redraws before binding the drag epochs.
@@ -1157,10 +1186,21 @@ export function createNodeTargetBrowserAdapter({execute,origin,build,pinned,reco
         nodeId:${JSON.stringify([source.ref.node_id,target.ref.node_id].map(node_id=>({node_id,ports_only:true})))},position:${JSON.stringify(source.position)},prefix:t.request.workflow_ref.prefix,
         remaining,guard,readViewport:${nodePlacementViewport.toString()},project:${nodePlacementPoint.toString()}});
       await guard();const after=await (${linkPortGeometry.toString()})(page,t);
-      if(!after.ready)return {unreachable:'Link endpoint ports are unreachable: '+JSON.stringify({...after,zoom_steps:navigation.zoom_steps})};return navigation;
+      if(after.ready)return navigation;
+      // Minimum zoom cannot hold both ports. Reveal the source alone; the held
+      // link drag then scrolls the canvas to the target (planned, bounded).
+      const root=page.locator('[data-tid='+JSON.stringify(t.request.workflow_ref.prefix+';ModelForm;cmpDiagram')+']');
+      await (${revealNodePlacement.toString()})({page,root,nodeId:${JSON.stringify([{node_id:source.ref.node_id,ports_only:true}])},
+        position:${JSON.stringify(source.position)},prefix:t.request.workflow_ref.prefix,scrollNode:true,
+        remaining,guard,readViewport:${nodePlacementViewport.toString()},project:${nodePlacementPoint.toString()}});
+      await guard();const held=await (${linkPortGeometry.toString()})(page,t);
+      const scroll=await root.evaluate(e=>({left:e.scrollLeft,top:e.scrollTop,max_left:e.scrollWidth-e.clientWidth,max_top:e.scrollHeight-e.clientHeight}));
+      const drag_scroll=(${planLinkDragScroll.toString()})(held,scroll);
+      if(!drag_scroll)return {unreachable:'Link endpoint ports are unreachable: '+JSON.stringify({...after,zoom_steps:navigation.zoom_steps,held_source:held.source_reachable,scroll})};
+      return {...navigation,drag_scroll};
     }`,deadline);
     if(navigation?.unreachable)return {status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true,reason:'link_ports_unreachable',error:navigation.unreachable};
-    return {bound,hoverTask};
+    return {bound,hoverTask,dragScroll:navigation?.drag_scroll};
   };
   return {
     async needsWorkflowActivation(value,ctx){
@@ -1291,7 +1331,7 @@ export function createNodeTargetBrowserAdapter({execute,origin,build,pinned,reco
         // clears before dispatching the single admitted link gesture.
         const revealed=await revealLink(effect,deadline,signal);
         if(revealed.status==='NOT_APPLIED')return revealed;
-        const bound=revealed.bound,hoverTask=revealed.hoverTask;
+        const bound=revealed.bound,hoverTask=revealed.hoverTask,dragScroll=revealed.dragScroll;
         // A covered source is refused before any hover or drag; never strand it.
         const graph=await call(`async page=>(${prepareLinkHover.toString()})(page,${JSON.stringify(hoverTask)},${readGraph.toString()},${samePlacementGraph.toString()},${revealNodePlacement.toString()},${nodePlacementViewport.toString()},${nodePlacementPoint.toString()},${observeLinkGraph.toString()},${linkPortGeometry.toString()})`,deadline).catch(error=>{
           if(!String(error.message).includes('Link hover source is covered'))throw error;
@@ -1303,7 +1343,7 @@ export function createNodeTargetBrowserAdapter({execute,origin,build,pinned,reco
           source_port:{kind:bound.source.kind,index:bound.source.index},target_port:{kind:bound.target.kind,index:bound.target.index}};
         signal?.throwIfAborted();if(Date.now()>=deadline)throw Error('Connect deadline elapsed');
         const receipt=await call(makeCapabilityCode(pinned.actions.get('link.create'),pinned.selectors,params,{mode:'apply',operation_id:effect.id,expected_build:build,
-          deadline_at:deadline,node_target_graph_reader:readGraph,node_target_context:{request,graph_baseline:graph,graph_probe:task(),dom_epoch:graph.dom_epoch,nodes:[{id:effect.parameters.edge.source,tid:bound.source.label,dom_epoch:graph.nodes.find(n=>n.ref.node_id===effect.parameters.edge.source).dom_epoch},{id:effect.parameters.edge.target,tid:bound.target.label,dom_epoch:graph.nodes.find(n=>n.ref.node_id===effect.parameters.edge.target).dom_epoch}]},node_target_cancellation_id:effect.id,receipt_namespace:'node-target:'+request.document_id,receipt_id:effect.id,
+          deadline_at:deadline,node_target_graph_reader:readGraph,node_target_context:{request,graph_baseline:graph,graph_probe:task(),dom_epoch:graph.dom_epoch,...(dragScroll?{drag_scroll:dragScroll}:{}),nodes:[{id:effect.parameters.edge.source,tid:bound.source.label,dom_epoch:graph.nodes.find(n=>n.ref.node_id===effect.parameters.edge.source).dom_epoch},{id:effect.parameters.edge.target,tid:bound.target.label,dom_epoch:graph.nodes.find(n=>n.ref.node_id===effect.parameters.edge.target).dom_epoch}]},node_target_cancellation_id:effect.id,receipt_namespace:'node-target:'+request.document_id,receipt_id:effect.id,
           receipt_signature:createHash('sha256').update(JSON.stringify(effect)).digest('hex')}),deadline);
         if(receipt.error?.message==='Validated link target is no longer ready'){
           try{

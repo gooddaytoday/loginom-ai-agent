@@ -1428,7 +1428,7 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
     }
     return { actual_svg: actual, expected_svg: expected.svg, logical: expected.snapped };
   };
-  const drag = async (source, targetPoint, { sourcePoint, steps = 20, beforeRelease } = {}) => {
+  const drag = async (source, targetPoint, { sourcePoint, steps = 20, beforeRelease, scroll } = {}) => {
     const box = await source.boundingBox();
     if (!box) throw new Error('Drag source lost its geometry');
     const start = sourcePoint ?? { x: box.x + box.width / 2, y: box.y + box.height / 2 };
@@ -1437,6 +1437,17 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
     mouseHeld = true;
     try {
       await interact(() => page.mouse.down(), true);
+      if (scroll) {
+        // The pair is wider than the canvas at minimum zoom. Start the native
+        // connection preview, scroll the held drag by the planned delta, then
+        // aim at the target where it now is; the viewport is restored later.
+        await interact(() => page.mouse.move(start.x + Math.sign(scroll.delta.x) * 16, start.y + Math.sign(scroll.delta.y) * 16, { steps: 4 }), true);
+        await interact(() => scroll.container.evaluate((element, delta) => { element.scrollLeft += delta.x; element.scrollTop += delta.y; }, scroll.delta), true);
+        const moved = await (await scroll.target()).boundingBox();
+        if (!moved) throw new Error('Drag target lost its geometry after scroll');
+        Object.assign(targetPoint, { x: moved.x + moved.width / 2 + scroll.correction.x, y: moved.y + moved.height / 2 + scroll.correction.y });
+        record('port_drag_scrolled', { delta: scroll.delta, target_point: { ...targetPoint } });
+      }
       await interact(() => page.mouse.move(targetPoint.x, targetPoint.y, { steps }), true);
       if(beforeRelease)await beforeRelease();
     } finally {
@@ -1558,7 +1569,9 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
     const { source_node: sourceNode, target_node: targetNode, source_port: sourcePort, target_port: targetPort } = task.parameters;
     checkNodeRef(sourceNode); checkNodeRef(targetNode);
     const source = await resolve(portSymbol('output', sourcePort), portBindings(sourceNode, sourcePort));
-    const target = await resolve(portSymbol('input', targetPort), portBindings(targetNode, targetPort));
+    // A planned drag scroll brings the target into the viewport only mid-drag.
+    const target = await resolve(portSymbol('input', targetPort), portBindings(targetNode, targetPort),
+      task.node_target_context?.drag_scroll ? { stable: false } : undefined);
     return { workflow_ref: { ...workflow },
       source_tid: await source.getAttribute('data-tid'), target_tid: await target.getAttribute('data-tid'),
       links: await graphLinks(prefix), ports: await ports(prefix, targetNode.node_label), graph: await rawGraph(prefix),graph_binding:{...graphBinding} };
@@ -1646,8 +1659,15 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
       // Any partial port/link mutation stops retries, even a single unlinked port.
       const prior = await reconcileLink(before, { stage: 'before_drag', attempt: attempt + 1 });
       if (prior.status !== 'NOT_APPLIED') return prior;
+      // A scrolled attempt left the source off the canvas; start again from it.
+      if (attempt > 0 && task.node_target_context?.drag_scroll) await restoreViewport();
       const freshSource = await resolve(portSymbol('output', sourcePort), portBindings(sourceNode, sourcePort));
-      const freshTarget = await resolve(portSymbol('input', targetPort), portBindings(targetNode, targetPort));
+      // A planned drag scroll reaches the target only while the drag is held;
+      // the stable in-viewport check then runs on the scrolled target.
+      const retarget = () => resolve(portSymbol('input', targetPort), portBindings(targetNode, targetPort));
+      const freshTarget = task.node_target_context?.drag_scroll
+        ? await resolve(portSymbol('input', targetPort), portBindings(targetNode, targetPort), { stable: false })
+        : await retarget();
       const sourceBox = await freshSource.boundingBox(), targetBox = await freshTarget.boundingBox();
       if (!sourceBox || !targetBox) throw new Error('Port geometry disappeared');
       const corrections = [{ x: 0, y: 0 }, { x: -1, y: 0 }, { x: 0, y: 1 }, { x: 1, y: 0 }, { x: -1, y: 1 }, { x: 1, y: 1 }];
@@ -1655,7 +1675,9 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
       const sourcePoint = { x: sourceBox.x + sourceBox.width / 2, y: sourceBox.y + sourceBox.height / 2 };
       const targetPoint = { x: targetBox.x + targetBox.width / 2 + correction.x, y: targetBox.y + targetBox.height / 2 + correction.y };
       record('port_drag_attempt', { attempt: attempt + 1, correction, source_point: sourcePoint, target_point: targetPoint });
+      const dragScroll = task.node_target_context?.drag_scroll;
       await drag(freshSource, targetPoint, { sourcePoint, steps: 10 + attempt * 4,
+        scroll: dragScroll && { delta: dragScroll, container: graph, target: retarget, correction },
         beforeRelease:task.node_target_context?async()=>{
           // Port compatibility is asynchronous. Keep this one drag held until
           // its exact native cache settles, within the original action deadline.

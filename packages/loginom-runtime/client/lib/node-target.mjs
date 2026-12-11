@@ -388,7 +388,7 @@ export async function prepareNodeTarget({ request, operation, adapter, record, s
         // A refused deletion is reported, never re-dispatched under a new receipt.
         // Unreachable ports repeat the same navigation result; do not retry.
         if(refresh<2&&kind!=='delete_node'&&receipt.reason!=='link_ports_unreachable'){original=after;continue;}
-        throw new Error('Graph gesture refused before effect: '+(receipt.error??'unknown precondition'));
+        throw new Error('Graph gesture refused before effect: '+((typeof receipt.error==='string'?receipt.error:receipt.error?.message)??'unknown precondition'));
       }
       state.pending.receipt = structuredClone(receipt);
       await commit();

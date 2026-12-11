@@ -225,3 +225,25 @@ for(const shift of [0,3])test('ready marker preserves the held drag and recenter
  assert.equal(page.point.x,box.x+box.width/2+shift);
  assert.equal(page.drops,1);assert.equal(page.upCalls,1);assert.equal(page.down,false);
 });
+
+// Live Mac lab: a pair wider than the canvas at minimum zoom is linked by
+// scrolling the held drag. The target starts outside the 1600px viewport.
+for(const planned of [true,false])test('held link drag scrolls to an offscreen target only when planned: '+planned,async()=>{
+ const page=linkPage(),evaluate=page.evaluate.bind(page);
+ page.nodes.find(n=>n.label==='Приёмник').x=1700;
+ const box=()=>page.elements().find(e=>e.node==='Приёмник'&&e.port==='Input_Data-0').box;
+ assert.ok(box().x>page.viewportSize().width);
+ page.evaluate=async(fn,arg)=>{
+  if(fn.toString().includes('Link validation workflow changed')){const b=box();return {state:'ready',point:{x:b.x+b.width/2,y:b.y+b.height/2},target_ready:true};}
+  if(fn.toString().includes('Node target link context changed'))return;
+  return evaluate(fn,arg);
+ };
+ const result=await run(page,'link.create',linkParameters(page,'data'),{node_target_context:planned?{drag_scroll:{x:500,y:0}}:{},deadline_at:page.clock+30000});
+ if(!planned){assert.equal(result.status,'FAILED');assert.match(result.error.message,/outside the viewport/);assert.equal(page.drops,0);return;}
+ assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+ assert.ok(page.edges.includes('Источник|Output_Data-0|Приёмник|Input_Data-0'));
+ const scrolled=result.trace.find(e=>e.event==='port_drag_scrolled');
+ assert.deepEqual(scrolled.delta,{x:500,y:0});assert.ok(scrolled.target_point.x<page.viewportSize().width);
+ assert.deepEqual([page.graph.scrollLeft,page.graph.scrollTop],[12,15]);
+ assert.equal(page.drops,1);assert.equal(page.down,false);
+});
