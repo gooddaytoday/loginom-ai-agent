@@ -167,12 +167,12 @@ test('isolated CLI refuses discard for '+reason, async () => {
   assert.equal(f.events.includes('discard'),false);
 });
 
-for(const modified of [false,true])test('isolated CLI records discarded edits without a save prompt, modified='+modified, async () => {
+for(const modified of [false,true])test('isolated CLI discard flags follow native modified state without a save prompt, modified='+modified, async () => {
   const f=fixture({modified,closeWithoutPrompt:true});
   const result=await f.run({cliDiscard:'unsaved_mutations'});
   assert.equal(result.status,'SUCCEEDED');
-  assert.equal(result.unsaved_changes_discarded,true);
-  assert.equal(result.unsaved_mutations_discarded,true);
+  assert.equal(result.unsaved_changes_discarded,modified);
+  assert.equal(result.unsaved_mutations_discarded,modified);
 });
 
 test('saved owned package closes with native guards, tabs disappear, then logout', async () => {

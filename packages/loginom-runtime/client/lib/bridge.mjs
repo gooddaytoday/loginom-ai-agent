@@ -53,7 +53,8 @@ function packageMutationReceipt(event) {
   }
   const {receipt,outcome,parameters}=event;
   if(event.action_key==='node.apply' && receipt?.status==='verified' && receipt.effect_possible===true
-    && (['input_mapping','output_mapping'].includes(receipt.phase)||receipt.value?.settings_applied===true
+    && ((['input_mapping','output_mapping'].includes(receipt.phase)
+      &&(receipt.value?.mapping_changes!==0||receipt.value?.variable_mappings?.length>0))||receipt.value?.settings_applied===true
       || (['node_finish','finish','materialization_start'].includes(receipt.phase)
         &&receipt.value?.execution_id&&receipt.value?.execution_started!==false)))
     return receipt.receipt_id;
@@ -182,6 +183,7 @@ export async function createBridge(config, session, { browserTransport: managedB
   let packageSequence=0;
   let lastSavedPackage = null;
   const mutationOrder = new Map(), mutationReceipts = new Set();
+  const uncertainOperations = new Map();
   let ownedOpenedPackage = null;
   let ownedUnsavedDraft = null;
   // Save As closes the package and reopens it in a new tab. Until a new
@@ -206,6 +208,24 @@ export async function createBridge(config, session, { browserTransport: managedB
     if(receipt&&documentId&&!mutationReceipts.has(receipt)){
       mutationReceipts.add(receipt);
       mutationOrder.set(documentId,packageSequence++);
+    }
+    const {outcome}=event;
+    const operationId=event.phase==='recovery_completed'?event.parameters?.original_operation_id:event.operation_id;
+    if(documentId&&operationId&&outcome?.operation_id===operationId&&outcome.action_key===event.action_key){
+      const {configuration,execution,pending_phase,released_phase}=outcome.output??{};
+      // Releasing an interrupted wizard opening verifies its cleanup before
+      // configuration or execution ran. The retained settings were never read.
+      const openingReleased=outcome.phase==='node_released'&&released_phase==='open'&&execution?.status==='not_requested';
+      const unknown=outcome.status==='AMBIGUOUS'||['unknown','pending'].includes(execution?.status)
+        ||configuration?.status==='unknown'&&!openingReleased;
+      const verifiedNodeFailure=event.action_key==='node.apply'&&outcome.status==='FAILED'
+        &&(pending_phase===null||execution?.failure_verified===true||execution?.stop_verified===true);
+      const confirmed=outcome.cleanup_complete===true&&(outcome.status==='SUCCEEDED'||outcome.effect_possible===false
+        ||verifiedNodeFailure);
+      if(unknown||outcome.effect_possible===true&&!confirmed){
+        if(!uncertainOperations.has(operationId))
+          uncertainOperations.set(operationId,{documentId,sequence:packageSequence++});
+      }else if(confirmed)uncertainOperations.delete(operationId);
     }
     return recorded;
   } : recordExecution;
@@ -1133,7 +1153,10 @@ export async function createBridge(config, session, { browserTransport: managedB
         const checkCleanupAdmission = () => {
           // Draining a cancelled worker does not resolve an unknown effect.
           const unsettled = actionRuntime.hasUnsettledWork() || recovery.unsettled();
-          if (normalCleanup && unsettled) return {status:'BLOCKED',reason:'AMBIGUOUS_OPERATION'};
+          const documentId=cleanupState?.document_id;
+          const saveSequence=lastSavedPackage?.document_id===documentId?lastSavedPackage?.sequence??-1:-1;
+          const uncertain=[...uncertainOperations.values()].some(entry=>entry.documentId===documentId&&entry.sequence>saveSequence);
+          if (normalCleanup && (unsettled || uncertain)) return {status:'BLOCKED',reason:'AMBIGUOUS_OPERATION'};
           actionRuntime.assertPreparationAllowed();
           if (unsettled || clipboardUncertain || heldLeases.size > 0) throw Error('Unsettled work prevents package cleanup');
         };

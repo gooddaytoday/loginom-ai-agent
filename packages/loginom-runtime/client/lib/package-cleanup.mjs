@@ -545,7 +545,7 @@ async function closeOwnedPackage(page, options, deadline, guardedDismiss) {
     },options);
     receipt.native_close_readback={...closed.diagnostic,packages_after:closed.remaining??null};
     if (!closed.done || !closed.closed || closed.remaining !== 0) return finish('BLOCKED', 'NATIVE_CLOSE_UNCONFIRMED');
-    if (cliDirty || options.cliDiscard === 'unsaved_mutations') {
+    if (cliDirty) {
       receipt.unsaved_changes_discarded = true;
       receipt.unsaved_mutations_discarded = options.cliDiscard === 'unsaved_mutations';
     }
