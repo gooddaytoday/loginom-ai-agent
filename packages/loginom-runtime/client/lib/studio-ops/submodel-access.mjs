@@ -56,17 +56,21 @@ export const submodelAccessOp = {
 };
 
 async function runSubmodelAccess(page,task,accessStep) {
-  let opened=task.verifyOnly, changed=false, ports;
+  let opened=task.verifyOnly, changed=false, ports, stage;
   const visibility=task.parameters.kind==='visibility';
-  const inspect=step=>page.evaluate(accessStep,{task,step});
+  const inspect=step=>{
+    stage=step;
+    return page.evaluate(accessStep,{task,step});
+  };
   const preflightDeadline=task.deadline-2000;
+  const timeoutMessage='Studio did not confirm the requested state or cleanup in time.';
   const wait=async (step,deadline=task.deadline)=>{
     while (Date.now()<deadline) {
       const result=await inspect(step);
       if (result) return result;
       await page.waitForTimeout(80);
     }
-    throw Error('Studio did not confirm the requested state or cleanup in time.');
+    throw Error(timeoutMessage);
   };
   const receipt=(status,error=null)=>({
     status, action_key:task.actionKey, action_revision:'1', operation_id:task.operationId,
@@ -91,13 +95,14 @@ async function runSubmodelAccess(page,task,accessStep) {
         return receipt('NOT_APPLIED',{code:'SUBMODEL_ACCESS_PREFLIGHT',message:String(error.message).slice(0,240)});
       }
       opened=true;
+      stage='menu';
       await page.mouse.click(point.x,point.y,{button:'right'});
-      await wait('menu');
+      await wait('menu',preflightDeadline);
       if (visibility) {
-        await wait('visibility');
+        await wait('visibility',preflightDeadline);
       } else {
         const picked=await wait('pick',preflightDeadline);
-        const advance=picked.error?picked:await wait('apply');
+        const advance=picked.error?picked:await wait('apply',preflightDeadline);
         if (advance.error) {
           const affected=await inspect('affected');
           await wait('dismiss');
@@ -110,7 +115,7 @@ async function runSubmodelAccess(page,task,accessStep) {
     } else {
       await wait('dismiss');
     }
-    await wait('restore');
+    await wait('restore',visibility?task.deadline-1000:task.deadline);
     if (await inspect('declined')) {
       opened=false;
       return receipt('NOT_APPLIED',{code:'SUBMODEL_ACCESS_PREFLIGHT',message:'The node setup dialog was closed without changes.'});
@@ -120,18 +125,23 @@ async function runSubmodelAccess(page,task,accessStep) {
     ports=proof.ports;
     return receipt('SUCCEEDED');
   } catch (error) {
-    if (opened && !task.verifyOnly && !visibility) {
+    const message=error?.message===timeoutMessage
+      ? timeoutMessage+' Step '+stage+'.'
+      : 'Studio submodel access failed at the '+stage+' step.';
+    if (opened && !task.verifyOnly) {
       try {
-        if (await inspect('decline')) {
+        const affected=await inspect('affected');
+        if (!affected || visibility) {
+          await wait('dismiss');
           await wait('restore');
-          opened=false;
+          if (!affected) opened=false;
         }
       } catch {
         // Keep the operation pending when dismissal or viewport cleanup is unconfirmed.
       }
     }
     return receipt(opened?'AMBIGUOUS':'NOT_APPLIED',{code:opened?'SUBMODEL_ACCESS_UNCONFIRMED':'SUBMODEL_ACCESS_PREFLIGHT',
-      message:String(error.message).slice(0,240)});
+      message});
   }
 }
 
@@ -171,15 +181,21 @@ async function accessStep({task,step}) {
   const diagram=model?.FDiagram, graph=diagram?.FmxGraph;
   const canvas=one(byTid(ref.prefix+';ModelForm;cmpDiagram'));
   const component=e=>e && globalThis.Ext?.getCmp(e.id);
-  const dialogs=find('[role="dialog"],.x-window,.bg-dialog,.x-message-box').filter(e=>{
+  const sameProxy=(a,c)=>a===c || a!=null && c!=null && b.ObjectEqualsCached?.(a,c)===true;
+  const dialogSelector='[role="dialog"],.x-window,.bg-dialog,.x-message-box';
+  const dialogs=find(dialogSelector).filter(e=>{
     const picker=e.closest('[data-tid="OpenDialogForm"]');
     const native=component(picker);
     return !(picker && native?.el?.dom===picker && native.hidden===true
       && [...prep.receipts.values()].some(entry=>entry.openDialogElement===picker && entry.openDialog===native));
   });
   const menus=byTid('mn');
-  const popup=one(dialogs.filter(e=>['frmSelectVisibilityForm','SelectVisibilityForm'].includes(e.getAttribute('data-tid'))
-    || component(e)?.Controller?.constructor?.name==='SelectVisibilityForm'));
+  const popup=mod && record?.openRequested && one(dialogs.filter(e=>{
+    const native=component(e), dialog=native?.Controller;
+    return native?.el?.dom===e && dialog?.Items?.RadioGroup && sameProxy(dialog.FNode,record.nodeData)
+      && (/(?:^|;)(?:frm)?SelectVisibilityForm$/.test(e.getAttribute('data-tid')??'')
+        || dialog.constructor?.name==='SelectVisibilityForm');
+  }));
   const closePrompt=record?.closeRequested && one(dialogs.filter(e=>
     e.innerText?.replace(/\s+/g,' ').trim()==='Подтвердить Вы действительно хотите закрыть мастер настройки? Да Нет'));
   const buttonIn=(dialog,tid)=>one(byTid(tid).filter(e=>dialog.contains(e)));
@@ -191,7 +207,6 @@ async function accessStep({task,step}) {
   }));
   require(dialogs.every(e=>e===popup || e===closePrompt || e===deactivationPrompt), 'An unrelated Studio dialog is open.');
 
-  const sameProxy=(a,c)=>a===c || a!=null && c!=null && b.ObjectEqualsCached?.(a,c)===true;
   const enabled=e=>visible(e) && !e.closest(':disabled,[aria-disabled="true"],.x-item-disabled,.x-btn-disabled');
   const click=e=>{
     require(enabled(e),
@@ -201,7 +216,7 @@ async function accessStep({task,step}) {
   };
   const view=()=>[graph.view.scale,graph.view.translate.x,graph.view.translate.y,canvas.scrollLeft,canvas.scrollTop];
   const sameView=expected=>view().every((value,i)=>value===expected[i]);
-  if (step==='affected') return record?.deactivationConfirmed===true;
+  if (step==='affected') return record?.modified===true || record?.deactivationConfirmed===true;
   if (step==='declined') return record?.deactivationDeclined===true && record.modified!==true;
   if (deactivationPrompt) {
     if (!record.deactivationConfirmed && !record.modified && !record.deactivationDeclined) {
@@ -211,18 +226,16 @@ async function accessStep({task,step}) {
           record.deactivationConfirmed=true;
           click(yes);
         }
-      } else if (step==='dismiss' || step==='decline') {
+      } else if (step==='dismiss') {
         const cancel=buttonIn(deactivationPrompt,'msgbox;tlb;cancel');
         if (enabled(cancel)) {
           record.deactivationDeclined=true;
           click(cancel);
-          if (step==='decline') return true;
         }
       }
     }
     return null;
   }
-  if (step==='decline') return false;
 
   const wizardTid=ref.prefix+';WizrdMCF';
   const wizardRoot=one(byTid(wizardTid));
@@ -340,9 +353,17 @@ async function accessStep({task,step}) {
     const body=graph.view.getState(node.FCell)?.shape?.node;
     require(visible(body) && canvas.contains(body), 'The native node shape is unavailable.');
     const box=body.getBoundingClientRect(), bounds=canvas.getBoundingClientRect();
-    const x=(box.left+box.right)/2, y=(box.top+box.bottom)/2;
     const left=Math.max(0,bounds.left), right=Math.min(innerWidth,bounds.right);
     const top=Math.max(0,bounds.top), bottom=Math.min(innerHeight,bounds.bottom);
+    for (const [dx,dy] of [[.5,.5],[.25,.5],[.75,.5],[.5,.25],[.5,.75]]) {
+      const x=box.left+box.width*dx, y=box.top+box.height*dy;
+      if (!(x>left && x<right && y>top && y<bottom)) continue;
+      const hit=document.elementFromPoint(x,y);
+      if (hit && canvas.contains(hit) && !hit.closest(dialogSelector+',.x-menu,.bg-mask-message,.x-mask-msg')
+        && (body.contains(hit) || body.ownerSVGElement && hit.ownerSVGElement===body.ownerSVGElement
+          && graph.getCellAt(x-bounds.left+canvas.scrollLeft,y-bounds.top+canvas.scrollTop)===node.FCell)) return {x,y};
+    }
+    const x=(box.left+box.right)/2, y=(box.top+box.bottom)/2;
     const outsideX=x<=left || x>=right, outsideY=y<=top || y>=bottom;
     if (outsideX || outsideY) {
       const {scrollLeft,scrollTop}=canvas;
@@ -352,39 +373,57 @@ async function accessStep({task,step}) {
         'The native node shape is outside the scrollable canvas.');
       return null;
     }
-    require(body.contains(document.elementFromPoint(x,y)), 'The native node shape is obscured.');
-    return {x,y};
+    throw Error('The native node shape is obscured.');
   }
   if (step==='menu') {
     if (!menus.length) return null;
     const menu=one(menus);
-    require(!popup && menu && model.FNodeContextMenu?.el?.dom===menu && model.GetOneSelectedNode(false)===node,
+    require(!popup && menu && model.FNodeContextMenu?.el?.dom===menu,
       'The context menu does not belong to the requested node.');
+    if (model.GetOneSelectedNode(false)!==node) return null;
     const item=one(byTid(mod?'mn;mniNodeVisiblity':'mn;mniSetupNode'));
     require(item && menu.contains(item), 'The requested node menu item is unavailable.');
     record.openRequested=true;
     return click(item);
   }
   if (popup) {
-    const component=globalThis.Ext?.getCmp(popup.id);
-    const dialog=component?.Controller;
-    require(record.openRequested && component?.el?.dom===popup && sameProxy(dialog?.FNode,record.nodeData),
-      'The access modifier dialog belongs to another node.');
+    const dialog=component(popup).Controller;
     require(!record.dialog || record.dialog===popup, 'The access modifier dialog was replaced.');
     record.dialog=popup;
     const control=tid=>one(find('[data-tid$='+JSON.stringify(';'+tid)+']').filter(e=>popup.contains(e)));
     if (step==='visibility') {
-      const wantsModifier=()=>String(dialog.Items.RadioGroup.getValue().Visibility)===String(desired);
-      if (!wantsModifier()) {
-        const radio=control(mod[1]), input=dialog.Items[mod[1]]?.inputEl?.dom;
-        require(radio && input && radio.contains(input), 'The native radio input is unavailable.');
-        click(input);
+      const radio=dialog.Items[mod[1]], input=radio?.inputEl?.dom;
+      const selected=radio?.getValue?.()===true || input?.checked===true
+        || String(dialog.Items.RadioGroup.getValue?.()?.Visibility)===String(desired);
+      if (!selected) {
+        if (!record.radioClicked) {
+          require(input && control(mod[1])?.contains(input), 'The native radio input is unavailable.');
+          record.radioClicked=true;
+          click(input);
+        }
+        return null;
       }
-      require(wantsModifier(), 'The requested local modifier was not selected.');
+      const apply=control('btnApply');
+      if (!enabled(apply)) return null;
       record.modified=true;
-      return click(control('btnApply'));
+      return click(apply);
     }
-    if (step==='dismiss') return click(control('btnCancel'));
+    if (step==='dismiss' && !masked() && !record.dialogCancelRequested) {
+      const cancel=control('btnCancel');
+      if (enabled(cancel)) {
+        record.dialogCancelRequested=true;
+        click(cancel);
+      }
+    }
+    return null;
+  }
+  if (step==='dismiss' && menus.length) {
+    const menu=one(menus), native=model.FNodeContextMenu;
+    require(menu && native?.el?.dom===menu, 'The context menu does not belong to the requested graph.');
+    if (!record.menuDismissRequested) {
+      record.menuDismissRequested=true;
+      native.hide();
+    }
     return null;
   }
   if (step==='dismiss' || step==='done') return !menus.length && !dialogs.length && !masked();

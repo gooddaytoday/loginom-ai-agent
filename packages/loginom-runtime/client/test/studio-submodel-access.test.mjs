@@ -18,11 +18,13 @@ const workflowRef = {workflow_id:'workflow',prefix:'MF;TF-1',tab_tid:'tab',navig
 const request = {document_id:'doc',workflow_id:'workflow',node_id:'node'};
 const tool = 'dock_submodel_access';
 
-function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=false, beforeConfirm}={}) {
+function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=false, beforeConfirm,
+  svgOverlay=false, initiallySelected=true, popupTid='frmSelectVisibilityForm', delayedRadio=false, visibilityFailure}={}) {
   const gestures = [];
   let mouseClicks = 0;
   let surface = 'graph';
   let selectedVisibility = 0;
+  let pendingVisibility;
   let clock = Date.now();
   const elements = new Map(), components = new Map();
   const add = (tid,{parent,when=()=>true,click=()=>{}}={}) => {
@@ -52,47 +54,69 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
       left=value;
     },
   });
-  const canvasNode = add(workflowRef.prefix+';Graph;Узел',{parent:canvas});
+  const svg=add('graph-svg',{parent:canvas});
+  const canvasNode = add(workflowRef.prefix+';Graph;Узел',{parent:svg});
+  const overlay=add('node-state-icon',{parent:svg});
+  canvasNode.ownerSVGElement=overlay.ownerSVGElement=svg;
   if (pointFault) {
     const left=pointFault==='timeout'?380:-200;
     const top=pointFault===true?280:620;
     canvas.getBoundingClientRect=()=>({x:0,y:0,width:800,height:600,left:0,top:0,right:800,bottom:600});
     canvasNode.getBoundingClientRect=()=>revealNode
       ? {x:380,y:280,width:40,height:40,left:380,top:280,right:420,bottom:320}
-      : {left,right:left+40,width:40,top,bottom:top+40};
+      : {left,right:left+40,width:40,top,bottom:top+40,height:40};
   }
   const node = {FGuid:'node',FCell:{},FLocked:false,data:{Visibility:0},FPorts:[]};
   const graph = {container:canvas,view:{getState:()=>({shape:{node:canvasNode}}),scale:1,translate:{x:0,y:0}},
+    getCellAt:(x,y)=>x===25 && y===10 && svgOverlay!=='foreign-cell'?node.FCell:null,
     getSelectionCells:()=>[node.FCell]};
   canvas.scrollLeft = 0;
   canvas.scrollTop = 0;
   class ModelForm {}
+  let selected=initiallySelected?node:null;
   const model = Object.assign(new ModelForm(),{FDiagram:{FNodes:{FCollection:[node]},FmxGraph:graph},
-    GetOneSelectedNode:()=>node});
+    GetOneSelectedNode:()=>selected});
   const pkg = {ReadOnly:false}, workflow = {ParentNode:pkg};
   const card = {Controller:{Node:{data:{node:workflow}},FController:model}};
   const connection = {Connected:true,Session:{},UserName:'worker'};
   const app = {Version:'7.4.2',ModelForm,Application:{FInstance:{FMainForm:{
     Items:{Workspace:{getActiveTab:()=>card}}, FMapTree:{FServerConnection:connection}}}}};
   const menu = add('mn',{when:()=>surface==='menu'});
-  model.FNodeContextMenu = {el:{dom:menu}};
-  const popupTid = 'frmSelectVisibilityForm';
+  model.FNodeContextMenu = {el:{dom:menu},hide:()=>{
+    gestures.push('hide context menu');
+    surface='graph';
+  }};
   const popup = add(popupTid,{when:()=>surface==='visibility'});
-  const visibilityController = {FNode:node.data,Items:{RadioGroup:{getValue:()=>({Visibility:String(selectedVisibility)})}}};
+  const visibilityController = {FNode:node.data,Items:{RadioGroup:{
+    getValue:()=>delayedRadio?{memberVisibility:String(selectedVisibility)}:{Visibility:String(selectedVisibility)},
+  }}};
   components.set(popup.id,{el:{dom:popup},Controller:visibilityController});
   add('mn;mniNodeVisiblity',{parent:menu,when:menu.when,click:()=>{
+    if (visibilityFailure==='menu') throw Error('Fixture details must stay private');
     surface='visibility';
     selectedVisibility=node.data.Visibility;
   }});
   for (const [index,radio] of ['rdoPrivate','rdoPrivateEx','rdoInternal'].entries()) {
     const field=add(popupTid+';RadioGroup;'+radio,{parent:popup,when:popup.when});
-    const input=add(field.tid+';Input',{parent:field,when:popup.when,click:()=>{selectedVisibility=index;}});
+    const input=add(field.tid+';Input',{parent:field,when:popup.when,click:()=>{
+      if (visibilityFailure) {
+        canvas.scrollLeft=50;
+        canvas.scrollTop=25;
+        if (visibilityFailure==='error') throw Error('Fixture details must stay private');
+        return;
+      }
+      if (delayedRadio) pendingVisibility=index;
+      else selectedVisibility=index;
+    }});
+    Object.defineProperty(input,'checked',{get:()=>selectedVisibility===index});
     visibilityController.Items[radio]={inputEl:{dom:input}};
   }
   add(popupTid+';Toolbar;btnApply',{parent:popup,when:popup.when,click:()=>{
+    assert.equal(pendingVisibility,undefined);
     node.data.Visibility=selectedVisibility;
     surface='graph';
   }});
+  add(popupTid+';Toolbar;btnCancel',{parent:popup,when:popup.when,click:()=>{surface='graph';}});
   const targetPath = [kind==='reference'?'Родительский модуль':'Узлы в текущем модуле','Очистка'];
   const wizardTid = workflowRef.prefix+';WizrdMCF';
   const wizardRoot = add(wizardTid,{when:()=>surface==='wizard' || surface==='done' || surface==='confirm'});
@@ -178,7 +202,7 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
       const value = JSON.parse(match[2]);
       return visible.filter(e=>match[1]==='^'?e.tid.startsWith(value):match[1]==='$'?e.tid.endsWith(value):e.tid===value);
     },
-    elementFromPoint:()=>pointFault&&revealNode?canvas:canvasNode,
+    elementFromPoint:()=>pointFault&&revealNode?canvas:svgOverlay?overlay:canvasNode,
   };
   const receipt = {phase:'verified', workflowId:'workflow', tab, packageNode:pkg,
     request:JSON.stringify({session:'session'}), stepWorkflowNode:workflow,
@@ -200,8 +224,17 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
       assert.equal(options?.button,'right');
       gestures.push('context menu');
       surface='menu';
+      if (svgOverlay) assert.deepEqual([_x,_y],[35,20]);
     }},
-    waitForTimeout:async ms=>{clock+=ms; waitedMs+=ms;},
+    waitForTimeout:async ms=>{
+      clock+=ms;
+      waitedMs+=ms;
+      if (surface==='menu') selected=node;
+      if (pendingVisibility!==undefined) {
+        selectedVisibility=pendingVisibility;
+        pendingVisibility=undefined;
+      }
+    },
   };
   const execute=async code=>{
     clock=Date.now();
@@ -272,8 +305,8 @@ async function withCli(t, ui, body, {expectPending=false}={}) {
   }
 }
 
-test('SCN-40 changes the native local access modifier through the node menu', async () => {
-  const {gestures,node,run}=fixture();
+test('SCN-40 changes the native modifier through the menu under a sibling SVG overlay', async () => {
+  const {gestures,node,run}=fixture({svgOverlay:true});
   for (const [modifier,native] of [['protected',1],['internal',2],['private',0]]) {
     const result=await run({operation_id:modifier,kind:'visibility',modifier});
     assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
@@ -290,8 +323,8 @@ test('SCN-40 changes the native local access modifier through the node menu', as
 });
 
 for (const [kind,inputCount] of [['execute',1],['reference',0]]) {
-  test('SCN-41 selects the exact tree row and verifies native '+kind+' ports', async () => {
-    const {gestures,targetPath,getSurface,run}=fixture({kind});
+  test('SCN-41 opens '+kind+' under a sibling SVG overlay, closes the wizard and verifies native ports', async () => {
+    const {gestures,targetPath,getSurface,run}=fixture({kind,svgOverlay:true,initiallySelected:kind==='execute'});
     const result=await run({operation_id:kind,kind,target_path:targetPath});
     assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
     assert.deepEqual(result.output.ports,{inputs:inputCount,outputs:2});
@@ -299,6 +332,45 @@ for (const [kind,inputCount] of [['execute',1],['reference',0]]) {
     assert.equal(gestures.filter(tid=>tid.endsWith(';TreeCheckbox')).length,1);
     assert.equal(gestures.filter(tid=>tid.endsWith(';btnDone')).length,1);
     assert.equal(gestures.filter(tid=>/save|btnExecute/.test(tid)).length,0);
+  });
+}
+
+test('a sibling SVG overlay over another native cell does not receive a node gesture', async () => {
+  const {gestures,run}=fixture({svgOverlay:'foreign-cell'});
+  const result=await run({operation_id:'foreign-cell',kind:'visibility',modifier:'protected'});
+  assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+  assert.match(result.error.message,/obscured/);
+  assert.deepEqual(gestures,[]);
+});
+
+for (const popupTid of ['frmSelectVisibilityForm','MF;SelectVisibilityForm']) {
+  test('SCN-40 waits for the selected radio in '+popupTid+' before applying', async () => {
+    const {gestures,node,getSurface,run}=fixture({popupTid,delayedRadio:true});
+    const result=await run({operation_id:'delayed-radio',kind:'visibility',modifier:'protected'});
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    assert.equal(node.data.Visibility,1);
+    assert.equal(getSurface(),'graph');
+    assert.deepEqual(gestures,['context menu','mn;mniNodeVisiblity',
+      popupTid+';RadioGroup;rdoPrivateEx;Input',popupTid+';Toolbar;btnApply']);
+  });
+}
+
+for (const visibilityFailure of ['error','timeout','menu']) {
+  test('SCN-40 settles NOT_APPLIED and permits CLI close after a pre-Apply '+visibilityFailure, async t => {
+    const popupTid='MF;SelectVisibilityForm';
+    const ui=fixture({popupTid,delayedRadio:true,visibilityFailure});
+    await withCli(t,ui,async ({call})=>{
+      const result=(await call(tool,{...request,operation_id:visibilityFailure,kind:'visibility',modifier:'protected'})).structuredContent;
+      assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+      assert.equal(result.cleanup_complete,true);
+      assert.equal(result.effect_possible,false);
+      assert.equal(result.error.code,'SUBMODEL_ACCESS_PREFLIGHT');
+      assert.match(result.error.message,visibilityFailure==='menu'?/menu/:/visibility/);
+      assert.doesNotMatch(result.error.message,/Fixture details/);
+      assert.equal(ui.node.data.Visibility,0);
+      assert.deepEqual(ui.gestures,['context menu','mn;mniNodeVisiblity',...(visibilityFailure==='menu'
+        ? ['hide context menu'] : [popupTid+';RadioGroup;rdoPrivateEx;Input',popupTid+';Toolbar;btnCancel'])]);
+    });
   });
 }
 
