@@ -1,0 +1,37 @@
+# Visualizers on a node output
+
+Use `dock_visualizer_card` in the prepared writable Studio 7.4.2 scenario. Use the
+`document_id` and `workflow_id` from `dock_prepare`, and the `node_id` and output
+identifier observed on the scenario canvas. Pass the final segment of the port
+TID as `output_port`, such as `Output_Data-0`. Keep that segment unchanged so
+Studio can distinguish tabular, variable and tree outputs with the same index.
+
+Choose `kind: "table"`, `"statistics"` or `"quality"`. Dock uses a single
+matching card on the requested port, or adds one if the port has none of that
+kind. With multiple matching cards, use the exact `view_guid` of the intended
+card. The receipt returns the port GUID, card GUID and whether a card was added.
+The successful operation leaves that visualizer open.
+
+- **Table:** Returns up to six columns and eight rows from the Table's current
+  page, with row and column counts and the page's starting row offset. Cell text
+  is limited to 96 characters. Use `sort: {"column":"Value","direction":"desc"}`
+  or `"asc"` to apply a single-column sort in the Table and read the resulting
+  row order. Prefer the actual column name. A unique displayed label also
+  works. A sort can replace the existing sort in that card.
+- **Statistics:** Returns the row count and up to twelve fields from StatView.
+  The native indicators include min, max, mean, null count and unique count.
+  A null indicator means the value was unavailable in the visualizer.
+- **Data Quality:** Clicks «Рассчитать статистики» in QualityView and waits for
+  its summary. The receipt includes column count, row count, filled fields,
+  complete records, usable columns and RPV in the format shown by Studio.
+
+Use an already active node and output. Dock stops if the node is running or
+the node or output is inactive. Studio hides variable outputs in visualizers.
+For a data-tree output, use «Быстрый просмотр» in the scenario.
+
+Use a new `operation_id` for each distinct request. After `AMBIGUOUS` inspect
+the original operation and check the card inventory before attempting further
+changes. Sending the same request with the same ID returns the recorded outcome.
+
+Card edits stay in the working package. Source activation, source changes and
+package writes are separate operations.
