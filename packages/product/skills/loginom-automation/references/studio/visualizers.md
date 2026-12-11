@@ -37,6 +37,9 @@ A verified preview leaves that visualizer open.
 Use an already active node and output. Dock stops if the node is running or
 the node or output is inactive. Studio hides variable outputs in visualizers.
 For a data-tree output, use «Быстрый просмотр» in the scenario.
+`VISUALIZER_PREFLIGHT` reports the failed step, a fixed reason code and the
+last observed selection and Visualizers control state. For example,
+`reason=hit_test` means Dock could not verify a click point for the control.
 
 Use a new `operation_id` for each distinct request. After `AMBIGUOUS` inspect
 the original operation and check the card inventory before attempting further

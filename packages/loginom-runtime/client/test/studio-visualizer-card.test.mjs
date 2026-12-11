@@ -19,7 +19,9 @@ const modes={
 
 function fixture({kind='table',outputPort=request.output_port,active=true,socketActive=true,
   lostReply=false,lostAdd=false,existing=false,qualityReady=false,sortingStalls=false,largeCells=false,escapedCells=false,
-  delayedLaunch=false, selectedBeforeLaunch=false, redrawnVariable=false,
+  delayedLaunch=false, selectedBeforeLaunch=false, redrawnVariable=false, loseOutputTid=false,
+  selectionClickRequired=false, redrawLaunch=false, launchOverlay=null, bodyOverlay=false, replaceOutput=false, socketError=null,
+  outputTidMissing=false,
   qualityInnerTarget=false, qualityStalls=false}={}) {
   const gestures=[];
   const origin='https://studio.example';
@@ -29,13 +31,13 @@ function fixture({kind='table',outputPort=request.output_port,active=true,socket
   const elements=[];
   const element=(tid,parent=null,{shown=()=>true,text=''}={})=>{
     const el={tid,parent,id:'elt-'+elements.length,textContent:text,isConnected:true,
-      getAttribute:key=>key==='data-tid'?tid:null,
+      getAttribute:key=>key==='data-tid'?el.tid:null,
       classList:{contains:key=>tid==='scenario-tab'&&key==='x-tab-active'},
       checkVisibility:()=>el.isConnected&&shown()&&(!parent||parent.checkVisibility()),
       contains:child=>!!child&&(child===el||el.contains(child.parent)),
       closest:selector=>selector==='[data-tid]'?(tid?el:parent?.closest(selector)):null,
       getBoundingClientRect:()=>({x:0,y:0,width:40,height:40}),
-      querySelectorAll:query=>elements.filter(child=>child!==el&&el.contains(child)
+      querySelectorAll:query=>elements.filter(child=>child.isConnected&&child!==el&&el.contains(child)
         && (query==='[data-tid]'?child.tid:query==='[data-tid='+JSON.stringify(child.tid)+']'))};
     elements.push(el);
     return el;
@@ -43,26 +45,37 @@ function fixture({kind='table',outputPort=request.output_port,active=true,socket
   const dom=el=>({el:{dom:el}});
   const tabEl=element('scenario-tab'), crumb=element('scenario-crumb');
   const graph=element(prefix+';ModelForm;cmpDiagram');
+  Object.assign(graph,{scrollLeft:10,scrollTop:5});
+  const overlay=element(null,graph);
   const nodeTid=prefix+';Graph;Source';
   let launchPolls=0, launchRequested=false, selectedCells=[];
-  const drawing=element(nodeTid,graph), output=element(redrawnVariable?null:nodeTid+';'+outputPort,graph);
-  const launch=element(nodeTid+';Visualizers',graph,{shown:()=>!delayedLaunch || launchRequested && !launchPolls});
-  launch.getBoundingClientRect=()=>({x:50,y:0,width:20,height:20});
-  const launchIcon=element(null,launch);
+  const drawing=element(nodeTid,graph), output=element(redrawnVariable||outputTidMissing?null:nodeTid+';'+outputPort,graph);
+  if (selectionClickRequired) drawing.getBoundingClientRect=()=>({x:0,y:0,width:56,height:104});
+  let launch, launchIcon;
+  function drawLaunch() {
+    if (launch) launch.isConnected=false;
+    launch=element(nodeTid+';Visualizers',graph,{shown:()=>!delayedLaunch || launchRequested && !launchPolls});
+    launch.getBoundingClientRect=()=>({x:50,y:0,width:20,height:20});
+    launchIcon=element(null,launch);
+    gesture(launch,()=>{gestures.push('ViewsForm');tab.Controller.FController=views;tab.Controller.Node.data.node=tree;});
+  }
   const pkg={ReadOnly:false}, workflow={ParentNode:pkg};
   const socket={Status:Promise.resolve(socketActive?3:2)};
   const node={FGuid:'node',FRunning:!active,data:{Status:Promise.resolve(active?4:2)},FCell:{}};
   if (!delayedLaunch || selectedBeforeLaunch) selectedCells=[node.FCell];
   const port={FGuid:portGuid,parent:node,FCell:{parent:node.FCell},FType:1,
     FSubType:outputPort.startsWith('Output_Var-')?3:1,data:{Socket:Promise.resolve(socket)}};
+  const controlCell={parent:node.FCell};
   node.FPorts=[{FCollection:[port]}];
   const rects=new Map([[node.FCell,drawing],[port.FCell,output]]);
   const tree={ParentNode:workflow,FGuid:'node',FModelNode:node.data};
   class ModelForm {}
   class ViewsForm {}
   const scenario=Object.assign(new ModelForm(),{FDiagram:{FNodes:{FCollection:[node]},
-    TestIdentifier:{GetId:cell=>cell===port.FCell?nodeTid+';'+outputPort:null},
+    TestIdentifier:{GetId:cell=>cell===port.FCell?nodeTid+';'+outputPort:cell===controlCell?nodeTid+';Visualizers':null},
     FmxGraph:{container:graph,getSelectionCells:()=>selectedCells,
+      getCellAt:(x,y)=>x>=60 && x<=80 && y>=5 && y<=25
+        ?launchOverlay==='owned'?controlCell:port.FCell:bodyOverlay?node.FCell:null,
       view:{getState:cell=>launchPolls && cell===node.FCell?null:{shape:{node:rects.get(cell)}}}}}});
   const tab={Controller:{FController:scenario,Node:{data:{node:workflow}}}};
   const root=element(viewTid,null,{shown:()=>tab.Controller.FController===views});
@@ -83,14 +96,14 @@ function fixture({kind='table',outputPort=request.output_port,active=true,socket
       if (!trial) await fn();
     };
   };
-  gesture(drawing,()=>{launchRequested=true;launchPolls=2;},'hover');
+  gesture(drawing,()=>{if (!selectionClickRequired) {launchRequested=true;launchPolls=2;}},'hover');
   gesture(drawing,()=>{
     gestures.push('select node');
     selectedCells=[node.FCell];
     launchRequested=true;
     launchPolls=2;
   });
-  gesture(launch,()=>{gestures.push('ViewsForm');tab.Controller.FController=views;tab.Controller.Node.data.node=tree;});
+  drawLaunch();
   gesture(crumb,()=>{gestures.push('scenario');views.FActiveViewGuid=null;tab.Controller.FController=scenario;tab.Controller.Node.data.node=workflow;});
   gesture(vendorEl,()=>{gestures.push('vendor');selected[0]={data:{text:caption,vendor:{}}};});
 
@@ -165,11 +178,13 @@ function fixture({kind='table',outputPort=request.output_port,active=true,socket
   const connection={Connected:true,UserName:'worker',Session:{}};
   const app={Version:'7.4.2',ModelForm,Application:{FInstance:{FMainForm:{
     Items:{Workspace:{getActiveTab:()=>tab}},FMapTree:{FServerConnection:connection}}}}};
-  const document={querySelectorAll:selector=>elements.filter(el=>selector==='[data-tid='+JSON.stringify(el.tid)+']'),
+  const document={querySelectorAll:selector=>elements.filter(el=>el.isConnected&&selector==='[data-tid='+JSON.stringify(el.tid)+']'),
     elementFromPoint:(x,y)=>x>=100?(!qualityMaskPolls && qualityTarget?.checkVisibility()
       ?x>=105 && x<=145 && y>=5 && y<=35?qualityTarget:qualityButton
       :root):
-      x>=50?(launch.checkVisibility() && (x!==60 || y!==10)?launchIcon:graph):
+      x>=50?(launch.checkVisibility() && (x!==60 || y!==10)?launchOverlay?overlay:launchIcon:graph):
+      bodyOverlay?overlay:
+      selectionClickRequired?(y>35 && y<38?drawing:graph):
       x===20 && y===20?graph:drawing};
   const original={phase:'verified',workflowId:'flow',tab:tabEl,packageNode:pkg,stepWorkflowNode:workflow,
     request:JSON.stringify({session:'session'}),stepSession:{account:'worker',connection,nativeSession:connection.Session}};
@@ -188,18 +203,34 @@ function fixture({kind='table',outputPort=request.output_port,active=true,socket
     Ext:{getCmp:id=>id===crumb.id?{...dom(crumb),_node:{data:{node:workflow}}}:null},
   };
   function handle(value) {
-    return {evaluate:(fn,input)=>fn(value,{...input,expected:input?.expected?.native??input?.expected}),
-      evaluateHandle:async(fn,input)=>handle(await fn(value,input)),dispose:async()=>{},
+    return {evaluate:async(fn,input)=>{
+      if (input?.stage==='visualizers' && input.expected && redrawLaunch) {
+        redrawLaunch=false;
+        drawLaunch();
+      }
+      return fn(value,{...input,expected:input?.expected?.native??input?.expected});
+    },
+      evaluateHandle:async(fn,input)=>{
+        const result=await fn(value,input);
+        if (input.stage==='visualizers' && loseOutputTid) output.tid=null;
+        if (input.stage==='visualizers' && replaceOutput) port.FCell={parent:node.FCell};
+        if (input.stage==='visualizers' && socketError)
+          Object.defineProperty(port.data,'Socket',{get(){throw Error(socketError);}});
+        return handle(result);
+      },dispose:async()=>{},
       asElement:()=>value?.isConnected?{native:value,click:value.click,dblclick:value.dblclick,hover:value.hover}:null};
   }
   const page={
     evaluateHandle:async(fn,arg)=>handle(await runInNewContext('('+fn.toString()+')',browser)(arg)),
     mouse:{
-      move:async (x,y)=>{if(document.elementFromPoint(x,y)===drawing) await drawing.hover();},
+      move:async (x,y)=>{
+        const hit=document.elementFromPoint(x,y);
+        if (hit===drawing || bodyOverlay && hit===overlay) await drawing.hover();
+      },
       click:async (x,y)=>{
         const hit=document.elementFromPoint(x,y);
-        assert.ok(hit===launchIcon||hit===drawing||hit===qualityTarget);
-        await (hit===launchIcon?launch:hit).click();
+        assert.ok(hit===launchIcon||hit===drawing||hit===qualityTarget||hit===overlay && launchOverlay==='owned');
+        await (hit===launchIcon||hit===overlay?launch:hit).click();
       },
     },
     waitForTimeout:async ms=>{
@@ -246,6 +277,60 @@ test('VIEW-05 opens Visualizers on a selected node when only the SVG toolbar is 
   assert.deepEqual(f.gestures,['ViewsForm','open card']);
 });
 
+for (const options of [{loseOutputTid:true},{outputTidMissing:true}])
+test('VIEW-05 opens Visualizers with the output SVG data-tid removed '+(options.loseOutputTid?'after admission':'before admission'),async()=>{
+  const f=fixture({kind:'statistics',existing:true,...options});
+  const result=await f.run();
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.output.port_guid,portGuid);
+  assert.deepEqual(f.gestures,['ViewsForm','open card']);
+});
+
+test('VIEW-05 hovers the native node beneath its overlay and waits for Visualizers',async()=>{
+  const f=fixture({kind:'statistics',existing:true,delayedLaunch:true,selectedBeforeLaunch:true,bodyOverlay:true});
+  const result=await f.run();
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.deepEqual(f.gestures,['ViewsForm','open card']);
+});
+
+test('VIEW-02 clicks the exposed icon of an already selected, partly covered node to reveal Visualizers',async()=>{
+  const f=fixture({delayedLaunch:true,selectedBeforeLaunch:true,selectionClickRequired:true});
+  const result=await f.run();
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.deepEqual(f.gestures,['select node','ViewsForm','vendor','Add','open card']);
+});
+
+test('VIEW-05 opens exactly once when mxGraph replaces the captured Visualizers SVG',async()=>{
+  const f=fixture({kind:'statistics',existing:true,redrawLaunch:true});
+  const result=await f.run();
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.deepEqual(f.gestures,['ViewsForm','open card']);
+});
+
+test('VIEW-05 resolves an overlay hit to the native Visualizers cell',async()=>{
+  const f=fixture({kind:'statistics',existing:true,launchOverlay:'owned'});
+  const result=await f.run();
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.deepEqual(f.gestures,['ViewsForm','open card']);
+});
+
+for (const [options,reason,point] of [
+  [{replaceOutput:true},'port_changed',true],
+  [{launchOverlay:'foreign'},'hit_test',false],
+  [{socketError:'private synthetic browser exception'},'verification_failed',true],
+]) test('preflight reports safe diagnostics for '+reason,async()=>{
+  const f=fixture(options);
+  const result=await f.run();
+  assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+  assert.equal(result.effect_possible,false);
+  assert.equal(result.cleanup_complete,true);
+  assert.equal(result.error.code,'VISUALIZER_PREFLIGHT');
+  assert.match(result.error.message,new RegExp(
+    'reason='+reason+' selected=true vis_count=1 vis_point='+point+'\\.$'));
+  assert.doesNotMatch(result.error.message,/Source|private synthetic browser exception/);
+  assert.ok(!f.gestures.includes('ViewsForm'));
+});
+
 for (const selectedBeforeLaunch of [false,true]) test('VIEW-02 waits for Visualizers through an asynchronous redraw'+
   (selectedBeforeLaunch?' on an already selected node':' after selection'),async()=>{
   const f=fixture({delayedLaunch:true,selectedBeforeLaunch});
@@ -256,7 +341,7 @@ for (const selectedBeforeLaunch of [false,true]) test('VIEW-02 waits for Visuali
   assert.deepEqual(result.output.sort,sort);
   assert.deepEqual(result.output.table.rows.map(row=>row[0]),['3','2','1']);
   assert.deepEqual(f.gestures,[
-    ...(selectedBeforeLaunch?[]:['select node']),'ViewsForm','vendor','Add','open card','Value DESC',
+    'select node','ViewsForm','vendor','Add','open card','Value DESC',
   ]);
 });
 

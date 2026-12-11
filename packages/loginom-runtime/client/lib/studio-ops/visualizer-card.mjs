@@ -80,7 +80,7 @@ async function runVisualizer(page,task,createSession,columnUnavailableCode,quali
   const {parameters}=task;
   const {sort,...card}=parameters;
   let session, effect=false, created=false, qualityOpened=false, viewGuid, portGuid, stageName='start';
-  let deadline=task.deadline;
+  let deadline=task.deadline, failure='verification_failed';
   const receipt=(status,error=null,snapshot={})=>({
     status, action_key:task.actionKey, action_revision:'1', operation_id:task.operationId,
     phase:status==='SUCCEEDED'?(snapshot.sort_error || snapshot.quality_error?'card_created':'verified'):
@@ -91,7 +91,10 @@ async function runVisualizer(page,task,createSession,columnUnavailableCode,quali
   });
   const remaining=()=>{
     const ms=deadline-Date.now();
-    if (ms<=0) throw Error('Visualizer deadline elapsed');
+    if (ms<=0) {
+      failure='timeout';
+      throw Error(failure);
+    }
     return ms;
   };
   const read=(stage,arg)=>{
@@ -107,19 +110,25 @@ async function runVisualizer(page,task,createSession,columnUnavailableCode,quali
     }
   };
   const gesture=async(stage,arg,{method='click',mutates=false,atPoint=false}={})=>{
-    await wait(stage,arg);
-    const control=await session.evaluateHandle((s,input)=>s.step(input),{stage,arg,handle:true});
-    try {
-      const element=control.asElement();
-      if (!element) throw Error('Visualizer control disappeared');
-      if (!atPoint) await element[method]({trial:true,timeout:remaining()});
-      const current=await session.evaluate((s,input)=>s.step(input),{stage,arg,expected:element});
-      if (!current) throw Error('Visualizer control changed');
-      const timeout=remaining();
-      effect ||= mutates;
-      if (atPoint) await page.mouse.click(current.x,current.y);
-      else await element[method]({timeout});
-    } finally { await control.dispose(); }
+    // mxGraph can redraw Visualizers between capture and validation.
+    const attempts=stage==='visualizers'?2:1;
+    for (let attempt=0;attempt<attempts;attempt++) {
+      await wait(stage,arg);
+      const control=await session.evaluateHandle((s,input)=>s.step(input),{stage,arg,handle:true});
+      try {
+        const element=control.asElement();
+        if (element && !atPoint) await element[method]({trial:true,timeout:remaining()});
+        const current=element && await session.evaluate((s,input)=>s.step(input),{stage,arg,expected:element});
+        if (!current) continue;
+        const timeout=remaining();
+        effect ||= mutates;
+        if (atPoint) await page.mouse.click(current.x,current.y);
+        else await element[method]({timeout});
+        return;
+      } finally { await control.dispose(); }
+    }
+    failure='control_changed';
+    throw Error(failure);
   };
   try {
     session=await page.evaluateHandle(createSession,task);
@@ -128,13 +137,15 @@ async function runVisualizer(page,task,createSession,columnUnavailableCode,quali
     const port=await wait('port');
     if (port.refusal) return receipt('NOT_APPLIED',{code:port.refusal,message:port.message});
     portGuid=port.guid;
-    if (!await read('visualizers')) {
-      const {point,selected}=await wait('node');
-      if (point) {
-        remaining();
-        if (selected) await page.mouse.move(point.x,point.y);
-        else await page.mouse.click(point.x,point.y);
-      }
+    let selection=await wait('node',true);
+    if (selection.hover) {
+      remaining();
+      await page.mouse.move(selection.point.x,selection.point.y);
+      selection=await wait('node');
+    }
+    if (selection.point) {
+      remaining();
+      await page.mouse.click(selection.point.x,selection.point.y);
     }
     await gesture('visualizers',undefined,{atPoint:true});
     const views=await wait('views');
@@ -191,9 +202,12 @@ async function runVisualizer(page,task,createSession,columnUnavailableCode,quali
       } catch {}
     }
     const uncertain=effect || qualityOpened;
+    const {reason,selected=false,visCount=0,visPoint=false}=(!uncertain && session
+      ? await session.evaluate(s=>s.diagnostics).catch(()=>null):null)??{};
     return receipt(uncertain?'AMBIGUOUS':'NOT_APPLIED',{code:uncertain?'VISUALIZER_UNCONFIRMED':'VISUALIZER_PREFLIGHT',
       message:uncertain?('Studio visualizer step '+failedStage+' was unconfirmed. Inspect the original operation before another change.')
-        :('Could not verify Studio visualizer step '+failedStage+'.')});
+        :('Could not verify Studio visualizer step '+failedStage
+          +`. reason=${reason??failure} selected=${selected} vis_count=${visCount} vis_point=${visPoint}.`)});
   } finally { await session?.dispose().catch(()=>{}); }
 }
 
@@ -225,30 +239,37 @@ function visualizerSession(task) {
   const bound=(element,tid,root)=>element?.isConnected && tag(element)===tid && (!root || root.contains(element))
     && exact(tid).filter(e=>!root || root.contains(e)).length===1;
   const matches=(element,tid,root)=>visible(element) && bound(element,tid,root);
-  const require=(ok,message)=>{if (!ok) throw Error(message);};
-  function hitPoint(element,accepts) {
+  const diagnostics={reason:null,selected:false,visCount:0,visPoint:false};
+  const require=(ok,reason)=>{
+    if (!ok) {
+      diagnostics.reason=reason;
+      throw Error(reason);
+    }
+  };
+  function hitPoint(element,accepts,ys=[0.5,0.25,0.75]) {
     if (!element?.isConnected || getComputedStyle(element).visibility==='hidden') return null;
     const box=element.getBoundingClientRect();
     if (box.width<=0 || box.height<=0) return null;
-    for (const dy of [0.5,0.25,0.75]) for (const dx of [0.5,0.25,0.75]) {
+    for (const dy of ys) for (const dx of [0.5,0.25,0.75]) {
       const x=box.x+box.width*dx, y=box.y+box.height*dy;
       if (x<0 || y<0 || x>=innerWidth || y>=innerHeight) continue;
       const hit=document.elementFromPoint(x,y);
-      if (hit && accepts(hit)) return {x,y};
+      if (hit && accepts(hit,x,y)) return {x,y};
     }
     return null;
   }
   const interactiveSelector='button,a,input,select,textarea,[role="button"],[role="menuitem"]';
-  const graphPoint=element=>hitPoint(element,hit=>{
+  const graphPoint=(element,ys)=>hitPoint(element,hit=>{
     const interactive=hit.closest(interactiveSelector);
     return element.contains(hit) && hit.closest('[data-tid]')===element && (!interactive || interactive===element);
-  });
-  let graphNode, nodeData, nodeCell, nodeTid, port, viewsForm, portPanel, openedCard;
+  },ys);
+  let graphBinding, graphNode, nodeData, nodeCell, nodeTid, port, viewsForm, portPanel, openedCard;
   let addAttempted=false, calcDispatched=false, sortedRecords;
 
   function surface() {
     const conn=main?.FMapTree?.FServerConnection, controller=tab?.Controller;
-    require(Date.now()<task.deadline && location.origin===task.origin && location.pathname===task.pathname
+    require(Date.now()<task.deadline,'timeout');
+    require(location.origin===task.origin && location.pathname===task.pathname
       && app?.Version===task.build && prep?.document===document && prep.id===request.document_id
       && prep.receipts.get(task.source)===receipt && receipt?.phase==='verified'
       && receipt.workflowId===request.workflow_id && JSON.parse(receipt.request).session===task.sessionId
@@ -259,7 +280,7 @@ function visualizerSession(task) {
       && owner.account===task.account && conn.UserName===task.account && receipt.packageNode?.ReadOnly===false
       && main.Items.Workspace.getActiveTab()===tab
       && matches(receipt.tab,task.workflow.tab_tid) && receipt.tab.classList.contains('x-tab-active')
-      && workflow, 'Prepared Studio workflow is unavailable');
+      && workflow,'owner_changed');
 
     const current=controller.Node?.data?.node, model=controller.FController;
     if (model instanceof app.ModelForm && current===workflow) {
@@ -271,7 +292,7 @@ function visualizerSession(task) {
       for (let depth=0;parent && parent!==workflow && depth<8;depth++,parent=parent.ParentNode) {
         if (parent.ParentNode===workflow && parent.FGuid===request.node_id && parent.FModelNode===model.FModelNode) {
           require((!nodeData || nodeData===model.FModelNode) && (!viewsForm || viewsForm===model),
-            'Node visualizer owner changed');
+            'owner_changed');
           const root=model.FView?.el?.dom;
           return matches(root,viewTid)?{kind:'views',model,root}:null;
         }
@@ -281,8 +302,9 @@ function visualizerSession(task) {
   }
 
   async function requireActive(model,socket=port.socket) {
-    require(await active(nodeData,socket) && !graphNode.FRunning && surface()?.model===model
-      && dialogs().length===0,'The original node and output must still be active');
+    require(await active(nodeData,socket) && !graphNode.FRunning,'port_changed');
+    require(surface()?.model===model,'owner_changed');
+    require(!dialogs().length,'dialog_open');
   }
 
   function tableState(base) {
@@ -363,6 +385,7 @@ function visualizerSession(task) {
   }
 
   async function step({stage,arg,handle,expected}) {
+    diagnostics.reason=null;
     const s=surface();
     const control=(element,onClick,point)=>{
       if (point===null || (point===undefined && !visible(element))) return null;
@@ -382,9 +405,9 @@ function visualizerSession(task) {
       const buttons=[...modal.querySelectorAll('[role="button"],button')].filter(e=>visible(e)&&/^(OK|ОК)$/.test(e.textContent.trim()));
       return buttons.length===1?control(buttons[0]):null;
     }
-    require(!openDialogs.length,'A Studio dialog is open');
+    require(!openDialogs.length,'dialog_open');
     if (stage==='start') {
-      require(s,'Open the prepared scenario or the requested node’s visualizers');
+      require(s,'owner_changed');
       return s.kind;
     }
     if (stage==='scenario') {
@@ -400,45 +423,74 @@ function visualizerSession(task) {
       if (s?.kind!=='graph') return null;
       const diagram=s.model.FDiagram, graph=diagram.FmxGraph;
       const natives=diagram.FNodes?.FCollection?.filter(n=>n.FGuid===request.node_id);
-      require(natives?.length===1 && (!graphNode || graphNode===natives[0]),'Requested graph node unavailable');
+      require(natives?.length===1 && (!graphNode || graphNode===natives[0]),'owner_changed');
       const node=natives[0];
       if (stage!=='port') {
-        require(node===graphNode && node.data===nodeData && node.FCell===nodeCell,'Graph node owner changed');
+        require(s.model===graphBinding.model && diagram===graphBinding.diagram && graph===graphBinding.graph
+          && s.root===graphBinding.root && node===graphNode && node.data===nodeData && node.FCell===nodeCell,'owner_changed');
         if (stage==='visualizers' && expected) {
           await requireActive(s.model,(await port.data.Socket)??null);
           const current=diagram.FNodes.FCollection.filter(n=>n.FGuid===request.node_id);
+          const outputDrawing=graph.view.getState(port.cell)?.shape?.node;
           require(s.model.FDiagram===diagram && diagram.FmxGraph===graph && graph.container===s.root
-            && current.length===1 && current[0]===node && node.data===nodeData && node.FCell===nodeCell
-            && node.FPorts.some(list=>list.FCollection.includes(port.native)) && port.native.parent===node
+            && current.length===1 && current[0]===node && node.data===nodeData && node.FCell===nodeCell,'owner_changed');
+          require(node.FPorts.some(list=>list.FCollection.includes(port.native)) && port.native.parent===node
             && port.native.FGuid===port.guid && port.native.data===port.data
             && port.native.FCell===port.cell && port.cell.parent===nodeCell
-            && bound(graph.view.getState(port.cell)?.shape?.node,nodeTid+';'+request.output_port,s.root),
-          'Graph output changed before opening Visualizers');
+            && (outputDrawing?.isConnected && s.root.contains(outputDrawing)
+              || diagram.TestIdentifier?.GetId(port.cell)===nodeTid+';'+request.output_port),
+          'port_changed');
         }
         const selected=graph.getSelectionCells(), nodeSelected=selected.length===1 && selected[0]===nodeCell;
         const drawing=graph.view.getState(nodeCell)?.shape?.node;
-        if (stage==='visualizers') {
-          if (!nodeSelected || !bound(drawing,nodeTid,s.root)) return null;
-          const tid=nodeTid+';Visualizers';
-          const [element]=s.root.querySelectorAll('[data-tid='+JSON.stringify(tid)+']');
-          return bound(element,tid,s.root)?control(element,null,graphPoint(element)):null;
-        }
-        const point=bound(drawing,nodeTid,s.root)?graphPoint(drawing):null;
-        return nodeSelected || point?{point,selected:nodeSelected}:null;
+        const tagged=[...s.root.querySelectorAll('[data-tid]')];
+        const drawingBound=drawing?.isConnected && tag(drawing)===nodeTid && s.root.contains(drawing)
+          && tagged.filter(e=>tag(e)===nodeTid).length===1;
+        const tid=nodeTid+';Visualizers';
+        const controls=tagged.filter(e=>tag(e)===tid);
+        const [element]=controls;
+        const overlayCell=(hit,x,y)=>{
+          const owner=hit.closest('[data-tid]');
+          if (hit===s.root || !s.root.contains(hit) || (owner && owner!==s.root && owner!==drawing)
+            || hit.closest(interactiveSelector)) return null;
+          const box=s.root.getBoundingClientRect();
+          return graph.getCellAt?.(x-box.x+s.root.scrollLeft,y-box.y+s.root.scrollTop)??null;
+        };
+        const launchPoint=drawingBound && nodeSelected && controls.length===1?(graphPoint(element)??hitPoint(element,(hit,x,y)=>{
+          const cell=overlayCell(hit,x,y);
+          return cell?.parent===nodeCell && diagram.TestIdentifier?.GetId(cell)===tid;
+        })):null;
+        diagnostics.selected=nodeSelected;
+        diagnostics.visCount=controls.length;
+        diagnostics.visPoint=!!launchPoint;
+        if (controls.length>1) diagnostics.reason='control_changed';
+        else if (nodeSelected && controls.length===1 && !launchPoint) diagnostics.reason='hit_test';
+        if (stage==='visualizers') return control(element,null,launchPoint);
+        if (launchPoint) return {point:null};
+        if (!drawingBound) return null;
+        const ys=[0.25,0.35,0.5,0.75];
+        const point=graphPoint(drawing,ys);
+        if (point) return {point};
+        const hover=arg && nodeSelected && hitPoint(drawing,(hit,x,y)=>overlayCell(hit,x,y)===nodeCell,ys);
+        return hover?{point:hover,hover:true}:null;
       }
       const drawing=graph.view.getState(node.FCell)?.shape?.node;
       const tid=tag(drawing);
-      require(tid?.startsWith(prefix+';Graph;') && s.root.contains(drawing) && matches(drawing,tid,s.root),'Node drawing unavailable');
+      const tagged=[...s.root.querySelectorAll('[data-tid]')];
+      require(tid?.startsWith(prefix+';Graph;') && visible(drawing) && s.root.contains(drawing)
+        && tagged.filter(e=>tag(e)===tid).length===1,'owner_changed');
       const variable=request.output_port.startsWith('Output_Var-');
       const outputTid=tid+';'+request.output_port;
+      const targets=tagged.filter(e=>tag(e)===outputTid);
       const sockets=node.FPorts.flatMap(list=>list.FCollection).filter(p=>{
         if (p.parent!==node || p.FCell.parent!==node.FCell || p.FType!==1) return false;
-        // A variable port may retain its native identifier during an SVG redraw.
         if (variable && p.FSubType===3 && diagram.TestIdentifier?.GetId(p.FCell)===outputTid) return true;
-        return matches(graph.view.getState(p.FCell)?.shape?.node,outputTid,s.root);
+        const shape=graph.view.getState(p.FCell)?.shape?.node;
+        return visible(shape) && s.root.contains(shape) && (targets.length===1 && targets[0]===shape
+          || targets.length===0 && !tag(shape) && diagram.TestIdentifier?.GetId(p.FCell)===outputTid);
       });
       require(sockets.length===1 && guid(sockets[0].FGuid) && (!variable || sockets[0].FSubType===3),
-        'Requested output port unavailable');
+        'port_changed');
       const refusal=(refusal,message)=>({refusal,message});
       if (variable)
         return refusal('VISUALIZER_VARIABLE_PORT','Studio hides variable outputs in ViewsForm.');
@@ -447,6 +499,7 @@ function visualizerSession(task) {
       const candidate=sockets[0], socket=await candidate.data.Socket;
       if (!await active(node.data,socket) || node.FRunning || surface()?.model!==s.model)
         return refusal('VISUALIZER_INACTIVE','The node and output must already be active. Activate them explicitly if appropriate.');
+      graphBinding={model:s.model,diagram,graph,root:s.root};
       graphNode=node;
       nodeData=node.data;
       nodeCell=node.FCell;
@@ -460,11 +513,11 @@ function visualizerSession(task) {
     const panel=model.FPortList?.[port.guid];
     if (panel?.Type!==0 || !bound(panel.Panel?.el?.dom,viewTid+';cntPorts;'+port.guid,s.root))
       return null;
-    if (viewsForm) require(viewsForm===model && portPanel===panel.Panel,'Output panel changed');
+    if (viewsForm) require(viewsForm===model && portPanel===panel.Panel,'port_changed');
     viewsForm=model;
     portPanel=panel.Panel;
     const inventory=Object.entries(model.FViewDescList??{});
-    require(inventory.length<=100 && inventory.every(([id])=>guid(id)),'Visualizer inventory unavailable');
+    require(inventory.length<=100 && inventory.every(([id])=>guid(id)),'inventory_changed');
     const cards=inventory.filter(([,d])=>d.PortPanel===portPanel && d.Vendor?.constructor?.name===viewType+'Vendor');
     const view=cards.find(([id])=>id===arg)?.[1];
     if (stage==='views') {
@@ -479,7 +532,7 @@ function visualizerSession(task) {
     }
     if (stage==='add') {
       require(!addAttempted && inventory.length===arg.length && inventory.every(([id])=>arg.includes(id)),
-        'Card inventory changed before Add');
+        'inventory_changed');
       const tree=model.Items?.pnlVendors, selected=tree?.getSelectionModel().getSelection();
       if (selected?.length!==1 || selected[0].data.text!==caption || !selected[0].data.vendor) return null;
       const targets=[...portPanel.el.dom.querySelectorAll('[data-tid]')].filter(e=>cardTid(tag(e),'ViewerAddCard'));
@@ -488,23 +541,23 @@ function visualizerSession(task) {
         await requireActive(model);
         require(tree.getSelectionModel().getSelection()[0]===selected[0]
           && Object.keys(model.FViewDescList).length===arg.length
-          && Object.keys(model.FViewDescList).every(id=>arg.includes(id)),'Visualizer selection changed before Add');
+          && Object.keys(model.FViewDescList).every(id=>arg.includes(id)),'inventory_changed');
       }
       return control(targets[0],()=>{addAttempted=true;});
     }
     if (stage==='added') {
       const added=inventory.filter(([id])=>!arg.includes(id));
-      require(added.length<=1 && arg.every(id=>Object.hasOwn(model.FViewDescList,id)),'Unexpected card inventory after Add');
+      require(added.length<=1 && arg.every(id=>Object.hasOwn(model.FViewDescList,id)),'inventory_changed');
       if (!added.length) return null;
-      require(cards.some(([id])=>id===added[0][0]),'Added card belongs to a different output or vendor');
+      require(cards.some(([id])=>id===added[0][0]),'inventory_changed');
       return added[0][0];
     }
-    require(view,'Requested visualizer card changed');
+    require(view,'card_changed');
     if (stage==='card') {
       const element=view.ViewerCard?.FView?.el?.dom;
       if (expected) {
         await requireActive(model);
-        require(model.FViewDescList[arg]===view,'Card changed before opening');
+        require(model.FViewDescList[arg]===view,'card_changed');
       }
       return portPanel.el.dom.contains(element) && cardTid(tag(element),'ViewerCard')
         ?control(element,()=>{openedCard=view;}):null;
@@ -521,17 +574,17 @@ function visualizerSession(task) {
       await requireActive(model);
       require(request.kind==='quality' && model.FActiveViewGuid===arg && model.FViewDescList[arg]===view
         && view===openedCard && view.BaseView===base && base.FView?.el?.dom===root
-        && matches(root,tag(root),s.root) && base.FStatus===4,'Quality card changed');
+        && matches(root,tag(root),s.root) && base.FStatus===4,'card_changed');
     }
     if (stage==='quality_reset') {
-      require(base.FReadyFlag===true && base.FCalculating!==true,'Quality summary changed');
+      require(base.FReadyFlag===true && base.FCalculating!==true,'quality_changed');
       // Studio hides Calculate after a completed run. Clear the view’s ready flag,
       // as its overview selection handler does, to let the same button calculate again.
       base.SetReadyFlag(false);
       return true;
     }
     if (stage==='calculate') {
-      require(!calcDispatched && request.kind==='quality','Quality calculation already dispatched');
+      require(!calcDispatched && request.kind==='quality','quality_changed');
       const button=base.Items?.btnCalculateQualityStatistics;
       const wrapper=button?.el?.dom;
       if (base.FCalculating===true || base.FReadyFlag!==false || !wrapper || !root.contains(wrapper)
@@ -554,11 +607,11 @@ function visualizerSession(task) {
     }
     if (stage==='sort') {
       await requireActive(model);
-      require(model.FActiveViewGuid===arg && model.FViewDescList[arg]===view,'Table changed before sorting');
+      require(model.FActiveViewGuid===arg && model.FViewDescList[arg]===view,'card_changed');
     }
     const table=tableState(base);
     if (!table) {
-      require(stage!=='sort','Table data changed before sorting');
+      require(stage!=='sort','table_changed');
       return null;
     }
     const sortColumn=request.sort && sortTarget(table.columns,request.sort.column);
@@ -571,9 +624,9 @@ function visualizerSession(task) {
       return firstRecords(table.store)?{found:true,applied:!!applied}:null;
     }
     if (stage==='sort') {
-      require(sortColumn?.isSortable() && !applied,'Table sort target changed');
+      require(sortColumn?.isSortable() && !applied,'table_changed');
       sortedRecords=firstRecords(table.store);
-      require(sortedRecords,'Table data was not ready before sorting');
+      require(sortedRecords,'table_changed');
       bg.ext.grid.column.Sort(sortColumn,direction,false);
       return true;
     }
@@ -598,5 +651,5 @@ function visualizerSession(task) {
     const matches=names.length?names:columns.filter(column=>columnLabel(column)===field);
     return matches.length===1?matches[0]:null;
   }
-  return {step};
+  return {step,diagnostics};
 }
