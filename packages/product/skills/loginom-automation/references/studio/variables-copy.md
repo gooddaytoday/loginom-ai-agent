@@ -2,7 +2,7 @@
 
 Use `dock_variables_copy` for two distinct active ports with a compatible local variable values editor in the prepared writable package. Pass a fresh `operation_id`, the current `document_id` and `workflow_id`, and the exact `node_id` and `port_guid` from `dock_workspace_observe` for each of `source` and `target`. For a nested submodel, add `submodel_path` to that endpoint with the observed submodel node IDs in order, starting at the prepared scenario. Obtain the port GUID in the graph that owns the port. The tool returns to the prepared scenario.
 
-Set `variable_names` to copy only the listed technical names. The tool matches names case-insensitively. Omit the list to use the native selection, or all source rows if the editor has no selection. Values go through the native clipboard in `Name / DataType / Value` TSV. The receipt contains names and status.
+Set `variable_names` to copy only the listed technical names. The tool matches names case-insensitively. Omit the list to use the native selection, or all source rows if the editor has no selection. The native clipboard requires HTTPS or localhost and carries `Name / DataType / Value` TSV. The receipt contains names and status.
 
 The tool reads both inventories before Paste. If any names overlap and the request omitted `conflict_policy`, it returns `NOT_APPLIED` with `conflicting_names` and closes both editors. Ask the user how to handle these names, then issue a new operation with the chosen policy.
 

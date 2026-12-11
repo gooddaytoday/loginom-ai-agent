@@ -293,13 +293,15 @@ async function browserFixture(t,options={}) {
   const grant=context.grantPermissions.bind(context);
   context.grantPermissions=async (...args)=>{grants.push(args);return grant(...args);};
   const page=await context.newPage();
-  const url=workspace('headless').loginomUrl;
+  const session=workspace('headless');
+  if (options.loginomUrl) session.loginomUrl=options.loginomUrl;
+  const url=session.loginomUrl;
   await page.route(url,route=>route.fulfill({contentType:'text/html',body:'<body></body>'}));
   await page.goto(url);
   await page.evaluate(fixture,{...options,workflow});
   const op=findStudioOp(toolName);
   const run=request=>{
-    const {browserTask}=op.prepare({...input,...request},{studioWorkspace:workspace('headless')});
+    const {browserTask}=op.prepare({...input,...request},{studioWorkspace:session});
     return new Function('page','return '+op.browserCode({...browserTask,operationId:'copy',deadline:Date.now()+4000}))(page);
   };
   const read=()=>page.evaluate(()=>({
@@ -319,6 +321,22 @@ test('overlapping names without a policy refuse before clipboard access or write
   assert.equal(result.effect_possible,false);
   assert.deepEqual(result.output.conflicting_names,['AreaTag','Limit']);
   assert.match(result.error.message,/unique.*replace.*skip/);
+  assert.deepEqual(f.grants,[]);
+  assert.deepEqual(await f.read(),before);
+});
+
+test('ordinary HTTP refuses before a port gesture or clipboard permission',async t=>{
+  const f=await browserFixture(t,{loginomUrl:'http://studio.example/studio/'});
+  const before=await f.read();
+  let gestures=0;
+  const click=f.page.mouse.click.bind(f.page.mouse);
+  f.page.mouse.click=async(...args)=>{gestures++;return click(...args);};
+  const result=await f.run({conflict_policy:'replace'});
+  assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+  assert.equal(result.error.code,'VARIABLES_COPY_CLIPBOARD_UNAVAILABLE');
+  assert.equal(result.effect_possible,false);
+  assert.equal(result.cleanup_complete,true);
+  assert.equal(gestures,0);
   assert.deepEqual(f.grants,[]);
   assert.deepEqual(await f.read(),before);
 });
@@ -486,6 +504,8 @@ test('accept_observed_state aborts an owned pending conflict and checks the unch
   };
   const initial=await client.callTool({name:toolName,arguments:{...input,conflict_policy:'unique'}});
   assert.equal(initial.structuredContent?.status,'AMBIGUOUS',JSON.stringify(initial));
+  assert.equal(await f.page.evaluate(()=>navigator.clipboard.readText()),'');
+  await f.page.evaluate(()=>navigator.clipboard.writeText('isolated-check'));
   const pending=JSON.parse((await client.callTool({name:'dock_operation_inspect',arguments:{operation_id:'copy'}})).content[0].text).output;
   assert.equal(pending.state,'pending');
   assert.equal((await f.read()).dialog,true);
@@ -497,6 +517,7 @@ test('accept_observed_state aborts an owned pending conflict and checks the unch
   const after=await f.read();
   assert.equal(recovered.status,'SUCCEEDED',JSON.stringify(recovered));
   assert.equal(recovered.output.copy_applied,false);
+  assert.equal(await f.page.evaluate(()=>navigator.clipboard.readText()),'isolated-check');
   assert.deepEqual(after.values,before.values);
   assert.equal(after.wizard||after.dialog,false);
   assert.deepEqual(after.counters,{copy:1,paste:1,done:0,save:0,saveAs:0,deactivate:0,dialogChoices:[]});

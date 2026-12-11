@@ -142,7 +142,6 @@ async function copyVariables(page,task,surface) {
       ownsSurface=true;
       pastePossible=retained.paste;
       await close();
-      if (retained.clipboard) await inspect('clear-clipboard');
       if (!retained.baseline) return success({copied:[],conflicts:[],applied:false});
       if (!await open('target')) throw Error('Destination cannot be rechecked');
       const proof=await inspect('readback',{recover:true});
@@ -150,7 +149,10 @@ async function copyVariables(page,task,surface) {
       return success(proof);
     }
 
-    await inspect('start');
+    if (await inspect('start')==='clipboard-unavailable') {
+      return result('NOT_APPLIED','VARIABLES_COPY_CLIPBOARD_UNAVAILABLE',
+        'The native Studio clipboard requires a secure browser context. Open Studio over HTTPS or localhost.');
+    }
     ownsSurface=true;
     if (!await open('target')) return unavailable();
     await inspect('baseline');
@@ -177,10 +179,7 @@ async function copyVariables(page,task,surface) {
     await wait('clipboard');
     await close();
 
-    if (!await open('target')) {
-      await inspect('clear-clipboard');
-      return unavailable();
-    }
+    if (!await open('target')) return unavailable();
     await inspect('check-target');
     await click('paste');
     for (;;) {
@@ -207,12 +206,15 @@ async function copyVariables(page,task,surface) {
     if (ownsSurface && (!pastePossible || task.verifyOnly)) {
       try {
         await close();
-        if (clipboardUsed) await inspect('clear-clipboard');
         cleanup=true;
       } catch {}
     }
     if (!pastePossible && cleanup && !task.verifyOnly) return unavailable();
     return result('AMBIGUOUS',task.uncertainCode,task.inspectInstruction,{},cleanup);
+  } finally {
+    if (clipboardUsed) {
+      try { await inspect('clear-clipboard'); } catch {}
+    }
   }
 }
 
@@ -276,6 +278,8 @@ async function variableSurface({task,stage,side,handle,recover,guid}) {
   const blocked=all('.x-mask-msg,.bg-mask-message').some(e=>!e.closest('[data-tid="OpenDialogForm"]'));
   const key=Symbol.for('loginom-dock.variables-copy.v1');
   if (stage==='start') {
+    if (!globalThis.isSecureContext || !navigator.clipboard?.readText || !navigator.clipboard?.writeText)
+      return 'clipboard-unavailable';
     need(active===original&&graphVisible&&!dialog&&!menu&&!root&&!blocked,'Quiet variable graph required');
     prep[key]={id:task.operationId,prepare,pkg,tab,original,ports:{},decisions:0,scopes:[{workflow:original}]};
     return true;
@@ -283,7 +287,7 @@ async function variableSurface({task,stage,side,handle,recover,guid}) {
   const op=prep[key];
   need(op?.id===task.operationId && op.prepare===prepare && op.pkg===pkg && op.tab===tab && op.original===original,
     'Original variables copy proof unavailable');
-  if (stage==='resume') return {baseline:!!op.baseline,paste:op.paste===true,clipboard:op.clipboard===true};
+  if (stage==='resume') return {baseline:!!op.baseline,paste:op.paste===true};
 
   const opening=op.opening;
   const scope=op.scopes.at(-1), transition=op.transition;
@@ -388,10 +392,9 @@ async function variableSurface({task,stage,side,handle,recover,guid}) {
     return control(dialog,'msgbox;tlb;yes','Да');
   }
   if (stage==='clear-clipboard') {
-    op.clipboard=true;
-    await navigator.clipboard.writeText('');
+    need(!task.verifyOnly,'Recovery has no clipboard access');
+    if (!op.clipboardText||await navigator.clipboard.readText()===op.clipboardText) await navigator.clipboard.writeText('');
     delete op.clipboardText;
-    op.clipboard=false;
     return true;
   }
   if (stage==='port') {
@@ -507,7 +510,6 @@ async function variableSurface({task,stage,side,handle,recover,guid}) {
     selection.select(chosen,false);
     const selected=selection.getSelection();
     need(selected.length===chosen.length && chosen.every(record=>selected.includes(record)),'Selection could not be verified');
-    op.clipboard=true;
     return control(root,editor+'btnCopy');
   }
   if (stage==='clipboard') {
