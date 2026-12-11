@@ -316,10 +316,18 @@ class MergeGateTest(unittest.TestCase):
         git("config", "user.email", "test@example.invalid")
         return root, git, commit
 
+    def append_studio_op(self, before, symbol="fooOp", module_path="./foo.mjs"):
+        prefix, sep, rest = before.partition("export const STUDIO_OPS = Object.freeze([")
+        entries, end, suffix = rest.partition("]);")
+        self.assertTrue(sep and end, "STUDIO_OPS array not found in registry.mjs")
+        trimmed = entries.rstrip()
+        updated = f"{trimmed} {symbol}," if trimmed.endswith(",") else f"{trimmed}, {symbol}"
+        return f"import {{{symbol}}} from '{module_path}';\n{prefix}{sep}{updated}{end}{suffix}"
+
     def test_new_studio_operation_with_only_additive_registration(self):
         _, git, commit = self.git_fixture()
         before = (gate.ROOT / REGISTRY).read_text(encoding="utf-8")
-        after = "import {fooOp} from './foo.mjs';\n" + before.replace("scenarioRenameOp]);", "scenarioRenameOp, fooOp]);")
+        after = self.append_studio_op(before)
         base = commit({REGISTRY: before})
         module = STUDIO_OPS + "foo.mjs"
         head = commit({REGISTRY: after, module: "export const fooOp = {};"})
@@ -339,7 +347,7 @@ class MergeGateTest(unittest.TestCase):
     def test_trivial_rebase_only_reuses_two_passes_for_the_previous_head(self):
         _, git, commit = self.git_fixture()
         before = (gate.ROOT / REGISTRY).read_text(encoding="utf-8")
-        after = "import {fooOp} from './foo.mjs';\n" + before.replace("scenarioRenameOp]);", "scenarioRenameOp, fooOp]);")
+        after = self.append_studio_op(before)
         module = STUDIO_OPS + "foo.mjs"
         original_base = commit({REGISTRY: before, module: "export const fooOp = {};"})
         previous = commit({"reviewed.txt": "reviewed"})
