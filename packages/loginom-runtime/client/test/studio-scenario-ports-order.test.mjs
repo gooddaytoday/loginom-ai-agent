@@ -51,10 +51,17 @@ async function fixture(t, options={}) {
       </div>
     </div>
     <div id="menu" hidden><button id="edit">Редактирование метки порта...</button></div>
-    <div id="message" role="alertdialog" hidden>
+    <div id="message" role="dialog" hidden>
       <span data-tid="msgbox;cnt;cnt;cmp"></span>
       <input id="label" /><button id="ok">OK</button><button id="yes">Да</button>
-    </div>`}));
+      <button id="no" data-tid="msgbox;tlb;no" hidden>Нет</button>
+    </div>
+    <button id="avatar" data-tid="MF;cntMain;tlbMainToolbar;btnAvatar">Account</button>
+    <div id="account-menu" hidden>
+      <span data-tid="MF;AppMenuForm;p.h;p.t">worker</span>
+      <button id="logout" data-tid="MF;AppMenuForm;btnLogOut">Log out</button>
+    </div>
+    <div id="login" data-tid="LoginForm;Login;edtUsername" hidden><input /></div>`}));
   await page.goto(origin+'/app/');
   await page.evaluate(({document_id,workflowRef,build,options})=>{
     const el=id=>document.getElementById(id), root=el('canvas'), svg=el('drawing');
@@ -198,18 +205,42 @@ async function fixture(t, options={}) {
       record('remove'); links.splice(links.findIndex(l=>l.FCell===selections[0]),1); refreshPorts(); dialog.close();
     };
     el('save').onclick=el('saveAs').onclick=()=>record('Save');
-    root.scrollLeft=40;
+    root.scrollLeft=options.initialScroll??40;
     const tab=document.querySelector('.x-tab-active'), workflow={};
-    const connection={Connected:true,UserName:'worker',Session:{}};
+    const packageNode={ReadOnly:false,DisplayName:'Draft',Package:{},HasRunningNodes:()=>false};
+    const connection={Connected:true,UserName:'worker',Session:{IsPackageModified:async()=>true}};
     const activeTab={Controller:{FController:model,Node:{data:{node:workflow}}}};
+    const packageNodes={Count:1,Items:()=>packageNode};
     const main={Items:{Workspace:{getActiveTab:()=>activeTab}},
-      FMapTree:{FServerConnection:connection}};
+      FMapTree:{FServerConnection:connection,PackageNodes:packageNodes,HasRunningNodes:()=>false,
+        ClosePackage(target) {
+          if(target!==packageNode)return false;
+          record('close package');
+          showDialog('Loginom','Сохранить изменения в пакете Draft?',false);
+          el('yes').onclick=el('save').onclick;
+          el('yes').setAttribute('data-tid','msgbox;tlb;yes');
+          el('no').hidden=false;
+          return new Promise(resolve=>{
+            el('no').onclick=()=>{
+              record('discard');
+              dialog.close();
+              packageNodes.Count=0;
+              tab.remove();
+              resolve(true);
+            };
+          });
+        }}};
+    el('avatar').onclick=()=>{el('account-menu').hidden=false;};
+    el('logout').onclick=()=>{
+      record('logout'); el('avatar').hidden=el('account-menu').hidden=true; el('login').hidden=false;
+    };
     globalThis.Ext={Msg:dialog};
     globalThis.bg={UserStorage:{getItem:()=>counts?'true':null},
       app:{Version:build,ModelForm,Application:{FInstance:{FMainForm:main}}}};
     globalThis.__loginomDockPreparationV1={id:document_id,document,receipts:new Map([['prepare',{
-      phase:'verified',workflowId:workflowRef.workflow_id,stepWorkflowNode:workflow,tab,request:JSON.stringify({session:'session'}),
-      packageNode:{ReadOnly:false},stepSession:{account:'worker',nativeSession:connection.Session,connection},
+      phase:'verified',workflowId:workflowRef.workflow_id,stepWorkflowNode:workflow,tab,
+      request:JSON.stringify({session:'session',intent:'new_draft'}),packageInventoryBefore:0,
+      packageNode,stepSession:{account:'worker',nativeSession:connection.Session,connection},
     }]])};
     globalThis.fixtureState=()=>({events,labels:a.FPorts[0].FCollection.map(p=>p.FDisplayName),
       counts:labels.filter(({text})=>text.getAttribute('visibility')==='visible').length,
@@ -222,7 +253,7 @@ async function fixture(t, options={}) {
     operation_id:'prepare',state:{status:'READY',document_id,workflow_ref:workflowRef,loginom_account:'worker',
       package_ref:{read_only:false},target:{loginom_build:build}},
   }};
-  let failProof=options.failProof, loseReceipt=options.loseReceipt;
+  let failProof=options.failProof, failRestore=options.failRestore, loseReceipt=options.loseReceipt;
   const observe=()=>({status:'SUCCEEDED',action_key:'workspace.observe',action_revision:'1',
     operation_id:'observe',phase:'observed',effect_possible:false,error:null,trace:[],
     output:{origin,loginom_build:build,authenticated:true,workflow_ref:workflowRef,ui:{elements:[]}}});
@@ -230,6 +261,10 @@ async function fixture(t, options={}) {
     if(code.includes('function workspaceUiCapability('))return observe();
     const wrapped=new Proxy(page,{get(target,key){
       if(key==='evaluate')return (fn,arg)=>{
+        if(arg?.phase==='restore' && failRestore) {
+          failRestore=false;
+          throw Error('Viewport restore interrupted before evaluation');
+        }
         if(arg?.phase==='verify' && !arg.task.verifyOnly && failProof) {
           failProof=false;
           throw Error('Readback interrupted after confirmation');
@@ -334,8 +369,12 @@ test('lost browser transport confirmation is inspected without repeating the mut
   assert.equal(f.runtime.hasUnsettledWork(),false);
 });
 
-test('MCP accept_observed_state settles an interrupted postcondition and permits managed CLI resource shutdown', {skip}, async t=>{
-  const f=await fixture(t,{failProof:true,orderMode:true});
+for (const {interrupted,mode,fields,options,editEvents} of [
+  {interrupted:'postcondition',mode:'add_order_link',fields:pair(),options:{failProof:true,orderMode:true},editEvents:['link']},
+  {interrupted:'viewport restore',mode:'set_port_label',fields:label(),options:{failRestore:true,initialScroll:260},
+    editEvents:['await node','label']},
+]) test('MCP accept_observed_state settles an interrupted '+interrupted+' and permits managed CLI shutdown', {skip}, async t=>{
+  const f=await fixture(t,options), before=await f.state();
   const directory=await mkdtemp(join(tmpdir(),'studio-ports-order-'));
   t.after(()=>rm(directory,{recursive:true,force:true}));
   const preparation=f.metadata.workspacePreparation;
@@ -344,15 +383,11 @@ test('MCP accept_observed_state settles an interrupted postcondition and permits
   const release=JSON.parse(await readFile(new URL('../../../product/loginom-release.json',import.meta.url),'utf8'));
   const server=new Server({name:'studio-fixture',version:'1'},{capabilities:{tools:{}}});
   server.setRequestHandler(ListToolsRequestSchema,async()=>({tools:[{name:'browser_run_code_unsafe',inputSchema:{type:'object'}}]}));
-  let packageClosed=false;
+  let cleanup;
   server.setRequestHandler(CallToolRequestSchema,async({params})=>{
     const code=params.arguments.code;
-    if (!code.includes('function closeOwnedPackage(')) return {content:[{type:'text',text:JSON.stringify(await f.execute(code))}]};
-    assert.match(code,/"unsavedDraft":true,"cliDiscard":"unsaved_mutations"/);
-    packageClosed=true;
-    const receipt={version:1,status:'SUCCEEDED',session_id:'session',document_id,account:'worker',package_path:null,
-      package_closed:true,logged_out:true,packages_before:1,packages_after:0,reason:null,
-      unsaved_changes_discarded:true,unsaved_mutations_discarded:true};
+    const receipt=await f.execute(code);
+    if (code.includes('function closeOwnedPackage(')) cleanup={receipt,events:(await f.state()).events};
     return {content:[{type:'text',text:JSON.stringify(receipt)}]};
   });
   const [browserTransport,serverTransport]=InMemoryTransport.createLinkedPair();
@@ -368,21 +403,37 @@ test('MCP accept_observed_state settles an interrupted postcondition and permits
     const [agentTransport,bridgeTransport]=InMemoryTransport.createLinkedPair();
     await Promise.all([bridge.server.connect(bridgeTransport),client.connect(agentTransport)]);
     const call=async (name,args)=>JSON.parse((await client.callTool({name,arguments:args})).content[0].text);
-    const first=await call(op.tool.name,request('link','add_order_link',pair()));
+    const operation_id='interrupted-edit';
+    const first=await call(op.tool.name,request(operation_id,mode,fields));
     assert.equal(first.status,'AMBIGUOUS',JSON.stringify(first));
     assert.equal(bridge.hasUnsettledWork(),true);
-    const inspected=await call('dock_operation_inspect',{operation_id:'link'});
+    const applied=await f.state();
+    assert.deepEqual(applied.events,editEvents);
+    if (options.failRestore) {
+      assert.equal(applied.labels[1],fields.label);
+      assert.notDeepEqual(applied.viewport,before.viewport);
+    }
+    const inspected=await call('dock_operation_inspect',{operation_id});
     assert.deepEqual(inspected.output.recovery_options,['accept_observed_state'],JSON.stringify(inspected));
     const observed=await call('dock_workspace_observe',{});
-    const settled=await call('dock_operation_recover',{operation_id:'link',strategy:'accept_observed_state',
-      recovery_operation_id:'prove-link',observation_id:observed.output.observation_id});
+    const settled=await call('dock_operation_recover',{operation_id,strategy:'accept_observed_state',
+      recovery_operation_id:'prove-edit',observation_id:observed.output.observation_id});
     assert.equal(settled.status,'SUCCEEDED',JSON.stringify(settled));
+    assert.equal(settled.cleanup_complete,true);
     assert.equal(bridge.hasUnsettledWork(),false);
-    assert.deepEqual((await f.state()).events,['link']);
+    const recovered=await f.state();
+    assert.deepEqual(recovered.viewport,before.viewport);
+    assert.deepEqual(recovered.labels,applied.labels);
+    assert.deepEqual(recovered.links,applied.links);
+    assert.deepEqual(recovered.events,editEvents);
     await closeManagedResources({client,bridge,browser:f.browser},[]);
-    assert.equal(packageClosed,true);
+    assert.equal(cleanup.receipt.package_closed,true);
+    assert.equal(cleanup.receipt.logged_out,true);
+    assert.equal(cleanup.receipt.unsaved_mutations_discarded,true);
+    assert.deepEqual(cleanup.events,[...editEvents,'close package','discard','logout']);
     assert.equal(f.browser.isConnected(),false);
   } finally {
+    if (cleanup?.receipt.status==='BLOCKED') t.diagnostic(JSON.stringify(cleanup));
     await client.close();
     await bridge?.close();
     await server.close();

@@ -218,6 +218,15 @@ async function portsOrderSurface({task,phase,point}) {
   const sameView=()=>!original.viewport || Object.entries(viewport()).every(([k,v])=>original.viewport[k]===v);
   const idle=()=>!graph.isMouseDown && !handler?.first && !model.FCreateDraggedNodeStarted
     && !model.FDraggingOverGraph && !model.FDraggedNode && !graph.isEditing?.();
+  const restoreViewport=()=>{
+    if (sameView()) return;
+    if (!idle()) fail('The original viewport could not be restored');
+    const {scale,x,y,left,top}=original.viewport;
+    if (view.scale!==scale || view.translate.x!==x || view.translate.y!==y) view.scaleAndTranslate(scale,x,y);
+    root.scrollLeft=left;
+    root.scrollTop=top;
+    if (!sameView()) fail('The original viewport could not be restored');
+  };
   if (phase==='cancel_drag') {
     const delegation=diagram.FHandlers?.FConnectionHandler?.FDelegationHandler;
     if (handler?.first) {
@@ -242,14 +251,7 @@ async function portsOrderSurface({task,phase,point}) {
     return true;
   }
   if (phase==='restore') {
-    if (original.viewport && !sameView()) {
-      if (!idle()) fail('The original viewport could not be restored');
-      const {scale,x,y,left,top}=original.viewport;
-      if (view.scale!==scale || view.translate.x!==x || view.translate.y!==y) view.scaleAndTranslate(scale,x,y);
-      root.scrollLeft=left;
-      root.scrollTop=top;
-      if (!sameView()) fail('The original viewport could not be restored');
-    }
+    restoreViewport();
     if (!original.committed) {
       const dialog=original.opened==='prompt'?promptDialog():original.opened==='confirm'?confirmDialog():null;
       if (dialog && ownsDialog(dialog)) dialog.close();
@@ -384,7 +386,7 @@ async function portsOrderSurface({task,phase,point}) {
   if (!validPort('from',from) || !validPort('to',to)) fail('The native port identity changed');
 
   if (phase==='verify') {
-    if (!sameView() || (!original.committed && !original.noop)) return null;
+    if ((!task.verifyOnly && !sameView()) || (!original.committed && !original.noop)) return null;
     let ignored=null, expected=original.before;
     if (toggle && !toggleVerified()) return null;
     if (p.mode==='set_port_label' && from.FDisplayName!==p.label) return null;
@@ -404,6 +406,7 @@ async function portsOrderSurface({task,phase,point}) {
     const current=snapshot(ignored);
     if (!current) return null;
     if (!graphSame(expected,current)) fail('The diagram changed beyond the requested edit');
+    if (task.verifyOnly) restoreViewport();
     return {changed:original.committed};
   }
 
