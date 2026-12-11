@@ -68,7 +68,7 @@ export function compactNodeResult(result,{wireSize=previewWireSize}={}) {
   if(data?.variable_ports){
     output.variable_ports=data.variable_ports.map(port=>({...pick(port,['port','kind','port_guid','fresh','source','native_source','read_id','execution_id','complete','count','completeness','package_modified']),
       variables:port.variables.map(variable=>({...pick(variable,['id','index','name','label','type']),
-        cell:pick(variable.cell,['type','value','decimal','representation','precision','is_null','non_finite'])}))}));
+        cell:pick(variable.cell,['type','cell_type','value','decimal','representation','precision','is_null','non_finite','timezone','native'])}))}));
   }
   if (data?.ports) output.ports = data.ports.map(port => {
     if(port.port_kind==='tree')return pick(port,['port','port_guid','port_kind','fresh','execution_id','freshness_basis','tree','sample_complete']);

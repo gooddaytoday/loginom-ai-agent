@@ -262,10 +262,17 @@ export interface NativeNodeOutputPort extends NodeOutputPortBase {
   cell_precision: {cells: 'exact_native'; temporal: 'native_serial_only'}; limitations: string[];
 }
 export type NodeOutputPort = LegacyNodeOutputPort | NativeNodeOutputPort | TreeNodeOutputPort;
+type NativeVariableCell =
+  | NativeTableCell
+  | (NativeCellBase<'integer', string, 'decimal_integer', {tag: 3; encoding: 'signed-int32-le'; bits: 32; bytes_le: string}> & {decimal: string})
+  | (NativeCellBase<'datetime', string, 'local_datetime', {tag: 7; encoding: 'oadate-binary64-le'; bits: 64; bytes_le: string;
+      temporal_profile: 'loginom-7.4.2-native-oadate'; semantic_scope: 'browser_civil_time'; civil_time_verified: true; epoch_verified: true}> & {decimal: string; timezone: string});
 export interface NodeVariableOutput {
  port:number; kind:'variables'; port_guid:string; fresh:true; read_id:string; execution_id:string|null;
- source:'execution'|'snapshot'; native_source:'VariablesForm'|'VariablesEditValuesWizard'; complete:true; count:number;
- variables:Array<{id:string|number;index:number;name:string;label:string;type:'integer'|'real'|'boolean'|'string'|'datetime';cell:TableCell}>;
+ source:'execution'|'snapshot'; native_source:'VariablesForm'|'VariablesEditValuesWizard'; complete:true; count:number; package_modified?:boolean;
+ variables:Array<{id:string|number;index:number;name:string;label:string}&(
+  {type:NativeScalarType;cell:TableCell}|{type:'variant';cell:NativeVariableCell&{type:'variant'}}
+ )>;
  completeness:{count:number;store_count:number;unique_ids:number;loaded:true};
 }
 export interface NodeOutput {

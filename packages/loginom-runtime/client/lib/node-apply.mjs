@@ -633,9 +633,9 @@ export async function applyNode({request, operation, handlers, drivers, record,
         &&typeof value.evidence_ref==='string'&&value.ports?.length===0&&value.variable_ports?.length===1
         &&value.variable_ports[0].port===4&&value.variable_ports[0].source==='snapshot'&&value.variable_ports[0].native_source==='VariablesEditValuesWizard'
         &&value.variable_ports[0].execution_id===null&&value.variable_ports[0].fresh===true&&value.variable_ports[0].complete===true
-        &&value.variable_ports[0].package_modified===false&&typeof value.variable_ports[0].read_id==='string'&&value.variable_ports[0].read_id.length>0
+        &&typeof value.variable_ports[0].package_modified==='boolean'&&typeof value.variable_ports[0].read_id==='string'&&value.variable_ports[0].read_id.length>0
         &&value.variable_ports[0].count===value.variable_ports[0].variables?.length&&value.variable_ports[0].completeness?.loaded===true
-        &&['count','store_count','unique_ids'].every(k=>value.variable_ports[0].completeness[k]===value.variable_ports[0].count),'Builtin snapshot is incomplete, modified or misidentified')});
+        &&['count','store_count','unique_ids'].every(k=>value.variable_ports[0].completeness[k]===value.variable_ports[0].count),'Builtin snapshot is incomplete or misidentified')});
       state.output=output;
     }
     check();

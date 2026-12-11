@@ -18,6 +18,17 @@ test('compact variable snapshots retain complete exact values and source identit
  assert.deepEqual(raw,before);
 });
 
+test('compact dirty port 4 snapshot retains the exact Variant subtype',()=>{
+ const cell={type:'variant',cell_type:'integer',is_null:false,value:'9007199254740993',decimal:'9007199254740993',
+  precision:'exact_native',representation:'decimal_integer',native:{tag:20,encoding:'signed-int64-le',bits:64,bytes_le:'0100000000002000'}};
+ const port={port:4,kind:'variables',port_guid:'user-port',fresh:true,source:'snapshot',native_source:'VariablesEditValuesWizard',
+  read_id:'snapshot-1',execution_id:null,complete:true,count:1,package_modified:true,
+  completeness:{loaded:true,count:1,store_count:1,unique_ids:1},variables:[{id:7,index:0,name:'Big',label:'Big',type:'variant',cell}]};
+ const result=compactNodeResult({operation_id:'snapshot',outcome:{status:'SUCCEEDED',cleanup_complete:true,output:{output:{variable_ports:[port]}}}});
+ assert.deepEqual(result.output.variable_ports,[port]);
+ assert.equal(validate(result).valid,true);
+});
+
 test('input Done readiness failure explains the retained checkpoint and recovery route',()=>{
  for(const phase of ['target','input_mapping']) {
   const raw={operation_id:'combine-first',state:'settled',outcome:{status:'AMBIGUOUS',effect_possible:true,cleanup_complete:false,
