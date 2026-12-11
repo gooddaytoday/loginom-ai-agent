@@ -51,15 +51,15 @@ for(const [path,id,command] of [
  if(id==='client-full')assert.match(text,/LOGINOM_DOCK_TEST_BROWSER=.*chromium-1246\/chrome-linux64\/chrome/);
 });
 
-test('studio-ops changes require client-full and live-ui with only s1',t=>{
+test('studio-ops changes require approval, client-full and live-ui with only s1',t=>{
  const r=repo(t);r.commit('packages/loginom-runtime/client/lib/studio-ops/storage-copy.mjs');
  r.commit('packages/loginom-runtime/client/lib/studio-ops/nested/node-tooltip.mjs');
  const studio=r.list();
- assert.deepEqual(ids(studio).sort(),['client-full','live-ui']);
+ assert.deepEqual(ids(studio).sort(),['client-full','live-ui','main-chat-approval']);
  assert.match(studio,/--scenarios s1 --pair/);
  r.commit('packages/loginom-runtime/client/lib/loop-pages.mjs');
  const mixed=r.list();
- assert.deepEqual(ids(mixed).sort(),['client-full','live-ui']);
+ assert.deepEqual(ids(mixed).sort(),['client-full','live-ui','main-chat-approval']);
  assert.match(mixed,/--scenarios loop-pages-offline,loop-pages-rest,rest-get-plain,s1,supernode-calc --pair/);
 });
 
@@ -67,17 +67,44 @@ test('studio-ops changes preserve the default live-ui scenarios required by othe
  const r=repo(t);r.commit('packages/loginom-runtime/client/lib/observation-pages.mjs');
  r.commit('packages/loginom-runtime/client/lib/studio-ops/storage-copy.mjs');
  const text=r.list();
- assert.deepEqual(ids(text).sort(),['client-full','live-ui']);
+ assert.deepEqual(ids(text).sort(),['client-full','live-ui','main-chat-approval']);
  assert.match(text,/--scenarios s1,s3,s5,n18,n19,n20 --pair/);
 });
 
 for(const path of ['packages/opencode/src/tool.ts','packages/protocol/src/index.ts',
  'packages/loginom-host/src/host-port.ts','packages/loginom-runtime/executor/schemas/action-catalog.schema.json',
  'packages/loginom-runtime/client/lib/node-contracts.mjs','packages/loginom-runtime/client/lib/bridge.mjs',
- 'packages/loginom-runtime/client/lib/executor.mjs']) test(`public/agent stop: ${path}`,t=>{
- const r=repo(t);r.commit(path);const row=rows(r.list()).find(x=>x.includes('main-chat-approval'));
+ 'packages/loginom-runtime/client/lib/executor.mjs',
+ ...['node-api.mjs','node-apply.mjs','text-export-output.mjs','node-read-contract.mjs',
+  'package-cleanup.mjs','managed-entry.mjs','workspace.mjs','node-target-browser.mjs',
+  'node-output-context.mjs','crosstable-variables.mjs','storage-policy.mjs',
+  'imports-database-parameters.mjs','studio-ops/scenario-link.mjs']
+  .map(name=>'packages/loginom-runtime/client/lib/'+name)]) test(`public/agent stop: ${path}`,t=>{
+ const r=repo(t);r.commit(path,'initial');r.git('branch','-f','base','HEAD');r.commit(path);
+ const row=rows(r.list()).find(x=>x.includes('main-chat-approval'));
  assert.ok(row);assert.match(row,/стоп: нужно разрешение основного чата/);
  assert.equal(row.split('|')[2].trim(),'—');
+});
+
+test('new connection code and gate scripts require owner approval without a command',t=>{
+ const r=repo(t);
+ const paths=['imports-database-fixture.mjs','rest-connection-fixture.mjs','studio-ops/connection-card.mjs']
+  .map(name=>'packages/loginom-runtime/client/lib/'+name)
+  .concat('scripts/node-acceptance/required-checks.py','scripts/studio-capabilities/merge-gate.py');
+ for(const path of paths) r.commit(path);
+ const text=r.list();
+ const row=rows(text).find(x=>x.startsWith('| `owner-approval-always` |'));
+ assert.ok(row);
+ assert.equal(row.split('|')[2].trim(),'—');
+ assert.deepEqual(JSON.parse(r.list('--json')).paths['owner-approval-always'],paths.sort());
+ const report=join(r.cwd,'report.md');
+ const other=rows(text).filter(x=>x!==row).map(x=>result(x,
+  x.includes('main-chat-approval')?'APPROVED; решение studio-additive-dock':'exit 0'));
+ for(const [outcome,status] of [['exit 0',1],['APPROVED; решение decision-fixture',0]]){
+  writeFileSync(report,[...other,result(row,outcome)].join('\n'));
+  const check=r.run('verify','--base','base','--report',report);
+  assert.equal(check.status,status,check.stdout+check.stderr);
+ }
 });
 
 for(const [path,scenario] of [
