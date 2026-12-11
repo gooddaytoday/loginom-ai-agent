@@ -424,6 +424,13 @@ function inspectPackage({task,stage,expected,handle,before,ownership,armAdd,armA
     throw Error('Unexpected package dialog');
   if (all('.bg-mask-message,.x-mask-msg').some(activeBlocker)) return null;
   const scenario = source.nodeTargetWorkflowNode??source.stepWorkflowNode;
+  const showNode = async node => {
+    // TabForm.DoShowNode reads record.data.node via the map store.
+    const record = controller.FMapStore?.GetNodeByRef?.(node);
+    if (record?.data?.node!==node) throw Error('Package navigation changed');
+    await controller.DoShowNode(record);
+    return true;
+  };
   const graphReady = () => {
     const graph = unique(exact(prefix+';ModelForm;cmpDiagram'));
     const bounds = graph?.getBoundingClientRect();
@@ -447,7 +454,7 @@ function inspectPackage({task,stage,expected,handle,before,ownership,armAdd,armA
         throw Error('Prepared package breadcrumb changed');
       if (stage==='showPackage') {
         if (crumb) return null;
-        return Promise.resolve(controller.DoShowNode(pkg)).then(()=>true);
+        return showNode(pkg);
       }
       if (!crumb && !handle && !expected) return 'native';
       return control(crumb);
@@ -462,7 +469,7 @@ function inspectPackage({task,stage,expected,handle,before,ownership,armAdd,armA
       || ownership && (ownership.form!==form || !ownership.gridVerified))
       throw Error('Prepared package variables page changed before returning');
     if (!root || !visible(root) || active!==pkg && !(form instanceof app.PackageVariablesForm)) return null;
-    return Promise.resolve(controller.DoShowNode(scenario)).then(()=>true);
+    return showNode(scenario);
   }
   if (stage==='start') {
     if (dialog) throw Error('Prepared package page required');

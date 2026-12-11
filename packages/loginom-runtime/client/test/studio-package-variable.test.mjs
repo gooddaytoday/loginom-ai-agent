@@ -72,7 +72,14 @@ function loadDraft({workflowRef, path, readOnly, delayGridAfterApply}) {
   const workflow = scenarioNodes.at(-1);
   const variables = {ParentNode:pkg};
   const connection = {Connected:true, Session:{}, UserName:'worker'};
-  const controller = {Node:{data:{node:workflow}}, async DoShowNode(node) {
+  const treeRecords = new Map([pkg,...scenarioNodes,variables].map(node=>[node,{data:{node}}]));
+  const controller = {Node:treeRecords.get(workflow), FMapStore:{GetNodeByRef:node=>treeRecords.get(node)}, async DoShowNode(record) {
+    // Studio resolves the Ext tree record before changing the view.
+    if (!record?.data) {
+      dialogs.innerHTML = `<div role="dialog" class="x-message-box">Cannot read properties of undefined (reading 'node')</div>`;
+      return;
+    }
+    const node = record.data.node;
     if (node===pkg) return showPackage();
     if (node!==workflow) throw Error('Wrong workflow');
     showScenario();
@@ -284,14 +291,14 @@ function loadDraft({workflowRef, path, readOnly, delayGridAfterApply}) {
 
   window.packageVariableOwner = pkg;
   function showScenario() {
-    controller.Node.data.node = workflow;
+    controller.Node = treeRecords.get(workflow);
     document.title = 'pkg.lgp — Loginom';
     for (const [offset,node] of scenarioNodes.entries()) {
       const index = offset+3;
       const {tid,label} = navigation_path[index];
       if (!document.getElementById('crumb'+index))
         document.querySelector('#crumbs').insertAdjacentHTML('beforeend',`<button id="crumb${index}" data-tid="${tid}">${label}</button>`);
-      bind('crumb'+index,{_node:{data:{node}}}).hidden = index>=6 && matchMedia('(max-width: 1280px)').matches;
+      bind('crumb'+index,{_node:treeRecords.get(node)}).hidden = index>=6 && matchMedia('(max-width: 1280px)').matches;
     }
     surface.innerHTML = `<section id="scenario"><div id="graph" style="height:1px" data-tid="${prefix};ModelForm;cmpDiagram"></div></section>`;
     controller.FController = Object.assign(new ModelForm(),{
@@ -299,9 +306,9 @@ function loadDraft({workflowRef, path, readOnly, delayGridAfterApply}) {
     });
   }
   showScenario();
-  bind('crumb2',{_node:{data:{node:pkg}}}).onclick = showPackage;
+  bind('crumb2',{_node:treeRecords.get(pkg)}).onclick = showPackage;
   function showPackage() {
-    controller.Node.data.node = pkg;
+    controller.Node = treeRecords.get(pkg);
     document.title = 'Черновик';
     for (const crumb of [...document.querySelector('#crumbs').children].slice(3)) crumb.remove();
     surface.innerHTML = `<section id="package">
@@ -309,7 +316,7 @@ function loadDraft({workflowRef, path, readOnly, delayGridAfterApply}) {
     </section>`;
     controller.FController = Object.assign(new PackageListForm(),{FView:{el:{dom:document.querySelector('#package')}}});
     document.querySelector('#variables').ondblclick = () => {
-      controller.Node.data.node = variables;
+      controller.Node = treeRecords.get(variables);
       document.title = 'Черновик > Переменные';
       surface.innerHTML = `<section id="vars">
         <button id="add" data-tid="${prefix};PackageVariablesForm;btnAdd">Добавить</button>
@@ -513,6 +520,15 @@ test('VAR-06 recovers from a loading mask before editing and lets the CLI close 
   assert.deepEqual(await readRows(),before);
   assert.equal(await page.evaluate(()=>window.packageVariableEdits??0),0);
 
+  const cleanup = await shutdownDraft(page,bridge);
+  assert.equal(cleanup.status,'SUCCEEDED',JSON.stringify(cleanup));
+  assert.equal(cleanup.package_closed,true);
+  assert.equal(cleanup.logged_out,true);
+  assert.deepEqual(await readActions(),{add:0,apply:0,save:0,filteredReads:0});
+  assert.equal(await page.evaluate(()=>window.packageVariableSaveAs),0);
+});
+
+async function shutdownDraft(page,bridge) {
   await page.evaluate(()=>{
     const prepared = window.__loginomDockPreparationV1.receipts.get('prepare');
     prepared.packageInventoryBefore = 0;
@@ -541,13 +557,8 @@ test('VAR-06 recovers from a loading mask before editing and lets the CLI close 
       };
     };
   });
-  const {package_cleanup:cleanup} = await bridge.close();
-  assert.equal(cleanup.status,'SUCCEEDED',JSON.stringify(cleanup));
-  assert.equal(cleanup.package_closed,true);
-  assert.equal(cleanup.logged_out,true);
-  assert.deepEqual(await readActions(),{add:0,apply:0,save:0,filteredReads:0});
-  assert.equal(await page.evaluate(()=>window.packageVariableSaveAs),0);
-});
+  return (await bridge.close()).package_cleanup;
+}
 
 test('VAR-05 returns to the prepared graph even when started on the Variables page', browserTest, async t => {
   const {page,client} = await openDraft(t);
@@ -692,21 +703,30 @@ test('VAR-06 re-reads all six types, a value-only NULL and a compatible type-onl
   assert.equal(await page.evaluate(()=>window.packageVariableSaveAs),0);
 });
 
-test('VAR-06 and VAR-07 report a missing package Name and leave the graph active', browserTest, async t => {
-  const {page,client,readRows,readActions} = await openDraft(t);
+test('VAR-06 and VAR-07 resolve a missing package Name and let the CLI close the draft', browserTest, async t => {
+  const {page,client,bridge,readRows,readActions} = await openDraft(t,{closeOnShutdown:true});
   const before = await readRows();
   await page.locator('#crumb2').click();
   await page.locator('#variables').dblclick();
-  for (const [mode,extra] of [['update',{value:'new'}],['delete',{}]]) {
+  for (const [mode,extra] of [['delete',{}],['update',{value:'new'}]]) {
     const arguments_ = {operation_id:'missing-'+mode,document_id:'doc',name:'AreaTag',...extra};
     const reply = (await client.callTool({name:'dock_package_variable_'+mode,arguments:arguments_})).structuredContent;
     assert.equal(reply?.status,'NOT_APPLIED',JSON.stringify(reply));
-    assert.equal(reply.error.code,'PACKAGE_VARIABLE_NOT_FOUND');
     assert.equal(reply.effect_possible,false);
+    assert.equal(reply.cleanup_complete,true,JSON.stringify(reply));
+    assert.equal(reply.error.code,'PACKAGE_VARIABLE_NOT_FOUND');
+    assert.equal(bridge.hasUnsettledWork(),false);
+    const inspection = await client.callTool({name:'dock_operation_inspect',arguments:{operation_id:arguments_.operation_id}});
+    assert.equal(JSON.parse(inspection.content[0].text).output.state,'resolved');
     assert.equal(await page.locator('#graph').count(),1);
   }
+  const cleanup = await shutdownDraft(page,bridge);
+  assert.equal(cleanup.status,'SUCCEEDED',JSON.stringify(cleanup));
+  assert.equal(cleanup.package_closed,true);
+  assert.equal(cleanup.logged_out,true);
   assert.deepEqual(await readRows(),before);
   assert.deepEqual(await readActions(),{add:0,apply:0,save:0,filteredReads:0});
+  assert.equal(await page.evaluate(()=>window.packageVariableSaveAs),0);
   assert.equal(await page.evaluate(()=>window.packageVariableDeletePrompts??0),0);
 });
 
