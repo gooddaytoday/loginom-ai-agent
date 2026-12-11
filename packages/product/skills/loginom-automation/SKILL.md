@@ -73,6 +73,7 @@ Suggest the next step in the reply. Simple delivery requires no profile, scan, o
 | Scenario canvas | [Connect, unlink, clone, copy/paste, or rename existing nodes](references/studio/scenario-canvas.md) |
 | Scenario links | [Retarget a link](references/studio/scenario-links.md) |
 | Package variables | [Create a variable on the package Variables page](references/studio/variables.md) |
+| Connections | [Manage module connection cards and add a reference to the scenario](references/studio/connections.md) |
 
 Use exact Studio labels in the references and in observed identities. In the Russian UI, «Сценарий» is the scenario view, «Модуль1» is an example module label, «Контроль» labels the Control group, and «Переменные сценария» labels scenario variables. Use these labels as observed when referring to the UI in any reply language.
 

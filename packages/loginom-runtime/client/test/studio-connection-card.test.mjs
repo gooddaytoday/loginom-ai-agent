@@ -1,0 +1,428 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {runInNewContext} from 'node:vm';
+import {createActionRuntime} from '../lib/executor.mjs';
+import {findStudioOp} from '../lib/studio-ops/registry.mjs';
+
+const origin = 'https://studio.example.invalid';
+const workflow = {
+  workflow_id:'flow', prefix:'tab1', tab_tid:'tab1',
+  navigation_path:[{tid:'package',label:'Package'},{tid:'tab1;cnrNaviMode;b.s_module',label:'Module'},{tid:'flow',label:'Сценарий'}],
+};
+const request = {
+  operation_id:'connection-op', document_id:'doc', workflow_id:'flow',
+};
+const metadata = readOnly => ({
+  workspaceReady:true, sessionId:'session', workflowRef:workflow,
+  workspacePreparation:{
+    operation_id:'prepare',
+    state:{
+      status:'READY', document_id:'doc', workflow_ref:workflow, loginom_account:'fixture',
+      target:{loginom_build:'7.4.2'}, package_ref:{read_only:readOnly},
+    },
+  },
+});
+
+test('CONN-01 rejects a blank SQLite database ID before any browser call', async () => {
+  const op = findStudioOp('dock_connection_card');
+  assert.ok(op?.enabled({userProfile:true}), 'Studio profile has no connection-card operation');
+  const runtime = createActionRuntime({
+    pinned:{actions:new Map(),selectors:new Map()},
+    studioWorkspace:{metadata:metadata(false),loginomUrl:origin+'/app/'},
+    execute:() => assert.fail('Blank SQLite database reached the browser'),
+  });
+  await assert.rejects(runtime.runStudioOp(op, {
+    ...request, action:'create', label:'Cache', mode:'memory', database:'  ',
+  }), /nonblank SQLite database/u);
+});
+
+const sqliteId='10000000-0000-4000-8000-000000000001';
+const restId='10000000-0000-4000-8000-000000000002';
+const newId='10000000-0000-4000-8000-000000000003';
+const sqliteIcon='bg-vendor-icon-sqliteunidacdbconnection';
+const restIcon='bg-vendor-icon-restclientconnection';
+const secret='fixture confidential data';
+
+function fixture({readOnly=false,initial=[],incomplete=false,otherScenario=false,failedConnect=false,
+  wrongSource=false,loseReply=false,neighbor=false,existingLink=false}={}) {
+  let clock=Date.now(), navigatorOpen=false, selected, paletteRecord, wizard, draft, groupOpen=false, paletteOpen=false, menuOpen=false;
+  const gestures=[];
+  const pkg={ReadOnly:readOnly}, module={ParentNode:pkg}, connections={ParentNode:module};
+  const scenario={ParentNode:module};
+  Object.assign(module,{FConnectionsNode:connections,FWorkflowNode:scenario});
+  const controller={Node:{data:{}},FController:null};
+  const connection={Connected:true,Session:{},FRemoteSession:{},FSession:{},UserName:'fixture'};
+  const elements=[], components=new Map();
+  function find(candidates,selector) {
+    if (selector.startsWith('#')) return candidates.filter(e=>e.id===selector.slice(1));
+    if (selector==='[data-recordid]') return candidates.filter(e=>e.record);
+    const filters=[...selector.matchAll(/\[data-tid([\^*\$]?=)("(?:[^"\\]|\\.)*")\]/g)];
+    if (!filters.length) return [];
+    return candidates.filter(e=>filters.every(([,op,encoded])=>{
+      const value=JSON.parse(encoded);
+      if (op==='=') return e.tid===value;
+      if (op==='^=') return e.tid?.startsWith(value);
+      if (op==='$=') return e.tid?.endsWith(value);
+      return e.tid?.includes(value);
+    }));
+  }
+  function element(tid,{parent,when=()=>true,caption='',click,classes=[],hidden=false}={}) {
+    const node={
+      tid, id:'element'+elements.length, caption, parent, parentElement:parent, click, classes,
+      get textContent(){return this.caption;},
+      get isConnected(){return when();},
+      checkVisibility:()=>when() && !hidden,
+      getBoundingClientRect:()=>({width:hidden?0:100,height:hidden?0:30}),
+      classList:{contains:cls=>classes.includes(cls)},
+      getAttribute:name=>name==='data-tid'?tid:null,
+      contains(other){
+        for (let cursor=other;cursor;cursor=cursor.parent) if (cursor===node) return true;
+        return false;
+      },
+      querySelectorAll(selector){return find(elements.filter(e=>e!==node&&node.contains(e)&&e.isConnected),selector);},
+      querySelector(selector){
+        return selector==='input'?elements.find(e=>e.parent===node&&e.input):this.querySelectorAll(selector)[0];
+      },
+      closest(selector){
+        if (selector==='[data-recordid]') return node.record?node:node.parent;
+        return null;
+      },
+    };
+    elements.push(node);
+    return node;
+  }
+  const doc={
+    querySelectorAll:selector=>find(elements.filter(e=>e.isConnected),selector),
+    querySelector:selector=>doc.querySelectorAll(selector)[0],
+  };
+  function bind(node,fields={}) {
+    const component={el:{dom:node},disabled:false,...fields};
+    components.set(node.id,component);
+    return component;
+  }
+  function open(node,view) {
+    controller.Node.data.node=node;
+    controller.FController=view;
+  }
+  const at=node=>()=>controller.Node.data.node===node;
+  const tab=element('tab1',{classes:['x-tab-active']});
+  const canvas=element('tab1;ModelForm;cmpDiagram',{when:at(scenario)});
+  const modelRoot=element('tab1;ModelForm',{when:at(scenario)});
+  const drawings=new Map();
+  const nodes=[], links=[];
+  const graph={
+    container:canvas,view:{getState:cell=>({shape:{node:drawings.get(cell)}})},
+    isCellMovable:()=>true,
+    moveCells([cell],dx,dy){cell.geometry.x+=dx;cell.geometry.y+=dy;gestures.push('move reference');},
+  };
+  const modelView={FDiagram:{FNodes:{FCollection:nodes},FLinks:{FCollection:links},FmxGraph:graph}};
+  function node(id,source) {
+    const FCell={geometry:{x:64,y:64,width:80,height:42}};
+    const added={FGuid:id,FCell,FLabel:{FRawValue:id},FIconCls:'fixture',data:{SourceNode:source}};
+    nodes.push(added);
+    if (source) {
+      const port={FCell:{parent:FCell},FType:1,FSubType:6,FPortIndex:0};
+      added.FPorts=[{FCollection:[port]}];
+      drawings.set(port.FCell,element('tab1;Graph;reference;Output_Connection-0',{parent:canvas}));
+    }
+    return added;
+  }
+  if (neighbor) {
+    const first=node('neighbor');
+    if (existingLink) {
+      const second=node('another-neighbor');
+      second.FCell.geometry.x=320;
+      links.push({FGuid:'old-edge',FSourcePort:{parent:first,FPortIndex:0},FTargetPort:{parent:second,FPortIndex:0}});
+    }
+  }
+
+  const moduleRoot=element('tab1;ListViewForm',{when:at(module)});
+  class ListViewForm { FView={el:{dom:moduleRoot}}; }
+  const moduleView=new ListViewForm();
+  const crumb=element(workflow.navigation_path[1].tid,{hidden:true,
+    when:()=>at(scenario)()||at(connections)(),click:()=>open(module,moduleView)});
+  bind(crumb,{_node:{data:{node:module}}});
+  element('MF;cntMain;tlbMainToolbar;btnNavigator',{click:()=>{navigatorOpen=true;}});
+  const navigatorTree=element('MF;MapTreeForm;tree',{when:()=>navigatorOpen});
+  const moduleRow=element('MF;MapTreeForm;colNavigation_module;TreeText',{
+    parent:navigatorTree,when:()=>navigatorOpen,click:()=>open(module,moduleView),
+  });
+  bind(navigatorTree,{findItemByChild:()=>moduleRow,getRecord:()=>({data:{node:module}})});
+  element('tab1;ListViewForm;cntTile;ListView;headercontainer;title_scenario',{
+    parent:moduleRoot,when:at(module),caption:'Сценарий',click:()=>open(scenario,modelView),
+  });
+
+  const cards=[];
+  const listRoot=element('tab1;ConnectionsViewWizard',{when:at(connections)});
+  class ConnectionsViewWizard {
+    FView={el:{dom:listRoot}};
+    Store={getRange:()=>cards,getCount:()=>cards.length+Number(incomplete),isLoading:()=>false};
+    ListView={getNode:record=>record.row,getRecord:row=>row.record};
+    FCustomItems={};
+  }
+  const listView=new ConnectionsViewWizard();
+  element('tab1;ListViewForm;cntTile;ListView;headercontainer;title_connections',{
+    parent:moduleRoot,when:at(module),caption:'Подключения',click:()=>open(connections,listView),
+  });
+  const group='tab1;ModelForm;pnlConnections;headercontainer;text_Root>Текущий_модуль';
+  const treeElement=element('tab1;ModelForm;pnlConnections;tree',{parent:modelRoot,when:()=>at(scenario)()&&paletteOpen});
+  bind(treeElement,{
+    findItemByChild:e=>e.parent,getRecord:e=>e.record,
+    getSelectionModel:()=>({getSelection:()=>paletteRecord?[paletteRecord]:[]}),
+  });
+  element('tab1;ModelForm;pnlConnectionsContainer;p.h;p.t',{
+    parent:modelRoot,when:at(scenario),click:()=>{paletteOpen=!paletteOpen;},
+  });
+  element(group+';TreeText',{parent:treeElement,when:()=>at(scenario)()&&paletteOpen});
+  element(group+';TreeExpander',{
+    parent:treeElement,when:()=>at(scenario)()&&paletteOpen,click:()=>{groupOpen=true;},
+  });
+  bind(element('mn;mniAddConnectionReferenceNode',{when:()=>at(scenario)()&&menuOpen,click:()=>{
+    menuOpen=false;
+    gestures.push('add reference');
+    node('reference',wrongSource?newId:paletteRecord.data.node.Guid);
+  }}));
+
+  function card({id=sqliteId,label='Cache',IconCls=sqliteIcon,value='old-db',memory=true,status=2}={}) {
+    const Data={Guid:Promise.resolve(id),Password:secret,headers:{Authorization:secret}};
+    const record={data:{Title:label,IconCls,ConnectionPath:value,ConnectionStatus:status,Data},memory};
+    const row=element('row:'+id,{parent:listRoot,when:at(connections),click:()=>{selected=record;}});
+    row.record=record;
+    row.matches=selector=>selector===(record.data.ConnectionStatus===1?'.bg-icon-connection_on':'.bg-icon-connection_off');
+    record.row=row;
+    const leaf=element(null,{parent:treeElement,when:()=>at(scenario)()&&paletteOpen&&groupOpen});
+    leaf.record={data:{node:{Guid:id,GetNodeName:()=>Promise.resolve(record.data.Title)}}};
+    element(group+'>'+id+';TreeText',{parent:leaf,when:()=>leaf.isConnected,click:button=>{
+      paletteRecord=leaf.record;
+      if (button==='right') menuOpen=true;
+    }});
+    cards.push(record);
+  }
+  initial.forEach(card);
+  element('tab1;ConnectionsViewWizard;pnlConnectionsTree;headercontainer;text_Источники_данных>Базы_данных>SQLite;TreeText',{
+    parent:listRoot,when:at(connections),click:()=>{gestures.push('create card');card({id:newId,label:'SQLite',value:'',memory:false,status:0});},
+  });
+  const toolbar=(name,click)=>bind(element('tab1;ConnectionsViewWizard;tbrActions;'+name,{parent:listRoot,when:at(connections),click}));
+  listView.FCustomItems.btnConnect=toolbar('btnConnect',()=>{
+    gestures.push('toggle');
+    if (failedConnect) throw Error(secret);
+    selected.data.ConnectionStatus=selected.data.ConnectionStatus===1?2:1;
+  });
+  listView.FCustomItems.btnConfigConnection=toolbar('btnConfigConnection',()=>{
+    const cardNode={ParentNode:connections,FConnectionNode:selected.data.Data};
+    wizard={ParentNode:cardNode};
+    draft={label:selected.data.Title,path:selected.data.ConnectionPath,memory:selected.memory};
+    open(wizard,{FModelNode:selected.data.Data});
+  });
+
+  const wizardRoot=element('tab1;WizardModelConnectionForm',{when:()=>wizard&&at(wizard)()});
+  const setting=(suffix,click)=>element('tab1;WizardModelConnectionForm;'+suffix,{
+    parent:wizardRoot,when:()=>wizardRoot.isConnected,click,
+  });
+  const mode=setting('pedInMemoryDB;ValueControl',()=>{draft.memory=!draft.memory;gestures.push('toggle memory');});
+  mode.classList.contains=cls=>cls==='x-form-cb-checked' && draft.memory;
+  for (const [suffix,key] of [['pedDatabasePath;ValueControl','path'],['fldLabel','label']]) {
+    const parent=setting(suffix), input=element(null,{parent,when:()=>parent.isConnected});
+    input.input=true;
+    input.fill=value=>{draft[key]=value;gestures.push('fill '+key);};
+    Object.defineProperty(input,'value',{get:()=>draft[key]});
+  }
+  setting('btnDone',()=>{
+    selected.data.Title=draft.label;
+    selected.data.ConnectionPath=draft.path;
+    selected.memory=draft.memory;
+    gestures.push('finish card');
+    open(connections,listView);
+  });
+  setting('btnClose',()=>open(connections,listView));
+  element('btnSave',{click:()=>assert.fail('Package Save was called')});
+  element('btnSaveAs',{click:()=>assert.fail('Package Save As was called')});
+
+  open(otherScenario?{ParentNode:{ParentNode:pkg}}:scenario,modelView);
+  const preparation={document:doc,id:'doc',receipts:new Map([['prepare',{
+    stepSession:{connection,nativeSession:connection.Session,remote:connection.FRemoteSession,
+      local:connection.FSession,account:'fixture'},
+    stepWorkflowNode:scenario,workflowId:'flow',phase:'verified',request:'{"session":"session"}',tab,packageNode:pkg,
+  }]])};
+  const globals={
+    Date:{now:()=>clock}, document:doc, location:{origin,pathname:'/app/'}, CSS:{escape:key=>key},
+    __loginomDockPreparationV1:preparation,
+    Ext:{getCmp:key=>components.get(key)},
+    bg:{
+      ext:{GetStoreSource:store=>store,GetSelectedGridRecords:()=>selected?[selected]:[]},
+      app:{Version:'7.4.2',Application:{FInstance:{FMainForm:{
+        FMapTree:{FServerConnection:connection},Items:{Workspace:{getActiveTab:()=>({Controller:controller})}},
+      }}}},
+    },
+  };
+  const page={
+    evaluate:code=>runInNewContext(code,globals),
+    waitForTimeout:async ms=>{clock+=ms;},
+    locator:selector=>{
+      const el=doc.querySelector(selector);
+      const click=async ({trial,button}={})=>{if (!trial) await el.click(button);};
+      return {click,dblclick:click,fill:async value=>el.fill(value),press:async()=>{}};
+    },
+  };
+  const runtime=createActionRuntime({
+    pinned:{actions:new Map(),selectors:new Map()},
+    studioWorkspace:{metadata:metadata(readOnly), loginomUrl:origin+'/app/'},
+    execute:async code=>{
+      const value=await runInNewContext(code,{Date:{now:()=>clock}})(page);
+      if (loseReply && !code.includes('"receipt_read":true')) throw Error('reply lost');
+      return structuredClone(value);
+    },
+  });
+  return {
+    run:parameters=>runtime.runStudioOp(findStudioOp('dock_connection_card'),{...request,...parameters}),
+    inspect:()=>runtime.inspect({operationId:request.operation_id}),
+    current:()=>controller.Node.data.node===scenario, nodes, links, cards, gestures,
+  };
+}
+
+test('CONN-03 reads the actual SQLite ID in both writable and read-only packages', async()=>{
+  for (const readOnly of [false,true]) {
+    const f=fixture({readOnly,initial:[{value:'observed-db'}]});
+    const result=await f.run({action:'read',label:'Cache'});
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    assert.deepEqual(result.output,{document_id:'doc',workflow_id:'flow',action:'read',
+      connection_id:sqliteId,provider:'sqlite',active:false,database:'observed-db'});
+    assert.equal(f.current(),true);
+    assert.deepEqual(f.gestures,[]);
+  }
+});
+
+test('CONN-01 creates only a SQLite card in the chosen mode and replays its verified receipt', async()=>{
+  for (const [mode,database] of [['memory','new-cache'],['file','/workspace/sample.sqlite']]) {
+    const f=fixture({initial:[{label:'Keep'}]});
+    const args={action:'create',label:'New card',mode,database};
+    const result=await f.run(args);
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    assert.equal(result.output.connection_id,newId);
+    assert.equal(result.output.database,database);
+    assert.equal(f.cards[0].data.Title,'Keep');
+    assert.equal(f.cards[1].memory,mode==='memory');
+    assert.equal(f.cards[1].data.Title,'New card');
+    assert.equal(f.current(),true);
+    assert.equal(f.nodes.length,0);
+    assert.deepEqual(await f.run(args),result);
+    assert.equal(f.gestures.filter(action=>action==='create card').length,1);
+  }
+});
+
+test('CONN-02 changes only the selected in-memory ID and preserves the mode', async()=>{
+  const f=fixture({initial:[{}, {id:restId,value:'old-db'}]});
+  const result=await f.run({action:'update',connection_id:sqliteId,database:'observed-new-db'});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.output.database,'observed-new-db');
+  assert.equal(f.cards[0].memory,true);
+  assert.equal(f.cards[1].data.ConnectionPath,'old-db');
+  assert.equal(f.current(),true);
+  assert.deepEqual(f.gestures,['fill path','finish card']);
+});
+
+test('CONN-02 refuses a file-mode card and returns to the scenario', async()=>{
+  const f=fixture({initial:[{memory:false,value:'/workspace/sample.sqlite'}]});
+  const result=await f.run({action:'update',connection_id:sqliteId,database:'different-db'});
+  assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+  assert.equal(result.error.code,'CONNECTION_MODE_UNSUPPORTED');
+  assert.equal(f.current(),true);
+  assert.deepEqual(f.gestures,[]);
+});
+
+test('CONN-05 sets activation with one toggle and verifies the state of the selected card', async()=>{
+  for (const active of [true,false]) {
+    const f=fixture({initial:[{status:active?2:1}, {id:restId}]});
+    const result=await f.run({action:'set_active',connection_id:sqliteId,active});
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    assert.equal(result.output.active,active);
+    assert.equal(f.cards[0].data.ConnectionStatus,active?1:2);
+    assert.equal(f.cards[1].data.ConnectionStatus,2);
+    assert.equal(f.current(),true);
+    assert.deepEqual(f.gestures,['toggle']);
+  }
+  const f=fixture({initial:[{status:1}]});
+  assert.equal((await f.run({action:'set_active',connection_id:sqliteId,active:true})).effect_possible,false);
+  assert.deepEqual(f.gestures,[]);
+});
+
+test('CONN-08 adds exactly one bound reference for SQLite and REST, preserving the existing graph', async()=>{
+  for (const [id,IconCls] of [[sqliteId,sqliteIcon],[restId,restIcon]]) {
+    const f=fixture({initial:[{id,IconCls}],neighbor:true,existingLink:true});
+    const neighbors=f.nodes.map(n=>({...n.FCell.geometry}));
+    const links=[...f.links];
+    const args={action:'add_reference',connection_id:id};
+    const result=await f.run(args);
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    assert.equal(result.output.port,'Output_Connection-0');
+    assert.equal(result.output.node_id,'reference');
+    assert.equal(f.nodes.length,3);
+    const ref=f.nodes[2];
+    assert.equal(await ref.data.SourceNode,id);
+    assert.deepEqual(ref.FPorts.flatMap(group=>group.FCollection).map(p=>[p.FType,p.FSubType,p.FPortIndex]),[[1,6,0]]);
+    assert.deepEqual(f.nodes.slice(0,2).map(n=>n.FCell.geometry),neighbors);
+    assert.ok(ref.FCell.geometry.x>Math.max(...neighbors.map(n=>n.x+n.width)));
+    assert.deepEqual(f.links,links);
+    assert.equal(f.current(),true);
+    assert.deepEqual(await f.run(args),result);
+    assert.deepEqual(f.gestures,['add reference','move reference']);
+  }
+});
+
+test('CONN-08 refuses an unprepared module and does not accept a mismatched native SourceNode',async()=>{
+  const other=fixture({initial:[{}],otherScenario:true});
+  assert.equal((await other.run({action:'add_reference',label:'Cache'})).status,'NOT_APPLIED');
+  assert.deepEqual(other.gestures,[]);
+  const wrong=fixture({initial:[{}],wrongSource:true});
+  const result=await wrong.run({action:'add_reference',label:'Cache'});
+  assert.equal(result.status,'AMBIGUOUS');
+  await assert.rejects(wrong.run({action:'add_reference',label:'Cache',operation_id:'retry'}),/pending Dock operation/u);
+  assert.deepEqual(wrong.gestures,['add reference']);
+});
+
+test('duplicate labels require a GUID and only a complete inventory can prove absence',async()=>{
+  const initial=[{}, {id:restId,IconCls:restIcon}];
+  const duplicate=fixture({initial});
+  const result=await duplicate.run({action:'add_reference',label:'Cache'});
+  assert.equal(result.status,'NOT_APPLIED');
+  assert.equal(result.error.code,'CONNECTION_LABEL_AMBIGUOUS');
+  assert.equal(duplicate.current(),true);
+  assert.deepEqual(duplicate.gestures,[]);
+  const byId=await duplicate.run({action:'add_reference',connection_id:restId,operation_id:'with-guid'});
+  assert.equal(byId.status,'SUCCEEDED',JSON.stringify(byId));
+  assert.equal(duplicate.nodes[0].data.SourceNode,restId);
+  for (const incomplete of [false,true]) {
+    const f=fixture({initial,incomplete});
+    const missing=await f.run({action:'read',label:'Missing'});
+    assert.equal(missing.status,'NOT_APPLIED');
+    assert.equal(missing.error.code,incomplete?'CONNECTION_CARD_PREFLIGHT':'CONNECTION_NOT_FOUND');
+    assert.equal(f.current(),true);
+    assert.deepEqual(f.gestures,[]);
+  }
+});
+
+test('reads and failures discard native secrets, and activation cannot contact an external provider',async()=>{
+  const f=fixture({initial:[{id:restId,IconCls:restIcon,label:'https://'+secret,value:'https://'+secret}]});
+  const read=await f.run({action:'read',connection_id:restId});
+  assert.equal(read.status,'SUCCEEDED',JSON.stringify(read));
+  assert.equal(read.output.database,undefined);
+  assert.ok(!JSON.stringify(read).includes(secret));
+  const remote=await f.run({action:'set_active',connection_id:restId,active:true,operation_id:'activation'});
+  assert.equal(remote.error.code,'CONNECTION_EXTERNAL_ACTIVATION');
+  assert.deepEqual(f.gestures,[]);
+  const failed=fixture({initial:[{}],failedConnect:true});
+  const uncertain=await failed.run({action:'set_active',connection_id:sqliteId,active:true});
+  assert.equal(uncertain.status,'AMBIGUOUS');
+  assert.ok(!JSON.stringify(uncertain).includes(secret));
+  assert.deepEqual(failed.gestures,['toggle']);
+  assert.equal(failed.current(),true);
+});
+
+test('a lost transport reply is inspected without replaying the card mutation',async()=>{
+  const f=fixture({initial:[{}],loseReply:true});
+  const args={action:'set_active',label:'Cache',active:true};
+  assert.equal((await f.run(args)).status,'AMBIGUOUS');
+  assert.equal((await f.inspect()).output.state,'resolved');
+  assert.equal((await f.run(args)).status,'SUCCEEDED');
+  assert.deepEqual(f.gestures,['toggle']);
+});
