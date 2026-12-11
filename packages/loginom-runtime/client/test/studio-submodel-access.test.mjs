@@ -145,8 +145,9 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
   add(wizardTid+';btnDone',{parent:wizardRoot,when:()=>surface==='done',click:close});
   add(wizardTid+';btnClose',{parent:wizardRoot,when:wizardRoot.when,click:()=>{surface='confirm';}});
   const yes=add('msgbox;tlb;yes',{parent:confirm,when:confirm.when,click:close});
+  yes.innerText='Да';
   let deactivateDialog=null;
-  let noBlocked=beforeConfirm==='pending';
+  let cancelBlocked=beforeConfirm==='pending';
   if (deactivate) {
     deactivateDialog=add('msgbox-deactivate',{when:()=>surface==='deactivate'});
     deactivateDialog.innerText='Настройка узла приведет к его деактивации. Вы действительно хотите начать настраивать узел? Да Да, больше не спрашивать Нет';
@@ -160,8 +161,13 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
       showWizard();
     };
     Object.defineProperty(yes,'parent',{configurable:true,get:()=>surface==='deactivate'?deactivateDialog:confirm});
-    const no=add('msgbox;tlb;no',{parent:deactivateDialog,when:()=>surface==='deactivate',click:()=>{surface='graph';}});
-    no.closest=()=>noBlocked?no:null;
+    const no=add('msgbox;tlb;no',{parent:deactivateDialog,when:()=>surface==='deactivate',click:()=>{
+      throw Error('Clicked «Да, больше не спрашивать», which confirms deactivation and disables future warnings');
+    }});
+    no.innerText='Да, больше не спрашивать';
+    const cancel=add('msgbox;tlb;cancel',{parent:deactivateDialog,when:()=>surface==='deactivate',click:close});
+    cancel.innerText='Нет';
+    cancel.closest=()=>cancelBlocked?cancel:null;
   }
   const document = {
     querySelectorAll(selector){
@@ -210,7 +216,7 @@ function fixture({kind, absent=false, afterNext, pointFault=false, deactivate=fa
     studioWorkspace:{metadata,loginomUrl:origin+'/app/'},execute});
   return {runtime,gestures,node,targetPath,canvas,metadata,execute,getSurface:()=>surface,
     mouseClicks:()=>mouseClicks,restoreAttempts:()=>restoreAttempts,waitedMs:()=>waitedMs,
-    enableDeactivationNo:()=>{noBlocked=false;},
+    enableDeactivationCancel:()=>{cancelBlocked=false;},
     run:parameters=>runtime.runStudioOp(findStudioOp(tool),{...request,...parameters})};
 }
 
@@ -449,7 +455,7 @@ for (const beforeConfirm of ['error','timeout']) {
       assert.equal(result.cleanup_complete,true);
       assert.equal(result.error.code,'SUBMODEL_ACCESS_PREFLIGHT');
       if (beforeConfirm==='timeout') assert.match(result.error.message,/in time/);
-      assert.deepEqual(ui.gestures,['context menu','mn;mniSetupNode','msgbox;tlb;no']);
+      assert.deepEqual(ui.gestures,['context menu','mn;mniSetupNode','msgbox;tlb;cancel']);
     });
   });
 }
@@ -465,7 +471,7 @@ test('SCN-41 recovery dismisses a pending deactivation prompt and refuses an unp
     const held=read(await call('dock_operation_inspect',{operation_id}));
     assert.equal(held.output.state,'pending');
     assert.deepEqual(held.output.recovery_options,['accept_observed_state']);
-    ui.enableDeactivationNo();
+    ui.enableDeactivationCancel();
     const {observation_id}=read(await call('dock_workspace_observe',{})).output;
     const recovered=read(await call('dock_operation_recover',
       {operation_id,recovery_operation_id:'recover-prompt',observation_id,strategy:'accept_observed_state'}));
@@ -474,6 +480,6 @@ test('SCN-41 recovery dismisses a pending deactivation prompt and refuses an unp
     assert.equal(ui.getSurface(),'graph');
     assert.equal(ui.canvas.scrollLeft,0);
     assert.equal(ui.canvas.scrollTop,0);
-    assert.deepEqual(ui.gestures,['context menu','mn;mniSetupNode','msgbox;tlb;no']);
+    assert.deepEqual(ui.gestures,['context menu','mn;mniSetupNode','msgbox;tlb;cancel']);
   },{expectPending:true});
 });

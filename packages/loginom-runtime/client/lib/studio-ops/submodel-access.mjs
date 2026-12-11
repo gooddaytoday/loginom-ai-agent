@@ -186,7 +186,8 @@ async function accessStep({task,step}) {
   const deactivationPrompt=!mod && record?.openRequested && one(dialogs.filter(e=>{
     const text=(e.innerText??'').replace(/\s+/g,' ').trim();
     return text.includes('Настройка узла приведет к его деактивации. Вы действительно хотите начать настраивать узел?')
-      && buttonIn(e,'msgbox;tlb;yes') && buttonIn(e,'msgbox;tlb;no');
+      && buttonIn(e,'msgbox;tlb;yes')?.innerText?.trim()==='Да'
+      && buttonIn(e,'msgbox;tlb;cancel')?.innerText?.trim()==='Нет';
   }));
   require(dialogs.every(e=>e===popup || e===closePrompt || e===deactivationPrompt), 'An unrelated Studio dialog is open.');
 
@@ -211,10 +212,10 @@ async function accessStep({task,step}) {
           click(yes);
         }
       } else if (step==='dismiss' || step==='decline') {
-        const no=buttonIn(deactivationPrompt,'msgbox;tlb;no');
-        if (enabled(no)) {
+        const cancel=buttonIn(deactivationPrompt,'msgbox;tlb;cancel');
+        if (enabled(cancel)) {
           record.deactivationDeclined=true;
-          click(no);
+          click(cancel);
           if (step==='decline') return true;
         }
       }
